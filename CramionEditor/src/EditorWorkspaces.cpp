@@ -783,6 +783,7 @@ void EditorApp::drawWorkspacePanels(float delta_seconds) {
     drawBuildConfigsWindow();
     drawTouchInterfaceWindow();
     drawInputActionsWindow();
+    drawAudioMixerWindow();
     drawExportProgress();
     drawImportProgress();
     drawModals();

@@ -376,6 +376,16 @@
           "desc": "Grabar y reproducir el juego: killcam, cámara lenta y cámara libre."
         },
         {
+          "slug": "mezclador-audio",
+          "title": "Mezclador de audio",
+          "desc": "Buses con volumen, solo, efectos (filtros, compresor, reverb, limitador), envíos, vúmetros, ducking e instantáneas."
+        },
+        {
+          "slug": "juntas",
+          "title": "Juntas de física",
+          "desc": "Bisagras, correderas, cuerdas, muelles y 6DOF: límites, motores, giro libre, drives por eje, rotura, gizmos y red."
+        },
+        {
           "slug": "editor-ventanas",
           "title": "Ventanas de herramientas",
           "desc": "Física, Navegación, Animator, Cinemática, Consola y Estadísticas."

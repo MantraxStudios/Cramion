@@ -1196,6 +1196,11 @@ int runPlayer() {
 
         audio::AudioSystem audio;
         audio.setAssetsRoot(project->assetsFolder());
+        // Mezclador del proyecto (buses, efectos, envios, ducking e instantaneas); sin el archivo, los de serie.
+        if (audio::AudioMixerSettings mixer_settings;
+            audio::loadAudioMixerSettings(project->settingsFolder() / "AudioMixer.json", mixer_settings)) {
+            audio.applyMixerSettings(mixer_settings);
+        }
         audio.setOcclusionQuery(audio::physicsOcclusionQuery(physics));
         // Video (VideoPlayer): imagen por RenderSync y sonido por el audio.
         // Declarado despues de los dos: se destruye antes. Se para SIEMPRE
@@ -1446,8 +1451,9 @@ int runPlayer() {
         replays.setFolder(editor::localDataFolder("Saves") / exe_stem / "replays");
         replays.setAudio(&audio);
         replays.setInput(&input);
-        audio::setOneShotListener([&replays](const std::string& clip, const core::Vec3& position, float volume, bool spatial) {
-            if (replays.recording()) replays.notifyOneShot(clip, position, volume, spatial);
+        audio::setOneShotBusListener([&replays](const std::string& clip, const core::Vec3& position, float volume, bool spatial,
+                                                const std::string& bus) {
+            if (replays.recording()) replays.notifyOneShot(clip, position, volume, spatial, bus);
         });
         // Steam (Configuraciones de compilacion > Steam): sin Steam el juego sigue igual.
         {

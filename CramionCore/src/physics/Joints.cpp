@@ -81,6 +81,10 @@ void reflectCommon(ecs::PropertyVisitor& v, JointSettings& j, bool has_axis) {
             FloatRange{0.0f, 1.0e9f, 10.0f, "%.0f N m"});
     v.field({"enable_collision", "Chocan entre si", "Los dos cuerpos unidos chocan entre ellos (por defecto no)"},
             j.enable_collision);
+    v.field({"solver_iterations", "Iteraciones del solver",
+             "Pasadas del solver para esta junta (0 = las del proyecto). Mas = cadenas y ragdolls mas rigidos\n"
+             "(lo que en Unity se hace con Mass Scale)"},
+            j.solver_iterations, 0, 64);
 }
 
 }  // namespace
@@ -129,6 +133,8 @@ void HingeJoint::reflect(ecs::PropertyVisitor& v) {
     if (all || use_motor) {
         v.field({"motor_speed", "  Velocidad"}, motor_speed, FloatRange{-36000.0f, 36000.0f, 1.0f, "%.0f grados/s"});
         v.field({"motor_force", "  Par maximo"}, motor_force, FloatRange{0.0f, 1.0e9f, 1.0f, "%.0f N m"});
+        v.field({"free_spin", "  Giro libre", "El motor solo empuja hacia su sentido: nunca frena (como freeSpin de Unity)"},
+                free_spin);
     }
     v.field({"friction", "Friccion", "Par que frena el giro sin motor"}, friction, FloatRange{0.0f, 1.0e7f, 0.1f, "%.2f N m"});
 }
@@ -191,6 +197,12 @@ void ConfigurableJoint::reflect(ecs::PropertyVisitor& v) {
     if (all || angular_limited) {
         v.field({"angular_limit_min", "Limite de giro minimo", "grados (ejes Limitados)"}, angular_limit_min, Vec3Kind::Euler);
         v.field({"angular_limit_max", "Limite de giro maximo", "grados (ejes Limitados)"}, angular_limit_max, Vec3Kind::Euler);
+        v.field({"angular_limit_spring", "Limite de giro blando", "Hz (0 = rigido): al pasarse, un muelle lo devuelve"},
+                angular_limit_spring, FloatRange{0.0f, 100.0f, 0.05f, "%.2f Hz"});
+        if (all || angular_limit_spring > 0.0f) {
+            v.field({"angular_limit_damping", "  Amortiguacion del limite"}, angular_limit_damping,
+                    FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+        }
     }
     v.field({"position_drive", "Empuje a posicion", "Lleva los ejes no bloqueados a la posicion objetivo"}, position_drive);
     if (all || position_drive) {
@@ -203,8 +215,29 @@ void ConfigurableJoint::reflect(ecs::PropertyVisitor& v) {
         v.field({"drive_max_torque", "  Par maximo"}, drive_max_torque, FloatRange{0.0f, 1.0e9f, 1.0f, "%.0f N m"});
     }
     if (all || position_drive || rotation_drive) {
-        v.field({"drive_frequency", "  Frecuencia"}, drive_frequency, FloatRange{0.0f, 100.0f, 0.05f, "%.2f Hz"});
-        v.field({"drive_damping", "  Amortiguacion"}, drive_damping, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+        v.field({"per_axis_drives", "  Por eje", "Cada eje con su frecuencia (0 = sin empuje), amortiguacion y maximo"},
+                per_axis_drives);
+        if (all || !per_axis_drives) {
+            v.field({"drive_frequency", "  Frecuencia"}, drive_frequency, FloatRange{0.0f, 100.0f, 0.05f, "%.2f Hz"});
+            v.field({"drive_damping", "  Amortiguacion"}, drive_damping, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+        }
+        if (all || per_axis_drives) {
+            v.field({"linear_drive_frequency", "  Frecuencia (X Y Z)", "Hz por eje lineal (0 = sin empuje)"}, linear_drive_frequency,
+                    Vec3Kind::Scale);
+            v.field({"linear_drive_damping", "  Amortiguacion (X Y Z)", "0..1"}, linear_drive_damping, Vec3Kind::Scale);
+            v.field({"linear_drive_max_force", "  Fuerza maxima (X Y Z)", "N"}, linear_drive_max_force, Vec3Kind::Scale);
+            v.field({"angular_drive_frequency", "  Frecuencia de giro (X Y Z)", "Hz por eje de giro (0 = sin empuje)"},
+                    angular_drive_frequency, Vec3Kind::Scale);
+            v.field({"angular_drive_damping", "  Amortiguacion de giro (X Y Z)", "0..1"}, angular_drive_damping, Vec3Kind::Scale);
+            v.field({"angular_drive_max_torque", "  Par maximo (X Y Z)", "N m"}, angular_drive_max_torque, Vec3Kind::Scale);
+        }
+    }
+    v.field({"velocity_drive", "Empuje a velocidad", "Los ejes no bloqueados van a esa velocidad (manda sobre el empuje a posicion)"},
+            velocity_drive);
+    if (all || velocity_drive) {
+        v.field({"target_velocity", "  Velocidad objetivo", "m/s en los ejes de la junta"}, target_velocity, Vec3Kind::Direction);
+        v.field({"target_angular_velocity", "  Velocidad de giro objetivo", "grados/s en los ejes de la junta"},
+                target_angular_velocity, Vec3Kind::Direction);
     }
 }
 
@@ -399,6 +432,7 @@ void JointSet::sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf&
         bs.add(body1.GetIndexAndSequenceNumber());
         bs.add(body2.GetIndexAndSequenceNumber());
         bs.add(static_cast<std::uint64_t>(type));
+        bs.add(static_cast<std::uint64_t>(std::max(j.solver_iterations, 0)));
         if (config != nullptr) {
             for (int i = 0; i < 6; ++i) bs.add(static_cast<std::uint64_t>(motionOf(*config, i)));
             bs.v(config->linear_limit_min);
@@ -406,6 +440,8 @@ void JointSet::sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf&
             bs.v(config->angular_limit_min);
             bs.v(config->angular_limit_max);
             bs.f(config->linear_limit_spring);
+            bs.f(config->angular_limit_spring);
+            bs.f(config->angular_limit_damping);
         }
         if (!entry.constraint || entry.build_sig != bs.h || entry.body1 != body1 || entry.body2 != body2) {
             removeConstraint(system, entry);
@@ -479,6 +515,9 @@ void JointSet::sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf&
                     s->mAxisX2 = x2;
                     s->mAxisY2 = y2;
                     s->mSwingType = JPH::ESwingType::Pyramid;  // admite limites asimetricos
+                    const bool soft = config->angular_limit_spring > 0.0f;
+                    entry.soft_mask = 0;
+                    entry.soft_engaged = false;
                     for (int i = 0; i < 6; ++i) {
                         const JointMotion motion = motionOf(*config, i);
                         if (motion == JointMotion::Locked) {
@@ -492,9 +531,19 @@ void JointSet::sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf&
                         } else {
                             const float a = std::clamp(component(config->angular_limit_min, i - 3), -179.0f, 179.0f) * kDegToRad;
                             const float b = std::clamp(component(config->angular_limit_max, i - 3), -179.0f, 179.0f) * kDegToRad;
-                            s->SetLimitedAxis(sixAxis(i), std::min(a, b), std::max(a, b));
+                            if (soft) {
+                                // Blando: libre en Jolt; beforeStep lo sujeta con el motor del eje.
+                                s->MakeFreeAxis(sixAxis(i));
+                                entry.soft_mask |= 1 << (i - 3);
+                                entry.soft_min[i - 3] = std::min(a, b);
+                                entry.soft_max[i - 3] = std::max(a, b);
+                            } else {
+                                s->SetLimitedAxis(sixAxis(i), std::min(a, b), std::max(a, b));
+                            }
                         }
                     }
+                    entry.soft_spring = JPH::SpringSettings(JPH::ESpringMode::FrequencyAndDamping, std::max(config->angular_limit_spring, 0.0f),
+                                                            std::clamp(config->angular_limit_damping, 0.0f, 1.0f));
                     if (config->linear_limit_spring > 0.0f) {
                         for (int i = 0; i < 3; ++i) {
                             s->mLimitsSpringSettings[i] =
@@ -507,6 +556,11 @@ void JointSet::sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf&
                 case JointType::Count: break;
             }
             if (!settings) return;
+            if (j.solver_iterations > 0) {
+                const JPH::uint iterations = static_cast<JPH::uint>(std::min(j.solver_iterations, 64));
+                settings->mNumVelocityStepsOverride = iterations;
+                settings->mNumPositionStepsOverride = iterations;
+            }
             JPH::TwoBodyConstraint* c = bi.CreateConstraint(settings.GetPtr(), body1, body2);
             if (c == nullptr) return;
             entry.constraint = c;
@@ -525,7 +579,7 @@ void JointSet::sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf&
                 const HingeJoint& h = registry.get<HingeJoint>(handle);
                 for (const float f : {h.use_limits ? 1.0f : 0.0f, h.min_angle, h.max_angle, h.use_spring ? 1.0f : 0.0f, h.spring,
                                       h.damper, h.target_angle, h.use_motor ? 1.0f : 0.0f, h.motor_speed, h.motor_force,
-                                      h.friction}) {
+                                      h.friction, h.free_spin ? 1.0f : 0.0f}) {
                     ls.f(f);
                 }
                 if (ls.h == entry.live_sig) break;
@@ -538,7 +592,14 @@ void JointSet::sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf&
                 hc->SetMaxFrictionTorque(std::max(h.friction, 0.0f));
                 JPH::MotorSettings& ms = hc->GetMotorSettings();
                 if (h.use_motor) {
-                    ms.SetTorqueLimit(std::max(h.motor_force, 0.0f));
+                    const float limit = std::max(h.motor_force, 0.0f);
+                    if (h.free_spin) {
+                        // Giro libre: solo empuja hacia el sentido del motor (sin frenar lo que va mas rapido).
+                        if (h.motor_speed >= 0.0f) ms.SetTorqueLimits(0.0f, limit);
+                        else ms.SetTorqueLimits(-limit, 0.0f);
+                    } else {
+                        ms.SetTorqueLimit(limit);
+                    }
                     hc->SetMotorState(JPH::EMotorState::Velocity);
                     hc->SetTargetAngularVelocity(h.motor_speed * kDegToRad);
                 } else if (h.use_spring && h.spring > 0.0f) {
@@ -597,28 +658,63 @@ void JointSet::sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf&
             case JointType::Configurable: {
                 for (const float f : {config->position_drive ? 1.0f : 0.0f, config->rotation_drive ? 1.0f : 0.0f,
                                       config->drive_frequency, config->drive_damping, config->drive_max_force,
-                                      config->drive_max_torque}) {
+                                      config->drive_max_torque, config->per_axis_drives ? 1.0f : 0.0f,
+                                      config->velocity_drive ? 1.0f : 0.0f}) {
                     ls.f(f);
                 }
                 ls.v(config->target_position);
                 ls.v(config->target_rotation);
+                ls.v(config->linear_drive_frequency);
+                ls.v(config->linear_drive_damping);
+                ls.v(config->linear_drive_max_force);
+                ls.v(config->angular_drive_frequency);
+                ls.v(config->angular_drive_damping);
+                ls.v(config->angular_drive_max_torque);
+                ls.v(config->target_velocity);
+                ls.v(config->target_angular_velocity);
                 if (ls.h == entry.live_sig) break;
                 auto* sc = static_cast<JPH::SixDOFConstraint*>(c);
-                const JPH::SpringSettings spring(JPH::ESpringMode::FrequencyAndDamping, std::max(config->drive_frequency, 0.0f),
-                                                 std::clamp(config->drive_damping, 0.0f, 1.0f));
                 for (int i = 0; i < 6; ++i) {
                     const bool linear = i < 3;
-                    const bool on = (linear ? config->position_drive : config->rotation_drive) &&
-                                    motionOf(*config, i) != JointMotion::Locked && config->drive_frequency > 0.0f;
+                    const int k = linear ? i : i - 3;
+                    // Comunes o por eje (frecuencia 0 = ese eje sin empuje).
+                    const float frequency = config->per_axis_drives
+                                                ? component(linear ? config->linear_drive_frequency : config->angular_drive_frequency, k)
+                                                : config->drive_frequency;
+                    const float damping = config->per_axis_drives
+                                              ? component(linear ? config->linear_drive_damping : config->angular_drive_damping, k)
+                                              : config->drive_damping;
+                    const float limit = config->per_axis_drives
+                                            ? component(linear ? config->linear_drive_max_force : config->angular_drive_max_torque, k)
+                                            : (linear ? config->drive_max_force : config->drive_max_torque);
+                    const bool free_axis = motionOf(*config, i) != JointMotion::Locked;
+                    const bool velocity = config->velocity_drive && free_axis;
+                    const bool position = !velocity && (linear ? config->position_drive : config->rotation_drive) && free_axis &&
+                                          frequency > 0.0f;
                     JPH::MotorSettings& ms = sc->GetMotorSettings(sixAxis(i));
-                    ms.mSpringSettings = spring;
-                    if (linear) ms.SetForceLimit(std::max(config->drive_max_force, 0.0f));
-                    else ms.SetTorqueLimit(std::max(config->drive_max_torque, 0.0f));
-                    sc->SetMotorState(sixAxis(i), on ? JPH::EMotorState::Position : JPH::EMotorState::Off);
+                    ms.mSpringSettings = JPH::SpringSettings(JPH::ESpringMode::FrequencyAndDamping, std::max(frequency, 0.0f),
+                                                             std::clamp(damping, 0.0f, 1.0f));
+                    if (linear) ms.SetForceLimit(std::max(limit, 0.0f));
+                    else ms.SetTorqueLimit(std::max(limit, 0.0f));
+                    const JPH::EMotorState state = velocity ? JPH::EMotorState::Velocity
+                                                   : position ? JPH::EMotorState::Position
+                                                              : JPH::EMotorState::Off;
+                    sc->SetMotorState(sixAxis(i), state);
+                    if (!linear) {
+                        // Para volver a ello tras un limite blando.
+                        entry.drive_state[k] = state;
+                        entry.drive_spring[k] = ms.mSpringSettings;
+                        entry.drive_torque[k] = std::max(limit, 0.0f);
+                    }
                 }
                 sc->SetTargetPositionCS(toJ(config->target_position));
                 const core::Quat q = ecs::quatFromEulerDegrees(config->target_rotation);
-                sc->SetTargetOrientationCS(JPH::Quat(q.x, q.y, q.z, q.w).Normalized());
+                entry.drive_target = JPH::Quat(q.x, q.y, q.z, q.w).Normalized();
+                entry.rot_target = config->rotation_drive;
+                sc->SetTargetOrientationCS(entry.drive_target);
+                sc->SetTargetVelocityCS(toJ(config->target_velocity));
+                sc->SetTargetAngularVelocityCS(toJ(config->target_angular_velocity) * kDegToRad);
+                entry.soft_engaged = false;  // beforeStep lo vuelve a mirar con los drives nuevos
                 break;
             }
             case JointType::Fixed:
@@ -645,6 +741,83 @@ void JointSet::sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf&
         } else {
             ++it;
         }
+    }
+}
+
+namespace {
+
+float wrapAngle(float a) {
+    while (a > JPH::JPH_PI) a -= 2.0f * JPH::JPH_PI;
+    while (a < -JPH::JPH_PI) a += 2.0f * JPH::JPH_PI;
+    return a;
+}
+
+// Giro en el espacio de la junta -> (giro X = twist, Y, Z = swing), como
+// mide Jolt el error de sus motores (q = swing * twist).
+void swingTwistAngles(JPH::QuatArg q, float out[3]) {
+    const JPH::Quat twist = q.GetTwist(JPH::Vec3::sAxisX());
+    const JPH::Quat swing = q * twist.Conjugated();
+    out[0] = wrapAngle(2.0f * std::atan2(twist.GetX(), twist.GetW()));
+    out[1] = wrapAngle(2.0f * std::atan2(swing.GetY(), swing.GetW()));
+    out[2] = wrapAngle(2.0f * std::atan2(swing.GetZ(), swing.GetW()));
+}
+
+JPH::Quat fromSwingTwistAngles(const float a[3]) {
+    const JPH::Quat twist = JPH::Quat::sRotation(JPH::Vec3::sAxisX(), a[0]);
+    const JPH::Quat swing = JPH::Quat(0.0f, std::tan(std::clamp(a[1], -3.0f, 3.0f) * 0.5f),
+                                      std::tan(std::clamp(a[2], -3.0f, 3.0f) * 0.5f), 1.0f)
+                                .Normalized();
+    return swing * twist;
+}
+
+}  // namespace
+
+void JointSet::beforeStep(JPH::PhysicsSystem& system) {
+    for (auto& [key, entry] : joints_) {
+        if (entry.soft_mask == 0 || !entry.constraint || static_cast<JointType>(key.second) != JointType::Configurable) continue;
+        auto* sc = static_cast<JPH::SixDOFConstraint*>(entry.constraint.GetPtr());
+        float now[3];
+        swingTwistAngles(sc->GetRotationInConstraintSpace(), now);
+        bool violated[3] = {false, false, false};
+        float clamped[3] = {now[0], now[1], now[2]};
+        bool any = false;
+        for (int k = 0; k < 3; ++k) {
+            if ((entry.soft_mask & (1 << k)) == 0) continue;
+            if (now[k] < entry.soft_min[k] || now[k] > entry.soft_max[k]) {
+                violated[k] = true;
+                clamped[k] = std::clamp(now[k], entry.soft_min[k], entry.soft_max[k]);
+                any = true;
+            }
+        }
+        if (!any && !entry.soft_engaged) continue;
+        for (int k = 0; k < 3; ++k) {
+            if ((entry.soft_mask & (1 << k)) == 0) continue;
+            const JPH::SixDOFConstraintSettings::EAxis axis = static_cast<JPH::SixDOFConstraintSettings::EAxis>(3 + k);
+            JPH::MotorSettings& ms = sc->GetMotorSettings(axis);
+            if (violated[k]) {
+                // El muelle del limite lo devuelve al limite (sin tope de par).
+                ms.mSpringSettings = entry.soft_spring;
+                ms.SetTorqueLimit(FLT_MAX);
+                sc->SetMotorState(axis, JPH::EMotorState::Position);
+            } else {
+                ms.mSpringSettings = entry.drive_spring[k];
+                ms.SetTorqueLimit(entry.drive_torque[k]);
+                sc->SetMotorState(axis, entry.drive_state[k]);
+            }
+        }
+        if (any) {
+            // Objetivo: el del empuje a giro (o el giro de ahora) con los ejes pasados en su limite.
+            float target[3];
+            swingTwistAngles(entry.rot_target ? entry.drive_target : sc->GetRotationInConstraintSpace(), target);
+            for (int k = 0; k < 3; ++k) {
+                if (violated[k]) target[k] = clamped[k];
+            }
+            sc->SetTargetOrientationCS(fromSwingTwistAngles(target));
+            if (!entry.soft_engaged) system.GetBodyInterface().ActivateConstraint(sc);
+        } else {
+            sc->SetTargetOrientationCS(entry.drive_target);
+        }
+        entry.soft_engaged = any;
     }
 }
 
@@ -819,7 +992,22 @@ std::vector<JointDebug> JointSet::debug(ecs::World& world, const JPH::PhysicsSys
             d.connected_anchor = fromJ(JPH::Vec3(t1 * JPH::RVec3(e.frame1.point)));
             d.anchor = fromJ(JPH::Vec3(t2 * JPH::RVec3(e.frame2.point)));
             d.axis = fromJ(t2.Multiply3x3(e.frame2.axis_x));
+            d.ref_axis = fromJ(t1.Multiply3x3(e.frame1.axis_x).NormalizedOr(JPH::Vec3::sAxisX()));
+            d.ref_normal = fromJ(t1.Multiply3x3(e.frame1.axis_y).NormalizedOr(JPH::Vec3::sAxisY()));
             d.active = true;
+            if (type == JointType::Hinge) {
+                d.current = static_cast<const JPH::HingeConstraint*>(e.constraint.GetPtr())->GetCurrentAngle() * kRadToDeg;
+            } else if (type == JointType::Slider) {
+                d.current = static_cast<const JPH::SliderConstraint*>(e.constraint.GetPtr())->GetCurrentPosition();
+            } else if (type == JointType::Distance || type == JointType::Spring) {
+                d.current = core::length(d.connected_anchor - d.anchor);
+            }
+            if (type == JointType::Distance || type == JointType::Spring) {
+                const auto range = distanceRange(static_cast<const DistanceJoint&>(j), e.rest_distance);
+                d.use_limits = true;
+                d.limit_min = range.first;
+                d.limit_max = range.second;
+            }
         } else {
             // Sin simular (edicion): desde el componente.
             const core::Mat4& m = self.worldMatrix();
@@ -827,6 +1015,16 @@ std::vector<JointDebug> JointSet::debug(ecs::World& world, const JPH::PhysicsSys
             d.axis = ecs::transformDirection(m, j.axis);
             const float l = core::length(d.axis);
             d.axis = l > 1e-6f ? d.axis * (1.0f / l) : Vec3{1.0f, 0.0f, 0.0f};
+            d.ref_axis = d.axis;
+            JPH::Vec3 normal = toJ(d.axis).GetNormalizedPerpendicular();
+            if (type == JointType::Configurable) {
+                if (const ConfigurableJoint* cj = world.registry().try_get<ConfigurableJoint>(handle)) {
+                    JPH::Vec3 s = toJ(ecs::transformDirection(m, cj->secondary_axis));
+                    s -= toJ(d.axis) * toJ(d.axis).Dot(s);
+                    if (s.LengthSq() > 1e-8f) normal = s.Normalized();
+                }
+            }
+            d.ref_normal = fromJ(normal);
             d.connected_anchor = d.anchor;
             if (j.connected_body.valid()) {
                 const ecs::Entity other = world.find(j.connected_body);
@@ -838,6 +1036,33 @@ std::vector<JointDebug> JointSet::debug(ecs::World& world, const JPH::PhysicsSys
             } else if (!j.auto_connected_anchor) {
                 d.connected_anchor = j.connected_anchor;
             }
+            if (type == JointType::Distance || type == JointType::Spring) {
+                const auto range = distanceRange(static_cast<const DistanceJoint&>(j), core::length(d.connected_anchor - d.anchor));
+                d.use_limits = true;
+                d.limit_min = range.first;
+                d.limit_max = range.second;
+                d.current = core::length(d.connected_anchor - d.anchor);
+            }
+        }
+        // Limites del componente (los dibuja el gizmo).
+        entt::registry& r = world.registry();
+        if (type == JointType::Hinge) {
+            const HingeJoint& h = r.get<HingeJoint>(handle);
+            d.use_limits = h.use_limits;
+            d.limit_min = std::clamp(h.min_angle, -180.0f, 0.0f);
+            d.limit_max = std::clamp(h.max_angle, 0.0f, 180.0f);
+        } else if (type == JointType::Slider) {
+            const SliderJoint& s = r.get<SliderJoint>(handle);
+            d.use_limits = s.use_limits;
+            d.limit_min = std::min(s.min_distance, 0.0f);
+            d.limit_max = std::max(s.max_distance, 0.0f);
+        } else if (type == JointType::Configurable) {
+            const ConfigurableJoint& c = r.get<ConfigurableJoint>(handle);
+            for (int i = 0; i < 6; ++i) d.motion[i] = motionOf(c, i);
+            d.linear_min = c.linear_limit_min;
+            d.linear_max = c.linear_limit_max;
+            d.angular_min = c.angular_limit_min;
+            d.angular_max = c.angular_limit_max;
         }
         d.broken = it != joints_.end() && it->second.broken;
         out.push_back(d);

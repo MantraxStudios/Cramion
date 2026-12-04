@@ -1230,6 +1230,132 @@ void testJoints() {
           "nombres de los tipos");
 }
 
+// audiofis 2: giro libre de la bisagra, limites de giro blandos, drives por
+// eje y a velocidad de la ConfigurableJoint, iteraciones del solver y los
+// datos de los gizmos (limites).
+void testJoints2() {
+    std::printf("Juntas 2 (giro libre, limites blandos, drives por eje y a velocidad)\n");
+    registerPhysicsComponents();
+    ecs::World world;
+    // Rotores en su centro (eje Y: la gravedad no los gira). Arrancan a 360 grados/s.
+    const auto rotor = [&](const char* name, float x) {
+        ecs::Entity e = makeBox(world, name, Vec3{x, 10.0f, 0.0f});
+        HingeJoint& h = e.add<HingeJoint>();
+        h.axis = Vec3{0.0f, 1.0f, 0.0f};
+        h.use_motor = true;
+        h.motor_speed = 360.0f;
+        h.motor_force = 1000.0f;
+        return e;
+    };
+    ecs::Entity braked = rotor("Frena", 0.0f);
+    ecs::Entity free_spin = rotor("GiroLibre", 10.0f);
+    ecs::Entity from_rest = rotor("DesdeParado", 20.0f);
+    from_rest.get<HingeJoint>().motor_speed = 90.0f;
+    from_rest.get<HingeJoint>().free_spin = true;
+    from_rest.get<HingeJoint>().solver_iterations = 20;
+    // Pendulos con 6DOF: solo giran en Z, limitado a +-10 grados; rigido y blando (1 Hz).
+    const auto pendulum = [&](const char* name, float x, float spring) {
+        ecs::Entity e = makeBox(world, name, Vec3{x + 1.0f, 10.0f, 0.0f});
+        ConfigurableJoint& c = e.add<ConfigurableJoint>();
+        c.anchor = Vec3{-1.0f, 0.0f, 0.0f};
+        c.angular_z_motion = JointMotion::Limited;
+        c.angular_limit_min = Vec3{-10.0f, -10.0f, -10.0f};
+        c.angular_limit_max = Vec3{10.0f, 10.0f, 10.0f};
+        c.angular_limit_spring = spring;
+        c.angular_limit_damping = 0.5f;
+        return e;
+    };
+    ecs::Entity hard = pendulum("Rigido", 30.0f, 0.0f);
+    ecs::Entity soft = pendulum("Blando", 40.0f, 1.0f);
+    // Empuje a posicion (0, 0, 1) con todos los ejes lineales libres: comun y por eje (Y sin empuje: cae).
+    const auto driven = [&](const char* name, float x, bool per_axis) {
+        ecs::Entity e = makeBox(world, name, Vec3{x, 10.0f, 0.0f});
+        ConfigurableJoint& c = e.add<ConfigurableJoint>();
+        c.x_motion = c.y_motion = c.z_motion = JointMotion::Free;
+        c.position_drive = true;
+        c.target_position = Vec3{0.0f, 0.0f, 1.0f};
+        c.drive_frequency = 2.0f;
+        c.per_axis_drives = per_axis;
+        c.linear_drive_frequency = Vec3{0.0f, 0.0f, 2.0f};
+        return e;
+    };
+    ecs::Entity common = driven("DriveComun", 50.0f, false);
+    ecs::Entity per_axis = driven("DrivePorEje", 60.0f, true);
+    // Empuje a velocidad: solo X libre, a 1 m/s.
+    ecs::Entity runner = makeBox(world, "AVelocidad", Vec3{70.0f, 10.0f, 0.0f});
+    {
+        ConfigurableJoint& c = runner.add<ConfigurableJoint>();
+        c.x_motion = JointMotion::Free;
+        c.velocity_drive = true;
+        c.target_velocity = Vec3{1.0f, 0.0f, 0.0f};
+    }
+
+    PhysicsSystem physics;
+    physics.start(world);
+    run(physics, world, 1.0f);
+    const float spin_up = core::length(physics.angularVelocity(braked));
+    // Baja el motor a 90 grados/s: sin giro libre frena; con giro libre sigue a lo que iba.
+    braked.get<HingeJoint>().motor_speed = 90.0f;
+    free_spin.get<HingeJoint>().motor_speed = 90.0f;
+    free_spin.get<HingeJoint>().free_spin = true;
+    float max_hard = 0.0f;
+    float max_soft = 0.0f;
+    const auto swing = [](ecs::Entity e) {
+        return std::asin(std::clamp(10.0f - e.worldPosition().y, -1.0f, 1.0f)) * 57.29578f;
+    };
+    for (int i = 0; i < 120; ++i) {
+        physics.update(world, 1.0f / 60.0f);
+        max_hard = std::max(max_hard, swing(hard));
+        max_soft = std::max(max_soft, swing(soft));
+    }
+    const float braked_speed = core::length(physics.angularVelocity(braked)) * 57.29578f;
+    const float free_speed = core::length(physics.angularVelocity(free_spin)) * 57.29578f;
+    const Vec3 rest_w = physics.angularVelocity(from_rest);
+    std::printf("  motor: arranque %.0f grados/s; a 90: frena a %.0f, giro libre %.0f; desde parado %.0f\n", spin_up * 57.29578f,
+                braked_speed, free_speed, core::length(rest_w) * 57.29578f);
+    check(std::abs(spin_up * 57.29578f - 360.0f) < 30.0f, "el motor la lleva a 360 grados/s");
+    check(std::abs(braked_speed - 90.0f) < 15.0f, "sin giro libre el motor frena hasta su velocidad");
+    check(free_speed > 300.0f, "con giro libre (free_spin) no frena: sigue a lo que iba");
+    check(std::abs(core::length(rest_w) * 57.29578f - 90.0f) < 15.0f &&
+              rest_w.y * physics.angularVelocity(braked).y > 0.0f,
+          "con giro libre empuja desde parado hacia su sentido (y con iteraciones propias)");
+
+    run(physics, world, 2.0f);
+    const float hard_now = swing(hard);
+    const float soft_now = swing(soft);
+    std::printf("  limites de giro: rigido max %.1f (ahora %.1f), blando max %.1f (ahora %.1f) grados\n", max_hard, hard_now,
+                max_soft, soft_now);
+    check(max_hard < 12.0f && hard_now < 12.0f, "limite de giro rigido: para a 10 grados");
+    check(max_soft > max_hard + 2.0f && soft_now > 11.0f && soft_now < 45.0f && max_soft < 70.0f,
+          "limite de giro blando: se pasa y el muelle lo sujeta (sin caer del todo)");
+
+    const Vec3 pc = common.worldPosition();
+    const Vec3 pp = per_axis.worldPosition();
+    std::printf("  drives: comun (%.2f, %.2f, %.2f), por eje (%.2f, %.2f, %.2f)\n", pc.x - 50.0f, pc.y, pc.z, pp.x - 60.0f,
+                pp.y, pp.z);
+    check(std::abs(std::abs(pc.z) - 1.0f) < 0.15f && pc.y > 9.8f && std::abs(pc.x - 50.0f) < 0.05f,
+          "drive comun: va a la posicion objetivo y sujeta Y");
+    check(std::abs(std::abs(pp.z) - 1.0f) < 0.15f && pp.y < 5.0f && std::abs(pp.x - 60.0f) < 0.05f,
+          "drives por eje: Z con empuje, Y con frecuencia 0 cae");
+    const float run_x = runner.worldPosition().x - 70.0f;
+    std::printf("  a velocidad: %.2f m en 5 s\n", run_x);
+    check(std::abs(std::abs(run_x) - 5.0f) < 0.4f && std::abs(runner.worldPosition().y - 10.0f) < 0.05f,
+          "empuje a velocidad: 1 m/s en su eje (manda sobre lo demas)");
+
+    // Gizmos: limites de la bisagra y de la 6DOF.
+    braked.get<HingeJoint>().use_limits = true;
+    braked.get<HingeJoint>().min_angle = -30.0f;
+    braked.get<HingeJoint>().max_angle = 45.0f;
+    bool hinge_ok = false;
+    bool six_ok = false;
+    for (const JointDebug& d : physics.jointDebug(world)) {
+        if (d.entity == braked) hinge_ok = d.use_limits && d.limit_min == -30.0f && d.limit_max == 45.0f && d.active;
+        if (d.entity == soft) six_ok = d.motion[5] == JointMotion::Limited && d.angular_max.z == 10.0f && d.motion[0] == JointMotion::Locked;
+    }
+    check(hinge_ok && six_ok, "jointDebug trae los limites para los gizmos (bisagra y 6DOF)");
+    physics.stop();
+}
+
 int main() {
     testIgnoreCollision();
     testCharacterController();
@@ -1247,6 +1373,7 @@ int main() {
     testAsyncTerrain();
     testShapeQueries();
     testJoints();
+    testJoints2();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

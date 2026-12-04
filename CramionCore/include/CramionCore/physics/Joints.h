@@ -62,6 +62,10 @@ struct JointSettings {
     float break_force = 0.0f;                // N para romperse (0 = no se rompe)
     float break_torque = 0.0f;               // N m para romperse (0 = no se rompe)
     bool enable_collision = false;           // los dos cuerpos unidos chocan entre si
+    // Iteraciones del solver para esta junta (0 = las del proyecto). Mas
+    // iteraciones = cadenas y ragdolls mas rigidos (lo que en Unity se arregla
+    // con massScale; Jolt no escala masas por junta, ver docs-src).
+    int solver_iterations = 0;
 };
 
 struct FixedJoint : JointSettings {
@@ -79,6 +83,9 @@ struct HingeJoint : JointSettings {
     bool use_motor = false;       // motor (manda sobre el muelle)
     float motor_speed = 90.0f;    // grados/s
     float motor_force = 100.0f;   // N m maximos
+    // Giro libre (freeSpin de Unity): el motor solo empuja hacia su sentido,
+    // nunca frena (si algo lo hace girar mas rapido, lo deja).
+    bool free_spin = false;
     float friction = 0.0f;        // N m de friccion sin motor
     void reflect(ecs::PropertyVisitor& v);
 };
@@ -131,6 +138,11 @@ struct ConfigurableJoint : JointSettings {
     core::Vec3 angular_limit_min{-45.0f, -45.0f, -45.0f};  // grados (Limited)
     core::Vec3 angular_limit_max{45.0f, 45.0f, 45.0f};
     float linear_limit_spring = 0.0f;  // Hz: limites lineales blandos (0 = rigidos)
+    // Limites de giro blandos (0 = rigidos): al pasarse, un muelle de esta
+    // frecuencia lo devuelve al limite (Jolt no los tiene: se hacen con el
+    // motor del eje, ver Joints.cpp).
+    float angular_limit_spring = 0.0f;   // Hz
+    float angular_limit_damping = 0.5f;  // 0..1
     // Empuje hacia una pose (drives): en los ejes que no estan bloqueados.
     bool position_drive = false;
     core::Vec3 target_position{};      // m, en los ejes de la junta
@@ -140,6 +152,22 @@ struct ConfigurableJoint : JointSettings {
     float drive_damping = 1.0f;        // 0..1
     float drive_max_force = 1000.0f;   // N
     float drive_max_torque = 1000.0f;  // N m
+    // Drives por eje (xDrive, yDrive, zDrive, angularXDrive... de Unity): cada
+    // eje con su frecuencia (0 = ese eje sin empuje), amortiguacion y maximo
+    // en vez de los comunes de arriba.
+    bool per_axis_drives = false;
+    core::Vec3 linear_drive_frequency{2.0f, 2.0f, 2.0f};       // Hz
+    core::Vec3 linear_drive_damping{1.0f, 1.0f, 1.0f};         // 0..1
+    core::Vec3 linear_drive_max_force{1000.0f, 1000.0f, 1000.0f};  // N
+    core::Vec3 angular_drive_frequency{2.0f, 2.0f, 2.0f};      // Hz
+    core::Vec3 angular_drive_damping{1.0f, 1.0f, 1.0f};        // 0..1
+    core::Vec3 angular_drive_max_torque{1000.0f, 1000.0f, 1000.0f};  // N m
+    // Empuje a velocidad (targetVelocity de Unity): los ejes no bloqueados
+    // van a esa velocidad con la fuerza/par maximo (manda sobre el empuje a
+    // posicion en esos ejes).
+    bool velocity_drive = false;
+    core::Vec3 target_velocity{};          // m/s, en los ejes de la junta
+    core::Vec3 target_angular_velocity{};  // grados/s
     void reflect(ecs::PropertyVisitor& v);
 };
 
@@ -173,6 +201,20 @@ struct JointDebug {
     core::Vec3 axis{1.0f, 0.0f, 0.0f};
     bool active = false;
     bool broken = false;
+    // Marco del lado conectado (de donde cuentan los angulos): eje X y eje Y
+    // de la junta en el mundo (el cero de los angulos de la bisagra).
+    core::Vec3 ref_axis{1.0f, 0.0f, 0.0f};
+    core::Vec3 ref_normal{0.0f, 1.0f, 0.0f};
+    // Limites: Hinge en grados, Slider y Distance en metros (Distance: min y max).
+    bool use_limits = false;
+    float limit_min = 0.0f;
+    float limit_max = 0.0f;
+    float current = 0.0f;  // Hinge: angulo (grados); Slider: posicion (m); Distance: distancia (m)
+    // Configurable: movimiento de cada eje (X, Y, Z, giro X, Y, Z) y sus limites.
+    JointMotion motion[6] = {JointMotion::Locked, JointMotion::Locked, JointMotion::Locked,
+                             JointMotion::Locked, JointMotion::Locked, JointMotion::Locked};
+    core::Vec3 linear_min{}, linear_max{};
+    core::Vec3 angular_min{}, angular_max{};  // grados
 };
 
 // Registra los componentes (lo llama registerPhysicsComponents).

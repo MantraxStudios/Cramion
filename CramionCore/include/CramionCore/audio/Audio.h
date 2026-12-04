@@ -83,15 +83,101 @@ inline constexpr const char* kVoices = "Voces";
 inline constexpr const char* kUi = "UI";
 }  // namespace mixer
 
+// Efectos de un bus (los efectos del AudioMixer de Unity, los Submix Effects
+// de Unreal), en este orden: paso alto, paso bajo, compresor, reverberacion
+// (insertada, Freeverb como la de las AudioReverbZone), fader del bus y
+// limitador (detras del fader: lo que sale nunca pasa del techo). Todo
+// apagado por defecto: el bus solo suma y aplica su volumen.
+struct AudioBusEffects {
+    bool high_pass = false;
+    float high_pass_cutoff = 200.0f;    // Hz
+    bool low_pass = false;
+    float low_pass_cutoff = 5000.0f;    // Hz
+    bool compressor = false;
+    float compressor_threshold = -18.0f;  // dB
+    float compressor_ratio = 4.0f;        // 1..20 (4 = 4:1)
+    float compressor_attack = 0.01f;      // s
+    float compressor_release = 0.15f;     // s
+    float compressor_makeup = 0.0f;       // dB que se suben despues
+    bool reverb = false;
+    float reverb_room = 0.6f;     // 0..1: largo de la cola
+    float reverb_damping = 0.5f;  // 0..1: cuanto se apagan los agudos
+    float reverb_wet = 0.3f;      // 0..1: cuanta reverberacion
+    float reverb_dry = 1.0f;      // 0..1: cuanto sonido directo
+    bool limiter = false;
+    float limiter_ceiling = -1.0f;  // dB: techo
+    float limiter_release = 0.05f;  // s
+    bool any() const { return high_pass || low_pass || compressor || reverb || limiter; }
+};
+
+// Envio de un bus a otro (los Sends del AudioMixer de Unity): una copia de lo
+// que pasa por el bus va tambien a `target` con `level` (lineal). Antes del
+// fader (`pre_fader`) no le afecta el volumen del bus. Hasta 4 por bus; sin
+// ciclos (un bus no puede acabar enviandose a si mismo).
+inline constexpr int kMaxBusSends = 4;
+struct AudioBusSend {
+    std::string target;
+    float level = 1.0f;
+    bool pre_fader = false;
+};
+
+// Medidor de un bus (lo que sale de el, tras su fader): pico y RMS lineales
+// (1 = 0 dBFS) de lo que sono desde la ultima lectura del AudioSystem
+// (update/updateBuses), y el pico retenido que cae despacio (vumetros).
+struct AudioBusMeter {
+    float peak = 0.0f;
+    float rms = 0.0f;
+    float peak_hold = 0.0f;
+};
+
 struct AudioBusInfo {
     std::string name;
     std::string parent;  // vacio en Master
     float volume = 1.0f;  // lineal (el suyo)
     bool mute = false;
+    bool solo = false;
     float duck = 1.0f;    // lo que le quita el ducking ahora (1 = nada)
     float gain = 1.0f;    // el que llega: con los padres, el silencio y el ducking
     bool builtin = false;
+    AudioBusEffects effects;
+    std::vector<AudioBusSend> sends;
 };
+
+struct AudioDuckingInfo {
+    int id = 0;
+    std::string trigger;
+    std::string target;
+    float amount_db = -12.0f;
+    float attack = 0.08f;
+    float release = 0.6f;
+    float threshold = 0.01f;
+};
+
+// El mezclador del proyecto (ProjectSettings/AudioMixer.json; ventana
+// Mezclador del editor): buses con su padre, volumen, silencio, efectos y
+// envios; ducking; instantaneas y la del principio. Los buses de serie que no
+// esten en el archivo quedan como siempre (a 1 bajo Master).
+struct AudioMixerSettings {
+    struct Bus {
+        std::string name;
+        std::string parent;  // vacio = Master (Master no tiene)
+        float volume = 1.0f;
+        bool mute = false;
+        AudioBusEffects effects;
+        std::vector<AudioBusSend> sends;
+    };
+    struct Snapshot {
+        std::string name;
+        std::vector<std::pair<std::string, float>> volumes;  // bus -> volumen lineal
+    };
+    std::vector<Bus> buses;
+    std::vector<AudioDuckingInfo> ducking;  // id no se usa
+    std::vector<Snapshot> snapshots;
+    std::string start_snapshot;  // se aplica al cargar (vacio = ninguna)
+};
+// Lee/guarda el JSON (lo que falte, por defecto). false si no existe o no se pudo leer.
+bool loadAudioMixerSettings(const std::filesystem::path& file, AudioMixerSettings& settings);
+bool saveAudioMixerSettings(const std::filesystem::path& file, const AudioMixerSettings& settings);
 
 // Decibelios <-> lineal (-80 dB o menos = 0).
 float linearToDb(float linear);
@@ -220,7 +306,11 @@ public:
     // (todo a 1, sin silencio ni ducking) se oye exactamente igual que sin buses.
     bool addBus(const std::string& name, const std::string& parent = mixer::kMaster);  // false si ya existe o el padre no
     bool hasBus(const std::string& name) const;
-    bool setBusParent(const std::string& name, const std::string& parent);  // no con Master ni haciendo un ciclo
+    // Dos nombres son el mismo bus (sin mayusculas y con los alias en ingles: "Music" = "Musica").
+    static bool sameBusName(const std::string& a, const std::string& b);
+    // No con Master, ni haciendo un ciclo (por padres o envios), ni dejando un
+    // ducking entre un bus y uno de sus padres (como addDucking).
+    bool setBusParent(const std::string& name, const std::string& parent);
     void setBusVolume(const std::string& name, float linear);  // 0..4
     float busVolume(const std::string& name) const;            // -1 si no existe
     void setBusVolumeDb(const std::string& name, float db);
@@ -229,7 +319,30 @@ public:
     bool busMuted(const std::string& name) const;
     float busGain(const std::string& name) const;  // el que llega ahora (padres, silencio, ducking)
     std::vector<AudioBusInfo> buses() const;       // en orden de creacion (Master primero)
-    void resetBuses();                              // los de serie a 1, sin los del juego, ducking ni instantaneas
+    // Como al empezar: los del mezclador del proyecto (applyMixerSettings) o,
+    // sin el, los de serie a 1, sin los del juego, ducking ni instantaneas.
+    void resetBuses();
+
+    // Solo (como el boton S del mezclador): con algun bus en solo, solo se oye
+    // lo que va por los buses en solo (y sus hijos); los padres lo dejan pasar.
+    void setBusSolo(const std::string& name, bool solo);
+    bool busSoloed(const std::string& name) const;
+    // Efectos del bus (AudioBusEffects); false si no existe.
+    bool setBusEffects(const std::string& name, const AudioBusEffects& effects);
+    AudioBusEffects busEffects(const std::string& name) const;
+    // Envios: uno por destino (otro con el mismo destino lo cambia). false si
+    // un bus no existe, ya tiene 4 o haria un ciclo.
+    bool addBusSend(const std::string& from, const std::string& to, float level = 1.0f, bool pre_fader = false);
+    bool removeBusSend(const std::string& from, const std::string& to);
+    std::vector<AudioBusSend> busSends(const std::string& name) const;
+    // Medidor (AudioBusMeter); todo a 0 si no existe o no hay audio.
+    AudioBusMeter busMeter(const std::string& name) const;
+    std::vector<AudioDuckingInfo> duckings() const;
+
+    // Mezclador del proyecto: deja los buses como dice (resetBuses vuelve aqui)
+    // y aplica su instantanea de partida. mixerSettings() da lo de ahora.
+    void applyMixerSettings(const AudioMixerSettings& settings);
+    AudioMixerSettings mixerSettings() const;
 
     // Ducking (sidechain): mientras suena algo por `trigger` (lo que llega
     // pasa de `threshold`), `target` baja `amount_db` decibelios en
@@ -259,10 +372,14 @@ private:
 bool isAudioFile(const std::filesystem::path& file);
 
 // Aviso de cada AudioSystem::playOneShot (las repeticiones lo graban). Uno
-// solo para todo el programa; vacio = ninguno.
+// solo para todo el programa; vacio = ninguno. La version con bus (vacio =
+// Efectos) reemplaza a la otra: solo hay un oyente.
 using OneShotListener =
     std::function<void(const std::string& clip, const core::Vec3& position, float volume, bool spatial)>;
+using OneShotBusListener = std::function<void(const std::string& clip, const core::Vec3& position, float volume,
+                                              bool spatial, const std::string& bus)>;
 void setOneShotListener(OneShotListener listener);
+void setOneShotBusListener(OneShotBusListener listener);
 
 void registerAudioComponents();
 

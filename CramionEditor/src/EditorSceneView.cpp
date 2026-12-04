@@ -510,6 +510,7 @@ void EditorApp::drawSceneView() {
         drawWorldPartitionGrid();
         waypoint_handle = cinematic_handle || water_handle || spline_handle;
         collider_handle = drawColliderHandles();
+        collider_handle = drawJointHandles() || collider_handle;  // anclaje de la junta (Editar anclaje)
     }
     // Fuego: contorno de la zona y encender con clic (se queda el clic).
     if (drawFireTool()) collider_handle = true;

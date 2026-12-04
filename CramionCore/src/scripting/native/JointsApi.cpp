@@ -11,26 +11,93 @@
 //
 // Evento para los scripts (mensaje, fase Events):
 //   OnJointBreak {joint = "HingeJoint", force, torque, connected}
+//
+// Red (audiofis 2, CVar net.ReplicateJoints): en los objetos de red
+// (NetworkObject) el dueno manda que juntas tiene rotas (variable de red
+// "__joints", un bit por tipo) y los demas las rompen o reparan igual (con su
+// OnJointBreak). El resto de la fisica ya va por la red como siempre (la
+// posicion del dueno; con local_physics, prediccion).
 
 #include "Modules.h"
 
 #include "../ComponentFields.h"
 
+#include "CramionCore/cvar/CVar.h"
+#include "CramionCore/net/NetworkObject.h"
 #include "CramionCore/physics/Joints.h"
 #include "CramionCore/physics/PhysicsSystem.h"
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace cramion::scripting::native {
 namespace {
 
+cvar::CVar<int> g_replicate_joints("net.ReplicateJoints", 1,
+                                   "Juntas de los objetos de red: el dueno manda cuales estan rotas y los demas las rompen "
+                                   "o reparan igual (0 = cada equipo las suyas)",
+                                   cvar::None, 0, 1);
+
+constexpr const char* kJointsVar = "__joints";
+
 struct JointsState {
     physics::PhysicsSystem* physics = nullptr;
     int listener = -1;
     std::vector<physics::JointBreakEvent> breaks;
+    std::unordered_map<std::uint32_t, int> sent;  // red: lo ultimo mandado de cada objeto mio
 };
+
+// Juntas rotas de la entidad (bit = tipo); `any` si tiene alguna.
+int brokenJoints(physics::PhysicsSystem& physics, ecs::Entity e, bool& any) {
+    int mask = 0;
+    any = false;
+    for (int t = 0; t < physics::kJointTypeCount; ++t) {
+        const physics::JointState s = physics.jointState(e, static_cast<physics::JointType>(t));
+        if (!s.exists) continue;
+        any = true;
+        if (s.broken) mask |= 1 << t;
+    }
+    return mask;
+}
+
+void replicateJoints(Runtime& rt, JointsState& state) {
+    if (g_replicate_joints.get() == 0 || !rt.network || !rt.network->connected() || rt.physics == nullptr ||
+        rt.world == nullptr || rt.net_entities.empty()) {
+        return;
+    }
+    const std::uint32_t me = rt.network->localId();
+    for (const auto& [id, handle] : rt.net_entities) {
+        if (!rt.world->registry().valid(handle)) continue;
+        const ecs::Entity e = rt.world->wrap(handle);
+        const net::NetworkObject* n = e.tryGet<net::NetworkObject>();
+        if (n == nullptr || n->net_id == 0) continue;
+        bool any = false;
+        const int mask = brokenJoints(*rt.physics, e, any);
+        if (!any) continue;
+        if (n->owner == me) {
+            // Mio: manda lo que cambio (la primera vez solo si hay algo roto).
+            const auto it = state.sent.find(id);
+            const int last = it != state.sent.end() ? it->second : 0;
+            if (mask != last) rt.network->setVar(n->net_id, kJointsVar, net::NetValue::num(static_cast<double>(mask)));
+            state.sent[id] = mask;
+            continue;
+        }
+        // De otro: como diga su dueno.
+        const net::NetObject* o = rt.network->object(id);
+        if (o == nullptr) continue;
+        const auto var = o->vars.find(kJointsVar);
+        if (var == o->vars.end() || var->second.type != net::NetValue::Type::Number) continue;
+        const int want = static_cast<int>(var->second.number);
+        if (want == mask) continue;
+        for (int t = 0; t < physics::kJointTypeCount; ++t) {
+            const int bit = 1 << t;
+            if ((want & bit) != 0 && (mask & bit) == 0) rt.physics->breakJoint(e, t);  // llega OnJointBreak como en el dueno
+            else if ((want & bit) == 0 && (mask & bit) != 0) rt.physics->repairJoint(e, t);
+        }
+    }
+}
 
 // "Hinge", "HingeJoint"... ; nil = todas (-1).
 int jointTypeArg(const api::Call& c, std::size_t i, bool allow_all) {
@@ -184,9 +251,11 @@ void registerJointsApi(Runtime& rt) {
         state->physics = nullptr;
         state->listener = -1;
         state->breaks.clear();
+        state->sent.clear();
     });
     rt.onFrame(Phase::Events, [&rt, state, attach](float) {
         attach();
+        replicateJoints(rt, *state);
         dispatchJointBreaks(rt, *state);
     });
 }

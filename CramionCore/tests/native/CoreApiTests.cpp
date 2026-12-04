@@ -427,6 +427,54 @@ void testPhysicsAndAudio() {
           "Audio.setSnapshot / transitionToSnapshot");
     t.call("Audio.resetBuses");
     check(near(sound.busVolume("Master"), 1.0) && !sound.hasBus("Pasos"), "Audio.resetBuses");
+    // audiofis 2: efectos, envios, solo, medidores y ducking por API.
+    Value lp = Value::object();
+    lp.set("cutoff", Value(800));
+    check(t.call("Audio.setBusEffect", {Value("Musica"), Value("lowpass"), Value(true), lp}).truthy() &&
+              sound.busEffects("Musica").low_pass && near(sound.busEffects("Musica").low_pass_cutoff, 800.0),
+          "Audio.setBusEffect(\"Musica\", \"lowpass\", true, {cutoff = 800})");
+    Value comp = Value::object();
+    comp.set("threshold", Value(-24));
+    comp.set("ratio", Value(6));
+    check(t.call("Audio.setBusEffect", {Value("Efectos"), Value("compresor"), Value(true), comp}).truthy() &&
+              sound.busEffects("Efectos").compressor && near(sound.busEffects("Efectos").compressor_threshold, -24.0) &&
+              near(sound.busEffects("Efectos").compressor_ratio, 6.0),
+          "Audio.setBusEffect compresor (nombre en espanol)");
+    Value lim = Value::object();
+    lim.set("ceiling", Value(-3));
+    t.call("Audio.setBusEffect", {Value("Master"), Value("limiter"), Value(true), lim});
+    t.call("Audio.setBusEffect", {Value("Musica"), Value("reverb"), Value(true)});
+    const Value effects = t.call("Audio.getBusEffects", {Value("Master")});
+    check(effects["limiter"].truthy() && near(effects["limiter_ceiling"].asNumber(), -3.0) &&
+              sound.busEffects("Musica").reverb && t.call("Audio.getBusEffects", {Value("NoExiste")}).isNil(),
+          "Audio.getBusEffects (limitador; reverberacion con lo de por defecto)");
+    check(throws(t, "Audio.setBusEffect", {Value("Musica"), Value("distorsion")}) &&
+              !t.call("Audio.setBusEffect", {Value("NoExiste"), Value("lowpass")}).truthy(),
+          "un efecto que no existe lanza error; un bus que no existe, false");
+    t.call("Audio.addBus", {Value("Eco")});
+    check(t.call("Audio.addBusSend", {Value("Voces"), Value("Eco"), Value(0.4), Value(true)}).truthy() &&
+              !t.call("Audio.addBusSend", {Value("Eco"), Value("Voces")}).truthy(),
+          "Audio.addBusSend (sin ciclos)");
+    const Value sends = t.call("Audio.getBusSends", {Value("Voces")});
+    check(sends.size() == 1 && sends[0]["target"].asString() == "Eco" && near(sends[0]["level"].asNumber(), 0.4) &&
+              sends[0]["preFader"].truthy(),
+          "Audio.getBusSends {target, level, preFader}");
+    check(t.call("Audio.removeBusSend", {Value("Voces"), Value("Eco")}).truthy() && t.call("Audio.getBusSends", {Value("Voces")}).size() == 0,
+          "Audio.removeBusSend");
+    t.call("Audio.setBusSolo", {Value("Musica"), Value(true)});
+    check(sound.busSoloed("Musica") && t.call("Audio.isBusSoloed", {Value("musica")}).truthy(), "Audio.setBusSolo / isBusSoloed");
+    t.call("Audio.setBusSolo", {Value("Musica"), Value(false)});
+    const Value meter = t.call("Audio.getBusMeter", {Value("Master")});
+    check(meter["peak"].isNumber() && meter["rms"].isNumber() && meter["peakHold"].isNumber() &&
+              near(meter["peakDb"].asNumber(), -80.0) && near(meter["rmsDb"].asNumber(), -80.0),
+          "Audio.getBusMeter {peak, rms, peakHold, peakDb, rmsDb} (en silencio, -80 dB)");
+    t.call("Audio.addDucking", {Value("Voces"), Value("Musica"), Value(-9)});
+    const Value ducks = t.call("Audio.getDucking");
+    check(ducks.size() == 1 && ducks[0]["trigger"].asString() == "Voces" && near(ducks[0]["amountDb"].asNumber(), -9.0),
+          "Audio.getDucking");
+    check(!t.call("Audio.setBusParent", {Value("Voces"), Value("Musica")}).truthy(),
+          "Audio.setBusParent no deja un ducking padre/hijo");
+    t.call("Audio.resetBuses");
     t.scripts.setAudio(nullptr);
 }
 

@@ -53,6 +53,7 @@ void registerVisualScriptRuntime(Runtime& rt);  // Visual Scripts (.crgraph)
 void registerAiApi(Runtime& rt);             // StateMachine, BehaviorTree
 void registerVideoApi(Runtime& rt);          // Entity:video*, Video, eventos OnVideo*
 void registerJointsApi(Runtime& rt);         // Physics.createJoint/breakJoint..., evento OnJointBreak
+void registerAudioMixerApi(Runtime& rt);     // Audio.setBusEffect/addBusSend/getBusMeter... (audiofis 2)
 void registerAnimApi(Runtime& rt);           // capas, montages, curvas, OnAnimationEvent y root motion
 
 // Todos, en orden (ScriptSystem::ScriptSystem).
@@ -80,6 +81,7 @@ inline void registerAll(Runtime& rt) {
     registerAiApi(rt);
     registerVideoApi(rt);
     registerJointsApi(rt);
+    registerAudioMixerApi(rt);
     registerAnimApi(rt);
 }
 
