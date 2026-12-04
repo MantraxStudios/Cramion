@@ -370,3 +370,12 @@ if(WIN32)
 else()
     target_link_libraries(CramionServerCrashTests PRIVATE ${CMAKE_DL_LIBS})
 endif()
+
+# Prueba de "Jugar en red" (consola): mosaico de ventanas, argumentos del
+# servidor y de los jugadores y la linea de ordenes (sin lanzar procesos).
+add_executable(CramionMultiPlayTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/MultiPlayTests.cpp"
+                                     "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorMultiPlay.cpp")
+target_include_directories(CramionMultiPlayTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(WIN32)
+    target_link_libraries(CramionMultiPlayTests PRIVATE shell32)  # CommandLineToArgvW (ida y vuelta)
+endif()
