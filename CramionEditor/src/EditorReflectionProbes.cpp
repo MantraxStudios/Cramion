@@ -49,7 +49,7 @@ json probeJson(const lighting::ReflectionProbeStatus& p) {
 
 void EditorApp::drawReflectionProbeInspector(ecs::Entity entity) {
     if (!renderer_.placedProbesSupported()) {
-        ImGui::TextDisabled("Esta GPU (o el modo compatible) no usa sondas colocadas.");
+        ImGui::TextDisabled("Esta GPU no usa sondas colocadas (sin arrays de cubos).");
         return;
     }
     const gfx::BakedReflectionCube* cube = bakedCubeOf(renderer_, entity.uuid());
@@ -65,6 +65,11 @@ void EditorApp::drawReflectionProbeInspector(ecs::Entity entity) {
         }
     }
     if (!renderer_.placedProbesEnabled()) ImGui::TextDisabled("Apagadas con render.probe.Placed = 0.");
+    // Modo compatible (Vulkan 1.0): se usan (una por frame), pero no se hornean.
+    if (renderer_.device().compatMode()) {
+        ImGui::TextDisabled("Modo compatible: una sonda por frame; se hornean en un PC con Vulkan 1.3.");
+        return;
+    }
 
     const auto bake = [&](std::vector<Uuid> only) {
         if (playing()) {

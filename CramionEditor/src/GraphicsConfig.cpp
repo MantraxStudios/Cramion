@@ -737,9 +737,11 @@ int RendererGraphicsHost::bakeReflectionProbes(ecs::World& world, const std::vec
         return -1;
     }
     // En memoria: en el juego exportado la escena va dentro del paquete y en
-    // Play el editor no guarda nada de lo que hagan los scripts.
+    // Play el editor no guarda nada de lo que hagan los scripts (al salir de
+    // Play vuelven las del .crrefl: takeReflectionProbesBaked).
     const lighting::ReflectionBakeReport report =
         lighting::bakeReflectionProbes(world, renderer_, *scene_, {}, only, /*save=*/false);
+    reflection_probes_baked_ = true;
     if (report.baked == 0 && !report.error.empty()) {
         error = report.error;
         return -1;
