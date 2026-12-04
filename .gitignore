@@ -41,3 +41,6 @@ assets/
 # Descargas del navegador a medias
 *.crdownload
 __pycache__/
+
+# Registros de compilacion y pruebas de los agentes (compila.sh > .logs/...)
+.logs/
