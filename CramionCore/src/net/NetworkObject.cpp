@@ -29,6 +29,14 @@ void NetworkObject::reflect(ecs::PropertyVisitor& v) {
             relevance, ecs::FloatRange{0.0f, 10000.0f, 1.0f, "%.0f m"});
     v.field({"max_speed", "Velocidad máxima", "El servidor rechaza (y corrige) movimientos más rápidos: anti-trampas (0 = no)"},
             max_speed, ecs::FloatRange{0.0f, 1000.0f, 0.5f, "%.1f m/s"});
+    v.field({"priority", "Prioridad",
+             "Con la replicación por deltas (net.Replication 1): peso en el presupuesto de cada jugador; más = se "
+             "manda antes y más a menudo cuando no cabe todo (1 = normal)"},
+            priority, ecs::FloatRange{0.0f, 100.0f, 0.05f, "%.2f"});
+    v.field({"public_rpcs", "RPC públicos",
+             "RPC que cualquier jugador puede pedir en este objeto, separados por comas (los demás, solo su dueño o "
+             "los abiertos con Network.rpcPermission)"},
+            public_rpcs);
 }
 
 void registerNetworkComponents() {

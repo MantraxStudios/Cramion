@@ -1783,6 +1783,12 @@ struct Host final : VisualScriptDebugHost {
                 inst.slots[{n.id, 2}] = ev["time"];
                 inst.slots[{n.id, 3}] = ev["count"];
                 inst.slots[{n.id, 4}] = ev["message"];
+            } else if (n.kind == "event.net_rpc") {
+                // Nombre, Argumentos y De ({name, args, from} de NetworkApi.cpp).
+                const api::Value& ev = args.empty() ? api::Value::nil() : args[0];
+                inst.slots[{n.id, 1}] = ev["name"];
+                inst.slots[{n.id, 2}] = ev["args"];
+                inst.slots[{n.id, 3}] = ev["from"];
             } else if (n.outputs.size() > 1) {
                 inst.slots[{n.id, 1}] = args.empty() ? api::Value{} : args[0];
             }
@@ -1861,6 +1867,19 @@ struct Host final : VisualScriptDebugHost {
             std::string want = !n->inputs.empty() ? lowerText(trimText(n->inputs[0].value)) : std::string();
             if (want.rfind("onvideo", 0) == 0) want = want.substr(7);
             if (!want.empty() && want != "any" && want != "cualquiera" && want != type) continue;
+            event(inst, *n, {value});
+        }
+    }
+
+    // On Net RPC: los RPC de red del objeto (Nombre = el del RPC; vacio = todos).
+    void netRpcEvent(Instance& inst, const api::Value& value) {
+        if (inst.failed) return;
+        const std::shared_ptr<const Loaded> g = inst.graph;
+        const std::string name = value["name"].asString();
+        for (const Node* n : g->eventsOf("event.net_rpc")) {
+            if (inst.failed) return;
+            const std::string want = !n->inputs.empty() ? trimText(n->inputs[0].value) : std::string();
+            if (!want.empty() && want != name) continue;
             event(inst, *n, {value});
         }
     }
@@ -2257,6 +2276,9 @@ void registerVisualScriptRuntime(Runtime& rt) {
         // Otra busqueda: el Custom Event pudo destruir el objeto (y su instancia).
         if (method.rfind("OnVideo", 0) == 0) {
             if (Instance* inst = h->live(target.handle())) h->videoEvent(*inst, method, value);
+        }
+        if (method == "OnNetRpc") {
+            if (Instance* inst = h->live(target.handle())) h->netRpcEvent(*inst, value);
         }
     });
     rt.onDestroying([h](entt::entity e) {

@@ -25,7 +25,10 @@
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/net/NetworkObject.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -39,6 +42,10 @@ namespace {
 using core::Quat;
 using core::Vec3;
 using net::NetValue;
+
+// 3.0 (mas abajo, con los RPC).
+std::vector<std::string> nameList(const std::string& text);
+void dispatchRpc(Runtime& rt, const ecs::Entity& e, const std::string& name, api::Value args, std::uint32_t from);
 
 struct NetState {
     // Network.on("nombre", fn) y los avisos de la sesion (son de los scripts:
@@ -213,6 +220,8 @@ ecs::Entity attachNet(Runtime& rt, ecs::Entity e, std::uint32_t net_id, std::uin
     if (rt.network) {
         rt.network->setRelevance(net_id, n.relevance);
         rt.network->setMaxSpeed(net_id, n.max_speed);
+        rt.network->setPriority(net_id, n.priority);
+        rt.network->setPublicRpcs(net_id, nameList(n.public_rpcs));
     }
     // La copia de otro la mueve la red: su Rigidbody dinamico pasa a
     // cinematico (sigue la posicion recibida y empuja a los demas), salvo
@@ -366,6 +375,16 @@ void handleEvent(Runtime& rt, NetState& s, net::NetEvent& ev) {
             rt.scene_request = rt.findScene(ev.text);
             if (rt.scene_request.empty()) rt.write(2, "Network.loadScene: no existe la escena \"" + ev.text + "\"");
             break;
+        case net::NetEvent::Type::Rpc: {
+            // Un RPC de este objeto (ya validado por el servidor): a sus scripts.
+            const ecs::Entity e = netEntity(rt, ev.net_id);
+            if (e.valid()) {
+                const api::Value args = fromNet(ev.value);
+                dispatchRpc(rt, e, ev.text, args.isArray() ? args : api::Value(api::Value::Array{}), ev.peer);
+            }
+            break;
+        }
+        case net::NetEvent::Type::Warning: rt.write(1, "Network: " + ev.text); break;
     }
 }
 
@@ -503,6 +522,121 @@ api::Value idList(const std::vector<std::uint32_t>& ids) {
     return api::Value(std::move(out));
 }
 
+// --- 3.0: RPC, modos de envio y ajustes ---------------------------------------------
+
+// "Dueño" / "DUEÑO" / "dueno" -> "dueno" (minusculas ASCII y la ñ como n).
+std::string plainWord(const std::string& text) {
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c == 0xC3 && i + 1 < text.size() && (static_cast<unsigned char>(text[i + 1]) == 0xB1 ||
+                                                 static_cast<unsigned char>(text[i + 1]) == 0x91)) {
+            out += 'n';
+            ++i;
+        } else if (c != ' ' && c != '_' && c != '-') {
+            out += static_cast<char>(std::tolower(c));
+        }
+    }
+    return out;
+}
+
+// Destino de un RPC: "Servidor", "Dueno", "Todos", "Otros" (o en ingles) o el
+// id de un jugador (Cliente). nil = Todos.
+bool rpcTargetOf(const api::Value& v, net::RpcTarget& target, std::uint32_t& client) {
+    client = 0;
+    if (v.isNil()) {
+        target = net::RpcTarget::All;
+        return true;
+    }
+    if (v.isNumber()) {
+        const double id = v.asNumber();
+        if (!(id >= 1.0) || id != std::floor(id) || id > 4294967295.0) return false;
+        target = net::RpcTarget::Client;
+        client = static_cast<std::uint32_t>(id);
+        return true;
+    }
+    if (!v.isString()) return false;
+    const std::string w = plainWord(v.asString());
+    if (w == "servidor" || w == "server") target = net::RpcTarget::Server;
+    else if (w == "dueno" || w == "owner") target = net::RpcTarget::Owner;
+    else if (w == "todos" || w == "all") target = net::RpcTarget::All;
+    else if (w == "otros" || w == "others") target = net::RpcTarget::Others;
+    else return false;
+    return true;
+}
+
+// Modo de Network.send: "fiable" (por defecto), "nofiable" o "secuenciado" (o en ingles, o 0/1/2).
+bool sendModeOf(const api::Value& v, net::SendMode& mode) {
+    mode = net::SendMode::Reliable;
+    if (v.isNil()) return true;
+    if (v.isNumber()) {
+        const double m = v.asNumber();
+        if (m != 0.0 && m != 1.0 && m != 2.0) return false;
+        mode = static_cast<net::SendMode>(static_cast<int>(m));
+        return true;
+    }
+    if (!v.isString()) return false;
+    const std::string w = plainWord(v.asString());
+    if (w == "fiable" || w == "reliable") mode = net::SendMode::Reliable;
+    else if (w == "nofiable" || w == "unreliable") mode = net::SendMode::Unreliable;
+    else if (w == "secuenciado" || w == "sequenced") mode = net::SendMode::Sequenced;
+    else return false;
+    return true;
+}
+
+bool rpcPermissionOf(const api::Value& v, net::RpcPermission& permission) {
+    if (!v.isString()) return false;
+    const std::string w = plainWord(v.asString());
+    if (w == "dueno" || w == "owner") permission = net::RpcPermission::Owner;
+    else if (w == "cualquiera" || w == "anyone" || w == "todos" || w == "all") permission = net::RpcPermission::Anyone;
+    else if (w == "servidor" || w == "server") permission = net::RpcPermission::ServerOnly;
+    else return false;
+    return true;
+}
+
+const char* rpcPermissionName(net::RpcPermission permission) {
+    switch (permission) {
+        case net::RpcPermission::Owner: return "dueno";
+        case net::RpcPermission::Anyone: return "cualquiera";
+        case net::RpcPermission::ServerOnly: return "servidor";
+    }
+    return "dueno";
+}
+
+// "Abrir, Usar" -> {"Abrir", "Usar"} (RPC publicos del componente).
+std::vector<std::string> nameList(const std::string& text) {
+    std::vector<std::string> out;
+    std::string cur;
+    const auto flush = [&] {
+        while (!cur.empty() && std::isspace(static_cast<unsigned char>(cur.back()))) cur.pop_back();
+        std::size_t start = 0;
+        while (start < cur.size() && std::isspace(static_cast<unsigned char>(cur[start]))) ++start;
+        if (start < cur.size()) out.push_back(cur.substr(start));
+        cur.clear();
+    };
+    for (const char c : text) {
+        if (c == ',' || c == ';') flush();
+        else cur += c;
+    }
+    flush();
+    return out;
+}
+
+// Un RPC a los scripts del objeto: Visual Scripts (evento On Net RPC) y C++
+// (onRpc("nombre", ...) / onNetRpc) con {name, args, from}.
+void dispatchRpc(Runtime& rt, const ecs::Entity& e, const std::string& name, api::Value args, std::uint32_t from) {
+    if (!e.valid()) return;
+    api::Value value = api::Value::object();
+    value.set("name", name);
+    value.set("args", std::move(args));
+    value.set("from", from);
+    for (const auto& fn : rt.hooks.event) fn(e, "OnNetRpc", value);
+    if (rt.message_listener) {
+        rt.message_listener(e, "OnNetRpc",
+                            rt.native.toJson(value).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    }
+}
+
 }  // namespace
 
 void registerNetworkApi(Runtime& rt) {
@@ -598,20 +732,49 @@ void registerNetworkApi(Runtime& rt) {
             t.set("ping", ns->ping(net::kServerId));
             t.set("packetLoss", ns->packetLoss(net::kServerId));
         }
+        // 3.0: protocolo, replicacion por deltas y RPC.
+        if (ns != nullptr) {
+            const net::NetStats& st = ns->stats();
+            t.set("protocol", ns->protocol());
+            t.set("snapshots", static_cast<double>(st.snapshots_sent));
+            t.set("snapshotBytes", static_cast<double>(st.snapshot_bytes));
+            t.set("snapshotsReceived", static_cast<double>(st.snapshots_received));
+            t.set("entriesFull", static_cast<double>(st.entries_full));
+            t.set("entriesDelta", static_cast<double>(st.entries_delta));
+            t.set("entriesUnchanged", static_cast<double>(st.entries_unchanged));
+            t.set("entriesDeferred", static_cast<double>(st.entries_deferred));
+            t.set("entriesOutOfInterest", static_cast<double>(st.entries_out_of_interest));
+            t.set("rpcSent", static_cast<double>(st.rpc_sent));
+            t.set("rpcReceived", static_cast<double>(st.rpc_received));
+            t.set("rpcRejected", static_cast<double>(st.rpc_rejected));
+            t.set("rpcRateLimited", static_cast<double>(st.rpc_rate_limited));
+            t.set("staleDropped", static_cast<double>(st.stale_dropped));
+        }
         return t;
-    }, {"", "{sent, received, objects, sendRate, receiveRate, bytesSent, bytesReceived, ping, packetLoss}", "objeto"});
+    }, {"", "{sent, received, objects, sendRate, receiveRate, bytesSent, bytesReceived, ping, packetLoss, protocol, "
+            "snapshots, snapshotBytes, entriesDelta, entriesDeferred, rpcSent, rpcRejected...}", "objeto"});
 
     // --- Mensajes: Network.send("chat", datos[, destino]) y Network.on("chat", fn(datos, de)) ---
     n.function("Network.send", [&rt](api::Call& c) {
         const std::string name = c.string(0);
+        net::SendMode mode = net::SendMode::Reliable;
+        if (!sendModeOf(c.arg(3), mode)) {
+            rt.write(2, "Network.send: modo no valido (\"fiable\", \"nofiable\" o \"secuenciado\")");
+            return api::Value(false);
+        }
         if (!rt.network || !rt.network->connected()) return api::Value(false);
         std::uint32_t to = net::kEveryone;
         const api::Value& target = c.arg(2);
         if (target.isNumber()) to = static_cast<std::uint32_t>(target.asNumber());
         else if (target.isString() && target.asString() == "server") to = net::kServerId;
-        rt.network->send(name, toNet(rt, c.arg(1)), to);
+        // 3.0: con modo (no fiable / secuenciado); sin el, lo de siempre.
+        if (mode == net::SendMode::Reliable) rt.network->send(name, toNet(rt, c.arg(1)), to);
+        else rt.network->send(name, toNet(rt, c.arg(1)), to, mode);
         return api::Value(true);
-    }, {"\"chat\", datos, destino", "mensaje (destino: nil = todos, \"server\" o un id)", "bool"});
+    }, {"\"chat\", datos, destino, modo",
+        "mensaje (destino: nil = todos, \"server\" o un id; modo: \"fiable\" (por defecto), \"nofiable\" o "
+        "\"secuenciado\": no fiable y solo el mas nuevo de cada nombre)",
+        "bool"});
     // ENVIO-RAPIDO: como Network.send por el canal no fiable (estados que se repiten; < ~1200 bytes)
     n.function("Network.sendFast", [&rt](api::Call& c) {
         const std::string name = c.string(0);
@@ -798,6 +961,99 @@ void registerNetworkApi(Runtime& rt) {
         const auto it = o->vars.find(key);
         return it != o->vars.end() ? fromNet(it->second) : api::Value{};
     }, {"\"vida\"", "red: lee una variable sincronizada", "valor"});
+
+    // --- 3.0: ajustes de la red, RPC ---
+    // Antes de host/connect; lo que no se pone se queda como estaba (las CVars net.*).
+    n.function("Network.configure", [&rt](api::Call& c) {
+        const api::Value& o = c.object(0);
+        net::NetworkSession& ns = session(rt);
+        net::NetSettings st = ns.settings();
+        const auto number = [&o](const char* key, double current) { return o[key].isNil() ? current : o[key].asNumber(current); };
+        if (!o["replication"].isNil()) st.delta = o["replication"].truthy();
+        st.position_precision = number("positionPrecision", st.position_precision);
+        st.rotation_bits = static_cast<int>(number("rotationBits", st.rotation_bits));
+        st.snapshot_rate = static_cast<float>(number("snapshotRate", st.snapshot_rate));
+        st.bandwidth = static_cast<float>(number("bandwidth", st.bandwidth));
+        st.interest_radius = static_cast<float>(number("interestRadius", st.interest_radius));
+        st.priority_distance = static_cast<float>(number("priorityDistance", st.priority_distance));
+        st.rpc_rate = static_cast<float>(number("rpcRate", st.rpc_rate));
+        st.rpc_max_bytes = static_cast<std::uint32_t>(std::clamp(number("rpcMaxBytes", st.rpc_max_bytes), 64.0, 16777216.0));
+        ns.configure(st);
+        if (ns.role() != net::NetRole::None) rt.write(1, "Network.configure: vale para la siguiente partida (esta ya esta abierta)");
+        return api::Value{};
+    }, {"{ replication = true, positionPrecision = 0.001, bandwidth = 64000 }",
+        "ajustes de la red antes de host/connect: replicacion por deltas (cliente y servidor igual), precision, "
+        "rotationBits, snapshotRate, bandwidth (bytes/s por jugador), interestRadius, priorityDistance, rpcRate, rpcMaxBytes"});
+    n.function("Network.settings", [&rt](api::Call&) {
+        const net::NetSettings st = rt.network ? rt.network->settings() : net::NetSettings::fromCVars();
+        api::Value t = api::Value::object();
+        t.set("replication", st.delta);
+        t.set("protocol", st.protocol());
+        t.set("positionPrecision", st.position_precision);
+        t.set("rotationBits", st.rotation_bits);
+        t.set("snapshotRate", st.snapshot_rate);
+        t.set("bandwidth", st.bandwidth);
+        t.set("interestRadius", st.interest_radius);
+        t.set("priorityDistance", st.priority_distance);
+        t.set("rpcRate", st.rpc_rate);
+        t.set("rpcMaxBytes", static_cast<double>(st.rpc_max_bytes));
+        return t;
+    }, {"", "los ajustes de la red (los de la partida abierta o los que usara la siguiente)", "objeto"});
+    n.function("Network.protocol", [&rt](api::Call&) {
+        return api::Value(rt.network ? rt.network->protocol() : net::NetSettings::fromCVars().protocol());
+    }, {"", "version del protocolo de red: 2 la de siempre, 3 replicacion por deltas", "numero"});
+    // Servidor: quien puede pedir un RPC (por defecto solo el dueno del objeto).
+    n.function("Network.rpcPermission", [&rt](api::Call& c) {
+        const std::string name = c.string(0);
+        net::NetworkSession& ns = session(rt);
+        if (c.has(1)) {
+            net::RpcPermission permission = net::RpcPermission::Owner;
+            if (!rpcPermissionOf(c.arg(1), permission)) {
+                rt.write(2, "Network.rpcPermission: permiso no valido (\"dueno\", \"cualquiera\" o \"servidor\")");
+                return api::Value{};
+            }
+            ns.setRpcPermission(name, permission);
+        }
+        return api::Value(rpcPermissionName(ns.rpcPermission(name)));
+    }, {"\"Abrir\", \"cualquiera\"",
+        "servidor: quien puede pedir ese RPC: \"dueno\" del objeto (por defecto), \"cualquiera\" o solo el \"servidor\"; "
+        "sin el segundo, lo dice",
+        "texto"});
+    // entity:rpc("Golpe", "Todos", true, dano, punto): en los scripts de este
+    // objeto de los jugadores a los que va (Visual Scripts: On Net RPC; C++:
+    // onRpc("Golpe", ...)). Pasa por el servidor, que valida quien lo pide.
+    n.method("Entity", "rpc", [&rt](api::Call& c) {
+        const ecs::Entity self = rt.selfEntity(c);
+        const net::NetworkObject* no = netObject(self);
+        const std::string name = c.string(0);
+        net::RpcTarget target = net::RpcTarget::All;
+        std::uint32_t client = 0;
+        if (name.empty() || !rpcTargetOf(c.arg(1), target, client)) {
+            rt.write(2, "Entity:rpc(\"" + name + "\"): " +
+                            (name.empty() ? std::string("falta el nombre")
+                                          : std::string("destino no valido (\"Servidor\", \"Dueno\", \"Todos\", \"Otros\" o el id de un jugador)")));
+            return api::Value(false);
+        }
+        const bool reliable = c.arg(2).isNil() || c.arg(2).truthy();
+        api::Value::Array list;
+        for (std::size_t i = 3; i < c.count(); ++i) list.push_back(c.arg(i));
+        // Sin partida: un juego de un jugador, se ejecuta aqui (salvo Otros).
+        if (!rt.network || !rt.network->connected()) {
+            if (target != net::RpcTarget::Others) dispatchRpc(rt, self, name, api::Value(std::move(list)), 0);
+            return api::Value(true);
+        }
+        if (no == nullptr || no->net_id == 0) {
+            rt.write(2, "Entity:rpc(\"" + name + "\"): no es un objeto de red (crealo con Network.spawn)");
+            return api::Value(false);
+        }
+        std::string error;
+        const bool ok = rt.network->rpc(no->net_id, name, target, client, toNet(rt, api::Value(std::move(list))), reliable, &error);
+        if (!ok) rt.write(2, "Entity:rpc(\"" + name + "\"): " + error);
+        return api::Value(ok);
+    }, {"nombre, destino, fiable, ...",
+        "red: RPC de este objeto (destino: \"Servidor\", \"Dueno\", \"Todos\", \"Otros\" o el id de un jugador; fiable: "
+        "true por defecto); llega a sus scripts (On Net RPC / onRpc) en los que toca",
+        "bool"});
 }
 
 }  // namespace cramion::scripting::native

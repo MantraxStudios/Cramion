@@ -1192,6 +1192,12 @@ public:
         if (name == "OnNetVar") onNetVar(value["key"].asString(), value["value"]);
         if (name == "OnAnimationEvent") onAnimationEvent(value["name"].asString(), value["clip"].asString(), value["params"]);
         if (name == "OnAnimatorMove") onAnimatorMove(value["deltaPosition"].asVec3(), value["deltaRotation"].asFloat());
+        if (name == "OnNetRpc") {
+            const std::string rpc = value["name"].asString();
+            onNetRpc(rpc, value["args"], static_cast<std::uint32_t>(value["from"].asNumber()));
+            const auto handler = handlers_.find("OnNetRpc:" + rpc);
+            if (handler != handlers_.end()) handler->second(value);
+        }
         const auto it = handlers_.find(name);
         if (it != handlers_.end()) it->second(value);
     }
@@ -1205,6 +1211,9 @@ public:
     /// Root motion del Animator en modo Script: lo que la animacion avanzo (mundo) y giro en Y (grados)
     /// este frame. Aplicalo tu (move, Transform...), como OnAnimatorMove de Unity.
     virtual void onAnimatorMove(const Vec3& /*delta_position*/, float /*delta_yaw_degrees*/) {}
+    /// Objeto de red: llego un RPC (entity().rpc(nombre, destino, fiable, ...) de este u otro jugador,
+    /// ya validado por el servidor). `args`: la lista de argumentos; `from`: quien lo pidio (1 = servidor).
+    virtual void onNetRpc(const std::string& /*name*/, const Value& /*args*/, std::uint32_t /*from*/) {}
     /// Recarga en caliente (guardaste el .cpp en Play): lo que devuelvas aqui llega a onAfterReload
     /// de la instancia nueva. Las Property<T> se conservan solas; guarda aqui el resto (variables privadas).
     /// Las corrutinas vivas (co_await) NO se conservan: su trama y su codigo son de la DLL anterior.
@@ -1220,6 +1229,14 @@ public:
     /// on("OnJugar", [this](const Value&) { Scene::load("Nivel1"); });
     /// on("OnVolumen", [this](const Value& v) { Prefs::setFloat("volumen", v); });
     void on(const std::string& name, std::function<void(const Value&)> fn) { handlers_[name] = std::move(fn); }
+    /// Que hacer con un RPC de red de este objeto (en el constructor o en awake):
+    /// onRpc("Golpe", [this](const Value& args, std::uint32_t from) { vida -= args[0].asFloat(); });
+    /// Se pide con entity().rpc("Golpe", "Todos", true, 10).
+    void onRpc(const std::string& name, std::function<void(const Value& args, std::uint32_t from)> fn) {
+        handlers_["OnNetRpc:" + name] = [fn = std::move(fn)](const Value& v) {
+            fn(v["args"], static_cast<std::uint32_t>(v["from"].asNumber()));
+        };
+    }
 
     // --- Corrutinas y temporizadores (cramion/Coroutine.h; como Unity) ---
     // Se paran solos en onDisable (desactivar el script o su objeto) y en onDestroy.

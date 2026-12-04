@@ -529,6 +529,13 @@ template <typename... Mas>
 Value rootMotionDelta(Mas&&... mas) const {
     return call("rootMotionDelta", Values{Value(std::forward<Mas>(mas))...});
 }
+/// entity().rpc(nombre, destino, fiable, ...)
+/// red: RPC de este objeto (destino: "Servidor", "Dueno", "Todos", "Otros" o el id de un jugador; fiable: true por defecto); llega a sus scripts (On Net RPC / onRpc) en los que toca
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename... Mas>
+Value rpc(const T0& nombre = {}, const T1& destino = {}, const T2& fiable = {}, Mas&&... mas) const {
+    return call("rpc", Values{Value(nombre), Value(destino), Value(fiable), Value(std::forward<Mas>(mas))...});
+}
 /// entity.rpm: rpm del motor del Vehicle (numero)
 Value rpm() const { return get("rpm"); }
 /// entity.scrollContentHeight: Scroll View: alto del contenido (numero)
