@@ -25,6 +25,8 @@
 #include <cstdio>
 #include <iostream>
 #include <mutex>
+#include <utility>
+#include <vector>
 
 namespace cramion::memory {
 
@@ -55,7 +57,40 @@ std::uint64_t nowMs() {
 
 double toMb(std::uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); }
 
+std::mutex g_clients_mutex;
+std::vector<std::pair<int, RamClient>> g_clients;
+int g_next_client = 1;
+
+std::vector<RamClient> clients() {
+    const std::lock_guard<std::mutex> lock(g_clients_mutex);
+    std::vector<RamClient> out;
+    out.reserve(g_clients.size());
+    for (const auto& [id, client] : g_clients) out.push_back(client);
+    return out;
+}
+
+// Lo que sueltan los clientes con `level` (nullopt: el presupuesto).
+std::uint64_t releaseClients(const std::vector<RamClient>& list, std::optional<assets::TrimLevel> level) {
+    std::uint64_t freed = 0;
+    for (const RamClient& client : list) {
+        if (client.release) freed += client.release(level);
+    }
+    return freed;
+}
+
 }  // namespace
+
+int addRamClient(RamClient client) {
+    const std::lock_guard<std::mutex> lock(g_clients_mutex);
+    const int id = g_next_client++;
+    g_clients.emplace_back(id, std::move(client));
+    return id;
+}
+
+void removeRamClient(int id) {
+    const std::lock_guard<std::mutex> lock(g_clients_mutex);
+    std::erase_if(g_clients, [id](const auto& entry) { return entry.first == id; });
+}
 
 void notifyTrimMemory(int level) {
     int current = g_pending.load();
@@ -128,10 +163,15 @@ std::uint64_t configuredAssetRamBudget() {
 std::uint64_t tickAssetRam(assets::AssetManager& manager, bool force) {
     static std::uint64_t last_check = 0;
     std::uint64_t freed = 0;
+    const std::vector<RamClient> list = clients();
     // Avisos del sistema: en cuanto llegan.
     if (const int pending = takePendingTrim(); pending > 0) {
         const std::optional<assets::TrimLevel> level = trimLevelFor(pending);
         if (level && g_trim_on_pressure.get()) {
+            // Primero los clientes (RenderSync suelta los modelos sin
+            // instancias: asi el AssetManager los puede soltar ahora).
+            const std::uint64_t others = releaseClients(list, level);
+            freed += others;
             const std::uint64_t released = manager.trim(*level);
             freed += released;
 #if defined(__ANDROID__) && defined(M_PURGE)
@@ -139,7 +179,9 @@ std::uint64_t tickAssetRam(assets::AssetManager& manager, bool force) {
             if (*level != assets::TrimLevel::Moderate) mallopt(M_PURGE, 0);
 #endif
             std::cout << "[Memoria] Aviso del sistema (nivel " << pending << "): soltados " << (released >> 20)
-                      << " MB de modelos sin usar; RAM del proceso " << (processResidentBytes() >> 20) << " MB\n";
+                      << " MB de modelos sin usar";
+            if (others > 0) std::cout << " y " << (others >> 20) << " MB de lo demas (audio, cache de pipelines)";
+            std::cout << "; RAM del proceso " << (processResidentBytes() >> 20) << " MB\n";
         }
         force = true;
     }
@@ -149,15 +191,36 @@ std::uint64_t tickAssetRam(assets::AssetManager& manager, bool force) {
     if (force || now - last_check >= 1000) {
         last_check = now;
         manager.setRamBudget(configuredAssetRamBudget());
-        freed += manager.enforceRamBudget();
-        const assets::AssetRamStats stats = manager.ramStats();
+        // Lo de los clientes: en la cifra y, la escena, en el presupuesto.
+        std::uint64_t scene_bytes = 0;
+        std::uint64_t other_bytes = 0;
+        for (const RamClient& client : list) {
+            if (!client.bytes) continue;
+            (client.in_budget ? scene_bytes : other_bytes) += client.bytes();
+        }
+        if (manager.ramBudget() > 0 && !list.empty()) {
+            const assets::AssetRamStats before = manager.ramStats();
+            if (before.bytes + scene_bytes > manager.ramBudget()) {
+                // Pasa del presupuesto: que los clientes suelten lo barato
+                // (RenderSync, los modelos sin instancias) y despues el LRU.
+                freed += releaseClients(list, std::nullopt);
+            }
+        }
+        freed += list.empty() ? manager.enforceRamBudget() : manager.enforceRamBudget(2000, scene_bytes);
+        assets::AssetRamStats stats = manager.ramStats();
+        stats.scene_bytes = scene_bytes;
+        stats.other_bytes = other_bytes;
         {
             const std::lock_guard<std::mutex> lock(g_stats_mutex);
             g_last = stats;
         }
         g_last_rss = processResidentBytes();
     }
-    prof::counter("RAM modelos (MB)", toMb(lastAssetRamStats().bytes));
+    // Los modelos: los del AssetManager y las mallas de la escena (la misma cifra).
+    {
+        const assets::AssetRamStats last = lastAssetRamStats();
+        prof::counter("RAM modelos (MB)", toMb(last.bytes + last.scene_bytes));
+    }
     prof::counter("RAM proceso (MB)", toMb(g_last_rss.load()));
     return freed;
 }

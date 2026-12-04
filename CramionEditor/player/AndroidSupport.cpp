@@ -5,6 +5,7 @@
 
 #include "LoadingScreen.h"
 
+#include <CramionCore/cvar/CVar.h>
 #include <CramionCore/platform/MemoryPressure.h>
 
 #include <android/asset_manager.h>
@@ -192,8 +193,106 @@ void closeAssetRange(AssetRange& range) {
     range.fd = -1;
 }
 
-// NativeActivity no recibe onTrimMemory (es de Java): se lee el ultimo nivel
-// que el sistema le mando al proceso con
+namespace {
+
+// El dex de android/org/cramion/MemoryCallbacks.java (kMemoryCallbacksDex).
+#include "AndroidMemoryDex.inc"
+
+cvar::CVar<bool> g_trim_callbacks("memory.TrimCallbacks", true,
+                                  "Android: recibir onTrimMemory/onLowMemory al momento (clase Java cargada en "
+                                  "memoria); apagada, se leen cada 2 s como antes",
+                                  cvar::Saved);
+std::atomic<bool> g_callbacks_installed{false};
+
+void JNICALL nativeTrimMemory(JNIEnv*, jclass, jint level) {
+    if (level > 0) memory::notifyTrimMemory(static_cast<int>(level));
+}
+
+void JNICALL nativeLowMemory(JNIEnv*, jclass) { memory::notifyLowMemory(); }
+
+}  // namespace
+
+bool memoryCallbacksInstalled() { return g_callbacks_installed.load(); }
+
+bool installMemoryCallbacks(void* java_vm, void* activity) {
+    static bool tried = false;
+    if (g_callbacks_installed.load()) return true;
+    if (tried || java_vm == nullptr || activity == nullptr || !g_trim_callbacks.get()) return false;
+    tried = true;
+    JavaVM* vm = static_cast<JavaVM*>(java_vm);
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || env == nullptr) return false;
+    }
+    // Referencias locales de este marco: se sueltan todas al salir.
+    if (env->PushLocalFrame(32) != 0) {
+        env->ExceptionClear();
+        return false;
+    }
+    const auto fail = [&](const char* step) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->PopLocalFrame(nullptr);
+        std::cerr << "[Memoria] Sin avisos de memoria al momento (" << step << "): se leen cada 2 s\n";
+        return false;
+    };
+    const auto check = [&](const void* value) { return value != nullptr && !env->ExceptionCheck(); };
+    jobject act = static_cast<jobject>(activity);
+    jclass activity_class = env->GetObjectClass(act);
+    if (!check(activity_class)) return fail("actividad");
+    jmethodID get_loader = env->GetMethodID(activity_class, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    jmethodID get_app = env->GetMethodID(activity_class, "getApplicationContext", "()Landroid/content/Context;");
+    if (!check(get_loader) || !check(get_app)) return fail("metodos de la actividad");
+    jobject parent = env->CallObjectMethod(act, get_loader);
+    jobject app = env->CallObjectMethod(act, get_app);
+    if (!check(parent) || !check(app)) return fail("contexto");
+    jclass loader_class = env->FindClass("dalvik/system/InMemoryDexClassLoader");
+    if (!check(loader_class)) return fail("InMemoryDexClassLoader");
+    jmethodID loader_ctor =
+        env->GetMethodID(loader_class, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V");
+    if (!check(loader_ctor)) return fail("InMemoryDexClassLoader");
+    // El dex vive en libmain.so (estatico): el ByteBuffer directo apunta a el sin copiarlo.
+    jobject buffer = env->NewDirectByteBuffer(const_cast<unsigned char*>(kMemoryCallbacksDex),
+                                              static_cast<jlong>(sizeof(kMemoryCallbacksDex)));
+    if (!check(buffer)) return fail("dex");
+    jobject loader = env->NewObject(loader_class, loader_ctor, buffer, parent);
+    if (!check(loader)) return fail("cargar el dex");
+    jclass class_loader = env->FindClass("java/lang/ClassLoader");
+    if (!check(class_loader)) return fail("ClassLoader");
+    jmethodID load_class = env->GetMethodID(class_loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+    if (!check(load_class)) return fail("loadClass");
+    jstring name = env->NewStringUTF("org.cramion.MemoryCallbacks");
+    jclass callbacks_class = static_cast<jclass>(env->CallObjectMethod(loader, load_class, name));
+    if (!check(callbacks_class)) return fail("org.cramion.MemoryCallbacks");
+    const JNINativeMethod methods[] = {
+        {"nativeTrimMemory", "(I)V", reinterpret_cast<void*>(&nativeTrimMemory)},
+        {"nativeLowMemory", "()V", reinterpret_cast<void*>(&nativeLowMemory)},
+    };
+    if (env->RegisterNatives(callbacks_class, methods, 2) != JNI_OK || env->ExceptionCheck()) {
+        return fail("RegisterNatives");
+    }
+    jmethodID callbacks_ctor = env->GetMethodID(callbacks_class, "<init>", "()V");
+    if (!check(callbacks_ctor)) return fail("constructor");
+    jobject callbacks = env->NewObject(callbacks_class, callbacks_ctor);
+    if (!check(callbacks)) return fail("objeto");
+    jclass app_class = env->GetObjectClass(app);
+    jmethodID register_callbacks =
+        env->GetMethodID(app_class, "registerComponentCallbacks", "(Landroid/content/ComponentCallbacks;)V");
+    if (!check(register_callbacks)) return fail("registerComponentCallbacks");
+    env->CallVoidMethod(app, register_callbacks, callbacks);
+    if (env->ExceptionCheck()) return fail("registerComponentCallbacks");
+    // Vivos mientras viva el proceso (la aplicacion guarda el objeto; el
+    // cargador y la clase, por si acaso).
+    env->NewGlobalRef(callbacks);
+    env->NewGlobalRef(loader);
+    env->PopLocalFrame(nullptr);
+    g_callbacks_installed = true;
+    std::cout << "[Memoria] Avisos de memoria del sistema al momento (onTrimMemory/onLowMemory)\n";
+    return true;
+}
+
+// NativeActivity no recibe onTrimMemory (es de Java): sin
+// installMemoryCallbacks se lee el ultimo nivel que el sistema le mando al
+// proceso con
 // ActivityManager.getMyMemoryState(RunningAppProcessInfo).lastTrimLevel
 // (API 16+). Cada 2 s como mucho; si sube (o cambia a otro aviso), se avisa a
 // MemoryPressure. onLowMemory llega por la glue (APP_CMD_LOW_MEMORY).
@@ -207,6 +306,7 @@ int pollMemoryPressure(void* java_vm) {
     static jfieldID trim_field = nullptr;
     static bool broken = false;
     const auto now = std::chrono::steady_clock::now();
+    if (g_callbacks_installed.load()) return 0;  // llegan solos (installMemoryCallbacks)
     if (java_vm == nullptr || broken || now - last_poll < std::chrono::seconds(2)) return 0;
     last_poll = now;
     JavaVM* vm = static_cast<JavaVM*>(java_vm);

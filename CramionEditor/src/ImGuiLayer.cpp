@@ -9,6 +9,7 @@
 #include "Theme.h"
 
 #include <CramionFX/asset/Dds.h>
+#include <CramionFX/asset/MobileTextures.h>
 #include <CramionFX/asset/ImageFile.h>
 #include <CramionFX/asset/TextureCompression.h>
 
@@ -730,6 +731,16 @@ ImTextureID ImGuiLayer::loadTexture(const std::filesystem::path& file, const std
         // descomprimir despues): RGBA8 como antes.
         const bool bc_supported = renderer_ != nullptr && renderer_->device().textureCompressionBcSupported();
         thumb.decoding = std::async(std::launch::async, [file, pixels, max_size, bc_supported]() {
+            // Movil: la version ASTC/ETC2 del paquete (solo si la GPU la lee).
+            if (max_size >= 2048) {
+                asset::TextureData mobile;
+                if (asset::loadMobileImage(file, max_size, mobile)) {
+                    pixels->width = mobile.width;
+                    pixels->height = mobile.height;
+                    pixels->compressed = std::move(mobile);
+                    return true;
+                }
+            }
             // Las imagenes de la interfaz (image/uiImage, hasta 2048): BC7 de
             // la cache de texturas si no pierden nitidez (loadUiTexture).
             if (bc_supported && max_size >= 2048) {
@@ -773,6 +784,7 @@ void ImGuiLayer::updateThumbnails() {
         }
         const bool ok = thumb.decoding.get();
         if (ok && thumb.pixels != nullptr && !thumb.pixels->compressed.pixels.empty() &&
+            !asset::isMobileTextureFormat(thumb.pixels->compressed.format) &&
             !renderer_->device().textureCompressionBcSupported()) {
             // La GPU no lee BC: se descomprime (solo el nivel 0).
             thumb.pixels->rgba = asset::decodeBlockCompressed(thumb.pixels->compressed);

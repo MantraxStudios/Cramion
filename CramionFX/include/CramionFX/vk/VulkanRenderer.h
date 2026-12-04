@@ -666,6 +666,11 @@ public:
     const SpriteDrawList& sprites() const { return sprites_; }
     // Las imagenes de los sprites cambiaron en disco: volver a leerlas.
     void reloadSpriteTextures() { sprite_pass_.reloadTextures(); }
+    // Memoria baja (CramionCore MemoryPressure.h): las texturas de los sprites
+    // que no se dibujan y, en un aviso critico, la cache de pipelines (a
+    // disco y vacia; VulkanDevice::trimPipelineCache).
+    void trimSpriteTextures() { sprite_pass_.trimTextures(); }
+    std::uint64_t trimPipelineCache() { return device_.trimPipelineCache(); }
 
     // Contorno de seleccion (naranja, como Unity) alrededor de estos actores
     // (indices en scene.actors()): mas intenso donde se ven, tenue donde algo

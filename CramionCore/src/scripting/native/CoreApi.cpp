@@ -5,6 +5,7 @@
 
 #include "CramionCore/audio/Audio.h"
 #include "CramionCore/cvar/CVar.h"
+#include "CramionCore/platform/CrashUpload.h"
 #include "CramionCore/profiling/Profiler.h"
 
 #include <algorithm>
@@ -263,6 +264,18 @@ void registerGameAndProfiler(Runtime& rt) {
                        {"", "true en el Play del editor (lo pone CramionEditor)", "bool"});
     rt.native.function("Game.isEditor", [editor](api::Call&) { return api::Value(*editor); },
                        {"", "true en el Play del editor; false en el juego exportado y el servidor", "bool"});
+    // Informes de cierre (CrashUpload.h): el permiso del jugador para
+    // enviarlos, para las opciones del juego. Sin direccion de envio en la
+    // configuracion de compilacion no se envia nada aunque diga que si.
+    rt.native.function("Game.crashReportsEnabled", [](api::Call&) { return api::Value(crash::playerCrashReportsEnabled()); },
+                       {"", "true si el juego tiene direccion para enviar los informes de cierre", "bool"});
+    rt.native.function("Game.crashReportConsent", [](api::Call&) {
+        return api::Value(static_cast<double>(static_cast<int>(crash::playerConsent())));
+    }, {"", "Permiso del jugador para enviar informes de cierre: 0 preguntar, 1 siempre, 2 nunca", "numero"});
+    rt.native.function("Game.setCrashReportConsent", [](api::Call& c) {
+        const auto value = static_cast<int>(std::clamp<long long>(c.integer(0, 0), 0, 2));
+        return api::Value(crash::setPlayerConsent(static_cast<crash::Consent>(value)));
+    }, {"permiso", "Guarda el permiso del jugador (0 preguntar, 1 siempre, 2 nunca); false si no se pudo", "bool"});
 
     // Insights desde los scripts: zonas propias, capturas y lo que cuesta cada cosa.
     rt.native.function("Profiler.begin", [](api::Call& c) {

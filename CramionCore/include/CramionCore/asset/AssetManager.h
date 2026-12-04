@@ -70,6 +70,12 @@ struct AssetRamStats {
     std::uint64_t evicted = 0;            // soltados desde el arranque
     std::uint64_t evicted_bytes = 0;
     std::uint64_t trims = 0;              // avisos de memoria baja atendidos (trim)
+    // Lo de fuera del AssetManager que cuenta en la misma cifra (MemoryPressure:
+    // las mallas que RenderSync movio a la escena, el audio decodificado...).
+    // `bytes` no lo incluye: total() si.
+    std::uint64_t scene_bytes = 0;
+    std::uint64_t other_bytes = 0;
+    std::uint64_t total() const { return bytes + scene_bytes + other_bytes; }
 };
 
 // Aviso de memoria baja del sistema (Android onTrimMemory/onLowMemory).
@@ -163,6 +169,9 @@ public:
     // usado en los ultimos `min_idle_ms` no se toca (lo recien leido que aun
     // no ha recogido nadie). Devuelve los bytes soltados.
     std::uint64_t enforceRamBudget(std::uint64_t min_idle_ms = 2000);
+    // Igual, contando `outside_bytes` (lo que ocupa lo demas: la escena) en
+    // el presupuesto: solo queda para los modelos lo que sobra.
+    std::uint64_t enforceRamBudget(std::uint64_t min_idle_ms, std::uint64_t outside_bytes);
     // Memoria baja (Android): Moderate suelta lo que no se usa desde hace
     // `idle_ms`; Low y Critical, todo lo que se puede. Devuelve los bytes
     // soltados.
@@ -170,6 +179,8 @@ public:
     AssetRamStats ramStats() const;
     // Lo que ocupa un modelo en RAM (aprox.).
     static std::uint64_t modelBytes(const ModelAsset& model);
+    // Lo mismo de una pieza (p. ej. las de la escena, RenderSync::sceneModelBytes).
+    static std::uint64_t modelDataBytes(const asset::ModelData& data);
 
     // --- UV de lightmap de la escena abierta (.crbake v4 o "Generar UV de
     // lightmap") --- Lo que se lea desde ahora sale con sus UV2; lo ya cargado

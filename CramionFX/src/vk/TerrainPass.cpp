@@ -3,6 +3,7 @@
 #include "CramionFX/vk/GBuffer.h"
 
 #include "CramionFX/asset/ImageFile.h"
+#include "CramionFX/asset/MobileTextures.h"
 #include "CramionFX/asset/TextureCompression.h"
 #include "CramionFX/core/Frustum.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -1279,15 +1280,16 @@ std::unordered_set<std::uint64_t> g_layer_bc7_running;
 std::shared_ptr<GpuTicket> TerrainPass::createArrayTexture(const VulkanDevice& device, ArrayTexture& texture,
                                                            const std::vector<std::vector<std::uint8_t>>& layers,
                                                            std::shared_ptr<const void> owner,
-                                                           const std::vector<std::vector<std::vector<std::uint8_t>>>* bc7) {
+                                                           const std::vector<std::vector<std::vector<std::uint8_t>>>* bc7,
+                                                           vk::Format compressed_format) {
     const auto count = static_cast<std::uint32_t>(layers.size());
     const std::uint32_t mips = static_cast<std::uint32_t>(std::bit_width(kLayerSize));
     texture = ArrayTexture{};
     if (bc7 != nullptr) {
-        // Ya comprimidas, con sus mips: solo una copia.
+        // Ya comprimidas, con sus mips: solo una copia (BC7, o ETC2 en el movil).
         vk::ImageCreateInfo info{};
         info.imageType = vk::ImageType::e2D;
-        info.format = vk::Format::eBc7UnormBlock;
+        info.format = compressed_format;
         info.extent = vk::Extent3D{kLayerSize, kLayerSize, 1};
         info.mipLevels = mips;
         info.arrayLayers = count;
@@ -1342,7 +1344,7 @@ std::shared_ptr<GpuTicket> TerrainPass::createArrayTexture(const VulkanDevice& d
         vk::ImageViewCreateInfo view{};
         view.image = image;
         view.viewType = vk::ImageViewType::e2DArray;
-        view.format = vk::Format::eBc7UnormBlock;
+        view.format = compressed_format;
         view.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, mips, 0, count};
         texture.view = vk::raii::ImageView(device.handle(), view);
         return ticket;
@@ -1462,21 +1464,33 @@ std::shared_ptr<TerrainPass::LayerSet> TerrainPass::buildLayerSet(const VulkanDe
     std::uint64_t hash = 0;
     std::shared_ptr<asset::MipLayers> albedo_mips;
     std::shared_ptr<asset::MipLayers> normal_mips;
-    if (device.textureCompressionBcSupported()) {
+    // Movil (sin BC): ETC2 si el paquete trae texturas de movil (la opcion de
+    // la exportacion) y la GPU lo lee. Solo el color: las normales en ETC2
+    // (modos de ETC1) pierden demasiado y se quedan en RGBA8.
+    bool mobile_astc = false;
+    bool mobile_etc2 = false;
+    asset::mobileTextureFormats(mobile_astc, mobile_etc2);
+    const bool etc2 = !device.textureCompressionBcSupported() && mobile_etc2 && device.textureCompressionEtc2Supported();
+    const vk::Format compressed_format = etc2 ? vk::Format::eEtc2R8G8B8A8UnormBlock : vk::Format::eBc7UnormBlock;
+    const char* compressed_name = etc2 ? "ETC2" : "BC7";
+    if (device.textureCompressionBcSupported() || etc2) {
         albedo_mips = std::make_shared<asset::MipLayers>(boxMipChains(albedo));
         normal_mips = std::make_shared<asset::MipLayers>(boxMipChains(normal));
         hash = asset::hashMipLayers(*normal_mips, asset::hashMipLayers(*albedo_mips, kLayerSize));
-        cache_file = asset::userTextureCachePath("terreno_capas", hash);
+        cache_file = asset::userTextureCachePath(etc2 ? "terreno_capas_etc2" : "terreno_capas", hash);
         cached = !cache_file.empty() &&
                  asset::readBc7ArrayCache(cache_file, hash, kLayerSize, {albedo_mips.get(), normal_mips.get()}, cache);
     }
     // `set` vive en los tickets hasta que la GPU termina: si algo falla
     // despues, sus imagenes no se destruyen con la copia en vuelo.
-    tickets.push_back(createArrayTexture(device, set->albedo, albedo, set, cached && cache.bc7[0] ? &cache.blocks[0] : nullptr));
-    tickets.push_back(createArrayTexture(device, set->normal, normal, set, cached && cache.bc7[1] ? &cache.blocks[1] : nullptr));
+    tickets.push_back(createArrayTexture(device, set->albedo, albedo, set, cached && cache.bc7[0] ? &cache.blocks[0] : nullptr,
+                                         compressed_format));
+    tickets.push_back(createArrayTexture(device, set->normal, normal, set, cached && cache.bc7[1] ? &cache.blocks[1] : nullptr,
+                                         compressed_format));
     if (cached) {
         std::cout << "[Terreno] Capas (cache " << cache_file.filename().string() << "): color "
-                  << (cache.bc7[0] ? "BC7" : "RGBA8") << ", normales " << (cache.bc7[1] ? "BC7" : "RGBA8") << "\n";
+                  << (cache.bc7[0] ? compressed_name : "RGBA8") << ", normales " << (cache.bc7[1] ? compressed_name : "RGBA8")
+                  << "\n";
     } else if (!cache_file.empty() && bc7_jobs != nullptr && !bc7_jobs->stop->load()) {
         bool start = false;
         {
@@ -1486,17 +1500,22 @@ std::shared_ptr<TerrainPass::LayerSet> TerrainPass::buildLayerSet(const VulkanDe
         if (start) {
             std::shared_ptr<std::atomic<bool>> stop = bc7_jobs->stop;
             // Guardado en `bc7_jobs` (no detach): TerrainPass::destroy lo para y lo espera.
-            bc7_jobs->add(std::thread([albedo_mips, normal_mips, hash, cache_file, stop] {
+            bc7_jobs->add(std::thread([albedo_mips, normal_mips, hash, cache_file, stop, etc2, compressed_name] {
                 const auto begin = std::chrono::steady_clock::now();
                 const unsigned threads = std::max(std::thread::hardware_concurrency() / 4, 1u);
                 asset::Bc7ArrayCache result;
                 result.bc7.assign(2, 0);
                 result.blocks.assign(2, {});
                 double psnr[2] = {0.0, 0.0};
-                result.bc7[0] = asset::compressBc7Layers(*albedo_mips, kLayerSize, result.blocks[0], *stop, threads,
-                                                         /*premultiplied=*/false, psnr[0]) ? 1 : 0;
-                result.bc7[1] = !stop->load() && asset::compressBc7Layers(*normal_mips, kLayerSize, result.blocks[1],
-                                                                          *stop, threads, false, psnr[1]) ? 1 : 0;
+                if (etc2) {
+                    // Movil: el color en ETC2 (las normales, RGBA8).
+                    result.bc7[0] = asset::compressEtc2Layers(*albedo_mips, kLayerSize, result.blocks[0], *stop, threads) ? 1 : 0;
+                } else {
+                    result.bc7[0] = asset::compressBc7Layers(*albedo_mips, kLayerSize, result.blocks[0], *stop, threads,
+                                                             /*premultiplied=*/false, psnr[0]) ? 1 : 0;
+                    result.bc7[1] = !stop->load() && asset::compressBc7Layers(*normal_mips, kLayerSize, result.blocks[1],
+                                                                              *stop, threads, false, psnr[1]) ? 1 : 0;
+                }
                 bool written = false;
                 if (!stop->load()) {
                     for (std::size_t a = 0; a < 2; ++a) {
@@ -1512,8 +1531,8 @@ std::shared_ptr<TerrainPass::LayerSet> TerrainPass::buildLayerSet(const VulkanDe
                 if (!written) return;
                 const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - begin).count();
                 std::cout << "[Terreno] Capas comprimidas para el proximo arranque en " << seconds << " s: color "
-                          << (result.bc7[0] ? "BC7" : "RGBA8") << " (PSNR " << psnr[0] << " dB), normales "
-                          << (result.bc7[1] ? "BC7" : "RGBA8") << " (PSNR " << psnr[1] << " dB)\n";
+                          << (result.bc7[0] ? compressed_name : "RGBA8") << " (PSNR " << psnr[0] << " dB), normales "
+                          << (result.bc7[1] ? compressed_name : "RGBA8") << " (PSNR " << psnr[1] << " dB)\n";
             }));
         }
     }

@@ -406,7 +406,7 @@ void RenderSync::reloadModel(const Uuid& uuid) {
     // Lo que tenga el AssetManager (y lo que estuviera leyendo) es de antes.
     assets_.unload(uuid);
     // Si aun no se dibuja, la proxima vez que se use se lee el nuevo.
-    if (loaded_.contains(uuid)) model_reloads_.insert(uuid);
+    if (loaded_.contains(uuid) || placed_.contains(uuid)) model_reloads_.insert(uuid);
 }
 
 void RenderSync::reloadAnimationClip(const Uuid& uuid) {
@@ -476,6 +476,7 @@ void RenderSync::pollAssetReloads(scene::Scene& scene, gfx::VulkanRenderer& rend
         }
         CR_PROFILE_SCOPE("Recarga de modelo");
         loaded_[uuid] = asset;
+        placed_.insert(uuid);
         int replaced = 0;
         for (const auto& [key, index] : models_) {
             if (!(key.uuid == uuid) || index >= scene.models().size()) continue;
@@ -1744,10 +1745,15 @@ void RenderSync::reset(scene::Scene& scene) {
         // completas. Se descargan para que la proxima vez se relean.
         assets_.unload(uuid);
     }
+    // (Tambien los que releaseUnusedModels dejo de guardar.)
+    for (const Uuid& uuid : placed_) {
+        if (!loaded_.contains(uuid)) assets_.unload(uuid);
+    }
     marca("models_");
     models_.clear();
     marca("loaded_");
     loaded_.clear();
+    placed_.clear();
     marca("physbones_");
     physbones_.clear();
     marca("ragdoll_tips_");
@@ -1921,6 +1927,7 @@ std::optional<std::uint32_t> RenderSync::resolveModel(const assets::AssetRef& re
             return std::nullopt;
         }
         loaded_[ref.uuid] = asset;
+        placed_.insert(ref.uuid);
     }
     if (static_cast<std::size_t>(part) >= asset->parts.size() || !asset->parts[part] ||
         asset->parts[part]->indices.empty()) {
@@ -5207,7 +5214,54 @@ std::vector<std::uint32_t> RenderSync::actorIndicesInSubtree(Entity entity) cons
 
 std::shared_ptr<const assets::ModelAsset> RenderSync::modelAsset(const Uuid& uuid) const {
     const auto it = loaded_.find(uuid);
-    return it == loaded_.end() ? nullptr : it->second;
+    if (it != loaded_.end()) return it->second;
+    // Soltado por releaseUnusedModels: el del AssetManager si aun lo tiene
+    // (sin leer nada del disco).
+    if (placed_.contains(uuid) && assets_.isLoaded(uuid)) return assets_.loadModel(uuid);
+    return nullptr;
+}
+
+std::uint64_t RenderSync::sceneModelBytes(const scene::Scene& scene) const {
+    std::vector<std::uint8_t> variant(scene.models().size(), 0);
+    for (const Variant& v : variants_) {
+        if (v.index < variant.size()) variant[v.index] = 1;
+    }
+    std::uint64_t bytes = 0;
+    for (std::size_t i = 0; i < scene.models().size(); ++i) {
+        if (variant[i] != 0 || !scene.models()[i]) continue;
+        bytes += assets::AssetManager::modelDataBytes(*scene.models()[i]);
+    }
+    return bytes;
+}
+
+std::size_t RenderSync::releaseUnusedModels() {
+    if (loaded_.empty()) return 0;
+    // Los modelos de la escena que dibuja algun actor (y, de una variante, su original).
+    std::vector<std::uint8_t> used(model_bounds_.size(), 0);
+    const auto mark = [&](std::uint32_t index) {
+        if (index >= used.size()) used.resize(static_cast<std::size_t>(index) + 1, 0);
+        used[index] = 1;
+    };
+    for (const std::uint32_t index : actor_models_) mark(index);
+    for (const Variant& v : variants_) {
+        if (v.index < used.size() && used[v.index] != 0) mark(v.base);
+    }
+    std::unordered_set<Uuid> drawn;
+    for (const auto& [key, index] : models_) {
+        if (index < used.size() && used[index] != 0) drawn.insert(key.uuid);
+    }
+    // Lo que se esta recargando se queda (pollAssetReloads lo vuelve a poner).
+    std::size_t released = 0;
+    for (auto it = loaded_.begin(); it != loaded_.end();) {
+        if (drawn.contains(it->first) || model_reloads_.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        placed_.insert(it->first);
+        it = loaded_.erase(it);
+        ++released;
+    }
+    return released;
 }
 
 bool RenderSync::actorLocalBounds(std::uint32_t actor, Vec3& min, Vec3& max) const {

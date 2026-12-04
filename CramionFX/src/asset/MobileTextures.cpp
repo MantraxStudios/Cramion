@@ -11,6 +11,7 @@
 #include "CramionFX/asset/MobileTextures.h"
 
 #include "CramionFX/asset/Dds.h"
+#include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/asset/TextureCompression.h"
 
 #if defined(CRAMION_HAS_ASTC_ENCODER)
@@ -909,6 +910,143 @@ std::uint64_t prepareMobileExportTexture(const TextureData& texture, const std::
     }
     file = cached;
     return key;
+}
+
+// --- Imagenes sueltas ---------------------------------------------------------------
+
+std::uint64_t mobileImageKey(const std::filesystem::path& file, const std::filesystem::path& assets_root) {
+    if (file.empty() || assets_root.empty()) return 0;
+    // La de la ruta portable (como las texturas perezosas) con otra sal: una
+    // imagen que tambien usa un modelo tiene su propia entrada (el modelo la
+    // busca con su uso, sRGB o lineal; aqui siempre como color).
+    const std::uint64_t portable = texturePortableFileKey(file, assets_root, false, TextureUsage::Unknown);
+    return mixKey(portable ^ 0x1aa6e5f11e0000ULL) | 1u;
+}
+
+std::uint64_t prepareMobileExportImage(const std::filesystem::path& file, const std::filesystem::path& assets_root,
+                                       MobileFormat format, const std::filesystem::path& cache_folder,
+                                       std::filesystem::path& out_file, std::uint32_t max_size) {
+    out_file.clear();
+    if (cache_folder.empty() || (format == MobileFormat::Astc4x4 && !astcEncoderAvailable())) return 0;
+    const std::uint64_t key = mobileImageKey(file, assets_root);
+    if (key == 0) return 0;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(file, ec);
+    if (ec) return 0;
+    const auto stamp = std::filesystem::last_write_time(file, ec);
+    if (ec) return 0;
+    // La cache del editor: por la clave, el tamano y la fecha del archivo, el
+    // tope y la version de la conversion.
+    std::uint64_t cache_id = mixKey(key ^ static_cast<std::uint64_t>(size));
+    cache_id = mixKey(cache_id ^ static_cast<std::uint64_t>(stamp.time_since_epoch().count()));
+    cache_id = mixKey(cache_id ^ (static_cast<std::uint64_t>(max_size) << 20) ^
+                      (static_cast<std::uint64_t>(kMobileVersion) << 48) ^ static_cast<std::uint64_t>(format)) | 1u;
+    std::filesystem::create_directories(cache_folder, ec);
+    const std::filesystem::path cached = cache_folder / ("img_" + keyName(cache_id, format));
+    if (std::filesystem::is_regular_file(cached, ec)) {
+        out_file = cached;
+        return key;
+    }
+    ImageRgba8 image;
+    if (!loadImageRgba8(file, image, max_size) || std::max(image.width, image.height) < 16) return 0;
+    TextureData source;
+    source.name = file.filename().string();
+    source.width = image.width;
+    source.height = image.height;
+    source.format = TextureFormat::Rgba8;
+    source.pixels = std::move(image.pixels);
+    source.usage = TextureUsage::Unknown;
+    TextureData converted;
+    if (!convertToMobileTexture(source, format, converted)) return 0;
+    const std::vector<std::uint8_t> bytes = writeMobileTextureFile(converted);
+    std::filesystem::path temporary = cached;
+    temporary += ".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (!out) return 0;
+    }
+    std::filesystem::rename(temporary, cached, ec);
+    if (ec) {
+        std::filesystem::remove(temporary, ec);
+        return 0;
+    }
+    out_file = cached;
+    return key;
+}
+
+bool loadMobileImage(const std::filesystem::path& file, std::uint32_t max_size, TextureData& out) {
+    if (!g_cache_active.load() || file.empty()) return false;
+    std::filesystem::path folder;
+    std::filesystem::path root;
+    bool astc = false;
+    bool etc2 = false;
+    {
+        const std::lock_guard<std::mutex> lock(g_cache_mutex);
+        folder = g_cache_folder;
+        root = g_cache_root;
+        astc = g_cache_astc;
+        etc2 = g_cache_etc2;
+    }
+    const std::uint64_t key = mobileImageKey(file, root);
+    if (key == 0) return false;
+    ++g_looked_up;
+    for (const MobileFormat format : {MobileFormat::Astc4x4, MobileFormat::Etc2Rgba8}) {
+        if ((format == MobileFormat::Astc4x4 && !astc) || (format == MobileFormat::Etc2Rgba8 && !etc2)) continue;
+        const std::filesystem::path path = folder / keyName(key, format);
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec)) continue;
+        TextureData texture;
+        texture.name = file.filename().string();
+        if (!readMobileTextureFile(path, texture)) {
+            std::cerr << "[Texturas] " << path.filename().string() << " no es valida (se usa la imagen)\n";
+            continue;
+        }
+        // Los mips de mas arriba fuera (como limitTextureSize con BC7).
+        std::size_t offset = 0;
+        while (max_size > 0 && texture.mip_levels > 1 && std::max(texture.width, texture.height) > max_size) {
+            offset += mipByteSize(texture.format, texture.width, texture.height);
+            texture.width = std::max(texture.width / 2, 1u);
+            texture.height = std::max(texture.height / 2, 1u);
+            --texture.mip_levels;
+        }
+        if (offset > 0) {
+            if (offset >= texture.pixels.size()) continue;
+            texture.pixels.erase(texture.pixels.begin(), texture.pixels.begin() + static_cast<std::ptrdiff_t>(offset));
+            texture.pixels.shrink_to_fit();
+        }
+        out = std::move(texture);
+        ++g_loaded;
+        return true;
+    }
+    return false;
+}
+
+void mobileTextureFormats(bool& astc, bool& etc2) {
+    const std::lock_guard<std::mutex> lock(g_cache_mutex);
+    const bool active = g_cache_active.load();
+    astc = active && g_cache_astc;
+    etc2 = active && g_cache_etc2;
+}
+
+bool compressEtc2Layers(const std::vector<std::vector<std::vector<std::uint8_t>>>& rgba, std::uint32_t size,
+                        std::vector<std::vector<std::vector<std::uint8_t>>>& blocks, const std::atomic<bool>& stop,
+                        unsigned threads) {
+    blocks.clear();
+    if (size == 0) return false;
+    blocks.resize(rgba.size());
+    for (std::size_t l = 0; l < rgba.size(); ++l) {
+        std::uint32_t side = size;
+        for (const std::vector<std::uint8_t>& level : rgba[l]) {
+            if (stop.load()) return false;
+            if (level.size() != static_cast<std::size_t>(side) * side * 4) return false;
+            std::vector<std::uint8_t> encoded = encodeEtc2Rgba8Level(level.data(), side, side, threads);
+            if (encoded.size() != mipByteSize(TextureFormat::Etc2Rgba8, side, side)) return false;
+            blocks[l].push_back(std::move(encoded));
+            side = std::max(side / 2, 1u);
+        }
+    }
+    return !stop.load();
 }
 
 }  // namespace cramion::asset

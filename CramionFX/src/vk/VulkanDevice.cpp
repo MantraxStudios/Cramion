@@ -1707,33 +1707,43 @@ VulkanDevice::~VulkanDevice() {
 // Cache de pipelines
 // -----------------------------------------------------------------------------
 
-void VulkanDevice::loadPipelineCache(const std::filesystem::path& file) {
-    pipeline_cache_file_ = file;
+namespace {
+
+std::vector<char> readPipelineCacheFile(const std::filesystem::path& file) {
     std::vector<char> data;
-    {
-        std::ifstream in(file, std::ios::binary | std::ios::ate);
-        if (in) {
-            data.resize(static_cast<std::size_t>(in.tellg()));
-            in.seekg(0);
-            in.read(data.data(), static_cast<std::streamsize>(data.size()));
-            if (!in) data.clear();
-        }
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    if (in) {
+        data.resize(static_cast<std::size_t>(in.tellg()));
+        in.seekg(0);
+        in.read(data.data(), static_cast<std::streamsize>(data.size()));
+        if (!in) data.clear();
     }
-    // Solo si la cabecera es de esta GPU y este driver (algunos drivers no
-    // toleran datos de otra).
-    const vk::PhysicalDeviceProperties properties = physical_device_.getProperties();
+    return data;
+}
+
+// Solo si la cabecera es de esta GPU y este driver (algunos drivers no
+// toleran datos de otra).
+bool pipelineCacheDataValid(const vk::PhysicalDeviceProperties& properties, const std::vector<char>& data) {
     struct Header {
         std::uint32_t length, version, vendor, device;
         std::uint8_t uuid[VK_UUID_SIZE];
     };
-    bool valid = data.size() > sizeof(Header);
-    if (valid) {
-        Header h{};
-        std::memcpy(&h, data.data(), sizeof(Header));
-        valid = h.length >= sizeof(Header) && h.version == static_cast<std::uint32_t>(vk::PipelineCacheHeaderVersion::eOne) &&
-                h.vendor == properties.vendorID && h.device == properties.deviceID &&
-                std::memcmp(h.uuid, properties.pipelineCacheUUID.data(), VK_UUID_SIZE) == 0;
-    }
+    if (data.size() <= sizeof(Header)) return false;
+    Header h{};
+    std::memcpy(&h, data.data(), sizeof(Header));
+    return h.length >= sizeof(Header) && h.version == static_cast<std::uint32_t>(vk::PipelineCacheHeaderVersion::eOne) &&
+           h.vendor == properties.vendorID && h.device == properties.deviceID &&
+           std::memcmp(h.uuid, properties.pipelineCacheUUID.data(), VK_UUID_SIZE) == 0;
+}
+
+}  // namespace
+
+void VulkanDevice::loadPipelineCache(const std::filesystem::path& file) {
+    pipeline_cache_file_ = file;
+    pipeline_cache_trimmed_ = false;
+    std::vector<char> data = readPipelineCacheFile(file);
+    const vk::PhysicalDeviceProperties properties = physical_device_.getProperties();
+    bool valid = pipelineCacheDataValid(properties, data);
     vk::PipelineCacheCreateInfo info{};
     if (valid) {
         info.initialDataSize = data.size();
@@ -1751,7 +1761,20 @@ void VulkanDevice::loadPipelineCache(const std::filesystem::path& file) {
 void VulkanDevice::savePipelineCache() const {
     if (pipeline_cache_file_.empty() || !*pipeline_cache_) return;
     try {
-        const std::vector<std::uint8_t> data = pipeline_cache_.getData();
+        std::vector<std::uint8_t> data = pipeline_cache_.getData();
+        if (pipeline_cache_trimmed_) {
+            // Se vacio por memoria baja: lo de ahora junto con lo que ya
+            // estaba en el disco (si no, se perderia lo de antes del aviso).
+            const std::vector<char> previous = readPipelineCacheFile(pipeline_cache_file_);
+            if (pipelineCacheDataValid(physical_device_.getProperties(), previous)) {
+                vk::PipelineCacheCreateInfo info{};
+                info.initialDataSize = previous.size();
+                info.pInitialData = previous.data();
+                const vk::raii::PipelineCache merged(device_, info);
+                merged.merge(*pipeline_cache_);
+                data = merged.getData();
+            }
+        }
         std::error_code error;
         std::filesystem::create_directories(pipeline_cache_file_.parent_path(), error);
         // Primero a un temporal: si se corta, la cache anterior sigue sana.
@@ -1766,6 +1789,26 @@ void VulkanDevice::savePipelineCache() const {
     } catch (const std::exception& e) {
         std::cerr << "[Vulkan] No se pudo guardar la cache de pipelines: " << e.what() << '\n';
     }
+}
+
+std::uint64_t VulkanDevice::trimPipelineCache() {
+    if (!*pipeline_cache_) return 0;
+    std::uint64_t bytes = 0;
+    try {
+        // Nadie mas puede estar creando pipelines con ella.
+        drainTasks();
+        bytes = pipeline_cache_.getData().size();
+        if (bytes == 0) return 0;
+        if (!pipeline_cache_file_.empty()) {
+            savePipelineCache();
+            pipeline_cache_trimmed_ = true;
+        }
+        pipeline_cache_ = vk::raii::PipelineCache(device_, vk::PipelineCacheCreateInfo{});
+    } catch (const std::exception& e) {
+        std::cerr << "[Vulkan] No se pudo vaciar la cache de pipelines: " << e.what() << '\n';
+        return 0;
+    }
+    return bytes;
 }
 
 const vk::raii::PipelineCache& VulkanDevice::pipelineCache() const {

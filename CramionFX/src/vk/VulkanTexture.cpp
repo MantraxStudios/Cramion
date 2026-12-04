@@ -3,6 +3,7 @@
 
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanDeviceUpload.h"
+#include "CramionFX/asset/Model.h"
 
 #include <vk_mem_alloc.h>
 
@@ -229,7 +230,13 @@ void VulkanTexture::createCompressed(const VulkanDevice& device, std::uint32_t w
     if (width == 0 || height == 0 || data == nullptr || mip_levels == 0) {
         throw std::runtime_error("Textura comprimida vacia.");
     }
-    if (!device.textureCompressionBcSupported()) {
+    // Cada familia con lo suyo: las de movil (ASTC/ETC2) no necesitan BC (y
+    // las GPU de movil casi nunca leen BC: antes se lanzaba aqui con ellas).
+    if (format == vk::Format::eAstc4x4UnormBlock) {
+        if (!device.textureCompressionAstcSupported()) throw std::runtime_error("La GPU no admite texturas ASTC.");
+    } else if (format == vk::Format::eEtc2R8G8B8A8UnormBlock) {
+        if (!device.textureCompressionEtc2Supported()) throw std::runtime_error("La GPU no admite texturas ETC2.");
+    } else if (!device.textureCompressionBcSupported()) {
         throw std::runtime_error("La GPU no admite texturas comprimidas BC (DDS).");
     }
 
@@ -320,6 +327,43 @@ void VulkanTexture::destroy() {
     device_ = nullptr;
     memory_ticket_.release();
     mip_levels_ = 1;
+}
+
+vk::Format mobileTextureVkFormat(const VulkanDevice& device, const asset::TextureData& texture) {
+    if (texture.format == asset::TextureFormat::Astc4x4 && device.textureCompressionAstcSupported()) {
+        return vk::Format::eAstc4x4UnormBlock;
+    }
+    if (texture.format == asset::TextureFormat::Etc2Rgba8 && device.textureCompressionEtc2Supported()) {
+        return vk::Format::eEtc2R8G8B8A8UnormBlock;
+    }
+    return vk::Format::eUndefined;
+}
+
+bool createMobileTexture(VulkanTexture& out, const VulkanDevice& device, const asset::TextureData& texture) {
+    const vk::Format format = mobileTextureVkFormat(device, texture);
+    if (format == vk::Format::eUndefined || texture.width == 0 || texture.height == 0 || texture.mip_levels == 0 ||
+        texture.pixels.empty()) {
+        return false;
+    }
+    // Los mips que dice tienen que estar enteros.
+    std::size_t expected = 0;
+    std::uint32_t w = texture.width;
+    std::uint32_t h = texture.height;
+    for (std::uint32_t m = 0; m < texture.mip_levels; ++m) {
+        expected += asset::mipByteSize(texture.format, w, h);
+        w = std::max(w / 2, 1u);
+        h = std::max(h / 2, 1u);
+    }
+    if (expected > texture.pixels.size()) return false;
+    try {
+        VulkanTexture created;
+        created.createCompressed(device, texture.width, texture.height, format, asset::blockBytes(texture.format),
+                                 texture.mip_levels, texture.pixels.data(), expected);
+        out = std::move(created);
+    } catch (const std::exception&) {
+        return false;
+    }
+    return true;
 }
 
 }  // namespace cramion::gfx

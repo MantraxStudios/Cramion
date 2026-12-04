@@ -604,12 +604,17 @@ int runPlayer() {
         const std::filesystem::path ini = game / "game.ini";
         // Informe del cierre anterior (Crashes/<juego>.pending) y, si la
         // configuracion de compilacion tiene direccion (crash_report_url=,
-        // apagado por defecto), su envio en segundo plano (CrashUpload.h).
+        // apagado por defecto), su envio en segundo plano (CrashUpload.h),
+        // solo con el permiso del jugador: "siempre" lo envia ya, "nunca"
+        // vacia la cola y sin decidir se le pregunta (dialogo, abajo).
+        const std::filesystem::path crash_folder = editor::localDataFolder("Crashes");
+        crash::UploadConfig crash_upload;
+        bool crash_prompt = false;
         {
             const std::string version = readIniValue(ini, "version");
             if (!version.empty()) editor::setCrashContext("Version del juego", version);
-            const std::filesystem::path crash_folder = editor::localDataFolder("Crashes");
             const std::string crash_url = readIniValue(ini, "crash_report_url");
+            crash::setPlayerConsentStore(crash_folder, game_name, !crash_url.empty());
             const std::filesystem::path pending = editor::pendingCrashReport(game_name);
             if (!pending.empty()) {
                 std::cout << "[Crash] La sesion anterior se cerro por un error; informe en "
@@ -617,11 +622,20 @@ int runPlayer() {
                 if (!crash_url.empty()) crash::queueReport(crash_folder, game_name, pending);
             }
             if (!crash_url.empty()) {
-                crash::UploadConfig upload;
-                upload.url = crash_url;
-                upload.app = game_name;
-                upload.version = version;
-                crash::uploadQueuedAsync(upload, crash_folder, game_name);
+                crash_upload.url = crash_url;
+                crash_upload.app = game_name;
+                crash_upload.version = version;
+                switch (crash::readConsent(crash_folder, game_name)) {
+                    case crash::Consent::Always:
+                        crash::uploadQueuedAsync(crash_upload, crash_folder, game_name);
+                        break;
+                    case crash::Consent::Never:
+                        crash::clearQueue(crash_folder, game_name);
+                        break;
+                    case crash::Consent::Ask:
+                        crash_prompt = !crash::queuedReports(crash_folder, game_name).empty();
+                        break;
+                }
             }
         }
         std::string title = readIniValue(ini, "title");
@@ -891,6 +905,9 @@ int runPlayer() {
             const bool etc2 = renderer.device().textureCompressionEtc2Supported();
             if (g_mobile_textures.get() && std::filesystem::is_directory(textures, e) && (astc || etc2)) {
                 asset::setMobileTextureCache(textures, project->assetsFolder(), astc, etc2);
+                // Lo que el juego comprime en el movil (las capas del terreno en
+                // ETC2, en segundo plano) para el arranque siguiente.
+                asset::setUserTextureCacheFolder(editor::localDataFolder("Cache") / "Textures");
                 std::cout << "[Texturas] Texturas de movil del paquete: ASTC " << (astc ? "si" : "no") << ", ETC2 "
                           << (etc2 ? "si" : "no") << " en esta GPU\n";
             }
@@ -2389,6 +2406,42 @@ int runPlayer() {
 
         FrameLimiter frame_limiter;  // Graphics "fps_limit"
         if (graphics_host.fpsLimit() > 0) std::cout << "[Juego] Tope de FPS: " << graphics_host.fpsLimit() << std::endl;
+        // RAM fuera del AssetManager (MemoryPressure.h). Mientras carga una
+        // escena no se tocan (el hilo de carga usa el AssetManager y la escena).
+        //  - La escena: sus mallas cuentan en la cifra de los modelos (y en el
+        //    presupuesto) y RenderSync deja de guardar los modelos sin
+        //    instancias para que el AssetManager pueda soltarlos.
+        //  - El audio: los sonidos parados (solo con un aviso del sistema).
+        //  - El renderizador: las texturas de los sprites sin usar y, con un
+        //    aviso critico, la cache de pipelines (a disco y vacia).
+        std::uint64_t scene_ram_bytes = 0;
+        const memory::RamClientScope ram_scene(memory::RamClient{
+            "Escena",
+            [&]() -> std::uint64_t {
+                if (loaded && !scene_loading()) scene_ram_bytes = sync.sceneModelBytes(scene);
+                return scene_ram_bytes;
+            },
+            [&](std::optional<assets::TrimLevel>) -> std::uint64_t {
+                if (loaded && !scene_loading()) sync.releaseUnusedModels();
+                return 0;  // lo suelta el AssetManager (va despues)
+            },
+            true});
+        const memory::RamClientScope ram_audio(memory::RamClient{
+            "Audio",
+            [&]() -> std::uint64_t { return audio.decodedBytes(); },
+            [&](std::optional<assets::TrimLevel> level) -> std::uint64_t {
+                return level ? audio.releaseIdleVoices() : 0;
+            },
+            false});
+        const memory::RamClientScope ram_render(memory::RamClient{
+            "Render",
+            {},
+            [&](std::optional<assets::TrimLevel> level) -> std::uint64_t {
+                if (!level || *level == assets::TrimLevel::Moderate) return 0;
+                renderer.trimSpriteTextures();
+                return *level == assets::TrimLevel::Critical ? renderer.trimPipelineCache() : 0;
+            },
+            false});
         // Hasta la escena inicial todo es carga (banner, descomprimir, subir).
         prof::setLoading(true);
         while (!quit) {
@@ -2417,6 +2470,12 @@ int runPlayer() {
             // memoria baja del sistema.
 #if defined(__ANDROID__)
             if (dm::Window::takeLowMemoryEvents() > 0) memory::notifyLowMemory();
+            if (dm::Window::app() != nullptr) {
+                // Al momento (clase Java en memoria) y, si no se pudo, cada 2 s.
+                static const bool callbacks = android::installMemoryCallbacks(dm::Window::app()->activity->vm,
+                                                                              dm::Window::app()->activity->clazz);
+                (void)callbacks;
+            }
             android::pollMemoryPressure(dm::Window::app() != nullptr ? dm::Window::app()->activity->vm : nullptr);
 #endif
             memory::tickAssetRam(asset_manager);
@@ -2645,6 +2704,43 @@ int runPlayer() {
                 if (scripts.takeQuitRequest()) quit = true;
             }
             if (banner_alpha > 0.0f) draw_banner(display, banner_alpha, banner_progress);
+            // Permiso para enviar el informe del cierre anterior (solo si el
+            // juego tiene direccion y el jugador no lo decidio ya), cuando el
+            // banner termino.
+            if (crash_prompt && banner_done) {
+                ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, display.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+                ImGui::SetNextWindowSize(ImVec2(std::min(display.x - 32.0f, 560.0f), 0.0f), ImGuiCond_Always);
+                ImGui::Begin("##crash_consent", nullptr,
+                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing);
+                ImGui::TextWrapped("%s", "La ultima vez el juego se cerro por un error.");
+                ImGui::TextWrapped("%s", "Quieres enviar el informe del error a los autores del juego? Lleva lo que "
+                                         "hacia el juego al cerrarse (sin datos personales) y les ayuda a arreglarlo.");
+                ImGui::Spacing();
+                const float w = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 3.0f) / 4.0f;
+                int choice = -1;
+                if (ImGui::Button("Enviar", ImVec2(w, 0.0f))) choice = 0;
+                ImGui::SameLine();
+                if (ImGui::Button("Siempre", ImVec2(w, 0.0f))) choice = 1;
+                ImGui::SameLine();
+                if (ImGui::Button("No", ImVec2(w, 0.0f))) choice = 2;
+                ImGui::SameLine();
+                if (ImGui::Button("Nunca", ImVec2(w, 0.0f))) choice = 3;
+                ImGui::End();
+                if (choice >= 0) {
+                    crash_prompt = false;
+                    if (choice == 1) crash::writeConsent(crash_folder, game_name, crash::Consent::Always);
+                    if (choice == 3) crash::writeConsent(crash_folder, game_name, crash::Consent::Never);
+                    if (choice <= 1) {
+                        crash::uploadQueuedAsync(crash_upload, crash_folder, game_name);
+                    } else {
+                        crash::clearQueue(crash_folder, game_name);  // el informe se queda en disco
+                    }
+                    std::cout << "[Crash] Informe del cierre anterior: "
+                              << (choice <= 1 ? "el jugador lo envia" : "el jugador no lo envia")
+                              << (choice == 1 ? " (siempre)" : choice == 3 ? " (nunca)" : "") << "\n";
+                }
+            }
             imgui.endFrame();
 
             scene.update(idle_input, dt);
@@ -2810,11 +2906,13 @@ int runPlayer() {
                     {
                         // RAM (al final: lo de antes no se mueve): los modelos que
                         // guarda el AssetManager y el proceso entero.
+                        // "RAM modelos": los del AssetManager y las mallas de la escena.
                         const assets::AssetRamStats ram = memory::lastAssetRamStats();
-                        std::cout << " | RAM modelos " << (ram.bytes >> 20) << " MB (" << ram.models << " modelos, "
-                                  << ram.evicted << " soltados, presupuesto "
+                        std::cout << " | RAM modelos " << ((ram.bytes + ram.scene_bytes) >> 20) << " MB (" << ram.models
+                                  << " modelos, " << ram.evicted << " soltados, presupuesto "
                                   << (ram.budget > 0 ? std::to_string(ram.budget >> 20) + " MB" : std::string("sin limite"))
-                                  << ") | RAM proceso " << (memory::lastProcessResidentBytes() >> 20) << " MB";
+                                  << ", escena " << (ram.scene_bytes >> 20) << " MB) | RAM proceso "
+                                  << (memory::lastProcessResidentBytes() >> 20) << " MB";
                     }
                     std::cout << std::endl;
 #if defined(__ANDROID__)

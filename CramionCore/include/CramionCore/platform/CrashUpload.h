@@ -20,6 +20,15 @@
 // Cola: Crashes/<app>.upload (una linea por informe: intentos<TAB>ruta). Lo
 // que no se pudo enviar se reintenta en los arranques siguientes, como mucho
 // `max_attempts` veces.
+//
+// Permiso del jugador (el juego exportado): aunque el juego tenga direccion,
+// no se envia nada sin que el jugador diga que si. Crashes/<app>.consent
+// guarda lo que eligio (preguntar, siempre, nunca); sin el archivo, se
+// pregunta (un dialogo del reproductor cuando hay algo en la cola) y el
+// juego puede ofrecerlo en sus opciones (Game.setCrashReportConsent).
+//
+// Servidor: web-api/cramion_api.py recibe estos informes por proyecto
+// (POST /api/crash/<proyecto>?key=<clave>).
 
 #include "CramionCore/net/Http.h"
 
@@ -65,6 +74,24 @@ int uploadQueued(const UploadConfig& config, const std::filesystem::path& crash_
 // direccion no hace nada; con un envio ya en marcha tampoco (lo nuevo de la
 // cola sale en el siguiente). true si lanzo el envio.
 bool uploadQueuedAsync(const UploadConfig& config, const std::filesystem::path& crash_folder, const std::string& app);
+// Vacia la cola (el jugador no quiere enviar): los informes se quedan en disco.
+void clearQueue(const std::filesystem::path& crash_folder, const std::string& app);
+
+// --- Permiso del jugador ---
+enum class Consent : int {
+    Ask = 0,     // sin decidir: se pregunta (por defecto)
+    Always = 1,  // enviar siempre sin preguntar
+    Never = 2,   // no enviar nunca (la cola se vacia)
+};
+Consent readConsent(const std::filesystem::path& crash_folder, const std::string& app);
+bool writeConsent(const std::filesystem::path& crash_folder, const std::string& app, Consent consent);
+// El del jugador de este proceso (lo pone el reproductor al arrancar; sin
+// ella, Ask y setPlayerConsent no hace nada). Lo usa la API de scripts.
+// `reports_enabled`: el juego tiene direccion de envio.
+void setPlayerConsentStore(const std::filesystem::path& crash_folder, const std::string& app, bool reports_enabled);
+bool playerCrashReportsEnabled();
+Consent playerConsent();
+bool setPlayerConsent(Consent consent);
 
 }  // namespace cramion::crash
 

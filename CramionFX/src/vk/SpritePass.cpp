@@ -2,6 +2,7 @@
 #include "CramionFX/vk/SpritePass.h"
 
 #include "CramionFX/asset/ImageFile.h"
+#include "CramionFX/asset/MobileTextures.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
 
@@ -217,6 +218,11 @@ SpritePass::TextureEntry* SpritePass::createEntry(const VulkanDevice& device, co
                                                   std::uint32_t width, std::uint32_t height, bool point) {
     auto entry = std::make_unique<TextureEntry>();
     entry->texture.create(device, width, height, rgba);
+    return describeEntry(device, std::move(entry), point);
+}
+
+SpritePass::TextureEntry* SpritePass::describeEntry(const VulkanDevice& device, std::unique_ptr<TextureEntry> entry,
+                                                    bool point) {
     vk::DescriptorSetAllocateInfo allocate{};
     allocate.descriptorPool = *pool_;
     allocate.setSetLayouts(*texture_layout_);
@@ -243,6 +249,15 @@ SpritePass::TextureEntry* SpritePass::texture(const VulkanDevice& device, const 
         evictUnused();
         if (textures_.size() >= kMaxTextures) return fallback;
     }
+    // Movil: la version ASTC/ETC2 del paquete (MobileTextures.h), tal cual.
+    if (asset::TextureData mobile; asset::loadMobileImage(desc.file, 0, mobile)) {
+        auto entry = std::make_unique<TextureEntry>();
+        if (createMobileTexture(entry->texture, device, mobile)) {
+            TextureEntry* made = describeEntry(device, std::move(entry), desc.point_filter);
+            textures_[key].reset(made);
+            return made;
+        }
+    }
     asset::ImageRgba8 image;
     if (!asset::loadImageRgba8(desc.file, image) || image.width == 0 || image.height == 0) {
         std::cerr << "[Sprites] No se pudo leer la imagen " << desc.file.string() << "\n";
@@ -254,9 +269,9 @@ SpritePass::TextureEntry* SpritePass::texture(const VulkanDevice& device, const 
     return entry;
 }
 
-void SpritePass::evictUnused() {
+void SpritePass::evictUnused(std::uint64_t frames) {
     for (auto it = textures_.begin(); it != textures_.end();) {
-        if (!it->second || it->second->last_used + kEvictFrames < frame_counter_) {
+        if (!it->second || it->second->last_used + frames < frame_counter_) {
             it = textures_.erase(it);
         } else {
             ++it;
@@ -276,7 +291,10 @@ bool SpritePass::prepare(const VulkanDevice& device, std::uint32_t frame, const 
         textures_.clear();
         reload_requested_ = false;
     }
-    if (frame_counter_ % 300 == 0 && textures_.size() > kMaxTextures / 2) evictUnused();
+    if (frame_counter_ % 300 == 0 && textures_.size() > kMaxTextures / 2) evictUnused(kEvictFrames);
+    // Memoria baja: lo que no se dibuja desde hace 8 frames (mas que los
+    // frames en vuelo: ninguno la esta leyendo).
+    if (trim_requested_.exchange(false)) evictUnused(std::max<std::uint64_t>(8, frames_in_flight_ + 2));
 
     // Una entrada por textura de la lista.
     std::vector<TextureEntry*> entries;

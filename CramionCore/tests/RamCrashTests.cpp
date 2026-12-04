@@ -11,10 +11,19 @@
 //     la cola (sin repetidos, como mucho 8) y el envio con un "servidor" falso
 //     (lo enviado sale de la cola, lo que falla se reintenta y se abandona al
 //     tercer intento). Nada sale a la red.
+//   - (2.8.x) Clientes de RAM (addRamClient): cuentan en la cifra y en el
+//     presupuesto, sueltan antes que el AssetManager (presupuesto y aviso);
+//     enforceRamBudget con lo de fuera; audio decodificado que se suelta
+//     (AudioSystem sin altavoces); RenderSync vacio; permiso del jugador para
+//     enviar informes (archivo, "nunca" vacia la cola, la API del jugador).
 
 #include <CramionCore/asset/AssetManager.h>
 #include <CramionCore/asset/AssetTypes.h>
+#include <CramionCore/audio/Audio.h>
 #include <CramionCore/cvar/CVar.h>
+#include <CramionCore/ecs/RenderSync.h>
+#include <CramionCore/ecs/World.h>
+#include <CramionFX/scene/Scene.h>
 #include <CramionCore/platform/CrashUpload.h>
 #include <CramionCore/platform/MemoryPressure.h>
 
@@ -42,6 +51,26 @@ using namespace cramion;
 void writeFile(const std::filesystem::path& file, const std::string& text) {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     out << text;
+}
+
+// Un WAV PCM de 16 bits mono de `frames` muestras (un tono).
+void writeWav(const std::filesystem::path& file, std::uint32_t frames) {
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    const auto u32 = [&](std::uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+    const auto u16 = [&](std::uint16_t v) { out.write(reinterpret_cast<const char*>(&v), 2); };
+    out.write("RIFF", 4);
+    u32(36 + frames * 2);
+    out.write("WAVEfmt ", 8);
+    u32(16);
+    u16(1);
+    u16(1);
+    u32(44100);
+    u32(44100 * 2);
+    u16(2);
+    u16(16);
+    out.write("data", 4);
+    u32(frames * 2);
+    for (std::uint32_t i = 0; i < frames; ++i) u16(static_cast<std::uint16_t>((i % 100) * 300));
 }
 
 }  // namespace
@@ -225,6 +254,122 @@ int main() {
         }
         check(crash::queuedReports(crashes, "MiJuego").size() == 8, "como mucho 8 en la cola");
         check(crash::editorReportUrl().empty(), "crash.ReportUrl vacia por defecto");
+    }
+
+    std::cout << "Clientes de RAM (escena, audio, render)\n";
+    {
+        assets::AssetDatabase database;
+        assets::AssetManager manager(database);
+        cvar::Registry::instance().set("memory.AssetRamBudgetAuto", "false");
+        cvar::Registry::instance().set("memory.AssetRamBudgetMB", "0");
+        for (const Uuid& uuid : {assets::builtin::kCube, assets::builtin::kPlane}) manager.loadModel(uuid);
+        const std::uint64_t one = assets::AssetManager::modelBytes(*manager.loadModel(assets::builtin::kCube));
+        std::uint64_t parts = sizeof(assets::ModelAsset);
+        for (const auto& part : manager.loadModel(assets::builtin::kCube)->parts) {
+            if (part) parts += assets::AssetManager::modelDataBytes(*part);
+        }
+        check(one >= parts && parts > sizeof(assets::ModelAsset), "modelDataBytes cuadra con modelBytes");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        manager.setRamBudget(1ull << 40);
+        check(manager.enforceRamBudget(0, 1ull << 40) > 0 && manager.ramStats().models == 0,
+              "lo de fuera llena el presupuesto: se suelta lo libre");
+        manager.setRamBudget(0);
+        check(manager.enforceRamBudget(0, 1ull << 40) == 0, "sin presupuesto, nada (aunque lo de fuera pese)");
+
+        int budget_calls = 0;
+        int trim_calls = 0;
+        std::uint64_t scene_bytes = 3ull << 20;
+        assets::TrimLevel last_level = assets::TrimLevel::Moderate;
+        {
+            const memory::RamClientScope scene(memory::RamClient{
+                "Escena", [&] { return scene_bytes; },
+                [&](std::optional<assets::TrimLevel> level) -> std::uint64_t {
+                    if (level) {
+                        ++trim_calls;
+                        last_level = *level;
+                    } else {
+                        ++budget_calls;
+                    }
+                    return 0;
+                },
+                true});
+            const memory::RamClientScope other(memory::RamClient{"Audio", [] { return 1ull << 20; }, {}, false});
+            manager.loadModel(assets::builtin::kCube);
+            memory::tickAssetRam(manager, true);
+            const assets::AssetRamStats stats = memory::lastAssetRamStats();
+            check(stats.scene_bytes == scene_bytes && stats.other_bytes == (1ull << 20) &&
+                      stats.total() == stats.bytes + scene_bytes + (1ull << 20),
+                  "la escena y lo demas cuentan en la cifra");
+            check(budget_calls == 0 && manager.isLoaded(assets::builtin::kCube), "sin presupuesto no se pide soltar nada");
+            cvar::Registry::instance().set("memory.AssetRamBudgetMB", "2");  // la escena (3 MB) ya pasa
+            std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+            memory::tickAssetRam(manager, true);
+            check(budget_calls == 1, "por encima del presupuesto: el cliente suelta lo barato");
+            check(!manager.isLoaded(assets::builtin::kCube), "y el AssetManager suelta lo libre (la escena llena el presupuesto)");
+            cvar::Registry::instance().set("memory.AssetRamBudgetMB", "0");
+            memory::notifyTrimMemory(memory::kTrimComplete);
+            memory::tickAssetRam(manager);
+            check(trim_calls == 1 && last_level == assets::TrimLevel::Critical, "aviso critico: el cliente lo recibe");
+        }
+        memory::notifyTrimMemory(memory::kTrimRunningLow);
+        memory::tickAssetRam(manager);
+        check(trim_calls == 1 && memory::lastAssetRamStats().scene_bytes == 0, "fuera del ambito el cliente ya no esta");
+
+        ecs::RenderSync sync(manager);
+        scene::Scene scene;
+        check(sync.releaseUnusedModels() == 0 && sync.sceneModelBytes(scene) == 0, "RenderSync vacio: nada que soltar");
+    }
+
+    std::cout << "Audio decodificado (sin altavoces)\n";
+    {
+        const std::filesystem::path sounds = root / "Sonidos";
+        std::filesystem::create_directories(sounds);
+        writeWav(sounds / "tono.wav", 22050);
+        audio::AudioSystem audio{audio::AudioSystem::Offline{}};
+        audio.setAssetsRoot(sounds);
+        ecs::World world;
+        ecs::Entity e = world.create("Altavoz");
+        audio::AudioSource& source = e.add<audio::AudioSource>();
+        source.clip = "tono.wav";
+        source.play_on_awake = false;
+        source.spatial = false;
+        audio.start(world);
+        audio.play(e);
+        check(audio.decodedBytes() >= 22050u * 2u, "decodificado en memoria (" + std::to_string(audio.decodedBytes()) + " bytes)");
+        check(audio.releaseIdleVoices() == 0 && audio.decodedBytes() > 0, "lo que suena no se suelta");
+        audio.stop(e);
+        check(audio.releaseIdleVoices() > 0 && audio.decodedBytes() == 0, "parado: se suelta");
+        audio.play(e);
+        check(audio.isPlaying(e) && audio.decodedBytes() > 0, "play() lo vuelve a cargar");
+        audio.stop();
+    }
+
+    std::cout << "Permiso del jugador para enviar informes\n";
+    {
+        const std::filesystem::path crashes = root / "Permiso";
+        std::filesystem::create_directories(crashes);
+        check(crash::readConsent(crashes, "Juego") == crash::Consent::Ask, "sin decidir: preguntar");
+        check(crash::writeConsent(crashes, "Juego", crash::Consent::Always) &&
+                  crash::readConsent(crashes, "Juego") == crash::Consent::Always,
+              "siempre");
+        check(crash::writeConsent(crashes, "Juego", crash::Consent::Ask) &&
+                  crash::readConsent(crashes, "Juego") == crash::Consent::Ask,
+              "vuelta a preguntar");
+        check(!crash::playerCrashReportsEnabled() && crash::playerConsent() == crash::Consent::Ask &&
+                  !crash::setPlayerConsent(crash::Consent::Always),
+              "sin el reproductor: preguntar y no se guarda nada");
+        const std::filesystem::path report = crashes / "Juego_1.txt";
+        writeFile(report, "Motivo: prueba\n");
+        crash::queueReport(crashes, "Juego", report);
+        crash::setPlayerConsentStore(crashes, "Juego", true);
+        check(crash::playerCrashReportsEnabled(), "con direccion: se puede enviar");
+        check(crash::setPlayerConsent(crash::Consent::Never) && crash::playerConsent() == crash::Consent::Never &&
+                  crash::queuedReports(crashes, "Juego").empty() && std::filesystem::exists(report),
+              "nunca: la cola se vacia (el informe se queda en disco)");
+        crash::queueReport(crashes, "Juego", report);
+        crash::clearQueue(crashes, "Juego");
+        check(crash::queuedReports(crashes, "Juego").empty(), "clearQueue");
+        crash::setPlayerConsentStore({}, {}, false);
     }
 
     std::filesystem::remove_all(root);

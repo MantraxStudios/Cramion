@@ -249,4 +249,85 @@ bool uploadQueuedAsync(const UploadConfig& config, const std::filesystem::path& 
     return true;
 }
 
+void clearQueue(const std::filesystem::path& crash_folder, const std::string& app) {
+    const std::lock_guard<std::mutex> lock(g_queue_mutex);
+    writeQueue(queueFile(crash_folder, app), {});
+}
+
+// --- Permiso del jugador ---------------------------------------------------------
+
+namespace {
+
+std::filesystem::path consentFile(const std::filesystem::path& folder, const std::string& app) {
+    return folder / (app + ".consent");
+}
+
+std::mutex& g_consent_mutex = *new std::mutex;  // (como g_queue_mutex: nunca se destruye)
+std::filesystem::path g_consent_folder;
+std::string g_consent_app;
+bool g_consent_enabled = false;
+
+}  // namespace
+
+Consent readConsent(const std::filesystem::path& crash_folder, const std::string& app) {
+    std::ifstream in(consentFile(crash_folder, app), std::ios::binary);
+    std::string text;
+    if (!in || !std::getline(in, text)) return Consent::Ask;
+    if (!text.empty() && text.back() == '\r') text.pop_back();
+    if (text == "always") return Consent::Always;
+    if (text == "never") return Consent::Never;
+    return Consent::Ask;
+}
+
+bool writeConsent(const std::filesystem::path& crash_folder, const std::string& app, Consent consent) {
+    std::error_code ec;
+    std::filesystem::create_directories(crash_folder, ec);
+    const std::filesystem::path file = consentFile(crash_folder, app);
+    if (consent == Consent::Ask) {
+        std::filesystem::remove(file, ec);
+        return !std::filesystem::exists(file, ec);
+    }
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << (consent == Consent::Always ? "always" : "never") << '\n';
+    return static_cast<bool>(out);
+}
+
+void setPlayerConsentStore(const std::filesystem::path& crash_folder, const std::string& app, bool reports_enabled) {
+    const std::lock_guard<std::mutex> lock(g_consent_mutex);
+    g_consent_folder = crash_folder;
+    g_consent_app = app;
+    g_consent_enabled = reports_enabled;
+}
+
+bool playerCrashReportsEnabled() {
+    const std::lock_guard<std::mutex> lock(g_consent_mutex);
+    return g_consent_enabled && !g_consent_folder.empty();
+}
+
+Consent playerConsent() {
+    std::filesystem::path folder;
+    std::string app;
+    {
+        const std::lock_guard<std::mutex> lock(g_consent_mutex);
+        folder = g_consent_folder;
+        app = g_consent_app;
+    }
+    return folder.empty() ? Consent::Ask : readConsent(folder, app);
+}
+
+bool setPlayerConsent(Consent consent) {
+    std::filesystem::path folder;
+    std::string app;
+    {
+        const std::lock_guard<std::mutex> lock(g_consent_mutex);
+        folder = g_consent_folder;
+        app = g_consent_app;
+    }
+    if (folder.empty()) return false;
+    if (!writeConsent(folder, app, consent)) return false;
+    // "Nunca": lo que esperaba en la cola tampoco sale.
+    if (consent == Consent::Never) clearQueue(folder, app);
+    return true;
+}
+
 }  // namespace cramion::crash

@@ -11,6 +11,10 @@
 //   - Exportar y cargar: prepareMobileExportTexture deja el archivo (y la
 //     segunda vez sale de la cache), y con la cache de movil activa la carga
 //     del modelo (finalizeModel) recibe la textura en ASTC sin decodificar.
+//   - (2.8.x) Imagenes sueltas (interfaz, sprites, terreno, VFX): su clave,
+//     exportar (y la cache), cargar como en el movil con el tamano maximo,
+//     solo en un formato que la GPU lee; capas del terreno en ETC2
+//     (compressEtc2Layers, el mismo archivo de cache que BC7).
 
 #include <CramionFX/asset/Dds.h>
 #include <CramionFX/asset/ImageFile.h>
@@ -18,6 +22,7 @@
 #include <CramionFX/asset/Model.h>
 #include <CramionFX/asset/TextureCompression.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -412,6 +417,102 @@ int main() {
         asset::setMaxTextureSize(0);
         asset::setMobileTextureCache({}, {}, false, false);
         asset::setDecodeBlockCompressed(false);
+    }
+
+    std::cout << "Imagenes sueltas (interfaz, sprites, terreno, VFX)\n";
+    {
+        const std::filesystem::path assets = root / "ImgAssets";
+        const std::filesystem::path cache = root / "ImgCache";
+        const std::filesystem::path package = root / "ImgPaquete";
+        std::filesystem::create_directories(assets / "UI");
+        std::filesystem::create_directories(package);
+        asset::ImageRgba8 image{};
+        image.width = 128;
+        image.height = 64;
+        image.pixels = gradient(128, 64, true);
+        check(asset::saveImagePng(assets / "UI" / "Boton.png", image), "escribe la imagen");
+        const std::uint64_t key = asset::mobileImageKey(assets / "UI" / "Boton.png", assets);
+        check(key != 0 && key == asset::mobileImageKey(assets / "ui" / "BOTON.png", assets),
+              "clave por la ruta dentro de Assets (sin mayusculas)");
+        check(key != asset::mobileImageKey(assets / "UI" / "Otro.png", assets), "otra ruta, otra clave");
+        asset::TextureData lazy;
+        lazy.source_path = (assets / "UI" / "Boton.png").string();
+        check(key != asset::mobileTextureKey(lazy, assets), "no coincide con la de una textura de modelo");
+        std::filesystem::path file;
+        const auto begin = std::chrono::steady_clock::now();
+        check(asset::prepareMobileExportImage(assets / "UI" / "Boton.png", assets, asset::MobileFormat::Etc2Rgba8, cache,
+                                              file) == key && std::filesystem::exists(file),
+              "exportar a ETC2");
+        std::filesystem::path again;
+        check(asset::prepareMobileExportImage(assets / "UI" / "Boton.png", assets, asset::MobileFormat::Etc2Rgba8, cache,
+                                              again) == key && again == file,
+              "la segunda vez, de la cache");
+        (void)begin;
+        char name[48];
+        std::snprintf(name, sizeof(name), "%016llx.etc2", static_cast<unsigned long long>(key));
+        std::filesystem::copy_file(file, package / name, std::filesystem::copy_options::overwrite_existing);
+        if (asset::astcEncoderAvailable()) {
+            std::filesystem::path astc;
+            check(asset::prepareMobileExportImage(assets / "UI" / "Boton.png", assets, asset::MobileFormat::Astc4x4, cache,
+                                                  astc) == key && astc != file,
+                  "exportar a ASTC (otro archivo de la cache)");
+        }
+        asset::TextureData out;
+        check(!asset::loadMobileImage(assets / "UI" / "Boton.png", 0, out), "sin cache de movil: nada (RGBA8 como antes)");
+        asset::setMobileTextureCache(package, assets, true, false);
+        check(!asset::loadMobileImage(assets / "UI" / "Boton.png", 0, out), "la GPU no lee ETC2: nada");
+        asset::setMobileTextureCache(package, assets, false, true);
+        bool astc = true;
+        bool etc2 = false;
+        asset::mobileTextureFormats(astc, etc2);
+        check(!astc && etc2, "formatos activos");
+        check(asset::loadMobileImage(assets / "UI" / "Boton.png", 0, out) && out.format == asset::TextureFormat::Etc2Rgba8 &&
+                  out.width == 128 && out.height == 64 && out.mip_levels == 8,
+              "cargada en ETC2 con sus mips");
+        const std::vector<std::uint8_t> decoded = asset::decodeEtc2Rgba8Level(out.pixels.data(), out.pixels.size(), 128, 64);
+        check(psnr(decoded, image.pixels, true) > 28.0, "se parece a la imagen (PSNR " + std::to_string(psnr(decoded, image.pixels, true)) + ")");
+        check(asset::loadMobileImage(assets / "UI" / "Boton.png", 32, out) && out.width == 32 && out.height == 16 &&
+                  out.mip_levels == 6,
+              "tamano maximo 32: quita los mips grandes");
+        check(!asset::loadMobileImage(assets / "UI" / "NoEsta.png", 0, out), "sin archivo en el paquete: nada");
+        asset::setMobileTextureCache({}, {}, false, false);
+        asset::mobileTextureFormats(astc, etc2);
+        check(!astc && !etc2, "apagado: ningun formato");
+    }
+
+    std::cout << "Capas del terreno en ETC2\n";
+    {
+        asset::MipLayers layers(2);
+        for (auto& layer : layers) {
+            std::uint32_t side = 32;
+            std::vector<std::uint8_t> level = gradient(32, 32, false);
+            layer.push_back(level);
+            while (side > 1) {
+                side /= 2;
+                layer.push_back(gradient(side, side, false));
+            }
+        }
+        asset::MipLayers blocks;
+        std::atomic<bool> stop{false};
+        check(asset::compressEtc2Layers(layers, 32, blocks, stop, 2) && blocks.size() == 2 && blocks[0].size() == 6,
+              "dos capas de 32 con 6 mips");
+        asset::Bc7ArrayCache cache;
+        cache.bc7 = {1, 0};
+        cache.blocks = {blocks, {}};
+        const std::filesystem::path file = root / "terreno_etc2.bc7";
+        check(asset::writeBc7ArrayCache(file, 0x1234, 32, {&layers, &layers}, cache), "se guarda con el archivo de BC7");
+        asset::Bc7ArrayCache back;
+        check(asset::readBc7ArrayCache(file, 0x1234, 32, {&layers, &layers}, back) && back.bc7[0] == 1 &&
+                  back.blocks[0] == blocks,
+              "y se lee igual");
+        stop = true;
+        check(!asset::compressEtc2Layers(layers, 32, blocks, stop, 2), "parar a medias: false");
+#if !defined(_WIN32)
+        asset::setUserTextureCacheFolder(root / "UserCache");
+        check(asset::userTextureCachePath("terreno_capas_etc2", 1).parent_path() == root / "UserCache",
+              "carpeta de la cache del usuario fuera de Windows");
+        asset::setUserTextureCacheFolder({});
+#endif
     }
 
     std::filesystem::remove_all(root);

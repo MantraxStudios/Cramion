@@ -9864,6 +9864,13 @@ std::uint32_t VulkanRenderer::createUiTexture(const std::uint8_t* rgba, std::uin
 }
 
 std::uint32_t VulkanRenderer::createUiTextureCompressed(const asset::TextureData& texture) {
+    // Movil (ASTC/ETC2 de asset::loadMobileImage): no hace falta BC.
+    if (initialized_ && mobileTextureVkFormat(device_, texture) != vk::Format::eUndefined) {
+        const std::uint32_t id = next_ui_texture_++;
+        if (createMobileTexture(ui_textures_[id], device_, texture)) return id;
+        ui_textures_.erase(id);
+        return 0;
+    }
     if (!initialized_ || texture.pixels.empty() || texture.width == 0 || texture.height == 0 ||
         !device_.textureCompressionBcSupported()) {
         return 0;
