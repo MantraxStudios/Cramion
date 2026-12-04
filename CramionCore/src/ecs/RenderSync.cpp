@@ -141,7 +141,8 @@ cvar::CVar<bool> g_probe_placed("render.probe.Placed", true,
 // GTAO (gtao.frag): oclusion por horizontes con normales dobladas y oclusion especular.
 cvar::CVar<bool> g_ao_gtao("render.ao.Gtao", false,
                            "Oclusion ambiental GTAO (horizontes, con normales dobladas y oclusion especular) en lugar "
-                           "del SSAO, desde el nivel Medio (en Bajo y en el movil sigue el SSAO)",
+                           "del SSAO, desde el nivel Medio (en Bajo sigue el SSAO; en el movil, una version ligera sin normales "
+                           "dobladas)",
                            cvar::Saved);
 // Render Textures (camaras con Target Texture): cada una es otro frame entero
 // (dos portales eran 3 frames por frame). 0 = automatico segun el nivel de la

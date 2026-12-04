@@ -10,6 +10,8 @@
 #include <iostream>
 #include <system_error>
 
+#include <zstd.h>
+
 namespace cramion::lighting {
 namespace {
 
@@ -17,6 +19,40 @@ constexpr char kMagic[4] = {'C', 'R', 'R', 'F'};
 // Tope de lo que se acepta al leer (un archivo danado no pide gigas).
 constexpr std::uint32_t kMaxCubesInFile = 4096;
 constexpr std::uint32_t kMaxCubeSize = 1024;
+// v2: como van los halfs de cada cubo.
+constexpr std::uint32_t kCodecRaw = 0;
+constexpr std::uint32_t kCodecZstdPlanes = 1;
+constexpr int kZstdLevel = 9;
+
+// Los halfs en dos planos (bytes bajos, luego altos) y comprimidos con zstd.
+// false si zstd falla (se guarda sin comprimir).
+bool packHalfs(const std::vector<std::uint16_t>& texels, std::vector<char>& out) {
+    const std::size_t n = texels.size();
+    std::vector<unsigned char> planes(n * 2);
+    for (std::size_t i = 0; i < n; ++i) {
+        planes[i] = static_cast<unsigned char>(texels[i] & 0xFFu);
+        planes[n + i] = static_cast<unsigned char>(texels[i] >> 8);
+    }
+    out.resize(ZSTD_compressBound(planes.size()));
+    const std::size_t size = ZSTD_compress(out.data(), out.size(), planes.data(), planes.size(), kZstdLevel);
+    if (ZSTD_isError(size)) return false;
+    out.resize(size);
+    return true;
+}
+
+// Al reves: `texels` ya tiene su tamano. false si no cuadra (archivo danado).
+bool unpackHalfs(const std::vector<char>& packed, std::vector<std::uint16_t>& texels) {
+    const std::size_t n = texels.size();
+    const unsigned long long declared = ZSTD_getFrameContentSize(packed.data(), packed.size());
+    if (declared == ZSTD_CONTENTSIZE_ERROR || declared == ZSTD_CONTENTSIZE_UNKNOWN || declared != n * 2) return false;
+    std::vector<unsigned char> planes(n * 2);
+    const std::size_t got = ZSTD_decompress(planes.data(), planes.size(), packed.data(), packed.size());
+    if (ZSTD_isError(got) || got != planes.size()) return false;
+    for (std::size_t i = 0; i < n; ++i) {
+        texels[i] = static_cast<std::uint16_t>(planes[i] | (static_cast<std::uint16_t>(planes[n + i]) << 8));
+    }
+    return true;
+}
 
 std::uint64_t fnv1a(const std::uint16_t* data, std::size_t count) {
     std::uint64_t hash = 1469598103934665603ull;
@@ -94,7 +130,7 @@ std::filesystem::path reflectionProbesFile(const std::filesystem::path& scene_fi
 }
 
 bool saveReflectionProbes(const std::filesystem::path& file, const std::vector<gfx::BakedReflectionCube>& cubes,
-                          std::string* error) {
+                          std::string* error, bool compress) {
     std::vector<const gfx::BakedReflectionCube*> valid;
     for (const gfx::BakedReflectionCube& cube : cubes) {
         if (cube.id.valid() && gfx::bakedCubeValid(cube)) valid.push_back(&cube);
@@ -116,6 +152,7 @@ bool saveReflectionProbes(const std::filesystem::path& file, const std::vector<g
         put(out, kReflectionProbesVersion);
         put(out, static_cast<std::uint32_t>(valid.size()));
         put(out, std::uint32_t{0});
+        std::vector<char> packed;
         for (const gfx::BakedReflectionCube* cube : valid) {
             put(out, cube->id.high);
             put(out, cube->id.low);
@@ -126,8 +163,18 @@ bool saveReflectionProbes(const std::filesystem::path& file, const std::vector<g
             put(out, cube->mips);
             put(out, static_cast<std::uint64_t>(cube->texels.size()));
             put(out, fnv1a(cube->texels.data(), cube->texels.size()));
-            out.write(reinterpret_cast<const char*>(cube->texels.data()),
-                      static_cast<std::streamsize>(cube->texels.size() * sizeof(std::uint16_t)));
+            // v2: como se guardan los halfs y cuantos bytes ocupan.
+            std::uint32_t codec = kCodecRaw;
+            if (compress && packHalfs(cube->texels, packed)) codec = kCodecZstdPlanes;
+            put(out, codec);
+            if (codec == kCodecZstdPlanes) {
+                put(out, static_cast<std::uint64_t>(packed.size()));
+                out.write(packed.data(), static_cast<std::streamsize>(packed.size()));
+            } else {
+                put(out, static_cast<std::uint64_t>(cube->texels.size() * sizeof(std::uint16_t)));
+                out.write(reinterpret_cast<const char*>(cube->texels.data()),
+                          static_cast<std::streamsize>(cube->texels.size() * sizeof(std::uint16_t)));
+            }
         }
         if (!out) {
             if (error) *error = "no se pudo escribir " + file.string();
@@ -169,7 +216,9 @@ bool loadReflectionProbes(const std::filesystem::path& file, std::vector<gfx::Ba
     if (version < 1 || version > kReflectionProbesVersion || count > kMaxCubesInFile) return damaged();
     std::error_code ec;
     const std::uint64_t file_size = std::filesystem::file_size(file, ec);
+    if (ec) return damaged();
     cubes.reserve(count);
+    std::vector<char> packed;
     for (std::uint32_t i = 0; i < count; ++i) {
         gfx::BakedReflectionCube cube;
         std::uint64_t texel_count = 0;
@@ -183,13 +232,25 @@ bool loadReflectionProbes(const std::filesystem::path& file, std::vector<gfx::Ba
             texel_count != gfx::bakedCubeTexelCount(cube.size, cube.mips)) {
             return damaged();
         }
+        // v1: los halfs tal cual. v2: codec y bytes guardados.
+        std::uint32_t codec = kCodecRaw;
+        std::uint64_t stored = texel_count * sizeof(std::uint16_t);
+        if (version >= 2 && (!get(in, codec) || !get(in, stored))) return damaged();
+        if (codec != kCodecRaw && codec != kCodecZstdPlanes) return damaged();
+        if (codec == kCodecRaw && stored != texel_count * sizeof(std::uint16_t)) return damaged();
         // Que quepa en lo que queda del archivo antes de reservar.
         const auto position = static_cast<std::uint64_t>(in.tellg());
-        if (ec || position + texel_count * sizeof(std::uint16_t) > file_size) return damaged();
+        if (position + stored > file_size) return damaged();
         cube.texels.resize(static_cast<std::size_t>(texel_count));
-        in.read(reinterpret_cast<char*>(cube.texels.data()),
-                static_cast<std::streamsize>(texel_count * sizeof(std::uint16_t)));
-        if (!in || fnv1a(cube.texels.data(), cube.texels.size()) != hash) return damaged();
+        if (codec == kCodecRaw) {
+            in.read(reinterpret_cast<char*>(cube.texels.data()), static_cast<std::streamsize>(stored));
+            if (!in) return damaged();
+        } else {
+            packed.resize(static_cast<std::size_t>(stored));
+            in.read(packed.data(), static_cast<std::streamsize>(stored));
+            if (!in || !unpackHalfs(packed, cube.texels)) return damaged();
+        }
+        if (fnv1a(cube.texels.data(), cube.texels.size()) != hash) return damaged();
         cubes.push_back(std::move(cube));
     }
     return true;
@@ -224,13 +285,14 @@ void loadSceneReflectionProbes(const std::filesystem::path& scene_file, gfx::Vul
 }
 
 ReflectionBakeReport bakeReflectionProbes(ecs::World& world, gfx::VulkanRenderer& renderer, const scene::Scene& scene,
-                                          const std::filesystem::path& scene_file, const std::vector<Uuid>& only) {
+                                          const std::filesystem::path& scene_file, const std::vector<Uuid>& only,
+                                          bool save) {
     ReflectionBakeReport report;
-    if (scene_file.empty()) {
+    if (save && scene_file.empty()) {
         report.error = "guarda la escena primero: las sondas se guardan junto a ella (.crrefl)";
         return report;
     }
-    report.file = reflectionProbesFile(scene_file);
+    if (save) report.file = reflectionProbesFile(scene_file);
 
     // Las sondas de la escena (las que siguen existiendo conservan su
     // horneado si no se hornean ahora).
@@ -281,12 +343,39 @@ ReflectionBakeReport bakeReflectionProbes(ecs::World& world, gfx::VulkanRenderer
     }
     std::string error;
     if (report.baked > 0 || cubes.size() != renderer.bakedReflectionCubes().size()) {
-        if (!saveReflectionProbes(report.file, cubes, &error)) {
+        if (save && !saveReflectionProbes(report.file, cubes, &error)) {
             report.error = error;
         }
         renderer.setBakedReflectionCubes(std::move(cubes));
     }
     return report;
+}
+
+const gfx::BakedReflectionCube* bakedCubeOf(const gfx::VulkanRenderer& renderer, const Uuid& id) {
+    const gfx::PlacedProbeId key = placedProbeId(id);
+    for (const gfx::BakedReflectionCube& cube : renderer.bakedReflectionCubes()) {
+        if (cube.id == key) return &cube;
+    }
+    return nullptr;
+}
+
+std::vector<ReflectionProbeStatus> reflectionProbeStatus(ecs::World& world, const gfx::VulkanRenderer& renderer) {
+    std::vector<ReflectionProbeStatus> out;
+    for (const entt::entity h : world.registry().view<ReflectionProbeBox>()) {
+        const ecs::Entity e = world.wrap(h);
+        ReflectionProbeStatus status;
+        status.entity = e.uuid();
+        status.name = e.name();
+        status.position = e.worldPosition();
+        status.probe = e.get<ReflectionProbeBox>();
+        status.active = e.activeInHierarchy();
+        if (const gfx::BakedReflectionCube* cube = bakedCubeOf(renderer, status.entity)) {
+            status.baked = true;
+            status.moved_since_bake = core::length(status.position - cube->position);
+        }
+        out.push_back(std::move(status));
+    }
+    return out;
 }
 
 }  // namespace cramion::lighting

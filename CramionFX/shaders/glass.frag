@@ -72,6 +72,7 @@ layout(set = 2, binding = 0) uniform CameraBuffer {
 
 // Solo el principio de GpuLights (lighting.frag): el sol y las sondas estan
 // despues de las luces locales, asi que se declaran tambien esas.
+#include "placed_probe_types.glsl"
 struct PointLightGpu {
     vec4 position_range;
     vec4 color_intensity;
@@ -96,6 +97,22 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     SpotLightGpu spots[8];
     vec4 probes[2];
     vec4 clouds;  // y, z = niebla (densidad, caida): transparent_fog.glsl
+#ifndef CRAMION_COMPAT
+    // Hasta el final (lo que hay en medio no se lee): las sondas colocadas.
+    vec4 environment;
+    vec4 rain;
+    vec4 flood;
+    vec4 cloud_shadow;
+    vec4 rt_shadows;
+    vec4 sky_map;
+    vec4 sky_map_depth;
+    vec4 probe_trust;
+    vec4 sky_tint;
+    uvec4 light_tiles;
+    uvec4 point_tiles[576];
+    uvec4 placed_info;  // sondas de reflexion colocadas (placed_probes.glsl): x = cuantas
+    PlacedProbeGpu placed[kMaxPlacedProbes];
+#endif
 } lights;
 
 layout(set = 2, binding = 2) uniform ShadowBuffer {
@@ -122,6 +139,11 @@ layout(set = 2, binding = 8) uniform samplerCube reflection_probe_1;
 #define CLUSTER_GRID_BINDING 11
 #define CLUSTER_TRANSLUCENT  // las luces de particula sin "affectsTranslucent" no llegan
 #include "light_clusters.glsl"
+// Sondas de reflexion colocadas (ReflectionProbeBox): el mismo array de cubos
+// que el binding 31 de la iluminacion.
+layout(set = 2, binding = 12) uniform samplerCubeArray placed_probe_cubes;
+#define PLACED_PROBE_ARRAY placed_probe_cubes
+#include "placed_probes.glsl"
 #endif
 
 layout(location = 0) in vec3 v_normal;
@@ -455,6 +477,9 @@ vec4 shadeTransparent(uint blend, bool unlit, vec2 uv) {
             }
             environment = probe / probe_weight;
         }
+        // Las sondas colocadas (caja con su fundido) mandan donde llegan.
+        vec4 placed = placedProbeReflection(v_world_position, reflected, roughness * 5.0);
+        environment = environment * (1.0 - placed.a) + placed.rgb;
 #endif
         vec3 ambient = textureLod(environment_map, normal, 5.0).rgb;
         lit += diffuse_color * (1.0 - env_fresnel) * ambient + min(environment, vec3(kMaxRadiance)) * env_fresnel;
@@ -548,6 +573,9 @@ void main() {
         }
         fallback = probe / probe_weight;
     }
+    // Las sondas colocadas (caja con su fundido) mandan donde llegan.
+    vec4 placed = placedProbeReflection(v_world_position, reflected, lod);
+    fallback = fallback * (1.0 - placed.a) + placed.rgb;
 #endif
     vec3 reflection = mix(min(fallback, vec3(kMaxRadiance)), screen.rgb, screen.a);
 

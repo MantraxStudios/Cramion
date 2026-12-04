@@ -34,6 +34,7 @@ layout(set = 2, binding = 0) uniform CameraBuffer {
     vec4 position;
 } camera;
 
+#include "placed_probe_types.glsl"
 struct PointLightGpu {
     vec4 position_range;
     vec4 color_intensity;
@@ -57,6 +58,21 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     vec4 probes[2];
     vec4 clouds;
     vec4 environment;  // y = 1 si hay luz volumetrica
+#ifndef CRAMION_COMPAT
+    // Hasta el final (lo que hay en medio no se lee): las sondas colocadas.
+    vec4 rain;
+    vec4 flood;
+    vec4 cloud_shadow;
+    vec4 rt_shadows;
+    vec4 sky_map;
+    vec4 sky_map_depth;
+    vec4 probe_trust;
+    vec4 sky_tint;
+    uvec4 light_tiles;
+    uvec4 point_tiles[576];
+    uvec4 placed_info;  // sondas de reflexion colocadas (placed_probes.glsl): x = cuantas
+    PlacedProbeGpu placed[kMaxPlacedProbes];
+#endif
 } lights;
 
 const int kShadowCascadeCount = 4;
@@ -75,6 +91,11 @@ layout(set = 2, binding = 6) uniform samplerCube environment_map;
 #ifndef CRAMION_COMPAT
 layout(set = 2, binding = 7) uniform samplerCube reflection_probe_0;
 layout(set = 2, binding = 8) uniform samplerCube reflection_probe_1;
+// Sondas de reflexion colocadas (ReflectionProbeBox): el mismo array de cubos
+// que el binding 31 de la iluminacion.
+layout(set = 2, binding = 12) uniform samplerCubeArray placed_probe_cubes;
+#define PLACED_PROBE_ARRAY placed_probe_cubes
+#include "placed_probes.glsl"
 #endif
 // Luz volumetrica (volumetric.frag, media resolucion): rgb = luz dispersada,
 // a = transmitancia, integradas hasta lo opaco (o 60 m).
@@ -708,6 +729,10 @@ void main() {
         if (lights.probes[1].w > 0.001) probe += textureLod(reflection_probe_1, reflected, lod).rgb * lights.probes[1].w;
         fallback = mix(fallback, probe / probe_weight, 0.7);
     }
+    // Las sondas colocadas (caja con su fundido): un estanque o una piscina
+    // dentro de su caja refleja las paredes de alrededor.
+    vec4 placed = placedProbeReflection(v_world_position, reflected, lod);
+    fallback = fallback * (1.0 - placed.a) + placed.rgb;
 #endif
     // El cielo de verdad (con nubes) si esa parte se ve en pantalla.
     vec4 sky = lowest ? vec4(0.0) : screenSky(reflected);

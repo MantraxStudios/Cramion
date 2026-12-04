@@ -48,15 +48,9 @@ struct SpotLightGpu {
     vec4 outer_shadow;         // x   = cos del angulo exterior, y = hueco de sombra (-1 = sin), z = fuerza
 };
 
-// Sondas de reflexion colocadas (GpuPlacedProbe, ReflectionProbeSet.h): las
-// kMaxPlacedProbes mas cercanas a la camara, en orden de prioridad.
-const int kMaxPlacedProbes = 8;
-struct PlacedProbeGpu {
-    vec4 center_intensity;   // xyz = donde se horneo, w = intensidad
-    vec4 box_min_blend;      // xyz = esquina menor de la caja, w = fundido (m)
-    vec4 box_max_priority;   // xyz = esquina mayor, w = prioridad
-    vec4 params;             // x = capa del array de cubos (binding 31), y = 1 proyeccion de caja
-};
+// Sondas de reflexion colocadas (PlacedProbeGpu, kMaxPlacedProbes; la capa
+// de params.x es la del binding 31).
+#include "placed_probe_types.glsl"
 
 layout(set = 0, binding = 0) uniform CameraBuffer {
     mat4 view;
@@ -168,7 +162,9 @@ layout(set = 0, binding = 17) uniform sampler2D ssr_map;
 // Sonda de reflexion (ReflectionProbe): la escena vista desde lights.probes[i].xyz,
 // prefiltrada por rugosidad como environment_map. a = distancia de la sonda a
 // lo que se ve en cada direccion. Dos cubos: la captura nueva se funde con la
-// anterior.
+// anterior. En el modo compatible no hay sonda de la camara: el binding 18
+// lleva el cubo de la sonda colocada del frame (placed_probes.glsl,
+// PLACED_PROBE_SINGLE; VulkanRenderer::bindCompatPlacedProbe).
 layout(set = 0, binding = 18) uniform samplerCube reflection_probe_0;
 #ifndef CRAMION_COMPAT
 layout(set = 0, binding = 19) uniform samplerCube reflection_probe_1;
@@ -213,7 +209,8 @@ layout(set = 0, binding = 28) uniform sampler2D sky_map_scene;
 
 // Sondas de reflexion colocadas (ReflectionProbeBox): sus cubos horneados,
 // prefiltrados por rugosidad como environment_map (una capa por sonda;
-// lights.placed[i].params.x dice cual). No en el modo compatible.
+// lights.placed[i].params.x dice cual). No en el modo compatible (alli, una
+// sola en el binding 18).
 #ifndef CRAMION_COMPAT
 layout(set = 0, binding = 31) uniform samplerCubeArray placed_probe_cubes;
 #endif
@@ -1257,83 +1254,16 @@ vec3 probeDirection(samplerCube probe, vec3 center, vec3 position, vec3 directio
     return normalize(offset + direction * kProbeMaxDistance);
 }
 
-#ifndef CRAMION_COMPAT
-// --- Sondas de reflexion colocadas (ReflectionProbeSet.h; las mismas cuentas
-// que la CPU: placedProbeWeight, boxProjectedDirection, blendPlacedProbes) ---
-
-// Peso (0..1) de la sonda i en p: 0 fuera de su caja, 1 a mas de su fundido
-// de todas las caras, lineal entre medias.
-float placedProbeWeight(int i, vec3 p) {
-    vec3 lo = p - lights.placed[i].box_min_blend.xyz;
-    vec3 hi = lights.placed[i].box_max_priority.xyz - p;
-    float inside = min(min(min(lo.x, lo.y), lo.z), min(min(hi.x, hi.y), hi.z));
-    if (inside < 0.0) return 0.0;
-    float blend = lights.placed[i].box_min_blend.w;
-    return blend <= 1e-4 ? 1.0 : clamp(inside / blend, 0.0, 1.0);
-}
-
-// Proyeccion de caja (paralaje): el rayo que sale de p (dentro de la caja)
-// choca con una de sus paredes; el cubo se lee desde donde se horneo hacia
-// ese punto. Sin proyeccion, la direccion tal cual (como un cielo).
-vec3 boxProjectedDirection(int i, vec3 p, vec3 r) {
-    if (lights.placed[i].params.y < 0.5) return r;
-    vec3 safe = vec3(abs(r.x) < 1e-6 ? (r.x < 0.0 ? -1e-6 : 1e-6) : r.x,
-                     abs(r.y) < 1e-6 ? (r.y < 0.0 ? -1e-6 : 1e-6) : r.y,
-                     abs(r.z) < 1e-6 ? (r.z < 0.0 ? -1e-6 : 1e-6) : r.z);
-    vec3 far_plane = mix(lights.placed[i].box_min_blend.xyz, lights.placed[i].box_max_priority.xyz,
-                         step(vec3(0.0), safe));
-    vec3 t3 = (far_plane - p) / safe;
-    float t = max(min(min(t3.x, t3.y), t3.z), 0.0);
-    vec3 d = p + r * t - lights.placed[i].center_intensity.xyz;
-    float len = length(d);
-    return len > 1e-5 ? d / len : r;
-}
-
-vec3 placedProbeSample(int i, vec3 p, vec3 r, float lod) {
-    vec3 d = boxProjectedDirection(i, p, r);
-    return textureLod(placed_probe_cubes, vec4(d, lights.placed[i].params.x), lod).rgb *
-           lights.placed[i].center_intensity.w;
-}
-
-// Reflejo de las sondas colocadas en p (la misma regla que blendPlacedProbes
-// de la CPU): manda la primera que pesa algo en el orden de la lista (la CPU
-// la ordena por prioridad y, a igualdad, con la caja mas pequena delante),
-// con el peso de su fundido; de las demas, la que mas pesa rellena lo que deja
-// la primera. Asi una habitacion dentro de un edificio entra fundiendose en su
-// borde. rgb ya por su peso, a = peso total (0..1); lo que falta lo pone la
-// sonda de la camara o el cielo.
-vec4 placedProbeReflection(vec3 p, vec3 r, float lod) {
-    int count = int(min(lights.placed_info.x, uint(kMaxPlacedProbes)));
-    if (count == 0) return vec4(0.0);
-    int first = -1;
-    int second = -1;
-    float w0 = 0.0;
-    float w1 = 0.0;
-    for (int i = 0; i < count; ++i) {
-        float w = placedProbeWeight(i, p);
-        if (w <= 0.0) continue;
-        if (first < 0) {
-            first = i;
-            w0 = w;
-            if (w >= 0.999) break;  // cubre del todo: no hace falta otra
-        } else if (w > w1) {
-            second = i;
-            w1 = w;
-        }
-    }
-    if (first < 0) return vec4(0.0);
-    vec3 color = placedProbeSample(first, p, r, lod) * w0;
-    float total = w0;
-    if (second >= 0) {
-        float w = min(w1, 1.0 - w0);
-        if (w > 0.0) {
-            color += placedProbeSample(second, p, r, lod) * w;
-            total += w;
-        }
-    }
-    return vec4(color, total);
-}
+// --- Sondas de reflexion colocadas (placed_probes.glsl): fuera del modo
+// compatible, el array de cubos (mezcla de 2 por pixel); en el modo
+// compatible, la unica sonda del frame en el hueco de la sonda de la camara
+// (alli no hay sonda de la camara ni texturas libres: 16 de 16).
+#ifdef CRAMION_COMPAT
+#define PLACED_PROBE_SINGLE reflection_probe_0
+#else
+#define PLACED_PROBE_ARRAY placed_probe_cubes
 #endif
+#include "placed_probes.glsl"
 
 // GI a resolucion completa: media de la ventana 4x4 de media resolucion (las
 // 16 rotaciones de ssgi.frag), solo con los texeles de la misma superficie
@@ -1968,10 +1898,7 @@ void main() {
         if (ssr.a < 1.0) {
             // Sondas colocadas (con caja): donde cubren del todo, ni la sonda
             // de la camara ni el cielo; en su fundido, se mezclan con ellos.
-            vec4 placed = vec4(0.0);
-#ifndef CRAMION_COMPAT
-            placed = placedProbeReflection(world_position, reflected, roughness * kEnvironmentMaxLod);
-#endif
+            vec4 placed = placedProbeReflection(world_position, reflected, roughness * kEnvironmentMaxLod);
             vec3 fallback = vec3(0.0);
             if (placed.a < 0.999) {
                 fallback = textureLod(environment_map, reflected, roughness * kEnvironmentMaxLod).rgb * sky_visibility;

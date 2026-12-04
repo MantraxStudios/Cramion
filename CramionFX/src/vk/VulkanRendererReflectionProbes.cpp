@@ -5,7 +5,10 @@
 //     GpuLights; lighting.frag mezcla las 2 que mas pesan en cada pixel).
 //   - setBakedReflectionCubes: los cubos horneados al array de cubos.
 //   - bakeReflectionCube: el horneado de una sonda (las seis caras como la
-//     sonda de la camara, el prefiltrado y la lectura a la CPU).
+//     sonda de la camara, el prefiltrado y la lectura a la CPU; con el
+//     trazado de rayos encendido, por rasterizacion).
+//   - En el modo compatible: una sola sonda por frame (pickSinglePlacedProbe)
+//     con su cubo suelto en el binding 18 (bindCompatPlacedProbe).
 // Y si el GTAO va en lugar del SSAO (gtaoActive).
 
 #include "CramionFX/vk/VulkanCompat.h"
@@ -49,23 +52,44 @@ vk::ImageMemoryBarrier2 colorBarrier(vk::Image image, vk::ImageLayout old_layout
 }  // namespace
 
 bool VulkanRenderer::gtaoActive() const {
-    // En gama baja sigue el SSAO de siempre (mas barato); en el modo
-    // compatible no hay GTAO (su imagen es RG16F y lighting.frag no lo lee).
-    // (Y con la imagen en RGBA16F: ssaoFormat.)
-    return gtao_requested_ && *gtao_pass_.pipeline() != VK_NULL_HANDLE && !device_.compatMode() &&
-           hardware_.tier != HardwareTier::Low && ssaoFormat() == kGtaoFormat;
+    if (!gtao_requested_ || *gtao_pass_.pipeline() == VK_NULL_HANDLE) return false;
+    // Modo compatible: la version ligera (1 corte, sin normal doblada) en la
+    // imagen RG16F de siempre; lighting.frag la lee como el SSAO.
+    if (device_.compatMode()) return true;
+    // En gama baja sigue el SSAO de siempre (mas barato). (Y con la imagen en
+    // RGBA16F: ssaoFormat.)
+    return hardware_.tier != HardwareTier::Low && ssaoFormat() == kGtaoFormat;
 }
 
-void VulkanRenderer::fillPlacedProbes(GpuLights& light_data, const core::Vec3& eye) {
+void VulkanRenderer::fillPlacedProbes(GpuLights& light_data, const core::Vec3& eye, std::uint32_t frame_index) {
     light_data.placed_info[0] = 0;
     // Mientras se hornea una, ninguna: la captura no se ve a si misma (ni a
     // las demas a medio hornear).
-    if (!placed_probes_enabled_ || baking_reflection_ || !reflection_probe_.placedSupported() ||
-        placed_probes_.empty() || placed_cubes_.empty()) {
+    if (!placed_probes_enabled_ || baking_reflection_ || !placedProbesSupported() || placed_probes_.empty() ||
+        placed_cubes_.empty()) {
         if (!isolated()) placed_active_count_ = 0;
         return;
     }
     const std::vector<SelectedPlacedProbe> picked = selectPlacedProbes(placed_probes_, placed_cube_ids_, eye);
+    if (reflection_probe_.singleSupported()) {
+        // Modo compatible: una sola, la que manda donde esta la camara, con
+        // su cubo en el hueco de la sonda de la camara (binding 18).
+        std::vector<PlacedReflectionProbe> ordered;
+        ordered.reserve(picked.size());
+        for (const SelectedPlacedProbe& p : picked) ordered.push_back(placed_probes_[p.probe]);
+        const int chosen = pickSinglePlacedProbe(ordered, eye);
+        if (chosen < 0 || !reflection_probe_.singleValid(picked[static_cast<std::size_t>(chosen)].layer)) {
+            if (!isolated()) placed_active_count_ = 0;
+            return;
+        }
+        const SelectedPlacedProbe& pick = picked[static_cast<std::size_t>(chosen)];
+        const PlacedReflectionProbe& probe = placed_probes_[pick.probe];
+        light_data.placed[0] = packPlacedProbe(probe, pick.layer, probe.position);
+        light_data.placed_info[0] = 1;
+        bindCompatPlacedProbe(frame_index, static_cast<int>(pick.layer));
+        if (!isolated()) placed_active_count_ = 1;
+        return;
+    }
     for (std::size_t i = 0; i < picked.size(); ++i) {
         const PlacedReflectionProbe& probe = placed_probes_[picked[i].probe];
         // El paralaje desde donde esta ahora la sonda (se mueve con el origen
@@ -76,19 +100,60 @@ void VulkanRenderer::fillPlacedProbes(GpuLights& light_data, const core::Vec3& e
     if (!isolated()) placed_active_count_ = static_cast<std::uint32_t>(picked.size());
 }
 
+void VulkanRenderer::bindCompatPlacedProbe(std::uint32_t frame_index, int cube) {
+    // El set de este frame no esta en uso: lo garantiza la fence que se
+    // espero antes de updateUniforms (cada vista tiene su hueco y su set).
+    if (frame_index >= kMaxFramesInFlight || frame_index >= lighting_sets_.size() ||
+        compat_probe_bound_[frame_index] == cube) {
+        return;
+    }
+    if (cube >= 0 && !reflection_probe_.singleValid(static_cast<std::uint32_t>(cube))) return;
+    vk::DescriptorImageInfo info{};
+    info.sampler = *reflection_probe_.sampler();
+    info.imageView = cube >= 0 ? *reflection_probe_.singleView(static_cast<std::uint32_t>(cube))
+                               : *reflection_probe_.view(0);
+    info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+    vk::WriteDescriptorSet write{};
+    write.dstSet = *lighting_sets_[frame_index];
+    write.dstBinding = 18;
+    write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
+    write.setImageInfo(info);
+    device_.handle().updateDescriptorSets(write, nullptr);
+    compat_probe_bound_[frame_index] = cube;
+}
+
 void VulkanRenderer::writePlacedProbeDescriptors() {
-    if (!lighting_pass_.hasBinding(31) || !reflection_probe_.placedSupported()) return;
+    // Modo compatible: updateLightingDescriptors acaba de poner el cubo de la
+    // camara en el binding 18: cada frame vuelve a poner el suyo
+    // (bindCompatPlacedProbe).
+    compat_probe_bound_.fill(-1);
+    if (!reflection_probe_.placedSupported()) return;
     for (std::uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
         vk::DescriptorImageInfo info{};
         info.sampler = *reflection_probe_.sampler();
         info.imageView = *reflection_probe_.placedView();
         info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-        vk::WriteDescriptorSet write{};
-        write.dstSet = *lighting_sets_[i];
-        write.dstBinding = 31;
-        write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        write.setImageInfo(info);
-        device_.handle().updateDescriptorSets(write, nullptr);
+        std::array<vk::WriteDescriptorSet, 2> writes{};
+        std::uint32_t count = 0;
+        if (lighting_pass_.hasBinding(31) && i < lighting_sets_.size()) {
+            writes[count].dstSet = *lighting_sets_[i];
+            writes[count].dstBinding = 31;
+            writes[count].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+            writes[count].setImageInfo(info);
+            ++count;
+        }
+        // El vidrio y el agua (glass.frag, water.frag: set 2, binding 12).
+        if (i < glass_sets_.size() && SkinnedPass::glassBindingCount() > SkinnedPass::kGlassPlacedProbeBinding) {
+            writes[count].dstSet = *glass_sets_[i];
+            writes[count].dstBinding = SkinnedPass::kGlassPlacedProbeBinding;
+            writes[count].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+            writes[count].setImageInfo(info);
+            ++count;
+        }
+        if (count > 0) {
+            device_.handle().updateDescriptorSets(vk::ArrayProxy<const vk::WriteDescriptorSet>(count, writes.data()),
+                                                  nullptr);
+        }
     }
 }
 
@@ -110,9 +175,17 @@ void VulkanRenderer::setBakedReflectionCubes(std::vector<BakedReflectionCube> cu
             uploads[i] = &cube;
         }
     }
-    if (!reflection_probe_.placedSupported()) return;
-    // El array viejo puede estar en uso en los frames en vuelo.
+    if (!placedProbesSupported()) return;
+    // El array viejo (o los cubos sueltos) puede estar en uso en los frames
+    // en vuelo.
     waitIdle();
+    if (reflection_probe_.singleSupported()) {
+        // Los sets que apuntaban a un cubo suelto vuelven al de la camara
+        // antes de soltarlos (nada esta en vuelo).
+        for (std::uint32_t i = 0; i < kMaxFramesInFlight; ++i) bindCompatPlacedProbe(i, -1);
+        reflection_probe_.uploadSingleCubes(device_, uploads);
+        return;
+    }
     reflection_probe_.uploadPlacedCubes(device_, uploads);
     writePlacedProbeDescriptors();
 }
@@ -123,11 +196,10 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
         if (error != nullptr) *error = why;
         return false;
     };
-    if (device_.compatMode()) return fail("el modo compatible no tiene sondas de reflexion");
-    if (!reflection_probe_.placedSupported()) return fail("la GPU no admite arrays de cubos (imageCubeArray)");
-    if (rayTracingActive()) {
-        return fail("con el trazado de rayos no se capturan sondas: apagalo (render.rt) para hornear");
+    if (device_.compatMode()) {
+        return fail("el modo compatible solo usa las sondas: hornealas en un PC con Vulkan 1.3");
     }
+    if (!reflection_probe_.placedSupported()) return fail("la GPU no admite arrays de cubos (imageCubeArray)");
     if (game_unlit_) return fail("en el modo Unlit no se capturan sondas");
     if (!scene_history_valid_ || !local_shadow_layout_ready_ || render_extent_.width == 0 ||
         render_extent_.height == 0) {
@@ -155,6 +227,18 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
     const vk::Rect2D square{vk::Offset2D{static_cast<std::int32_t>((extent.width - side) / 2),
                                          static_cast<std::int32_t>((extent.height - side) / 2)},
                             vk::Extent2D{side, side}};
+
+    // Con el trazado de rayos encendido se hornea por rasterizacion: la
+    // captura ya no usa las sombras ni la GI por rayos (isolated), pero el SSR
+    // se cambia por los reflejos por rayos de la vista principal, que aqui no
+    // valen. Se apaga solo durante el horneado (sin pasar por
+    // setRayTracingEnabled: ni el presupuesto ni las historias se tocan).
+    struct RayTracingPause {
+        bool& flag;
+        bool saved;
+        ~RayTracingPause() { flag = saved; }
+    } rt_pause{rt_enabled_, rt_enabled_};
+    rt_enabled_ = false;
 
     const core::Mat4 view_projection = camera_view_projection_;
     const core::Mat4 previous_view_projection = previous_view_projection_;

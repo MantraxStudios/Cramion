@@ -116,6 +116,15 @@ struct PlacedProbeBlend {
 };
 PlacedProbeBlend blendPlacedProbes(const std::vector<PlacedReflectionProbe>& ordered, const core::Vec3& p);
 
+// Modo compatible (movil, Vulkan 1.0): ni array de cubos (imageCubeArray) ni
+// texturas libres (lighting.frag esta en el minimo de 16), asi que solo hay
+// UNA sonda colocada por frame, en el hueco de la sonda de la camara (que alli
+// no existe). Es la que manda donde esta la camara (la primera de
+// blendPlacedProbes en `eye`) o, si la camara no esta en ninguna caja, la mas
+// cercana. `ordered`: las elegidas por selectPlacedProbes, ya en su orden. El
+// indice en `ordered` (-1 si esta vacia).
+int pickSinglePlacedProbe(const std::vector<PlacedReflectionProbe>& ordered, const core::Vec3& eye);
+
 // --- Para la GPU (GpuLights, al final; lighting_body.glsl, PlacedProbe) ---
 struct GpuPlacedProbe {
     core::Vec4 center_intensity{};  // xyz = donde se horneo, w = intensidad

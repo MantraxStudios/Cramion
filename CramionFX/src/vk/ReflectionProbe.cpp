@@ -211,6 +211,8 @@ void ReflectionProbe::create(const VulkanDevice& device) {
     if (!device.compatMode() && device.physicalDevice().getFeatures().imageCubeArray == VK_TRUE) {
         uploadPlacedCubes(device, {});
     }
+    // Modo compatible: cubos sueltos (uploadSingleCubes), sin array.
+    single_mode_ = device.compatMode();
 
     std::cout << "[Vulkan] Sonda de reflexion lista: captura de " << kCaptureSize << " px, "
               << kCubeCount << " cubos de " << kSize << " px con " << kMips << " niveles\n";
@@ -236,6 +238,8 @@ void ReflectionProbe::createCube(const VulkanDevice& device, Cube& cube, const v
 }
 
 void ReflectionProbe::destroy() {
+    singles_.clear();
+    single_mode_ = false;
     placed_.view = nullptr;
     placed_.image = Image{};
     placed_layers_ = 0;
@@ -561,7 +565,34 @@ void ReflectionProbe::uploadPlacedCubes(const VulkanDevice& device,
                                         const std::vector<const BakedReflectionCube*>& cubes) {
     const auto layers = static_cast<std::uint32_t>(
         std::clamp<std::size_t>(cubes.size(), 1, kMaxPlacedProbeCubes));
+    const std::vector<const BakedReflectionCube*> first(
+        cubes.begin(), cubes.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(cubes.size(), layers)));
+    PlacedArray fresh = makeCubeImage(device, layers, vk::ImageViewType::eCubeArray, first);
+    placed_.view = nullptr;
+    placed_.image = Image{};
+    placed_ = std::move(fresh);
+    placed_layers_ = layers;
+}
 
+void ReflectionProbe::uploadSingleCubes(const VulkanDevice& device,
+                                        const std::vector<const BakedReflectionCube*>& cubes) {
+    singles_.clear();
+    if (!single_mode_) return;
+    const std::size_t cube_texels = bakedCubeTexelCount(kSize, kMips);
+    const std::size_t count = std::min<std::size_t>(cubes.size(), kMaxPlacedProbeCubes);
+    singles_.resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const BakedReflectionCube* cube = cubes[i];
+        if (cube == nullptr || cube->size != kSize || cube->mips != kMips || cube->texels.size() != cube_texels) {
+            continue;  // sin vista: no se elige
+        }
+        singles_[i] = makeCubeImage(device, 1, vk::ImageViewType::eCube, {cube});
+    }
+}
+
+ReflectionProbe::PlacedArray ReflectionProbe::makeCubeImage(const VulkanDevice& device, std::uint32_t layers,
+                                                            vk::ImageViewType view_type,
+                                                            const std::vector<const BakedReflectionCube*>& cubes) {
     vk::ImageCreateInfo info{};
     info.flags = vk::ImageCreateFlagBits::eCubeCompatible;
     info.imageType = vk::ImageType::e2D;
@@ -578,7 +609,7 @@ void ReflectionProbe::uploadPlacedCubes(const VulkanDevice& device,
 
     vk::ImageViewCreateInfo view{};
     view.image = *fresh.image.image;
-    view.viewType = vk::ImageViewType::eCubeArray;
+    view.viewType = view_type;
     view.format = kFormat;
     view.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, kMips, 0, 6 * layers};
     fresh.view = vk::raii::ImageView(device.handle(), view);
@@ -586,7 +617,7 @@ void ReflectionProbe::uploadPlacedCubes(const VulkanDevice& device,
     // Los que valen (kSize y kMips), seguidos en un buffer de subida.
     const std::size_t cube_texels = bakedCubeTexelCount(kSize, kMips);
     std::vector<std::uint32_t> valid;
-    for (std::uint32_t i = 0; i < std::min<std::size_t>(cubes.size(), kMaxPlacedProbeCubes); ++i) {
+    for (std::uint32_t i = 0; i < std::min<std::size_t>(cubes.size(), layers); ++i) {
         const BakedReflectionCube* cube = cubes[i];
         if (cube != nullptr && cube->size == kSize && cube->mips == kMips && cube->texels.size() == cube_texels) {
             valid.push_back(i);
@@ -609,8 +640,8 @@ void ReflectionProbe::uploadPlacedCubes(const VulkanDevice& device,
         pipelineBarrier(cmd, barrier(image, 0, kMips, 0, 6 * layers, vk::ImageLayout::eUndefined,
                                      vk::ImageLayout::eTransferDstOptimal, Stage::eNone, Access::eNone,
                                      Stage::eTransfer, Access::eTransferWrite));
-        // En negro lo que no tiene horneado (no se elige, pero el array entero
-        // tiene que estar definido).
+        // En negro lo que no tiene horneado (no se elige, pero la imagen
+        // entera tiene que estar definida).
         const vk::ClearColorValue black{0.0f, 0.0f, 0.0f, 0.0f};
         const vk::ImageSubresourceRange all{vk::ImageAspectFlagBits::eColor, 0, kMips, 0, 6 * layers};
         cmd.clearColorImage(image, vk::ImageLayout::eTransferDstOptimal, black, all);
@@ -638,11 +669,7 @@ void ReflectionProbe::uploadPlacedCubes(const VulkanDevice& device,
                                      Access::eTransferWrite, Stage::eFragmentShader, Access::eShaderSampledRead));
     });
     staging.destroy();
-
-    placed_.view = nullptr;
-    placed_.image = Image{};
-    placed_ = std::move(fresh);
-    placed_layers_ = layers;
+    return fresh;
 }
 
 }  // namespace cramion::gfx

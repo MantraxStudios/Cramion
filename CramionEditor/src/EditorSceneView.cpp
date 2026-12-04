@@ -491,6 +491,7 @@ void EditorApp::drawSceneView() {
         light_handle = drawLightGizmos();
         drawDecalGizmos();
         drawPostVolumeGizmos();
+        drawReflectionProbeGizmos();
         drawAudioGizmos();
         drawPhysicsGizmos();
         light_handle = drawRigGizmos() || light_handle;

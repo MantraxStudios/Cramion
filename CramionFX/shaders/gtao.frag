@@ -10,8 +10,11 @@
 // (la direccion media por la que llega la luz), con la que lighting.frag
 // mira la irradiancia del cielo y calcula la oclusion especular.
 //
-// Es la opcion de calidad (CVar render.ao.Gtao, desde Medio): en gama baja y
-// en el modo compatible sigue ssao.frag. Mismo set que ssao.frag (camara,
+// Es la opcion de calidad (CVar render.ao.Gtao, desde Medio): en gama baja
+// sigue ssao.frag. En el modo compatible (movil, CRAMION_COMPAT) va una version
+// ligera: 1 corte x 4 pasos a cada lado (8 lecturas de profundidad, la mitad
+// que las 16 de ssao.frag) y sin normal doblada (la imagen alli es RG16F y
+// lighting.frag la lee como el SSAO, con el mismo desenfoque de 4x4). Mismo set que ssao.frag (camara,
 // profundidad y normales) y mismo patron de 4x4 pixeles (rotacion de los
 // cortes y desplazamiento de los pasos), asi que el desenfoque de 4x4 de
 // lighting.frag quita el ruido sin emborronar bordes. Con TAA o escalado
@@ -42,11 +45,19 @@ layout(push_constant) uniform Push {
 } push;
 
 layout(location = 0) in vec2 v_uv;
+#ifdef CRAMION_COMPAT
+layout(location = 0) out vec2 out_ao;
+#else
 layout(location = 0) out vec4 out_ao;
+#endif
 
 const float kPi = 3.14159265;
 const float kHalfPi = 1.57079633;
+#ifdef CRAMION_COMPAT
+const int kSliceCount = 1;
+#else
 const int kSliceCount = 2;
+#endif
 const int kStepsPerSide = 4;
 // XeGTAO: falloff del ultimo 61,5 % del radio (lo lejano pesa menos) y la
 // potencia final (mas contraste, como su "FinalValuePower").
@@ -107,18 +118,32 @@ float fastAcos(float x) {
     return x >= 0.0 ? r : kPi - r;
 }
 
+// La salida: visibilidad, profundidad lineal y (fuera del modo compatible)
+// la normal doblada.
+void writeAo(float visibility, float view_depth, vec3 bent_world) {
+#ifdef CRAMION_COMPAT
+    out_ao = vec2(visibility, view_depth);
+#else
+    out_ao = vec4(visibility, view_depth, encodeNormal(bent_world));
+#endif
+}
+
 void main() {
     float depth = textureLod(g_depth, v_uv, 0.0).r;
     // Normal doblada por defecto: (0, 1, 0) codificada.
     if (depth >= 1.0) {
+#ifdef CRAMION_COMPAT
+        out_ao = vec2(1.0, 1.0e6);  // cielo
+#else
         out_ao = vec4(1.0, 1.0e6, 0.0, 0.0);  // cielo
+#endif
         return;
     }
     vec3 position = viewFromDepth(v_uv, depth);
     float view_depth = -position.z;
     vec3 world_normal = decodeNormal(textureLod(g_normal, v_uv, 0.0).rg);
     if (view_depth > kFadeEnd) {
-        out_ao = vec4(1.0, view_depth, encodeNormal(world_normal));
+        writeAo(1.0, view_depth, world_normal);
         return;
     }
     vec3 normal = normalize(mat3(camera.view) * world_normal);
@@ -138,7 +163,7 @@ void main() {
     vec2 uv_radius = abs(vec2(camera.projection[0][0], camera.projection[1][1])) * radius / (2.0 * max(w, 1e-4));
     float pixel_radius = uv_radius.x / max(push.texel.x, 1e-6);
     if (pixel_radius < kMinPixels) {
-        out_ao = vec4(1.0, view_depth, encodeNormal(world_normal));
+        writeAo(1.0, view_depth, world_normal);
         return;
     }
     float min_s = kMinPixels / pixel_radius;
@@ -212,6 +237,7 @@ void main() {
         float arc1 = (cos_n + 2.0 * h1 * sin_n - cos(2.0 * h1 - n)) * 0.25;
         visibility += projected_length * (arc0 + arc1);
 
+#ifndef CRAMION_COMPAT
         // Normal doblada del corte (XeGTAO, "Algorithm 2"): t0 a lo largo del
         // corte, t1 hacia la camara.
         float t0 = (6.0 * sin(h0 - n) - sin(3.0 * h0 - n) + 6.0 * sin(h1 - n) - sin(3.0 * h1 - n) +
@@ -221,17 +247,22 @@ void main() {
         float ortho_length = length(ortho_direction);
         vec3 along = ortho_length > 1e-5 ? ortho_direction / ortho_length : direction;
         bent_normal += (along * t0 + view_vec * t1) * projected_length;
+#endif
     }
 
     visibility = clamp(visibility / float(kSliceCount), 0.0, 1.0);
     visibility = max(pow(visibility, kFinalPower), 0.03);
     visibility = mix(visibility, 1.0, smoothstep(kFadeStart, kFadeEnd, view_depth));
 
+#ifdef CRAMION_COMPAT
+    writeAo(visibility, view_depth, world_normal);
+#else
     // Al mundo (la vista es una rotacion: su inversa es la traspuesta). Si
     // sale degenerada o de espaldas, la normal de la superficie.
     vec3 bent_world = transpose(mat3(camera.view)) * bent_normal;
     float bent_length = length(bent_world);
     bent_world = bent_length > 1e-4 ? bent_world / bent_length : world_normal;
     if (dot(bent_world, world_normal) < 0.0) bent_world = world_normal;
-    out_ao = vec4(visibility, view_depth, encodeNormal(bent_world));
+    writeAo(visibility, view_depth, bent_world);
+#endif
 }

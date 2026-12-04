@@ -3,8 +3,10 @@
 // y el empaquetado de lo que lee lighting.frag (GpuLights). Peso y fundido de
 // la caja, proyeccion de caja, eleccion de las sondas de cada frame, mezcla de
 // las 2 que mas pesan, empaquetado std140, el archivo .crrefl (ida y vuelta,
-// danados, version futura) y el componente (registro y escena guardada y
-// vuelta a leer). Devuelve 0 si todo va.
+// danados, version futura; v2 comprimido y v1 ya guardados), el componente
+// (registro y escena guardada y vuelta a leer), la unica sonda del modo
+// compatible y GpuLights tal como lo declaran el vidrio y el agua. Devuelve 0
+// si todo va.
 
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
@@ -17,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -371,6 +374,170 @@ void component() {
           "y lo que falta queda por defecto");
 }
 
+// Modo compatible: una sola sonda por frame (pickSinglePlacedProbe), la que
+// manda donde esta la camara o, fuera de todas, la mas cercana.
+void single() {
+    std::printf("Una sola sonda (modo compatible)\n");
+    check(gfx::pickSinglePlacedProbe({}, Vec3{}) == -1, "sin sondas: -1");
+    // Ya en el orden de la GPU: la habitacion (mas pequena) delante del edificio.
+    const std::vector<gfx::PlacedReflectionProbe> ordered = {box(1, Vec3{0, 0, 0}, Vec3{4, 4, 4}),
+                                                             box(2, Vec3{0, 0, 0}, Vec3{40, 10, 40})};
+    check(gfx::pickSinglePlacedProbe(ordered, Vec3{0, 0, 0}) == 0, "dentro de la habitacion: la habitacion");
+    check(gfx::pickSinglePlacedProbe(ordered, Vec3{10, 0, 0}) == 1, "en el edificio, fuera de la habitacion: el edificio");
+    // En el fundido de la habitacion manda ella (la primera que pesa algo).
+    check(gfx::pickSinglePlacedProbe(ordered, Vec3{1.8f, 0, 0}) == 0, "en el borde de la habitacion: la habitacion");
+    // Fuera de todas: la mas cercana (aunque vaya detras en el orden).
+    const std::vector<gfx::PlacedReflectionProbe> apart = {box(3, Vec3{-50, 0, 0}, Vec3{2, 2, 2}),
+                                                           box(4, Vec3{30, 0, 0}, Vec3{20, 20, 20})};
+    check(gfx::pickSinglePlacedProbe(apart, Vec3{0, 0, 0}) == 1, "fuera de todas: la mas cercana");
+    check(gfx::pickSinglePlacedProbe(apart, Vec3{-48, 0, 0}) == 0, "y al acercarse a la otra, la otra");
+}
+
+// Un cubo parecido a uno horneado de verdad: degradados suaves en half (lo
+// que comprime el .crrefl v2) y el alfa a 0.
+gfx::BakedReflectionCube smoothCube(std::uint64_t id, std::uint32_t size, std::uint32_t mips) {
+    gfx::BakedReflectionCube c = cube(id, size, mips, 0);
+    const auto half = [](float v) {
+        // float -> half (normales, sin redondeo fino: basta para la prueba).
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        const std::uint32_t sign = (bits >> 16) & 0x8000u;
+        const int exponent = static_cast<int>((bits >> 23) & 0xFFu) - 127 + 15;
+        if (exponent <= 0) return static_cast<std::uint16_t>(sign);
+        return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exponent) << 10) |
+                                          ((bits >> 13) & 0x3FFu));
+    };
+    for (std::size_t i = 0; i < c.texels.size(); i += 4) {
+        const float t = static_cast<float>(i / 4) / static_cast<float>(c.texels.size() / 4);
+        c.texels[i + 0] = half(0.2f + t * 1.5f);
+        c.texels[i + 1] = half(0.3f + t * 0.7f);
+        c.texels[i + 2] = half(0.5f + t * 0.2f);
+        c.texels[i + 3] = 0;
+    }
+    return c;
+}
+
+// .crrefl v2: comprimido (zstd por planos de bytes) y sin comprimir; los v1
+// ya guardados se siguen leyendo.
+void compressedFile() {
+    std::printf("Archivo .crrefl v2 (comprimido) y v1\n");
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "cramion_reflection_probe_tests_v2";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root, ec);
+    const std::filesystem::path packed = root / "Comprimido.crrefl";
+    const std::filesystem::path raw = root / "Crudo.crrefl";
+    // Del tamano real: 128 px y 6 mips (~1 MB cada uno).
+    const std::vector<gfx::BakedReflectionCube> out = {smoothCube(1, 128, 6), smoothCube(2, 128, 6)};
+    std::string error;
+    check(lighting::saveReflectionProbes(packed, out, &error), "guardar comprimido");
+    check(lighting::saveReflectionProbes(raw, out, &error, /*compress=*/false), "guardar sin comprimir");
+    const auto packed_size = std::filesystem::file_size(packed, ec);
+    const auto raw_size = std::filesystem::file_size(raw, ec);
+    std::printf("  2 cubos de 128 px: %llu bytes sin comprimir, %llu comprimidos (%.1f %%)\n",
+                static_cast<unsigned long long>(raw_size), static_cast<unsigned long long>(packed_size),
+                raw_size > 0 ? 100.0 * static_cast<double>(packed_size) / static_cast<double>(raw_size) : 0.0);
+    check(packed_size > 0 && packed_size * 4 < raw_size, "comprimido: menos de la cuarta parte");
+    const auto same = [&](const std::vector<gfx::BakedReflectionCube>& back) {
+        bool ok = back.size() == out.size();
+        for (std::size_t i = 0; ok && i < back.size(); ++i) {
+            ok = back[i].id == out[i].id && back[i].size == out[i].size && back[i].mips == out[i].mips &&
+                 nearVec(back[i].position, out[i].position, 0.0f) && back[i].texels == out[i].texels;
+        }
+        return ok;
+    };
+    std::vector<gfx::BakedReflectionCube> back;
+    check(lighting::loadReflectionProbes(packed, back, &error) && same(back), "comprimido: ida y vuelta exacta");
+    check(lighting::loadReflectionProbes(raw, back, &error) && same(back), "sin comprimir: ida y vuelta exacta");
+
+    const auto read = [&](const std::filesystem::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const auto write = [&](const std::filesystem::path& p, const std::string& data) {
+        std::ofstream o(p, std::ios::binary | std::ios::trunc);
+        o.write(data.data(), static_cast<std::streamsize>(data.size()));
+    };
+    const std::string packed_bytes = read(packed);
+    std::uint32_t version = 0;
+    std::memcpy(&version, packed_bytes.data() + 4, sizeof(version));
+    check(version == 2 && lighting::kReflectionProbesVersion == 2, "se escribe la version 2");
+
+    // Danado dentro de lo comprimido (zstd o el FNV lo ven), y un tamano
+    // guardado mayor que el archivo.
+    std::string flipped = packed_bytes;
+    flipped[packed_bytes.size() / 3] ^= 0x33;
+    write(packed, flipped);
+    check(!lighting::loadReflectionProbes(packed, back, &error) && back.empty(), "comprimido danado: se rechaza");
+    // Primer cubo: 4 + 4*3 de cabecera, 16 de id, 12 de posicion, 4 + 4 de
+    // lado y mips, 8 + 8 de halfs y FNV, 4 de codec y luego los bytes (u64).
+    const std::size_t stored_at = 16 + 16 + 12 + 8 + 16 + 4;
+    std::string huge = packed_bytes;
+    const std::uint64_t absurd = 1ull << 40;
+    std::memcpy(huge.data() + stored_at, &absurd, sizeof(absurd));
+    write(packed, huge);
+    check(!lighting::loadReflectionProbes(packed, back, &error) && back.empty(), "bytes guardados absurdos: se rechaza");
+    std::string codec = packed_bytes;
+    codec[stored_at - 4] = 7;
+    write(packed, codec);
+    check(!lighting::loadReflectionProbes(packed, back, &error), "codec desconocido: se rechaza");
+
+    // Un .crrefl v1 (como los que guardo 2.8.0 antes de comprimir): se lee igual.
+    {
+        const gfx::BakedReflectionCube& c = out[0];
+        std::string v1;
+        const auto put = [&](const void* data, std::size_t size) {
+            v1.append(static_cast<const char*>(data), size);
+        };
+        const std::uint32_t one = 1;
+        const std::uint32_t count = 1;
+        const std::uint32_t zero = 0;
+        v1 += "CRRF";
+        put(&one, 4);
+        put(&count, 4);
+        put(&zero, 4);
+        put(&c.id.high, 8);
+        put(&c.id.low, 8);
+        put(&c.position.x, 4);
+        put(&c.position.y, 4);
+        put(&c.position.z, 4);
+        put(&c.size, 4);
+        put(&c.mips, 4);
+        const std::uint64_t halfs = c.texels.size();
+        put(&halfs, 8);
+        std::uint64_t hash = 1469598103934665603ull;
+        const auto* bytes = reinterpret_cast<const unsigned char*>(c.texels.data());
+        for (std::size_t i = 0; i < c.texels.size() * 2; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+        put(&hash, 8);
+        put(c.texels.data(), c.texels.size() * 2);
+        const std::filesystem::path old = root / "Antiguo.crrefl";
+        write(old, v1);
+        check(lighting::loadReflectionProbes(old, back, &error) && back.size() == 1 && back[0].id == c.id &&
+                  back[0].texels == c.texels && nearVec(back[0].position, c.position, 0.0f),
+              "v1 ya guardado: se sigue leyendo");
+        // Y al volver a guardarlo sale en v2.
+        check(lighting::saveReflectionProbes(old, back, &error) && read(old).size() < v1.size() / 4,
+              "al volver a guardarlo, v2 comprimido");
+    }
+    std::filesystem::remove_all(root, ec);
+}
+
+// El vidrio y el agua declaran GpuLights hasta las sondas colocadas
+// (glass.frag, water.frag): mismos offsets std140 que en C++.
+void glassLayout() {
+    std::printf("GpuLights en el vidrio y el agua\n");
+    // 5 vec4 + ivec4 + 32 puntuales (3 vec4) + 8 focos (4 vec4) + probes[2] +
+    // clouds + environment + 8 vec4 (rain..sky_tint) + light_tiles + point_tiles[576].
+    const std::size_t vec4 = 16;
+    const std::size_t placed_info = vec4 * (5 + 1 + 32 * 3 + 8 * 4 + 2 + 1 + 1 + 8 + 1 + 576);
+    check(offsetof(gfx::GpuLights, placed_info) == placed_info, "placed_info donde lo leen glass.frag y water.frag");
+    check(offsetof(gfx::GpuLights, placed) == placed_info + vec4, "y placed[] justo detras");
+    check(sizeof(gfx::GpuLights) <= 16384, "GpuLights cabe en el minimo de un UBO (16 KB, tambien en el movil)");
+}
+
 }  // namespace
 
 int main() {
@@ -382,6 +549,9 @@ int main() {
     packing();
     file();
     component();
+    single();
+    compressedFile();
+    glassLayout();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

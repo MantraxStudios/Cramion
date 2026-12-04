@@ -95,6 +95,19 @@ public:
     const vk::raii::ImageView& placedView() const { return placed_.view; }
     std::uint32_t placedLayers() const { return placed_layers_; }
 
+    // Modo compatible (Vulkan 1.0, movil): sin array de cubos ni texturas
+    // libres en la iluminacion. Cada horneado es un cubo suelto y la
+    // iluminacion lee uno por frame en el hueco de reflection_probe_0 (la
+    // sonda de la camara no existe en ese modo): VulkanRenderer elige cual
+    // (pickSinglePlacedProbe) y cambia ese descriptor del set del frame.
+    // Mismo orden que `cubes`; los que no valen se quedan sin vista
+    // (singleValid false: no se eligen). Espera a la GPU, como uploadPlacedCubes.
+    void uploadSingleCubes(const VulkanDevice& device, const std::vector<const BakedReflectionCube*>& cubes);
+    bool singleSupported() const { return single_mode_; }
+    std::uint32_t singleCount() const { return static_cast<std::uint32_t>(singles_.size()); }
+    bool singleValid(std::uint32_t i) const { return i < singles_.size() && *singles_[i].view != VK_NULL_HANDLE; }
+    const vk::raii::ImageView& singleView(std::uint32_t i) const { return singles_[i].view; }
+
 private:
     struct Image {
         vk::raii::DeviceMemory memory{nullptr};
@@ -133,6 +146,14 @@ private:
     };
     PlacedArray placed_;
     std::uint32_t placed_layers_ = 0;
+    // Modo compatible: un cubo por horneado (uploadSingleCubes).
+    std::vector<PlacedArray> singles_;
+    bool single_mode_ = false;
+    // Imagen con `layers` cubos (6 * layers capas, kSize, kMips) y su vista
+    // (`view_type`: eCubeArray o eCube) con los cubos que valen subidos y el
+    // resto en negro, lista para leerse.
+    static PlacedArray makeCubeImage(const VulkanDevice& device, std::uint32_t layers, vk::ImageViewType view_type,
+                                     const std::vector<const BakedReflectionCube*>& cubes);
 
     void createCube(const VulkanDevice& device, Cube& cube, const vk::ImageCreateInfo& info,
                     const vk::ImageViewCreateInfo& view_info);

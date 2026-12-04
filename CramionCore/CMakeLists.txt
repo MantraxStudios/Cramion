@@ -224,6 +224,9 @@ target_link_libraries(CramionCoreObjects PUBLIC Cramion::FX EnTT::EnTT nlohmann_
     PRIVATE Jolt cramion_miniaudio RecastNavigation::Recast RecastNavigation::Detour
             RecastNavigation::DetourCrowd)
 target_include_directories(CramionCoreObjects PRIVATE "${enet_SOURCE_DIR}/include")
+# zstd: el .crrefl de las sondas de reflexion (lighting/ReflectionProbes.cpp); la
+# biblioteca llega por Cramion::Assets.
+target_include_directories(CramionCoreObjects PRIVATE "${zstd_SOURCE_DIR}/lib")
 # SDK de los scripts de C++ (cramion/CppProtocol.h lo comparten motor y juegos).
 target_include_directories(CramionCoreObjects PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
 target_compile_options(CramionCoreObjects PRIVATE -Wall -Wextra)

@@ -205,9 +205,12 @@ public:
     // cascadas, 4 profundidad, 5 imagen HDR sin vidrio, 6 entorno IBL,
     // 7 y 8 cubos de la sonda de reflexion, 9 luz volumetrica (la usa el agua),
     // 10 y 11 las luces por clusteres (light_clusters.glsl; no en el modo
-    // compatible, que se queda en los 7 primeros).
-    static constexpr std::uint32_t kGlassBindingCount = 12;
+    // compatible, que se queda en los 7 primeros), 12 el array de cubos de las
+    // sondas de reflexion colocadas (placed_probes.glsl; lo escribe
+    // VulkanRenderer::writePlacedProbeDescriptors).
+    static constexpr std::uint32_t kGlassBindingCount = 13;
     static constexpr std::uint32_t kGlassClusterBinding = 10;
+    static constexpr std::uint32_t kGlassPlacedProbeBinding = 12;
     const vk::raii::DescriptorSetLayout& glassSetLayout() const { return glass_set_layout_; }
     const vk::raii::Pipeline& glassPipeline() const { return glass_pipeline_; }
 

@@ -572,7 +572,8 @@ void SkinnedPass::createGlassPipeline(const VulkanDevice& device, vk::Format col
         Type::eUniformBuffer,        Type::eUniformBuffer,        Type::eUniformBuffer,
         Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
         Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
-        Type::eCombinedImageSampler, Type::eStorageBuffer,        Type::eStorageBuffer};
+        Type::eCombinedImageSampler, Type::eStorageBuffer,        Type::eStorageBuffer,
+        Type::eCombinedImageSampler};
     std::array<vk::DescriptorSetLayoutBinding, kGlassBindingCount> glass_bindings{};
     for (std::uint32_t i = 0; i < kGlassBindingCount; ++i) {
         glass_bindings[i].binding = i;

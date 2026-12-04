@@ -143,6 +143,23 @@ PlacedProbeBlend blendPlacedProbes(const std::vector<PlacedReflectionProbe>& ord
     return blend;
 }
 
+int pickSinglePlacedProbe(const std::vector<PlacedReflectionProbe>& ordered, const core::Vec3& eye) {
+    if (ordered.empty()) return -1;
+    const PlacedProbeBlend blend = blendPlacedProbes(ordered, eye);
+    if (blend.first >= 0) return blend.first;
+    // Fuera de todas: la mas cercana (a igual distancia, la primera del orden).
+    int best = 0;
+    float best_distance = boxDistance(ordered[0], eye);
+    for (int i = 1; i < static_cast<int>(ordered.size()); ++i) {
+        const float d = boxDistance(ordered[i], eye);
+        if (d < best_distance) {
+            best = i;
+            best_distance = d;
+        }
+    }
+    return best;
+}
+
 GpuPlacedProbe packPlacedProbe(const PlacedReflectionProbe& probe, std::uint32_t layer,
                                const core::Vec3& baked_position) {
     GpuPlacedProbe out;

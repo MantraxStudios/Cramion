@@ -1,6 +1,7 @@
 // Sondas de reflexion colocadas en el editor (componente ReflectionProbeBox,
 // CramionCore/lighting/ReflectionProbes.h): el estado del horneado y los
-// botones Hornear del Inspector, y la herramienta MCP bake_reflection_probes.
+// botones Hornear del Inspector, el gizmo de la caja de influencia en la vista
+// Escena y las herramientas MCP bake_reflection_probes y reflection_probes.
 // El horneado espera a la GPU (una sonda son seis caras y su prefiltrado: unas
 // decenas de ms) y guarda <escena>.crrefl.
 
@@ -21,12 +22,27 @@ using nlohmann::json;
 
 namespace {
 
-const gfx::BakedReflectionCube* bakedCubeOf(const gfx::VulkanRenderer& renderer, const Uuid& id) {
-    const gfx::PlacedProbeId key = lighting::placedProbeId(id);
-    for (const gfx::BakedReflectionCube& cube : renderer.bakedReflectionCubes()) {
-        if (cube.id == key) return &cube;
-    }
-    return nullptr;
+using lighting::bakedCubeOf;
+
+// Caja de la sonda: azul claro horneada, naranja si se movio desde el
+// horneado (hay que volver a hornearla), gris sin hornear.
+constexpr ImU32 kProbeColor = IM_COL32(120, 220, 255, 255);
+constexpr ImU32 kProbeStaleColor = IM_COL32(255, 180, 70, 255);
+constexpr ImU32 kProbeUnbakedColor = IM_COL32(170, 170, 170, 255);
+
+json probeJson(const lighting::ReflectionProbeStatus& p) {
+    return json{{"entity", p.entity.toString()},
+                {"name", p.name},
+                {"active", p.active},
+                {"position", {p.position.x, p.position.y, p.position.z}},
+                {"size", {p.probe.size.x, p.probe.size.y, p.probe.size.z}},
+                {"blend_distance", p.probe.blend_distance},
+                {"priority", p.probe.priority},
+                {"intensity", p.probe.intensity},
+                {"box_projection", p.probe.box_projection},
+                {"baked", p.baked},
+                {"stale", p.stale()},
+                {"moved_since_bake", p.moved_since_bake}};
 }
 
 }  // namespace
@@ -41,7 +57,7 @@ void EditorApp::drawReflectionProbeInspector(ecs::Entity entity) {
         ImGui::TextDisabled("Sin hornear: no cambia nada hasta hornearla.");
     } else {
         const float moved = core::length(entity.worldPosition() - cube->position);
-        if (moved > 0.05f) {
+        if (moved > lighting::kReflectionProbeMovedLimit) {
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Horneada en otro sitio (%.2f m): vuelve a hornearla.",
                                moved);
         } else {
@@ -103,23 +119,67 @@ std::string EditorApp::bakeReflectionProbesJson(const std::string& args_json) {
     out["enabled"] = renderer_.placedProbesEnabled();
     out["active_last_frame"] = renderer_.activePlacedProbes();
     json probes = json::array();
-    for (const entt::entity h : world_.registry().view<lighting::ReflectionProbeBox>()) {
-        const ecs::Entity e = world_.wrap(h);
-        const lighting::ReflectionProbeBox& p = e.get<lighting::ReflectionProbeBox>();
-        const core::Vec3 position = e.worldPosition();
-        const gfx::BakedReflectionCube* cube = bakedCubeOf(renderer_, e.uuid());
-        probes.push_back(json{{"entity", e.uuid().toString()},
-                              {"name", e.name()},
-                              {"position", {position.x, position.y, position.z}},
-                              {"size", {p.size.x, p.size.y, p.size.z}},
-                              {"blend_distance", p.blend_distance},
-                              {"priority", p.priority},
-                              {"intensity", p.intensity},
-                              {"box_projection", p.box_projection},
-                              {"baked", cube != nullptr},
-                              {"moved_since_bake", cube != nullptr ? core::length(position - cube->position) : 0.0f}});
+    for (const lighting::ReflectionProbeStatus& p : lighting::reflectionProbeStatus(world_, renderer_)) {
+        probes.push_back(probeJson(p));
     }
     out["probes"] = probes;
+    return out.dump();
+}
+
+// Gizmo de la caja de influencia (sin giro, centrada en el objeto) y, por
+// dentro, donde termina el fundido. La seleccionada en fuerte, las demas
+// tenues (con el boton Gizmos, como los volumenes de post-proceso).
+void EditorApp::drawReflectionProbeGizmos() {
+    for (const entt::entity h : world_.registry().view<lighting::ReflectionProbeBox>()) {
+        const ecs::Entity e = world_.wrap(h);
+        if (!e.activeInHierarchy()) continue;
+        const bool selected = isSelected(e.uuid());
+        if (!selected && !show_gizmos_) continue;
+        const lighting::ReflectionProbeBox& probe = e.get<lighting::ReflectionProbeBox>();
+        const core::Vec3 center = e.worldPosition();
+        const gfx::BakedReflectionCube* cube = bakedCubeOf(renderer_, e.uuid());
+        ImU32 base = kProbeUnbakedColor;
+        if (cube != nullptr) {
+            base = core::length(center - cube->position) > lighting::kReflectionProbeMovedLimit ? kProbeStaleColor
+                                                                                                 : kProbeColor;
+        }
+        const std::uint32_t alpha = selected ? 255u : 110u;
+        const ImU32 color = (base & 0x00FFFFFFu) | (alpha << 24);
+        const ImU32 blend_color = (base & 0x00FFFFFFu) | ((alpha / 3u) << 24);
+        // La misma caja que el renderizador (placedProbeOf: tamano absoluto, 0,1 m minimo).
+        const gfx::PlacedReflectionProbe placed = lighting::placedProbeOf(probe, e.uuid(), center);
+        const core::Vec3 size = placed.box_max - placed.box_min;
+        overlayBoxEdges(core::translate(center) * core::scale(size), color);
+        if (placed.blend_distance > 0.0f) {
+            const core::Vec3 inner{std::max(size.x - 2.0f * placed.blend_distance, 0.0f),
+                                   std::max(size.y - 2.0f * placed.blend_distance, 0.0f),
+                                   std::max(size.z - 2.0f * placed.blend_distance, 0.0f)};
+            overlayBoxEdges(core::translate(center) * core::scale(inner), blend_color);
+        }
+        // Donde se horneo, si ya no coincide: una linea hasta alli.
+        if (cube != nullptr && core::length(center - cube->position) > lighting::kReflectionProbeMovedLimit) {
+            overlayLine(center, cube->position, color);
+        }
+    }
+}
+
+std::string EditorApp::reflectionProbesJson(const std::string& /*args_json*/) {
+    json out;
+    out["supported"] = renderer_.placedProbesSupported();
+    out["enabled"] = renderer_.placedProbesEnabled();
+    out["active_last_frame"] = renderer_.activePlacedProbes();
+    out["file"] = scene_path_.empty() ? std::string() : lighting::reflectionProbesFile(scene_path_).string();
+    json probes = json::array();
+    int stale = 0;
+    int unbaked = 0;
+    for (const lighting::ReflectionProbeStatus& p : lighting::reflectionProbeStatus(world_, renderer_)) {
+        if (p.stale()) ++stale;
+        if (!p.baked) ++unbaked;
+        probes.push_back(probeJson(p));
+    }
+    out["probes"] = probes;
+    out["stale"] = stale;
+    out["unbaked"] = unbaked;
     return out.dump();
 }
 
