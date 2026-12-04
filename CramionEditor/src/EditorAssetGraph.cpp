@@ -186,7 +186,10 @@ void EditorApp::assetGraphFrame() {
     }
 
     // --- Lanzar el siguiente ---
-    if (!g.job) {
+    // La primera construccion espera a que termine de cargar la escena (sin
+    // cache lee todos los textos del proyecto: no le quita disco a la carga).
+    const bool wait_first = !g.graph && sceneLoading();
+    if (!g.job && !wait_first) {
         if (g.rebuild_wanted || (!g.graph && !g.pending.empty())) {
             g.rebuild_wanted = false;
             g.pending.clear();  // la construccion entera ya los ve
@@ -334,6 +337,7 @@ void EditorApp::assetGraphHotReload(const std::vector<std::filesystem::path>& ch
     bool sprite_textures = false;
     bool ui_images = false;
     int sheets = 0, tilesets = 0, layers = 0, skies = 0;
+    std::set<std::string> crdata;  // los .crdata cambiados (minusculas): pueden ser cielos
     for (const std::filesystem::path& path : changed) {
         const std::string relative = assetRelative(path);
         const std::string extension = extensionOf(relative);
@@ -351,15 +355,7 @@ void EditorApp::assetGraphHotReload(const std::vector<std::filesystem::path>& ch
         if (extension == ".crdata") {
             // Un cielo HDR (los modelos ya se recargan en applyAssetScan, con sus
             // texturas incrustadas: la GPU las comparte por contenido).
-            if (!database_ || !sync_) continue;
-            const std::string key = lowerText(relative);
-            for (const assets::AssetInfo& info : database_->all()) {
-                if (info.type != assets::AssetType::Environment || info.path.empty()) continue;
-                if (lowerText(assetRelative(info.path)) != key) continue;
-                sync_->reloadEnvironment(info.uuid);
-                ++skies;
-                break;
-            }
+            crdata.insert(lowerText(relative));
             continue;
         }
         const std::uint32_t targets = assets::hotReloadTargets(relative, graph);
@@ -376,6 +372,15 @@ void EditorApp::assetGraphHotReload(const std::vector<std::filesystem::path>& ch
         }
         if ((targets & assets::kReloadUiImage) != 0) ui_images = true;
         if ((targets & assets::kReloadTerrainLayer) != 0) layers += renderer_.reloadTerrainLayerFile(path);
+    }
+    // Una pasada por los cielos de la base de datos (pocos), no una por archivo.
+    if (!crdata.empty() && database_ && sync_) {
+        for (const assets::AssetInfo& info : database_->all()) {
+            if (info.type != assets::AssetType::Environment || info.path.empty()) continue;
+            if (!crdata.contains(lowerText(assetRelative(info.path)))) continue;
+            sync_->reloadEnvironment(info.uuid);
+            ++skies;
+        }
     }
     if (sprite_textures) renderer_.reloadSpriteTextures();
     if (ui_images) imgui_.recheckImages();

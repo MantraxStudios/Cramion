@@ -146,6 +146,7 @@ EditorApp::~EditorApp() {
     scripts_.setVoxels(nullptr);
     voxels_.stop();
     cancelExport();
+    assetGraphClose();  // al salir sin cerrar el proyecto: la cache del grafo de dependencias
     // Las importaciones en curso terminan antes de destruir nada.
     for (ImportJob& job : imports_) {
         if (job.result.valid()) {

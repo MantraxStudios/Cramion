@@ -178,6 +178,13 @@ bool ignoredKey(const std::string& key) {
     return kIgnored.contains(lower(key));
 }
 
+// Claves cuyo valor es una carpeta de Assets.
+bool folderKey(const std::string& key) {
+    const std::string k = lower(key);
+    return k.find("folder") != std::string::npos || k.find("carpeta") != std::string::npos ||
+           k.find("directory") != std::string::npos || k == "dir";
+}
+
 // Textos entre comillas dobles (de una linea). `json`: lo que va seguido de
 // ':' es una clave, no un valor, y los valores de algunas claves (ignoredKey)
 // no cuentan.
@@ -212,7 +219,12 @@ void findQuoted(const std::string& text, bool json, std::vector<std::string>& ou
             key = k < n && text[k] == ':';
             if (key) last_key = value;
         }
-        if (!key && !too_long && value.size() >= 2 && !(json && ignoredKey(last_key))) out.push_back(value);
+        if (!key && !too_long && value.size() >= 2 && !(json && ignoredKey(last_key))) {
+            // El valor de una clave de carpeta ("folder": "Mundo") es una carpeta
+            // aunque no lleve '/' (como la de las teselas de un TerrainGrid).
+            if (json && value.back() != '/' && extensionOf(value).empty() && folderKey(last_key)) value += '/';
+            out.push_back(value);
+        }
         i = j;
     }
 }
@@ -348,8 +360,9 @@ void scanInParallel(std::vector<std::pair<std::filesystem::path, DependencyFileS
             target = scanFile(work[i].first, std::move(target.path), target.size, target.stamp);
         }
     };
+    // Pocos hilos: es sobre todo disco y el editor sigue trabajando mientras.
     const std::size_t workers =
-        std::min<std::size_t>(std::max(1u, std::thread::hardware_concurrency() / 2), std::min<std::size_t>(8, work.size()));
+        std::min<std::size_t>(std::max(1u, std::thread::hardware_concurrency() / 4), std::min<std::size_t>(4, work.size()));
     std::vector<std::thread> threads;
     try {
         for (std::size_t t = 1; t < workers; ++t) threads.emplace_back(run);

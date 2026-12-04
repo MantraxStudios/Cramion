@@ -87,6 +87,7 @@ void makeProject(const std::filesystem::path& project) {
           "    {\"name\": \"Enemigo\", \"prefab\": \"" + kPrefab + "\"},\n"
           "    {\"name\": \"Suelo\", \"components\": {\"MeshRenderer\": {\"material\": \"" + kMaterial + "\"}}},\n"
           "    {\"name\": \"Terreno\", \"components\": {\"TerrainGrid\": {\"folder\": \"Terreno/Mundo\"}}},\n"
+          "    {\"name\": \"Oleadas\", \"components\": {\"Spawner\": {\"data_folder\": \"Datos\"}}},\n"
           "    {\"name\": \"Musica\", \"components\": {\"AudioSource\": {\"clip\": \"Audio/musica.ogg\"}}},\n"
           "    {\"name\": \"Voz\", \"components\": {\"AudioSource\": {\"clip\": \"Audio\\\\canci\xC3\xB3n final.wav\"}}},\n"
           "    {\"name\": \"Roto\", \"components\": {\"AudioSource\": {\"clip\": \"Audio/no_existe.wav\"}}}\n"
@@ -131,6 +132,7 @@ void makeProject(const std::filesystem::path& project) {
     write(a, "Terreno/Mundo/tile_1_0.crterrain", std::string(700, 'u'));
     write(a, "Originales/cielo.hdr", std::string(800, 'H'));
     write(a, "UI/joystick.png", std::string(300, 'j'));
+    write(a, "Datos/oleadas.csv", "enemigo,cantidad\nGoblin,3\n");
     // Un cielo importado (.crdata) cuyo original esta en Assets.
     crdata::Header header{};
     header.uuid = Uuid::parse(kSky);
@@ -159,7 +161,7 @@ int main() {
     std::printf("Grafo:\n");
     AssetDependencyGraph graph;
     graph.build(root, database, cache);
-    check(graph.ready() && graph.fileCount() == 30, "30 archivos en el grafo (" + std::to_string(graph.fileCount()) + ")");
+    check(graph.ready() && graph.fileCount() == 31, "31 archivos en el grafo (" + std::to_string(graph.fileCount()) + ")");
     check(!graph.changesSinceCache().any(), "sin cache: nada que contar como cambiado");
     check(graph.dirty(), "sin cache: hay que guardarla");
 
@@ -173,6 +175,7 @@ int main() {
     check(hasDependency(scene, "Terreno/Mundo/tile_0_0.crterrain", DependencyKind::Folder) &&
               hasDependency(scene, "Terreno/Mundo/tile_1_0.crterrain", DependencyKind::Folder),
           "escena -> teselas de terreno por carpeta");
+    check(hasDependency(scene, "Datos/oleadas.csv", DependencyKind::Folder), "escena -> carpeta por su clave (data_folder)");
     check(hasDependency(scene, "Escenas/Nivel1.crbake", DependencyKind::Companion), "escena -> su .crbake");
     check(hasDependency(scene, "Escenas/Nivel1.cells/celda_0_0.crcell", DependencyKind::Companion), "escena -> sus celdas");
     check(!hasPath(scene, "Escenas/Nivel1.crscene"), "sin aristas a si misma");
@@ -252,7 +255,7 @@ int main() {
                              "Texturas/piedra.png", "Texturas/piedra.png.meta", "Shaders/comun.glsl", "Cielos/cielo.crdata",
                              "Terreno/Mundo/tile_1_0.crterrain", "Resources/Icono.png", "Personajes/Resources/Cara.png",
                              "Scripts/Jugador.cpp", "Scripts/Comun.h", "Audio/disparo.ogg", "Texturas/hoja.png",
-                             "Texturas/hoja.png.crsprite", "Escenas/Nivel2.crscene", "UI/joystick.png"}) {
+                             "Texturas/hoja.png.crsprite", "Escenas/Nivel2.crscene", "UI/joystick.png", "Datos/oleadas.csv"}) {
         check(contains(used.included, path), std::string("incluido ") + path);
     }
     for (const char* path : {"Viejo/basura.wav", "Texturas/sin_usar.png", "Originales/cielo.hdr", "Escenas/Menu.crscene"}) {
