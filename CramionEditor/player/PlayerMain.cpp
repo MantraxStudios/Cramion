@@ -1383,6 +1383,7 @@ int runPlayer() {
         voxels.setAssetsRoot(project->assetsFolder());
         voxels.setSaveRoot(editor::localDataFolder("Saves") / std::filesystem::path(exe_stem) / "Worlds");
         scripts.setVoxels(&voxels);
+        scripts.setTerrainStore(&terrains);  // Terrain.setHole...
         // Los scripts: huesos, IK y ragdoll leen la pose de cada frame del RenderSync.
         scripts.setSkeletonHost(scripting::ScriptSystem::SkeletonHost{
         [&sync](ecs::Entity e, const std::string& bone, core::Mat4& m) {

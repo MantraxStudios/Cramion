@@ -61,6 +61,9 @@ class XrRig;
 namespace cramion::ui {
 class UiSystem;
 }
+namespace cramion::terrain {
+class TerrainStore;
+}
 namespace cramion::asset {
 struct ModelData;
 }
@@ -152,6 +155,9 @@ public:
     void setNavigation(navigation::NavigationSystem* navigation);
     // La tabla Voxel (el mundo de bloques de la escena).
     void setVoxels(voxel::VoxelSystem* voxels);
+    // La tabla Terrain (agujeros desde los scripts: Terrain.setHole...): los
+    // datos de los terrenos. nullptr: sus funciones no hacen nada.
+    void setTerrainStore(terrain::TerrainStore* store);
     // Esqueletos: la pose de cada frame y el esqueleto de un modelo los tiene
     // el programa (RenderSync). Sin esto, las funciones de huesos devuelven nil.
     struct SkeletonHost {

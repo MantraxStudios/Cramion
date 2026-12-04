@@ -144,6 +144,7 @@ EditorApp::~EditorApp() {
     if (datapack_job_ && datapack_job_->thread.joinable()) datapack_job_->thread.join();
     package_manager_.reset();  // cancela y espera descargas/extracciones
     scripts_.setVoxels(nullptr);
+    scripts_.setTerrainStore(nullptr);
     voxels_.stop();
     cancelExport();
     // Las importaciones en curso terminan antes de destruir nada.
@@ -194,6 +195,7 @@ bool EditorApp::openProject(const std::filesystem::path& path, bool open_scene) 
     scripts_.setAudio(&audio_);
     scripts_.setNavigation(&nav_);
     scripts_.setVoxels(&voxels_);
+    scripts_.setTerrainStore(&terrain_store_);  // Terrain.setHole...
     // Input.lockCursor: el raton encerrado en la vista Juego (Escape lo suelta).
     scripts_.setCursorLock([this](bool locked) {
         const RECT area{static_cast<LONG>(game_image_rect_[0]), static_cast<LONG>(game_image_rect_[1]),

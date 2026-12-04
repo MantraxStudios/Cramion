@@ -1,13 +1,16 @@
-// Pruebas de native/WorldApi.cpp: Fire, Weather / Environment, Voxel y Fluid.
+// Pruebas de native/WorldApi.cpp: Fire, Weather / Environment, Voxel, Fluid
+// y Terrain (agujeros).
 
 #include "ApiTest.h"
 
 #include "CramionCore/environment/Environment.h"
 #include "CramionCore/fire/Fire.h"
 #include "CramionCore/fluid/Fluid.h"
+#include "CramionCore/terrain/Terrain.h"
 #include "CramionCore/voxel/Voxel.h"
 
 #include <cmath>
+#include <memory>
 #include <string>
 
 using namespace cramion;
@@ -229,6 +232,57 @@ void testFluid() {
     check(r["ok"] == true && r["result"].is_array() && r["result"][3] == "lava", "Fluid.types por el puente");
 }
 
+// Terrain: agujeros desde los scripts (abrir, tapar, consultar, quitar todos)
+// y, al parar, cada terreno vuelve a los agujeros que tenia.
+void testTerrain() {
+    std::printf("Terrain\n");
+    {
+        // Sin terrenos (ni almacen): nada que hacer, sin errores.
+        ApiFixture t;
+        check(t.call("Terrain.setHole", {Value(Vec3{0.0f, 0.0f, 0.0f}), Value(2.0)}).asNumber() == 0,
+              "Terrain.setHole sin terrenos: 0");
+        check(!t.call("Terrain.isHole", {Value(Vec3{0.0f, 0.0f, 0.0f})}).truthy(), "Terrain.isHole sin terrenos: false");
+        check(t.call("Terrain.clearHoles").asNumber() == 0, "Terrain.clearHoles sin terrenos: 0");
+    }
+    ApiFixture t(false);
+    terrain::TerrainStore store;
+    auto data = std::make_shared<terrain::TerrainData>();
+    data->create(81, 32, 0.5f);  // 40 m, un vertice cada 0,5 m; suelo a 5 m
+    data->setHole(5, 5, true);   // uno que ya tenia (de la escena)
+    data->markHoles(5, 5, 5, 5);
+    data->commitCollision();
+    store.put("api.crterrain", data);
+    t.scripts.setTerrainStore(&store);
+    ecs::Entity e = t.world.create("Terreno");
+    e.setLocalPosition(Vec3{-20.0f, 0.0f, -20.0f});
+    terrain::Terrain& comp = e.add<terrain::Terrain>();
+    comp.data = "api.crterrain";
+    comp.size = 40.0f;
+    comp.height = 10.0f;
+    t.scripts.start(t.world);
+
+    const Value center(Vec3{0.0f, 0.0f, 0.0f});
+    check(!t.call("Terrain.isHole", {center}).truthy(), "Terrain.isHole: suelo");
+    const double opened = t.call("Terrain.setHole", {center, Value(3.0)}).asNumber();
+    check(opened > 80 && opened < 140, "Terrain.setHole abre los vertices del radio (unos 113)");
+    check(t.call("Terrain.isHole", {center}).truthy() && !t.call("Terrain.isHole", {Value(Vec3{10.0f, 0.0f, 10.0f})}).truthy(),
+          "Terrain.isHole: el agujero y el suelo de al lado");
+    check(data->collisionVersion() == data->version(), "la colision (y la navmesh) se rehacen");
+    check(t.call("Terrain.setHole", {Value(Vec3{100.0f, 0.0f, 100.0f}), Value(3.0)}).asNumber() == 0,
+          "fuera de los terrenos: 0");
+    check(t.call("Terrain.setHole", {center, Value(4.0), Value(false)}).asNumber() == opened && !t.call("Terrain.isHole", {center}).truthy(),
+          "Terrain.setHole(..., false) lo tapa");
+    check(t.call("Terrain.clearHoles", {ApiFixture::entity(e)}).asNumber() == 1 && !data->hasHoles(),
+          "Terrain.clearHoles(entidad) quita tambien el que tenia");
+    check(t.call("Terrain.clearHoles").asNumber() == 0, "Terrain.clearHoles sin agujeros: 0");
+    t.call("Terrain.setHole", {center, Value(2.0)});
+    t.scripts.stop();
+    check(data->holeCount() == 1 && data->isHole(5, 5) && !terrain::holeAtGrid(data->holes(), 81, 0.5f, 0.5f) &&
+              data->collisionVersion() == data->version(),
+          "al parar, el terreno vuelve a sus agujeros (los de la escena)");
+    t.scripts.setTerrainStore(nullptr);  // `store` se destruye antes que `t`
+}
+
 }  // namespace
 
 int main() {
@@ -236,5 +290,6 @@ int main() {
     testWeather();
     testVoxel();
     testFluid();
+    testTerrain();
     return finish();
 }

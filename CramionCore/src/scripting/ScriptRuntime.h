@@ -105,6 +105,7 @@ struct ScriptSystem::Impl {
     xr::XrSystem* xr_system = nullptr;
     const xr::XrRig* xr_rig = nullptr;
     ui::UiSystem* ui = nullptr;  // tabla UI (InputApi.cpp) y Entity:uiScreenRect
+    terrain::TerrainStore* terrains = nullptr;  // tabla Terrain (WorldApi.cpp): agujeros
     // Modo del cursor: lo que pide el juego y lo que se aplica (CursorLock.h).
     CursorLockState cursor;
     bool cursor_locked = false;  // lo ultimo que se aviso a cursor_lock
