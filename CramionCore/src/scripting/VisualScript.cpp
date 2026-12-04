@@ -179,6 +179,11 @@ std::vector<NodeInfo> buildCatalog() {
     event("event.construction", "Construction Script",
           "En el editor, al colocar o cambiar el objeto (fuera de Play): va en el grafo Construction Script",
           "construction script construir editor colocar mover", {X("")});
+    event("event.nav_link", "On Nav Link",
+          "El NavAgent del objeto empieza (Start) o acaba (End) de cruzar un NavMeshLink: un salto, una escalera...",
+          "navegacion navmesh enlace link offmesh salto escalera agente cruzar",
+          {X(""), P("Enlace", kEntity), P("Desde", kVector), P("Hasta", kVector), P("Area", kString)},
+          {O(P("Evento", kString, "Start"), {"Start", "End", "Any"})});
 
     // --- Flujo ---
     node("Flujo", "flow.branch", "Branch", "Si la condicion es verdadera sigue por Verdadero; si no, por Falso", "if si condicion",
@@ -991,6 +996,9 @@ std::string nodeTitle(const Node& node) {
     }
     if (node.kind == "event.video" && !node.inputs.empty() && !node.inputs[0].value.empty()) {
         return "On Video " + node.inputs[0].value;
+    }
+    if (node.kind == "event.nav_link" && !node.inputs.empty() && !node.inputs[0].value.empty()) {
+        return "On Nav Link " + node.inputs[0].value;
     }
     if (node.kind == "comment") return node.comment.empty() ? std::string("Comentario") : node.comment;
     if (node.kind == "fn.entry" || node.kind == "fn.call" || node.kind == "macro.call") return node.fn.empty() ? std::string("?") : node.fn;

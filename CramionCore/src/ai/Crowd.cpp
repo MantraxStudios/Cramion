@@ -19,6 +19,23 @@ using core::Vec3;
 namespace {
 CrowdSystem* g_active = nullptr;
 
+// Consultas con el tipo de agente (vacio: como siempre, las del principal).
+bool randomPointFor(const navigation::NavigationSystem& nav, const std::string& type, const Vec3& center, float radius,
+                    Vec3& out) {
+    if (type.empty()) return nav.randomPoint(center, radius, out);
+    navigation::NavFilter filter;
+    filter.agent_type = std::max(nav.settings().findAgentType(type), 0);
+    return nav.randomPoint(center, radius, out, filter);
+}
+
+bool projectPointFor(const navigation::NavigationSystem& nav, const std::string& type, const Vec3& point, float extent,
+                     Vec3& out) {
+    if (type.empty()) return nav.projectPoint(point, out, extent);
+    navigation::NavFilter filter;
+    filter.agent_type = std::max(nav.settings().findAgentType(type), 0);
+    return nav.projectPoint(point, out, extent, filter);
+}
+
 void setVisibleRecursive(ecs::Entity e, bool visible, int depth = 0) {
     if (depth > 32) return;
     if (ecs::MeshRenderer* mr = e.tryGet<ecs::MeshRenderer>()) mr->visible = visible;
@@ -48,6 +65,8 @@ void CrowdSpawner::reflect(ecs::PropertyVisitor& v) {
     v.field({"decisions_per_frame", "Decisiones por frame"}, decisions_per_frame, 1, 2000);
     v.field({"seed", "Semilla"}, seed, 0, 1000000);
     v.field({"spawn_on_start", "Crear al empezar"}, spawn_on_start);
+    v.field({"agent_type", "Tipo de agente", "Tipo de agente de la navegacion (vacio = el del prefab o el principal)"},
+            agent_type);
 }
 
 void CrowdAgent::reflect(ecs::PropertyVisitor& v) {
@@ -95,7 +114,7 @@ int CrowdSystem::spawn(ecs::World& world, ecs::Entity spawner_entity) {
     int created = 0;
     for (int i = 0; i < s.count; ++i) {
         Vec3 p{};
-        bool placed = nav_ != nullptr && nav_->randomPoint(center, s.radius, p);
+        bool placed = nav_ != nullptr && randomPointFor(*nav_, s.agent_type, center, s.radius, p);
         if (!placed) {
             const float a = next_rand() * 6.2831853f;
             const float r = std::sqrt(next_rand()) * s.radius;
@@ -108,6 +127,7 @@ int CrowdSystem::spawn(ecs::World& world, ecs::Entity spawner_entity) {
         navigation::NavAgent& agent =
             e.has<navigation::NavAgent>() ? e.get<navigation::NavAgent>() : e.add<navigation::NavAgent>();
         agent.speed = s.speed_min + (std::max(s.speed_max, s.speed_min) - s.speed_min) * next_rand();
+        if (!s.agent_type.empty()) agent.agent_type = s.agent_type;
         CrowdAgent& ca = e.add<CrowdAgent>();
         ca.spawner = spawner_entity.uuid();
         ca.base_speed = agent.speed;
@@ -149,7 +169,7 @@ void CrowdSystem::decide(ecs::World& world, ecs::Entity agent, CrowdAgent& state
             const Vec3 dir = d > 1e-3f ? away * (1.0f / d) : Vec3{1.0f, 0.0f, 0.0f};
             Vec3 goal = pos + dir * (s.flee_radius * 1.5f);
             Vec3 on_mesh{};
-            if (nav_->projectPoint(goal, on_mesh, 4.0f)) goal = on_mesh;
+            if (projectPointFor(*nav_, na != nullptr ? na->agent_type : std::string(), goal, 4.0f, on_mesh)) goal = on_mesh;
             if (na != nullptr) na->speed = state.base_speed * 2.2f;
             state.fleeing = true;
             nav_->moveTo(agent, goal);
@@ -187,7 +207,8 @@ void CrowdSystem::decide(ecs::World& world, ecs::Entity agent, CrowdAgent& state
         }
         case CrowdBehavior::Wander:
         case CrowdBehavior::Flee:
-            have_goal = nav_->randomPoint(spawner_entity.worldPosition(), s.radius, goal);
+            have_goal = randomPointFor(*nav_, na != nullptr ? na->agent_type : std::string(), spawner_entity.worldPosition(),
+                                       s.radius, goal);
             break;
     }
     if (have_goal) nav_->moveTo(agent, goal);

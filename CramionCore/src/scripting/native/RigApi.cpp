@@ -15,6 +15,8 @@
 #include "CramionCore/physics/PhysicsSystem.h"
 #include "CramionCore/physics/Ragdoll.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -328,6 +330,175 @@ void registerRagdoll(Runtime& rt) {
 
 // --- Navegacion -----------------------------------------------------------------------
 
+// --- Navegacion 3.0: tipos de agente, areas y enlaces --------------------------------
+
+// Un area por su nombre ("Suelo", "Evitar" o una del proyecto) o su indice; -1 si no existe.
+int navAreaArg(const navigation::NavigationSystem& nav, const api::Value& v) {
+    if (v.isNumber()) {
+        const int i = static_cast<int>(v.asNumber());
+        return i >= 0 && i < navigation::kNavAreaCount ? i : -1;
+    }
+    return v.isString() ? nav.settings().findArea(v.asString()) : -1;
+}
+
+// Un tipo de agente por su nombre (nil o "" = el principal) o su indice; -1 si no existe.
+int navTypeArg(const navigation::NavigationSystem& nav, const api::Value& v) {
+    if (v.isNil()) return 0;
+    if (v.isNumber()) {
+        const int i = static_cast<int>(v.asNumber());
+        return i >= 0 && i < nav.agentTypeCount() ? i : -1;
+    }
+    return nav.settings().findAgentType(v.asString());
+}
+
+// El filtro de las consultas "For": el nombre del tipo de agente o
+// {type = "Gigante", avoid = {"Lava"}, costs = {Agua = 5}}.
+navigation::NavFilter navFilterArg(const navigation::NavigationSystem& nav, const api::Value& v) {
+    navigation::NavFilter f;
+    const api::Value& type = v.isObject() ? v["type"] : v;
+    f.agent_type = navTypeArg(nav, type);
+    if (f.agent_type < 0) throw api::Error("tipo de agente desconocido: " + type.asString());
+    if (!v.isObject()) return f;
+    const api::Value& avoid = v["avoid"];
+    for (std::size_t i = 0; i < avoid.size(); ++i) {
+        const int area = navAreaArg(nav, avoid[i]);
+        if (area < 0) throw api::Error("area desconocida: " + avoid[i].asString());
+        f.area_mask &= ~(1u << static_cast<unsigned>(area));
+    }
+    for (const auto& [name, cost] : v["costs"].fields()) {
+        const int area = nav.settings().findArea(name);
+        if (area < 0) throw api::Error("area desconocida: " + name);
+        f.area_costs[static_cast<std::size_t>(area)] = static_cast<float>(cost.asNumber(-1.0));
+    }
+    return f;
+}
+
+api::Value navPathValue(const std::vector<Vec3>& path) {
+    api::Value::Array out;
+    out.reserve(path.size());
+    for (const Vec3& p : path) out.emplace_back(p);
+    return api::Value(std::move(out));
+}
+
+void registerNavigation3(Runtime& rt) {
+    api::NativeApi& api = rt.native;
+    api.property("Entity", "navAgentType", [&rt](api::Call& c) {
+        const ecs::Entity x = rt.selfEntity(c);
+        if (rt.navigation == nullptr) return api::Value(std::string());
+        return api::Value(rt.navigation->settings().agentType(rt.navigation->agentType(x)).name);
+    }, {}, {"", "Tipo de agente de su NavAgent (el nombre)", "texto"}, true);
+    api.property("Entity", "isOnNavLink", [&rt](api::Call& c) {
+        const ecs::Entity x = rt.selfEntity(c);
+        return api::Value(rt.navigation != nullptr && rt.navigation->onLink(x));
+    }, {}, {"", "Su NavAgent esta cruzando un NavMeshLink (un salto, una escalera...)", "booleano"}, true);
+
+    api.function("Navigation.agentTypes", [&rt](api::Call&) {
+        api::Value::Array out;
+        if (rt.navigation != nullptr) {
+            const navigation::NavigationSettings& s = rt.navigation->settings();
+            for (int i = 0; i < s.agentTypeCount(); ++i) out.emplace_back(s.agentType(i).name);
+        }
+        return api::Value(std::move(out));
+    }, {"", "Los tipos de agente del proyecto (el primero es el principal)", "lista de textos"});
+    api.function("Navigation.areas", [&rt](api::Call&) {
+        api::Value::Array out;
+        if (rt.navigation != nullptr) {
+            for (int i = 0; i < navigation::kNavAreaCount; ++i) out.emplace_back(rt.navigation->settings().areaName(i));
+        }
+        return api::Value(std::move(out));
+    }, {"", "Las areas por indice: 0 Suelo, 1 Evitar y las del proyecto (\"\" = hueco sin usar)", "lista de textos"});
+    api.function("Navigation.areaCost", [&rt](api::Call& c) {
+        if (rt.navigation == nullptr) return api::Value(1.0);
+        const int area = navAreaArg(*rt.navigation, c.arg(0));
+        if (area < 0) throw api::Error("area desconocida: " + c.arg(0).asString());
+        return api::Value(rt.navigation->areaCost(area));
+    }, {"area", "Coste por metro de un area (nombre o indice) para todos los agentes", "numero"});
+    api.function("Navigation.setAreaCost", [&rt](api::Call& c) {
+        if (rt.navigation == nullptr) return api::Value(false);
+        const int area = navAreaArg(*rt.navigation, c.arg(0));
+        if (area < 0) throw api::Error("area desconocida: " + c.arg(0).asString());
+        rt.navigation->setAreaCost(area, static_cast<float>(c.number(1)));
+        return api::Value(true);
+    }, {"area, coste", "Cambia en el juego el coste de un area para todos los agentes (negativo = el del proyecto)",
+        "booleano"});
+    api.function("Navigation.isReadyFor", [&rt](api::Call& c) {
+        if (rt.navigation == nullptr) return api::Value(false);
+        const int type = navTypeArg(*rt.navigation, c.arg(0));
+        return api::Value(type >= 0 && rt.navigation->ready(type));
+    }, {"tipo", "Hay malla para ese tipo de agente?", "booleano"});
+    api.function("Navigation.findPathFor", [&rt](api::Call& c) {
+        if (rt.navigation == nullptr) return api::Value{};
+        const navigation::NavFilter filter = navFilterArg(*rt.navigation, c.arg(0));
+        std::vector<Vec3> path;
+        if (!rt.navigation->findPath(c.vec3(1), c.vec3(2), path, filter)) return api::Value{};
+        return navPathValue(path);
+    }, {"filtro, desde, hasta",
+        "Camino para un tipo de agente (\"Gigante\") o con un filtro {type, avoid = {areas}, costs = {area = coste}}",
+        "lista de Vec3 o nil"});
+    api.function("Navigation.projectPointFor", [&rt](api::Call& c) {
+        if (rt.navigation == nullptr) return api::Value{};
+        const navigation::NavFilter filter = navFilterArg(*rt.navigation, c.arg(0));
+        Vec3 result{};
+        if (!rt.navigation->projectPoint(c.vec3(1), result, static_cast<float>(c.number(2, 2.0)), filter)) {
+            return api::Value{};
+        }
+        return api::Value(result);
+    }, {"filtro, Vec3, radio", "El punto mas cercano de la malla de un tipo de agente (o con un filtro)", "Vec3 o nil"});
+    api.function("Navigation.randomPointFor", [&rt](api::Call& c) {
+        if (rt.navigation == nullptr) return api::Value{};
+        const navigation::NavFilter filter = navFilterArg(*rt.navigation, c.arg(0));
+        Vec3 result{};
+        if (!rt.navigation->randomPoint(c.vec3(1), static_cast<float>(c.number(2)), result, filter)) return api::Value{};
+        return api::Value(result);
+    }, {"filtro, centro, radio", "Un punto al azar de la malla de un tipo de agente (o con un filtro)", "Vec3 o nil"});
+    api.function("Navigation.raycastFor", [&rt](api::Call& c) {
+        const Vec3 to = c.vec3(2);
+        Vec3 hit = to;
+        bool clear = false;
+        if (rt.navigation != nullptr) {
+            const navigation::NavFilter filter = navFilterArg(*rt.navigation, c.arg(0));
+            clear = rt.navigation->raycast(c.vec3(1), to, &hit, filter);
+        }
+        return api::Value(api::Value::Array{api::Value(clear), api::Value(hit)});
+    }, {"filtro, desde, hasta", "Linea recta por la malla de un tipo de agente: llega?, punto del choque",
+        "lista [booleano, Vec3]"});
+    api.function("Navigation.bakeStatus", [&rt](api::Call&) {
+        api::Value t = api::Value::object();
+        const navigation::NavBakeStatus s =
+            rt.navigation != nullptr ? rt.navigation->bakeStatus() : navigation::NavBakeStatus{};
+        t.set("loaded", s.loaded);
+        t.set("fileTiles", s.file_tiles);
+        t.set("reused", s.reused);
+        t.set("rebuilt", s.rebuilt);
+        t.set("file", s.file);
+        return t;
+    }, {"", "La malla horneada (.crnav) de la escena: {loaded, fileTiles, reused, rebuilt, file}", "objeto"});
+
+    // OnNavLinkStart / OnNavLinkEnd al objeto del agente: su Custom Event y el
+    // nodo On Nav Link de su Visual Script, y onNavLinkStart/onNavLinkEnd de
+    // sus scripts de C++.
+    rt.onFrame(Phase::Events, [&rt](float) {
+        if (rt.navigation == nullptr) return;
+        const std::vector<navigation::NavLinkEvent> events = rt.navigation->takeLinkEvents();
+        if (events.empty() || rt.world == nullptr) return;
+        for (const navigation::NavLinkEvent& ev : events) {
+            const ecs::Entity e = rt.entity(ev.agent);
+            if (!e.valid()) continue;  // ya no existe
+            const char* name = ev.start ? "OnNavLinkStart" : "OnNavLinkEnd";
+            api::Value value = api::Value::object();
+            value.set("type", ev.start ? "Start" : "End");
+            value.set("link", rt.entityValue(rt.world->find(ev.link)));
+            value.set("from", ev.from);
+            value.set("to", ev.to);
+            value.set("area", rt.navigation->settings().areaName(ev.area));
+            for (const auto& fn : rt.hooks.event) fn(e, name, value);
+            if (rt.message_listener) {
+                rt.message_listener(e, name, rt.native.toJson(value).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+            }
+        }
+    });
+}
+
 void registerNavigation(Runtime& rt) {
     api::NativeApi& api = rt.native;
     // Entidades con NavAgent: como el MoveTo del AIController de Unreal.
@@ -390,6 +561,7 @@ void registerNavigation(Runtime& rt) {
         const bool clear = rt.navigation != nullptr && rt.navigation->raycast(from, to, &hit);
         return api::Value(api::Value::Array{api::Value(clear), api::Value(hit)});
     }, {"desde, hasta", "Linea recta por la malla: llega?, punto del choque", "lista [booleano, Vec3]"});
+    registerNavigation3(rt);
 }
 
 // --- Character Controller -------------------------------------------------------------

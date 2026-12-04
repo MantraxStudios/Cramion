@@ -313,10 +313,14 @@ const std::map<std::string, std::string>& intros() {
         {"NavMeshBounds", "El volumen donde se genera la malla de navegacion (NavMeshBoundsVolume de Unreal). Sin ninguno no hay "
                           "navegacion. La malla sale de los colliders y se rehace sola por baldosas al mover objetos. P en la "
                           "Escena la muestra."},
-        {"NavModifier", "Caja que quita la navegacion de su interior (<strong>Bloquear</strong>) o la encarece "
-                        "(<strong>Evitar</strong>: los caminos la rodean si pueden)."},
+        {"NavModifier", "Caja que quita la navegacion de su interior (<strong>Bloquear</strong>), la encarece "
+                        "(<strong>Evitar</strong>: los caminos la rodean si pueden) o la marca con un <strong>area del "
+                        "proyecto</strong> (su coste y los agentes que no la pisan). Ver <a href=\"navegacion.html\">Navegacion</a>."},
         {"NavAgent", "Lo que se mueve por la malla (Character Movement + AIController de Unreal): <code>entity().moveTo(destino)</code>, "
                      "velocidad, aceleracion y esquivar a los demas agentes. Ver <a href=\"cpp-navigation.html\">Navigation</a>."},
+        {"NavMeshLink", "Une dos puntos de la malla que no se tocan (un salto, una escalera, bajar de un muro). Los agentes lo "
+                        "cruzan en linea recta y avisan con <code>onNavLinkStart</code> / <code>onNavLinkEnd</code>. Ver "
+                        "<a href=\"navegacion.html#enlaces\">Enlaces</a>."},
         {"NetworkObject", "Un objeto que existe en todos los jugadores de una partida en red (lo crea "
                           "<code>Network::spawn</code>). Su dueno manda la posicion y el giro; los demas lo siguen suavizado. "
                           "En un prefab ajusta la frecuencia y el suavizado; si no lo lleva, se anade solo. Ver "
@@ -395,7 +399,7 @@ const std::vector<Page>& pages() {
         {"componentes-audio", "Audio", {"Audio"}, "Fuentes de sonido, oyente y zonas de reverberacion."},
         {"componentes-cinematicas", "Camaras y cinematicas", {"Cinematicas"},
          "Camaras virtuales, rieles y secuencias (como Cinemachine y Timeline)."},
-        {"componentes-navegacion", "Navegacion", {"Navegacion"}, "Volumenes de navmesh, modificadores y agentes."},
+        {"componentes-navegacion", "Navegacion", {"Navegacion"}, "Volumenes de navmesh, modificadores, enlaces y agentes."},
         {"componentes-ui", "Interfaz (UI)", {"UI"}, "Canvas, rectangulos, imagenes, textos, botones, sliders, casillas y campos."},
         {"componentes-scripting", "Scripts y prefabs", {"Scripting", "Prefab"}, "El componente Script y los que usan los prefabs."},
         {"componentes-2d", "2D", {"2D"},

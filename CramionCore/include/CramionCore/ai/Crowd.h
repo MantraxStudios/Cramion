@@ -56,6 +56,7 @@ struct CrowdSpawner {
     int decisions_per_frame = 64;
     int seed = 1;
     bool spawn_on_start = true;
+    std::string agent_type;  // tipo de agente de la navegacion (vacio = el del prefab o el principal)
 
     void reflect(ecs::PropertyVisitor& v);
 };
