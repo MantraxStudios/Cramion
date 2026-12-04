@@ -58,9 +58,9 @@ std::string variable(ApiFixture& t, ecs::Entity e, const char* name) {
 // Delay en tiempo real), Time.timeScale y el orden de ejecucion por grafo.
 void corrutinasVisuales() {
     std::printf("Corrutinas, Time.timeScale y orden en Visual Scripts\n");
-    // Start -> Print "w0" -> Wait Frames 0 (sigue sin esperar) -> Wait Frames 2 -> Print "w2";
-    // Wait Until (var listo) -> Print "listo";
-    // Delay (tiempo real) 0.875 -> Print "real".
+    // Start -> Sequence: Print "w0" -> Wait Frames 0 (sigue sin esperar) -> Wait Frames 2 -> Print "w2";
+    // y despues (el Sequence sigue donde iba tras cada espera) Wait Until (var listo) -> Print "listo".
+    // Custom Event "EmpiezaReal" -> Delay (tiempo real) 0.75 -> Print "real" (su propia cadena).
     writeGraph("Esperas.crgraph", R"({
         "variables": [{"name": "listo", "type": "bool", "value": "false"}],
         "nodes": [
@@ -72,11 +72,12 @@ void corrutinasVisuales() {
             {"id": 6, "kind": "flow.wait_until"},
             {"id": 7, "kind": "var.get", "fn": "listo"},
             {"id": 8, "kind": "debug.print", "values": {"Texto": "listo"}},
-            {"id": 9, "kind": "flow.delay_realtime", "values": {"Segundos": "0.875"}},
+            {"id": 9, "kind": "flow.delay_realtime", "values": {"Segundos": "0.75"}},
             {"id": 10, "kind": "debug.print", "values": {"Texto": "real"}},
             {"id": 11, "kind": "event.custom", "values": {"Nombre": "Listo"}},
             {"id": 12, "kind": "var.set", "fn": "listo", "values": {"Valor": "true"}},
-            {"id": 13, "kind": "flow.wait_frames", "values": {"Frames": "0"}}
+            {"id": 13, "kind": "flow.wait_frames", "values": {"Frames": "0"}},
+            {"id": 14, "kind": "event.custom", "values": {"Nombre": "EmpiezaReal"}}
         ],
         "links": [
             {"from": 1, "to": 2},
@@ -87,7 +88,7 @@ void corrutinasVisuales() {
             {"from": 2, "out": "Then 1", "to": 6},
             {"from": 7, "to": 6, "in": "Condicion"},
             {"from": 6, "out": "Completado", "to": 8},
-            {"from": 2, "out": "Then 2", "to": 9},
+            {"from": 14, "to": 9},
             {"from": 9, "out": "Completado", "to": 10},
             {"from": 11, "to": 12}
         ]
@@ -123,6 +124,7 @@ void corrutinasVisuales() {
     };
     frame(0.125f);  // Start: w0 y las esperas empiezan
     check(t.logged("w0") && !t.logged("w2") && !t.logged("listo") && !t.logged("real"), "las esperas empiezan en Start");
+    t.scripts.callMethod(esperas, "EmpiezaReal", std::string());  // Delay (tiempo real): cuenta desde el frame siguiente
     check(order_of_last_frame() == "QP", ("orden por grafo (script.ExecutionOrder: OrdenQ=-1) (" + order_of_last_frame() + ")").c_str());
     cvar::Registry::instance().set("script.ExecutionOrder", "OrdenP=-2; OrdenQ=-1");
     frame(0.125f);
@@ -138,7 +140,7 @@ void corrutinasVisuales() {
     t.set("Time.timeScale", Value(0.0));
     check(std::abs(t.get("Time.timeScale").asNumber()) < 1e-9 && gametime::scale() == 0.0f, "Time.timeScale = 0 desde la API");
     frame(0.25f);
-    check(!t.logged("real"), "Delay (tiempo real): aun no (0.625 de 0.875 s reales; el frame de Start cuenta, como Delay)");
+    check(!t.logged("real"), "Delay (tiempo real): aun no (0.625 de 0.75 s reales: 3 frames de 0.125 y uno de 0.25 con el juego parado)");
     frame(0.25f);
     check(t.logged("real"), "Delay (tiempo real): sigue con el juego parado (Time.timeScale = 0)");
     check(std::abs(t.get("Time.unscaledDeltaTime").asNumber() - 0.25) < 1e-6 && t.get("Time.deltaTime").asNumber() == 0.0,

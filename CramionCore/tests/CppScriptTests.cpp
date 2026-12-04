@@ -368,8 +368,9 @@ CRAMION_SCRIPT(OrdenD)
 )");
     // Segunda tanda: corrutinas desde un mensaje (nextFrame espera de verdad al
     // frame siguiente), un fallo de hardware dentro de una corrutina (se culpa a
-    // su duena), el orden cambiado en mitad del Play y Time.timeScale.
-    write(assets / "Scripts" / "Mensajes.cpp", R"(#include <cramion/Script.h>
+    // su duena), el orden cambiado en mitad del Play y Time.timeScale. En su
+    // propio archivo (Mensajes.cpp ya es el de Buzon, Preguntador...).
+    write(assets / "Scripts" / "Tanda2.cpp", R"(#include <cramion/Script.h>
 #include <string>
 using namespace cramion;
 class Mensajero : public Script {
@@ -411,13 +412,17 @@ public:
         }
     }
 };
+// Las marcas de este frame, en el nombre de "Orden2" (se busca una vez: su
+// nombre cambia con las marcas).
 static void marca(const char* m) {
     static std::string marcas;
     static std::uint64_t frame = 0;
+    static Entity destino;
+    if (!destino) destino = Scene::find("Orden2");
     if (Time::frameCount() != frame) marcas.clear();  // las de este frame
     frame = Time::frameCount();
     marcas += m;
-    Scene::find("Orden2").setName(marcas);
+    destino.setName(marcas);
 }
 
 class MarcaX : public Script {
@@ -454,6 +459,18 @@ CRAMION_SCRIPT(MarcaX)
 CRAMION_SCRIPT(MarcaY)
 CRAMION_SCRIPT(Escala)
 CRAMION_SCRIPT(RompeYa)
+)");
+    // Pruebas del juego (sdk/cramion/Test.h, las corre el script CramionTests).
+    write(assets / "Scripts" / "Pruebas.cpp", R"(#include <cramion/Test.h>
+using namespace cramion;
+
+// Con Time.timeScale = 0 no llega nunca: la corta su limite (en tiempo real).
+CRAMION_TEST_TIMEOUT(Colgada, 0.25f) {
+    co_await Test::waitSeconds(1000.0f);
+}
+CRAMION_TEST(Rapida) {
+    Assert::isTrue(true, "va");
+}
 )");
     // La plantilla de un script nuevo: Plantilla.h (clase) + Plantilla.cpp (metodos).
     write(assets / "Scripts" / "Plantilla.h", scripting::cppScriptHeaderTemplate("Plantilla"));
@@ -752,7 +769,6 @@ CRAMION_SCRIPT(RompeYa)
         // Cada vuelta del bucle del juego: gametime::beginFrame y despues los scripts.
         const auto loop = [&] {
             gametime::beginFrame(dt);
-            orden2.setName("");
             cpp.update(w2, dt);
         };
         loop();  // awake, start (Rompe y Sigue empiezan sus corrutinas), update
@@ -785,7 +801,6 @@ CRAMION_SCRIPT(RompeYa)
         // Un mensaje al empezar la vuelta, antes de los scripts de C++ (otro sistema): el frame que empieza.
         gametime::beginFrame(dt);
         cpp.sendMessage(mensajero, "Empieza", "null");
-        orden2.setName("");
         cpp.update(w2, dt);
         check(mensajero.name() == "m0", "mensaje antes de los scripts del frame: nextFrame no sigue en ese mismo frame (" +
                                             mensajero.name() + ")");
@@ -838,6 +853,38 @@ CRAMION_SCRIPT(RompeYa)
     }
     cvar::Registry::instance().find("script.cpp.BatchCalls")->reset();
     cvar::Registry::instance().set("script.cpp.TimeoutMs", "1500");
+    // Test.h (el script CramionTests): el limite de cada prueba va en tiempo
+    // real. Con Time.timeScale = 0 la prueba que espera tiempo del juego no
+    // sigue nunca, pero su limite (0,25 s) la corta igual y corre la siguiente.
+    {
+        ecs::World w4;
+        w4.create("Pruebas").add<scripting::CppScript>().class_name = "CramionTests";
+        scripting::ScriptSystem w4_scripts;
+        w4_scripts.start(w4);
+        cpp.setScriptSystem(&w4_scripts);
+        cpp.clearErrors();
+        gametime::reset();
+        gametime::setScale(0.0f);
+        cpp.start(w4);
+        const float dt = 1.0f / 60.0f;
+        scripting::api::Value r;
+        for (int i = 0; i < 90; ++i) {  // 1,5 s reales como mucho
+            cpp.update(w4, gametime::beginFrame(dt));
+            r = w4_scripts.nativeApi().call("Test.results", {});
+            if (r["done"].truthy()) break;
+        }
+        const bool done = r["done"].truthy() && r["cases"].size() == 2;
+        const std::string failure = done ? r["cases"][0]["failure"].asString() : std::string();
+        check(done && r["cases"][0]["name"].asString() == "Colgada" && failure.find("tiempo agotado") != std::string::npos,
+              "Test.h: el limite de la prueba va en tiempo real (con Time.timeScale = 0 tambien corta) (" + failure + ")");
+        check(done && r["passed"].asNumber() == 1 && r["failed"].asNumber() == 1 && r["cases"][1]["passed"].truthy(),
+              "y despues corre la siguiente (Rapida)");
+        check(cpp.errors().empty() && cpp.stats().faulted == 0, "el ejecutor de pruebas sin errores");
+        cpp.stop();
+        w4_scripts.stop();
+        gametime::reset();
+        cpp.clearErrors();
+    }
     // El texto de los ajustes del proyecto (script.ExecutionOrder).
     {
         const auto parsed = scripting::parseExecutionOrder(" Jugador = -100; Camara:50,\nEnemigo=+7 ; roto ; Malo=x ;=3");

@@ -66,6 +66,11 @@
   <a href="corrutinas.html">corrutinas</a> de C++: el resto del grafo y del juego no se para. Valen en el Event Graph y en
   las macros, no en las funciones ni en el Construction Script.
 </p>
+<p>
+  Dentro de un <strong>Sequence</strong> o de un bucle, lo que va detrás de la espera (las salidas siguientes, las vueltas
+  que faltan) sigue cuando la espera termina, no antes. Para que dos cadenas esperen a la vez, empiézalas desde eventos
+  distintos (por ejemplo, un Custom Event para cada una).
+</p>
 <table>
   <tbody>
     <tr><td><strong>Delay</strong></td><td>Espera unos segundos del juego (siguen a <code>Time.timeScale</code>: con 0 no avanzan).</td></tr>
