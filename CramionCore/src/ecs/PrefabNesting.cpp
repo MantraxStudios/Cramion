@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -906,6 +907,20 @@ bool originSubtree(const std::filesystem::path& file, const std::string& source,
         if (error) *error = "la base ya no tiene esa entidad";
         return false;
     }
+    // La raiz de un anidado no tiene padre en su prefab: cuelga de donde la
+    // pone este (y su sitio, la posicion de la raiz, tambien es de este).
+    if (source == origin->second.nested) {
+        for (const json& rec : entitiesOf(r.doc)) {
+            if (idOf(rec) != source) continue;
+            records[0]["parent"] = rec.contains("parent") ? rec["parent"] : json(nullptr);
+            const auto comps = rec.find("components");
+            if (comps != rec.end() && comps->is_object() && comps->contains("Transform") && records[0].contains("components") &&
+                records[0]["components"].is_object()) {
+                records[0]["components"]["Transform"] = (*comps)["Transform"];
+            }
+            break;
+        }
+    }
     if (where != nullptr) {
         *where = PrefabOrigin{origin->second.prefab, origin->second.file, origin->second.source, origin->second.nested,
                               origin->second.nested.empty()};
@@ -935,13 +950,36 @@ std::vector<std::string> eraseSubtree(json& records, const std::string& id) {
     return std::vector<std::string>(removed.begin(), removed.end());
 }
 
-// Pasa un valor con ids de este prefab a los del origen de `source`.
+// Pasa un valor con ids de este prefab a los del origen de `source`. Una
+// referencia a una entidad de este prefab que no esta en el origen (una
+// propia de la variante, una de fuera del anidado) queda vacia: alli
+// apuntaria a un id que no existe.
 void toOriginSpace(const std::filesystem::path& file, const std::string& source, json& value) {
     Resolution r;
     if (!resolveFile(file, nullptr, r, nullptr)) return;
     const auto origin = r.origins.find(source);
     if (origin == r.origins.end()) return;
-    remapStrings(value, partMaps(r, origin->second.nested, origin->second.nested.empty()).to_origin);
+    std::unordered_map<std::string, std::string> map = partMaps(r, origin->second.nested, origin->second.nested.empty()).to_origin;
+    std::unordered_set<std::string> outside;
+    for (const json& rec : entitiesOf(r.doc)) {
+        const std::string id = idOf(rec);
+        if (!id.empty() && map.count(id) == 0) outside.insert(id);
+    }
+    int cleared = 0;
+    const std::function<void(const json&)> count = [&](const json& j) {
+        if (j.is_string()) {
+            if (outside.count(j.get_ref<const std::string&>()) != 0) ++cleared;
+        } else if (j.is_array() || j.is_object()) {
+            for (const json& item : j) count(item);
+        }
+    };
+    count(value);
+    if (cleared > 0) {
+        for (const std::string& id : outside) map.emplace(id, std::string{});
+        std::cerr << "[Prefab] " << cleared << " referencia(s) a entidades que no estan en \"" << toUtf8(origin->second.file.stem())
+                  << "\" quedan vacias alli\n";
+    }
+    remapStrings(value, map);
 }
 
 }  // namespace detail
@@ -1193,6 +1231,15 @@ std::shared_ptr<const ParsedPrefab> parsePrefabBaseline(const std::filesystem::p
         }
         json record = found->second;
         remapStrings(record, maps->second.from_origin);
+        // La raiz de un anidado no tiene padre en su prefab: el suyo es el de
+        // aqui (el Inspector la ensena como hijo borrado de esa entidad).
+        if (id == origin->second.nested) {
+            for (const json& rec : entitiesOf(r.doc)) {
+                if (idOf(rec) != id) continue;
+                record["parent"] = rec.contains("parent") ? rec["parent"] : json(nullptr);
+                break;
+            }
+        }
         entities.push_back(std::move(record));
     }
     auto doc = std::make_shared<ParsedPrefab>();
@@ -1300,6 +1347,44 @@ std::string addNestedPrefab(const std::filesystem::path& file, const std::filesy
     if (!detail::resolvePrefabJson(raw, file, check, error)) return {};
     if (!writeFileAtomic(file, raw.dump(2), error)) return {};
     return nested;
+}
+
+namespace {
+
+// prefabNestedRoots: las de primer nivel (raiz de cada anidado directo) y las
+// que vienen de dentro de sus origenes (base o anidados), pasadas a los ids de
+// aqui. `depth` corta una cadena demasiado larga (los ciclos ya no resuelven).
+void collectNestedRoots(const std::filesystem::path& file, int depth, std::unordered_map<std::string, PrefabOrigin>& out) {
+    if (depth > 16 || plainPrefabFile(file)) return;
+    Resolution r;
+    if (!resolveFile(file, nullptr, r, nullptr)) return;
+    for (const auto& [id, origin] : r.origins) {
+        if (!origin.nested.empty() && origin.nested == id) out[id] = PrefabOrigin{origin.prefab, origin.file, origin.source, id, false};
+    }
+    std::unordered_map<std::string, std::unordered_map<std::string, PrefabOrigin>> deeper;  // por archivo de origen
+    for (const auto& [id, origin] : r.origins) {
+        if (origin.file.empty() || origin.source.empty() || out.count(id) != 0) continue;
+        const std::string key = toUtf8(origin.file);
+        auto it = deeper.find(key);
+        if (it == deeper.end()) {
+            std::unordered_map<std::string, PrefabOrigin> sub;
+            collectNestedRoots(origin.file, depth + 1, sub);
+            it = deeper.emplace(key, std::move(sub)).first;
+        }
+        if (const auto found = it->second.find(origin.source); found != it->second.end()) {
+            PrefabOrigin o = found->second;
+            o.nested = id;
+            out[id] = std::move(o);
+        }
+    }
+}
+
+}  // namespace
+
+std::unordered_map<std::string, PrefabOrigin> prefabNestedRoots(const std::filesystem::path& file) {
+    std::unordered_map<std::string, PrefabOrigin> out;
+    collectNestedRoots(file, 0, out);
+    return out;
 }
 
 std::string readPrefabFile(const std::filesystem::path& file, std::vector<std::filesystem::path>* dependencies) {

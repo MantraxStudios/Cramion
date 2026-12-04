@@ -2034,6 +2034,9 @@ void testCurveEditing() {
     const int moved2 = ecs::moveCurveKey(curve, 2, 0.1f, 0.5f, 1.0f);
     check(moved2 == 1 && curve.keys[1].time == 0.1f && curve.keys[2].time == 0.9f, "moverla por delante de otra la reordena");
     check(std::abs(curve.sample(0.05f) - 0.25f) < 1e-4f, "la curva editada se muestrea igual (lineal)");
+    const int onto = ecs::moveCurveKey(curve, 1, 0.9f, 0.75f, 1.0f);  // encima de la de 0.9
+    check(onto == 1 && curve.keys.size() == 3 && curve.keys[1].time == 0.1f && curve.keys[1].value == 0.75f && curve.keys[2].value == -1.0f,
+          "arrastrarla encima de otra no se come a la otra: se queda en su tiempo y cambia el valor");
     check(ecs::removeCurveKey(curve, 0) && !ecs::removeCurveKey(curve, 9) && curve.keys.size() == 2, "quitar una clave");
     float lo = 0.0f;
     float hi = 0.0f;

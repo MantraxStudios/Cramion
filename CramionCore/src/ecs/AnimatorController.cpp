@@ -1429,6 +1429,16 @@ int addCurveKey(asset::ClipCurve& curve, float time, float value, float duration
 
 int moveCurveKey(asset::ClipCurve& curve, int index, float time, float value, float duration) {
     if (index < 0 || index >= static_cast<int>(curve.keys.size())) return -1;
+    // Arrastrada encima de otra (mismo instante, al fotograma): se queda en su
+    // tiempo y solo cambia el valor. Si no, addCurveKey la juntaria con la otra
+    // y una clave desapareceria solo por pasar el raton por encima.
+    const float wanted = std::clamp(time, 0.0f, std::max(duration, 0.0f));
+    for (std::size_t i = 0; i < curve.keys.size(); ++i) {
+        if (static_cast<int>(i) != index && std::abs(curve.keys[i].time - wanted) <= kKeySameTime) {
+            time = curve.keys[static_cast<std::size_t>(index)].time;
+            break;
+        }
+    }
     curve.keys.erase(curve.keys.begin() + index);
     return addCurveKey(curve, time, value, duration);
 }

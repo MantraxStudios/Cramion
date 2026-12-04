@@ -393,9 +393,13 @@ private:
     const std::optional<ecs::PrefabOrigin>& cachedPrefabOrigin(const Uuid& prefab, const std::filesystem::path& path,
                                                                const std::string& source);
     Uuid cachedPrefabVariantBase(const Uuid& prefab, const std::filesystem::path& path);
-    // Si el .crprefab tiene anidados o variante (cache; uno de los de siempre
-    // no se consulta mas: ni origenes ni diferencias).
+    // Si el .crprefab tiene anidados o variante (cache por fecha y tamano del
+    // archivo, sin leer su texto entero; uno de los de siempre no se consulta
+    // mas: ni origenes ni diferencias).
     bool prefabStructured(const Uuid& prefab);
+    // La parte anidada cuya raiz es `source` en ese prefab (nullptr si no lo
+    // es): todas las del prefab se sacan de una vez y quedan en cache.
+    const ecs::PrefabOrigin* cachedNestedRoot(const Uuid& prefab, const std::string& source);
     // Cambios propios de una instancia o, en la pestana del prefab, sus
     // diferencias en vivo respecto a la base y los anidados (sin guardar; se
     // rehacen con cada paso de deshacer). Y el documento con los nombres y
@@ -1387,6 +1391,7 @@ private:
 
     // --- Animator (EditorAnimator.cpp) ---
     void createAnimatorAsset(const std::filesystem::path& folder);
+    void createBoneMaskAsset(const std::filesystem::path& folder);  // Proyecto > Crear > Mascara de huesos
     void openAnimatorEditor(const Uuid& uuid);
     void saveAnimatorEditor();
     // Blend Tree del estado seleccionado (EditorAnimator.cpp).
@@ -1558,7 +1563,21 @@ private:
     std::unordered_map<std::string, std::optional<ecs::PrefabOrigin>> prefab_origins_;
     std::unordered_map<Uuid, std::vector<std::string>> prefab_inherited_;
     std::unordered_map<Uuid, Uuid> prefab_variant_bases_;
-    std::unordered_map<Uuid, bool> prefab_structured_;
+    // Si cada .crprefab tiene estructura: forgetPrefabTexts no lo vacia, solo
+    // sube la epoca (se vuelve a mirar la fecha y el tamano del archivo, y
+    // solo si cambiaron se lee). El Proyecto y la Jerarquia lo preguntan en
+    // cada frame.
+    struct PrefabStructure {
+        bool structured = false;
+        std::uint64_t epoch = 0;
+        std::filesystem::file_time_type stamp{};
+        std::uintmax_t size = 0;
+    };
+    std::unordered_map<Uuid, PrefabStructure> prefab_structured_;
+    std::uint64_t prefab_cache_epoch_ = 1;
+    // Raices de las partes anidadas de cada prefab (iconos de la Jerarquia; se
+    // vacian con prefab_texts_).
+    std::unordered_map<Uuid, std::unordered_map<std::string, ecs::PrefabOrigin>> prefab_nested_roots_;
     // Pestana del prefab: diferencias en vivo (se rehacen cuando sube
     // prefab_edit_serial_: cada paso de deshacer, deshacer y rehacer).
     struct StageOverrides {

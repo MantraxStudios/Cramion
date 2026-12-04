@@ -456,6 +456,9 @@ void RenderSync::forgetModelState(std::uint32_t index) {
     std::erase_if(clip_reloads_, [&](const ClipReload& reload) { return reload.key.model == index; });
     // Sus objetos vuelven a crear su Animator con la jerarquia nueva.
     std::erase_if(animations_, [&](const auto& entry) { return entry.second.model == index; });
+    // Los datos nuevos no traen los eventos de su archivo lateral: se releen.
+    clip_meta_done_.erase(index);
+    clip_meta_applied_.erase(index);
 }
 
 void RenderSync::pollAssetReloads(scene::Scene& scene, gfx::VulkanRenderer& renderer) {

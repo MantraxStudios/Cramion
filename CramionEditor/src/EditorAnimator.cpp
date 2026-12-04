@@ -125,6 +125,21 @@ void EditorApp::createAnimatorAsset(const std::filesystem::path& folder) {
     openAnimatorEditor(controller.uuid);
 }
 
+void EditorApp::createBoneMaskAsset(const std::filesystem::path& folder) {
+    // Lo mas comun: el torso de un humanoide (apuntar o disparar andando). Sus
+    // huesos se cambian en el panel de la capa que la use (ventana Animator).
+    std::string error;
+    const std::filesystem::path path =
+        ecs::createBoneMaskAsset({ecs::BoneMaskEntry{"Spine", true, 1.0f}}, folder / "Mascara", nullptr, &error);
+    if (path.empty()) {
+        std::cerr << "[Editor] No se pudo crear la mascara de huesos: " << error << "\n";
+        return;
+    }
+    refreshDatabase();
+    std::cout << "[Editor] Mascara de huesos creada: " << dialogs::utf8(path.filename())
+              << " (eligela en una capa del Animator para editar sus huesos)\n";
+}
+
 void EditorApp::openAnimatorEditor(const Uuid& uuid) {
     if (animator_dirty_) saveAnimatorEditor();
     const auto info = database_->find(uuid);
@@ -1277,8 +1292,7 @@ void EditorApp::drawBoneMaskAssetEditor(const Uuid& mask, const std::filesystem:
         st = BoneMaskEdit{};
         st.uuid = mask;
         std::string error;
-        if (!ecs::loadBoneMask(path, st.mask, &error)) std::cerr << "[Animator] " << error << "
-";
+        if (!ecs::loadBoneMask(path, st.mask, &error)) std::cerr << "[Animator] " << error << "\n";
     }
     if (!ImGui::TreeNode("Huesos del .crmask")) return;
     int remove = -1;
@@ -1312,8 +1326,7 @@ void EditorApp::drawBoneMaskAssetEditor(const Uuid& mask, const std::filesystem:
             st.dirty = false;
             if (sync_) sync_->reloadBoneMasks();  // todas las capas que la usan
         } else {
-            std::cerr << "[Animator] No se pudo guardar la mascara: " << error << "
-";
+            std::cerr << "[Animator] No se pudo guardar la mascara: " << error << "\n";
         }
     }
     ImGui::EndDisabled();

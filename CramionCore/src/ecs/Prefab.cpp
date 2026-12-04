@@ -754,7 +754,14 @@ bool writeKey(json& records, const std::string& target, const OverrideKey& k, co
             r[k.field] = value;
             return true;
         }
-        if (k.what == "-") return !detail::eraseSubtree(records, target).empty();
+        if (k.what == "-") {
+            // Una raiz no se borra nunca: la del prefab o, al aplicar a un
+            // anidado, la del prefab anidado (se quedaria vacio). Borrar la
+            // parte anidada entera se aplica al prefab que la contiene.
+            const auto parent = r.find("parent");
+            if (parent == r.end() || !parent->is_string() || parent->get_ref<const std::string&>().empty()) return false;
+            return !detail::eraseSubtree(records, target).empty();
+        }
         if (!r.contains("components") || !r["components"].is_object()) r["components"] = json::object();
         json& comps = r["components"];
         if (k.what[0] == '+') {
@@ -932,6 +939,10 @@ std::string applyOverride(World& world, Entity root, const std::string& key, con
         json base_record;
         PrefabOrigin where;
         if (!detail::originRecord(file, k->source, base_record, &where, error)) return {};
+        if (removes_entity && where.nested == k->source) {
+            if (error) *error = "la raiz de un prefab anidado no se borra de su prefab: Aplicar la quita del que la contiene";
+            return {};
+        }
         if (!removes_entity) detail::toOriginSpace(file, k->source, value);
         if (!detail::editPrefabResolved(where.file, [&](json& records) { return writeKey(records, where.source, *k, value); },
                                         error, nullptr)) {
@@ -1015,6 +1026,10 @@ bool applyInheritedOverride(World& world, Entity root, const std::string& key, c
     json base_record;
     PrefabOrigin where;
     if (!detail::originRecord(file, k->source, base_record, &where, error)) return false;
+    if (removes_entity && where.nested == k->source) {
+        if (error) *error = "la raiz de un prefab anidado no se borra de su prefab: guarda el prefab sin ella";
+        return false;
+    }
     if (!removes_entity) detail::toOriginSpace(file, k->source, value);
     return detail::editPrefabResolved(where.file, [&](json& records) { return writeKey(records, where.source, *k, value); },
                                       error, nullptr);
@@ -1062,6 +1077,23 @@ std::string findPrefabRecord(const ParsedPrefab& prefab, const std::string& id_o
         if (by_name.empty() && r.value("name", std::string{}) == id_or_name) by_name = id;
     }
     return by_name;
+}
+
+std::vector<PrefabStructureOverride> prefabStructureOverrides(const std::vector<std::string>& keys, const ParsedPrefab* prefab,
+                                                              const std::string& source) {
+    std::vector<PrefabStructureOverride> out;
+    if (source.empty()) return out;
+    for (const std::string& key : keys) {
+        const std::optional<PrefabOverrideKey> k = parsePrefabOverrideKey(key);
+        if (!k) continue;
+        if (k->kind == PrefabOverrideKey::Kind::RemovedComponent && k->source == source) {
+            out.push_back(PrefabStructureOverride{key, k->kind, k->component});
+        } else if (k->kind == PrefabOverrideKey::Kind::RemovedEntity && prefab != nullptr && k->source != source &&
+                   prefabRecordParent(*prefab, k->source) == source) {
+            out.push_back(PrefabStructureOverride{key, k->kind, prefabRecordName(*prefab, k->source)});
+        }
+    }
+    return out;
 }
 
 std::vector<std::string> prefabStageOverrides(World& world, Entity root, const ParsedPrefab& baseline) {

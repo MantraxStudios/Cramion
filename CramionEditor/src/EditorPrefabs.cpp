@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 #include <unordered_set>
 
@@ -439,13 +440,14 @@ void EditorApp::forgetPrefabTexts() {
     prefab_origins_.clear();
     prefab_inherited_.clear();
     prefab_variant_bases_.clear();
-    prefab_structured_.clear();
+    prefab_nested_roots_.clear();
+    ++prefab_cache_epoch_;  // prefab_structured_: se vuelve a mirar la fecha de cada archivo
     prefab_stage_overrides_ = StageOverrides{};  // las diferencias en vivo se rehacen
 }
 
 const std::optional<ecs::PrefabOrigin>& EditorApp::cachedPrefabOrigin(const Uuid& prefab, const std::filesystem::path& path,
                                                                       const std::string& source) {
-    prefabText(prefab);  // vacia las caches si cambio la base de datos
+    prefabText(Uuid{});  // vacia las caches si cambio la base de datos (sin leer ningun prefab)
     const std::string key = prefab.toString() + "|" + source;
     auto it = prefab_origins_.find(key);
     if (it == prefab_origins_.end()) it = prefab_origins_.emplace(key, ecs::prefabEntityOrigin(path, source)).first;
@@ -453,7 +455,7 @@ const std::optional<ecs::PrefabOrigin>& EditorApp::cachedPrefabOrigin(const Uuid
 }
 
 Uuid EditorApp::cachedPrefabVariantBase(const Uuid& prefab, const std::filesystem::path& path) {
-    prefabText(prefab);
+    prefabText(Uuid{});  // (como arriba: el Proyecto lo pregunta por cada prefab que ensena)
     auto it = prefab_variant_bases_.find(prefab);
     if (it == prefab_variant_bases_.end()) it = prefab_variant_bases_.emplace(prefab, ecs::prefabVariantBase(ecs::readPrefabFileRaw(path))).first;
     return it->second;
@@ -584,13 +586,41 @@ void EditorApp::runPrefabOverride(ecs::Entity root, const std::string& key, Over
 }
 
 bool EditorApp::prefabStructured(const Uuid& prefab) {
-    prefabText(prefab);  // vacia las caches si cambio la base de datos
-    auto it = prefab_structured_.find(prefab);
-    if (it == prefab_structured_.end()) {
-        const std::filesystem::path path = prefabPath(prefab);
-        it = prefab_structured_.emplace(prefab, !path.empty() && ecs::prefabNeedsResolve(ecs::readPrefabFileRaw(path))).first;
+    prefabText(Uuid{});  // vacia las caches si cambio la base de datos (sin leer ningun prefab)
+    if (!prefab.valid()) return false;
+    PrefabStructure& entry = prefab_structured_[prefab];
+    if (entry.epoch == prefab_cache_epoch_) return entry.structured;
+    // Otra epoca (cambio algo en disco o se guardo un prefab): solo se vuelve
+    // a leer si cambiaron la fecha o el tamano del archivo. Un prefab grande
+    // (Valley) no se lee entero tras cada cambio de la base de datos.
+    entry.epoch = prefab_cache_epoch_;
+    const std::filesystem::path path = prefabPath(prefab);
+    std::error_code ec;
+    const std::filesystem::file_time_type stamp = path.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(path, ec);
+    const std::uintmax_t size = path.empty() || ec ? 0 : std::filesystem::file_size(path, ec);
+    if (path.empty() || ec) {
+        entry = PrefabStructure{false, prefab_cache_epoch_, {}, 0};
+        return false;
     }
-    return it->second;
+    if (stamp != entry.stamp || size != entry.size) {
+        entry.structured = ecs::prefabNeedsResolve(ecs::readPrefabFileRaw(path));
+        entry.stamp = stamp;
+        entry.size = size;
+    }
+    return entry.structured;
+}
+
+const ecs::PrefabOrigin* EditorApp::cachedNestedRoot(const Uuid& prefab, const std::string& source) {
+    if (source.empty() || !prefabStructured(prefab)) return nullptr;  // (prefabStructured: caches al dia)
+    auto it = prefab_nested_roots_.find(prefab);
+    if (it == prefab_nested_roots_.end()) {
+        const std::filesystem::path path = prefabPath(prefab);
+        it = prefab_nested_roots_.emplace(prefab, path.empty() ? std::unordered_map<std::string, ecs::PrefabOrigin>{}
+                                                                : ecs::prefabNestedRoots(path))
+                 .first;
+    }
+    const auto found = it->second.find(source);
+    return found != it->second.end() ? &found->second : nullptr;
 }
 
 const std::vector<std::string>& EditorApp::prefabOverrideKeys(ecs::Entity root) {
@@ -634,25 +664,23 @@ void EditorApp::drawPrefabStructureOverrides(ecs::Entity entity) {
         bool base = false;
     };
     std::vector<Row> rows;
-    std::shared_ptr<const ecs::ParsedPrefab> doc;
     const Uuid prefab = root.get<ecs::PrefabInstance>().prefab.uuid;
     const std::filesystem::path path = prefabPath(prefab);
-    for (const std::string& key : keys) {
-        const std::optional<ecs::PrefabOverrideKey> k = ecs::parsePrefabOverrideKey(key);
-        if (!k) continue;
-        if (k->kind == ecs::PrefabOverrideKey::Kind::RemovedComponent && k->source == link->source) {
-            rows.push_back(Row{key, "Componente quitado: " + k->component, false});
-        } else if (k->kind == ecs::PrefabOverrideKey::Kind::RemovedEntity) {
-            if (!doc) doc = prefabOverrideDocument(root);
-            if (!doc || ecs::prefabRecordParent(*doc, k->source) != link->source) continue;  // solo los hijos de esta
-            const std::string name = ecs::prefabRecordName(*doc, k->source);
-            rows.push_back(Row{key, "Hijo borrado: " + (name.empty() ? std::string("(sin nombre)") : name), false});
-        } else {
-            continue;
-        }
+    // El documento (nombres y padres de las borradas) solo si hay alguna.
+    const bool removed_entities = std::any_of(keys.begin(), keys.end(), [](const std::string& key) {
+        return key.size() > 2 && key.compare(key.size() - 2, 2, "|-") == 0;
+    });
+    const std::shared_ptr<const ecs::ParsedPrefab> doc = removed_entities ? prefabOverrideDocument(root) : nullptr;
+    for (const ecs::PrefabStructureOverride& o : ecs::prefabStructureOverrides(keys, doc.get(), link->source)) {
+        const bool component = o.kind == ecs::PrefabOverrideKey::Kind::RemovedComponent;
+        rows.push_back(Row{o.key, (component ? "Componente quitado: " : "Hijo borrado: ") + (o.name.empty() ? std::string("(sin nombre)") : o.name),
+                           false});
+        // Aplicar a la base: si viene de una base o de un anidado. La raiz de
+        // un anidado no se borra de su prefab (se borra la parte con Aplicar).
+        const std::string source = o.key.substr(0, o.key.find('|'));
         const std::optional<ecs::PrefabOrigin>& origin =
-            path.empty() || !prefabStructured(prefab) ? std::optional<ecs::PrefabOrigin>{} : cachedPrefabOrigin(prefab, path, k->source);
-        rows.back().base = origin.has_value() && !origin->file.empty();
+            path.empty() || !prefabStructured(prefab) ? std::optional<ecs::PrefabOrigin>{} : cachedPrefabOrigin(prefab, path, source);
+        rows.back().base = origin.has_value() && !origin->file.empty() && (component || origin->nested != source);
     }
     if (rows.empty()) return;
     ImGui::PushID("prefab_structure");
@@ -742,12 +770,11 @@ bool EditorApp::drawPrefabEntityIcon(ImDrawList* draw, ecs::Entity entity, ImVec
     if (link == nullptr || link->source.empty() || entity.has<ecs::PrefabInstance>() || !database_) return false;
     const ecs::Entity root = ecs::prefabRoot(entity);
     if (!root.valid()) return false;
-    const Uuid prefab = root.get<ecs::PrefabInstance>().prefab.uuid;
-    if (!prefabStructured(prefab)) return false;  // sin anidados: nada que buscar
-    const std::filesystem::path path = prefabPath(prefab);
-    if (path.empty()) return false;
-    const std::optional<ecs::PrefabOrigin>& origin = cachedPrefabOrigin(prefab, path, link->source);
-    if (!origin || origin->nested.empty() || origin->nested != link->source) return false;
+    // Todas las raices anidadas del prefab salen de una vez (cache): una fila
+    // de la Jerarquia no resuelve el prefab (antes, una vez por fila). Un
+    // prefab de los de siempre no se consulta (prefabStructured).
+    const ecs::PrefabOrigin* origin = cachedNestedRoot(root.get<ecs::PrefabInstance>().prefab.uuid, link->source);
+    if (origin == nullptr) return false;
     const ImU32 color = (tint & 0xFF000000u) | (IM_COL32(170, 150, 255, 0) & 0x00FFFFFFu);
     drawNestedGlyph(draw, pos, size, color);
     if (ImGui::IsMouseHoveringRect(pos, ImVec2(pos.x + size, pos.y + size))) {
@@ -803,18 +830,25 @@ std::string EditorApp::prefabMcpTool(const std::string& name, const std::string&
         error = "sal del modo Play para cambiar prefabs";
         return {};
     }
-    // Un prefab del proyecto por nombre, ruta o UUID.
+    // Un prefab del proyecto por UUID, ruta (relativa a Assets) o nombre, en
+    // ese orden: un nombre repetido no gana a una ruta o un UUID exactos.
     const auto prefabArg = [&](const char* key, Uuid& uuid, std::filesystem::path& path) {
         const std::string wanted = str(key);
-        if (wanted.empty()) return false;
-        for (const assets::AssetInfo& info : database_->all()) {
-            if (info.type != assets::AssetType::Prefab || info.path.empty()) continue;
-            const std::filesystem::path abs = info.path.is_absolute() ? info.path : database_->root() / info.path;
-            if (info.uuid.toString() == wanted || info.name == wanted || assetRelative(abs) == wanted ||
-                dialogs::utf8(abs.filename()) == wanted || dialogs::utf8(abs.stem()) == wanted) {
-                uuid = info.uuid;
-                path = abs;
-                return true;
+        if (wanted.empty() || !database_) return false;
+        const Uuid wanted_uuid = Uuid::parse(wanted);
+        for (int pass = 0; pass < 3; ++pass) {
+            for (const assets::AssetInfo& info : database_->all()) {
+                if (info.type != assets::AssetType::Prefab || info.path.empty()) continue;
+                const std::filesystem::path abs = info.path.is_absolute() ? info.path : database_->root() / info.path;
+                const bool match = pass == 0   ? wanted_uuid.valid() && info.uuid == wanted_uuid
+                                   : pass == 1 ? assetRelative(abs) == wanted
+                                               : info.name == wanted || dialogs::utf8(abs.filename()) == wanted ||
+                                                     dialogs::utf8(abs.stem()) == wanted;
+                if (match) {
+                    uuid = info.uuid;
+                    path = abs;
+                    return true;
+                }
             }
         }
         return false;
@@ -830,9 +864,17 @@ std::string EditorApp::prefabMcpTool(const std::string& name, const std::string&
     const auto keyJson = [&](ecs::Entity root, const std::string& key) {
         const std::optional<ecs::PrefabOverrideKey> k = ecs::parsePrefabOverrideKey(key);
         static constexpr const char* kKinds[] = {"field", "info", "added_component", "removed_component", "removed_entity"};
-        return json{{"key", key},
+        json out = {{"key", key},
                     {"kind", k ? kKinds[static_cast<int>(k->kind)] : "?"},
                     {"description", describeOverride(world_, root, key)}};
+        // Una entidad borrada ya no esta en el mundo: su nombre y su padre, del documento.
+        if (k && k->kind == ecs::PrefabOverrideKey::Kind::RemovedEntity) {
+            if (const std::shared_ptr<const ecs::ParsedPrefab> doc = prefabOverrideDocument(root)) {
+                out["name"] = ecs::prefabRecordName(*doc, k->source);
+                out["parent"] = ecs::prefabRecordParent(*doc, k->source);
+            }
+        }
+        return out;
     };
     Uuid uuid;
     std::filesystem::path path;
@@ -848,25 +890,37 @@ std::string EditorApp::prefabMcpTool(const std::string& name, const std::string&
                 error = "la raiz de la pestana del prefab no; usa prefab con el asset";
                 return {};
             }
+            const Uuid before = root.get<ecs::PrefabInstance>().prefab.uuid;
             createPrefabVariantFromInstance(root);
-            const std::filesystem::path made = root.has<ecs::PrefabInstance>() ? prefabPath(root.get<ecs::PrefabInstance>().prefab.uuid)
-                                                                               : std::filesystem::path{};
-            if (made.empty() || !prefabStructured(root.get<ecs::PrefabInstance>().prefab.uuid)) {
+            // Si no se pudo, la instancia sigue siendo de su prefab de antes.
+            const Uuid now = root.valid() && root.has<ecs::PrefabInstance>() ? root.get<ecs::PrefabInstance>().prefab.uuid : Uuid{};
+            const std::filesystem::path made = now.valid() && now != before ? prefabPath(now) : std::filesystem::path{};
+            if (made.empty()) {
                 error = "no se pudo crear la variante (mira get_console)";
                 return {};
             }
-            return json{{"variant", assetRelative(made)}, {"instance", root.name()}}.dump();
+            return json{{"variant", assetRelative(made)}, {"base", assetRelative(prefabPath(before))}, {"instance", root.name()}}.dump();
         }
         if (!prefabArg("prefab", uuid, path)) {
             error = "pasa prefab (nombre, ruta o UUID) o entity (una instancia)";
             return {};
         }
-        std::filesystem::path target = path.parent_path() / dialogs::fromUtf8(dialogs::utf8(path.stem()) + " Variante" + ecs::kPrefabExtension);
-        if (const std::string wanted = str("name"); !wanted.empty()) {
-            target = path.parent_path() / dialogs::fromUtf8(wanted + ecs::kPrefabExtension);
+        // Nombre pedido (sin la extension) o "<base> Variante"; con " 2", " 3"...
+        // si ya hay uno: nunca se pisa un archivo.
+        std::string stem = str("name");
+        if (stem.size() > std::strlen(ecs::kPrefabExtension) &&
+            stem.compare(stem.size() - std::strlen(ecs::kPrefabExtension), std::string::npos, ecs::kPrefabExtension) == 0) {
+            stem.resize(stem.size() - std::strlen(ecs::kPrefabExtension));
         }
-        for (int i = 2; std::filesystem::exists(target); ++i) {
-            target = path.parent_path() / dialogs::fromUtf8(dialogs::utf8(path.stem()) + " Variante " + std::to_string(i) + ecs::kPrefabExtension);
+        if (stem.empty()) stem = dialogs::utf8(path.stem()) + " Variante";
+        if (stem.find_first_of("/\\:") != std::string::npos) {
+            error = "name es solo el nombre del archivo (va al lado de la base)";
+            return {};
+        }
+        std::filesystem::path target = path.parent_path() / dialogs::fromUtf8(stem + ecs::kPrefabExtension);
+        std::error_code exists_error;
+        for (int i = 2; std::filesystem::exists(target, exists_error); ++i) {
+            target = path.parent_path() / dialogs::fromUtf8(stem + " " + std::to_string(i) + ecs::kPrefabExtension);
         }
         if (!ecs::createPrefabVariant(path, target, &error)) return {};
         refreshDatabase();

@@ -420,8 +420,10 @@ void EditorApp::applyAssetScan() {
                 prefabs = prefabs || !added;
                 break;
             case assets::AssetType::BoneMask:
-                // Las capas que la usan la releen (mascaras en cache por capa y modelo).
+                // Las capas que la usan la releen (mascaras en cache por capa y
+                // modelo) y la ventana Animator tambien, si no tenia cambios suyos.
                 if (sync_ && !added) sync_->reloadBoneMasks();
+                if (bone_mask_edit_.uuid == uuid && !bone_mask_edit_.dirty) bone_mask_edit_ = BoneMaskEdit{};
                 if (!added) ++others;
                 break;
             default:
@@ -430,6 +432,9 @@ void EditorApp::applyAssetScan() {
     };
     for (const Uuid& uuid : changes.modified) reload(uuid, false);
     for (const Uuid& uuid : changes.added) reload(uuid, true);
+    // Un .crmask borrado (ya no se sabe su tipo): las capas que lo usaban
+    // vuelven a su lista de huesos (la cache de mascaras se rehace sola).
+    if (!changes.removed.empty() && sync_) sync_->reloadBoneMasks();
 
     // Archivos sin UUID: imagenes (las de los .crmat), .crshader y videos.
     bool shaders = false;
@@ -1481,6 +1486,7 @@ void EditorApp::drawProject() {
         if (ImGui::MenuItem("Script C++")) createCppScriptAsset(target_folder, {});
         if (ImGui::MenuItem("Shader (GLSL)")) openScript(createShaderAsset(target_folder));
         if (ImGui::MenuItem("Animator")) createAnimatorAsset(target_folder);
+        if (ImGui::MenuItem("Máscara de huesos (.crmask)")) createBoneMaskAsset(target_folder);
         if (ImGui::BeginMenu("Máquina de estados (IA)")) {
             if (ImGui::MenuItem("Vacía")) createStateMachineAsset(target_folder, false);
             if (ImGui::MenuItem("Enemigo de ejemplo")) createStateMachineAsset(target_folder, true);
@@ -1801,7 +1807,8 @@ void EditorApp::drawProject() {
         if (item.kind == Kind::Asset && item.info.type == assets::AssetType::Prefab) {
             const float badge = std::max(12.0f, size * 0.24f);
             const ImVec2 bmin(pos.x + size - badge - 4.0f, pos.y + 4.0f);
-            if (cachedPrefabVariantBase(item.info.uuid, item.path).valid() && prefabStructured(item.info.uuid)) {
+            // (prefabStructured primero: un prefab de los de siempre no se lee mas.)
+            if (prefabStructured(item.info.uuid) && cachedPrefabVariantBase(item.info.uuid, item.path).valid()) {
                 draw->AddRectFilled(ImVec2(bmin.x - 2.0f, bmin.y - 2.0f), ImVec2(bmin.x + badge + 2.0f, bmin.y + badge + 2.0f),
                                     IM_COL32(12, 14, 18, 220), 3.0f);
                 drawPrefabAssetIcon(draw, item.info.uuid, item.path, bmin, badge, IM_COL32(150, 200, 255, 255));
@@ -2023,6 +2030,7 @@ void EditorApp::drawProject() {
             if (ImGui::MenuItem("Script C++")) createCppScriptAsset(target_folder, {});
             if (ImGui::MenuItem("Shader (GLSL)")) openScript(createShaderAsset(target_folder));
             if (ImGui::MenuItem("Animator")) createAnimatorAsset(target_folder);
+            if (ImGui::MenuItem("Máscara de huesos (.crmask)")) createBoneMaskAsset(target_folder);
             if (ImGui::MenuItem("Blueprint de actor vacío", nullptr, false, !playing())) {
                 requestNewBlueprint({}, assets::AssetType::Unknown, {}, dialogs::fromUtf8(assetRelative(target_folder)));
             }

@@ -770,6 +770,171 @@ void testDependencyStamps(const std::filesystem::path& root) {
           "el sello cambia aunque el motor no se entere (sin prefabWriteGeneration)");
 }
 
+std::string linkOf(ecs::World& w, ecs::Entity root, const std::string& name) {
+    const std::vector<ecs::Entity> found = named(w, root, name);
+    return found.empty() ? std::string{} : found.front().get<ecs::PrefabLink>().source;
+}
+
+void testNestedRootsAndRows(const std::filesystem::path& root) {
+    std::printf("Anidados: raices, filas del Inspector y borrar la parte entera\n");
+    std::string error;
+    const std::filesystem::path pf = root / "Prefabs" / "Partes";
+    std::filesystem::create_directories(pf);
+    const std::filesystem::path wheel_file = pf / "Rodillo.crprefab";
+    const std::filesystem::path cart_file = pf / "Carro.crprefab";
+    const std::filesystem::path red_file = pf / "CarroRojo.crprefab";
+    const std::filesystem::path train_file = pf / "Tren.crprefab";
+    cvar::Registry::instance().set("prefab.SaveNested", "true", &error, true);
+    {
+        ecs::World w;
+        ecs::Entity wheel = w.create("Rodillo");
+        wheel.add<physics::BoxCollider>();
+        w.create("Eje", wheel).add<ecs::Light>().intensity = 3.0f;
+        check(ecs::createPrefab(w, wheel, wheel_file, &error), "crear Rodillo (Rodillo > Eje)");
+        locate({wheel_file});
+        ecs::Entity cart = w.create("Carro");
+        cart.add<ecs::Light>();
+        ecs::Entity chassis = w.create("Chasis", cart);
+        chassis.add<physics::BoxCollider>();
+        ecs::Entity placed = ecs::instantiatePrefab(w, wheel_file, chassis);
+        placed.setLocalPosition(Vec3{1.0f, 2.0f, 3.0f});
+        check(ecs::createPrefab(w, cart, cart_file, &error), "crear Carro (Carro > Chasis > Rodillo anidado)");
+        check(ecs::createPrefab(w, w.create("Tren"), train_file, &error), "crear Tren");
+    }
+    cvar::Registry::instance().set("prefab.SaveNested", "false", &error, true);
+    check(ecs::createPrefabVariant(cart_file, red_file, &error), "variante CarroRojo");
+    locate({wheel_file, cart_file, red_file});
+    const std::string in_train = ecs::addNestedPrefab(train_file, cart_file, {}, &error);
+    check(!in_train.empty(), "anidar el Carro en el Tren");
+    locate({wheel_file, cart_file, red_file, train_file});
+
+    ecs::World ids;
+    ecs::Entity cart_ids = ecs::instantiatePrefab(ids, ecs::readPrefabFile(cart_file));
+    ecs::Entity red_ids = ecs::instantiatePrefab(ids, ecs::readPrefabFile(red_file));
+    ecs::Entity train_ids = ecs::instantiatePrefab(ids, ecs::readPrefabFile(train_file));
+    const std::string cart_root = cart_ids.get<ecs::PrefabLink>().source;
+    const std::string chassis = linkOf(ids, cart_ids, "Chasis");
+    const std::string wheel = linkOf(ids, cart_ids, "Rodillo");
+    const std::string axle = linkOf(ids, cart_ids, "Eje");
+    check(!chassis.empty() && !wheel.empty() && !axle.empty() && jsonCount(ecs::readPrefabFileRaw(cart_file), "\"nestedPrefab\"") == 1,
+          "el Carro guarda el Rodillo como enlace");
+
+    // Raices de las partes anidadas (icono de la Jerarquia), tambien las que
+    // vienen de la base o de dentro de otro anidado.
+    check(ecs::prefabNestedRoots(wheel_file).empty(), "un prefab de siempre no tiene raices anidadas");
+    const auto cart_roots = ecs::prefabNestedRoots(cart_file);
+    check(cart_roots.size() == 1 && cart_roots.count(wheel) == 1 && cart_roots.at(wheel).nested == wheel &&
+              std::filesystem::equivalent(cart_roots.at(wheel).file, wheel_file),
+          "Carro: la raiz del Rodillo, con su archivo");
+    const auto red_roots = ecs::prefabNestedRoots(red_file);
+    const std::string red_wheel = linkOf(ids, red_ids, "Rodillo");
+    check(red_roots.size() == 1 && red_roots.count(red_wheel) == 1 && std::filesystem::equivalent(red_roots.at(red_wheel).file, wheel_file),
+          "CarroRojo: la del Rodillo que le da su base");
+    const auto train_roots = ecs::prefabNestedRoots(train_file);
+    const std::string train_cart = linkOf(ids, train_ids, "Carro");
+    const std::string train_wheel = linkOf(ids, train_ids, "Rodillo");
+    check(train_roots.size() == 2 && train_roots.count(train_cart) == 1 && train_roots.count(train_wheel) == 1 &&
+              std::filesystem::equivalent(train_roots.at(train_cart).file, cart_file) &&
+              std::filesystem::equivalent(train_roots.at(train_wheel).file, wheel_file) && train_roots.at(train_wheel).nested == train_wheel,
+          "Tren: la del Carro y la del Rodillo que va dentro del Carro");
+
+    // Linea base de la pestana: la raiz anidada cuelga de su padre de aqui.
+    const auto baseline = ecs::parsePrefabBaseline(cart_file);
+    check(baseline != nullptr && ecs::prefabRecordParent(*baseline, wheel) == chassis && ecs::prefabRecordName(*baseline, wheel) == "Rodillo" &&
+              ecs::prefabRecordParent(*baseline, axle) == wheel,
+          "linea base del Carro: el Rodillo cuelga del Chasis y el Eje del Rodillo");
+    const auto train_baseline = ecs::parsePrefabBaseline(train_file);
+    check(train_baseline != nullptr && ecs::prefabRecordParent(*train_baseline, train_cart) == train_ids.get<ecs::PrefabLink>().source &&
+              ecs::prefabRecordParent(*train_baseline, train_wheel) == linkOf(ids, train_ids, "Chasis"),
+          "linea base del Tren: el Carro bajo la raiz y su Rodillo bajo su Chasis");
+    if (baseline == nullptr) return;
+
+    // Filas de estructura del Inspector (componentes quitados e hijos borrados).
+    const std::vector<std::string> keys = {chassis + "|-BoxCollider", wheel + "|-", axle + "|-", cart_root + "|-Light",
+                                           chassis + "|Transform|position", chassis + "|+Light"};
+    const auto rows = ecs::prefabStructureOverrides(keys, baseline.get(), chassis);
+    check(rows.size() == 2 && rows[0].key == chassis + "|-BoxCollider" && rows[0].name == "BoxCollider" &&
+              rows[0].kind == ecs::PrefabOverrideKey::Kind::RemovedComponent && rows[1].key == wheel + "|-" && rows[1].name == "Rodillo" &&
+              rows[1].kind == ecs::PrefabOverrideKey::Kind::RemovedEntity,
+          "Chasis: su componente quitado y el Rodillo borrado (no el Eje, que colgaba del Rodillo)");
+    const auto root_rows = ecs::prefabStructureOverrides(keys, baseline.get(), cart_root);
+    check(root_rows.size() == 1 && root_rows[0].name == "Light", "raiz: solo su Light quitada");
+    check(ecs::prefabStructureOverrides(keys, nullptr, chassis).size() == 1 && ecs::prefabStructureOverrides(keys, baseline.get(), "").empty(),
+          "sin documento solo salen los componentes; sin entidad, nada");
+
+    // Pestana del Carro: borrar el Rodillo entero (sin guardar).
+    const std::string wheel_raw = ecs::readPrefabFileRaw(wheel_file);
+    ecs::World tab;
+    ecs::Entity stage = ecs::instantiatePrefab(tab, ecs::readPrefabFile(cart_file));
+    tab.destroy(named(tab, stage, "Rodillo").front());
+    const auto live = ecs::prefabStageOverrides(tab, stage, *baseline);
+    const auto live_rows = ecs::prefabStructureOverrides(live, baseline.get(), chassis);
+    check(hasKey(live, wheel + "|-") && hasKey(live, axle + "|-") && live_rows.size() == 1 && live_rows[0].name == "Rodillo",
+          "en vivo: el Rodillo borrado sale como hijo borrado del Chasis");
+    error.clear();
+    check(!ecs::applyInheritedOverride(tab, stage, wheel + "|-", cart_file, &error) && !error.empty() &&
+              ecs::readPrefabFileRaw(wheel_file) == wheel_raw,
+          "aplicar a la base el borrado de la raiz anidada se rechaza (el Rodillo no se toca)");
+    check(ecs::revertInheritedOverride(tab, stage, wheel + "|-", cart_file), "revertir en la pestana la raiz anidada borrada");
+    const std::vector<ecs::Entity> back = named(tab, stage, "Rodillo");
+    check(back.size() == 1 && back[0].parent() == named(tab, stage, "Chasis").front() && named(tab, back[0], "Eje").size() == 1 &&
+              back[0].localPosition().x == 1.0f && back[0].localPosition().z == 3.0f &&
+              !hasKey(ecs::prefabStageOverrides(tab, stage, *baseline), wheel + "|-"),
+          "vuelve bajo el Chasis, en su sitio del Carro y con su Eje");
+
+    // Aplicar a la base un componente con referencias: las de fuera del
+    // Rodillo (el Chasis del Carro) no se llevan alli.
+    ecs::Entity tab_wheel = back.empty() ? stage : back[0];
+    tab_wheel.add<ecs::PhysBones>().colliders = {named(tab, stage, "Chasis").front().uuid(), named(tab, stage, "Eje").front().uuid()};
+    check(ecs::applyInheritedOverride(tab, stage, wheel + "|+PhysBones", cart_file, &error), "aplicar al Rodillo un componente anadido");
+    const std::string wheel_now = ecs::readPrefabFileRaw(wheel_file);
+    ecs::World alone;
+    ecs::Entity solo = ecs::instantiatePrefab(alone, ecs::readPrefabFile(wheel_file));
+    int valid = 0;
+    bool to_axle = false;
+    for (const Uuid& id : solo.has<ecs::PhysBones>() ? solo.get<ecs::PhysBones>().colliders : std::vector<Uuid>{}) {
+        if (!id.valid()) continue;
+        ++valid;
+        to_axle = id == named(alone, solo, "Eje").front().uuid();
+    }
+    check(solo.has<ecs::PhysBones>() && valid == 1 && to_axle && wheel_now.find(chassis) == std::string::npos,
+          "el Rodillo guarda la referencia a su Eje; la del Chasis queda vacia alli");
+    const auto after_apply = ecs::prefabStageOverrides(tab, stage, *ecs::parsePrefabBaseline(cart_file));
+    check(!hasKey(after_apply, wheel + "|+PhysBones") && hasKey(after_apply, wheel + "|PhysBones|colliders"),
+          "en la pestana queda la referencia al Chasis como diferencia del Carro");
+
+    // Tren: el Rodillo que esta dentro del Carro anidado se borra del Carro.
+    ecs::World train_tab;
+    ecs::Entity train_stage = ecs::instantiatePrefab(train_tab, ecs::readPrefabFile(train_file));
+    train_tab.destroy(named(train_tab, train_stage, "Rodillo").front());
+    check(ecs::applyInheritedOverride(train_tab, train_stage, train_wheel + "|-", train_file, &error) &&
+              jsonCount(ecs::readPrefabFileRaw(cart_file), "\"nestedPrefab\"") == 0 && ecs::readPrefabFileRaw(wheel_file) == wheel_now,
+          "desde el Tren, aplicar a la base borra el Rodillo del Carro (el Rodillo no cambia)");
+
+    // Instancia en una escena: Aplicar quita la parte anidada del prefab.
+    const std::string again = ecs::addNestedPrefab(cart_file, wheel_file, chassis, &error);
+    check(!again.empty(), "volver a anidar el Rodillo en el Carro");
+    const std::string cart_text = ecs::readPrefabFile(cart_file);
+    ecs::World scene;
+    ecs::Entity inst = ecs::instantiatePrefab(scene, cart_text);
+    scene.destroy(named(scene, inst, "Rodillo").front());
+    ecs::recordOverrides(scene, inst, cart_text);
+    const std::vector<std::string> inst_keys = inst.get<ecs::PrefabInstance>().overrides;
+    const auto inst_rows = ecs::prefabStructureOverrides(inst_keys, ecs::parsePrefabText(cart_text).get(), chassis);
+    check(hasKey(inst_keys, again + "|-") && inst_rows.size() == 1 && inst_rows[0].name == "Rodillo",
+          "instancia: el Rodillo borrado sale en el Chasis");
+    error.clear();
+    check(ecs::applyOverride(scene, inst, again + "|-", cart_file, /*to_base=*/true, &error).empty() && !error.empty() &&
+              ecs::readPrefabFileRaw(wheel_file) == wheel_now,
+          "instancia: aplicar a la base (el Rodillo) el borrado de su raiz se rechaza");
+    const std::string applied = ecs::applyOverride(scene, inst, again + "|-", cart_file, false, &error);
+    ecs::World check1;
+    ecs::Entity fresh = ecs::instantiatePrefab(check1, applied);
+    check(!applied.empty() && named(check1, fresh, "Rodillo").empty() && named(check1, fresh, "Eje").empty() &&
+              jsonCount(ecs::readPrefabFileRaw(cart_file), "\"nestedPrefab\"") == 0 && inst.get<ecs::PrefabInstance>().overrides.empty(),
+          "Aplicar lo quita del Carro (enlace y entidades) y la instancia queda al dia");
+}
+
 }  // namespace
 
 int main() {
@@ -917,6 +1082,7 @@ int main() {
     testStageLive(root);
     testRebaseAndNest(root);
     testDependencyStamps(root);
+    testNestedRootsAndRows(root);
 
     std::filesystem::remove_all(root, ec);
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
