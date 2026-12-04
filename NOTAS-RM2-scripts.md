@@ -37,6 +37,8 @@ estaba mal (ver "Revision del 04/12") y se probo. El bloque v3-cpp va encima de 
 - **Mundo de bloques**: el agua que corre, las senales (circuitos) y el tiempo de sus shaders siguen a Time.timeScale en el juego y en el Play del editor (antes iban con el tiempo real: con la escala a 0 el agua seguia corriendo). Con escala 1, el mismo delta de siempre.
 - **`Test.h`**: el tiempo maximo de cada prueba, en tiempo real (`Time.unscaledDeltaTime`; si no llega, el `dt` de siempre).
 - **Textos**: comentarios de `Time::setTimeScale` / `Time::unscaledTime` (salen en la referencia de C++ del manual) y la descripcion del nodo *Wait Frames*.
+- **Pruebas que fallaban**: `CppScriptTests` escribia los scripts de esta tanda en `Scripts/Mensajes.cpp`, el mismo archivo que los de los mensajes (`Buzon`, `Preguntador`): los pisaba y fallaban 4 comprobaciones de antes. Ahora van en `Scripts/Tanda2.cpp`. El marcador del orden (`MarcaX`/`MarcaY`) buscaba el objeto "Orden2" por su nombre, que la prueba vaciaba cada frame: ahora lo busca una vez. En `VisualScriptRuntimeTests`, el *Delay (tiempo real)* iba en el mismo *Sequence* que las otras esperas y un *Sequence* sigue con su siguiente salida cuando termina la espera (asi era ya antes): empezaba tarde. Ahora va en su propio Custom Event. El manual de Visual Scripting lo explica (seccion *Esperas*).
+- **Prueba nueva de `Test.h`**: el script `CramionTests` con `Time.timeScale = 0` corta por tiempo real una prueba que espera tiempo del juego y despues corre la siguiente.
 
 ## Archivos tocados
 
@@ -51,7 +53,6 @@ Modificados (bloques localizados):
 - `CramionCore/sdk/cramion/Coroutine.h`: `coFault` y comentarios.
 - `CramionCore/sdk/cramion/Script.h`: `Time::timeScale/setTimeScale/unscaledDeltaTime/unscaledTime`; `detail::drawOn()` y su uso en `Debug::draw*`.
 - `CramionCore/sdk/cramion/Test.h`: el tiempo maximo de cada prueba en tiempo real.
-- `CramionCore/sdk/cramion/Api.gen.h`: regenerado con `cramion_sdkgen` (ver "API nueva").
 - `CramionCore/tools/SdkGen.cpp`: `Time.timeScale`, `Time.unscaledDeltaTime`, `Time.unscaledTime` en `kSkipMembers`.
 - `CramionCore/include/CramionCore/scripting/CppScriptIpc.h`: `Status::CrashOwner` (con el id de la duena tras el texto; tambien en los registros de `CallMany`).
 - `CramionCore/include/CramionCore/scripting/CppScripts.h`: `classExecutionOrder(cls)` (para el editor).
@@ -67,7 +68,7 @@ Modificados (bloques localizados):
 - `CramionFX/include/CramionFX/vk/OverlayPass.h`, `CramionFX/src/vk/OverlayPass.cpp`: `OverlayPass::Parts` (`All`, `Tested`, `Top`) en `record` (por defecto `All`: como antes).
 - `CramionFX/include/CramionFX/vk/VulkanRenderer.h`, `CramionFX/src/vk/VulkanRenderer.cpp`: `debug_overlay_pass_` (un `OverlayPass` propio); `overlay_merged_` desaparece; en el mismo renderizado: gizmos probados, depuracion y la parte "top" de los gizmos. Mismo pase ("Gizmos 3D"), mismas barreras, sin shaders nuevos ni push constants nuevas.
 - `CramionFX/include/CramionFX/vk/StrokeFont.h`, `CramionFX/src/vk/StrokeFont.cpp`: versalitas y marcas.
-- Manual: `docs-src/pages.json`, `docs-src/pages/visual-scripting.html` (seccion *Esperas y temporizadores*, orden por grafo), `docs-src/pages/blueprints.html` (esperas y orden por el nombre del grafo), `docs-src/pages/ciclo-de-vida.html`, `docs-src/pages/pruebas.html`, `docs-src/gen_cpp_api.py` (notas al final de *Time* y *Debug*). `docs/manual` no se regenero.
+- Manual: `docs-src/pages.json`, `docs-src/pages/visual-scripting.html` (seccion *Esperas y temporizadores*, esperas dentro de un *Sequence* o un bucle, orden por grafo), `docs-src/pages/blueprints.html` (esperas y orden por el nombre del grafo), `docs-src/pages/ciclo-de-vida.html`, `docs-src/pages/pruebas.html`, `docs-src/gen_cpp_api.py` (notas al final de *Time* y *Debug*). `docs/manual` no se regenero.
 - Pruebas: `CramionCore/tests/CoroutineTests.cpp`, `CramionCore/tests/CppScriptTests.cpp`, `CramionCore/tests/native/VisualScriptRuntimeTests.cpp`, `CramionCore/tests/native/DebugApiTests.cpp`.
 
 ## CVars nuevas
@@ -82,10 +83,35 @@ Modificados (bloques localizados):
 - SDK de C++: `Time::timeScale()`, `Time::setTimeScale(float)`, `Time::unscaledDeltaTime()`, `Time::unscaledTime()`.
 - Visual Scripts: nodos *Wait Frames*, *Wait Until*, *Delay (tiempo real)*.
 - Protocolo: evento `Frame`, exportacion opcional `cramion_co_fault()`, `ipc::Status::CrashOwner`. El ABI (`kAbiVersion`) no cambia; el motor y CramionScriptHost van juntos.
-- `Api.gen.h`: RESULTADO_SDKGEN
+- `Api.gen.h` / `EntityApi.gen.inc`: sin cambios. `cramion_sdkgen` (04/12, `build-rm`) dice "680 funciones, 8 propiedades, 197 de entidad" y deja los dos iguales a los de `main`: lo nuevo de `Time` va a mano (con tipos) en `Script.h` y esta en `kSkipMembers` de `SdkGen.cpp`.
 
 ## Pruebas y resultado (Release, clang, build-rm)
-RESULTADOS
+Compilado con `v3-tanda/compila.sh` en `build-rm` (Release, clang, Ninja): CramionCore, CramionScriptHost, cramion_sdkgen,
+CramionEditor, CramionPlayer, CramionServer y las pruebas de abajo, sin errores. Avisos: solo los de siempre en los
+archivos tocados (campos sin inicializar en `VisualScript*.cpp`, `getenv`, `sscanf`) y `CoroutineTests.cpp:200`
+(`dt` sin usar, de la primera tanda). Cada prueba con `v3-tanda/bajo.sh`, de una en una:
+
+| Prueba | Resultado |
+|---|---|
+| `CramionCoroutineTests` | 42 comprobaciones, 0 fallos |
+| `CramionCppScriptTests` | 107 comprobaciones, 0 fallos (en una pasada anterior, con el PC cargado por otras compilaciones, fallaron las 2 de `clang-format`: tardo mas de sus 20 s en arrancar; esta rama no toca el formateador y pasaron antes y despues) |
+| `CramionApiVisualScriptRuntimeTests` | 120 comprobaciones, 0 fallos |
+| `CramionApiDebugApiTests` | 54 comprobaciones, 0 fallos |
+| `CramionScriptingTests` | 40 comprobaciones, 0 fallos |
+| `CramionApiCoreApiTests` | 159 comprobaciones, 0 fallos |
+| `CramionApiTestApiTests` | 42 comprobaciones, 0 fallos |
+| `CramionApiNetworkApiTests` | 44 comprobaciones, 0 fallos (solo local) |
+
+Casos nuevos de esta tanda: en `CramionCppScriptTests`, orden de los ajustes del proyecto y su cambio en Play,
+`Time::setTimeScale` desde C++, el fallo de hardware en una corrutina culpa a su duena (desde el `Time` del frame y desde
+el mismo `start()` que la empieza, con lotes y sin ellos), `nextFrame` desde mensajes, el limite de `Test.h` en tiempo
+real (el script `CramionTests` con `Time.timeScale = 0`); en `CramionCoroutineTests`, el evento `Frame` (`nextFrame`
+desde un mensaje), parar una corrutina a medias y `cramion_co_fault`; en `CramionApiVisualScriptRuntimeTests`, *Wait Frames* (2 y 0), *Wait Until*,
+*Delay (tiempo real)* con la escala a 0 y el orden por grafo (tambien cambiado en Play); en `CramionApiDebugApiTests`,
+versalitas y marcas del texto.
+
+No se corrieron: lo que abre ventana o usa la GPU (prohibido en esta tanda) ni `CramionTemplateTests` (lenta, del
+editor: juega cada plantilla; los scripts de las plantillas no cambian).
 
 ## Pendiente (y por que)
 - **`Test.h` sobre `cramion::Task`**: no se unifico a proposito. `Test::Task` lo mueve el corredor de pruebas (con tiempo maximo por prueba, limite en `waitUntil`, fallo de la prueba y resultados para el editor/`--run-tests`) y lo usan las pruebas de Horizonz; reescribirlo no aporta nada al juego y arriesga romperlas. Siguen las dos, cada una en lo suyo (solo cambia que el tiempo maximo va en tiempo real).
