@@ -328,7 +328,8 @@ private:
             };
             // Ya descargado antes (y del mismo tamano): no se baja otra vez.
             const bool cached = release_.zip_size > 0 && fs::exists(zip, ec) && fs::file_size(zip, ec) == release_.zip_size;
-            if (!cached && !update::downloadFile(release_.zip_url, zip, progress, &error)) {
+            // Solo por HTTPS (downloadPackage rechaza http:// fuera del modo de desarrollo).
+            if (!cached && !update::downloadPackage(release_, zip, progress, &error)) {
                 if (cancel_) {
                     screen_ = Screen::Available;
                 } else {
@@ -336,15 +337,20 @@ private:
                 }
                 return;
             }
-            // SHA-256: el zip tiene que ser exactamente el publicado.
+            // SHA-256 (obligatorio) y firma Ed25519 (si la release la trae):
+            // el zip tiene que ser exactamente el publicado.
             screen_ = Screen::Verifying;
-            bool verified = false;
-            if (!update::verifyPackage(release_, zip, &verified, &error)) {
+            update::PackageCheck check;
+            if (!update::verifyPackage(release_, zip, check, &error)) {
                 fs::remove(zip, ec);
                 fail("El paquete descargado no es válido", error);
                 return;
             }
-            verified_ = verified;
+            verified_ = check.sha256;
+            {
+                std::lock_guard lock(error_mutex_);
+                check_summary_ = check.summary;
+            }
             screen_ = Screen::Extracting;
             done_bytes_ = 0;
             total_bytes_ = 0;
@@ -360,6 +366,17 @@ private:
             if (!update::looksLikeEnginePackage(staged_)) {
                 fail("El paquete descargado no es válido", "No contiene CramionEditor.exe ni la carpeta shaders/.");
                 return;
+            }
+            // Los .exe y .dll que vengan firmados (Authenticode): firma intacta.
+            std::string authenticode_warning;
+            if (!update::checkPackageAuthenticode(staged_, &error, nullptr, &authenticode_warning)) {
+                fs::remove(zip, ec);
+                fail("El paquete descargado no es válido", error);
+                return;
+            }
+            if (!authenticode_warning.empty()) {
+                std::lock_guard lock(error_mutex_);
+                check_summary_ += " Aviso Authenticode: " + authenticode_warning + ".";
             }
             waiting_since_ = 0.0;
             screen_ = Screen::WaitingApps;
@@ -468,6 +485,7 @@ private:
     std::atomic<std::uint64_t> total_bytes_{0};
     std::atomic<bool> cancel_{false};
     std::atomic<bool> verified_{false};  // el zip coincidia con su SHA-256 publicado
+    std::string check_summary_;          // lo comprobado (SHA-256, firma); con error_mutex_
     std::thread worker_;
     fs::path staged_;
     std::vector<update::RunningApp> apps_;
@@ -812,7 +830,7 @@ void Updater::frame(HWND hwnd) {
                        "Puedes seguir trabajando: Cramion solo se cierra (guardando todo) cuando la descarga esté lista.");
             drawSteps(0);
             drawProgress(screen == Screen::Downloading ? "Descargando el paquete"
-                         : screen == Screen::Verifying ? "Comprobando el SHA-256 del paquete"
+                         : screen == Screen::Verifying ? "Comprobando el SHA-256 y la firma del paquete"
                                                        : "Descomprimiendo y comprobando cada archivo",
                          screen == Screen::Downloading);
             break;
@@ -857,9 +875,14 @@ void Updater::frame(HWND hwnd) {
             break;
         }
         case Screen::Done: {
+            std::string checked;
+            {
+                std::lock_guard lock(error_mutex_);
+                checked = check_summary_;
+            }
             drawHeader(kGreen, 1, "Cramion " + latest + " instalado",
                        std::string(opt_.relaunch ? "Abriendo Cramion con tus proyectos..." : "Todo listo. Tus proyectos no se han tocado.") +
-                           (verified_ ? " Paquete verificado con SHA-256." : " (La versión no publica SHA-256: no se pudo verificar.)"));
+                           (checked.empty() ? std::string() : " " + checked));
             drawSteps(4);
             drawNotesPanel("Novedades", std::max(60.0f * g_dpi, ImGui::GetContentRegionAvail().y));
             break;

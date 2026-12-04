@@ -1,6 +1,7 @@
 // Actualizaciones de Cramion (ver Update.h).
 
 #include <CramionUpdater/Update.h>
+#include <CramionUpdater/Signature.h>
 
 #include "Inflate.h"
 
@@ -309,7 +310,10 @@ bool curlTransfer(const std::string& url, const Sink& sink, const std::function<
     }
     std::string host = low.substr(low.find("://") + 3);
     host = host.substr(0, host.find_first_of("/:?#"));
-    std::vector<std::string> args = {"curl", "-s", "-L", "--max-redirs", "10", "--proto", "=http,https",
+    // Lo que empieza por https:// no puede acabar en http:// por una redireccion.
+    const bool secure = startsWith(low, "https://");
+    std::vector<std::string> args = {"curl", "-s", "-L", "--max-redirs", "10", "--proto", secure ? "=https" : "=http,https",
+                                     "--proto-redir", secure ? "=https" : "=http,https",
                                      "--connect-timeout", "10", "--speed-limit", "1", "--speed-time", "60",
                                      "-D", "-", "-A", "CramionUpdater/" + currentVersion().str()};
     if (host == "api.github.com") {
@@ -495,6 +499,10 @@ bool transfer(const std::string& url, const Sink& sink, const std::function<void
     protocols |= WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
 #endif
     WinHttpSetOption(session.h, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
+    // Una redireccion de https:// a http:// no se sigue (ya es lo de WinHTTP
+    // por defecto; se deja escrito).
+    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    WinHttpSetOption(session.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects));
 
     Handle connection(WinHttpConnect(session.h, host.c_str(), parts.nPort, 0));
     if (!connection) {
@@ -861,9 +869,14 @@ bool parseRelease(const std::string& text, Release& out, std::string* error, con
             r.zip_size = pick->value("size", std::uint64_t{0});
             if (pick->contains("digest") && (*pick)["digest"].is_string()) r.sha256 = hexOf((*pick)["digest"].get<std::string>());
             const std::string sidecar = pick->value("name", std::string{}) + ".sha256";
+            const std::string signature = pick->value("name", std::string{}) + ".sig";
             for (const json& a : doc["assets"]) {
                 if (a.value("name", std::string{}) == sidecar) {
                     r.sha256_url = a.value("browser_download_url", a.value("url", std::string{}));
+                }
+                // La firma Ed25519 del zip (Signature.h).
+                if (a.value("name", std::string{}) == signature) {
+                    r.sig_url = a.value("browser_download_url", a.value("url", std::string{}));
                 }
             }
         }
@@ -872,6 +885,9 @@ bool parseRelease(const std::string& text, Release& out, std::string* error, con
         r.zip_size = doc.value("zip_size", std::uint64_t{0});
     }
     if (r.sha256.empty() && doc.contains("sha256") && doc["sha256"].is_string()) r.sha256 = hexOf(doc["sha256"].get<std::string>());
+    // Otros feeds: la firma en el JSON ("signature", hex) o su archivo ("sig_url").
+    if (doc.contains("signature") && doc["signature"].is_string()) r.signature = doc["signature"].get<std::string>();
+    if (r.sig_url.empty() && doc.contains("sig_url") && doc["sig_url"].is_string()) r.sig_url = doc["sig_url"].get<std::string>();
     // Zip (y su .sha256) con ruta relativa (feeds locales de prueba): junto al feed.
     const auto resolve = [&](std::string& url) {
         if (url.empty() || url.find("://") != std::string::npos || fs::path(widen(url)).is_absolute() || feed_url.empty()) return;
@@ -883,11 +899,15 @@ bool parseRelease(const std::string& text, Release& out, std::string* error, con
     };
     resolve(r.zip_url);
     resolve(r.sha256_url);
+    resolve(r.sig_url);
     out = std::move(r);
     return true;
 }
 
 bool fetchLatest(const std::string& feed, Release& out, std::string* error, bool allow_prerelease) {
+    // Solo por HTTPS (o un feed local): con http:// cualquiera en medio
+    // podria cambiar la version, las notas o la direccion del zip.
+    if (!secureUrl(feed, error)) return false;
     std::string body;
     if (!httpGet(feed, body, error)) return false;
     return parseRelease(body, out, error, feed, allow_prerelease);
@@ -1053,13 +1073,18 @@ std::string sha256File(const fs::path& file, std::string* error) {
     return sha.hex();
 }
 
-bool verifyPackage(const Release& release, const fs::path& zip, bool* verified, std::string* error) {
-    if (verified != nullptr) *verified = false;
+bool verifyPackage(const Release& release, const fs::path& zip, PackageCheck& check, std::string* error) {
+    check = {};
+    const bool developer = developerMode();
+    // 1. SHA-256: obligatorio (antes, sin SHA-256 publicado se instalaba sin
+    //    comprobar nada). Solo el modo de desarrollo lo salta.
     std::string expected = release.sha256;
     if (expected.empty() && !release.sha256_url.empty()) {
+        if (!secureUrl(release.sha256_url, error)) return false;
         std::string text;
-        if (!httpGet(release.sha256_url, text, error)) {
-            setError(error, "No se pudo descargar el SHA-256 del paquete: " + (error != nullptr ? *error : std::string{}));
+        std::string download_error;
+        if (!httpGet(release.sha256_url, text, &download_error)) {
+            setError(error, "No se pudo descargar el SHA-256 del paquete: " + download_error);
             return false;
         }
         for (const char c : text) {
@@ -1071,16 +1096,75 @@ bool verifyPackage(const Release& release, const fs::path& zip, bool* verified, 
             return false;
         }
     }
-    if (expected.empty()) return true;  // la release no publica SHA-256
-    const std::string actual = sha256File(zip, error);
-    if (actual.empty()) return false;
-    if (actual != expected) {
-        setError(error, "El paquete descargado no coincide con su SHA-256 publicado (esperado " + expected.substr(0, 12) +
-                            "..., llego " + actual.substr(0, 12) + "...). Se ha borrado; no se instala nada.");
-        return false;
+    if (expected.empty()) {
+        if (!developer) {
+            setError(error, "La version no publica el SHA-256 del paquete: no se instala (sin el no se puede comprobar que el zip "
+                            "es el publicado). Para probar un paquete propio, el modo de desarrollo del actualizador "
+                            "(update.json \"dev_allow_unverified\": true).");
+            return false;
+        }
+        check.developer = true;
+    } else {
+        const std::string actual = sha256File(zip, error);
+        if (actual.empty()) return false;
+        if (actual != expected) {
+            setError(error, "El paquete descargado no coincide con su SHA-256 publicado (esperado " + expected.substr(0, 12) +
+                                "..., llego " + actual.substr(0, 12) + "...). Se ha borrado; no se instala nada.");
+            return false;
+        }
+        check.sha256 = true;
     }
-    if (verified != nullptr) *verified = true;
+
+    // 2. Firma Ed25519 (Signature.h): si la release la trae, tiene que valer
+    //    con una de las claves de este actualizador.
+    std::string signature_text = release.signature;
+    if (signature_text.empty() && !release.sig_url.empty()) {
+        if (!secureUrl(release.sig_url, error)) return false;
+        std::string download_error;
+        if (!httpGet(release.sig_url, signature_text, &download_error)) {
+            setError(error, "No se pudo descargar la firma del paquete (" + std::string(kPackageAsset) + ".sig): " + download_error);
+            return false;
+        }
+        if (signature_text.empty()) signature_text = " ";  // publicada pero vacia: no vale
+    }
+    if (!signature_text.empty()) {
+        Ed25519Signature signature{};
+        if (!parseSignatureText(signature_text, signature)) {
+            setError(error, "La firma publicada del paquete (" + std::string(kPackageAsset) + ".sig) no es valida. No se instala nada.");
+            return false;
+        }
+        std::string signature_error;
+        if (!verifyReleaseSignatureFile(signature, zip, &signature_error)) {
+            setError(error, "La firma Ed25519 del paquete no es valida: " + signature_error +
+                                ". Puede ser una descarga cambiada por el camino: se ha borrado y no se instala nada.");
+            return false;
+        }
+        check.signature = true;
+    } else if (loadSettings().require_signature && !developer) {
+        setError(error, "La version no esta firmada (falta " + std::string(kPackageAsset) +
+                            ".sig) y el actualizador pide firma (update.json \"require_signature\": true). No se instala nada.");
+        return false;
+    } else {
+        check.unsigned_release = true;
+    }
+
+    if (check.sha256 && check.signature) {
+        check.summary = "Paquete verificado con SHA-256 y firma Ed25519.";
+    } else if (check.sha256) {
+        check.summary = "Paquete verificado con SHA-256 (esta version aun no trae firma Ed25519).";
+    } else if (check.signature) {
+        check.summary = "Modo de desarrollo: paquete sin SHA-256, verificado con su firma Ed25519.";
+    } else {
+        check.summary = "Modo de desarrollo: paquete instalado SIN verificar (ni SHA-256 ni firma).";
+    }
     return true;
+}
+
+bool verifyPackage(const Release& release, const fs::path& zip, bool* verified, std::string* error) {
+    PackageCheck check;
+    const bool ok = verifyPackage(release, zip, check, error);
+    if (verified != nullptr) *verified = ok && check.sha256;
+    return ok;
 }
 
 std::vector<NoteLine> parseNotes(const std::string& markdown) {
@@ -1218,6 +1302,40 @@ bool downloadFile(const std::string& url, const fs::path& destination, const Pro
     return true;
 }
 
+bool developerMode() {
+#if defined(_WIN32)
+    wchar_t env[16] = {};
+    if (GetEnvironmentVariableW(L"CRAMION_UPDATE_DEV", env, 16) > 0 && std::wstring(env) == L"1") return true;
+#else
+    if (const char* env = std::getenv("CRAMION_UPDATE_DEV"); env != nullptr && std::string(env) == "1") return true;
+#endif
+    return loadSettings().dev_allow_unverified;
+}
+
+bool secureUrl(const std::string& url, std::string* error) {
+    const std::string low = lowerAscii(url);
+    if (startsWith(low, "https://")) return true;
+    // file:/// o una ruta: un archivo de este PC, sin red de por medio.
+    if (!localPath(url).empty()) return true;
+    if (startsWith(low, "http://")) {
+        if (developerMode()) return true;
+        setError(error, "Solo se descarga por HTTPS: " + url +
+                            " (http:// no se acepta: cualquiera en medio podria cambiar lo que llega)");
+        return false;
+    }
+    setError(error, "Direccion no valida: " + url);
+    return false;
+}
+
+bool downloadPackage(const Release& release, const fs::path& destination, const Progress& progress, std::string* error) {
+    if (release.zip_url.empty()) {
+        setError(error, "La version no tiene paquete");
+        return false;
+    }
+    if (!secureUrl(release.zip_url, error)) return false;
+    return downloadFile(release.zip_url, destination, progress, error);
+}
+
 // --- Zip e instalacion -----------------------------------------------------------------
 
 bool extractZip(const fs::path& zip_path, const fs::path& destination, const Progress& progress, std::string* error) {
@@ -1337,6 +1455,35 @@ bool looksLikeEnginePackage(const fs::path& folder) {
 #else
     return (fs::exists(folder / "CramionEditor", ec) || fs::exists(folder / kEditorExe, ec)) && fs::exists(folder / "shaders", ec);
 #endif
+}
+
+bool checkPackageAuthenticode(const fs::path& folder, std::string* error, int* signed_count, std::string* warning) {
+    if (signed_count != nullptr) *signed_count = 0;
+    if (warning != nullptr) warning->clear();
+#if defined(_WIN32)
+    // Los ejecutables y librerias del motor y del runtime de C++ (los de
+    // toolchain/ y android/ no se cargan en Windows desde el actualizador).
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        const std::wstring ext = lowerWide(it->path().extension().wstring());
+        if (ext != L".exe" && ext != L".dll") continue;
+        const AuthenticodeResult r = checkAuthenticode(it->path());
+        if (r.status == AuthenticodeStatus::Invalid) {
+            setError(error, "La firma Authenticode de " + narrow(it->path().filename().wstring()) + " no es valida (" + r.detail +
+                                (r.publisher.empty() ? std::string() : ", firmado por " + r.publisher) + "). No se instala nada.");
+            return false;
+        }
+        if (r.status == AuthenticodeStatus::Valid && signed_count != nullptr) ++*signed_count;
+        if (r.status == AuthenticodeStatus::Untrusted && warning != nullptr) {
+            *warning += (warning->empty() ? "" : "; ") + narrow(it->path().filename().wstring()) + ": " + r.detail;
+        }
+    }
+#else
+    (void)folder;
+    (void)error;
+#endif
+    return true;
 }
 
 bool installFiles(const fs::path& staged, const fs::path& install_dir, const Progress& progress, std::string* error) {
@@ -1502,6 +1649,12 @@ Settings loadSettings() {
     s.last_seen_version = doc.value("last_seen_version", std::string{});
     s.channel = doc.value("channel", std::string("estable"));
     if (s.channel != "beta") s.channel = "estable";
+    const auto flag = [&](const char* key) {
+        const auto it = doc.find(key);
+        return it != doc.end() && it->is_boolean() && it->get<bool>();
+    };
+    s.require_signature = flag("require_signature");
+    s.dev_allow_unverified = flag("dev_allow_unverified");
     return s;
 }
 
@@ -1513,6 +1666,9 @@ void saveSettings(const Settings& s) {
     doc["last_check"] = s.last_check;
     doc["last_seen_version"] = s.last_seen_version;
     doc["channel"] = s.channel;
+    // Solo si estan encendidos (un update.json de siempre queda igual).
+    if (s.require_signature) doc["require_signature"] = true;
+    if (s.dev_allow_unverified) doc["dev_allow_unverified"] = true;
     writeTextFile(dataFolder() / "update.json", doc.dump(2));
 }
 

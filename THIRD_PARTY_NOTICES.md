@@ -36,6 +36,7 @@ Cramion uses the following libraries, each under its own license. Exported games
 | llvm-mingw (compilador de los scripts de C++ incluido con el editor, `toolchain/`; no va en los juegos exportados) | Apache-2.0 con excepción LLVM; las cabeceras y librerías de mingw-w64 con las suyas (ver `licencias/llvm-mingw-LICENSE.txt`) | https://github.com/mstorsjo/llvm-mingw |
 | WebXR Input Profiles (modelos de los mandos de Meta Quest 3) | MIT | https://github.com/immersive-web/webxr-input-profiles |
 | XeGTAO (algoritmo de la oclusión ambiental GTAO con normales dobladas, adaptado en `CramionFX/shaders/gtao.frag`) | MIT | https://github.com/GameTechDev/XeGTAO |
+| Monocypher 4.0.2 (firma Ed25519 de las releases: `crypto_ed25519_*` en el actualizador, el editor y `crfirma`; versión fijada con su SHA-256; no va en los juegos exportados) | CC0-1.0 o BSD-2-Clause (a elegir) | https://github.com/LoupVaillant/Monocypher |
 
 SPIRV-Cross no se enlaza: en `CramionFX/vendor/include` solo hay cabeceras del Vulkan SDK que el motor no incluye.
 
@@ -183,4 +184,41 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## Monocypher
+
+Comprueba la firma Ed25519 (RFC 8032) de los paquetes de las actualizaciones (`CramionUpdater/src/Signature.cpp`) y firma las releases con `crfirma`. Se descarga en la versión 4.0.2 (SHA-256 fijado en `CramionUpdater/CMakeLists.txt`) y se compilan sin cambios `src/monocypher.c` y `src/optional/monocypher-ed25519.c`. Va en el editor y el actualizador; no en los juegos exportados. Se usa con la licencia BSD-2-Clause (también se ofrece como CC0-1.0).
+
+Verifies the Ed25519 (RFC 8032) signature of update packages (`CramionUpdater/src/Signature.cpp`) and signs releases with `crfirma`. Version 4.0.2 is downloaded (SHA-256 pinned in `CramionUpdater/CMakeLists.txt`) and `src/monocypher.c` and `src/optional/monocypher-ed25519.c` are built unmodified. It ships with the editor and the updater, not with exported games. Used under the BSD-2-Clause license (it is also offered as CC0-1.0).
+
+```
+Copyright (c) 2017-2023, Loup Vaillant
+Copyright (c) 2017-2019, Michael Savage
+Copyright (c) 2017-2023, Fabio Scotoni
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
