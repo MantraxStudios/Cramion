@@ -48,6 +48,8 @@ Rutas (JSON salvo las descargas; autenticacion con "Authorization: Bearer <token
   GET    /api/admin/log
   POST   /api/crash-projects             {name}                  -> {project, key, url_path}
   GET    /api/crash-projects
+  POST   /api/crash-projects/<proyecto>/key                      -> {project, key, url_path} (clave nueva)
+  DELETE /api/crash-projects/<proyecto>                          (con todos sus informes)
   POST   /api/crash/<proyecto>?key=<clave>   (el juego: JSON cramion-crash-1, cabecera X-Cramion-Crash: 1)
   GET    /api/crash/<proyecto>/reports
   GET    /api/crash/<proyecto>/reports/<id>
@@ -1410,14 +1412,18 @@ def r_admin_log(h: Handler):
 # Todo va a disco (sin tocar la base de datos): <data>/crashes/<proyecto>/
 # project.json (dueno, hash de la clave, fecha) y un .json por informe. Limites:
 # el cuerpo (CRASH_MAX_BODY), el informe (CRASH_MAX_REPORT), los campos de
-# texto, cuantos se guardan por proyecto (los mas viejos se borran) y cuantos
-# llegan por IP y proyecto en una hora.
+# texto, cuantos y cuantos bytes se guardan por proyecto (los mas viejos se
+# borran) y cuantos llegan por IP y proyecto en una hora. La IP solo se usa
+# para ese limite (en memoria): no se guarda con el informe (el juego le dice
+# al jugador que no lleva datos personales). La clave va dentro del juego: si
+# se filtra, el autor pide otra (POST .../key) y la vieja deja de valer.
 
 CRASH_PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
 CRASH_FORMAT = "cramion-crash-1"
 CRASH_MAX_BODY = 768 << 10        # el juego manda como mucho 256 KB de informe (en JSON, algo mas)
 CRASH_MAX_REPORT = 512 << 10      # texto del informe ya decodificado
 CRASH_MAX_PER_PROJECT = 500       # los mas viejos se borran
+CRASH_MAX_PROJECT_BYTES = 64 << 20  # y tambien si entre todos pasan de esto
 CRASH_MAX_PROJECTS_PER_USER = 20
 CRASH_RATE = (20, 3600)           # informes por IP y proyecto en una hora
 CRASH_FIELDS = {"app": 128, "version": 64, "platform": 32, "report_name": 128}
@@ -1533,7 +1539,7 @@ def r_crash_receive(h: Handler, project: str):
         raise ApiError(400, "El informe no trae texto", "bad_request")
     if len(report.encode("utf-8")) > CRASH_MAX_REPORT:
         raise ApiError(413, "El informe es demasiado grande", "too_large")
-    entry = {"received_at": now(), "ip": h.client_ip(), "report": report}
+    entry = {"received_at": now(), "report": report}
     for field, limit in CRASH_FIELDS.items():
         v = data.get(field, "")
         entry[field] = v[:limit] if isinstance(v, str) else ""
@@ -1541,13 +1547,56 @@ def r_crash_receive(h: Handler, project: str):
     with CRASH_LOCK:
         rid = "%d_%s" % (int(time.time() * 1000), secrets.token_hex(4))
         crash_write_json(folder / ("r_%s.json" % rid), entry)
-        reports = crash_reports(folder)
-        for old in reports[:max(0, len(reports) - CRASH_MAX_PER_PROJECT)]:
-            try:
-                old.unlink()
-            except OSError:
-                pass
+        crash_trim(folder)
     return 201, {"ok": True, "id": rid}
+
+
+def crash_trim(folder: Path):
+    """Los mas viejos fuera: como mucho CRASH_MAX_PER_PROJECT informes y
+    CRASH_MAX_PROJECT_BYTES entre todos (el ultimo siempre se queda)."""
+    reports = crash_reports(folder)
+    sizes = []
+    for p in reports:
+        try:
+            sizes.append(p.stat().st_size)
+        except OSError:
+            sizes.append(0)
+    total = sum(sizes)
+    drop = max(0, len(reports) - CRASH_MAX_PER_PROJECT)
+    while drop < len(reports) - 1 and total - sum(sizes[:drop]) > CRASH_MAX_PROJECT_BYTES:
+        drop += 1
+    for old in reports[:drop]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
+def crash_owned_project(h: Handler, project: str):
+    """El proyecto (su carpeta y su project.json) si es de quien llama (o es admin)."""
+    u, info = crash_owned(h, project)
+    return u, info, crash_project_dir(h.store, project)
+
+
+@route("POST", "crash-projects/*/key")
+def r_crash_project_key(h: Handler, project: str):
+    u, info, folder = crash_owned_project(h, project)
+    key = secrets.token_urlsafe(24)
+    with CRASH_LOCK:
+        info["key_hash"] = token_hash(key)
+        info["key_changed_at"] = now()
+        crash_write_json(folder / "project.json", info)
+    h.store.log(u["id"], "crash.key", project)
+    return {"project": project, "key": key, "url_path": "/api/crash/%s?key=%s" % (project, key)}
+
+
+@route("DELETE", "crash-projects/*")
+def r_crash_project_delete(h: Handler, project: str):
+    u, _, folder = crash_owned_project(h, project)
+    with CRASH_LOCK:
+        shutil.rmtree(folder, ignore_errors=True)
+    h.store.log(u["id"], "crash.project.delete", project)
+    return {"ok": True}
 
 
 @route("GET", "crash/*/reports")
@@ -1655,7 +1704,10 @@ def crash_selftest() -> bool:
         st, one = call("GET", "/crash/mi-juego/reports/" + rid, token=ta)
         check(st == 200 and one["report"].startswith("Motivo"), "leer un informe")
         check(call("GET", "/crash/mi-juego/reports/../../x", token=ta)[0] == 404, "id raro -> 404")
-        # Limite por IP y proyecto (ya van 1 aceptado + 5 rechazados despues de la clave).
+        check("ip" not in one and "127.0.0.1" not in files[0].read_text(encoding="utf-8"),
+              "la IP no se guarda con el informe")
+        # Limite por IP y proyecto: cuentan los que pasan la clave y la
+        # cabecera (ya van 4: 1 aceptado y 3 rechazados despues).
         codes = [call("POST", "/crash/mi-juego?key=" + key, body, headers=hdr)[0] for _ in range(CRASH_RATE[0] + 2)]
         check(codes[-1] == 429, "demasiados por hora -> 429")
         st, lst = call("GET", "/crash/mi-juego/reports", token=ta)
@@ -1663,6 +1715,28 @@ def crash_selftest() -> bool:
         check(call("DELETE", "/crash/mi-juego/reports/" + rid, token=ta)[0] == 200, "borrar")
         st, mine = call("GET", "/crash-projects", token=ta)
         check(st == 200 and [x["project"] for x in mine["projects"]] == ["mi-juego"], "mis proyectos")
+        # Clave nueva (la vieja se filtro): la vieja ya no vale.
+        check(call("POST", "/crash-projects/mi-juego/key", token=to)[0] == 403, "clave nueva (otro) -> 403")
+        st, rot = call("POST", "/crash-projects/mi-juego/key", token=ta)
+        check(st == 200 and rot.get("key") and rot["key"] != key, "clave nueva")
+        check(call("POST", "/crash/mi-juego?key=" + key, body, headers=hdr)[0] == 404, "la vieja -> 404")
+        # Tope de bytes por proyecto: los mas viejos fuera (el ultimo se queda).
+        folder = Path(tmp) / "crashes" / "mi-juego"
+        for i in range(4):
+            crash_write_json(folder / ("r_%d_0000000%d.json" % (1000 + i, i)), {"report": "x" * 1000})
+        global CRASH_MAX_PROJECT_BYTES
+        saved = CRASH_MAX_PROJECT_BYTES
+        CRASH_MAX_PROJECT_BYTES = 2500
+        try:
+            crash_trim(folder)
+        finally:
+            CRASH_MAX_PROJECT_BYTES = saved
+        left = crash_reports(folder)
+        check(sum(p.stat().st_size for p in left) <= 2500 or len(left) == 1, "tope de bytes: los viejos fuera")
+        check(call("DELETE", "/crash-projects/mi-juego", token=to)[0] == 403, "borrar proyecto (otro) -> 403")
+        check(call("DELETE", "/crash-projects/mi-juego", token=ta)[0] == 200 and not folder.exists(),
+              "borrar proyecto con sus informes")
+        check(call("GET", "/crash/mi-juego/reports", token=ta)[0] == 404, "ya no existe")
     finally:
         srv.shutdown()
         srv.server_close()
