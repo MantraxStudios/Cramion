@@ -195,9 +195,11 @@ void VulkanRenderer::updateTransparentFog(std::uint32_t frame_index, const GpuCa
     const float width = static_cast<float>(std::max(render_extent_.width, 1u));
     const float height = static_cast<float>(std::max(render_extent_.height, 1u));
     fog.screen = core::Vec4{1.0f / width, 1.0f / height, width, height};
-    const float near = TransparentFog::kFroxelNear;
-    const float far = TransparentFog::kFroxelFar;
-    fog.froxels = core::Vec4{near, far, 1.0f / std::log(far / near), static_cast<float>(TransparentFog::kFroxelSlices)};
+    // (Sin llamarlas near/far: <windows.h> las define como macros vacias.)
+    const float froxel_near = TransparentFog::kFroxelNear;
+    const float froxel_far = TransparentFog::kFroxelFar;
+    fog.froxels = core::Vec4{froxel_near, froxel_far, 1.0f / std::log(froxel_far / froxel_near),
+                             static_cast<float>(TransparentFog::kFroxelSlices)};
     // Froxels: con la luz volumetrica de esta vista y en perspectiva (en la
     // ortografica los rayos son paralelos: se queda en la analitica).
     const bool perspective = camera.projection.m[2][3] != 0.0f;

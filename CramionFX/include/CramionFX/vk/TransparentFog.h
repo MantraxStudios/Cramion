@@ -76,7 +76,7 @@ public:
     static constexpr std::uint32_t kFroxelWidth = 160;
     static constexpr std::uint32_t kFroxelHeight = 90;
     static constexpr std::uint32_t kFroxelSlices = 64;
-    static constexpr float kFroxelNear = 0.25f;  // m: borde lejano de la primera rebanada = cerca * (lejos/cerca)^(1/64)
+    static constexpr float kFroxelNear = 0.25f;  // m (la primera rebanada acaba en cerca * (lejos/cerca)^(1/64))
     static constexpr float kFroxelFar = 250.0f;  // m: el rayo de volumetric.frag llega como mucho a 250 m
     static constexpr vk::Format kFroxelFormat = vk::Format::eR16G16B16A16Sfloat;
     static constexpr std::uint32_t kFogBinding = 0;

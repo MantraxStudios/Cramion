@@ -419,9 +419,9 @@ private:
     std::vector<Entry> parked_;
 };
 
-// Lo que el renderizador necesita de la vista para simular y dibujar.
 class TransparentFog;
 
+// Lo que el renderizador necesita de la vista para simular y dibujar.
 struct VfxView {
     core::Mat4 view = core::Mat4::identity();
     core::Mat4 projection = core::Mat4::identity();

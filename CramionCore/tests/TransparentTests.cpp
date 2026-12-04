@@ -4,6 +4,7 @@
 // reparto de las rebanadas de los froxels y los datos de la niebla
 // (TransparentFog.h). Los shaders, en CramionShaderTests.
 
+#include <CramionFX/vk/OitPass.h>
 #include <CramionFX/vk/TransparentFog.h>
 #include <CramionFX/vk/TransparentOrder.h>
 
@@ -54,7 +55,8 @@ std::string describe(const std::vector<TransparentRun>& runs) {
     return out;
 }
 
-bool samePieces(const std::vector<TransparentPiece>& got, std::initializer_list<std::pair<TransparentFamily, int>> want) {
+bool samePieces(const std::vector<TransparentPiece>& got,
+                std::initializer_list<std::pair<TransparentFamily, int>> want) {
     if (got.size() != want.size()) return false;
     std::size_t i = 0;
     for (const auto& [family, index] : want) {
@@ -262,21 +264,24 @@ int main() {
               "modo compatible sin el volumen de froxels");
         // Reparto de las rebanadas (transparentFroxels de transparent_fog_common.glsl):
         // el borde lejano de la rebanada k cae en el centro de su texel.
-        const float near = gfx::TransparentFog::kFroxelNear;
-        const float far = gfx::TransparentFog::kFroxelFar;
+        // (Sin llamarlas near/far: <windows.h> las define como macros vacias.)
+        const float froxel_near = gfx::TransparentFog::kFroxelNear;
+        const float froxel_far = gfx::TransparentFog::kFroxelFar;
         const float slices = static_cast<float>(gfx::TransparentFog::kFroxelSlices);
-        const float inv_log = 1.0f / std::log(far / near);
+        const float inv_log = 1.0f / std::log(froxel_far / froxel_near);
         bool centered = true;
         for (int k = 0; k < static_cast<int>(slices); ++k) {
-            const float boundary = near * std::exp(std::log(far / near) * static_cast<float>(k + 1) / slices);
-            const float u = std::log(boundary / near) * inv_log * slices;
+            const float boundary =
+                froxel_near * std::exp(std::log(froxel_far / froxel_near) * static_cast<float>(k + 1) / slices);
+            const float u = std::log(boundary / froxel_near) * inv_log * slices;
             const float w = (std::min(u, slices) - 0.5f) / slices;
             const float center = (static_cast<float>(k) + 0.5f) / slices;
             centered = centered && std::fabs(w - center) < 1e-4f;
         }
         check(centered, "el borde de cada rebanada en el centro de su texel");
-        const float first_far = near * std::exp(1.0f / (inv_log * slices));
-        check(first_far > near && first_far < near * 1.2f, "la primera rebanada acaba poco despues de 'cerca'");
+        const float first_far = froxel_near * std::exp(1.0f / (inv_log * slices));
+        check(first_far > froxel_near && first_far < froxel_near * 1.2f,
+              "la primera rebanada acaba poco despues de 'cerca'");
     }
 
     // OIT (render.Oit, OitPass.h): un pixel con la mezcla de los dos destinos
