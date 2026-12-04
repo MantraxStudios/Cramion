@@ -21,6 +21,11 @@
           "desc": "start, update, colisiones, mensajes de la UI... qué llama el motor y cuándo."
         },
         {
+          "slug": "corrutinas",
+          "title": "Corrutinas, tiempo y orden",
+          "desc": "startCoroutine, waitSeconds, invoke, Time.timeScale y el orden de ejecución de los scripts."
+        },
+        {
           "slug": "propiedades",
           "title": "Propiedades",
           "desc": "Property<T>: valores, objetos, assets y listas que se editan en el Inspector."

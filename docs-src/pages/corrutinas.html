@@ -1,0 +1,168 @@
+<p>
+  Esperar sin bloquear el juego (<strong>corrutinas</strong> e <strong>invoke</strong>, como en Unity), cambiar la
+  velocidad del juego (<strong>Time.timeScale</strong>) y decidir qué script va antes (<strong>orden de ejecución</strong>).
+  Todo funciona igual en el Play del editor, en el juego exportado y en el servidor dedicado.
+</p>
+
+<h3 id="corrutinas-cpp">Corrutinas</h3>
+<p>
+  Una corrutina es un método que devuelve <code>Task&lt;&gt;</code> y espera con <code>co_await</code>. Se empieza con
+  <code>startCoroutine(...)</code>: corre ya hasta su primera espera y sigue en los frames siguientes, sin parar el resto
+  del juego. Para salir antes se usa <code>co_return</code> (no <code>return</code>).
+</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Puerta : public Script {
+public:
+    void start() override { startCoroutine(abrir()); }
+
+    Task&lt;&gt; abrir() {
+        co_await waitUntil([this] { return llave_; });   // cada frame hasta que haya llave
+        Audio::playOneShot("puerta.wav");
+        for (int i = 0; i &lt; 30; ++i) {
+            entity().translate(Vec3(0, 0.05f, 0));
+            co_await nextFrame();                         // un paso por frame
+        }
+        co_await waitSeconds(5.0f);                       // segundos del juego
+        cerrar();
+    }
+
+private:
+    bool llave_ = false;
+    void cerrar() {}
+};
+CRAMION_SCRIPT(Puerta)</code></pre>
+<table>
+  <thead><tr><th>Espera</th><th>Sigue cuando...</th></tr></thead>
+  <tbody>
+    <tr><td><code>co_await nextFrame()</code></td><td>en el frame siguiente (<code>yield return null</code> de Unity).</td></tr>
+    <tr><td><code>co_await waitFrames(n)</code></td><td>pasaron <code>n</code> frames (0 sigue sin esperar).</td></tr>
+    <tr><td><code>co_await waitSeconds(s)</code></td><td>pasaron <code>s</code> segundos <strong>del juego</strong> (siguen a <code>Time.timeScale</code>: con 0 no avanzan).</td></tr>
+    <tr><td><code>co_await waitSecondsRealtime(s)</code></td><td>pasaron <code>s</code> segundos reales (sin <code>Time.timeScale</code>).</td></tr>
+    <tr><td><code>co_await waitUntil(f)</code> / <code>waitWhile(f)</code></td><td>la condición se cumple / deja de cumplirse (se mira cada frame; si ya se cumple, no espera).</td></tr>
+    <tr><td><code>co_await otraTask()</code></td><td>termina esa otra <code>Task</code> (con su resultado: <code>int n = co_await contar(3);</code>).</td></tr>
+    <tr><td><code>co_await corrutina</code></td><td>termina otra corrutina en marcha (la que devolvió <code>startCoroutine</code>).</td></tr>
+  </tbody>
+</table>
+<p>
+  <code>stopCoroutine(c)</code> para una, <code>stopAllCoroutines()</code> todas las del script y
+  <code>Coroutine::running()</code> dice si sigue. Se paran solas en <code>onDisable</code> (desactivar el script o su
+  objeto) y en <code>onDestroy</code>. Una corrutina que para otra (o a sí misma) mientras corre es segura: la que está
+  corriendo termina su paso y se descarta al llegar a su siguiente espera. La <a href="recarga.html">recarga en caliente</a>
+  no las conserva: vuelve a lanzarlas en <code>onAfterReload</code>.
+</p>
+
+<h3 id="invoke">Temporizadores (invoke)</h3>
+<table>
+  <tbody>
+    <tr><td><code>Timer invoke(fn, segundos)</code></td><td>Llama a <code>fn</code> una vez, dentro de esos segundos del juego.</td></tr>
+    <tr><td><code>Timer invokeRepeating(fn, retraso, intervalo)</code></td><td>La primera vez tras <code>retraso</code> y después cada <code>intervalo</code> segundos.</td></tr>
+    <tr><td><code>cancelInvoke(t)</code> / <code>cancelInvoke()</code></td><td>Cancela uno o todos los del script.</td></tr>
+    <tr><td><code>isInvoking()</code></td><td>Queda alguno pendiente.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="cuando">Cuándo siguen</h3>
+<ul>
+  <li>Una vez por frame, <strong>después de todos los <code>update()</code> y antes de los <code>lateUpdate()</code></strong>
+    (como Unity). Una espera que empieza en un frame se mira desde el siguiente: <code>nextFrame()</code> siempre espera
+    un frame.</li>
+  <li>También desde un <strong>callback o un mensaje</strong> (un botón de la UI con <code>on("OnJugar", ...)</code>,
+    <code>onMessage</code>, <code>Network.on</code>...): el motor avisa a los scripts del frame nuevo antes de llamarlos,
+    así que <code>nextFrame()</code> ahí espera de verdad al frame siguiente.</li>
+  <li>Una <strong>excepción</strong> dentro de una corrutina o de un invoke sale en la Consola y para solo esa corrutina (el
+    script sigue). Un <strong>fallo de hardware</strong> (puntero nulo, división por cero...) desactiva al script
+    <strong>dueño</strong> de la corrutina hasta el siguiente Play (la Consola dice "en una corrutina o un invoke"); los
+    demás scripts y sus corrutinas siguen en el frame siguiente.</li>
+</ul>
+
+<h3 id="timescale">Time.timeScale</h3>
+<p>
+  Una escala del tiempo del juego para todo el motor, como <code>Time.timeScale</code> de Unity: 1 normal (por defecto),
+  0.5 cámara lenta, 0 pausa por código, 2 doble de rápido (de 0 a 100). En C++ <code>Time::setTimeScale(0.5f)</code> y
+  <code>Time::timeScale()</code>; en Visual Scripts y en la consola, la propiedad <code>Time.timeScale</code>. Vale desde el
+  frame siguiente.
+</p>
+<table>
+  <thead><tr><th>La siguen</th><th>No la siguen</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>la física (y <code>fixedUpdate</code>: con 0 no hay pasos), <code>Time.deltaTime</code> y <code>Time.time</code>,
+        <code>waitSeconds</code>, <code>invoke</code>, <em>Delay</em> y <em>Set Timer</em> de los Visual Scripts, la
+        animación, las partículas, el VFX Graph, los líquidos, el 2D, el fuego, las splines, la navegación, las multitudes,
+        las animaciones por claves, las cinemáticas, las repeticiones, el agua y las señales del mundo de bloques y los vídeos
+        con reloj <em>Game Time</em>.</td>
+      <td>la interfaz, la cámara del editor, el Profiler, <code>waitSecondsRealtime</code>, <em>Delay (tiempo real)</em>,
+        la red (envíos y suavizado) y el audio. Con la CVar <code>time.ScaleAudio</code> el tono del audio también la
+        sigue (cámara lenta = más grave).</td>
+    </tr>
+  </tbody>
+</table>
+<p>
+  <code>Time.unscaledDeltaTime</code> y <code>Time.unscaledTime</code> (<code>Time::unscaledDeltaTime()</code>,
+  <code>Time::unscaledTime()</code>) dan el tiempo real. El editor la vuelve a 1 al entrar y al salir de Play, y en Play
+  se puede cambiar a mano en <em>Configuración del motor &gt; Tiempo del juego</em>.
+</p>
+<pre><code class="language-cpp">void Jugador::onMessage(const std::string&amp; name, const Value&amp; v) {
+    if (name == "OnPausa") Time::setTimeScale(Time::timeScale() &gt; 0.0f ? 0.0f : 1.0f);
+    Script::onMessage(name, v);
+}
+
+Task&lt;&gt; Jugador::balaLenta() {
+    Time::setTimeScale(0.2f);
+    co_await waitSecondsRealtime(1.5f);   // 1,5 s de verdad, aunque el juego vaya a 0.2
+    Time::setTimeScale(1.0f);
+}</code></pre>
+
+<h3 id="orden-ejecucion">Orden de ejecución</h3>
+<p>
+  Los scripts de C++ van en un orden fijo (el mismo en el editor, el juego y el servidor): por la
+  <strong>prioridad</strong> de su clase (menor = antes; 0 por defecto) y, a igual prioridad, en el orden en que se
+  crearon. Vale para <code>awake</code>, <code>start</code>, <code>update</code>, <code>lateUpdate</code>,
+  <code>fixedUpdate</code>, <code>onEnable</code>, <code>onDisable</code> y <code>onDestroy</code>.
+</p>
+<ul>
+  <li>En la clase: <code>static constexpr int kExecutionOrder = -100;</code></li>
+  <li>En el proyecto (pisa a la clase): <em>Configuración del motor &gt; Orden de ejecución de los scripts</em>, una tabla
+    con las clases (y su <code>kExecutionOrder</code>) donde se marca, cambia, añade o quita la prioridad de cada una. Se
+    guarda en la CVar <code>script.ExecutionOrder</code> (<code>"Jugador=-100; Camara=50"</code>) en
+    <code>ProjectSettings/CVars.json</code>.</li>
+  <li>Cambiarlo <strong>en Play</strong> reordena también los scripts ya creados, desde el frame siguiente.</li>
+  <li>Los <strong>Visual Scripts y Blueprints</strong> usan la misma lista por el nombre de su <code>.crgraph</code> sin
+    extensión (<code>BP_Puerta=-10</code>). Sin entradas para los grafos, van como siempre. Un grafo y una clase de C++
+    con el mismo nombre comparten la prioridad.</li>
+  <li><code>script.cpp.StableOrder = false</code> vuelve al orden de antes en los scripts de C++ (sin garantías).</li>
+</ul>
+
+<h3 id="en-grafos">En Visual Scripting y Blueprints</h3>
+<p>
+  Los grafos esperan con sus nodos latentes (el reloj arriba a la derecha), con la misma idea que las corrutinas: el resto
+  del grafo y del juego sigue. No valen dentro de las funciones ni en el Construction Script.
+</p>
+<table>
+  <tbody>
+    <tr><td><strong>Delay</strong></td><td>Espera unos segundos del juego (<code>waitSeconds</code>).</td></tr>
+    <tr><td><strong>Delay (tiempo real)</strong></td><td>Espera segundos reales: no le afecta <code>Time.timeScale</code> (<code>waitSecondsRealtime</code>).</td></tr>
+    <tr><td><strong>Wait Frames</strong></td><td>Espera N frames; 1 = el siguiente (<code>nextFrame</code>), 0 sigue sin esperar.</td></tr>
+    <tr><td><strong>Wait Until</strong></td><td>Sigue cuando la <em>Condición</em> es verdadera (la mira cada frame; si ya lo es, no espera).</td></tr>
+    <tr><td><strong>Retriggerable Delay</strong></td><td>Como Delay, pero si vuelve a entrar la cuenta empieza de nuevo.</td></tr>
+    <tr><td><strong>Set Timer</strong> / <strong>Clear Timer</strong></td><td>Lanza un Custom Event dentro de unos segundos o cada N segundos (<code>invoke</code> / <code>invokeRepeating</code>) y lo cancela.</td></tr>
+  </tbody>
+</table>
+<p>Más en <a href="visual-scripting.html#esperas">Visual Scripting</a>.</p>
+
+<h3 id="depuracion">Dibujo de depuración</h3>
+<p>
+  <code>Debug::drawLine</code>, <code>drawRay</code>, <code>drawSphere</code>, <code>drawBox</code>,
+  <code>drawArrow</code> y <code>drawText</code> (en Visual Scripts y en la consola, <code>Debug.drawLine</code>...) dibujan
+  en el mundo con color, duración en segundos del juego (0 = un frame) y prueba de profundidad. Se ven en el Play del
+  editor (vistas de Escena y Juego) y, con la CVar <code>debug.draw.InGame</code>, en el juego exportado (sin ella no
+  cuesta nada: desde C++ ni se envía).
+</p>
+<ul>
+  <li>En la vista de Escena va en su propio pase, separado de los gizmos del editor: conserva su grosor
+    (<code>debug.draw.LineWidth</code>) y lo tapado no se ve. El gizmo de mover/rotar/escalar queda siempre encima.</li>
+  <li>El texto usa una letra de trazos de alto constante en píxeles: las minúsculas salen en versalitas (más bajas que
+    las mayúsculas) y las vocales con tilde o diéresis y la eñe llevan su marca.</li>
+</ul>
