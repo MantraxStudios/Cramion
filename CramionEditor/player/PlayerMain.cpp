@@ -741,9 +741,12 @@ int runPlayer() {
                                                               std::to_string(android::assetSize(apk_pack));
 #endif
                 const std::filesystem::path data = editor::localDataFolder("Games") / exe_stem;
-                std::string current;
-                std::ifstream(data / ".crpack_id") >> current;
-                if (id.empty() || current != id) {
+                // Ademas del id, el manifiesto de lo descomprimido (ROADMAP 3.5):
+                // lo que falte o haya cambiado se vuelve a sacar del paquete
+                // (verify_assets= de game.ini: none, quick por defecto o full).
+                const project::PackFolderCheck check =
+                    project::checkPackFolder(data, id, project::packCheckFromText(readIniValue(ini, "verify_assets")));
+                if (check.full || !check.repair.empty()) {
                     // Dentro del APK: se lee de alli mismo (va sin comprimir en
                     // el zip, asi que es un trozo del archivo del APK).
                     std::uint64_t pack_base = 0;
@@ -772,21 +775,34 @@ int runPlayer() {
                     std::vector<project::PackEntry> entries;
                     std::string error;
                     if (!project::readPackIndex(pack, entries, &error, pack_base, pack_length)) throw std::runtime_error(error);
-                    std::uint64_t total = 0;
-                    for (const project::PackEntry& entry : entries) total += entry.size;
-                    std::filesystem::remove_all(data, e);
-                    std::filesystem::create_directories(data, e);
+                    std::uint64_t total = check.full ? 0 : check.repair_bytes;
+                    if (check.full) {
+                        for (const project::PackEntry& entry : entries) total += entry.size;
+                    } else {
+                        std::cout << "[Juego] Assets que faltan o cambiaron: " << check.repair.size()
+                                  << " (se sacan otra vez del paquete)\n";
+                    }
                     const auto unpack_start = std::chrono::steady_clock::now();
-                    const bool ok = project::extractPack(pack, data, [&](std::uint64_t done, const std::string&) {
+                    const auto unpack_progress = [&](std::uint64_t done, const std::string&) {
                         loading->show(total > 0 ? static_cast<float>(static_cast<double>(done) / static_cast<double>(total)) : 1.0f,
                                       "Descomprimiendo assets");
                         return true;
-                    }, &error, pack_base, pack_length);
-                    if (!ok) throw std::runtime_error("No se pudieron descomprimir los assets: " + error);
-                    std::cout << "[Juego] Assets descomprimidos: " << (total >> 20) << " MB en "
-                              << std::chrono::duration<double>(std::chrono::steady_clock::now() - unpack_start).count()
-                              << " s\n";
-                    std::ofstream(data / ".crpack_id") << id;
+                    };
+                    // Entera: borra la carpeta, descomprime y escribe el manifiesto y el id.
+                    const bool ok = check.full ? project::extractPackFolder(pack, data, id, unpack_progress, &error, pack_base, pack_length)
+                                               : project::repairPackFolder(pack, data, check.repair, unpack_progress, &error, pack_base,
+                                                                           pack_length);
+                    if (!ok && check.full) throw std::runtime_error("No se pudieron descomprimir los assets: " + error);
+                    if (ok) {
+                        std::cout << "[Juego] Assets descomprimidos: " << (total >> 20) << " MB en "
+                                  << std::chrono::duration<double>(std::chrono::steady_clock::now() - unpack_start).count()
+                                  << " s\n";
+                    } else {
+                        // Reparar es un extra: si no se puede (un archivo abierto por
+                        // otro programa...), se sigue con lo que hay, como antes de
+                        // la 3.0. El manifiesto no cambia: se intenta otra vez al abrir.
+                        std::cerr << "[Juego] No se pudieron reparar los assets (se sigue con los que hay): " << error << "\n";
+                    }
                     if (pack_copied) std::filesystem::remove(pack, e);  // la copia del APK ya no hace falta
 #if defined(__ANDROID__)
                     android::closeAssetRange(range);
