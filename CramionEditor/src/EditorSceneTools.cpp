@@ -612,8 +612,8 @@ bool EditorApp::dropSelectionToGround() {
                 if (!data || data->resolution() < 3 || !overTerrain(comp, base, middle[k].x, middle[k].z)) continue;
                 over_terrain = true;
                 const float surface = terrain::heightAt(*data, comp, base, middle[k].x, middle[k].z);
-                if (surface > middle[k].y && surface <= high.y + 1e-3f) {
-                    heights[k] = std::max(heights[k].value_or(surface), surface);
+                if (const std::optional<float> support = select::sunkTerrainSupport(surface, middle[k].y, high.y)) {
+                    heights[k] = std::max(heights[k].value_or(*support), *support);
                 }
             }
             if (heights[k]) continue;

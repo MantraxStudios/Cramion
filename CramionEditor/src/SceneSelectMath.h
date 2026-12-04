@@ -131,6 +131,12 @@ std::array<core::Vec3, 5> dropRayOrigins(const core::Vec3& mn, const core::Vec3&
 // Cuanto subir (+) o bajar (-) la caja para que su base quede a la altura del
 // suelo mas alto de los encontrados (el que la sostiene). nullopt sin ninguno.
 std::optional<float> dropOffset(float bottom_y, std::span<const std::optional<float>> ground_heights);
+// Bajar al suelo sobre un terreno (altura `surface_y` bajo el rayo): si su
+// superficie queda entre el origen del rayo de la mitad y lo alto de la caja,
+// el objeto esta hundido en parte y esa superficie lo sostiene. Por debajo del
+// origen la encuentra el propio rayo; por encima de lo alto, el objeto esta
+// enterrado del todo (una cueva, un sotano) y el terreno no cuenta: nullopt.
+std::optional<float> sunkTerrainSupport(float surface_y, float ray_origin_y, float top_y);
 
 // Rayo (origen y direccion en el mundo) contra la caja local [mn, mx] puesta
 // en el mundo con `model`: distancia en el mundo (en unidades de `direction`),

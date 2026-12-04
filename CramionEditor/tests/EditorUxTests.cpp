@@ -189,6 +189,12 @@ void snapping() {
     check(near(sel::dropOffset(2.0f, sunk).value_or(0.0f), 1.0f), "hundida: sube");
     const std::optional<float> nothing[] = {std::nullopt, std::nullopt};
     check(!sel::dropOffset(2.0f, nothing), "sin suelo: no se mueve");
+    // Terrenos: caja de y = 0 a y = 4 (el rayo de la mitad sale de y = 2).
+    check(near(sel::sunkTerrainSupport(3.0f, 2.0f, 4.0f).value_or(0.0f), 3.0f),
+          "terreno: hundida mas de la mitad, su superficie la sostiene");
+    check(near(sel::sunkTerrainSupport(4.0f, 2.0f, 4.0f).value_or(0.0f), 4.0f), "terreno: a ras de lo alto, aun cuenta");
+    check(!sel::sunkTerrainSupport(1.0f, 2.0f, 4.0f), "terreno por debajo de la mitad: lo encuentra el rayo");
+    check(!sel::sunkTerrainSupport(9.0f, 2.0f, 4.0f), "enterrada del todo (una cueva): el terreno no cuenta");
 
     // Rayos contra cajas.
     const auto down = sel::rayBox(Vec3{0, 10, 0}, Vec3{0, -1, 0}, Mat4::identity(), Vec3{-1, -1, -1}, Vec3{1, 1, 1});

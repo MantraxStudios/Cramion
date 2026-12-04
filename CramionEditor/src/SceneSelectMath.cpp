@@ -242,6 +242,11 @@ std::optional<float> dropOffset(float bottom_y, std::span<const std::optional<fl
     return *highest - bottom_y;
 }
 
+std::optional<float> sunkTerrainSupport(float surface_y, float ray_origin_y, float top_y) {
+    if (surface_y > ray_origin_y && surface_y <= top_y + 1e-3f) return surface_y;
+    return std::nullopt;
+}
+
 std::optional<RayHit> rayBox(const Vec3& origin, const Vec3& direction, const Mat4& model, const Vec3& mn, const Vec3& mx) {
     const Mat4 to_local = core::inverse(model);
     const Vec3 lo = transformPoint(to_local, origin);
