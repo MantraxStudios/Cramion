@@ -217,6 +217,10 @@ Compilado con `v3-tanda/compila.sh` en `build-rm` (clang 23.1, Windows SDK 10.0.
   en el nombre se veria dos veces.
 - Macros: un grafo que contara con que el Do Once de una macro fuera compartido entre llamadas cambia de
   comportamiento (como en Unreal ahora); `script.vs.MacroStatePerCall 0` vuelve a lo de antes.
+- `rtsp://` y `rtmp://` sin cifrar (solo motores compilados con `CRAMION_WITH_FFMPEG`): en main iban a cualquier
+  sitio; ahora, con el nivel por defecto (1), una direccion publica no se abre (como `http://`, que solo va a este
+  PC). El nivel 2 pide trucos, asi que un juego exportado que usara una camara publica sin cifrar tiene que pasar a
+  `rtsps://`/`rtmps://`. Lo pide el ROADMAP; queda por decidir si el 2 debe poder guardarse sin trucos.
 - Rejilla por tamano (solo si se enciende): medir anade `PartitionObject` a las raices que no lo tenian (en
   instancias de prefab, un componente anadido como cambio propio).
 - `absorb`: lo que cambie mientras entran celdas sin ser un paso se apunta en el siguiente paso (como un `sync`
