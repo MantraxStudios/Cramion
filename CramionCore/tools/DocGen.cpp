@@ -221,7 +221,17 @@ const std::map<std::string, std::string>& intros() {
                   "<a href=\"mundo-procedural.html#hierba\">Hierba (GPU)</a>."},
         {"VoxelWorld", "Un mundo de bloques infinito como Minecraft: biomas, cuevas, minerales, arboles, agua y luz por bloques. "
                        "Se genera y se malla en hilos de fondo; en el editor, con <em>Vista previa</em>. Ver "
-                       "<a href=\"cpp-voxel.html\">Voxel</a> para la API de C++."},
+                       "<a href=\"cpp-voxel.html\">Voxel</a> para la API de C++.</p>\n<p><strong>Arboles y espacio para "
+                       "pelear.</strong> Con <code>tree_density</code> = 1 y <code>clearings</code> = 0 (los valores por "
+                       "defecto) el mundo sale identico al de siempre. Por debajo de 1 los bosques se rompen en manchas grandes "
+                       "(ruido de unos 200 m) con praderas abiertas entre ellas, y dentro de las manchas tambien hay algo menos "
+                       "de arboles; <code>clearings</code> abre ademas claros redondos de 30-60 m dentro de los bosques. Con "
+                       "cualquiera de los dos activo queda una franja sin arboles (hasta 16 m) alrededor de las aldeas, ciudades "
+                       "y sus caminos. Todo depende solo de la semilla: el mismo mundo cada vez. Afecta a los generadores "
+                       "Clasico y Aventura (arboles, abetos, palmeras y cactus; no a la hierba ni a las flores). Los mundos "
+                       "guardados recuerdan con que valores se crearon (<code>world.json</code>); los guardados antes de existir "
+                       "estos campos usan los del componente. Para un juego de combate, prueba <code>tree_density</code> 0,45 y "
+                       "<code>clearings</code> 0,5."},
         {"Rigidbody", "Cuerpo de fisica (Jolt): <strong>Dinamico</strong> (cae, choca, se empuja), <strong>Cinematico</strong> "
                       "(lo mueves tu y empuja a los demas) o <strong>Estatico</strong>. Necesita al menos un collider en la entidad "
                       "o en sus hijos. Desde un script: <code>velocity()</code>, <code>addForce()</code>, <code>addImpulse()</code>..."},
@@ -295,7 +305,11 @@ const std::map<std::string, std::string>& intros() {
                                 "(aranas, robots) y capas de respirar, inclinarse y ruido. Con o sin Animator."},
         {"AudioSource", "Un sonido en una entidad: clip (WAV, MP3, FLAC, OGG), volumen, tono, bucle, 2D o 3D con atenuacion y "
                         "Doppler, y efectos: paso bajo, paso alto, eco y envio a reverberacion. Ver "
-                        "<a href=\"cpp-audio.html\">Audio</a>."},
+                        "<a href=\"cpp-audio.html\">Audio</a>.</p>\n<p>El sonido de un <a href=\"video.html\">VideoPlayer</a> "
+                        "tambien pasa por aqui: con <em>Salida de audio</em> = <code>AudioSource</code> cada pista del video suena "
+                        "por las Audio Source que elijas (una pista en varios altavoces, o una pista distinta en cada uno), con "
+                        "su volumen, su 3D, sus efectos, la oclusion y la reverberacion. Mientras el video usa una fuente, el "
+                        "clip propio de esa fuente se calla. Ver <a href=\"video.html#audio\">Video: audio</a>."},
         {"AudioListener", "Los oidos (normalmente en la camara). Activa la <strong>oclusion</strong>: sonidos con paredes en "
                           "medio se oyen tapados. Tambien un paso bajo general y el volumen general."},
         {"AudioReverbZone", "Esfera de reverberacion (habitacion, bano, sala, cueva, estadio, bosque, bajo el agua): con el "
@@ -348,11 +362,14 @@ const std::map<std::string, std::string>& intros() {
         {"SplineFollower", "Mueve la entidad por una Spline (camaras, vagonetas, patrullas): bucle, ida y vuelta o una vez, "
                            "mirando hacia delante."},
         {"WorldPartition", "Divide el mundo en celdas: en Play y en el juego solo estan cargadas las cercanas a las fuentes de "
-                           "carga (o a la camara); lo lejano sale del mundo y vuelve al acercarse. <em>Construir HLOD</em> crea "
-                           "una malla simplificada por celda que se ve de lejos. Varias <em>Rejillas</em> (cada una con su "
-                           "tamano y su distancia), <em>Data Layers</em> (capas que se ven u ocultan en el editor y se activan "
-                           "en el juego con <code>WorldPartition.setDataLayer</code>) y <em>Dependencias entre celdas</em> "
-                           "(una celda que carga otra)."},
+                           "carga (o a la camara); lo lejano sale del mundo (a un archivo de la cache, no a la memoria) y vuelve "
+                           "al acercarse, leido en otro hilo. Con <em>Celdas en disco</em>, al guardar, los objetos de cada celda "
+                           "van a <code>&lt;escena&gt;.cells/</code> y el juego y el servidor solo leen las cercanas. "
+                           "<em>Construir HLOD</em> crea una malla simplificada por celda que se ve de lejos. Varias "
+                           "<em>Rejillas</em> (cada una con su tamano y su distancia), <em>Data Layers</em> (capas que se ven u "
+                           "ocultan en el editor y se activan en el juego con <code>WorldPartition.setDataLayer</code>) y "
+                           "<em>Dependencias entre celdas</em> (una celda que carga otra). Ver "
+                           "<a href=\"mundos-grandes.html\">Mundos grandes</a>."},
         {"StreamingSource", "Lo que carga el mundo a su alrededor con World Partition (el jugador)."},
         {"AlwaysLoaded", "Esta entidad no se descarga nunca con World Partition."},
         {"PartitionObject", "En un objeto que se descarga con World Partition: en que rejilla va (una de las <em>Rejillas</em> "
@@ -372,6 +389,15 @@ const std::map<std::string, std::string>& intros() {
         {"UILayoutGroup", "Coloca a los hijos en columna, fila o rejilla, con separacion, margen y alineacion; "
                           "<em>Ajustar al contenido</em> hace crecer el rectangulo."},
         {"UIMask", "Recorta a los hijos a su rectangulo."},
+        // (Estas estaban escritas a mano en las paginas generadas y se perdian al regenerarlas.)
+        {"TerrainGrid", "Terreno de 10 a 16 km repartido en teselas (<code>&lt;carpeta&gt;/tile_X_Z.crterrain</code>) que "
+                        "comparten los vertices del borde. Solo se cargan, en otros hilos, las teselas cerca de las fuentes de "
+                        "carga (o de la camara), tambien en el editor; cada una es un <code>Terrain</code> normal que no se "
+                        "guarda en la escena. El Inspector importa un mapa de alturas (RAW/R16 de 16 bits, R32, PNG de 16 bits) "
+                        "o un terreno de la escena. La entidad marca la esquina (x, z minimas) y la altura 0. Ver "
+                        "<a href=\"mundos-grandes.html\">Mundos grandes</a>."},
+        {"VfxGroup", "Agrupa los VisualEffect de debajo (una habilidad): el presupuesto los cuenta como una sola instancia y los "
+                     "crea o los quita juntos."},
     };
     return kIntros;
 }

@@ -12,6 +12,8 @@
     <tr><td>Reproduciendo<br><code>playing</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>
     <tr><td>Tiempo<br><code>time</code></td><td>numero</td><td>0</td><td></td><td></td></tr>
     <tr><td>Suavizado<br><code>blend_time</code></td><td>numero</td><td>0,2</td><td>0 a 1</td><td>Sin controlador: segundos en que el cuerpo pasa de un clip al otro conservando su impulso (inercializacion; 0 = corte seco)</td></tr>
+    <tr><td>Root motion<br><code>root_motion</code></td><td>opcion</td><td>Apagado</td><td>Apagado, Transform, Character Controller, Rigidbody, Script (OnAnimatorMove)</td><td>En Play, lo que la raiz avanza y gira en la animacion mueve al personaje (ataques con avance, esquivas). Script: llega OnAnimatorMove y lo aplica el script</td></tr>
+    <tr><td>Hueso raiz<br><code>root_bone</code></td><td>texto</td><td>(vacio)</td><td></td><td>Vacio = el hueso mas alto del esqueleto (Hips)</td></tr>
   </tbody>
 </table>
 <h3 id="InverseKinematics">IK (cinematica inversa) <code>InverseKinematics</code></h3>
@@ -142,6 +144,7 @@
     <tr><td>Giro<br><code>rotation</code></td><td>Vec3 (grados)</td><td>(0; 0; 0)</td><td></td><td></td></tr>
     <tr><td>Mover tambien la posicion<br><code>drive_position</code></td><td>si/no</td><td>no</td><td></td><td></td></tr>
     <tr><td>Peso<br><code>weight</code></td><td>numero</td><td>1</td><td>0 a 1</td><td></td></tr>
+    <tr><td>Hueso del esqueleto<br><code>bone_object</code></td><td>si/no</td><td>no</td><td></td><td>Objeto de un hueso del modelo (Huesos como objetos)</td></tr>
   </tbody>
 </table>
 <h3 id="PhysBones">Phys Bones <code>PhysBones</code></h3>
@@ -178,6 +181,26 @@
     <tr><td>Alto<br><code>height</code></td><td>numero</td><td>0,3</td><td>0 a 20</td><td>Total, en el eje Y de la entidad</td></tr>
     <tr><td>Centro<br><code>offset</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td></td></tr>
     <tr><td>Dentro<br><code>inside</code></td><td>si/no</td><td>no</td><td></td><td>Los huesos se quedan dentro de la forma en vez de fuera</td></tr>
+  </tbody>
+</table>
+<h3 id="KeyframeAnimation">Animacion por claves <code>KeyframeAnimation</code></h3>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Empezar al dar Play<br><code>play_on_start</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>
+    <tr><td>Repeticion<br><code>loop</code></td><td>opcion</td><td>En bucle</td><td>Una vez, En bucle, Ida y vuelta</td><td></td></tr>
+    <tr><td>Velocidad<br><code>speed</code></td><td>numero</td><td>1</td><td>-10 a 10</td><td></td></tr>
+    <tr><td>Inicio<br><code>start</code></td><td>numero</td><td>0</td><td>-100000 a 100000</td><td>Segundos</td></tr>
+    <tr><td>Fin<br><code>end</code></td><td>numero</td><td>4</td><td>-100000 a 100000</td><td>Segundos</td></tr>
+    <tr><td>Fotogramas por segundo<br><code>fps</code></td><td>numero</td><td>24</td><td>1 a 240</td><td>Los del editor: las claves se ajustan a ellos</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Curvas (lista)</strong> <code>curves</code></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Objeto<br><code>target</code></td><td>entidad</td><td>(ninguna)</td><td>arrastrar desde la Jerarquia</td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Componente<br><code>component</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Propiedad<br><code>property</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Canal<br><code>channel</code></td><td>entero</td><td>0</td><td>0 a 3</td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Extrapolacion<br><code>extrapolation</code></td><td>opcion</td><td>Constante</td><td>Constante, Lineal, En ciclo</td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Silenciada<br><code>muted</code></td><td>si/no</td><td>no</td><td></td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Claves<br><code>keys</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
   </tbody>
 </table>
 <h3 id="MotionMatching">Motion Matching <code>MotionMatching</code></h3>
