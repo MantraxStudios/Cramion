@@ -644,6 +644,11 @@
           "slug": "graphics",
           "title": "Graphics (opciones gráficas)",
           "desc": "Configuración gráfica y post-procesado desde C++: calidad, resolución, sombras, texturas, ventana."
+        },
+        {
+          "slug": "salida-imagen",
+          "title": "Salida de imagen: HDR, baja latencia y LUT",
+          "desc": "Salida HDR10 / scRGB, NVIDIA Reflex, AMD Anti-Lag 2 y LUT de color .cube."
         }
       ]
     },

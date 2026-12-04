@@ -59,12 +59,18 @@ Graphics::save();                       // el juego lo recuerda la próxima vez<
     <tr><td><code>cascade_debug</code></td><td>true / false</td><td>Colorea las cascadas de sombra (depurar).</td></tr>
     <tr><td><code>window_mode</code></td><td><code>"maximized"</code>, <code>"fullscreen"</code>, <code>"windowed"</code></td><td>Ventana maximizada, pantalla completa sin bordes o ventana de <code>window_width</code> × <code>window_height</code>. Solo en el juego exportado.</td></tr>
     <tr><td><code>window_width</code>, <code>window_height</code></td><td>píxeles</td><td>Tamaño de la ventana; darlo pasa a <code>"windowed"</code> (como <code>Screen.SetResolution</code>).</td></tr>
+    <tr><td><code>hdr_output</code></td><td><code>"off"</code>, <code>"auto"</code>, <code>"hdr10"</code>, <code>"scrgb"</code></td><td>Salida HDR en pantallas HDR (por defecto SDR). Ver <a href="salida-imagen.html#hdr">Salida de imagen</a>.</td></tr>
+    <tr><td><code>hdr_paper_white</code>, <code>hdr_max_nits</code></td><td>nits</td><td>HDR: brillo del blanco de papel (80..500; la UI y los medios tonos) y brillo máximo de la pantalla (hasta 10000; las luces).</td></tr>
+    <tr><td><code>low_latency</code></td><td><code>"off"</code>, <code>"on"</code>, <code>"boost"</code></td><td>Baja latencia con NVIDIA Reflex, AMD Anti-Lag 2 o present_wait, el que tenga la GPU (por defecto apagada). Ver <a href="salida-imagen.html#baja-latencia">Salida de imagen</a>.</td></tr>
+    <tr><td><code>latency_flash</code></td><td>true / false</td><td>Con Reflex, indicador de latencia: cada clic izquierdo dibuja un destello para el analizador de latencia del monitor (por defecto apagado).</td></tr>
+    <tr><td><code>fps_limit</code></td><td>0, 15 .. 360</td><td>Tope de FPS del juego exportado (0 = sin tope). Con Reflex o Anti-Lag 2 lo aplica el driver antes de leer la entrada.</td></tr>
   </tbody>
 </table>
 <p>De solo lectura: <code>gpu</code>, <code>hardware_tier</code>, <code>vram_mb</code>, <code>vram_used_mb</code>, <code>ray_tracing_supported</code>,
   <code>render_width</code>/<code>render_height</code> (resolución interna), <code>screen_width</code>/<code>screen_height</code> (salida) y
   <code>gpu_ms</code> (milisegundos de GPU por frame), <code>texture_filtering_active</code> (anisotrópico en uso) y
-  <code>texture_filtering_max</code> (el máximo de la GPU). De la <a href="editor-herramientas.html#vegetacion">vegetación</a>:
+  <code>texture_filtering_max</code> (el máximo de la GPU). De la <a href="salida-imagen.html">salida de imagen</a>:
+  <code>hdr_active</code>, <code>low_latency_active</code>, <code>latency_ms</code> y <code>pc_latency_ms</code>. De la <a href="editor-herramientas.html#vegetacion">vegetación</a>:
   <code>foliage_trees</code> (árboles en la GPU), <code>foliage_visible</code> (dibujados el último frame),
   <code>foliage_near</code> (con todo el detalle) y <code>foliage_triangles</code>.</p>
 

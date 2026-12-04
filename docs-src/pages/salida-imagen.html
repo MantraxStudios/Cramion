@@ -1,0 +1,153 @@
+<p>
+  La <strong>salida de imagen</strong> es lo último que hace el motor con cada frame: cómo lo manda a la pantalla y
+  cuánto tarda en llegar. Aquí hay tres cosas: la <strong>salida HDR</strong> (HDR10 o scRGB en pantallas HDR), la
+  <strong>baja latencia</strong> (NVIDIA Reflex, AMD Anti-Lag 2 o esperar a la presentación) y la <strong>LUT de
+  color</strong> <code>.cube</code> de la gradación. Las dos primeras vienen <strong>apagadas</strong>: sin tocarlas, la
+  imagen y el ritmo de los frames son los de siempre.
+</p>
+
+<pre><code class="language-cpp">Graphics::set("hdr_output", "auto");        // HDR10 o scRGB, lo que dé la pantalla (si no, SDR)
+Graphics::set("hdr_max_nits", 1000);        // hasta dónde suben el sol y las luces
+Graphics::set("low_latency", "on");         // Reflex, Anti-Lag 2 o present_wait, el que tenga la GPU
+Debug::log("Latencia: " + std::to_string(Graphics::get("latency_ms").asNumber()) + " ms con " +
+           Graphics::get("low_latency_active").asString());
+Graphics::save();</code></pre>
+<p>
+  En el editor están en <a href="render.html">Ajustes de render</a> &gt; Gráficos &gt; <em>Salida</em>, y en un script con
+  <a href="graphics.html">Graphics</a>. También hay dos CVars para probar sin tocar el ajuste guardado:
+  <code>render.output.Hdr</code> y <code>render.output.LowLatency</code> (<code>-1</code> = lo que diga el ajuste).
+</p>
+
+<h3 id="hdr">Salida HDR</h3>
+<p>
+  Con <code>hdr_output</code> en <code>"auto"</code>, <code>"hdr10"</code> o <code>"scrgb"</code>, y Windows con el HDR
+  activado en esa pantalla, el juego sale en HDR: el sol, los reflejos, el fuego y las luces fuertes brillan por encima
+  del blanco normal, hasta los nits de <code>hdr_max_nits</code>. Si la pantalla o el driver no lo ofrecen, se queda en
+  SDR sin más (el log lo dice y <code>hdr_active</code> devuelve <code>"SDR"</code>).
+</p>
+<ul>
+  <li><strong>Papel</strong> (<code>hdr_paper_white</code>, 80..500 nits): el brillo del blanco normal. La interfaz va
+    siempre a este brillo (un texto blanco no deslumbra), y los medios tonos de la escena también.</li>
+  <li><strong>Máximo</strong> (<code>hdr_max_nits</code>, hasta 10000): el brillo de pico de la pantalla. Ponlo en lo
+    que dé tu monitor (lo dice la aplicación <em>Calibración HDR de Windows</em>): más alto que eso, las luces se
+    recortan.</li>
+</ul>
+<p>
+  El HDR usa <strong>el tonemapper que eligió la escena</strong> (PBR Neutral, ACES, AgX, AgX Punchy o ninguno, en el
+  <a href="componentes-basicos.html#PostProcessing">PostProcessing</a>) con su hombro llevado hasta el máximo de la
+  pantalla, y lo hace <strong>por canal</strong>: una luz roja muy fuerte sube el rojo sin tocar el verde ni el azul.
+  Los medios tonos y las sombras salen igual que en SDR. La gradación se conserva: la saturación y la viveza se aplican
+  igual en las luces (un look en blanco y negro sigue en blanco y negro), y la LUT y la viñeta van encima, como en SDR.
+  Con el filtro de daltonismo las luces suben lo mismo en los tres canales.
+</p>
+<p>
+  Lo que se dibuja <strong>después</strong> de la escena no se aclara: la <a href="componentes-ui.html">UI en el
+  mundo</a>, los planos de <a href="video.html">vídeo</a>, los contornos y los gizmos se quedan al brillo de papel
+  aunque estén delante del sol.
+</p>
+<div class="note">
+  <strong>Dónde no hay HDR:</strong> las vistas <em>Escena</em> y <em>Juego</em> del editor se ven al brillo de papel
+  (sin luces por encima: son imágenes dentro de la interfaz); el juego exportado sí tiene el HDR completo. Las capturas
+  de pantalla, las <a href="render-textures.html">Render Textures</a> y la <a href="realidad-virtual.html">realidad
+  virtual</a> siguen en SDR. En Android y en el modo compatible (Vulkan 1.0) no hay salida HDR.<br>
+  <strong>Coste:</strong> con HDR, una copia de la imagen y un pase más de media composición por frame (a 4K, unos
+  100 MB de memoria de vídeo). Con SDR no cuesta nada.
+</div>
+
+<h3 id="baja-latencia">Baja latencia: Reflex, Anti-Lag 2 y present_wait</h3>
+<p>
+  Normalmente la CPU prepara uno o dos frames por delante de la GPU: va más fluido, pero lo que haces con el ratón tarda
+  más en verse. Con <code>low_latency</code> en <code>"on"</code> la CPU espera a la GPU <strong>antes de leer la
+  entrada</strong>, así que cada frame lleva la entrada más reciente. <code>"boost"</code> además sube el reloj de la GPU
+  (con Reflex) o no deja ningún frame en cola (con present_wait): menos latencia, a veces algún FPS menos.
+</p>
+<table>
+  <thead><tr><th>Método</th><th>Dónde</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td>NVIDIA Reflex</td><td>GeForce con <code>VK_NV_low_latency2</code></td><td>El driver duerme a la CPU lo justo y mide cada parte del frame. Las subidas de modelos y texturas (cola de transferencia) se marcan fuera de banda para que no cuenten como frame.</td></tr>
+    <tr><td>AMD Anti-Lag 2</td><td>Radeon con <code>VK_AMD_anti_lag</code> (driver 24.x o más nuevo)</td><td>El driver espera antes de la entrada.</td></tr>
+    <tr><td>present_wait</td><td>Cualquier GPU con <code>VK_KHR_present_wait</code></td><td>El motor espera a que la pantalla muestre lo ya enviado: con <code>"on"</code> deja un frame en cola (la GPU no se queda sin trabajo); con <code>"boost"</code>, ninguno.</td></tr>
+  </tbody>
+</table>
+<p>
+  Se usa el primero que haya; sin ninguno no cambia nada. <code>low_latency_active</code> dice cuál se está usando y
+  <code>latency_ms</code> la latencia media de la entrada a la pantalla (estimada, con <code>~</code> en el log, si no
+  hay ni Reflex ni present_wait).
+</p>
+<ul>
+  <li><strong>Latencia del PC</strong> (<code>pc_latency_ms</code>, solo con Reflex): de leer la entrada a que el frame
+    termina en la GPU y se presenta, como la <em>PC Latency</em> de la superposición de NVIDIA. En el log de rendimiento del juego
+    sale al final de la línea <code>[Rendimiento]</code> con sus partes (simulación, envío, presentación, driver, cola
+    del sistema, GPU).</li>
+  <li><strong>Tope de FPS</strong> (<code>fps_limit</code>): con Reflex o Anti-Lag 2 lo aplica el driver en su espera,
+    antes de leer la entrada (menos latencia que esperar al final del frame). Con los demás métodos, como siempre.</li>
+  <li><strong>Indicador de latencia</strong> (<code>latency_flash</code>, apagado por defecto): con Reflex, cada clic
+    izquierdo dibuja un destello que mide el <em>Reflex Latency Analyzer</em> de los monitores que lo traen. Solo en el
+    juego, no en el editor.</li>
+</ul>
+
+<h3 id="lut">LUT de color (.cube)</h3>
+<p>
+  En el <a href="componentes-basicos.html#PostProcessing">PostProcessing</a>, <em>Gradación de color</em> &gt;
+  <strong>LUT (.cube)</strong> aplica una tabla de color 3D exportada de DaVinci Resolve, Photoshop, Premiere o
+  cualquier programa que guarde <code>.cube</code>, sobre la imagen ya con el tono (en sRGB, como la hacen esos
+  programas). El botón de buscar del Inspector lista los <code>.cube</code> del proyecto y también se puede soltar el
+  archivo encima. <strong>Intensidad de la LUT</strong> mezcla de 0 (sin efecto) a 1 (la LUT entera).
+</p>
+<ul>
+  <li>Un <a href="componentes-basicos.html#PostProcessing">volumen local</a> con otra LUT funde al entrar: la de fuera
+    baja a 0 y la de dentro sube desde 0 (no hay salto de color).</li>
+  <li>El motor guarda unas pocas LUT ya cargadas: entrar y salir de volúmenes con LUT distintas no vuelve a leer el
+    disco ni da tirones.</li>
+  <li>Si editas el <code>.cube</code> y lo vuelves a exportar, se recarga solo en un segundo. Si el archivo nuevo no
+    se puede leer (a medio guardar), se queda la LUT anterior hasta que vuelva a cambiar.</li>
+  <li>Los <code>.cube</code> de la carpeta <em>Assets</em> van en el juego exportado como cualquier otro archivo.</li>
+</ul>
+
+<h3 id="opciones">Opciones y CVars</h3>
+<table>
+  <thead><tr><th>Clave</th><th>Valores</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>hdr_output</code></td><td><code>"off"</code>, <code>"auto"</code>, <code>"hdr10"</code>, <code>"scrgb"</code></td><td>Salida HDR (por defecto <code>"off"</code>, SDR). <code>"auto"</code> = HDR10 si la pantalla lo ofrece; si no, scRGB; si no, SDR.</td></tr>
+    <tr><td><code>hdr_paper_white</code></td><td>80 .. 500</td><td>Brillo del blanco de papel en nits (por defecto 200): la UI y los medios tonos.</td></tr>
+    <tr><td><code>hdr_max_nits</code></td><td>80 .. 10000</td><td>Brillo máximo de la pantalla en nits (por defecto 1000).</td></tr>
+    <tr><td><code>low_latency</code></td><td><code>"off"</code>, <code>"on"</code>, <code>"boost"</code></td><td>Baja latencia (por defecto <code>"off"</code>).</td></tr>
+    <tr><td><code>latency_flash</code></td><td>true / false</td><td>Indicador de latencia de Reflex con el clic izquierdo (por defecto <code>false</code>).</td></tr>
+    <tr><td><code>fps_limit</code></td><td>0, 15 .. 360</td><td>Tope de FPS del juego exportado (0 = sin tope). Con Reflex o Anti-Lag 2 lo aplica el driver.</td></tr>
+  </tbody>
+</table>
+<p>De solo lectura: <code>hdr_active</code> (<code>"SDR"</code>, <code>"HDR10 (PQ, BT.2020)"</code> o <code>"scRGB (lineal)"</code>),
+  <code>low_latency_active</code> (<code>"Reflex"</code>, <code>"Anti-Lag 2"</code>, <code>"present_wait"</code> o <code>"ninguno"</code>),
+  <code>latency_ms</code> y <code>pc_latency_ms</code> (0 sin Reflex). Las que se pueden cambiar se guardan con
+  <code>Graphics::save()</code>.</p>
+<table>
+  <thead><tr><th>CVar</th><th>Valores</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>render.output.Hdr</code></td><td>-1 .. 3</td><td>-1 = el ajuste <code>hdr_output</code>; 0 SDR, 1 automática, 2 HDR10, 3 scRGB.</td></tr>
+    <tr><td><code>render.output.LowLatency</code></td><td>-1 .. 2</td><td>-1 = el ajuste <code>low_latency</code>; 0 apagada, 1 activada, 2 activada + boost.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="ejemplo">Ejemplo: opciones de imagen en el menú</h3>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class OpcionesImagen : public Script {
+public:
+    void awake() override {
+        // Casillas y deslizadores de la UI (on_change "OnHdr"...).
+        on("OnHdr", [](const Value&amp; activo) { Graphics::set("hdr_output", activo.asBool() ? "auto" : "off"); });
+        on("OnBrilloMaximo", [](const Value&amp; nits) { Graphics::set("hdr_max_nits", nits); });
+        on("OnBrilloPapel", [](const Value&amp; nits) { Graphics::set("hdr_paper_white", nits); });
+        on("OnBajaLatencia", [](const Value&amp; modo) { Graphics::set("low_latency", modo); });  // "off", "on", "boost"
+        on("OnGuardar", [](const Value&amp;) { Graphics::save(); });
+    }
+
+    void start() override {
+        // Si la pantalla no tiene HDR, la opción no sirve: avisar en el menú.
+        if (Graphics::get("hdr_output").asString() != "off" &amp;&amp; Graphics::get("hdr_active").asString() == "SDR")
+            Debug::log("Esta pantalla no tiene HDR (o Windows lo tiene apagado)");
+    }
+};
+
+CRAMION_SCRIPT(OpcionesImagen)</code></pre>
