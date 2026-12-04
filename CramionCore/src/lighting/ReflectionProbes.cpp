@@ -21,17 +21,24 @@ constexpr std::uint32_t kMaxCubesInFile = 4096;
 constexpr std::uint32_t kMaxCubeSize = 1024;
 // v2: como van los halfs de cada cubo.
 constexpr std::uint32_t kCodecRaw = 0;
-constexpr std::uint32_t kCodecZstdPlanes = 1;
+// Cada half menos el del mismo canal del texel anterior (16 bits, con vuelta),
+// en dos planos (todos los bytes bajos y luego todos los altos) y zstd. En lo
+// suave (los mips prefiltrados, paredes lisas, el alfa a 0) las diferencias
+// son casi cero y los planos se comprimen mucho mejor que los halfs tal cual.
+constexpr std::uint32_t kCodecZstdDeltaPlanes = 1;
+constexpr std::size_t kTexelHalfs = 4;  // RGBA16F
 constexpr int kZstdLevel = 9;
 
-// Los halfs en dos planos (bytes bajos, luego altos) y comprimidos con zstd.
-// false si zstd falla (se guarda sin comprimir).
+// Los halfs con su diferencia y en planos, comprimidos con zstd. false si
+// zstd falla (se guarda sin comprimir).
 bool packHalfs(const std::vector<std::uint16_t>& texels, std::vector<char>& out) {
     const std::size_t n = texels.size();
     std::vector<unsigned char> planes(n * 2);
     for (std::size_t i = 0; i < n; ++i) {
-        planes[i] = static_cast<unsigned char>(texels[i] & 0xFFu);
-        planes[n + i] = static_cast<unsigned char>(texels[i] >> 8);
+        const std::uint16_t previous = i >= kTexelHalfs ? texels[i - kTexelHalfs] : std::uint16_t{0};
+        const auto delta = static_cast<std::uint16_t>(texels[i] - previous);
+        planes[i] = static_cast<unsigned char>(delta & 0xFFu);
+        planes[n + i] = static_cast<unsigned char>(delta >> 8);
     }
     out.resize(ZSTD_compressBound(planes.size()));
     const std::size_t size = ZSTD_compress(out.data(), out.size(), planes.data(), planes.size(), kZstdLevel);
@@ -49,7 +56,9 @@ bool unpackHalfs(const std::vector<char>& packed, std::vector<std::uint16_t>& te
     const std::size_t got = ZSTD_decompress(planes.data(), planes.size(), packed.data(), packed.size());
     if (ZSTD_isError(got) || got != planes.size()) return false;
     for (std::size_t i = 0; i < n; ++i) {
-        texels[i] = static_cast<std::uint16_t>(planes[i] | (static_cast<std::uint16_t>(planes[n + i]) << 8));
+        const auto delta = static_cast<std::uint16_t>(planes[i] | (static_cast<std::uint16_t>(planes[n + i]) << 8));
+        const std::uint16_t previous = i >= kTexelHalfs ? texels[i - kTexelHalfs] : std::uint16_t{0};
+        texels[i] = static_cast<std::uint16_t>(delta + previous);
     }
     return true;
 }
@@ -164,10 +173,14 @@ bool saveReflectionProbes(const std::filesystem::path& file, const std::vector<g
             put(out, static_cast<std::uint64_t>(cube->texels.size()));
             put(out, fnv1a(cube->texels.data(), cube->texels.size()));
             // v2: como se guardan los halfs y cuantos bytes ocupan.
+            // (Si comprimido no ocupa menos, tal cual.)
             std::uint32_t codec = kCodecRaw;
-            if (compress && packHalfs(cube->texels, packed)) codec = kCodecZstdPlanes;
+            if (compress && packHalfs(cube->texels, packed) &&
+                packed.size() < cube->texels.size() * sizeof(std::uint16_t)) {
+                codec = kCodecZstdDeltaPlanes;
+            }
             put(out, codec);
-            if (codec == kCodecZstdPlanes) {
+            if (codec == kCodecZstdDeltaPlanes) {
                 put(out, static_cast<std::uint64_t>(packed.size()));
                 out.write(packed.data(), static_cast<std::streamsize>(packed.size()));
             } else {
@@ -236,11 +249,12 @@ bool loadReflectionProbes(const std::filesystem::path& file, std::vector<gfx::Ba
         std::uint32_t codec = kCodecRaw;
         std::uint64_t stored = texel_count * sizeof(std::uint16_t);
         if (version >= 2 && (!get(in, codec) || !get(in, stored))) return damaged();
-        if (codec != kCodecRaw && codec != kCodecZstdPlanes) return damaged();
+        if (codec != kCodecRaw && codec != kCodecZstdDeltaPlanes) return damaged();
         if (codec == kCodecRaw && stored != texel_count * sizeof(std::uint16_t)) return damaged();
-        // Que quepa en lo que queda del archivo antes de reservar.
+        // Que quepa en lo que queda del archivo antes de reservar (sin sumar:
+        // un tamano absurdo daria la vuelta).
         const auto position = static_cast<std::uint64_t>(in.tellg());
-        if (position + stored > file_size) return damaged();
+        if (stored > file_size || position > file_size - stored) return damaged();
         cube.texels.resize(static_cast<std::size_t>(texel_count));
         if (codec == kCodecRaw) {
             in.read(reinterpret_cast<char*>(cube.texels.data()), static_cast<std::streamsize>(stored));

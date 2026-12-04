@@ -5,13 +5,16 @@
 // las 2 que mas pesan, empaquetado std140, el archivo .crrefl (ida y vuelta,
 // danados, version futura; v2 comprimido y v1 ya guardados), el componente
 // (registro y escena guardada y vuelta a leer), la unica sonda del modo
-// compatible y GpuLights tal como lo declaran el vidrio y el agua. Devuelve 0
-// si todo va.
+// compatible, GpuLights tal como lo declaran el vidrio y el agua, y la API de
+// los scripts (Graphics.reflectionProbes / bakeReflectionProbes con un host de
+// prueba). Devuelve 0 si todo va.
 
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/lighting/ProbeBaker.h"
 #include "CramionCore/lighting/ReflectionProbes.h"
+#include "CramionCore/scripting/NativeApi.h"
+#include "CramionCore/scripting/Scripting.h"
 
 #include <CramionFX/vk/GpuTypes.h>
 #include <CramionFX/vk/ReflectionProbeSet.h>
@@ -22,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -393,26 +397,51 @@ void single() {
     check(gfx::pickSinglePlacedProbe(apart, Vec3{-48, 0, 0}) == 0, "y al acercarse a la otra, la otra");
 }
 
-// Un cubo parecido a uno horneado de verdad: degradados suaves en half (lo
-// que comprime el .crrefl v2) y el alfa a 0.
+// float -> half (normales, sin redondeo fino: basta para las pruebas).
+std::uint16_t toHalf(float v) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    const std::uint32_t sign = (bits >> 16) & 0x8000u;
+    const int exponent = static_cast<int>((bits >> 23) & 0xFFu) - 127 + 15;
+    if (exponent <= 0) return static_cast<std::uint16_t>(sign);
+    return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exponent) << 10) | ((bits >> 13) & 0x3FFu));
+}
+
+// Un cubo de degradados suaves en half (lo que mejor comprime el .crrefl v2)
+// con el alfa a 0, como los horneados.
 gfx::BakedReflectionCube smoothCube(std::uint64_t id, std::uint32_t size, std::uint32_t mips) {
     gfx::BakedReflectionCube c = cube(id, size, mips, 0);
-    const auto half = [](float v) {
-        // float -> half (normales, sin redondeo fino: basta para la prueba).
-        std::uint32_t bits = 0;
-        std::memcpy(&bits, &v, sizeof(bits));
-        const std::uint32_t sign = (bits >> 16) & 0x8000u;
-        const int exponent = static_cast<int>((bits >> 23) & 0xFFu) - 127 + 15;
-        if (exponent <= 0) return static_cast<std::uint16_t>(sign);
-        return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exponent) << 10) |
-                                          ((bits >> 13) & 0x3FFu));
-    };
     for (std::size_t i = 0; i < c.texels.size(); i += 4) {
         const float t = static_cast<float>(i / 4) / static_cast<float>(c.texels.size() / 4);
-        c.texels[i + 0] = half(0.2f + t * 1.5f);
-        c.texels[i + 1] = half(0.3f + t * 0.7f);
-        c.texels[i + 2] = half(0.5f + t * 0.2f);
+        c.texels[i + 0] = toHalf(0.2f + t * 1.5f);
+        c.texels[i + 1] = toHalf(0.3f + t * 0.7f);
+        c.texels[i + 2] = toHalf(0.5f + t * 0.2f);
         c.texels[i + 3] = 0;
+    }
+    return c;
+}
+
+// Mas parecido a un horneado con texturas: el mip 0 con ruido de +-8 % por
+// canal (ladrillos, hojas) y los demas cada vez mas suaves (el prefiltrado por
+// rugosidad los emborrona); el alfa a 0.
+gfx::BakedReflectionCube noisyCube(std::uint64_t id, std::uint32_t size, std::uint32_t mips) {
+    gfx::BakedReflectionCube c = cube(id, size, mips, 0);
+    std::uint32_t state = 12345u;
+    const auto noise = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<float>(state >> 8) / static_cast<float>(1u << 24) * 2.0f - 1.0f;
+    };
+    for (std::uint32_t mip = 0; mip < mips; ++mip) {
+        const std::size_t begin = gfx::bakedCubeMipOffset(size, mip);
+        const std::size_t end = gfx::bakedCubeMipOffset(size, mip + 1);
+        const float amount = 0.08f / static_cast<float>(1u << (2 * mip));
+        for (std::size_t i = begin; i < end; i += 4) {
+            const float t = static_cast<float>(i - begin) / static_cast<float>(end - begin);
+            c.texels[i + 0] = toHalf((0.4f + t * 1.2f) * (1.0f + amount * noise()));
+            c.texels[i + 1] = toHalf((0.35f + t * 0.6f) * (1.0f + amount * noise()));
+            c.texels[i + 2] = toHalf((0.3f + t * 0.3f) * (1.0f + amount * noise()));
+            c.texels[i + 3] = 0;
+        }
     }
     return c;
 }
@@ -449,6 +478,46 @@ void compressedFile() {
     std::vector<gfx::BakedReflectionCube> back;
     check(lighting::loadReflectionProbes(packed, back, &error) && same(back), "comprimido: ida y vuelta exacta");
     check(lighting::loadReflectionProbes(raw, back, &error) && same(back), "sin comprimir: ida y vuelta exacta");
+    // Con ruido (texturas): comprime menos, pero sigue siendo menos y exacto.
+    {
+        const std::vector<gfx::BakedReflectionCube> rough = {noisyCube(3, 128, 6)};
+        const std::filesystem::path noisy = root / "Ruido.crrefl";
+        const std::filesystem::path noisy_raw = root / "RuidoCrudo.crrefl";
+        check(lighting::saveReflectionProbes(noisy, rough, &error) &&
+                  lighting::saveReflectionProbes(noisy_raw, rough, &error, /*compress=*/false),
+              "guardar un cubo con ruido");
+        const auto noisy_size = std::filesystem::file_size(noisy, ec);
+        const auto noisy_raw_size = std::filesystem::file_size(noisy_raw, ec);
+        std::printf("  1 cubo de 128 px con ruido: %llu bytes sin comprimir, %llu comprimidos (%.1f %%)\n",
+                    static_cast<unsigned long long>(noisy_raw_size), static_cast<unsigned long long>(noisy_size),
+                    noisy_raw_size > 0 ? 100.0 * static_cast<double>(noisy_size) / static_cast<double>(noisy_raw_size)
+                                       : 0.0);
+        check(noisy_size > 0 && noisy_size < noisy_raw_size, "con ruido: tambien ocupa menos");
+        std::vector<gfx::BakedReflectionCube> rough_back;
+        check(lighting::loadReflectionProbes(noisy, rough_back, &error) && rough_back.size() == 1 &&
+                  rough_back[0].texels == rough[0].texels,
+              "con ruido: ida y vuelta exacta");
+    }
+    // Ruido puro (nada que comprimir): se guarda tal cual (codec 0), no mas grande.
+    {
+        std::vector<gfx::BakedReflectionCube> random = {cube(5, 8, 2, 0)};
+        std::uint32_t state = 777u;
+        for (std::uint16_t& h : random[0].texels) {
+            state = state * 1664525u + 1013904223u;
+            h = static_cast<std::uint16_t>(state >> 16);
+        }
+        const std::filesystem::path path = root / "Aleatorio.crrefl";
+        check(lighting::saveReflectionProbes(path, random, &error), "guardar ruido puro");
+        std::ifstream in(path, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        std::uint32_t stored_codec = 99;
+        if (bytes.size() >= 72) std::memcpy(&stored_codec, bytes.data() + 68, sizeof(stored_codec));
+        std::vector<gfx::BakedReflectionCube> random_back;
+        check(stored_codec == 0 && lighting::loadReflectionProbes(path, random_back, &error) &&
+                  random_back.size() == 1 && random_back[0].texels == random[0].texels,
+              "ruido puro: sin comprimir (codec 0) y exacto");
+    }
 
     const auto read = [&](const std::filesystem::path& p) {
         std::ifstream in(p, std::ios::binary);
@@ -477,6 +546,12 @@ void compressedFile() {
     std::memcpy(huge.data() + stored_at, &absurd, sizeof(absurd));
     write(packed, huge);
     check(!lighting::loadReflectionProbes(packed, back, &error) && back.empty(), "bytes guardados absurdos: se rechaza");
+    // Uno que sumado a la posicion daria la vuelta (2^64 - 8): tambien.
+    const std::uint64_t wraps = ~0ull - 8;
+    std::memcpy(huge.data() + stored_at, &wraps, sizeof(wraps));
+    write(packed, huge);
+    check(!lighting::loadReflectionProbes(packed, back, &error) && back.empty(),
+          "bytes guardados que dan la vuelta: se rechaza");
     std::string codec = packed_bytes;
     codec[stored_at - 4] = 7;
     write(packed, codec);
@@ -538,6 +613,92 @@ void glassLayout() {
     check(sizeof(gfx::GpuLights) <= 16384, "GpuLights cabe en el minimo de un UBO (16 KB, tambien en el movil)");
 }
 
+// Un host de Graphics de prueba (sin GPU): cuenta los horneados y dice donde
+// se horneo una sonda.
+class ProbeHost final : public scripting::GraphicsHost {
+public:
+    int bakes = 0;
+    std::vector<Uuid> only;
+    Uuid baked_id;
+    Vec3 baked_at{};
+    std::vector<scripting::GraphicsOption> options() const override { return {}; }
+    bool set(const std::string&, const scripting::GraphicsValue&, std::string& error) override {
+        error = "no existe";
+        return false;
+    }
+    std::vector<std::string> qualityLevels() const override { return {}; }
+    bool setQuality(const std::string&, std::string&) override { return false; }
+    std::string quality() const override { return "Personalizada"; }
+    std::vector<std::pair<int, int>> resolutions() const override { return {}; }
+    bool save(std::string&) override { return true; }
+    int bakeReflectionProbes(ecs::World&, const std::vector<Uuid>& probes, std::string&) override {
+        ++bakes;
+        only = probes;
+        return probes.empty() ? 2 : static_cast<int>(probes.size());
+    }
+    bool reflectionProbeBakedAt(const Uuid& id, Vec3& position) const override {
+        if (id != baked_id) return false;
+        position = baked_at;
+        return true;
+    }
+};
+
+// Graphics.reflectionProbes y Graphics.bakeReflectionProbes (GraphicsApi.cpp).
+void scriptApi() {
+    std::printf("API de scripts: Graphics.reflectionProbes y Graphics.bakeReflectionProbes\n");
+    using scripting::api::Value;
+    lighting::registerLightingComponents();
+    ecs::World world;
+    ecs::Entity room = world.create("Habitacion");
+    room.setWorldPosition(Vec3{1.0f, 2.0f, 3.0f});
+    room.add<lighting::ReflectionProbeBox>().priority = 2;
+    ecs::Entity hall = world.create("Pasillo");
+    hall.add<lighting::ReflectionProbeBox>();
+    ecs::Entity lamp = world.create("Lampara");  // sin sonda
+
+    scripting::ScriptSystem scripts;
+    scripts.start(world);
+    scripting::api::NativeApi& api = scripts.nativeApi();
+    const auto entry = [](const Value& list, const ecs::Entity& e) -> const Value& {
+        for (const Value& p : list.items()) {
+            if (p["entity"].asEntity() == e.handle()) return p;
+        }
+        return Value::nil();
+    };
+
+    // Sin host (un programa sin renderizador): el estado, sin hornear; hornear, -1.
+    Value list = api.call("Graphics.reflectionProbes");
+    check(list.isArray() && list.size() == 2, "sin host: las dos sondas de la escena");
+    check(entry(list, room).isObject() && !entry(list, room)["baked"].truthy() &&
+              entry(list, room)["priority"].asNumber() == 2.0 && entry(list, room)["active"].truthy(),
+          "sin host: sin hornear, con su prioridad");
+    check(api.call("Graphics.bakeReflectionProbes").asNumber() == -1.0, "sin host: hornear da -1");
+
+    ProbeHost host;
+    host.baked_id = room.uuid();
+    host.baked_at = Vec3{1.0f, 2.0f, 3.5f};  // se horneo a 0,5 m de donde esta
+    scripts.setGraphics(&host);
+    list = api.call("Graphics.reflectionProbes");
+    const Value& r = entry(list, room);
+    check(r["baked"].truthy() && r["stale"].truthy() && near(static_cast<float>(r["moved"].asNumber()), 0.5f, 1e-3f),
+          "horneada en otro sitio: stale y cuanto se movio");
+    const Value& h = entry(list, hall);
+    check(h.isObject() && !h["baked"].truthy() && !h["stale"].truthy() && h["moved"].asNumber() == 0.0,
+          "la otra, sin hornear");
+    check(api.call("Graphics.bakeReflectionProbes").asNumber() == 2.0 && host.bakes == 1 && host.only.empty(),
+          "sin entidad: todas");
+    check(api.call("Graphics.bakeReflectionProbes", {Value::entity(room.handle())}).asNumber() == 1.0 &&
+              host.bakes == 2 && host.only.size() == 1 && host.only[0] == room.uuid(),
+          "con una entidad: solo esa");
+    check(api.call("Graphics.bakeReflectionProbes", {Value::entity(lamp.handle())}).asNumber() == -1.0 &&
+              host.bakes == 2,
+          "una entidad sin Reflection Probe: -1 y no hornea");
+    check(api.call("Graphics.bakeReflectionProbes", {Value("Habitacion")}).asNumber() == -1.0 && host.bakes == 2,
+          "un nombre en vez de la entidad: -1 (no hornea todas)");
+    scripts.setGraphics(nullptr);
+    scripts.stop();
+}
+
 }  // namespace
 
 int main() {
@@ -552,6 +713,7 @@ int main() {
     single();
     compressedFile();
     glassLayout();
+    scriptApi();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

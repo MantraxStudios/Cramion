@@ -24,12 +24,15 @@
 // u64 low (UUID del objeto), f32 x3 (posicion del horneado), u32 lado,
 // u32 mips, u64 halfs, u64 FNV-1a de los halfs, y los halfs (RGBA16F, mips
 // seguidos y en cada uno las 6 caras, como BakedReflectionCube).
-// .crrefl v2 (desde 2.8): igual, pero tras el FNV van u32 codec y u64 bytes
-// guardados: codec 0 = los halfs tal cual (como v1), 1 = zstd de los halfs
-// separados en dos planos (primero todos los bytes bajos y luego todos los
-// altos: los altos, signo y exponente, se repiten mucho). ~1 MB por sonda en
-// v1; en v2 una fraccion (ReflectionProbeTests lo mide). Se siguen leyendo los
-// v1 ya guardados; se escribe siempre v2.
+// .crrefl v2: igual, pero tras el FNV van u32 codec y u64 bytes
+// guardados: codec 0 = los halfs tal cual (como v1), 1 = zstd de la
+// diferencia de cada half con el del mismo canal del texel anterior (16 bits,
+// con vuelta), separada en dos planos (primero todos los bytes bajos y luego
+// todos los altos); un cubo que asi no ocupa menos va con el codec 0. ~1 MB
+// por sonda en v1; en v2 una fraccion (ReflectionProbeTests lo mide). Se
+// siguen leyendo los v1 ya guardados; se escribe siempre v2. (No BC6H: el
+// cubo se sube una vez al abrir la escena y en el movil no hay BC; lo que se
+// gana es disco y paquete.)
 //
 // En el juego (scripts: Graphics.bakeReflectionProbes) se puede hornear en
 // memoria, sin archivo (bakeReflectionProbes con save = false), p. ej. al

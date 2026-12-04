@@ -1569,7 +1569,13 @@ void mobileMain() {
         // Reflejo del entorno (una lectura) con la LUT de la BRDF.
         vec2 brdf = texture(brdf_lut, vec2(n_dot_v, roughness)).rg;
         vec3 reflected = reflect(-view_direction, normal);
-        color += textureLod(environment_map, reflected, roughness * kEnvironmentMaxLod).rgb * (f0 * brdf.x + brdf.y) * ao;
+        vec3 environment = textureLod(environment_map, reflected, roughness * kEnvironmentMaxLod).rgb;
+        // Sondas de reflexion colocadas (en el movil, la unica del frame):
+        // dentro de su caja, la habitacion en vez del cielo. Sin sondas
+        // (placed_info.x = 0) no lee nada mas.
+        vec4 placed = placedProbeReflection(world_position, reflected, roughness * kEnvironmentMaxLod);
+        environment = environment * (1.0 - placed.a) + placed.rgb;
+        color += environment * (f0 * brdf.x + brdf.y) * ao;
 
         // Sol: Lambert + Blinn-Phong normalizado.
         vec3 sun_radiance = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w;

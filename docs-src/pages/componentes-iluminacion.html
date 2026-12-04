@@ -1,4 +1,4 @@
-<p>Volumenes de sondas de luz rebotada (ver Iluminacion horneada en el editor). Referencia completa generada desde el motor.</p>
+<p>Volumenes de sondas de luz rebotada (ver Iluminacion horneada en el editor) y sondas de reflexion colocadas (ver Sondas de reflexion). Referencia completa generada desde el motor.</p>
 <h3 id="LightProbeVolume">Light Probe Volume <code>LightProbeVolume</code></h3>
 <table>
   <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
@@ -6,5 +6,17 @@
     <tr><td>Tamaño<br><code>size</code></td><td>Vec3 (escala)</td><td>(20; 8; 20)</td><td></td><td>Caja de sondas, centrada en el objeto (m)</td></tr>
     <tr><td>Separación<br><code>spacing</code></td><td>numero</td><td>2</td><td>0,25 a 50</td><td>Metros entre sondas (menos = mas detalle y mas tiempo de horneado)</td></tr>
     <tr><td>Intensidad<br><code>intensity</code></td><td>numero</td><td>1</td><td>0 a 10</td><td>Multiplica la luz rebotada horneada</td></tr>
+  </tbody>
+</table>
+<h3 id="ReflectionProbeBox">Reflection Probe <code>ReflectionProbeBox</code></h3>
+<p>Sonda de reflexion colocada: un cubo horneado desde el objeto con una caja de influencia. Dentro de la caja, los reflejos que el SSR no encuentra salen de su cubo (con proyeccion de caja en interiores). Se hornea desde el Inspector y se guarda en <code>&lt;escena&gt;.crrefl</code>. Ver <a href="sondas-reflexion.html">Sondas de reflexion</a>.</p>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Tamaño<br><code>size</code></td><td>Vec3 (escala)</td><td>(10; 5; 10)</td><td></td><td>Caja de influencia y de proyeccion, centrada en el objeto (m, sin giro)</td></tr>
+    <tr><td>Fundido<br><code>blend_distance</code></td><td>numero</td><td>1</td><td>0 a 20</td><td>Metros hacia dentro desde el borde de la caja en que la sonda entra poco a poco</td></tr>
+    <tr><td>Prioridad<br><code>priority</code></td><td>entero</td><td>0</td><td>-100 a 100</td><td>Donde se solapan, manda la de mas prioridad (a igual prioridad, la caja mas pequena)</td></tr>
+    <tr><td>Intensidad<br><code>intensity</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Multiplica el reflejo de la sonda</td></tr>
+    <tr><td>Proyeccion de caja<br><code>box_projection</code></td><td>si/no</td><td>si</td><td></td><td>Corrige el reflejo con las paredes de la caja (interiores); apagado, como un cielo lejano</td></tr>
   </tbody>
 </table>

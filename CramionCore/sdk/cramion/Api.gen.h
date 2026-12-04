@@ -920,6 +920,13 @@ inline Value quit(Mas&&... mas) {
 }  // namespace Game
 
 namespace Graphics {
+/// Graphics.bakeReflectionProbes(entidad)
+/// hornea en memoria las Reflection Probe (la entidad es opcional: sin ella, todas); espera a la GPU
+/// Devuelve: numero de horneadas (-1 si no se pudo)
+template <typename T0 = Value>
+inline Value bakeReflectionProbes(const T0& entidad = {}) {
+    return detail::api("Graphics.bakeReflectionProbes", Values{Value(entidad)});
+}
 /// Graphics.get("texture_quality")
 /// valor de una opcion
 /// Devuelve: bool, numero o texto
@@ -970,6 +977,13 @@ inline Value postKeys(Mas&&... mas) {
 template <typename... Mas>
 inline Value qualityLevels(Mas&&... mas) {
     return detail::api("Graphics.qualityLevels", Values{Value(std::forward<Mas>(mas))...});
+}
+/// Graphics.reflectionProbes()
+/// las Reflection Probe de la escena: {entity, active, position, size, priority, intensity, baked, stale, moved}
+/// Devuelve: lista de objetos
+template <typename... Mas>
+inline Value reflectionProbes(Mas&&... mas) {
+    return detail::api("Graphics.reflectionProbes", Values{Value(std::forward<Mas>(mas))...});
 }
 /// Graphics.resolutions()
 /// resoluciones del monitor {width, height}

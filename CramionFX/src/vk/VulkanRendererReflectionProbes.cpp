@@ -233,6 +233,10 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
     // se cambia por los reflejos por rayos de la vista principal, que aqui no
     // valen. Se apaga solo durante el horneado (sin pasar por
     // setRayTracingEnabled: ni el presupuesto ni las historias se tocan).
+    // Con los rayos la oclusion del cielo desde arriba no se dibuja
+    // (skyMapWanted): la que quedara de antes es de otro sitio. Sin ella en el
+    // horneado; al apagar los rayos se vuelve a dibujar (planSkyMap).
+    if (rayTracingActive()) sky_map_drawn_ = false;
     struct RayTracingPause {
         bool& flag;
         bool saved;

@@ -372,6 +372,10 @@ const std::map<std::string, std::string>& intros() {
         {"UILayoutGroup", "Coloca a los hijos en columna, fila o rejilla, con separacion, margen y alineacion; "
                           "<em>Ajustar al contenido</em> hace crecer el rectangulo."},
         {"UIMask", "Recorta a los hijos a su rectangulo."},
+        {"ReflectionProbeBox", "Sonda de reflexion colocada: un cubo horneado desde el objeto con una caja de influencia. "
+                               "Dentro de la caja, los reflejos que el SSR no encuentra salen de su cubo (con proyeccion de "
+                               "caja en interiores). Se hornea desde el Inspector y se guarda en <code>&lt;escena&gt;.crrefl"
+                               "</code>. Ver <a href=\"sondas-reflexion.html\">Sondas de reflexion</a>."},
     };
     return kIntros;
 }
@@ -401,7 +405,8 @@ const std::vector<Page>& pages() {
         {"componentes-2d", "2D", {"2D"},
          "Sprites, animacion por fotogramas, luces 2D, tilemaps y fisica 2D (ver la pagina 2D del editor)."},
         {"componentes-iluminacion", "Iluminacion horneada", {"Iluminacion"},
-         "Volumenes de sondas de luz rebotada (ver Iluminacion horneada en el editor)."},
+         "Volumenes de sondas de luz rebotada (ver Iluminacion horneada en el editor) y sondas de reflexion colocadas "
+         "(ver Sondas de reflexion)."},
         {"componentes-vr", "Realidad virtual", {"Realidad virtual"},
          "XR Origin (el suelo de la habitacion, con la camara que sigue al casco) y los mandos (XR Controller)."},
         {"componentes-mundo", "Splines y mundos grandes", {"Splines", "Mundo"},

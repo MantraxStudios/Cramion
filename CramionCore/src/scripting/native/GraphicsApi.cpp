@@ -382,12 +382,16 @@ void registerGraphicsApi(Runtime& rt) {
                 return -1;
             }
             only.push_back(e.uuid());
+        } else if (!target.isNil()) {
+            // Un nombre u otra cosa: no se hornean todas por error.
+            rt.write(1, "Graphics.bakeReflectionProbes: espera una entidad (o nada, para todas)");
+            return -1;
         }
         std::string error;
         const int baked = rt.graphics->bakeReflectionProbes(world, only, error);
         if (!error.empty()) rt.write(1, "Graphics.bakeReflectionProbes: " + error);
         return baked;
-    }, {"[entity]", "hornea en memoria las Reflection Probe (sin entidad: todas); espera a la GPU",
+    }, {"entidad", "hornea en memoria las Reflection Probe (la entidad es opcional: sin ella, todas); espera a la GPU",
         "numero de horneadas (-1 si no se pudo)"});
     n.function("Graphics.reflectionProbes", [&rt](api::Call&) -> api::Value {
         api::Value::Array t;
