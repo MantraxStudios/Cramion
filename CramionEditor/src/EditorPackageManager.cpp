@@ -1,5 +1,5 @@
 // Package Manager (Ventana > Package Manager), como el de Unity: los paquetes
-// de assets de la Cramion Store (https://cramion.mantraxtools.store/store/).
+// de assets de la Cramion Store (https://cramion.faset.lat/store/).
 //
 // - "En el proyecto": lo instalado, con su version, y si hay una mas nueva.
 // - "Cramion Store": el catalogo (busqueda y categorias).
@@ -52,8 +52,8 @@ using nlohmann::json;
 
 namespace {
 
-constexpr const char* kDefaultRegistry = "https://cramion.mantraxtools.store/api";
-constexpr const char* kStoreWeb = "https://cramion.mantraxtools.store/store/";
+constexpr const char* kDefaultRegistry = "https://cramion.faset.lat/api";
+constexpr const char* kStoreWeb = "https://cramion.faset.lat/store/";
 
 struct RemoteVersion {
     std::string version, sha256, changelog, engine;

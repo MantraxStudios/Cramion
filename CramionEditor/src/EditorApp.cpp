@@ -1904,11 +1904,11 @@ void EditorApp::drawMenuBar() {
     // Ayuda: el manual y la comunidad en el navegador.
     if (ImGui::BeginMenu("Ayuda")) {
         const auto open = [](const char* url) { sys::openWithSystem(std::string(url)); };
-        if (ImGui::MenuItem("Documentación", "F1")) open("https://cramion.mantraxtools.store/manual/index.html");
-        if (ImGui::MenuItem("Scripting en C++")) open("https://cramion.mantraxtools.store/manual/primer-script.html");
-        if (ImGui::MenuItem("Shaders propios")) open("https://cramion.mantraxtools.store/manual/shaders.html");
+        if (ImGui::MenuItem("Documentación", "F1")) open("https://cramion.faset.lat/manual/index.html");
+        if (ImGui::MenuItem("Scripting en C++")) open("https://cramion.faset.lat/manual/primer-script.html");
+        if (ImGui::MenuItem("Shaders propios")) open("https://cramion.faset.lat/manual/shaders.html");
         ImGui::Separator();
-        if (ImGui::MenuItem("Web de Cramion")) open("https://cramion.mantraxtools.store");
+        if (ImGui::MenuItem("Web de Cramion")) open("https://cramion.faset.lat");
         if (ImGui::MenuItem("Discord")) open("https://discord.gg/zG7rSsUGEz");
         ImGui::Separator();
         if (ImGui::MenuItem(updateAvailable() ? "Actualizar Cramion..." : "Buscar actualizaciones...")) {
@@ -1921,7 +1921,7 @@ void EditorApp::drawMenuBar() {
         ImGui::EndMenu();
     }
     if (ImGui::IsKeyPressed(ImGuiKey_F1, false) && !ImGui::GetIO().WantTextInput) {
-        sys::openWithSystem(std::string("https://cramion.mantraxtools.store/manual/index.html"));
+        sys::openWithSystem(std::string("https://cramion.faset.lat/manual/index.html"));
     }
 
     // Hasta aqui (logo y menus) no se arrastra la ventana.

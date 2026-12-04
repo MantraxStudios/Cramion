@@ -156,7 +156,7 @@ Licencia
 --------
 Gratis para hacer juegos y venderlos, sin regalias. No se permite vender,
 revender ni resubir el motor o el editor (ver LICENSE y TRADEMARK.md).
-La unica descarga oficial es https://cramion.mantraxtools.store
+La unica descarga oficial es https://cramion.faset.lat
 El codigo fuente se entrega solo con licencia de codigo fuente:
 tupapienrakion1234@gmail.com
 Librerias de terceros: THIRD_PARTY_NOTICES.md y la carpeta licencias/.
