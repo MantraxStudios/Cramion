@@ -14,6 +14,11 @@
 //     textura, la capa es su color con una variacion procedural.
 //   - La superficie pasa por gbuffer_surface.glsl: lluvia, charcos, humedad y
 //     decals como cualquier suelo.
+//   - Agujeros (cuevas, tuneles): una mascara R8 por vertice que descartan
+//     terrain.frag y terrain_shadow.frag con la regla de la colision. Solo la
+//     tienen los terrenos con agujeros (los demas, sin imagen ni coste).
+//   - Capas triplanares y mezcla por altura: otra variante de la pipeline
+//     (constante de especializacion), solo para los terrenos que las usan.
 //
 // Las subidas (alturas, pesos) se graban en el command buffer del frame, con
 // un staging fijo por frame en vuelo y un tope de bytes por frame (las
@@ -56,6 +61,7 @@ struct TerrainPixels {
     std::shared_ptr<const std::vector<std::uint8_t>> splat0;   // splat_resolution^2 x 4
     std::shared_ptr<const std::vector<std::uint8_t>> splat1;
     std::uint64_t version = 0;
+    std::shared_ptr<const std::vector<std::uint8_t>> holes;  // resolution^2 (255 = agujero); nullptr = sin agujeros
 };
 // Un terreno preparado en otro hilo (imagenes subiendose). Opaco.
 struct PreparedTerrain;
@@ -70,6 +76,16 @@ struct TerrainLayerDesc {
     float metallic = 0.0f;
     float normal_strength = 1.0f;
     core::Vec3 tint{1.0f, 1.0f, 1.0f};  // multiplica el color (sRGB)
+    // Triplanar: las paredes sin estirar (biplanar en el modo compatible).
+    // `triplanar_sharpness`: lo rapido que se pasa de una proyeccion a otra.
+    bool triplanar = false;
+    float triplanar_sharpness = 4.0f;
+    // Altura para la mezcla por altura (TerrainDesc::height_blend): una
+    // textura en gris (su canal R) o el alfa del color (`height_from_alpha`).
+    std::filesystem::path height;
+    bool height_from_alpha = false;
+    float height_scale = 1.0f;   // contraste de la altura (alrededor de 0.5)
+    float height_offset = 0.0f;  // sube o baja la capa entera
 };
 
 // Hierba de un terreno: millones de briznas generadas cada frame en la GPU
@@ -109,6 +125,10 @@ struct TerrainDesc {
     float lod_distance = 2.0f;  // mas = mas detalle lejos
     std::vector<TerrainLayerDesc> layers;
     GrassDesc grass;
+    // Mezcla por altura entre capas: la mas alta asoma sobre las demas.
+    // `blend_contrast` 0..1: 0 = mezcla suave, 1 = borde duro.
+    bool height_blend = false;
+    float blend_contrast = 0.6f;
 };
 
 class TerrainPass {
@@ -159,6 +179,11 @@ public:
                        std::uint32_t h);
     void updateSplat(std::uint32_t id, const std::uint8_t* splat0, const std::uint8_t* splat1, std::uint32_t x,
                      std::uint32_t y, std::uint32_t w, std::uint32_t h);
+    // Agujeros: una region de la mascara completa (resolution^2 bytes, 255 =
+    // agujero). `holes` = nullptr: el terreno ya no tiene ninguno (vuelve a la
+    // pipeline de siempre). La imagen de la mascara se crea con el primero.
+    void updateHoles(std::uint32_t id, const std::uint8_t* holes, std::uint32_t x, std::uint32_t y, std::uint32_t w,
+                     std::uint32_t h);
     bool empty() const { return terrains_.empty(); }
 
     // Subidas pendientes al command buffer del frame. true si cambiaron
@@ -263,7 +288,7 @@ public:
 private:
     struct Upload {
         std::uint32_t id = 0;
-        int kind = 0;  // 0 alturas, 1 pesos
+        int kind = 0;  // 0 alturas, 1 pesos, 2 agujeros
         std::uint32_t x = 0, y = 0, w = 0, h = 0;
         std::vector<std::uint8_t> bytes;   // alturas: floats; pesos: splat0 y luego splat1
         std::uint32_t done_rows = 0;       // filas ya subidas (bandas, por el tope por frame)
@@ -285,6 +310,8 @@ private:
         std::array<std::filesystem::path, kMaxTerrainLayers> albedo_paths{};  // las que se leyeron
         std::array<std::filesystem::path, kMaxTerrainLayers> normal_paths{};
         std::array<core::Vec3, kMaxTerrainLayers> average{};  // media de cada textura (sRGB)
+        // Alturas que se leyeron (van en el alfa del color de su capa).
+        std::array<std::filesystem::path, kMaxTerrainLayers> height_paths{};
     };
     struct Grass {
         VulkanBuffer blades;               // 3 listas (cerca, media, lejos) de `capacity`
@@ -324,6 +351,15 @@ private:
         std::uint64_t height_revision = 0;
         std::uint64_t look_revision = 0;
         std::uint64_t look_signature = 0;
+        std::array<std::filesystem::path, kMaxTerrainLayers> height_paths{};  // las pedidas
+        // Agujeros: la mascara (R8) se crea con el primero. `holes_bound`: los
+        // sets la tienen (si no, el binding 6 apunta a las alturas y no se lee).
+        VulkanImage holes;
+        bool has_holes = false;
+        bool holes_bound = false;
+        bool holes_needs_clear = false;  // imagen nueva: a cero en el siguiente recordUploads
+        std::uint64_t holes_revision = 0;
+        bool features = false;  // triplanar o mezcla por altura (otra variante de la pipeline)
     };
 
     void createPipelines(const VulkanDevice& device, std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
@@ -344,7 +380,7 @@ private:
     // Desde cualquier hilo: lee, reescala y sube (submitAsync) las capas. Si
     // no estaban en la cache de BC7, lanza su compresion en `bc7_jobs`.
     static std::shared_ptr<LayerSet> buildLayerSet(const VulkanDevice& device, const LayerPaths& albedo_paths,
-                                                   const LayerPaths& normal_paths,
+                                                   const LayerPaths& normal_paths, const LayerPaths& height_paths,
                                                    std::vector<std::shared_ptr<GpuTicket>>& tickets,
                                                    const std::shared_ptr<LayerBc7Jobs>& bc7_jobs);
     // `owner` (el LayerSet de la textura) vive hasta que la GPU termina la copia.
@@ -360,6 +396,19 @@ private:
     void writeParams(Terrain& terrain, std::uint32_t frame);
     // Recalcula shadow_signature_ (final de prepare y prepareView).
     void updateShadowSignature();
+    // Pipelines del terreno: G-buffer (relleno o lineas) o sombra; `holes` y
+    // `features` son las variantes (terrain.frag, constantes 20 y 21; la
+    // sombra con agujeros lleva terrain_shadow.frag).
+    vk::raii::Pipeline createTerrainPipeline(bool shadow, bool wire, bool holes, bool features) const;
+    // Las variantes que pide `terrain`, la primera vez (si fallan, la de siempre).
+    void ensurePipelines(const Terrain& terrain);
+    vk::Pipeline gbufferPipelineFor(const Terrain& terrain) const;
+    // Sets nuevos (los de antes se retiran) con lo que tiene ahora el terreno.
+    // false si no hay descriptores ahora.
+    bool rebindSets(Terrain& terrain);
+    // Los agujeros se pueden leer: hay alguno, los sets tienen la mascara y
+    // ya se puso a cero (recordUploads).
+    static bool holesReady(const Terrain& t) { return t.has_holes && t.holes_bound && !t.holes_needs_clear; }
     void createGrassPipelines(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& frame_layout,
                               std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
                               vk::Format depth_format);
@@ -376,6 +425,14 @@ private:
     vk::raii::Pipeline gbuffer_wire_pipeline_{nullptr};  // vista Wireframe del editor
     bool wireframe_ = false;
     vk::raii::Pipeline shadow_pipeline_{nullptr};
+    // Variantes: [agujeros | rasgos << 1 | lineas << 2] (la 0 y la 4 son las
+    // de arriba) y la sombra con agujeros. Se crean al pedirlas un terreno.
+    std::vector<vk::raii::Pipeline> variants_;
+    vk::raii::Pipeline shadow_holes_pipeline_{nullptr};
+    std::uint32_t variants_tried_ = 0;  // bit por variante (0..7) y 8 = sombra con agujeros
+    std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats_{};
+    vk::Format depth_format_ = vk::Format::eUndefined;
+    vk::Format shadow_format_ = vk::Format::eUndefined;
     // Pools de los sets de los terrenos: crecen bajo demanda (muchas teselas
     // vivas mas las retiradas que esperan a la GPU). Van antes que terrains_ y
     // retired_ para destruirse despues de sus sets.

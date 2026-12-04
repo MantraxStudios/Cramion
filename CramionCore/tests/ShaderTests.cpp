@@ -1,7 +1,9 @@
 // Pruebas de los shaders de superficie del usuario (consola, sin GPU): leer
 // un .crshader (propiedades y errores), montarlo con las plantillas del motor,
 // compilarlo con shaderc y que los errores apunten a su linea. Tambien el
-// shader nuevo por defecto y el .crmat con shader. Devuelve 0 si todo va.
+// shader nuevo por defecto y el .crmat con shader. Y los del terreno (TERRENO
+// 3.0): sus variantes en el SPIR-V de los dos modos (normal y compatible).
+// Devuelve 0 si todo va.
 
 #include "CramionCore/asset/MaterialAsset.h"
 #include "CramionCore/asset/SurfaceShader.h"
@@ -9,9 +11,15 @@
 #include <CramionFX/vk/ShaderCompiler.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace cramion;
 
@@ -47,6 +55,84 @@ void vertex(inout Vertex v) {
     v.position += viento * sin(TIME + v.position.y) * 0.05 * noise(v.position);
 }
 )";
+
+// Lo que interesa de un SPIR-V: constantes de especializacion (SpecId),
+// set/binding y location de cada variable, y su clase (1 entrada, 3 salida).
+struct SpirvInfo {
+    bool valid = false;
+    std::set<std::uint32_t> spec_ids;
+    std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> bindings;  // id -> (set, binding)
+    std::map<std::uint32_t, std::uint32_t> locations;                          // id -> location
+    std::map<std::uint32_t, std::uint32_t> storage;                            // id -> storage class
+};
+
+SpirvInfo inspectSpirv(const std::filesystem::path& file) {
+    SpirvInfo info;
+    std::ifstream in(file, std::ios::binary);
+    std::vector<std::uint32_t> words;
+    std::uint32_t word = 0;
+    while (in.read(reinterpret_cast<char*>(&word), sizeof(word))) words.push_back(word);
+    if (words.size() < 5 || words[0] != 0x07230203u) return info;
+    info.valid = true;
+    std::map<std::uint32_t, std::uint32_t> sets;
+    std::map<std::uint32_t, std::uint32_t> binds;
+    for (std::size_t i = 5; i < words.size();) {
+        const std::uint32_t count = words[i] >> 16;
+        const std::uint32_t op = words[i] & 0xffffu;
+        if (count == 0 || i + count > words.size()) break;
+        if (op == 71 && count >= 4) {  // OpDecorate id decoracion valor
+            const std::uint32_t id = words[i + 1];
+            const std::uint32_t decoration = words[i + 2];
+            const std::uint32_t value = words[i + 3];
+            if (decoration == 1) info.spec_ids.insert(value);  // SpecId
+            if (decoration == 30) info.locations[id] = value;  // Location
+            if (decoration == 33) binds[id] = value;           // Binding
+            if (decoration == 34) sets[id] = value;            // DescriptorSet
+        }
+        if (op == 59 && count >= 4) info.storage[words[i + 2]] = words[i + 3];  // OpVariable tipo id clase
+        i += count;
+    }
+    for (const auto& [id, binding] : binds) info.bindings[id] = {sets.count(id) != 0 ? sets[id] : 0u, binding};
+    return info;
+}
+
+bool hasBinding(const SpirvInfo& s, std::uint32_t set, std::uint32_t binding) {
+    for (const auto& [id, b] : s.bindings) {
+        if (b.first == set && b.second == binding) return true;
+    }
+    return false;
+}
+
+bool hasOutput(const SpirvInfo& s, std::uint32_t location) {
+    for (const auto& [id, l] : s.locations) {
+        const auto it = s.storage.find(id);
+        if (l == location && it != s.storage.end() && it->second == 3u) return true;
+    }
+    return false;
+}
+
+// Los shaders del terreno que compila CMake (glslc), junto al ejecutable: la
+// mascara de agujeros (binding 6), las constantes de las variantes (20
+// agujeros, 21 triplanar y mezcla por altura), la sombra con agujeros y el
+// faldon (location 4), en los dos modos.
+void testTerrainShaders(const std::filesystem::path& shader_dir) {
+    std::printf("Terreno: agujeros, triplanar y mezcla por altura (SPIR-V)\n");
+    for (const char* mode : {"", "compat"}) {
+        const std::filesystem::path dir = *mode != '\0' ? shader_dir / mode : shader_dir;
+        const std::string tag = *mode != '\0' ? " (modo compatible)" : "";
+        const SpirvInfo frag = inspectSpirv(dir / "terrain.frag.spv");
+        check(frag.valid && frag.spec_ids.count(20) == 1 && frag.spec_ids.count(21) == 1,
+              ("terrain.frag: variantes 20 y 21" + tag).c_str(), (dir / "terrain.frag.spv").string());
+        check(frag.valid && hasBinding(frag, 1, 6), ("terrain.frag: mascara de agujeros (set 1, binding 6)" + tag).c_str());
+        const SpirvInfo shadow = inspectSpirv(dir / "terrain_shadow.frag.spv");
+        check(shadow.valid && hasBinding(shadow, 1, 6), ("terrain_shadow.frag con la mascara" + tag).c_str(),
+              (dir / "terrain_shadow.frag.spv").string());
+        const SpirvInfo vert = inspectSpirv(dir / "terrain.vert.spv");
+        check(vert.valid && hasOutput(vert, 4), ("terrain.vert: el faldon (location 4)" + tag).c_str());
+        const SpirvInfo grass = inspectSpirv(dir / "grass_cull.comp.spv");
+        check(grass.valid && hasBinding(grass, 0, 6), ("grass_cull.comp: sin hierba en los agujeros" + tag).c_str());
+    }
+}
 
 }  // namespace
 
@@ -184,6 +270,9 @@ int main(int argc, char** argv) {
     check(assets::materialStructureHash(loaded) != before, "cambiar una textura si");
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+
+    // Los .spv de CMake: la carpeta de las plantillas es <shaders>/source.
+    testTerrainShaders(templates.parent_path());
 
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;

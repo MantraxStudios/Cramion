@@ -3590,6 +3590,7 @@ gfx::TerrainPixels terrainPixels(const terrain::TerrainSnapshot& snapshot) {
     pixels.splat0 = snapshot.splat0;
     pixels.splat1 = snapshot.splat1;
     pixels.version = snapshot.version;
+    if (snapshot.hole_count > 0) pixels.holes = snapshot.holes;  // agujeros (si no, ni mascara)
     return pixels;
 }
 
@@ -3608,6 +3609,11 @@ std::uint64_t layersHash(const std::vector<terrain::TerrainLayer>& layers) {
         bytes(l.normal.data(), l.normal.size());
         const float values[] = {l.tiling, l.roughness, l.metallic, l.normal_strength, l.tint.x, l.tint.y, l.tint.z};
         bytes(values, sizeof(values));
+        // Triplanar y altura (TERRENO 3.0).
+        bytes(l.height_map.data(), l.height_map.size());
+        const float extra[] = {l.triplanar ? 1.0f : 0.0f, l.triplanar_sharpness, l.height_from_alpha ? 1.0f : 0.0f,
+                               l.height_scale, l.height_offset};
+        bytes(extra, sizeof(extra));
     }
     return h;
 }
@@ -3735,6 +3741,13 @@ void RenderSync::syncTerrains(World& world, gfx::VulkanRenderer& renderer, const
                                             static_cast<std::uint32_t>(r.y1 - r.y0 + 1));
                 terrain_gpu_stats_.bytes += static_cast<std::size_t>(r.x1 - r.x0 + 1) * static_cast<std::size_t>(r.y1 - r.y0 + 1) * 8u;
             }
+            if (const terrain::DirtyRegion r = data->takeDirtyHoles(); r.valid()) {
+                // Agujeros: la region de la mascara (nullptr = ya no queda ninguno).
+                renderer.updateTerrainHoles(gpu.id, data->hasHoles() ? data->holes().data() : nullptr,
+                                            static_cast<std::uint32_t>(r.x0), static_cast<std::uint32_t>(r.y0),
+                                            static_cast<std::uint32_t>(r.x1 - r.x0 + 1),
+                                            static_cast<std::uint32_t>(r.y1 - r.y0 + 1));
+            }
             gfx::TerrainDesc& desc = gpu.desc;
             desc.origin = origin;
             desc.size = std::max(comp.size, 1.0f);
@@ -3755,9 +3768,17 @@ void RenderSync::syncTerrains(World& world, gfx::VulkanRenderer& renderer, const
                     l.metallic = layer.metallic;
                     l.normal_strength = layer.normal_strength;
                     l.tint = layer.tint;
+                    l.triplanar = layer.triplanar;
+                    l.triplanar_sharpness = layer.triplanar_sharpness;
+                    if (!layer.height_map.empty()) l.height = assets_.database().root() / std::filesystem::path(layer.height_map);
+                    l.height_from_alpha = layer.height_from_alpha;
+                    l.height_scale = layer.height_scale;
+                    l.height_offset = layer.height_offset;
                     desc.layers.push_back(std::move(l));
                 }
             }
+            desc.height_blend = comp.height_blend;
+            desc.blend_contrast = comp.blend_contrast;
             // Hierba: el componente en la misma entidad.
             const foliage::Grass* grass = e.tryGet<foliage::Grass>();
             desc.grass = grass != nullptr ? grass->desc() : gfx::GrassDesc{};
@@ -3781,6 +3802,7 @@ void RenderSync::syncTerrains(World& world, gfx::VulkanRenderer& renderer, const
             std::shared_ptr<const terrain::TerrainSnapshot> snapshot = gpu.data->snapshot();
             gpu.data->takeDirtyHeights();
             gpu.data->takeDirtySplat();
+            gpu.data->takeDirtyHoles();
             if (!snapshot || !snapshot->heights) {
                 gpu.failed = true;
                 gpu.retry_after = main_start + std::chrono::seconds(1);

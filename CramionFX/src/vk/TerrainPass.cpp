@@ -32,6 +32,7 @@ constexpr std::uint32_t kLayerSize = 512;      // texturas de capa (se reescalan
 constexpr vk::Format kHeightFormat = vk::Format::eR32Sfloat;
 constexpr vk::Format kSplatFormat = vk::Format::eR8G8B8A8Unorm;
 constexpr vk::Format kLayerFormat = vk::Format::eR8G8B8A8Unorm;
+constexpr vk::Format kHoleFormat = vk::Format::eR8Unorm;  // agujeros: 0 suelo, 1 agujero
 
 // Debe coincidir con TerrainParams de terrain.vert / terrain.frag.
 struct GpuTerrainParams {
@@ -44,8 +45,12 @@ struct GpuTerrainParams {
     // hierba), y = fuerza, z = empieza lo lejano (m), w = distancia maxima.
     core::Vec4 grass_floor;
     core::Vec4 grass_floor_color;  // rgb = cesped visto de arriba (sRGB), a = umbral de la capa
+    // x = triplanar, y = nitidez, z = escala de la altura, w = desplazamiento.
+    core::Vec4 layer_blend[kMaxTerrainLayers];
+    // x = tiene agujeros, y = transicion de la mezcla por altura (0 = sin ella).
+    core::Vec4 surface_flags;
 };
-static_assert(sizeof(GpuTerrainParams) == 16 * (2 + 3 * kMaxTerrainLayers + 2),
+static_assert(sizeof(GpuTerrainParams) == 16 * (2 + 3 * kMaxTerrainLayers + 2 + kMaxTerrainLayers + 1),
               "GpuTerrainParams debe coincidir con TerrainParams (std140)");
 
 // Debe coincidir con el push de terrain.vert.
@@ -123,10 +128,13 @@ constexpr vk::PipelineStageFlags2 kTerrainReadStages = vk::PipelineStageFlagBits
                                                        vk::PipelineStageFlagBits2::eComputeShader;
 
 std::string layerKey(const std::array<std::filesystem::path, kMaxTerrainLayers>& albedo,
-                     const std::array<std::filesystem::path, kMaxTerrainLayers>& normal) {
+                     const std::array<std::filesystem::path, kMaxTerrainLayers>& normal,
+                     const std::array<std::filesystem::path, kMaxTerrainLayers>& height) {
     std::string key;
     for (std::uint32_t i = 0; i < kMaxTerrainLayers; ++i) {
         key += albedo[i].string() + "|" + normal[i].string() + "|";
+        // La altura cambia el alfa del color: otro juego (sin alturas, la clave de siempre).
+        if (!height[i].empty()) key += "h:" + height[i].string() + "|";
     }
     return key;
 }
@@ -157,6 +165,7 @@ struct PreparedTerrain {
     VulkanImage heights;
     VulkanImage splat0;
     VulkanImage splat1;
+    VulkanImage holes;  // solo si el snapshot tiene agujeros
     std::vector<VulkanBuffer> params;
     TerrainPixels pixels;  // la copia de la CPU para los rayos (compartida, sin copiar)
     std::shared_ptr<GpuTicket> ticket;
@@ -175,17 +184,19 @@ void TerrainPass::create(const VulkanDevice& device, const vk::raii::DescriptorS
     frames_ = frames_in_flight;
 
     // Set 1: alturas y parametros (vertice y fragmento), pesos y capas.
-    // (La hierba lee alturas, parametros y pesos en su compute.)
+    // (La hierba lee alturas, parametros y pesos en su compute.) 6: la
+    // mascara de agujeros (sin agujeros, las alturas: nunca se lee).
     const auto stage_all =
         vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
     const auto stage_splat = vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
-    const std::array<vk::DescriptorSetLayoutBinding, 6> bindings = {{
+    const std::array<vk::DescriptorSetLayoutBinding, 7> bindings = {{
         {0, vk::DescriptorType::eCombinedImageSampler, 1, stage_all},
         {1, vk::DescriptorType::eUniformBuffer, 1, stage_all},
         {2, vk::DescriptorType::eCombinedImageSampler, 1, stage_splat},
         {3, vk::DescriptorType::eCombinedImageSampler, 1, stage_splat},
         {4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
         {5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
+        {6, vk::DescriptorType::eCombinedImageSampler, 1, stage_splat},
     }};
     vk::DescriptorSetLayoutCreateInfo set_info{};
     set_info.setBindings(bindings);
@@ -305,6 +316,9 @@ void TerrainPass::destroy() {
     shadow_pipeline_ = nullptr;
     gbuffer_pipeline_ = nullptr;
     gbuffer_wire_pipeline_ = nullptr;
+    variants_.clear();
+    shadow_holes_pipeline_ = nullptr;
+    variants_tried_ = 0;
     repeat_sampler_ = nullptr;
     clamp_sampler_ = nullptr;
     pools_.clear();
@@ -315,8 +329,29 @@ void TerrainPass::destroy() {
 
 void TerrainPass::createPipelines(const VulkanDevice& device, std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
                                   vk::Format depth_format, vk::Format shadow_format) {
+    // Los formatos se guardan: las variantes se crean despues, al pedirlas.
+    gbuffer_formats_ = gbuffer_formats;
+    depth_format_ = depth_format;
+    shadow_format_ = shadow_format;
+    gbuffer_pipeline_ = createTerrainPipeline(false, false, false, false);
+    if (device.fillModeNonSolidSupported()) gbuffer_wire_pipeline_ = createTerrainPipeline(false, true, false, false);
+    shadow_pipeline_ = createTerrainPipeline(true, false, false, false);
+    variants_.clear();
+    for (std::uint32_t i = 0; i < 8; ++i) variants_.emplace_back(nullptr);
+    shadow_holes_pipeline_ = nullptr;
+    variants_tried_ = 0;
+}
+
+vk::raii::Pipeline TerrainPass::createTerrainPipeline(bool shadow, bool wire, bool holes, bool features) const {
+    const VulkanDevice& device = *device_;
     const vk::raii::ShaderModule vertex = shaders::loadModule(device, "terrain.vert.spv");
-    const vk::raii::ShaderModule fragment = shaders::loadModule(device, "terrain.frag.spv");
+    // La sombra de siempre va sin fragment shader (solo profundidad).
+    vk::raii::ShaderModule fragment{nullptr};
+    if (!shadow) {
+        fragment = shaders::loadModule(device, "terrain.frag.spv");
+    } else if (holes) {
+        fragment = shaders::loadModule(device, "terrain_shadow.frag.spv");
+    }
 
     const vk::VertexInputBindingDescription binding{0, sizeof(float) * 3, vk::VertexInputRate::eVertex};
     const vk::VertexInputAttributeDescription attribute{0, 0, vk::Format::eR32G32B32Sfloat, 0};
@@ -334,84 +369,105 @@ void TerrainPass::createPipelines(const VulkanDevice& device, std::array<vk::For
     vk::PipelineDynamicStateCreateInfo dynamic{};
     dynamic.setDynamicStates(dynamic_states);
 
-    // --- G-buffer ---
-    {
-        const std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {{
-            {{}, vk::ShaderStageFlagBits::eVertex, *vertex, "main"},
-            {{}, vk::ShaderStageFlagBits::eFragment, *fragment, "main"},
-        }};
-        vk::PipelineRasterizationStateCreateInfo raster{};
-        raster.polygonMode = vk::PolygonMode::eFill;
-        raster.cullMode = vk::CullModeFlagBits::eNone;  // faldones y vistas por debajo
-        raster.lineWidth = 1.0f;
-        vk::PipelineDepthStencilStateCreateInfo depth{};
-        depth.depthTestEnable = VK_TRUE;
-        depth.depthWriteEnable = VK_TRUE;
-        depth.depthCompareOp = vk::CompareOp::eLessOrEqual;
-        std::array<vk::PipelineColorBlendAttachmentState, GBuffer::kColorAttachmentCount> blends{};
-        for (auto& b : blends) {
-            b.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
-                               vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
-        }
-        vk::PipelineColorBlendStateCreateInfo blend{};
+    // terrain.frag: constant_id 20 = kTerrainHoles, 21 = kTerrainLayersPlus
+    // (la de siempre, sin especializar: las dos en false).
+    const std::array<VkBool32, 2> spec_values = {holes ? VK_TRUE : VK_FALSE, features ? VK_TRUE : VK_FALSE};
+    const std::array<vk::SpecializationMapEntry, 2> spec_entries = {
+        vk::SpecializationMapEntry{20, 0, sizeof(VkBool32)},
+        vk::SpecializationMapEntry{21, sizeof(VkBool32), sizeof(VkBool32)}};
+    vk::SpecializationInfo spec{};
+    spec.setMapEntries(spec_entries);
+    spec.dataSize = sizeof(spec_values);
+    spec.pData = spec_values.data();
+    std::vector<vk::PipelineShaderStageCreateInfo> stages = {{{}, vk::ShaderStageFlagBits::eVertex, *vertex, "main"}};
+    if (*fragment) {
+        stages.push_back({{}, vk::ShaderStageFlagBits::eFragment, *fragment, "main"});
+        if (!shadow && (holes || features)) stages.back().pSpecializationInfo = &spec;
+    }
+
+    vk::PipelineRasterizationStateCreateInfo raster{};
+    raster.polygonMode = wire ? vk::PolygonMode::eLine : vk::PolygonMode::eFill;
+    raster.cullMode = vk::CullModeFlagBits::eNone;  // faldones y vistas por debajo
+    raster.lineWidth = 1.0f;
+    vk::PipelineDepthStencilStateCreateInfo depth{};
+    depth.depthTestEnable = VK_TRUE;
+    depth.depthWriteEnable = VK_TRUE;
+    depth.depthCompareOp = vk::CompareOp::eLessOrEqual;
+    std::array<vk::PipelineColorBlendAttachmentState, GBuffer::kColorAttachmentCount> blends{};
+    for (auto& b : blends) {
+        b.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                           vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
+    }
+    vk::PipelineColorBlendStateCreateInfo blend{};
+    vk::PipelineRenderingCreateInfo rendering{};
+    if (!shadow) {
+        // --- G-buffer ---
         blend.setAttachments(blends);
-        vk::PipelineRenderingCreateInfo rendering{};
-        rendering.setColorAttachmentFormats(gbuffer_formats);
+        rendering.setColorAttachmentFormats(gbuffer_formats_);
         // Modo compatible: 4 destinos (GBuffer::activeColorAttachments).
         rendering.colorAttachmentCount = GBuffer::activeColorAttachments();
         blend.attachmentCount = GBuffer::activeColorAttachments();
-        rendering.depthAttachmentFormat = depth_format;
-        vk::GraphicsPipelineCreateInfo info{};
-        info.pNext = &rendering;
-        info.setStages(stages);
-        info.pVertexInputState = &vertex_input;
-        info.pInputAssemblyState = &input_assembly;
-        info.pViewportState = &viewport;
-        info.pRasterizationState = &raster;
-        info.pMultisampleState = &multisample;
-        info.pDepthStencilState = &depth;
-        info.pColorBlendState = &blend;
-        info.pDynamicState = &dynamic;
-        info.layout = *layout_;
-        gbuffer_pipeline_ = compat::makeGraphicsPipeline(device, info);
-        if (device.fillModeNonSolidSupported()) {
-            raster.polygonMode = vk::PolygonMode::eLine;
-            gbuffer_wire_pipeline_ = compat::makeGraphicsPipeline(device, info);
-            raster.polygonMode = vk::PolygonMode::eFill;
-        }
-    }
-    // --- Sombras (solo profundidad) ---
-    {
-        const vk::PipelineShaderStageCreateInfo stage{{}, vk::ShaderStageFlagBits::eVertex, *vertex, "main"};
-        vk::PipelineRasterizationStateCreateInfo raster{};
-        raster.polygonMode = vk::PolygonMode::eFill;
-        raster.cullMode = vk::CullModeFlagBits::eNone;
-        raster.lineWidth = 1.0f;
+        rendering.depthAttachmentFormat = depth_format_;
+    } else {
+        // --- Sombras (solo profundidad) ---
         raster.depthClampEnable = device.depthClampSupported() ? VK_TRUE : VK_FALSE;
         raster.depthBiasEnable = VK_TRUE;
         raster.depthBiasConstantFactor = 0.8f;
         raster.depthBiasSlopeFactor = 1.5f;
-        vk::PipelineDepthStencilStateCreateInfo depth{};
-        depth.depthTestEnable = VK_TRUE;
-        depth.depthWriteEnable = VK_TRUE;
-        depth.depthCompareOp = vk::CompareOp::eLessOrEqual;
-        vk::PipelineColorBlendStateCreateInfo blend{};
-        vk::PipelineRenderingCreateInfo rendering{};
-        rendering.depthAttachmentFormat = shadow_format;
-        vk::GraphicsPipelineCreateInfo info{};
-        info.pNext = &rendering;
-        info.setStages(stage);
-        info.pVertexInputState = &vertex_input;
-        info.pInputAssemblyState = &input_assembly;
-        info.pViewportState = &viewport;
-        info.pRasterizationState = &raster;
-        info.pMultisampleState = &multisample;
-        info.pDepthStencilState = &depth;
-        info.pColorBlendState = &blend;
-        info.pDynamicState = &dynamic;
-        info.layout = *layout_;
-        shadow_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        rendering.depthAttachmentFormat = shadow_format_;
     }
+    vk::GraphicsPipelineCreateInfo info{};
+    info.pNext = &rendering;
+    info.setStages(stages);
+    info.pVertexInputState = &vertex_input;
+    info.pInputAssemblyState = &input_assembly;
+    info.pViewportState = &viewport;
+    info.pRasterizationState = &raster;
+    info.pMultisampleState = &multisample;
+    info.pDepthStencilState = &depth;
+    info.pColorBlendState = &blend;
+    info.pDynamicState = &dynamic;
+    info.layout = *layout_;
+    return compat::makeGraphicsPipeline(device, info);
+}
+
+void TerrainPass::ensurePipelines(const Terrain& terrain) {
+    const bool holes = holesReady(terrain);
+    const std::uint32_t key = (holes ? 1u : 0u) | (terrain.features ? 2u : 0u);
+    if (key == 0 || device_ == nullptr || variants_.size() != 8) return;
+    const auto make = [&](std::uint32_t bit, vk::raii::Pipeline& target, bool shadow, bool wire) {
+        if ((variants_tried_ & (1u << bit)) != 0) return;
+        variants_tried_ |= 1u << bit;
+        try {
+            target = createTerrainPipeline(shadow, wire, holes, terrain.features);
+        } catch (const std::exception& e) {
+            // Sin ella se dibuja con la de siempre (sin agujeros ni triplanar).
+            std::cerr << "[TerrainPass] No se pudo crear la variante " << bit << " del terreno: " << e.what() << '\n';
+        }
+    };
+    make(key, variants_[key], false, false);
+    if (wireframe_ && device_->fillModeNonSolidSupported()) make(key | 4u, variants_[key | 4u], false, true);
+    if (holes && terrain.desc.cast_shadows) {
+        if ((variants_tried_ & (1u << 8)) == 0) {
+            variants_tried_ |= 1u << 8;
+            try {
+                shadow_holes_pipeline_ = createTerrainPipeline(true, false, true, false);
+            } catch (const std::exception& e) {
+                std::cerr << "[TerrainPass] No se pudo crear la sombra con agujeros: " << e.what() << '\n';
+            }
+        }
+    }
+}
+
+vk::Pipeline TerrainPass::gbufferPipelineFor(const Terrain& terrain) const {
+    const bool wire = wireframe_ && *gbuffer_wire_pipeline_;
+    const bool holes = holesReady(terrain);
+    const std::uint32_t key = (holes ? 1u : 0u) | (terrain.features ? 2u : 0u);
+    if (key != 0 && variants_.size() == 8) {
+        const vk::raii::Pipeline& variant = variants_[key | (wire ? 4u : 0u)];
+        if (*variant) return *variant;
+    }
+    return wire ? *gbuffer_wire_pipeline_ : *gbuffer_pipeline_;
 }
 
 // -----------------------------------------------------------------------------
@@ -986,7 +1042,7 @@ void TerrainPass::addPool() {
     // 64 terrenos (teselas de un TerrainGrid) por pool, con un set por frame en vuelo.
     const std::uint32_t max_sets = 64 * frames_;
     const std::array<vk::DescriptorPoolSize, 2> sizes = {{
-        {vk::DescriptorType::eCombinedImageSampler, max_sets * 5},
+        {vk::DescriptorType::eCombinedImageSampler, max_sets * 6},
         {vk::DescriptorType::eUniformBuffer, max_sets},
     }};
     vk::DescriptorPoolCreateInfo pool_info{};
@@ -1069,6 +1125,8 @@ std::shared_ptr<PreparedTerrain> TerrainPass::prepareTerrainAsync(const TerrainP
         pixels.splat0->size() < splat_bytes || !pixels.splat1 || pixels.splat1->size() < splat_bytes) {
         return nullptr;
     }
+    // Agujeros: la mascara va en la misma copia (si no hay, ni imagen).
+    const bool with_holes = pixels.holes && pixels.holes->size() >= height_count;
     try {
         auto prepared = std::make_shared<PreparedTerrain>();
         prepared->resolution = res;
@@ -1079,6 +1137,9 @@ std::shared_ptr<PreparedTerrain> TerrainPass::prepareTerrainAsync(const TerrainP
                                 vk::ImageAspectFlagBits::eColor);
         prepared->splat1.create(*device, vk::Extent2D{splat_res, splat_res}, kSplatFormat, usage,
                                 vk::ImageAspectFlagBits::eColor);
+        if (with_holes) {
+            prepared->holes.create(*device, vk::Extent2D{res, res}, kHoleFormat, usage, vk::ImageAspectFlagBits::eColor);
+        }
         prepared->params.resize(frames_);
         for (VulkanBuffer& buffer : prepared->params) {
             buffer.create(*device, sizeof(GpuTerrainParams), vk::BufferUsageFlagBits::eUniformBuffer,
@@ -1086,19 +1147,22 @@ std::shared_ptr<PreparedTerrain> TerrainPass::prepareTerrainAsync(const TerrainP
         }
         // Staging de usar y tirar (vive hasta que la GPU termine la copia).
         const vk::DeviceSize height_bytes = height_count * sizeof(float);
+        const vk::DeviceSize hole_bytes = with_holes ? height_count : 0;
         auto staging = std::make_shared<VulkanBuffer>();
-        staging->create(*device, height_bytes + splat_bytes * 2, vk::BufferUsageFlagBits::eTransferSrc,
+        staging->create(*device, height_bytes + splat_bytes * 2 + hole_bytes, vk::BufferUsageFlagBits::eTransferSrc,
                         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
         staging->write(pixels.heights->data(), height_bytes, 0);
         staging->write(pixels.splat0->data(), splat_bytes, height_bytes);
         staging->write(pixels.splat1->data(), splat_bytes, height_bytes + splat_bytes);
+        if (with_holes) staging->write(pixels.holes->data(), hole_bytes, height_bytes + splat_bytes * 2);
 
         const vk::Buffer source = *staging->handle();
-        const std::array<std::pair<vk::Image, vk::DeviceSize>, 3> targets = {{
+        std::vector<std::pair<vk::Image, vk::DeviceSize>> targets = {
             {*prepared->heights.handle(), 0},
             {*prepared->splat0.handle(), height_bytes},
             {*prepared->splat1.handle(), height_bytes + splat_bytes},
-        }};
+        };
+        if (with_holes) targets.emplace_back(*prepared->holes.handle(), height_bytes + splat_bytes * 2);
         // Lo envia y no espera: el hilo principal lo adopta cuando la fence
         // ya esta (preparedTerrainReady). Si nadie lo adopta, las imagenes
         // viven en el ticket hasta que la GPU termina.
@@ -1108,7 +1172,7 @@ std::shared_ptr<PreparedTerrain> TerrainPass::prepareTerrainAsync(const TerrainP
                     barrier(cmd, targets[i].first, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
                             vk::PipelineStageFlagBits2::eTopOfPipe, vk::AccessFlagBits2::eNone,
                             vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite);
-                    const std::uint32_t side = i == 0 ? res : splat_res;
+                    const std::uint32_t side = i == 0 || i == 3 ? res : splat_res;  // 3 = agujeros
                     vk::BufferImageCopy region{};
                     region.bufferOffset = targets[i].second;
                     region.imageSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
@@ -1149,6 +1213,12 @@ std::uint32_t TerrainPass::adoptTerrain(const std::shared_ptr<PreparedTerrain>& 
     terrain->splat0 = std::move(p.splat0);
     terrain->splat1 = std::move(p.splat1);
     terrain->params = std::move(p.params);
+    if (p.holes.isValid()) {
+        // (Los sets se escriben con las capas: la mascara entra entonces.)
+        terrain->holes = std::move(p.holes);
+        terrain->has_holes = true;
+        terrain->holes_revision = 1;
+    }
     if (keep_cpu_copy_ && p.pixels.heights && p.pixels.splat0 && p.pixels.splat1) {
         // Los mismos buffers del snapshot (sin copiar): solo se copian si se
         // esculpe mientras alguien mas los tiene.
@@ -1177,7 +1247,7 @@ void TerrainPass::setUploadBudget(std::size_t bytes_per_frame) {
 std::size_t TerrainPass::pendingUploadBytes() const {
     std::size_t total = 0;
     for (const Upload& u : uploads_) {
-        const std::size_t row = static_cast<std::size_t>(u.w) * (u.kind == 0 ? sizeof(float) : 8);
+        const std::size_t row = static_cast<std::size_t>(u.w) * (u.kind == 0 ? sizeof(float) : u.kind == 1 ? 8 : 1);
         total += row * (u.h - u.done_rows);
     }
     return total;
@@ -1206,8 +1276,13 @@ void TerrainPass::setDesc(std::uint32_t id, const TerrainDesc& desc) {
     for (std::uint32_t i = 0; i < kMaxTerrainLayers; ++i) {
         const std::filesystem::path albedo = i < t.desc.layers.size() ? t.desc.layers[i].albedo : std::filesystem::path{};
         const std::filesystem::path normal = i < t.desc.layers.size() ? t.desc.layers[i].normal : std::filesystem::path{};
-        changed = changed || albedo != t.albedo_paths[i] || normal != t.normal_paths[i];
+        const std::filesystem::path height = i < t.desc.layers.size() ? t.desc.layers[i].height : std::filesystem::path{};
+        changed = changed || albedo != t.albedo_paths[i] || normal != t.normal_paths[i] || height != t.height_paths[i];
     }
+    // Triplanar o mezcla por altura: la otra variante de la pipeline (si no,
+    // la de siempre, sin coste).
+    t.features = t.desc.height_blend;
+    for (const TerrainLayerDesc& layer : t.desc.layers) t.features = t.features || layer.triplanar;
     // Sin parar la GPU: si ya habia capas, el cambio pone sets nuevos y retira
     // los de antes (un frame en vuelo puede estar usandolos).
     if (changed) requestLayerTextures(t);
@@ -1429,6 +1504,7 @@ std::shared_ptr<GpuTicket> TerrainPass::createArrayTexture(const VulkanDevice& d
 std::shared_ptr<TerrainPass::LayerSet> TerrainPass::buildLayerSet(const VulkanDevice& device,
                                                                   const LayerPaths& albedo_paths,
                                                                   const LayerPaths& normal_paths,
+                                                                  const LayerPaths& height_paths,
                                                                   std::vector<std::shared_ptr<GpuTicket>>& tickets,
                                                                   const std::shared_ptr<LayerBc7Jobs>& bc7_jobs) {
     auto set = std::make_shared<LayerSet>();
@@ -1452,6 +1528,17 @@ std::shared_ptr<TerrainPass::LayerSet> TerrainPass::buildLayerSet(const VulkanDe
         } else {
             set->normal_paths[i].clear();
             normal[i] = solidLayer(128, 128, 255, 255);
+        }
+        // Altura (mezcla por altura): su canal R en el alfa del color. Sin
+        // ella el alfa sigue siendo el de la textura (height_from_alpha).
+        if (!height_paths[i].empty()) {
+            if (asset::loadImageRgba8(height_paths[i], image, 2048)) {
+                const std::vector<std::uint8_t> height = resizeSquare(image);
+                for (std::size_t p = 0; p + 3 < albedo[i].size(); p += 4) albedo[i][p + 3] = height[p];
+                set->height_paths[i] = height_paths[i];
+            } else {
+                std::cerr << "[Terreno] No se pudo leer " << height_paths[i].string() << "\n";
+            }
         }
     }
     // BC7 si ya estan en la cache del usuario; si no, RGBA8 (como siempre) y
@@ -1537,8 +1624,9 @@ void TerrainPass::requestLayerTextures(Terrain& terrain) {
         const TerrainLayerDesc* layer = i < terrain.desc.layers.size() ? &terrain.desc.layers[i] : nullptr;
         terrain.albedo_paths[i] = layer != nullptr ? layer->albedo : std::filesystem::path{};
         terrain.normal_paths[i] = layer != nullptr ? layer->normal : std::filesystem::path{};
+        terrain.height_paths[i] = layer != nullptr ? layer->height : std::filesystem::path{};
     }
-    const std::string key = layerKey(terrain.albedo_paths, terrain.normal_paths);
+    const std::string key = layerKey(terrain.albedo_paths, terrain.normal_paths, terrain.height_paths);
     // Otro terreno con las mismas texturas (las teselas de una rejilla): se
     // comparten, ni se vuelven a leer ni ocupan VRAM otra vez.
     if (const auto found = layer_sets_.find(key); found != layer_sets_.end()) {
@@ -1559,7 +1647,7 @@ void TerrainPass::requestLayerTextures(Terrain& terrain) {
         // Como antes: leer y subir ahora mismo (espera a la copia, no a toda la GPU).
         std::vector<std::shared_ptr<GpuTicket>> tickets;
         std::shared_ptr<LayerSet> set =
-            buildLayerSet(*device_, terrain.albedo_paths, terrain.normal_paths, tickets, layer_bc7_);
+            buildLayerSet(*device_, terrain.albedo_paths, terrain.normal_paths, terrain.height_paths, tickets, layer_bc7_);
         for (const auto& ticket : tickets) ticket->wait();
         layer_sets_[key] = LayerEntry{set, 0};
         if (swapLayerSet(terrain, set)) terrain.pending_layers.clear();
@@ -1572,10 +1660,10 @@ void TerrainPass::requestLayerTextures(Terrain& terrain) {
     pending_layers_.emplace(key, pending);
     const VulkanDevice* device = device_;
     device_->runTask([device, pending, albedo = terrain.albedo_paths, normal = terrain.normal_paths,
-                      bc7_jobs = layer_bc7_]() {
+                      height = terrain.height_paths, bc7_jobs = layer_bc7_]() {
         try {
             std::vector<std::shared_ptr<GpuTicket>> tickets;
-            std::shared_ptr<LayerSet> set = buildLayerSet(*device, albedo, normal, tickets, bc7_jobs);
+            std::shared_ptr<LayerSet> set = buildLayerSet(*device, albedo, normal, height, tickets, bc7_jobs);
             pending->set = std::move(set);
             pending->tickets = std::move(tickets);
             pending->state.store(1, std::memory_order_release);
@@ -1601,6 +1689,17 @@ bool TerrainPass::swapLayerSet(Terrain& terrain, std::shared_ptr<LayerSet> set) 
     // (Sin capas aun no se dibujo nunca: sus sets no estan en ningun frame.)
     terrain.layer_set = std::move(set);
     ++terrain.look_revision;
+    writeDescriptors(terrain);
+    return true;
+}
+
+bool TerrainPass::rebindSets(Terrain& terrain) {
+    // Sin capas aun no se dibujo nunca: los sets se escriben cuando lleguen.
+    if (!terrain.layer_set) return true;
+    std::vector<vk::raii::DescriptorSet> fresh;
+    if (!allocateSets(fresh)) return false;
+    std::swap(terrain.sets, fresh);
+    retired_.push_back(Retired{nullptr, nullptr, frames_ + 1, std::move(fresh)});
     writeDescriptors(terrain);
     return true;
 }
@@ -1649,17 +1748,23 @@ void TerrainPass::writeDescriptors(Terrain& terrain) {
         const vk::DescriptorImageInfo splat1{*clamp_sampler_, *terrain.splat1.view(), vk::ImageLayout::eShaderReadOnlyOptimal};
         const vk::DescriptorImageInfo albedo{*repeat_sampler_, *terrain.layer_set->albedo.view, vk::ImageLayout::eShaderReadOnlyOptimal};
         const vk::DescriptorImageInfo normal{*repeat_sampler_, *terrain.layer_set->normal.view, vk::ImageLayout::eShaderReadOnlyOptimal};
+        // Sin mascara de agujeros, las alturas (valida y nunca se lee).
+        const vk::DescriptorImageInfo holes{*clamp_sampler_,
+                                            terrain.holes.isValid() ? *terrain.holes.view() : *terrain.heights.view(),
+                                            vk::ImageLayout::eShaderReadOnlyOptimal};
         const vk::DescriptorSet set = *terrain.sets[frame];
-        const std::array<vk::WriteDescriptorSet, 6> writes = {{
+        const std::array<vk::WriteDescriptorSet, 7> writes = {{
             {set, 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &heights},
             {set, 1, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &params},
             {set, 2, 0, 1, vk::DescriptorType::eCombinedImageSampler, &splat0},
             {set, 3, 0, 1, vk::DescriptorType::eCombinedImageSampler, &splat1},
             {set, 4, 0, 1, vk::DescriptorType::eCombinedImageSampler, &albedo},
             {set, 5, 0, 1, vk::DescriptorType::eCombinedImageSampler, &normal},
+            {set, 6, 0, 1, vk::DescriptorType::eCombinedImageSampler, &holes},
         }};
         device_->handle().updateDescriptorSets(writes, nullptr);
     }
+    terrain.holes_bound = terrain.holes.isValid();
 }
 
 // -----------------------------------------------------------------------------
@@ -1729,6 +1834,65 @@ void TerrainPass::updateSplat(std::uint32_t id, const std::uint8_t* splat0, cons
         }
         ++t.look_revision;
     }
+}
+
+void TerrainPass::updateHoles(std::uint32_t id, const std::uint8_t* holes, std::uint32_t x, std::uint32_t y,
+                              std::uint32_t w, std::uint32_t h) {
+    const auto it = terrains_.find(id);
+    if (it == terrains_.end() || device_ == nullptr) return;
+    Terrain& t = *it->second;
+    const std::uint32_t res = t.resolution;
+    const auto drop_pending = [&] {
+        uploads_.erase(std::remove_if(uploads_.begin(), uploads_.end(),
+                                      [&](const Upload& u) { return u.id == id && u.kind == 2; }),
+                       uploads_.end());
+    };
+    if (holes == nullptr) {
+        // Ya no hay agujeros: la pipeline de siempre (la mascara se queda, sin leerse).
+        drop_pending();
+        if (t.has_holes) {
+            t.has_holes = false;
+            ++t.holes_revision;
+        }
+        return;
+    }
+    if (w == 0 || h == 0) return;
+    if (!t.holes.isValid()) {
+        // El primer agujero: la mascara, a cero en el siguiente recordUploads,
+        // y sets nuevos que la tengan (los de antes pueden estar en vuelo).
+        try {
+            t.holes.create(*device_, vk::Extent2D{res, res}, kHoleFormat,
+                           vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+                           vk::ImageAspectFlagBits::eColor);
+        } catch (const std::exception& e) {
+            std::cerr << "[TerrainPass] No se pudo crear la mascara de agujeros de un terreno: " << e.what() << '\n';
+            return;
+        }
+        t.holes_needs_clear = true;
+        t.has_holes = false;
+        rebindSets(t);  // sin descriptores ahora: se reintenta en prepare()
+    }
+    if (!t.has_holes) {
+        // Antes sin agujeros: la mascara entera (la de la GPU puede ser vieja).
+        drop_pending();
+        x = 0;
+        y = 0;
+        w = res;
+        h = res;
+        t.has_holes = true;
+    }
+    x = std::min(x, res - 1);
+    y = std::min(y, res - 1);
+    w = std::min(w, res - x);
+    h = std::min(h, res - y);
+    Upload upload{id, 2, x, y, w, h, {}};
+    upload.bytes.resize(static_cast<std::size_t>(w) * h);
+    for (std::uint32_t row = 0; row < h; ++row) {
+        std::memcpy(upload.bytes.data() + static_cast<std::size_t>(row) * w, holes + static_cast<std::size_t>(y + row) * res + x,
+                    w);
+    }
+    uploads_.push_back(std::move(upload));
+    ++t.holes_revision;
 }
 
 std::vector<TerrainPass::RayTracingSource> TerrainPass::rayTracingSources() const {
@@ -1806,12 +1970,30 @@ bool TerrainPass::recordUploads(const vk::raii::CommandBuffer& cmd, std::uint32_
         t.needs_clear = false;
         heights_changed = true;
     }
+    // Mascaras de agujeros nuevas (updateHoles): a cero (sin agujeros) antes
+    // de que nada las lea; la mascara llega despues con las subidas.
+    for (auto& [id, terrain] : terrains_) {
+        Terrain& t = *terrain;
+        if (!t.holes_needs_clear || !t.holes.isValid()) continue;
+        const vk::Image handle = *t.holes.handle();
+        barrier(cmd, handle, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+                vk::PipelineStageFlagBits2::eTopOfPipe, vk::AccessFlagBits2::eNone, vk::PipelineStageFlagBits2::eTransfer,
+                vk::AccessFlagBits2::eTransferWrite);
+        cmd.clearColorImage(handle, vk::ImageLayout::eTransferDstOptimal, vk::ClearColorValue{std::array<float, 4>{}},
+                            vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
+        barrier(cmd, handle, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite, kTerrainReadStages,
+                vk::AccessFlagBits2::eShaderSampledRead);
+        t.holes_needs_clear = false;
+    }
     if (uploads_.empty() || frame >= staging_.size()) return heights_changed;
 
     // Cada plano empieza alineado a 16 bytes en el staging.
     const auto align = [](vk::DeviceSize bytes) { return (bytes + 15) & ~static_cast<vk::DeviceSize>(15); };
-    const auto rowBytes = [](const Upload& u) { return static_cast<vk::DeviceSize>(u.w) * 4; };  // por plano
-    const auto planesOf = [](const Upload& u) { return static_cast<vk::DeviceSize>(u.kind == 0 ? 1 : 2); };
+    const auto rowBytes = [](const Upload& u) {  // por plano (agujeros: 1 byte por texel)
+        return static_cast<vk::DeviceSize>(u.w) * (u.kind == 2 ? 1 : 4);
+    };
+    const auto planesOf = [](const Upload& u) { return static_cast<vk::DeviceSize>(u.kind == 1 ? 2 : 1); };
 
     // Staging de este hueco: con tope, de tamano fijo (el tope) y lo que no
     // quepa sigue el frame siguiente (bandas de filas); sin tope (0), como
@@ -1884,6 +2066,10 @@ bool TerrainPass::recordUploads(const vk::raii::CommandBuffer& cmd, std::uint32_
         };
         if (u.kind == 0) {
             copy(t.heights, offset);
+            heights_changed = true;
+        } else if (u.kind == 2) {
+            // Agujeros: cambian tambien las sombras.
+            if (t.holes.isValid() && !t.holes_needs_clear) copy(t.holes, offset);
             heights_changed = true;
         } else {
             copy(t.splat0, offset);
@@ -2006,6 +2192,10 @@ void TerrainPass::prepare(std::uint32_t frame, const core::Vec3& camera_position
             terrain->chunks.clear();  // sin capas o sin contenido aun: no se dibuja
             continue;
         }
+        // Una mascara de agujeros que aun no esta en los sets (no habia
+        // descriptores al crearla): se reintenta.
+        if (terrain->holes.isValid() && !terrain->holes_bound) rebindSets(*terrain);
+        ensurePipelines(*terrain);
         selectChunks(*terrain, camera_position, view_projection);
         writeParams(*terrain, frame);
     }
@@ -2026,9 +2216,20 @@ void TerrainPass::writeParams(Terrain& terrain, std::uint32_t frame) {
                                             layer.normal_strength};
         params.layer_tint[i] = core::Vec4{layer.tint.x, layer.tint.y, layer.tint.z,
                                           terrain.layer_set->albedo_paths[i].empty() ? 0.0f : 1.0f};
-        params.layer_extra[i] =
-            core::Vec4{terrain.layer_set->normal_paths[i].empty() ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f};
+        // y = el alfa del color es la altura: su textura de altura, o el alfa
+        // de la textura de color si la capa lo pide.
+        const bool alpha_height = !terrain.layer_set->height_paths[i].empty() ||
+                                  (layer.height_from_alpha && !terrain.layer_set->albedo_paths[i].empty());
+        params.layer_extra[i] = core::Vec4{terrain.layer_set->normal_paths[i].empty() ? 0.0f : 1.0f,
+                                           alpha_height ? 1.0f : 0.0f, 0.0f, 0.0f};
+        params.layer_blend[i] = core::Vec4{layer.triplanar ? 1.0f : 0.0f, std::clamp(layer.triplanar_sharpness, 1.0f, 16.0f),
+                                           layer.height_scale, layer.height_offset};
     }
+    // Agujeros (solo si los sets tienen la mascara) y mezcla por altura: su
+    // transicion (la de terrain::heightBlendWeights).
+    params.surface_flags = core::Vec4{
+        holesReady(terrain) ? 1.0f : 0.0f,
+        d.height_blend ? std::max(1.0f - std::clamp(d.blend_contrast, 0.0f, 1.0f), 0.01f) : 0.0f, 0.0f, 0.0f};
     // Suelo del cesped: donde crece la hierba, el suelo toma su color
     // (oscuro bajo las briznas de cerca, el de las puntas lejos).
     params.grass_floor = core::Vec4{-1.0f, 0.0f, 0.0f, 0.0f};
@@ -2055,6 +2256,7 @@ void TerrainPass::prepareView(std::uint32_t frame, const core::Vec3& camera_posi
             terrain->chunks.clear();
             continue;
         }
+        ensurePipelines(*terrain);
         selectChunks(*terrain, camera_position, view_projection);
         // La sonda dibuja en su propio hueco de frame (kProbeFrameSlot): sus
         // parametros no los escribe ningun prepare().
@@ -2076,6 +2278,8 @@ void TerrainPass::updateShadowSignature() {
         mix(id);
         mix(terrain->height_revision);
         mix(d.cast_shadows ? 1u : 0u);
+        // Agujeros: abrir o tapar cambia la sombra.
+        if (holesReady(*terrain)) mix(terrain->holes_revision);
         if (d.cast_shadows) {
             // Donde esta y cuanto mide (mover una tesela tambien mueve su sombra).
             mix(std::bit_cast<std::uint32_t>(d.origin.x));
@@ -2100,11 +2304,15 @@ void TerrainPass::updateShadowSignature() {
 void TerrainPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                                 const vk::raii::DescriptorSet& frame_set) const {
     bool bound = false;
+    vk::Pipeline bound_pipeline{};  // la variante de cada terreno (agujeros, triplanar...)
     for (const auto& [id, terrain] : terrains_) {
         if (terrain->chunks.empty() || frame >= terrain->sets.size()) continue;
+        const vk::Pipeline pipeline = gbufferPipelineFor(*terrain);
+        if (pipeline != bound_pipeline) {
+            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+            bound_pipeline = pipeline;
+        }
         if (!bound) {
-            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,
-                     wireframe_ && *gbuffer_wire_pipeline_ ? *gbuffer_wire_pipeline_ : *gbuffer_pipeline_);
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0, *frame_set, nullptr);
             cmd.bindVertexBuffers(0, *patch_vertices_.handle(), {0});
             cmd.bindIndexBuffer(*patch_indices_.handle(), 0, vk::IndexType::eUint32);
@@ -2124,11 +2332,18 @@ void TerrainPass::recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t
                                const vk::raii::DescriptorSet& frame_set, const core::Mat4& light_view_projection,
                                bool local) const {
     bool bound = false;
+    vk::Pipeline bound_pipeline{};
     const core::Frustum light_frustum(light_view_projection, /*ignore_near=*/!local);
     for (const auto& [id, terrain] : terrains_) {
         if (terrain->chunks.empty() || !terrain->desc.cast_shadows || frame >= terrain->sets.size()) continue;
+        // Con agujeros, la que los descarta (si se pudo crear).
+        const bool holes = holesReady(*terrain) && *shadow_holes_pipeline_;
+        const vk::Pipeline pipeline = holes ? *shadow_holes_pipeline_ : *shadow_pipeline_;
+        if (pipeline != bound_pipeline) {
+            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+            bound_pipeline = pipeline;
+        }
         if (!bound) {
-            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *shadow_pipeline_);
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0, *frame_set, nullptr);
             cmd.bindVertexBuffers(0, *patch_vertices_.handle(), {0});
             cmd.bindIndexBuffer(*patch_indices_.handle(), 0, vk::IndexType::eUint32);

@@ -38,6 +38,9 @@ layout(location = 0) out vec3 v_world_position;
 layout(location = 1) out vec2 v_uv;  // 0..1 en todo el terreno
 layout(location = 2) out vec4 v_current_clip;   // el terreno no se mueve: solo la camara
 layout(location = 3) out vec4 v_previous_clip;
+// 0 en la superficie, > 0 en el faldon: los agujeros (terrain_holes.glsl)
+// quitan el faldon por su borde.
+layout(location = 4) out float v_skirt;
 
 // Altura en uv (0..1): los texeles de la textura son los vertices del mapa.
 float heightAt(vec2 uv) {
@@ -53,6 +56,7 @@ void main() {
     world.y -= in_grid.z * push.chunk.w;
     v_world_position = world;
     v_uv = uv;
+    v_skirt = in_grid.z;
     v_current_clip = camera.unjittered_view_projection * vec4(world, 1.0);
     v_previous_clip = camera.previous_view_projection * vec4(world, 1.0);
     gl_Position = push.shadow != 0u ? push.light_view_projection * vec4(world, 1.0)
