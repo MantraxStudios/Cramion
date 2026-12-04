@@ -275,10 +275,35 @@ void TransparentFog::recordFroxels(const VulkanDevice& device, const vk::raii::C
     device.handle().updateDescriptorSets(nullptr, copies);
 
     const vk::Image image = *froxels_.image;
-    // Lo leyeron los transparentes de la vista anterior.
-    imageBarrier(cmd, image, vk::ImageLayout::eGeneral, vk::ImageLayout::eGeneral,
-                 vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead,
-                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite);
+    {
+        // Lo que lee el compute y escribieron otros antes: los mapas de
+        // sombras (depth) y los armonicos del cielo (IblProbe, compute). Sus
+        // barreras solo los dejan visibles a los fragment shaders.
+        vk::MemoryBarrier2 inputs{};
+        inputs.srcStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                              vk::PipelineStageFlagBits2::eLateFragmentTests |
+                              vk::PipelineStageFlagBits2::eComputeShader;
+        inputs.srcAccessMask =
+            vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eShaderStorageWrite;
+        inputs.dstStageMask = vk::PipelineStageFlagBits2::eComputeShader;
+        inputs.dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead | vk::AccessFlagBits2::eShaderStorageRead;
+        // El volumen: lo leyeron los transparentes de la vista anterior.
+        vk::ImageMemoryBarrier2 volume{};
+        volume.srcStageMask = vk::PipelineStageFlagBits2::eFragmentShader;
+        volume.srcAccessMask = vk::AccessFlagBits2::eShaderSampledRead;
+        volume.dstStageMask = vk::PipelineStageFlagBits2::eComputeShader;
+        volume.dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite;
+        volume.oldLayout = vk::ImageLayout::eGeneral;
+        volume.newLayout = vk::ImageLayout::eGeneral;
+        volume.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        volume.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        volume.image = image;
+        volume.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+        vk::DependencyInfo dependency{};
+        dependency.setMemoryBarriers(inputs);
+        dependency.setImageMemoryBarriers(volume);
+        compat::pipelineBarrier(cmd, dependency);
+    }
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *froxel_pass_.pipeline());
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *froxel_pass_.layout(), 0, *froxel_sets_[frame], nullptr);
     cmd.pushConstants<GpuFroxelPush>(*froxel_pass_.layout(), vk::ShaderStageFlagBits::eCompute, 0, push);
