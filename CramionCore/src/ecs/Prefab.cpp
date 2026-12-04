@@ -376,6 +376,11 @@ void recordOverrides(World& world, Entity root, const ParsedPrefab& document) {
             for (const auto& [key, value] : data.items()) {
                 if (!base.contains(key) || base[key] != value) overrides.insert(source + "|" + name + "|" + key);
             }
+            // La lista que no se escribe vacia: el prefab la tiene y la instancia no.
+            if (const char* list = detail::omittedEmptyList(name); list != nullptr && !data.contains(list)) {
+                const auto it = base.find(list);
+                if (it != base.end() && !(it->is_array() && it->empty())) overrides.insert(source + "|" + name + "|" + list);
+            }
         }
         for (const auto& [name, data] : theirs.items()) {
             if (!technical(name) && !ours.contains(name)) overrides.insert(source + "|-" + name);
@@ -438,6 +443,11 @@ void syncInstance(World& world, Entity root, const std::string& raw_text) {
             json filtered = json::object();
             for (const auto& [key, value] : data.items()) {
                 if (!overridden(source + "|" + name + "|" + key)) filtered[key] = value;
+            }
+            // Sin la lista que no se escribe vacia: vacia (si no, se quedaba la de antes).
+            if (const char* list = detail::omittedEmptyList(name);
+                list != nullptr && !data.contains(list) && !overridden(source + "|" + name + "|" + list)) {
+                filtered[list] = json::array();
             }
             JsonReader reader(filtered);
             type->reflect(world, e.handle(), reader);
@@ -721,7 +731,13 @@ bool valueOf(const json& record, const OverrideKey& k, json& value) {
         value = comp;
         return true;
     }
-    if (!comp.contains(k.field)) return false;
+    if (!comp.contains(k.field)) {
+        // La lista que no se escribe vacia: sin la clave, vacia.
+        const char* list = detail::omittedEmptyList(k.component);
+        if (list == nullptr || k.field != list) return false;
+        value = json::array();
+        return true;
+    }
     value = comp[k.field];
     return true;
 }

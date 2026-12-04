@@ -304,6 +304,11 @@ void readBlendShapes(Reader& in, ModelData& model, std::streampos end) {
                 shape.in_betweens.resize(static_cast<std::size_t>(n));
                 for (BlendShapeInBetween& in_between : shape.in_betweens) {
                     in.pod(in_between.weight);
+                    // Entre la base (0) y la forma (1), como las da el importador (un
+                    // NaN rompia el orden de los tramos de blendShapeTargetWeights).
+                    if (!(in_between.weight > 0.0f && in_between.weight < 1.0f)) {
+                        throw std::runtime_error("peso de forma intermedia corrupto");
+                    }
                     in.podVectorWithin(in_between.vertices, end);
                     in.podVectorWithin(in_between.position_deltas, end);
                     in.podVectorWithin(in_between.normal_deltas, end);

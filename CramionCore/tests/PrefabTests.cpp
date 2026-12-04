@@ -473,6 +473,70 @@ void testFlatUnchanged(const std::filesystem::path& root) {
           "un prefab de siempre se lee tal cual (sin parsear de mas)");
 }
 
+// MeshRenderer.blend_shapes vacia no se escribe (las escenas y prefabs de
+// antes quedan igual): sin la clave, la lista vacia al comparar, sincronizar,
+// revertir y guardar las diferencias de una variante.
+void testBlendShapeWeights(const std::filesystem::path& root) {
+    std::printf("Pesos de las formas de mezcla (lista que no se escribe vacia)\n");
+    std::string error;
+    const std::filesystem::path file = root / "Prefabs" / "Cara.crprefab";
+    const std::filesystem::path variant_file = root / "Prefabs" / "CaraSeria.crprefab";
+    using Weight = ecs::MeshRenderer::BlendShapeWeight;
+    const auto weights = [](ecs::Entity e) -> std::vector<Weight>& { return e.get<ecs::MeshRenderer>().blend_shapes; };
+    ecs::World w;
+    ecs::Entity face = w.create("Cara");
+    face.add<ecs::MeshRenderer>().blend_shapes.push_back(Weight{"Blink", 1.0f, -1});
+    check(ecs::createPrefab(w, face, file, &error), "crear Cara (con un peso)");
+    const std::string v1 = ecs::readPrefabFile(file);
+    ecs::Entity a = ecs::instantiatePrefab(w, file);
+    ecs::Entity b = ecs::instantiatePrefab(w, file);
+    ecs::recordOverrides(w, a, v1);
+    check(weights(a).size() == 1 && a.get<ecs::PrefabInstance>().overrides.empty(), "la instancia trae el peso del prefab");
+
+    // A se queda sin pesos: es un cambio propio (antes no se veia).
+    weights(a).clear();
+    ecs::recordOverrides(w, a, v1);
+    const std::vector<std::string> cleared = a.get<ecs::PrefabInstance>().overrides;
+    check(cleared.size() == 1 && cleared[0].ends_with("|MeshRenderer|blend_shapes"), "quitarle todos los pesos es un cambio propio");
+    ecs::syncInstance(w, a, v1);
+    check(weights(a).empty(), "sincronizar lo respeta");
+    check(!cleared.empty() && ecs::revertOverride(w, a, cleared[0], v1) && weights(a).size() == 1 && weights(a)[0].name == "Blink",
+          "revertirlo devuelve el peso del prefab");
+
+    // El prefab se queda sin pesos: las instancias sin cambio propio los pierden.
+    weights(b).clear();
+    const std::string v2 = ecs::applyInstance(w, b, file, &error);
+    check(!v2.empty() && v2.find("blend_shapes") == std::string::npos, "el prefab sin pesos no escribe la lista");
+    ecs::syncInstance(w, a, v2);
+    ecs::recordOverrides(w, a, v2);
+    check(weights(a).empty() && a.get<ecs::PrefabInstance>().overrides.empty(),
+          "la otra instancia los pierde (y no se quedan como cambio propio)");
+
+    // Pesos propios contra un prefab sin pesos: revertir los quita.
+    weights(a).push_back(Weight{"Open", 0.5f, -1});
+    ecs::recordOverrides(w, a, v2);
+    const std::vector<std::string> own = a.get<ecs::PrefabInstance>().overrides;
+    check(own.size() == 1 && ecs::revertOverride(w, a, own[0], v2) && weights(a).empty(),
+          "revertir los pesos propios contra un prefab sin pesos los quita");
+    ecs::recordOverrides(w, a, v2);
+    check(a.get<ecs::PrefabInstance>().overrides.empty(), "y no vuelven a salir como cambio propio");
+
+    // Variante sin los pesos de su base: una diferencia con la lista vacia.
+    weights(b).push_back(Weight{"Blink", 1.0f, -1});
+    check(!ecs::applyInstance(w, b, file, &error).empty() && ecs::createPrefabVariant(file, variant_file, &error),
+          "Cara otra vez con su peso, y su variante CaraSeria");
+    locate({file, variant_file});
+    ecs::Entity serious = ecs::instantiatePrefab(w, variant_file);
+    check(serious.valid() && weights(serious).size() == 1, "la variante vacia trae el peso de la base");
+    weights(serious).clear();
+    check(!ecs::applyInstance(w, serious, variant_file, &error).empty(), "aplicar la variante sin pesos");
+    ecs::World check_world;
+    ecs::Entity serious2 = ecs::instantiatePrefab(check_world, ecs::readPrefabFile(variant_file));
+    ecs::Entity face2 = ecs::instantiatePrefab(check_world, ecs::readPrefabFile(file));
+    check(serious2.valid() && weights(serious2).empty() && face2.valid() && weights(face2).size() == 1,
+          "la variante guarda que no tiene pesos (y la base sigue con el suyo)");
+}
+
 }  // namespace
 
 int main() {
@@ -616,6 +680,7 @@ int main() {
     testDataPack(root);
     testFlatUnchanged(root);
     testReview(root);
+    testBlendShapeWeights(root);
 
     std::filesystem::remove_all(root, ec);
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);

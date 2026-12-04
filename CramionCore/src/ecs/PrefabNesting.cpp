@@ -544,6 +544,13 @@ void diffPart(const std::vector<json>& baseline, const json& records, const std:
                     patches.push_back({{"op", "set"}, {"target", target}, {"component", c.key()}, {"field", f.key()}, {"value", f.value()}});
                 }
             }
+            // La lista que no se escribe vacia: la base la tiene y aqui se vacio.
+            if (const char* list = detail::omittedEmptyList(c.key()); list != nullptr && !c.value().contains(list)) {
+                const auto base_value = base_comp->find(list);
+                if (base_value != base_comp->end() && !(base_value->is_array() && base_value->empty())) {
+                    patches.push_back({{"op", "set"}, {"target", target}, {"component", c.key()}, {"field", list}, {"value", json::array()}});
+                }
+            }
         }
         for (auto c = theirs.begin(); c != theirs.end(); ++c) {
             if (!technicalComponent(c.key()) && !ours.contains(c.key())) {

@@ -554,11 +554,13 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
     morph_entries_.reset();
     morph_packed_.reset();
     morph_targets_ = 0;
+    morph_vertex_count_ = 0;
     morph_reach_ = 0.0f;
     if (!model.blend_shapes.empty()) {
         auto packed = std::make_shared<asset::PackedBlendShapes>(asset::packBlendShapes(model));
         if (!packed->empty()) {
             morph_targets_ = packed->targets;
+            morph_vertex_count_ = static_cast<std::uint32_t>(model.vertices.size());
             // La delta mayor de cada destino, sumadas (cota de lo que se sale).
             std::vector<float> reach(packed->targets, 0.0f);
             for (std::size_t e = 0; e + 7 < packed->entries.size(); e += 8) {
@@ -1092,6 +1094,7 @@ void SkinnedModel::destroy() {
     morph_entries_.reset();
     morph_packed_.reset();
     morph_targets_ = 0;
+    morph_vertex_count_ = 0;
     meshlet_sets_.clear();
     meshlet_pool_ = nullptr;
     // (Si la GPU aun los copia, el lote de subida los mantiene vivos.)

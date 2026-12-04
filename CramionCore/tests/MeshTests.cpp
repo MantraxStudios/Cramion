@@ -705,6 +705,22 @@ void testBlendShapeGpu() {
         check(asset::readModelPayload(bad_in, bad_read, false, static_cast<std::streampos>(bad_bytes.size())) &&
                   bad_read.blend_shapes.empty() && bad_read.indices.size() == 9,
               "intermedia danada: el modelo vale sin formas");
+        // Peso de intermedia imposible (NaN o fuera de (0, 1), el importador
+        // nunca los da): tambien danada.
+        bool rejected = true;
+        for (const float weight : {std::nanf(""), 1.0f, 0.0f, -0.5f}) {
+            asset::ModelData odd = model;
+            odd.blend_shapes[0].in_betweens[0].weight = weight;
+            std::stringstream odd_stream(std::ios::in | std::ios::out | std::ios::binary);
+            asset::writeModelPayload(odd_stream, odd);
+            const std::string odd_bytes = odd_stream.str();
+            std::stringstream odd_in(odd_bytes, std::ios::in | std::ios::binary);
+            asset::ModelData odd_read{};
+            rejected = rejected &&
+                       asset::readModelPayload(odd_in, odd_read, false, static_cast<std::streampos>(odd_bytes.size())) &&
+                       odd_read.blend_shapes.empty() && odd_read.indices.size() == 9;
+        }
+        check(rejected, "peso de intermedia imposible (NaN, 1, 0, negativo): el modelo vale sin formas");
     }
     asset::ModelData scaled = model;
     asset::scaleModel(scaled, 2.0f);

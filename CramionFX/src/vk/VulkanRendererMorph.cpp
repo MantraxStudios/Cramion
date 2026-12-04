@@ -49,7 +49,10 @@ void VulkanRenderer::beginMorph(bool main_view) {
     // Las instancias cambian: ningun hueco vale hasta su writeMorphFrame.
     morph_ready_ = 0;
     morph_pending_ = 0;
-    if (main_view) {
+    // VR, segundo ojo: los mismos pesos de antes que el primero (como los
+    // huesos de antes, stereo_last_world_bones_); si no, partia de los de
+    // este frame que acaba de apuntar el primer ojo y no tenia movimiento.
+    if (main_view && !xrSecondEye()) {
         morph_last_weights_.swap(morph_next_weights_);
         morph_next_weights_.clear();
     }
@@ -66,7 +69,12 @@ std::uint32_t VulkanRenderer::addMorphInstance(const scene::Scene& scene, const 
     if (source == nullptr) return kNoMorph;
     const asset::ModelData& data = *source;
     const std::uint32_t targets = asset::blendShapeTargetCount(data);
-    if (targets == 0 || targets != model.morphTargetCount() || data.vertices.empty()) return kNoMorph;
+    // (Los vertices, los del modelo subido: recargandolo, la escena ya tiene
+    // los nuevos y la GPU aun los de antes.)
+    if (targets == 0 || targets != model.morphTargetCount() || data.vertices.empty() ||
+        data.vertices.size() != model.morphVertexCount()) {
+        return kNoMorph;
+    }
     const bool any = asset::blendShapeTargetWeights(data, actor.blend_weights.data(), actor.blend_weights.size(),
                                                     morph_targets_scratch_);
     // Los del frame anterior (vista principal): si las formas acaban de volver

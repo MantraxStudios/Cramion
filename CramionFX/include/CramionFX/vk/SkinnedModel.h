@@ -209,9 +209,15 @@ public:
     std::uint32_t morphTargetCount() const { return morph_targets_; }
     const asset::PackedBlendShapes* morphPacked() const { return morph_packed_.get(); }
     const vk::raii::DescriptorSet* morphSet() const { return morph_sets_.empty() ? nullptr : &morph_sets_[0]; }
+    // Vertices del modelo con el que se empaquetaron (los que leen morph.comp
+    // y la copia de la CPU). Al recargar un modelo la escena ya tiene los datos
+    // nuevos mientras la subida va en otro hilo (reuploadModelAsync): si no
+    // casan, no se deforma (morph.comp leeria fuera de sus buffers).
+    std::uint32_t morphVertexCount() const { return morph_vertex_count_; }
 
 private:
     std::uint32_t morph_targets_ = 0;
+    std::uint32_t morph_vertex_count_ = 0;
     float morph_reach_ = 0.0f;
     std::shared_ptr<const asset::PackedBlendShapes> morph_packed_;
     std::shared_ptr<VulkanBuffer> morph_offsets_;

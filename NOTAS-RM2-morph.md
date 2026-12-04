@@ -197,7 +197,7 @@ guardan por nombre).
 - **Intermedias con assimp**: assimp no da el peso de cada destino de un canal (solo `DeformPercent`), asi que cada intermedia llega como una forma suelta con nombre `Canal.Geometria`. Agruparlas pediria adivinar por el nombre; con `asset.fbx.Loader = ufbx` salen bien.
 - **Nombres distintos segun el cargador**: en FBX, assimp nombra las formas `Canal.Geometria` (si el canal no lleva punto) y ufbx `Canal`. Los pesos guardados por nombre (escena, prefab, `.cranim`) de un modelo importado con uno no casan si se reimporta con el otro. Al no haberse publicado aun ninguna version con formas, no hay datos de usuarios afectados; conviene decidir el cargador por defecto antes de publicar 2.8.0.
 - **Velocidad en la inercializacion de las formas**: el desfase de cada peso se apaga sin la velocidad que traia (los nodos si la conservan). Para pesos de 0 a 1 en decimas de segundo no se nota; si hiciera falta, guardar los pesos de dos frames como las poses.
-- **Prefab que deja de tener pesos**: `blend_shapes` vacia no se escribe (para no llenar de claves nuevas, ni de overrides, las escenas y prefabs de antes). Al leer, una clave ausente deja la lista como esta; asi que si el prefab tenia pesos y se los quitan todos, sus instancias sin override conservan los viejos hasta que se toquen. Deshacer/rehacer no tiene el problema (rehace el componente desde cero).
+- ~~**Prefab que deja de tener pesos**~~: arreglado en la revision independiente (ver al final). No era solo "hasta que se toquen": al tocarlas los pesos viejos quedaban como cambio propio para siempre, y Revertir no los quitaba.
 - **Curvas de peso constantes**: muchas tomas exportadas (Character Creator, Mixamo con cara) llevan una curva a 0 para
   cada forma; mientras suenan, mandan sobre el script y el Inspector (como en Unity). Una opcion de importacion para
   descartar las curvas constantes iguales al peso por defecto lo evitaria; no se hizo para no cambiar lo importado.
@@ -229,3 +229,88 @@ guardan por nombre).
 9. `asset.import.BlendShapeMeshes 1` y reimportar un FBX con una cara sin esqueleto: sale como pieza animada con sus formas.
 10. FBX con intermedias (Maya, `FullWeights` 50/100) con `asset.fbx.Loader ufbx`: al 50 % se ve la intermedia.
 11. Capas de validacion (Vulkan 1.3) con varios personajes con formas activas y una sonda: sin errores de sincronizacion (`morph.comp` -> atributos de vertice / `rt_skin.comp`).
+
+## Revision independiente (sobre e8a7b0b)
+
+Leido el diff entero `main...rm2-morph` con el alcance pedido (morph.comp antes de las sombras / G-buffer /
+`rt_skin.comp`, regiones solo con pesos distintos de 0, sombras, vectores de movimiento, LODs, modo compatible; API
+y Inspector; pistas de peso en el Animator con capas y fundidos, `.cranim` y extraer clips; mallas sin esqueleto;
+intermedias; ufbx). Sin GPU ni editor, como la tanda.
+
+### Arreglado
+
+1. **Prefabs y la lista que no se escribe vacia** (`MeshRenderer.blend_shapes`). Comparar, sincronizar y revertir
+   trabajan sobre el JSON: `recordOverrides` solo miraba las claves de la instancia, `syncInstance` (y con el
+   `revertOverride` / `revertInstance`) lee el JSON del prefab encima del componente (lo que falta no se toca),
+   `valueOf` daba "la entidad no tiene ese campo" y las diferencias de una variante (`diffPart`) no veian una lista
+   vaciada. Con la clave omitida: (a) quitar todos los pesos de una instancia no era un cambio propio y volvian en la
+   siguiente sincronizacion; (b) Revertir los pesos propios contra un prefab sin pesos no los quitaba (y el cambio
+   propio volvia a salir); (c) si el prefab se quedaba sin pesos, las instancias los conservaban y al tocarlas
+   quedaban como cambio propio para siempre; (d) una variante que vaciaba los pesos de su base no lo guardaba.
+   Ahora `detail::omittedEmptyList` (PrefabNesting.h) dice que lista se omite vacia y esas funciones la tratan como
+   vacia (cambios pequenos y localizados en `Prefab.cpp` / `PrefabNesting.cpp`; los prefabs y escenas de siempre se
+   leen y escriben igual). Prueba nueva: `testBlendShapeWeights` en `CramionPrefabTests`.
+2. **`morph.comp` leia fuera de sus buffers al recargar un modelo.** Al reimportar (RenderSync: `scene.replaceModel`
+   y `reuploadModelAsync`) la escena tiene los datos nuevos al momento y la GPU el `SkinnedModel` viejo hasta que
+   acaba la subida. `addMorphInstance` solo comparaba el numero de destinos: con los mismos destinos y otro numero
+   de vertices (reimportar la cara con mas geometria), el dispatch iba con el `vertex_count` nuevo sobre `source[]` y
+   `offsets[]` del modelo viejo (y por ellos `entries[]`): lecturas fuera de rango en la GPU (sin `robustBufferAccess`,
+   basura o dispositivo perdido). En el modo compatible, la region de la instancia no casaba con los indices viejos.
+   Ahora `SkinnedModel::morphVertexCount()` y no hay instancia si no casa (esos frames, la malla base). La escena de
+   rayos ya estaba a salvo (`owner_of` exige el mismo numero de vertices y la instancia de morph es del mismo
+   `ModelData`).
+3. **VR estereo: el segundo ojo sin movimiento de las formas.** Los dos ojos pasan por `updateActors` como vista
+   principal y `beginMorph` intercambiaba `morph_last_weights_` / `morph_next_weights_` en cada uno: el segundo partia
+   de los pesos que el primero acababa de apuntar (los de este frame) y sus vectores de movimiento de las formas eran
+   0 (estela con TAA solo en ese ojo). Ahora el segundo ojo no intercambia, como `stereo_last_world_bones_` con los
+   huesos.
+4. **Peso de las intermedias del `.crdata` sin validar.** Un NaN rompia el orden de los tramos
+   (`std::stable_sort` con NaN) y daba pesos y vertices NaN. Ahora un peso fuera de (0, 1) (el importador solo da
+   pesos dentro) cuenta como bloque danado: el modelo vale sin formas, como con un indice fuera. Prueba en
+   `CramionMeshTests`.
+
+### Revisado sin cambios
+
+- Estado por hueco de frame con la captura de la sonda (escribe su hueco con los actores del frame, no pasa por
+  `recordUpdates`); fence antes de `updateActors`; barrera `morph.comp` -> atributos / vertex / compute.
+- Los actores deformados nunca van a lotes instanciados, GPU-driven ni meshlets (`draw.morph` los saca de
+  `per_submesh`); `gl_InstanceIndex` solo se usa con el bit 0 o `kFlagMorphMotion`; todos los pases que dibujan
+  actores (G-buffer, sombras de cascada y locales, mapa de lluvia, cielo, vidrio, contornos, picking, alambre)
+  enlazan con `bindActorVertices`.
+- Coste cero sin formas (vectores vacios, sin dispatch ni buffers); `render.BlendShapes 0` = malla base.
+- Animator: `evaluate`, `evaluateBlend` (fundidos), `samplePose` + capas override/aditivas, `applyPose`;
+  inercializacion de las formas; `.cranim` (`"blend"` por nombre, tambien al convertir de otro humanoide); ufbx con
+  las mismas `begin` que los canales; assimp con el peso 1 -> 0 en FBX.
+- Pruebas: solo se anaden (ninguna comprobacion de antes cambia ni se afloja).
+- Limitaciones que quedan (no son fallos de esta tanda): un rigido con lightmap pierde el lightmap mientras se
+  deforma (el lightmap solo va en los dibujos `per_submesh`); los actores con pesos se deforman aunque no se vean
+  (hace falta para sus sombras); al acabar una transicion inercial, una forma que el estado nuevo no anima salta al
+  peso del script / Inspector; `getBlendShapeWeight` devuelve el del MeshRenderer o el del modelo, no el que pone la
+  animacion (asi lo dice su ayuda).
+
+### Pruebas de la revision
+
+Compilado con `compila.sh` en `build-rm`: `CramionPrefabTests`, `CramionMeshTests`, `CramionApiBlueprintTests`,
+`CramionApiCoreApiTests`, `CramionSceneLoadTests` y `CramionFbxTests` (con ellos, `CramionCore` y `CramionFX`
+enteros: `SkinnedModel`, `VulkanRendererMorph`, `ModelCache`). Sin avisos nuevos (los de siempre: `getenv`, `fopen`,
+`pairKey`). Sin shaders tocados. Ejecutadas una a una con `bajo.sh`:
+
+| Prueba | Resultado |
+|---|---|
+| `CramionPrefabTests` | 86 comprobaciones, 0 fallos (73 de antes + 13 de `testBlendShapeWeights`) |
+| `CramionMeshTests` | 239 comprobaciones, 0 fallos (238 + pesos de intermedias imposibles) |
+| `CramionFbxTests` | 70 comprobaciones, 0 fallos |
+| `CramionApiBlueprintTests` | 65 comprobaciones, 0 fallos |
+| `CramionApiCoreApiTests` | 159 comprobaciones, 0 fallos |
+| `CramionSceneLoadTests` | 43/43 |
+
+Lo del renderizador (arreglos 2 y 3) solo se puede ver en la GPU: compila, sin prueba de consola (ver "Probar a mano"
+12 y 13).
+
+### Probar a mano (ademas de lo de arriba)
+
+12. Con un personaje con formas activas en la escena, reimportar su modelo cambiando la geometria (mismas formas,
+    otro numero de vertices) con las capas de validacion: sin errores ni dispositivo perdido mientras sube.
+13. VR estereo (o la emulacion) con TAA: una boca que habla sin estela en ninguno de los dos ojos.
+14. Prefab con pesos: en una instancia quitar todos (la **x**) -> sale como cambio propio; Revertir lo devuelve;
+    aplicar al prefab una instancia sin pesos -> las demas los pierden.
