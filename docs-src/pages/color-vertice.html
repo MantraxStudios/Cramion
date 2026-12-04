@@ -55,8 +55,9 @@ entity().setMesh(m);</code></pre>
 
 <h3 id="datos-instancia">Datos por instancia</h3>
 <p>
-  Cada <code>MeshRenderer</code> tiene dos <code>vec4</code> propios, <strong>Datos 0</strong> y <strong>Datos 1</strong>
-  en el Inspector, que su <a href="shaders.html">.crshader</a> lee con <code>INSTANCE_DATA(0)</code> e
+  Cada <code>MeshRenderer</code> tiene dos <code>vec4</code> propios, <strong>Datos de instancia 0</strong> y
+  <strong>Datos de instancia 1</strong> en el Inspector (<code>xyz</code> y <code>w</code> por separado), que su
+  <a href="shaders.html">.crshader</a> lee con <code>INSTANCE_DATA(0)</code> e
   <code>INSTANCE_DATA(1)</code>: la variación de cada roca, el nivel de daño de una puerta, el color de un equipo, la
   fase de una animación... Sin datos valen cero.
 </p>
@@ -74,7 +75,7 @@ entity().setMesh(m);</code></pre>
   <li>En el modo compatible (móviles antiguos y GPU sin Vulkan 1.3) no hay shaders propios: el material se ve con el
     estándar.</li>
 </ul>
-<pre><code class="language-glsl">// Roca.crshader: cada roca con su tono (Datos 0) y musgo en lo alto (Datos 1.x)
+<pre><code class="language-glsl">// Roca.crshader: cada roca con su tono (Datos de instancia 0) y musgo en lo alto (Datos de instancia 1, x)
 property color musgo = 0.25, 0.4, 0.1
 
 void surface(inout Surface s) {
@@ -84,7 +85,7 @@ void surface(inout Surface s) {
 }
 
 void vertex(inout Vertex v) {
-    // Datos 0.w: cuanto se hincha (la sombra tambien)
+    // Datos de instancia 0 (w): cuanto se hincha (la sombra tambien)
     v.position += v.normal * INSTANCE_DATA(0).w;
 }</code></pre>
 
