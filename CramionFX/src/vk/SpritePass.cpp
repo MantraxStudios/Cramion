@@ -250,7 +250,8 @@ SpritePass::TextureEntry* SpritePass::texture(const VulkanDevice& device, const 
         if (textures_.size() >= kMaxTextures) return fallback;
     }
     // Movil: la version ASTC/ETC2 del paquete (MobileTextures.h), tal cual.
-    if (asset::TextureData mobile; asset::loadMobileImage(desc.file, 0, mobile)) {
+    // Las de pixel art (filtro de punto) no: sus pixeles exactos, en RGBA8.
+    if (asset::TextureData mobile; !desc.point_filter && asset::loadMobileImage(desc.file, 0, mobile)) {
         auto entry = std::make_unique<TextureEntry>();
         if (createMobileTexture(entry->texture, device, mobile)) {
             TextureEntry* made = describeEntry(device, std::move(entry), desc.point_filter);
@@ -279,6 +280,16 @@ void SpritePass::evictUnused(std::uint64_t frames) {
     }
 }
 
+void SpritePass::trimTextures(const VulkanDevice& device, bool drawing) {
+    if (textures_.empty()) return;
+    device.waitIdle();  // como reload_requested_: ningun frame en vuelo las lee
+    if (!drawing) {
+        textures_.clear();
+        return;
+    }
+    evictUnused(0);  // las que no salieron en el ultimo frame con sprites
+}
+
 bool SpritePass::prepare(const VulkanDevice& device, std::uint32_t frame, const SpriteDrawList& sprites,
                          const core::Mat4& view_projection) {
     if (frame >= vertex_buffers_.size()) return false;
@@ -292,9 +303,6 @@ bool SpritePass::prepare(const VulkanDevice& device, std::uint32_t frame, const 
         reload_requested_ = false;
     }
     if (frame_counter_ % 300 == 0 && textures_.size() > kMaxTextures / 2) evictUnused(kEvictFrames);
-    // Memoria baja: lo que no se dibuja desde hace 8 frames (mas que los
-    // frames en vuelo: ninguno la esta leyendo).
-    if (trim_requested_.exchange(false)) evictUnused(std::max<std::uint64_t>(8, frames_in_flight_ + 2));
 
     // Una entrada por textura de la lista.
     std::vector<TextureEntry*> entries;

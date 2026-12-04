@@ -18,9 +18,14 @@
 // Clientes (addRamClient): lo que guarda RAM fuera del AssetManager. Cuentan
 // en la misma cifra (las mallas de la escena, en el presupuesto) y sueltan lo
 // suyo antes que el AssetManager: RenderSync deja de guardar los modelos sin
-// instancias (si no, el AssetManager no podria soltarlos nunca), el audio los
+// instancias (si no, el AssetManager no podria soltarlos nunca) y suelta las
+// texturas en la CPU de los modelos de la escena sin instancias, el audio los
 // sonidos parados, el renderizador las texturas de los sprites y, en un
 // aviso critico, la cache de pipelines.
+//
+// En Android los avisos llegan al momento (AndroidSupport.cpp: clase Java
+// en memoria) y despiertan al hilo del juego: con la app en segundo plano se
+// atienden igual (dm::Window::setBackgroundHandler llama a tickAssetRam).
 
 #include "CramionCore/asset/AssetManager.h"
 
@@ -28,6 +33,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace cramion::memory {
 

@@ -1508,8 +1508,10 @@ std::shared_ptr<TerrainPass::LayerSet> TerrainPass::buildLayerSet(const VulkanDe
                 result.blocks.assign(2, {});
                 double psnr[2] = {0.0, 0.0};
                 if (etc2) {
-                    // Movil: el color en ETC2 (las normales, RGBA8).
-                    result.bc7[0] = asset::compressEtc2Layers(*albedo_mips, kLayerSize, result.blocks[0], *stop, threads) ? 1 : 0;
+                    // Movil: el color en ETC2 si no pierde demasiado
+                    // (kMinMobileLayerPsnr); las normales, RGBA8.
+                    result.bc7[0] = asset::compressEtc2Layers(*albedo_mips, kLayerSize, result.blocks[0], *stop, threads,
+                                                              asset::kMinMobileLayerPsnr, psnr[0]) ? 1 : 0;
                 } else {
                     result.bc7[0] = asset::compressBc7Layers(*albedo_mips, kLayerSize, result.blocks[0], *stop, threads,
                                                              /*premultiplied=*/false, psnr[0]) ? 1 : 0;

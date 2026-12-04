@@ -801,8 +801,10 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
             }
             // Las imagenes que no pasan por los modelos (interfaz, sprites,
             // terreno, VFX): las que nombran las escenas, los prefabs y los
-            // scripts, con su propia clave (asset::mobileImageKey).
+            // scripts, con su propia clave (asset::mobileImageKey). Solo si no
+            // pierden nitidez (como la interfaz en BC7): si no, RGBA8.
             std::size_t images = 0;
+            std::size_t blurry = 0;
             for (const std::filesystem::path& image : referencedImages(j->assets_root, j->cancel)) {
                 if (j->cancel) break;
                 {
@@ -811,9 +813,18 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
                 }
                 for (const asset::MobileFormat format : formats) {
                     std::filesystem::path file;
-                    const std::uint64_t key =
-                        asset::prepareMobileExportImage(image, j->assets_root, format, j->mobile_cache, file);
-                    if (key == 0) continue;
+                    double psnr = 0.0;
+                    const std::uint64_t key = asset::prepareMobileExportImage(image, j->assets_root, format,
+                                                                              j->mobile_cache, file, 4096, &psnr);
+                    if (key == 0) {
+                        if (psnr > 0.0) {
+                            ++blurry;
+                            std::cout << "[Exportar] " << dialogs::utf8(image.filename()) << " sin "
+                                      << (format == asset::MobileFormat::Astc4x4 ? "ASTC" : "ETC2") << " (PSNR "
+                                      << psnr << " dB < " << asset::kMinUiPsnr << "): RGBA8\n";
+                        }
+                        continue;
+                    }
                     char name[48];
                     std::snprintf(name, sizeof(name), "TextureCache/%016llx%s", static_cast<unsigned long long>(key),
                                   asset::mobileTextureExtension(format));
@@ -828,7 +839,9 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
                     ++images;
                 }
             }
-            std::cout << "[Exportar] Texturas de movil de imagenes sueltas: " << images << '\n';
+            std::cout << "[Exportar] Texturas de movil de imagenes sueltas: " << images;
+            if (blurry > 0) std::cout << " (" << blurry << " se quedan en RGBA8: perdian nitidez)";
+            std::cout << '\n';
             std::cout << "[Exportar] Texturas de movil (" << (formats.front() == asset::MobileFormat::Astc4x4 ? "ASTC 4x4" : "ETC2")
                       << (formats.size() > 1 ? " + ETC2" : "") << "): " << converted << " (" << (bytes >> 20) << " MB)\n";
         }

@@ -34,6 +34,13 @@ public:
     // Avisos de memoria baja del sistema (APP_CMD_LOW_MEMORY, onLowMemory)
     // desde la ultima llamada.
     static int takeLowMemoryEvents();
+    // En segundo plano (sin superficie) pumpEvents espera dentro sin volver:
+    // si algo despierta el hilo del juego (wakeForBackgroundWork, un aviso de
+    // memoria del sistema) o llega APP_CMD_LOW_MEMORY, llama aqui (en el hilo
+    // del juego) y sigue esperando. Vacio = como antes. Cualquier hilo puede
+    // llamar a wakeForBackgroundWork.
+    static void setBackgroundHandler(std::function<void()> handler);
+    static void wakeForBackgroundWork();
 
     Window() = default;
     ~Window();

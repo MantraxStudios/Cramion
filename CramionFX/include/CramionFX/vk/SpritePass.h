@@ -6,7 +6,6 @@
 #include "CramionFX/vk/VulkanCommon.h"
 #include "CramionFX/vk/VulkanTexture.h"
 
-#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -41,10 +40,12 @@ public:
     // Vuelve a leer de disco las texturas (el editor, al cambiar una imagen).
     void reloadTextures() { reload_requested_ = true; }
     std::size_t textureCount() const { return textures_.size(); }
-    // Memoria baja (Android): en el siguiente prepare se sueltan las texturas
-    // que no se dibujan desde hace unos frames (no las 600 de siempre). Se
-    // vuelven a leer de disco si reaparecen. Cualquier hilo.
-    void trimTextures() { trim_requested_.store(true); }
+    // Memoria baja (Android): suelta ya las texturas que no salieron en el
+    // ultimo frame (todas si ese frame no tenia sprites: `drawing` false; si
+    // no se dibuja ninguno, prepare no se llama y no podria esperar a otro
+    // frame). Espera a la GPU: nada las esta leyendo. Se vuelven a leer de
+    // disco si reaparecen. Hilo principal, entre frames.
+    void trimTextures(const VulkanDevice& device, bool drawing);
 
     static constexpr std::uint32_t kMaxLights = 64;
     static constexpr std::uint32_t kMaxTextures = 512;
@@ -110,7 +111,6 @@ private:
     std::uint64_t frame_counter_ = 0;
     std::uint32_t frames_in_flight_ = 2;
     bool reload_requested_ = false;
-    std::atomic<bool> trim_requested_{false};
 };
 
 }  // namespace cramion::gfx

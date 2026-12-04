@@ -1832,15 +1832,21 @@ void RenderSync::reset(scene::Scene& scene) {
     model_unused_since_.clear();
 }
 
-void RenderSync::releaseIdleModelMemory(scene::Scene& scene, gfx::VulkanRenderer& renderer) {
-    if (!g_release_cpu_textures.get() || !g_gpu_residency.get()) return;
+namespace {
+
+// Lo de releaseIdleModelMemory y releaseIdleTextures: las texturas releibles
+// (con archivo) de los modelos sin instancias y fuera de la GPU desde hace
+// `wait` vuelven perezosas (asset::isLazyTexture, como las de los .crmat):
+// SkinnedModel las relee en su hilo al volver a subirlas. Como mucho
+// `max_models` modelos por llamada (0 = sin tope). Devuelve los bytes.
+std::uint64_t releaseModelTextures(scene::Scene& scene, gfx::VulkanRenderer& renderer,
+                                   std::vector<std::chrono::steady_clock::time_point>& unused_since,
+                                   std::chrono::duration<float> wait, std::uint32_t max_models,
+                                   std::uint32_t& released_models) {
     const auto now = std::chrono::steady_clock::now();
-    if (now < cpu_release_at_) return;
-    cpu_release_at_ = now + std::chrono::seconds(1);  // una pasada por segundo
-    CR_PROFILE_SCOPE("Liberar RAM de modelos");
     const auto& models = scene.models();
     const auto count = static_cast<std::uint32_t>(models.size());
-    model_unused_since_.resize(count, std::chrono::steady_clock::time_point{});
+    unused_since.resize(count, std::chrono::steady_clock::time_point{});
     // Instancias por modelo: los actores del frame anterior.
     std::vector<std::uint8_t> used(count, 0);
     for (const scene::Actor& actor : scene.actors()) {
@@ -1853,23 +1859,22 @@ void RenderSync::releaseIdleModelMemory(scene::Scene& scene, gfx::VulkanRenderer
         std::error_code ec;
         return std::filesystem::exists(fromUtf8(source), ec) || std::filesystem::exists(std::filesystem::path(source), ec);
     };
-    const auto wait = std::chrono::duration<float>(g_cpu_release_seconds.get());
     std::uint64_t released_bytes = 0;
-    std::uint32_t released_models = 0;
-    for (std::uint32_t i = 0; i < count && released_models < 4; ++i) {
+    released_models = 0;
+    for (std::uint32_t i = 0; i < count && (max_models == 0 || released_models < max_models); ++i) {
         const asset::ModelData* model = models[i].get();
         const bool any = model != nullptr && std::any_of(model->textures.begin(), model->textures.end(), releasable);
         // (Un hilo subiendolo lee sus datos: modelData() lo esperaria.)
         if (!any || used[i] != 0 || renderer.modelResident(i) || renderer.modelUploading(i)) {
-            model_unused_since_[i] = {};
+            unused_since[i] = {};
             continue;
         }
-        if (model_unused_since_[i] == std::chrono::steady_clock::time_point{}) {
-            model_unused_since_[i] = now;
-            continue;
+        if (unused_since[i] == std::chrono::steady_clock::time_point{}) {
+            unused_since[i] = now;
+            if (wait.count() > 0.0f) continue;  // sin espera (memoria baja): ya
         }
-        if (now - model_unused_since_[i] < wait) continue;
-        model_unused_since_[i] = {};
+        if (now - unused_since[i] < wait) continue;
+        unused_since[i] = {};
         asset::ModelData* data = scene.modelData(i);
         if (data == nullptr) continue;
         for (asset::TextureData& texture : data->textures) {
@@ -1887,6 +1892,21 @@ void RenderSync::releaseIdleModelMemory(scene::Scene& scene, gfx::VulkanRenderer
         }
         ++released_models;
     }
+    return released_bytes;
+}
+
+}  // namespace
+
+void RenderSync::releaseIdleModelMemory(scene::Scene& scene, gfx::VulkanRenderer& renderer) {
+    if (!g_release_cpu_textures.get() || !g_gpu_residency.get()) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < cpu_release_at_) return;
+    cpu_release_at_ = now + std::chrono::seconds(1);  // una pasada por segundo
+    CR_PROFILE_SCOPE("Liberar RAM de modelos");
+    std::uint32_t released_models = 0;
+    const std::uint64_t released_bytes =
+        releaseModelTextures(scene, renderer, model_unused_since_,
+                             std::chrono::duration<float>(g_cpu_release_seconds.get()), 4, released_models);
     if (released_bytes > 0) {
         cpu_released_bytes_ += released_bytes;
         std::cout << "[Streaming] RAM: " << released_bytes / (1024 * 1024) << " MB de texturas soltadas de "
@@ -5222,16 +5242,45 @@ std::shared_ptr<const assets::ModelAsset> RenderSync::modelAsset(const Uuid& uui
 }
 
 std::uint64_t RenderSync::sceneModelBytes(const scene::Scene& scene) const {
-    std::vector<std::uint8_t> variant(scene.models().size(), 0);
-    for (const Variant& v : variants_) {
-        if (v.index < variant.size()) variant[v.index] = 1;
-    }
+    // La geometria (core::SharedVector) de las variantes de material es la
+    // del original hasta que la cambian: cada buffer cuenta una vez. Sus
+    // texturas son copias: cuentan todas.
+    std::unordered_set<const void*> seen;
+    const auto geometry = [&seen](const auto& values, std::uint64_t element) -> std::pair<std::uint64_t, std::uint64_t> {
+        const std::uint64_t bytes = static_cast<std::uint64_t>(values.capacity()) * element;
+        // (Por la referencia const: data() no separa la copia.)
+        const bool first = bytes == 0 || seen.insert(&values.get()).second;
+        return {bytes, first ? bytes : 0};
+    };
     std::uint64_t bytes = 0;
-    for (std::size_t i = 0; i < scene.models().size(); ++i) {
-        if (variant[i] != 0 || !scene.models()[i]) continue;
-        bytes += assets::AssetManager::modelDataBytes(*scene.models()[i]);
+    for (const auto& owned : scene.models()) {
+        if (!owned) continue;
+        const asset::ModelData& model = *owned;
+        const auto [v_all, v_own] = geometry(model.vertices, sizeof(asset::SkinnedVertex));
+        const auto [i_all, i_own] = geometry(model.indices, sizeof(std::uint32_t));
+        const auto [c_all, c_own] = geometry(model.vertex_colors, sizeof(std::uint32_t));
+        const auto [l_all, l_own] = geometry(model.lod_indices, sizeof(std::uint32_t));
+        bytes += assets::AssetManager::modelDataBytes(model) - (v_all + i_all + c_all + l_all) +
+                 (v_own + i_own + c_own + l_own);
     }
     return bytes;
+}
+
+std::uint64_t RenderSync::releaseIdleTextures(scene::Scene& scene, gfx::VulkanRenderer& renderer,
+                                              float min_unused_seconds) {
+    if (!g_release_cpu_textures.get() || !g_gpu_residency.get()) return 0;
+    CR_PROFILE_SCOPE("Liberar RAM de modelos");
+    std::uint32_t released_models = 0;
+    const std::uint64_t released_bytes =
+        releaseModelTextures(scene, renderer, model_unused_since_,
+                             std::chrono::duration<float>(std::max(min_unused_seconds, 0.0f)), 0, released_models);
+    if (released_bytes > 0) {
+        cpu_released_bytes_ += released_bytes;
+        std::cout << "[Streaming] RAM (memoria): " << released_bytes / (1024 * 1024) << " MB de texturas soltadas de "
+                  << released_models << " modelo(s) sin instancias (" << cpu_released_bytes_ / (1024 * 1024)
+                  << " MB en total)\n";
+    }
+    return released_bytes;
 }
 
 std::size_t RenderSync::releaseUnusedModels() {

@@ -54,6 +54,11 @@ const char* platformName();
 // La direccion del editor (CVar crash.ReportUrl).
 std::string editorReportUrl();
 
+// El texto del informe sin lo que identifica a la persona en las rutas: la
+// carpeta del usuario (`home`, con \ o /, sin distinguir mayusculas) pasa a
+// "~" y su nombre (`user`, entre separadores) a "<usuario>". buildUploadBody
+// lo aplica con los del sistema (en Android, las rutas de la app no los llevan).
+std::string anonymizeReport(const std::string& text, const std::string& home, const std::string& user);
 std::string buildUploadBody(const UploadConfig& config, const std::string& report_text, const std::string& report_name);
 // La peticion para un informe (sin enviarla). false si la direccion no vale
 // o el informe no se puede leer.
@@ -87,7 +92,8 @@ Consent readConsent(const std::filesystem::path& crash_folder, const std::string
 bool writeConsent(const std::filesystem::path& crash_folder, const std::string& app, Consent consent);
 // El del jugador de este proceso (lo pone el reproductor al arrancar; sin
 // ella, Ask y setPlayerConsent no hace nada). Lo usa la API de scripts.
-// `reports_enabled`: el juego tiene direccion de envio.
+// `reports_enabled`: el juego tiene direccion de envio. El archivo se lee al
+// ponerla y playerConsent() no vuelve a leerlo (lo cambia setPlayerConsent).
 void setPlayerConsentStore(const std::filesystem::path& crash_folder, const std::string& app, bool reports_enabled);
 bool playerCrashReportsEnabled();
 Consent playerConsent();

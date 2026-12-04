@@ -669,7 +669,7 @@ public:
     // Memoria baja (CramionCore MemoryPressure.h): las texturas de los sprites
     // que no se dibujan y, en un aviso critico, la cache de pipelines (a
     // disco y vacia; VulkanDevice::trimPipelineCache).
-    void trimSpriteTextures() { sprite_pass_.trimTextures(); }
+    void trimSpriteTextures() { sprite_pass_.trimTextures(device_, !sprites_.empty()); }
     std::uint64_t trimPipelineCache() { return device_.trimPipelineCache(); }
 
     // Contorno de seleccion (naranja, como Unity) alrededor de estos actores

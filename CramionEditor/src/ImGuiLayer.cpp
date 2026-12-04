@@ -730,9 +730,10 @@ ImTextureID ImGuiLayer::loadTexture(const std::filesystem::path& file, const std
         // En una GPU sin BC no se intenta el camino BC7 (ni comprimir ni
         // descomprimir despues): RGBA8 como antes.
         const bool bc_supported = renderer_ != nullptr && renderer_->device().textureCompressionBcSupported();
-        thumb.decoding = std::async(std::launch::async, [file, pixels, max_size, bc_supported]() {
+        const bool try_mobile = !thumb.no_mobile;
+        thumb.decoding = std::async(std::launch::async, [file, pixels, max_size, bc_supported, try_mobile]() {
             // Movil: la version ASTC/ETC2 del paquete (solo si la GPU la lee).
-            if (max_size >= 2048) {
+            if (try_mobile && max_size >= 2048) {
                 asset::TextureData mobile;
                 if (asset::loadMobileImage(file, max_size, mobile)) {
                     pixels->width = mobile.width;
@@ -804,11 +805,15 @@ void ImGuiLayer::updateThumbnails() {
                                                                 thumb.pixels->height);
         if (compressed && thumb.texture == 0) {
             // No se pudo subir en BC: se descomprime (nivel 0) y va en RGBA8.
+            const bool mobile = asset::isMobileTextureFormat(thumb.pixels->compressed.format);
             thumb.pixels->rgba = asset::decodeBlockCompressed(thumb.pixels->compressed);
             thumb.pixels->compressed = asset::TextureData{};
             if (!thumb.pixels->rgba.empty()) {
                 thumb.texture = renderer_->createUiTexture(thumb.pixels->rgba.data(), thumb.pixels->width,
                                                            thumb.pixels->height);
+            } else if (mobile) {
+                // ASTC (el juego no lo descomprime): la proxima vez, de la imagen.
+                thumb.no_mobile = true;
             }
         }
         thumb.size = ImVec2(static_cast<float>(thumb.pixels->width), static_cast<float>(thumb.pixels->height));

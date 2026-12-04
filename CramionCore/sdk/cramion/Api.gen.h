@@ -900,6 +900,20 @@ inline Value velocity(const T0& pos = {}, const T1& radio = {}) {
 }  // namespace Fluid
 
 namespace Game {
+/// Game.crashReportConsent()
+/// Permiso del jugador para enviar informes de cierre: 0 preguntar, 1 siempre, 2 nunca
+/// Devuelve: numero
+template <typename... Mas>
+inline Value crashReportConsent(Mas&&... mas) {
+    return detail::api("Game.crashReportConsent", Values{Value(std::forward<Mas>(mas))...});
+}
+/// Game.crashReportsEnabled()
+/// true si el juego tiene direccion para enviar los informes de cierre
+/// Devuelve: bool
+template <typename... Mas>
+inline Value crashReportsEnabled(Mas&&... mas) {
+    return detail::api("Game.crashReportsEnabled", Values{Value(std::forward<Mas>(mas))...});
+}
 /// Game.editor: true en el Play del editor (lo pone CramionEditor) (bool)
 inline Value editor() { return detail::apiGet("Game.editor"); }
 /// Cambia Game.editor
@@ -916,6 +930,13 @@ inline Value isEditor(Mas&&... mas) {
 template <typename... Mas>
 inline Value quit(Mas&&... mas) {
     return detail::api("Game.quit", Values{Value(std::forward<Mas>(mas))...});
+}
+/// Game.setCrashReportConsent(permiso)
+/// Guarda el permiso del jugador (0 preguntar, 1 siempre, 2 nunca); false si no se pudo
+/// Devuelve: bool
+template <typename T0 = Value>
+inline Value setCrashReportConsent(const T0& permiso = {}) {
+    return detail::api("Game.setCrashReportConsent", Values{Value(permiso)});
 }
 }  // namespace Game
 

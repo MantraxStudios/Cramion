@@ -15,6 +15,10 @@
 //     exportar (y la cache), cargar como en el movil con el tamano maximo,
 //     solo en un formato que la GPU lee; capas del terreno en ETC2
 //     (compressEtc2Layers, el mismo archivo de cache que BC7).
+//   - (RM2) Control de nitidez: una imagen suelta que pierde nitidez (ruido)
+//     no se exporta (kMinUiPsnr, como la interfaz en BC7) y la cache lo
+//     apunta; una capa del terreno por debajo de kMinMobileLayerPsnr deja el
+//     array en RGBA8.
 
 #include <CramionFX/asset/Dds.h>
 #include <CramionFX/asset/ImageFile.h>
@@ -54,6 +58,34 @@ std::vector<std::uint8_t> gradient(std::uint32_t w, std::uint32_t h, bool alpha_
             t[2] = static_cast<std::uint8_t>(128 + 100 * std::sin(static_cast<float>(x + y) * 0.05f));
             t[3] = alpha_holes && ((x / 8 + y / 8) % 2 == 0) ? 0 : 255;
         }
+    }
+    return p;
+}
+
+// Bloques de 4x4 de un gris que ETC1 da exacto (base de 5 bits + 2), opacos:
+// pasan cualquier control de nitidez (ASTC: bloques de color constante).
+std::vector<std::uint8_t> flatBlocks(std::uint32_t w, std::uint32_t h) {
+    std::vector<std::uint8_t> p(static_cast<std::size_t>(w) * h * 4);
+    for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < w; ++x) {
+            const std::uint32_t q = ((x / 4) * 3 + (y / 4) * 5) % 30;
+            const auto v = static_cast<std::uint8_t>(((q << 3) | (q >> 2)) + 2);
+            std::uint8_t* t = &p[(static_cast<std::size_t>(y) * w + x) * 4];
+            t[0] = t[1] = t[2] = v;
+            t[3] = 255;
+        }
+    }
+    return p;
+}
+
+// Ruido opaco (cada canal al azar, semilla fija): ningun formato de bloques
+// lo guarda bien.
+std::vector<std::uint8_t> noise(std::uint32_t w, std::uint32_t h, std::uint32_t seed) {
+    std::vector<std::uint8_t> p(static_cast<std::size_t>(w) * h * 4);
+    std::uint32_t state = seed;
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        state = state * 1664525u + 1013904223u;
+        p[i] = i % 4 == 3 ? 255 : static_cast<std::uint8_t>(state >> 24);
     }
     return p;
 }
@@ -429,7 +461,7 @@ int main() {
         asset::ImageRgba8 image{};
         image.width = 128;
         image.height = 64;
-        image.pixels = gradient(128, 64, true);
+        image.pixels = flatBlocks(128, 64);
         check(asset::saveImagePng(assets / "UI" / "Boton.png", image), "escribe la imagen");
         const std::uint64_t key = asset::mobileImageKey(assets / "UI" / "Boton.png", assets);
         check(key != 0 && key == asset::mobileImageKey(assets / "ui" / "BOTON.png", assets),
@@ -440,9 +472,13 @@ int main() {
         check(key != asset::mobileTextureKey(lazy, assets), "no coincide con la de una textura de modelo");
         std::filesystem::path file;
         const auto begin = std::chrono::steady_clock::now();
-        check(asset::prepareMobileExportImage(assets / "UI" / "Boton.png", assets, asset::MobileFormat::Etc2Rgba8, cache,
-                                              file) == key && std::filesystem::exists(file),
-              "exportar a ETC2");
+        double measured = 0.0;
+        // (El resultado antes que el mensaje: el orden de los argumentos no esta fijado.)
+        const bool exported = asset::prepareMobileExportImage(assets / "UI" / "Boton.png", assets,
+                                                              asset::MobileFormat::Etc2Rgba8, cache, file, 4096,
+                                                              &measured) == key &&
+                              std::filesystem::exists(file) && measured >= asset::kMinUiPsnr;
+        check(exported, "exportar a ETC2 (PSNR " + std::to_string(measured) + " dB, como la interfaz en BC7)");
         std::filesystem::path again;
         check(asset::prepareMobileExportImage(assets / "UI" / "Boton.png", assets, asset::MobileFormat::Etc2Rgba8, cache,
                                               again) == key && again == file,
@@ -456,6 +492,26 @@ int main() {
             check(asset::prepareMobileExportImage(assets / "UI" / "Boton.png", assets, asset::MobileFormat::Astc4x4, cache,
                                                   astc) == key && astc != file,
                   "exportar a ASTC (otro archivo de la cache)");
+        }
+        // Lo que pierde nitidez se queda sin version de movil (RGBA8 en el
+        // movil) y la cache lo apunta: la siguiente exportacion ni lo mide.
+        asset::ImageRgba8 noisy{};
+        noisy.width = 64;
+        noisy.height = 64;
+        noisy.pixels = noise(64, 64, 7);
+        check(asset::saveImagePng(assets / "UI" / "Ruido.png", noisy), "escribe una imagen de ruido");
+        for (const asset::MobileFormat format : {asset::MobileFormat::Etc2Rgba8, asset::MobileFormat::Astc4x4}) {
+            if (format == asset::MobileFormat::Astc4x4 && !asset::astcEncoderAvailable()) continue;
+            const std::string label = format == asset::MobileFormat::Astc4x4 ? "ASTC" : "ETC2";
+            std::filesystem::path none;
+            measured = 0.0;
+            const bool blurry = asset::prepareMobileExportImage(assets / "UI" / "Ruido.png", assets, format, cache, none,
+                                                                4096, &measured) == 0 &&
+                                none.empty() && measured > 0.0 && measured < asset::kMinUiPsnr;
+            check(blurry, "ruido en " + label + ": pierde nitidez (PSNR " + std::to_string(measured) + " dB), RGBA8");
+            check(asset::prepareMobileExportImage(assets / "UI" / "Ruido.png", assets, format, cache, none, 4096,
+                                                  &measured) == 0 && measured == 0.0,
+                  "ruido en " + label + ", la segunda vez: apuntado en la cache, sin medir");
         }
         asset::TextureData out;
         check(!asset::loadMobileImage(assets / "UI" / "Boton.png", 0, out), "sin cache de movil: nada (RGBA8 como antes)");
@@ -485,17 +541,29 @@ int main() {
         asset::MipLayers layers(2);
         for (auto& layer : layers) {
             std::uint32_t side = 32;
-            std::vector<std::uint8_t> level = gradient(32, 32, false);
-            layer.push_back(level);
+            layer.push_back(flatBlocks(32, 32));
             while (side > 1) {
                 side /= 2;
-                layer.push_back(gradient(side, side, false));
+                layer.push_back(flatBlocks(side, side));
             }
         }
         asset::MipLayers blocks;
         std::atomic<bool> stop{false};
-        check(asset::compressEtc2Layers(layers, 32, blocks, stop, 2) && blocks.size() == 2 && blocks[0].size() == 6,
-              "dos capas de 32 con 6 mips");
+        double worst = 0.0;
+        const bool compressed = asset::compressEtc2Layers(layers, 32, blocks, stop, 2, asset::kMinMobileLayerPsnr, worst) &&
+                                blocks.size() == 2 && blocks[0].size() == 6 && worst >= asset::kMinMobileLayerPsnr;
+        check(compressed, "dos capas de 32 con 6 mips (PSNR " + std::to_string(worst) + " dB)");
+        {
+            // Solo para saber (sin tope): un degradado fuerte (8 niveles por
+            // pixel en R y G a la vez), lo peor de lo liso para ETC1.
+            asset::MipLayers smooth(1);
+            smooth[0].push_back(gradient(32, 32, false));
+            for (std::uint32_t side = 16; side >= 1; side /= 2) smooth[0].push_back(gradient(side, side, false));
+            asset::MipLayers smooth_blocks;
+            double smooth_psnr = 0.0;
+            asset::compressEtc2Layers(smooth, 32, smooth_blocks, stop, 2, 0.0, smooth_psnr);
+            std::cout << "  (degradado de 32 en ETC2: " << smooth_psnr << " dB)" << std::endl;
+        }
         asset::Bc7ArrayCache cache;
         cache.bc7 = {1, 0};
         cache.blocks = {blocks, {}};
@@ -505,8 +573,17 @@ int main() {
         check(asset::readBc7ArrayCache(file, 0x1234, 32, {&layers, &layers}, back) && back.bc7[0] == 1 &&
                   back.blocks[0] == blocks,
               "y se lee igual");
+        // Una capa que pierde demasiado: el array entero se queda en RGBA8.
+        asset::MipLayers noisy_layers = layers;
+        noisy_layers[1][0] = noise(32, 32, 3);
+        asset::MipLayers rejected;
+        const bool noisy_rejected =
+            !asset::compressEtc2Layers(noisy_layers, 32, rejected, stop, 2, asset::kMinMobileLayerPsnr, worst) &&
+            worst < asset::kMinMobileLayerPsnr;
+        check(noisy_rejected, "una capa de ruido: false (PSNR " + std::to_string(worst) + " dB)");
+        check(asset::compressEtc2Layers(noisy_layers, 32, rejected, stop, 2, 0.0, worst), "sin tope: se comprime");
         stop = true;
-        check(!asset::compressEtc2Layers(layers, 32, blocks, stop, 2), "parar a medias: false");
+        check(!asset::compressEtc2Layers(layers, 32, blocks, stop, 2, 0.0, worst), "parar a medias: false");
 #if !defined(_WIN32)
         asset::setUserTextureCacheFolder(root / "UserCache");
         check(asset::userTextureCachePath("terreno_capas_etc2", 1).parent_path() == root / "UserCache",

@@ -163,9 +163,15 @@ std::uint64_t configuredAssetRamBudget() {
 std::uint64_t tickAssetRam(assets::AssetManager& manager, bool force) {
     static std::uint64_t last_check = 0;
     std::uint64_t freed = 0;
-    const std::vector<RamClient> list = clients();
+    const int pending = takePendingTrim();
+    // Medir recorre todos los modelos: una vez por segundo (las cifras del
+    // perfilador, las de la ultima medida en cada frame).
+    const std::uint64_t now = nowMs();
+    const bool measure = force || pending > 0 || now - last_check >= 1000;
+    // (La lista de clientes solo se copia cuando hace falta, no en cada frame.)
+    const std::vector<RamClient> list = measure ? clients() : std::vector<RamClient>{};
     // Avisos del sistema: en cuanto llegan.
-    if (const int pending = takePendingTrim(); pending > 0) {
+    if (pending > 0) {
         const std::optional<assets::TrimLevel> level = trimLevelFor(pending);
         if (level && g_trim_on_pressure.get()) {
             // Primero los clientes (RenderSync suelta los modelos sin
@@ -180,15 +186,11 @@ std::uint64_t tickAssetRam(assets::AssetManager& manager, bool force) {
 #endif
             std::cout << "[Memoria] Aviso del sistema (nivel " << pending << "): soltados " << (released >> 20)
                       << " MB de modelos sin usar";
-            if (others > 0) std::cout << " y " << (others >> 20) << " MB de lo demas (audio, cache de pipelines)";
+            if (others > 0) std::cout << " y " << (others >> 20) << " MB de lo demas (texturas de la escena, audio, render)";
             std::cout << "; RAM del proceso " << (processResidentBytes() >> 20) << " MB\n";
         }
-        force = true;
     }
-    // Medir recorre todos los modelos: una vez por segundo (las cifras del
-    // perfilador, las de la ultima medida en cada frame).
-    const std::uint64_t now = nowMs();
-    if (force || now - last_check >= 1000) {
+    if (measure) {
         last_check = now;
         manager.setRamBudget(configuredAssetRamBudget());
         // Lo de los clientes: en la cifra y, la escena, en el presupuesto.

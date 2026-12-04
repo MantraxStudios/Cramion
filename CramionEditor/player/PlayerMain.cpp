@@ -625,7 +625,7 @@ int runPlayer() {
                 crash_upload.url = crash_url;
                 crash_upload.app = game_name;
                 crash_upload.version = version;
-                switch (crash::readConsent(crash_folder, game_name)) {
+                switch (crash::playerConsent()) {
                     case crash::Consent::Always:
                         crash::uploadQueuedAsync(crash_upload, crash_folder, game_name);
                         break;
@@ -2410,7 +2410,8 @@ int runPlayer() {
         // escena no se tocan (el hilo de carga usa el AssetManager y la escena).
         //  - La escena: sus mallas cuentan en la cifra de los modelos (y en el
         //    presupuesto) y RenderSync deja de guardar los modelos sin
-        //    instancias para que el AssetManager pueda soltarlos.
+        //    instancias para que el AssetManager pueda soltarlos (y suelta las
+        //    texturas en la RAM de los que no estan en la GPU).
         //  - El audio: los sonidos parados (solo con un aviso del sistema).
         //  - El renderizador: las texturas de los sprites sin usar y, con un
         //    aviso critico, la cache de pipelines (a disco y vacia).
@@ -2421,9 +2422,13 @@ int runPlayer() {
                 if (loaded && !scene_loading()) scene_ram_bytes = sync.sceneModelBytes(scene);
                 return scene_ram_bytes;
             },
-            [&](std::optional<assets::TrimLevel>) -> std::uint64_t {
-                if (loaded && !scene_loading()) sync.releaseUnusedModels();
-                return 0;  // lo suelta el AssetManager (va despues)
+            [&](std::optional<assets::TrimLevel> level) -> std::uint64_t {
+                if (!loaded || scene_loading()) return 0;
+                sync.releaseUnusedModels();  // los suelta el AssetManager (va despues)
+                // Las texturas en la RAM de los modelos de la escena sin
+                // instancias y fuera de la GPU: con un aviso, ya; pasado el
+                // presupuesto, las que llevan 5 s asi.
+                return sync.releaseIdleTextures(scene, renderer, level ? 0.0f : 5.0f);
             },
             true});
         const memory::RamClientScope ram_audio(memory::RamClient{
@@ -2442,6 +2447,17 @@ int runPlayer() {
                 return *level == assets::TrimLevel::Critical ? renderer.trimPipelineCache() : 0;
             },
             false});
+#if defined(__ANDROID__)
+        // En segundo plano (sin superficie) pumpEvents espera dentro sin volver
+        // al bucle: los avisos de memoria se atienden alli, al momento.
+        dm::Window::setBackgroundHandler([&]() {
+            if (dm::Window::takeLowMemoryEvents() > 0) memory::notifyLowMemory();
+            memory::tickAssetRam(asset_manager, true);
+        });
+        struct BackgroundHandlerReset {
+            ~BackgroundHandlerReset() { dm::Window::setBackgroundHandler({}); }
+        } background_handler_reset;
+#endif
         // Hasta la escena inicial todo es carga (banner, descomprimir, subir).
         prof::setLoading(true);
         while (!quit) {
@@ -2708,6 +2724,14 @@ int runPlayer() {
             // juego tiene direccion y el jugador no lo decidio ya), cuando el
             // banner termino.
             if (crash_prompt && banner_done) {
+                // Lo decidio un script mientras se preguntaba (Game.setCrashReportConsent;
+                // "nunca" ya vacio la cola).
+                if (const crash::Consent decided = crash::playerConsent(); decided != crash::Consent::Ask) {
+                    crash_prompt = false;
+                    if (decided == crash::Consent::Always) crash::uploadQueuedAsync(crash_upload, crash_folder, game_name);
+                }
+            }
+            if (crash_prompt && banner_done) {
                 ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, display.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
                 ImGui::SetNextWindowSize(ImVec2(std::min(display.x - 32.0f, 560.0f), 0.0f), ImGuiCond_Always);
                 ImGui::Begin("##crash_consent", nullptr,
@@ -2729,8 +2753,8 @@ int runPlayer() {
                 ImGui::End();
                 if (choice >= 0) {
                     crash_prompt = false;
-                    if (choice == 1) crash::writeConsent(crash_folder, game_name, crash::Consent::Always);
-                    if (choice == 3) crash::writeConsent(crash_folder, game_name, crash::Consent::Never);
+                    if (choice == 1) crash::setPlayerConsent(crash::Consent::Always);
+                    if (choice == 3) crash::setPlayerConsent(crash::Consent::Never);
                     if (choice <= 1) {
                         crash::uploadQueuedAsync(crash_upload, crash_folder, game_name);
                     } else {

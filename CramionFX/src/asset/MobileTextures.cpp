@@ -914,6 +914,44 @@ std::uint64_t prepareMobileExportTexture(const TextureData& texture, const std::
 
 // --- Imagenes sueltas ---------------------------------------------------------------
 
+namespace {
+
+// El nombre en UTF-8 (path::string() lanza en Windows con nombres que no
+// caben en la pagina de codigos).
+std::string utf8Name(const std::filesystem::path& file) {
+    const std::u8string name = file.filename().u8string();
+    return std::string(name.begin(), name.end());
+}
+
+// El nivel 0 de una textura de movil, descomprimido (RGBA8). Vacio si no se
+// puede (ASTC sin el compresor).
+std::vector<std::uint8_t> decodeMobileLevel0(const TextureData& texture) {
+    const std::size_t bytes = mipByteSize(texture.format, texture.width, texture.height);
+    if (texture.pixels.size() < bytes) return {};
+    if (texture.format == TextureFormat::Astc4x4) {
+        return decodeAstc4x4Level(texture.pixels.data(), bytes, texture.width, texture.height);
+    }
+    if (texture.format == TextureFormat::Etc2Rgba8) {
+        return decodeEtc2Rgba8Level(texture.pixels.data(), bytes, texture.width, texture.height);
+    }
+    return {};
+}
+
+// PSNR (dB) de los cuatro canales tal cual (el alfa es un dato), como
+// compressBc7Layers sin premultiplicar. 99 si son iguales.
+double plainPsnr(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+    if (a.size() != b.size() || a.empty()) return 0.0;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const double d = static_cast<double>(a[i]) - b[i];
+        sum += d * d;
+    }
+    const double mse = sum / static_cast<double>(a.size());
+    return mse <= 1e-12 ? 99.0 : 10.0 * std::log10(255.0 * 255.0 / mse);
+}
+
+}  // namespace
+
 std::uint64_t mobileImageKey(const std::filesystem::path& file, const std::filesystem::path& assets_root) {
     if (file.empty() || assets_root.empty()) return 0;
     // La de la ruta portable (como las texturas perezosas) con otra sal: una
@@ -925,8 +963,9 @@ std::uint64_t mobileImageKey(const std::filesystem::path& file, const std::files
 
 std::uint64_t prepareMobileExportImage(const std::filesystem::path& file, const std::filesystem::path& assets_root,
                                        MobileFormat format, const std::filesystem::path& cache_folder,
-                                       std::filesystem::path& out_file, std::uint32_t max_size) {
+                                       std::filesystem::path& out_file, std::uint32_t max_size, double* psnr) {
     out_file.clear();
+    if (psnr != nullptr) *psnr = 0.0;
     if (cache_folder.empty() || (format == MobileFormat::Astc4x4 && !astcEncoderAvailable())) return 0;
     const std::uint64_t key = mobileImageKey(file, assets_root);
     if (key == 0) return 0;
@@ -947,10 +986,14 @@ std::uint64_t prepareMobileExportImage(const std::filesystem::path& file, const 
         out_file = cached;
         return key;
     }
+    // Ya se probo y perdia nitidez (mientras la imagen no cambie).
+    std::filesystem::path rejected = cached;
+    rejected += ".rgba";
+    if (std::filesystem::exists(rejected, ec)) return 0;
     ImageRgba8 image;
     if (!loadImageRgba8(file, image, max_size) || std::max(image.width, image.height) < 16) return 0;
     TextureData source;
-    source.name = file.filename().string();
+    source.name = utf8Name(file);
     source.width = image.width;
     source.height = image.height;
     source.format = TextureFormat::Rgba8;
@@ -958,6 +1001,18 @@ std::uint64_t prepareMobileExportImage(const std::filesystem::path& file, const 
     source.usage = TextureUsage::Unknown;
     TextureData converted;
     if (!convertToMobileTexture(source, format, converted)) return 0;
+    // Como la interfaz en BC7 (loadUiTexture): el nivel 0 descomprimido tiene
+    // que dar kMinUiPsnr dB (premultiplicado: lo transparente no cuenta); si
+    // no, la imagen va sin version de movil (en el movil, RGBA8 como siempre).
+    const std::vector<std::uint8_t> back = decodeMobileLevel0(converted);
+    const double measured = back.size() == source.pixels.size()
+                                ? premultipliedPsnr(source.pixels.data(), back.data(), back.size() / 4)
+                                : 0.0;
+    if (psnr != nullptr) *psnr = measured;
+    if (measured < kMinUiPsnr) {
+        std::ofstream(rejected, std::ios::binary).put('0');
+        return 0;
+    }
     const std::vector<std::uint8_t> bytes = writeMobileTextureFile(converted);
     std::filesystem::path temporary = cached;
     temporary += ".tmp";
@@ -997,7 +1052,7 @@ bool loadMobileImage(const std::filesystem::path& file, std::uint32_t max_size, 
         std::error_code ec;
         if (!std::filesystem::is_regular_file(path, ec)) continue;
         TextureData texture;
-        texture.name = file.filename().string();
+        texture.name = utf8Name(file);
         if (!readMobileTextureFile(path, texture)) {
             std::cerr << "[Texturas] " << path.filename().string() << " no es valida (se usa la imagen)\n";
             continue;
@@ -1031,8 +1086,9 @@ void mobileTextureFormats(bool& astc, bool& etc2) {
 
 bool compressEtc2Layers(const std::vector<std::vector<std::vector<std::uint8_t>>>& rgba, std::uint32_t size,
                         std::vector<std::vector<std::vector<std::uint8_t>>>& blocks, const std::atomic<bool>& stop,
-                        unsigned threads) {
+                        unsigned threads, double min_psnr, double& worst_psnr) {
     blocks.clear();
+    worst_psnr = 99.0;
     if (size == 0) return false;
     blocks.resize(rgba.size());
     for (std::size_t l = 0; l < rgba.size(); ++l) {
@@ -1042,6 +1098,13 @@ bool compressEtc2Layers(const std::vector<std::vector<std::vector<std::uint8_t>>
             if (level.size() != static_cast<std::size_t>(side) * side * 4) return false;
             std::vector<std::uint8_t> encoded = encodeEtc2Rgba8Level(level.data(), side, side, threads);
             if (encoded.size() != mipByteSize(TextureFormat::Etc2Rgba8, side, side)) return false;
+            if (side == size) {
+                // El nivel 0 de cada capa: si pierde demasiado, el array se
+                // queda en RGBA8 (como BC7 con kMinUiPsnr).
+                const double psnr = plainPsnr(level, decodeEtc2Rgba8Level(encoded.data(), encoded.size(), side, side));
+                worst_psnr = std::min(worst_psnr, psnr);
+                if (psnr < min_psnr) return false;
+            }
             blocks[l].push_back(std::move(encoded));
             side = std::max(side / 2, 1u);
         }

@@ -16,6 +16,10 @@
 //     enforceRamBudget con lo de fuera; audio decodificado que se suelta
 //     (AudioSystem sin altavoces); RenderSync vacio; permiso del jugador para
 //     enviar informes (archivo, "nunca" vacia la cola, la API del jugador).
+//   - (RM2) La cifra de la escena con variantes (geometria compartida una
+//     vez); texturas de los modelos sin instancias soltadas con un aviso
+//     (RenderSync::releaseIdleTextures, renderizador sin inicializar); el
+//     permiso en memoria (se lee al arrancar).
 
 #include <CramionCore/asset/AssetManager.h>
 #include <CramionCore/asset/AssetTypes.h>
@@ -24,12 +28,15 @@
 #include <CramionCore/ecs/RenderSync.h>
 #include <CramionCore/ecs/World.h>
 #include <CramionFX/scene/Scene.h>
+#include <CramionFX/vk/VulkanRenderer.h>
 #include <CramionCore/platform/CrashUpload.h>
 #include <CramionCore/platform/MemoryPressure.h>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -203,6 +210,35 @@ int main() {
         const std::string long_text(500, 'x');
         check(nlohmann::json::parse(crash::buildUploadBody(config, long_text + "FINAL", "a"))["report"].get<std::string>().size() == 64,
               "recortado a max_bytes (lo ultimo)");
+        // Sin datos de la persona: su carpeta y su nombre en las rutas.
+        check(crash::anonymizeReport("Abriendo C:\\Users\\Juan\\AppData\\x.log y c:/users/juan/Docs/y.png en "
+                                     "D:\\Juegos\\Juan\\z",
+                                     "C:\\Users\\Juan", "Juan") ==
+                  "Abriendo ~\\AppData\\x.log y ~/Docs/y.png en D:\\Juegos\\<usuario>\\z",
+              "la carpeta del usuario pasa a ~ y su nombre a <usuario>");
+        check(crash::anonymizeReport("Motivo: SIGSEGV en /data/app/libmain.so", "", "") ==
+                  "Motivo: SIGSEGV en /data/app/libmain.so",
+              "sin carpeta ni nombre: igual");
+        // Lo de verdad: la carpeta de este usuario (USERPROFILE / HOME), si es
+        // ASCII (_dupenv_s la da en la pagina de codigos; el envio, en UTF-8).
+        std::string home;
+#if defined(_WIN32)
+        char* home_value = nullptr;
+        std::size_t home_size = 0;
+        if (_dupenv_s(&home_value, &home_size, "USERPROFILE") == 0 && home_value != nullptr) home = home_value;
+        std::free(home_value);
+#else
+        if (const char* home_value = std::getenv("HOME")) home = home_value;
+#endif
+        const bool ascii_home = std::all_of(home.begin(), home.end(), [](unsigned char c) { return c < 0x80; });
+        if (home.size() >= 4 && ascii_home) {
+            crash::UploadConfig wide = config;
+            wide.max_bytes = 4096;
+            const std::string sent = nlohmann::json::parse(
+                crash::buildUploadBody(wide, "registro en " + home + "/Cramion/x.txt", "a"))["report"];
+            check(sent.find(home) == std::string::npos && sent.find("~/Cramion/x.txt") != std::string::npos,
+                  "el envio no lleva la carpeta del usuario (" + sent + ")");
+        }
 
         const std::filesystem::path report1 = crashes / "MiJuego_1.txt";
         const std::filesystem::path report2 = crashes / "MiJuego_2.txt";
@@ -318,6 +354,60 @@ int main() {
         ecs::RenderSync sync(manager);
         scene::Scene scene;
         check(sync.releaseUnusedModels() == 0 && sync.sceneModelBytes(scene) == 0, "RenderSync vacio: nada que soltar");
+
+        // La cifra de la escena: la geometria que comparte una variante de
+        // material (core::SharedVector) cuenta una vez; sus texturas
+        // (copias), cada una.
+        const std::filesystem::path images = root / "Texturas";
+        std::filesystem::create_directories(images);
+        writeFile(images / "piedra.png", "png");  // (solo tiene que existir: se relee al volver)
+        asset::ModelData base;
+        base.vertices = std::vector<asset::SkinnedVertex>(1000);
+        base.indices = std::vector<std::uint32_t>(3000);
+        asset::TextureData piedra;
+        piedra.name = "piedra";
+        piedra.source_path = (images / "piedra.png").string();
+        piedra.pixels.assign(64 * 64 * 4, 200);
+        base.textures.push_back(piedra);
+        asset::TextureData sin_archivo;  // generada: no se puede soltar
+        sin_archivo.pixels.assign(16 * 16 * 4, 100);
+        base.textures.push_back(sin_archivo);
+        asset::ModelData variant = base;
+        check(variant.vertices.sharesWith(base.vertices) && variant.indices.sharesWith(base.indices),
+              "la variante comparte la geometria");
+        scene.addModel(std::move(base));
+        scene.addModel(std::move(variant));
+        const std::uint64_t model_bytes = assets::AssetManager::modelDataBytes(*scene.models()[0]);
+        const std::uint64_t geometry = 1000 * sizeof(asset::SkinnedVertex) + 3000 * sizeof(std::uint32_t);
+        check(model_bytes > geometry && sync.sceneModelBytes(scene) == 2 * model_bytes - geometry,
+              "geometria compartida una vez, texturas copiadas dos");
+        check(scene.models()[0]->vertices.sharesWith(scene.models()[1]->vertices),
+              "medir no separa la geometria compartida");
+
+        // Memoria baja: las texturas con archivo de los modelos sin
+        // instancias (y fuera de la GPU) se sueltan ya; vuelven perezosas.
+        // Sin GPU: el renderizador sin inicializar no tiene ningun modelo
+        // (no se destruye: sin inicializar no hace falta).
+        auto* renderer = new gfx::VulkanRenderer();
+        scene::Actor actor{};
+        actor.model = 1;  // la variante tiene una instancia
+        scene.actors().push_back(std::move(actor));
+        check(sync.releaseIdleTextures(scene, *renderer, 5.0f) == 0, "con espera: la primera vez solo empieza a contar");
+        const std::uint64_t released = sync.releaseIdleTextures(scene, *renderer, 0.0f);
+        const asset::ModelData& idle = *scene.models()[0];
+        const asset::ModelData& drawn = *scene.models()[1];
+        check(released == 64 * 64 * 4 && idle.textures[0].pixels.empty() && asset::isLazyTexture(idle.textures[0]) &&
+                  idle.textures[0].source_path == (images / "piedra.png").string() && idle.textures[0].name == "piedra",
+              "sin instancias: la textura con archivo se suelta (perezosa)");
+        check(!idle.textures[1].pixels.empty(), "la que no tiene archivo se queda");
+        check(!drawn.textures[0].pixels.empty() && !drawn.textures[1].pixels.empty(), "la que se dibuja se queda");
+        check(sync.sceneModelBytes(scene) < 2 * model_bytes - geometry, "la cifra de la escena baja");
+        check(sync.releaseIdleTextures(scene, *renderer, 0.0f) == 0, "otra vez: nada mas que soltar");
+        cvar::Registry::instance().set("render.streaming.ReleaseCpuTextures", "0");
+        scene.actors().clear();
+        check(sync.releaseIdleTextures(scene, *renderer, 0.0f) == 0 && !scene.models()[1]->textures[0].pixels.empty(),
+              "render.streaming.ReleaseCpuTextures apagada: nada");
+        cvar::Registry::instance().set("render.streaming.ReleaseCpuTextures", "1");
     }
 
     std::cout << "Audio decodificado (sin altavoces)\n";
@@ -369,7 +459,18 @@ int main() {
         crash::queueReport(crashes, "Juego", report);
         crash::clearQueue(crashes, "Juego");
         check(crash::queuedReports(crashes, "Juego").empty(), "clearQueue");
+        // El archivo se lee al poner el almacen (al arrancar); despues manda lo
+        // de memoria (el reproductor lo mira en cada frame mientras pregunta).
+        check(crash::writeConsent(crashes, "Juego", crash::Consent::Always), "guardado: siempre");
+        crash::setPlayerConsentStore(crashes, "Juego", true);
+        check(crash::playerConsent() == crash::Consent::Always, "al arrancar se lee lo guardado");
+        crash::writeConsent(crashes, "Juego", crash::Consent::Never);  // (otro proceso)
+        check(crash::playerConsent() == crash::Consent::Always, "playerConsent no relee el archivo");
+        check(crash::setPlayerConsent(crash::Consent::Ask) && crash::playerConsent() == crash::Consent::Ask &&
+                  crash::readConsent(crashes, "Juego") == crash::Consent::Ask,
+              "preguntar otra vez: se borra lo guardado");
         crash::setPlayerConsentStore({}, {}, false);
+        check(crash::playerConsent() == crash::Consent::Ask, "sin almacen: preguntar");
     }
 
     std::filesystem::remove_all(root);

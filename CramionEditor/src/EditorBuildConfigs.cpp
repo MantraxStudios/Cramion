@@ -282,11 +282,14 @@ void EditorApp::drawBuildConfigsWindow() {
     drawPlatformBuildSettings(c, changed);  // Steam y Linux (EditorPlatform.cpp)
     if (ImGui::CollapsingHeader("Informes de cierre")) {
         ImGui::TextWrapped("Si el juego se cierra por un error, guarda un informe (motivo, pila, ultimas lineas del "
-                           "registro). Con una direccion, al volver a abrirlo lo envia a tu servidor en segundo plano.");
+                           "registro). Con una direccion, al volver a abrirlo pregunta al jugador si lo envia (Enviar, "
+                           "Siempre, No, Nunca) y lo manda a tu servidor en segundo plano. Servidor: web-api "
+                           "(POST /api/crash/<proyecto>?key=...). Ver Manual > Informes de cierre.");
         changed |= ImGui::InputTextWithHint("Direccion (https)", "vacia = no se envia nada", &c.crash_report_url);
         ImGui::SetItemTooltip("POST con JSON {format, app, version, platform, report_name, report} y la cabecera\n"
                               "X-Cramion-Crash: 1. Solo https:// (http:// solo a este PC, para probar).\n"
-                              "Avisa a tus jugadores (politica de privacidad): el informe lleva el final del registro.");
+                              "Avisa a tus jugadores (politica de privacidad): el informe lleva el final del registro\n"
+                              "(sin la carpeta ni el nombre del usuario: se quitan antes de enviarlo).");
     }
 
     ImGui::Separator();

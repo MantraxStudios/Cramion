@@ -245,7 +245,9 @@ bool EditorApp::drawAndroidBuildSettings(BuildConfig& c) {
                               "al cargar (4-8 veces mas memoria y mas tiempo de carga).\n"
                               "ASTC 4x4: se convierten al exportar (la primera vez tarda; despues van de la cache)\n"
                               "y el movil las sube tal cual si su GPU lo lee (casi todas); si no, como antes.\n"
-                              "+ ETC2: tambien en ETC2 para las GPU sin ASTC (el paquete pesa mas).");
+                              "+ ETC2: tambien en ETC2 para las GPU sin ASTC (el paquete pesa mas).\n"
+                              "Tambien las imagenes de la interfaz, los sprites y los efectos (si no pierden nitidez;\n"
+                              "si no, RGBA8). Las capas del terreno las pasa a ETC2 el movil la primera vez.");
     }
 
     ImGui::Separator();

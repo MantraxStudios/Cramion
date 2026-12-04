@@ -7,6 +7,7 @@
 
 #include <CramionCore/cvar/CVar.h>
 #include <CramionCore/platform/MemoryPressure.h>
+#include <CramionDM/Window.h>
 
 #include <android/asset_manager.h>
 #include <android/log.h>
@@ -204,11 +205,19 @@ cvar::CVar<bool> g_trim_callbacks("memory.TrimCallbacks", true,
                                   cvar::Saved);
 std::atomic<bool> g_callbacks_installed{false};
 
+// En el hilo principal de Java: solo se apunta el nivel (un atomico) y se
+// despierta el hilo del juego, que lo atiende al momento aunque la app este
+// en segundo plano (dm::Window::setBackgroundHandler; si no, en su frame).
 void JNICALL nativeTrimMemory(JNIEnv*, jclass, jint level) {
-    if (level > 0) memory::notifyTrimMemory(static_cast<int>(level));
+    if (level <= 0) return;
+    memory::notifyTrimMemory(static_cast<int>(level));
+    dm::Window::wakeForBackgroundWork();
 }
 
-void JNICALL nativeLowMemory(JNIEnv*, jclass) { memory::notifyLowMemory(); }
+void JNICALL nativeLowMemory(JNIEnv*, jclass) {
+    memory::notifyLowMemory();
+    dm::Window::wakeForBackgroundWork();
+}
 
 }  // namespace
 
