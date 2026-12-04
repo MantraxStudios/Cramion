@@ -550,6 +550,11 @@ void EditorApp::drawNavigationTypesAndAreas() {
         if (ImGui::TreeNodeEx(title.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::InputText("Nombre", &t.name);
             done();
+            // Al leer Navigation.json se saltan los tipos sin nombre o repetidos (los agentes eligen por nombre).
+            if (s.findAgentType(t.name) != static_cast<int>(i) + 1) {
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f),
+                                   "Nombre vacío o repetido: al reabrir el proyecto (y en el juego) no se carga");
+            }
             ImGui::DragFloat("Radio", &t.radius, 0.01f, 0.05f, 10.0f, "%.2f m");
             done();
             ImGui::DragFloat("Altura", &t.height, 0.01f, 0.2f, 20.0f, "%.2f m");
@@ -801,11 +806,13 @@ std::string EditorApp::navigationMcpTool(const std::string& name, const std::str
                 if (!t.is_object() || !t.contains("name") || !t["name"].is_string()) continue;
                 navigation::NavAgentType type;
                 type.name = t["name"].get<std::string>();
-                type.radius = t.value("radius", s.agent_radius);
-                type.height = t.value("height", s.agent_height);
-                type.max_step_height = t.value("max_step_height", s.max_step_height);
-                type.max_slope = t.value("max_slope", s.max_slope);
-                if (!type.name.empty() && s.agent_types.size() < 15) s.agent_types.push_back(type);
+                // Las mismas reglas que al leer Navigation.json (sin nombre o repetido no entra).
+                if (type.name.empty() || s.findAgentType(type.name) >= 0 || s.agent_types.size() >= 15) continue;
+                type.radius = std::max(t.value("radius", s.agent_radius), 0.0f);
+                type.height = std::max(t.value("height", s.agent_height), s.cell_height * 3.0f);
+                type.max_step_height = std::max(t.value("max_step_height", s.max_step_height), 0.0f);
+                type.max_slope = std::clamp(t.value("max_slope", s.max_slope), 0.0f, 89.0f);
+                s.agent_types.push_back(type);
             }
         }
         if (args.contains("areas") && args["areas"].is_array()) {
@@ -813,7 +820,9 @@ std::string EditorApp::navigationMcpTool(const std::string& name, const std::str
             for (const json& a : args["areas"]) {
                 if (!a.is_object() || !a.contains("name") || !a["name"].is_string()) continue;
                 const std::size_t max_areas = static_cast<std::size_t>(navigation::kNavAreaCount - navigation::kNavFirstProjectArea);
-                if (s.areas.size() < max_areas) s.areas.push_back({a["name"].get<std::string>(), a.value("cost", 1.0f)});
+                if (s.areas.size() < max_areas) {
+                    s.areas.push_back({a["name"].get<std::string>(), std::max(a.value("cost", 1.0f), 0.0f)});
+                }
             }
         }
         nav_settings_ = s;

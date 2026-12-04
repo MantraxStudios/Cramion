@@ -523,12 +523,12 @@ void testBake() {
 
     // La escena cambia (el muro se mueve): solo se generan sus baldosas.
     level.wall.setWorldPosition(Vec3{5.0f, 1.5f, 0.0f});
+    std::vector<Vec3> moved_path;
     {
         NavigationSystem fresh;
         fresh.setSettings(settings);
         fresh.waitForBuild(level.world);
-        std::vector<Vec3> expected;
-        fresh.findPath(from, to, expected);
+        fresh.findPath(from, to, moved_path);
 
         NavigationSystem nav;
         nav.setSettings(settings);
@@ -539,7 +539,24 @@ void testBake() {
         check(status.rebuilt > 0 && status.reused > 0, "mover un collider invalida solo las baldosas que toca");
         std::vector<Vec3> path;
         nav.findPath(from, to, path);
-        check(samePath(path, expected), "y el camino es el de la escena de ahora");
+        check(samePath(path, moved_path), "y el camino es el de la escena de ahora");
+    }
+    // En marcha: con la malla del archivo ya cargada, un obstaculo que se mueve
+    // rehace sus baldosas encima (como sin horneado).
+    level.wall.setWorldPosition(Vec3{0.0f, 1.5f, 0.0f});  // donde estaba al hornear
+    {
+        NavigationSystem nav;
+        nav.setSettings(settings);
+        nav.loadBaked(file);
+        nav.waitForBuild(level.world);
+        const bool all_baked = nav.bakeStatus().rebuilt == 0 && nav.stats(0).baked_tiles == nav.stats(0).tiles;
+        level.wall.setWorldPosition(Vec3{5.0f, 1.5f, 0.0f});
+        nav.update(level.world, 0.016f, true, true);
+        nav.waitForBuild(level.world);
+        std::vector<Vec3> path;
+        nav.findPath(from, to, path);
+        check(all_baked && nav.stats(0).baked_tiles < nav.stats(0).tiles && samePath(path, moved_path),
+              "en marcha, mover un obstaculo rehace sus baldosas sobre la malla horneada");
     }
     {
         NavigationSettings other = settings;
@@ -552,6 +569,57 @@ void testBake() {
               "otro radio de agente: ese tipo se genera, el otro se sigue cargando");
     }
 
+    // Mundos por teselas (World Partition): volver a hornear con una tesela sin
+    // cargar conserva sus baldosas, y al cargarla salen del archivo.
+    {
+        ecs::World world;
+        ecs::Entity floor = world.create("Suelo");
+        floor.setWorldPosition(Vec3{0.0f, -0.5f, 0.0f});
+        floor.add<physics::BoxCollider>().size = Vec3{100.0f, 1.0f, 40.0f};
+        // Baldosas de 12 m: cada volumen tiene las suyas (ninguna compartida).
+        ecs::Entity west = world.create("Tesela oeste");
+        west.setWorldPosition(Vec3{-30.0f, 2.0f, 0.0f});
+        west.add<NavMeshBounds>().size = Vec3{24.0f, 8.0f, 23.0f};
+        ecs::Entity east = world.create("Tesela este");
+        east.setWorldPosition(Vec3{30.0f, 2.0f, 0.0f});
+        east.add<NavMeshBounds>().size = Vec3{24.0f, 8.0f, 23.0f};
+        const std::filesystem::path tiles_file = std::filesystem::temp_directory_path() / "cramion_nav_test_teselas.crnav";
+        NavBakeReport full, again;
+        int all_tiles = 0;
+        {
+            NavigationSystem nav;
+            nav.setSettings(testSettings());
+            nav.waitForBuild(world);
+            all_tiles = nav.stats().tiles;
+            nav.saveBaked(tiles_file, &full);
+        }
+        east.setActive(false);  // la tesela este se descarga
+        int west_tiles = 0;
+        {
+            NavigationSystem nav;
+            nav.setSettings(testSettings());
+            nav.loadBaked(tiles_file);
+            nav.waitForBuild(world);
+            west_tiles = nav.stats().tiles;
+            nav.saveBaked(tiles_file, &again);
+        }
+        std::printf("  (teselas: %d baldosas, %d cargadas; al volver a hornear %d en el archivo)\n", all_tiles, west_tiles,
+                    again.tiles);
+        check(west_tiles > 0 && west_tiles < all_tiles && full.tiles > 0 && again.tiles == full.tiles,
+              "volver a hornear con una tesela sin cargar conserva sus baldosas");
+        east.setActive(true);  // y se vuelve a cargar
+        {
+            NavigationSystem nav;
+            nav.setSettings(testSettings());
+            nav.loadBaked(tiles_file);
+            nav.waitForBuild(world);
+            const NavBakeStatus status = nav.bakeStatus();
+            check(status.rebuilt == 0 && status.reused == full.tiles && nav.stats().tiles == all_tiles &&
+                      nav.stats().baked_tiles == all_tiles,
+                  "al cargar la tesela sus baldosas salen del archivo");
+        }
+        std::filesystem::remove(tiles_file);
+    }
 
     // rebuildAll olvida lo horneado.
     {
