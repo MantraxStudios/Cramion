@@ -9,6 +9,7 @@
 
 #include "ApiTest.h"
 
+#include "CramionCore/cvar/CVar.h"
 #include "CramionCore/scripting/VisualScript.h"
 
 #include <cstdint>
@@ -238,6 +239,55 @@ const char* const kFunctionsGraph = R"({
         {"from": 30, "to": 31},
         {"from": 30, "out": "Texto", "to": 31, "in": "Texto"},
         {"from": 31, "to": 32}
+    ]
+})";
+
+// Estado por llamada (3.0): UnaVez (un Do Once dentro) llamada desde dos
+// sitios, uno de ellos dos veces, y Puerta (un Gate cuyo Empieza cerrada es
+// una entrada de la macro) llamada cerrada y abierta.
+const char* const kMacroStateGraph = R"({
+    "functions": [
+        {"name": "UnaVez", "kind": "macro",
+         "inputs": [{"name": "Entrada", "type": "exec"}, {"name": "Texto", "type": "string", "value": ""}],
+         "outputs": [{"name": "Salida", "type": "exec"}]},
+        {"name": "Puerta", "kind": "macro",
+         "inputs": [{"name": "Entrada", "type": "exec"}, {"name": "Cerrada", "type": "bool", "value": "false"},
+                    {"name": "Texto", "type": "string", "value": ""}],
+         "outputs": [{"name": "Salida", "type": "exec"}]}
+    ],
+    "nodes": [
+        {"id": 1, "kind": "event.start"},
+        {"id": 2, "kind": "flow.sequence", "outputs": [{"name": "Then 0", "type": "exec"}, {"name": "Then 1", "type": "exec"},
+         {"name": "Then 2", "type": "exec"}, {"name": "Then 3", "type": "exec"}, {"name": "Then 4", "type": "exec"}]},
+        {"id": 3, "kind": "macro.call", "fn": "UnaVez", "values": {"Texto": "una vez A"}},
+        {"id": 4, "kind": "macro.call", "fn": "UnaVez", "values": {"Texto": "una vez B"}},
+        {"id": 5, "kind": "macro.call", "fn": "Puerta", "values": {"Cerrada": "true", "Texto": "puerta cerrada"}},
+        {"id": 6, "kind": "macro.call", "fn": "Puerta", "values": {"Cerrada": "false", "Texto": "puerta abierta"}},
+        {"id": 20, "kind": "macro.entry", "fn": "UnaVez", "graph": "macro:UnaVez"},
+        {"id": 21, "kind": "flow.do_once", "graph": "macro:UnaVez"},
+        {"id": 22, "kind": "debug.print", "graph": "macro:UnaVez"},
+        {"id": 23, "kind": "macro.exit", "fn": "UnaVez", "graph": "macro:UnaVez"},
+        {"id": 30, "kind": "macro.entry", "fn": "Puerta", "graph": "macro:Puerta"},
+        {"id": 31, "kind": "flow.gate", "graph": "macro:Puerta"},
+        {"id": 32, "kind": "debug.print", "graph": "macro:Puerta"},
+        {"id": 33, "kind": "macro.exit", "fn": "Puerta", "graph": "macro:Puerta"}
+    ],
+    "links": [
+        {"from": 1, "to": 2},
+        {"from": 2, "out": "Then 0", "to": 3},
+        {"from": 2, "out": "Then 1", "to": 4},
+        {"from": 2, "out": "Then 2", "to": 3},
+        {"from": 2, "out": "Then 3", "to": 5},
+        {"from": 2, "out": "Then 4", "to": 6},
+        {"from": 20, "out": "Entrada", "to": 21},
+        {"from": 21, "out": "Completado", "to": 22},
+        {"from": 20, "out": "Texto", "to": 22, "in": "Texto"},
+        {"from": 22, "to": 23},
+        {"from": 30, "out": "Entrada", "to": 31, "in": "Entrar"},
+        {"from": 30, "out": "Cerrada", "to": 31, "in": "Empieza cerrada"},
+        {"from": 31, "out": "Salida", "to": 32},
+        {"from": 30, "out": "Texto", "to": 32, "in": "Texto"},
+        {"from": 32, "to": 33}
     ]
 })";
 
@@ -474,6 +524,7 @@ int main() {
     phase2WithoutPlay();
     writeGraph("Funciones.crgraph", kFunctionsGraph);
     writeGraph("Macros.crgraph", kMacrosGraph);
+    writeGraph("MacroEstado.crgraph", kMacroStateGraph);
     writeGraph("Timeline.crgraph", kTimelineGraph);
     writeGraph("Construction.crgraph", kConstructionGraph);
 
@@ -857,6 +908,7 @@ int main() {
     // Funciones, macros y Timeline en Play (con la depuracion en vivo).
     ecs::Entity functions = withGraph(t.world, "Funciones", "Funciones.crgraph");
     withGraph(t.world, "Macros", "Macros.crgraph");
+    withGraph(t.world, "MacroEstado", "MacroEstado.crgraph");
     ecs::Entity timeline = withGraph(t.world, "Timeline", "Timeline.crgraph");
     t.scripts.setVisualScriptLiveDebug(true);
 
@@ -893,6 +945,10 @@ int main() {
     check(t.logged("macro si doble=10") && !t.logged("macro no por error") && t.logged("macro no negativo"),
           "macro: sale por Si / No segun su entrada y da su dato (Doble)");
     check(!t.logged("despues de la macro con delay"), "macro con Delay: la cadena espera");
+    check(logCount(t, "una vez A") == 1 && logCount(t, "una vez B") == 1,
+          "Do Once dentro de una macro: uno por llamada (A dos veces pasa una; B, la suya)");
+    check(!t.logged("puerta cerrada") && logCount(t, "puerta abierta") == 1,
+          "Gate dentro de una macro: Empieza cerrada de cada llamada (entrada de la macro)");
     {
         scripting::ScriptSystem::VisualScriptDebug live;
         check(t.scripts.visualScriptDebug(functions, live) && live.flows.contains("1:0") && live.flows.contains("21:1") &&
@@ -957,6 +1013,15 @@ int main() {
     check(logCount(t, "multigate-0") == 1 && logCount(t, "multigate-1") == 1 && logCount(t, "multigate-2") == 1,
           "MultiGate: cada salida una vez, en orden (sin Repetir)");
     check(logCount(t, "retrig fin") == 1, "Retriggerable Delay: tres entradas seguidas terminan una sola vez");
+
+    // script.vs.MacroStatePerCall = 0: el estado de la macro vuelve a ser uno
+    // por objeto (como antes de la 3.0) en un objeto nuevo.
+    check(cvar::Registry::instance().set("script.vs.MacroStatePerCall", "0"), "la CVar del estado por llamada existe");
+    withGraph(t.world, "MacroEstado2", "MacroEstado.crgraph");
+    t.frame(0.125f);
+    check(logCount(t, "una vez A") == 2 && logCount(t, "una vez B") == 1 && t.logged("puerta cerrada"),
+          "MacroStatePerCall = 0: Do Once y Gate de la macro, uno por objeto (como antes)");
+    cvar::Registry::instance().set("script.vs.MacroStatePerCall", "1");
 
     // Puntos de ruptura (los del editor).
     t.scripts.setVisualScriptBreakpoints("Graphs/Habla.crgraph", {2});

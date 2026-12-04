@@ -34,7 +34,10 @@
 //     entradas de datos de la macro se leen de su llamada (desde fuera) y su
 //     salida (macro.exit) sigue por la salida exec de la llamada. Si un Delay
 //     corta la cadena dentro, cada Frame guarda en que macros estaba. El estado
-//     de los nodos de una macro (Do Once...) es de la instancia, no de cada llamada.
+//     de los nodos de una macro (Do Once, Gate, Do N, Flip Flop, MultiGate...)
+//     es de cada llamada, como en Unreal (cada llamada es su propia copia de la
+//     macro): Instance::macro_state, por (llamadas en marcha, nodo). Con la
+//     CVar script.vs.MacroStatePerCall a 0, del objeto (como antes de la 3.0).
 //   - Timeline: su estado (tiempo, Play / Reverse) va en Instance::timelines y
 //     avanza antes de los Update (Update cada frame, Finished al final).
 //   - Construction Script: construct() lo corre fuera de Play con una
@@ -44,6 +47,7 @@
 
 #include "Modules.h"
 
+#include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/MathUtil.h"
 #include "CramionCore/ecs/Prefab.h"
 #include "CramionCore/ecs/Reflection.h"
@@ -73,6 +77,14 @@ using vscript::Node;
 using vscript::PinType;
 
 using PinKey = std::pair<int, int>;  // (nodo, pin)
+// Estado de un nodo de dentro de una macro: (llamadas a macro en marcha, nodo).
+using MacroStateKey = std::pair<std::vector<int>, int>;
+
+cvar::CVar<bool> g_macro_state_per_call("script.vs.MacroStatePerCall", true,
+                                        "Visual Scripts: Do Once, Gate y los demas nodos con estado de dentro de una macro "
+                                        "guardan su estado por llamada a la macro, como en Unreal (0 = uno por objeto, "
+                                        "como antes de la 3.0)",
+                                        cvar::Saved);
 
 std::string trimText(const std::string& s) {
     const std::size_t a = s.find_first_not_of(" \t\r\n");
@@ -221,6 +233,9 @@ struct Instance {
     std::map<std::string, Timer> timers;
     std::vector<long long> bindings;      // Input.bindAction
     std::vector<long long> ws_listeners;  // WebSocket.on (On WebSocket)
+    // El de `state` para los nodos de dentro de una macro: uno por llamada
+    // (la cadena de macro.call en marcha) y nodo. Ver Host::stateOf.
+    std::map<MacroStateKey, api::Value> macro_state;
 };
 
 // Corta la cadena (Delay): no es un error.
@@ -409,6 +424,55 @@ struct Host final : VisualScriptDebugHost {
             } catch (const api::Error&) {
             }
         }
+    }
+
+    // --- Estado de los nodos (Do Once, Do N, Flip Flop, Gate, MultiGate...) ---
+    // El de un nodo del Event Graph (o de una funcion) es del objeto
+    // (Instance::state). El de uno de dentro de una macro, de la llamada en
+    // marcha (Instance::macro_state): dos llamadas a la misma macro (o la
+    // misma macro dentro de otras dos) no comparten su Do Once ni su Gate.
+    static bool insideMacro(const Node& n) { return n.graph.rfind("macro:", 0) == 0; }
+    static bool perCall(const Exec& x, const Node& n) {
+        return insideMacro(n) && !x.macros.empty() && g_macro_state_per_call.get();
+    }
+
+    // Una llamada nueva: Do Once y Gate empiezan como dice su Start Closed
+    // (leido en esa llamada: puede venir de una entrada de la macro).
+    api::Value initialState(Exec& x, const Node& n) {
+        try {
+            if (n.kind == "flow.do_once" && input(x, n, 2).truthy()) return api::Value(true);
+            if (n.kind == "flow.gate") return api::Value(!input(x, n, 4).truthy());
+        } catch (const api::Error&) {
+        }
+        return {};
+    }
+
+    // El estado de `n` en esta ejecucion (lo crea si no estaba).
+    api::Value& stateOf(Exec& x, const Node& n) {
+        if (!perCall(x, n)) return x.inst.state[n.id];
+        auto [it, added] = x.inst.macro_state.try_emplace(MacroStateKey{x.macros, n.id});
+        if (added) it->second = initialState(x, n);
+        return it->second;
+    }
+
+    // nullptr si aun no tiene (sin crearlo).
+    static const api::Value* findState(const Exec& x, const Node& n) {
+        if (!perCall(x, n)) {
+            const auto it = x.inst.state.find(n.id);
+            return it == x.inst.state.end() ? nullptr : &it->second;
+        }
+        const auto it = x.inst.macro_state.find(MacroStateKey{x.macros, n.id});
+        return it == x.inst.macro_state.end() ? nullptr : &it->second;
+    }
+
+    // Lo deja como sin usar (Reset, fin de un bucle). En una llamada a macro
+    // se queda en nil en lugar de borrarse: si no, volveria su Start Closed.
+    static void clearState(Exec& x, const Node& n) {
+        if (!perCall(x, n)) {
+            x.inst.state.erase(n.id);
+            return;
+        }
+        x.inst.macro_state[MacroStateKey{x.macros, n.id}] = api::Value{};
     }
 
     static api::Value propertyValue(const ScriptProperty& p) {
@@ -1255,30 +1319,33 @@ struct Host final : VisualScriptDebugHost {
             throw Suspend{};
         } else if (k == "flow.do_once") {
             if (in == 0) {
-                if (inst.state[n.id].truthy()) return;
-                inst.state[n.id] = api::Value(true);
+                api::Value& done = stateOf(x, n);
+                if (done.truthy()) return;
+                done = api::Value(true);
                 follow(x, n, 0);
             } else {
-                inst.state.erase(n.id);
+                clearState(x, n);
             }
         } else if (k == "flow.do_n") {
             if (in == 0) {
-                double count = inst.state[n.id].asNumber();
+                api::Value& state = stateOf(x, n);
+                double count = state.asNumber();
                 if (count >= lenient(a(2))) return;
                 count += 1.0;
-                inst.state[n.id] = api::Value(count);
+                state = api::Value(count);
                 inst.slots[{n.id, 1}] = api::Value(count);
                 follow(x, n, 0);
             } else {
-                inst.state[n.id] = api::Value(0.0);
+                stateOf(x, n) = api::Value(0.0);
             }
         } else if (k == "flow.flip_flop") {
-            const bool is_a = !inst.state[n.id].truthy();
-            inst.state[n.id] = api::Value(is_a);
+            api::Value& state = stateOf(x, n);
+            const bool is_a = !state.truthy();
+            state = api::Value(is_a);
             inst.slots[{n.id, 2}] = api::Value(is_a);
             follow(x, n, is_a ? 0 : 1);
         } else if (k == "flow.gate") {
-            api::Value& open = inst.state[n.id];
+            api::Value& open = stateOf(x, n);
             if (in == 0) {
                 if (open.truthy()) follow(x, n, 0);
             } else if (in == 1) {
@@ -1524,9 +1591,9 @@ struct Host final : VisualScriptDebugHost {
         return 0;
     }
 
-    bool broken(const Instance& inst, const Node& n) const {
-        const auto it = inst.state.find(n.id);
-        return it != inst.state.end() && it->second.truthy();
+    static bool broken(const Exec& x, const Node& n) {
+        const api::Value* state = findState(x, n);
+        return state != nullptr && state->truthy();
     }
 
     // Los nodos de ejecucion de la biblioteca de la 2.5 (false = no es de aqui).
@@ -1543,26 +1610,27 @@ struct Host final : VisualScriptDebugHost {
             follow(x, n, switchOutput(n, text(a(1))));
         } else if (k == "flow.for_break") {
             if (in == 3) {
-                inst.state[n.id] = api::Value(true);  // Break: el bucle lo mira en cada vuelta
+                stateOf(x, n) = api::Value(true);  // Break: el bucle lo mira en cada vuelta
                 return true;
             }
-            inst.state.erase(n.id);
+            clearState(x, n);
             forLoop(x, n, static_cast<long long>(std::floor(lenient(a(1)))), static_cast<long long>(std::floor(lenient(a(2)))));
         } else if (k == "flow.foreach_break") {
             if (in == 2) {
-                inst.state[n.id] = api::Value(true);
+                stateOf(x, n) = api::Value(true);
                 return true;
             }
-            inst.state.erase(n.id);
+            clearState(x, n);
             forEach(x, n, a(1), 0);
         } else if (k == "flow.multigate") {
             if (in == 1) {
-                inst.state.erase(n.id);  // Reset
+                clearState(x, n);  // Reset
                 return true;
             }
             const int outs = static_cast<int>(std::min<std::size_t>(n.outputs.size(), 52));
             if (outs == 0) return true;
-            const api::Value previous = inst.state.contains(n.id) ? inst.state[n.id] : api::Value{};
+            const api::Value* saved_state = findState(x, n);
+            const api::Value previous = saved_state != nullptr ? *saved_state : api::Value{};
             std::uint64_t used = static_cast<std::uint64_t>(previous["used"].asNumber());
             int next = 0;
             if (previous.isNil()) {
@@ -1593,13 +1661,18 @@ struct Host final : VisualScriptDebugHost {
             api::Value saved = api::Value::object();
             saved.set("used", api::Value(static_cast<double>(used)));
             saved.set("next", api::Value(static_cast<double>((chosen + 1) % outs)));
-            inst.state[n.id] = saved;
+            stateOf(x, n) = saved;
             follow(x, n, chosen);
         } else if (k == "flow.retrig_delay") {
             // Cada entrada empieza la cuenta otra vez: las esperas de antes se descartan.
-            const double generation = (inst.state.contains(n.id) ? inst.state[n.id].asNumber() : 0.0) + 1.0;
-            inst.state[n.id] = api::Value(generation);
-            std::erase_if(inst.pending, [&](const Pending& p) { return !p.frames.empty() && p.frames.front().node == n.id; });
+            // (Dentro de una macro, solo las de esta llamada.)
+            api::Value& state = stateOf(x, n);
+            const double generation = state.asNumber() + 1.0;
+            state = api::Value(generation);
+            const bool per_call = perCall(x, n);
+            std::erase_if(inst.pending, [&](const Pending& p) {
+                return !p.frames.empty() && p.frames.front().node == n.id && (!per_call || p.frames.front().macros == x.macros);
+            });
             x.wait = lenient(a(1));
             x.frames.push_back(Frame{n.id, static_cast<long long>(generation)});
             x.frames.back().macros = x.macros;
@@ -1685,11 +1758,11 @@ struct Host final : VisualScriptDebugHost {
     void forLoop(Exec& x, const Node& n, long long from, long long last) {
         const bool breakable = n.kind == "flow.for_break";  // For Loop with Break
         for (long long i = from; i <= last; ++i) {
-            if (breakable && broken(x.inst, n)) break;
+            if (breakable && broken(x, n)) break;
             x.inst.slots[{n.id, 1}] = api::Value(static_cast<double>(i));
             followOrSave(x, n, 0, Frame{n.id, i + 1, last});
         }
-        if (breakable) x.inst.state.erase(n.id);
+        if (breakable) clearState(x, n);
         follow(x, n, 2);
     }
 
@@ -1697,7 +1770,7 @@ struct Host final : VisualScriptDebugHost {
         const bool breakable = n.kind == "flow.foreach_break";  // For Each with Break
         if (list.isArray()) {
             for (long long i = from; i < static_cast<long long>(list.size()); ++i) {
-                if (breakable && broken(x.inst, n)) break;
+                if (breakable && broken(x, n)) break;
                 x.inst.slots[{n.id, 1}] = list[static_cast<std::size_t>(i)];
                 x.inst.slots[{n.id, 2}] = api::Value(static_cast<double>(i + 1));  // desde 1, como la API
                 Frame f{n.id, i + 1};
@@ -1705,7 +1778,7 @@ struct Host final : VisualScriptDebugHost {
                 followOrSave(x, n, 0, f);
             }
         }
-        if (breakable) x.inst.state.erase(n.id);
+        if (breakable) clearState(x, n);
         follow(x, n, 3);
     }
 
@@ -1735,8 +1808,8 @@ struct Host final : VisualScriptDebugHost {
                 if (n->kind == "flow.delay") follow(x, *n, 0);
                 else if (n->kind == "flow.retrig_delay") {
                     // Una espera que se volvio a lanzar: esta cadena ya no sigue (la nueva si).
-                    const auto it = x.inst.state.find(n->id);
-                    if (it == x.inst.state.end() || static_cast<long long>(it->second.asNumber()) != f.next) return;
+                    const api::Value* state = findState(x, *n);
+                    if (state == nullptr || static_cast<long long>(state->asNumber()) != f.next) return;
                     follow(x, *n, 0);
                 }
                 else if (n->kind == "flow.sequence") sequence(x, *n, f.next);
@@ -2044,6 +2117,11 @@ struct Host final : VisualScriptDebugHost {
         }
         if (changed.empty()) return;
         std::erase_if(inst.state, [&](const auto& item) { return changed.contains(item.first); });
+        // Lo de una llamada a macro: el nodo o alguna de las llamadas cambio.
+        std::erase_if(inst.macro_state, [&](const auto& item) {
+            if (changed.contains(item.first.second)) return true;
+            return std::any_of(item.first.first.begin(), item.first.first.end(), [&](int call) { return changed.contains(call); });
+        });
         std::erase_if(inst.slots, [&](const auto& item) { return changed.contains(item.first.first); });
         std::erase_if(inst.timelines, [&](const auto& item) { return changed.contains(item.first); });
         std::erase_if(inst.read, [&](const auto& item) { return changed.contains(item.first.first); });
