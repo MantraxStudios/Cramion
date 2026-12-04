@@ -70,9 +70,9 @@ Graphics::save();</code></pre>
   </tbody>
 </table>
 <p>
-  Se usa el primero que haya; sin ninguno no cambia nada. <code>low_latency_active</code> dice cuál se está usando y
-  <code>latency_ms</code> la latencia media de la entrada a la pantalla (estimada, con <code>~</code> en el log, si no
-  hay ni Reflex ni present_wait).
+  Se usa el primero que haya; sin ninguno no cambia nada (en Android y en el modo compatible no se usa ninguno).
+  <code>low_latency_active</code> dice cuál se está usando y <code>latency_ms</code> la latencia media de la entrada a
+  la pantalla (estimada, con <code>~</code> en el log, si no hay ni Reflex ni present_wait).
 </p>
 <ul>
   <li><strong>Latencia del PC</strong> (<code>pc_latency_ms</code>, solo con Reflex): de leer la entrada a que el frame
