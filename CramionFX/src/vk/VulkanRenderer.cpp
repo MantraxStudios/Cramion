@@ -62,6 +62,25 @@ bool lodFadeEnabled() {
     return enabled;
 }
 
+// --- Cambiar recursos de los frames sin parar toda la GPU (ROADMAP P1, punto 5) ---
+// Las sombras locales que se crean o se sueltan, los destinos de otra
+// resolucion (el presupuesto adaptativo la mueve en pleno juego) y los
+// samplers de otro filtrado se cambian al empezar el frame. Antes con
+// vkDeviceWaitIdle: toda la GPU, tambien las subidas del streaming en la cola
+// de transferencia, con los mutex de las dos colas tomados (los hilos del
+// streaming no podian enviar) y sin tope si la GPU se colgaba. Lo que se
+// cambia solo lo usan los command buffers de los frames (los envios sin
+// espera de la cola de graficos son copias y barreras, sin sets ni samplers):
+// basta esperar a las fences de los frames en vuelo (waitFramesInFlight, con
+// tope), como rebindRenderTexture. CRAMION_REPLACE_WAIT_IDLE=1: como antes.
+bool replaceWaitsWholeGpu() {
+    static const bool whole = [] {
+        const char* v = std::getenv("CRAMION_REPLACE_WAIT_IDLE");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    return whole;
+}
+
 // %LOCALAPPDATA%/Cramion/ShaderCache/<aplicacion>.bin (una por programa: el
 // editor y cada juego exportado).
 std::filesystem::path pipelineCacheFile(const char* app_name) {
@@ -2049,10 +2068,9 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     culled_detail_shadows_ = 0;
     // Con histeresis solo en la vista principal (otra camara ve otros
     // tamanos): se oculta por debajo del umbral y vuelve por encima de 1.25
-    // veces, asi no parpadea en el borde.
-    if (tiny_hysteresis_view_ && tiny_actors_.size() != scene.actors().size()) {
-        tiny_actors_.assign(scene.actors().size(), 0);
-    }
+    // veces, asi no parpadea en el borde. Lo de cada actor el frame anterior
+    // va por su identidad (ActorMotion::tiny): un actor que entra o sale no
+    // cambia el de los demas (antes, por indice, se perdia el de todos).
     draw_batches_.clear();
     batch_first_.assign(skinned_models_.size(), UINT32_MAX);
     batch_of_group_.clear();
@@ -2256,10 +2274,9 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             const bool far_enough = camera_distance > draw.bounds_radius;
             const float screen_pixels = far_enough ? draw.bounds_radius * pixels_per_unit / camera_distance : 0.0f;
             bool tiny = false;
-            if (tiny_hysteresis_view_ && draw.scene_actor < tiny_actors_.size()) {
-                std::uint8_t& was_tiny = tiny_actors_[draw.scene_actor];
-                tiny = far_enough && tinyObject(screen_pixels, cull_pixels, was_tiny != 0);
-                was_tiny = tiny ? 1 : 0;
+            if (tiny_hysteresis_view_) {
+                const bool was_tiny = before != nullptr && before->tiny;
+                tiny = far_enough && tinyObject(screen_pixels, cull_pixels, was_tiny);
             } else {
                 tiny = far_enough && screen_pixels < cull_pixels;
             }
@@ -2482,6 +2499,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             record.first_lod_bounds = draw.first_lod_bounds;
             record.max_scale = draw.max_scale;
             record.world_box = draw.world_box;
+            record.tiny = draw.tiny;
             actor_motion_.push_back(record);
         }
         bone_staging_.insert(bone_staging_.end(), bones.begin(), bones.end());
@@ -4231,7 +4249,12 @@ void VulkanRenderer::setViewExtent(std::uint32_t width, std::uint32_t height) {
 void VulkanRenderer::recreateRenderTargets() {
     targets_dirty_ = false;
     if (!swapchain_.isValid()) return;
-    device_.waitIdle();
+    // (Al empezar el frame o antes de el: solo los frames en vuelo.)
+    if (replaceWaitsWholeGpu()) {
+        device_.waitIdle();
+    } else {
+        waitFramesInFlight();
+    }
     applyEffectiveGraphics();  // otro tamano: otro tope de VRAM
     targets_dirty_ = false;    // (se rehacen ahora)
     computeRenderExtent();
@@ -4372,7 +4395,12 @@ void VulkanRenderer::applyTextureFiltering() {
     // Los hilos del streaming crean modelos con el sampler de la pasada: se
     // espera a que terminen (lo que traen se reescribe al instalarlo).
     for (const ModelJob& job : model_jobs_) waitModelJob(job);
-    device_.waitIdle();
+    // (Los sets de material son de todos los frames: los frames en vuelo.)
+    if (replaceWaitsWholeGpu()) {
+        device_.waitIdle();
+    } else {
+        waitFramesInFlight();
+    }
     applied_texture_filtering_ = wanted;
     if (skinned_pass_.setTextureFiltering(device_, wanted)) {
         for (std::uint32_t i = 0; i < skinned_models_.size(); ++i) {
@@ -5209,7 +5237,12 @@ void VulkanRenderer::requestLocalShadowMaps() {
 
 void VulkanRenderer::applyLocalShadowMaps() {
     local_shadow_maps_dirty_ = false;
-    device_.waitIdle();
+    // (Los mapas y los sets de iluminacion y post: los frames en vuelo.)
+    if (replaceWaitsWholeGpu()) {
+        device_.waitIdle();
+    } else {
+        waitFramesInFlight();
+    }
     local_shadow_maps_.create(device_, want_spot_shadow_maps_, want_point_shadow_maps_);
     // Mapas nuevos: vacios y en layout indefinido; todo se redibuja.
     local_shadow_layout_ready_ = false;
@@ -5972,7 +6005,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         // y la ocupacion mira 192 m hacia arriba (islas flotantes).
         const float shadow_height =
             user_graphics_.shadow_height > 0.0f ? std::clamp(user_graphics_.shadow_height, 64.0f, 512.0f) : 0.0f;
-        const float caster_margin = shadow_height > 0.0f ? shadow_height : 60.0f;
+        const float caster_margin = shadow_height > 0.0f ? shadow_height : scene::ShadowCascades::kDefaultCasterMargin;
         if (cascades_.casterMargin() != caster_margin) cascades_.setCasterMargin(caster_margin);
         voxel_pass_.setOccupancyHeight(shadow_height > 0.0f ? shadow_height : 192.0f);
         cascades_.update(shadow_camera, lights.sun, shadow_map_.resolution());
@@ -6351,6 +6384,8 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
         writeDecalTextureDescriptors(static_cast<int>(current_frame_));
         decal_sets_dirty_ &= ~(1u << current_frame_);
     }
+    // Atlas de lightmaps subido sin esperar que ya llego (y el set de este hueco).
+    adoptLightmapAtlas();
     // Vegetacion subida en segundo plano: se cambia por la de antes.
     stage = TimingClock::now();
     if (foliage_pass_.pollAsync()) staticGeometryChanged();
@@ -7065,6 +7100,7 @@ void VulkanRenderer::captureProbeFace(const scene::Scene& scene) {
         writeDecalTextureDescriptors(static_cast<int>(current_frame_));
         decal_sets_dirty_ &= ~(1u << current_frame_);
     }
+    refreshLightmapSet(current_frame_);
     // Los actores de este frame (updateActors los acaba de preparar para el
     // hueco de pantalla) a los buffers de este hueco: clusteres del culling,
     // huesos y lightmaps. Sin el registro de movimiento ni la histeresis:

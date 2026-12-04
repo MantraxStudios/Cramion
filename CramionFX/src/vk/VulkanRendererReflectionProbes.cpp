@@ -178,6 +178,7 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
             writeDecalTextureDescriptors(static_cast<int>(current_frame_));
             decal_sets_dirty_ &= ~(1u << current_frame_);
         }
+        refreshLightmapSet(current_frame_);
         // Los actores del ultimo frame a los buffers de este hueco (como
         // captureProbeFace).
         {

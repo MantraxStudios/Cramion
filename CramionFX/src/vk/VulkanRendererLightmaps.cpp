@@ -12,8 +12,10 @@
 #include "CramionFX/vk/VulkanRenderer.h"
 #include "CramionFX/scene/Scene.h"
 #include "CramionFX/scene/Scene.h"
+#include "CramionFX/vk/VulkanDeviceUpload.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 
@@ -41,6 +43,16 @@ std::uint32_t packUnorm8(const core::Vec4& v) {
     return byte(v.x) | (byte(v.y) << 8) | (byte(v.z) << 16) | (byte(v.w) << 24);
 }
 
+// CRAMION_LIGHTMAP_SYNC=1: el atlas se sube esperando a la GPU dentro de
+// setBakedLighting, como antes (para comparar). Por defecto sin esperar.
+bool lightmapSyncUpload() {
+    static const bool sync = [] {
+        const char* v = std::getenv("CRAMION_LIGHTMAP_SYNC");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    return sync;
+}
+
 }  // namespace
 
 void VulkanRenderer::createLightmapResources() {
@@ -58,6 +70,10 @@ void VulkanRenderer::createLightmapResources() {
 void VulkanRenderer::destroyLightmapResources() {
     for (VulkanBuffer& buffer : lightmap_record_buffers_) buffer.destroy();
     lightmap_record_buffers_.clear();
+    // (Una subida sin terminar la mantiene viva su lote hasta que la GPU acaba.)
+    pending_lightmap_atlas_.reset();
+    pending_lightmap_fence_.reset();
+    lightmap_sets_dirty_ = 0;
     lightmap_atlas_.destroy();
     lightmaps_uploaded_ = false;
 }
@@ -87,16 +103,62 @@ void VulkanRenderer::writeLightmapDescriptors(std::uint32_t frame_index) {
 void VulkanRenderer::uploadLightmaps() {
     // (setBakedLighting ya espero a la GPU: nadie lee el atlas viejo.)
     if (!lightmap_atlas_.sampler()) return;  // sin crear (renderizador sin iniciar)
-    lightmaps_uploaded_ = !baked_.lightmaps.empty() && lightmap_atlas_.upload(device_, baked_.lightmaps);
-    // Las paginas ya estan en la GPU: fuera de la RAM (PLAN-LIGHTMAPS 4.3, punto 10).
+    // Una subida anterior sin terminar ya no vale (su lote la suelta al acabar).
+    pending_lightmap_atlas_.reset();
+    pending_lightmap_fence_.reset();
+    lightmap_sets_dirty_ = 0;
+    if (!baked_.lightmaps.empty() && !lightmapSyncUpload()) {
+        // Sin esperar (anillo de staging y cola de transferencia, como las
+        // texturas): hasta que llegue, sin lightmaps (el atlas de ahora es de
+        // otro horneado). adoptLightmapAtlas lo pone al empezar un frame.
+        auto atlas = std::make_shared<LightmapAtlas>();
+        auto batch = std::make_shared<UploadBatch>(device_);
+        atlas->upload(device_, baked_.lightmaps, *batch);  // (si falla, queda el ficticio)
+        batch->keepAlive(atlas);
+        pending_lightmap_fence_ = batch->submit();
+        pending_lightmap_atlas_ = std::move(atlas);
+        lightmaps_uploaded_ = false;
+    } else {
+        lightmaps_uploaded_ = !baked_.lightmaps.empty() && lightmap_atlas_.upload(device_, baked_.lightmaps);
+        // Sin lightmaps: el atlas del horneado anterior fuera de la VRAM.
+        if (baked_.lightmaps.empty() && lightmap_atlas_.real()) lightmap_atlas_.createDummy(device_);
+        for (std::uint32_t i = 0; i < kMaxFramesInFlight && i < skin_sets_.size(); ++i) writeLightmapDescriptors(i);
+    }
+    // Las paginas ya estan en la GPU (o en el staging): fuera de la RAM
+    // (PLAN-LIGHTMAPS 4.3, punto 10).
     for (LightmapPage& page : baked_.lightmaps.pages) std::vector<std::uint16_t>().swap(page.texels);
-    for (std::uint32_t i = 0; i < kMaxFramesInFlight && i < skin_sets_.size(); ++i) writeLightmapDescriptors(i);
     ++baked_generation_;
     if (lightmaps_uploaded_) {
         std::cout << "[Lightmap] " << lightmap_atlas_.layers() << " paginas de " << lightmap_atlas_.width() << " x "
                   << lightmap_atlas_.height() << " (" << lightmap_atlas_.bytes() / (1024 * 1024) << " MB), "
                   << baked_.lightmaps.records.size() << " objetos\n";
     }
+}
+
+void VulkanRenderer::adoptLightmapAtlas() {
+    if (pending_lightmap_atlas_ && (!pending_lightmap_fence_ || pending_lightmap_fence_->done())) {
+        // El de antes lo pueden leer los frames en vuelo: a la cola de
+        // retirada (vive hasta que la GPU acaba lo enviado hasta ahora).
+        device_.retireAfterGpu({VulkanDevice::keepAlive(std::move(lightmap_atlas_))});
+        lightmap_atlas_ = std::move(*pending_lightmap_atlas_);
+        pending_lightmap_atlas_.reset();
+        pending_lightmap_fence_.reset();
+        lightmaps_uploaded_ = lightmap_atlas_.real();
+        // Cada hueco apunta al nuevo cuando ya no esta en vuelo (refreshLightmapSet).
+        lightmap_sets_dirty_ = (1u << kMaxFramesInFlight) - 1u;
+        if (lightmaps_uploaded_) {
+            std::cout << "[Lightmap] " << lightmap_atlas_.layers() << " paginas de " << lightmap_atlas_.width()
+                      << " x " << lightmap_atlas_.height() << " (" << lightmap_atlas_.bytes() / (1024 * 1024)
+                      << " MB), " << baked_.lightmaps.records.size() << " objetos (subidos sin esperar)\n";
+        }
+    }
+    refreshLightmapSet(current_frame_);
+}
+
+void VulkanRenderer::refreshLightmapSet(std::uint32_t frame_index) {
+    if (frame_index >= 32 || (lightmap_sets_dirty_ & (1u << frame_index)) == 0) return;
+    lightmap_sets_dirty_ &= ~(1u << frame_index);
+    writeLightmapDescriptors(frame_index);
 }
 
 bool VulkanRenderer::lightmapsActive() const {
