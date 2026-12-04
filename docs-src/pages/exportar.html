@@ -77,11 +77,17 @@
     <tr><td><code>Icono</code></td><td>PNG/JPG cuadrado; se generan las cinco densidades (48 a 192 px). Vacío = el icono de la configuración o el del motor.</td></tr>
     <tr><td><code>Firma</code></td><td>Un keystore (<code>.jks</code>) con su alias y contraseñas (las contraseñas no se guardan en el proyecto). Sin keystore se firma con una clave de depuración que se crea sola: sirve para probar, no para Google Play.</td></tr>
     <tr><td><code>Perfil móvil</code></td><td>Calidad inicial (Baja por defecto) y FPS objetivo: el presupuesto adaptativo baja o sube efectos para llegar; sin trazado de rayos. <strong>Resolución</strong>: el lado corto de la imagen del juego (<em>Según la calidad</em>: 720p en Baja, 900p en Media, 1080p en Alta y la nativa en Ultra; o una fija). La pantalla la escala sin coste: un móvil de 2400x1080 tiene 2,25 veces los píxeles de 720p, y dibujarlos todos es lo que más FPS quita.</td></tr>
+    <tr><td><code>Texturas de móvil</code></td><td>En <em>Perfil móvil</em>. Casi ningún móvil lee las texturas BC1/BC7 del PC: sin esto se descomprimen a RGBA8 al cargar (de 4 a 8 veces más memoria). <strong>ASTC 4x4</strong> las convierte al exportar (la primera vez tarda; después salen de <code>Library/Cache/MobileTextures</code>) y el móvil las sube tal cual si su GPU lo lee (casi todas); si no, como antes. <strong>ASTC 4x4 + ETC2</strong> añade ETC2 para las GPU sin ASTC (el paquete pesa más). Van las texturas de los modelos y las imágenes que nombran las escenas, los prefabs y los scripts (interfaz, sprites, efectos): estas, solo si no pierden nitidez, como la interfaz en BC7 (si no, RGBA8; el registro de la exportación dice cuáles). Los sprites de pixel art (filtro de punto) y los decals siguen en RGBA8. Las capas del terreno (solo el color) las pasa a ETC2 el propio móvil la primera vez, en segundo plano, y las usa desde el arranque siguiente (caché en los datos de la app), si el paquete trae texturas de móvil y la GPU lee ETC2; si una capa pierde demasiado (menos de 30 dB) se quedan en RGBA8. CVar <code>render.MobileTextures=0</code> para no usarlas. Ver <a href="memoria.html">Memoria en el móvil</a>.</td></tr>
   </tbody>
 </table>
 <p>
   Los controles táctiles no se configuran aquí: son del proyecto (<em>Archivo &gt; Controles táctiles</em>, ver
   <a href="cpp-input.html">Input</a>) y el juego los usa solos en cualquier exportación.
+</p>
+<p>
+  Si el juego se cierra por un error guarda un informe, y con una dirección en <em>Informes de cierre</em> (y el permiso
+  del jugador) lo envía a tu servidor: ver <a href="informes-de-cierre.html">Informes de cierre</a>. Para que Android no lo
+  cierre por falta de memoria, ver <a href="memoria.html">Memoria en el móvil</a>.
 </p>
 <p>
   <em>Exportar e instalar...</em> instala el APK por <code>adb</code> en el dispositivo elegido (USB con la depuración activada o

@@ -451,6 +451,16 @@
           "desc": "Crear el juego, configuraciones de compilación, nombre e icono."
         },
         {
+          "slug": "memoria",
+          "title": "Memoria en el móvil",
+          "desc": "Presupuesto de RAM de los modelos, avisos de memoria baja de Android y qué se suelta con cada uno."
+        },
+        {
+          "slug": "informes-de-cierre",
+          "title": "Informes de cierre",
+          "desc": "El informe cuando el juego se cierra por un error, el permiso del jugador y el servidor que los recibe."
+        },
+        {
           "slug": "steam",
           "title": "Steam",
           "desc": "Logros, estadísticas, marcadores, overlay, nube, Workshop y salas."
