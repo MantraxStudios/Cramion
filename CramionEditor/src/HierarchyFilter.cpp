@@ -9,7 +9,8 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
+#include <charconv>
+#include <system_error>
 #include <unordered_map>
 
 namespace cramion::editor::hierarchy {
@@ -59,7 +60,14 @@ bool combineTerms(const Query& query, Test&& test) {
 }
 
 bool layerMatches(const Term& term, int layer, std::string_view layer_name) {
-    if (allDigits(term.value)) return layer == std::atoi(term.value.c_str());
+    if (allDigits(term.value)) {
+        // El numero de la capa (uno que no cabe en un int no es ninguna: con
+        // std::atoi se desbordaba).
+        int wanted = 0;
+        const char* end = term.value.data() + term.value.size();
+        const auto [last, error] = std::from_chars(term.value.data(), end, wanted);
+        return error == std::errc{} && last == end && layer == wanted;
+    }
     return !layer_name.empty() && containsFolded(layer_name, term.value);
 }
 

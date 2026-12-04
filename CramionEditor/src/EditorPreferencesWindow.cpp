@@ -371,13 +371,18 @@ void EditorApp::drawPreferencesWindow() {
                 for (const std::string& error : u.shortcut_errors) theme::smallText(theme::kYellow, "EditorShortcuts.ini, %s", error.c_str());
             }
             // Grabando: la primera tecla (que no sea un modificador) con los modificadores.
+            // La tecla que la cierra no vuelve a abrirla: Espacio e Intro tambien
+            // pulsan el boton con el foco del teclado (el del atajo que se graba).
+            bool capture_ended = false;
             if (u.capturing) {
                 shortcuts::setSuspended(true);
                 if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
                     u.capturing.reset();
+                    capture_ended = true;
                 } else if (const std::optional<shortcuts::Chord> chord = shortcuts::capture()) {
                     map.set(*u.capturing, *chord);
                     u.capturing.reset();
+                    capture_ended = true;
                     shortcuts_changed = true;
                 }
             }
@@ -405,7 +410,7 @@ void EditorApp::drawPreferencesWindow() {
                     const bool capturing = u.capturing && *u.capturing == info.action;
                     const std::string text = capturing ? std::string("Pulsa...") : shortcuts::formatChord(map.chord(info.action));
                     if (capturing) ImGui::PushStyleColor(ImGuiCol_Button, theme::kAccent);
-                    if (ImGui::Button(text.c_str(), ImVec2(-1.0f, 0.0f))) u.capturing = info.action;
+                    if (ImGui::Button(text.c_str(), ImVec2(-1.0f, 0.0f)) && !capture_ended) u.capturing = info.action;
                     if (capturing) ImGui::PopStyleColor();
                     if (ImGui::BeginPopupContextItem("##opciones")) {
                         if (ImGui::MenuItem("Sin atajo")) {
@@ -442,7 +447,8 @@ void EditorApp::drawPreferencesWindow() {
             }
             ImGui::SameLine();
             if (ImGui::Button("Abrir el archivo de atajos")) {
-                if (!std::filesystem::exists(shortcuts::file())) shortcuts::saveFile();
+                std::error_code error;
+                if (!std::filesystem::exists(shortcuts::file(), error)) shortcuts::saveFile();
                 sys::revealInFileManager(shortcuts::file());
             }
             ImGui::SameLine();

@@ -111,12 +111,13 @@ std::int64_t nowMs();
 //   - Nombres entre comillas ('Jugador', "Jugador", «Jugador») o entre
 //     parentesis "(Jugador)", como "[C++] Clase (Jugador) en update: ...".
 //   - Archivos de scripts y grafos (Scripts/Jugador.cpp:12, IA/Guardia.crgraph):
-//     los objetos que los usan. Sin la linea (":12").
+//     los objetos que los usan. Sin la linea (":12"), que va aparte.
 struct References {
     std::vector<std::string> uuids;
     std::vector<std::string> names;
     std::vector<std::string> files;
     int line = 0;  // la linea del primer archivo con ":N" (0 = ninguna)
+    std::string line_file;  // ese archivo (como en files): la linea es de el
 
     bool empty() const { return uuids.empty() && names.empty() && files.empty(); }
 };

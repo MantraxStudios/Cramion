@@ -242,10 +242,9 @@ References findReferences(std::string_view text) {
             std::string_view file = text.substr(begin, end - begin);
             while (!file.empty() && (file.front() == '.' || file.front() == '/' || file.front() == '\\')) file.remove_prefix(1);
             if (file.size() <= ext.size()) continue;
-            const bool fresh = std::find(refs.files.begin(), refs.files.end(), file) == refs.files.end();
             addUnique(refs.files, file);
-            // ":12" detras: la linea (la del primer archivo).
-            if (fresh && refs.line == 0 && end + 1 < text.size() && text[end] == ':' &&
+            // ":12" detras: la linea (la primera que haya) y de que archivo es.
+            if (refs.line == 0 && end + 1 < text.size() && text[end] == ':' &&
                 std::isdigit(static_cast<unsigned char>(text[end + 1]))) {
                 int line = 0;
                 for (std::size_t k = end + 1; k < text.size() && std::isdigit(static_cast<unsigned char>(text[k])); ++k) {
@@ -253,6 +252,7 @@ References findReferences(std::string_view text) {
                     if (line > 10000000) break;
                 }
                 refs.line = line;
+                if (line > 0) refs.line_file = std::string(file);
             }
         }
     }

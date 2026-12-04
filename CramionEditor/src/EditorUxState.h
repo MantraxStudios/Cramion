@@ -44,6 +44,12 @@ struct EditorUxState {
     bool surface_hit = false;
     core::Vec3 surface_point{};
     core::Vec3 surface_normal{};
+    // Frame de ImGui en que se miraron las herramientas por ultima vez: si la
+    // Escena no se dibujo algun frame (pestana oculta a mitad de un arrastre),
+    // lo que iba a medias se cierra sin elegir nada; el ajuste a vertice que
+    // ya movio algo deja su paso de deshacer (stale_commit).
+    int tools_frame = -1;
+    bool stale_commit = false;
 
     // --- Consola ---
     console::Model console{5000, 1000};

@@ -302,7 +302,8 @@ bool EditorApp::goToLogReferences(const std::string& text) {
         u.console_status = found.size() == 1 ? "" : std::to_string(found.size()) + " objetos con ese nombre o script.";
         return true;
     }
-    // Sin objetos: el script en el editor de codigo, si esta en Assets.
+    // Sin objetos: el script en el editor de codigo, si esta en Assets (en la
+    // linea que dice el mensaje, "Jugador.cpp:12", si es la de ese archivo).
     for (const std::string& file : refs.files) {
         std::error_code error;
         const std::filesystem::path path = project_.assetsFolder() / dialogs::fromUtf8(file);
@@ -310,6 +311,9 @@ bool EditorApp::goToLogReferences(const std::string& text) {
         const std::string ext = normalizedPath(dialogs::utf8(path.extension()));
         if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".h" || ext == ".hpp") {
             openScript(path);
+            if (refs.line > 0 && file == refs.line_file) {
+                if (ScriptTab* tab = scriptTabFor(path)) tab->goto_line = refs.line;
+            }
             u.console_status.clear();
             return true;
         }

@@ -311,6 +311,13 @@ void consoleReferences() {
     const con::References numbers = con::findReferences("frame (16.6 ms) (120)");
     check(numbers.names.empty(), "un numero entre parentesis no es un nombre");
     check(con::findReferences("nada que ver").empty(), "sin referencias");
+    // Revision: la linea va con su archivo (los .cpp se miran antes que los .h).
+    const con::References two = con::findReferences("Scripts/Arma.h:10: incluido desde Scripts/Jugador.cpp:20");
+    check(two.line == 20 && two.line_file == "Scripts/Jugador.cpp", "la linea y el archivo de esa linea");
+    const con::References again = con::findReferences("en Jugador.cpp: ver Jugador.cpp:7");
+    check(again.files.size() == 1 && again.line == 7 && again.line_file == "Jugador.cpp", "la linea de la segunda mencion");
+    const con::References no_line = con::findReferences("Scripts/Jugador.cpp: no compila");
+    check(no_line.line == 0 && no_line.line_file.empty(), "sin \":N\": sin linea");
 }
 
 // -----------------------------------------------------------------------------
@@ -338,6 +345,8 @@ void hierarchyParse() {
     check(hier::matches(hier::parse("t:luz farola l:3"), c), "todos los terminos (Y)");
     check(!hier::matches(hier::parse("t:luz l:4"), c), "una capa que no es");
     check(hier::matches(hier::parse("l:deco"), c), "capa por nombre");
+    check(!hier::matches(hier::parse("l:99999999999999999999"), c) && hier::matches(hier::parse("l:003"), c),
+          "capa por numero: uno enorme no es ninguna (sin desbordar)");
     check(!hier::matches(hier::parse("-t:luz"), c), "negado");
     check(!hier::matches(hier::parse("p:"), c), "no es un prefab");
     c.prefab_root = true;
@@ -550,6 +559,15 @@ void preferencesText() {
     long_name[64] = '\xB1';  // ñ partida por el corte de 64
     const std::string cut = prefs::sanitizeLayoutName(long_name);
     check(cut.size() == 63, "nombre largo cortado sin partir una letra");
+    std::string spaced(63, 'a');
+    spaced += " bbbbbbb";  // el corte de 64 deja un espacio al final
+    check(prefs::sanitizeLayoutName(spaced) == std::string(63, 'a'), "sin espacio al final despues del corte");
+    check(prefs::sanitizeLayoutName("CON") == "CON_" && prefs::sanitizeLayoutName("nul.x") == "nul_.x" &&
+              prefs::sanitizeLayoutName("Com1") == "Com1_" && prefs::sanitizeLayoutName("aux .b") == "aux_ .b",
+          "nombres de dispositivo de Windows con \"_\"");
+    check(prefs::sanitizeLayoutName("COM10") == "COM10" && prefs::sanitizeLayoutName("Consola") == "Consola" &&
+              prefs::sanitizeLayoutName("LPT") == "LPT",
+          "los parecidos se quedan como estan");
 
     const std::string file = prefs::layoutFile(ini, {{"Consola", true}, {"Juego", false}});
     check(file.find("[CramionLayout][Ventanas]") != std::string::npos && file.find("[Window][Escena]") != std::string::npos &&

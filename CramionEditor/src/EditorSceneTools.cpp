@@ -202,6 +202,21 @@ void gatherIconEntities(const ecs::World& world, std::vector<entt::entity>& out)
     std::erase_if(out, [&](entt::entity e) { return !world.wrap(e).activeInHierarchy(); });
 }
 
+// La Escena no se dibujo algun frame desde la ultima vez (pestana oculta u
+// otra area delante a mitad de un arrastre): el recuadro y el ajuste a vertice
+// que iban a medias se cierran sin elegir nada (al volver no se elige con un
+// recuadro viejo). El ajuste que ya movio algo pide su paso de deshacer.
+void closeStaleTools(EditorUxState& u) {
+    const int frame = ImGui::GetFrameCount();
+    if (u.tools_frame >= 0 && u.tools_frame < frame - 1) {
+        if (u.vertex_dragging && u.vertex_moved) u.stale_commit = true;
+        u.box_pending = u.box_active = false;
+        u.vertex_dragging = u.vertex_moved = u.vertex_target_found = u.vertex_has_source = false;
+        u.swallow_click = false;
+    }
+    u.tools_frame = frame;
+}
+
 }  // namespace
 
 EditorUxState& EditorApp::ux() {
@@ -215,6 +230,7 @@ EditorUxState& EditorApp::ux() {
 
 bool EditorApp::vertexSnapEngaged() {
     EditorUxState& u = ux();
+    closeStaleTools(u);
     if (u.vertex_dragging) return true;
     const ImGuiIO& io = ImGui::GetIO();
     if (!scene_view_visible_ || !view_hovered_ || flying_ || io.WantTextInput) return false;
@@ -226,6 +242,11 @@ bool EditorApp::vertexSnapEngaged() {
 
 bool EditorApp::handleSceneSelectTools(bool blocked) {
     EditorUxState& u = ux();
+    closeStaleTools(u);
+    if (u.stale_commit) {
+        u.stale_commit = false;
+        commit();  // el ajuste a vertice cortado: su paso de deshacer
+    }
     const ImGuiIO& io = ImGui::GetIO();
     const prefs::Preferences& p = prefs::current();
     const select::Viewport view = viewportOf(scene_.camera(), view_x_, view_y_, view_w_, view_h_);
@@ -272,7 +293,10 @@ bool EditorApp::handleSceneSelectTools(bool blocked) {
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 u.vertex_dragging = false;
                 u.vertex_target_found = false;
-                if (u.vertex_moved) commit();  // un paso de deshacer por arrastre
+                if (u.vertex_moved) {
+                    autoKeyTransforms("position");  // con la grabacion automatica, como al soltar el gizmo
+                    commit();                       // un paso de deshacer por arrastre
+                }
             } else {
                 // Al vertice de otro objeto bajo el raton; si no hay, en el plano
                 // de la pantalla que pasa por el vertice (como el centro del gizmo).
@@ -358,7 +382,8 @@ bool EditorApp::handleSceneSelectTools(bool blocked) {
                 draw->AddRect(ImVec2(area.min_x, area.min_y), ImVec2(area.max_x, area.max_y), green ? kTouchBorder : kBoxBorder);
             }
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                if (u.box_active && sync_ && area.max_x > area.min_x && area.max_y > area.min_y) {
+                // (Un recuadro de alto o ancho 0, arrastrado en recto, tambien vale: lo que cruza.)
+                if (u.box_active && sync_ && area.max_x >= area.min_x && area.max_y >= area.min_y) {
                     // Por objeto (la raiz, como el primer clic, o la pieza): si
                     // alguno de sus actores toca el recuadro y la caja de todos.
                     struct Target {
@@ -368,8 +393,10 @@ bool EditorApp::handleSceneSelectTools(bool blocked) {
                     };
                     std::unordered_map<entt::entity, Target> per_target;
                     std::vector<entt::entity> order;
-                    const std::size_t actor_count = scene_.actors().size();
-                    for (std::uint32_t i = 0; i < actor_count; ++i) {
+                    const std::vector<scene::Actor>& actors = scene_.actors();
+                    for (std::uint32_t i = 0; i < actors.size(); ++i) {
+                        // "Solo sombras": la camara no lo ve (el clic tampoco lo elige).
+                        if (actors[i].shadows_only) continue;
                         const ecs::Entity owner = sync_->entityForActor(world_, i);
                         if (!owner.valid() || !owner.activeInHierarchy()) continue;
                         if (const ecs::EntityInfo* info = owner.tryGet<ecs::EntityInfo>();
@@ -638,6 +665,7 @@ bool EditorApp::dropSelectionToGround() {
     }
     if (moved > 0) {
         dirty_ = true;
+        autoKeyTransforms("position");  // con la grabacion automatica, como el gizmo de mover
         commit();
     }
     if (missing > 0) {

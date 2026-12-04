@@ -124,10 +124,7 @@ std::string sanitizeLayoutName(std::string_view name) {
         }
         out.push_back(c);
     }
-    std::string_view t = trim(out);
-    // Sin puntos al final (Windows los quita) ni nombres de solo puntos.
-    while (!t.empty() && (t.back() == '.' || t.back() == ' ')) t.remove_suffix(1);
-    std::string result(t);
+    std::string result(trim(out));
     if (result.size() > 64) {
         // Sin cortar una letra de UTF-8 por la mitad: si el primer byte que
         // sobra es de continuacion, se corta donde empieza esa letra.
@@ -137,6 +134,20 @@ std::string sanitizeLayoutName(std::string_view name) {
         }
         result.resize(cut);
     }
+    // Sin puntos ni espacios al final (Windows los quita; tambien los que deja
+    // el corte) ni nombres de solo puntos.
+    while (!result.empty() && (result.back() == '.' || result.back() == ' ')) result.pop_back();
+    // Ni nombres de dispositivo de Windows ("CON.ini", "nul.ini" o "COM1.ini" no
+    // son archivos): lo que va antes del primer punto lleva un "_" detras.
+    std::size_t base = std::min(result.find('.'), result.size());
+    while (base > 0 && result[base - 1] == ' ') --base;
+    std::string upper = result.substr(0, base);
+    for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const bool port = upper.starts_with("COM") || upper.starts_with("LPT");
+    const bool numbered = port && ((upper.size() == 4 && std::isdigit(static_cast<unsigned char>(upper[3])) != 0) ||
+                                   upper == upper.substr(0, 3) + "\xC2\xB9" || upper == upper.substr(0, 3) + "\xC2\xB2" ||
+                                   upper == upper.substr(0, 3) + "\xC2\xB3");
+    if (upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" || numbered) result.insert(base, "_");
     return result;
 }
 
