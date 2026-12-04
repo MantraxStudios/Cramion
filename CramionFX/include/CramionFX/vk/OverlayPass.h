@@ -38,10 +38,15 @@ public:
     bool prepare(const VulkanDevice& device, std::uint32_t frame, const OverlayGeometry& geometry,
                  const core::Mat4& view_projection, vk::Extent2D viewport);
 
+    // Que grabar: todo, solo lo que se prueba contra la escena (tapado y
+    // visible) o solo la parte "top". Asi otro pase (Debug.draw*) puede ir
+    // entre medias y el gizmo de transformar sigue encima de todo.
+    enum class Parts { All, Tested, Top };
+
     // Graba las dos pasadas (con el renderizado ya abierto sobre el destino
     // de color y el depth de la escena en solo lectura).
     void record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
-                const OverlayGeometry& geometry) const;
+                const OverlayGeometry& geometry, Parts parts = Parts::All) const;
 
 private:
     struct Vertex {

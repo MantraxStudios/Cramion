@@ -1462,7 +1462,7 @@ void EditorApp::drawUi(float delta_seconds) {
         const float game_delta = play_state_ == PlayState::Playing ? scaled_delta : delta_seconds;
         updatePhysics(game_delta);
         updateNavigation(game_delta);
-        updateVoxels(delta_seconds);
+        updateVoxels(game_delta);  // agua y senales de los bloques (en Play, con Time.timeScale)
         if (scripts_.cursorLocked() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) scripts_.releaseCursor();
         if (quit_play_requested_) {  // Game.quit() en Play
             quit_play_requested_ = false;

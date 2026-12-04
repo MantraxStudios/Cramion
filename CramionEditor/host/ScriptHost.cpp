@@ -925,6 +925,20 @@ void load(proto::Reader& r) {
 }
 #endif
 
+// Tras cualquier fallo de hardware (en una llamada protegida): la instancia
+// duena de la corrutina o del invoke que se estaba ejecutando (0 si no corria
+// ninguna o la DLL es anterior). El planificador de la DLL descarta lo que
+// quedo a medias (el fallo corto la vuelta sin terminarla) y sigue en pie.
+std::uint32_t coroutineOwner() {
+    if (g_co_fault == nullptr) return 0;
+    Job job{8, nullptr, 0, nullptr, nullptr, 0, nullptr, 0, nullptr, nullptr, 0, nullptr, 0};
+    if (!guarded(&job) || job.created == nullptr) return 0;
+    for (const auto& [id, instance] : g_instances) {
+        if (instance == job.created) return id;
+    }
+    return 0;
+}
+
 void create(proto::Reader& r) {
     const std::uint32_t id = r.u32();
     const std::string cls = r.str();
@@ -935,7 +949,9 @@ void create(proto::Reader& r) {
     g_current = what.c_str();
     Job job{0, cls.c_str(), entity, values.c_str(), nullptr, 0, nullptr, 0, nullptr, error, sizeof(error), nullptr, 0};
     if (!guarded(&job)) {
-        sendDone(ipc::Status::Crash, "el constructor fallo: " + describeFault());
+        const std::string text = describeFault();
+        coroutineOwner();  // deja las corrutinas en pie
+        sendDone(ipc::Status::Crash, "el constructor fallo: " + text);
         return;
     }
     if (job.created == nullptr) {
@@ -947,19 +963,6 @@ void create(proto::Reader& r) {
     sendDone(ipc::Status::Ok, {});
 }
 
-// Tras un fallo de hardware: la instancia duena de la corrutina o del invoke
-// que se estaba ejecutando (0 si no corria ninguna o la DLL es anterior). El
-// planificador de la DLL descarta lo que quedo a medias y sigue en pie.
-std::uint32_t coroutineOwner() {
-    if (g_co_fault == nullptr) return 0;
-    Job job{8, nullptr, 0, nullptr, nullptr, 0, nullptr, 0, nullptr, nullptr, 0, nullptr, 0};
-    if (!guarded(&job) || job.created == nullptr) return 0;
-    for (const auto& [id, instance] : g_instances) {
-        if (instance == job.created) return id;
-    }
-    return 0;
-}
-
 // Las clases y sus propiedades (crea cada una un momento, sin llamar a nada).
 void describe() {
     char error[2048] = {};
@@ -968,7 +971,9 @@ void describe() {
     for (int attempt = 0; attempt < 2; ++attempt) {
         Job job{3, nullptr, 0, nullptr, out.data(), static_cast<int>(out.size()), nullptr, 0, nullptr, error, sizeof(error), nullptr, 0};
         if (!guarded(&job)) {
-            sendDone(ipc::Status::Crash, "un constructor fallo al describir: " + describeFault());
+            const std::string text = describeFault();
+            coroutineOwner();  // deja las corrutinas en pie
+            sendDone(ipc::Status::Crash, "un constructor fallo al describir: " + text);
             return;
         }
         if (job.result <= static_cast<int>(out.size())) {
@@ -989,8 +994,9 @@ void callback(proto::Reader& r) {
     g_current = "un callback";
     Job job{4, nullptr, id, args.c_str(), nullptr, 0, nullptr, 0, nullptr, error, sizeof(error), nullptr, 0};
     if (!guarded(&job)) {
+        const std::string text = describeFault();
         coroutineOwner();  // deja las corrutinas en pie (el motor no sabe de quien es el callback)
-        sendDone(ipc::Status::Crash, describeFault());
+        sendDone(ipc::Status::Crash, text);
         return;
     }
     sendDone(job.result != 0 ? ipc::Status::Exception : ipc::Status::Ok, error);
@@ -1012,7 +1018,9 @@ void snapshot(proto::Reader& r) {
     for (int attempt = 0; attempt < 2; ++attempt) {
         Job job{6, nullptr, 0, nullptr, out.data(), static_cast<int>(out.size()), it->second, 0, nullptr, error, sizeof(error), nullptr, 0};
         if (!guarded(&job)) {
-            sendDone(ipc::Status::Crash, describeFault());
+            const std::string text = describeFault();
+            coroutineOwner();  // deja las corrutinas en pie
+            sendDone(ipc::Status::Crash, text);
             return;
         }
         if (job.result <= static_cast<int>(out.size())) {
@@ -1037,9 +1045,15 @@ void restore(proto::Reader& r) {
     char error[2048] = {};
     g_current = "onAfterReload()";
     Job job{7, nullptr, 0, state.c_str(), nullptr, 0, it->second, 0, nullptr, error, sizeof(error), nullptr, 0};
-    if (!guarded(&job)) sendDone(ipc::Status::Crash, describeFault());
-    else if (job.result != 0) sendDone(ipc::Status::Exception, error);
-    else sendDone(ipc::Status::Ok, {});
+    if (!guarded(&job)) {
+        const std::string text = describeFault();
+        coroutineOwner();  // onAfterReload suele volver a lanzar corrutinas: el planificador, en pie
+        sendDone(ipc::Status::Crash, text);
+    } else if (job.result != 0) {
+        sendDone(ipc::Status::Exception, error);
+    } else {
+        sendDone(ipc::Status::Ok, {});
+    }
 }
 
 // Los eventos de una fase en un mensaje (Op::CallMany). Cada llamada va
@@ -1109,7 +1123,9 @@ void destroy(proto::Reader& r) {
     g_instances.erase(it);
     (void)instance;
     if (!guarded(&job)) {
-        sendDone(ipc::Status::Crash, "el destructor fallo: " + describeFault());
+        const std::string text = describeFault();
+        coroutineOwner();  // deja las corrutinas en pie
+        sendDone(ipc::Status::Crash, "el destructor fallo: " + text);
         return;
     }
     sendDone(ipc::Status::Ok, {});
@@ -1257,11 +1273,14 @@ int main(int argc, char** argv) {
                 g_current = "un mensaje";
                 Job job{5, method.c_str(), 0, value.c_str(), nullptr, 0, it->second, 0, nullptr, error, sizeof(error), nullptr, 0};
                 if (!guarded(&job)) {
+                    const std::string text = describeFault();
                     coroutineOwner();  // deja las corrutinas en pie; el mensaje es de esta instancia
-                    sendDone(ipc::Status::Crash, describeFault());
+                    sendDone(ipc::Status::Crash, text);
+                } else if (job.result != 0) {
+                    sendDone(ipc::Status::Exception, error);
+                } else {
+                    sendDone(ipc::Status::Ok, {});
                 }
-                else if (job.result != 0) sendDone(ipc::Status::Exception, error);
-                else sendDone(ipc::Status::Ok, {});
                 break;
             }
             case ipc::Op::Quit:

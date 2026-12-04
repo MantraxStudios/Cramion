@@ -2575,7 +2575,7 @@ int runPlayer() {
                 audio.update(world, dt, position, forward);
                 // Video: reloj, frame a la GPU y audio a sus voces (antes de sync.sync).
                 video.update(world, game_dt, dt);
-                voxels.update(dt, position);
+                voxels.update(game_dt, position);  // agua y senales de los bloques: con Time.timeScale
 #if defined(__ANDROID__)
                 pollAndroidCVars(false);
 #endif

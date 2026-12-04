@@ -58,7 +58,8 @@ std::string variable(ApiFixture& t, ecs::Entity e, const char* name) {
 // Delay en tiempo real), Time.timeScale y el orden de ejecucion por grafo.
 void corrutinasVisuales() {
     std::printf("Corrutinas, Time.timeScale y orden en Visual Scripts\n");
-    // Start -> Print "w0" -> Wait Frames 2 -> Print "w2"; Wait Until (var listo) -> Print "listo";
+    // Start -> Print "w0" -> Wait Frames 0 (sigue sin esperar) -> Wait Frames 2 -> Print "w2";
+    // Wait Until (var listo) -> Print "listo";
     // Delay (tiempo real) 0.875 -> Print "real".
     writeGraph("Esperas.crgraph", R"({
         "variables": [{"name": "listo", "type": "bool", "value": "false"}],
@@ -74,12 +75,14 @@ void corrutinasVisuales() {
             {"id": 9, "kind": "flow.delay_realtime", "values": {"Segundos": "0.875"}},
             {"id": 10, "kind": "debug.print", "values": {"Texto": "real"}},
             {"id": 11, "kind": "event.custom", "values": {"Nombre": "Listo"}},
-            {"id": 12, "kind": "var.set", "fn": "listo", "values": {"Valor": "true"}}
+            {"id": 12, "kind": "var.set", "fn": "listo", "values": {"Valor": "true"}},
+            {"id": 13, "kind": "flow.wait_frames", "values": {"Frames": "0"}}
         ],
         "links": [
             {"from": 1, "to": 2},
             {"from": 2, "out": "Then 0", "to": 3},
-            {"from": 3, "to": 4},
+            {"from": 3, "to": 13},
+            {"from": 13, "out": "Completado", "to": 4},
             {"from": 4, "out": "Completado", "to": 5},
             {"from": 2, "out": "Then 1", "to": 6},
             {"from": 7, "to": 6, "in": "Condicion"},
@@ -126,7 +129,7 @@ void corrutinasVisuales() {
     check(!t.logged("w2"), "Wait Frames 2: aun no en el primer frame");
     check(order_of_last_frame() == "PQ", ("cambiar el orden en Play vale desde el frame siguiente (" + order_of_last_frame() + ")").c_str());
     frame(0.125f);
-    check(t.logged("w2"), "Wait Frames 2: sigue en el segundo frame");
+    check(t.logged("w2"), "Wait Frames 2: sigue en el segundo frame (Wait Frames 0 no espero)");
     check(!t.logged("listo"), "Wait Until: espera mientras la condicion es falsa");
     t.scripts.callMethod(esperas, "Listo", std::string());  // Custom Event: listo = true
     frame(0.125f);

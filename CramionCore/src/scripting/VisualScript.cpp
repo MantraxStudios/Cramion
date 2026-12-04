@@ -397,7 +397,7 @@ std::vector<NodeInfo> buildCatalog() {
          "esperar wait delay retraso reiniciar retriggerable", {X(""), P("Segundos", kFloat, "0.2")}, {X("Completado")}, true);
     // Las esperas de las corrutinas de C++ (waitFrames / nextFrame, waitUntil,
     // waitSecondsRealtime), con la misma maquinaria que Delay.
-    node("Flujo", "flow.wait_frames", "Wait Frames", "Espera N frames y sigue (1 = el siguiente frame, como nextFrame)",
+    node("Flujo", "flow.wait_frames", "Wait Frames", "Espera N frames y sigue (1 = el siguiente frame, como nextFrame; 0, sin esperar)",
          "esperar wait frames frame siguiente next corrutina", {X(""), P("Frames", kInt, "1")}, {X("Completado")}, true);
     node("Flujo", "flow.wait_until", "Wait Until", "Sigue cuando la condicion sea verdadera (la mira cada frame)",
          "esperar wait until hasta condicion corrutina", {X(""), P("Condicion", kBool, "false")}, {X("Completado")}, true);

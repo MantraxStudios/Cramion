@@ -102,6 +102,7 @@ struct Loaded {
     };
 
     std::string file;
+    std::string name;  // el archivo sin carpeta ni extension (orden de ejecucion: script.ExecutionOrder)
     Graph graph;
     std::unordered_map<int, const Node*> nodes;
     std::unordered_map<int, Meta> meta;
@@ -141,6 +142,13 @@ bool reserved(const std::string& name) {
 std::shared_ptr<Loaded> prepare(const std::string& file, Graph graph) {
     auto out = std::make_shared<Loaded>();
     out->file = file;
+    {
+        // Sin std::filesystem: el nombre va en UTF-8 (en Windows, path(string) lo leeria como ANSI).
+        const std::size_t slash = file.find_last_of("/\\");
+        out->name = slash == std::string::npos ? file : file.substr(slash + 1);
+        const std::size_t dot = out->name.rfind('.');
+        if (dot != std::string::npos && dot > 0) out->name.resize(dot);
+    }
     out->graph = std::move(graph);
     const Graph& g = out->graph;
     for (const Node& n : g.nodes) {
@@ -494,16 +502,22 @@ struct Host final : VisualScriptDebugHost {
     std::vector<entt::entity> order() {
         std::vector<entt::entity> out;
         out.reserve(instances.size());
-        for (const auto& [h, inst] : instances) out.push_back(h);
         refreshGraphOrders();
-        if (graph_orders.empty() || out.size() < 2) return out;
-        const auto priority = [&](entt::entity h) {
-            const auto it = instances.find(h);
-            if (it == instances.end() || !it->second.graph) return 0;
-            const auto o = graph_orders.find(std::filesystem::path(it->second.graph->file).stem().string());
-            return o != graph_orders.end() ? o->second : 0;
-        };
-        std::stable_sort(out.begin(), out.end(), [&](entt::entity a, entt::entity b) { return priority(a) < priority(b); });
+        if (graph_orders.empty() || instances.size() < 2) {
+            for (const auto& [h, inst] : instances) out.push_back(h);
+            return out;
+        }
+        // La prioridad de cada una, una vez (no en cada comparacion).
+        order_scratch.clear();
+        for (const auto& [h, inst] : instances) {
+            int priority = 0;
+            if (inst.graph) {
+                if (const auto o = graph_orders.find(inst.graph->name); o != graph_orders.end()) priority = o->second;
+            }
+            order_scratch.emplace_back(priority, h);
+        }
+        std::stable_sort(order_scratch.begin(), order_scratch.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& [priority, h] : order_scratch) out.push_back(h);
         return out;
     }
 
@@ -511,6 +525,7 @@ struct Host final : VisualScriptDebugHost {
     std::uint64_t order_version = 0;
     bool order_read = false;
     std::unordered_map<std::string, int> graph_orders;
+    std::vector<std::pair<int, entt::entity>> order_scratch;  // order(): se reutiliza
     void refreshGraphOrders() {
         if (order_cvar == nullptr) order_cvar = cvar::Registry::instance().find("script.ExecutionOrder");
         if (order_cvar == nullptr) return;
@@ -1290,8 +1305,13 @@ struct Host final : VisualScriptDebugHost {
             x.frames.back().macros = x.macros;
             throw Suspend{};
         } else if (k == "flow.wait_frames") {
-            // Como co_await waitFrames(n): siempre al menos el frame siguiente.
-            x.wait_frames = std::max(1, static_cast<int>(std::min(lenient(a(1)), 1e9)));
+            // Como co_await waitFrames(n): 1 = el frame siguiente; 0 (o menos) sigue sin esperar.
+            const double count = lenient(a(1));
+            if (!(count >= 1.0)) {  // tambien NaN
+                follow(x, n, 0);
+                return;
+            }
+            x.wait_frames = static_cast<int>(std::min(count, 1e9));
             x.frames.push_back(Frame{n.id});
             x.frames.back().macros = x.macros;
             throw Suspend{};

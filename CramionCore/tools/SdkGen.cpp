@@ -74,7 +74,9 @@ const std::set<std::string> kSkipMembers = {"Time.deltaTime", "Time.time", "Time
                                             "Physics.raycastAll", "Physics.sphereCastAll", "Physics.boxCastAll", "Physics.capsuleCastAll", "Scene.loadAsync", "Scene.unloadAsync",
                                             // Las esperas de las pruebas son corrutinas (Test.h).
                                             "Test.wait", "Test.waitFrames", "Test.waitSeconds", "Test.waitUntil",
-                                            "Test.Task", "Test.detail"};
+                                            "Test.Task", "Test.detail",
+                                            // Time.timeScale y el tiempo real, con tipos (float/double) en Script.h.
+                                            "Time.timeScale", "Time.setTimeScale", "Time.unscaledDeltaTime", "Time.unscaledTime"};
 
 const std::set<std::string> kEntitySkip = {
     "id", "valid", "name", "setName", "tag", "position", "localPosition", "rotation", "scale", "forward", "right", "up",

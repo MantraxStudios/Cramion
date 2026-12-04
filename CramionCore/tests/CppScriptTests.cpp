@@ -435,6 +435,17 @@ public:
         entity().setName(std::to_string(static_cast<int>(Time::timeScale() * 100.0f + 0.5f)));
     }
 };
+// Una corrutina que falla antes de su primera espera: dentro del start() que la empieza.
+class RompeYa : public Script {
+public:
+    void start() override { startCoroutine(romper()); }
+    Task<> romper() {
+        volatile int* nulo = nullptr;
+        *nulo = 2;
+        entity().setName("siguio");
+        co_return;
+    }
+};
 CRAMION_SCRIPT(Mensajero)
 CRAMION_SCRIPT(Primera)
 CRAMION_SCRIPT(Rompe)
@@ -442,6 +453,7 @@ CRAMION_SCRIPT(Sigue)
 CRAMION_SCRIPT(MarcaX)
 CRAMION_SCRIPT(MarcaY)
 CRAMION_SCRIPT(Escala)
+CRAMION_SCRIPT(RompeYa)
 )");
     // La plantilla de un script nuevo: Plantilla.h (clase) + Plantilla.cpp (metodos).
     write(assets / "Scripts" / "Plantilla.h", scripting::cppScriptHeaderTemplate("Plantilla"));
@@ -786,6 +798,46 @@ CRAMION_SCRIPT(Escala)
         cvar::Registry::instance().set("script.cpp.TimeoutMs", "1500");
         cpp.clearErrors();
     }
+    // Una corrutina que falla antes de su primera espera, en el mismo start()
+    // que la empieza: la culpa es de su duena, que es quien recibio la llamada
+    // (con lotes, Op::CallMany, y sin ellos, Op::Call). Las demas siguen.
+    for (const bool batched : {true, false}) {
+        ecs::World w3;
+        const auto make3 = [&](const char* name, const char* cls) {
+            ecs::Entity e = w3.create(name);
+            e.add<scripting::CppScript>().class_name = cls;
+            return e;
+        };
+        ecs::Entity rompe_ya = make3("RompeYa", "RompeYa");
+        ecs::Entity sigue3 = make3("Sigue", "Sigue");
+        cvar::Registry::instance().set("script.cpp.BatchCalls", batched ? "true" : "false");
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "3000");
+        scripting::ScriptSystem w3_scripts;
+        w3_scripts.start(w3);
+        cpp.setScriptSystem(&w3_scripts);
+        cpp.clearErrors();
+        cpp.start(w3);
+        const float dt = 1.0f / 60.0f;
+        for (int i = 0; i < 3; ++i) {
+            gametime::beginFrame(dt);
+            cpp.update(w3, dt);
+        }
+        bool blamed = false;
+        for (const auto& e : cpp.errors()) {
+            std::printf("    [%s:%d] %s\n", e.file.c_str(), e.line, e.message.c_str());
+            blamed = blamed || (e.message.find("RompeYa") != std::string::npos && e.message.find("corrutina") != std::string::npos);
+        }
+        const std::string mode = batched ? " (con lotes)" : " (sin lotes)";
+        check(blamed && cpp.stats().faulted == 1 && rompe_ya.name() == "RompeYa",
+              "una corrutina que falla en el start() que la empieza: se culpa y se desactiva su duena" + mode);
+        const std::string s3 = sigue3.name();
+        check(s3.size() >= 2 && s3[0] == 's' && s3 != "s1", "las demas corrutinas siguen (" + s3 + ")" + mode);
+        cpp.stop();
+        w3_scripts.stop();
+        cpp.clearErrors();
+    }
+    cvar::Registry::instance().find("script.cpp.BatchCalls")->reset();
+    cvar::Registry::instance().set("script.cpp.TimeoutMs", "1500");
     // El texto de los ajustes del proyecto (script.ExecutionOrder).
     {
         const auto parsed = scripting::parseExecutionOrder(" Jugador = -100; Camara:50,\nEnemigo=+7 ; roto ; Malo=x ;=3");

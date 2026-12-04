@@ -1778,10 +1778,11 @@ struct CppScriptSystem::Impl {
         std::string message;
         const Outcome o = request(ipc::Op::Call, w, message);
         if (o == Outcome::Ok) return true;
-        // Un fallo de hardware en una corrutina de otra instancia: se desactiva su duena.
+        // Un fallo de hardware en una corrutina: se desactiva su duena (que
+        // puede ser esta misma, si la empezo aqui: entonces esta llamada fallo).
         if (o == Outcome::ScriptError && host.fault_owner != 0) {
             faultOwner(host.fault_owner, message);
-            return true;
+            return !faulted.contains(h);
         }
         fault(h, inst, eventName(event), o, message);
         return false;

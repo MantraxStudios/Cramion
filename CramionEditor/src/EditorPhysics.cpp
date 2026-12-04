@@ -593,7 +593,7 @@ void EditorApp::updatePhysics(float delta_seconds) {
                 static float dropped_window = 0.0f;  // segundos perdidos desde el ultimo aviso
                 static float since_warning = 5.0f;   // segundos reales desde el ultimo aviso
                 dropped_window += physics_.takeDroppedTime();
-                since_warning += delta_seconds;
+                since_warning += gametime::unscaledDelta();  // sin Time.timeScale (con 0 tambien avanza)
                 // Umbral de 0,25 s: un tiron suelto (el primer frame de Play) no avisa.
                 if (dropped_window > 0.25f && since_warning >= 5.0f) {
                     std::cout << "AVISO: la fisica se ralentiza: ha perdido " << dropped_window

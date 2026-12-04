@@ -11300,7 +11300,8 @@ void VulkanRenderer::recordOverlayPass(const vk::raii::CommandBuffer& cmd,
     // scripts (Debug.draw*, tambien en la de Juego y en el juego), cada uno con
     // su pase (OverlayPass y buffers propios): la depuracion conserva su grosor
     // y su ocultacion (lo tapado no se ve) aunque haya gizmos, y va encima de
-    // ellos. Los dos en el mismo renderizado (mismas barreras).
+    // ellos salvo del gizmo de transformar (su parte "top", lo ultimo). Los
+    // dos en el mismo renderizado (mismas barreras).
     const bool helpers = editor_helpers_ && !overlay_geometry_.empty() &&
                          overlay_pass_.prepare(device_, frame_index, overlay_geometry_, camera_view_projection_, extent);
     const bool debug = !debug_geometry_.empty() && render_texture_target_ < 0 &&
@@ -11358,8 +11359,12 @@ void VulkanRenderer::recordOverlayPass(const vk::raii::CommandBuffer& cmd,
     rendering_info.pDepthAttachment = &depth_attachment;
 
     compat::beginRendering(cmd, rendering_info);
-    if (helpers) overlay_pass_.record(cmd, frame_index, extent, overlay_geometry_);
+    if (helpers) {
+        overlay_pass_.record(cmd, frame_index, extent, overlay_geometry_,
+                             debug ? OverlayPass::Parts::Tested : OverlayPass::Parts::All);
+    }
     if (debug) debug_overlay_pass_.record(cmd, frame_index, extent, debug_geometry_);
+    if (helpers && debug) overlay_pass_.record(cmd, frame_index, extent, overlay_geometry_, OverlayPass::Parts::Top);
     compat::endRendering(cmd);
     pipelineBarrier(cmd, writtenToSampled(*ldr_color_.handle()));
 }

@@ -1058,10 +1058,12 @@ inline std::uint64_t frameCount() { return detail::g_event.frame; }
 /// Escala del tiempo del juego: 0 pausa, 0.5 camara lenta, 1 normal (deltaTime,
 /// waitSeconds, invoke, la fisica y la animacion la siguen; waitSecondsRealtime no).
 inline float timeScale() { return detail::apiGet("Time.timeScale").asFloat(1.0f); }
+/// Cambia la escala del tiempo del juego (0 a 100; 1 = normal). Vale desde el frame
+/// siguiente; el editor la vuelve a 1 al entrar y salir de Play.
 inline void setTimeScale(float scale) { detail::apiSet("Time.timeScale", Value(static_cast<double>(scale))); }
 /// Segundos reales desde el frame anterior (sin timeScale).
 inline float unscaledDeltaTime() { return detail::apiGet("Time.unscaledDeltaTime").asFloat(); }
-/// Segundos reales desde el Play (sin timeScale).
+/// Segundos reales desde que empezo el juego (en el editor, desde el Play; sin timeScale).
 inline double unscaledTime() { return detail::apiGet("Time.unscaledTime").asNumber(); }
 }  // namespace Time
 

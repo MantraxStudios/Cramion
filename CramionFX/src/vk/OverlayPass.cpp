@@ -302,8 +302,13 @@ bool OverlayPass::prepare(const VulkanDevice& device, std::uint32_t frame,
 }
 
 void OverlayPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
-                         vk::Extent2D viewport, const OverlayGeometry& geometry) const {
+                         vk::Extent2D viewport, const OverlayGeometry& geometry, Parts parts) const {
     if (frame >= buffers_.size() || vertex_counts_[frame] == 0) {
+        return;
+    }
+    const std::uint32_t tested_count = parts == Parts::Top ? 0u : tested_counts_[frame];
+    const bool top = parts != Parts::Tested && vertex_counts_[frame] > tested_counts_[frame];
+    if (tested_count == 0 && !top) {
         return;
     }
     cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(viewport.width),
@@ -316,7 +321,7 @@ void OverlayPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame
 
     // Primero lo tapado (atenuado) y luego lo visible encima.
     const std::uint32_t tested = tested_counts_[frame];
-    if (tested > 0) {
+    if (tested_count > 0) {
         if (geometry.occluded_alpha > 0.0f) {
             push.alpha_scale = geometry.occluded_alpha;
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *occluded_pipeline_);
@@ -329,7 +334,7 @@ void OverlayPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame
         cmd.draw(tested, 1, 0, 0);
     }
     // El gizmo de transformar, siempre encima (con su grosor).
-    if (vertex_counts_[frame] > tested) {
+    if (top) {
         push.alpha_scale = 1.0f;
         push.half_width = std::max(geometry.top_line_width * 0.5f, 0.5f);
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *top_pipeline_);

@@ -767,6 +767,9 @@ Script* coFault() {
     g_co_running.clear();
     g_co_depth = 0;
     coCompact();
+    // El fallo salto los destructores (CurrentScript): ya no corre ningun script.
+    g_current_script = nullptr;
+    g_unowned = nullptr;
     return owner;
 }
 

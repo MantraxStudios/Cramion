@@ -1155,9 +1155,13 @@ static void drawExecutionOrderSection(const scripting::CppScriptSystem& cpp, boo
     ImGui::SetNextItemWidth(200.0f);
     ImGui::InputTextWithHint("##add_order", "Clase o grafo", &added);
     ImGui::SameLine();
-    ImGui::BeginDisabled(added.empty() || added.find_first_of("=:;,") != std::string::npos);
-    if (ImGui::Button("AÃ±adir")) {
-        overrides.emplace(added, 0);
+    // Sin espacios alrededor (el texto de la CVar los quitaria al leerlo).
+    const std::size_t first = added.find_first_not_of(" \t");
+    const std::string trimmed =
+        first == std::string::npos ? std::string() : added.substr(first, added.find_last_not_of(" \t") - first + 1);
+    ImGui::BeginDisabled(trimmed.empty() || trimmed.find_first_of("=:;,\n") != std::string::npos);
+    if (ImGui::Button("Añadir")) {
+        overrides.emplace(trimmed, 0);
         added.clear();
         changed = true;
     }
@@ -1261,14 +1265,19 @@ void EditorApp::drawEngineSettingsWindow() {
         cvar_bool("script.cpp.Enabled", "Ejecutar los scripts de C++ en Play");
         if (ImGui::Button("Abrir todas las variables (CVars)")) show_cvars_window_ = true;
     }
-    if (ImGui::CollapsingHeader("Orden de ejecuciÃ³n de los scripts")) {
+    if (ImGui::CollapsingHeader("Orden de ejecución de los scripts")) {
         drawExecutionOrderSection(cpp_scripts_, playing());
     }
     if (ImGui::CollapsingHeader("Tiempo del juego")) {
-        ImGui::TextWrapped("Time.timeScale (los scripts lo cambian: 0 pausa, 0.5 cÃ¡mara lenta). Vuelve a 1 al entrar y salir de Play.");
+        ImGui::TextWrapped("Time.timeScale (los scripts lo cambian: 0 pausa, 0.5 cámara lenta). Vuelve a 1 al entrar y salir de Play.");
+        // Solo en Play: al entrar vuelve a 1, asi que fuera de Play no serviria de nada.
+        ImGui::BeginDisabled(!playing());
         float scale = gametime::scale();
         ImGui::SetNextItemWidth(220.0f);
         if (ImGui::SliderFloat("Escala (Time.timeScale)", &scale, 0.0f, 4.0f, "%.2f")) gametime::setScale(scale);
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", playing() ? "Lo del juego (física, scripts, animación, partículas) va a esta velocidad"
+                                              : "Disponible en Play");
         if (cvar::CVarBase* v = cvar::Registry::instance().find("time.ScaleAudio")) {
             bool b = v->toString() == "true" || v->toString() == "1";
             if (ImGui::Checkbox("El tono del audio sigue a la escala", &b)) v->fromString(b ? "true" : "false");
