@@ -137,6 +137,7 @@ struct MotionEditorState;    // EditorMotion.cpp: bases de Motion Matching
 struct KeyframeEditorState;  // EditorKeyframes.cpp: Dope Sheet y Graficas
 struct PhysicsToolsState;    // EditorDestruction.cpp: fracturar y asistente de vehiculo
 struct ClipEditorState;      // EditorClips.cpp: ventana de clips (eventos, vista previa)
+struct EditorUxState;        // EditorSceneTools.cpp: recuadro, ajustes, Consola y Preferencias (3.4)
 
 // std::find sobre Uuid: la STL de MSVC intenta vectorizar la comparacion de
 // 16 bytes y con clang falla una static_assert; find_if la evita.
@@ -2700,6 +2701,30 @@ private:
     Uuid self_test_walker_{};      // personaje que aparta las plantas (4203-4204)
     float self_test_noise_ = 0.0f;  // diferencia entre dos capturas solo por el viento
     std::size_t self_test_entities_ = 0;
+
+    // --- UX del editor (ROADMAP 3.4) ---
+    // EditorSceneTools.cpp: seleccion por recuadro, ajuste a vertice (V) y a
+    // superficie (Ctrl+Mayus al arrastrar), bajar al suelo (Fin) y el filtro
+    // de la Jerarquia (t: l: p:) con cache.
+    std::shared_ptr<EditorUxState> ux_;
+    EditorUxState& ux();
+    bool vertexSnapEngaged();                  // V pulsada sobre la vista (sin gizmo)
+    bool handleSceneSelectTools(bool blocked);  // true: el clic no selecciona
+    bool applySurfaceSnap(const core::Mat4& before, core::Mat4& matrix);
+    bool dropSelectionToGround();
+    // Lo que toca un rayo en la Escena (mallas y terrenos) sin contar `skip`
+    // ni lo que cuelga de ellas. `per_frame`: menos triangulos por malla.
+    bool sceneRayHit(const core::Vec3& origin, const core::Vec3& direction, float max_distance,
+                     const std::vector<ecs::Entity>& skip, bool per_frame, core::Vec3& point, core::Vec3& normal);
+    void hierarchyFilterRows();
+    // EditorConsole.cpp: niveles con contadores, agrupar, buscar, hora e ir al objeto.
+    void drawConsoleContents();
+    bool goToLogReferences(const std::string& text);
+    // EditorPreferencesWindow.cpp: Editar > Preferencias (escala, recuadro,
+    // Consola y atajos), las disposiciones con nombre y lo que se aplica entre frames.
+    void drawPreferencesWindow();
+    void drawLayoutsMenu();
+    void applyInterfaceRequests();
 };
 
 }  // namespace cramion::editor

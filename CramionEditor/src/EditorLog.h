@@ -1,6 +1,7 @@
 #ifndef CRAMION_EDITOR_LOG_H
 #define CRAMION_EDITOR_LOG_H
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -20,6 +21,7 @@ public:
     struct Entry {
         Level level = Level::Info;
         std::string text;
+        std::int64_t time_ms = 0;  // hora en que llego (ms desde 1970; la Consola la muestra)
     };
 
     static EditorLog& instance();
@@ -35,7 +37,10 @@ public:
     std::mutex& mutex() { return mutex_; }
     const std::deque<Entry>& entries() const { return entries_; }
     // Entradas anadidas desde el principio (la primera de entries() es la total() - size()).
-    std::uint64_t total() const { return total_; }
+    // Se puede leer sin el mutex (la Consola mira cada frame si hay lineas nuevas).
+    std::uint64_t total() const { return total_.load(std::memory_order_acquire); }
+    // Veces que se vacio con clear() (sin el mutex).
+    std::uint64_t clears() const { return clears_.load(std::memory_order_acquire); }
 
 private:
     // Reenvia al streambuf original y parte el texto en lineas.
@@ -62,9 +67,10 @@ private:
 
     std::mutex mutex_;
     std::deque<Entry> entries_;
-    std::uint64_t total_ = 0;
+    std::atomic<std::uint64_t> total_{0};
     TeeBuffer* out_ = nullptr;
     TeeBuffer* err_ = nullptr;
+    std::atomic<std::uint64_t> clears_{0};
 };
 
 }  // namespace cramion::editor

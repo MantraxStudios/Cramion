@@ -1,6 +1,7 @@
 #include "EditorLog.h"
 #include "LoadingScreen.h"
 
+#include <chrono>
 #include <iostream>
 
 namespace cramion::editor {
@@ -44,9 +45,12 @@ void EditorLog::add(Level level, std::string text) {
         level = Level::Error;
     }
     crashBreadcrumb(text);  // las ultimas lineas van al informe de un cierre
+    const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::system_clock::now().time_since_epoch())
+                                 .count();
     std::lock_guard lock(mutex_);
-    entries_.push_back(Entry{level, std::move(text)});
-    ++total_;
+    entries_.push_back(Entry{level, std::move(text), now});
+    total_.fetch_add(1, std::memory_order_release);
     while (entries_.size() > kMaxEntries) {
         entries_.pop_front();
     }
@@ -55,6 +59,7 @@ void EditorLog::add(Level level, std::string text) {
 void EditorLog::clear() {
     std::lock_guard lock(mutex_);
     entries_.clear();
+    clears_.fetch_add(1, std::memory_order_release);
 }
 
 int EditorLog::TeeBuffer::overflow(int c) {
