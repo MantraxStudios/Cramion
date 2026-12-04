@@ -366,6 +366,11 @@
           "desc": "Coches con motor, cambios, suspensión y el asistente de ruedas."
         },
         {
+          "slug": "animacion-juego",
+          "title": "Animación de juego",
+          "desc": "Capas con máscara de huesos (.crmask), root motion, eventos, curvas y secciones en los clips, y montages."
+        },
+        {
           "slug": "motion-matching",
           "title": "Motion Matching",
           "desc": "Animación por búsqueda en una base de fotogramas, sin máquina de estados."

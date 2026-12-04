@@ -1,0 +1,73 @@
+<p>
+  Lo que va encima de la máquina de estados del <a href="editor-ventanas.html#animator">Animator</a>:
+  <strong class="text-white">capas</strong> con máscara de huesos, <strong class="text-white">root motion</strong>,
+  <strong class="text-white">eventos, curvas y secciones</strong> en los clips y <strong class="text-white">montages</strong>.
+  Todo va apagado por defecto: un Animator sin capas ni root motion funciona exactamente igual que antes.
+</p>
+
+<h3 id="capas">Capas y máscaras de huesos</h3>
+<ul>
+  <li>En la ventana Animator, el selector de capa (<em>Base</em> o las de encima, con <code>+</code> y <code>x</code>) y su panel:
+    nombre, peso, <em>Override</em> o <em>Aditiva</em> (con su pose de referencia), sincronizar con otra capa (sigue sus estados y su
+    ciclo con otros clips) y la máscara. El grafo edita los estados de la capa elegida.</li>
+  <li><strong class="text-white">Máscara</strong>: la lista de huesos de la capa (cada uno con o sin sus hijos) o un asset
+    <code>.crmask</code> reutilizable (como el Avatar Mask de Unity). Elige uno en el desplegable <em>Mascara</em> o arrástralo desde el
+    Proyecto. Se crea con <em>Proyecto &gt; + Añadir &gt; Máscara de huesos (.crmask)</em> (empieza con <code>Spine</code> y sus hijos) o
+    con <em>Guardar como .crmask</em>, que pasa los huesos de la lista de la capa a un asset nuevo (sin pisar uno que exista) y la capa lo usa.
+    Con un <code>.crmask</code> elegido, sus huesos se editan ahí mismo y <em>Guardar .crmask</em> lo cambia en todas las capas que lo
+    usan, al momento.</li>
+  <li><strong class="text-white">En vivo</strong>: con un objeto seleccionado que usa el controlador, el estado que suena se ve en
+    ámbar con su avance en <em>todas</em> las capas, el que se va en un fundido en ámbar oscuro y el peso de la capa en el último frame.
+    <em>Saltar a este estado</em> salta en la capa elegida (en una capa sincronizada manda la otra, así que no se ofrece).</li>
+  <li>Desde un script: <code>entity().setLayerWeight("Torso", 0.5)</code>, <code>layerWeight</code>, <code>layerState</code> y
+    <code>crossFadeLayer("Torso", "Apuntar", 0.2)</code>.</li>
+</ul>
+
+<h3 id="root-motion">Root motion</h3>
+<p>
+  El campo <em>Root motion</em> del Animator: <em>Apagado</em> (por defecto), <em>Transform</em>, <em>Character Controller</em>,
+  <em>Rigidbody</em> o <em>Script</em>. En Play, lo que la raíz avanza (XZ) y gira (Y) en la animación mueve al personaje, que anima en
+  el sitio: ataques con avance, esquivas. En modo <em>Script</em> llega <code>onAnimatorMove(deltaPosicion, deltaGiroGrados)</code> y
+  lo aplica el script. <em>Hueso raíz</em> vacío = el hueso más alto del esqueleto (Hips).
+</p>
+<ul>
+  <li>Con el Animator en pausa, arrastrar <em>Tiempo</em> en el Inspector pone la pose en el sitio y sin mover al personaje.</li>
+  <li>Con el LOD de animación (<code>anim.lod.Enabled</code>, encendido por defecto), un personaje lejano en modo <em>Rigidbody</em>
+    mantiene su velocidad en los frames que no se anima y el siguiente reparte lo acumulado: anda sin tirones.</li>
+  <li>Con <a href="motion-matching.html">Motion Matching</a> en la misma entidad manda el Motion Matching (lleva su propio
+    <em>Quitar root motion</em>).</li>
+</ul>
+
+<h3 id="clips">Eventos, curvas y secciones: la ventana de clips</h3>
+<p>
+  <em>Ventana &gt; Clips de animación (eventos)</em>: elige un clip del objeto animado seleccionado y lo reproduce o lo recorre con la
+  línea de tiempo sobre el propio modelo en la Escena (<em>Ver en el modelo</em>).
+</p>
+<ul>
+  <li><strong class="text-white">Eventos</strong> (notifies): doble clic en la línea de tiempo o <em>+ Evento aquí</em>; se arrastran
+    (al fotograma, con <em>FPS</em>) y se editan nombre, parámetros (texto o JSON) y tiempo. Llegan a los scripts como
+    <code>onAnimationEvent(nombre, clip, params)</code>, una sola vez aunque el frame salte varias vueltas.</li>
+  <li><strong class="text-white">Curvas</strong>: <em>+ Curva</em>, renombrar y <em>Quitar curva</em>. En el gráfico, doble clic añade
+    una clave y arrastrarla la mueve en tiempo y valor (al fotograma con <em>FPS</em>; si pasa por encima de otra clave solo cambia el
+    valor, no se juntan). Campos de tiempo y valor y <em>Quitar clave</em> (<code>Supr</code>). En el juego:
+    <code>entity().animatorCurve("Pisada").asFloat()</code> (la media por pesos de lo que suena).</li>
+  <li><strong class="text-white">Secciones</strong> (<em>+ Sección aquí</em>) para los montages: saltar a otra o repetirse.</li>
+  <li><em>Guardar</em> los deja junto al clip sin tocar el modelo: en la cabecera del <code>.cranim</code> o, para los clips de dentro de
+    un modelo, en <code>&lt;modelo&gt;.crdata.crclipmeta</code>.</li>
+</ul>
+<div class="note">
+  Si un <code>.crclipmeta</code> o un <code>.crmask</code> cambian fuera del editor (otro programa, git) o se borran, se releen solos:
+  lo que ya no está en el archivo se quita del clip (los clips que vienen de un <code>.cranim</code> llevan lo suyo en su cabecera y no se
+  tocan). Al reimportar el modelo, los eventos de su <code>.crclipmeta</code> se vuelven a poner. Un DataPack con un modelo se lleva su
+  <code>.crclipmeta</code>, y los <code>.cranimator</code> se llevan los clips que usan.
+</div>
+
+<h3 id="montages">Montages</h3>
+<p>
+  Un clip puntual sobre el grafo (un golpe, una recarga), en el cuerpo entero o en el <em>slot</em> de una capa (usa su máscara), con
+  fundido de entrada y salida, secciones y eventos; al acabar vuelve solo al grafo. Funcionan también sin Animator Controller.
+</p>
+<pre><code class="language-cpp">void update(float dt) override {
+    if (Input::keyDown("F")) entity().playMontage("Golpe");
+    // ...isMontagePlaying(), montageTime(), montageSection(), montageJumpToSection("Final"), stopMontage()
+}</code></pre>
