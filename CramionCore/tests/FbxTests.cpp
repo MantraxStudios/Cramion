@@ -600,6 +600,10 @@ void testAnimatedCube(asset::FbxLoader loader) {
         check(clips.size() == 1 && !clips[0].channels.empty(), "loadAnimationClips con ufbx");
     } else {
         std::printf("  (assimp: %zu formas)\n", m.blend_shapes.size());
+        // Un canal de un solo destino: assimp le da peso 1, pero el del archivo
+        // (DeformPercent 0) es la cara neutra (con 1 la forma se veria entera).
+        check(m.blend_shapes.size() == 1 && m.blend_shapes[0].default_weight == 0.0f,
+              "assimp: el peso por defecto de Bulge es 0 (su DeformPercent), no 1");
     }
 
     // Paridad con el otro cargador en este archivo.

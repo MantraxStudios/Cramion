@@ -74,9 +74,6 @@ cvar::CVar<float> g_voxel_tess_depth("voxel.tess.Depth", 0.1f,
 cvar::CVar<float> g_voxel_tess_density("voxel.tess.Density", 16.0f,
                                        "Trozos por bloque del relieve teselado de cerca (1-64)", cvar::Saved, 1.0f,
                                        64.0f);
-// UNLIT: modo de dibujo del juego para gama ultra baja (VulkanRenderer::setGameUnlit). Lo cambia
-// tambien Graphics.set("draw_mode", "unlit" | "lit") y se guarda en el Graphics.ini del jugador
-// (Graphics.save()); no en CVars.json: un Play del editor no debe dejar el juego exportado en Unlit.
 // Formas de mezcla (morph targets) al dibujar: pesos del Animator (pistas de
 // los clips), del script y del Inspector (MeshRenderer.blend_shapes). Sin
 // formas en el modelo no cuesta nada; con false, la malla base (como antes).
@@ -99,11 +96,10 @@ void fillBlendWeights(scene::Actor& actor, const MeshRenderer& renderer, const a
     for (std::size_t s = 0; s < n; ++s) actor.blend_weights[s] = data.blend_shapes[s].default_weight;
     for (const MeshRenderer::BlendShapeWeight& w : renderer.blend_shapes) {
         int index = w.index_hint;
-        if (index < 0 || static_cast<std::size_t>(index) >= n || data.blend_shapes[static_cast<std::size_t>(index)].name != w.name) {
+        if (index < 0 || static_cast<std::size_t>(index) >= n ||
+            data.blend_shapes[static_cast<std::size_t>(index)].name != w.name) {
             index = asset::findBlendShape(data, w.name);
-            // (Cache del indice: el componente es del juego, pero la pista no
-            // cambia lo que se guarda.)
-            const_cast<MeshRenderer::BlendShapeWeight&>(w).index_hint = index;
+            w.index_hint = index;  // (cache: no cambia lo que se guarda)
         }
         if (index >= 0 && std::isfinite(w.weight)) actor.blend_weights[static_cast<std::size_t>(index)] = w.weight;
     }
@@ -116,6 +112,24 @@ void fillBlendWeights(scene::Actor& actor, const MeshRenderer& renderer, const a
     }
 }
 
+// La copia del modelo con la que se lee un .cranim en otro hilo: la jerarquia
+// y los nombres de las formas de mezcla (sus pistas de peso van por nombre;
+// las deltas no hacen falta).
+std::shared_ptr<asset::ModelData> clipSkeleton(const asset::ModelData& model) {
+    auto skeleton = std::make_shared<asset::ModelData>();
+    skeleton->nodes = model.nodes;
+    skeleton->blend_shapes.resize(model.blend_shapes.size());
+    for (std::size_t s = 0; s < model.blend_shapes.size(); ++s) skeleton->blend_shapes[s].name = model.blend_shapes[s].name;
+    return skeleton;
+}
+
+// Un clip leido sirve si mueve algun nodo o alguna forma de mezcla (una
+// toma de la cara sin huesos solo trae pistas de peso).
+bool clipUsable(const asset::AnimationClip& clip) { return !clip.channels.empty() || !clip.blend_tracks.empty(); }
+
+// UNLIT: modo de dibujo del juego para gama ultra baja (VulkanRenderer::setGameUnlit). Lo cambia
+// tambien Graphics.set("draw_mode", "unlit" | "lit") y se guarda en el Graphics.ini del jugador
+// (Graphics.save()); no en CVars.json: un Play del editor no debe dejar el juego exportado en Unlit.
 cvar::CVar<bool> g_game_unlit("render.Unlit", false,
                               "Modo Unlit del juego (equipos de gama ultra baja): color de los materiales con una "
                               "luz minima, sin sombras, SSAO, GI, reflejos, nubes volumetricas, bloom ni TAA");
@@ -582,8 +596,7 @@ void RenderSync::pollAssetReloads(scene::Scene& scene, gfx::VulkanRenderer& rend
                 std::erase_if(clip_reloads_, [&](const ClipReload& r) { return r.key == key; });
                 // Como externalClip: con una copia de la jerarquia (lo unico que
                 // hace falta para emparejar las pistas), en los hilos de disco.
-                auto skeleton = std::make_shared<asset::ModelData>();
-                skeleton->nodes = scene.models()[key.model]->nodes;
+                auto skeleton = clipSkeleton(*scene.models()[key.model]);
                 auto promise = std::make_shared<std::promise<std::optional<asset::AnimationClip>>>();
                 clip_reloads_.push_back(ClipReload{key, index, promise->get_future()});
                 jobs::scheduleIo(
@@ -591,7 +604,7 @@ void RenderSync::pollAssetReloads(scene::Scene& scene, gfx::VulkanRenderer& rend
                         try {
                             asset::AnimationClip loaded;
                             std::string error;
-                            if (loadAnimationClip(path, *skeleton, loaded, &error) && !loaded.channels.empty()) {
+                            if (loadAnimationClip(path, *skeleton, loaded, &error) && clipUsable(loaded)) {
                                 promise->set_value(std::move(loaded));
                             } else {
                                 std::cerr << "[RenderSync] Recarga: el clip " << name << " no sirve " << error << "\n";
@@ -1627,8 +1640,7 @@ int RenderSync::externalClip(std::uint32_t model, const Uuid& clip, scene::Scene
         // de la jerarquia del modelo (lo unico que hace falta para emparejar las
         // pistas). Leer y convertir un clip de Mixamo en el hilo principal era
         // un tiron la primera vez que un estado lo usaba.
-        auto skeleton = std::make_shared<asset::ModelData>();
-        skeleton->nodes = scene.models()[model]->nodes;
+        auto skeleton = clipSkeleton(*scene.models()[model]);
         const std::filesystem::path path = info->path;
         const std::string name = info->name;
         // En los hilos de disco del sistema de jobs (antes un std::async: un
@@ -1647,7 +1659,7 @@ int RenderSync::externalClip(std::uint32_t model, const Uuid& clip, scene::Scene
                                                    asset::AnimationClip loaded;
                                                    std::string error;
                                                    if (loadAnimationClip(path, *skeleton, loaded, &error) &&
-                                                       !loaded.channels.empty()) {
+                                                       clipUsable(loaded)) {
                                                        return loaded;
                                                    }
                                                    std::cerr << "[RenderSync] Clip " << name
@@ -1666,7 +1678,7 @@ int RenderSync::externalClip(std::uint32_t model, const Uuid& clip, scene::Scene
         asset::ModelData& data = *scene.modelData(model);  // (avisa al streaming)
         asset::AnimationClip loaded;
         std::string error;
-        if (loadAnimationClip(info->path, data, loaded, &error) && !loaded.channels.empty()) {
+        if (loadAnimationClip(info->path, data, loaded, &error) && clipUsable(loaded)) {
             // Se anade al modelo (el Animator reproduce por indice).
             data.animations.push_back(std::move(loaded));
             index = static_cast<int>(data.animations.size()) - 1;
@@ -4468,6 +4480,8 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                     state.animator.evaluateBlend(samples);
                     state.inertial.start(now, before, inertial_duration, anim_dt);
                     if (layered) state.animator.evaluateLayered(state.plan);
+                    // (Las formas de mezcla tambien: desde los pesos que se veian.)
+                    if (!data.blend_shapes.empty()) state.inertial.startShapes(state.animator.blendShapeWeights());
                 }
                 inertial_tracked = animator->playing;
                 state.clip = -3;  // sin controlador otra vez: vuelve a elegir clip
@@ -4535,6 +4549,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                         state.animator.setTime(animator->time);
                         state.animator.evaluate();
                         state.inertial.start(now, before, animator->blend_time, anim_dt);
+                        if (!data.blend_shapes.empty()) state.inertial.startShapes(state.animator.blendShapeWeights());
                     }
                     inertial_tracked = true;
                 } else if (std::abs(state.animator.time() - animator->time) > 1e-5f) {
@@ -4605,6 +4620,11 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
             if (was_active) {
                 ik::recomputeGlobals(ik::Pose{&data.nodes, &state.animator.locals(), &state.animator.globals()});
                 state.animator.updateBones();
+            }
+            // Y el de las formas de mezcla, sobre sus pesos (sin formas, nada).
+            if (!data.blend_shapes.empty()) {
+                state.inertial.applyShapes(state.animator.editBlendShapeWeights(), state.animator.editBlendShapeAnimated(),
+                                           anim_dt);
             }
         } else if (!animating && !lod_skip) {
             state.inertial.reset();

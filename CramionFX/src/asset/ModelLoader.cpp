@@ -124,10 +124,11 @@ public:
     // en un unico hueso identidad, y el renderizador puede descartar cada
     // submalla por separado. (Algunos FBX de escenarios, como Bistro, traen
     // mallas con huesos aunque nada se anime.)
+    // `fbx`: el archivo es FBX (los pesos por defecto de sus formas, abajo).
     Converter(const aiScene& scene, std::filesystem::path directory, ModelData& out,
-              bool static_scene)
+              bool static_scene, bool fbx = false)
         : scene_(scene), directory_(std::move(directory)), out_(out),
-          static_scene_(static_scene) {}
+          static_scene_(static_scene), fbx_(fbx) {}
 
     void run() {
         addNode(scene_.mRootNode, -1);
@@ -151,7 +152,11 @@ public:
             if (inserted) {
                 BlendShape shape{};
                 shape.name = name;
-                shape.default_weight = anim->mWeight;
+                // En FBX assimp da peso 1 a los canales de un solo destino (y su
+                // DeformPercent solo a los de varios): el de un canal casi siempre
+                // es 0 (la cara neutra), y con 1 todas las formas se verian
+                // enteras. Asi que ahi 1 cuenta como 0 (ufbx lee el DeformPercent).
+                shape.default_weight = fbx_ && anim->mWeight >= 1.0f ? 0.0f : anim->mWeight;
                 out_.blend_shapes.push_back(std::move(shape));
             }
             mesh_shape_[{&mesh, a}] = it->second;
@@ -702,6 +707,7 @@ private:
     std::unordered_map<std::string, std::int32_t> texture_index_;
     std::unordered_set<unsigned int> skinned_meshes_done_;
     bool static_scene_ = false;
+    bool fbx_ = false;
     // Formas de mezcla: por nombre, y (malla, indice de mAnimMeshes) -> forma.
     struct MeshShapeHash {
         std::size_t operator()(const std::pair<const aiMesh*, unsigned int>& k) const {
@@ -1360,7 +1366,7 @@ ModelData importWithAssimp(const std::filesystem::path& path, bool force_static,
 
     ModelData model{};
     model.name = path.filename().string();
-    Converter(*scene, path.parent_path(), model, /*static_scene=*/!skinned).run();
+    Converter(*scene, path.parent_path(), model, /*static_scene=*/!skinned, isFbx(path)).run();
     timer.lap("conversion al formato del motor");
     if (!skinned) {
         clusterSubmeshesImpl(model);

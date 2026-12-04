@@ -16,6 +16,7 @@
 
 #include <CramionFX/core/Math.h>
 
+#include <cstdint>
 #include <vector>
 
 namespace cramion::anim {
@@ -38,7 +39,17 @@ public:
     void reset() {
         active_ = false;
         frames_ = 0;
+        shape_frames_ = 0;
+        shape_offset_.clear();
     }
+
+    // Formas de mezcla (pesos del Animator, uno por forma): lo mismo que la
+    // pose, sin velocidad (el desfase se apaga con el mismo muelle).
+    // applyShapes despues de apply, cada frame que se sigue la pose (recuerda
+    // lo que se vio); startShapes despues de start, con los pesos nuevos. Las
+    // formas con desfase cuentan como animadas mientras dura.
+    void applyShapes(std::vector<float>& weights, std::vector<std::uint8_t>& animated, float delta_seconds);
+    void startShapes(const std::vector<float>& fresh);
 
 private:
     struct Node {
@@ -57,6 +68,11 @@ private:
     float halflife_ = 0.05f;
     float elapsed_ = 0.0f;
     float duration_ = 0.2f;
+    // Formas: lo que se vio el ultimo frame y el desfase de cada una (vacio
+    // sin transicion o en los modelos sin formas).
+    std::vector<float> last_shapes_;
+    std::vector<float> shape_offset_, shape_velocity_;
+    int shape_frames_ = 0;
 };
 
 // Muelle criticamente amortiguado que lleva `x` a 0 con su velocidad `v`

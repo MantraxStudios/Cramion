@@ -1540,8 +1540,9 @@ private:
     // Con los huesos de un hueco de frame ya escritos: sus pesos, el buffer de
     // vertices por instancia y (sin compute) los vertices deformados en la CPU.
     void writeMorphFrame(std::uint32_t frame_index);
-    // morph.comp de las instancias (una vez por command buffer: lo llaman
-    // recordCommandBuffer y recordShadowPass, el primero que llegue).
+    // morph.comp de las instancias (una vez por hueco y writeMorphFrame: lo
+    // llaman recordCommandBuffer y recordShadowPass, el primero que llegue).
+    // Tambien deja a la escena de rayos los vertices deformados del hueco.
     void recordMorph(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     void destroyMorphResources();
     // weather.lightmap (modo, fuerza de la sombra horneada, vista de depuracion).
@@ -2190,14 +2191,20 @@ private:
     std::array<std::uint8_t, kMaxFramesInFlight> morph_vertex_kind_{};  // 0 nada, 1 GPU, 2 CPU
     vk::raii::DescriptorPool morph_pool_{nullptr};
     std::vector<vk::raii::DescriptorSet> morph_frame_sets_;
-    std::uint32_t morph_frame_ = 0;  // el hueco de los ultimos writeMorphFrame
-    bool morph_pending_ = false;     // writeMorphFrame hecho y morph.comp sin grabar
-    // El buffer de vertices de un dibujo: el suyo deformado o el del modelo.
-    void bindActorVertices(const vk::raii::CommandBuffer& cmd, const ActorDraw& draw, const SkinnedModel& model) const;
+    // Un bit por hueco de frame. morph_ready_: su buffer de vertices lleva las
+    // instancias de ahora (writeMorphFrame; si no, los dibujos usan los del
+    // modelo). morph_pending_: en la GPU, morph.comp de ese hueco aun sin
+    // grabar (la captura de la sonda usa su propio hueco en el mismo frame).
+    std::uint32_t morph_ready_ = 0;
+    std::uint32_t morph_pending_ = 0;
+    // El buffer de vertices de un dibujo del hueco `frame_index`: el suyo
+    // deformado o el del modelo.
+    void bindActorVertices(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, const ActorDraw& draw,
+                           const SkinnedModel& model) const;
     // G-buffer: firstInstance (su primer vec4 de posiciones de antes) y el bit
     // GpuSkinnedPush::kFlagMorphMotion de un dibujo (0 y 0 sin formas).
-    std::uint32_t morphFirstInstance(const ActorDraw& draw) const;
-    std::uint32_t morphMotionFlag(const ActorDraw& draw) const;
+    std::uint32_t morphFirstInstance(std::uint32_t frame_index, const ActorDraw& draw) const;
+    std::uint32_t morphMotionFlag(std::uint32_t frame_index, const ActorDraw& draw) const;
     // drawCpuActors (modo compatible): rigidos ordenados por (modelo, LOD,
     // disolucion) y sus submallas visibles, reutilizados de frame en frame.
     std::vector<std::uint32_t> cpu_rigid_order_;

@@ -183,6 +183,10 @@ public:
     // sobre el peso del script, como en Unity). Vacios sin formas.
     const std::vector<float>& blendShapeWeights() const { return shape_weights_; }
     const std::vector<std::uint8_t>& blendShapeAnimated() const { return shape_animated_; }
+    // Los mismos para retocarlos tras evaluar (como locals(): la
+    // inercializacion de las transiciones les suma su desfase).
+    std::vector<float>& editBlendShapeWeights() { return shape_weights_; }
+    std::vector<std::uint8_t>& editBlendShapeAnimated() { return shape_animated_; }
 
     // Pose de cada nodo (espacio del padre y del modelo) tras evaluate(): la
     // cinematica inversa la retoca y luego rehace las matrices con

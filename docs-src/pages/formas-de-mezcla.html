@@ -1,0 +1,92 @@
+<p>
+  Las <strong>formas de mezcla</strong> (<em>morph targets</em> o <em>blend shapes</em>) deforman una malla moviendo sus
+  vértices hacia otra forma guardada en el modelo: caras que parpadean y hablan, músculos que se hinchan, ropa que se
+  ajusta, un objeto que se abolla. Cada forma tiene un <strong>peso</strong> (0 = la malla base, 1 = la forma entera;
+  puede pasar de 1) y se suman. Se ponen desde el <strong>Inspector</strong>, desde <strong>C++</strong> y desde las
+  <strong>animaciones</strong> del modelo.
+</p>
+
+<h3 id="importar">Importar</h3>
+<p>
+  Se importan solas de <strong>FBX</strong> (canales <em>BlendShape</em> de Maya, Blender, 3ds Max o Character Creator,
+  con sus <strong>intermedias</strong> si el cargador es <code>ufbx</code>) y de <strong>glTF/GLB</strong> (<em>morph
+  targets</em>), con sus pesos por defecto y las curvas de peso de cada toma. Las formas con el mismo nombre en varias
+  mallas (la cara y las pestañas con <code>Blink</code>) son una sola.
+</p>
+<table>
+  <tbody>
+    <tr><td><code>asset.import.BlendShapes</code></td><td>Importar las formas (activa). Con <code>false</code>, los modelos se importan sin ellas.</td></tr>
+    <tr><td><code>asset.import.BlendShapeMeshes</code></td><td>Mallas con formas pero <strong>sin esqueleto ni nodos animados</strong> (una cara suelta, un objeto con morphs): se importan como pieza animada para conservar sus formas. Apagada por defecto, porque cambia las piezas de esos modelos al reimportarlos. Actívala en <em>CVars</em> y reimporta el modelo.</td></tr>
+    <tr><td><code>asset.fbx.Loader</code></td><td><code>anterior</code> (assimp, por defecto) o <code>ufbx</code>. Con <code>ufbx</code> las formas de FBX se llaman como su canal, traen su peso por defecto (<code>DeformPercent</code>) y las intermedias (un canal con destinos al 50 %, al 100 %...) se interpolan entre ellas. Con assimp el nombre puede llevar detrás el de la geometría (<code>Blink.Cara</code>), empiezan en 0 y cada destino llega como una forma aparte. Los pesos se guardan por nombre: elige el cargador antes de poner pesos.</td></tr>
+  </tbody>
+</table>
+<div class="note">
+  Un modelo importado antes de esta versión no tiene sus formas guardadas: <strong>reimpórtalo</strong> (clic derecho
+  en el panel Proyecto) para tenerlas.
+</div>
+
+<h3 id="inspector">En el Inspector</h3>
+<p>
+  Si el modelo tiene formas, el <strong>Mesh Renderer</strong> enseña <em>Formas de mezcla (N)</em>: un deslizador por
+  forma con su peso en <strong>este objeto</strong>. Las que no se han tocado salen en gris con el peso del modelo; la
+  <strong>x</strong> devuelve una al peso del modelo. Se guardan por nombre en la escena y en los prefabs (clave
+  <code>blend_shapes</code>), solo las que se han cambiado.
+</p>
+
+<h3 id="animacion">Con animaciones</h3>
+<p>
+  Las curvas de peso de una toma (las <code>DeformPercent</code> de FBX y los pesos de glTF) las reproduce el
+  <strong>Animator</strong> como la pose: con fundidos y transiciones (en las <em>inerciales</em> el peso baja o sube
+  desde el que se veía, sin saltos), <em>Blend Trees</em>, capas <em>Override</em>
+  (con su peso) y <em>Additive</em> (se suma la diferencia con la pose de referencia o, sin ella, con el primer
+  fotograma). Las máscaras de huesos no se
+  aplican a las formas. Una toma solo de la cara (sin huesos, solo pesos) también vale.
+</p>
+<p>
+  Al extraer las tomas a <code>.cranim</code> (Proyecto &gt; clic derecho &gt; Animaciones &gt; Extraer, o la
+  herramienta MCP <code>extract_clips</code>) las curvas de peso van con ellas, <strong>por nombre de forma</strong>:
+  el clip sirve para otro modelo con las mismas formas. Los motores de antes ignoran esas curvas.
+</p>
+<p>
+  <strong>Quién manda</strong>, de más a menos: la curva de la animación que suena (si mueve esa forma), el peso del
+  objeto (script o Inspector) y el peso por defecto del modelo. Algunos exportadores guardan en cada toma una curva
+  para todas las formas (a 0 aunque no se muevan): mientras suena esa toma, el script no las cambia. Quita esas curvas
+  al exportar (o la clave <code>"blend"</code> del <code>.cranim</code> extraído).
+</p>
+
+<h3 id="cpp">Desde C++</h3>
+<p>
+  La forma se nombra por su nombre o por su índice en el modelo. Si la entidad no tiene <code>MeshRenderer</code> (el
+  script está en la raíz de un personaje importado), se usa el del primer hijo cuyo modelo tiene formas.
+</p>
+<table>
+  <tbody>
+    <tr><td><code>setBlendShapeWeight(forma, peso)</code></td><td>Pone el peso de la forma en este objeto. Devuelve <code>false</code> si no hay <code>MeshRenderer</code>, la forma no existe (índice) o el peso no es un número.</td></tr>
+    <tr><td><code>getBlendShapeWeight(forma)</code></td><td>El peso puesto en este objeto o, si no, el del modelo.</td></tr>
+    <tr><td><code>blendShapeCount()</code></td><td>Cuántas formas tiene el modelo (0 si aún no se ha cargado).</td></tr>
+    <tr><td><code>blendShapeName(i)</code></td><td>Nombre de la forma <code>i</code> (desde 0), o <code>nil</code>.</td></tr>
+  </tbody>
+</table>
+<pre><code class="language-cpp">// Parpadeo cada 4 segundos (en update de un script de la cara)
+const float t = Mathf::repeat(Time::time(), 4.0f);
+entity().setBlendShapeWeight("Blink", t &lt; 0.15f ? Mathf::sin(t / 0.15f * Mathf::pi) : 0.0f);
+
+// Todas las formas del modelo, con su peso
+const int n = entity().blendShapeCount().asInt();
+for (int i = 0; i &lt; n; ++i) {
+    Debug::log(entity().blendShapeName(i).asString() + " = " + entity().getBlendShapeWeight(i).asString());
+}</code></pre>
+
+<h3 id="render">Cómo se dibuja</h3>
+<p>
+  En la GPU, con un compute shader (<code>morph.comp</code>) antes de dibujar: cada objeto con algún peso distinto de 0
+  tiene sus propios vértices deformados en ese frame, con su <strong>sombra</strong>, sus <strong>vectores de
+  movimiento</strong> (TAA, DLSS, FSR y desenfoque de movimiento sin estelas), sus <strong>LODs</strong>, el
+  <strong>contorno</strong>, la selección del editor y el <strong>trazado de rayos</strong>. Los objetos sin formas, o
+  con todos los pesos a 0, no cuestan nada: se dibujan como siempre. Con un esqueleto, la piel se aplica encima de las
+  formas.
+</p>
+<p>
+  En el <strong>modo compatible</strong> (móviles con Vulkan 1.0) la misma cuenta se hace en la CPU, sin vectores de
+  movimiento de las formas. La CVar <code>render.BlendShapes</code> (activa) las apaga: la malla base, como antes.
+</p>

@@ -131,4 +131,68 @@ void Inertializer::apply(std::vector<Mat4>& locals, float delta_seconds) {
     frames_ = std::min(frames_ + 1, 2);
 }
 
+namespace {
+
+// decaySpring con un numero (el peso de una forma de mezcla).
+void decaySpring1(float& x, float& v, float halflife, float delta_seconds) {
+    const float y = (4.0f * 0.69314718f) / (std::max(halflife, 1e-4f)) * 0.5f;
+    const float e = std::exp(-y * delta_seconds);
+    const float j1 = v + x * y;
+    x = (x + j1 * delta_seconds) * e;
+    v = (v - j1 * (y * delta_seconds)) * e;
+}
+
+}  // namespace
+
+void Inertializer::applyShapes(std::vector<float>& weights, std::vector<std::uint8_t>& animated, float delta_seconds) {
+    const std::size_t count = weights.size();
+    if (last_shapes_.size() != count) {
+        // Otro modelo (u otras formas): sin historia.
+        shape_frames_ = 0;
+        shape_offset_.clear();
+    }
+    if (active_ && count > 0 && shape_offset_.size() == count && shape_velocity_.size() == count) {
+        bool any = false;
+        for (std::size_t s = 0; s < count; ++s) {
+            float& x = shape_offset_[s];
+            float& v = shape_velocity_[s];
+            if (x == 0.0f && v == 0.0f) continue;
+            decaySpring1(x, v, halflife_, delta_seconds);
+            if (std::abs(x) < 1e-4f && std::abs(v) < 1e-3f) {
+                x = 0.0f;
+                v = 0.0f;
+                continue;
+            }
+            weights[s] += x;
+            if (s < animated.size()) animated[s] = 1;
+            any = true;
+        }
+        if (!any) shape_offset_.clear();
+    } else if (!active_) {
+        shape_offset_.clear();
+    }
+    last_shapes_.assign(weights.begin(), weights.end());
+    shape_frames_ = std::min(shape_frames_ + 1, 2);
+}
+
+void Inertializer::startShapes(const std::vector<float>& fresh) {
+    shape_offset_.clear();
+    shape_velocity_.clear();
+    const std::size_t count = fresh.size();
+    if (!active_ || count == 0 || shape_frames_ == 0 || last_shapes_.size() != count) return;
+    // Lo que se veia menos los pesos nuevos (como el desfase de los nodos).
+    shape_offset_.resize(count);
+    shape_velocity_.assign(count, 0.0f);
+    bool any = false;
+    for (std::size_t s = 0; s < count; ++s) {
+        const float offset = last_shapes_[s] - fresh[s];
+        shape_offset_[s] = std::isfinite(offset) ? offset : 0.0f;
+        any = any || shape_offset_[s] != 0.0f;
+    }
+    if (!any) {
+        shape_offset_.clear();
+        shape_velocity_.clear();
+    }
+}
+
 }  // namespace cramion::anim

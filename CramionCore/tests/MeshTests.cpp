@@ -9,6 +9,7 @@
 #include <CramionFX/asset/TextureCompression.h>
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/ecs/AnimatorController.h"
+#include "CramionCore/anim/Inertialization.h"
 #include <CramionFX/anim/Animator.h>
 #include <iterator>
 #include "CramionCore/ecs/RuntimeMesh.h"
@@ -24,6 +25,7 @@
 #include "CramionCore/scripting/NativeApi.h"
 #include "CramionCore/scripting/Scripting.h"
 #include "CramionCore/asset/Importer.h"
+#include "CramionCore/asset/LightmapUv.h"
 #include "CramionCore/asset/MaterialAsset.h"
 #include "CramionCore/ui/UI.h"
 
@@ -751,6 +753,62 @@ void testBlendShapeGpu() {
     anim::Animator plain_animator(plain_model);
     check(plain_animator.blendShapeWeights().empty(), "un modelo sin formas no tiene pesos (coste cero)");
 
+    // --- Transicion inercial (la de por defecto): los pesos no saltan ---
+    {
+        const float dt = 1.0f / 60.0f;
+        anim::Inertializer inertial;
+        std::vector<core::Mat4> locals(1, core::Mat4::identity());
+        std::vector<float> seen = {1.0f, 0.0f};  // se veia Open entera
+        std::vector<std::uint8_t> seen_on = {1, 0};
+        inertial.apply(locals, dt);
+        inertial.applyShapes(seen, seen_on, dt);
+        inertial.start(locals, locals, 0.3f, dt);
+        const std::vector<float> fresh = {0.0f, 0.0f};  // el estado nuevo no la anima
+        inertial.startShapes(fresh);
+        std::vector<float> now = fresh;
+        std::vector<std::uint8_t> now_on = {0, 0};
+        inertial.apply(locals, dt);
+        inertial.applyShapes(now, now_on, dt);
+        check(now[0] > 0.8f && now[0] < 1.0f && now_on[0] == 1 && now[1] == 0.0f && now_on[1] == 0,
+              "transicion inercial: la forma baja desde lo que se veia (sin saltar)");
+        for (int f = 0; f < 60; ++f) {
+            now = fresh;
+            now_on = {0, 0};
+            inertial.apply(locals, dt);
+            inertial.applyShapes(now, now_on, dt);
+        }
+        check(now[0] == 0.0f && now_on[0] == 0, "y al acabar, el peso nuevo");
+        std::vector<float> none;
+        std::vector<std::uint8_t> none_on;
+        inertial.applyShapes(none, none_on, dt);
+        inertial.startShapes(none);
+        check(none.empty(), "sin formas, nada");
+    }
+
+    // --- UV2 de lightmap: los vertices que se duplican en las costuras llevan
+    // las formas de su original (si no, la malla se abre al deformarla) ---
+    {
+        asset::ModelData lit = model;
+        lighting::LightmapUvLayout layout{};
+        layout.source_hash = lighting::lightmapMeshHash(lit);
+        layout.source_vertices = static_cast<std::uint32_t>(lit.vertices.size());
+        layout.source_indices = static_cast<std::uint32_t>(lit.indices.size());
+        layout.duplicates = {2, 3};  // nuevos: 5 (copia del 2) y 6 (del 3)
+        layout.patch_corner = {4};   // la esquina del vertice 2 en el segundo triangulo
+        layout.patch_vertex = {5};
+        layout.uv.assign(lit.vertices.size() + 2, 0u);
+        check(lighting::applyLightmapUvs(lit, layout) && lit.vertices.size() == 7, "UV2 aplicada (2 duplicados)");
+        const asset::BlendShape& open = lit.blend_shapes[0];
+        const asset::BlendShape& blink = lit.blend_shapes[1];
+        check(open.vertices == std::vector<std::uint32_t>{1, 2, 5} && open.position_deltas.size() == 3 &&
+                  open.position_deltas[2].y == 2.0f && open.in_betweens.size() == 1 &&
+                  open.in_betweens[0].vertices == std::vector<std::uint32_t>{1},
+              "UV2: la copia del vertice 2 lleva su delta de Open (la intermedia no lo mueve)");
+        check(blink.vertices == std::vector<std::uint32_t>{2, 4, 5} && blink.normal_deltas.size() == 3 &&
+                  blink.normal_deltas[2].x == 1.0f,
+              "UV2: y la de Blink, con su normal (el 3 no tiene formas)");
+    }
+
     // --- MeshRenderer: escena (vacio no se escribe) y API de scripts ---
     {
         ecs::World world;
@@ -769,6 +827,12 @@ void testBlendShapeGpu() {
         ecs::World old;
         check(ecs::deserializeWorld(old, without) && old.findByName("Cara").get<ecs::MeshRenderer>().blend_shapes.empty(),
               "una escena de antes se lee sin pesos");
+        // Un script en la raiz de un personaje importado (sin MeshRenderer):
+        // los pesos van al primer hijo con formas. Sin ninguno, nada.
+        ecs::Entity root = world.create("Personaje");
+        ecs::Entity body = world.create("Cuerpo", root);
+        body.add<ecs::MeshRenderer>();
+        world.create("Vacia");
 
         using scripting::api::Value;
         scripting::ScriptSystem scripts;
@@ -795,6 +859,18 @@ void testBlendShapeGpu() {
         check(after.blend_shapes.size() == 2 && after.blend_shapes[0].weight == 1.0f && after.blend_shapes[1].name == "Open" &&
                   std::abs(after.blend_shapes[1].weight - 0.4f) < 1e-6f,
               "los pesos quedan en el MeshRenderer, por nombre");
+        const Value personaje = api.call("Scene.find", {Value("Personaje")});
+        check(api.call("Entity:blendShapeCount", {}, personaje).asNumber() == 2.0 &&
+                  api.call("Entity:setBlendShapeWeight", {Value("Open"), Value(0.3)}, personaje).truthy() &&
+                  std::abs(api.call("Entity:getBlendShapeWeight", {Value(0)}, personaje).asNumber() - 0.3) < 1e-6 &&
+                  body.get<ecs::MeshRenderer>().blend_shapes.size() == 1 &&
+                  body.get<ecs::MeshRenderer>().blend_shapes[0].name == "Open",
+              "en la raiz sin MeshRenderer: el MeshRenderer del primer hijo con formas");
+        const Value vacia = api.call("Scene.find", {Value("Vacia")});
+        check(api.call("Entity:blendShapeCount", {}, vacia).asNumber() == 0.0 &&
+                  !api.call("Entity:setBlendShapeWeight", {Value("Open"), Value(1.0)}, vacia).truthy() &&
+                  api.call("Entity:getBlendShapeWeight", {Value("Open")}, vacia).asNumber() == 0.0,
+              "sin MeshRenderer ni hijos: nada");
         scripts.stop();
     }
 

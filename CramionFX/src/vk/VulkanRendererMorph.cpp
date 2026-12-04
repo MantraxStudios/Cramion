@@ -18,6 +18,10 @@
 //     crear) la misma cuenta se hace en la CPU (asset::applyPackedBlendShapes)
 //     sobre un buffer visible desde la CPU, sin vectores de movimiento de las
 //     formas.
+//
+// Todo va por hueco de frame: la captura de la sonda de reflexion (su propio
+// hueco, kProbeFrameSlot) escribe y deforma los suyos en medio del frame de
+// pantalla sin pisar los de este.
 
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanRenderer.h"
@@ -33,6 +37,7 @@ namespace {
 
 constexpr std::uint32_t kNoMorph = UINT32_MAX;
 constexpr vk::DeviceSize kVertexBytes = sizeof(asset::SkinnedVertex);
+static_assert(kMaxFramesInFlight <= 32, "un bit por hueco de frame");
 
 }  // namespace
 
@@ -41,7 +46,9 @@ void VulkanRenderer::beginMorph(bool main_view) {
     morph_weight_staging_.clear();
     morph_vertex_count_ = 0;
     morph_previous_vec4_ = 0;
-    morph_pending_ = false;
+    // Las instancias cambian: ningun hueco vale hasta su writeMorphFrame.
+    morph_ready_ = 0;
+    morph_pending_ = 0;
     if (main_view) {
         morph_last_weights_.swap(morph_next_weights_);
         morph_next_weights_.clear();
@@ -55,7 +62,9 @@ std::uint32_t VulkanRenderer::addMorphInstance(const scene::Scene& scene, const 
     if (!model.hasMorph() || !model.uploadReady()) return kNoMorph;
     // Con compute, su set de morph.comp; sin el, su copia en la CPU.
     if (skinned_pass_.morphEnabled() ? model.morphSet() == nullptr : model.morphPacked() == nullptr) return kNoMorph;
-    const asset::ModelData& data = *scene.models()[actor.model];
+    const asset::ModelData* source = scene.models()[actor.model].get();
+    if (source == nullptr) return kNoMorph;
+    const asset::ModelData& data = *source;
     const std::uint32_t targets = asset::blendShapeTargetCount(data);
     if (targets == 0 || targets != model.morphTargetCount() || data.vertices.empty()) return kNoMorph;
     const bool any = asset::blendShapeTargetWeights(data, actor.blend_weights.data(), actor.blend_weights.size(),
@@ -104,54 +113,72 @@ void VulkanRenderer::reserveMorphPrevious() {
 }
 
 void VulkanRenderer::writeMorphFrame(std::uint32_t frame_index) {
-    morph_pending_ = false;
     if (frame_index >= kMaxFramesInFlight) return;
+    const std::uint32_t bit = 1u << frame_index;
+    morph_ready_ &= ~bit;
+    morph_pending_ &= ~bit;
+    if (morph_instances_.empty() || morph_vertex_count_ == 0) return;
     const bool gpu = skinned_pass_.morphEnabled();
-    if (morph_instances_.empty()) {
-        if (ray_tracing_.sceneBuilt()) ray_tracing_.setMorphSource(vk::Buffer{});
-        return;
-    }
-    // --- Pesos (visibles desde la CPU) ---
-    VulkanBuffer& weights = morph_weight_buffers_[frame_index];
-    const vk::DeviceSize weight_bytes = sizeof(float) * std::max<std::size_t>(morph_weight_staging_.size(), 1);
-    if (gpu && weights.size() < weight_bytes) {
-        weights.create(device_, std::max<vk::DeviceSize>(weight_bytes * 2, 4096), vk::BufferUsageFlagBits::eStorageBuffer,
-                       vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
-                       "Pesos de las formas de mezcla");
-    }
-    if (gpu) weights.write(morph_weight_staging_.data(), sizeof(float) * morph_weight_staging_.size());
 
     // --- Vertices por instancia ---
     // La fence de este hueco ya paso (como el buffer de huesos): se puede
     // recrear sin esperar.
     VulkanBuffer& vertices = morph_vertex_buffers_[frame_index];
-    const vk::DeviceSize vertex_bytes = kVertexBytes * std::max<vk::DeviceSize>(morph_vertex_count_, 1);
+    const vk::DeviceSize vertex_bytes = kVertexBytes * static_cast<vk::DeviceSize>(morph_vertex_count_);
     // (1 = en la GPU, 2 = visible desde la CPU: si cambia el camino, otro buffer.)
     const std::uint8_t kind = gpu ? 1 : 2;
-    if (vertices.size() < vertex_bytes || morph_vertex_kind_[frame_index] != kind) {
-        morph_vertex_kind_[frame_index] = kind;
-        const vk::DeviceSize capacity = std::max<vk::DeviceSize>(vertex_bytes + vertex_bytes / 2, kVertexBytes * 4096);
-        if (gpu) {
-            vertices.create(device_, capacity,
-                            vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eStorageBuffer,
-                            vk::MemoryPropertyFlagBits::eDeviceLocal, "Vertices de las formas de mezcla");
-        } else {
-            vertices.create(device_, capacity, vk::BufferUsageFlagBits::eVertexBuffer,
-                            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
-                            "Vertices de las formas de mezcla (CPU)");
+    try {
+        if (!vertices.isValid() || vertices.size() < vertex_bytes || morph_vertex_kind_[frame_index] != kind) {
+            morph_vertex_kind_[frame_index] = 0;
+            const vk::DeviceSize capacity =
+                std::max<vk::DeviceSize>(vertex_bytes + vertex_bytes / 2, kVertexBytes * 4096);
+            if (gpu) {
+                vertices.create(device_, capacity,
+                                vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eStorageBuffer,
+                                vk::MemoryPropertyFlagBits::eDeviceLocal, "Vertices de las formas de mezcla");
+            } else {
+                vertices.create(device_, capacity, vk::BufferUsageFlagBits::eVertexBuffer,
+                                vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
+                                "Vertices de las formas de mezcla (CPU)");
+            }
+            morph_vertex_kind_[frame_index] = kind;
         }
+        // --- Pesos (visibles desde la CPU; solo los lee morph.comp) ---
+        if (gpu) {
+            VulkanBuffer& weights = morph_weight_buffers_[frame_index];
+            const vk::DeviceSize weight_bytes = sizeof(float) * std::max<std::size_t>(morph_weight_staging_.size(), 1);
+            if (!weights.isValid() || weights.size() < weight_bytes) {
+                weights.create(device_, std::max<vk::DeviceSize>(weight_bytes * 2, 4096),
+                               vk::BufferUsageFlagBits::eStorageBuffer,
+                               vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
+                               "Pesos de las formas de mezcla");
+            }
+            weights.write(morph_weight_staging_.data(), sizeof(float) * morph_weight_staging_.size());
+        }
+    } catch (const std::exception& e) {
+        // Sin memoria para los vertices deformados: este frame, la malla base.
+        std::cerr << "[Vulkan] Formas de mezcla: " << e.what() << "\n";
+        vertices.destroy();
+        morph_vertex_kind_[frame_index] = 0;
+        return;
     }
-    morph_frame_ = frame_index;
 
     if (!gpu) {
         // Sin compute: la misma cuenta en la CPU, directa al buffer mapeado.
         auto* out = static_cast<asset::SkinnedVertex*>(vertices.mapped());
+        if (out == nullptr) return;
         for (const MorphInstance& instance : morph_instances_) {
             const asset::PackedBlendShapes* packed = skinned_models_[instance.model].morphPacked();
-            if (packed == nullptr || out == nullptr) continue;
-            asset::applyPackedBlendShapes(*instance.data, *packed, morph_weight_staging_.data() + instance.weight_base,
-                                          out + instance.vertex_base);
+            if (packed != nullptr) {
+                asset::applyPackedBlendShapes(*instance.data, *packed,
+                                              morph_weight_staging_.data() + instance.weight_base,
+                                              out + instance.vertex_base);
+            } else {
+                std::memcpy(out + instance.vertex_base, instance.data->vertices.data(),
+                            kVertexBytes * instance.vertex_count);
+            }
         }
+        morph_ready_ |= bit;
         return;
     }
 
@@ -169,8 +196,9 @@ void VulkanRenderer::writeMorphFrame(std::uint32_t frame_index) {
         alloc.setSetLayouts(layouts);
         morph_frame_sets_ = vk::raii::DescriptorSets(device_.handle(), alloc);
     }
+    if (frame_index >= morph_frame_sets_.size() || !bone_buffers_[frame_index].isValid()) return;
     const std::array<vk::DescriptorBufferInfo, 3> infos = {
-        vk::DescriptorBufferInfo{*weights.handle(), 0, VK_WHOLE_SIZE},
+        vk::DescriptorBufferInfo{*morph_weight_buffers_[frame_index].handle(), 0, VK_WHOLE_SIZE},
         vk::DescriptorBufferInfo{*vertices.handle(), 0, VK_WHOLE_SIZE},
         vk::DescriptorBufferInfo{*bone_buffers_[frame_index].handle(), 0, VK_WHOLE_SIZE}};
     std::array<vk::WriteDescriptorSet, 3> writes{};
@@ -181,13 +209,21 @@ void VulkanRenderer::writeMorphFrame(std::uint32_t frame_index) {
         writes[i].setBufferInfo(infos[i]);
     }
     device_.handle().updateDescriptorSets(writes, nullptr);
-    morph_pending_ = true;
-    if (ray_tracing_.sceneBuilt()) ray_tracing_.setMorphSource(*vertices.handle());
+    morph_ready_ |= bit;
+    morph_pending_ |= bit;
 }
 
 void VulkanRenderer::recordMorph(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
-    if (!morph_pending_ || morph_frame_ != frame_index || !skinned_pass_.morphEnabled()) return;
-    morph_pending_ = false;
+    if (frame_index >= kMaxFramesInFlight) return;
+    const std::uint32_t bit = 1u << frame_index;
+    const bool gpu_ready = (morph_ready_ & bit) != 0 && morph_vertex_kind_[frame_index] == 1;
+    // La escena de rayos (rt_skin.comp) parte de los vertices deformados de
+    // este hueco; sin ellos, de los de reposo.
+    if (ray_tracing_.sceneBuilt()) {
+        ray_tracing_.setMorphSource(gpu_ready ? *morph_vertex_buffers_[frame_index].handle() : vk::Buffer{});
+    }
+    if ((morph_pending_ & bit) == 0 || !gpu_ready || !skinned_pass_.morphEnabled()) return;
+    morph_pending_ &= ~bit;
     if (morph_instances_.empty() || frame_index >= morph_frame_sets_.size()) return;
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *skinned_pass_.morphPipeline());
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *skinned_pass_.morphLayout(), 1,
@@ -200,8 +236,9 @@ void VulkanRenderer::recordMorph(const vk::raii::CommandBuffer& cmd, std::uint32
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *skinned_pass_.morphLayout(), 0, **set, nullptr);
             bound_model = **set;
         }
-        const std::array<std::uint32_t, 6> push = {instance.vertex_count, instance.vertex_base,  instance.weight_base,
-                                                   instance.previous_weight, instance.previous_base, instance.targets};
+        const std::array<std::uint32_t, 6> push = {instance.vertex_count,    instance.vertex_base,
+                                                   instance.weight_base,     instance.previous_weight,
+                                                   instance.previous_base,   instance.targets};
         cmd.pushConstants<std::array<std::uint32_t, 6>>(*skinned_pass_.morphLayout(), vk::ShaderStageFlagBits::eCompute,
                                                         0, push);
         cmd.dispatch((instance.vertex_count + 63) / 64, 1, 1);
@@ -226,27 +263,31 @@ void VulkanRenderer::destroyMorphResources() {
     morph_vertex_kind_.fill(0);
     for (VulkanBuffer& buffer : morph_weight_buffers_) buffer.destroy();
     morph_instances_.clear();
-    morph_pending_ = false;
+    morph_ready_ = 0;
+    morph_pending_ = 0;
 }
 
-void VulkanRenderer::bindActorVertices(const vk::raii::CommandBuffer& cmd, const ActorDraw& draw,
-                                       const SkinnedModel& model) const {
-    if (draw.morph < morph_instances_.size() && morph_vertex_buffers_[morph_frame_].isValid()) {
+void VulkanRenderer::bindActorVertices(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                                       const ActorDraw& draw, const SkinnedModel& model) const {
+    if (draw.morph < morph_instances_.size() && frame_index < kMaxFramesInFlight &&
+        (morph_ready_ & (1u << frame_index)) != 0) {
         const vk::DeviceSize offset = kVertexBytes * morph_instances_[draw.morph].vertex_base;
-        cmd.bindVertexBuffers(0, *morph_vertex_buffers_[morph_frame_].handle(), {offset});
+        cmd.bindVertexBuffers(0, *morph_vertex_buffers_[frame_index].handle(), {offset});
         return;
     }
     cmd.bindVertexBuffers(0, *model.vertices().handle(), {0});
 }
 
-std::uint32_t VulkanRenderer::morphFirstInstance(const ActorDraw& draw) const {
-    if (draw.morph >= morph_instances_.size()) return 0;
-    const std::uint32_t base = morph_instances_[draw.morph].previous_base;
-    return base == UINT32_MAX ? 0u : base;
+std::uint32_t VulkanRenderer::morphFirstInstance(std::uint32_t frame_index, const ActorDraw& draw) const {
+    return morphMotionFlag(frame_index, draw) != 0 ? morph_instances_[draw.morph].previous_base : 0u;
 }
 
-std::uint32_t VulkanRenderer::morphMotionFlag(const ActorDraw& draw) const {
-    if (draw.morph >= morph_instances_.size()) return 0;
+std::uint32_t VulkanRenderer::morphMotionFlag(std::uint32_t frame_index, const ActorDraw& draw) const {
+    // Solo con los vertices deformados en la GPU (con su region de antes).
+    if (draw.morph >= morph_instances_.size() || frame_index >= kMaxFramesInFlight ||
+        (morph_ready_ & (1u << frame_index)) == 0 || morph_vertex_kind_[frame_index] != 1) {
+        return 0;
+    }
     return morph_instances_[draw.morph].previous_base == UINT32_MAX ? 0u : GpuSkinnedPush::kFlagMorphMotion;
 }
 

@@ -526,8 +526,6 @@ void EditorApp::drawMaterialEditor(const Uuid& uuid) {
     if (changed || material_unsaved_) flushMaterialEdit(structural);
 }
 
-// Huecos de material del Mesh Renderer (debajo de sus propiedades): el del
-// modelo o el .crmat que lo sustituye; se sueltan materiales encima.
 // Formas de mezcla (morph targets) del modelo: un deslizador por forma con su
 // peso en este objeto (MeshRenderer.blend_shapes, por nombre). Sin tocar, el
 // del modelo; "x" lo devuelve. Una animacion que mueva la forma manda (en Play
@@ -581,6 +579,8 @@ void EditorApp::drawBlendShapeWeights(ecs::Entity entity) {
     if (edited) commit();
 }
 
+// Huecos de material del Mesh Renderer (debajo de sus propiedades): el del
+// modelo o el .crmat que lo sustituye; se sueltan materiales encima.
 void EditorApp::drawMeshMaterials(ecs::Entity entity) {
     ecs::MeshRenderer* mr = entity.tryGet<ecs::MeshRenderer>();
     if (mr == nullptr) return;

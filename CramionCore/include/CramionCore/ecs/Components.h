@@ -147,7 +147,9 @@ struct MeshRenderer {
     struct BlendShapeWeight {
         std::string name;
         float weight = 0.0f;
-        int index_hint = -1;  // indice en el modelo la ultima vez (no se guarda)
+        // Indice de la forma en el modelo la ultima vez que se busco (cache
+        // de RenderSync; no se guarda ni cuenta como cambio).
+        mutable int index_hint = -1;
     };
     std::vector<BlendShapeWeight> blend_shapes;
 

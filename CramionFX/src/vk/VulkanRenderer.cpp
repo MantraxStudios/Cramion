@@ -2463,8 +2463,10 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             if (before != nullptr) {
                 // (Las cascadas ya no se redibujan por turno si su encuadre no
                 // cambia: lo que cambie aqui tiene que llegar como movimiento.)
-                if (animated || before->cast_shadows != draw.cast_shadows || before->model != draw.model ||
-                    before->opacity != draw.opacity ||
+                // (Un rigido con formas de mezcla pasa a animado y vuelve cuando
+                // sus pesos vuelven a 0: before->animated != animated.)
+                if (animated || before->animated != animated || before->cast_shadows != draw.cast_shadows ||
+                    before->model != draw.model || before->opacity != draw.opacity ||
                     std::memcmp(&before->transform, &draw.transform, sizeof(core::Mat4)) != 0) {
                     moved_spheres_.push_back(toVec4(before->center, before->radius));
                     moved_spheres_.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
@@ -3272,7 +3274,7 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
                                                 push);
 
         if (draw.model != bound_buffers_model || draw.morph != UINT32_MAX) {
-            bindActorVertices(cmd, draw, model);  // (con formas: los suyos deformados)
+            bindActorVertices(cmd, frame_index, draw, model);  // (con formas: los suyos deformados)
             cmd.bindIndexBuffer(*model.indices().handle(), 0, vk::IndexType::eUint32);
             bound_buffers_model = draw.morph != UINT32_MAX ? UINT32_MAX : draw.model;
         }
@@ -7297,11 +7299,11 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     // Firma del terreno de sombra de la vista principal (las cascadas la
     // comparan en updateUniforms; una sonda o una Render Texture no cuentan).
     if (!isolated() && render_texture_target_ < 0) terrain_main_signature_ = terrain_pass_.shadowSignature();
-    // Escena de rayos: terreno esculpido, BLAS rehechas y la TLAS de este
-    // frame (en la GPU, sin pararla).
     // Formas de mezcla: los vertices deformados de este frame, antes de
     // rt_skin.comp y de todo lo que dibuja actores.
     recordMorph(cmd, frame_index);
+    // Escena de rayos: terreno esculpido, BLAS rehechas y la TLAS de este
+    // frame (en la GPU, sin pararla).
     if (ray_tracing_.sceneBuilt()) ray_tracing_.recordUpdates(cmd, frame_index);
     // Hierba: las briznas visibles de este frame (compute). En las capturas
     // aisladas (sondas, Render Textures) no avanza el reloj del viento.
@@ -8209,11 +8211,11 @@ void VulkanRenderer::drawViewmodelActors(const vk::raii::CommandBuffer& cmd, std
             bound = true;
         }
         const SkinnedModel& model = skinned_models_[draw.model];
-        bindActorVertices(cmd, draw, model);
+        bindActorVertices(cmd, frame_index, draw, model);
         cmd.bindIndexBuffer(*model.indices().handle(), 0, vk::IndexType::eUint32);
         const std::vector<asset::SubMesh>& lod_submeshes = model.lodSubmeshes(draw.lod);
         std::uint32_t bound_material = UINT32_MAX;
-        const std::uint32_t first_instance = morphFirstInstance(draw);
+        const std::uint32_t first_instance = morphFirstInstance(frame_index, draw);
         visible_submeshes_ += forEachVisibleSubmesh(draw, frustum, [&](std::uint32_t i) {
             const asset::SubMesh& submesh = lod_submeshes[i];
             if (submesh.material != bound_material) {
@@ -8228,7 +8230,7 @@ void VulkanRenderer::drawViewmodelActors(const vk::raii::CommandBuffer& cmd, std
                 push.bone_offset = draw.bone_offset;
                 push.reflectance = material.reflectance;
                 push.flags = (material.shader_flags & (draw.per_submesh ? ~0u : ~GpuSkinnedPush::kFlagLightmap)) |
-                             morphMotionFlag(draw);
+                             morphMotionFlag(frame_index, draw);
                 push.pick_id = material.shading;
                 bindMaterialPipeline(cmd, frame_index, material, bound_shader, push, draw.dissolve);
                 cmd.pushConstants<GpuSkinnedPush>(*skinned_pass_.geometryLayout(), skinned_pass_.geometryPushStages(),
@@ -8274,7 +8276,7 @@ void VulkanRenderer::drawCpuActors(const vk::raii::CommandBuffer& cmd,
         }
 
         const SkinnedModel& model = skinned_models_[draw.model];
-        bindActorVertices(cmd, draw, model);  // (con formas: los suyos deformados)
+        bindActorVertices(cmd, frame_index, draw, model);  // (con formas: los suyos deformados)
         cmd.bindIndexBuffer(*model.indices().handle(), 0, vk::IndexType::eUint32);
 
         // Solo las submallas dentro del campo de vision. El material (set y
@@ -8284,7 +8286,7 @@ void VulkanRenderer::drawCpuActors(const vk::raii::CommandBuffer& cmd,
         std::uint32_t run_first = 0;
         std::uint32_t run_count = 0;
         // Formas de mezcla: firstInstance = sus posiciones de antes (skinned.vert).
-        const std::uint32_t first_instance = morphFirstInstance(draw);
+        const std::uint32_t first_instance = morphFirstInstance(frame_index, draw);
         const auto flush = [&]() {
             if (run_count == 0) return;
             cmd.drawIndexed(run_count, 1, run_first, 0, first_instance);
@@ -8312,7 +8314,7 @@ void VulkanRenderer::drawCpuActors(const vk::raii::CommandBuffer& cmd,
                 // Con lightmap solo lo rigido de un hueso (per_submesh): el
                 // hueco de su instancia es bone_offset + 1 (skinned.vert).
                 push.flags = (material.shader_flags & (draw.per_submesh ? ~0u : ~GpuSkinnedPush::kFlagLightmap)) |
-                             morphMotionFlag(draw);
+                             morphMotionFlag(frame_index, draw);
                 push.pick_id = material.shading;  // modelo de Disney (skinned.frag)
                 bindMaterialPipeline(cmd, frame_index, material, bound_shader, push, draw.dissolve);
                 cmd.pushConstants<GpuSkinnedPush>(*skinned_pass_.geometryLayout(),
@@ -9608,7 +9610,7 @@ void VulkanRenderer::recordGlassPass(const vk::raii::CommandBuffer& cmd,
                                             0.0f, viewmodel_viewport ? viewmodel_depth_range_ : 1.0f});
         }
         if (&draw != bound_actor) {
-            bindActorVertices(cmd, draw, model);
+            bindActorVertices(cmd, frame_index, draw, model);
             cmd.bindIndexBuffer(*model.indices().handle(), 0, vk::IndexType::eUint32);
             bound_actor = &draw;
             bound_material = UINT32_MAX;
@@ -9743,7 +9745,7 @@ void VulkanRenderer::recordOutlinePass(const vk::raii::CommandBuffer& cmd,
                                0, *skin_sets_[frame_index], nullptr);
         for (const ActorDraw* draw : selected) {
             const SkinnedModel& model = skinned_models_[draw->model];
-            bindActorVertices(cmd, *draw, model);
+            bindActorVertices(cmd, frame_index, *draw, model);
             cmd.bindIndexBuffer(*model.indices().handle(), 0, vk::IndexType::eUint32);
             GpuSkinnedPush push{};
             push.model = draw->transform;
@@ -9850,7 +9852,7 @@ void VulkanRenderer::recordGameOutlinePass(const vk::raii::CommandBuffer& cmd, s
                                *skin_sets_[frame_index], nullptr);
         for (const ActorDraw* draw : outlined) {
             const SkinnedModel& model = skinned_models_[draw->model];
-            bindActorVertices(cmd, *draw, model);
+            bindActorVertices(cmd, frame_index, *draw, model);
             cmd.bindIndexBuffer(*model.indices().handle(), 0, vk::IndexType::eUint32);
             GpuSkinnedPush push{};
             push.model = draw->transform;
@@ -10974,7 +10976,7 @@ void VulkanRenderer::recordPickPass(const vk::raii::CommandBuffer& cmd, std::uin
     for (const ActorDraw& draw : actor_draws_) {
         if (draw.shadows_only || !hits_sphere(draw.bounds_center, draw.bounds_radius * 1.01f + 1e-3f)) continue;
         const SkinnedModel& model = skinned_models_[draw.model];
-        bindActorVertices(cmd, draw, model);
+        bindActorVertices(cmd, frame_index, draw, model);
         cmd.bindIndexBuffer(*model.indices().handle(), 0, vk::IndexType::eUint32);
         GpuSkinnedPush push{};
         push.model = draw.transform;
