@@ -7,10 +7,12 @@
 //     sRGB de 8 bits, al brillo de papel (paper_white nits).
 //   - Las luces de la escena por encima del papel: mapa de ganancia por canal
 //     (composite.frag con CRAMION_HDR_GAIN): el tonemapper que eligio la
-//     escena con el hombro llevado hasta max_nits, entre el mismo en SDR. Los
-//     medios tonos no cambian (ganancia 1); con la gradacion neutra el
-//     resultado es el tono HDR exacto, y con LUT, saturacion o vineta se
-//     conserva la gradacion (la ganancia multiplica la imagen gradada).
+//     escena con el hombro llevado hasta max_nits, entre el mismo en SDR (con
+//     la saturacion y la viveza de la escena en los dos). Los medios tonos no
+//     cambian (ganancia 1); sin LUT ni vineta el resultado es el tono HDR
+//     exacto, y con ellas se conserva la gradacion (la ganancia multiplica la
+//     imagen gradada). Por canal de 0 al pico: con la saturacion subida un
+//     canal puede bajar (la luz sale mas saturada, como en el tono HDR).
 //   - Donde lo que hay en la imagen final ya no es la composicion (la UI en
 //     el mundo, los planos de video, los contornos, los gizmos: se dibujan
 //     despues), sin ganancia: se compara con una copia de la escena tomada
@@ -21,7 +23,7 @@
 
 layout(set = 0, binding = 0) uniform sampler2D scene_sdr;       // tras el FXAA
 layout(set = 0, binding = 1) uniform sampler2D ui_layer;
-layout(set = 0, binding = 2) uniform sampler2D gain_map;        // RGBA16F, >= 1
+layout(set = 0, binding = 2) uniform sampler2D gain_map;        // RGBA16F, 0..pico (1 = sin cambio)
 layout(set = 0, binding = 3) uniform sampler2D scene_final;     // ldr_color_ (antes del FXAA)
 layout(set = 0, binding = 4) uniform sampler2D scene_composed;  // copia tras la composicion
 
@@ -72,7 +74,7 @@ void main() {
     // --- Mapa de ganancia (luces por encima del papel) ---
     vec3 gain = vec3(1.0);
     if (push.gain_strength > 0.0 && peak > 1.001 && ui_alpha < 0.999) {
-        gain = clamp(texture(gain_map, v_uv).rgb, vec3(1.0), vec3(peak));
+        gain = clamp(texture(gain_map, v_uv).rgb, vec3(0.0), vec3(peak));
         if (push.ui_mask > 0.5) {
             // Lo dibujado tras la composicion: la imagen ya no es la compuesta
             // (con 1/255 de margen; el ruido de la composicion es el mismo en

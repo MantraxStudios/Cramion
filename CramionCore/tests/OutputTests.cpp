@@ -18,11 +18,13 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -382,10 +384,24 @@ float toneNeutralGrey(float x) {
     return std::clamp(1.0f - d * d / (c + d - start), 0.0f, 1.0f);
 }
 
+// Un canal gris (los tres iguales): SDR x ganancia.
 float hdrOut(float (*tone)(float), float x, float peak) {
     const float sdr = tone(x);
     const float extended = tone(x / peak) * peak;
-    return sdr * gfx::hdrChannelGain(sdr, extended, sdr, peak);
+    return sdr * gfx::hdrGain({sdr, sdr, sdr}, {extended, extended, extended}, peak)[0];
+}
+
+using Rgb = std::array<float, 3>;
+bool approxRgb(const Rgb& a, const Rgb& b, float eps = 1e-3f) {
+    return approx(a[0], b[0], eps) && approx(a[1], b[1], eps) && approx(a[2], b[2], eps);
+}
+std::string rgb(const Rgb& v) { return vec(core::Vec3{v[0], v[1], v[2]}); }
+// Un color con el recorte (sin tono) como tonemapper: sdr = T(x), extended = peak * T(x / peak).
+void clampTone(const Rgb& x, float peak, Rgb& sdr, Rgb& extended) {
+    for (int i = 0; i < 3; ++i) {
+        sdr[i] = toneClamp(x[i]);
+        extended[i] = toneClamp(x[i] / peak) * peak;
+    }
 }
 
 void testHdrGain() {
@@ -396,8 +412,11 @@ void testHdrGain() {
     check(gfx::hdrShoulderWeight(0.4f) == 0.0f && gfx::hdrShoulderWeight(0.95f) == 1.0f &&
               gfx::hdrShoulderWeight(0.6f) > 0.0f && gfx::hdrShoulderWeight(0.6f) < gfx::hdrShoulderWeight(0.8f),
           "hombro: 0 en medios tonos, 1 en el blanco del SDR, creciente");
-    check(gfx::hdrChannelGain(0.3f, 0.31f, 0.3f, 5.0f) == 1.0f && gfx::hdrChannelGain(0.0f, 2.0f, 1.0f, 5.0f) == 1.0f,
-          "medios tonos y negro: ganancia 1 (la imagen SDR no cambia)");
+    const Rgb mid = gfx::hdrGain({0.3f, 0.2f, 0.1f}, {0.31f, 0.21f, 0.11f}, 5.0f, 1.3f, 0.4f);
+    const Rgb black = gfx::hdrGain({0.0f, 0.0f, 0.0f}, {2.0f, 2.0f, 2.0f}, 5.0f);
+    check(approxRgb(mid, {1.0f, 1.0f, 1.0f}, 1e-6f) && approxRgb(black, {1.0f, 1.0f, 1.0f}, 1e-6f),
+          "medios tonos y negro: ganancia 1 (la imagen SDR no cambia), tambien con saturacion y viveza",
+          rgb(mid) + " " + rgb(black));
     // Sin tono (recorte): con la gradacion neutra el HDR es el valor de la escena hasta el pico.
     check(approx(hdrOut(toneClamp, 3.0f, 5.0f), 3.0f) && approx(hdrOut(toneClamp, 12.0f, 5.0f), 5.0f) &&
               approx(hdrOut(toneClamp, 0.5f, 5.0f), 0.5f),
@@ -418,6 +437,49 @@ void testHdrGain() {
     check(hdrOut(toneNeutralGrey, 100.0f, 5.0f) > 4.0f && hdrOut(toneReinhard, 1000.0f, 5.0f) > 4.0f,
           "lo muy brillante llega cerca del pico (Neutral y Reinhard)");
     check(approx(hdrOut(toneNeutralGrey, 0.5f, 5.0f), toneNeutralGrey(0.5f)), "Neutral: los medios tonos, igual que en SDR");
+
+    // Por canal: una luz roja muy fuerte sube el rojo; el verde y el azul, en
+    // medios tonos, no cambian (antes la ganancia era una sola, la del canal alto).
+    Rgb sdr{};
+    Rgb extended{};
+    clampTone({20.0f, 0.05f, 0.02f}, 5.0f, sdr, extended);
+    const Rgb red = gfx::hdrGain(sdr, extended, 5.0f);
+    check(approxRgb(red, {5.0f, 1.0f, 1.0f}), "por canal: (20, 0.05, 0.02) con recorte -> ganancia (5, 1, 1)", rgb(red));
+    // Look en blanco y negro (saturacion 0): la misma ganancia en los tres (no salen luces de color).
+    const Rgb grey = gfx::hdrGain(sdr, extended, 5.0f, 0.0f);
+    check(approx(grey[0], grey[1]) && approx(grey[1], grey[2]) && grey[0] > 1.5f && grey[0] <= 5.0f,
+          "saturacion 0: ganancia igual en los tres canales (el blanco y negro sigue en blanco y negro)", rgb(grey));
+    // Daltonismo a fuerza completa: una ganancia comun (la de la luminancia).
+    const Rgb cb = gfx::hdrGain(sdr, extended, 5.0f, 1.0f, 0.0f, 1.0f);
+    const Rgb cb_half = gfx::hdrGain(sdr, extended, 5.0f, 1.0f, 0.0f, 0.5f);
+    check(approx(cb[0], cb[1]) && approx(cb[1], cb[2]) && cb[0] > 1.0f && approx(cb_half[1], (cb[1] + red[1]) * 0.5f),
+          "daltonismo: ganancia comun (a media fuerza, a medio camino)", rgb(cb) + " " + rgb(cb_half));
+    // El HDR es la imagen SDR mas brillante (todo x2): la saturacion y la
+    // viveza no cambian esa ganancia uniforme.
+    const Rgb base{0.96f, 0.48f, 0.24f};
+    const Rgb twice{1.92f, 0.96f, 0.48f};
+    const Rgb graded = gfx::hdrGain(base, twice, 5.0f, 0.7f, 0.5f);
+    check(approxRgb(gfx::hdrGain(base, twice, 5.0f), {2.0f, 2.0f, 2.0f}) && approxRgb(graded, {2.0f, 2.0f, 2.0f}),
+          "ganancia uniforme: igual con saturacion 0.7 y viveza 0.5", rgb(graded));
+    // Saturacion alta: el SDR se recorta en 1 y el HDR no (hasta el pico):
+    // SDR gradado x ganancia = el tono HDR con la misma gradacion.
+    const Rgb sat = gfx::hdrGain(base, twice, 5.0f, 1.3f);
+    check(sat[0] > 2.0f && sat[0] <= 5.0f && approx(sat[1], 2.0f) && approx(sat[2], 2.0f),
+          "saturacion 1.3: el canal que el SDR recorta en 1 gana mas (sigue en HDR)", rgb(sat));
+    // Entradas raras: siempre 0..pico y finitas.
+    bool sane = true;
+    const float nan = std::nanf("");
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const Rgb& e : {Rgb{nan, inf, 2.0f}, Rgb{-1.0f, 0.0f, 50.0f}, Rgb{1.0f, 1.0f, 1.0f}}) {
+        for (float s : {0.0f, 1.0f, 2.0f}) {
+            for (float v : {-1.0f, 0.0f, 1.0f}) {
+                const Rgb g = gfx::hdrGain({1.0f, 0.9f, 0.0f}, e, 5.0f, s, v, 0.3f);
+                for (float c : g) sane = sane && std::isfinite(c) && c >= 0.0f && c <= 5.0f;
+            }
+        }
+    }
+    const Rgb nan_peak = gfx::hdrGain({1.0f, 1.0f, 1.0f}, {3.0f, 3.0f, 3.0f}, nan);
+    check(sane && approxRgb(nan_peak, {1.0f, 1.0f, 1.0f}), "NaN, infinito o negativos: ganancia finita entre 0 y el pico");
     // Mascara de lo dibujado tras la composicion.
     check(gfx::hdrUiCover(0.0f) == 0.0f && gfx::hdrUiCover(1.0f / 255.0f) == 0.0f &&
               gfx::hdrUiCover(2.0f / 255.0f) == 1.0f && approx(gfx::hdrUiCover(1.5f / 255.0f), 0.5f),
@@ -450,6 +512,14 @@ void testReflex() {
           "intervalo minimo de Reflex (60 -> 16667 us, sin tope -> 0)");
     check(gfx::antiLagMaxFps(59.6f) == 60 && gfx::antiLagMaxFps(0.0f) == 0 && gfx::antiLagMaxFps(-3.0f) == 0,
           "maxFPS de Anti-Lag 2");
+    check(gfx::latencyBackendCapsFps(LatencyBackend::Reflex, 60.0f) &&
+              gfx::latencyBackendCapsFps(LatencyBackend::AntiLag, 144.0f) &&
+              !gfx::latencyBackendCapsFps(LatencyBackend::Reflex, 0.0f) &&
+              !gfx::latencyBackendCapsFps(LatencyBackend::Reflex, 5000.0f) &&
+              !gfx::latencyBackendCapsFps(LatencyBackend::PresentWait, 60.0f) &&
+              !gfx::latencyBackendCapsFps(LatencyBackend::None, 60.0f),
+          "el tope de FPS lo aplica el driver solo con Reflex o Anti-Lag 2 y un tope valido");
+    check(!gfx::GraphicsSettings{}.latency_flash, "el indicador de latencia de Reflex, apagado por defecto");
     gfx::ReflexFrameTimes t{};
     t.present_id = 7;
     t.input_sample = 1000;

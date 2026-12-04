@@ -16,7 +16,8 @@
 //                 gris medio, filtro de color y lift / gamma / gain.
 //   6. Tono:      Khronos PBR Neutral (por defecto), ACES, AgX / AgX Punchy
 //                 o ninguno. (Con CRAMION_HDR_GAIN, la variante de la salida
-//                 HDR, aqui termina: escribe el mapa de ganancia.)
+//                 HDR, aqui termina: escribe el mapa de ganancia, con la
+//                 saturacion y la viveza del paso 7.)
 //   7. Saturacion y viveza (satura mas lo apagado).
 //   7b. LUT 3D (.cube) importada, en sRGB, mezclada por su intensidad.
 //   8. Vineta (intensidad, suavidad y color).
@@ -413,17 +414,33 @@ void main() {
         // El mismo tono con el hombro llevado hasta el pico de la pantalla
         // (peak * T(x / peak)) donde el SDR ya se acerca a su blanco (por el
         // canal mas alto: el tono del pixel no cambia por canales); medios
-        // tonos y sombras, iguales. La ganancia es HDR / SDR por canal: la
-        // salida multiplica por ella la imagen ya gradada (LUT, saturacion,
-        // vineta), y con la gradacion neutra el resultado es el tono HDR.
+        // tonos y sombras, iguales. (DisplayOutput.cpp, hdrGain: lo mismo en
+        // C++ para las pruebas.)
         float peak = max(hdr_gain.params.x, 1.0);
         vec3 sdr = applyTone(color, tonemapper);
         vec3 extended = applyTone(color / peak, tonemapper) * peak;
         float w = smoothstep(0.5, 0.95, max(sdr.r, max(sdr.g, sdr.b)));
         vec3 hdr = mix(sdr, max(sdr, extended), w);
+        // Lo que sigue al tono y mezcla los canales (saturacion y viveza), con
+        // los mismos pesos en los dos: un look en blanco y negro no saca luces
+        // de color en HDR. La ganancia es HDR / SDR por canal (0..pico): la
+        // salida multiplica por ella la imagen ya gradada (LUT, vineta), y con
+        // esas dos neutras el resultado es el tono HDR.
+        vec3 s = max(mix(vec3(luminance(sdr)), sdr, settings.tone.z), vec3(0.0));
+        vec3 h = max(mix(vec3(luminance(hdr)), hdr, settings.tone.z), vec3(0.0));
+        float chroma = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
+        float vibrance = 1.0 + settings.look.x * (1.0 - chroma);
+        s = min(max(mix(vec3(luminance(s)), s, vibrance), vec3(0.0)), vec3(1.0));
+        h = min(max(mix(vec3(luminance(h)), h, vibrance), vec3(0.0)), vec3(peak));
         vec3 gain = vec3(1.0);
         for (int i = 0; i < 3; ++i) {
-            gain[i] = sdr[i] > 1e-4 ? clamp(hdr[i] / sdr[i], 1.0, peak) : 1.0;
+            gain[i] = s[i] > 1e-4 ? clamp(h[i] / s[i], 0.0, peak) : 1.0;
+        }
+        // Daltonismo (mezcla los canales despues): una ganancia comun, la de
+        // la luminancia, segun la fuerza del filtro.
+        if (int(settings.color_filter.w + 0.5) > 0) {
+            float lum_gain = clamp(luminance(h) / max(luminance(s), 1e-4), 1.0, peak);
+            gain = mix(gain, vec3(lum_gain), clamp(settings.lift.w, 0.0, 1.0));
         }
         out_color = vec4(gain, 1.0);
         return;

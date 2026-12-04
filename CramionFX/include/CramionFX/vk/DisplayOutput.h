@@ -59,9 +59,15 @@ float hdrPeakRatio(float max_nits, float paper_white);
 // Cuanto del hombro HDR se usa segun el canal mas alto del SDR (0 en medios
 // tonos: la imagen no cambia; 1 donde el SDR ya llega a su blanco).
 float hdrShoulderWeight(float sdr_max);
-// Ganancia de un canal: `sdr` = T(x), `extended` = peak * T(x / peak) con el
-// mismo tonemapper T, `sdr_max` = el canal mas alto de T(x). 1..peak.
-float hdrChannelGain(float sdr, float extended, float sdr_max, float peak);
+// El mapa de ganancia de un pixel, como composite.frag con CRAMION_HDR_GAIN:
+// `sdr` = T(x) y `extended` = peak * T(x / peak) (lineal, por canal); el
+// hombro por el canal mas alto del SDR; la saturacion (`saturation`, 1 =
+// neutra) y la viveza (`vibrance`, 0 = neutra) de la escena con los mismos
+// pesos en el SDR y en el HDR (un look en blanco y negro sigue en blanco y
+// negro); con el filtro de daltonismo (`colorblind` = su fuerza, 0..1) una
+// ganancia comun (la de la luminancia). Por canal, 0..peak; 1 en medios tonos.
+std::array<float, 3> hdrGain(const std::array<float, 3>& sdr, const std::array<float, 3>& extended, float peak,
+                             float saturation = 1.0f, float vibrance = 0.0f, float colorblind = 0.0f);
 // Cuanto tapa lo dibujado tras la composicion (UI en el mundo, video,
 // gizmos) segun la mayor diferencia por canal (0..1, en unidades de 8 bits /
 // 255) entre la imagen final y la copia de la composicion: 0 = no tapa.
@@ -120,6 +126,10 @@ std::uint64_t presentWaitTarget(LowLatencyMode mode, std::uint64_t next_id);
 // de baja latencia (antes de la entrada) y no un sleep despues del frame.
 std::uint32_t reflexMinimumIntervalUs(float fps_cap);
 std::uint32_t antiLagMaxFps(float fps_cap);
+// Si el tope de FPS lo aplica el driver con este metodo (Reflex o Anti-Lag 2
+// con un tope valido): entonces el bucle del juego no espera otra vez al
+// final del frame (VulkanRenderer::frameRateCapByDriver).
+bool latencyBackendCapsFps(LatencyBackend backend, float fps_cap);
 
 // Tiempos de un frame que da Reflex (VkLatencyTimingsFrameReportNV, us).
 struct ReflexFrameTimes {

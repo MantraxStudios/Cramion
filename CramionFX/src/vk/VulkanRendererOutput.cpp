@@ -252,8 +252,25 @@ void VulkanRenderer::beginLatencyFrame() {
 }
 
 void VulkanRenderer::latencyTriggerFlash() {
-    // Marca del frame de ahora (el que lleva la entrada del clic).
+    // Marca del frame de ahora (el que lleva la entrada del clic). Solo con el
+    // indicador activado (GraphicsSettings::latency_flash, apagado por
+    // defecto): con la marca el driver dibuja un destello en cada clic, que
+    // es lo que mide el analizador de latencia del monitor.
+    if (!user_graphics_.latency_flash) return;
     latencyMarker(kMarkerTriggerFlash);
+}
+
+bool VulkanRenderer::frameRateCapByDriver() const {
+    // Sin swapchain (ventana minimizada) no hay espera del driver: el tope lo
+    // pone el bucle, como siempre.
+    if (!initialized_ || !swapchain_.isValid()) return false;
+    if (!latencyBackendCapsFps(latency_backend_, frame_rate_cap_)) return false;
+    // Reflex: solo con ese intervalo ya dado al driver (el primer frame con
+    // un tope nuevo aun no: ese lo espera el bucle, como antes).
+    if (latency_backend_ == LatencyBackend::Reflex) {
+        return reflex_applied_mode_ >= 0 && reflex_applied_interval_us_ == reflexMinimumIntervalUs(frame_rate_cap_);
+    }
+    return true;
 }
 
 void VulkanRenderer::latencySleep(bool from_loop) {
@@ -442,7 +459,7 @@ void VulkanRenderer::latencyAfterPresent() {
 
 bool VulkanRenderer::hdrOutputReady() const {
     return swapchain_.hdrActive() && hdr_ui_scene_.isValid() && hdr_ui_layer_.isValid() &&
-           hdr_output_format_ == swapchain_.imageFormat() && !hdr_output_sets_.empty();
+           hdr_output_format_ == swapchain_.imageFormat() && !hdr_output_sets_.empty() && hdr_output_written_;
 }
 
 void VulkanRenderer::createOutputTargets() {
@@ -453,6 +470,9 @@ void VulkanRenderer::createOutputTargets() {
     reflex_applied_interval_us_ = 0;
     applyLatencyMode();
 
+    // Imagenes nuevas (o ninguna): los sets se vuelven a escribir
+    // (updatePostDescriptors -> writeOutputDescriptors).
+    hdr_output_written_ = false;
     if (!swapchain_.isValid() || !swapchain_.hdrActive()) {
         hdr_ui_scene_.destroy();
         hdr_ui_layer_.destroy();
@@ -535,6 +555,7 @@ void VulkanRenderer::createOutputTargets() {
 }
 
 void VulkanRenderer::destroyOutputResources() {
+    hdr_output_written_ = false;
     hdr_output_sets_.clear();
     hdr_output_pool_ = nullptr;
     hdr_output_pass_.destroy();
@@ -584,6 +605,7 @@ void VulkanRenderer::ensureHdrSceneTargets() {
 }
 
 void VulkanRenderer::writeOutputDescriptors() {
+    hdr_output_written_ = false;
     if (hdr_output_sets_.empty() || !hdr_ui_scene_.isValid() || !hdr_ui_layer_.isValid()) return;
     ensureHdrSceneTargets();
     if (!hdr_gain_.isValid() || !hdr_scene_snapshot_.isValid() || !ldr_color_.isValid()) return;
@@ -603,11 +625,14 @@ void VulkanRenderer::writeOutputDescriptors() {
         }
         device_.handle().updateDescriptorSets(writes, nullptr);
     }
+    hdr_output_written_ = true;
 }
 
 bool VulkanRenderer::hdrGainWanted() const {
+    // Con vistas del editor (imagenes de ImGui) la escena de la swapchain no
+    // se ve (la tapa la UI, que va al papel): sin el pase ni la copia.
     return hdrOutputReady() && presenting_ && !mirror_only_ && xr_eye_target_ < 0 && render_texture_target_ < 0 &&
-           *hdr_gain_pass_.pipeline() && hdr_gain_.isValid();
+           !view_images_used_ && *hdr_gain_pass_.pipeline() && hdr_gain_.isValid();
 }
 
 void VulkanRenderer::recordHdrGain(const vk::raii::CommandBuffer& cmd, const vk::raii::DescriptorSet& composite_set) {
@@ -800,10 +825,30 @@ VulkanRenderer::ColorLutTexture* VulkanRenderer::uploadColorLut(const CubeLut& l
     texture->size = lut.size;
     texture->domain_min = lut.domain_min;
     texture->domain_max = lut.domain_max;
-    texture->file_time = path.empty() ? std::filesystem::file_time_type{} : fileTime(path);
     texture->last_use = ++color_lut_uses_;
     color_luts_.push_back(std::move(texture));
     return color_luts_.back().get();
+}
+
+VulkanRenderer::ColorLutTexture* VulkanRenderer::loadColorLut(const std::string& path) {
+    // La fecha antes de leer: si el archivo cambia mientras se lee, la
+    // siguiente mirada lo vuelve a cargar.
+    const std::filesystem::file_time_type time = fileTime(path);
+    CubeLut lut;
+    std::string error;
+    if (!loadCubeLut(pathFromUtf8(path), lut, error)) {
+        std::cerr << "[Vulkan] " << error << "\n";
+        color_lut_failed_ = path;
+        color_lut_failed_time_ = time;
+        return nullptr;
+    }
+    ColorLutTexture* texture = uploadColorLut(lut, path);
+    if (texture == nullptr) return nullptr;
+    texture->file_time = time;
+    if (color_lut_failed_ == path) color_lut_failed_.clear();
+    std::cout << "[Vulkan] LUT de color: " << path << " (" << lut.size << "^3"
+              << (lut.title.empty() ? std::string() : ", " + lut.title) << ")\n";
+    return texture;
 }
 
 VulkanRenderer::ColorLutTexture* VulkanRenderer::colorLutIdentity() {
@@ -842,20 +887,24 @@ void VulkanRenderer::updateColorLut() {
         releaseColorLuts();
         return;
     }
-    if (color_lut_active_ != nullptr && color_lut_active_->path == wanted && !color_lut_active_->stale) {
-        // (RM2) El .cube cambio en disco (editado en Resolve, reexportado): recargar.
+    if (color_lut_active_ != nullptr && color_lut_active_->path == wanted) {
+        color_lut_active_->last_use = ++color_lut_uses_;
+        // (RM2) El .cube cambio en disco (editado en Resolve, reexportado): se
+        // recarga. Si el nuevo no se puede leer (a medio guardar, roto) se
+        // queda la de antes hasta que el archivo vuelva a cambiar.
         if (check_disk) {
             const auto t = fileTime(wanted);
-            if (t != std::filesystem::file_time_type{} && t != color_lut_active_->file_time) {
-                color_lut_active_->stale = true;
+            const bool failed_before = wanted == color_lut_failed_ && t == color_lut_failed_time_;
+            if (t != std::filesystem::file_time_type{} && t != color_lut_active_->file_time && !failed_before) {
                 std::cout << "[Vulkan] LUT de color: " << wanted << " cambio en disco, se recarga\n";
+                if (ColorLutTexture* fresh = loadColorLut(wanted)) {
+                    color_lut_active_->stale = true;  // se suelta cuando ningun hueco la use
+                    color_lut_active_ = fresh;
+                }
             }
         }
-        if (!color_lut_active_->stale) {
-            color_lut_active_->last_use = ++color_lut_uses_;
-            releaseColorLuts();
-            return;
-        }
+        releaseColorLuts();
+        return;
     }
     // Ya subida (otra vez el mismo volumen): sin leer el disco.
     for (const auto& t : color_luts_) {
@@ -867,23 +916,9 @@ void VulkanRenderer::updateColorLut() {
         }
     }
     color_lut_active_ = nullptr;
-    if (wanted == color_lut_failed_) {
-        // No se reintenta cada frame; si el archivo cambia (se arreglo), si.
-        if (!check_disk || fileTime(wanted) == color_lut_failed_time_) return;
-    }
-    CubeLut lut;
-    std::string error;
-    if (!loadCubeLut(pathFromUtf8(wanted), lut, error)) {
-        std::cerr << "[Vulkan] " << error << "\n";
-        color_lut_failed_ = wanted;
-        color_lut_failed_time_ = fileTime(wanted);
-        return;
-    }
-    color_lut_active_ = uploadColorLut(lut, wanted);
-    if (color_lut_active_ != nullptr) {
-        color_lut_failed_.clear();
-        std::cout << "[Vulkan] LUT de color: " << wanted << " (" << lut.size << "^3"
-                  << (lut.title.empty() ? std::string() : ", " + lut.title) << ")\n";
+    // No se reintenta cada frame; si el archivo cambia (se arreglo), si.
+    if (wanted != color_lut_failed_ || (check_disk && fileTime(wanted) != color_lut_failed_time_)) {
+        color_lut_active_ = loadColorLut(wanted);
     }
     releaseColorLuts();
 }

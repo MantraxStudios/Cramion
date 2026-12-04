@@ -145,12 +145,43 @@ float hdrShoulderWeight(float sdr_max) {
     return t * t * (3.0f - 2.0f * t);
 }
 
-float hdrChannelGain(float sdr, float extended, float sdr_max, float peak) {
-    peak = std::max(peak, 1.0f);
-    if (!(sdr > 1e-4f) || !std::isfinite(extended)) return 1.0f;
-    const float w = hdrShoulderWeight(sdr_max);
-    const float hdr = sdr + (std::max(sdr, extended) - sdr) * w;
-    return std::clamp(hdr / sdr, 1.0f, peak);
+std::array<float, 3> hdrGain(const std::array<float, 3>& sdr, const std::array<float, 3>& extended, float peak,
+                             float saturation, float vibrance, float colorblind) {
+    // Paso a paso como composite.frag (CRAMION_HDR_GAIN).
+    using Rgb = std::array<float, 3>;
+    peak = std::isfinite(peak) ? std::max(peak, 1.0f) : 1.0f;
+    const auto luminance = [](const Rgb& c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+    const auto max3 = [](const Rgb& c) { return std::max(c[0], std::max(c[1], c[2])); };
+    const auto min3 = [](const Rgb& c) { return std::min(c[0], std::min(c[1], c[2])); };
+    // mix(vec3(luminance(c)), c, t), con su tope por abajo y por arriba.
+    const auto around_luma = [&](const Rgb& c, float t, float top) {
+        const float l = luminance(c);
+        Rgb r{};
+        for (int i = 0; i < 3; ++i) r[i] = std::clamp(l + (c[i] - l) * t, 0.0f, top);
+        return r;
+    };
+    const float w = hdrShoulderWeight(max3(sdr));
+    Rgb hdr{};
+    for (int i = 0; i < 3; ++i) {
+        const float ext = std::isfinite(extended[i]) ? extended[i] : sdr[i];
+        hdr[i] = sdr[i] + (std::max(sdr[i], ext) - sdr[i]) * w;
+    }
+    constexpr float kNoTop = 1e30f;
+    Rgb s = around_luma(sdr, saturation, kNoTop);
+    Rgb h = around_luma(hdr, saturation, kNoTop);
+    const float vib = 1.0f + vibrance * (1.0f - (max3(s) - min3(s)));
+    s = around_luma(s, vib, 1.0f);
+    h = around_luma(h, vib, peak);
+    Rgb gain{1.0f, 1.0f, 1.0f};
+    for (int i = 0; i < 3; ++i) {
+        if (s[i] > 1e-4f) gain[i] = std::clamp(h[i] / s[i], 0.0f, peak);
+    }
+    if (colorblind > 0.0f) {
+        const float lum_gain = std::clamp(luminance(h) / std::max(luminance(s), 1e-4f), 1.0f, peak);
+        const float k = std::clamp(colorblind, 0.0f, 1.0f);
+        for (float& g : gain) g += (lum_gain - g) * k;
+    }
+    return gain;
 }
 
 float hdrUiCover(float max_abs_diff) {
@@ -181,6 +212,12 @@ std::uint32_t reflexMinimumIntervalUs(float fps_cap) {
 std::uint32_t antiLagMaxFps(float fps_cap) {
     if (!std::isfinite(fps_cap) || fps_cap <= 0.0f || fps_cap > 1000.0f) return 0;
     return static_cast<std::uint32_t>(std::max(std::lround(fps_cap), 1L));
+}
+
+bool latencyBackendCapsFps(LatencyBackend backend, float fps_cap) {
+    if (backend == LatencyBackend::Reflex) return reflexMinimumIntervalUs(fps_cap) > 0;
+    if (backend == LatencyBackend::AntiLag) return antiLagMaxFps(fps_cap) > 0;
+    return false;
 }
 
 bool reflexBreakdown(const ReflexFrameTimes& t, LatencyBreakdown& out) {

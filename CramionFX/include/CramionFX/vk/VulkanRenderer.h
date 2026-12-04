@@ -343,8 +343,14 @@ public:
     void beginLatencyFrame();
     // NVIDIA Reflex: el indicador de latencia (la marca TRIGGER_FLASH, la que
     // mide el "Reflex Latency Analyzer" del monitor) en el frame de ahora.
-    // Llamar al leer el clic izquierdo. Sin Reflex no hace nada.
+    // Llamar al leer el clic izquierdo. Sin Reflex, o con el ajuste
+    // GraphicsSettings::latency_flash apagado (por defecto), no hace nada.
     void latencyTriggerFlash();
+    // El tope de FPS (setFrameRateCap) ya lo aplica el driver en la espera de
+    // baja latencia, antes de leer la entrada (Reflex: minimumIntervalUs;
+    // Anti-Lag 2: maxFPS): el bucle del juego no debe esperar otra vez al
+    // final del frame. Sin baja latencia, false (como siempre).
+    bool frameRateCapByDriver() const;
     struct OutputStatus {
         LowLatencyMode low_latency = LowLatencyMode::Off;  // el que se usa
         LatencyBackend backend = LatencyBackend::None;
@@ -3125,6 +3131,9 @@ private:
     VulkanImage hdr_scene_snapshot_{};
     bool hdr_gain_frame_ = false;      // este frame escribio el mapa
     bool hdr_snapshot_frame_ = false;  // este frame copio la escena
+    // Los sets de hdr_output_sets_ tienen todos sus bindings escritos (si no,
+    // la salida HDR no se graba: nada de descriptores sin escribir).
+    bool hdr_output_written_ = false;
     bool hdrGainWanted() const;        // vista principal con salida HDR
     void ensureHdrSceneTargets();      // con el tamano de ldr_color_ (bajo waitIdle)
     void recordHdrGain(const vk::raii::CommandBuffer& cmd, const vk::raii::DescriptorSet& composite_set);
@@ -3161,6 +3170,7 @@ private:
     std::chrono::steady_clock::time_point color_lut_checked_{};
     std::uint64_t color_lut_uses_ = 0;
     ColorLutTexture* uploadColorLut(const CubeLut& lut, const std::string& path);
+    ColorLutTexture* loadColorLut(const std::string& path);  // leer el .cube y subirlo (nulo si falla)
     ColorLutTexture* colorLutIdentity();
     void updateColorLut();          // al empezar el frame: otra ruta (o el archivo cambio) -> cargar
     void writeColorLutDescriptors();  // todos los huecos (bajo waitIdle)
