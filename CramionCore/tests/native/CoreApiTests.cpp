@@ -13,6 +13,7 @@
 #include "CramionCore/physics/Joints.h"
 #include "CramionCore/physics/PhysicsComponents.h"
 #include "CramionCore/physics/PhysicsSystem.h"
+#include "CramionCore/platform/CrashUpload.h"
 #include "CramionCore/profiling/Profiler.h"
 
 #include <cramion/CppProtocol.h>
@@ -896,6 +897,31 @@ void testBinaryBridge() {
           "un mensaje roto: error, sin leer de mas");
 }
 
+// Informes de cierre (CrashUpload.h): el permiso del jugador desde los
+// scripts (las opciones del juego). Sin reproductor (el editor, estas
+// pruebas) no hay donde guardarlo: preguntar y false.
+void testCrashConsent() {
+    std::printf("Game: permiso de los informes de cierre\n");
+    ApiFixture t;
+    crash::setPlayerConsentStore({}, {}, false);
+    check(!t.call("Game.crashReportsEnabled").truthy() && t.call("Game.crashReportConsent").asNumber() == 0.0 &&
+              !t.call("Game.setCrashReportConsent", {Value(1)}).truthy(),
+          "sin reproductor: sin envio, preguntar y no se guarda");
+    const std::filesystem::path folder = kRoot / "Crashes";
+    std::filesystem::create_directories(folder);
+    crash::setPlayerConsentStore(folder, "Juego", true);
+    check(t.call("Game.crashReportsEnabled").truthy(), "con direccion: se puede enviar");
+    check(t.call("Game.setCrashReportConsent", {Value(1)}).truthy() && t.call("Game.crashReportConsent").asNumber() == 1.0 &&
+              crash::readConsent(folder, "Juego") == crash::Consent::Always,
+          "siempre (1): se guarda");
+    check(t.call("Game.setCrashReportConsent", {Value(7)}).truthy() && t.call("Game.crashReportConsent").asNumber() == 2.0,
+          "fuera de rango: se recorta (2, nunca)");
+    check(t.call("Game.setCrashReportConsent", {Value(0)}).truthy() && t.call("Game.crashReportConsent").asNumber() == 0.0 &&
+              crash::readConsent(folder, "Juego") == crash::Consent::Ask,
+          "preguntar (0): se borra lo guardado");
+    crash::setPlayerConsentStore({}, {}, false);
+}
+
 }  // namespace
 
 int main() {
@@ -910,6 +936,7 @@ int main() {
     testPrefabTemplate();
     testPool();
     testBinaryBridge();
+    testCrashConsent();
     std::error_code ec;
     std::filesystem::remove_all(kRoot, ec);
     return finish();
