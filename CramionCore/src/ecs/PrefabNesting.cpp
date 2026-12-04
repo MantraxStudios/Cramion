@@ -784,7 +784,7 @@ bool editPrefabResolved(const std::filesystem::path& file, const std::function<b
 }
 
 // Las diferencias de `file` para una entidad (id resuelto) y una clave
-// ("Comp|campo" o "#clave"): se quitan (revision + 1).
+// ("Comp|campo", "#clave", "+Comp" o "-Comp"): se quitan (revision + 1).
 bool removeOwnPatches(const std::filesystem::path& file, const std::string& source, const std::string& what,
                       std::string* error) {
     json raw = parseObject(readText(file));
@@ -817,12 +817,21 @@ bool removeOwnPatches(const std::filesystem::path& file, const std::string& sour
     } else {
         return false;
     }
+    // Un componente anadido o quitado: fuera todas las diferencias de ese
+    // componente en la entidad, tambien la contraria (una variante que lo
+    // quitaba lo seguiria quitando despues de que la base lo gane; uno que solo
+    // anadia la variante seguiria ahi despues de quitarlo de la base).
+    const bool structural = op == "addComponent" || op == "removeComponent";
     const auto drop = [&](json& patches) {
         if (!patches.is_array()) return false;
         const std::size_t before = patches.size();
         json kept = json::array();
         for (json& p : patches) {
-            bool match = p.is_object() && p.value("target", std::string{}) == target && p.value("op", std::string{}) == op;
+            bool match = p.is_object() && p.value("target", std::string{}) == target;
+            if (match) {
+                const std::string patch_op = p.value("op", std::string{});
+                match = structural ? (patch_op == "addComponent" || patch_op == "removeComponent" || patch_op == "set") : patch_op == op;
+            }
             if (match && !component.empty()) match = p.value("component", std::string{}) == component;
             if (match && !field.empty()) match = p.value("field", std::string{}) == field;
             if (!match) kept.push_back(std::move(p));

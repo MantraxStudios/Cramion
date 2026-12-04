@@ -1347,7 +1347,9 @@ AnimatorLiveState animatorLiveState(const AnimatorController& controller, const 
                                    : def.states.size();
     if (rt.state >= 0 && static_cast<std::size_t>(rt.state) < states) {
         live.state = rt.state;
-        live.progress = std::clamp(rt.phase - std::floor(rt.phase), 0.0f, 1.0f);
+        // La fase ya va en 0..1 (en bucle da la vuelta; sin bucle se para en 1):
+        // sin floor, un estado sin bucle que acabo se ve lleno y no vacio.
+        live.progress = std::clamp(rt.phase, 0.0f, 1.0f);
     }
     if (rt.fade_state >= 0 && static_cast<std::size_t>(rt.fade_state) < states && rt.fade_duration > 0.0f &&
         rt.fade_time < rt.fade_duration) {

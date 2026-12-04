@@ -1084,6 +1084,12 @@ std::vector<PrefabStructureOverride> prefabStructureOverrides(const std::vector<
     std::vector<PrefabStructureOverride> out;
     if (source.empty()) return out;
     for (const std::string& key : keys) {
+        // Se llama cada frame con todas las claves: solo se parsean las que
+        // pueden ser filas ("<source>|-Comp" o "<id>|-"), no los campos.
+        const bool own_removed = key.size() > source.size() + 2 && key.compare(0, source.size(), source) == 0 &&
+                                 key[source.size()] == '|' && key[source.size() + 1] == '-';
+        const bool removed_entity = key.size() > 2 && key.compare(key.size() - 2, 2, "|-") == 0;
+        if (!own_removed && !removed_entity) continue;
         const std::optional<PrefabOverrideKey> k = parsePrefabOverrideKey(key);
         if (!k) continue;
         if (k->kind == PrefabOverrideKey::Kind::RemovedComponent && k->source == source) {

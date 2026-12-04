@@ -67,7 +67,8 @@ std::string prefabLinkPath(const std::filesystem::path& target, const std::files
 bool editPrefabResolved(const std::filesystem::path& file, const std::function<bool(nlohmann::json& records)>& edit,
                         std::string* error, std::string* resolved_out);
 // Quita de `file` sus diferencias para la entidad `source` (id resuelto) en
-// `what` ("Componente|campo" o "#clave"). Sin diferencias, no toca nada.
+// `what` ("Componente|campo" o "#clave"; con "+Comp" / "-Comp", todas las de
+// ese componente, tambien la contraria). Sin diferencias, no toca nada.
 bool removeOwnPatches(const std::filesystem::path& file, const std::string& source, const std::string& what,
                       std::string* error);
 // El registro de `source` como lo da su base o su anidado (sin las

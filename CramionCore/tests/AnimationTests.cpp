@@ -2001,6 +2001,13 @@ void testLiveStateAndJump() {
     const ecs::AnimatorLiveState base = ecs::animatorLiveState(c, runtime, 0);
     check(base.state == 0 && base.progress < 0.0f && base.weight == 1.0f, "la base: su estado (la fase la saca la ventana de su clip)");
     check(ecs::animatorLiveState(c, runtime, 7).state == -1, "capa que no existe: nada");
+    // Revision: un estado sin bucle que ya acabo (fase 1) se ve con la barra llena, no vacia.
+    c.layers[0].states[1].loop = false;
+    for (int i = 0; i < 20; ++i) ecs::stepAnimatorLayer(c, 1, runtime, 0.5f, 1.0f, lookup, out, begin, nullptr, scratch);
+    live = ecs::animatorLiveState(c, runtime, 1);
+    check(live.state == 1 && runtime.layers[0].phase == 1.0f && live.progress == 1.0f,
+          "un estado sin bucle que acabo: avance 1 (antes 0 por el floor)");
+    c.layers[0].states[1].loop = true;
 
     check(ecs::jumpAnimatorState(c, runtime, 1, 0) && runtime.layers[0].state == 0 && runtime.layers[0].phase == 0.0f &&
               runtime.layers[0].fade_state == -1 && runtime.state == 0,

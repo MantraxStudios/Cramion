@@ -593,6 +593,80 @@ void testStructuralOverrides(const std::filesystem::path& root) {
           "aplicar a la variante una entidad borrada: diferencia removeEntity, la base la conserva");
 }
 
+// Revision: aplicar a la base un componente que la variante quita (o anade)
+// no debe dejar en la variante la diferencia contraria (la instancia seguiria
+// marcada y la variante no heredaria lo aplicado).
+void testStructuralToBaseClearsVariant(const std::filesystem::path& root) {
+    std::printf("Aplicar a la base cambios de estructura que la variante ya tenia\n");
+    std::string error;
+    const std::filesystem::path pf = root / "Prefabs" / "EstructuraBase";
+    std::filesystem::create_directories(pf);
+    const std::filesystem::path base_file = pf / "Faro.crprefab";
+    const std::filesystem::path variant_file = pf / "FaroViejo.crprefab";
+    {
+        ecs::World w;
+        ecs::Entity faro = w.create("Faro");
+        w.create("Lampara", faro).add<physics::SphereCollider>().radius = 1.0f;
+        w.create("Puerta", faro);
+        check(ecs::createPrefab(w, faro, base_file, &error), "crear Faro (Lampara con SphereCollider, Puerta sin nada)");
+    }
+    check(ecs::createPrefabVariant(base_file, variant_file, &error), "crear la variante FaroViejo");
+    locate({base_file, variant_file});
+
+    // La variante quita el SphereCollider de la Lampara y anade un BoxCollider a la Puerta.
+    ecs::World scene;
+    {
+        ecs::Entity v = ecs::instantiatePrefab(scene, ecs::readPrefabFile(variant_file));
+        ecs::Entity lamp = named(scene, v, "Lampara").front();
+        ecs::Entity door = named(scene, v, "Puerta").front();
+        const std::string lamp_id = lamp.get<ecs::PrefabLink>().source;
+        const std::string door_id = door.get<ecs::PrefabLink>().source;
+        lamp.remove<physics::SphereCollider>();
+        door.add<physics::BoxCollider>();
+        ecs::recordOverrides(scene, v, ecs::readPrefabFile(variant_file));
+        check(!ecs::applyOverride(scene, v, lamp_id + "|-SphereCollider", variant_file, false, &error).empty() &&
+                  !ecs::applyOverride(scene, v, door_id + "|+BoxCollider", variant_file, false, &error).empty(),
+              "la variante guarda las dos diferencias");
+        const std::string raw = ecs::readPrefabFileRaw(variant_file);
+        check(raw.find("removeComponent") != std::string::npos && raw.find("addComponent") != std::string::npos,
+              "como removeComponent y addComponent");
+        scene.destroy(v);
+    }
+
+    // Una instancia de la variante devuelve el SphereCollider (radio 5) y quita el BoxCollider.
+    ecs::Entity inst = ecs::instantiatePrefab(scene, ecs::readPrefabFile(variant_file));
+    ecs::Entity lamp = named(scene, inst, "Lampara").front();
+    ecs::Entity door = named(scene, inst, "Puerta").front();
+    const std::string lamp_id = lamp.get<ecs::PrefabLink>().source;
+    const std::string door_id = door.get<ecs::PrefabLink>().source;
+    check(!lamp.has<physics::SphereCollider>() && door.has<physics::BoxCollider>(), "la instancia nace como la variante");
+    lamp.add<physics::SphereCollider>().radius = 5.0f;
+    door.remove<physics::BoxCollider>();
+    ecs::recordOverrides(scene, inst, ecs::readPrefabFile(variant_file));
+    check(hasKey(inst.get<ecs::PrefabInstance>().overrides, lamp_id + "|+SphereCollider") &&
+              hasKey(inst.get<ecs::PrefabInstance>().overrides, door_id + "|-BoxCollider"),
+          "la instancia apunta el componente devuelto y el quitado");
+
+    const std::string t1 = ecs::applyOverride(scene, inst, lamp_id + "|+SphereCollider", variant_file, /*to_base=*/true, &error);
+    const std::string t2 = ecs::applyOverride(scene, inst, door_id + "|-BoxCollider", variant_file, /*to_base=*/true, &error);
+    const std::string raw = ecs::readPrefabFileRaw(variant_file);
+    check(!t1.empty() && !t2.empty() && raw.find("removeComponent") == std::string::npos && raw.find("addComponent") == std::string::npos,
+          "aplicar a la base quita de la variante la diferencia contraria (removeComponent / addComponent)");
+    ecs::World check1;
+    ecs::Entity base_now = ecs::instantiatePrefab(check1, ecs::readPrefabFile(base_file));
+    ecs::Entity variant_now = ecs::instantiatePrefab(check1, ecs::readPrefabFile(variant_file));
+    const ecs::Entity base_lamp = named(check1, base_now, "Lampara").front();
+    const ecs::Entity variant_lamp = named(check1, variant_now, "Lampara").front();
+    check(base_lamp.has<physics::SphereCollider>() && base_lamp.get<physics::SphereCollider>().radius == 5.0f &&
+              variant_lamp.has<physics::SphereCollider>() && variant_lamp.get<physics::SphereCollider>().radius == 5.0f,
+          "la base gana el componente con los valores de la instancia y la variante lo hereda");
+    check(!named(check1, base_now, "Puerta").front().has<physics::BoxCollider>() &&
+              !named(check1, variant_now, "Puerta").front().has<physics::BoxCollider>(),
+          "el componente que solo anadia la variante desaparece de las dos");
+    ecs::recordOverrides(scene, inst, ecs::readPrefabFile(variant_file));
+    check(inst.get<ecs::PrefabInstance>().overrides.empty(), "y la instancia queda sin cambios propios");
+}
+
 void testStageLive(const std::filesystem::path& root) {
     std::printf("Pestana del prefab: marcas en vivo y estructura\n");
     std::string error;
@@ -1079,6 +1153,7 @@ int main() {
     testFlatUnchanged(root);
     testReview(root);
     testStructuralOverrides(root);
+    testStructuralToBaseClearsVariant(root);
     testStageLive(root);
     testRebaseAndNest(root);
     testDependencyStamps(root);
