@@ -1253,7 +1253,9 @@ void testJoints2() {
     from_rest.get<HingeJoint>().motor_speed = 90.0f;
     from_rest.get<HingeJoint>().free_spin = true;
     from_rest.get<HingeJoint>().solver_iterations = 20;
-    // Pendulos con 6DOF: solo giran en Z, limitado a +-10 grados; rigido y blando (1 Hz).
+    // Pendulos con 6DOF: solo giran en Z, limitado a +-10 grados; rigido y blandos
+    // (3 Hz y 1 Hz). Los Hz son los de Jolt: con la inercia del cuerpo en su
+    // centro, asi que un pendulo de 1 m a 1 Hz cede mucho.
     const auto pendulum = [&](const char* name, float x, float spring) {
         ecs::Entity e = makeBox(world, name, Vec3{x + 1.0f, 10.0f, 0.0f});
         ConfigurableJoint& c = e.add<ConfigurableJoint>();
@@ -1266,7 +1268,8 @@ void testJoints2() {
         return e;
     };
     ecs::Entity hard = pendulum("Rigido", 30.0f, 0.0f);
-    ecs::Entity soft = pendulum("Blando", 40.0f, 1.0f);
+    ecs::Entity soft = pendulum("Blando", 40.0f, 3.0f);
+    ecs::Entity softer = pendulum("MuyBlando", 90.0f, 1.0f);
     // Empuje a posicion (0, 0, 1) con todos los ejes lineales libres: comun y por eje (Y sin empuje: cae).
     const auto driven = [&](const char* name, float x, bool per_axis) {
         ecs::Entity e = makeBox(world, name, Vec3{x, 10.0f, 0.0f});
@@ -1292,22 +1295,28 @@ void testJoints2() {
 
     PhysicsSystem physics;
     physics.start(world);
-    run(physics, world, 1.0f);
+    // Cuanto cae cada pendulo (grados bajo la horizontal), desde el primer paso.
+    float max_hard = 0.0f;
+    float max_soft = 0.0f;
+    float max_softer = 0.0f;
+    const auto swing = [](ecs::Entity e) {
+        return std::asin(std::clamp(10.0f - e.worldPosition().y, -1.0f, 1.0f)) * 57.29578f;
+    };
+    const auto step = [&](int frames) {
+        for (int i = 0; i < frames; ++i) {
+            physics.update(world, 1.0f / 60.0f);
+            max_hard = std::max(max_hard, swing(hard));
+            max_soft = std::max(max_soft, swing(soft));
+            max_softer = std::max(max_softer, swing(softer));
+        }
+    };
+    step(60);
     const float spin_up = core::length(physics.angularVelocity(braked));
     // Baja el motor a 90 grados/s: sin giro libre frena; con giro libre sigue a lo que iba.
     braked.get<HingeJoint>().motor_speed = 90.0f;
     free_spin.get<HingeJoint>().motor_speed = 90.0f;
     free_spin.get<HingeJoint>().free_spin = true;
-    float max_hard = 0.0f;
-    float max_soft = 0.0f;
-    const auto swing = [](ecs::Entity e) {
-        return std::asin(std::clamp(10.0f - e.worldPosition().y, -1.0f, 1.0f)) * 57.29578f;
-    };
-    for (int i = 0; i < 120; ++i) {
-        physics.update(world, 1.0f / 60.0f);
-        max_hard = std::max(max_hard, swing(hard));
-        max_soft = std::max(max_soft, swing(soft));
-    }
+    step(120);
     const float braked_speed = core::length(physics.angularVelocity(braked)) * 57.29578f;
     const float free_speed = core::length(physics.angularVelocity(free_spin)) * 57.29578f;
     const Vec3 rest_w = physics.angularVelocity(from_rest);
@@ -1320,14 +1329,16 @@ void testJoints2() {
               rest_w.y * physics.angularVelocity(braked).y > 0.0f,
           "con giro libre empuja desde parado hacia su sentido (y con iteraciones propias)");
 
-    run(physics, world, 2.0f);
+    step(120);
     const float hard_now = swing(hard);
     const float soft_now = swing(soft);
-    std::printf("  limites de giro: rigido max %.1f (ahora %.1f), blando max %.1f (ahora %.1f) grados\n", max_hard, hard_now,
-                max_soft, soft_now);
+    const float softer_now = swing(softer);
+    std::printf("  limites de giro: rigido max %.1f (ahora %.1f), blando 3 Hz max %.1f (ahora %.1f), 1 Hz max %.1f (ahora %.1f)\n",
+                max_hard, hard_now, max_soft, soft_now, max_softer, softer_now);
     check(max_hard < 12.0f && hard_now < 12.0f, "limite de giro rigido: para a 10 grados");
     check(max_soft > max_hard + 2.0f && soft_now > 11.0f && soft_now < 45.0f && max_soft < 70.0f,
-          "limite de giro blando: se pasa y el muelle lo sujeta (sin caer del todo)");
+          "limite de giro blando (3 Hz): se pasa y el muelle lo sujeta (sin caer del todo)");
+    check(softer_now > soft_now + 5.0f && softer_now < 80.0f, "un limite mas blando (1 Hz) cede mas, pero tambien lo sujeta");
 
     const Vec3 pc = common.worldPosition();
     const Vec3 pp = per_axis.worldPosition();

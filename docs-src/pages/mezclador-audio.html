@@ -31,7 +31,8 @@
 <ul>
   <li><strong>Tiras</strong>: una por bus con su <strong>vúmetro</strong> (relleno = RMS, línea blanca = pico, línea naranja =
     pico retenido; la marca roja es 0 dBFS), el <strong>fader</strong> en dB (doble clic = 0 dB), <strong>M</strong> (silencio,
-    se guarda) y <strong>S</strong> (solo: solo se oye lo que va por los buses en solo y sus hijos; no se guarda).
+    se guarda) y <strong>S</strong> (solo: solo se oye lo que va por los buses en solo y sus hijos; lo que les llega por un
+    envío desde un bus que no está en solo, no; no se guarda).
     Los vúmetros se mueven en Play.</li>
   <li><strong>Añadir bus</strong>: cuelga del bus elegido. En <em>Bus elegido</em> se cambia su padre, sus efectos y sus envíos,
     y se borra (los de serie no se pueden borrar; sus hijos pasan a su padre).</li>
@@ -56,8 +57,9 @@
 
 <h3 id="envios">Envíos</h3>
 <p>Un envío manda una copia de lo que pasa por un bus a otro bus (hasta 4 por bus), con su nivel. <em>Antes del fader</em>: no
-  le afecta el volumen del bus (por ejemplo, una reverberación compartida que sigue sonando aunque bajes el bus). No se permiten
-  ciclos: un bus no puede acabar enviándose a sí mismo por padres o envíos.</p>
+  le afecta el volumen del bus (por ejemplo, una reverberación compartida que sigue sonando aunque bajes el bus a 0 o lo
+  silencies: sus sonidos no se paran mientras lleguen por algún lado). No se permiten ciclos: un bus no puede acabar
+  enviándose a sí mismo por padres o envíos.</p>
 <pre><code class="language-cpp">// Un bus "Eco" con una reverberación grande y las voces mandándole un poco.
 Audio::addBus("Eco");
 Audio::setBusEffect("Eco", "reverb", true, Value{{"room", 0.9}, {"wet", 1.0}, {"dry", 0.0}});

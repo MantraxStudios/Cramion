@@ -42,7 +42,9 @@
   <li><strong>Límite lineal blando</strong> y <strong>límite de giro blando</strong> (Hz, 0 = rígido): al pasarse del límite un
     muelle lo devuelve, como los <em>Soft Joint Limits</em> de Unity. Jolt no tiene límites de giro blandos: el eje va libre y,
     si se pasa, el motor de ese eje lo devuelve al límite con ese muelle (así que un empuje a giro en un eje limitado blando
-    deja de empujar mientras se está pasando).</li>
+    deja de empujar mientras se está pasando). Los Hz son los de Jolt: cuentan con la inercia del cuerpo en su centro, no en
+    el anclaje, así que un brazo largo cede más de lo que parece (un cubo de 1 m colgado a 1 m del anclaje se pasa del límite
+    unos 50 grados a 1 Hz y unos 9 a 3 Hz).</li>
   <li><strong>Empuje a posición / a giro</strong> (drives): lleva los ejes no bloqueados a la pose objetivo con una frecuencia
     (Hz), amortiguación y fuerza o par máximo comunes; con <strong>Por eje</strong>, cada eje con los suyos (frecuencia 0 = ese
     eje sin empuje), como <code>xDrive</code>, <code>yDrive</code>, <code>angularXDrive</code>... de Unity.</li>
