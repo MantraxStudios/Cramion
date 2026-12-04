@@ -4,8 +4,9 @@
 // margen en dos casos, y nunca en silencio (se imprime el factor):
 //
 //   - Con sanitizers (build de CRAMION_SANITIZE: ASan + UBSan): el codigo va
-//     varias veces mas lento por construccion, asi que el limite se multiplica
-//     por kSanitizerTimeScale. Lo que se mide ahi es que no haya errores de
+//     varias veces mas lento por construccion (hasta ~14 veces en los frames de
+//     World Partition con 20000 objetos), asi que el limite se multiplica por
+//     kSanitizerTimeScale. Lo que se mide ahi es que no haya errores de
 //     memoria, no el rendimiento (eso lo mira el build de Release).
 //   - Con la variable de entorno CRAMION_TESTS_TIME_SCALE (> 1): para pasar
 //     las pruebas en una maquina cargada (otras compilaciones en marcha) o muy
@@ -26,7 +27,7 @@
 namespace cramion::testing {
 
 #if defined(CRAMION_SANITIZE)
-inline constexpr double kSanitizerTimeScale = 8.0;
+inline constexpr double kSanitizerTimeScale = 16.0;
 #else
 inline constexpr double kSanitizerTimeScale = 1.0;
 #endif

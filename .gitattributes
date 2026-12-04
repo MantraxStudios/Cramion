@@ -3,3 +3,7 @@
 
 # Scripts de bash de la CI: con LF tambien en Windows (no todos los bash aceptan CRLF).
 .github/scripts/*.sh text eol=lf
+
+# Supresiones de los sanitizers: con LF tambien en Windows. El lector de LLVM no
+# acepta una linea en blanco con CRLF ("failed to parse suppressions" y se para).
+cmake/*.supp text eol=lf

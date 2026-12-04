@@ -272,7 +272,9 @@ int main() {
         // Todo cargado (lo caro: antes cada frame miraba cada objeto y su hijo).
         player.get<worldpart::StreamingSource>().range_scale = 100.0f;
         // Leer y parsear va en otros hilos (wp.AsyncCells): con pausas cortas.
-        for (int i = 0; i < 4000 && wp.stats().loaded_cells < wp.stats().cells; ++i) {
+        // (Con sanitizers leer y parsear va varias veces mas lento: mas vueltas.)
+        const int tries = static_cast<int>(4000.0 * testing::timeScale());
+        for (int i = 0; i < tries && wp.stats().loaded_cells < wp.stats().cells; ++i) {
             wp.update(world, Vec3{});
             if (wp.stats().loading_cells > 0) std::this_thread::sleep_for(std::chrono::microseconds(500));
         }

@@ -35,7 +35,7 @@ ctest --preset gpu
 
 `cramion_tests_rapidos` compila solo las de la etiqueta `rapidos` (lo que usa el build con sanitizers).
 
-**Límites de tiempo.** Las comprobaciones de rendimiento (ms por frame, por chunk...) usan `CramionCore/tests/TestTiming.h`: las que se pueden repetir toman la mejor de varias tandas (una pausa del sistema no hace fallar la prueba; un código lento de verdad sigue fallando con el mismo límite) y el límite se multiplica por 8 en los builds con sanitizers y por `CRAMION_TESTS_TIME_SCALE` si se pone (por ejemplo `2` en un PC con otras compilaciones en marcha). Sin sanitizers ni la variable, los límites son los de siempre; cuando hay factor, la prueba lo escribe.
+**Límites de tiempo.** Las comprobaciones de rendimiento (ms por frame, por chunk...) usan `CramionCore/tests/TestTiming.h`: las que se pueden repetir toman la mejor de varias tandas (una pausa del sistema no hace fallar la prueba; un código lento de verdad sigue fallando con el mismo límite) y el límite se multiplica por 16 en los builds con sanitizers (ASan llega a ir 14 veces más lento en los frames de World Partition con 20000 objetos) y por `CRAMION_TESTS_TIME_SCALE` si se pone (por ejemplo `2` en un PC con otras compilaciones en marcha). Sin sanitizers ni la variable, los límites son los de siempre; cuando hay factor, la prueba lo escribe.
 
 ## CI (GitHub Actions)
 
@@ -83,11 +83,11 @@ ctest --preset rapidos-asan
 ```
 
 - Solo con Clang. En Windows, ASan necesita el CRT de Release: `Release` o `RelWithDebInfo`, nunca `Debug`.
-- CTest pone en el `PATH` la carpeta de `clang_rt.asan_dynamic-x86_64.dll` y usa `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=0:windows_hook_rtl_allocators=0` y `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` con las supresiones de `cmake/ubsan.supp` (el primer error hace fallar la prueba).
+- CTest pone en el `PATH` la carpeta de `clang_rt.asan_dynamic-x86_64.dll` y usa `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=0:windows_hook_rtl_allocators=0` y `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` con las supresiones de `cmake/ubsan.supp` (el primer error hace fallar la prueba). `cmake/*.supp` va con LF también en Windows (`.gitattributes`): el lector de supresiones de LLVM no acepta una línea en blanco con CRLF y para cada prueba al empezar ("failed to parse suppressions").
 - Fuera de CTest, el `.exe` necesita esa DLL al lado o en el `PATH` (`C:\Program Files\LLVM\lib\clang\<versión>\lib\windows`).
 - Del grupo `undefined` se quita `function` (llamadas por puntero a funciones C de terceros con prototipos compatibles pero no idénticos). `cmake/ubsan.supp` solo tiene avisos de dependencias (ENet, Detour), nunca del código de Cramion.
 - **En Windows, sin la pila falsa de use-after-return** (`-fsanitize-address-use-after-return=never`). Con el modo por defecto (`runtime`), Clang reserva el marco de ASan de cada función con un `alloca` dinámico y entonces ajusta `rsp` alrededor de cada llamada, también dentro de los *funclets* de los `catch`, cuya información de unwind no lo describe. Una excepción que sale de un `catch` (`throw;`, lanzar otra o llamar a algo que lanza) desenrolla mal ese funclet y `__CxxFrameHandler3` lee basura: *access violation* en `VCRUNTIME140.dll` o `terminate` (código `0xC0000409`). Es lo que tiraba con ASan las pruebas de la consola (`guarded()` relanza) y de VisualScriptRuntime (relanza `Suspend`). Se reproduce en diez líneas: una función con un array local que se pasa a otra (para que ASan le ponga marco) y `try { try { throw X{}; } catch (X&) { throw; } } catch (X&) {}`; no depende de `ASAN_OPTIONS`, el mismo código sin instrumentar enlazado con el runtime de ASan funciona y con `never` (o `-mllvm -asan-stack=0`) desaparece. La prueba `excepciones` de `CramionCoreTests` lo vigila. No se pierde nada: en Windows la pila falsa ya estaba apagada por defecto (`detect_stack_use_after_return=0`).
-- Los límites de tiempo de las pruebas van multiplicados por 8 (`TestTiming.h`): aquí se buscan errores de memoria, no rendimiento.
+- Los límites de tiempo de dentro de las pruebas van multiplicados por 16 (`TestTiming.h`) y el tiempo máximo de cada prueba en CTest, por 8: aquí se buscan errores de memoria, no rendimiento.
 
 ## Fuzzing (libFuzzer)
 

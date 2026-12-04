@@ -32,6 +32,11 @@ function(cramion_test target)
     if(NOT T_TIMEOUT)
         set(T_TIMEOUT 120)
     endif()
+    # Con sanitizers todo va varias veces mas lento: el tiempo maximo de cada
+    # prueba se multiplica por 8 (los limites de dentro, TestTiming.h, por 16).
+    if(CRAMION_SANITIZE)
+        math(EXPR T_TIMEOUT "${T_TIMEOUT} * 8")
+    endif()
     if(NOT T_NAME)
         set(T_NAME ${target})
     endif()

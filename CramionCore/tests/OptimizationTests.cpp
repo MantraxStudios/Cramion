@@ -33,6 +33,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace cramion;
@@ -54,6 +55,35 @@ void busy(double ms) {
     }
 }
 
+// Los frames de estas pruebas se hacen con busy(): si el sistema para el hilo (PC
+// cargado con otras compilaciones, la CI), un frame dura el doble sin que el codigo
+// tenga nada que ver y sale un tiron o un p95 que no tocaba. Esos escenarios se
+// repiten hasta 3 veces y cuentan las comprobaciones del ultimo intento: en una
+// ejecucion normal el primero ya pasa (las comprobaciones son las de siempre) y un
+// fallo de verdad falla las 3 veces.
+struct Attempt {
+    std::vector<std::pair<bool, std::string>> results;
+    void check(bool condition, const char* what) { results.emplace_back(condition, what); }
+    bool ok() const {
+        for (const auto& r : results) {
+            if (!r.first) return false;
+        }
+        return true;
+    }
+};
+
+template <class F>
+void retried(int tries, F&& scenario) {
+    Attempt last;
+    for (int i = 1; i <= tries; ++i) {
+        last = Attempt{};
+        scenario(last);
+        if (last.ok() || i == tries) break;
+        std::printf("  (intento %d con fallos: se repite; con el PC cargado un frame puede tardar mas)\n", i);
+    }
+    for (const auto& [condition, what] : last.results) check(condition, what.c_str());
+}
+
 const prof::ZoneStats* find(const std::vector<prof::ZoneStats>& z, const std::string& path) {
     for (const auto& s : z) {
         if (s.path == path) return &s;
@@ -63,45 +93,47 @@ const prof::ZoneStats* find(const std::vector<prof::ZoneStats>& z, const std::st
 
 void profiler() {
     std::printf("Insights (perfilador)\n");
-    prof::reset();
-    prof::setEnabled(true);
-    cvar::Registry::instance().set("prof.HitchMs", "0");  // sin capturas en esta parte
-    for (int f = 0; f < 50; ++f) {
-        prof::beginFrame();
-        {
-            CR_PROFILE_SCOPE("Fisica");
-            busy(0.4);
+    retried(3, [](Attempt& t) {
+        prof::reset();
+        prof::setEnabled(true);
+        cvar::Registry::instance().set("prof.HitchMs", "0");  // sin capturas en esta parte
+        for (int f = 0; f < 50; ++f) {
+            prof::beginFrame();
             {
-                CR_PROFILE_SCOPE("Jolt");
-                busy(0.6);
+                CR_PROFILE_SCOPE("Fisica");
+                busy(0.4);
+                {
+                    CR_PROFILE_SCOPE("Jolt");
+                    busy(0.6);
+                }
             }
+            for (int k = 0; k < 3; ++k) {
+                CR_PROFILE_SCOPE("Script");
+                busy(0.1);
+            }
+            CR_PROFILE_COUNTER("Cosas", f);
+            prof::endFrame();
         }
-        for (int k = 0; k < 3; ++k) {
-            CR_PROFILE_SCOPE("Script");
-            busy(0.1);
+        const std::vector<prof::ZoneStats> z = prof::stats(50);
+        const prof::ZoneStats* fis = find(z, "Fisica");
+        const prof::ZoneStats* jolt = find(z, "Fisica/Jolt");
+        const prof::ZoneStats* script = find(z, "Script");
+        t.check(fis && jolt && script, "arbol de zonas: Fisica, Fisica/Jolt y Script");
+        if (fis && jolt && script) {
+            std::printf("  (Fisica %.2f ms, propio %.2f; Jolt %.2f; Script %.2f ms en %.1f llamadas)\n", fis->avg_ms,
+                        fis->self_ms, jolt->avg_ms, script->avg_ms, script->calls);
+            t.check(fis->avg_ms > jolt->avg_ms && fis->avg_ms >= 0.95, "lo de dentro cuenta en el padre (inclusivo)");
+            t.check(fis->self_ms > 0.3 && fis->self_ms < fis->avg_ms - 0.4, "tiempo propio sin los hijos");
+            t.check(jolt->depth == 1 && fis->depth == 0, "profundidad de cada zona");
+            t.check(script->calls > 2.9 && script->calls < 3.1, "llamadas por frame");
+            t.check(fis->p95_ms >= fis->avg_ms * 0.9 && fis->max_ms >= fis->p95_ms, "p95 y maximo");
         }
-        CR_PROFILE_COUNTER("Cosas", f);
-        prof::endFrame();
-    }
-    const std::vector<prof::ZoneStats> z = prof::stats(50);
-    const prof::ZoneStats* fis = find(z, "Fisica");
-    const prof::ZoneStats* jolt = find(z, "Fisica/Jolt");
-    const prof::ZoneStats* script = find(z, "Script");
-    check(fis && jolt && script, "arbol de zonas: Fisica, Fisica/Jolt y Script");
-    if (fis && jolt && script) {
-        std::printf("  (Fisica %.2f ms, propio %.2f; Jolt %.2f; Script %.2f ms en %.1f llamadas)\n", fis->avg_ms,
-                    fis->self_ms, jolt->avg_ms, script->avg_ms, script->calls);
-        check(fis->avg_ms > jolt->avg_ms && fis->avg_ms >= 0.95, "lo de dentro cuenta en el padre (inclusivo)");
-        check(fis->self_ms > 0.3 && fis->self_ms < fis->avg_ms - 0.4, "tiempo propio sin los hijos");
-        check(jolt->depth == 1 && fis->depth == 0, "profundidad de cada zona");
-        check(script->calls > 2.9 && script->calls < 3.1, "llamadas por frame");
-        check(fis->p95_ms >= fis->avg_ms * 0.9 && fis->max_ms >= fis->p95_ms, "p95 y maximo");
-    }
-    const auto counters = prof::counters(50);
-    check(!counters.empty() && counters.front().name == "Cosas" && counters.front().last == 49.0,
-          "contadores por frame");
-    const prof::FrameSummary s = prof::summary(50);
-    check(s.p50_ms > 1.0 && s.p99_ms >= s.p95_ms && s.p95_ms >= s.p50_ms, "percentiles del frame");
+        const auto counters = prof::counters(50);
+        t.check(!counters.empty() && counters.front().name == "Cosas" && counters.front().last == 49.0,
+                "contadores por frame");
+        const prof::FrameSummary s = prof::summary(50);
+        t.check(s.p50_ms > 1.0 && s.p99_ms >= s.p95_ms && s.p95_ms >= s.p50_ms, "percentiles del frame");
+    });
 
     // Captura: JSON de Chrome Trace con los frames y las zonas
     const std::filesystem::path file = std::filesystem::temp_directory_path() / "cramion_prueba.crtrace";
@@ -157,111 +189,115 @@ void profiler() {
 // frame (se escribe en un hilo de disco).
 void profilerInGame() {
     std::printf("Insights en el juego (carga, tirones relativos, capturas sin parar el frame)\n");
-    prof::reset();
-    prof::setEnabled(true);
-    prof::setCaptureFolder(std::filesystem::temp_directory_path() / "cramion_tirones");
-    cvar::Registry::instance().set("prof.HitchMs", "8");
-    cvar::Registry::instance().set("prof.HitchCooldown", "0");
-    cvar::Registry::instance().set("prof.HitchRelative", "3");
+    retried(3, [](Attempt& t) {
+        prof::reset();
+        prof::setEnabled(true);
+        prof::setCaptureFolder(std::filesystem::temp_directory_path() / "cramion_tirones");
+        cvar::Registry::instance().set("prof.HitchMs", "8");
+        cvar::Registry::instance().set("prof.HitchCooldown", "0");
+        cvar::Registry::instance().set("prof.HitchRelative", "3");
 
-    const auto play = [](int frames) {
-        for (int f = 0; f < frames; ++f) {
+        const auto play = [](int frames) {
+            for (int f = 0; f < frames; ++f) {
+                prof::beginFrame();
+                {
+                    CR_PROFILE_SCOPE("Juego");
+                    busy(0.8);
+                    {
+                        CR_PROFILE_SCOPE("Fisica");
+                        busy(0.4);
+                    }
+                }
+                prof::endFrame();
+            }
+        };
+        play(40);
+        // Otra escena: frames de 12 ms marcados como carga (subir modelos: cientos
+        // de ms en un juego de verdad). Pasan de prof.HitchMs y de 3 veces lo
+        // normal, pero no son tirones del juego. El de "Escena lista"
+        // (setLoading(false) a mitad del frame) tambien es de carga.
+        prof::setLoading(true);
+        for (int f = 0; f < 20; ++f) {
             prof::beginFrame();
             {
-                CR_PROFILE_SCOPE("Juego");
-                busy(0.8);
-                {
-                    CR_PROFILE_SCOPE("Fisica");
-                    busy(0.4);
-                }
+                CR_PROFILE_SCOPE("Subir modelos");
+                busy(12.0);
             }
             prof::endFrame();
         }
-    };
-    play(40);
-    // Otra escena: frames de 12 ms marcados como carga (subir modelos: cientos
-    // de ms en un juego de verdad). Pasan de prof.HitchMs y de 3 veces lo
-    // normal, pero no son tirones del juego. El de "Escena lista"
-    // (setLoading(false) a mitad del frame) tambien es de carga.
-    prof::setLoading(true);
-    for (int f = 0; f < 20; ++f) {
+        prof::beginFrame();
+        busy(12.0);
+        prof::setLoading(false);
+        prof::endFrame();
+        prof::flushCaptures();
+        t.check(prof::lastHitchCapture().empty(), "los frames de carga no guardan capturas de tiron");
+        play(60);
+        const prof::FrameSummary s = prof::summary(300);
+        std::printf("  (sin la carga: p50 %.2f, p95 %.2f, media %.2f ms)\n", s.p50_ms, s.p95_ms, s.avg_ms);
+        t.check(s.p95_ms < 6.0 && s.avg_ms < 6.0, "el resumen deja fuera los frames de carga (y el de \"Escena lista\")");
+        const std::vector<prof::ZoneCost> zones = prof::topZones(300, 5);
+        for (const prof::ZoneCost& z : zones) std::printf("  (zona %s: %.2f ms propios)\n", z.name.c_str(), z.self_ms);
+        bool loading_zone = false;
+        for (const prof::ZoneCost& z : zones) loading_zone = loading_zone || z.name == "Subir modelos";
+        t.check(zones.size() == 2 && zones[0].name == "Juego" && zones[1].name == "Fisica" && zones[0].self_ms > 0.6 &&
+                    zones[0].self_ms < 2.0 && !loading_zone,
+                "zonas mas caras del hilo principal: tiempo propio, sin las de la carga");
+    });
+
+    retried(3, [](Attempt& t) {
+        // PC lento: todos los frames a 10 ms con prof.HitchMs = 8. No son tirones
+        // (ni capturas cada pocos segundos); uno de 40 ms (4 veces lo normal) si.
+        prof::reset();
+        prof::setCaptureFolder(std::filesystem::temp_directory_path() / "cramion_tirones");
+        for (int f = 0; f < 40; ++f) {
+            prof::beginFrame();
+            // Muchas zonas por frame: la captura pesa (como la de un mundo grande).
+            for (int k = 0; k < 400; ++k) {
+                CR_PROFILE_SCOPE("Paso");
+            }
+            busy(10.0);
+            prof::endFrame();
+        }
+        prof::flushCaptures();
+        const prof::FrameSummary slow = prof::summary(300);
+        t.check(slow.hitches == 0 && prof::lastHitchCapture().empty(),
+                "PC lento: frames siempre por encima de prof.HitchMs no son tirones");
+        std::string aviso;
+        prof::setLog([&](const std::string& line) { aviso = line; });
+        jobs::ioWorkerCount();  // los hilos de disco ya en marcha (los crea la primera tarea)
         prof::beginFrame();
         {
-            CR_PROFILE_SCOPE("Subir modelos");
-            busy(12.0);
+            CR_PROFILE_SCOPE("Shader nuevo");
+            busy(40.0);
         }
+        const auto end_start = std::chrono::steady_clock::now();
         prof::endFrame();
-    }
-    prof::beginFrame();
-    busy(12.0);
-    prof::setLoading(false);
-    prof::endFrame();
-    prof::flushCaptures();
-    check(prof::lastHitchCapture().empty(), "los frames de carga no guardan capturas de tiron");
-    play(60);
-    const prof::FrameSummary s = prof::summary(300);
-    std::printf("  (sin la carga: p50 %.2f, p95 %.2f, media %.2f ms)\n", s.p50_ms, s.p95_ms, s.avg_ms);
-    check(s.p95_ms < 6.0 && s.avg_ms < 6.0, "el resumen deja fuera los frames de carga (y el de \"Escena lista\")");
-    const std::vector<prof::ZoneCost> zones = prof::topZones(300, 5);
-    for (const prof::ZoneCost& z : zones) std::printf("  (zona %s: %.2f ms propios)\n", z.name.c_str(), z.self_ms);
-    bool loading_zone = false;
-    for (const prof::ZoneCost& z : zones) loading_zone = loading_zone || z.name == "Subir modelos";
-    check(zones.size() == 2 && zones[0].name == "Juego" && zones[1].name == "Fisica" && zones[0].self_ms > 0.6 &&
-              zones[0].self_ms < 2.0 && !loading_zone,
-          "zonas mas caras del hilo principal: tiempo propio, sin las de la carga");
-
-    // PC lento: todos los frames a 10 ms con prof.HitchMs = 8. No son tirones
-    // (ni capturas cada pocos segundos); uno de 40 ms (4 veces lo normal) si.
-    prof::reset();
-    prof::setCaptureFolder(std::filesystem::temp_directory_path() / "cramion_tirones");
-    for (int f = 0; f < 40; ++f) {
-        prof::beginFrame();
-        // Muchas zonas por frame: la captura pesa (como la de un mundo grande).
-        for (int k = 0; k < 400; ++k) {
-            CR_PROFILE_SCOPE("Paso");
+        const double end_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - end_start).count();
+        const auto write_start = std::chrono::steady_clock::now();
+        prof::flushCaptures();
+        const double flush_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - write_start).count();
+        const std::filesystem::path hitch = prof::lastHitchCapture();
+        std::printf("  (endFrame con el tiron: %.3f ms; la escritura termino %.1f ms despues; %s)\n", end_ms, flush_ms,
+                    aviso.c_str());
+        if (jobs::ioWorkerCount() > 0) {
+            t.check(end_ms < 1.0, "un tiron no bloquea endFrame mas de 1 ms (la captura se escribe en otro hilo)");
+        } else {
+            std::printf("  (sin hilos de disco: la captura se escribe en el hilo que llama)\n");
         }
-        busy(10.0);
-        prof::endFrame();
-    }
-    prof::flushCaptures();
-    const prof::FrameSummary slow = prof::summary(300);
-    check(slow.hitches == 0 && prof::lastHitchCapture().empty(),
-          "PC lento: frames siempre por encima de prof.HitchMs no son tirones");
-    std::string aviso;
-    prof::setLog([&](const std::string& line) { aviso = line; });
-    jobs::ioWorkerCount();  // los hilos de disco ya en marcha (los crea la primera tarea)
-    prof::beginFrame();
-    {
-        CR_PROFILE_SCOPE("Shader nuevo");
-        busy(40.0);
-    }
-    const auto end_start = std::chrono::steady_clock::now();
-    prof::endFrame();
-    const double end_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - end_start).count();
-    const auto write_start = std::chrono::steady_clock::now();
-    prof::flushCaptures();
-    const double flush_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - write_start).count();
-    const std::filesystem::path hitch = prof::lastHitchCapture();
-    std::printf("  (endFrame con el tiron: %.3f ms; la escritura termino %.1f ms despues; %s)\n", end_ms, flush_ms,
-                aviso.c_str());
-    if (jobs::ioWorkerCount() > 0) {
-        check(end_ms < 1.0, "un tiron no bloquea endFrame mas de 1 ms (la captura se escribe en otro hilo)");
-    } else {
-        std::printf("  (sin hilos de disco: la captura se escribe en el hilo que llama)\n");
-    }
-    check(prof::summary(300).hitches == 1, "uno de 4 veces lo normal si es un tiron");
-    std::ifstream in(hitch);
-    const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
-    int frames = 0;
-    if (j.is_object() && j.contains("traceEvents")) {
-        for (const auto& e : j["traceEvents"]) frames += e.value("cat", "") == "frame" ? 1 : 0;
-    }
-    check(!hitch.empty() && frames == 41 && aviso.find("Shader nuevo") != std::string::npos,
-          "la captura se escribe entera (41 frames, JSON valido) y el aviso dice que zona fue");
-    prof::setLog({});
-    prof::setLoading(false);
+        t.check(prof::summary(300).hitches == 1, "uno de 4 veces lo normal si es un tiron");
+        std::ifstream in(hitch);
+        const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+        int frames = 0;
+        if (j.is_object() && j.contains("traceEvents")) {
+            for (const auto& e : j["traceEvents"]) frames += e.value("cat", "") == "frame" ? 1 : 0;
+        }
+        t.check(!hitch.empty() && frames == 41 && aviso.find("Shader nuevo") != std::string::npos,
+                "la captura se escribe entera (41 frames, JSON valido) y el aviso dice que zona fue");
+        prof::setLog({});
+        prof::setLoading(false);
+    });
     cvar::Registry::instance().set("prof.HitchMs", "50");
     cvar::Registry::instance().set("prof.HitchCooldown", "10");
 }

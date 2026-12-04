@@ -13,6 +13,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "TestTiming.h"  // limites de tiempo (mas margen con sanitizers o CRAMION_TESTS_TIME_SCALE)
+
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -372,7 +374,7 @@ void testPerformance() {
     const NavStats stats = nav.stats();
     std::printf("  (malla completa: %d baldosas, %d poligonos, %.1f MB en %.2f s)\n", stats.tiles, stats.polygons,
                 static_cast<double>(stats.memory_bytes) / (1024.0 * 1024.0), static_cast<double>(full));
-    check(stats.tiles > 100 && full < 60.0f, "genera 400 x 400 m con 3000 obstaculos");
+    check(stats.tiles > 100 && full < 60.0 * testing::timeScale(), "genera 400 x 400 m con 3000 obstaculos");
 
     // Un frame del editor sin cambios: solo mira firmas.
     start = std::chrono::steady_clock::now();
@@ -388,8 +390,8 @@ void testPerformance() {
     const float moved = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
     std::printf("  (frame sin cambios %.2f ms; mover una caja: frame %.2f ms, %d baldosas, lista en %.0f ms)\n",
                 static_cast<double>(idle_ms), static_cast<double>(frame_ms), pending, static_cast<double>(moved));
-    check(pending <= 6 && moved < 500.0f, "mover un obstaculo se actualiza al momento");
-    check(frame_ms < 16.0f, "sin parar el frame del editor");
+    check(pending <= 6 && moved < testing::budgetMs(500.0), "mover un obstaculo se actualiza al momento");
+    check(frame_ms < testing::budgetMs(16.0), "sin parar el frame del editor");
 }
 
 }  // namespace
