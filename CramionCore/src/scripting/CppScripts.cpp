@@ -386,6 +386,11 @@ std::vector<std::filesystem::path> sourcesIn(const std::filesystem::path& root, 
             it.disable_recursion_pending();
             continue;
         }
+        // Codigo de un paquete sin permiso (kCppBlockedMarker): no se compila.
+        if (std::error_code marker_ec; it->is_directory(marker_ec) && std::filesystem::exists(it->path() / kCppBlockedMarker, marker_ec)) {
+            it.disable_recursion_pending();
+            continue;
+        }
         const std::string ext = lower(utf8(it->path().extension()));
         if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || (headers && (ext == ".h" || ext == ".hpp"))) out.push_back(it->path());
     }

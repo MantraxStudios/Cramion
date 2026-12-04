@@ -149,6 +149,7 @@ function(cramion_register_tests)
     # Un APK real si hay Android SDK (con un libmain.so de relleno y el icono de la web).
     cramion_test(CramionAndroidBuildTests LABELS lentos editor TIMEOUT 900
                  ARGS "sin-libmain.so" "${CMAKE_SOURCE_DIR}/docs/img/icon.png")
+    cramion_test(CramionPackageCodeTests LABELS rapidos editor)  # codigo C++ de los paquetes de la Store
     cramion_test(CramionTemplateTests LABELS lentos editor TIMEOUT 1800)      # juega cada plantilla con sus scripts
 
     # --- CramionUpdater ---

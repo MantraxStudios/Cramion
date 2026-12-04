@@ -2652,7 +2652,10 @@ private:
     void drawPackageManagerWindow();  // cada frame (aplica lo que terminan los hilos)
     void packageFetchCatalog();
     void packageFetchDetail(const std::string& name);
-    void packageInstall(const std::string& name, const std::string& version, const std::filesystem::path& local_file);
+    // code_policy: codigo C++ del paquete (packagecode::Policy, PackageCode.h):
+    // 0 preguntar (la ventana), 1 permitir, 2 bloquear (el MCP sin allow_cpp).
+    void packageInstall(const std::string& name, const std::string& version, const std::filesystem::path& local_file,
+                        int code_policy = 0);
     void packageApplyStaged(const std::vector<PackageStaged>& staged);
     void packageRemove(const std::string& name);
     void packageOpenExport();  // Archivo > Exportar carpeta como paquete .crwpack
