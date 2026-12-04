@@ -94,6 +94,7 @@ struct AndroidPackageInput {
     std::filesystem::path output_folder;
     std::string file_stem;       // "MiJuego" -> MiJuego.apk / MiJuego.aab
     std::filesystem::path work_folder;  // temporales (se borran al terminar)
+    bool allow_backup = false;   // android:allowBackup (AndroidBuildSettings::allow_backup)
 };
 
 struct AndroidPackageResult {

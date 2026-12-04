@@ -74,6 +74,11 @@ struct AndroidBuildSettings {
     // (para las GPU sin ASTC; el paquete pesa mas). Se convierten al exportar
     // (con cache en Library/Cache/MobileTextures).
     int texture_format = 0;
+    // android:allowBackup: copia de seguridad de los datos del juego (partidas
+    // guardadas, ajustes) en la cuenta de Google y con "adb backup". Apagado
+    // por defecto: con ella, cualquiera con el movil y un cable puede sacar y
+    // cambiar las partidas (ROADMAP 3.5). Antes de la 3.0 siempre iba encendida.
+    bool allow_backup = false;
 };
 
 struct BuildConfig {
@@ -106,6 +111,12 @@ struct BuildConfig {
     BuildPlatform platform = BuildPlatform::Windows;
     AndroidBuildSettings android;
     SteamBuildSettings steam;
+    // Al arrancar, el juego comprueba la carpeta donde descomprime su .crpack
+    // (ROADMAP 3.5): 0 solo el id del paquete (como antes de la 3.0), 1 el
+    // tamano y la fecha de cada archivo contra el manifiesto (barato, por
+    // defecto), 2 ademas el XXH64 de cada archivo (lee todo). Lo que falte o
+    // haya cambiado se vuelve a sacar del paquete. verify_assets= en game.ini.
+    int verify_assets = 1;
 };
 
 struct BuildConfigs {

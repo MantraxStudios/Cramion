@@ -69,6 +69,8 @@ int main(int argc, char** argv) {
     configs.configs[1].window_mode = 1;
     configs.configs[1].show_fps = true;
     configs.configs[1].graphics_lock = true;
+    configs.configs[1].android.allow_backup = true;
+    configs.configs[1].verify_assets = 2;
     configs.active = 1;
     const std::filesystem::path file = folder / "ProjectSettings" / "BuildConfigs.json";
     check(saveBuildConfigs(file, configs), "se guardan las configuraciones");
@@ -80,6 +82,8 @@ int main(int argc, char** argv) {
           "los campos sobreviven");
     check(shipping.graphics_lock && !loaded.configs[0].graphics_lock,
           "la casilla de respetar los ajustes graficos sobrevive (y por defecto va apagada)");
+    check(shipping.android.allow_backup && !loaded.configs[0].android.allow_backup,
+          "Android: la copia de seguridad (allowBackup) sobrevive y por defecto va apagada");
     check(loadBuildConfigs(folder / "no_existe.json").configs.size() == 1, "sin archivo: una predeterminada");
     const std::string ini = buildConfigIni(shipping, "Mi Juego");
     check(ini.find("title=Mi Juego 2.3.1\n") != std::string::npos && ini.find("window=1\n") != std::string::npos &&
@@ -93,6 +97,18 @@ int main(int argc, char** argv) {
         android.platform = BuildPlatform::Android;
         check(buildConfigIni(android, "Mi Juego").find("graphics_lock") == std::string::npos,
               "en Android no (tiene su perfil movil)");
+    }
+    {
+        // Comprobacion de los assets al arrancar (ROADMAP 3.5): la rapida por
+        // defecto, sin linea en game.ini (las exportaciones de antes no cambian).
+        BuildConfig none = loaded.configs[0];
+        none.verify_assets = 0;
+        check(shipping.verify_assets == 2 && loaded.configs[0].verify_assets == 1,
+              "la comprobacion de assets sobrevive (y por defecto es la rapida)");
+        check(ini.find("verify_assets=full\n") != std::string::npos &&
+                  buildConfigIni(loaded.configs[0], "Mi Juego").find("verify_assets") == std::string::npos &&
+                  buildConfigIni(none, "Mi Juego").find("verify_assets=none\n") != std::string::npos,
+              "game.ini lleva verify_assets solo si no es la rapida");
     }
 
 #if defined(_WIN32)

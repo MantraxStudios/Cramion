@@ -264,6 +264,7 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
         in.internet = a.internet;
         in.vibrate = a.vibrate;
         in.record_audio = a.record_audio;
+        in.allow_backup = a.allow_backup;
         in.make_apk = a.make_apk || !a.make_aab;
         in.make_aab = a.make_aab;
         in.split_obb = a.split_obb;
