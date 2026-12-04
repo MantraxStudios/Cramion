@@ -118,7 +118,7 @@ void VulkanRenderer::setBakedReflectionCubes(std::vector<BakedReflectionCube> cu
 }
 
 bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::Vec3& position,
-                                        BakedReflectionCube& out, std::string* error) {
+                                        BakedReflectionCube& out, std::string* error, std::uint32_t culling_mask) {
     const auto fail = [&](const char* why) {
         if (error != nullptr) *error = why;
         return false;
@@ -162,6 +162,10 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
     current_frame_ = kProbeFrameSlot;
     capturing_ = true;
     baking_reflection_ = true;
+    // Las capas de la sonda (RM2-capas): con otras que las de los actores del
+    // ultimo frame, el escenario va por drawCpuActors (layer_override_).
+    view_layers_ = culling_mask;
+    layer_override_ = culling_mask != actor_view_layers_;
     const vk::raii::Fence& fence = in_flight_fences_[current_frame_];
 
     for (std::uint32_t face = 0; face < faces.size(); ++face) {
@@ -231,6 +235,8 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
     current_frame_ = screen_frame;
     capturing_ = false;
     baking_reflection_ = false;
+    view_layers_ = actor_view_layers_;
+    layer_override_ = false;
     camera_view_projection_ = view_projection;
     previous_view_projection_ = previous_view_projection;
 

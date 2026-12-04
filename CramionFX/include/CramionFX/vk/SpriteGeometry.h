@@ -33,6 +33,7 @@ struct SpriteQuad {
     std::uint32_t texture = 0;  // indice en SpriteDrawList::textures
     float alpha_cutoff = 0.0f;  // > 0: descarta los pixeles con menos alfa
     bool lit = false;           // le afectan las luces 2D (si no, se ve tal cual)
+    std::uint32_t layers = 1u;  // capas de render (RM2-capas; SpriteRenderer.render_layers)
 };
 
 // Luz 2D (como las Light 2D de Unity): circulo en el plano XY del mundo.

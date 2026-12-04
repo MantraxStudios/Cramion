@@ -2311,6 +2311,12 @@ private:
     // Wireframe o Lit + Wireframe.
     int scene_draw_mode_ = 0;
     void drawSceneDrawModeMenu();
+    // Vista previa de las capas de render en la vista Escena (RM2-capas): 0 =
+    // todas (lo de siempre), 1 = la Culling Mask de la camara principal del
+    // juego, 2 = las elegidas a mano. No se guarda en la escena.
+    int scene_layer_preview_ = 0;
+    std::uint32_t scene_layer_custom_ = 0xFFFFFFFFu;
+    std::uint32_t sceneLayerPreviewMask();
     void drawPathTracingButton();
     std::uint32_t view_desired_[2][2] = {{0, 0}, {0, 0}};  // tamano de render que pide cada vista este frame
     std::uint32_t pending_view_[2] = {0, 0};

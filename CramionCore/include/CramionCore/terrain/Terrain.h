@@ -59,6 +59,10 @@ struct Terrain {
     bool collision = true;
     float friction = 0.8f;
     float lod_distance = 2.0f;
+    // Capas de render (RM2-capas, como MeshRenderer): las camaras con alguna en
+    // su culling mask lo dibujan (con su hierba); las luces con alguna en sus
+    // capas con sombra, su sombra. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 
     Terrain();
     void reflect(ecs::PropertyVisitor& v);

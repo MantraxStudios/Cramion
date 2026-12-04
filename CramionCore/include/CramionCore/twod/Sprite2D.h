@@ -135,6 +135,9 @@ struct SpriteRenderer {
     float alpha_cutoff = 0.0f;   // > 0: recorte duro (pixel art sin bordes semitransparentes)
     SpriteDrawMode draw_mode = SpriteDrawMode::Simple;
     core::Vec2 size{1.0f, 1.0f};  // Mosaico: tamano en unidades (repite el corte)
+    // Capas de render (RM2-capas): las camaras con alguna en su culling mask lo
+    // dibujan. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 
     void reflect(ecs::PropertyVisitor& v);
 };

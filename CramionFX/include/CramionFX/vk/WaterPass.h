@@ -65,6 +65,9 @@ struct WaterBodyDesc {
     std::shared_ptr<const std::vector<WaterVertex>> vertices;
     std::shared_ptr<const std::vector<std::uint32_t>> indices;
     std::uint64_t mesh_version = 0;
+    // Capas de render (RM2-capas; bit i = capa i): las vistas con alguna en su
+    // culling mask lo dibujan. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 };
 
 // Espectro del oceano FFT (water::OceanSpectrum de CramionCore).
@@ -128,6 +131,12 @@ public:
     // Dentro de un pase de dibujo sobre la imagen HDR con la profundidad de
     // solo lectura. `frame_set` = set 0 (camara), `scene_set` = set 2 (luces,
     // sombras, profundidad, copia de la escena, entorno).
+    // Culling mask de la vista y capas del agua de los bloques (RM2-capas):
+    // record() salta los cuerpos (y el agua de bloques) que esa vista no ve.
+    void setViewLayers(std::uint32_t view, std::uint32_t voxel_layers) {
+        view_layers_ = view;
+        voxel_layers_ = voxel_layers;
+    }
     void record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set,
                 const vk::raii::DescriptorSet& scene_set);
 
@@ -214,6 +223,8 @@ private:
     std::vector<Garbage> garbage_;
 
     std::vector<WaterBodyDesc> bodies_;
+    std::uint32_t view_layers_ = 0xFFFFFFFFu;  // setViewLayers (RM2-capas)
+    std::uint32_t voxel_layers_ = 1u;
     float time_ = 0.0f;
     bool low_quality_ = false;
     bool lowest_quality_ = false;

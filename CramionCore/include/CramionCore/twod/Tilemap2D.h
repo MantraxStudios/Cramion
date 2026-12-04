@@ -173,6 +173,7 @@ struct Tilemap {
     std::string sorting_layer = "Default";
     int order_in_layer = 0;
     bool lit = false;
+    std::uint32_t render_layers = 1u;  // capas de render (RM2-capas; como SpriteRenderer)
     std::vector<TilemapLayer> layers{TilemapLayer{}};
     TilemapRuntimeRef runtime;
     std::uint64_t version = 1;  // sube con cada cambio de celdas (colliders, dibujo)

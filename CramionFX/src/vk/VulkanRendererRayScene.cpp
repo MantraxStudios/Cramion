@@ -552,8 +552,9 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
                                 source.splat_resolution == terrain.splat_resolution;
         if (!same_shape) {
             if (source.visible) {
-                instances.push_back(RayTracing::Instance{rt_extra_base_ + terrain.extra, core::translate(source.origin),
-                                                         RayTracing::kMaskTerrain});
+                instances.push_back(RayTracing::Instance{
+                    rt_extra_base_ + terrain.extra, core::translate(source.origin),
+                    scene::rtInstanceMask(RayTracing::kMaskTerrain, source.render_layers, rt_shadow_layers_)});
             }
             continue;
         }
@@ -587,8 +588,9 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
             }
         }
         if (source.visible) {
-            instances.push_back(RayTracing::Instance{rt_extra_base_ + terrain.extra, core::translate(source.origin),
-                                                     RayTracing::kMaskTerrain});
+            instances.push_back(RayTracing::Instance{
+                rt_extra_base_ + terrain.extra, core::translate(source.origin),
+                scene::rtInstanceMask(RayTracing::kMaskTerrain, source.render_layers, rt_shadow_layers_)});
         }
     }
 
@@ -605,6 +607,13 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
             rt_tree_grid_[treeCellKey(cx, cz)].push_back(i);
         }
         rt_tree_grid_revision_ = foliage_pass_.instancesRevision();
+        rt_trees_valid_ = false;
+    }
+    // La mascara de los arboles con sus capas (RM2-capas): si cambia, se
+    // vuelven a elegir (las instancias estaticas la llevan dentro).
+    const std::uint8_t tree_mask = scene::rtInstanceMask(RayTracing::kMaskFoliage, foliage_layers_, rt_shadow_layers_);
+    if (tree_mask != rt_tree_layer_key_) {
+        rt_tree_layer_key_ = tree_mask;
         rt_trees_valid_ = false;
     }
     const bool moved = core::length(camera - rt_tree_center_) > kTreeReselect ||
@@ -657,7 +666,7 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
             transform.m[3][2] = tree.z - origin.z;
             rt_tree_instances_.push_back(RayTracing::Instance{
                 rt_extra_base_ + static_cast<std::uint32_t>(rt_species_extra_[species]), transform,
-                RayTracing::kMaskFoliage});
+                tree_mask});
         }
         // Instancias estaticas de la TLAS: solo cuando se vuelven a elegir (antes
         // se anadian a las del frame cada frame: hasta 40000 que se convertian,

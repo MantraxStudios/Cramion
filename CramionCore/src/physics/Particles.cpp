@@ -90,6 +90,9 @@ void ParticleSystem::reflect(ecs::PropertyVisitor& v) {
                 Vec3Kind::Color);
         v.field({"alpha", "Opacidad", "Multiplica a la opacidad de todas sus particulas (tambien las vivas)"}, alpha,
                 FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+        v.layerMask({"render_layers", "Capas de render",
+                     "Las camaras dibujan sus particulas si su Culling Mask incluye alguna de sus capas"},
+                    render_layers);
         v.endGroup();
     }
     if (v.beginGroup("Colision", true)) {
@@ -244,6 +247,7 @@ void ParticleWorld::update(ecs::World& world, float delta_seconds, PhysicsSystem
         em.color_start = colorOf(s.color_start * tint, s.alpha_start * alpha, s.intensity);
         em.color_end = colorOf(s.color_end * tint, s.alpha_end * alpha, s.intensity);
         em.intensity = s.intensity;
+        em.layers = s.render_layers;  // capas de render (RM2-capas)
         if (em.world_space != s.world_space) {
             em.particles.clear();  // cambiar de espacio a mitad no tiene sentido
             em.world_space = s.world_space;
@@ -377,7 +381,16 @@ bool ParticleWorld::isPlaying(ecs::Entity entity) const {
 
 gfx::ParticleDrawList ParticleWorld::drawList(const Vec3& camera_position) const {
     gfx::ParticleDrawList list;
-    std::vector<std::pair<float, gfx::ParticleInstance>> sorted;
+    // Capas de render (RM2-capas): las listas paralelas solo si algun emisor
+    // esta en otra capa que la 0 (vacias = la 0 para todas).
+    const bool layered = std::any_of(emitters_.begin(), emitters_.end(),
+                                     [](const auto& entry) { return entry.second.layers != 1u; });
+    struct Sorted {
+        float distance2;
+        gfx::ParticleInstance instance;
+        std::uint32_t layers;
+    };
+    std::vector<Sorted> sorted;
     for (const auto& [handle, em] : emitters_) {
         for (const Particle& p : em.particles) {
             const float t = std::clamp(p.age / p.lifetime, 0.0f, 1.0f);
@@ -387,20 +400,25 @@ gfx::ParticleDrawList ParticleWorld::drawList(const Vec3& camera_position) const
             instance.color = lerp4(em.color_start, em.color_end, t);
             if (em.blend == ParticleBlend::Additive) {
                 list.additive.push_back(instance);
+                if (layered) list.additive_layers.push_back(em.layers);
             } else if (em.blend == ParticleBlend::Distortion) {
                 // Fuerza = intensidad x opacidad (se apaga al morir).
                 instance.color = Vec4{0.0f, 0.0f, 0.0f, instance.color.w * em.intensity};
                 list.distortion.push_back(instance);
+                if (layered) list.distortion_layers.push_back(em.layers);
             } else {
                 const Vec3 d = instance.position - camera_position;
-                sorted.emplace_back(core::dot(d, d), instance);
+                sorted.push_back(Sorted{core::dot(d, d), instance, em.layers});
             }
         }
     }
     // Transparentes: de atras adelante.
-    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::sort(sorted.begin(), sorted.end(), [](const Sorted& a, const Sorted& b) { return a.distance2 > b.distance2; });
     list.alpha.reserve(sorted.size());
-    for (const auto& [distance, instance] : sorted) list.alpha.push_back(instance);
+    for (const Sorted& s : sorted) {
+        list.alpha.push_back(s.instance);
+        if (layered) list.alpha_layers.push_back(s.layers);
+    }
     return list;
 }
 

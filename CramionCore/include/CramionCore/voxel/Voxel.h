@@ -399,6 +399,9 @@ struct VoxelWorld {
     // rampa, grietas): 0 = solo las aberturas naturales (el mundo de antes),
     // 1 = una cada ~160 m (mas en las montanas), 2 = el doble.
     int cave_entrances = 1;
+    // Capas de render (RM2-capas): las camaras dibujan los bloques (con su agua)
+    // si su culling mask incluye alguna; las luces, su sombra. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 
     void reflect(ecs::PropertyVisitor& v);
 };

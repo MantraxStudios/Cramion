@@ -60,6 +60,10 @@ void ReflectionProbeBox::reflect(ecs::PropertyVisitor& v) {
     v.field({"box_projection", "Proyeccion de caja",
              "Corrige el reflejo con las paredes de la caja (interiores); apagado, como un cielo lejano"},
             box_projection);
+    v.layerMask({"culling_mask", "Culling Mask",
+                 "Capas de render que ve al hornearse (todas por defecto; con otras que la camara, el horneado dibuja "
+                 "el escenario por la CPU)"},
+                culling_mask);
 }
 
 void registerReflectionProbeComponent() {
@@ -237,6 +241,7 @@ ReflectionBakeReport bakeReflectionProbes(ecs::World& world, gfx::VulkanRenderer
     struct Target {
         Uuid id;
         core::Vec3 position;
+        std::uint32_t culling_mask = 0xFFFFFFFFu;
     };
     std::vector<Target> targets;
     std::vector<gfx::PlacedProbeId> existing;
@@ -246,7 +251,7 @@ ReflectionBakeReport bakeReflectionProbes(ecs::World& world, gfx::VulkanRenderer
         if (!e.activeInHierarchy()) continue;
         ++report.total;
         if (!only.empty() && std::find(only.begin(), only.end(), e.uuid()) == only.end()) continue;
-        targets.push_back(Target{e.uuid(), e.worldPosition()});
+        targets.push_back(Target{e.uuid(), e.worldPosition(), e.get<ReflectionProbeBox>().culling_mask});
     }
     std::vector<gfx::BakedReflectionCube> cubes;
     for (const gfx::BakedReflectionCube& cube : renderer.bakedReflectionCubes()) {
@@ -259,7 +264,7 @@ ReflectionBakeReport bakeReflectionProbes(ecs::World& world, gfx::VulkanRenderer
     for (const Target& target : targets) {
         gfx::BakedReflectionCube cube;
         std::string error;
-        if (!renderer.bakeReflectionCube(scene, target.position, cube, &error)) {
+        if (!renderer.bakeReflectionCube(scene, target.position, cube, &error, target.culling_mask)) {
             ++report.failed;
             report.error = error;
             // Lo que impide una impide todas (modo compatible, rayos...).

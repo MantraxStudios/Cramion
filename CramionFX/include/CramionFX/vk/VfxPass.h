@@ -264,6 +264,7 @@ struct VfxInstanceDesc {
 
     // --- Salida ---
     bool visible = true;
+    std::uint32_t layers = 1u;  // capas de render (RM2-capas; VisualEffect.render_layers)
     VfxBlend blend = VfxBlend::Additive;
     VfxOrient orient = VfxOrient::FaceCamera;
     float soft_distance = 0.25f;   // m (0 = bordes duros contra la escena)
@@ -438,6 +439,7 @@ struct VfxView {
     vk::Sampler shadow_sampler{};           // de comparacion
     vk::Buffer cluster_lights{};            // cabecera + GpuClusterLight (storage)
     vk::Buffer cluster_grid{};              // listas por cluster (storage)
+    std::uint32_t layer_mask = 0xFFFFFFFFu;  // culling mask de la vista (RM2-capas)
 };
 
 struct VfxStats {

@@ -686,6 +686,22 @@ public:
     bool dlssReactiveMask() const { return dlss_reactive_mask_; }
     // Actores dibujados como viewmodel el ultimo frame (estadisticas y pruebas).
     std::uint32_t viewmodelDraws() const { return viewmodel_draws_; }
+    // --- Capas de render del resto de cosas (RM2-capas) ---
+    // Las particulas (ParticleDrawList::*_layers), los sprites
+    // (SpriteQuad::layers), el VFX Graph (VfxInstanceDesc::layers), los
+    // terrenos (TerrainDesc::render_layers, con su hierba), el agua
+    // (WaterBodyDesc::render_layers) y los decals (Decal::layers) traen las
+    // suyas; los bloques (con su agua) y la vegetacion, una para todos. Cada
+    // vista los dibuja si comparten capa con su culling mask (la sonda de
+    // reflexion, con la suya) y cada luz, su sombra si comparten capa con
+    // sus shadow_layers. Por defecto, la capa 0.
+    void setVoxelLayers(std::uint32_t layers) { voxel_layers_ = layers; }
+    std::uint32_t voxelLayers() const { return voxel_layers_; }
+    void setFoliageLayers(std::uint32_t layers) { foliage_layers_ = layers; }
+    std::uint32_t foliageLayers() const { return foliage_layers_; }
+    // La culling mask de la vista que se esta dibujando (la de la camara, la
+    // de la Render Texture, la de la sonda...).
+    std::uint32_t viewLayers() const { return view_layers_; }
 
     // Antialiasing de la imagen final.
     void setAntialiasingEnabled(bool enabled) { post_.fxaa = enabled; }
@@ -876,6 +892,9 @@ public:
         int orm_texture = -1;          // r oclusion, g rugosidad, b metalicidad
         int emission_texture = -1;     // sin ella, emite el color de la estampa
         core::Vec3 emission{};         // HDR lineal (color x intensidad; 0 = sin emision)
+        // Capas de render (RM2-capas; Decal.render_layers): las vistas con alguna
+        // en su culling mask lo dibujan. Por defecto la 0.
+        std::uint32_t layers = 1u;
     };
     void setDecals(std::vector<Decal> decals) { decals_ = std::move(decals); }
     const std::vector<Decal>& decals() const { return decals_; }
@@ -942,8 +961,11 @@ public:
     // la lectura a la CPU. Espera a la GPU; entre frames (no en medio de uno).
     // false con el motivo si no se puede (modo compatible, trazado de rayos,
     // sin un frame dibujado antes).
+    // `culling_mask` (RM2-capas, ReflectionProbeBox.culling_mask): las capas que
+    // ve la sonda (todas por defecto; con otras que la camara, el escenario se
+    // dibuja por la CPU en las seis caras).
     bool bakeReflectionCube(const scene::Scene& scene, const core::Vec3& position, BakedReflectionCube& out,
-                            std::string* error = nullptr);
+                            std::string* error = nullptr, std::uint32_t culling_mask = scene::kAllRenderLayers);
     // Cuantas sondas colocadas leyo la iluminacion en el ultimo frame de pantalla.
     std::uint32_t activePlacedProbes() const { return placed_active_count_; }
 
@@ -2139,6 +2161,10 @@ private:
         // llevado al campo de vision del viewmodel; fuera de los lotes de la
         // GPU, de las sombras y de la escena de rayos (drawViewmodelActors).
         bool viewmodel = false;
+        // "Solo sombras" del propio actor (shadows_only lleva ademas lo que
+        // la culling mask de la camara quita): una captura con otra mascara
+        // (sonda con capas propias) decide con esto y con `layers`.
+        bool actor_shadows_only = false;
     };
     // drawCpuActors (modo compatible): rigidos ordenados por (modelo, LOD,
     // disolucion) y sus submallas visibles, reutilizados de frame en frame.
@@ -2537,6 +2563,29 @@ private:
     std::uint32_t viewmodel_draws_ = 0;
     float viewmodel_depth_range_ = 0.02f;
     bool dlss_reactive_mask_ = true;
+    // RM2-capas. view_layers_: la culling mask de la vista que se dibuja
+    // (updateActors la pone con la de su camara; las capturas de sondas, con
+    // la suya). actor_view_layers_: con la que updateActors marco shadows_only.
+    // layer_override_: una captura con otra mascara que la de los actores: el
+    // escenario no va por los lotes de la GPU (estan hechos con la de la
+    // camara) sino por drawCpuActors, que decide por capas.
+    std::uint32_t view_layers_ = scene::kAllRenderLayers;
+    std::uint32_t actor_view_layers_ = scene::kAllRenderLayers;
+    bool layer_override_ = false;
+    std::uint32_t voxel_layers_ = scene::kDefaultRenderLayers;
+    std::uint32_t foliage_layers_ = scene::kDefaultRenderLayers;
+    // Sombra del arma en primera persona (CameraViewmodel::casts_shadows):
+    // copias de sus actores con el transform real (solo sombras), que
+    // recordActorShadows dibuja ademas de actor_draws_.
+    std::vector<ActorDraw> viewmodel_shadow_draws_;
+    std::vector<core::Vec4> viewmodel_shadow_spheres_;  // las del frame anterior (redibujan las luces locales)
+    // Sombras por rayos con capas (scene::rtInstanceMask): las mascaras del sol
+    // y de las locales de este frame, y que luces del UBO tienen capas propias
+    // (bit i = puntual i / foco i): sus rayos no ven lo que quitan.
+    scene::RtShadowLayers rt_shadow_layers_{};
+    std::uint32_t rt_layer_points_ = 0;
+    std::uint32_t rt_layer_spots_ = 0;
+    std::uint64_t rt_tree_layer_key_ = 0;  // capas con las que se eligieron los arboles de la TLAS
     // Uniform buffers de la composicion (GpuCompositeSettings), uno por frame.
     std::vector<VulkanBuffer> composite_buffers_;
     std::uint64_t scene_image_generation_ = 0;

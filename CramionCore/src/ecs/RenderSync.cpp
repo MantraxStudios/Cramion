@@ -2562,6 +2562,7 @@ void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float de
         const Vec3 origin = e.worldPosition();
         constexpr float kRad = kDegToRad;
         gfx::WaterBodyDesc desc;
+        desc.render_layers = body->render_layers;  // capas de render (RM2-capas)
         gfx::GpuWaterBody& p = desc.params;
         p.origin = core::Vec4{origin.x, origin.y, origin.z, std::atan2(-m.m[0][2], m.m[0][0])};
         p.extent = core::Vec4{body->size.x * 0.5f, body->size.y * 0.5f, static_cast<float>(body->type), 0.0f};
@@ -3320,6 +3321,7 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
         gfx::FoliageSettings foliage_settings = owner->settings();
         environment::applyToFoliage(environment_frame_, foliage_settings);  // viento del ambiente
         renderer.setFoliageSettings(foliage_settings);
+        renderer.setFoliageLayers(owner->render_layers);  // capas de render (RM2-capas)
         renderer.setFoliageSpecies(owner->species());  // en segundo plano si cambian (sin waitIdle)
     }
 
@@ -3741,6 +3743,7 @@ void RenderSync::syncTerrains(World& world, gfx::VulkanRenderer& renderer, const
             desc.max_height = std::max(comp.height, 0.01f);
             desc.cast_shadows = comp.cast_shadows;
             desc.lod_distance = comp.lod_distance;
+            desc.render_layers = comp.render_layers;  // capas de render (RM2-capas)
             // Las rutas de las capas solo cuando cambian (antes: cada frame).
             if (const std::uint64_t lh = layersHash(comp.layers); lh != gpu.layers_hash) {
                 gpu.layers_hash = lh;
@@ -5084,6 +5087,7 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
         out.metallic = d.metallic;
         out.amount = d.amount * (d.type != DecalType::Stamp && d.follow_rain ? std::min(rain_puddles * 2.0f, 1.0f) : 1.0f);
         out.texture = decal_texture(d.texture);
+        out.layers = d.render_layers;  // capas de render (RM2-capas)
         if (d.type == DecalType::Stamp) {
             // Canales opcionales (atlas de decals): relieve, ORM y emision (lineal).
             out.normal_texture = decal_texture(d.normal_texture);

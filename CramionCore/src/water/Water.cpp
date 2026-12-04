@@ -123,6 +123,9 @@ void WaterBody::reflect(ecs::PropertyVisitor& v) {
                            item.field({"width", "Ancho"}, p.width, FloatRange{0.5f, 500.0f, 0.1f, "%.1f m"});
                        });
     }
+    v.layerMask({"render_layers", "Capas de render",
+                 "Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)"},
+                render_layers);
 }
 
 WaterBody oceanPreset() {

@@ -383,6 +383,9 @@ void SpriteRenderer::reflect(ecs::PropertyVisitor& v) {
     if (v.wantsAllFields() || draw_mode == SpriteDrawMode::Tiled) {
         v.field({"size", "Tamano", "Mosaico: ancho y alto en unidades"}, size, 0.05f);
     }
+    v.layerMask({"render_layers", "Capas de render",
+                 "Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)"},
+                render_layers);
 }
 
 const SpriteClip* SpriteAnimator::findClip(const std::string& name) const {

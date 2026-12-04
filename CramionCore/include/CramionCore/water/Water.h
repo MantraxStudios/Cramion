@@ -79,6 +79,9 @@ struct WaterBody {
     float drag = 0.5f;            // frenado de lo que flota
 
     std::vector<RiverPoint> points;  // rio
+    // Capas de render (RM2-capas): las camaras con alguna en su culling mask lo
+    // dibujan. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 
     void reflect(ecs::PropertyVisitor& v);
 };

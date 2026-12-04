@@ -22,6 +22,13 @@ struct CameraViewmodel {
     float fov_y = core::radians(60.0f);
     float near_plane = 0.01f;
     float depth_range = 0.02f;
+    // RM2-capas: el arma proyecta su sombra (desde su sitio real, no desde el
+    // del campo de vision del viewmodel) en el sol y en las luces locales.
+    bool casts_shadows = false;
+    // RM2-capas: tambien en VR, sin tocar el campo de vision (el del casco) ni
+    // la escala: solo la profundidad comprimida (no atraviesa paredes y la
+    // vista estereo sigue bien porque la geometria no se mueve).
+    bool in_vr = false;
     bool active() const { return layers != 0; }
 };
 
@@ -86,6 +93,15 @@ public:
     void setViewmodel(const Viewmodel& viewmodel) { viewmodel_ = viewmodel; }
     const Viewmodel& viewmodel() const { return viewmodel_; }
 
+    // Capas que ve la sonda de reflexion que sigue a esta camara (RM2-capas).
+    // Sin mascara propia (por defecto) la sonda ve lo mismo que la camara.
+    void setReflectionMask(std::uint32_t mask, bool custom) {
+        reflection_mask_ = mask;
+        reflection_custom_ = custom;
+    }
+    std::uint32_t reflectionMask() const { return reflection_custom_ ? reflection_mask_ : culling_mask_; }
+    bool reflectionMaskCustom() const { return reflection_custom_; }
+
     core::Mat4 view() const;
     core::Mat4 projection() const;
 
@@ -122,6 +138,8 @@ private:
 
     std::uint32_t culling_mask_ = 0xFFFFFFFFu;
     Viewmodel viewmodel_{};
+    std::uint32_t reflection_mask_ = 0xFFFFFFFFu;
+    bool reflection_custom_ = false;
 
     float move_speed_ = 14.0f;
     float mouse_sensitivity_ = 0.0028f;

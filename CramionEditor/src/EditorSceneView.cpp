@@ -9,6 +9,7 @@
 #include "Dialogs.h"
 
 #include <CramionCore/ecs/MathUtil.h>
+#include <CramionCore/physics/PhysicsSettings.h>
 
 #include <imgui.h>
 #include <iostream>
@@ -238,6 +239,46 @@ void EditorApp::drawSceneDrawModeMenu() {
         ImGui::TextDisabled("Magenta oscuro: sin lightmap (lo iluminan las sondas).");
         ImGui::EndPopup();
     }
+    // Vista previa de la Culling Mask (RM2-capas): la vista Escena dibuja solo
+    // las capas de render que veria la camara del juego (o las elegidas).
+    ImGui::SameLine();
+    if (ImGui::SmallButton(scene_layer_preview_ > 0 ? "Capas*" : "Capas")) ImGui::OpenPopup("layer_preview");
+    ImGui::SetItemTooltip("Vista previa de las capas de render (Culling Mask) en la vista Escena");
+    if (ImGui::BeginPopup("layer_preview")) {
+        static const char* const kModes[] = {"Todas (sin vista previa)", "Culling Mask de la camara principal",
+                                             "Elegidas a mano"};
+        for (int i = 0; i < 3; ++i) {
+            if (ImGui::RadioButton(kModes[i], scene_layer_preview_ == i)) scene_layer_preview_ = i;
+        }
+        if (scene_layer_preview_ == 2) {
+            ImGui::Separator();
+            const physics::PhysicsSettings& settings = physics::projectPhysicsSettings();
+            for (int layer = 0; layer < physics::kLayerCount; ++layer) {
+                // Las capas con nombre (y la 0): las demas no las usa nadie.
+                if (layer > 0 && settings.layer_names[static_cast<std::size_t>(layer)].empty()) continue;
+                bool on = (scene_layer_custom_ & (1u << static_cast<unsigned>(layer))) != 0u;
+                const std::string label = settings.layerLabel(layer) + "##capa" + std::to_string(layer);
+                if (ImGui::Checkbox(label.c_str(), &on)) scene_layer_custom_ ^= 1u << static_cast<unsigned>(layer);
+            }
+        }
+        ImGui::TextDisabled("Solo en la vista Escena; lo quitado sigue haciendo sombra.");
+        ImGui::EndPopup();
+    }
+}
+
+std::uint32_t EditorApp::sceneLayerPreviewMask() {
+    if (scene_layer_preview_ == 2) return scene_layer_custom_;
+    if (scene_layer_preview_ != 1) return 0xFFFFFFFFu;
+    // La camara del juego: la principal activa que no va a una Render Texture.
+    std::uint32_t mask = 0xFFFFFFFFu;
+    for (const entt::entity h : world_.registry().view<ecs::Camera>()) {
+        const ecs::Entity e = world_.wrap(h);
+        const ecs::Camera& camera = e.get<ecs::Camera>();
+        if (!e.activeInHierarchy() || camera.target_texture.valid()) continue;
+        mask = camera.culling_mask;
+        if (camera.is_main) break;
+    }
+    return mask;
 }
 
 // Path tracing (como el de Unreal): un boton que lo enciende y lo apaga. Con

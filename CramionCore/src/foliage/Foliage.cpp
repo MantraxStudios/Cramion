@@ -121,6 +121,10 @@ void Foliage::reflect(ecs::PropertyVisitor& v) {
         v.field({"gnarl", "Torcido", "Ramas mas rectas (0) o mas retorcidas"}, gnarl, ecs::FloatRange{0.0f, 3.0f, 0.01f, "%.2f"});
         if (!v.wantsAllFields()) v.endGroup();
     }
+    v.layerMask({"render_layers", "Capas de render",
+                 "Las camaras dibujan los arboles si su Culling Mask incluye alguna de sus capas; las luces, su "
+                 "sombra si sus Capas con sombra incluyen alguna (una para toda la vegetacion: la del bosque que manda)"},
+                render_layers);
 }
 
 std::array<asset::TreeSpecies, gfx::FoliagePass::kSpecies> Foliage::species() const {

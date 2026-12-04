@@ -53,6 +53,10 @@ void Terrain::reflect(ecs::PropertyVisitor& v) {
     v.field({"friction", "Friccion"}, friction, FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
     v.field({"lod_distance", "Detalle a distancia", "Mas = mas triangulos lejos"}, lod_distance,
             FloatRange{0.5f, 8.0f, 0.05f, "%.2f", true});
+    v.layerMask({"render_layers", "Capas de render",
+                 "Las camaras lo dibujan (con su hierba) si su Culling Mask incluye alguna de sus capas; las luces, "
+                 "su sombra si sus Capas con sombra incluyen alguna"},
+                render_layers);
     reflectTerrainLayers(v, layers);
 }
 

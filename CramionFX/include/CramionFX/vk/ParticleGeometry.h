@@ -9,6 +9,7 @@
 
 #include "CramionFX/core/Math.h"
 
+#include <cstdint>
 #include <vector>
 
 namespace cramion::gfx {
@@ -29,6 +30,12 @@ struct ParticleDrawList {
     // la escena. color.w = fuerza (1 = hasta ~40% del radio de la particula
     // en pantalla; negativa: hacia fuera). El color no se usa.
     std::vector<ParticleInstance> distortion;
+    // Capas de render de cada particula (RM2-capas; ParticleSystem.render_layers),
+    // en paralelo a las listas de arriba. Vacias (o mas cortas): capa 0. La
+    // camara de cada vista dibuja las que comparten capa con su culling mask.
+    std::vector<std::uint32_t> alpha_layers;
+    std::vector<std::uint32_t> additive_layers;
+    std::vector<std::uint32_t> distortion_layers;
 
     bool empty() const { return alpha.empty() && additive.empty() && distortion.empty(); }
     std::size_t size() const { return alpha.size() + additive.size() + distortion.size(); }

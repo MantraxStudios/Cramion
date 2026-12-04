@@ -224,6 +224,7 @@ gfx::SpriteDrawList System2D::drawList(ecs::World& world, const core::Vec3& came
             q.texture = texture;
             q.alpha_cutoff = r.alpha_cutoff;
             q.lit = r.lit;
+            q.layers = r.render_layers;  // capas de render (RM2-capas)
             quads.push_back(q);
         };
         if (r.draw_mode == SpriteDrawMode::Tiled && w > 1e-5f && hh > 1e-5f) {
@@ -282,6 +283,7 @@ gfx::SpriteDrawList System2D::drawList(ecs::World& world, const core::Vec3& came
                     q.texture = texture;
                     q.alpha_cutoff = 0.01f;
                     q.lit = map.lit;
+                    q.layers = map.render_layers;  // capas de render (RM2-capas)
                     quads.push_back(q);
                 }
             }
