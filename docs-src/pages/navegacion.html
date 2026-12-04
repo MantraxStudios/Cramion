@@ -1,0 +1,142 @@
+<p>
+  La <strong>navegación</strong> (navmesh, con Recast/Detour, como en Unreal) genera sola una malla por la que caminan los
+  <strong>Agentes de navegación</strong> (<code>NavAgent</code>): dentro de cada <em>Volumen de NavMesh</em> sale de la
+  geometría de colisión y se rehace por baldosas, en hilos de fondo, al mover algo. <em>P</em> en la vista Escena la muestra.
+  Desde la 3.0 además:
+</p>
+<ul>
+  <li><strong>Malla horneada</strong> (<code>.crnav</code>): se guarda junto a la escena y al abrirla se carga sin generar.</li>
+  <li><strong>Enlaces</strong> (<code>NavMeshLink</code>): unen dos puntos de la malla que no se tocan (un salto, una escalera,
+    bajar de un muro).</li>
+  <li><strong>Áreas con coste</strong>: una tabla de áreas del proyecto (Agua, Barro, Lava...) que los modificadores marcan y
+    que cada agente puede encarecer o no pisar.</li>
+  <li><strong>Tipos de agente</strong>: una malla por tipo (Humanoide, Gigante, Gato...), cada uno con su radio, altura,
+    escalón y pendiente.</li>
+</ul>
+<p>
+  Una escena que no usa nada de esto se comporta exactamente como antes: sin <code>.crnav</code> la malla se genera al abrirla,
+  sin áreas ni tipos hay una sola malla con Suelo y Evitar, y <code>ProjectSettings/Navigation.json</code> no cambia hasta que
+  añades un tipo o un área.
+</p>
+
+<h3 id="hornear">Malla horneada (.crnav)</h3>
+<p>
+  Con la escena guardada y fuera de Play: <em>Ventana &gt; Navegación &gt; <strong>Hornear</strong></em> (o el botón del
+  Inspector del volumen). Espera a que no quede nada por generar y guarda la malla de <strong>todos los tipos de agente</strong>
+  en <code>&lt;escena&gt;.crnav</code> (binario, comprimido con zstd), junto al <code>.crscene</code>.
+</p>
+<ul>
+  <li>Se carga al <strong>abrir la escena</strong> en el editor, en <strong>Play</strong>, en el <strong>juego</strong>
+    (CramionPlayer, también al cargar otro nivel con <code>Scene::load</code>) y en el <strong>servidor dedicado</strong>.
+    Va con el juego exportado (la exportación empaqueta todo <code>Assets</code>).</li>
+  <li>Cada baldosa lleva la <strong>huella de sus entradas</strong>: los colliders y terrenos que la tocan, los volúmenes,
+    modificadores y enlaces de su zona, los ajustes de la malla y los de su tipo de agente. Al cargar, la baldosa cuya huella
+    coincide entra tal cual (al momento); la que no, se <strong>genera como siempre</strong>. Así una escena que cambió desde el
+    último horneado nunca se queda con una malla vieja: solo tarda un poco más en lo que cambió.</li>
+  <li>La generación en tiempo real y los obstáculos dinámicos siguen igual: lo que se mueve en Play o en el juego rehace sus
+    baldosas encima de la malla horneada.</li>
+  <li><strong>Mundos por teselas</strong> (World Partition): al volver a hornear se conservan las baldosas del
+    <code>.crnav</code> anterior que ahora quedan fuera de los volúmenes cargados (las de las teselas sin cargar). Las de un
+    volumen que ya no existe también se quedan en el archivo (solo se usarían si algo vuelve a cubrirlas sin cambios):
+    <em>Borrar horneado</em> y volver a hornear las limpia.</li>
+  <li><em>Borrar horneado</em> quita el archivo: la malla vuelve a generarse al abrir la escena. <em>Reconstruir todo</em> tira
+    la malla y la genera entera sin usar el horneado.</li>
+  <li>Un <code>.crnav</code> roto, cortado o de una versión más nueva del motor no se usa (la consola dice por qué) y la malla
+    se genera como siempre.</li>
+</ul>
+<p>
+  La ventana Navegación dice cuántas baldosas trae el archivo, cuántas se cargaron y cuántas hubo que generar porque cambiaron.
+  Desde un script: <code>Navigation::bakeStatus()</code> (<code>{loaded, fileTiles, reused, rebuilt, file}</code>). Por MCP:
+  <code>bake_navmesh</code> y <code>navmesh_state</code>.
+</p>
+
+<h3 id="enlaces">Enlaces (NavMeshLink)</h3>
+<p>
+  <em>Crear &gt; Navegación &gt; Enlace de navegación</em>, o el componente <strong>Enlace de navegación</strong> en cualquier
+  objeto. <em>Inicio</em> y <em>Fin</em> son locales al objeto (siguen su posición, giro y escala); en la vista Escena se ve un
+  arco de uno a otro, con flecha si es de un solo sentido, y en la malla (P) las conexiones ya enganchadas.
+</p>
+<table>
+  <thead><tr><th>Propiedad</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td>Inicio, Fin</td><td>Los dos extremos. Cada uno tiene que caer cerca de la malla: a menos de
+      <code>max(0,6; 2 × radio del agente + tamaño de celda)</code> m en horizontal y del escalón máximo en vertical. El final,
+      en la baldosa del inicio o en una vecina.</td></tr>
+    <tr><td>Ancho</td><td>0 = un punto. Con ancho se puede cruzar por cualquier punto de un tramo perpendicular de ese ancho
+      (una conexión por metro, hasta 8).</td></tr>
+    <tr><td>En los dos sentidos</td><td>Desmarcado: solo de Inicio a Fin (bajar de un muro sin poder subir).</td></tr>
+    <tr><td>Área</td><td>Su área (vacío = Suelo): el coste del tramo y si cada agente lo puede usar.</td></tr>
+    <tr><td>Coste</td><td>Coste por metro propio del enlace (-1 = el de su área).</td></tr>
+  </tbody>
+</table>
+<p>
+  Los agentes lo cruzan <strong>en línea recta</strong> a su velocidad (primero hasta el inicio, después hasta el final) y
+  avisan al empezar y al acabar: así se pone la animación de salto o de escalada.
+</p>
+<pre><code>class Guardia : public Script {
+public:
+    void onNavLinkStart(const NavLinkEvent&amp; e) override {
+        // e.link (el objeto del enlace), e.from, e.to, e.area
+        if (e.to.y &gt; e.from.y + 1.0f) Debug::log("trepa");
+    }
+    void onNavLinkEnd(const NavLinkEvent&amp; e) override { Debug::log("aterriza"); }
+};</code></pre>
+<p>
+  En un Visual Script, el evento <strong>On Nav Link</strong> (Start, End o Any) da el enlace, desde, hasta y el área. Mientras
+  cruza, <code>entity().isOnNavLink()</code> es verdadero.
+</p>
+
+<h3 id="areas">Áreas con coste</h3>
+<p>
+  Hay 16 áreas por proyecto: <strong>Suelo</strong> (0, coste 1), <strong>Evitar</strong> (1, el <em>Coste de Evitar</em> de los
+  modificadores de siempre) y hasta 14 del proyecto, que se crean en <em>Ventana &gt; Navegación &gt; Áreas</em> con su nombre y
+  su coste por metro (1 = como el suelo; 5 = un metro cuesta como cinco). Se guardan en
+  <code>ProjectSettings/Navigation.json</code> y se ven en la malla con su color.
+</p>
+<ul>
+  <li>Un <strong>Modificador de navegación</strong> con Zona <em>Área del proyecto</em> marca su caja con el área que elijas.
+    Si el área ya no existe en la tabla, el modificador no hace nada (la consola avisa una vez).</li>
+  <li>Cada <strong>Agente de navegación</strong> tiene, en <em>Tipo y áreas</em>, una lista de áreas con su propio coste o
+    desmarcadas en <em>Se puede pisar</em> (como la máscara de áreas de Unity): el gato que odia el agua la rodea aunque el
+    perro la cruce.</li>
+  <li>En el juego: <code>Navigation::setAreaCost("Agua", 8)</code> cambia el coste para todos (negativo = el del proyecto);
+    las consultas <code>...For</code> aceptan un filtro <code>{type, avoid = {áreas}, costs = {área = coste}}</code>.</li>
+</ul>
+
+<h3 id="tipos">Tipos de agente</h3>
+<p>
+  <em>Ventana &gt; Navegación &gt; Tipos de agente</em>: el tipo <strong>principal</strong> usa los valores de <em>Agente</em>
+  (radio, altura, escalón y pendiente) y se llama como quieras (Humanoide por defecto); cada tipo extra tiene los suyos y su
+  <strong>propia malla</strong> (y su propia multitud: los agentes de tipos distintos no se esquivan entre sí). Un gigante no
+  cabe por una puerta de 2 m: su malla no pasa por ella y su camino da la vuelta.
+</p>
+<ul>
+  <li>El agente elige su tipo en <em>Tipo de agente</em> (vacío o un nombre que no existe = el principal). El Crowd Spawner
+    también.</li>
+  <li><em>Ver malla de</em> elige qué malla se dibuja en la escena.</li>
+  <li>Hornear guarda la malla de todos los tipos. Cambiar los tipos o las áreas vuelve a generar la malla; con la escena
+    horneada, las baldosas de los tipos que no cambiaron se cargan del <code>.crnav</code>.</li>
+  <li>Consultas para un tipo: <code>Navigation::findPathFor("Gigante", desde, hasta)</code>, <code>projectPointFor</code>,
+    <code>randomPointFor</code>, <code>raycastFor</code> e <code>isReadyFor</code>. <code>entity().navAgentType()</code> dice el
+    tipo de un agente.</li>
+</ul>
+
+<h3 id="scripts">Resumen de la API</h3>
+<table>
+  <thead><tr><th>C++</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>Navigation::agentTypes()</code></td><td>Los tipos de agente (el primero es el principal).</td></tr>
+    <tr><td><code>Navigation::areas()</code></td><td>Las 16 áreas por índice (<code>""</code> = hueco sin usar).</td></tr>
+    <tr><td><code>Navigation::areaCost(área)</code>, <code>setAreaCost(área, coste)</code></td><td>Coste de un área en el juego.</td></tr>
+    <tr><td><code>Navigation::findPathFor(filtro, desde, hasta)</code></td><td>Camino para un tipo o con un filtro.</td></tr>
+    <tr><td><code>projectPointFor</code>, <code>randomPointFor</code>, <code>raycastFor</code>, <code>isReadyFor</code></td><td>Las demás consultas, por tipo.</td></tr>
+    <tr><td><code>Navigation::bakeStatus()</code></td><td>Lo que se aprovechó del <code>.crnav</code>.</td></tr>
+    <tr><td><code>entity().navAgentType()</code>, <code>entity().isOnNavLink()</code></td><td>Tipo del agente y si está cruzando un enlace.</td></tr>
+    <tr><td><code>onNavLinkStart</code>, <code>onNavLinkEnd</code></td><td>El agente empieza o acaba un enlace (también los mensajes
+      <code>OnNavLinkStart</code> / <code>OnNavLinkEnd</code> y el evento <em>On Nav Link</em> de los Visual Scripts).</td></tr>
+  </tbody>
+</table>
+<p>
+  La referencia completa está en <a href="cpp-navigation.html">Navigation</a> y los componentes en
+  <a href="componentes-navegacion.html">Navegación</a>.
+</p>
