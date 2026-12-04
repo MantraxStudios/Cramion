@@ -145,7 +145,7 @@
       "name": "clang-asan",
       "configurePreset": "clang-asan",
       "targets": [
-        "cramion_tests"
+        "cramion_tests_rapidos"
       ]
     },
     {

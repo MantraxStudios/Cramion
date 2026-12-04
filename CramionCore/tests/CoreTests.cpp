@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -467,6 +468,43 @@ void testSharedVector() {
     check(a == std::vector<int>{1, 2, 3} && Ints(std::vector<int>{1, 2, 3}) == a, "comparar por contenido");
 }
 
+// Excepciones que salen de un catch (relanzar, lanzar otra o una llamada que
+// lanza), como en la consola (guarded) y en VisualScriptRuntime (Suspend).
+// Con ASan en Windows y la pila falsa de use-after-return en modo "runtime"
+// (el de Clang por defecto) esto tiraba el proceso: el funclet del catch
+// ajusta rsp alrededor de sus llamadas sin describirlo en su unwind (ver
+// cmake/CramionSanitize.cmake). La funcion tiene un array local cuya
+// direccion sale fuera para que ASan le ponga marco, como casi cualquiera.
+struct Interrupt {};
+
+[[gnu::noinline]] void touch(volatile char* p) { p[0] = 1; }
+[[gnu::noinline]] void throwRuntime(const char* what) { throw std::runtime_error(what); }
+
+[[gnu::noinline]] int throwFromCatch(int kind) {
+    char local[16];
+    touch(local);
+    try {
+        try {
+            throw Interrupt{};
+        } catch (const Interrupt&) {
+            if (kind == 0) throw;
+            if (kind == 1) throw std::runtime_error("otra");
+            throwRuntime("desde una llamada");
+        }
+    } catch (const Interrupt&) {
+        return 0;
+    } catch (const std::runtime_error& e) {
+        return std::string(e.what()) == (kind == 1 ? "otra" : "desde una llamada") ? kind : -1;
+    }
+    return -1;
+}
+
+void testExceptionsFromCatch() {
+    check(throwFromCatch(0) == 0, "excepciones: relanzar desde un catch (throw;)");
+    check(throwFromCatch(1) == 1, "excepciones: lanzar otra desde un catch");
+    check(throwFromCatch(2) == 2, "excepciones: una llamada que lanza desde un catch");
+}
+
 }  // namespace
 
 int main() {
@@ -479,6 +517,7 @@ int main() {
     testUltraRealisticPreset();
     testAutoExposureMetering();
     testSharedVector();
+    testExceptionsFromCatch();
     std::printf("%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

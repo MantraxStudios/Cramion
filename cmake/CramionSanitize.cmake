@@ -50,6 +50,20 @@ add_compile_options(
     "$<$<COMPILE_LANGUAGE:C,CXX>:-g>")
 add_link_options("${_cramion_san}")
 add_compile_definitions(CRAMION_SANITIZE=1)
+# En Windows, ASan sin la pila falsa de use-after-return. Con el modo por
+# defecto (runtime), Clang reserva el marco de ASan de cada funcion con un
+# alloca dinamico y entonces ajusta rsp alrededor de cada llamada (sub/add rsp),
+# tambien dentro de los funclets de los catch, cuya informacion de unwind no lo
+# describe. Una excepcion que sale de un catch (throw; para relanzar, lanzar
+# otra o una llamada que lanza) desenrolla mal ese funclet y __CxxFrameHandler3
+# lee basura: access violation en VCRUNTIME140 o terminate (0xC0000409). Era lo
+# que tiraba las pruebas de la consola (guarded() relanza) y de
+# VisualScriptRuntime (Suspend se relanza) con ASan. Con "never" el marco es
+# fijo y no se pierde nada: en Windows la pila falsa esta apagada por defecto
+# (detect_stack_use_after_return=0 en ASAN_OPTIONS). Ver PRUEBAS.md.
+if(WIN32)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize-address-use-after-return=never>")
+endif()
 
 if(CRAMION_FUZZ)
     # La cobertura de libFuzzer en todo (sin su main): los objetivos de

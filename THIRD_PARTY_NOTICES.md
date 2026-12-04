@@ -10,7 +10,7 @@ Cramion uses the following libraries, each under its own license. Exported games
 | ImGuizmo | MIT | https://github.com/CedricGuillemet/ImGuizmo |
 | EnTT | MIT | https://github.com/skypjack/entt |
 | Jolt Physics | MIT | https://github.com/jrouwe/JoltPhysics |
-| miniaudio 0.11.26 (etiqueta `0.11.26`, commit 877ea4a; desde 0.11.25 por un uso tras liberar en el gestor de recursos al fallar la carga de un archivo, visto con ASan) | Dominio público (Unlicense) o MIT-0 | https://github.com/mackron/miniaudio |
+| miniaudio 0.11.26 (audio; versión fijada en `CramionCore/CMakeLists.txt`) | Dominio público (Unlicense) o MIT-0 | https://github.com/mackron/miniaudio |
 | ENet | MIT | https://github.com/lsalzman/enet |
 | Recast & Detour | zlib | https://github.com/recastnavigation/recastnavigation |
 | meshoptimizer | MIT | https://github.com/zeux/meshoptimizer |
@@ -40,6 +40,10 @@ Cramion uses the following libraries, each under its own license. Exported games
 SPIRV-Cross no se enlaza: en `CramionFX/vendor/include` solo hay cabeceras del Vulkan SDK que el motor no incluye.
 
 SPIRV-Cross is not linked: `CramionFX/vendor/include` only holds Vulkan SDK headers the engine does not include.
+
+miniaudio va en la versión 0.11.26 (etiqueta `0.11.26`, commit `877ea4a7c2601c7b0f2a44e83dfac42e6470fea6`) sin cambios. Se subió desde la 0.11.25 porque esa tenía un uso de memoria ya liberada en el gestor de recursos cuando falla la carga de un archivo de sonido (`ma_resource_manager_data_buffer_node_acquire`), que encontró ASan en las pruebas rápidas; la 0.11.26 lo corrige ("Resource Manager: Fixed a possible crash when loading fails").
+
+miniaudio is pinned to 0.11.26 (tag `0.11.26`, commit `877ea4a7c2601c7b0f2a44e83dfac42e6470fea6`), unmodified. It was upgraded from 0.11.25, which had a use-after-free in the resource manager when a sound file fails to load (`ma_resource_manager_data_buffer_node_acquire`), found by ASan in the fast tests; 0.11.26 fixes it ("Resource Manager: Fixed a possible crash when loading fails").
 
 Estas licencias se aplican solo a esos componentes. El resto de Cramion se rige por [LICENSE](LICENSE).
 

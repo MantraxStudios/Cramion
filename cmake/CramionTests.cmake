@@ -42,6 +42,11 @@ function(cramion_test target)
     if(NOT "gpu" IN_LIST T_LABELS AND TARGET cramion_tests)
         add_dependencies(cramion_tests ${target})
     endif()
+    # cramion_tests_rapidos, solo las de la etiqueta rapidos (lo que pasa
+    # ctest -L rapidos; el build con sanitizers no necesita mas).
+    if("rapidos" IN_LIST T_LABELS AND NOT "gpu" IN_LIST T_LABELS AND TARGET cramion_tests_rapidos)
+        add_dependencies(cramion_tests_rapidos ${target})
+    endif()
     # Se ejecutan en la carpeta del .exe, como al lanzarlas a mano (sus
     # temporales y sus shaders quedan junto al ejecutable).
     add_test(NAME ${T_NAME} COMMAND ${target} ${T_ARGS}
@@ -71,7 +76,10 @@ endfunction()
 function(cramion_register_tests)
     # Objetivo que compila todas las pruebas sin GPU:
     #   cmake --build build-release --target cramion_tests
+    # y el que compila solo las rapidas (preset clang-asan):
+    #   cmake --build build-asan --target cramion_tests_rapidos
     add_custom_target(cramion_tests)
+    add_custom_target(cramion_tests_rapidos)
     # El build de fuzzing (CRAMION_FUZZ) es solo para los objetivos de
     # libFuzzer: en Windows, con la cobertura de libFuzzer y sin enlazar
     # libFuzzer, las excepciones de C++ fallan. Las pruebas normales con
