@@ -4,6 +4,7 @@
 #include "CramionFX/vk/VulkanDevice.h"
 
 #include <array>
+#include <exception>
 
 namespace cramion::gfx {
 
@@ -159,9 +160,14 @@ void TransparentFog::destroy() {
     froxel_sets_.clear();
     froxel_pool_ = nullptr;
     froxel_pass_.destroy();
-    froxels_ = Volume{};
+    // Vista, imagen y memoria, en ese orden (asignar un Volume vacio liberaria
+    // antes la memoria, que es su primer miembro).
+    for (Volume* volume : {&froxels_, &empty_volume_}) {
+        volume->view = nullptr;
+        volume->image = nullptr;
+        volume->memory = nullptr;
+    }
     froxel_ready_ = false;
-    empty_volume_ = Volume{};
     sampler_ = nullptr;
     for (VulkanBuffer& buffer : buffers_) buffer.destroy();
     buffers_.clear();

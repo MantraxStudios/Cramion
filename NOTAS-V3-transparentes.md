@@ -54,7 +54,7 @@ Compartidos (cambios pequenos y localizados, lo nuevo al final):
 - `OitPass`, `oitWeight`, `kOitMaxColor`, `kOitMaxWeight`.
 - `ParticlePass::prepare(..., gaps, eye)` (parametros opcionales), `gapCounts`, `recordGap`, `createOitPipeline`, `recordOit`, `recordAdditive`, `hasAlpha`, `setFog`.
 - `SpritePass::recordBatches`, `batchDistances`, `setFog`; `VfxPass::recordDrawRange`, `drawDistances`, `OitSubset`, `ensureOitPipelines`, `hasSubset`, `recordDrawSubset`, `setFog`; `WaterPass::setFog`.
-- Nombres de pase nuevos (solo con su CVar encendida): `Transparentes (orden comun)` y `Transparentes (OIT)`, detras de los de siempre.
+- Nombres de pase nuevos (solo con su CVar encendida): `Transparentes (orden comun)` y `Transparentes (OIT)`, en el orden de grabacion (tras `VFX Graph`). Con los valores de fabrica la lista de pases y su orden no cambian (regla de MEJORA.md).
 
 ## Pruebas y resultado
 
@@ -77,7 +77,7 @@ Compartidos (cambios pequenos y localizados, lo nuevo al final):
 - **Coste**: los froxels son una fraccion de la luz volumetrica (14.400 hilos, unos 60-120 tramos por columna); el orden comun anade un reparto en la CPU por particula y hasta 3 copias mas de la escena para el vidrio por vista; el OIT dos destinos a pantalla completa y una pasada de composicion. Encender los froxels o el OIT para la GPU una vez (`waitIdle`) al crear sus recursos.
 - **Cambio visible con el orden comun**: el vidrio pasa a dibujarse despues del agua (ventana con un lago detras: ahora bien; vidrio sumergido visto a traves de la superficie: ahora encima del agua, antes bien).
 - **El buffer de armonicos del cielo** ahora tambien es uniform (`IblProbe`): uso y barrera ampliados; sin cambio con la niebla apagada (se enlaza igual).
-- **Pases nuevos en el perfilador** solo con las CVars encendidas; con el orden comun la marca "Vidrio" mide casi 0 (el vidrio se cobra en "Transparentes (orden comun)").
+- **Pases nuevos en el perfilador** solo con las CVars encendidas; con el orden comun las marcas "Vidrio", "Sprites 2D", "Particulas" y "VFX Graph" miden casi 0 o no salen (todo se cobra en "Transparentes (orden comun)"; con el OIT, las particulas y los VFX en "Transparentes (OIT)"). El reparto del coste de GPU por efecto del VFX Graph (`VisualEffect.cpp` lee el pase "VFX Graph") da 0 con cualquiera de las dos encendida.
 
 ## Que probar a mano (GPU / editor)
 

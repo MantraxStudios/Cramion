@@ -144,15 +144,16 @@ void VulkanRenderer::applyTransparents() {
     if (oit_failed_ || scene_color_.format() == vk::Format::eUndefined) return;
     const bool need_targets =
         oit_wanted_extent_.width > 0 && oit_wanted_extent_.height > 0 && oit_pass_.needsTargets(oit_wanted_extent_);
-    if (oit_pass_.ready() && !need_targets) return;
+    if (oit_pass_.ready() && particle_pass_.oitReady() && !need_targets) return;
     try {
         if (!oit_pass_.ready()) {
             oit_pass_.create(device_, scene_color_.format());
-            particle_pass_.createOitPipeline(device_);
             // Sin la pasada de VFX (o si falla su pipeline) los VFX van sin OIT.
             vfx_pass_.ensureOitPipelines();
-            if (!particle_pass_.oitReady()) throw std::runtime_error("sin el pipeline de las particulas");
         }
+        // (Tambien si la pasada de particulas se rehizo: su pipeline del OIT.)
+        if (!particle_pass_.oitReady()) particle_pass_.createOitPipeline(device_);
+        if (!particle_pass_.oitReady()) throw std::runtime_error("sin el pipeline de las particulas");
         if (need_targets) {
             device_.waitIdle();  // los destinos anteriores pueden estar en uso
             oit_pass_.createTargets(device_, oit_wanted_extent_);
