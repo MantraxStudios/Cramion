@@ -1741,6 +1741,11 @@ void TerrainPass::pollAsync() {
 }
 
 void TerrainPass::writeDescriptors(Terrain& terrain) {
+    // La mascara de agujeros entra en los sets cuando ya esta a cero (o
+    // subida): una recien creada sigue sin layout hasta el clear de
+    // recordUploads, y un set que la tuviera (una sonda que se captura antes)
+    // apuntaria a una imagen indefinida. Hasta entonces, las alturas.
+    const bool with_holes = terrain.holes.isValid() && !terrain.holes_needs_clear;
     for (std::uint32_t frame = 0; frame < terrain.sets.size(); ++frame) {
         const vk::DescriptorImageInfo heights{*clamp_sampler_, *terrain.heights.view(), vk::ImageLayout::eShaderReadOnlyOptimal};
         const vk::DescriptorBufferInfo params{*terrain.params[frame].handle(), 0, sizeof(GpuTerrainParams)};
@@ -1750,7 +1755,7 @@ void TerrainPass::writeDescriptors(Terrain& terrain) {
         const vk::DescriptorImageInfo normal{*repeat_sampler_, *terrain.layer_set->normal.view, vk::ImageLayout::eShaderReadOnlyOptimal};
         // Sin mascara de agujeros, las alturas (valida y nunca se lee).
         const vk::DescriptorImageInfo holes{*clamp_sampler_,
-                                            terrain.holes.isValid() ? *terrain.holes.view() : *terrain.heights.view(),
+                                            with_holes ? *terrain.holes.view() : *terrain.heights.view(),
                                             vk::ImageLayout::eShaderReadOnlyOptimal};
         const vk::DescriptorSet set = *terrain.sets[frame];
         const std::array<vk::WriteDescriptorSet, 7> writes = {{
@@ -1764,7 +1769,7 @@ void TerrainPass::writeDescriptors(Terrain& terrain) {
         }};
         device_->handle().updateDescriptorSets(writes, nullptr);
     }
-    terrain.holes_bound = terrain.holes.isValid();
+    terrain.holes_bound = with_holes;
 }
 
 // -----------------------------------------------------------------------------
@@ -1859,7 +1864,8 @@ void TerrainPass::updateHoles(std::uint32_t id, const std::uint8_t* holes, std::
     if (w == 0 || h == 0) return;
     if (!t.holes.isValid()) {
         // El primer agujero: la mascara, a cero en el siguiente recordUploads,
-        // y sets nuevos que la tengan (los de antes pueden estar en vuelo).
+        // y alli (ya con layout) sets nuevos que la tengan (los de antes
+        // pueden estar en vuelo). Hasta entonces los sets siguen sin ella.
         try {
             t.holes.create(*device_, vk::Extent2D{res, res}, kHoleFormat,
                            vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
@@ -1870,7 +1876,6 @@ void TerrainPass::updateHoles(std::uint32_t id, const std::uint8_t* holes, std::
         }
         t.holes_needs_clear = true;
         t.has_holes = false;
-        rebindSets(t);  // sin descriptores ahora: se reintenta en prepare()
     }
     if (!t.has_holes) {
         // Antes sin agujeros: la mascara entera (la de la GPU puede ser vieja).
@@ -1985,6 +1990,10 @@ bool TerrainPass::recordUploads(const vk::raii::CommandBuffer& cmd, std::uint32_
                 vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite, kTerrainReadStages,
                 vk::AccessFlagBits2::eShaderSampledRead);
         t.holes_needs_clear = false;
+        // Ya tiene layout: sets nuevos con ella (aun no se ataron en este
+        // command buffer; los de antes se retiran). Sin descriptores ahora,
+        // prepare() lo reintenta.
+        rebindSets(t);
     }
     if (uploads_.empty() || frame >= staging_.size()) return heights_changed;
 
@@ -2192,9 +2201,9 @@ void TerrainPass::prepare(std::uint32_t frame, const core::Vec3& camera_position
             terrain->chunks.clear();  // sin capas o sin contenido aun: no se dibuja
             continue;
         }
-        // Una mascara de agujeros que aun no esta en los sets (no habia
-        // descriptores al crearla): se reintenta.
-        if (terrain->holes.isValid() && !terrain->holes_bound) rebindSets(*terrain);
+        // Una mascara de agujeros ya a cero que aun no esta en los sets (no
+        // habia descriptores en recordUploads): se reintenta.
+        if (terrain->holes.isValid() && !terrain->holes_needs_clear && !terrain->holes_bound) rebindSets(*terrain);
         ensurePipelines(*terrain);
         selectChunks(*terrain, camera_position, view_projection);
         writeParams(*terrain, frame);

@@ -925,6 +925,14 @@ void testHoles() {
     check(saveTerrainSnapshot(*d.snapshot(), root / "foto.crterrain"), "guardar una foto con agujeros");
     TerrainData from_shot;
     check(from_shot.load(root / "foto.crterrain") && from_shot.holeCount() == 2, "y la foto se lee con ellos");
+    // Cortado a mitad de la mascara: no se lee y no toca lo que habia.
+    fs::copy_file(root / "con.crterrain", root / "corto.crterrain", fs::copy_options::overwrite_existing, ec);
+    fs::resize_file(root / "corto.crterrain", fs::file_size(root / "con.crterrain", ec) - 10u, ec);
+    TerrainData cut;
+    cut.create(33, 16, 0.25f);
+    check(!ec && !cut.load(root / "corto.crterrain") && cut.resolution() == 33 && !cut.hasHoles() &&
+              cut.heights()[0] == 0.25f,
+          "una version 2 cortada no se lee (y se queda lo de antes)");
     TerrainData plain;
     plain.create(65, 32, 0.25f);
     check(plain.save(root / "sin.crterrain") && fileVersion(root / "sin.crterrain") == 1 &&
@@ -993,6 +1001,17 @@ void testHoles() {
           "desde una cueva, hacia arriba: la cara de abajo del terreno");
     check(!raycast(flat, t, Vec3{}, Vec3{32.0f, 5.0f, 32.0f}, Vec3{0.0f, 1.0f, 0.0f}, 100.0f, hit),
           "y por el agujero sale al cielo");
+    // Un rayo que empieza justo en la superficie (a 10 m) y baja: la toca en
+    // su origen, con y sin agujeros (como en 2.8).
+    const Vec3 slant = core::normalize(Vec3{1.0f, -1.0f, 0.0f});
+    check(raycast(flat, t, Vec3{}, Vec3{20.0f, 10.0f, 20.0f}, slant, 100.0f, hit) && std::abs(hit.x - 20.0f) < 0.05f &&
+              std::abs(hit.y - 10.0f) < 0.05f,
+          "con agujeros, un rayo desde la superficie la toca en su origen");
+    TerrainData solid;
+    solid.create(65, 32, 0.5f);
+    check(raycast(solid, t, Vec3{}, Vec3{20.0f, 10.0f, 20.0f}, slant, 100.0f, hit) && std::abs(hit.x - 20.0f) < 0.05f &&
+              std::abs(hit.y - 10.0f) < 0.05f,
+          "sin agujeros, igual que antes (no medio texel mas alla)");
     brush.radius = 10.0f;
     check(applyBrush(flat, t, Vec3{}, Vec3{32.0f, 0.0f, 32.0f}, brush, 0.016f, true) && !flat.hasHoles(),
           "Mayus tapa los agujeros");
@@ -1107,6 +1126,18 @@ void testHeightBlend() {
     check(!defaults.height_blend && !defaults.layers[0].triplanar && defaults.layers[0].height_map.empty() &&
               !defaults.layers[0].height_from_alpha,
           "por defecto, todo apagado (como antes)");
+    // Un Terreno de una escena de antes (sin los campos nuevos, tampoco en
+    // las capas): se lee con todo lo nuevo apagado.
+    ecs::Entity old_terrain = world.create("Terreno viejo");
+    check(ecs::componentFromJson(world, old_terrain, "Terrain",
+                                 R"({"size":128.0,"height":40.0,"layers":[{"name":"Hierba","tiling":6.0},{"name":"Roca"}]})"),
+          "un Terreno de antes se lee");
+    const Terrain* ot = old_terrain.tryGet<Terrain>();
+    check(ot != nullptr && ot->layers.size() == 2 && std::abs(ot->layers[0].tiling - 6.0f) < 1e-6f && !ot->height_blend &&
+              std::abs(ot->blend_contrast - 0.6f) < 1e-6f && !ot->layers[0].triplanar && !ot->layers[1].triplanar &&
+              ot->layers[1].height_map.empty() && !ot->layers[1].height_from_alpha && ot->layers[1].height_scale == 1.0f &&
+              ot->layers[1].height_offset == 0.0f,
+          "y sin triplanar ni mezcla por altura");
     TerrainGrid grid;
     grid.height_blend = true;
     grid.blend_contrast = 0.3f;

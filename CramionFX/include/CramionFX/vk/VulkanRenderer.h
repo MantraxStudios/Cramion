@@ -1088,7 +1088,9 @@ public:
     void updateTerrainHoles(std::uint32_t id, const std::uint8_t* holes, std::uint32_t x, std::uint32_t y,
                             std::uint32_t w, std::uint32_t h) {
         terrain_pass_.updateHoles(id, holes, x, y, w, h);
-        cascades_valid_ = false;  // las sombras cacheadas ya no valen
+        // Las sombras cacheadas (sol y luces locales) ya no valen: tapar el
+        // ultimo agujero no sube nada (recordUploads no lo avisaria).
+        staticGeometryChanged();
     }
     std::uint32_t terrainChunkCount() const { return terrain_pass_.chunkCount(); }
 

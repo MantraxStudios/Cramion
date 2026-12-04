@@ -812,6 +812,9 @@ bool raycast(const TerrainData& data, const Terrain& terrain, const Vec3& origin
     // cueva) y cuenta cualquier cruce de la superficie fuera de un agujero.
     // Sin agujeros, como siempre: empezar debajo es tocarlo.
     const bool holes = !ignore_holes && data.hasHoles();
+    // De que lado esta un punto. Con agujeros, la superficie misma cuenta como
+    // arriba: un rayo que empieza justo en ella y baja la toca (como sin ellos).
+    const auto up = [holes](float v) { return holes ? v >= 0.0f : v > 0.0f; };
     if (previous_above < 0.0f && !holes) {
         hit = ray_origin + d * t0;
         return true;
@@ -819,14 +822,17 @@ bool raycast(const TerrainData& data, const Terrain& terrain, const Vec3& origin
     for (float t = t0 + step; t <= t1 + step; t += step) {
         const float current = std::min(t, t1);
         const float current_above = above(current);
-        const bool crossed = holes ? (previous_above > 0.0f) != (current_above > 0.0f) : current_above <= 0.0f;
+        const bool crossed = holes ? up(previous_above) != up(current_above) : current_above <= 0.0f;
         if (crossed) {
             float a = previous;
             float b = current;
-            const bool start_above = previous_above > 0.0f;
+            // `a` se queda en el lado donde empezo el cruce. Sin agujeros es
+            // siempre el de arriba (como antes, aunque el rayo empiece justo en
+            // la superficie); con ellos, de arriba abajo o de abajo arriba.
+            const bool start_above = !holes || up(previous_above);
             for (int i = 0; i < 20; ++i) {
                 const float mid = (a + b) * 0.5f;
-                ((above(mid) > 0.0f) == start_above ? a : b) = mid;
+                (up(above(mid)) == start_above ? a : b) = mid;
             }
             const Vec3 point = ray_origin + d * ((a + b) * 0.5f);
             if (!holes || !holeAt(data, terrain, origin, point.x, point.z)) {

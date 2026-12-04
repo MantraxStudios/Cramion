@@ -128,3 +128,54 @@ Sin ejecutar: las pruebas con GPU o ventana (prohibidas aqui), la compilacion de
 8. **Teselas**: pintar un agujero sobre el borde de dos teselas de un Terreno grande; descargar y volver a cargar esas teselas.
 9. **Rendimiento**: una escena de 2.8.0 con terreno (sin nada de esto): mismo tiempo de GPU del terreno en Insights.
 10. **Validacion de Vulkan** sin errores al abrir el primer agujero, al quitar todos y al cambiar de capas con agujeros.
+
+## Revision
+
+Revision independiente de `git diff main...v3-terreno` (hasta `53c7a2d`): logica, compatibilidad hacia atras (escenas, prefabs, `.crdata`, `.crterrain`, mundos, Horizonz), sincronizacion de Vulkan, fugas, coste sin usarlo, casos limite y pruebas. Lo arreglado va en el commit de la revision; lo demas se reviso y se queda como estaba.
+
+### Arreglado
+
+1. **El primer agujero ataba una imagen sin layout** (`TerrainPass.cpp`). `updateHoles` creaba la mascara R8 y reescribia en el acto los sets con ella, pero la imagen sigue en `UNDEFINED` hasta el clear del siguiente `recordUploads`. `drawFrame` captura las sondas (`captureProbeFace`: `prepareView` y su propio envio, sin `recordUploads`) antes de grabar el frame, asi que en el frame del primer agujero una captura dibujaba con ese set. `terrain.frag` y `grass_cull.comp` usan el binding 6 de forma estatica aunque `holesReady` sea falso, y la validacion de Vulkan comprueba el layout de esos bindings (en la practica no se leia). Ahora `writeDescriptors` solo pone la mascara cuando ya esta a cero (`holes_needs_clear == false`; hasta entonces, las alturas, como un terreno sin agujeros), los sets nuevos se piden en `recordUploads` justo despues del clear (antes de que el frame ate ningun set del terreno) y `prepare()` lo reintenta si entonces no habia descriptores.
+2. **Tapar el ultimo agujero no rehacia las sombras de las luces locales** (`VulkanRenderer.h`, compartido: una linea). `updateTerrainHoles` solo invalidaba las cascadas. Abrir o cambiar agujeros sube la mascara y `recordUploads` marca `local_static_dirty_`, pero quitar el ultimo (`holes == nullptr`) no sube nada, y `localSignature` no mira los agujeros: el mapa de sombra estatico de una luz local seguia con el agujero. Ahora llama a `staticGeometryChanged()` (cascadas, luces locales y path tracing), como los voxeles.
+3. **`terrain::raycast` cambiaba sin agujeros** (`TerrainTools.cpp`). La biseccion nueva tomaba el lado de partida de `previous_above > 0`: un rayo que empieza justo en la superficie (`above == 0`, p. ej. desde un punto de `heightAt`) y baja convergia al final del primer paso (medio texel mas alla) en vez de a su origen, como en 2.8. Sin agujeros vuelve a ser exactamente la biseccion de `main`. Con agujeros, la superficie misma cuenta como arriba (`up()`): ese rayo la toca en su origen (antes de la revision no tocaba nada).
+4. **`discard` atado a la constante** (`terrain.frag`): `if (kTerrainHoles && hole) discard;`. Con `glslc`, `spirv-opt --freeze-spec-const -O` y `spirv-val`, las cuatro variantes (20/21) en SPIR-V 1.6 y en el compatible (1.0) son validas y el `discard` solo queda en las de agujeros. spirv-opt ya lo quitaba antes propagando `hole`; ahora no depende de que lo haga el compilador del driver (sin `discard`, el terreno conserva su early-Z).
+5. **Editor** (`EditorTerrain.cpp`): la herramienta Agujeros (sin caida) ya no dibuja el circulo interior de la caida. Los botones *Textura...*, *Normal...* y *Altura...* de una capa llevan id propio (`##` + etiqueta): con la misma imagen como color y como altura los dos botones tenian el mismo id, y el *Quitar* del clic derecho podia vaciar el otro.
+
+### Pruebas anadidas
+
+- `CramionTerrainTests` (+5): un `.crterrain` v2 cortado a mitad de la mascara no se lee y no toca lo que habia; un rayo desde la superficie, con y sin agujeros (el de sin agujeros falla con el codigo anterior, que daba el punto medio texel mas alla); un `Terrain` de una escena de antes (JSON sin los campos nuevos, tampoco en las capas) se lee con todo lo nuevo apagado.
+
+### Pruebas de la revision
+
+Compilado con `compila.sh` en `build-rm`: `CramionTerrainTests`, `CramionShaderTests`, `CramionNavigationTests`, `CramionApiWorldApiTests` y `CramionEditor` (con `CramionPlayer`, del que depende), sin errores ni avisos nuevos (`terrain.frag` y su version compatible, recompilados). En silencio (`bajo.sh`), una a una:
+
+| Prueba | Resultado |
+|---|---|
+| `CramionTerrainTests` | 175 comprobaciones, 0 fallos (170 + las 5 nuevas) |
+| `CramionShaderTests` | 29, 0 fallos (variantes, binding 6, sombra y faldon, normal y compatible) |
+| `CramionNavigationTests` | 49, 0 fallos |
+| `CramionApiWorldApiTests` | 87, 0 fallos |
+
+Ademas, a mano con las herramientas del Vulkan SDK: `glslc` de `terrain.frag` (normal y `-DCRAMION_COMPAT=1`), especializado con `spirv-opt --set-spec-const-default-value --freeze-spec-const -O` en las cuatro combinaciones de 20/21 y `spirv-val` de cada una: validas; el `discard` solo en las de agujeros.
+
+### Correcciones a estas notas
+
+- *Pendiente / Precompilacion*: las variantes **si** pasan por la cache de pipelines del dispositivo (`compat::makeGraphicsPipeline` usa `device.pipelineCache()`, que se guarda en disco). El tiron es la primera vez en cada maquina y driver; lo que falta es crearlas al cargar, no la cache.
+- *Riesgos / Primer agujero de un terreno*: los sets nuevos ya no se piden en `updateHoles`, sino tras el clear (punto 1).
+- *Riesgos / Rayos con agujeros*: ademas, un rayo que empieza justo en la superficie la toca en su origen, con y sin agujeros.
+
+### Pendiente y riesgos que anade la revision
+
+- **Fluidos**: el suelo de la simulacion (`Fluid.cpp`, `data->sample`) no mira los agujeros: el agua pasa por encima. Va con *Otras consultas de altura*.
+- **`Terrain.setHole` muy seguido**: cada llamada que cambia algo hace `commitCollision`: el `HeightFieldShape` del terreno entero se rehace (en un hilo de fondo), y la NavMesh y la hierba vuelven a leer el terreno. Para cavar poco a poco, mejor agrupar los cambios que llamarlo cada frame.
+- **Jolt con agujeros**: el campo va con `res` (2^n+1) muestras en vez de 2^n. Jolt lo redondea a su bloque y, al construirlo, calcula los rangos como si tuviera la siguiente potencia de 2 de bloques: para 1025 alturas, una tabla temporal de 1024^2 rangos (unos 4 MB) en vez de 512^2, en el hilo de fondo. La forma que queda ocupa casi lo mismo.
+- **Validacion de Vulkan** sin probar en GPU (como todo lo visual): abrir el primer agujero con una sonda de reflexion en la escena, quitar todos y cambiar de capas con agujeros.
+- **Al integrar con `rm2-capas`**: esa rama tambien toca `TerrainPass.cpp` en los mismos bucles (`recordGBuffer` y `recordShadow` filtran por `render_layers`; aqui eligen la pipeline de cada terreno), `TerrainPass.h`, `Terrain::reflect`, `TerrainGrid::reflect` y `applyGridSettings`. Hay que quedarse con las dos cosas: el filtro de capas y la pipeline por terreno.
+
+### Revisado sin cambios
+
+- La regla de triangulos es la misma en la CPU (`holeAtGrid`), en la GPU (`terrain_holes.glsl`) y en Jolt (`HeightFieldShape::GetPosition`). `.crterrain` v1 byte a byte y v2 (secciones, bits; si falla la lectura, nada cambia). Fotos y copia al escribir; colision, NavMesh (celdas que tocan un agujero), follaje y hierba; los disparadores de rehacer (`collisionVersion`).
+- El UBO (`GpuTerrainParams`, 592 B, static_assert) frente a los tres shaders; triplanar con normales whiteout y biplanar de Quilez en el compatible; recursos del modo compatible dentro de los minimos; el empaquetado de Android lleva `terrain_shadow.frag.spv`.
+- La tabla `Terrain` de los scripts frente a la vida del `TerrainStore`, la vuelta al parar y el SDK.
+- Sin agujeros ni triplanar ni mezcla por altura: la pipeline, los sets (binding 6 = las alturas) y las subidas son los de antes, y no hay mascara.
+- Las pruebas nuevas comprueban lo que dicen, y ninguna comprobacion que ya existia se relajo.

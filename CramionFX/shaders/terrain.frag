@@ -343,5 +343,8 @@ void main() {
     writeSurface(vec4(clamp(albedo, 0.0, 1.0), 1.0), n, normal, tangent_normal, n, clamp(metallic, 0.0, 1.0),
                  clamp(roughness, 0.04, 1.0), occlusion, vec3(0.0), 0.04, v_world_position);
     writeVelocity(v_current_clip, v_previous_clip);
-    if (hole) discard;
+    // Con la constante delante: en la pipeline de siempre el discard se cae
+    // al especializar sin depender de que el driver siga el valor de `hole`
+    // (sin discard, el terreno conserva su early-Z).
+    if (kTerrainHoles && hole) discard;
 }

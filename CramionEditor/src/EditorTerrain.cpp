@@ -290,7 +290,8 @@ bool EditorApp::drawTerrainTool(float delta_seconds) {
         const std::uint32_t color = invert ? IM_COL32(255, 110, 90, 255) : IM_COL32(120, 220, 255, 255);
         const float radius = ramp ? terrain_brush_.ramp_width * 0.5f : terrain_brush_.radius;
         ring(radius, color);
-        if (!ramp && terrain_brush_.falloff > 0.02f) {
+        // (Los agujeros no tienen caida: sin el circulo de dentro.)
+        if (!ramp && terrain_brush_.tool != terrain::TerrainTool::Holes && terrain_brush_.falloff > 0.02f) {
             ring(radius * (1.0f - terrain_brush_.falloff), (color & 0x00FFFFFFu) | 0x80000000u);
         }
         const Piece& under = pieceAt(hit.x, hit.z);
@@ -480,7 +481,10 @@ void EditorApp::drawTerrainInspector(ecs::Entity entity) {
         ImGui::Text("%zu. %s", i, layer.name.c_str());
         ImGui::SameLine(120.0f);
         const auto slot = [&](const char* label, std::string& path) {
-            const std::string text = path.empty() ? std::string(label) : std::filesystem::path(path).filename().string();
+            // "##" + label: el id del boton no depende del archivo (la misma
+            // imagen como color y como altura no choca).
+            const std::string text = (path.empty() ? std::string(label) : std::filesystem::path(path).filename().string()) +
+                                     "##" + label;
             if (ImGui::Button(text.c_str(), ImVec2(ImGui::GetContentRegionAvail().x * 0.48f, 0.0f))) {
                 const std::string chosen = importDecalImage();  // copia la imagen a Assets/Textures
                 if (!chosen.empty()) {
