@@ -431,6 +431,11 @@
           "desc": "Lo que ve una cámara en una textura: pantallas, cámaras de seguridad, espejos y minimapas."
         },
         {
+          "slug": "capas-render",
+          "title": "Capas de render",
+          "desc": "Culling Mask de cámaras, sombras y sondas por capas, arma en primera persona y contornos de juego."
+        },
+        {
           "slug": "video",
           "title": "Vídeo",
           "desc": "VideoPlayer: pantallas, Render Textures, fondos y sonido de vídeo en 3D o por varios altavoces."
