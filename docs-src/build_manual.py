@@ -167,9 +167,13 @@ HEAD = """<!doctype html>
 """
 # La hoja con su huella: un navegador con la manual.css vieja en cache no la
 # mezcla con las paginas nuevas (el logo salia gigante sin sus estilos).
+# Con los saltos de linea normalizados: la misma huella con el repositorio
+# sacado con CRLF (Windows, core.autocrlf) o con LF (la CI comprueba que el
+# manual subido es el que sale de aqui).
 import hashlib  # noqa: E402
 with open(os.path.join(HERE, "manual.css"), "rb") as _css:
-    HEAD = HEAD.replace('href="manual.css"', 'href="manual.css?v=' + hashlib.md5(_css.read()).hexdigest()[:10] + '"')
+    _css_bytes = _css.read().replace(b"\r\n", b"\n")
+    HEAD = HEAD.replace('href="manual.css"', 'href="manual.css?v=' + hashlib.md5(_css_bytes).hexdigest()[:10] + '"')
 
 HEADER = f"""
   <header class="site-header">

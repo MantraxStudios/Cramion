@@ -384,6 +384,7 @@ void testLightmapUvUnwrap() {
     std::vector<std::int64_t> owner(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), -1);
     bool overlap = false;
     std::map<std::uint32_t, double> chart_uv_area, chart_world_area;
+    std::map<std::uint32_t, std::array<float, 4>> chart_box;  // caja en texeles: x0, y0, x1, y1
     for (std::size_t t = 0; t < lit_triangles; ++t) {
         core::Vec2 c[3];
         for (int k = 0; k < 3; ++k) {
@@ -391,6 +392,14 @@ void testLightmapUvUnwrap() {
             c[k] = core::Vec2{uv.x * static_cast<float>(w), uv.y * static_cast<float>(h)};
         }
         chart_uv_area[chart[t]] += 0.5 * std::fabs(static_cast<double>((c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[1].y - c[0].y) * (c[2].x - c[0].x)));
+        auto [box, fresh] = chart_box.try_emplace(chart[t], std::array<float, 4>{c[0].x, c[0].y, c[0].x, c[0].y});
+        (void)fresh;
+        for (int k = 0; k < 3; ++k) {
+            box->second[0] = std::min(box->second[0], c[k].x);
+            box->second[1] = std::min(box->second[1], c[k].y);
+            box->second[2] = std::max(box->second[2], c[k].x);
+            box->second[3] = std::max(box->second[3], c[k].y);
+        }
         const Vec3& pa = v[idx[t * 3]].position;
         chart_world_area[chart[t]] += 0.5 * static_cast<double>(core::length(core::cross(v[idx[t * 3 + 1]].position - pa, v[idx[t * 3 + 2]].position - pa)));
         const int x0 = std::max(0, static_cast<int>(std::floor(std::min({c[0].x, c[1].x, c[2].x}))));
@@ -423,16 +432,30 @@ void testLightmapUvUnwrap() {
         }
     }
     check(!touching, "(c) separadas: dilatando 1 texel tampoco se tocan");
+    // (d) La densidad de cada carta. xatlas (PackCharts) estira cada carta para
+    // que su caja mida un numero entero de texeles (ceil del ancho y del alto,
+    // "use the entire texel area available"): una carta de 3,2 texeles sale de
+    // 4 (x1,25 en ese eje). Eso es de xatlas, a proposito (mejores costuras), y
+    // solo sube la densidad. Se descuenta ese redondeo con la caja de la carta
+    // (W x H texeles: antes de estirarla media al menos (W-1) x (H-1)) y lo que
+    // queda tiene que estar en 0,8..1,25 de 20 texeles/m.
     bool density = true;
     for (const auto& [id, uv_area] : chart_uv_area) {
         if (uv_area <= 4.0) continue;
         const double ratio = uv_area / (chart_world_area[id] * 400.0);
-        if (ratio < 0.8 || ratio > 1.25) {
+        const std::array<float, 4>& b = chart_box[id];
+        const double bw = std::max(1.0, std::round(static_cast<double>(b[2] - b[0])));
+        const double bh = std::max(1.0, std::round(static_cast<double>(b[3] - b[1])));
+        const double rounding = (bw > 1.0 ? bw / (bw - 1.0) : 2.0) * (bh > 1.0 ? bh / (bh - 1.0) : 2.0);
+        if (ratio < 0.8 || ratio > 1.25 * rounding) {
             density = false;
-            std::printf("  (carta con densidad %.2f)\n", ratio);
+            std::printf("  (carta con densidad %.2f, caja %.0f x %.0f texeles)\n", ratio, bw, bh);
+        } else if (ratio > 1.25) {
+            std::printf("  (carta con densidad %.2f por el redondeo de xatlas: caja %.0f x %.0f texeles, hasta x%.2f)\n", ratio, bw,
+                        bh, rounding);
         }
     }
-    check(density, "(d) cada carta con su densidad (0.8..1.25 de 20 texeles/m)");
+    check(density, "(d) cada carta con su densidad (0.8..1.25 de 20 texeles/m, mas el redondeo a texeles enteros de xatlas)");
     check(layout.utilization > 0.5f, "(f) ocupacion > 0.5");
     lighting::LightmapUvLayout again;
     check(lighting::unwrapLightmapUvs(original, s, again, {}, nullptr) && again.layout_hash == layout.layout_hash,
@@ -898,12 +921,20 @@ void testLightmapBounce() {
         }
         return n > 0 ? sum / static_cast<float>(n) : -1.0f;
     };
+    // Con solo un suelo y una pared planos, el 2.o rebote no llega a la pared:
+    // sol -> suelo -> pared es 1 rebote; el siguiente camino que vuelve a la
+    // pared es sol -> suelo -> pared -> suelo -> pared, el 3.o (un plano no se
+    // ve a si mismo). Asi que 2 rebotes = 1 rebote (salvo el ruido de otras
+    // semillas) y con 3 la pared recibe mas. Antes se comparaba 2 con 1 y la
+    // prueba dependia del ruido (0,651 frente a 0,652).
     const float one = average(1);
     const float two = average(2);
-    std::printf("  (pared: 1 rebote %.3f, 2 rebotes %.3f; cota %.2f)\n", static_cast<double>(one), static_cast<double>(two),
-                0.8 * 3.0);
+    const float three = average(3);
+    std::printf("  (pared: 1 rebote %.3f, 2 rebotes %.3f, 3 rebotes %.3f; cota %.2f)\n", static_cast<double>(one),
+                static_cast<double>(two), static_cast<double>(three), 0.8 * 3.0);
     check(one > 0.0f && one < 0.8f * 3.0f, "la pared en sombra recibe rebote, por debajo de la cota fisica");
-    check(two > one, "con un rebote mas, aumenta");
+    check(std::fabs(two - one) < 0.01f * one, "el 2.o rebote no llega a la pared (suelo y pared planos): igual que con 1");
+    check(three > one * 1.01f && three < 0.8f * 3.0f, "con el 3.er rebote (pared -> suelo -> pared), aumenta");
 }
 
 void testLightmapDenoise() {

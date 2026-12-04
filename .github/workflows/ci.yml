@@ -4,6 +4,11 @@
 #            los shaders (tambien los del modo compatible, SPIR-V 1.0) y el
 #            SDK de los scripts de C++ regenerado sin diferencias.
 #   linux    Clang + Ninja: CramionCore, el servidor dedicado y sus pruebas.
+#   asan     Windows con ASan + UBSan (preset clang-asan): las pruebas rapidas.
+#   android  El runtime de Android con el NDK (libmain.so y el proceso de los
+#            scripts) para arm64-v8a y armeabi-v7a, como lo compila el editor.
+#   Ademas, en windows: el manual al dia (cramion_docgen + build_manual.py
+#   sin diferencias en docs-src/pages ni en docs/manual).
 #
 # Las pruebas con GPU (etiqueta gpu) no corren aqui: no hay GPU en los
 # runners. Cache de compilacion: sccache (Windows) / ccache (Linux); las
@@ -64,7 +69,7 @@ jobs:
         run: cmake --build --preset ci-windows --target CramionFX_shaders
 
       - name: Librerias y pruebas
-        run: cmake --build --preset ci-windows --target cramion_tests CramionServer crwpack cramion_sdkgen
+        run: cmake --build --preset ci-windows --target cramion_tests CramionServer crwpack cramion_sdkgen cramion_docgen
 
       # Antes de las pruebas: si alguna falla, esta comprobacion se ve igual.
       - name: SDK de C++ al dia (cramion_sdkgen sin diferencias)
@@ -76,6 +81,21 @@ jobs:
           if ! git diff --ignore-cr-at-eol --exit-code -- CramionCore/sdk || [ -n "$nuevos" ]; then
             if [ -n "$nuevos" ]; then echo "Archivos nuevos: $nuevos"; fi
             echo "::error::CramionCore/sdk/cramion no esta al dia: ejecuta cramion_sdkgen CramionCore/sdk/cramion y sube el resultado"
+            exit 1
+          fi
+
+      # La referencia de componentes sale de la reflexion (cramion_docgen) y
+      # el manual de docs-src (build_manual.py, tambien la API de C++ desde
+      # las cabeceras del SDK): lo subido tiene que ser lo que se genera.
+      - name: Manual al dia (cramion_docgen + build_manual.py sin diferencias)
+        shell: bash
+        run: |
+          ./build-ci/CramionCore/cramion_docgen docs-src/pages
+          python docs-src/build_manual.py
+          nuevos="$(git ls-files --others --exclude-standard -- docs-src docs/manual)"
+          if ! git diff --ignore-cr-at-eol --exit-code --stat -- docs-src docs/manual || [ -n "$nuevos" ]; then
+            if [ -n "$nuevos" ]; then echo "Archivos nuevos: $nuevos"; fi
+            echo "::error::El manual no esta al dia: ejecuta cramion_docgen docs-src/pages y python docs-src/build_manual.py y sube el resultado"
             exit 1
           fi
 
@@ -139,3 +159,106 @@ jobs:
           name: ctest-linux
           path: build-ci/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
+
+  # Las mismas pruebas rapidas con ASan + UBSan (CRAMION_SANITIZE). Los
+  # limites de tiempo de las pruebas van multiplicados en este build
+  # (CramionCore/tests/TestTiming.h): aqui se buscan errores de memoria.
+  asan:
+    name: Windows ASan + UBSan (pruebas rapidas)
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: LLVM / Clang
+        run: |
+          choco upgrade llvm -y --no-progress
+          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - name: Vulkan SDK (glslc, shaderc)
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: ${{ env.VULKAN_SDK_VERSION }}
+          install_runtime: false
+          cache: true
+          stripdown: true
+
+      - name: Cache de compilacion (sccache)
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          variant: sccache
+          key: windows-clang-asan
+          max-size: 2G
+
+      - name: Configurar
+        run: cmake --preset clang-asan -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+
+      - name: Pruebas (ASan + UBSan)
+        run: cmake --build --preset clang-asan
+
+      - name: Pruebas rapidas con ASan + UBSan
+        run: ctest --preset rapidos-asan
+
+      - name: Registro de las pruebas que fallan
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctest-asan
+          path: build-asan/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
+  # El runtime de Android (libmain.so + libcramion_scripthost.so), cada ABI en
+  # su carpeta, con los mismos argumentos que usa el editor al compilarlo
+  # (CMakeLists.txt, cramion_android_<abi>): presets android-arm64 y
+  # android-armv7. El NDK es el mismo que en local (ANDROID_NDK_VERSION).
+  android:
+    name: Android (${{ matrix.abi }})
+    runs-on: windows-2022
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            preset: android-arm64
+          - abi: armeabi-v7a
+            preset: android-armv7
+    env:
+      ANDROID_NDK_VERSION: "30.0.16248370"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+
+      # glslc: los shaders del modo compatible van dentro del APK.
+      - name: Vulkan SDK (glslc)
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: ${{ env.VULKAN_SDK_VERSION }}
+          install_runtime: false
+          cache: true
+          stripdown: true
+
+      - name: Android NDK
+        shell: bash
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat"
+          echo y | "$sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Cache de compilacion (sccache)
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          variant: sccache
+          key: android-${{ matrix.abi }}
+          max-size: 2G
+
+      - name: Configurar
+        run: cmake --preset ${{ matrix.preset }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+
+      - name: libmain.so y libcramion_scripthost.so
+        run: cmake --build --preset ${{ matrix.preset }}

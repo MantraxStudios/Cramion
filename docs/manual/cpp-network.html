@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manual.css?v=ab13539204">
+  <link rel="stylesheet" href="manual.css?v=b9aeda0ec8">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/glsl.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js"></script>
@@ -121,6 +121,7 @@
     <tr><td><code>Value players(...)</code></td><td>lista de ids de jugadores Devuelve: lista de numeros</td></tr>
     <tr><td><code>Value positionAt(netId, segundos)</code></td><td>donde estaba un objeto de red hace unos segundos (historia de 1,5 s) Devuelve: Vec3</td></tr>
     <tr><td><code>Value send(texto, datos, destino)</code></td><td>mensaje (destino: nil = todos, &quot;server&quot; o un id) Devuelve: bool</td></tr>
+    <tr><td><code>Value sendFast(texto, datos, destino)</code></td><td>mensaje no fiable por el canal rapido (destino: nil = todos, &quot;server&quot; o un id) Devuelve: bool</td></tr>
     <tr><td><code>Value simulate(tabla)</code></td><td>simula una red mala (ms de retraso, variacion y % de perdida; 0 = normal)</td></tr>
     <tr><td><code>Value spawn(texto, posicion, dueno, giro)</code></td><td>crea un objeto de red en todos (solo el servidor) Devuelve: Entity</td></tr>
     <tr><td><code>Value stats(...)</code></td><td>{sent, received, objects, sendRate, receiveRate, bytesSent, bytesReceived, ping, packetLoss} Devuelve: objeto</td></tr>

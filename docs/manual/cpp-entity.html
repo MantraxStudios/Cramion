@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manual.css?v=ab13539204">
+  <link rel="stylesheet" href="manual.css?v=b9aeda0ec8">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/glsl.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js"></script>
@@ -161,6 +161,7 @@
     <tr><td><code>void setAlpha(const Value&amp; v) const</code></td><td></td></tr>
     <tr><td><code>Value angularVelocity2D() const</code></td><td>entity.angularVelocity2D: giro de su Rigidbody2D (grados/s) (numero)</td></tr>
     <tr><td><code>void setAngularVelocity2D(const Value&amp; v) const</code></td><td></td></tr>
+    <tr><td><code>Value animatorCurve(texto) const</code></td><td>entity().animatorCurve(&quot;Pisada&quot;) valor de una curva de los clips que suenan (Animator.GetFloat de una curva) Devuelve: numero</td></tr>
     <tr><td><code>Value animatorState(...) const</code></td><td>entity().animatorState() nombre del estado actual del Animator Devuelve: texto</td></tr>
     <tr><td><code>Value animatorStateTime(...) const</code></td><td>entity().animatorStateTime() segundos en el estado actual del Animator Devuelve: numero</td></tr>
     <tr><td><code>Value attachToBone(modelo, texto, offset, giro) const</code></td><td>entity().attachToBone(modelo, &quot;RightHand&quot;, offset, giro) Sigue a un hueso (Bone Socket) Devuelve: booleano</td></tr>
@@ -176,6 +177,7 @@
     <tr><td><code>Value color() const</code></td><td>entity.color: Vec3 color de su UIImage/UIText (Vec3)</td></tr>
     <tr><td><code>void setColor(const Value&amp; v) const</code></td><td></td></tr>
     <tr><td><code>Value crossFade(texto, valor, activar) const</code></td><td>entity().crossFade(&quot;Golpe&quot;, 0.1, true) salta a un estado del Animator por su nombre (fundido; true = inercial)</td></tr>
+    <tr><td><code>Value crossFadeLayer(texto, texto2, valor) const</code></td><td>entity().crossFadeLayer(&quot;Torso&quot;, &quot;Apuntar&quot;, 0.2) salta a un estado de una capa con fundido</td></tr>
     <tr><td><code>Value damage(cantidad, punto, fuerza) const</code></td><td>entity().damage(cantidad, punto, fuerza) Destructible: quita vida (se rompe al llegar a 0)</td></tr>
     <tr><td><code>Value despawnCrowd(...) const</code></td><td>entity().despawnCrowd() Crowd Spawner: quita su multitud</td></tr>
     <tr><td><code>Value detachFromBone(...) const</code></td><td>entity().detachFromBone() Deja de seguir al hueso</td></tr>
@@ -213,11 +215,17 @@
     <tr><td><code>Value isDontDestroyOnLoad(...) const</code></td><td>entity().isDontDestroyOnLoad() sobrevive a los cambios de escena (DontDestroyOnLoad en el o en su raiz)? Devuelve: bool</td></tr>
     <tr><td><code>Value isEffectPlaying(...) const</code></td><td>entity().isEffectPlaying() esta emitiendo? Devuelve: bool</td></tr>
     <tr><td><code>Value isMine(...) const</code></td><td>entity().isMine() red: este objeto lo controlas tu (sin red, siempre) Devuelve: bool</td></tr>
+    <tr><td><code>Value isMontagePlaying(...) const</code></td><td>entity().isMontagePlaying() suena un montage? Devuelve: bool</td></tr>
     <tr><td><code>Value isMoving() const</code></td><td>entity.isMoving: Su NavAgent va hacia un destino (booleano)</td></tr>
     <tr><td><code>Value isPlayingSound(...) const</code></td><td>entity().isPlayingSound() suena? Devuelve: bool</td></tr>
     <tr><td><code>Value isSleeping2D(...) const</code></td><td>entity().isSleeping2D() el cuerpo 2D esta dormido Devuelve: bool</td></tr>
+    <tr><td><code>Value layerState(texto) const</code></td><td>entity().layerState(&quot;Torso&quot;) estado que suena en una capa del Animator Devuelve: texto</td></tr>
+    <tr><td><code>Value layerWeight(texto) const</code></td><td>entity().layerWeight(&quot;Torso&quot;) peso de una capa del Animator Devuelve: numero</td></tr>
     <tr><td><code>Value mesh() const</code></td><td>entity.mesh: malla creada por codigo de su MeshRenderer (Mesh)</td></tr>
     <tr><td><code>void setMesh(const Value&amp; v) const</code></td><td></td></tr>
+    <tr><td><code>Value montageJumpToSection(texto) const</code></td><td>entity().montageJumpToSection(&quot;Final&quot;) salta a una seccion del clip del montage</td></tr>
+    <tr><td><code>Value montageSection(...) const</code></td><td>entity().montageSection() seccion del montage en la que va Devuelve: texto</td></tr>
+    <tr><td><code>Value montageTime(...) const</code></td><td>entity().montageTime() segundo del clip del montage Devuelve: numero</td></tr>
     <tr><td><code>Value motionClip() const</code></td><td>entity.motionClip: clip que eligio el Motion Matching (texto)</td></tr>
     <tr><td><code>Value movePosition2D(arg) const</code></td><td>entity().movePosition2D(Vec3(x, y, 0)) lleva el cuerpo 2D ahi (sin chocar)</td></tr>
     <tr><td><code>Value moveTo(vec) const</code></td><td>entity().moveTo(Vec3) Su NavAgent camina hasta alli por la malla Devuelve: booleano</td></tr>
@@ -227,6 +235,7 @@
     <tr><td><code>Value pauseEffect(activar) const</code></td><td>entity().pauseEffect(true) pausa o sigue la simulacion</td></tr>
     <tr><td><code>Value playAnimation(texto, activar) const</code></td><td>entity().playAnimation(&quot;Correr&quot;, true) clip del Animator</td></tr>
     <tr><td><code>Value playEffect(...) const</code></td><td>entity().playEffect() VisualEffect: empieza (o reinicia) el efecto</td></tr>
+    <tr><td><code>Value playMontage(texto, tabla) const</code></td><td>entity().playMontage(&quot;Golpe&quot;, {slot = &quot;Torso&quot;, blendIn = 0.1, blendOut = 0.2, speed = 1, section = &quot;Inicio&quot;}) reproduce un clip puntual sobre el grafo (cuerpo entero o la capa del slot) y vuelve solo Devuelve: numero (id)</td></tr>
     <tr><td><code>Value playSound(...) const</code></td><td>entity().playSound() suena su Audio Source</td></tr>
     <tr><td><code>Value playSplineFollower(...) const</code></td><td>entity().playSplineFollower() SplineFollower: empieza a moverse</td></tr>
     <tr><td><code>Value playSpriteAnimation(texto, reiniciar) const</code></td><td>entity().playSpriteAnimation(&quot;Correr&quot;, reiniciar) SpriteAnimator: cambia de clip (true si existe) Devuelve: bool</td></tr>
@@ -239,6 +248,7 @@
     <tr><td><code>Value resetBones(...) const</code></td><td>entity().resetBones() Quita los cambios de todos los huesos</td></tr>
     <tr><td><code>Value resetCloth(...) const</code></td><td>entity().resetCloth() su tela (Cloth) vuelve a la pose de reposo Devuelve: bool</td></tr>
     <tr><td><code>Value resetSoftBody(...) const</code></td><td>entity().resetSoftBody() su cuerpo blando vuelve a su forma, quieto Devuelve: bool</td></tr>
+    <tr><td><code>Value rootMotionDelta(...) const</code></td><td>entity().rootMotionDelta() root motion del ultimo frame (mundo; yaw en grados) Devuelve: {position, yaw}</td></tr>
     <tr><td><code>Value rpm() const</code></td><td>entity.rpm: rpm del motor del Vehicle (numero)</td></tr>
     <tr><td><code>Value scrollContentHeight() const</code></td><td>entity.scrollContentHeight: Scroll View: alto del contenido (numero)</td></tr>
     <tr><td><code>Value scrollToFraction(valor) const</code></td><td>entity().scrollToFraction(0) Scroll View: 0 = arriba, 1 = abajo del todo</td></tr>
@@ -265,6 +275,7 @@
     <tr><td><code>Value setIKHint(texto, objetivo) const</code></td><td>entity().setIKHint(&quot;PieIzq&quot;, objetivo) Pole (hacia donde dobla)</td></tr>
     <tr><td><code>Value setIKTarget(texto, objetivo, huesos) const</code></td><td>entity().setIKTarget(&quot;PieIzq&quot;, objetivo, huesos) Objetivo de una cadena IK (entidad, Vec3 o nil)</td></tr>
     <tr><td><code>Value setIKWeight(texto, valor) const</code></td><td>entity().setIKWeight(&quot;PieIzq&quot;, 1) Peso 0..1</td></tr>
+    <tr><td><code>Value setLayerWeight(texto, valor) const</code></td><td>entity().setLayerWeight(&quot;Torso&quot;, 0.5) peso de una capa del Animator (nombre o numero; 1 = la primera de encima)</td></tr>
     <tr><td><code>Value setLookAt(objetivo, peso) const</code></td><td>entity().setLookAt(objetivo, peso) Mirar con cabeza y cuello</td></tr>
     <tr><td><code>Value setMaterial(valor, texto) const</code></td><td>entity().setMaterial(0, &quot;Materials/Brillo.crmat&quot;) material .crmat de un hueco de su MeshRenderer Devuelve: bool</td></tr>
     <tr><td><code>Value setMaterialParam(parametro, valor, y, z, w) const</code></td><td>entity().setMaterialParam(parametro, valor, y, z, w) por instancia, sin otro .crmat: &quot;tint&quot; (Vec3), &quot;alpha&quot;, &quot;emission&quot;, &quot;receiveDecals&quot;, &quot;smoothFade&quot; (alpha con fundido suave en vez de tramado) o 0/1 = INSTANCE_DATA(i) de su .crshader (x, y, z, w); tint y alpha tambien en su ParticleSystem Devuelve: bool</td></tr>
@@ -272,6 +283,7 @@
     <tr><td><code>Value setMotionTags(texto) const</code></td><td>entity().setMotionTags(&quot;agachado&quot;) Motion Matching: solo fotogramas con esas etiquetas</td></tr>
     <tr><td><code>Value setMotionVelocity(vec) const</code></td><td>entity().setMotionVelocity(Vec3) Motion Matching (modo Script): velocidad que se pide (m/s)</td></tr>
     <tr><td><code>Value setNetVar(texto, valor) const</code></td><td>entity().setNetVar(&quot;vida&quot;, 100) red: variable sincronizada (dueno o servidor)</td></tr>
+    <tr><td><code>Value setRootMotion(texto) const</code></td><td>entity().setRootMotion(&quot;transform&quot;) root motion del Animator: off, transform, character, rigidbody o script</td></tr>
     <tr><td><code>Value setSoundEffect(texto, activar, valor) const</code></td><td>entity().setSoundEffect(&quot;lowpass&quot;, true, 800) lowpass/highpass/echo/reverb/occlusion Devuelve: bool</td></tr>
     <tr><td><code>Value setSplineControlPoint(valor, vec) const</code></td><td>entity().setSplineControlPoint(1, Vec3) Spline: mueve un punto de control (mundo) Devuelve: bool</td></tr>
     <tr><td><code>Value setTile(x, y, id, capa) const</code></td><td>entity().setTile(x, y, id, capa) Tilemap: pone una celda (id 0 = vacia, n = celda n-1 del tileset, -k = Rule Tile k) Devuelve: bool</td></tr>
@@ -302,6 +314,7 @@
     <tr><td><code>Value spriteFrame() const</code></td><td>entity.spriteFrame: corte de la hoja de su SpriteRenderer (numero)</td></tr>
     <tr><td><code>void setSpriteFrame(const Value&amp; v) const</code></td><td></td></tr>
     <tr><td><code>Value stopEffect(borrar) const</code></td><td>entity().stopEffect(borrar) deja de emitir (true = borra las particulas)</td></tr>
+    <tr><td><code>Value stopMontage(valor) const</code></td><td>entity().stopMontage(0.2) apaga el montage en esos segundos</td></tr>
     <tr><td><code>Value stopMoving(...) const</code></td><td>entity().stopMoving() Se para</td></tr>
     <tr><td><code>Value stopSound(...) const</code></td><td>entity().stopSound() para su sonido</td></tr>
     <tr><td><code>Value stopSplineFollower(...) const</code></td><td>entity().stopSplineFollower() SplineFollower: se para</td></tr>

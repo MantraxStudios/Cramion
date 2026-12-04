@@ -10,7 +10,7 @@ Cramion uses the following libraries, each under its own license. Exported games
 | ImGuizmo | MIT | https://github.com/CedricGuillemet/ImGuizmo |
 | EnTT | MIT | https://github.com/skypjack/entt |
 | Jolt Physics | MIT | https://github.com/jrouwe/JoltPhysics |
-| miniaudio | Dominio público (Unlicense) o MIT-0 | https://github.com/mackron/miniaudio |
+| miniaudio 0.11.26 (etiqueta `0.11.26`, commit 877ea4a; desde 0.11.25 por un uso tras liberar en el gestor de recursos al fallar la carga de un archivo, visto con ASan) | Dominio público (Unlicense) o MIT-0 | https://github.com/mackron/miniaudio |
 | ENet | MIT | https://github.com/lsalzman/enet |
 | Recast & Detour | zlib | https://github.com/recastnavigation/recastnavigation |
 | meshoptimizer | MIT | https://github.com/zeux/meshoptimizer |

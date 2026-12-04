@@ -76,7 +76,7 @@ target_compile_options(Jolt PRIVATE -O2 -w)
 # CMakeLists (SOURCE_SUBDIR inexistente).
 FetchContent_Declare(miniaudio
     GIT_REPOSITORY https://github.com/mackron/miniaudio.git
-    GIT_TAG 0.11.25
+    GIT_TAG 0.11.26
     GIT_SHALLOW TRUE
     SOURCE_SUBDIR _sin_cmake
 )

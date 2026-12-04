@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manual.css?v=ab13539204">
+  <link rel="stylesheet" href="manual.css?v=b9aeda0ec8">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/glsl.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js"></script>
@@ -95,6 +95,14 @@
     <tr><td><code>void log(std::string_view text)</code></td><td>Escribe en la Consola (y en la Consola C++).</td></tr>
     <tr><td><code>void warning(std::string_view text)</code></td><td>Aviso (amarillo) en la Consola.</td></tr>
     <tr><td><code>void error(std::string_view text)</code></td><td>Error (rojo) en la Consola.</td></tr>
+    <tr><td><code>void drawLine(const Vec3&amp; from, const Vec3&amp; to, const Color&amp; color = Color(1, 1, 1), float duration = 0.0f, bool depthTest = true)</code></td><td>Linea de depuracion de `from` a `to`.</td></tr>
+    <tr><td><code>void drawRay(const Vec3&amp; origin, const Vec3&amp; direction, const Color&amp; color = Color(1, 1, 1), float duration = 0.0f, bool depthTest = true)</code></td><td>Rayo de depuracion: de origin a origin + direction.</td></tr>
+    <tr><td><code>void drawSphere(const Vec3&amp; center, float radius, const Color&amp; color = Color(1, 1, 1), float duration = 0.0f, bool depthTest = true)</code></td><td>Esfera de alambre de depuracion.</td></tr>
+    <tr><td><code>void drawBox(const Vec3&amp; center, const Vec3&amp; size, const Quat&amp; rotation = Quat{}, const Color&amp; color = Color(1, 1, 1), float duration = 0.0f, bool depthTest = true)</code></td><td>Caja de alambre de depuracion (size: tamano entero; rotation: su giro).</td></tr>
+    <tr><td><code>void drawArrow(const Vec3&amp; from, const Vec3&amp; to, const Color&amp; color = Color(1, 1, 1), float duration = 0.0f, bool depthTest = true, float head = -1.0f)</code></td><td>Flecha de depuracion de `from` a `to` (head: largo de la punta en metros; &lt;= 0, automatico).</td></tr>
+    <tr><td><code>void drawText(const Vec3&amp; position, std::string_view text, const Color&amp; color = Color(1, 1, 1), float duration = 0.0f, float size = 14.0f, bool depthTest = false)</code></td><td>Texto de depuracion en el mundo, centrado en `position` (size: alto en pixeles). Por defecto se lee a traves de todo (depthTest false).</td></tr>
+    <tr><td><code>Value drawClear(...)</code></td><td>Borra todo el dibujo de depuracion (tambien lo que tenia duracion)</td></tr>
+    <tr><td><code>Value drawEnabled()</code></td><td>Debug.drawEnabled: Si el dibujo de depuracion se ve (Play del editor, o la CVar debug.draw.InGame) (booleano)</td></tr>
     <tr><td><code>Value warn(...)</code></td><td>Escribe un aviso en la consola</td></tr>
   </tbody>
 </table>
