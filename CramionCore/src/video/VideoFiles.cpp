@@ -3,7 +3,9 @@
 
 #include "CramionCore/video/VideoFiles.h"
 
+#include "CramionCore/cvar/CVar.h"
 #include "CramionCore/net/Http.h"
+#include "../net/NetCommon.h"
 
 #include <nlohmann/json.hpp>
 
@@ -177,11 +179,84 @@ bool isVideoUrl(const std::string& text) {
     return true;
 }
 
+namespace {
+
+cvar::CVar<int> g_stream_insecure("video.StreamInsecure", 1,
+                                  "rtsp:// y rtmp:// sin cifrar: 0 solo este PC, 1 tambien la red local (10/8, "
+                                  "172.16/12, 192.168/16, fc00::/7; un nombre se mira al conectar), 2 cualquiera (solo "
+                                  "con trucos). rtsps:// y rtmps://, a cualquier sitio",
+                                  cvar::Saved, 0, 2);
+
+bool streamScheme(const std::string& lowered, bool& secure) {
+    secure = lowered.rfind("rtsps://", 0) == 0 || lowered.rfind("rtmps://", 0) == 0;
+    return secure || lowered.rfind("rtsp://", 0) == 0 || lowered.rfind("rtmp://", 0) == 0;
+}
+
+// El servidor de una URL (sin usuario, puerto ni ruta; IPv6 con corchetes).
+std::string streamHost(const std::string& url) {
+    const std::size_t scheme_end = url.find("://");
+    if (scheme_end == std::string::npos) return {};
+    std::string rest = url.substr(scheme_end + 3);
+    rest = rest.substr(0, rest.find_first_of("/?#"));
+    if (const std::size_t at = rest.rfind('@'); at != std::string::npos) rest = rest.substr(at + 1);
+    if (!rest.empty() && rest.front() == '[') {
+        const std::size_t close = rest.find(']');
+        return close == std::string::npos ? std::string() : rest.substr(0, close + 1);
+    }
+    return rest.substr(0, rest.find(':'));
+}
+
+bool numericHost(const std::string& host) {
+    return !host.empty() && (host.front() == '[' || host.find(':') != std::string::npos ||
+                             std::all_of(host.begin(), host.end(), [](unsigned char c) { return std::isdigit(c) != 0 || c == '.'; }));
+}
+
+constexpr const char* kErrStreamNotLocalHost =
+    "Video: rtsp:// y rtmp:// sin cifrar solo a este PC (localhost); usa rtsps:// o rtmps:// o cambia video.StreamInsecure";
+constexpr const char* kErrStreamNotLocal =
+    "Video: rtsp:// y rtmp:// sin cifrar solo a la red local (esta direccion es publica); usa rtsps:// o rtmps:// o "
+    "cambia video.StreamInsecure";
+
+}  // namespace
+
+int streamInsecureLevel() {
+    const int level = std::clamp(g_stream_insecure.get(), 0, 2);
+    return level == 2 && !cvar::Registry::instance().cheatsAllowed() ? 1 : level;
+}
+
+bool checkStreamUrl(const std::string& url, int insecure_level, std::string* error) {
+    const auto fail = [&](const char* why) {
+        if (error != nullptr) *error = why;
+        return false;
+    };
+    bool secure = false;
+    if (!streamScheme(lower(url), secure)) return fail("Video: no es una URL rtsp:// ni rtmp://");
+    const std::string host = streamHost(url);
+    if (host.empty() || host == "[]") return fail("Video: falta el servidor en la URL");
+    if (secure || insecure_level >= 2 || net::detail::isLoopbackHost(host)) return true;
+    if (insecure_level <= 0) return fail(kErrStreamNotLocalHost);
+    // Nivel 1: una IP escrita tiene que ser local; un nombre se mira al conectar.
+    if (numericHost(host) && !net::detail::isPrivateIp(host)) return fail(kErrStreamNotLocal);
+    return true;
+}
+
+bool checkStreamAddresses(const std::string& url, int insecure_level, std::string* error) {
+    if (!checkStreamUrl(url, insecure_level, error)) return false;
+    bool secure = false;
+    streamScheme(lower(url), secure);
+    const std::string host = streamHost(url);
+    if (secure || insecure_level >= 2 || net::detail::isLoopbackHost(host)) return true;
+    bool found = false;
+    if (net::detail::resolvesToPrivate(host, &found)) return true;
+    if (error != nullptr) *error = found ? kErrStreamNotLocal : std::string("Video: ") + net::detail::kErrNoHost;
+    return false;
+}
+
 bool checkVideoUrl(const std::string& url, std::string* error) {
     const std::string l = lower(url);
     if (l.rfind("cramion://test", 0) == 0) return true;  // decodificador sintetico (pruebas)
-    // Directos (camaras IP, servidores RTMP): solo con el backend FFmpeg. Sin
-    // politica de dominio: casi siempre son de la red local.
+    // Directos (camaras IP, servidores RTMP): solo con el backend FFmpeg y con
+    // la politica de video.StreamInsecure si van sin cifrar.
     if (l.rfind("rtsp://", 0) == 0 || l.rfind("rtsps://", 0) == 0 || l.rfind("rtmp://", 0) == 0 ||
         l.rfind("rtmps://", 0) == 0) {
         if (!streamingProtocolsAvailable()) {
@@ -194,7 +269,7 @@ bool checkVideoUrl(const std::string& url, std::string* error) {
             if (error != nullptr) *error = "Video: falta el servidor en la URL";
             return false;
         }
-        return true;
+        return checkStreamUrl(url, streamInsecureLevel(), error);
     }
     if (l.rfind("https://", 0) != 0 && l.rfind("http://", 0) != 0) {
         if (error != nullptr) {

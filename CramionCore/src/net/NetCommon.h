@@ -13,6 +13,10 @@ namespace cramion::net::detail {
 bool isLoopbackHost(const std::string& host);  // "localhost", 127.0.0.0/8, ::1 (literales, sin DNS)
 bool isLoopbackIp(const std::string& ip);      // texto numerico (inet_ntop)
 bool isPrivateIp(const std::string& ip);       // loopback + 10/8, 172.16/12, 192.168/16, 169.254/16, fc00::/7, fe80::/10
+// Resuelve `host` (DNS; una IP escrita no sale a la red) y dice si todas sus
+// direcciones son de la red local (isPrivateIp). Bloquea mientras resuelve:
+// nunca en el hilo principal. `found` = false si no se encontro.
+bool resolvesToPrivate(const std::string& host, bool* found = nullptr);
 void* javaVm();                                // JavaVM* (Android; lo pone setJavaVM) o nullptr
 
 #if defined(__ANDROID__)

@@ -1010,8 +1010,18 @@ bool buildAndroidPackage(const AndroidToolchain& tools, const AndroidPackageInpu
 
     // Lo que va en el APK/AAB ademas de los recursos.
     const bool pack_inside = !input.pack.empty() && !(input.split_obb && !input.make_aab);
+    // Las otras .so de cada ABI que se empaqueta (FFmpeg...).
+    std::vector<std::pair<std::string, fs::path>> extra_libraries;
+    for (const auto& [abi, file] : input.extra_libraries) {
+        const bool packed = std::any_of(input.libraries.begin(), input.libraries.end(), [&](const auto& l) { return l.first == abi; });
+        const std::string name = utf8(file.filename());
+        if (packed && name != "libmain.so" && name != "libgame_scripts.so" && name != "libcramion_scripthost.so") {
+            extra_libraries.emplace_back(abi, file);
+        }
+    }
     const auto add_payload = [&](ZipWriter& zip, float from, float to) {
-        const std::size_t total = input.libraries.size() + script_libraries.size() + input.assets.size() + (pack_inside ? 1 : 0);
+        const std::size_t total = input.libraries.size() + script_libraries.size() + extra_libraries.size() +
+                                  input.assets.size() + (pack_inside ? 1 : 0);
         std::size_t done = 0;
         const auto tick = [&](const std::string& what) {
             ++done;
@@ -1022,6 +1032,11 @@ bool buildAndroidPackage(const AndroidToolchain& tools, const AndroidPackageInpu
             if (!tick("libmain.so (" + abi + ")")) return fail("Cancelado");
         }
         for (const auto& [abi, name, file] : script_libraries) {
+            if (!zip.addFile("lib/" + abi + "/" + name, file, error)) return false;
+            if (!tick(name + " (" + abi + ")")) return fail("Cancelado");
+        }
+        for (const auto& [abi, file] : extra_libraries) {
+            const std::string name = utf8(file.filename());
             if (!zip.addFile("lib/" + abi + "/" + name, file, error)) return false;
             if (!tick(name + " (" + abi + ")")) return fail("Cancelado");
         }

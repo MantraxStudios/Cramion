@@ -1,5 +1,21 @@
 // Comun de red (ver NetCommon.h): direcciones locales, JavaVM y JNI.
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
 #include "NetCommon.h"
 
 #include "CramionCore/net/Http.h"  // setJavaVM
@@ -193,6 +209,40 @@ bool isPrivateIp(const std::string& ip) {
     if ((v6[0] & 0xFE) == 0xFC) return true;                    // fc00::/7
     if (v6[0] == 0xFE && (v6[1] & 0xC0) == 0x80) return true;   // fe80::/10
     return false;
+}
+
+bool resolvesToPrivate(const std::string& host, bool* found) {
+    if (found != nullptr) *found = false;
+    const std::string name = bareIp(host);
+    if (name.empty()) return false;
+#if defined(_WIN32)
+    static const bool ready = [] {
+        WSADATA data{};
+        return WSAStartup(MAKEWORD(2, 2), &data) == 0;  // nunca WSACleanup
+    }();
+    if (!ready) return false;
+#endif
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* list = nullptr;
+    if (getaddrinfo(name.c_str(), nullptr, &hints, &list) != 0 || list == nullptr) return false;
+    if (found != nullptr) *found = true;
+    bool ok = true;
+    for (const addrinfo* a = list; a != nullptr; a = a->ai_next) {
+        char text[INET6_ADDRSTRLEN] = {};
+        const void* where = nullptr;
+        if (a->ai_family == AF_INET && a->ai_addr != nullptr) {
+            where = &reinterpret_cast<const sockaddr_in*>(a->ai_addr)->sin_addr;
+        } else if (a->ai_family == AF_INET6 && a->ai_addr != nullptr) {
+            where = &reinterpret_cast<const sockaddr_in6*>(a->ai_addr)->sin6_addr;
+        }
+        if (where == nullptr || inet_ntop(a->ai_family, where, text, sizeof(text)) == nullptr || !isPrivateIp(text)) {
+            ok = false;
+        }
+    }
+    freeaddrinfo(list);
+    return ok;
 }
 
 #if defined(__ANDROID__)

@@ -31,6 +31,17 @@ bool isVideoUrl(const std::string& text);
 // false + motivo legible si no.
 bool checkVideoUrl(const std::string& url, std::string* error);
 
+// rtsp:// y rtmp:// sin cifrar tienen politica de dominio, como ws://
+// (CVar video.StreamInsecure): 0 solo este PC, 1 tambien la red local (por
+// defecto: las camaras IP), 2 cualquiera (solo con trucos). rtsps:// y
+// rtmps:// van a cualquier sitio. checkStreamUrl mira el texto (una IP
+// escrita); un nombre se comprueba al conectar con checkStreamAddresses (DNS:
+// bloquea, solo en el hilo del decodificador).
+bool checkStreamUrl(const std::string& url, int insecure_level, std::string* error);
+bool checkStreamAddresses(const std::string& url, int insecure_level, std::string* error);
+// El nivel de video.StreamInsecure que vale ahora (2 solo con trucos; si no, 1).
+int streamInsecureLevel();
+
 // Texto UTF-8 de una ruta (lo que reciben los decodificadores).
 std::string pathUtf8(const std::filesystem::path& path);
 

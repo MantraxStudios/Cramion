@@ -200,7 +200,30 @@ if(CRAMION_ANDROID)
     if(_cramion_android_jobs LESS 1)
         set(_cramion_android_jobs 1)
     endif()
+    # Video con FFmpeg en Android (CRAMION_WITH_FFMPEG): una compilacion
+    # "shared" por ABI en <carpeta>/<abi>/ (include/ y lib/ con libavformat.so,
+    # libavcodec.so...; sin numero de version en el nombre: Android solo
+    # instala lib*.so). Sus .so van junto a libmain.so (android/<abi>/) y la
+    # exportacion a Android las mete en el APK. Sin ella, Android va sin FFmpeg.
+    set(CRAMION_FFMPEG_ANDROID_ROOT "" CACHE PATH
+        "FFmpeg para Android con CRAMION_WITH_FFMPEG: <carpeta>/<abi>/include y lib/ (arm64-v8a, armeabi-v7a...)")
     foreach(_abi IN LISTS CRAMION_ANDROID_ABIS)
+        set(_ffmpeg_args "")
+        set(_ffmpeg_copy "")
+        if(CRAMION_WITH_FFMPEG)
+            set(_ffmpeg_abi "${CRAMION_FFMPEG_ANDROID_ROOT}/${_abi}")
+            if(CRAMION_FFMPEG_ANDROID_ROOT AND EXISTS "${_ffmpeg_abi}/include/libavformat/avformat.h")
+                set(_ffmpeg_args "-DCRAMION_WITH_FFMPEG=ON" "-DCRAMION_FFMPEG_ROOT=${_ffmpeg_abi}")
+                file(GLOB _ffmpeg_so "${_ffmpeg_abi}/lib/*.so")
+                if(_ffmpeg_so)
+                    set(_ffmpeg_copy COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_ffmpeg_so}
+                                             "${CMAKE_BINARY_DIR}/android/${_abi}")
+                endif()
+            else()
+                message(WARNING "CRAMION_WITH_FFMPEG: no hay FFmpeg para Android ${_abi} en "
+                                "CRAMION_FFMPEG_ANDROID_ROOT/${_abi} (include/ y lib/): ese runtime va sin FFmpeg.")
+            endif()
+        endif()
         if(_abi STREQUAL "arm64-v8a")
             set(_dir "${CMAKE_SOURCE_DIR}/build-android")
         else()
@@ -220,6 +243,7 @@ if(CRAMION_ANDROID)
                 -DANDROID_STL=c++_static
                 -DCMAKE_BUILD_TYPE=Release
                 "-DCRAMION_COMPILE_JOBS=${_cramion_android_jobs}"
+                ${_ffmpeg_args}
             BUILD_COMMAND "${CMAKE_COMMAND}" --build "${_dir}" --target main cramion_scripthost
             # Sin simbolos (la de la carpeta de compilacion los conserva para
             # llvm-symbolizer): de ~250 MB a ~25 MB dentro del APK.
@@ -229,6 +253,8 @@ if(CRAMION_ANDROID)
                     # El proceso de los scripts de C++ (un ejecutable, ver CramionEditor).
                     COMMAND "${_cramion_strip}" --strip-unneeded "${_dir}/CramionEditor/libcramion_scripthost.so"
                             -o "${CMAKE_BINARY_DIR}/android/${_abi}/libcramion_scripthost.so"
+                    # FFmpeg (si va): sus .so junto a libmain.so.
+                    ${_ffmpeg_copy}
             BUILD_ALWAYS TRUE
             USES_TERMINAL_BUILD TRUE)
         add_dependencies(cramion_android_${_abi} CramionEditor)

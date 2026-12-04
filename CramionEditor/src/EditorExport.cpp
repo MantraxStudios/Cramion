@@ -281,6 +281,20 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
             if (std::string(abi) == "armeabi-v7a" && !a.armeabi_v7a) continue;
             const std::filesystem::path so = source / "android" / abi / "libmain.so";
             if (std::filesystem::exists(so)) in.libraries.emplace_back(abi, so);
+            // Las otras .so junto a libmain.so: lo que necesita al cargarse
+            // (las de FFmpeg con CRAMION_WITH_FFMPEG). El proceso de los
+            // scripts de C++ va aparte (solo con scripts).
+            std::error_code lib_error;
+            for (std::filesystem::directory_iterator it(source / "android" / abi, lib_error);
+                 !lib_error && it != std::filesystem::directory_iterator(); it.increment(lib_error)) {
+                std::error_code fe;
+                const std::string name = dialogs::utf8(it->path().filename());
+                if (!it->is_regular_file(fe) || it->path().extension() != ".so" || name == "libmain.so" ||
+                    name == "libcramion_scripthost.so") {
+                    continue;
+                }
+                in.extra_libraries.emplace_back(abi, it->path());
+            }
         }
         const bool has_arm = std::any_of(in.libraries.begin(), in.libraries.end(),
                                          [](const auto& l) { return l.first != "x86_64"; });
