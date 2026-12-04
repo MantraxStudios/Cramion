@@ -4,13 +4,18 @@
 #include <shellapi.h>  // DragAcceptFiles / DragQueryFile (drag & drop)
 #include <windowsx.h>  // GET_X_LPARAM / GET_Y_LPARAM
 #include <xinput.h>    // solo los tipos: las funciones se cargan de la DLL
+#include <hidsdi.h>    // hidpi.h con NTSTATUS y hidusage.h: solo los tipos (las funciones se cargan de hid.dll)
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "CramionDM/Input.h"
 #include "GamepadCommon.h"
+#include "GamepadHid.h"
 
 namespace cramion::dm {
 
@@ -501,6 +506,184 @@ struct Window::Gamepads {
     std::vector<BYTE> raw;        // WM_INPUT de HID (crece una vez)
     gamepad::State hid_state;
 
+    // Mandos HID genericos (GamepadHid.h): ni XInput ni Sony. Las funciones
+    // de hid.dll se cargan al vuelo (de System32). generic_mode:
+    // CRAMION_GAMEPAD_HID_GENERIC (0 = no; 1, por defecto = los que se dicen
+    // mando, uso 5; 2 = tambien los joysticks, uso 4: volantes y palancas de
+    // vuelo pondrian ejes en reposo lejos del centro). Mapa:
+    // CRAMION_GAMEPAD_HID_MAP (formato de SDL) o el de por defecto.
+    HMODULE hid_dll = nullptr;
+    decltype(&HidP_GetCaps) hid_get_caps = nullptr;
+    decltype(&HidP_GetSpecificButtonCaps) hid_button_caps = nullptr;
+    decltype(&HidP_GetSpecificValueCaps) hid_value_caps = nullptr;
+    decltype(&HidP_GetUsages) hid_get_usages = nullptr;
+    decltype(&HidP_GetUsageValue) hid_get_value = nullptr;
+    int generic_mode = 1;
+    bool has_user_mapping = false;
+    gamepad::hid::Mapping user_mapping;
+    struct Generic {
+        struct Value {
+            USAGE page = 0;
+            USAGE usage = 0;
+            USHORT bits = 0;
+            bool is_signed = false;
+        };
+        HANDLE device = nullptr;
+        int slot = -1;  // -1: estaban los 4 huecos (se reintenta con cada informe)
+        std::vector<BYTE> preparsed;  // PHIDP_PREPARSED_DATA
+        gamepad::hid::Layout layout;
+        gamepad::hid::Mapping mapping;
+        std::vector<Value> values;  // como layout.axes
+        Value hat;
+        std::vector<USAGE> usages;  // para HidP_GetUsages
+        gamepad::hid::Report report;
+    };
+    std::vector<std::unique_ptr<Generic>> generic;
+
+    Generic* genericFor(HANDLE device) {
+        for (const auto& p : generic) {
+            if (p->device == device) return p.get();
+        }
+        return nullptr;
+    }
+
+    // Un HID que no es de Sony: si es un mando generico, su descriptor
+    // (ejes, botones, hat) y su mapa. nullptr si no (XInput, otro tipo de
+    // dispositivo, sin hid.dll, sin ejes ni botones).
+    Generic* openGeneric(HANDLE device, const RID_DEVICE_INFO_HID& info) {
+        namespace hid = gamepad::hid;
+        if (generic_mode == 0 || hid_get_caps == nullptr || hid_button_caps == nullptr || hid_value_caps == nullptr ||
+            hid_get_usages == nullptr || hid_get_value == nullptr) {
+            return nullptr;
+        }
+        if (info.usUsagePage != 0x01 || !(info.usUsage == 0x05 || (info.usUsage == 0x04 && generic_mode >= 2))) {
+            return nullptr;
+        }
+        // Los mandos XInput tambien salen por HID ("IG_" en su nombre): van por XInput.
+        UINT chars = 0;
+        GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, nullptr, &chars);
+        std::wstring name(chars, L'\0');
+        if (chars == 0 || GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, name.data(), &chars) == static_cast<UINT>(-1)) {
+            return nullptr;
+        }
+        if (name.find(L"IG_") != std::wstring::npos || name.find(L"ig_") != std::wstring::npos) return nullptr;
+        auto pad = std::make_unique<Generic>();
+        pad->device = device;
+        UINT bytes = 0;
+        if (GetRawInputDeviceInfoW(device, RIDI_PREPARSEDDATA, nullptr, &bytes) != 0 || bytes == 0) return nullptr;
+        pad->preparsed.resize(bytes);
+        if (GetRawInputDeviceInfoW(device, RIDI_PREPARSEDDATA, pad->preparsed.data(), &bytes) == static_cast<UINT>(-1)) {
+            return nullptr;
+        }
+        const auto data = reinterpret_cast<PHIDP_PREPARSED_DATA>(pad->preparsed.data());
+        HIDP_CAPS caps{};
+        if (hid_get_caps(data, &caps) != HIDP_STATUS_SUCCESS) return nullptr;
+        if (caps.NumberInputButtonCaps > 0) {
+            std::vector<HIDP_BUTTON_CAPS> buttons(caps.NumberInputButtonCaps);
+            USHORT count = caps.NumberInputButtonCaps;
+            if (hid_button_caps(HidP_Input, 0, 0, 0, buttons.data(), &count, data) == HIDP_STATUS_SUCCESS) {
+                for (USHORT i = 0; i < count && i < buttons.size(); ++i) {
+                    const HIDP_BUTTON_CAPS& b = buttons[i];
+                    if (b.UsagePage != hid::kPageButton) continue;
+                    const int last = b.IsRange ? b.Range.UsageMax : b.NotRange.Usage;
+                    pad->layout.buttons = std::max(pad->layout.buttons, std::min(last, hid::kMaxButtons));
+                }
+            }
+        }
+        std::vector<Generic::Value> found;  // en el orden del descriptor
+        if (caps.NumberInputValueCaps > 0) {
+            std::vector<HIDP_VALUE_CAPS> values(caps.NumberInputValueCaps);
+            USHORT count = caps.NumberInputValueCaps;
+            if (hid_value_caps(HidP_Input, 0, 0, 0, values.data(), &count, data) == HIDP_STATUS_SUCCESS) {
+                for (USHORT i = 0; i < count && i < values.size(); ++i) {
+                    const HIDP_VALUE_CAPS& v = values[i];
+                    const int first = v.IsRange ? v.Range.UsageMin : v.NotRange.Usage;
+                    const int last = v.IsRange ? v.Range.UsageMax : v.NotRange.Usage;
+                    for (int usage = first; usage <= last && usage - first < 64; ++usage) {
+                        std::int32_t lo = v.LogicalMin;
+                        std::int32_t hi = v.LogicalMax;
+                        const bool is_signed = hid::fixRange(lo, hi, v.BitSize);
+                        const Generic::Value value{v.UsagePage, static_cast<USAGE>(usage), v.BitSize, is_signed};
+                        if (v.UsagePage == hid::kPageDesktop && usage == hid::kUsageHat) {
+                            if (pad->layout.hat) continue;
+                            pad->layout.hat = true;
+                            pad->layout.hat_min = lo;
+                            pad->layout.hat_max = hi;
+                            pad->hat = value;
+                            continue;
+                        }
+                        const bool desktop_axis =
+                            v.UsagePage == hid::kPageDesktop && usage >= hid::kUsageX && usage <= hid::kUsageWheel;
+                        const bool simulation_axis = v.UsagePage == hid::kPageSimulation &&
+                                                     (usage == hid::kUsageAccelerator || usage == hid::kUsageBrake);
+                        if (!desktop_axis && !simulation_axis) continue;
+                        if (hid::axisIndex(pad->layout, v.UsagePage, static_cast<std::uint16_t>(usage)) >= 0) continue;
+                        pad->layout.axes.push_back({v.UsagePage, static_cast<std::uint16_t>(usage), lo, hi});
+                        found.push_back(value);
+                    }
+                }
+            }
+        }
+        if (pad->layout.axes.empty() && pad->layout.buttons == 0) return nullptr;
+        hid::sortAxes(pad->layout.axes);
+        for (const hid::AxisInfo& axis : pad->layout.axes) {
+            for (const Generic::Value& value : found) {
+                if (value.page == axis.page && value.usage == axis.usage) {
+                    pad->values.push_back(value);
+                    break;
+                }
+            }
+        }
+        // En reposo hasta el primer informe: los ejes al centro, la cruceta suelta.
+        for (const hid::AxisInfo& axis : pad->layout.axes) {
+            pad->report.values.push_back(static_cast<std::int32_t>((static_cast<std::int64_t>(axis.min) + axis.max) / 2));
+        }
+        pad->report.hat = pad->layout.hat_max + 1;
+        pad->mapping = has_user_mapping ? user_mapping : hid::defaultMapping(pad->layout);
+        pad->usages.resize(128);
+        generic.push_back(std::move(pad));
+        return generic.back().get();
+    }
+
+    // Un informe del mando generico al estado estandar. false si no traia
+    // nada suyo (otro id de informe).
+    bool readGeneric(Generic& p, const BYTE* report, DWORD size, gamepad::State& out) {
+        namespace hid = gamepad::hid;
+        const auto data = reinterpret_cast<PHIDP_PREPARSED_DATA>(p.preparsed.data());
+        const auto bytes = reinterpret_cast<PCHAR>(const_cast<BYTE*>(report));
+        hid::Report& r = p.report;
+        bool any = false;
+        if (p.layout.buttons > 0) {
+            ULONG count = static_cast<ULONG>(p.usages.size());
+            if (hid_get_usages(HidP_Input, hid::kPageButton, 0, p.usages.data(), &count, data, bytes, size) ==
+                HIDP_STATUS_SUCCESS) {
+                any = true;
+                r.buttons.assign(static_cast<size_t>(p.layout.buttons), false);
+                for (ULONG i = 0; i < count; ++i) {
+                    const int index = static_cast<int>(p.usages[i]) - 1;
+                    if (index >= 0 && index < p.layout.buttons) r.buttons[static_cast<size_t>(index)] = true;
+                }
+            }
+        }
+        for (size_t i = 0; i < p.values.size() && i < r.values.size(); ++i) {
+            const Generic::Value& v = p.values[i];
+            ULONG raw = 0;
+            if (hid_get_value(HidP_Input, v.page, 0, v.usage, &raw, data, bytes, size) != HIDP_STATUS_SUCCESS) continue;
+            r.values[i] = v.is_signed ? hid::signExtend(raw, v.bits) : static_cast<std::int32_t>(raw);
+            any = true;
+        }
+        if (p.layout.hat) {
+            ULONG raw = 0;
+            if (hid_get_value(HidP_Input, p.hat.page, 0, p.hat.usage, &raw, data, bytes, size) == HIDP_STATUS_SUCCESS) {
+                r.hat = p.hat.is_signed ? hid::signExtend(raw, p.hat.bits) : static_cast<std::int32_t>(raw);
+                any = true;
+            }
+        }
+        if (!any) return false;
+        out = hid::read(p.layout, p.mapping, r);
+        return true;
+    }
+
     gamepad::Slots slots;
     std::array<gamepad::Rumble, gamepad::kSlots> rumble{};
     bool released = false;  // sin foco: ya se solto todo
@@ -637,6 +820,29 @@ void Window::createGamepads() {
         }
         g.hid = RegisterRawInputDevices(devices, 2, sizeof(RAWINPUTDEVICE)) != FALSE;
     }
+    // Mandos HID genericos (ni XInput ni Sony): hid.dll de System32.
+    char generic_env[8] = {};
+    if (GetEnvironmentVariableA("CRAMION_GAMEPAD_HID_GENERIC", generic_env, sizeof(generic_env)) > 0) {
+        g.generic_mode = generic_env[0] == '0' ? 0 : (generic_env[0] == '2' || generic_env[0] == 'a') ? 2 : 1;
+    }
+    if (g.hid && g.generic_mode > 0) {
+        g.hid_dll = LoadLibraryExW(L"hid.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (g.hid_dll != nullptr) {
+            const auto load = [&g](const char* name) { return reinterpret_cast<void*>(GetProcAddress(g.hid_dll, name)); };
+            g.hid_get_caps = reinterpret_cast<decltype(g.hid_get_caps)>(load("HidP_GetCaps"));
+            g.hid_button_caps = reinterpret_cast<decltype(g.hid_button_caps)>(load("HidP_GetSpecificButtonCaps"));
+            g.hid_value_caps = reinterpret_cast<decltype(g.hid_value_caps)>(load("HidP_GetSpecificValueCaps"));
+            g.hid_get_usages = reinterpret_cast<decltype(g.hid_get_usages)>(load("HidP_GetUsages"));
+            g.hid_get_value = reinterpret_cast<decltype(g.hid_get_value)>(load("HidP_GetUsageValue"));
+        }
+        // Mapa del usuario para todos los genericos (una linea de SDL).
+        std::string map(1024, '\0');
+        const DWORD length = GetEnvironmentVariableA("CRAMION_GAMEPAD_HID_MAP", map.data(), static_cast<DWORD>(map.size()));
+        if (length > 0 && length < map.size()) {
+            map.resize(length);
+            g.has_user_mapping = gamepad::hid::parseMapping(map, g.user_mapping);
+        }
+    }
     // La primera ventana con mandos atiende dm::setGamepadVibration.
     if (gamepadVibrationUser() == nullptr) setGamepadVibrationHandler(&Window::vibrationThunk, this);
 }
@@ -662,6 +868,7 @@ void Window::destroyGamepads() {
         RegisterRawInputDevices(devices, 2, sizeof(RAWINPUTDEVICE));
     }
     if (g.xinput != nullptr) FreeLibrary(g.xinput);
+    if (g.hid_dll != nullptr) FreeLibrary(g.hid_dll);
     if (gamepadVibrationUser() == this) setGamepadVibrationHandler(nullptr, nullptr);
     gamepads_.reset();
 }
@@ -817,8 +1024,39 @@ void Window::handleGamepadInput(const RAWINPUT& raw) {
     if (!has_focus_ && !gamepads_background_) return;
     HANDLE device = raw.header.hDevice;
     Gamepads::Sony* s = g.sonyFor(device);
-    if (s == nullptr) {
+    Gamepads::Generic* generic = s == nullptr ? g.genericFor(device) : nullptr;
+    if (s == nullptr && generic == nullptr) {
         if (std::find(g.ignored.begin(), g.ignored.end(), device) != g.ignored.end()) return;
+        RID_DEVICE_INFO info{};
+        info.cbSize = sizeof(info);
+        UINT size = sizeof(info);
+        const bool is_hid = GetRawInputDeviceInfoW(device, RIDI_DEVICEINFO, &info, &size) != static_cast<UINT>(-1) &&
+                            info.dwType == RIM_TYPEHID;
+        const int model = is_hid ? sonyModel(info.hid.dwVendorId, info.hid.dwProductId) : 0;
+        if (model == 0) {
+            // Ni Sony ni XInput: quiza un mando HID generico.
+            generic = is_hid ? g.openGeneric(device, info.hid) : nullptr;
+            if (generic == nullptr) {
+                g.ignored.push_back(device);
+                return;
+            }
+        }
+    }
+    if (generic != nullptr) {
+        if (generic->slot < 0) {
+            generic->slot = g.slots.connect(GamepadKind::Generic, [this](Event& e) { dispatch(e); });
+            if (generic->slot < 0) return;  // ya hay 4: se vuelve a intentar con el siguiente informe
+        }
+        const DWORD count = raw.data.hid.dwCount;
+        const DWORD size = raw.data.hid.dwSizeHid;
+        if (count == 0 || size == 0) return;
+        const BYTE* last = raw.data.hid.bRawData + static_cast<size_t>(count - 1) * size;
+        gamepad::State state;
+        if (!g.readGeneric(*generic, last, size, state)) return;
+        g.slots.update(generic->slot, state, [this](Event& e) { dispatch(e); });
+        return;
+    }
+    if (s == nullptr) {
         RID_DEVICE_INFO info{};
         info.cbSize = sizeof(info);
         UINT size = sizeof(info);
@@ -826,10 +1064,7 @@ void Window::handleGamepadInput(const RAWINPUT& raw) {
                                   info.dwType == RIM_TYPEHID
                               ? sonyModel(info.hid.dwVendorId, info.hid.dwProductId)
                               : 0;
-        if (model == 0) {
-            g.ignored.push_back(device);
-            return;
-        }
+        if (model == 0) return;
         const int slot = g.slots.connect(GamepadKind::PlayStation, [this](Event& e) { dispatch(e); });
         if (slot < 0) return;  // ya hay 4: se vuelve a intentar con el siguiente informe
         auto added = std::make_unique<Gamepads::Sony>();
@@ -863,6 +1098,16 @@ void Window::removeGamepadDevice(HANDLE device) {
             g.slots.disconnect(s.slot, [this](Event& e) { dispatch(e); });
         }
         g.sony.erase(g.sony.begin() + static_cast<std::ptrdiff_t>(i));
+        return;
+    }
+    for (size_t i = 0; i < g.generic.size(); ++i) {
+        Gamepads::Generic& p = *g.generic[i];
+        if (p.device != device) continue;
+        if (p.slot >= 0) {
+            g.rumble[static_cast<size_t>(p.slot)] = {};
+            g.slots.disconnect(p.slot, [this](Event& e) { dispatch(e); });
+        }
+        g.generic.erase(g.generic.begin() + static_cast<std::ptrdiff_t>(i));
         return;
     }
 }

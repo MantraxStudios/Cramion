@@ -2,6 +2,7 @@
 // (android_native_app_glue). Ver Window.h.
 
 #include "CramionDM/Window.h"
+#include "CramionDM/Input.h"
 
 #include <android/configuration.h>
 #include <android/input.h>
@@ -20,6 +21,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <string>
@@ -150,12 +152,20 @@ bool Window::create(const WindowConfig&) {
             ANativeActivity_setWindowFlags(g_app->activity, AWINDOW_FLAG_SHOW_WHEN_LOCKED | AWINDOW_FLAG_TURN_SCREEN_ON, 0);
         }
     }
+    // La primera ventana atiende dm::setGamepadVibration (como en PC).
+    if (gamepadVibrationUser() == nullptr) setGamepadVibrationHandler(&Window::vibrationThunk, this);
     // La superficie llega con APP_CMD_INIT_WINDOW.
     while (window_ == nullptr && open_) pumpEvents();
     return window_ != nullptr;
 }
 
 void Window::destroy() {
+    // Ningun mando se queda vibrando al cerrar.
+    if (rumble_low_ > 0.0f || rumble_high_ > 0.0f) {
+        rumble_low_ = rumble_high_ = 0.0f;
+        applyPadRumble();
+    }
+    if (gamepadVibrationUser() == this) setGamepadVibrationHandler(nullptr, nullptr);
     if (g_app != nullptr && g_app->userData == this) {
         g_app->userData = nullptr;
         g_app->onAppCmd = nullptr;
@@ -257,6 +267,8 @@ void Window::handleCommand(int32_t command) {
             e.category = EventCategory::Window;
             e.focused = focused_;
             dispatch(e);
+            // Sin foco el mando no vibra; al volver, sigue lo pedido.
+            if (rumble_low_ > 0.0f || rumble_high_ > 0.0f) applyPadRumble();
             break;
         }
         case APP_CMD_LOW_MEMORY: ++g_low_memory; break;  // lo atiende el juego (MemoryPressure.h)
@@ -327,6 +339,7 @@ int32_t Window::handleInput(const void* raw) {
         if (mapGamepadButton(code, pad) ||
             ((source & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD && code == AKEYCODE_BACK &&
              (pad = GamepadButton::Back, true))) {
+            pad_device_ = AInputEvent_getDeviceId(event);  // el que vibra
             Event e;
             e.type = down ? EventType::GamepadButtonPressed : EventType::GamepadButtonReleased;
             e.category = EventCategory::Input;
@@ -356,6 +369,7 @@ int32_t Window::handleInput(const void* raw) {
 
     // Mando: sticks, gatillos y cruceta (HAT).
     if ((source & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK && masked == AMOTION_EVENT_ACTION_MOVE) {
+        pad_device_ = AInputEvent_getDeviceId(event);  // el que vibra
         const auto axis = [&](int32_t a) { return AMotionEvent_getAxisValue(event, a, 0); };
         const float values[6] = {
             axis(AMOTION_EVENT_AXIS_X),
@@ -934,6 +948,113 @@ float Window::softKeyboardHeight() {
     env->DeleteLocalRef(view_cls);
     env->DeleteLocalRef(decor);
     return std::max(pixels, 0.0f) * input_scale_;
+}
+
+// --- Vibracion del mando ---
+
+namespace {
+
+// "Hasta que la cambien" (seconds = 0): un tiro largo que se cancela.
+constexpr jlong kPadRumbleForeverMs = 10 * 60 * 1000;
+
+double padNowSeconds() {
+    using Clock = std::chrono::steady_clock;
+    return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+}
+
+// InputDevice.getDevice(id).getVibrator(): vibra `milliseconds` con fuerza
+// `strength` (0 = parar). Desde Android 8 con su fuerza
+// (VibrationEffect.createOneShot); antes, a tope (vibrate(long)). En Android
+// 12+ el Vibrator de un mando mueve todos sus motores. false si el mando ya
+// no esta o no vibra (lo que falte en esta version de Android se ignora).
+bool vibrateInputDevice(JNIEnv* env, int32_t device_id, float strength, jlong milliseconds) {
+    jclass input_device = env->FindClass("android/view/InputDevice");
+    if (clearException(env) || input_device == nullptr) return false;
+    jmethodID get_device = env->GetStaticMethodID(input_device, "getDevice", "(I)Landroid/view/InputDevice;");
+    jobject device = nullptr;
+    if (!clearException(env) && get_device != nullptr) {
+        device = env->CallStaticObjectMethod(input_device, get_device, static_cast<jint>(device_id));
+        if (clearException(env)) device = nullptr;
+    }
+    env->DeleteLocalRef(input_device);
+    if (device == nullptr) return false;
+    jobject vibrator = nullptr;
+    if (jmethodID get_vibrator = method(env, device, "getVibrator", "()Landroid/os/Vibrator;")) {
+        vibrator = env->CallObjectMethod(device, get_vibrator);
+        if (clearException(env)) vibrator = nullptr;
+    }
+    env->DeleteLocalRef(device);
+    if (vibrator == nullptr) return false;
+    bool ok = false;
+    jmethodID has_vibrator = method(env, vibrator, "hasVibrator", "()Z");
+    const bool can = has_vibrator != nullptr && env->CallBooleanMethod(vibrator, has_vibrator) == JNI_TRUE;
+    if (!clearException(env) && can) {
+        if (strength <= 0.0f || milliseconds <= 0) {
+            if (jmethodID cancel = method(env, vibrator, "cancel", "()V")) {
+                env->CallVoidMethod(vibrator, cancel);
+                ok = !clearException(env);
+            }
+        } else {
+            jclass effect_cls = env->FindClass("android/os/VibrationEffect");  // Android 8+
+            if (clearException(env)) effect_cls = nullptr;
+            if (effect_cls != nullptr) {
+                jmethodID one_shot = env->GetStaticMethodID(effect_cls, "createOneShot", "(JI)Landroid/os/VibrationEffect;");
+                if (clearException(env)) one_shot = nullptr;
+                jmethodID vibrate = method(env, vibrator, "vibrate", "(Landroid/os/VibrationEffect;)V");
+                if (one_shot != nullptr && vibrate != nullptr) {
+                    const jint amplitude = static_cast<jint>(std::clamp(std::lround(strength * 255.0f), 1l, 255l));
+                    jobject effect = env->CallStaticObjectMethod(effect_cls, one_shot, milliseconds, amplitude);
+                    if (clearException(env)) effect = nullptr;
+                    if (effect != nullptr) {
+                        env->CallVoidMethod(vibrator, vibrate, effect);
+                        ok = !clearException(env);
+                        env->DeleteLocalRef(effect);
+                    }
+                }
+                env->DeleteLocalRef(effect_cls);
+            } else if (jmethodID vibrate = method(env, vibrator, "vibrate", "(J)V")) {
+                env->CallVoidMethod(vibrator, vibrate, milliseconds);
+                ok = !clearException(env);
+            }
+        }
+    }
+    clearException(env);
+    env->DeleteLocalRef(vibrator);
+    return ok;
+}
+
+}  // namespace
+
+bool Window::vibrationThunk(void* user, int pad, float low, float high, float seconds) {
+    return static_cast<Window*>(user)->setGamepadVibration(pad, low, high, seconds);
+}
+
+bool Window::setGamepadVibration(int pad, float low, float high, float seconds) {
+    // Un solo hueco de mando en Android (Event::gamepadIndex 0).
+    if (pad > 0 || pad_device_ < 0) return false;
+    rumble_low_ = std::clamp(low, 0.0f, 1.0f);
+    rumble_high_ = std::clamp(high, 0.0f, 1.0f);
+    rumble_until_ = seconds > 0.0f ? padNowSeconds() + seconds : 0.0;
+    return applyPadRumble();
+}
+
+// Manda lo pedido al mando: sin foco, parado; con tiempo, lo que quede.
+bool Window::applyPadRumble() {
+    if (g_app == nullptr || pad_device_ < 0) return false;
+    float strength = std::max(rumble_low_, rumble_high_);
+    jlong milliseconds = kPadRumbleForeverMs;
+    if (rumble_until_ > 0.0) {
+        const double left = rumble_until_ - padNowSeconds();
+        if (left <= 0.0) {
+            strength = 0.0f;
+        } else {
+            milliseconds = static_cast<jlong>(std::ceil(left * 1000.0));
+        }
+    }
+    if (!focused_) strength = 0.0f;
+    Jni jni(g_app->activity);
+    if (jni.env == nullptr) return false;
+    return vibrateInputDevice(jni.env, pad_device_, strength, milliseconds);
 }
 
 }  // namespace cramion::dm
