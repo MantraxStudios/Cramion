@@ -237,6 +237,9 @@ void EditorApp::enterPlay() {
     video_.stopPreview();
     video_preview_entity_ = {};
     // Audio y scripts (despues de la fisica: los scripts la usan en Awake).
+    // audiofis: el Play empieza con el Mezclador (y su instantanea de inicio),
+    // como el juego exportado, no con lo que dejo un "Probar".
+    applyAudioMixer(true);
     audio_.start(world_);
     // Video despues del audio (sus voces de stream van por el).
     video_.start(world_);
@@ -311,8 +314,9 @@ void EditorApp::exitPlay() {
     scripts_.shutdownNetwork();  // salir de Play cierra la partida en red
     video_.stop();  // ANTES que el audio: suelta sus voces de stream
     audio_.stop();
-    audio_.resetBuses();  // audiofis: los buses que toco el juego (Master a 0...) no se quedan en el editor
-    for (const std::string& solo : audio_mixer_solo_) audio_.setBusSolo(solo, true);  // el solo del Mezclador sigue
+    // audiofis: los buses que toco el juego (Master a 0...) no se quedan en el
+    // editor: vuelven a los del Mezclador (con lo cambiado en Play y su solo).
+    applyAudioMixer(true);
     ui_.reset();
     physics_.stop();
     particles_.clear();
@@ -1823,8 +1827,8 @@ bool EditorApp::drawColliderHandles() {
         handle(c - f.axes[a] * half_total, 9);
     }
 
-    // Arrastre.
-    if (collider_handle_drag_ != 0) {
+    // Arrastre (20/21 son las asas de las juntas: las mueve drawJointHandles).
+    if (collider_handle_drag_ != 0 && collider_handle_drag_ < 20) {
         Vec3 origin{};
         Vec3 direction{};
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && mouseRay(io.MousePos.x, io.MousePos.y, origin, direction)) {

@@ -15,8 +15,10 @@
 // Red (audiofis 2, CVar net.ReplicateJoints): en los objetos de red
 // (NetworkObject) el dueno manda que juntas tiene rotas (variable de red
 // "__joints", un bit por tipo) y los demas las rompen o reparan igual (con su
-// OnJointBreak). El resto de la fisica ya va por la red como siempre (la
-// posicion del dueno; con local_physics, prediccion).
+// OnJointBreak). Manda el dueno: en los demas, una junta que se rompe sola
+// (las correcciones de la red con local_physics) se repara sin OnJointBreak.
+// El resto de la fisica ya va por la red como siempre (la posicion del dueno;
+// con local_physics, prediccion).
 
 #include "Modules.h"
 
@@ -27,6 +29,7 @@
 #include "CramionCore/physics/Joints.h"
 #include "CramionCore/physics/PhysicsSystem.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -62,9 +65,16 @@ int brokenJoints(physics::PhysicsSystem& physics, ecs::Entity e, bool& any) {
     return mask;
 }
 
+// Hay alguna junta en el mundo (sin ninguna no se recorren los objetos de red).
+bool anyJoints(entt::registry& r) {
+    return !r.view<physics::FixedJoint>().empty() || !r.view<physics::HingeJoint>().empty() ||
+           !r.view<physics::SliderJoint>().empty() || !r.view<physics::DistanceJoint>().empty() ||
+           !r.view<physics::SpringJoint>().empty() || !r.view<physics::ConfigurableJoint>().empty();
+}
+
 void replicateJoints(Runtime& rt, JointsState& state) {
     if (g_replicate_joints.get() == 0 || !rt.network || !rt.network->connected() || rt.physics == nullptr ||
-        rt.world == nullptr || rt.net_entities.empty()) {
+        rt.world == nullptr || rt.net_entities.empty() || !anyJoints(rt.world->registry())) {
         return;
     }
     const std::uint32_t me = rt.network->localId();
@@ -84,17 +94,26 @@ void replicateJoints(Runtime& rt, JointsState& state) {
             state.sent[id] = mask;
             continue;
         }
-        // De otro: como diga su dueno.
+        // De otro: como diga su dueno (sin la variable, nada roto).
         const net::NetObject* o = rt.network->object(id);
         if (o == nullptr) continue;
-        const auto var = o->vars.find(kJointsVar);
-        if (var == o->vars.end() || var->second.type != net::NetValue::Type::Number) continue;
-        const int want = static_cast<int>(var->second.number);
+        int want = 0;
+        if (const auto var = o->vars.find(kJointsVar); var != o->vars.end() && var->second.type == net::NetValue::Type::Number) {
+            want = static_cast<int>(var->second.number);
+        }
         if (want == mask) continue;
         for (int t = 0; t < physics::kJointTypeCount; ++t) {
             const int bit = 1 << t;
-            if ((want & bit) != 0 && (mask & bit) == 0) rt.physics->breakJoint(e, t);  // llega OnJointBreak como en el dueno
-            else if ((want & bit) == 0 && (mask & bit) != 0) rt.physics->repairJoint(e, t);
+            if ((want & bit) != 0 && (mask & bit) == 0) {
+                rt.physics->breakJoint(e, t);  // llega OnJointBreak como en el dueno
+            } else if ((want & bit) == 0 && (mask & bit) != 0) {
+                // Rota aqui sola (o reparada por su dueno): vuelve a unir, y una
+                // rotura local de este frame no llega a los scripts.
+                rt.physics->repairJoint(e, t);
+                std::erase_if(state.breaks, [&](const physics::JointBreakEvent& b) {
+                    return b.entity.handle() == e.handle() && static_cast<int>(b.type) == t;
+                });
+            }
         }
     }
 }

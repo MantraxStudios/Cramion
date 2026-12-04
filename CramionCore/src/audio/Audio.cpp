@@ -139,8 +139,8 @@ bool isAudioFile(const std::filesystem::path& file) {
 // Nodos propios del grafo de miniaudio (se procesan en el hilo de audio; los
 // ajustes llegan por atomicos).
 //
-//   sonido -> VoiceFx --(salida 0)--> Master -> altavoces
-//                     \--(salida 1)--> Reverb -> Master
+//   sonido -> VoiceFx --(salida 0)--> bus (BusNode) -> bus padre -> ... -> bus Master -> MasterFx -> altavoces
+//                     \--(salida 1)--> Reverb -> bus Master
 // -----------------------------------------------------------------------------
 
 namespace {
@@ -713,10 +713,12 @@ ma_result streamLength(ma_data_source*, ma_uint64* length) {
 ma_data_source_vtable kStreamVtable = {streamRead, streamSeek, streamFormat, streamCursor, streamLength, nullptr, 0};
 
 // -----------------------------------------------------------------------------
-// Buses del mezclador. Todo en el hilo principal: el volumen que llega a cada
-// bus (gain) se multiplica en la ganancia de cada voz (VoiceFx::gain, que ya
-// se funde por bloque) y en el volumen del ambiente. Con todo a 1 el
-// producto es 1 y se oye igual que sin buses.
+// Buses del mezclador. El arbol se calcula en el hilo principal; cada bus es
+// un nodo del grafo (BusNode) que aplica su fader (volumen, silencio y
+// ducking, fundido por bloque), sus efectos y sus envios. Si un nodo no se
+// pudo crear, el volumen que llega al bus (gain) va en la ganancia de la voz
+// (VoiceFx::gain), como antes. Con todo a 1 y sin efectos se oye igual que sin
+// buses.
 // -----------------------------------------------------------------------------
 
 std::string lowerAscii(std::string text) {
@@ -771,6 +773,10 @@ struct Mixer {
         float own_gain = 1.0f;     // el de su fader: volumen, silencio y ducking (sin los padres)
         float below_master = 1.0f; // gain sin el fader de Master (lo que manda a la reverberacion de las zonas)
         AudioBusMeter meter;       // lo ultimo medido (pollMeters)
+        // Lo que llega a los altavoces desde este bus por el camino mas fuerte
+        // (su padre o un envio): un bus a 0 con un envio antes del fader se
+        // sigue oyendo por el envio. Sin envios es `gain`. Para virtualizar voces.
+        float reach = 1.0f;
     };
     struct Duck {
         int id = 0;
@@ -898,6 +904,23 @@ struct Mixer {
             }
             b.below_master = g;
         }
+        // Lo que llega a los altavoces por el camino mas fuerte (padre o envios; sin ciclos).
+        std::fill(state.begin(), state.end(), 0);
+        const std::function<float(int)> reach_of = [&](int i) -> float {
+            Bus& b = buses[static_cast<std::size_t>(i)];
+            if (state[static_cast<std::size_t>(i)] == 2) return b.reach;
+            if (state[static_cast<std::size_t>(i)] == 1) return 0.0f;  // ciclo (no deberia haberlo)
+            state[static_cast<std::size_t>(i)] = 1;
+            float r = b.own_gain * (b.parent >= 0 ? reach_of(b.parent) : 1.0f);
+            for (const Bus::Send& s : b.sends) {
+                if (s.target < 0 || s.target >= static_cast<int>(buses.size())) continue;
+                r = std::max(r, (s.pre_fader ? 1.0f : b.own_gain) * std::max(s.level, 0.0f) * reach_of(s.target));
+            }
+            b.reach = r;
+            state[static_cast<std::size_t>(i)] = 2;
+            return r;
+        };
+        for (std::size_t i = 0; i < buses.size(); ++i) reach_of(static_cast<int>(i));
         // Solo: con alguno en solo, solo pasa lo que va por ellos o por debajo.
         bool any_solo = false;
         for (const Bus& b : buses) any_solo = any_solo || b.solo;
@@ -917,6 +940,7 @@ struct Mixer {
     }
 
     float gain(int bus) const { return bus >= 0 && bus < static_cast<int>(buses.size()) ? buses[static_cast<std::size_t>(bus)].gain : 1.0f; }
+    float reach(int bus) const { return bus >= 0 && bus < static_cast<int>(buses.size()) ? buses[static_cast<std::size_t>(bus)].reach : 1.0f; }
 
     // Lo que suena por un bus cuenta tambien para sus padres (ducking por Musica o por Master).
     void report(int bus, float audible) {
@@ -1290,13 +1314,16 @@ struct AudioSystem::Impl {
     void routeVoice(Voice& v, int bus) {
         ensureNodes();
         BusNode* node = busNode(bus);
+        ma_node* out = v.fx_ok ? reinterpret_cast<ma_node*>(&v.fx.base) : (v.loaded ? reinterpret_cast<ma_node*>(&v.sound) : nullptr);
+        if (out == nullptr) return;
         if (node == nullptr) {
+            // Sin nodo para el bus (fallo de miniaudio): directa al MasterFx y
+            // el volumen de los buses en la voz (applyEffects), como antes.
+            if (v.routed != 0 && master_ok) ma_node_attach_output_bus(out, 0, &master.base, 0);
             v.routed = 0;
             return;
         }
         if (v.routed == node->serial) return;
-        ma_node* out = v.fx_ok ? reinterpret_cast<ma_node*>(&v.fx.base) : (v.loaded ? reinterpret_cast<ma_node*>(&v.sound) : nullptr);
-        if (out == nullptr) return;
         ma_node_attach_output_bus(out, 0, &node->base, 0);
         v.routed = node->serial;
     }
@@ -1754,10 +1781,13 @@ void AudioSystem::update(ecs::World& world, float delta_seconds, const Vec3& cam
         if (it->second->loaded) {
             d.apply(*it->second, *source, e.worldPosition(), delta_seconds, e);
             // Callada por un video: no ocupa una voz real (se virtualiza y vuelve donde toque).
-            // Con su bus callado tampoco ocupa una voz real.
-            it->second->audible = d.ownedByStream(e) ? 0.0f
-                                                     : Impl::audibility(*source, e.worldPosition(), d.listener_position) *
-                                                           d.mixer.gain(d.busOf(*it->second, *source));
+            // Con su bus callado (o fuera del solo del mezclador) tampoco ocupa
+            // una voz real; un envio antes del fader la sigue dejando oir.
+            const int bus = d.busOf(*it->second, *source);
+            it->second->audible = d.ownedByStream(e) || !d.mixer.soloPass(bus)
+                                      ? 0.0f
+                                      : Impl::audibility(*source, e.worldPosition(), d.listener_position) *
+                                            (it->second->routed != 0 ? d.mixer.reach(bus) : d.mixer.gain(bus));
         }
         ++it;
     }

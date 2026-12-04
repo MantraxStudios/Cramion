@@ -67,10 +67,12 @@
 </ul>
 
 <h3 id="red">En red</h3>
-<p>En los objetos de red (<a href="red.html">NetworkObject</a>) el dueño manda qué juntas tiene rotas y los demás las rompen o
-  reparan igual (con su <code>OnJointBreak</code>). La CVar <code>net.ReplicateJoints</code> (1 por defecto) lo apaga: con 0
-  cada equipo rompe las suyas. Lo demás de la física va por la red como siempre (la posición del dueño; con
-  <em>Física local</em>, predicción).</p>
+<p>En los objetos de red (<a href="red.html">NetworkObject</a>) manda el dueño: publica qué juntas tiene rotas (la variable
+  de red <code>__joints</code>, un bit por tipo) y los demás las rompen o reparan igual (con su <code>OnJointBreak</code>). Si
+  en otro equipo una junta se rompe sola (por ejemplo con <em>Física local</em>, al corregirse la posición), se vuelve a unir
+  en ese mismo frame y sus scripts no reciben <code>OnJointBreak</code>. La CVar <code>net.ReplicateJoints</code> (1 por
+  defecto) lo apaga: con 0 cada equipo rompe las suyas. Sin juntas en el mundo no cuesta nada. Lo demás de la física va por
+  la red como siempre (la posición del dueño; con <em>Física local</em>, predicción).</p>
 
 <h3 id="scripts">Desde los scripts</h3>
 <pre><code class="language-cpp">// Puerta con bisagra: gira en Y entre 0 y 100 grados y se rompe con 4000 N.

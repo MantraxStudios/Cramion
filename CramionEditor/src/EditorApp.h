@@ -1701,7 +1701,8 @@ private:
     void drawAudioMixerWindow();
     void loadAudioMixer();
     void saveAudioMixer();
-    void applyAudioMixer(bool structural);
+    // structural: todo el mezclador (tambien al salir de Play); si no, en Play solo el bus `live_bus`.
+    void applyAudioMixer(bool structural, int live_bus = -1);
     std::filesystem::path audioMixerFile() const;
     bool show_audio_mixer_ = false;
     audio::AudioMixerSettings audio_mixer_;
@@ -1711,6 +1712,7 @@ private:
     float audio_mixer_fade_ = 0.5f;
     char audio_mixer_new_bus_[64] = {};
     char audio_mixer_new_snapshot_[64] = {};
+    bool audio_mixer_dirty_ = false;  // cambiado y sin guardar (se guarda al soltar el deslizador)
     // Juntas: asas para mover el anclaje en la vista (EditorPhysics.cpp; ids 20/21 de collider_handle_drag_).
     bool drawJointHandles();
     bool edit_joint_ = false;

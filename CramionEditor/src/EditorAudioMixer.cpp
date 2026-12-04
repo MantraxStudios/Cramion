@@ -2,13 +2,15 @@
 // proyecto en tiras con su fader (dB), silencio (M), solo (S), padre y
 // vumetro (pico, RMS y pico retenido); los efectos y envios del bus elegido;
 // el ducking y las instantaneas, editables. Se guarda en
-// ProjectSettings/AudioMixer.json (lo lee tambien el juego exportado).
+// ProjectSettings/AudioMixer.json (lo lee tambien el juego exportado) al
+// soltar lo que se este arrastrando.
 //
 // Fuera de Play cada cambio se aplica entero al AudioSystem del editor. En
-// Play, el volumen, el silencio, el solo y los efectos se cambian al momento
-// sin tocar lo demas; lo de estructura (buses, padres, envios, ducking,
-// instantaneas) vuelve a aplicar el mezclador entero (lo que el juego
-// hubiera cambiado por script se pierde, como en un cambio de escena).
+// Play, el volumen, el silencio, el solo y los efectos del bus tocado se
+// cambian al momento sin tocar lo demas; lo de estructura (buses, padres,
+// envios, ducking, instantaneas) vuelve a aplicar el mezclador entero (lo que
+// el juego hubiera cambiado por script se pierde, como en un cambio de
+// escena). Al salir de Play vuelve a lo del Mezclador (exitPlay).
 
 #include "EditorApp.h"
 
@@ -62,6 +64,19 @@ bool busCombo(const char* label, std::string& value, const std::vector<std::stri
     return changed;
 }
 
+// `bus` cuelga (directa o indirectamente) de `ancestor` segun los padres del archivo.
+bool descendsFrom(const audio::AudioMixerSettings& mixer, const std::string& bus, const std::string& ancestor) {
+    std::string at = bus;
+    for (int guard = 0; guard < 256 && !at.empty(); ++guard) {
+        if (audio::AudioSystem::sameBusName(at, ancestor)) return true;
+        const auto it = std::find_if(mixer.buses.begin(), mixer.buses.end(),
+                                     [&](const audio::AudioMixerSettings::Bus& b) { return audio::AudioSystem::sameBusName(b.name, at); });
+        if (it == mixer.buses.end() || audio::AudioSystem::sameBusName(it->name, audio::mixer::kMaster)) return false;
+        at = it->parent.empty() ? std::string(audio::mixer::kMaster) : it->parent;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::filesystem::path EditorApp::audioMixerFile() const { return project_.settingsFolder() / "AudioMixer.json"; }
@@ -69,7 +84,9 @@ std::filesystem::path EditorApp::audioMixerFile() const { return project_.settin
 void EditorApp::loadAudioMixer() {
     audio_mixer_ = audio::AudioMixerSettings{};
     audio_mixer_solo_.clear();
-    const bool found = audio::loadAudioMixerSettings(audioMixerFile(), audio_mixer_);
+    audio_mixer_dirty_ = false;
+    audio_mixer_snapshot_ = -1;
+    audio::loadAudioMixerSettings(audioMixerFile(), audio_mixer_);  // sin archivo: los de serie (no se crea hasta tocar algo)
     // Los de serie siempre estan (en el archivo o no), en su orden y primero.
     std::vector<audio::AudioMixerSettings::Bus> ordered;
     for (const char* name : kBuiltinBuses) {
@@ -89,8 +106,8 @@ void EditorApp::loadAudioMixer() {
     }
     audio_mixer_.buses = std::move(ordered);
     audio_mixer_selected_ = std::clamp(audio_mixer_selected_, 0, static_cast<int>(audio_mixer_.buses.size()) - 1);
-    // Sin archivo el AudioSystem se queda como siempre (no se crea el archivo hasta que se toque algo).
-    if (found) audio_.applyMixerSettings(audio_mixer_);
+    // Siempre: sin archivo deja los de serie (si no, se quedaria el mezclador del proyecto anterior).
+    audio_.applyMixerSettings(audio_mixer_);
 }
 
 void EditorApp::saveAudioMixer() {
@@ -100,16 +117,16 @@ void EditorApp::saveAudioMixer() {
     }
 }
 
-void EditorApp::applyAudioMixer(bool structural) {
-    saveAudioMixer();
+void EditorApp::applyAudioMixer(bool structural, int live_bus) {
     if (structural || !playing()) {
         audio_.applyMixerSettings(audio_mixer_);
-    } else {
-        for (const audio::AudioMixerSettings::Bus& b : audio_mixer_.buses) {
-            audio_.setBusVolume(b.name, b.volume);
-            audio_.setBusMute(b.name, b.mute);
-            audio_.setBusEffects(b.name, b.effects);
-        }
+    } else if (live_bus >= 0 && live_bus < static_cast<int>(audio_mixer_.buses.size())) {
+        // En Play, solo el bus tocado (lo que el juego hizo con los demas se queda).
+        const audio::AudioMixerSettings::Bus& b = audio_mixer_.buses[static_cast<std::size_t>(live_bus)];
+        audio_.setBusVolume(b.name, b.volume);
+        audio_.setBusMute(b.name, b.mute);
+        audio_.setBusEffects(b.name, b.effects);
+        for (const audio::AudioBusSend& s : b.sends) audio_.addBusSend(b.name, s.target, s.level, s.pre_fader);  // mismo destino: lo cambia
     }
     for (const audio::AudioMixerSettings::Bus& b : audio_mixer_.buses) {
         audio_.setBusSolo(b.name, audio_mixer_solo_.contains(b.name));
@@ -117,13 +134,22 @@ void EditorApp::applyAudioMixer(bool structural) {
 }
 
 void EditorApp::drawAudioMixerWindow() {
-    if (!show_audio_mixer_ || !has_project_) return;
+    if (!show_audio_mixer_ || !has_project_) {
+        if (audio_mixer_dirty_ && has_project_) {
+            saveAudioMixer();
+            audio_mixer_dirty_ = false;
+        }
+        return;
+    }
     ImGui::SetNextWindowSize(ImVec2(980.0f, 640.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Mezclador de audio", &show_audio_mixer_)) {
         ImGui::End();
         return;
     }
-    bool live = false;        // volumen, silencio, solo o efectos
+    // Fuera de Play nadie llama a AudioSystem::update: los fundidos de "Probar" avanzan aqui.
+    if (!playing()) audio_.updateBuses(ImGui::GetIO().DeltaTime);
+    int live_bus = -1;        // volumen, silencio o efectos de ese bus
+    bool solo_changed = false;
     bool structural = false;  // buses, padres, envios, ducking o instantaneas
     std::vector<std::string> names;
     for (const auto& b : audio_mixer_.buses) names.push_back(b.name);
@@ -142,7 +168,7 @@ void EditorApp::drawAudioMixerWindow() {
         if (selected) ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive));
         ImGui::BeginChild("##strip", ImVec2(strip_w, strip_h), ImGuiChildFlags_Borders);
         if (ImGui::Selectable(b.name.c_str(), selected)) audio_mixer_selected_ = i;
-        ImGui::SetItemTooltip("%s%s", b.parent.empty() ? "" : "Padre: ", b.parent.c_str());
+        if (!b.parent.empty()) ImGui::SetItemTooltip("Padre: %s", b.parent.c_str());
         // Vumetro: RMS relleno, pico en linea y pico retenido.
         const audio::AudioBusMeter m = audio_.busMeter(b.name);
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -167,19 +193,19 @@ void EditorApp::drawAudioMixerWindow() {
         float db = audio::linearToDb(b.volume);
         if (ImGui::VSliderFloat("##fader", ImVec2(28.0f, meter_h), &db, -80.0f, 12.0f, "")) {
             b.volume = audio::dbToLinear(db);
-            live = true;
+            live_bus = i;
         }
         if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             b.volume = 1.0f;  // doble clic: 0 dB
-            live = true;
+            live_bus = i;
         }
         if (b.volume <= 0.0f) ImGui::TextUnformatted("-inf dB");
-        else ImGui::Text("%.1f dB", db);
+        else ImGui::Text("%.1f dB", audio::linearToDb(b.volume));
         // Silencio y solo.
         ImGui::PushStyleColor(ImGuiCol_Button, b.mute ? ImVec4(0.75f, 0.25f, 0.2f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_Button));
         if (ImGui::Button("M", ImVec2(36.0f, 0.0f))) {
             b.mute = !b.mute;
-            live = true;
+            live_bus = i;
         }
         ImGui::PopStyleColor();
         ImGui::SetItemTooltip("Silencio (se guarda)");
@@ -189,7 +215,7 @@ void EditorApp::drawAudioMixerWindow() {
         if (ImGui::Button("S", ImVec2(36.0f, 0.0f))) {
             if (solo) audio_mixer_solo_.erase(b.name);
             else audio_mixer_solo_.insert(b.name);
-            live = true;
+            solo_changed = true;
         }
         ImGui::PopStyleColor();
         ImGui::SetItemTooltip("Solo: solo se oye este bus (y los que esten en solo). No se guarda");
@@ -226,96 +252,108 @@ void EditorApp::drawAudioMixerWindow() {
 
     if (ImGui::BeginTabBar("##mixer_tabs")) {
         // --- Bus elegido: padre, efectos y envios ---
-        if (ImGui::BeginTabItem("Bus elegido") && audio_mixer_selected_ >= 0 &&
-            audio_mixer_selected_ < static_cast<int>(audio_mixer_.buses.size())) {
-            audio::AudioMixerSettings::Bus& b = audio_mixer_.buses[static_cast<std::size_t>(audio_mixer_selected_)];
-            ImGui::Text("%s", b.name.c_str());
-            if (b.name != audio::mixer::kMaster) {
-                ImGui::SetNextItemWidth(200.0f);
-                std::string parent = b.parent.empty() ? std::string(audio::mixer::kMaster) : b.parent;
-                if (busCombo("Padre", parent, names, b.name, false)) {
-                    b.parent = parent;
-                    structural = true;
-                }
-            }
-            audio::AudioBusEffects& e = b.effects;
-            ImGui::SeparatorText("Efectos (en este orden)");
-            ImGui::PushItemWidth(220.0f);
-            live |= ImGui::Checkbox("Paso alto", &e.high_pass);
-            if (e.high_pass) live |= ImGui::SliderFloat("Corte paso alto", &e.high_pass_cutoff, 10.0f, 10000.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
-            live |= ImGui::Checkbox("Paso bajo", &e.low_pass);
-            if (e.low_pass) live |= ImGui::SliderFloat("Corte paso bajo", &e.low_pass_cutoff, 20.0f, 22000.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
-            live |= ImGui::Checkbox("Compresor", &e.compressor);
-            if (e.compressor) {
-                live |= ImGui::SliderFloat("Umbral", &e.compressor_threshold, -60.0f, 0.0f, "%.1f dB");
-                live |= ImGui::SliderFloat("Relacion", &e.compressor_ratio, 1.0f, 20.0f, "%.1f:1");
-                live |= ImGui::SliderFloat("Ataque", &e.compressor_attack, 0.0001f, 0.5f, "%.4f s", ImGuiSliderFlags_Logarithmic);
-                live |= ImGui::SliderFloat("Liberacion", &e.compressor_release, 0.005f, 2.0f, "%.3f s", ImGuiSliderFlags_Logarithmic);
-                live |= ImGui::SliderFloat("Ganancia despues", &e.compressor_makeup, -24.0f, 24.0f, "%.1f dB");
-            }
-            live |= ImGui::Checkbox("Reverberacion", &e.reverb);
-            if (e.reverb) {
-                live |= ImGui::SliderFloat("Tamano", &e.reverb_room, 0.0f, 1.0f, "%.2f");
-                live |= ImGui::SliderFloat("Amortiguacion", &e.reverb_damping, 0.0f, 1.0f, "%.2f");
-                live |= ImGui::SliderFloat("Mojado", &e.reverb_wet, 0.0f, 1.0f, "%.2f");
-                live |= ImGui::SliderFloat("Seco", &e.reverb_dry, 0.0f, 1.0f, "%.2f");
-            }
-            live |= ImGui::Checkbox("Limitador (tras el fader)", &e.limiter);
-            if (e.limiter) {
-                live |= ImGui::SliderFloat("Techo", &e.limiter_ceiling, -40.0f, 0.0f, "%.1f dB");
-                live |= ImGui::SliderFloat("Liberacion del limitador", &e.limiter_release, 0.001f, 1.0f, "%.3f s", ImGuiSliderFlags_Logarithmic);
-            }
-            ImGui::PopItemWidth();
-
-            ImGui::SeparatorText("Envios (a otros buses, hasta 4)");
-            for (int k = 0; k < static_cast<int>(b.sends.size()); ++k) {
-                audio::AudioBusSend& s = b.sends[static_cast<std::size_t>(k)];
-                ImGui::PushID(k);
-                ImGui::SetNextItemWidth(160.0f);
-                structural |= busCombo("##target", s.target, names, b.name, false);
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(160.0f);
-                float level_db = audio::linearToDb(s.level);
-                if (ImGui::SliderFloat("##level", &level_db, -80.0f, 12.0f, "%.1f dB")) {
-                    s.level = audio::dbToLinear(level_db);
-                    structural = true;
-                }
-                ImGui::SameLine();
-                structural |= ImGui::Checkbox("Antes del fader", &s.pre_fader);
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Quitar")) {
-                    b.sends.erase(b.sends.begin() + k);
-                    structural = true;
-                    ImGui::PopID();
-                    break;
-                }
-                ImGui::PopID();
-            }
-            if (static_cast<int>(b.sends.size()) < audio::kMaxBusSends && ImGui::Button("Anadir envio")) {
-                for (const std::string& n : names) {
-                    if (n != b.name && n != audio::mixer::kMaster) {
-                        b.sends.push_back(audio::AudioBusSend{n, 0.5f, false});
+        if (ImGui::BeginTabItem("Bus elegido")) {
+            if (audio_mixer_selected_ >= 0 && audio_mixer_selected_ < static_cast<int>(audio_mixer_.buses.size())) {
+                const int index = audio_mixer_selected_;
+                audio::AudioMixerSettings::Bus& b = audio_mixer_.buses[static_cast<std::size_t>(index)];
+                ImGui::Text("%s", b.name.c_str());
+                if (b.name != audio::mixer::kMaster) {
+                    // Padres posibles: ni el mismo ni los que cuelgan de el (seria un ciclo).
+                    std::vector<std::string> parents;
+                    for (const std::string& n : names) {
+                        if (!descendsFrom(audio_mixer_, n, b.name)) parents.push_back(n);
+                    }
+                    ImGui::SetNextItemWidth(200.0f);
+                    std::string parent = b.parent.empty() ? std::string(audio::mixer::kMaster) : b.parent;
+                    if (busCombo("Padre", parent, parents, b.name, false)) {
+                        b.parent = parent;
                         structural = true;
+                    }
+                }
+                audio::AudioBusEffects& e = b.effects;
+                bool fx = false;
+                ImGui::SeparatorText("Efectos (en este orden)");
+                ImGui::PushItemWidth(220.0f);
+                fx |= ImGui::Checkbox("Paso alto", &e.high_pass);
+                if (e.high_pass) fx |= ImGui::SliderFloat("Corte paso alto", &e.high_pass_cutoff, 10.0f, 10000.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
+                fx |= ImGui::Checkbox("Paso bajo", &e.low_pass);
+                if (e.low_pass) fx |= ImGui::SliderFloat("Corte paso bajo", &e.low_pass_cutoff, 20.0f, 22000.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
+                fx |= ImGui::Checkbox("Compresor", &e.compressor);
+                if (e.compressor) {
+                    fx |= ImGui::SliderFloat("Umbral", &e.compressor_threshold, -60.0f, 0.0f, "%.1f dB");
+                    fx |= ImGui::SliderFloat("Relacion", &e.compressor_ratio, 1.0f, 20.0f, "%.1f:1");
+                    fx |= ImGui::SliderFloat("Ataque", &e.compressor_attack, 0.0001f, 0.5f, "%.4f s", ImGuiSliderFlags_Logarithmic);
+                    fx |= ImGui::SliderFloat("Liberacion", &e.compressor_release, 0.005f, 2.0f, "%.3f s", ImGuiSliderFlags_Logarithmic);
+                    fx |= ImGui::SliderFloat("Ganancia despues", &e.compressor_makeup, -24.0f, 24.0f, "%.1f dB");
+                }
+                fx |= ImGui::Checkbox("Reverberacion", &e.reverb);
+                if (e.reverb) {
+                    fx |= ImGui::SliderFloat("Tamano", &e.reverb_room, 0.0f, 1.0f, "%.2f");
+                    fx |= ImGui::SliderFloat("Amortiguacion", &e.reverb_damping, 0.0f, 1.0f, "%.2f");
+                    fx |= ImGui::SliderFloat("Mojado", &e.reverb_wet, 0.0f, 1.0f, "%.2f");
+                    fx |= ImGui::SliderFloat("Seco", &e.reverb_dry, 0.0f, 1.0f, "%.2f");
+                }
+                fx |= ImGui::Checkbox("Limitador (tras el fader)", &e.limiter);
+                if (e.limiter) {
+                    fx |= ImGui::SliderFloat("Techo", &e.limiter_ceiling, -40.0f, 0.0f, "%.1f dB");
+                    fx |= ImGui::SliderFloat("Liberacion del limitador", &e.limiter_release, 0.001f, 1.0f, "%.3f s", ImGuiSliderFlags_Logarithmic);
+                }
+                ImGui::PopItemWidth();
+                if (fx) live_bus = index;
+
+                ImGui::SeparatorText("Envios (a otros buses, hasta 4)");
+                for (int k = 0; k < static_cast<int>(b.sends.size()); ++k) {
+                    audio::AudioBusSend& s = b.sends[static_cast<std::size_t>(k)];
+                    ImGui::PushID(k);
+                    ImGui::SetNextItemWidth(160.0f);
+                    structural |= busCombo("##target", s.target, names, b.name, false);
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(160.0f);
+                    float level_db = audio::linearToDb(s.level);
+                    if (ImGui::SliderFloat("##level", &level_db, -80.0f, 12.0f, "%.1f dB")) {
+                        s.level = audio::dbToLinear(level_db);
+                        live_bus = index;  // el nivel y el punto del envio no cambian la estructura
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Checkbox("Antes del fader", &s.pre_fader)) live_bus = index;
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Quitar")) {
+                        b.sends.erase(b.sends.begin() + k);
+                        structural = true;
+                        ImGui::PopID();
                         break;
                     }
+                    ImGui::PopID();
                 }
-            }
-            ImGui::TextDisabled("Un envio que haria un ciclo no se aplica (lo avisa la consola).");
-            if (!isBuiltinBus(b.name)) {
-                ImGui::Spacing();
-                if (ImGui::Button("Borrar este bus")) {
-                    const std::string gone = b.name;
-                    // Sus hijos pasan a su padre; los envios y ducking a el se quitan.
-                    const std::string parent = b.parent.empty() ? std::string(audio::mixer::kMaster) : b.parent;
-                    for (auto& other : audio_mixer_.buses) {
-                        if (other.parent == gone) other.parent = parent;
-                        std::erase_if(other.sends, [&](const audio::AudioBusSend& s) { return s.target == gone; });
+                if (static_cast<int>(b.sends.size()) < audio::kMaxBusSends && ImGui::Button("Anadir envio")) {
+                    // El primero que no haga un ciclo (ni el mismo, ni Master, ni uno de sus padres).
+                    for (const std::string& n : names) {
+                        const bool used = std::any_of(b.sends.begin(), b.sends.end(), [&](const audio::AudioBusSend& s) { return s.target == n; });
+                        if (n != b.name && n != audio::mixer::kMaster && !used && !descendsFrom(audio_mixer_, b.name, n)) {
+                            b.sends.push_back(audio::AudioBusSend{n, 0.5f, false});
+                            structural = true;
+                            break;
+                        }
                     }
-                    std::erase_if(audio_mixer_.ducking, [&](const audio::AudioDuckingInfo& d) { return d.trigger == gone || d.target == gone; });
-                    audio_mixer_.buses.erase(audio_mixer_.buses.begin() + audio_mixer_selected_);
-                    audio_mixer_solo_.erase(gone);
-                    audio_mixer_selected_ = 0;
-                    structural = true;
+                }
+                ImGui::TextDisabled("Un envio que haria un ciclo no se aplica (lo avisa la consola).");
+                if (!isBuiltinBus(b.name)) {
+                    ImGui::Spacing();
+                    if (ImGui::Button("Borrar este bus")) {
+                        const std::string gone = b.name;
+                        // Sus hijos pasan a su padre; los envios y ducking a el se quitan.
+                        const std::string parent = b.parent.empty() ? std::string(audio::mixer::kMaster) : b.parent;
+                        for (auto& other : audio_mixer_.buses) {
+                            if (other.parent == gone) other.parent = parent;
+                            std::erase_if(other.sends, [&](const audio::AudioBusSend& s) { return s.target == gone; });
+                        }
+                        std::erase_if(audio_mixer_.ducking, [&](const audio::AudioDuckingInfo& d) { return d.trigger == gone || d.target == gone; });
+                        audio_mixer_.buses.erase(audio_mixer_.buses.begin() + index);
+                        audio_mixer_solo_.erase(gone);
+                        audio_mixer_selected_ = 0;
+                        structural = true;
+                        live_bus = -1;
+                    }
                 }
             }
             ImGui::EndTabItem();
@@ -347,6 +385,10 @@ void EditorApp::drawAudioMixerWindow() {
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(90.0f);
                 structural |= ImGui::DragFloat("##threshold", &d.threshold, 0.001f, 0.0f, 1.0f, "umbral %.3f");
+                if (descendsFrom(audio_mixer_, d.trigger, d.target) || descendsFrom(audio_mixer_, d.target, d.trigger)) {
+                    ImGui::SameLine();
+                    ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "(padre/hijo: no se aplica)");
+                }
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Quitar")) {
                     audio_mixer_.ducking.erase(audio_mixer_.ducking.begin() + k);
@@ -449,7 +491,13 @@ void EditorApp::drawAudioMixerWindow() {
         ImGui::EndTabBar();
     }
     ImGui::End();
-    if (live || structural) applyAudioMixer(structural);
+    if (structural || live_bus >= 0 || solo_changed) applyAudioMixer(structural, live_bus);
+    // El solo no se guarda; lo demas, al soltar lo que se arrastra (no cada frame).
+    if (structural || live_bus >= 0) audio_mixer_dirty_ = true;
+    if (audio_mixer_dirty_ && !ImGui::IsAnyItemActive()) {
+        saveAudioMixer();
+        audio_mixer_dirty_ = false;
+    }
 }
 
 }  // namespace cramion::editor

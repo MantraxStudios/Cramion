@@ -88,6 +88,13 @@ void testJointReplication(const std::filesystem::path& root) {
     t.call("Entity:setNetVar", {Value("__joints"), Value(0)}, door_v);
     t.frame();
     check(!physics.jointState(door, physics::JointType::Hinge).broken, "y lo repara como el dueno");
+    // Rota aqui sola (una correccion de la red con local_physics): manda el dueno.
+    messages.clear();
+    physics.breakJoint(door, static_cast<int>(physics::JointType::Hinge));
+    t.frame();
+    check(!physics.jointState(door, physics::JointType::Hinge).broken &&
+              std::count(messages.begin(), messages.end(), std::string("OnJointBreak")) == 0,
+          "una rotura local en un objeto de otro se repara sin OnJointBreak");
     cvar::Registry::instance().set("net.ReplicateJoints", "0");
     t.call("Entity:setNetVar", {Value("__joints"), Value(2)}, door_v);
     t.frame();
