@@ -302,6 +302,12 @@ PAGE_NOTES = {
         "    <tr><td><code>net.WsLog</code></td><td>Consola: 1 abrir, cerrar y errores; 2 también cada mensaje (200 bytes).</td></tr>\n"
         "  </tbody>\n</table>\n"
         "<p>Más en <a href=\"websocket.html#opciones\">WebSocket</a>.</p>\n"
+        "<h3 id=\"otras\">Otras CVars del motor</h3>\n"
+        "<table>\n  <tbody>\n"
+        "    <tr><td><code>video.StreamInsecure</code></td><td>rtsp:// y rtmp:// sin cifrar: 0 solo este PC, 1 también la red local (por defecto), 2 cualquiera (solo con trucos). Ver <a href=\"video.html#fuente\">Vídeo</a>.</td></tr>\n"
+        "    <tr><td><code>script.vs.MacroStatePerCall</code></td><td>Do Once, Gate y los demás nodos con estado de dentro de una macro guardan su estado por llamada (1, por defecto) o uno por objeto (0, como antes de la 3.0). Ver <a href=\"visual-scripting.html#funciones\">Visual Scripting</a>.</td></tr>\n"
+        "    <tr><td><code>editor.undo.AbsorbCells</code></td><td>Editor: al entrar y salir celdas del World Partition, el deshacer solo apunta lo que llega y olvida lo que se va (1, por defecto) en vez de revisar el mundo entero (0). Ver <a href=\"mundos-grandes.html#rejillas\">Mundos grandes</a>.</td></tr>\n"
+        "  </tbody>\n</table>\n"
     ),
 }
 
