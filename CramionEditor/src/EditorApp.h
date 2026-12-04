@@ -393,6 +393,32 @@ private:
     const std::optional<ecs::PrefabOrigin>& cachedPrefabOrigin(const Uuid& prefab, const std::filesystem::path& path,
                                                                const std::string& source);
     Uuid cachedPrefabVariantBase(const Uuid& prefab, const std::filesystem::path& path);
+    // Si el .crprefab tiene anidados o variante (cache; uno de los de siempre
+    // no se consulta mas: ni origenes ni diferencias).
+    bool prefabStructured(const Uuid& prefab);
+    // Cambios propios de una instancia o, en la pestana del prefab, sus
+    // diferencias en vivo respecto a la base y los anidados (sin guardar; se
+    // rehacen con cada paso de deshacer). Y el documento con los nombres y
+    // padres de las entidades (tambien de las borradas).
+    const std::vector<std::string>& prefabOverrideKeys(ecs::Entity root);
+    std::shared_ptr<const ecs::ParsedPrefab> prefabOverrideDocument(ecs::Entity root);
+    // Revertir / aplicar / aplicar a la base un cambio propio por su clave
+    // (campos, componentes anadidos o quitados y entidades borradas).
+    void runPrefabOverride(ecs::Entity root, const std::string& key, OverrideHook::Action action);
+    // Inspector: componentes quitados e hijos borrados de la entidad, con sus
+    // botones; marca y menu de un componente anadido (cabecera).
+    void drawPrefabStructureOverrides(ecs::Entity entity);
+    void drawPrefabComponentMark(ecs::Entity entity, const std::string& component, ImVec2 header_min, ImVec2 header_max);
+    void drawPrefabComponentMenu(ecs::Entity entity, const std::string& component);
+    // Iconos propios: una parte anidada en la Jerarquia y una variante en el
+    // Proyecto. Devuelven false si no lo son (se dibuja el icono de siempre).
+    bool drawPrefabEntityIcon(ImDrawList* draw, ecs::Entity entity, ImVec2 pos, float size, ImU32 tint);
+    bool drawPrefabAssetIcon(ImDrawList* draw, const Uuid& prefab, const std::filesystem::path& path, ImVec2 pos, float size,
+                             ImU32 tint);
+    // Submenu "Cambiar la base" de una variante (prefabs del proyecto).
+    void drawPrefabBaseMenu(const Uuid& prefab, const std::filesystem::path& path);
+    // Herramientas MCP de prefabs anidados y variantes (EditorPrefabs.cpp).
+    std::string prefabMcpTool(const std::string& name, const std::string& args_json, std::string& error);
 
     // --- Espacios de trabajo (EditorWorkspaces.cpp) ---
     // Pestanas debajo del menu, como los editores de assets de Unreal: la
@@ -1532,6 +1558,18 @@ private:
     std::unordered_map<std::string, std::optional<ecs::PrefabOrigin>> prefab_origins_;
     std::unordered_map<Uuid, std::vector<std::string>> prefab_inherited_;
     std::unordered_map<Uuid, Uuid> prefab_variant_bases_;
+    std::unordered_map<Uuid, bool> prefab_structured_;
+    // Pestana del prefab: diferencias en vivo (se rehacen cuando sube
+    // prefab_edit_serial_: cada paso de deshacer, deshacer y rehacer).
+    struct StageOverrides {
+        Uuid prefab;
+        std::uint64_t serial = ~0ull;
+        std::uint64_t structure = ~0ull;
+        std::shared_ptr<const ecs::ParsedPrefab> baseline;
+        std::vector<std::string> keys;
+    };
+    StageOverrides prefab_stage_overrides_;
+    std::uint64_t prefab_edit_serial_ = 0;
     OverrideHook prefab_override_hook_;
     std::vector<std::string> prefab_override_fields_;
     struct PendingOverride {
@@ -1539,6 +1577,7 @@ private:
         std::string component;
         std::string field;
         OverrideHook::Action action = OverrideHook::Action::None;
+        std::string key;  // clave entera (componentes y entidades); vacia = entidad|componente|campo
     };
     std::optional<PendingOverride> pending_override_;
 
@@ -2140,6 +2179,16 @@ private:
     int animator_selected_state_ = -1;       // -1 ninguno
     int animator_selected_transition_ = -1;
     int animator_layer_ = 0;                 // capa que se edita (0 = base; EditorAnimator.cpp)
+    ecs::AnimatorLiveState animator_live_;   // estado en vivo de esa capa en la entidad de la vista previa
+    int animator_jump_ = -1;                 // "Saltar a este estado" pedido (se hace con los estados en su sitio)
+    // .crmask que se edita en el panel de la capa (sus huesos; Guardar lo escribe).
+    struct BoneMaskEdit {
+        Uuid uuid;
+        ecs::BoneMask mask;
+        bool dirty = false;
+    };
+    BoneMaskEdit bone_mask_edit_;
+    void drawBoneMaskAssetEditor(const Uuid& mask, const std::filesystem::path& path);
     int animator_link_from_ = -2;            // -2 = no se crea transicion; kAnyState = desde Any
     int animator_drag_ = -3;                 // estado arrastrado (-1 = Any, -2 = Entry, -3 = nada)
     bool animator_focus_ = false;

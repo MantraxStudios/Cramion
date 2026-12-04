@@ -392,6 +392,7 @@ void EditorApp::drawInspectorContents() {
                                                           ImVec2(c.x - r, c.y), categoryColor(type.category));
             }
         }
+        if (!multi) drawPrefabComponentMark(entity, type.name, header_min, header_max);  // componente anadido (prefab)
         bool menu_clicked = false;
         {
             const float h = header_max.y - header_min.y;
@@ -464,6 +465,7 @@ void EditorApp::drawInspectorContents() {
                 drawComponentPresets(type.name, targets);
                 ImGui::EndMenu();
             }
+            if (!multi) drawPrefabComponentMenu(entity, type.name);  // Revertir / Aplicar el componente anadido
             ImGui::Separator();
             ImGui::PushStyleColor(ImGuiCol_Text, type.removable ? theme::kRedText : theme::kTextFaint);
             if (ImGui::MenuItem("Quitar componente", nullptr, false, type.removable)) {

@@ -1806,6 +1806,7 @@ void RenderSync::reset(scene::Scene& scene) {
     marca("prefetched_controllers_");
     prefetched_controllers_.clear();
     clip_meta_done_.clear();  // por indice de modelo: otra escena
+    clip_meta_applied_.clear();
     layer_masks_.clear();
     marca("decal_textures_");
     decal_textures_.clear();
@@ -4149,6 +4150,10 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         // manda sobre el Animator.
         if (anim::MotionMatching* mm = e.tryGet<anim::MotionMatching>();
             mm != nullptr && mm->enabled && mm->database.valid()) {
+            // El MM lleva su propio root motion (strip_root_motion): el del
+            // Animator no se mezcla (con los dos, el nodo raiz que dejo puesto
+            // el Animator podia dejar la pose del MM en el sitio).
+            state.animator.setRootMotionNode(-1);
             const MotionStep step = updateMotionMatching(e, *mm, *model, data, state, scene, anim_dt);
             if (step == MotionStep::Waiting) return;
             if (step == MotionStep::Posed) {
@@ -4501,7 +4506,16 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                 } else if (std::abs(state.animator.time() - animator->time) > 1e-5f) {
                     // Pausado: el tiempo del Inspector manda (arrastrarlo = scrub).
                     state.animator.setTime(animator->time);
-                    state.animator.evaluate();
+                    if (root_motion && clip >= 0) {
+                        // Con root motion, en el sitio y sin avance (delta 0): la
+                        // raiz no salta al punto del clip mientras se arrastra.
+                        deferred_pose = 1;
+                        deferred_begin = static_cast<std::uint32_t>(pending_samples.size());
+                        deferred_count = 1;
+                        pending_samples.push_back(anim::ClipSample{clip, state.animator.time(), 1.0f, 0.0f, state.loop});
+                    } else {
+                        state.animator.evaluate();
+                    }
                     posed = true;
                 }
             }
@@ -4543,17 +4557,25 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         const bool inertial_tracked = pending.inertial_tracked;
         const bool cacheable = pending.cacheable;
         // Root motion de este frame (modelo -> mundo): lo aplica el juego en Play.
+        if (lod_skip && state.animator.rootMotionNode() >= 0) {
+            // Saltado por el LOD: el Rigidbody sigue con su velocidad (el
+            // siguiente frame trae el acumulado y los segundos que cubre).
+            if (Animator* a = e.tryGet<Animator>()) a->runtime.root_lod_hold = true;
+        }
         if (posed && !lod_skip && state.animator.rootMotionNode() >= 0) {
             const anim::RootMotion& motion = state.animator.rootMotion();
             if (motion.yaw != 0.0f || motion.position.x != 0.0f || motion.position.z != 0.0f) {
                 if (Animator* a = e.tryGet<Animator>()) {
                     AnimatorRuntime& rt = a->runtime;
+                    // Los segundos de animacion que cubre (velocidad del Rigidbody).
+                    rt.root_delta_seconds = std::min(rt.root_delta_seconds + std::max(anim_dt, 0.0f), 10.0f);
                     rt.root_delta_position = rt.root_delta_position + transformDirection(e.worldMatrix(), motion.position);
                     rt.root_delta_yaw += motion.yaw;
                     // Fuera de Play nadie lo recoge: no crece sin limite.
                     if (core::length(rt.root_delta_position) > 1000.0f) {
                         rt.root_delta_position = Vec3{};
                         rt.root_delta_yaw = 0.0f;
+                        rt.root_delta_seconds = 0.0f;
                     }
                 }
             }

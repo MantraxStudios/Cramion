@@ -84,6 +84,8 @@ using Template = std::shared_ptr<const ecs::PrefabTemplate>;
 struct ParseJob {
     std::filesystem::path file;
     std::filesystem::file_time_type known_stamp{};  // el de la cache (si habia)
+    std::vector<std::filesystem::path> known_deps;   // anidados y variantes: lo que usa
+    std::uint64_t known_deps_stamp = 0;
     Template known;                                 // el de la cache (si habia)
     std::size_t known_bytes = 0;
     std::uint64_t writes = 0;  // ecs::prefabWriteGeneration() al lanzarla
@@ -91,6 +93,8 @@ struct ParseJob {
     Template prefab;
     std::filesystem::file_time_type stamp{};
     std::size_t bytes = 0;
+    std::vector<std::filesystem::path> deps;
+    std::uint64_t deps_stamp = 0;
     std::atomic<int> state{0};  // 0 en marcha, 1 listo, 2 no existe o no es un prefab
 };
 
@@ -112,6 +116,10 @@ struct Request {
 struct CachedPrefab {
     Template prefab;
     std::filesystem::file_time_type stamp{};
+    // Anidados y variantes: los archivos que usa y el sello de sus fechas (un
+    // hijo editado fuera del motor tambien deja vieja la plantilla del padre).
+    std::vector<std::filesystem::path> deps;
+    std::uint64_t deps_stamp = 0;
     std::size_t bytes = 0;
     std::uint64_t last_use = 0;
     std::chrono::steady_clock::time_point checked{};  // ultima comprobacion de la fecha
@@ -190,6 +198,11 @@ struct State {
     }
 };
 
+// Lo que usa un prefab sigue igual (siempre en uno de los de siempre).
+bool depsFresh(const std::vector<std::filesystem::path>& deps, std::uint64_t stamp) {
+    return deps.empty() || ecs::prefabFilesStamp(deps) == stamp;
+}
+
 // El texto de un prefab a su plantilla (cualquier hilo). bytes: memoria estimada.
 Template compileText(const std::string& text, std::size_t& bytes) {
     Template prefab = text.empty() ? nullptr : ecs::compilePrefabTemplate(text);
@@ -209,12 +222,16 @@ std::shared_ptr<ParseJob> launchParse(State& s, const std::filesystem::path& fil
         if (std::chrono::steady_clock::now() - it->second.checked < kStampCheck) {
             job->prefab = it->second.prefab;
             job->stamp = it->second.stamp;
+            job->deps = it->second.deps;
+            job->deps_stamp = it->second.deps_stamp;
             job->bytes = it->second.bytes;
             job->state.store(1, std::memory_order_release);
             return job;
         }
         job->known = it->second.prefab;
         job->known_stamp = it->second.stamp;
+        job->known_deps = it->second.deps;
+        job->known_deps_stamp = it->second.deps_stamp;
         job->known_bytes = it->second.bytes;
     }
     jobs::scheduleIo([job]() {
@@ -224,11 +241,14 @@ std::shared_ptr<ParseJob> launchParse(State& s, const std::filesystem::path& fil
             job->state.store(2, std::memory_order_release);
             return;
         }
-        if (job->known && stamp == job->known_stamp) {
+        if (job->known && stamp == job->known_stamp && depsFresh(job->known_deps, job->known_deps_stamp)) {
             job->prefab = job->known;
             job->bytes = job->known_bytes;
+            job->deps = std::move(job->known_deps);
+            job->deps_stamp = job->known_deps_stamp;
         } else {
-            job->prefab = compileText(ecs::readPrefabFile(job->file), job->bytes);
+            job->prefab = compileText(ecs::readPrefabFile(job->file, &job->deps), job->bytes);
+            job->deps_stamp = job->deps.empty() ? 0 : ecs::prefabFilesStamp(job->deps);
         }
         job->known.reset();
         job->stamp = stamp;
@@ -238,7 +258,7 @@ std::shared_ptr<ParseJob> launchParse(State& s, const std::filesystem::path& fil
 }
 
 void remember(State& s, const std::string& key, const Template& prefab, std::filesystem::file_time_type stamp,
-              std::size_t bytes) {
+              std::size_t bytes, std::vector<std::filesystem::path> deps, std::uint64_t deps_stamp) {
     CachedPrefab& entry = s.cache[key];
     if (entry.prefab != prefab) {
         s.cache_bytes -= std::min(s.cache_bytes, entry.bytes);
@@ -247,6 +267,8 @@ void remember(State& s, const std::string& key, const Template& prefab, std::fil
     }
     entry.prefab = prefab;
     entry.stamp = stamp;
+    entry.deps = std::move(deps);
+    entry.deps_stamp = deps_stamp;
     entry.last_use = ++s.use_clock;
     entry.checked = std::chrono::steady_clock::now();
     s.trimCache();
@@ -256,7 +278,7 @@ void remember(State& s, const std::string& key, const Template& prefab, std::fil
 // de antes (anidados y variantes): vale para lo que se pidio, no para la cache.
 void remember(State& s, const std::string& key, const ParseJob& job) {
     if (job.writes != ecs::prefabWriteGeneration()) return;
-    remember(s, key, job.prefab, job.stamp, job.bytes);
+    remember(s, key, job.prefab, job.stamp, job.bytes, job.deps, job.deps_stamp);
 }
 
 // La plantilla ya, en este hilo (Scene.instantiate, Scene.acquire sin pool
@@ -273,15 +295,17 @@ Template templateNow(State& s, const std::filesystem::path& file, const std::str
     std::error_code ec;
     const auto stamp = std::filesystem::last_write_time(file, ec);
     if (ec) return nullptr;
-    if (it != s.cache.end() && it->second.stamp == stamp) {
+    if (it != s.cache.end() && it->second.stamp == stamp && depsFresh(it->second.deps, it->second.deps_stamp)) {
         it->second.checked = now;
         it->second.last_use = ++s.use_clock;
         return it->second.prefab;
     }
     std::size_t bytes = 0;
-    Template prefab = compileText(ecs::readPrefabFile(file), bytes);
+    std::vector<std::filesystem::path> deps;
+    Template prefab = compileText(ecs::readPrefabFile(file, &deps), bytes);
     if (!prefab) return nullptr;
-    remember(s, key, prefab, stamp, bytes);
+    const std::uint64_t deps_stamp = deps.empty() ? 0 : ecs::prefabFilesStamp(deps);
+    remember(s, key, prefab, stamp, bytes, std::move(deps), deps_stamp);
     return prefab;
 }
 

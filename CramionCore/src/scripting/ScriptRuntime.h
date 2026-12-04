@@ -252,6 +252,10 @@ private:
         std::string text;
         std::uint64_t last_use = 0;  // reloj de prefab_clock_ (LRU)
         std::uint64_t writes = 0;    // ecs::prefabWriteGeneration() al leerlo (anidados y variantes)
+        // Anidados y variantes: los archivos que usa y el sello de sus fechas
+        // (un hijo editado fuera del motor tambien lo deja viejo).
+        std::vector<std::filesystem::path> deps;
+        std::uint64_t deps_stamp = 0;
     };
     std::unordered_map<std::string, PrefabFile> prefabs_;
     // Cache con tope en bytes (kPrefabCacheBytes): antes guardaba el texto de

@@ -210,6 +210,9 @@ public:
     // (<modelo>.crdata.crclipmeta) la proxima vez que se usen: lo llama el
     // editor al guardarlos desde la ventana de clips.
     void reloadClipMeta();
+    // Vuelve a leer las mascaras de huesos (.crmask) de las capas la proxima
+    // vez que se usen: el editor lo llama cuando un .crmask cambia en disco.
+    void reloadBoneMasks();
     // Ventana de clips: el .cranim del que salio el clip `clip` del modelo del
     // actor (vacio = es de dentro del modelo) y poner al momento sus eventos,
     // curvas y secciones en el clip ya cargado (sin esperar a releerlo).
@@ -450,6 +453,7 @@ private:
     // (<modelo>.crdata.crclipmeta), leido una vez por modelo de la escena.
     void ensureClipMeta(std::uint32_t model, const Uuid& model_uuid, scene::Scene& scene);
     std::unordered_set<std::uint32_t> clip_meta_done_;
+    std::unordered_set<std::uint32_t> clip_meta_applied_;  // con archivo lateral puesto (recarga: lo que falte se quita)
     // Peso por nodo de la mascara de una capa (en cache por controlador, capa y modelo).
     std::shared_ptr<const std::vector<float>> layerMask(const AnimatorController& controller, int layer,
                                                         std::uint32_t model, const asset::ModelData& data);

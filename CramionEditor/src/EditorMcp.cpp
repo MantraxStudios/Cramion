@@ -427,6 +427,22 @@ const std::vector<ToolDef>& toolDefs() {
         d.push_back({"instantiate", "Pone en la escena un modelo, prefab o cielo del proyecto.",
                      {{"asset", prop("string", "Ruta, nombre o UUID del asset")}, {"position", vec3Prop("Posicion")}, {"parent", entity}, {"name", prop("string", "Nombre de la instancia")}}, {"asset"}});
         d.push_back({"create_prefab", "Guarda una entidad (con sus hijos) como prefab (.crprefab).", {{"entity", entity}, {"folder", prop("string", "Subcarpeta de Assets (por defecto Prefabs)")}}, {"entity"}});
+        // --- Prefabs anidados y variantes (EditorPrefabs.cpp) ---
+        d.push_back({"prefab_create_variant", "Crea una variante de un prefab (hereda todo y guarda solo sus diferencias). Con entity (una instancia) la instancia pasa a la variante con sus cambios propios como diferencias.",
+                     {{"prefab", prop("string", "Prefab base (nombre, ruta o UUID)")}, {"entity", prop("string", "O una instancia de la escena")}, {"name", prop("string", "Nombre del .crprefab nuevo (por defecto '<base> Variante')")}}, {}});
+        d.push_back({"prefab_set_base", "Cambia la base de una variante: da lo mismo que antes; lo que coincide con la nueva base se hereda y lo demas queda como diferencias. Rechaza ciclos.",
+                     {{"prefab", prop("string", "La variante")}, {"base", prop("string", "La nueva base")}}, {"prefab", "base"}});
+        d.push_back({"prefab_detach_variant", "La variante pasa a ser un prefab normal con lo que tenia (los cambios de la base ya no le llegan).", {{"prefab", prop("string", "La variante")}}, {"prefab"}});
+        d.push_back({"prefab_nest", "Anida un prefab dentro de otro como enlace (sus cambios llegan a todos los que lo usan) bajo una de sus entidades. Rechaza ciclos.",
+                     {{"prefab", prop("string", "El prefab que lo contiene")}, {"child", prop("string", "El prefab que se anida")}, {"parent", prop("string", "Entidad del prefab (nombre o id); por defecto la raiz")}}, {"prefab", "child"}});
+        d.push_back({"prefab_unlink_nested", "El prefab anidado al que pertenece la entidad pasa a ser parte propia del prefab (mismos ids).",
+                     {{"prefab", prop("string", "El prefab que lo contiene")}, {"entity", prop("string", "Una entidad del anidado (nombre o id en el prefab)")}}, {"prefab", "entity"}});
+        d.push_back({"prefab_overrides", "Cambios propios de una instancia de prefab (o, en la pestana del prefab, sus diferencias en vivo con la base y los anidados): key, kind (field, info, added_component, removed_component, removed_entity) y descripcion.",
+                     {{"entity", entity}}, {"entity"}});
+        d.push_back({"prefab_override", "Revierte o aplica UN cambio propio por su clave (de prefab_overrides): campos, componentes anadidos o quitados y entidades borradas.",
+                     {{"entity", entity}, {"key", prop("string", "Clave del cambio")}, {"action", prop("string", "revert, apply (al prefab) o apply_base (a la base o al anidado)")}}, {"entity", "key", "action"}});
+        d.push_back({"prefab_apply", "Aplica la instancia entera a su prefab (todas las demas instancias se actualizan).", {{"entity", entity}}, {"entity"}});
+        d.push_back({"prefab_revert", "Revierte la instancia entera: olvida sus cambios propios.", {{"entity", entity}}, {"entity"}});
         d.push_back({"list_scenes", "Escenas del proyecto.", json::object(), {}});
         d.push_back({"new_scene", "Escena nueva (camara, luz y cielo).", {{"force", prop("boolean", "Descartar cambios sin guardar")}}, {}});
         d.push_back({"open_scene", "Abre una escena.", {{"scene", prop("string", "Ruta o nombre de la escena")}, {"force", prop("boolean", "Descartar cambios sin guardar")}}, {"scene"}});
@@ -2701,6 +2717,17 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         if (args.contains("attach_to")) in["attach_to"] = entity(arg(args, "attach_to")).uuid().toString();
         std::string error;
         const std::string out = a.mcpTools21(name, in.dump(), error);
+        if (!error.empty()) throw ToolError(error);
+        return json::parse(out, nullptr, false);
+    }
+    if (name == "prefab_create_variant" || name == "prefab_set_base" || name == "prefab_detach_variant" || name == "prefab_nest" ||
+        name == "prefab_unlink_nested" || name == "prefab_overrides" || name == "prefab_override" || name == "prefab_apply" ||
+        name == "prefab_revert") {
+        needProject();
+        json in = args;
+        if (args.contains("entity") && name != "prefab_unlink_nested") in["entity"] = entity(arg(args, "entity")).uuid().toString();
+        std::string error;
+        const std::string out = a.prefabMcpTool(name, in.dump(), error);
         if (!error.empty()) throw ToolError(error);
         return json::parse(out, nullptr, false);
     }

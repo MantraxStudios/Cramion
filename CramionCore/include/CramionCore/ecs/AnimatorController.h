@@ -149,6 +149,10 @@ struct BoneMask {
 
 bool loadBoneMask(const std::filesystem::path& path, BoneMask& out, std::string* error = nullptr);
 bool saveBoneMask(const BoneMask& mask, const std::filesystem::path& path, std::string* error = nullptr);
+// Un .crmask nuevo con estos huesos (UUID nuevo, en `uuid`); no pisa uno que
+// exista (" 2", " 3"... en el nombre). Devuelve la ruta escrita (vacia si no).
+std::filesystem::path createBoneMaskAsset(const std::vector<BoneMaskEntry>& bones, const std::filesystem::path& wanted,
+                                          Uuid* uuid = nullptr, std::string* error = nullptr);
 
 // Peso de cada nodo del modelo segun las entradas, en orden (la ultima que
 // toca a un nodo manda). Sin entradas, 1 en todos.
@@ -332,6 +336,13 @@ struct AnimatorRuntime {
     // Modo Rigidbody: el ultimo frame puso la velocidad (al pararse la
     // animacion se quita una vez; si no, el cuerpo seguiria deslizando).
     bool root_body_driven = false;
+    // Segundos de animacion que cubre el desplazamiento pendiente (lo suma
+    // RenderSync con lo que avanzo cada pose) y si el ultimo frame lo salto
+    // el LOD de animacion: el Rigidbody mantiene su velocidad en vez de
+    // pararse y la del siguiente frame es el acumulado entre esos segundos
+    // (sin tirones lejos de la camara).
+    float root_delta_seconds = 0.0f;
+    bool root_lod_hold = false;
     // Vista previa del editor (ventana de clips): este clip del modelo en este
     // instante, por encima de todo. -1 = nada.
     int preview_clip = -1;
@@ -398,6 +409,32 @@ void stepAnimatorLayer(const AnimatorController& controller, int layer, Animator
 // no el del controlador).
 float animatorLayerWeight(const AnimatorController& controller, const AnimatorRuntime& runtime, int layer);
 
+// Root motion pendiente que se aplica en este frame (lo saca de `runtime`):
+// desplazamiento, giro en Y, los segundos de animacion que cubre (para la
+// velocidad del Rigidbody: delta / seconds; sin ellos, `dt`) y si el LOD de
+// animacion salto la pose (el cuerpo sigue con la velocidad que llevaba).
+struct RootMotionStep {
+    core::Vec3 delta{};
+    float yaw = 0.0f;
+    float seconds = 0.0f;
+    bool hold = false;
+    bool still() const { return delta.x == 0.0f && delta.y == 0.0f && delta.z == 0.0f && yaw == 0.0f; }
+};
+RootMotionStep consumeRootMotion(AnimatorRuntime& runtime, float dt);
+
+// --- Ventana Animator: estado en vivo de cada capa --------------------------------
+
+struct AnimatorLiveState {
+    int state = -1;          // estado que suena (-1 = ninguno)
+    float progress = -1.0f;  // 0..1 del ciclo (-1 = no se sabe aqui: la base lo saca de su clip)
+    int fade_state = -1;     // el que se va mientras dura un fundido
+    float weight = 1.0f;     // peso de la capa en el ultimo frame (la base, 1)
+};
+// `layer`: 0 = la base, k = layers[k-1].
+AnimatorLiveState animatorLiveState(const AnimatorController& controller, const AnimatorRuntime& runtime, int layer);
+// "Saltar a este estado" de la ventana: en la base o en una capa (sin fundido).
+bool jumpAnimatorState(const AnimatorController& controller, AnimatorRuntime& runtime, int layer, int state);
+
 // --- Montages --------------------------------------------------------------------
 
 // Pide un montage (lo que hace playMontage): empieza en el siguiente paso.
@@ -448,6 +485,31 @@ bool saveModelClipMeta(const std::filesystem::path& sidecar, const std::map<std:
 int addClipEvent(ClipMeta& meta, const std::string& name, float time, float duration);
 int moveClipEvent(ClipMeta& meta, int index, float time, float duration);
 bool removeClipEvent(ClipMeta& meta, int index);
+
+// Curvas (ventana de clips). addClipCurve da un nombre libre ("Curva",
+// "Curva 2"...) y devuelve su indice; las claves se mantienen ordenadas por
+// tiempo (recortado a 0..duracion): addCurveKey sustituye la que este en el
+// mismo instante y moveCurveKey devuelve el indice nuevo de la clave.
+int addClipCurve(ClipMeta& meta, const std::string& name);
+bool removeClipCurve(ClipMeta& meta, int index);
+int addCurveKey(asset::ClipCurve& curve, float time, float value, float duration);
+int moveCurveKey(asset::ClipCurve& curve, int index, float time, float value, float duration);
+bool removeCurveKey(asset::ClipCurve& curve, int index);
+// Rango de valores para dibujar la curva (con margen; sin claves, 0..1).
+void curveValueRange(const asset::ClipCurve& curve, float& lo, float& hi);
+// Valor <-> altura en el grafico (y0 arriba, el valor alto arriba).
+float curveGraphY(float value, float y0, float height, float lo, float hi);
+float curveGraphValue(float y, float y0, float height, float lo, float hi);
+
+// Archivo lateral de los clips de un modelo (<modelo>.crdata.crclipmeta).
+bool isClipMetaSidecar(const std::filesystem::path& path);
+// Pone en los clips de `data` la meta de `metas` (por nombre). Con
+// `clear_missing`, los clips de dentro del modelo que ya no estan en el
+// archivo se quedan sin eventos, curvas ni secciones (recarga en caliente);
+// los que salen de un .cranim (`external[i]`) no se tocan. Devuelve cuantos
+// clips cambiaron.
+int applyModelClipMeta(asset::ModelData& data, const std::map<std::string, ClipMeta>& metas,
+                       const std::vector<bool>& external, bool clear_missing);
 
 // Eventos y curvas de un juego de muestras (lo que suena en una capa):
 // eventos del estado que entra (desde `current_begin`) y, en un Blend Tree,

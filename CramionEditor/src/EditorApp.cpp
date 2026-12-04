@@ -871,6 +871,7 @@ void EditorApp::flushCommit() {
     const bool changed = history_.commit(world_, [this](std::span<const ecs::Entity> touched, std::vector<ecs::Entity>& out) {
         recordPrefabOverrides(touched, out);
     });
+    if (changed) ++prefab_edit_serial_;  // diferencias en vivo de la pestana del prefab
     // Un paso caro (miles de entidades tocadas a la vez) se explica en la consola.
     if (const UndoHistory::Stats& stats = history_.lastStats(); stats.ms > 16.0) {
         std::cout << "[Deshacer] Paso de " << static_cast<int>(stats.ms) << " ms (" << stats.entities
@@ -918,6 +919,7 @@ void EditorApp::undo() {
         // Solo las entidades del paso; el origen flotante no se toca (el
         // historial recoloca las raices si se movio desde entonces).
         history_.undo(world_);
+        ++prefab_edit_serial_;
         physics_.touchAllEdit();  // componentes rehechos sin mover la entidad
     }
     primeConstructionScripts();  // el estado deshecho no vuelve a pasar su Construction Script
@@ -949,6 +951,7 @@ void EditorApp::redo() {
     {
         CR_PROFILE_SCOPE("Rehacer (Ctrl+Y)");
         history_.redo(world_);
+        ++prefab_edit_serial_;
         physics_.touchAllEdit();  // componentes rehechos sin mover la entidad
     }
     primeConstructionScripts();  // el estado deshecho no vuelve a pasar su Construction Script
