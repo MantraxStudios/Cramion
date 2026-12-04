@@ -106,6 +106,40 @@ inline std::uint8_t rtInstanceMask(std::uint8_t base, std::uint32_t layers, cons
     return kRtMaskLayerBothOut;
 }
 
+// Los enteros de las push constants de rt_shadows.comp con las capas (params
+// es un vec4 de floats: cada uno lleva un entero de hasta 24 bits exacto).
+//   z: lo que se traza (`trace`: 1 = luces locales, 2 = sol) | 4 = los bloques
+//      no hacen sombra del sol | 8 = ni de las luces locales con capas propias
+//      | bits 4..11 = que focos del UBO tienen capas propias;
+//   y, w: que puntuales del UBO las tienen (bits 0..15 y 16..31).
+// Sin capas propias en ninguna luz queda como antes (z = trace, y = w = 0).
+struct RtShadowLayerPush {
+    std::uint32_t y = 0;
+    std::uint32_t z = 0;
+    std::uint32_t w = 0;
+};
+inline RtShadowLayerPush rtShadowLayerPush(std::uint32_t trace, std::uint32_t layered_points,
+                                           std::uint32_t layered_spots, bool voxels_out_of_sun,
+                                           bool voxels_out_of_locals) {
+    RtShadowLayerPush p;
+    p.z = (trace & 3u) | (voxels_out_of_sun ? 4u : 0u) | (voxels_out_of_locals ? 8u : 0u) |
+          ((layered_spots & 0xFFu) << 4u);
+    p.y = layered_points & 0xFFFFu;
+    p.w = layered_points >> 16u;
+    return p;
+}
+
+// Una mascara de capas en la firma de la luz de una sonda (VulkanRenderer::
+// lightingSignature): de 4 en 4 bits (0..15). La firma se compara con una
+// tolerancia relativa (3 %): con la mascara en dos mitades de 16 bits, quitar
+// la capa 0 de 0xFFFF (1 de 65535) no contaba como cambio y la sonda no se
+// recapturaba; con 4 bits, cualquier capa cambia un valor en 1 o mas.
+inline void appendLayerSignature(std::vector<float>& signature, std::uint32_t mask) {
+    for (std::uint32_t shift = 0; shift < 32u; shift += 4u) {
+        signature.push_back(static_cast<float>((mask >> shift) & 0xFu));
+    }
+}
+
 // --- Viewmodel -----------------------------------------------------------------
 
 // Factor de escala en x/y (espacio de vista) que da al viewmodel su campo de

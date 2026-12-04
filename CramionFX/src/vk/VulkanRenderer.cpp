@@ -3076,8 +3076,11 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
     const std::vector<std::uint32_t>* nearby = local ? &actorsNear(light_position, range) : nullptr;
     const std::size_t listed = nearby != nullptr ? nearby->size() : actor_draws_.size();
     // Y detras, la sombra del arma en primera persona (RM2-capas): sus copias
-    // con el transform real (no estan en la rejilla de las luces locales).
-    const std::size_t candidates = listed + viewmodel_shadow_draws_.size();
+    // con el transform real (no estan en la rejilla de las luces locales). Solo
+    // en las sombras de las luces (cascadas del sol y luces locales): el mapa
+    // de la lluvia y el del cielo (shadow_cascade_drawing_ = -1) no la llevan.
+    const bool light_shadow = local || shadow_cascade_drawing_ >= 0;
+    const std::size_t candidates = listed + (light_shadow ? viewmodel_shadow_draws_.size() : 0u);
     for (std::size_t n = 0; n < candidates; ++n) {
         const ActorDraw& draw = n >= listed ? viewmodel_shadow_draws_[n - listed]
                                             : actor_draws_[nearby != nullptr ? (*nearby)[n] : n];
@@ -5434,6 +5437,16 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     // solo se redibuja lo que haya cambiado entretanto. Las caras de la sonda
     // usan los mapas tal como estan: su camara no debe decidir los huecos.
     if (shadowsOn() && !isolated() && !xrSecondEye()) {  // UNLIT: shadowsOn
+        // Otras capas de render en un terreno o en los bloques (RM2-capas): las
+        // luces con capas con sombra propias pueden dejar de verlos (o empezar
+        // a verlos) y sus mapas en cache no lo sabrian. Pasa al cambiarlas a
+        // mano: todos de nuevo.
+        const std::uint64_t layer_key =
+            (static_cast<std::uint64_t>(terrain_pass_.layersRevision()) << 32u) | voxel_layers_;
+        if (layer_key != local_shadow_layer_key_) {
+            local_shadow_layer_key_ = layer_key;
+            local_shadows_.invalidate();
+        }
         local_shadows_.update(shadow_camera, lights, LocalShadowMaps::kSpotResolution,
                               LocalShadowMaps::kPointResolution);
         requestLocalShadowMaps();
@@ -6109,8 +6122,15 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         const bool kept_clear = !sun_cascades && cascades_clear_ && !isolated();
         // Otras capas con sombra del sol (Light.shadow_layers, RM-capas): las
         // cascadas guardadas (y su cache) tienen otros proyectores.
-        const bool layers_changed = sun_shadow_layers_ != cascade_shadow_layers_;
-        if (!isolated()) cascade_shadow_layers_ = sun_shadow_layers_;
+        // (RM2-capas: y si los bloques o la vegetacion entran o salen de ellas.)
+        const std::uint32_t layer_casters = (scene::layersVisible(voxel_layers_, sun_shadow_layers_) ? 1u : 0u) |
+                                            (scene::layersVisible(foliage_layers_, sun_shadow_layers_) ? 2u : 0u);
+        const bool layers_changed =
+            sun_shadow_layers_ != cascade_shadow_layers_ || layer_casters != cascade_layer_casters_;
+        if (!isolated()) {
+            cascade_shadow_layers_ = sun_shadow_layers_;
+            cascade_layer_casters_ = layer_casters;
+        }
         const bool redraw_all = !kept_clear && (isolated() || !cascades_valid_ || !sun_cascades || actor_set_reset_ ||
                                                 detail_changed || layers_changed);
         const std::uint64_t far_period = 4ull * budget_.farCascadeInterval();
@@ -7085,10 +7105,10 @@ std::vector<float> VulkanRenderer::lightingSignature(const scene::Scene& scene) 
     signature.push_back(post_.ambient_occlusion ? 1.0f : 0.0f);
     signature.push_back(clouds_enabled_ && clouds_allowed_ ? 1.0f : 0.0f);
     // Lo que ve la sonda (RM2-capas): su mascara de capas y las de los bloques y
-    // la vegetacion (en dos mitades: un float no guarda 32 bits enteros).
+    // la vegetacion (scene::appendLayerSignature: de 4 en 4 bits, para que
+    // cualquier capa cuente como cambio con la tolerancia relativa).
     for (const std::uint32_t mask : {scene.camera().reflectionMask(), voxel_layers_, foliage_layers_}) {
-        signature.push_back(static_cast<float>(mask & 0xFFFFu));
-        signature.push_back(static_cast<float>(mask >> 16u));
+        scene::appendLayerSignature(signature, mask);
     }
     return signature;
 }
@@ -8780,16 +8800,15 @@ void VulkanRenderer::recordRtShadowPass(const vk::raii::CommandBuffer& cmd, std:
     push.previous_view_projection = previous_view_projection_;
     // x: numero de frame (el mismo en los dos ojos de VR: la acumulacion es
     // por ojo); z: que se traza (1 = luces locales, 2 = sol).
-    // Capas con sombra (RM2-capas): z bit 2 = los bloques no hacen sombra del
-    // sol, bit 3 = ni de las luces locales con capas propias; bits 4..11 = que
-    // focos las tienen; y, w = que puntuales (16 + 16 bits: enteros exactos en
-    // un float). Sin capas propias en ninguna luz todo es 0, como antes.
-    std::uint32_t flags = rt_shadow_flags_;
-    if (!scene::layersVisible(voxel_layers_, sun_shadow_layers_)) flags |= 4u;
-    if (!rt_shadow_layers_.castsLocal(voxel_layers_)) flags |= 8u;
-    flags |= (rt_layer_spots_ & 0xFFu) << 4u;
-    push.params = Vec4{static_cast<float>(noise_frame_ % 1024), static_cast<float>(rt_layer_points_ & 0xFFFFu),
-                       static_cast<float>(flags), static_cast<float>(rt_layer_points_ >> 16u)};
+    // Capas con sombra (RM2-capas, scene::rtShadowLayerPush): en z, si los
+    // bloques hacen sombra del sol y de las luces locales con capas propias y
+    // que focos las tienen; en y, w, que puntuales. Sin capas propias en
+    // ninguna luz, como antes (y = w = 0).
+    const scene::RtShadowLayerPush layer_push = scene::rtShadowLayerPush(
+        rt_shadow_flags_, rt_layer_points_, rt_layer_spots_, !scene::layersVisible(voxel_layers_, sun_shadow_layers_),
+        !rt_shadow_layers_.castsLocal(voxel_layers_));
+    push.params = Vec4{static_cast<float>(noise_frame_ % 1024), static_cast<float>(layer_push.y),
+                       static_cast<float>(layer_push.z), static_cast<float>(layer_push.w)};
     ray_tracing_.record(cmd, frame_index, RayTracing::Pass::Shadows, rt_shadow_mask_.extent(), push);
     pipelineBarrier(cmd, colorBarrier(*rt_shadow_mask_.handle(), vk::ImageLayout::eGeneral,
                                       vk::ImageLayout::eShaderReadOnlyOptimal,

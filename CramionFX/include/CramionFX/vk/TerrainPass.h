@@ -192,6 +192,9 @@ public:
     // Culling mask de la vista que se dibuja (RM2-capas): recordGBuffer y
     // recordGrassGBuffer saltan los terrenos sin ninguna de sus capas.
     void setViewLayers(std::uint32_t mask) { view_layers_ = mask; }
+    // Sube cada vez que un terreno cambia de capas de render (setDesc): los
+    // mapas de sombra en cache de las luces locales se rehacen (RM2-capas).
+    std::uint32_t layersRevision() const { return layers_revision_; }
     // Dentro del pase de geometria (G-buffer abierto, set 0 del frame).
     void recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                        const vk::raii::DescriptorSet& frame_set) const;
@@ -334,6 +337,7 @@ private:
         std::uint64_t height_revision = 0;
         std::uint64_t look_revision = 0;
         std::uint64_t look_signature = 0;
+        bool desc_set = false;  // ya paso un setDesc (RM2-capas: layers_revision_)
     };
 
     void createPipelines(const VulkanDevice& device, std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
@@ -433,6 +437,7 @@ private:
     // luces locales.
     core::Vec3 lod_camera_{};
     std::uint32_t view_layers_ = 0xFFFFFFFFu;  // setViewLayers (RM2-capas)
+    std::uint32_t layers_revision_ = 0;        // layersRevision (RM2-capas)
     std::vector<Upload> uploads_;
     std::vector<VulkanBuffer> staging_;  // por frame en vuelo (tamano fijo con tope)
     std::size_t upload_budget_ = std::size_t{16} << 20;

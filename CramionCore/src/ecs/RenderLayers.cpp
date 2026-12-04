@@ -60,4 +60,9 @@ std::uint32_t renderLayerMask(std::initializer_list<std::string_view> names) {
     return physics::projectPhysicsSettings().mask(names);
 }
 
+bool hiddenInEditor(const Entity& e) {
+    const EntityInfo* info = e.valid() ? e.tryGet<EntityInfo>() : nullptr;
+    return info != nullptr && info->editor_hidden;
+}
+
 }  // namespace cramion::ecs

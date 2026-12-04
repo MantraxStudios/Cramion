@@ -4846,6 +4846,9 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
             light->bake_mode == LightBakeMode::Baked && renderer.bakedLighting().lightBaked(e.uuid().high, e.uuid().low)) {
             light = nullptr;
         }
+        // En una Data Layer oculta en la Escena del editor: tampoco ilumina,
+        // como su malla (RM2-capas; en Play no se oculta nada).
+        if (light != nullptr && hiddenInEditor(e)) light = nullptr;
         if (light != nullptr) {
             switch (light->type) {
                 case LightType::Directional:

@@ -1202,6 +1202,10 @@ void TerrainPass::setDesc(std::uint32_t id, const TerrainDesc& desc) {
     const auto it = terrains_.find(id);
     if (it == terrains_.end()) return;
     Terrain& t = *it->second;
+    // Otras capas en un terreno que ya estaba (RM2-capas). Uno nuevo (una
+    // tesela que entra) no cuenta: no estaba en ningun mapa.
+    if (t.desc_set && desc.render_layers != t.desc.render_layers) ++layers_revision_;
+    t.desc_set = true;
     t.desc = desc;
     if (t.desc.layers.size() > kMaxTerrainLayers) t.desc.layers.resize(kMaxTerrainLayers);
     // Las texturas de las capas solo se recargan si cambian sus rutas.

@@ -46,6 +46,12 @@ scene::GameOutlines collectOutlines(World& world, float time_seconds,
 // se ignoran): como Physics.layerMask, para las capas de render.
 std::uint32_t renderLayerMask(std::initializer_list<std::string_view> names);
 
+// Lo que la Escena del editor oculta (EntityInfo::editor_hidden: una Data
+// Layer del World Partition con "Visible en el editor" apagado; lo pone el
+// editor y nunca en Play ni en el juego): RenderSync no dibuja su malla y sus
+// luces no iluminan (RM2-capas; antes las luces seguian encendidas).
+bool hiddenInEditor(const Entity& e);
+
 }  // namespace cramion::ecs
 
 #endif  // CRAMION_CORE_ECS_RENDER_LAYERS_H

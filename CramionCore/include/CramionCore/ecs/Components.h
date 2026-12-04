@@ -56,8 +56,9 @@ struct EntityInfo {
     // en la escena ni se copia con su padre. No se serializa.
     bool transient = false;
     // Oculta en la Escena del editor (una Data Layer del World Partition con
-    // "Visible en el editor" apagado): RenderSync no dibuja su malla. Lo pone
-    // y lo quita el editor cada frame; no se serializa.
+    // "Visible en el editor" apagado): RenderSync no dibuja su malla ni
+    // ilumina con su Light (RM2-capas). Lo pone y lo quita el editor cada
+    // frame; no se serializa.
     bool editor_hidden = false;
     // DontDestroyOnLoad (Entity:dontDestroyOnLoad, solo en la raiz): sobrevive
     // a los cambios de escena (Scene.load / Scene.loadAsync en modo Single).

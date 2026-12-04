@@ -2586,6 +2586,11 @@ private:
     std::uint32_t rt_layer_points_ = 0;
     std::uint32_t rt_layer_spots_ = 0;
     std::uint64_t rt_tree_layer_key_ = 0;  // capas con las que se eligieron los arboles de la TLAS
+    // Bloques (1) y vegetacion (2) en las capas con sombra del sol con que se
+    // dibujaron las cascadas; capas del terreno (TerrainPass::layersRevision)
+    // y de los bloques con que se dibujaron los mapas de las luces locales.
+    std::uint32_t cascade_layer_casters_ = 3u;
+    std::uint64_t local_shadow_layer_key_ = scene::kDefaultRenderLayers;
     // Uniform buffers de la composicion (GpuCompositeSettings), uno por frame.
     std::vector<VulkanBuffer> composite_buffers_;
     std::uint64_t scene_image_generation_ = 0;
