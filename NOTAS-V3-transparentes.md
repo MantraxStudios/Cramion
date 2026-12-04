@@ -58,7 +58,41 @@ Compartidos (cambios pequenos y localizados, lo nuevo al final):
 
 ## Pruebas y resultado
 
-(se completa abajo con la salida real)
+Compilado con `v3-tanda/compila.sh` en `build-rm` (clang++ Release; Windows):
+`CramionFX_shaders CramionCore CramionShaderTests CramionTransparentTests`, sin
+errores. En los archivos tocados no sale ningun aviso nuevo (los que salen ya
+estaban: `getenv`, `VfxPass.cpp:2301`, `VulkanRenderer.cpp:9911`,
+`RenderSync.cpp:295`). Tras la ultima barrera de los froxels se recompilo
+`CramionCore CramionShaderTests CramionTransparentTests` y se repitieron las dos.
+
+Ejecutadas con `v3-tanda/bajo.sh` (una a una, en silencio, sin GPU ni ventana):
+
+- `CramionTransparentTests`: **30 comprobaciones, 0 fallos**. Mezcla de las
+  piezas gruesas (4), huecos de las particulas (7, la busqueda binaria contra
+  fuerza bruta en 400 casos al azar), reparto estable por hueco (3), tandas de
+  dibujo (5, el humo de detras antes que la ventana; tandas <= 2 x piezas + 1 en
+  200 casos), niebla (5: `GpuTransparentFog` de 192 B std140, push de los
+  froxels <= 128 B, el modo compatible sin volumen, el borde de cada rebanada en
+  el centro de su texel, la primera rebanada acaba poco despues de "cerca") y OIT (6: una capa = mezcla alfa, dos capas en
+  cualquier orden dan lo mismo, lo cercano pesa mas, opacidad 0 no cambia nada,
+  el peso acotado, 30 capas al maximo no desbordan el half float).
+- `CramionShaderTests`: **39 comprobaciones, 0 fallos** (19 de antes + 20
+  nuevas): `particle`, `sprite`, `vfx`, `glass` y `water` con el set de la
+  niebla donde lo enlaza su pasada y el volumen de froxels, y en el modo
+  compatible solo la niebla analitica (10); `volumetric_froxels.comp` con los
+  bindings de `volumetric.frag` y el volumen (binding 10), tambien compila en
+  el modo compatible; `volumetric.frag` sigue con sus 10 bindings; un
+  `.crshader` transparente compila con la niebla comun (set 3); OIT:
+  `particle.frag` y `vfx.frag` con la constante y la salida del peso (sin ellas
+  en el modo compatible) y `oit_composite.frag` en las dos variantes.
+- Por ctest: `ctest -R "^(CramionShaderTests|CramionTransparentTests)$"`
+  -> 2/2 pasan (etiqueta `rapidos`).
+- Antes de compilar, cada SPIR-V nuevo o tocado se comprobo tambien a mano con
+  `glslc` (`--target-env=vulkan1.3 -O` y `--target-env=vulkan1.0 -O
+  -DCRAMION_COMPAT=1`): las mismas expectativas que las pruebas.
+
+No se ha ejecutado nada con GPU (ni el editor, ni Play, ni el player, ni la
+capa de validacion).
 
 ## Pendiente y por que
 
@@ -68,12 +102,14 @@ Compartidos (cambios pequenos y localizados, lo nuevo al final):
 - **OIT**: no incluye el vidrio (necesita la copia de la escena) ni los sprites (orden de capas en 2D). Los VFX opacos (no escriben depth) se dibujan antes: uno opaco delante del humo queda detras. Nunca en el modo compatible (sus SPIR-V no llevan la segunda salida).
 - **Sondas, capturas y vista alambre** siguen el camino de siempre (`capturing_`/Wireframe no usan ni el orden comun ni el OIT).
 - `docs/manual` sin regenerar (lo pide la tanda). CramionEditor y CramionPlayer no se han compilado (no se toca su codigo; si `VulkanRenderer.h`, con cambios solo anadidos).
+- **Android** sin compilar en esta tanda (solo `build-rm` de Windows). Los archivos nuevos de CramionFX y los shaders entran por los globs de su `CMakeLists.txt` (sin tocarlo); los shaders compilan en el modo compatible.
 
 ## Riesgos
 
 - **Layouts con 4 sets** (vidrio, `.crshader` transparentes y agua): justo el minimo garantizado de `maxBoundDescriptorSets`. Ningun dispositivo baja de 4, pero no queda sitio para un quinto.
 - **Salida extra en `particle.frag` y `vfx.frag`** (localizacion 1, el peso del OIT) solo fuera del modo compatible: con el OIT apagado no se escribe (constante de especializacion falsa) y no hay destino; es legal en Vulkan, pero la validacion podria avisar de la salida sin destino.
 - **Copia de descriptores**: el compute de los froxels copia los 10 bindings del set de `volumetric.frag` de ese frame; si un dia ese set deja algun binding sin escribir, la copia tambien.
+- **Sincronizacion de los froxels**: el compute lee en compute las sombras (cascadas y locales) y los armonicos del cielo, que antes solo leian fragment shaders; lleva su propia barrera antes del dispatch (encadenada a las de las sombras) y otra despues hacia los fragment shaders. Razonada con la especificacion, no pasada por la validacion de sincronizacion (ver "Que probar a mano", punto 7).
 - **Coste**: los froxels son una fraccion de la luz volumetrica (14.400 hilos, unos 60-120 tramos por columna); el orden comun anade un reparto en la CPU por particula y hasta 3 copias mas de la escena para el vidrio por vista; el OIT dos destinos a pantalla completa y una pasada de composicion. Encender los froxels o el OIT para la GPU una vez (`waitIdle`) al crear sus recursos.
 - **Cambio visible con el orden comun**: el vidrio pasa a dibujarse despues del agua (ventana con un lago detras: ahora bien; vidrio sumergido visto a traves de la superficie: ahora encima del agua, antes bien).
 - **El buffer de armonicos del cielo** ahora tambien es uniform (`IblProbe`): uso y barrera ampliados; sin cambio con la niebla apagada (se enlaza igual).
