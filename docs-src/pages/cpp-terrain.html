@@ -1,0 +1,10 @@
+<p>Agujeros del terreno (cuevas, túneles, minas): abrir, tapar y consultar.</p>
+
+<h3 id="terrain">Terrain</h3>
+<table>
+  <tbody>
+    <tr><td><code>Value clearHoles(entidad)</code></td><td>tapa todos los agujeros de un terreno (o de todos): devuelve cuantos cambiaron Devuelve: numero</td></tr>
+    <tr><td><code>Value isHole(posicion)</code></td><td>hay un agujero del terreno en ese punto (x, z)? Devuelve: bool</td></tr>
+    <tr><td><code>Value setHole(posicion, radio, agujero)</code></td><td>abre (false: tapa) un agujero en el terreno: sin suelo, colision ni navmesh (devuelve los vertices cambiados) Devuelve: numero</td></tr>
+  </tbody>
+</table>

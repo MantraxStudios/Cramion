@@ -1,0 +1,106 @@
+<p>
+  Tres cosas del <code>Terrain</code> para que el suelo no parezca una sábana estirada: <strong class="text-white">agujeros</strong>
+  para entradas de cuevas, túneles y minas, <strong class="text-white">capas triplanares</strong> para que los taludes y los
+  acantilados no se vean estirados y la <strong class="text-white">mezcla por altura</strong>, que hace asomar la roca entre la
+  hierba por sus grietas en vez de fundirlas con un degradado. Las tres están apagadas por defecto: un terreno que no las
+  usa se ve, se guarda y cuesta lo mismo que antes.
+</p>
+
+<h3 id="agujeros">Agujeros (cuevas y túneles)</h3>
+<p>
+  Con el terreno seleccionado, la herramienta <strong>Agujeros</strong> del Inspector abre un agujero en todo el radio del
+  pincel (clic y arrastrar) y con <code>Mayús</code> lo tapa. No tiene fuerza ni caída: cada vértice del mapa de alturas es
+  suelo o agujero. <strong>Quitar todos los agujeros</strong> tapa el terreno entero de golpe. Cada trazo es un paso de
+  deshacer. El pincel sigue viendo el suelo dentro de los agujeros, así que se pueden tapar apuntando a ellos.
+</p>
+<p>Un agujero quita el terreno para todo a la vez:</p>
+<ul>
+  <li><strong>Render y sombras</strong>: ni se dibuja ni hace sombra (tampoco los faldones que tapan las grietas entre LODs).</li>
+  <li><strong>Física</strong>: la colisión de Jolt no tiene suelo ahí. Lo que cae, cae; un raycast lo atraviesa.</li>
+  <li><strong>Navegación</strong>: la NavMesh no pasa por encima y los caminos lo rodean.</li>
+  <li><strong>Hierba y vegetación</strong>: no crecen dentro.</li>
+  <li><strong>Rayos del terreno</strong> (<code>terrain::raycast</code>, elegir con el ratón, pintar prefabs): lo atraviesan. Con
+    agujeros, el terreno se toca también por debajo (desde dentro de una cueva).</li>
+</ul>
+<p>
+  Los agujeros siguen la rejilla del terreno: un triángulo desaparece si cualquiera de sus tres vértices es agujero, con la
+  misma diagonal que la colisión, así que lo que se ve, lo que se pisa y la NavMesh coinciden a cualquier distancia. El
+  borde es tan fino como la rejilla: un terreno de 1024 m con 1025 alturas tiene un vértice por metro. La boca de la cueva
+  se tapa con una malla (roca, entrada de mina) que es la que lleva la cueva y su colisión.
+</p>
+<p>
+  Los agujeros se guardan en el <code>.crterrain</code>. Un terreno sin agujeros se sigue guardando exactamente igual que
+  antes (versión 1 del formato); uno con agujeros se guarda en la versión 2, que añade la máscara (un bit por vértice) al
+  final. Cramion lee las dos. Un Cramion anterior a la 3.0 no puede abrir un terreno con agujeros: quítalos (o no los uses)
+  si el proyecto tiene que abrirse en una versión anterior.
+</p>
+<p>
+  En un <a href="mundos-grandes.html">Terreno grande (teselas)</a> cada tesela guarda sus agujeros; el pincel pinta a la
+  vez en todas las teselas que toca, también en sus bordes.
+</p>
+
+<h3 id="triplanar">Capas triplanares</h3>
+<p>
+  Una capa normal se proyecta desde arriba: en una pared casi vertical su textura se estira en franjas. Con
+  <strong>Triplanar</strong> (en la lista de capas del componente) la capa se proyecta por los tres ejes y se mezclan según
+  la normal del suelo. <strong>Nitidez del triplanar</strong> (1 a 16, 4 por defecto) decide lo rápido que se pasa de una
+  proyección a otra: más nitidez, transición más corta. El normal map de la capa se proyecta igual.
+</p>
+<p>
+  Solo cuesta donde hace falta: en llano solo pesa la proyección de arriba y se lee lo mismo que sin triplanar; en las
+  pendientes se leen dos o tres proyecciones. Los terrenos sin ninguna capa triplanar (ni mezcla por altura) usan el
+  shader de siempre.
+</p>
+
+<h3 id="mezcla-altura">Mezcla por altura</h3>
+<p>
+  Con <strong>Mezcla por altura</strong> activada en el <code>Terrain</code>, donde se pintan dos capas la que es más alta en
+  ese punto asoma por encima de la otra: la roca sale entre la hierba por sus piedras, la arena se queda en las juntas de
+  los adoquines. Cada capa saca su altura de:
+</p>
+<table>
+  <thead><tr><th>Campo de la capa</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td>Mapa de altura</td><td>Imagen en gris de Assets (se usa su canal rojo). El botón <em>Altura...</em> de la capa la elige.</td></tr>
+    <tr><td>Altura en el alfa</td><td>Sin mapa: la altura sale del alfa de la textura de color de la capa.</td></tr>
+    <tr><td>Escala de la altura</td><td>Cuánto relieve tiene la altura alrededor de la media (0 = plana, 1 = la del mapa).</td></tr>
+    <tr><td>Desplazamiento de la altura</td><td>Sube (+) o baja (−) la capa entera en la mezcla: más o menos protagonista.</td></tr>
+  </tbody>
+</table>
+<p>
+  <strong>Contraste de la mezcla</strong> (en el <code>Terrain</code>, 0,6 por defecto) va de 0, una transición suave, a 1, un
+  corte duro. Una capa sin mapa y sin altura en el alfa está a media altura: con todas así manda lo pintado, con la
+  transición algo más marcada que sin la mezcla. Las capas que no están pintadas en un punto nunca aparecen en él. En un Terreno grande la mezcla se
+  pone en el Terreno grande y vale para todas sus teselas.
+</p>
+
+<h3 id="compatible">Modo compatible (Android y GPUs antiguas)</h3>
+<p>
+  Los agujeros y la mezcla por altura funcionan igual en el modo compatible. El triplanar pasa a ser
+  <strong>biplanar</strong>: se mezclan como mucho dos proyecciones (las dos que más miran a la normal), una lectura menos
+  por capa y sin costuras. Si una variante del shader no se pudiera crear en una GPU, el terreno se dibuja con el shader de
+  siempre (sin agujeros ni triplanar) y la consola lo avisa.
+</p>
+
+<h3 id="scripts">Desde los scripts</h3>
+<table>
+  <thead><tr><th>Función</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>Terrain::setHole(posición, radio, agujero = true)</code></td><td>Abre (o con <code>false</code> tapa) un agujero
+      redondo en los terrenos que toca, como el pincel. Rehace la colisión, la NavMesh y la hierba. Devuelve cuántos
+      vértices cambiaron.</td></tr>
+    <tr><td><code>Terrain::isHole(posición)</code></td><td><code>true</code> si en esa x, z hay un agujero del terreno.</td></tr>
+    <tr><td><code>Terrain::clearHoles(entidad)</code></td><td>Tapa todos los agujeros de ese terreno (sin entidad, de todos). Devuelve
+      cuántos terrenos cambiaron.</td></tr>
+  </tbody>
+</table>
+<pre><code class="language-cpp">// Una carga explosiva que abre la entrada de una mina.
+void Carga::explotar() {
+    Terrain::setHole(position(), 3.0f);  // 3 m de radio
+    entity().destroy();
+}</code></pre>
+<p>
+  Solo cambian los terrenos activos que ya están cargados (de un Terreno grande, las teselas cercanas). Lo que hacen los
+  scripts es del juego: al salir de Play en el editor cada terreno vuelve a los agujeros que tenía, igual que el resto de
+  la escena. Referencia: <a href="cpp-terrain.html">Terrain</a> en la API de C++.
+</p>

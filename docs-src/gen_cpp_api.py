@@ -244,6 +244,7 @@ TITLES = {
     "BehaviorTree": "Behavior Trees: tareas de script, ruidos y avisos a todos los árboles.",
     "Test": "Pruebas automáticas: casos y esperas.",
     "Assert": "Comprobaciones de las pruebas automáticas.",
+    "Terrain": "Agujeros del terreno (cuevas, túneles, minas): abrir, tapar y consultar.",
 }
 
 # Secciones de mas en una pagina de TITLES (ambitos que no tienen pagina propia).
