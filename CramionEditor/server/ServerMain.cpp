@@ -3,6 +3,8 @@
 //
 //   CramionServer.exe [--project <carpeta>] [--scene <Assets/...crscene>]
 //                     [--port 7777] [--max-players 16] [--tick 30]
+//                     [--scripts <dll>]   (los scripts de C++ que compilo el editor:
+//                                          "Jugar en red" lo lanza asi, sin exportar)
 //
 // Sin --project usa la carpeta Game/ junto al ejecutable (el juego exportado:
 // si lleva un .crpack se descomprime en %LOCALAPPDATA%/Cramion/Servers). Carga
@@ -11,6 +13,8 @@
 // partida en el puerto (Network::host). Los scripts saben que son el servidor
 // dedicado con Network::isDedicated(); Network::loadScene cambia de escena.
 // Ctrl+C lo cierra ordenadamente (avisa a los jugadores).
+// Si se cae, deja un informe (y un minidump en Windows) en la carpeta de datos
+// del servidor, Servers/Crashes (ServerCrash.h), y termina sin cuadros.
 
 #include <CramionCore/ai/Crowd.h>
 #include <CramionCore/asset/AssetDatabase.h>
@@ -50,6 +54,8 @@
 #include <CramionCore/world/WorldPartition.h>
 #include <CramionCore/xr/XrRig.h>
 
+#include "ServerCrash.h"
+
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -66,6 +72,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>  // CommandLineToArgvW: los argumentos en UTF-8
 #endif
 
 using namespace cramion;
@@ -152,11 +159,35 @@ std::optional<project::ProjectInfo> openGame(std::filesystem::path folder) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    // Los argumentos en UTF-8 (path8): argv llega en la pagina de codigos del
+    // sistema y una carpeta con acentos o enes se romperia.
+    std::vector<std::string> utf8_args;
+    std::vector<char*> utf8_argv;
+    {
+        int count = 0;
+        if (LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
+            for (int i = 0; i < count; ++i) {
+                const int n = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, nullptr, 0, nullptr, nullptr);
+                std::string text(static_cast<std::size_t>(std::max(n - 1, 0)), '\0');
+                if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, text.data(), n, nullptr, nullptr);
+                utf8_args.push_back(std::move(text));
+            }
+            LocalFree(wide);
+            for (std::string& a : utf8_args) utf8_argv.push_back(a.data());
+            utf8_argv.push_back(nullptr);
+            argc = count;
+            argv = utf8_argv.data();
+        }
+    }
+#endif
     std::filesystem::path project_folder;
     std::string scene_arg;
     int port = 7777;
     int max_players = 16;
     double tick = 30.0;
+    int crash_test = -1;  // --crash-test <tipo>: se cae a proposito (prueba del informe)
+    std::filesystem::path scripts_arg;  // --scripts <dll>: los scripts de C++ del editor
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -165,8 +196,11 @@ int main(int argc, char** argv) {
         else if (a == "--port") port = std::atoi(next().c_str());
         else if (a == "--max-players") max_players = std::atoi(next().c_str());
         else if (a == "--tick") tick = std::atof(next().c_str());
+        else if (a == "--crash-test") crash_test = std::atoi(next().c_str());
+        else if (a == "--scripts") scripts_arg = path8(next());
         else if (a == "--help" || a == "-h") {
-            std::cout << "CramionServer [--project <carpeta>] [--scene <Assets/...>] [--port 7777] [--max-players 16] [--tick 30]\n";
+            std::cout << "CramionServer [--project <carpeta>] [--scene <Assets/...>] [--port 7777] [--max-players 16] [--tick 30]"
+                         " [--scripts <dll>]\n";
             return 0;
         }
     }
@@ -179,6 +213,18 @@ int main(int argc, char** argv) {
 #endif
     std::signal(SIGINT, &onSignal);
     std::signal(SIGTERM, &onSignal);
+    // Cierres por error: informe en la carpeta de datos del servidor. El
+    // anterior, si lo hubo, se dice al arrancar.
+    {
+        const std::filesystem::path crash_folder = dataFolder("Servers") / "Crashes";
+        server::installServerCrashHandler(crash_folder, "CramionServer");
+        if (const std::filesystem::path last = server::takePendingServerCrash(crash_folder, "CramionServer"); !last.empty()) {
+            const std::u8string text = last.u8string();
+            std::cout << "[Servidor] AVISO: la ultima vez se cerro por un error; informe: "
+                      << std::string(text.begin(), text.end()) << "\n";
+        }
+        if (crash_test >= 0) server::serverTestCrash(crash_test);
+    }
 
     if (project_folder.empty()) project_folder = exeFolder() / "Game";
     const std::optional<project::ProjectInfo> project = openGame(project_folder);
@@ -188,6 +234,10 @@ int main(int argc, char** argv) {
     }
     std::cout << "[Servidor] " << project->name << " | puerto " << port << " | hasta " << max_players << " jugadores | "
               << tick << " ticks/s | " << jobs::workerCount() << " hilos de trabajo\n";
+    server::setServerCrashContext("Proyecto", project->name);
+    server::setServerCrashContext("Puerto", std::to_string(port));
+    server::setServerCrashContext("Jugadores (max)", std::to_string(max_players));
+    server::setServerCrashContext("Ticks/s", std::to_string(tick));
 
     // --- Componentes (los mismos que el juego) ---
     physics::registerPhysicsComponents();
@@ -277,7 +327,7 @@ int main(int argc, char** argv) {
     });
 #if defined(_WIN32)
     {
-        const std::filesystem::path game_dll = exeFolder() / "scripts" / "game_scripts.dll";
+        const std::filesystem::path game_dll = !scripts_arg.empty() ? scripts_arg : exeFolder() / "scripts" / "game_scripts.dll";
         std::error_code dll_error;
         if (std::filesystem::exists(game_dll, dll_error)) cpp_scripts.usePrebuilt(game_dll);
     }
@@ -302,6 +352,7 @@ int main(int argc, char** argv) {
         }
         const std::filesystem::path game_so = exeFolder() / "scripts" / "game_scripts.so";
         if (cpp_scripts.dll().empty() && std::filesystem::exists(game_so, so_error)) cpp_scripts.usePrebuilt(game_so);
+        if (!scripts_arg.empty()) cpp_scripts.usePrebuilt(scripts_arg);  // --scripts: los del editor mandan
         if (cpp_scripts.dll().empty()) std::cerr << "[Servidor] AVISO: sin scripts de C++ del juego\n";
     }
 #endif
@@ -460,6 +511,7 @@ int main(int argc, char** argv) {
         }
         const std::u8string stem = file.stem().u8string();
         scripts.setSceneName(std::string(stem.begin(), stem.end()));
+        server::setServerCrashContext("Escena", std::string(stem.begin(), stem.end()));
         partition.setSceneFile(file, false);  // sus celdas en disco se leen al acercarse un jugador
         player_sources.clear();  // otro mundo: las fuentes de antes ya no existen
         spawn_source = entt::null;
@@ -550,6 +602,7 @@ int main(int argc, char** argv) {
         if (now - last_status > std::chrono::seconds(30)) {
             std::cout << "[Servidor] " << scripts.networkStatus() << " | tick peor " << worst_ms << " ms | " << ticks
                       << " ticks\n";
+            server::setServerCrashContext("Red", scripts.networkStatus());
             worst_ms = 0.0;
             last_status = now;
         }

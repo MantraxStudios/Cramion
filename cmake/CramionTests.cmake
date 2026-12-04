@@ -150,6 +150,7 @@ function(cramion_register_tests)
     cramion_test(CramionAndroidBuildTests LABELS lentos editor TIMEOUT 900
                  ARGS "sin-libmain.so" "${CMAKE_SOURCE_DIR}/docs/img/icon.png")
     cramion_test(CramionTemplateTests LABELS lentos editor TIMEOUT 1800)      # juega cada plantilla con sus scripts
+    cramion_test(CramionServerCrashTests LABELS rapidos editor)  # RED: informes de cierre del servidor dedicado
 
     # --- CramionUpdater ---
     cramion_test(CramionUpdateTests)

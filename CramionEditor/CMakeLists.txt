@@ -214,9 +214,16 @@ target_link_libraries(CramionAndroidBuildTests PRIVATE Cramion::Core ${CRAMION_S
 # --- CramionServer: servidor dedicado sin ventana ni GPU (consola) ---
 # Simula la escena (fisica, navegacion, scripts) a un ritmo fijo y abre la
 # partida en red. Se copia junto al juego al exportar con "Servidor dedicado".
-add_executable(CramionServer "${CMAKE_CURRENT_SOURCE_DIR}/server/ServerMain.cpp")
+add_executable(CramionServer "${CMAKE_CURRENT_SOURCE_DIR}/server/ServerMain.cpp"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/server/ServerCrash.cpp")
 target_link_libraries(CramionServer PRIVATE Cramion::Core)
 set_target_properties(CramionServer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# Informes de cierre (server/ServerCrash.h): minidump y pila en Windows, backtrace/dladdr en Linux.
+if(WIN32)
+    target_link_libraries(CramionServer PRIVATE dbghelp shell32)
+else()
+    target_link_libraries(CramionServer PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
 # --- CramionPlayer: el juego exportado (Archivo > Exportar juego) ---
 # Banner del motor al abrir, la escena inicial y todos los sistemas del
@@ -351,4 +358,15 @@ if(CRAMION_BUNDLE_TOOLCHAIN)
             endif()
         endif()
     endif()
+endif()
+
+# Prueba de los informes de cierre del servidor dedicado (consola): se lanza a
+# si misma como hijo sin ventana, se cae de varias formas y mira el informe.
+add_executable(CramionServerCrashTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/ServerCrashTests.cpp"
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/server/ServerCrash.cpp")
+target_include_directories(CramionServerCrashTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/server")
+if(WIN32)
+    target_link_libraries(CramionServerCrashTests PRIVATE dbghelp)
+else()
+    target_link_libraries(CramionServerCrashTests PRIVATE ${CMAKE_DL_LIBS})
 endif()
