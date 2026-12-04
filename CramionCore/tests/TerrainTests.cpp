@@ -860,6 +860,261 @@ void testSnapshot() {
     fs::remove_all(root, ec);
 }
 
+// Version del archivo (los 4 bytes tras la marca CRTR).
+std::uint32_t fileVersion(const std::filesystem::path& file) {
+    std::FILE* f = std::fopen(file.string().c_str(), "rb");
+    if (f == nullptr) return 0;
+    char header[8] = {};
+    const std::size_t read = std::fread(header, 1, sizeof(header), f);
+    std::fclose(f);
+    std::uint32_t version = 0;
+    if (read == sizeof(header)) std::memcpy(&version, header + 4, sizeof(version));
+    return version;
+}
+
+// Agujeros: la mascara, la regla de los triangulos (la de Jolt), el archivo
+// (version 2 solo con agujeros; los de la 1 se leen igual), las fotos, el
+// pincel, los rayos y la colision.
+void testHoles() {
+    std::printf("Agujeros\n");
+    namespace fs = std::filesystem;
+    TerrainData d;
+    d.create(65, 32, 0.5f);
+    check(!d.hasHoles() && d.holes().empty() && !d.holeAt(0.5f, 0.5f), "sin agujeros: sin mascara");
+    const std::uint64_t version = d.version();
+    check(d.setHole(10, 10, true) && !d.setHole(10, 10, true) && d.hasHoles() && d.holeCount() == 1 &&
+              d.isHole(10, 10) && !d.isHole(11, 10),
+          "un vertice agujero (repetirlo no cambia nada)");
+    d.markHoles(10, 10, 10, 10);
+    check(d.version() > version && d.takeDirtyHoles().valid() && !d.takeDirtyHoles().valid(),
+          "marcarlo sube la version y deja la region para el render");
+    const float cell = 1.0f / 64.0f;
+    const auto uv = [&](float gx, float gy) { return std::pair<float, float>{gx * cell, gy * cell}; };
+    const auto holeAtGrid2 = [&](float gx, float gy) {
+        const auto [u, v] = uv(gx, gy);
+        return d.holeAt(u, v);
+    };
+    // Celda (10,10): el vertice esta en la diagonal (x,y)-(x+1,y+1): fuera entera.
+    // Celda (9,9): lo mismo (es su (x+1,y+1)). Celda (10,9): solo el triangulo
+    // (x,y),(x,y+1),(x+1,y+1), el de fy >= fx (como Jolt).
+    check(holeAtGrid2(10.3f, 10.7f) && holeAtGrid2(10.7f, 10.3f) && holeAtGrid2(9.5f, 9.4f) && holeAtGrid2(9.4f, 9.6f),
+          "las celdas con el vertice en su diagonal: enteras");
+    check(holeAtGrid2(10.2f, 9.8f) && !holeAtGrid2(10.8f, 9.2f), "celda (10,9): solo su triangulo de arriba");
+    check(holeAtGrid2(9.8f, 10.2f) && !holeAtGrid2(9.2f, 10.8f), "celda (9,10): solo su triangulo de abajo");
+    check(!holeAtGrid2(20.5f, 20.5f) && !holeAtGrid2(12.5f, 10.5f), "lejos del agujero, suelo");
+    check(holeAtGrid(d.holes(), d.resolution(), 10.5f * cell, 10.5f * cell), "holeAtGrid (la de los hilos) igual");
+
+    // Fotos: comparten la mascara y no ven lo que se escribe despues.
+    const auto shot = d.snapshot();
+    check(shot->hole_count == 1 && shot->holes && shot->holeAt(10.5f * cell, 10.5f * cell), "la foto lleva los agujeros");
+    d.setHole(30, 30, true);
+    d.markHoles(30, 30, 30, 30);
+    check(shot->hole_count == 1 && !shot->holeAt(30.5f * cell, 30.5f * cell) && d.holeAt(30.5f * cell, 30.5f * cell),
+          "escribir despues no cambia la foto (copia al escribir)");
+
+    // Archivo: version 2 con agujeros, 1 sin ellos (byte a byte la de siempre).
+    const fs::path root = fs::temp_directory_path() / "cramion_holes_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    check(d.save(root / "con.crterrain") && fileVersion(root / "con.crterrain") == 2, "con agujeros: version 2");
+    TerrainData back;
+    check(back.load(root / "con.crterrain") && back.holeCount() == 2 && back.isHole(10, 10) && back.isHole(30, 30) &&
+              !back.isHole(10, 11) && back.heights() == d.heights() && back.splat0() == d.splat0(),
+          "se lee con su mascara, alturas y pesos");
+    check(saveTerrainSnapshot(*d.snapshot(), root / "foto.crterrain"), "guardar una foto con agujeros");
+    TerrainData from_shot;
+    check(from_shot.load(root / "foto.crterrain") && from_shot.holeCount() == 2, "y la foto se lee con ellos");
+    TerrainData plain;
+    plain.create(65, 32, 0.25f);
+    check(plain.save(root / "sin.crterrain") && fileVersion(root / "sin.crterrain") == 1 &&
+              fs::file_size(root / "sin.crterrain") == 16u + 65u * 65u * 4u + 32u * 32u * 8u,
+          "sin agujeros: version 1, el formato de siempre");
+    {
+        // Un .crterrain de la version 1 escrito a mano (como los de antes).
+        std::FILE* f = std::fopen((root / "viejo.crterrain").string().c_str(), "wb");
+        const std::uint32_t header[3] = {1u, 33u, 16u};
+        std::fwrite("CRTR", 1, 4, f);
+        std::fwrite(header, sizeof(std::uint32_t), 3, f);
+        const std::vector<float> heights(33u * 33u, 0.75f);
+        std::vector<std::uint8_t> splat(16u * 16u * 4u, 0);
+        for (std::size_t i = 0; i < splat.size(); i += 4) splat[i] = 255;
+        std::fwrite(heights.data(), sizeof(float), heights.size(), f);
+        std::fwrite(splat.data(), 1, splat.size(), f);
+        std::fwrite(splat.data(), 1, splat.size(), f);
+        std::fclose(f);
+    }
+    TerrainData old;
+    check(old.load(root / "viejo.crterrain") && old.resolution() == 33 && old.heights()[100] == 0.75f && !old.hasHoles() &&
+              old.weight(0, 3, 3) == 255,
+          "un archivo de la version 1 se lee igual (sin agujeros)");
+    check(back.clearHoles() && !back.hasHoles() && !back.holeAt(10.5f * cell, 10.5f * cell) && back.takeDirtyHoles().valid(),
+          "quitar todos");
+    check(back.save(root / "con.crterrain") && fileVersion(root / "con.crterrain") == 1, "y vuelve a guardarse en la version 1");
+    TerrainData copy = d;
+    copy.setHole(40, 40, true);
+    check(!d.isHole(40, 40) && copy.isHole(40, 40) && copy.holeCount() == 3 && d.holeCount() == 2,
+          "una copia (deshacer) no comparte las escrituras");
+    fs::remove_all(root, ec);
+
+    // Pincel: abre en el radio y Mayus (invert) los tapa.
+    Terrain t;
+    t.size = 64.0f;
+    t.height = 20.0f;
+    TerrainData flat;
+    flat.create(65, 32, 0.5f);  // suelo a 10 m
+    TerrainBrush brush;
+    brush.tool = TerrainTool::Holes;
+    brush.radius = 4.0f;
+    check(std::string(toolName(TerrainTool::Holes)) == "Agujeros" && kTerrainToolCount == 11, "la herramienta Agujeros");
+    check(applyBrush(flat, t, Vec3{}, Vec3{32.0f, 0.0f, 32.0f}, brush, 0.016f) && flat.hasHoles() &&
+              holeAt(flat, t, Vec3{}, 32.0f, 32.0f) && !holeAt(flat, t, Vec3{}, 32.0f, 40.0f),
+          "el pincel abre un agujero en el radio");
+    const std::size_t opened = flat.holeCount();
+    check(opened > 30 && opened < 70, "y solo en el radio (unos 50 vertices de 1 m)");
+
+    // Rayos: pasan por el agujero; el pincel del editor (ignore_holes) no.
+    Vec3 hit{};
+    check(!raycast(flat, t, Vec3{}, Vec3{32.0f, 30.0f, 32.0f}, Vec3{0.0f, -1.0f, 0.0f}, 100.0f, hit),
+          "un rayo por el agujero no toca el terreno");
+    check(raycast(flat, t, Vec3{}, Vec3{32.0f, 30.0f, 32.0f}, Vec3{0.0f, -1.0f, 0.0f}, 100.0f, hit, true) &&
+              std::abs(hit.y - 10.0f) < 0.05f,
+          "ignorando los agujeros (el pincel), si");
+    check(raycast(flat, t, Vec3{}, Vec3{20.0f, 30.0f, 20.0f}, Vec3{0.0f, -1.0f, 0.0f}, 100.0f, hit) &&
+              std::abs(hit.y - 10.0f) < 0.05f,
+          "fuera del agujero, el suelo");
+    check(!raycast(flat, t, Vec3{}, Vec3{28.5f, 11.0f, 32.0f}, core::normalize(Vec3{1.0f, -0.5f, 0.0f}), 100.0f, hit),
+          "un rayo inclinado que cruza la superficie dentro del agujero sigue por debajo");
+    check(raycast(flat, t, Vec3{}, Vec3{20.5f, 11.0f, 32.0f}, core::normalize(Vec3{1.0f, -0.5f, 0.0f}), 100.0f, hit) &&
+              std::abs(hit.x - 22.5f) < 0.05f && std::abs(hit.y - 10.0f) < 0.05f,
+          "el mismo rayo fuera del agujero toca el suelo");
+    check(raycast(flat, t, Vec3{}, Vec3{20.0f, 5.0f, 20.0f}, Vec3{0.0f, 1.0f, 0.0f}, 100.0f, hit) &&
+              std::abs(hit.y - 10.0f) < 0.05f,
+          "desde una cueva, hacia arriba: la cara de abajo del terreno");
+    check(!raycast(flat, t, Vec3{}, Vec3{32.0f, 5.0f, 32.0f}, Vec3{0.0f, 1.0f, 0.0f}, 100.0f, hit),
+          "y por el agujero sale al cielo");
+    brush.radius = 10.0f;
+    check(applyBrush(flat, t, Vec3{}, Vec3{32.0f, 0.0f, 32.0f}, brush, 0.016f, true) && !flat.hasHoles(),
+          "Mayus tapa los agujeros");
+    check(paintHoles(flat, t, Vec3{}, 32.0f, 32.0f, 4.0f, true) == static_cast<int>(opened) &&
+              paintHoles(flat, t, Vec3{}, 32.0f, 32.0f, 4.0f, false) == static_cast<int>(opened) && !flat.hasHoles(),
+          "paintHoles (la API de los scripts) abre y tapa lo mismo");
+
+    // Colision (Jolt): la caja sobre el agujero cae; al lado se queda.
+    const fs::path assets = fs::temp_directory_path() / "cramion_holes_assets";
+    fs::remove_all(assets, ec);
+    TerrainStore store;
+    store.setRoot(assets);
+    ecs::World world;
+    registerTerrainComponents();
+    ecs::Entity e = world.create("Terreno");
+    e.setWorldPosition(Vec3{-32.0f, 0.0f, -32.0f});
+    Terrain& tc = e.add<Terrain>();
+    tc.data = "Terrains/Agujero.crterrain";
+    tc.size = 64.0f;
+    tc.height = 20.0f;
+    tc.resolution = 65;
+    std::shared_ptr<TerrainData> data = store.get(tc);
+    std::fill(data->heights().begin(), data->heights().end(), 0.5f);
+    data->markAll();
+    check(paintHoles(*data, tc, e.worldPosition(), 0.0f, 0.0f, 4.0f, true) > 0, "un agujero de 4 m en el centro");
+    data->commitCollision();
+    ecs::Entity over = world.create("Sobre el agujero");
+    over.setWorldPosition(Vec3{0.0f, 15.0f, 0.0f});
+    over.add<physics::BoxCollider>();
+    over.add<physics::Rigidbody>();
+    ecs::Entity beside = world.create("Al lado");
+    beside.setWorldPosition(Vec3{12.0f, 15.0f, 12.0f});
+    beside.add<physics::BoxCollider>();
+    beside.add<physics::Rigidbody>();
+    physics::PhysicsSystem physics;
+    physics.setTerrainProvider([&](ecs::Entity entity) -> std::shared_ptr<const TerrainData> {
+        const Terrain* comp = entity.tryGet<Terrain>();
+        return comp != nullptr ? store.get(*comp) : nullptr;
+    });
+    physics.start(world);
+    for (int i = 0; i < 120; ++i) physics.update(world, 1.0f / 60.0f);
+    check(over.worldPosition().y < 5.0f, "la caja sobre el agujero lo atraviesa (colision de Jolt)");
+    check(std::abs(beside.worldPosition().y - 10.5f) < 0.1f, "la de al lado se queda en el suelo (10 m)");
+    physics::RaycastHit phit;
+    check(!physics.raycast(Vec3{0.0f, 30.0f, 0.0f}, Vec3{0.0f, -1.0f, 0.0f}, 100.0f, phit) || phit.entity != e,
+          "raycast de la fisica por el agujero: no toca el terreno");
+    check(physics.raycast(Vec3{12.0f, 30.0f, -12.0f}, Vec3{0.0f, -1.0f, 0.0f}, 100.0f, phit) && phit.entity == e &&
+              std::abs(phit.point.y - 10.0f) < 0.1f,
+          "y fuera de el, si");
+    // Tapar y confirmar: el collider se rehace con el suelo entero.
+    paintHoles(*data, tc, e.worldPosition(), 0.0f, 0.0f, 6.0f, false);
+    data->commitCollision();
+    for (int i = 0; i < 5; ++i) physics.update(world, 1.0f / 60.0f);
+    physics.flushPendingTerrain();
+    for (int i = 0; i < 5; ++i) physics.update(world, 1.0f / 60.0f);
+    check(physics.raycast(Vec3{0.0f, 30.0f, 0.0f}, Vec3{0.0f, -1.0f, 0.0f}, 100.0f, phit) && phit.entity == e &&
+              std::abs(phit.point.y - 10.0f) < 0.1f,
+          "tapado: el raycast vuelve a tocar el suelo");
+    physics.stop();
+    fs::remove_all(assets, ec);
+}
+
+// Mezcla por altura (la de terrain.frag): la capa mas alta asoma, las que no
+// estan no aparecen y los pesos siguen sumando 1.
+void testHeightBlend() {
+    std::printf("Mezcla por altura\n");
+    const auto sum = [](const float* w, int n) {
+        float s = 0.0f;
+        for (int i = 0; i < n; ++i) s += w[i];
+        return s;
+    };
+    float w[3] = {0.5f, 0.5f, 0.0f};
+    const float h[3] = {0.9f, 0.2f, 1.0f};
+    heightBlendWeights(w, h, 3, 0.9f);
+    check(w[0] > 0.95f && w[1] < 0.05f && w[2] == 0.0f && std::abs(sum(w, 3) - 1.0f) < 1e-4f,
+          "contraste alto: gana la capa mas alta (la que no esta pintada no aparece)");
+    float soft[3] = {0.5f, 0.5f, 0.0f};
+    heightBlendWeights(soft, h, 3, 0.0f);
+    check(soft[0] > soft[1] && soft[1] > 0.2f && std::abs(sum(soft, 3) - 1.0f) < 1e-4f,
+          "contraste 0: mezcla suave, la alta algo mas");
+    float equal[2] = {0.3f, 0.7f};
+    const float same[2] = {0.5f, 0.5f};
+    heightBlendWeights(equal, same, 2, 0.6f);
+    check(equal[1] > equal[0] && std::abs(sum(equal, 2) - 1.0f) < 1e-4f, "alturas iguales: manda el peso pintado");
+    float one[1] = {1.0f};
+    const float any[1] = {0.1f};
+    heightBlendWeights(one, any, 1, 1.0f);
+    check(std::abs(one[0] - 1.0f) < 1e-6f, "una capa sola sigue entera");
+
+    // El componente guarda lo nuevo (y una escena vieja sin ello, por defecto).
+    ecs::World world;
+    registerTerrainComponents();
+    ecs::Entity e = world.create("Terreno");
+    Terrain& t = e.add<Terrain>();
+    t.height_blend = true;
+    t.blend_contrast = 0.8f;
+    t.layers[2].triplanar = true;
+    t.layers[2].triplanar_sharpness = 6.0f;
+    t.layers[2].height_map = "Textures/roca_altura.png";
+    t.layers[1].height_from_alpha = true;
+    t.layers[1].height_offset = -0.2f;
+    ecs::World copy;
+    ecs::deserializeWorld(copy, ecs::serializeWorld(world));
+    const ecs::Entity c = copy.findByName("Terreno");
+    const Terrain* ct = c.valid() ? c.tryGet<Terrain>() : nullptr;
+    check(ct != nullptr && ct->height_blend && std::abs(ct->blend_contrast - 0.8f) < 1e-6f && ct->layers[2].triplanar &&
+              std::abs(ct->layers[2].triplanar_sharpness - 6.0f) < 1e-6f &&
+              ct->layers[2].height_map == "Textures/roca_altura.png" && ct->layers[1].height_from_alpha &&
+              std::abs(ct->layers[1].height_offset + 0.2f) < 1e-6f && !ct->layers[0].triplanar,
+          "triplanar, altura y mezcla en la escena");
+    Terrain defaults;
+    check(!defaults.height_blend && !defaults.layers[0].triplanar && defaults.layers[0].height_map.empty() &&
+              !defaults.layers[0].height_from_alpha,
+          "por defecto, todo apagado (como antes)");
+    TerrainGrid grid;
+    grid.height_blend = true;
+    grid.blend_contrast = 0.3f;
+    Terrain tile;
+    applyGridSettings(grid, tile);
+    check(tile.height_blend && std::abs(tile.blend_contrast - 0.3f) < 1e-6f, "las teselas toman la mezcla del Terreno grande");
+}
+
 // Prioridades, esperar solo lo propio, cancelacion y presupuesto por frame.
 void testJobs() {
     std::printf("Job system\n");
@@ -931,6 +1186,8 @@ int main() {
     testBuildings();
     testSettlements();
     testGrid();
+    testHoles();
+    testHeightBlend();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

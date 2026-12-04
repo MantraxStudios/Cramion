@@ -54,6 +54,11 @@ void Terrain::reflect(ecs::PropertyVisitor& v) {
     v.field({"lod_distance", "Detalle a distancia", "Mas = mas triangulos lejos"}, lod_distance,
             FloatRange{0.5f, 8.0f, 0.05f, "%.2f", true});
     reflectTerrainLayers(v, layers);
+    v.field({"height_blend", "Mezcla por altura",
+             "Las capas se mezclan por su altura (mapa de altura o alfa de la textura): la roca asoma entre la hierba"},
+            height_blend);
+    v.field({"blend_contrast", "Contraste de la mezcla", "0 = transicion suave, 1 = corte duro"}, blend_contrast,
+            FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
 }
 
 void reflectTerrainLayers(ecs::PropertyVisitor& v, std::vector<TerrainLayer>& layers) {
@@ -68,6 +73,16 @@ void reflectTerrainLayers(ecs::PropertyVisitor& v, std::vector<TerrainLayer>& la
         item.field({"metallic", "Metal"}, layer.metallic, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
         item.field({"normal_strength", "Fuerza del relieve"}, layer.normal_strength,
                    FloatRange{0.0f, 4.0f, 0.01f, "%.2f"});
+        item.field({"triplanar", "Triplanar", "Proyeccion por los tres ejes: taludes y acantilados sin estirarse"},
+                   layer.triplanar);
+        item.field({"triplanar_sharpness", "Nitidez del triplanar", "Mas = cambio mas corto entre proyecciones"},
+                   layer.triplanar_sharpness, FloatRange{1.0f, 16.0f, 0.1f, "%.1f"});
+        item.field({"height_map", "Mapa de altura", "Imagen en gris de Assets para la mezcla por altura"}, layer.height_map);
+        item.field({"height_from_alpha", "Altura en el alfa", "La altura sale del alfa de la textura"},
+                   layer.height_from_alpha);
+        item.field({"height_scale", "Escala de la altura"}, layer.height_scale, FloatRange{0.0f, 4.0f, 0.01f, "%.2f"});
+        item.field({"height_offset", "Desplazamiento de la altura", "Sube (+) o baja (-) la capa en la mezcla"},
+                   layer.height_offset, FloatRange{-1.0f, 1.0f, 0.01f, "%.2f"});
     });
 }
 
@@ -122,10 +137,29 @@ float sampleGrid(const std::vector<float>& heights, std::uint32_t resolution, fl
 
 }  // namespace
 
+bool holeAtGrid(const std::vector<std::uint8_t>& holes, std::uint32_t resolution, float u, float v) {
+    if (resolution < 2 || holes.size() < static_cast<std::size_t>(resolution) * resolution) return false;
+    const float n = static_cast<float>(resolution - 1);
+    const float gx = std::clamp(u, 0.0f, 1.0f) * n;
+    const float gy = std::clamp(v, 0.0f, 1.0f) * n;
+    const auto x = static_cast<std::uint32_t>(std::min(std::floor(gx), n - 1.0f));
+    const auto y = static_cast<std::uint32_t>(std::min(std::floor(gy), n - 1.0f));
+    const float fx = gx - static_cast<float>(x);
+    const float fy = gy - static_cast<float>(y);
+    const auto at = [&](std::uint32_t px, std::uint32_t py) {
+        return holes[static_cast<std::size_t>(py) * resolution + px] != 0;
+    };
+    // La diagonal de (x, y) a (x + 1, y + 1) esta en los dos triangulos; el
+    // tercer vertice segun el lado (HeightFieldShape::GetPosition de Jolt).
+    if (at(x, y) || at(x + 1, y + 1)) return true;
+    return fy >= fx ? at(x, y + 1) : at(x + 1, y);
+}
+
 TerrainData::TerrainData()
     : heights_(std::make_shared<std::vector<float>>()),
       splat0_(std::make_shared<std::vector<std::uint8_t>>()),
-      splat1_(std::make_shared<std::vector<std::uint8_t>>()) {}
+      splat1_(std::make_shared<std::vector<std::uint8_t>>()),
+      holes_(std::make_shared<std::vector<std::uint8_t>>()) {}
 
 // Copiar comparte los buffers (copia al escribir): las copias del deshacer
 // del editor ya no copian 12 MB cada vez.
@@ -141,7 +175,11 @@ TerrainData::TerrainData(const TerrainData& other)
       collision_version_(other.collision_version_),
       splat_version_(other.splat_version_),
       unsaved_(other.unsaved()),
-      snapshot_(other.snapshot_) {}
+      snapshot_(other.snapshot_),
+      holes_(other.holes_),
+      hole_count_(other.hole_count_),
+      dirty_holes_(other.dirty_holes_),
+      holes_version_(other.holes_version_) {}
 
 TerrainData& TerrainData::operator=(const TerrainData& other) {
     if (this == &other) return *this;
@@ -157,6 +195,10 @@ TerrainData& TerrainData::operator=(const TerrainData& other) {
     splat_version_ = other.splat_version_;
     unsaved_.store(other.unsaved(), std::memory_order_release);
     snapshot_ = other.snapshot_;
+    holes_ = other.holes_;
+    hole_count_ = other.hole_count_;
+    dirty_holes_ = other.dirty_holes_;
+    holes_version_ = other.holes_version_;
     return *this;
 }
 
@@ -172,6 +214,8 @@ void TerrainData::create(std::uint32_t resolution, std::uint32_t splat_resolutio
                                                           std::uint8_t{0});
     splat1_ = std::make_shared<std::vector<std::uint8_t>>(splat0_->size(), std::uint8_t{0});
     for (std::size_t i = 0; i < splat0_->size(); i += 4) (*splat0_)[i] = 255;  // todo capa 0
+    holes_ = std::make_shared<std::vector<std::uint8_t>>();  // sin agujeros
+    hole_count_ = 0;
     snapshot_.reset();
     markAll();
     commitCollision();
@@ -180,7 +224,13 @@ void TerrainData::create(std::uint32_t resolution, std::uint32_t splat_resolutio
 
 namespace {
 constexpr char kMagic[4] = {'C', 'R', 'T', 'R'};
+// 1: cabecera, alturas y los dos mapas de pesos. 2: lo mismo y despues un
+// u32 de secciones (bit 0 = agujeros: un bit por vertice, res*res, en orden
+// de fila). Sin agujeros se sigue escribiendo la 1: los archivos de siempre,
+// byte a byte (y un motor anterior los sigue leyendo).
 constexpr std::uint32_t kFormatVersion = 1;
+constexpr std::uint32_t kFormatVersionSections = 2;
+constexpr std::uint32_t kSectionHoles = 1u;
 }  // namespace
 
 bool TerrainData::load(const std::filesystem::path& file) {
@@ -194,8 +244,8 @@ bool TerrainData::load(const std::filesystem::path& file) {
     in.read(reinterpret_cast<char*>(&version), sizeof(version));
     in.read(reinterpret_cast<char*>(&resolution), sizeof(resolution));
     in.read(reinterpret_cast<char*>(&splat), sizeof(splat));
-    if (!in || std::memcmp(magic, kMagic, 4) != 0 || version != kFormatVersion || resolution < 3 || resolution > 8193 ||
-        splat < 2 || splat > 8192) {
+    if (!in || std::memcmp(magic, kMagic, 4) != 0 || (version != kFormatVersion && version != kFormatVersionSections) ||
+        resolution < 3 || resolution > 8193 || splat < 2 || splat > 8192) {
         std::cerr << "[Terreno] Archivo no valido: " << file.string() << "\n";
         return false;
     }
@@ -210,11 +260,37 @@ bool TerrainData::load(const std::filesystem::path& file) {
         std::cerr << "[Terreno] Archivo incompleto: " << file.string() << "\n";
         return false;
     }
+    auto holes = std::make_shared<std::vector<std::uint8_t>>();
+    std::size_t hole_count = 0;
+    if (version >= kFormatVersionSections) {
+        std::uint32_t sections = 0;
+        in.read(reinterpret_cast<char*>(&sections), sizeof(sections));
+        if (in && (sections & kSectionHoles) != 0) {
+            const std::size_t count = static_cast<std::size_t>(resolution) * resolution;
+            std::vector<std::uint8_t> bits((count + 7) / 8);
+            in.read(reinterpret_cast<char*>(bits.data()), static_cast<std::streamsize>(bits.size()));
+            if (in) {
+                holes->assign(count, std::uint8_t{0});
+                for (std::size_t i = 0; i < count; ++i) {
+                    if ((bits[i >> 3] & (1u << (i & 7u))) == 0) continue;
+                    (*holes)[i] = kTerrainHole;
+                    ++hole_count;
+                }
+                if (hole_count == 0) holes->clear();
+            }
+        }
+        if (!in) {
+            std::cerr << "[Terreno] Archivo incompleto (agujeros): " << file.string() << "\n";
+            return false;
+        }
+    }
     resolution_ = resolution;
     splat_resolution_ = splat;
     heights_ = std::move(heights);
     splat0_ = std::move(splat0);
     splat1_ = std::move(splat1);
+    holes_ = std::move(holes);
+    hole_count_ = hole_count;
     snapshot_.reset();
     markAll();
     commitCollision();
@@ -224,9 +300,24 @@ bool TerrainData::load(const std::filesystem::path& file) {
 
 namespace {
 
+// `holes` (opcional): la mascara de agujeros; sin ella (o sin ninguno) se
+// escribe la version 1.
 bool writeTerrainFile(const std::filesystem::path& file, std::uint32_t resolution, std::uint32_t splat_resolution,
                       const std::vector<float>& heights, const std::vector<std::uint8_t>& splat0,
-                      const std::vector<std::uint8_t>& splat1) {
+                      const std::vector<std::uint8_t>& splat1, const std::vector<std::uint8_t>* holes = nullptr) {
+    const std::size_t vertex_count = static_cast<std::size_t>(resolution) * resolution;
+    std::vector<std::uint8_t> hole_bits;
+    if (holes != nullptr && holes->size() == vertex_count) {
+        bool any = false;
+        hole_bits.assign((vertex_count + 7) / 8, std::uint8_t{0});
+        for (std::size_t i = 0; i < vertex_count; ++i) {
+            if ((*holes)[i] == 0) continue;
+            hole_bits[i >> 3] = static_cast<std::uint8_t>(hole_bits[i >> 3] | (1u << (i & 7u)));
+            any = true;
+        }
+        if (!any) hole_bits.clear();
+    }
+    const std::uint32_t format = hole_bits.empty() ? kFormatVersion : kFormatVersionSections;
     std::error_code error;
     std::filesystem::create_directories(file.parent_path(), error);
     // Primero a un temporal: un corte a mitad no deja el terreno roto.
@@ -235,12 +326,17 @@ bool writeTerrainFile(const std::filesystem::path& file, std::uint32_t resolutio
         std::ofstream out(temp, std::ios::binary | std::ios::trunc);
         if (!out) return false;
         out.write(kMagic, 4);
-        out.write(reinterpret_cast<const char*>(&kFormatVersion), sizeof(kFormatVersion));
+        out.write(reinterpret_cast<const char*>(&format), sizeof(format));
         out.write(reinterpret_cast<const char*>(&resolution), sizeof(resolution));
         out.write(reinterpret_cast<const char*>(&splat_resolution), sizeof(splat_resolution));
         out.write(reinterpret_cast<const char*>(heights.data()), static_cast<std::streamsize>(heights.size() * sizeof(float)));
         out.write(reinterpret_cast<const char*>(splat0.data()), static_cast<std::streamsize>(splat0.size()));
         out.write(reinterpret_cast<const char*>(splat1.data()), static_cast<std::streamsize>(splat1.size()));
+        if (format >= kFormatVersionSections) {
+            const std::uint32_t sections = kSectionHoles;
+            out.write(reinterpret_cast<const char*>(&sections), sizeof(sections));
+            out.write(reinterpret_cast<const char*>(hole_bits.data()), static_cast<std::streamsize>(hole_bits.size()));
+        }
         if (!out) return false;
     }
     std::filesystem::rename(temp, file, error);
@@ -261,7 +357,10 @@ bool writeTerrainFile(const std::filesystem::path& file, std::uint32_t resolutio
 }  // namespace
 
 bool TerrainData::save(const std::filesystem::path& file) const {
-    if (!writeTerrainFile(file, resolution_, splat_resolution_, *heights_, *splat0_, *splat1_)) return false;
+    if (!writeTerrainFile(file, resolution_, splat_resolution_, *heights_, *splat0_, *splat1_,
+                          hole_count_ > 0 ? holes_.get() : nullptr)) {
+        return false;
+    }
     unsaved_ = false;
     return true;
 }
@@ -269,7 +368,7 @@ bool TerrainData::save(const std::filesystem::path& file) const {
 bool saveTerrainSnapshot(const TerrainSnapshot& snapshot, const std::filesystem::path& file) {
     if (!snapshot.heights || !snapshot.splat0 || !snapshot.splat1) return false;
     return writeTerrainFile(file, snapshot.resolution, snapshot.splat_resolution, *snapshot.heights, *snapshot.splat0,
-                            *snapshot.splat1);
+                            *snapshot.splat1, snapshot.hole_count > 0 ? snapshot.holes.get() : nullptr);
 }
 
 float TerrainData::sample(float u, float v) const { return sampleGrid(*heights_, resolution_, u, v); }
@@ -278,11 +377,16 @@ float TerrainSnapshot::sample(float u, float v) const {
     return heights ? sampleGrid(*heights, resolution, u, v) : 0.0f;
 }
 
+bool TerrainSnapshot::holeAt(float u, float v) const {
+    return hole_count > 0 && holes && holeAtGrid(*holes, resolution, u, v);
+}
+
 std::shared_ptr<const TerrainSnapshot> TerrainData::snapshot() const {
     if (std::shared_ptr<const TerrainSnapshot> cached = snapshot_.lock();
         cached && cached->version == version_ && cached->splat_version == splat_version_ &&
         cached->collision_version == collision_version_ && cached->heights == heights_ && cached->splat0 == splat0_ &&
-        cached->splat1 == splat1_) {
+        cached->splat1 == splat1_ && cached->holes_version == holes_version_ && cached->hole_count == hole_count_ &&
+        cached->holes == (hole_count_ > 0 ? holes_ : nullptr)) {
         return cached;
     }
     auto shot = std::make_shared<TerrainSnapshot>();
@@ -296,6 +400,9 @@ std::shared_ptr<const TerrainSnapshot> TerrainData::snapshot() const {
     shot->heights = heights_;
     shot->splat0 = splat0_;
     shot->splat1 = splat1_;
+    if (hole_count_ > 0) shot->holes = holes_;
+    shot->hole_count = hole_count_;
+    shot->holes_version = holes_version_;
     std::shared_ptr<const TerrainSnapshot> out = std::move(shot);
     snapshot_ = out;
     return out;
@@ -348,8 +455,10 @@ void TerrainData::markSplat(int x0, int y0, int x1, int y1) {
 void TerrainData::markAll() {
     dirty_heights_.add(0, 0, static_cast<int>(resolution_) - 1, static_cast<int>(resolution_) - 1);
     dirty_splat_.add(0, 0, static_cast<int>(splat_resolution_) - 1, static_cast<int>(splat_resolution_) - 1);
+    dirty_holes_.add(0, 0, static_cast<int>(resolution_) - 1, static_cast<int>(resolution_) - 1);
     ++version_;
     ++splat_version_;
+    ++holes_version_;
 }
 
 DirtyRegion TerrainData::takeDirtyHeights() {
@@ -362,6 +471,100 @@ DirtyRegion TerrainData::takeDirtySplat() {
     const DirtyRegion region = dirty_splat_;
     dirty_splat_.clear();
     return region;
+}
+
+// --- Agujeros ---
+
+bool TerrainData::isHole(std::uint32_t x, std::uint32_t y) const {
+    if (hole_count_ == 0 || x >= resolution_ || y >= resolution_) return false;
+    return (*holes_)[static_cast<std::size_t>(y) * resolution_ + x] != 0;
+}
+
+bool TerrainData::setHole(std::uint32_t x, std::uint32_t y, bool hole) {
+    if (x >= resolution_ || y >= resolution_) return false;
+    const std::size_t count = static_cast<std::size_t>(resolution_) * resolution_;
+    if (holes_->size() != count) {
+        if (!hole) return false;
+        // El primero: la mascara entera, en un buffer nuevo (una foto
+        // anterior se queda con el suyo).
+        holes_ = std::make_shared<std::vector<std::uint8_t>>(count, std::uint8_t{0});
+        hole_count_ = 0;
+        snapshot_.reset();
+    }
+    const std::size_t i = static_cast<std::size_t>(y) * resolution_ + x;
+    if (((*holes_)[i] != 0) == hole) return false;
+    own(holes_)[i] = hole ? kTerrainHole : std::uint8_t{0};
+    if (hole) {
+        ++hole_count_;
+    } else {
+        --hole_count_;
+    }
+    return true;
+}
+
+bool TerrainData::clearHoles() {
+    if (hole_count_ == 0) return false;
+    holes_ = std::make_shared<std::vector<std::uint8_t>>();  // la foto que la tenga se queda con la suya
+    hole_count_ = 0;
+    snapshot_.reset();
+    markHoles(0, 0, static_cast<int>(resolution_) - 1, static_cast<int>(resolution_) - 1);
+    return true;
+}
+
+bool TerrainData::copyHolesFrom(const TerrainData& other) {
+    if (other.resolution_ != resolution_) return false;
+    if (holes_ == other.holes_ && hole_count_ == other.hole_count_) return true;  // ya es la misma
+    holes_ = other.holes_;  // copia al escribir: el siguiente setHole la duplica
+    hole_count_ = other.hole_count_;
+    snapshot_.reset();
+    markHoles(0, 0, static_cast<int>(resolution_) - 1, static_cast<int>(resolution_) - 1);
+    return true;
+}
+
+bool TerrainData::holeAt(float u, float v) const { return hole_count_ > 0 && holeAtGrid(*holes_, resolution_, u, v); }
+
+void TerrainData::markHoles(int x0, int y0, int x1, int y1) {
+    dirty_holes_.add(x0, y0, x1, y1);
+    ++version_;  // la forma cambia: la colision y la navmesh se rehacen con commitCollision
+    ++holes_version_;
+    unsaved_ = true;
+}
+
+DirtyRegion TerrainData::takeDirtyHoles() {
+    const DirtyRegion region = dirty_holes_;
+    dirty_holes_.clear();
+    return region;
+}
+
+void heightsForCollision(const TerrainSnapshot& snapshot, float height_scale, float no_collision,
+                         std::vector<float>& out) {
+    const std::size_t count = static_cast<std::size_t>(snapshot.resolution) * snapshot.resolution;
+    out.assign(count, 0.0f);
+    if (!snapshot.heights || snapshot.heights->size() < count) return;
+    const std::vector<float>& h = *snapshot.heights;
+    const std::vector<std::uint8_t>* holes =
+        snapshot.hole_count > 0 && snapshot.holes && snapshot.holes->size() >= count ? snapshot.holes.get() : nullptr;
+    for (std::size_t i = 0; i < count; ++i) {
+        out[i] = holes != nullptr && (*holes)[i] != 0 ? no_collision : h[i] * height_scale;
+    }
+}
+
+void heightBlendWeights(float* weights, const float* heights, int count, float contrast) {
+    if (weights == nullptr || heights == nullptr || count <= 0) return;
+    // Como terrain.frag (y el TerrainLit de Unity): la altura de cada capa por
+    // su peso; las que quedan a menos de `transition` de la mas alta asoman,
+    // el resto no. Las capas sin peso siguen sin peso.
+    const float transition = std::max(1.0f - std::clamp(contrast, 0.0f, 1.0f), 0.01f);
+    float top = 0.0f;
+    for (int i = 0; i < count; ++i) top = std::max(top, std::clamp(heights[i], 0.0f, 1.0f) * weights[i]);
+    float total = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        const float above = std::clamp(heights[i], 0.0f, 1.0f) * weights[i] - top + transition;
+        weights[i] = (std::max(above, 0.0f) + 1e-6f) * weights[i];
+        total += weights[i];
+    }
+    if (total <= 0.0f) return;
+    for (int i = 0; i < count; ++i) weights[i] /= total;
 }
 
 // -----------------------------------------------------------------------------

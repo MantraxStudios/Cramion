@@ -10,6 +10,8 @@
 #include "CramionCore/physics/PhysicsSystem.h"
 #include "CramionCore/scripting/NativeApi.h"
 #include "CramionCore/scripting/Scripting.h"
+#include "CramionCore/terrain/Terrain.h"
+#include "CramionCore/terrain/TerrainTools.h"
 
 #include <nlohmann/json.hpp>
 
@@ -394,6 +396,47 @@ void testPerformance() {
 
 }  // namespace
 
+// Terreno con un agujero: la malla no pasa por encima del vacio (y se rehace
+// al abrirlo, como la colision).
+void testTerrainHoles() {
+    std::printf("Terreno con agujeros\n");
+    ecs::World world;
+    terrain::registerTerrainComponents();
+    ecs::Entity e = world.create("Terreno");
+    e.setWorldPosition(Vec3{-20.0f, 0.0f, -20.0f});
+    terrain::Terrain& t = e.add<terrain::Terrain>();
+    t.size = 40.0f;
+    t.height = 10.0f;
+    auto data = std::make_shared<terrain::TerrainData>();
+    data->create(81, 32, 0.0f);  // celdas de 0.5 m, suelo en y = 0
+    data->commitCollision();
+    ecs::Entity volume = world.create("Volumen");
+    volume.setWorldPosition(Vec3{0.0f, 2.0f, 0.0f});
+    volume.add<NavMeshBounds>().size = Vec3{36.0f, 10.0f, 36.0f};
+    NavigationSystem nav;
+    nav.setSettings(testSettings());
+    nav.setTerrainProvider([&](ecs::Entity entity) -> std::shared_ptr<const terrain::TerrainData> {
+        return entity.has<terrain::Terrain>() ? data : nullptr;
+    });
+    nav.waitForBuild(world);
+    Vec3 p{};
+    check(nav.projectPoint(Vec3{0.0f, 0.0f, 0.0f}, p, 1.0f) && std::abs(p.y) < 0.3f, "sin agujero: malla en el centro");
+    check(terrain::paintHoles(*data, t, e.worldPosition(), 0.0f, 0.0f, 5.0f, true) > 0, "un agujero de 5 m");
+    data->commitCollision();
+    nav.waitForBuild(world);
+    // Detour da el punto mas cercano de los poligonos cuya caja toca la de la
+    // busqueda: puede ser uno del borde del agujero (a unos 5 m), nunca uno del
+    // centro.
+    const bool projected = nav.projectPoint(Vec3{0.0f, 0.0f, 0.0f}, p, 1.0f);
+    const float from_center = projected ? std::sqrt(p.x * p.x + p.z * p.z) : 99.0f;
+    if (projected) std::printf("        (lo mas cercano, a %.2f m del centro)\n", from_center);
+    check(from_center > 4.0f, "con el agujero, nada de malla en el centro");
+    check(nav.projectPoint(Vec3{12.0f, 0.0f, 12.0f}, p, 1.0f), "al lado sigue habiendo malla");
+    std::vector<Vec3> path;
+    check(nav.findPath(Vec3{-12.0f, 0.0f, 0.0f}, Vec3{12.0f, 0.0f, 0.0f}, path) && pathLength(path) > 24.5f,
+          "el camino rodea el agujero");
+}
+
 int main() {
     testBuild();
     testAgents();
@@ -401,6 +444,7 @@ int main() {
     testScripting();
     testSettingsAndScene();
     testPerformance();
+    testTerrainHoles();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

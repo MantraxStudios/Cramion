@@ -85,6 +85,7 @@ const char* toolName(TerrainTool tool) {
         case TerrainTool::Hydraulic: return "Erosion hidraulica";
         case TerrainTool::Terrace: return "Terrazas";
         case TerrainTool::Paint: return "Pintar";
+        case TerrainTool::Holes: return "Agujeros";
     }
     return "?";
 }
@@ -102,6 +103,11 @@ bool applyBrush(TerrainData& data, const Terrain& terrain, const Vec3& origin, c
                 const TerrainBrush& brush, float dt, bool invert) {
     if (data.resolution() < 3 || brush.radius <= 0.0f) return false;
     const float max_height = std::max(terrain.height, 1e-3f);
+
+    // --- Agujeros (todo o nada: sin fuerza ni caida) ---
+    if (brush.tool == TerrainTool::Holes) {
+        return paintHoles(data, terrain, origin, center.x, center.z, brush.radius, !invert) > 0;
+    }
 
     // --- Pintar capas ---
     if (brush.tool == TerrainTool::Paint) {
@@ -723,12 +729,43 @@ void paintByRules(TerrainData& data, const Terrain& terrain, int layer, float mi
     data.markSplat(0, 0, res - 1, res - 1);
 }
 
+int paintHoles(TerrainData& data, const Terrain& terrain, const Vec3& origin, float x, float z, float radius,
+               bool hole) {
+    if (data.resolution() < 3 || radius <= 0.0f || terrain.size <= 0.0f) return 0;
+    if (!hole && !data.hasHoles()) return 0;
+    const Span span = heightSpan(data, terrain, origin, x, z, radius);
+    int changed = 0;
+    int x0 = span.x1 + 1, y0 = span.y1 + 1, x1 = -1, y1 = -1;
+    for (int y = span.y0; y <= span.y1; ++y) {
+        for (int px = span.x0; px <= span.x1; ++px) {
+            const Vec3 p = texelWorld(data, terrain, origin, px, y);
+            if (std::hypot(p.x - x, p.z - z) > radius) continue;
+            if (!data.setHole(static_cast<std::uint32_t>(px), static_cast<std::uint32_t>(y), hole)) continue;
+            ++changed;
+            x0 = std::min(x0, px);
+            y0 = std::min(y0, y);
+            x1 = std::max(x1, px);
+            y1 = std::max(y1, y);
+        }
+    }
+    if (changed > 0) data.markHoles(x0, y0, x1, y1);
+    return changed;
+}
+
 // -----------------------------------------------------------------------------
 // Consultas
 // -----------------------------------------------------------------------------
 
 float heightAt(const TerrainData& data, const Terrain& terrain, const Vec3& origin, float x, float z) {
     return origin.y + data.sample((x - origin.x) / terrain.size, (z - origin.z) / terrain.size) * terrain.height;
+}
+
+bool holeAt(const TerrainData& data, const Terrain& terrain, const Vec3& origin, float x, float z) {
+    if (!data.hasHoles() || terrain.size <= 0.0f) return false;
+    const float u = (x - origin.x) / terrain.size;
+    const float v = (z - origin.z) / terrain.size;
+    if (u < 0.0f || v < 0.0f || u > 1.0f || v > 1.0f) return false;
+    return data.holeAt(u, v);
 }
 
 Vec3 normalAt(const TerrainData& data, const Terrain& terrain, const Vec3& origin, float x, float z) {
@@ -741,7 +778,7 @@ Vec3 normalAt(const TerrainData& data, const Terrain& terrain, const Vec3& origi
 }
 
 bool raycast(const TerrainData& data, const Terrain& terrain, const Vec3& origin, const Vec3& ray_origin,
-             const Vec3& ray_direction, float max_distance, Vec3& hit) {
+             const Vec3& ray_direction, float max_distance, Vec3& hit, bool ignore_holes) {
     if (data.resolution() < 3) return false;
     const Vec3 d = core::normalize(ray_direction);
     // Recortar el rayo a la caja del terreno.
@@ -771,22 +808,31 @@ bool raycast(const TerrainData& data, const Terrain& terrain, const Vec3& origin
     };
     float previous = t0;
     float previous_above = above(t0);
-    if (previous_above < 0.0f) {
+    // Con agujeros: el terreno es una lamina (se puede estar debajo, en una
+    // cueva) y cuenta cualquier cruce de la superficie fuera de un agujero.
+    // Sin agujeros, como siempre: empezar debajo es tocarlo.
+    const bool holes = !ignore_holes && data.hasHoles();
+    if (previous_above < 0.0f && !holes) {
         hit = ray_origin + d * t0;
         return true;
     }
     for (float t = t0 + step; t <= t1 + step; t += step) {
         const float current = std::min(t, t1);
         const float current_above = above(current);
-        if (current_above <= 0.0f) {
+        const bool crossed = holes ? (previous_above > 0.0f) != (current_above > 0.0f) : current_above <= 0.0f;
+        if (crossed) {
             float a = previous;
             float b = current;
+            const bool start_above = previous_above > 0.0f;
             for (int i = 0; i < 20; ++i) {
                 const float mid = (a + b) * 0.5f;
-                (above(mid) > 0.0f ? a : b) = mid;
+                ((above(mid) > 0.0f) == start_above ? a : b) = mid;
             }
-            hit = ray_origin + d * ((a + b) * 0.5f);
-            return true;
+            const Vec3 point = ray_origin + d * ((a + b) * 0.5f);
+            if (!holes || !holeAt(data, terrain, origin, point.x, point.z)) {
+                hit = point;
+                return true;
+            }
         }
         previous = current;
         previous_above = current_above;

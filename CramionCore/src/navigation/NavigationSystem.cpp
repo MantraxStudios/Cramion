@@ -216,8 +216,27 @@ void gatherTerrainPiece(const TerrainPiece& piece, const Aabb& area, float nav_c
                         piece.height;
         return transformPoint(piece.world, Vec3{static_cast<float>(i) * cell, h, static_cast<float>(j) * cell});
     };
+    // Agujeros: fuera la celda entera si toca algun vertice agujero (la
+    // colision quita los triangulos que los tocan; la navmesh, por si acaso,
+    // un poco mas: nunca camina sobre el vacio).
+    const std::vector<std::uint8_t>* holes =
+        piece.snapshot->hole_count > 0 && piece.snapshot->holes &&
+                piece.snapshot->holes->size() >= static_cast<std::size_t>(res) * static_cast<std::size_t>(res)
+            ? piece.snapshot->holes.get()
+            : nullptr;
+    const auto touchesHole = [&](int i, int j) {
+        for (int y = j; y <= std::min(j + stride, res - 1); ++y) {
+            for (int x = i; x <= std::min(i + stride, res - 1); ++x) {
+                if ((*holes)[static_cast<std::size_t>(y) * static_cast<std::size_t>(res) + static_cast<std::size_t>(x)] != 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     for (int j = z0; j < z1; j += stride) {
         for (int i = x0; i < x1; i += stride) {
+            if (holes != nullptr && touchesHole(i, j)) continue;
             const Vec3 p00 = point(i, j);
             const Vec3 p01 = point(i, j + stride);
             const Vec3 p10 = point(i + stride, j);
