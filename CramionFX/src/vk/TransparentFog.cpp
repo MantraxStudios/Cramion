@@ -278,10 +278,13 @@ void TransparentFog::recordFroxels(const VulkanDevice& device, const vk::raii::C
     {
         // Lo que lee el compute y escribieron otros antes: los mapas de
         // sombras (depth) y los armonicos del cielo (IblProbe, compute). Sus
-        // barreras solo los dejan visibles a los fragment shaders.
+        // barreras solo los dejan visibles a los fragment shaders (las de las
+        // sombras locales, con el cambio de layout): con el fragment shader
+        // en el origen esta barrera se encadena a ellas.
         vk::MemoryBarrier2 inputs{};
         inputs.srcStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests |
                               vk::PipelineStageFlagBits2::eLateFragmentTests |
+                              vk::PipelineStageFlagBits2::eFragmentShader |
                               vk::PipelineStageFlagBits2::eComputeShader;
         inputs.srcAccessMask =
             vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eShaderStorageWrite;
