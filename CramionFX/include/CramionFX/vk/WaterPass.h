@@ -34,6 +34,7 @@ namespace cramion::gfx {
 
 class VulkanDevice;
 class VoxelPass;
+class TransparentFog;
 
 inline constexpr std::uint32_t kMaxWaterBodies = 16;
 
@@ -217,6 +218,16 @@ private:
     float time_ = 0.0f;
     bool low_quality_ = false;
     bool lowest_quality_ = false;
+
+public:
+    // Cramion 3.0 (v3-transparentes): la niebla de lo transparente, el set de
+    // TransparentFog (el ultimo del layout; TransparentFog::createSetLayout).
+    // El renderizador la pone al crear la pasada: sin ella el set no se enlaza.
+    void setFog(const TransparentFog* fog) { fog_ = fog; }
+
+private:
+    const TransparentFog* fog_ = nullptr;
+    vk::raii::DescriptorSetLayout fog_layout_{nullptr};
 };
 
 }  // namespace cramion::gfx

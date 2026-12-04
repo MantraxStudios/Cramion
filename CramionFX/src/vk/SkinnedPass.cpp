@@ -4,6 +4,7 @@
 #include "CramionFX/asset/Model.h"
 #include "CramionFX/vk/GBuffer.h"
 #include "CramionFX/vk/GpuTypes.h"
+#include "CramionFX/vk/TransparentFog.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
 
@@ -589,8 +590,10 @@ void SkinnedPass::createGlassPipeline(const VulkanDevice& device, vk::Format col
     push_range.stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
     push_range.size = sizeof(GpuSkinnedPush);
 
-    const std::array<vk::DescriptorSetLayout, 3> set_layouts = {
-        *frame_set_layout_, *material_set_layout_, *glass_set_layout_};
+    // Set 3: la niebla de lo transparente (Cramion 3.0, transparent_fog.glsl).
+    fog_layout_ = TransparentFog::createSetLayout(device);
+    const std::array<vk::DescriptorSetLayout, 4> set_layouts = {
+        *frame_set_layout_, *material_set_layout_, *glass_set_layout_, *fog_layout_};
     vk::PipelineLayoutCreateInfo layout_info{};
     layout_info.setSetLayouts(set_layouts);
     layout_info.setPushConstantRanges(push_range);
@@ -973,6 +976,7 @@ void SkinnedPass::destroy() {
     glass_pipeline_ = nullptr;
     glass_layout_ = nullptr;
     glass_set_layout_ = nullptr;
+    fog_layout_ = nullptr;
     local_shadow_opaque_pipeline_ = nullptr;
     shadow_opaque_pipeline_ = nullptr;
     local_shadow_pipeline_ = nullptr;

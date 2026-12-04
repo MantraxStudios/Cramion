@@ -644,6 +644,11 @@
           "slug": "graphics",
           "title": "Graphics (opciones gráficas)",
           "desc": "Configuración gráfica y post-procesado desde C++: calidad, resolución, sombras, texturas, ventana."
+        },
+        {
+          "slug": "transparentes",
+          "title": "Transparentes: niebla, orden y OIT",
+          "desc": "Niebla y luz volumétrica en partículas, VFX, sprites, vidrio y agua; el humo detrás del vidrio en su sitio; OIT."
         }
       ]
     },

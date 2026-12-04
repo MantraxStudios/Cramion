@@ -639,6 +639,11 @@ target_compile_options(CramionMobileTextureTests PRIVATE -Wall -Wextra)
 add_executable(CramionRamCrashTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/RamCrashTests.cpp")
 target_link_libraries(CramionRamCrashTests PRIVATE Cramion::Core)
 target_compile_options(CramionRamCrashTests PRIVATE -Wall -Wextra)
+# Cramion 3.0 (v3-transparentes): orden entre familias de transparentes y
+# datos de la niebla de lo transparente (consola, sin GPU).
+add_executable(CramionTransparentTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/TransparentTests.cpp")
+target_link_libraries(CramionTransparentTests PRIVATE Cramion::FX)
+target_compile_options(CramionTransparentTests PRIVATE -Wall -Wextra)
 
 # Herramienta: banco de pruebas del render (ventana invisible): tiempos de GPU
 # por pasada y ruido temporal con la camara quieta (el "hormigueo" del

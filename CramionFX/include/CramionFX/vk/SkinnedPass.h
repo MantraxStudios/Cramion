@@ -304,6 +304,9 @@ private:
     vk::raii::Pipeline pick_pipeline_{nullptr};
     vk::raii::Pipeline game_outline_silhouette_pipeline_{nullptr};
     vk::raii::Pipeline game_outline_visible_pipeline_{nullptr};
+    // Cramion 3.0 (v3-transparentes): set 3 del layout del vidrio y de los
+    // .crshader transparentes, la niebla de lo transparente (TransparentFog).
+    vk::raii::DescriptorSetLayout fog_layout_{nullptr};
 };
 
 }  // namespace cramion::gfx

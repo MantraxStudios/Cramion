@@ -7,11 +7,16 @@
 #include "CramionCore/asset/SurfaceShader.h"
 
 #include <CramionFX/vk/ShaderCompiler.h>
+#include <CramionFX/vk/TransparentFog.h>
+#include <CramionFX/vk/VulkanShader.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace cramion;
 
@@ -25,6 +30,92 @@ void check(bool condition, const char* what, const std::string& detail = {}) {
     std::printf("  %s %s%s%s\n", condition ? "OK   " : "FALLO", what, condition || detail.empty() ? "" : "  -> ",
                 condition ? "" : detail.c_str());
     if (!condition) ++failures;
+}
+
+// Cramion 3.0 (v3-transparentes): los (set, binding) que declara un SPIR-V
+// (OpDecorate DescriptorSet / Binding de cada variable).
+std::vector<std::pair<std::uint32_t, std::uint32_t>> spirvBindings(const std::vector<std::uint32_t>& words) {
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
+    if (words.size() < 5 || words[0] != 0x07230203u) return out;
+    struct Decorations {
+        std::uint32_t set = UINT32_MAX;
+        std::uint32_t binding = UINT32_MAX;
+    };
+    std::vector<std::pair<std::uint32_t, Decorations>> ids;
+    const auto find = [&](std::uint32_t id) -> Decorations& {
+        for (auto& [key, value] : ids) {
+            if (key == id) return value;
+        }
+        ids.push_back({id, Decorations{}});
+        return ids.back().second;
+    };
+    for (std::size_t i = 5; i < words.size();) {
+        const std::uint32_t count = words[i] >> 16u;
+        const std::uint32_t opcode = words[i] & 0xFFFFu;
+        if (count == 0 || i + count > words.size()) break;
+        if (opcode == 71u && count >= 4) {  // OpDecorate <id> <decoracion> <valor>
+            if (words[i + 2] == 34u) find(words[i + 1]).set = words[i + 3];      // DescriptorSet
+            if (words[i + 2] == 33u) find(words[i + 1]).binding = words[i + 3];  // Binding
+        }
+        i += count;
+    }
+    for (const auto& [id, d] : ids) {
+        if (d.set != UINT32_MAX && d.binding != UINT32_MAX) out.emplace_back(d.set, d.binding);
+    }
+    return out;
+}
+
+std::vector<std::uint32_t> readSpirv(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file) return {};
+    const std::streamsize size = file.tellg();
+    std::vector<std::uint32_t> words(static_cast<std::size_t>(size) / 4u);
+    file.seekg(0);
+    file.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(words.size() * 4u));
+    return words;
+}
+
+bool hasBinding(const std::vector<std::pair<std::uint32_t, std::uint32_t>>& bindings, std::uint32_t set,
+                std::uint32_t binding) {
+    return std::find(bindings.begin(), bindings.end(), std::make_pair(set, binding)) != bindings.end();
+}
+
+// Las constantes de especializacion (SpecId) y las salidas (Location de las
+// variables Output) de un SPIR-V.
+std::vector<std::uint32_t> spirvSpecIds(const std::vector<std::uint32_t>& words) {
+    std::vector<std::uint32_t> out;
+    if (words.size() < 5 || words[0] != 0x07230203u) return out;
+    for (std::size_t i = 5; i < words.size();) {
+        const std::uint32_t count = words[i] >> 16u;
+        const std::uint32_t opcode = words[i] & 0xFFFFu;
+        if (count == 0 || i + count > words.size()) break;
+        if (opcode == 71u && count >= 4 && words[i + 2] == 1u) out.push_back(words[i + 3]);  // SpecId
+        i += count;
+    }
+    return out;
+}
+
+std::vector<std::uint32_t> spirvOutputLocations(const std::vector<std::uint32_t>& words) {
+    std::vector<std::uint32_t> out;
+    if (words.size() < 5 || words[0] != 0x07230203u) return out;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> locations;  // id, Location
+    std::vector<std::uint32_t> outputs;                              // ids de las variables Output
+    for (std::size_t i = 5; i < words.size();) {
+        const std::uint32_t count = words[i] >> 16u;
+        const std::uint32_t opcode = words[i] & 0xFFFFu;
+        if (count == 0 || i + count > words.size()) break;
+        if (opcode == 71u && count >= 4 && words[i + 2] == 30u) locations.emplace_back(words[i + 1], words[i + 3]);
+        if (opcode == 59u && count >= 4 && words[i + 3] == 3u) outputs.push_back(words[i + 2]);  // OpVariable Output
+        i += count;
+    }
+    for (const auto& [id, location] : locations) {
+        if (std::find(outputs.begin(), outputs.end(), id) != outputs.end()) out.push_back(location);
+    }
+    return out;
+}
+
+bool contains(const std::vector<std::uint32_t>& list, std::uint32_t value) {
+    return std::find(list.begin(), list.end(), value) != list.end();
 }
 
 const char* kHologram = R"(// Holograma
@@ -184,6 +275,92 @@ int main(int argc, char** argv) {
     check(assets::materialStructureHash(loaded) != before, "cambiar una textura si");
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+
+    // --- Cramion 3.0 (v3-transparentes): niebla de lo transparente ---
+    // Los shaders del motor ya compilados (las dos variantes: la normal y la
+    // del modo compatible, shaders/compat): cada transparente declara el set
+    // de TransparentFog en el sitio que le enlaza su pasada; el volumen de
+    // froxels (binding 2) solo fuera del modo compatible.
+    std::printf("Niebla de lo transparente (Cramion 3.0)\n");
+    {
+        const std::filesystem::path shader_dir = gfx::shaders::directory();
+        struct FogShader {
+            const char* file;
+            std::uint32_t set;
+        };
+        const FogShader fog_shaders[] = {{"particle.frag.spv", 0}, {"sprite.frag.spv", 2}, {"vfx.frag.spv", 1},
+                                         {"glass.frag.spv", 3},    {"water.frag.spv", 3}};
+        for (const FogShader& shader : fog_shaders) {
+            const auto full = spirvBindings(readSpirv(shader_dir / shader.file));
+            const auto lite = spirvBindings(readSpirv(shader_dir / "compat" / shader.file));
+            const std::uint32_t froxel = gfx::TransparentFog::kFroxelBinding;
+            check(hasBinding(full, shader.set, gfx::TransparentFog::kFogBinding) &&
+                      hasBinding(full, shader.set, gfx::TransparentFog::kSkyBinding) &&
+                      hasBinding(full, shader.set, froxel),
+                  (std::string(shader.file) + ": la niebla en su set, con los froxels").c_str(),
+                  std::to_string(full.size()) + " bindings");
+            check(hasBinding(lite, shader.set, gfx::TransparentFog::kFogBinding) &&
+                      hasBinding(lite, shader.set, gfx::TransparentFog::kSkyBinding) &&
+                      !hasBinding(lite, shader.set, froxel),
+                  (std::string(shader.file) + " (modo compatible): solo la niebla analitica").c_str(),
+                  std::to_string(lite.size()) + " bindings");
+        }
+        const auto froxels = spirvBindings(readSpirv(shader_dir / "volumetric_froxels.comp.spv"));
+        check(hasBinding(froxels, 0, gfx::TransparentFog::kFroxelImageBinding) && hasBinding(froxels, 0, 1) &&
+                  hasBinding(froxels, 0, 9),
+              "volumetric_froxels.comp: las luces de volumetric.frag y el volumen (binding 10)");
+        check(!readSpirv(shader_dir / "compat" / "volumetric_froxels.comp.spv").empty(),
+              "volumetric_froxels.comp tambien compila en el modo compatible");
+        const auto volumetric = spirvBindings(readSpirv(shader_dir / "volumetric.frag.spv"));
+        check(hasBinding(volumetric, 0, 4) && hasBinding(volumetric, 0, 9) && !hasBinding(volumetric, 0, 10),
+              "volumetric.frag sigue con sus 10 bindings (volumetric_common.glsl)");
+
+        // Un .crshader de domain transparent (surface_forward.frag): la
+        // niebla comun entra por transparent_fog.glsl (set 3 del vidrio).
+        if (gfx::shaders::compilerAvailable()) {
+            assets::SurfaceShaderSource glass_like;
+            std::vector<std::uint32_t> vertex, fragment;
+            const bool ok = assets::parseSurfaceShader(
+                                "domain transparent\nproperty color tinte = 0.2, 0.6, 1.0\n\nvoid surface(inout Surface s) {\n"
+                                "    s.albedo = tinte;\n    s.alpha = 0.4;\n}\n",
+                                "Cristal.crshader", glass_like, &error) &&
+                            assets::compileSurfaceShader(glass_like, templates, vertex, fragment, &error);
+            const auto bindings = spirvBindings(fragment);
+            check(ok && hasBinding(bindings, 3, gfx::TransparentFog::kFogBinding) &&
+                      hasBinding(bindings, 3, gfx::TransparentFog::kSkyBinding),
+                  "un .crshader transparente compila con la niebla comun (set 3)", error);
+        }
+    }
+
+    // --- Cramion 3.0 (v3-transparentes): OIT de las particulas y los VFX ---
+    // render.Oit: particle.frag (constante 1) y vfx.frag (constante 20) con
+    // una segunda salida (el peso, OitPass.h) solo fuera del modo compatible:
+    // alli los pipelines siguen con una sola salida y sin la constante.
+    std::printf("OIT de particulas y VFX (Cramion 3.0)\n");
+    {
+        const std::filesystem::path shader_dir = gfx::shaders::directory();
+        struct OitShader {
+            const char* file;
+            std::uint32_t spec_id;
+        };
+        const OitShader oit_shaders[] = {{"particle.frag.spv", 1}, {"vfx.frag.spv", 20}};
+        for (const OitShader& shader : oit_shaders) {
+            const std::vector<std::uint32_t> full = readSpirv(shader_dir / shader.file);
+            const std::vector<std::uint32_t> lite = readSpirv(shader_dir / "compat" / shader.file);
+            check(contains(spirvSpecIds(full), shader.spec_id) && contains(spirvOutputLocations(full), 1u),
+                  (std::string(shader.file) + ": la constante del OIT y la salida del peso").c_str());
+            check(!lite.empty() && !contains(spirvSpecIds(lite), shader.spec_id) &&
+                      !contains(spirvOutputLocations(lite), 1u) && contains(spirvOutputLocations(lite), 0u),
+                  (std::string(shader.file) + " (modo compatible): sin OIT, una sola salida").c_str());
+        }
+        const std::vector<std::uint32_t> composite = readSpirv(shader_dir / "oit_composite.frag.spv");
+        const auto composite_bindings = spirvBindings(composite);
+        check(hasBinding(composite_bindings, 0, 0) && hasBinding(composite_bindings, 0, 1) &&
+                  spirvOutputLocations(composite) == std::vector<std::uint32_t>{0u},
+              "oit_composite.frag: acumulado y peso (set 0), una salida");
+        check(!readSpirv(shader_dir / "compat" / "oit_composite.frag.spv").empty(),
+              "oit_composite.frag tambien compila en el modo compatible");
+    }
 
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;

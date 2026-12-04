@@ -420,6 +420,8 @@ private:
 };
 
 // Lo que el renderizador necesita de la vista para simular y dibujar.
+class TransparentFog;
+
 struct VfxView {
     core::Mat4 view = core::Mat4::identity();
     core::Mat4 projection = core::Mat4::identity();
@@ -542,6 +544,12 @@ public:
     void recordSimulate(const vk::raii::CommandBuffer& cmd, std::uint32_t frame);
     // Dibujo (renderizado abierto sobre la imagen HDR, depth en solo lectura).
     void recordDraw(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport) const;
+    // Cramion 3.0 (orden comun de lo transparente, TransparentOrder.h): los
+    // efectos [first, first + count) de este hueco (en su orden de dibujo) y
+    // la distancia de cada uno a la camara. Tras prepare.
+    void recordDrawRange(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
+                         std::uint32_t first, std::uint32_t count) const;
+    void drawDistances(std::uint32_t frame, std::vector<float>& out) const;
     // Distorsion: los efectos con mezcla Distortion de este hueco de frame
     // (tras prepare). recordDistortion, con el renderizado abierto sobre el
     // buffer de distorsion (RG16F, mezcla aditiva) y el depth en solo
@@ -648,8 +656,10 @@ private:
     // Libera una aparcada (su rango y su indice).
     void releaseParked(const ParkedSlot& parked);
 
+    // oit (Cramion 3.0): a los dos destinos del OIT (OitPass.h), con la
+    // constante 20 de vfx.frag; color_format no se usa.
     vk::raii::Pipeline createDrawPipeline(vk::Format color_format, vk::Format depth_format, VfxBlend blend,
-                                          bool mesh) const;
+                                          bool mesh, bool oit = false) const;
     // Crea (la primera vez) las de Opaque o Distortion. false si no se pudo.
     bool ensurePipelines(VfxBlend blend);
     void createPool(std::uint32_t size);
@@ -787,6 +797,32 @@ private:
     VulkanBuffer curl_volume_;
     bool curl_ready_ = false;
     bool baked_curl_ = true;
+
+public:
+    // Cramion 3.0 (v3-transparentes): la niebla de lo transparente, el set de
+    // TransparentFog (el ultimo del layout; TransparentFog::createSetLayout).
+    // El renderizador la pone al crear la pasada: sin ella el set no se enlaza.
+    void setFog(const TransparentFog* fog) { fog_ = fog; }
+
+    // Cramion 3.0 (render.Oit, OitPass.h): con el OIT los efectos de mezcla
+    // alfa y premultiplicada van a sus destinos (sin orden, recordDrawSubset
+    // Oit con el renderizado del OIT abierto); los opacos se dibujan antes y
+    // los aditivos despues, sobre la imagen HDR. Los pipelines del OIT, al
+    // primer uso (nunca en el modo compatible).
+    enum class OitSubset : std::uint8_t { Opaque = 0, Oit = 1, Additive = 2 };
+    bool ensureOitPipelines();
+    bool oitReady() const { return *oit_pipelines_[0] && *oit_pipelines_[1]; }
+    bool hasSubset(std::uint32_t frame, OitSubset subset) const;
+    void recordDrawSubset(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
+                          OitSubset subset) const;
+
+private:
+    const TransparentFog* fog_ = nullptr;
+    vk::raii::DescriptorSetLayout fog_layout_{nullptr};
+    std::array<vk::raii::Pipeline, 2> oit_pipelines_{nullptr, nullptr};  // quads y cintas / mallas
+    // recordDrawRange y recordDrawSubset: subset < 0 = todos.
+    void recordItems(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
+                     std::uint32_t first, std::uint32_t count, int subset) const;
 };
 
 // --- Ruido rizado horneado ----------------------------------------------------

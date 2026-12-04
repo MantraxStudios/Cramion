@@ -1,0 +1,147 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Niebla de lo transparente en froxels (Cramion 3.0, render.FogOnTransparents
+// = 2; TransparentFog.h): la MISMA luz volumetrica que volumetric.frag (polvo,
+// volumenes de niebla, sol con sus cascadas, cielo y luces locales), pero en
+// un volumen fijo de columnas de pantalla x rebanadas exponenciales en vez de
+// un rayo por pixel hasta lo opaco. Las particulas, los VFX, los sprites, el
+// vidrio y el agua leen en el la luz dispersada y la transmitancia desde la
+// camara hasta su propio fragmento (transparent_fog_common.glsl), y asi dejan
+// de "brillar" a traves de la niebla iluminada.
+//
+// Cada hilo es una columna: recorre sus rebanadas de cerca a lejos, integra
+// cada tramo como volumetric.frag (integral exacta con fuente constante) y
+// guarda en cada texel lo acumulado hasta el borde lejano de su rebanada.
+// Rebanada k: de cerca * (lejos/cerca)^(k/N) a cerca * (lejos/cerca)^((k+1)/N)
+// (la primera desde la camara). Mas alla de la distancia maxima del rayo
+// (push.params.w, la de volumetric.frag) ya no se suma nada, como en lo opaco.
+// Sin jitter (no hay filtro temporal): un punto fijo por subtramo.
+
+#define VOLUMETRIC_FROXELS 1
+#include "volumetric_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 10, rgba16f) uniform writeonly image3D froxel_volume;
+
+// Subtramos por rebanada: uno cada kSubStep metros (las rebanadas lejanas son
+// largas), como mucho kMaxSubSteps.
+const float kSubStep = 2.0;
+const int kMaxSubSteps = 4;
+
+void main() {
+    ivec3 size = imageSize(froxel_volume);
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    if (cell.x >= size.x || cell.y >= size.y) {
+        return;
+    }
+    int slices = size.z;
+    float near = push.froxels.x;
+    float log_range = push.froxels.y;
+    float density = push.params.x;
+    bool has_fog_volumes = fog_volumes.count.x > 0;
+    float max_distance = push.params.w;
+
+    // Rayo por el centro de la columna (como volumetric.frag: perspectiva
+    // desde la camara; ortografica, paralelos desde el plano cercano).
+    vec2 uv = (vec2(cell) + 0.5) / vec2(size.xy);
+    vec3 view_far = viewFromDepth(uv, 0.5);
+    vec3 view_origin = camera.projection[2][3] == 0.0 ? viewFromDepth(uv, 0.0) : vec3(0.0);
+    vec3 ray_origin = camera.position.xyz + transpose(mat3(camera.view)) * view_origin;
+    vec3 direction = transpose(mat3(camera.view)) * normalize(view_far - view_origin);
+
+    // --- Sol: la fase es la misma en toda la columna ---
+    vec3 sun_radiance = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w;
+    bool has_sun = dot(sun_radiance, sun_radiance) > 0.0;
+    vec3 to_sun = normalize(-lights.sun_direction_intensity.xyz);
+    vec3 sun_source = sun_radiance * phaseFunction(dot(direction, to_sun));
+
+    // --- Que tramo de la columna cruza cada luz local ---
+    bool local_lights = push.quality.y < 0.5;
+    int point_count = local_lights ? min(lights.counts.x, kMaxPointLights) : 0;
+    int spot_count = local_lights ? min(lights.counts.y, kMaxSpotLights) : 0;
+    vec2 point_segments[kMaxPointLights];
+    vec2 spot_segments[kMaxSpotLights];
+    bool any_local = false;
+    for (int i = 0; i < point_count; ++i) {
+        point_segments[i] = sphereSegment(ray_origin, direction, lights.points[i].position_range.xyz,
+                                          lights.points[i].position_range.w, max_distance);
+        any_local = any_local || point_segments[i].x < point_segments[i].y;
+    }
+    for (int i = 0; i < spot_count; ++i) {
+        spot_segments[i] = sphereSegment(ray_origin, direction, lights.spots[i].position_range.xyz,
+                                         lights.spots[i].position_range.w, max_distance);
+        any_local = any_local || spot_segments[i].x < spot_segments[i].y;
+    }
+    vec3 sky_source = max(irradiance_sh.coefficients[0].rgb * 0.282095, vec3(0.0)) * kSkyScatter;
+    bool has_sky = dot(sky_source, sky_source) > 0.0;
+    bool empty = (density <= 0.0 && !has_fog_volumes) || (!has_sun && !any_local && !has_sky);
+
+    if (has_sun && !empty) sunRayStart(ray_origin, direction);
+
+    vec3 scattered = vec3(0.0);
+    float transmittance = 1.0;
+    for (int k = 0; k < slices; ++k) {
+        float t_near = k == 0 ? 0.0 : near * exp(log_range * float(k) / float(slices));
+        float t_far = near * exp(log_range * float(k + 1) / float(slices));
+        float a = min(t_near, max_distance);
+        float b = min(t_far, max_distance);
+        if (!empty && b > a) {
+            int sub_steps = clamp(int(ceil((b - a) / kSubStep)), 1, kMaxSubSteps);
+            float dt = (b - a) / float(sub_steps);
+            for (int s = 0; s < sub_steps; ++s) {
+                float t0 = a + float(s) * dt;
+                float t1 = t0 + dt;
+                float t = t0 + 0.5 * dt;
+                vec3 p = ray_origin + direction * t;
+
+                // Lo mismo que cada tramo de volumetric.frag.
+                float sigma_dust = density > 0.0 ? density * dust(p, push.params.z) : 0.0;
+                vec3 fog_albedo_sigma = vec3(0.0);
+                float sigma_fog = has_fog_volumes ? fogVolumeDensity(p, push.params.z, fog_albedo_sigma) : 0.0;
+                float sigma = sigma_dust + sigma_fog;
+                if (sigma <= 1e-7) {
+                    continue;
+                }
+                float step_transmittance = exp(-sigma * dt);
+
+                float sun_visible = has_sun ? sunVisibility(t) : 1.0;
+                vec3 incoming = has_sun ? sun_source * sun_visible : vec3(0.0);
+                incoming += sky_source * mix(0.35, 1.0, sun_visible);
+
+                vec3 local_integral = vec3(0.0);
+                if (any_local) {
+                    for (int l = 0; l < point_count; ++l) {
+                        float la = max(t0, point_segments[l].x);
+                        float lb = min(t1, point_segments[l].y);
+                        if (lb <= la) continue;
+                        int n = clamp(int(ceil((lb - la) / kLocalSampleSpacing)), 1, kLocalSamples);
+                        float h = (lb - la) / float(n);
+                        for (int q = 0; q < n; ++q) {
+                            local_integral += pointIncoming(l, ray_origin + direction * (la + (float(q) + 0.5) * h),
+                                                            direction) * h;
+                        }
+                    }
+                    for (int l = 0; l < spot_count; ++l) {
+                        float la = max(t0, spot_segments[l].x);
+                        float lb = min(t1, spot_segments[l].y);
+                        if (lb <= la) continue;
+                        int n = clamp(int(ceil((lb - la) / kLocalSampleSpacing)), 1, kLocalSamples);
+                        float h = (lb - la) / float(n);
+                        for (int q = 0; q < n; ++q) {
+                            local_integral += spotIncoming(l, ray_origin + direction * (la + (float(q) + 0.5) * h),
+                                                           direction) * h;
+                        }
+                    }
+                }
+
+                vec3 scatter = vec3(sigma_dust) + fog_albedo_sigma;
+                float in_step = (1.0 - step_transmittance) / max(sigma, 1e-6);
+                scattered += transmittance * (incoming * scatter * in_step + scatter * local_integral * (in_step / dt));
+                transmittance *= step_transmittance;
+            }
+        }
+        imageStore(froxel_volume, ivec3(cell, k), vec4(min(scattered, vec3(65504.0)), transmittance));
+    }
+}

@@ -1,0 +1,374 @@
+// VulkanRenderer: lo transparente de Cramion 3.0 (v3-transparentes). La niebla
+// comun de lo transparente (TransparentFog.h, CVar render.FogOnTransparents),
+// el orden comun entre familias (TransparentOrder.h, render.TransparentSort) y
+// el OIT de las particulas y los VFX (OitPass.h, render.Oit). Aparte para no
+// engordar VulkanRenderer.cpp.
+
+#include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/VulkanRenderer.h"
+
+#include "CramionFX/vk/TransparentOrder.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace cramion::gfx {
+
+namespace {
+// Orden comun: copias de la escena para el vidrio por vista (la de siempre
+// incluida). Cada vidrio que va detras de algo ya dibujado necesita una copia
+// nueva (si no, el vidrio con transmision tapa lo de detras con la copia
+// vieja); pasado el tope reutiliza la ultima.
+constexpr int kMaxGlassCopies = 4;
+
+// La imagen HDR sigue como destino de color: solo hay que ordenar las
+// escrituras (la mezcla lee lo de antes).
+vk::ImageMemoryBarrier2 hdrColorBarrier(vk::Image image) {
+    vk::ImageMemoryBarrier2 barrier{};
+    barrier.srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+    barrier.srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite;
+    barrier.dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+    barrier.dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite;
+    barrier.oldLayout = vk::ImageLayout::eColorAttachmentOptimal;
+    barrier.newLayout = vk::ImageLayout::eColorAttachmentOptimal;
+    barrier.image = image;
+    barrier.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+    return barrier;
+}
+
+// Antes de lo transparente: el color como arriba y el depth de la escena en
+// solo lectura (la prueba de profundidad y las particulas suaves, que lo leen).
+void transparentBarriers(const vk::raii::CommandBuffer& cmd, vk::Image color, vk::Image depth) {
+    vk::ImageMemoryBarrier2 depth_barrier{};
+    depth_barrier.srcStageMask =
+        vk::PipelineStageFlagBits2::eLateFragmentTests | vk::PipelineStageFlagBits2::eFragmentShader;
+    depth_barrier.srcAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+    depth_barrier.dstStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                                 vk::PipelineStageFlagBits2::eLateFragmentTests |
+                                 vk::PipelineStageFlagBits2::eFragmentShader;
+    depth_barrier.dstAccessMask =
+        vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eShaderSampledRead;
+    depth_barrier.oldLayout = compat::depthReadOnlyLayout();
+    depth_barrier.newLayout = compat::depthReadOnlyLayout();
+    depth_barrier.image = depth;
+    depth_barrier.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1};
+    const std::array<vk::ImageMemoryBarrier2, 2> barriers = {hdrColorBarrier(color), depth_barrier};
+    vk::DependencyInfo dependency{};
+    dependency.setImageMemoryBarriers(barriers);
+    compat::pipelineBarrier(cmd, dependency);
+}
+
+void colorOnlyBarrier(const vk::raii::CommandBuffer& cmd, vk::Image color) {
+    const vk::ImageMemoryBarrier2 barrier = hdrColorBarrier(color);
+    vk::DependencyInfo dependency{};
+    dependency.setImageMemoryBarriers(barrier);
+    compat::pipelineBarrier(cmd, dependency);
+}
+
+// El renderizado sobre la imagen HDR (cargada) con el depth en solo lectura.
+// Sin copia ni movimiento: rendering apunta a sus propios adjuntos.
+struct HdrRendering {
+    vk::RenderingAttachmentInfo color{};
+    vk::RenderingAttachmentInfo depth{};
+    vk::RenderingInfo rendering{};
+
+    HdrRendering(vk::ImageView color_view, vk::ImageView depth_view, vk::Extent2D extent) {
+        color.imageView = color_view;
+        color.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
+        color.loadOp = vk::AttachmentLoadOp::eLoad;
+        color.storeOp = vk::AttachmentStoreOp::eStore;
+        depth.imageView = depth_view;
+        depth.imageLayout = compat::depthReadOnlyLayout();
+        depth.loadOp = vk::AttachmentLoadOp::eLoad;
+        depth.storeOp = vk::AttachmentStoreOp::eNone;
+        rendering.renderArea = vk::Rect2D{vk::Offset2D{0, 0}, extent};
+        rendering.layerCount = 1;
+        rendering.setColorAttachments(color);
+        rendering.pDepthAttachment = &depth;
+    }
+    HdrRendering(const HdrRendering&) = delete;
+    HdrRendering& operator=(const HdrRendering&) = delete;
+};
+}  // namespace
+
+void VulkanRenderer::createTransparentFog() {
+    transparent_fog_.create(device_, kMaxFramesInFlight);
+    transparent_fog_.bindSky(device_, *ibl_probe_.irradianceBuffer().handle());
+    froxels_failed_ = false;
+    // Las pasadas enlazan el set ellas mismas (el ultimo de su layout); el
+    // vidrio y los .crshader transparentes, recordGlassPass.
+    particle_pass_.setFog(&transparent_fog_);
+    sprite_pass_.setFog(&transparent_fog_);
+    vfx_pass_.setFog(&transparent_fog_);
+    water_pass_.setFog(&transparent_fog_);
+}
+
+void VulkanRenderer::destroyTransparents() {
+    oit_pass_.destroy();
+    oit_failed_ = false;
+    oit_wanted_extent_ = vk::Extent2D{0, 0};
+    particle_pass_.setFog(nullptr);
+    sprite_pass_.setFog(nullptr);
+    vfx_pass_.setFog(nullptr);
+    water_pass_.setFog(nullptr);
+    transparent_fog_.destroy();
+}
+
+void VulkanRenderer::applyTransparents() {
+    // El volumen de froxels (7 MB) solo existe si alguien lo pidio: se crea la
+    // primera vez con la GPU parada (rehace el binding 2 de todos los sets).
+    if (transparent_fog_mode_ >= static_cast<int>(TransparentFogMode::Froxels) && !device_.compatMode() &&
+        !froxels_failed_ && !transparent_fog_.froxelsReady() && transparent_fog_.ready()) {
+        device_.waitIdle();
+        if (!transparent_fog_.ensureFroxels(device_)) {
+            froxels_failed_ = true;
+            std::cerr << "[Vulkan] Sin froxels para la niebla de lo transparente (volumetric_froxels.comp): solo "
+                         "la niebla analitica\n";
+        }
+    }
+
+    // OIT (render.Oit): la pasada, sus pipelines y sus destinos (crecen con la
+    // vista mas grande que los pidio en oitUsable). Al apagarlo se sueltan
+    // los destinos (unos 10 bytes por pixel).
+    if (!oit_requested_ || device_.compatMode()) {
+        if (oit_pass_.hasTargets()) {
+            device_.waitIdle();
+            oit_pass_.destroy();
+            oit_wanted_extent_ = vk::Extent2D{0, 0};
+        }
+        return;
+    }
+    if (oit_failed_ || scene_color_.format() == vk::Format::eUndefined) return;
+    const bool need_targets =
+        oit_wanted_extent_.width > 0 && oit_wanted_extent_.height > 0 && oit_pass_.needsTargets(oit_wanted_extent_);
+    if (oit_pass_.ready() && !need_targets) return;
+    try {
+        if (!oit_pass_.ready()) {
+            oit_pass_.create(device_, scene_color_.format());
+            particle_pass_.createOitPipeline(device_);
+            // Sin la pasada de VFX (o si falla su pipeline) los VFX van sin OIT.
+            vfx_pass_.ensureOitPipelines();
+            if (!particle_pass_.oitReady()) throw std::runtime_error("sin el pipeline de las particulas");
+        }
+        if (need_targets) {
+            device_.waitIdle();  // los destinos anteriores pueden estar en uso
+            oit_pass_.createTargets(device_, oit_wanted_extent_);
+        }
+    } catch (const std::exception& e) {
+        oit_failed_ = true;
+        oit_pass_.destroy();
+        std::cerr << "[Vulkan] Sin OIT (render.Oit): " << e.what() << "\n";
+    }
+}
+
+void VulkanRenderer::updateTransparentFog(std::uint32_t frame_index, const GpuCamera& camera,
+                                          const GpuLights& lights) {
+    if (!transparent_fog_.ready()) return;
+    // El modo compatible no tiene luz volumetrica: solo la niebla analitica.
+    int mode = transparent_fog_mode_;
+    if (device_.compatMode()) mode = std::min(mode, static_cast<int>(TransparentFogMode::Analytic));
+
+    GpuTransparentFog fog{};
+    fog.inverse_view_projection = camera.inverse_view_projection;
+    fog.camera = core::Vec4{camera.position.x, camera.position.y, camera.position.z, static_cast<float>(mode)};
+    // Las vistas del editor sin luz no llevan niebla (como lo opaco).
+    const SceneDrawMode draw_mode = drawModeNow();
+    const bool flat = draw_mode == SceneDrawMode::Unlit || draw_mode == SceneDrawMode::Wireframe ||
+                      lightmapDebugView() > 0;
+    // Densidad y caida como heightFog (lighting.frag): 0.08 si no hay caida.
+    fog.fog = core::Vec4{lights.clouds.y, lights.clouds.z > 0.0f ? lights.clouds.z : 0.08f, 0.0f, flat ? 1.0f : 0.0f};
+    // Color de la niebla: el halo hacia el sol y el minimo nocturno de
+    // lighting.frag, ya en lineal (toLinear = pow 2.2).
+    const auto linear = [](float c) { return std::pow(std::max(c, 0.0f), 2.2f); };
+    const float sun_height = lights.sky_sun.y;
+    const float edge = std::clamp((sun_height + 0.05f) / 0.15f, 0.0f, 1.0f);
+    const float halo = lights.sun_direction_intensity.w * 0.35f * edge * edge * (3.0f - 2.0f * edge);
+    fog.sun = core::Vec4{lights.sky_sun.x, lights.sky_sun.y, lights.sky_sun.z, 0.0f};
+    fog.sun_halo = core::Vec4{linear(lights.sun_color_ambient.x) * halo, linear(lights.sun_color_ambient.y) * halo,
+                              linear(lights.sun_color_ambient.z) * halo, 0.0f};
+    const float night = lights.sun_color_ambient.w * 0.05f;
+    fog.night = core::Vec4{linear(lights.ambient_color.x) * night, linear(lights.ambient_color.y) * night,
+                           linear(lights.ambient_color.z) * night, 0.0f};
+    const float width = static_cast<float>(std::max(render_extent_.width, 1u));
+    const float height = static_cast<float>(std::max(render_extent_.height, 1u));
+    fog.screen = core::Vec4{1.0f / width, 1.0f / height, width, height};
+    const float near = TransparentFog::kFroxelNear;
+    const float far = TransparentFog::kFroxelFar;
+    fog.froxels = core::Vec4{near, far, 1.0f / std::log(far / near), static_cast<float>(TransparentFog::kFroxelSlices)};
+    // Froxels: con la luz volumetrica de esta vista y en perspectiva (en la
+    // ortografica los rayos son paralelos: se queda en la analitica).
+    const bool perspective = camera.projection.m[2][3] != 0.0f;
+    froxels_this_view_ = mode >= static_cast<int>(TransparentFogMode::Froxels) && transparent_fog_.froxelsReady() &&
+                         volumetricActive() && perspective;
+    fog.volumetric = core::Vec4{froxels_this_view_ ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f};
+    transparent_fog_.write(frame_index, fog);
+}
+
+void VulkanRenderer::recordTransparentFroxels(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                                              const GpuVolumetricPush& push) {
+    if (!froxels_this_view_ || frame_index >= volumetric_sets_.size()) return;
+    GpuFroxelPush froxel_push{};
+    froxel_push.params = push.params;
+    froxel_push.quality = push.quality;
+    froxel_push.froxels = core::Vec4{TransparentFog::kFroxelNear,
+                                     std::log(TransparentFog::kFroxelFar / TransparentFog::kFroxelNear),
+                                     static_cast<float>(TransparentFog::kFroxelSlices), 0.0f};
+    transparent_fog_.recordFroxels(device_, cmd, frame_index, *volumetric_sets_[frame_index], froxel_push);
+}
+
+void VulkanRenderer::bindTransparentFog(const vk::raii::CommandBuffer& cmd, vk::PipelineLayout layout,
+                                        std::uint32_t set, std::uint32_t frame_index) const {
+    if (!transparent_fog_.ready()) return;
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, set, transparent_fog_.set(frame_index), nullptr);
+}
+
+// --- Orden comun entre familias (render.TransparentSort) ---
+
+float VulkanRenderer::glassDrawDistance(const GlassDraw& glass) const {
+    const ActorDraw& draw = *glass.actor;
+    // El arma en primera persona (RM-capas), delante de todo.
+    if (draw.viewmodel) return 0.0f;
+    core::Vec3 center = draw.bounds_center;
+    if (draw.per_submesh) {
+        const core::Aabb& box = lod0Box(draw, glass.submesh);
+        center = (box.min + box.max) * 0.5f;
+    }
+    return core::length(center - camera_position_);
+}
+
+void VulkanRenderer::recordSortedTransparents(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                                              bool glass_on, bool sprites_on, bool particles_on, bool vfx_on) {
+    const vk::Extent2D extent = scene_color_.extent();
+    if (extent.width == 0 || extent.height == 0) return;
+    const core::Vec3 eye = camera_position_;
+
+    // --- Cada familia se prepara antes (fuera de cualquier renderizado: la
+    // oclusion del vidrio y la simulacion de los VFX son compute y la copia
+    // de la escena una transferencia) ---
+    std::vector<float> glass_keys;
+    std::vector<float> sprite_keys;
+    std::vector<float> vfx_keys;
+    const bool glass_ready = glass_on && prepareGlassDraws(cmd, frame_index);
+    if (glass_ready) {
+        glass_keys.reserve(glass_draws_.size());
+        for (const GlassDraw& glass : glass_draws_) glass_keys.push_back(glassDrawDistance(glass));
+    }
+    // Con el jitter del TAA, como lo opaco (como recordSpritePass y recordParticlePass).
+    if (sprites_on && sprite_pass_.prepare(device_, frame_index, sprites_, current_jittered_view_projection_)) {
+        sprite_pass_.batchDistances(frame_index, eye, sprite_keys);
+    }
+    if (vfx_on && prepareVfxDraws(cmd, frame_index)) vfx_pass_.drawDistances(frame_index, vfx_keys);
+
+    const std::vector<TransparentPiece> pieces = mergeTransparentPieces(glass_keys, sprite_keys, vfx_keys);
+    const TransparentGaps gaps(pieces);
+    std::vector<std::uint32_t> per_gap;
+    if (particles_on && particle_pass_.prepare(device_, frame_index, particles_, camera_view_,
+                                               current_jittered_view_projection_, &gaps, eye)) {
+        particle_pass_.gapCounts(frame_index, per_gap);
+    }
+    const std::vector<TransparentRun> runs = planTransparentRuns(pieces, per_gap);
+    if (runs.empty()) return;
+
+    transparentBarriers(cmd, *scene_color_.handle(), *gbuffer_.depth().handle());
+    const HdrRendering hdr(*scene_color_.view(), *gbuffer_.depth().view(), extent);
+
+    // Todo en un mismo renderizado (los mismos destinos), salvo las copias
+    // de la escena del vidrio (una transferencia: fuera).
+    compat::beginRendering(cmd, hdr.rendering);
+    int copies = glass_ready ? 1 : 0;  // prepareGlassDraws ya copio
+    bool drawn_since_copy = false;
+    for (const TransparentRun& run : runs) {
+        switch (run.family) {
+        case TransparentFamily::Glass:
+            if (drawn_since_copy && copies < kMaxGlassCopies) {
+                compat::endRendering(cmd);
+                copySceneForTransparency(cmd);
+                ++copies;
+                compat::beginRendering(cmd, hdr.rendering);
+            }
+            drawGlassRange(cmd, frame_index, run.first, run.count);
+            break;
+        case TransparentFamily::Sprites:
+            sprite_pass_.recordBatches(cmd, frame_index, extent, run.first, run.count);
+            break;
+        case TransparentFamily::Particles:
+            particle_pass_.recordGap(cmd, frame_index, extent, run.first);
+            break;
+        case TransparentFamily::Vfx:
+            vfx_pass_.recordDrawRange(cmd, frame_index, extent, run.first, run.count);
+            break;
+        }
+        drawn_since_copy = true;
+    }
+    compat::endRendering(cmd);
+}
+
+// --- OIT de las particulas y los VFX (render.Oit) ---
+
+bool VulkanRenderer::oitUsable(vk::Extent2D extent) {
+    if (!oit_requested_ || device_.compatMode() || oit_failed_ || extent.width == 0 || extent.height == 0) {
+        return false;
+    }
+    if (oit_pass_.ready() && particle_pass_.oitReady() && !oit_pass_.needsTargets(extent)) return true;
+    // Se crea (o crece) al empezar el frame siguiente (applyTransparents): este
+    // va sin OIT.
+    oit_wanted_extent_ = vk::Extent2D{std::max(oit_wanted_extent_.width, extent.width),
+                                      std::max(oit_wanted_extent_.height, extent.height)};
+    return false;
+}
+
+void VulkanRenderer::recordOitTransparents(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                                           bool particles_on, bool vfx_on) {
+    const vk::Extent2D extent = scene_color_.extent();
+    if (extent.width == 0 || extent.height == 0) return;
+    // Prepare fuera de cualquier renderizado (la simulacion de los VFX es
+    // compute). Con el jitter del TAA, como lo opaco (como recordParticlePass).
+    const bool particles = particles_on && particle_pass_.prepare(device_, frame_index, particles_, camera_view_,
+                                                                  current_jittered_view_projection_);
+    const bool vfx = vfx_on && prepareVfxDraws(cmd, frame_index);
+    if (!particles && !vfx) return;
+    const bool vfx_oit = vfx && vfx_pass_.oitReady();
+
+    transparentBarriers(cmd, *scene_color_.handle(), *gbuffer_.depth().handle());
+    const HdrRendering hdr(*scene_color_.view(), *gbuffer_.depth().view(), extent);
+
+    // 1) Los VFX opacos, antes (no escriben depth: lo de mezcla alfa que va
+    // delante se compone encima; uno opaco delante del humo queda detras).
+    if (vfx_oit && vfx_pass_.hasSubset(frame_index, VfxPass::OitSubset::Opaque)) {
+        compat::beginRendering(cmd, hdr.rendering);
+        vfx_pass_.recordDrawSubset(cmd, frame_index, extent, VfxPass::OitSubset::Opaque);
+        compat::endRendering(cmd);
+    }
+
+    // 2) Lo de mezcla alfa y premultiplicada, sin orden, a los destinos del
+    // OIT (con el depth de la escena: lo tapado no suma) y 3) su composicion.
+    const bool oit_particles = particles && particle_pass_.hasAlpha(frame_index);
+    const bool oit_vfx = vfx_oit && vfx_pass_.hasSubset(frame_index, VfxPass::OitSubset::Oit);
+    if (oit_particles || oit_vfx) {
+        oit_pass_.begin(cmd, extent, *gbuffer_.depth().view(), compat::depthReadOnlyLayout());
+        if (oit_particles) particle_pass_.recordOit(cmd, frame_index, extent);
+        if (oit_vfx) vfx_pass_.recordDrawSubset(cmd, frame_index, extent, VfxPass::OitSubset::Oit);
+        oit_pass_.end(cmd);
+        oit_pass_.composite(cmd, *scene_color_.handle(), *scene_color_.view(), extent);
+    }
+
+    // 4) Lo aditivo (no tapa: el orden da igual), encima como antes. Sin los
+    // pipelines del OIT de los VFX, todos los VFX aqui, en su orden.
+    const bool additive_vfx = vfx_oit ? vfx_pass_.hasSubset(frame_index, VfxPass::OitSubset::Additive) : vfx;
+    colorOnlyBarrier(cmd, *scene_color_.handle());
+    compat::beginRendering(cmd, hdr.rendering);
+    if (particles) particle_pass_.recordAdditive(cmd, frame_index, extent);
+    if (additive_vfx) {
+        if (vfx_oit) {
+            vfx_pass_.recordDrawSubset(cmd, frame_index, extent, VfxPass::OitSubset::Additive);
+        } else {
+            vfx_pass_.recordDraw(cmd, frame_index, extent);
+        }
+    }
+    compat::endRendering(cmd);
+}
+
+}  // namespace cramion::gfx

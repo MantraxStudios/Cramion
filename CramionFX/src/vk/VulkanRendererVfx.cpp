@@ -12,9 +12,12 @@ static_assert(sizeof(GpuLights) >= 6 * 16 + 32 * 48 + 8 * 64, "vfx.frag lee mas 
 static_assert(sizeof(GpuShadows) >= 4 * 64 + 3 * 16, "vfx.frag lee mas de lo que tiene GpuShadows");
 static_assert(scene::kMaxPointLights == 32 && scene::kMaxSpotLights == 8, "vfx.frag declara 32 puntuales y 8 focos");
 
-void VulkanRenderer::recordVfxPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
+// La vista, prepare y la simulacion (fuera de cualquier renderizado). false si
+// no hay nada que dibujar. Aparte del dibujo: el orden comun de lo
+// transparente (v3-transparentes) dibuja los efectos entre lo demas.
+bool VulkanRenderer::prepareVfxDraws(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
     const vk::Extent2D extent = scene_color_.extent();
-    if (extent.width == 0 || extent.height == 0) return;
+    if (extent.width == 0 || extent.height == 0) return false;
 
     VfxView view;
     view.view = camera_view_;
@@ -47,8 +50,14 @@ void VulkanRenderer::recordVfxPass(const vk::raii::CommandBuffer& cmd, std::uint
     // Las vistas secundarias (vista Juego, sondas) solo dibujan: la
     // simulacion avanza una vez por frame con la vista principal.
     const bool simulate = !isolated() && !xrSecondEye();  // una vez por frame (en VR, el primer ojo)
-    if (!vfx_pass_.prepare(frame_index, view, simulate)) return;
+    if (!vfx_pass_.prepare(frame_index, view, simulate)) return false;
     if (simulate) vfx_pass_.recordSimulate(cmd, frame_index);
+    return true;
+}
+
+void VulkanRenderer::recordVfxPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
+    if (!prepareVfxDraws(cmd, frame_index)) return;
+    const vk::Extent2D extent = scene_color_.extent();
 
     // La imagen HDR sigue como destino de color: solo hay que ordenar las
     // escrituras. El depth, en solo lectura (prueba y particulas suaves).

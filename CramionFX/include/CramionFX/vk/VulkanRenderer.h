@@ -57,6 +57,8 @@
 #include "CramionFX/scene/LocalLightShadows.h"
 #include "CramionFX/scene/RenderLayers.h"
 #include "CramionFX/scene/ShadowCascades.h"
+#include "CramionFX/vk/TransparentFog.h"  // Cramion 3.0 (v3-transparentes)
+#include "CramionFX/vk/OitPass.h"         // Cramion 3.0 (v3-transparentes)
 
 #include <algorithm>
 #include <array>
@@ -3122,6 +3124,65 @@ private:
     void updateColorLut();          // al empezar el frame: otra ruta -> cargar
     void writeColorLutDescriptors();
     void fillColorLutSettings(GpuCompositeSettings& settings) const;
+
+public:
+    // --- Transparentes (Cramion 3.0, v3-transparentes; VulkanRendererTransparents.cpp) ---
+    // Niebla en lo transparente (CVar render.FogOnTransparents, TransparentFog.h):
+    // 0 como antes, 1 la niebla analitica de lo opaco en todo lo transparente,
+    // 2 ademas la luz volumetrica en froxels (el modo compatible se queda en 1).
+    void setTransparentFogMode(int mode) { transparent_fog_mode_ = std::clamp(mode, 0, 2); }
+    int transparentFogMode() const { return transparent_fog_mode_; }
+    // Orden entre familias (render.TransparentSort): vidrio, sprites,
+    // particulas y VFX ordenados juntos por distancia (TransparentOrder.h).
+    void setTransparentSort(bool enabled) { transparent_sort_ = enabled; }
+    bool transparentSort() const { return transparent_sort_; }
+    // Weighted blended OIT para particulas y VFX de mezcla alfa (render.Oit,
+    // OitPass.h; nunca en el modo compatible).
+    void setOitEnabled(bool enabled) { oit_requested_ = enabled; }
+    bool oitEnabled() const { return oit_requested_; }
+
+private:
+    TransparentFog transparent_fog_;
+    int transparent_fog_mode_ = 0;
+    bool froxels_this_view_ = false;  // updateTransparentFog: el volumen se integra en esta vista
+    bool froxels_failed_ = false;     // sin volumetric_froxels.comp: no se reintenta
+    bool transparent_sort_ = false;
+    bool oit_requested_ = false;
+    void createTransparentFog();     // al iniciar, tras la sonda del cielo (su irradiancia)
+    void destroyTransparents();
+    void applyTransparents();  // al empezar el frame: froxels y OIT (GPU parada si hay que crear)
+    void updateTransparentFog(std::uint32_t frame_index, const GpuCamera& camera, const GpuLights& lights);
+    void recordTransparentFroxels(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                                  const GpuVolumetricPush& push);
+    void bindTransparentFog(const vk::raii::CommandBuffer& cmd, vk::PipelineLayout layout, std::uint32_t set,
+                            std::uint32_t frame_index) const;
+    // Vidrio en dos tiempos (recordGlassPass = prepara + todo el tramo): el
+    // orden comun lo dibuja por tramos entre lo demas.
+    struct GlassDraw {
+        const ActorDraw* actor;
+        std::uint32_t submesh;
+        bool fade = false;  // submalla opaca de un fundido suave: mezcla alfa
+    };
+    std::vector<GlassDraw> glass_draws_;  // de atras adelante (prepareGlassDraws)
+    bool glass_indirect_ = false;         // con la oclusion de la GPU (glass_cull.comp)
+    bool prepareGlassDraws(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    void drawGlassRange(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, std::uint32_t first,
+                        std::uint32_t count);
+    float glassDrawDistance(const GlassDraw& glass) const;
+    // VFX en dos tiempos (VulkanRendererVfx.cpp): vista, prepare y simulacion.
+    bool prepareVfxDraws(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    // Vidrio, sprites, particulas y VFX en un solo renderizado, ordenados
+    // juntos (TransparentOrder.h). Sustituye a sus cuatro pasadas.
+    void recordSortedTransparents(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, bool glass_on,
+                                  bool sprites_on, bool particles_on, bool vfx_on);
+    // OIT (render.Oit): particulas y VFX en lugar de sus dos pasadas (VFX
+    // opacos, OIT de lo de mezcla alfa, composicion y despues lo aditivo).
+    OitPass oit_pass_;
+    bool oit_failed_ = false;              // no se pudo crear: no se reintenta
+    vk::Extent2D oit_wanted_extent_{0, 0};  // destinos que pidio la ultima vista
+    bool oitUsable(vk::Extent2D extent);
+    void recordOitTransparents(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, bool particles_on,
+                               bool vfx_on);
 };
 
 }  // namespace cramion::gfx

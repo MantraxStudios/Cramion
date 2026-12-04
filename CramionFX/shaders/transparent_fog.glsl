@@ -13,6 +13,15 @@
 // Asi lo aditivo (coverage 0) solo se apaga y lo opaco del todo (coverage 1)
 // se funde con la niebla como una pared.
 
+// Cramion 3.0 (render.FogOnTransparents > 0): la niebla comun de todo lo
+// transparente (transparent_fog_common.glsl; el set 3 del layout del vidrio,
+// SkinnedPass::createGlassPipeline), con la luz del cielo como lo opaco y la
+// volumetrica en froxels. Con 0, la de siempre (abajo).
+#ifndef TRANSPARENT_FOG_SET
+#define TRANSPARENT_FOG_SET 3
+#endif
+#include "transparent_fog_common.glsl"
+
 const float kTransparentFogBaseHeight = 0.0;      // kFogBaseHeight de lighting.frag
 const float kTransparentFogHeightFalloff = 0.08;  // kFogHeightFalloff de lighting.frag
 
@@ -51,6 +60,7 @@ vec3 transparentFogColor(vec3 world_position) {
 
 // Aplica la niebla al color que se suma (rgb) segun cuanto tapa (coverage).
 vec3 applyTransparentFog(vec3 color, float coverage, vec3 world_position) {
+    if (transparentFogMode() > 0) return fogTransparentAt(color, coverage, world_position);
     float fog = transparentFogAmount(world_position);
     if (fog <= 0.0) return color;
     return mix(color, transparentFogColor(world_position) * clamp(coverage, 0.0, 1.0), fog);
