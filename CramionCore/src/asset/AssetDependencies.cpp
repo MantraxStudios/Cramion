@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <fstream>
@@ -420,6 +421,7 @@ void AssetDependencyGraph::clear() {
     by_uuid_.clear();
     inverse_.clear();
     folders_.clear();
+    data_folders_.clear();
     by_stem_.clear();
     since_cache_ = {};
     stats_ = {};
@@ -456,6 +458,17 @@ void AssetDependencyGraph::build(const std::filesystem::path& assets_root, const
                     scan.stamp = f.value("t", std::int64_t{0});
                     scan.hash = f.value("h", std::uint64_t{0});
                     scan.scanned = f.value("r", false);
+                    // Los UUID en un solo texto separados por espacios (una escena
+                    // nombra el de cada entidad: miles; asi la cache pesa poco).
+                    if (f.contains("u") && f["u"].is_string()) {
+                        const std::string& list = f["u"].get_ref<const std::string&>();
+                        for (std::size_t start = 0; start < list.size();) {
+                            std::size_t stop = list.find(' ', start);
+                            if (stop == std::string::npos) stop = list.size();
+                            if (stop > start) scan.refs.push_back(RawReference{DependencyKind::Uuid, list.substr(start, stop - start)});
+                            start = stop + 1;
+                        }
+                    }
                     if (f.contains("d") && f["d"].is_array()) {
                         for (const nlohmann::json& d : f["d"]) {
                             if (!d.is_array() || d.size() != 2 || !d[0].is_number_integer() || !d[1].is_string()) continue;
@@ -871,6 +884,37 @@ DependencyChanges AssetDependencyGraph::apply(const DependencyPathScan& scan, co
     return changes;
 }
 
+std::vector<std::filesystem::path> AssetDependencyGraph::changedOnDisk(bool* ok) const {
+    std::vector<std::filesystem::path> changed;
+    if (ok != nullptr) *ok = false;
+    if (root_.empty()) return changed;
+    std::vector<std::uint8_t> seen(nodes_.size(), 0);
+    std::error_code error;
+    for (std::filesystem::recursive_directory_iterator it(root_, std::filesystem::directory_options::skip_permission_denied, error), end;
+         !error && it != end; it.increment(error)) {
+        std::error_code fe;
+        if (!it->is_regular_file(fe)) continue;
+        const std::string relative = relativeTo(root_, it->path());
+        if (relative.empty() || skippedFile(relative)) continue;
+        const std::size_t index = find(keyOf(relative));
+        if (index == kNoNode) {
+            changed.push_back(it->path());  // nuevo
+            continue;
+        }
+        seen[index] = 1;
+        const std::uint64_t size = it->file_size(fe);
+        const auto stamp = static_cast<std::int64_t>(it->last_write_time(fe).time_since_epoch().count());
+        if (size != nodes_[index].size || stamp != nodes_[index].stamp) changed.push_back(it->path());
+    }
+    // A medias (sin permiso, borrada mientras): no se sabe que falta.
+    if (error) return {};
+    for (std::size_t i = 0; i < nodes_.size(); ++i) {
+        if (!seen[i]) changed.push_back(root_ / fromUtf8(nodes_[i].path));  // ya no esta
+    }
+    if (ok != nullptr) *ok = true;
+    return changed;
+}
+
 // --- Cache ---------------------------------------------------------------------
 
 bool AssetDependencyGraph::saveCache(const std::filesystem::path& file) const {
@@ -879,9 +923,18 @@ bool AssetDependencyGraph::saveCache(const std::filesystem::path& file) const {
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
         const AssetNode& n = nodes_[i];
         nlohmann::json refs = nlohmann::json::array();
-        for (const RawReference& r : raw_[i]) refs.push_back(nlohmann::json::array({static_cast<int>(r.kind), r.text}));
+        std::string uuids;
+        for (const RawReference& r : raw_[i]) {
+            if (r.kind == DependencyKind::Uuid) {
+                if (!uuids.empty()) uuids += ' ';
+                uuids += r.text;
+            } else {
+                refs.push_back(nlohmann::json::array({static_cast<int>(r.kind), r.text}));
+            }
+        }
         nlohmann::json entry{{"p", n.path}, {"s", n.size}, {"t", n.stamp}, {"r", n.scanned}};
         if (n.hash != 0) entry["h"] = n.hash;
+        if (!uuids.empty()) entry["u"] = std::move(uuids);
         if (!refs.empty()) entry["d"] = std::move(refs);
         list.push_back(std::move(entry));
     }

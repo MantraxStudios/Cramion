@@ -283,7 +283,7 @@ void EditorApp::assetGraphClose() {
     asset_graph_.reset();
 }
 
-std::shared_ptr<const assets::AssetDependencyGraph> EditorApp::freshAssetGraph() {
+std::shared_ptr<const assets::AssetDependencyGraph> EditorApp::freshAssetGraph(bool rescan) {
     if (!has_project_ || !database_) return nullptr;
     AssetGraphState& g = assetGraphState();
     // Lo que este en marcha termina antes (su resultado se recoge y puede
@@ -295,6 +295,19 @@ std::shared_ptr<const assets::AssetDependencyGraph> EditorApp::freshAssetGraph()
         } catch (const std::exception&) {
         }
         assetGraphFrame();
+    }
+    // Lo recien guardado (la escena antes de exportar, un write_file del MCP)
+    // aun no lo ha avisado el vigilante: por fechas y tamanos, sin leer todo.
+    if (rescan && g.graph && !g.rebuild_wanted && g.pending.empty() && !g.job) {
+        bool ok = false;
+        const std::vector<std::filesystem::path> changed = g.graph->changedOnDisk(&ok);
+        if (!ok) {
+            g.rebuild_wanted = true;
+        } else if (!changed.empty()) {
+            auto next = std::make_shared<assets::AssetDependencyGraph>(*g.graph);
+            next->apply(assets::AssetDependencyGraph::scanPaths(g.root, changed), *database_);
+            g.graph = std::move(next);
+        }
     }
     if (!g.graph || g.rebuild_wanted || !g.pending.empty() || g.job) {
         // Aqui mismo (exportar, MCP): con la cache solo se lee lo que cambio.
@@ -713,7 +726,7 @@ void EditorApp::drawExportOnlyUsed(BuildConfig& c, bool& changed) {
 }
 
 bool EditorApp::exportUsedAssets(const BuildConfig& config, std::vector<std::filesystem::path>& files, std::string& summary) {
-    const std::shared_ptr<const assets::AssetDependencyGraph> graph = freshAssetGraph();
+    const std::shared_ptr<const assets::AssetDependencyGraph> graph = freshAssetGraph(/*rescan=*/true);
     if (!graph || !graph->ready()) {
         std::cerr << "[Exportar] Sin grafo de dependencias: va Assets/ entero\n";
         return false;
@@ -762,7 +775,7 @@ std::string EditorApp::assetGraphMcpTool(const std::string& name, const std::str
     const auto flag = [&](const char* key) {
         return args.is_object() && args.contains(key) && args[key].is_boolean() && args[key].get<bool>();
     };
-    const std::shared_ptr<const assets::AssetDependencyGraph> graph = freshAssetGraph();
+    const std::shared_ptr<const assets::AssetDependencyGraph> graph = freshAssetGraph(/*rescan=*/true);
     if (!graph) {
         error = "no hay proyecto abierto";
         return {};

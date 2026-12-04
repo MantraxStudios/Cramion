@@ -2725,7 +2725,9 @@ private:
     // Lo que no recargaba applyAssetScan (archivos cambiados o nuevos).
     void assetGraphHotReload(const std::vector<std::filesystem::path>& changed);
     // Al dia ya (espera al hilo o lo construye aqui): exportar y el MCP.
-    std::shared_ptr<const assets::AssetDependencyGraph> freshAssetGraph();
+    // `rescan`: ademas mira las fechas en disco (lo recien guardado que el
+    // vigilante aun no ha avisado).
+    std::shared_ptr<const assets::AssetDependencyGraph> freshAssetGraph(bool rescan = false);
     const DeletePlan& deletePlan();  // la de pending_delete_paths_ (se calcula una vez)
     void openAssetReferences(const std::filesystem::path& path);
     void drawAssetReferencesWindow();

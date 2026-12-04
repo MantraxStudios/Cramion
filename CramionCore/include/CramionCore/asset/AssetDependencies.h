@@ -158,6 +158,11 @@ public:
     DependencyChanges update(const std::vector<std::filesystem::path>& paths, const AssetDatabase& database) {
         return apply(scanPaths(root_, paths), database);
     }
+    // Lo que cambio en disco desde que se leyo (otra fecha o tamano), lo nuevo
+    // y lo que ya no esta, sin leer nada (rutas absolutas para scanPaths). Para
+    // no fiarse del vigilante justo antes de exportar: lo recien guardado aun
+    // no lo ha avisado. `ok` = false si no se pudo recorrer Assets entero.
+    std::vector<std::filesystem::path> changedOnDisk(bool* ok = nullptr) const;
 
     // --- Cache ---
     bool saveCache(const std::filesystem::path& file) const;

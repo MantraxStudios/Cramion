@@ -1666,7 +1666,7 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         }
         // Borrado seguro: si algo de fuera lo usa, error con la lista (force: igualmente).
         if (!args.value("force", false)) {
-            if (const std::shared_ptr<const assets::AssetDependencyGraph> graph = a.freshAssetGraph()) {
+            if (const std::shared_ptr<const assets::AssetDependencyGraph> graph = a.freshAssetGraph(/*rescan=*/true)) {
                 const std::vector<assets::ExternalReference> refs = graph->externalReferences({graph->relative(file)});
                 if (!refs.empty()) {
                     std::string list;

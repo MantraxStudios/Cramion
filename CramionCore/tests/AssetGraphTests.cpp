@@ -340,6 +340,28 @@ int main() {
               "renombrado: sale el viejo y entra el nuevo");
         check(graph.node(std::string("Shaders/roca.crshader"))->missing == std::vector<std::string>{"comun.glsl"},
               "el shader queda con su include roto");
+
+        // Sin esperar al vigilante (exportar justo despues de guardar): lo que
+        // cambio en disco se ve por fecha y tamano.
+        bool ok = false;
+        check(graph.changedOnDisk(&ok).empty() && ok, "nada cambiado en disco");
+        write(root, "Audio/golpe.wav", std::string(120, 'G'));
+        write(root, "Audio/nuevo.ogg", std::string(20, 'n'));
+        std::filesystem::remove(root / "Audio" / "disparo.ogg", ec);
+        const std::vector<std::filesystem::path> on_disk = graph.changedOnDisk(&ok);
+        std::vector<std::string> names;
+        for (const std::filesystem::path& path : on_disk) names.push_back(graph.relative(path));
+        std::sort(names.begin(), names.end());
+        check(ok && names == std::vector<std::string>{"Audio/disparo.ogg", "Audio/golpe.wav", "Audio/nuevo.ogg"},
+              "cambiado, nuevo y borrado en disco");
+        const DependencyChanges refreshed = graph.apply(AssetDependencyGraph::scanPaths(root, on_disk), database);
+        check(refreshed.added == std::vector<std::string>{"Audio/nuevo.ogg"} &&
+                  refreshed.removed == std::vector<std::string>{"Audio/disparo.ogg"} &&
+                  refreshed.modified == std::vector<std::string>{"Audio/golpe.wav"},
+              "y aplicado");
+        check(contains(graph.node(std::string("Scripts/Jugador.cpp"))->missing, "Audio/disparo.ogg"),
+              "el script queda con su audio roto");
+        check(graph.changedOnDisk(&ok).empty() && ok, "al dia otra vez");
         check(graph.dirty(), "hay cambios sin guardar en la cache");
         check(graph.saveCache(cache), "guardar la cache");
         graph.markSaved();
