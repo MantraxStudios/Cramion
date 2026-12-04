@@ -136,6 +136,9 @@ PathField pathFieldOf(const ecs::Meta& meta) {
         f = {true, kVideo, "Vídeo (MP4, MOV, WEBM, MKV...)"};
     } else if ((key == "clip" && tip.find("audio") != std::string::npos) || key == "audio") {
         f = {true, kAudio, "Audio (WAV, OGG, MP3, FLAC)"};
+    } else if (key == "color_lut") {
+        // PostProcessing: la LUT 3D de la gradacion (SALIDA).
+        f = {true, {".cube"}, "LUT 3D (.cube)"};
     } else if (key == "file" || key == "script") {
         f = {true, {".cpp", ".crgraph"}, "Script de C++ (.cpp) o Visual Script (.crgraph)"};
     } else if (tip.find("assets") != std::string::npos && tip.find("archivo") != std::string::npos) {

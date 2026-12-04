@@ -15,7 +15,8 @@
 //                 espacio LMS, contraste en escala logaritmica alrededor del
 //                 gris medio, filtro de color y lift / gamma / gain.
 //   6. Tono:      Khronos PBR Neutral (por defecto), ACES, AgX / AgX Punchy
-//                 o ninguno.
+//                 o ninguno. (Con CRAMION_HDR_GAIN, la variante de la salida
+//                 HDR, aqui termina: escribe el mapa de ganancia.)
 //   7. Saturacion y viveza (satura mas lo apagado).
 //   7b. LUT 3D (.cube) importada, en sRGB, mezclada por su intensidad.
 //   8. Vineta (intensidad, suavidad y color).
@@ -65,6 +66,16 @@ layout(set = 0, binding = 4) uniform Settings {
     vec4 lut_min;         // xyz = DOMAIN_MIN de la LUT, w = intensidad (0 = sin LUT)
     vec4 lut_max;         // xyz = DOMAIN_MAX, w = lado del cubo
 } settings;
+
+#ifdef CRAMION_HDR_GAIN
+// Variante de la salida HDR (composite_hdr_gain.frag.spv, VulkanRendererOutput.cpp):
+// en vez de la imagen escribe el mapa de ganancia por canal, lo que la pantalla
+// HDR da de mas sobre el SDR con el mismo tonemapper. Debe coincidir con
+// GpuHdrGainPush (GpuTypes.h).
+layout(push_constant) uniform HdrGainPush {
+    vec4 params;  // x = pico (max_nits / paper_white, >= 1)
+} hdr_gain;
+#endif
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 out_color;
@@ -171,6 +182,15 @@ vec3 agx(vec3 color, float look) {
     color = kAgxOutset * color;
     color = pow(max(color, vec3(0.0)), vec3(2.2));
     return clamp(kLinearRec2020ToSrgb * color, 0.0, 1.0);
+}
+
+// Tono elegido (settings.tone.y): escena -> pantalla lineal 0..1.
+vec3 applyTone(vec3 color, int tonemapper) {
+    if (tonemapper == 1) return acesFitted(color);
+    if (tonemapper == 3) return agx(color, 0.0);
+    if (tonemapper == 4) return agx(color, 1.0);
+    if (tonemapper == 0) return clamp(pbrNeutral(color), 0.0, 1.0);
+    return clamp(color, 0.0, 1.0);
 }
 
 // Contraste alrededor del gris medio, en escala logaritmica (como el
@@ -388,17 +408,28 @@ void main() {
     color = pow(max(color, vec3(0.0)), 1.0 / max(settings.gamma.rgb, vec3(0.01)));
 
     // --- Tono ---
-    if (tonemapper == 1) {
-        color = acesFitted(color);
-    } else if (tonemapper == 3) {
-        color = agx(color, 0.0);
-    } else if (tonemapper == 4) {
-        color = agx(color, 1.0);
-    } else if (tonemapper == 0) {
-        color = clamp(pbrNeutral(color), 0.0, 1.0);
-    } else {
-        color = clamp(color, 0.0, 1.0);
+#ifdef CRAMION_HDR_GAIN
+    {
+        // El mismo tono con el hombro llevado hasta el pico de la pantalla
+        // (peak * T(x / peak)) donde el SDR ya se acerca a su blanco (por el
+        // canal mas alto: el tono del pixel no cambia por canales); medios
+        // tonos y sombras, iguales. La ganancia es HDR / SDR por canal: la
+        // salida multiplica por ella la imagen ya gradada (LUT, saturacion,
+        // vineta), y con la gradacion neutra el resultado es el tono HDR.
+        float peak = max(hdr_gain.params.x, 1.0);
+        vec3 sdr = applyTone(color, tonemapper);
+        vec3 extended = applyTone(color / peak, tonemapper) * peak;
+        float w = smoothstep(0.5, 0.95, max(sdr.r, max(sdr.g, sdr.b)));
+        vec3 hdr = mix(sdr, max(sdr, extended), w);
+        vec3 gain = vec3(1.0);
+        for (int i = 0; i < 3; ++i) {
+            gain[i] = sdr[i] > 1e-4 ? clamp(hdr[i] / sdr[i], 1.0, peak) : 1.0;
+        }
+        out_color = vec4(gain, 1.0);
+        return;
     }
+#endif
+    color = applyTone(color, tonemapper);
 
     // --- Saturacion y viveza ---
     color = max(mix(vec3(luminance(color)), color, settings.tone.z), vec3(0.0));

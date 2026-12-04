@@ -2,8 +2,9 @@
 // la eleccion del formato y el espacio de color de la swapchain (SDR, HDR10,
 // scRGB y la vuelta a SDR), las curvas PQ, la eleccion de la baja latencia
 // (Reflex, Anti-Lag 2, present_wait), la medida de la latencia y la LUT en el
-// componente PostProcessing (guardar, leer y mezclar volumenes). Devuelve 0
-// si todo va.
+// componente PostProcessing (guardar, leer y mezclar volumenes). RM2: el mapa
+// de ganancia por canal de la salida HDR, la cache de LUT y los tiempos de
+// Reflex (tope de FPS, latencia del PC). Devuelve 0 si todo va.
 
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/ecs/SceneSerializer.h"
@@ -16,12 +17,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <string>
+#include <vector>
 
 using namespace cramion;
 using gfx::HdrOutput;
@@ -365,6 +368,136 @@ void testComponent() {
     check(blended.color_lut.empty(), "un volumen local que no sobrescribe la gradacion no la cambia");
 }
 
+// --- RM2: mapa de ganancia por canal (los calculos de composite.frag con
+// CRAMION_HDR_GAIN), con tonemappers de prueba por canal ---
+float toneClamp(float x) { return std::clamp(x, 0.0f, 1.0f); }
+float toneReinhard(float x) { return x / (1.0f + x); }
+// Khronos PBR Neutral en un canal gris (los tres iguales), como composite.frag.
+float toneNeutralGrey(float x) {
+    const float start = 0.8f - 0.04f;
+    const float offset = x < 0.08f ? x - 6.25f * x * x : 0.04f;
+    float c = x - offset;
+    if (c < start) return std::clamp(c, 0.0f, 1.0f);
+    const float d = 1.0f - start;
+    return std::clamp(1.0f - d * d / (c + d - start), 0.0f, 1.0f);
+}
+
+float hdrOut(float (*tone)(float), float x, float peak) {
+    const float sdr = tone(x);
+    const float extended = tone(x / peak) * peak;
+    return sdr * gfx::hdrChannelGain(sdr, extended, sdr, peak);
+}
+
+void testHdrGain() {
+    std::printf("Salida HDR: mapa de ganancia por canal\n");
+    check(approx(gfx::hdrPeakRatio(1000.0f, 200.0f), 5.0f) && approx(gfx::hdrPeakRatio(100.0f, 200.0f), 1.0f) &&
+              approx(gfx::hdrPeakRatio(std::nanf(""), 200.0f), 5.0f),
+          "pico = max_nits / papel (>= 1; NaN = 1000 nits)");
+    check(gfx::hdrShoulderWeight(0.4f) == 0.0f && gfx::hdrShoulderWeight(0.95f) == 1.0f &&
+              gfx::hdrShoulderWeight(0.6f) > 0.0f && gfx::hdrShoulderWeight(0.6f) < gfx::hdrShoulderWeight(0.8f),
+          "hombro: 0 en medios tonos, 1 en el blanco del SDR, creciente");
+    check(gfx::hdrChannelGain(0.3f, 0.31f, 0.3f, 5.0f) == 1.0f && gfx::hdrChannelGain(0.0f, 2.0f, 1.0f, 5.0f) == 1.0f,
+          "medios tonos y negro: ganancia 1 (la imagen SDR no cambia)");
+    // Sin tono (recorte): con la gradacion neutra el HDR es el valor de la escena hasta el pico.
+    check(approx(hdrOut(toneClamp, 3.0f, 5.0f), 3.0f) && approx(hdrOut(toneClamp, 12.0f, 5.0f), 5.0f) &&
+              approx(hdrOut(toneClamp, 0.5f, 5.0f), 0.5f),
+          "recorte: 3 -> 3, 12 -> 5 (el pico), 0.5 -> 0.5");
+    bool monotonic = true;
+    bool bounded = true;
+    for (float (*tone)(float) : {toneClamp, toneReinhard, toneNeutralGrey}) {
+        float last = 0.0f;
+        for (float x = 0.0f; x < 200.0f; x = x * 1.15f + 0.01f) {
+            const float y = hdrOut(tone, x, 5.0f);
+            if (y + 1e-4f < last) monotonic = false;
+            if (y > 5.0f + 1e-4f || y + 1e-5f < tone(x)) bounded = false;
+            last = y;
+        }
+    }
+    check(monotonic, "el resultado sube con la luz de la escena (sin inversiones) en los tres tonos");
+    check(bounded, "nunca por debajo del SDR ni por encima del pico");
+    check(hdrOut(toneNeutralGrey, 100.0f, 5.0f) > 4.0f && hdrOut(toneReinhard, 1000.0f, 5.0f) > 4.0f,
+          "lo muy brillante llega cerca del pico (Neutral y Reinhard)");
+    check(approx(hdrOut(toneNeutralGrey, 0.5f, 5.0f), toneNeutralGrey(0.5f)), "Neutral: los medios tonos, igual que en SDR");
+    // Mascara de lo dibujado tras la composicion.
+    check(gfx::hdrUiCover(0.0f) == 0.0f && gfx::hdrUiCover(1.0f / 255.0f) == 0.0f &&
+              gfx::hdrUiCover(2.0f / 255.0f) == 1.0f && approx(gfx::hdrUiCover(1.5f / 255.0f), 0.5f),
+          "mascara de UI: 1/255 de margen (el ruido), 2/255 ya tapa");
+    check(sizeof(gfx::GpuHdrGainPush) == 16, "push del mapa de ganancia: 16 bytes");
+}
+
+void testLutCache() {
+    std::printf("Cache de LUT del renderizador\n");
+    using S = gfx::LutCacheEntryState;
+    std::vector<S> e = {S{true, false, 1}, S{false, false, 5}, S{false, false, 3}};
+    check(gfx::lutCacheVictim(e, 5) == -1, "con sitio no se suelta ninguna");
+    check(gfx::lutCacheVictim(e, 2) == 2, "llena: la menos usada que no este fijada");
+    e[2].pinned = true;
+    check(gfx::lutCacheVictim(e, 2) == 1, "la fijada (enlazada en un hueco) no se suelta");
+    e[1].pinned = true;
+    check(gfx::lutCacheVictim(e, 2) == -1, "todas fijadas: ninguna (crece hasta que se suelten)");
+    e[1].pinned = false;
+    e[1].stale = true;
+    check(gfx::lutCacheVictim(e, 10) == 1, "el archivo cambio: se suelta aunque haya sitio");
+    e[1].pinned = true;
+    check(gfx::lutCacheVictim(e, 10) == -1, "vieja pero aun enlazada: se espera");
+}
+
+void testReflex() {
+    std::printf("Reflex / Anti-Lag 2: tope de FPS y latencia del PC\n");
+    check(gfx::reflexMinimumIntervalUs(60.0f) == 16667 && gfx::reflexMinimumIntervalUs(144.0f) == 6944 &&
+              gfx::reflexMinimumIntervalUs(0.0f) == 0 && gfx::reflexMinimumIntervalUs(std::nanf("")) == 0 &&
+              gfx::reflexMinimumIntervalUs(5000.0f) == 0,
+          "intervalo minimo de Reflex (60 -> 16667 us, sin tope -> 0)");
+    check(gfx::antiLagMaxFps(59.6f) == 60 && gfx::antiLagMaxFps(0.0f) == 0 && gfx::antiLagMaxFps(-3.0f) == 0,
+          "maxFPS de Anti-Lag 2");
+    gfx::ReflexFrameTimes t{};
+    t.present_id = 7;
+    t.input_sample = 1000;
+    t.sim_start = 900;
+    t.sim_end = 3000;
+    t.render_submit_start = 3100;
+    t.render_submit_end = 4100;
+    t.present_start = 4200;
+    t.present_end = 4500;
+    t.driver_start = 3200;
+    t.driver_end = 4300;
+    t.os_queue_start = 4400;
+    t.os_queue_end = 6000;
+    t.gpu_render_start = 6000;
+    t.gpu_render_end = 13000;
+    gfx::LatencyBreakdown b{};
+    const bool ok = gfx::reflexBreakdown(t, b);
+    check(ok && approx(b.pc_latency_ms, 12.0f) && approx(b.simulation_ms, 2.1f) && approx(b.render_submit_ms, 1.0f) &&
+              approx(b.present_ms, 0.3f) && approx(b.driver_ms, 1.1f) && approx(b.os_queue_ms, 1.6f) &&
+              approx(b.gpu_ms, 7.0f),
+          "latencia del PC: de la entrada al final de la GPU, y por partes",
+          std::to_string(b.pc_latency_ms) + " " + std::to_string(b.gpu_ms));
+    gfx::ReflexFrameTimes no_input = t;
+    no_input.input_sample = 0;
+    no_input.gpu_render_end = 0;  // sin GPU: hasta el final de la presentacion
+    check(gfx::reflexBreakdown(no_input, b) && approx(b.pc_latency_ms, 3.6f),
+          "sin marca de entrada: desde el inicio de la simulacion; sin GPU, hasta la presentacion");
+    gfx::ReflexFrameTimes broken = t;
+    broken.sim_start = 0;
+    broken.input_sample = 0;
+    check(!gfx::reflexBreakdown(broken, b), "sin inicio: no es una muestra");
+    broken = t;
+    broken.gpu_render_end = 3'000'000;
+    check(!gfx::reflexBreakdown(broken, b), "mas de 2 s: no es una muestra");
+    gfx::LatencyBreakdown avg{};
+    gfx::LatencyBreakdown s1{};
+    s1.pc_latency_ms = 20.0f;
+    s1.samples = 1;
+    gfx::accumulateBreakdown(avg, s1);
+    gfx::LatencyBreakdown s2 = s1;
+    s2.pc_latency_ms = 28.0f;
+    gfx::accumulateBreakdown(avg, s2);
+    check(avg.samples == 2 && approx(avg.pc_latency_ms, 21.0f), "media movil (1/8 por muestra)");
+    gfx::LatencyBreakdown empty{};
+    gfx::accumulateBreakdown(avg, empty);
+    check(avg.samples == 2, "una muestra vacia no cuenta");
+}
+
 }  // namespace
 
 int main() {
@@ -372,6 +505,9 @@ int main() {
     testFormatChoice();
     testLatency();
     testComponent();
+    testHdrGain();
+    testLutCache();
+    testReflex();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

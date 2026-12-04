@@ -19,7 +19,9 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace cramion::gfx {
 
@@ -49,6 +51,31 @@ float pqDecode(float value);
 // Brillo de papel y nits maximos validos (paper 80..500, max >= paper, <= 10000).
 float clampPaperWhite(float nits);
 float clampMaxNits(float nits, float paper_white);
+// Pico de la pantalla en unidades del papel (max_nits / paper_white, >= 1).
+float hdrPeakRatio(float max_nits, float paper_white);
+
+// --- Mapa de ganancia (composite.frag con CRAMION_HDR_GAIN; los mismos
+// calculos, para las pruebas) ---
+// Cuanto del hombro HDR se usa segun el canal mas alto del SDR (0 en medios
+// tonos: la imagen no cambia; 1 donde el SDR ya llega a su blanco).
+float hdrShoulderWeight(float sdr_max);
+// Ganancia de un canal: `sdr` = T(x), `extended` = peak * T(x / peak) con el
+// mismo tonemapper T, `sdr_max` = el canal mas alto de T(x). 1..peak.
+float hdrChannelGain(float sdr, float extended, float sdr_max, float peak);
+// Cuanto tapa lo dibujado tras la composicion (UI en el mundo, video,
+// gizmos) segun la mayor diferencia por canal (0..1, en unidades de 8 bits /
+// 255) entre la imagen final y la copia de la composicion: 0 = no tapa.
+float hdrUiCover(float max_abs_diff);
+
+// --- Cache de LUT .cube del renderizador ---
+struct LutCacheEntryState {
+    bool pinned = false;  // la identidad, la de ahora o enlazada en algun hueco de frame
+    bool stale = false;   // el archivo cambio en disco
+    std::uint64_t last_use = 0;
+};
+// Que entrada soltar: primero una vieja (el archivo cambio) que nadie use;
+// si hay mas de `max_entries`, la menos usada que no este fijada. -1 = ninguna.
+int lutCacheVictim(const std::vector<LutCacheEntryState>& entries, std::size_t max_entries);
 
 // --- Baja latencia ---
 // Lo que pide el usuario (GraphicsSettings::low_latency). Indices en Graphics.ini.
@@ -87,6 +114,49 @@ LatencyBackend chooseLatencyBackend(LowLatencyMode mode, const OutputExtensions&
 // sin trabajo); Boost espera al anterior (sin cola: menos latencia, menos FPS
 // si la CPU y la GPU van justas).
 std::uint64_t presentWaitTarget(LowLatencyMode mode, std::uint64_t next_id);
+
+// Tope de FPS del juego para el driver: Reflex (minimumIntervalUs, 0 = sin
+// tope) y Anti-Lag 2 (maxFPS, 0 = sin tope). Asi el ritmo lo marca la espera
+// de baja latencia (antes de la entrada) y no un sleep despues del frame.
+std::uint32_t reflexMinimumIntervalUs(float fps_cap);
+std::uint32_t antiLagMaxFps(float fps_cap);
+
+// Tiempos de un frame que da Reflex (VkLatencyTimingsFrameReportNV, us).
+struct ReflexFrameTimes {
+    std::uint64_t present_id = 0;
+    std::uint64_t input_sample = 0;
+    std::uint64_t sim_start = 0;
+    std::uint64_t sim_end = 0;
+    std::uint64_t render_submit_start = 0;
+    std::uint64_t render_submit_end = 0;
+    std::uint64_t present_start = 0;
+    std::uint64_t present_end = 0;
+    std::uint64_t driver_start = 0;
+    std::uint64_t driver_end = 0;
+    std::uint64_t os_queue_start = 0;
+    std::uint64_t os_queue_end = 0;
+    std::uint64_t gpu_render_start = 0;
+    std::uint64_t gpu_render_end = 0;
+};
+
+// Latencia del PC (la "PC Latency" de Reflex: de leer la entrada a que el
+// frame termina en la GPU y se presenta) y por donde se va, en ms.
+struct LatencyBreakdown {
+    float pc_latency_ms = 0.0f;  // entrada (o inicio de la simulacion) -> lo ultimo de render / presentacion
+    float simulation_ms = 0.0f;
+    float render_submit_ms = 0.0f;
+    float present_ms = 0.0f;
+    float driver_ms = 0.0f;
+    float os_queue_ms = 0.0f;
+    float gpu_ms = 0.0f;
+    std::size_t samples = 0;
+};
+
+// Un frame de Reflex -> sus tiempos. false si el frame no esta completo (sin
+// inicio o sin final) o los tiempos no tienen sentido.
+bool reflexBreakdown(const ReflexFrameTimes& t, LatencyBreakdown& out);
+// Media movil (exponencial, 1/8 por muestra; la primera entra entera).
+void accumulateBreakdown(LatencyBreakdown& average, const LatencyBreakdown& sample);
 
 // Medida de la latencia: desde que empieza el frame (antes de leer la
 // entrada) hasta que se presenta (o, sin present_wait, hasta que la GPU lo

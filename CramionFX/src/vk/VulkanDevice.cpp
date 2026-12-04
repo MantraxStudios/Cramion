@@ -1316,6 +1316,19 @@ void VulkanDevice::waitFence(vk::Fence fence, const char* where) const {
     throw vk::DeviceLostError(std::string(where) + ": " + detail);
 }
 
+bool VulkanDevice::notifyTransferQueueOutOfBand() const {
+#if defined(VK_NV_low_latency2)
+    if (!output_extensions_.nv_low_latency2 || !hasTransferQueue() || *transfer_queue_ == VK_NULL_HANDLE) return false;
+    vk::OutOfBandQueueTypeInfoNV info{};
+    info.queueType = vk::OutOfBandQueueTypeNV::eRender;
+    const std::lock_guard queue_lock(transfer_queue_mutex_);
+    transfer_queue_.notifyOutOfBandNV(info);
+    return true;
+#else
+    return false;
+#endif
+}
+
 void VulkanDevice::waitIdle() const {
     // GPU-CUELGUE: tras darla por perdida por el tope (CRAMION_GPU_TIMEOUT_MS) el driver NO la ve
     // perdida: vkDeviceWaitIdle esperaba para siempre al trabajo atascado y el juego quedaba

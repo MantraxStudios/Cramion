@@ -341,6 +341,10 @@ public:
     // entrada, present_wait espera a la presentacion). Si nadie la llama,
     // drawFrame lo hace al principio (menos ganancia: la entrada ya se leyo).
     void beginLatencyFrame();
+    // NVIDIA Reflex: el indicador de latencia (la marca TRIGGER_FLASH, la que
+    // mide el "Reflex Latency Analyzer" del monitor) en el frame de ahora.
+    // Llamar al leer el clic izquierdo. Sin Reflex no hace nada.
+    void latencyTriggerFlash();
     struct OutputStatus {
         LowLatencyMode low_latency = LowLatencyMode::Off;  // el que se usa
         LatencyBackend backend = LatencyBackend::None;
@@ -351,6 +355,9 @@ public:
         std::size_t latency_samples = 0;
         bool latency_measured = false;  // false: estimada (sin present_wait ni Reflex)
         bool color_lut_loaded = false;  // hay una LUT .cube en uso
+        // Con Reflex: la latencia del PC y por donde se va (media movil; 0
+        // muestras sin Reflex).
+        LatencyBreakdown breakdown{};
     };
     OutputStatus outputStatus() const;
 
@@ -3074,6 +3081,9 @@ private:
     std::array<std::uint64_t, kMaxFramesInFlight> slot_present_id_{};
     std::uint64_t latency_reported_id_ = 0;  // Reflex: ultimo frame medido
     std::uint64_t latency_waited_id_ = 0;    // present_wait: ultimo frame esperado
+    std::uint32_t reflex_applied_interval_us_ = 0;  // tope de FPS dado a Reflex
+    bool reflex_out_of_band_ = false;  // cola de transferencia avisada (vkQueueNotifyOutOfBandNV)
+    LatencyBreakdown latency_breakdown_{};  // Reflex: latencia del PC por partes
     // pNext de los envios (deben vivir hasta la llamada).
     vk::PresentIdKHR present_id_info_{};
     std::uint64_t present_id_value_ = 0;
@@ -3084,7 +3094,9 @@ private:
     // ajustes y las CVars de ahora. true si cambia (hay que rehacerla).
     bool prepareSwapchainOutput();
     void applyLatencyMode();          // tras crear la swapchain o cambiar el modo
-    void latencySleep();              // espera de baja latencia (una vez por frame)
+    // Espera de baja latencia (una vez por frame). `from_loop`: desde
+    // beginLatencyFrame (antes de leer la entrada); si no, desde drawFrame.
+    void latencySleep(bool from_loop = false);
     void latencyFenceDone(std::uint32_t slot);  // la fence del hueco acabo (medida estimada)
     void latencyBeforeSubmit(vk::SubmitInfo& submit);
     void latencyAfterSubmit();
@@ -3102,6 +3114,21 @@ private:
     vk::raii::DescriptorPool hdr_output_pool_{nullptr};
     std::vector<vk::raii::DescriptorSet> hdr_output_sets_;
     bool hdrOutputReady() const;
+    // (RM2) Mapa de ganancia por canal: composite.frag con CRAMION_HDR_GAIN
+    // (el tonemapper elegido, en HDR entre SDR) a una imagen RGBA16F del
+    // tamano de ldr_color_; y una copia de ldr_color_ tras la composicion
+    // (antes de la UI en el mundo, los planos de video, los contornos y los
+    // gizmos): donde la imagen final ya no es la de la composicion no se
+    // aplica la ganancia (la UI en el mundo no deslumbra).
+    FullscreenPass hdr_gain_pass_{};
+    VulkanImage hdr_gain_{};
+    VulkanImage hdr_scene_snapshot_{};
+    bool hdr_gain_frame_ = false;      // este frame escribio el mapa
+    bool hdr_snapshot_frame_ = false;  // este frame copio la escena
+    bool hdrGainWanted() const;        // vista principal con salida HDR
+    void ensureHdrSceneTargets();      // con el tamano de ldr_color_ (bajo waitIdle)
+    void recordHdrGain(const vk::raii::CommandBuffer& cmd, const vk::raii::DescriptorSet& composite_set);
+    void recordHdrSceneSnapshot(const vk::raii::CommandBuffer& cmd);
     GpuPostProcessPush postProcessPush() const;  // FXAA y nitidez (VulkanRenderer.cpp)
     void createOutputTargets();   // tras crear la swapchain
     void destroyOutputResources();
@@ -3109,19 +3136,37 @@ private:
     void recordHdrPostProcess(const vk::raii::CommandBuffer& cmd, std::uint32_t image_index);
     // LUT 3D (.cube) de la gradacion (PostProcessSettings::color_lut): una
     // textura 3D enlazada siempre en composite.frag (binding 7; identidad de
-    // 2x2x2 sin LUT). Se carga al cambiar la ruta.
-    vk::raii::DeviceMemory color_lut_memory_{nullptr};
-    vk::raii::Image color_lut_image_{nullptr};
-    vk::raii::ImageView color_lut_view_{nullptr};
-    std::string color_lut_path_;        // la cargada ("" = identidad)
-    std::string color_lut_failed_;      // la ultima que no se pudo leer (no reintentar cada frame)
-    core::Vec3 color_lut_min_{0.0f, 0.0f, 0.0f};
-    core::Vec3 color_lut_max_{1.0f, 1.0f, 1.0f};
-    std::uint32_t color_lut_size_ = 0;
-    bool uploadColorLut(const CubeLut& lut);
-    void updateColorLut();          // al empezar el frame: otra ruta -> cargar
-    void writeColorLutDescriptors();
-    void fillColorLutSettings(GpuCompositeSettings& settings) const;
+    // 2x2x2 sin LUT). (RM2) Cache de unas pocas LUT ya subidas: cambiar de
+    // una a otra (volumenes) no vuelve a leer el disco ni espera a la GPU; el
+    // binding 7 de cada hueco de frame se reescribe cuando ese hueco ya no
+    // esta en vuelo. Editar el .cube en disco lo recarga (se mira cada
+    // segundo la fecha del archivo de la LUT en uso).
+    struct ColorLutTexture {
+        std::string path;  // "" = la identidad
+        vk::raii::DeviceMemory memory{nullptr};
+        vk::raii::Image image{nullptr};
+        vk::raii::ImageView view{nullptr};
+        std::uint32_t size = 0;
+        core::Vec3 domain_min{0.0f, 0.0f, 0.0f};
+        core::Vec3 domain_max{1.0f, 1.0f, 1.0f};
+        std::filesystem::file_time_type file_time{};
+        std::uint64_t last_use = 0;
+        bool stale = false;  // el archivo cambio: se suelta en cuanto ningun hueco la use
+    };
+    std::vector<std::unique_ptr<ColorLutTexture>> color_luts_;
+    ColorLutTexture* color_lut_active_ = nullptr;  // la de la ruta pedida (nulo: ninguna valida)
+    std::array<vk::ImageView, kMaxFramesInFlight> color_lut_bound_{};  // la del binding 7 de cada hueco
+    std::string color_lut_failed_;  // la ultima que no se pudo leer (no reintentar cada frame)
+    std::filesystem::file_time_type color_lut_failed_time_{};  // ... salvo si el archivo cambia
+    std::chrono::steady_clock::time_point color_lut_checked_{};
+    std::uint64_t color_lut_uses_ = 0;
+    ColorLutTexture* uploadColorLut(const CubeLut& lut, const std::string& path);
+    ColorLutTexture* colorLutIdentity();
+    void updateColorLut();          // al empezar el frame: otra ruta (o el archivo cambio) -> cargar
+    void writeColorLutDescriptors();  // todos los huecos (bajo waitIdle)
+    void bindColorLutSlot(std::uint32_t frame_index);  // el hueco de este frame (ya no esta en vuelo)
+    void releaseColorLuts();        // soltar las que sobran y no usa ningun hueco
+    void fillColorLutSettings(GpuCompositeSettings& settings, std::uint32_t frame_index);
 };
 
 }  // namespace cramion::gfx

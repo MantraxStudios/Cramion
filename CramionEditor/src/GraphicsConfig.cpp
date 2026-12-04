@@ -782,6 +782,10 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
             "Latencia media de los ultimos frames, de la entrada a la pantalla (ms; estimada sin Reflex ni "
             "present_wait) (lectura)",
             {}, false);
+        add("pc_latency_ms", number(out.breakdown.pc_latency_ms),
+            "Con NVIDIA Reflex: latencia del PC (de leer la entrada a que el frame termina en la GPU y se presenta, "
+            "ms; 0 sin Reflex) (lectura)",
+            {}, false);
         add("hdr_output", std::string(kHdrOutputNames[std::min<std::size_t>(static_cast<std::size_t>(g.hdr_output), 3)]),
             "Salida HDR: off (SDR), auto (HDR10 o scRGB, lo que de la pantalla), hdr10 o scrgb. Si la pantalla o el "
             "driver no la ofrecen, SDR. CVar render.output.Hdr",

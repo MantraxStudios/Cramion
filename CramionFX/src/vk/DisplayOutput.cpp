@@ -134,6 +134,96 @@ float clampMaxNits(float nits, float paper_white) {
     return std::clamp(nits, clampPaperWhite(paper_white), 10000.0f);
 }
 
+float hdrPeakRatio(float max_nits, float paper_white) {
+    const float paper = clampPaperWhite(paper_white);
+    return std::max(clampMaxNits(max_nits, paper_white) / paper, 1.0f);
+}
+
+float hdrShoulderWeight(float sdr_max) {
+    // smoothstep(0.5, 0.95, sdr_max), como en el shader.
+    const float t = std::clamp((sdr_max - 0.5f) / (0.95f - 0.5f), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+float hdrChannelGain(float sdr, float extended, float sdr_max, float peak) {
+    peak = std::max(peak, 1.0f);
+    if (!(sdr > 1e-4f) || !std::isfinite(extended)) return 1.0f;
+    const float w = hdrShoulderWeight(sdr_max);
+    const float hdr = sdr + (std::max(sdr, extended) - sdr) * w;
+    return std::clamp(hdr / sdr, 1.0f, peak);
+}
+
+float hdrUiCover(float max_abs_diff) {
+    return std::clamp(max_abs_diff * 255.0f - 1.0f, 0.0f, 1.0f);
+}
+
+int lutCacheVictim(const std::vector<LutCacheEntryState>& entries, std::size_t max_entries) {
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].stale && !entries[i].pinned) return static_cast<int>(i);
+    }
+    if (entries.size() <= max_entries) return -1;
+    int victim = -1;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].pinned) continue;
+        if (victim < 0 || entries[i].last_use < entries[static_cast<std::size_t>(victim)].last_use) {
+            victim = static_cast<int>(i);
+        }
+    }
+    return victim;
+}
+
+std::uint32_t reflexMinimumIntervalUs(float fps_cap) {
+    // Sin tope o uno absurdo (mas de 1000 FPS): 0 = sin tope.
+    if (!std::isfinite(fps_cap) || fps_cap <= 0.0f || fps_cap > 1000.0f) return 0;
+    return static_cast<std::uint32_t>(std::lround(1'000'000.0 / std::max(fps_cap, 1.0f)));
+}
+
+std::uint32_t antiLagMaxFps(float fps_cap) {
+    if (!std::isfinite(fps_cap) || fps_cap <= 0.0f || fps_cap > 1000.0f) return 0;
+    return static_cast<std::uint32_t>(std::max(std::lround(fps_cap), 1L));
+}
+
+bool reflexBreakdown(const ReflexFrameTimes& t, LatencyBreakdown& out) {
+    const std::uint64_t start = t.input_sample != 0 ? t.input_sample : t.sim_start;
+    const std::uint64_t end = std::max(t.gpu_render_end, t.present_end);
+    if (start == 0 || end <= start) return false;
+    const auto span = [](std::uint64_t a, std::uint64_t b) {
+        return a != 0 && b > a ? static_cast<float>(b - a) / 1000.0f : 0.0f;
+    };
+    LatencyBreakdown b{};
+    b.pc_latency_ms = static_cast<float>(end - start) / 1000.0f;
+    // Mas de 2 s: un frame de carga o tiempos rotos (no es latencia).
+    if (b.pc_latency_ms > 2000.0f) return false;
+    b.simulation_ms = span(t.sim_start, t.sim_end);
+    b.render_submit_ms = span(t.render_submit_start, t.render_submit_end);
+    b.present_ms = span(t.present_start, t.present_end);
+    b.driver_ms = span(t.driver_start, t.driver_end);
+    b.os_queue_ms = span(t.os_queue_start, t.os_queue_end);
+    b.gpu_ms = span(t.gpu_render_start, t.gpu_render_end);
+    b.samples = 1;
+    out = b;
+    return true;
+}
+
+void accumulateBreakdown(LatencyBreakdown& average, const LatencyBreakdown& sample) {
+    if (sample.samples == 0) return;
+    if (average.samples == 0) {
+        average = sample;
+        average.samples = 1;
+        return;
+    }
+    constexpr float k = 1.0f / 8.0f;
+    const auto mix = [](float& a, float b) { a += (b - a) * k; };
+    mix(average.pc_latency_ms, sample.pc_latency_ms);
+    mix(average.simulation_ms, sample.simulation_ms);
+    mix(average.render_submit_ms, sample.render_submit_ms);
+    mix(average.present_ms, sample.present_ms);
+    mix(average.driver_ms, sample.driver_ms);
+    mix(average.os_queue_ms, sample.os_queue_ms);
+    mix(average.gpu_ms, sample.gpu_ms);
+    ++average.samples;
+}
+
 const char* latencyBackendName(LatencyBackend backend) {
     switch (backend) {
         case LatencyBackend::PresentWait: return "present_wait";

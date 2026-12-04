@@ -427,6 +427,22 @@ foreach(SHADER_SOURCE IN LISTS CRAMIONFX_SHADER_SOURCES)
     endif()
 endforeach()
 
+# Salida HDR (VulkanRendererOutput.cpp): la composicion con CRAMION_HDR_GAIN
+# escribe el mapa de ganancia por canal (el tono HDR del tonemapper elegido
+# entre el SDR) en vez de la imagen. Solo Vulkan 1.3 (el modo compatible no
+# tiene salida HDR).
+set(CRAMIONFX_HDR_GAIN_SPV "${CRAMIONFX_SHADER_DIR}/composite_hdr_gain.frag.spv")
+add_custom_command(
+    OUTPUT "${CRAMIONFX_HDR_GAIN_SPV}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CRAMIONFX_SHADER_DIR}"
+    COMMAND "${GLSLC_EXECUTABLE}" --target-env=vulkan1.3 -O -DCRAMION_HDR_GAIN=1
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/composite.frag" -o "${CRAMIONFX_HDR_GAIN_SPV}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/composite.frag" ${CRAMIONFX_SHADER_INCLUDES}
+    COMMENT "CramionFX: compilando shader composite.frag (mapa de ganancia HDR)"
+    VERBATIM
+)
+list(APPEND CRAMIONFX_SHADER_BINARIES "${CRAMIONFX_HDR_GAIN_SPV}")
+
 # Fuentes de los shaders de superficie del usuario (.crshader): el motor
 # junta en tiempo de ejecucion surface.vert/.frag con el codigo del usuario y
 # sus includes (shaders/source), y los compila con shaderc_shared.dll. Tambien

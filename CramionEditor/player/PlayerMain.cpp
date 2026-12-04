@@ -2434,6 +2434,9 @@ int runPlayer() {
             }
             renderer.applyPendingResize();
             imgui.beginFrame();
+            // SALIDA: el clic izquierdo marca el frame para el indicador de
+            // latencia de Reflex (sin Reflex no hace nada).
+            if (!vr && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) renderer.latencyTriggerFlash();
             imgui.updateThumbnails();  // sube las imagenes ya decodificadas (banner, UI)
             const ImVec2 display = ImGui::GetIO().DisplaySize;
 
@@ -2804,7 +2807,15 @@ int runPlayer() {
                         const gfx::VulkanRenderer::OutputStatus out = renderer.outputStatus();
                         std::cout << " | latencia " << (out.latency_measured ? "" : "~") << out.latency_ms << " ms ("
                                   << gfx::lowLatencyModeName(out.low_latency) << ", "
-                                  << gfx::latencyBackendName(out.backend) << ") | salida "
+                                  << gfx::latencyBackendName(out.backend) << ")";
+                        // Con Reflex: la latencia del PC por partes (sin Reflex la linea no cambia).
+                        if (out.breakdown.samples > 0) {
+                            const gfx::LatencyBreakdown& b = out.breakdown;
+                            std::cout << " [PC " << b.pc_latency_ms << " ms: sim " << b.simulation_ms << ", envio "
+                                      << b.render_submit_ms << ", present " << b.present_ms << ", driver "
+                                      << b.driver_ms << ", cola SO " << b.os_queue_ms << ", GPU " << b.gpu_ms << "]";
+                        }
+                        std::cout << " | salida "
                                   << gfx::outputEncodingName(out.encoding) << (out.hdr_fell_back ? " (HDR no disponible)" : "");
                     }
                     {
