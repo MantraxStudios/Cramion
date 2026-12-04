@@ -21,6 +21,10 @@ namespace {
 cvar::CVar<bool> g_undo_parallel("editor.undo.Parallel", true,
                                  "Reparte las huellas y los registros del historial de deshacer entre los hilos del "
                                  "JobSystem (0 = todo en el hilo principal)");
+cvar::CVar<bool> g_undo_absorb("editor.undo.AbsorbCells", true,
+                               "Celdas del World Partition que entran o salen en el editor: el historial de deshacer "
+                               "solo registra lo nuevo y olvida lo que salio, sin las huellas del mundo entero (0 = "
+                               "sync con todas las huellas, como antes de la 3.0)");
 
 constexpr std::uint64_t kSeed = 0x6A09E667F3BCC909ull;
 constexpr std::size_t kPoolChunk = 512;  // entidades de un pool por tarea
@@ -439,37 +443,11 @@ bool UndoHistory::diff(ecs::World& world, const BeforeStep* before, Step* step) 
         any = true;
         ++recorded;
     }
-    for (const Uuid& uuid : destroyed_) {
-        const auto it = entries_.find(uuid);
-        if (it == entries_.end()) continue;
-        if (step != nullptr) {
-            step->changes.push_back(Change{uuid, it->second.record, nullptr});
-            // Para recrearlo con sus hijos en orden.
-            if (!it->second.children.empty()) step->orders.push_back(Order{uuid, it->second.children, {}});
-        }
-        snapshot_bytes_ -= it->second.record ? std::min(snapshot_bytes_, it->second.record->size()) : 0;
-        entries_.erase(it);
-        any = true;
-        ++recorded;
-    }
+    if (forgetDestroyed(step)) any = true;
+    recorded += destroyed_.size();
 
     // Orden de los hijos: solo puede cambiar con la estructura.
-    if (rebuilt) {
-        for (const Slot& slot : slots_) {
-            if (slot.entry == nullptr) continue;
-            persistentChildren(reg, reg.get<ecs::Hierarchy>(slot.handle).children, children_tmp_);
-            if (children_tmp_ == slot.entry->children) continue;
-            if (step != nullptr) step->orders.push_back(Order{slot.uuid, slot.entry->children, children_tmp_});
-            slot.entry->children = children_tmp_;
-            any = true;
-        }
-        persistentChildren(reg, world.roots(), children_tmp_);
-        if (children_tmp_ != roots_) {
-            if (step != nullptr) step->orders.push_back(Order{Uuid{}, roots_, children_tmp_});
-            roots_ = children_tmp_;
-            any = true;
-        }
-    }
+    if (rebuilt && diffOrders(world, step)) any = true;
 
     // La escena (nombre y UUID); el origen flotante no es un cambio del usuario.
     if (world.sceneName() != header_.name || world.sceneUuid() != header_.uuid) {
@@ -488,6 +466,43 @@ bool UndoHistory::diff(ecs::World& world, const BeforeStep* before, Step* step) 
     stats_.changed = changed_.size();
     stats_.recorded = recorded;
     if (any) ++version_;
+    return any;
+}
+
+bool UndoHistory::forgetDestroyed(Step* step) {
+    bool any = false;
+    for (const Uuid& uuid : destroyed_) {
+        const auto it = entries_.find(uuid);
+        if (it == entries_.end()) continue;
+        if (step != nullptr) {
+            step->changes.push_back(Change{uuid, it->second.record, nullptr});
+            // Para recrearlo con sus hijos en orden.
+            if (!it->second.children.empty()) step->orders.push_back(Order{uuid, it->second.children, {}});
+        }
+        snapshot_bytes_ -= it->second.record ? std::min(snapshot_bytes_, it->second.record->size()) : 0;
+        entries_.erase(it);
+        any = true;
+    }
+    return any;
+}
+
+bool UndoHistory::diffOrders(ecs::World& world, Step* step) {
+    const entt::registry& reg = world.registry();
+    bool any = false;
+    for (const Slot& slot : slots_) {
+        if (slot.entry == nullptr) continue;
+        persistentChildren(reg, reg.get<ecs::Hierarchy>(slot.handle).children, children_tmp_);
+        if (children_tmp_ == slot.entry->children) continue;
+        if (step != nullptr) step->orders.push_back(Order{slot.uuid, slot.entry->children, children_tmp_});
+        slot.entry->children = children_tmp_;
+        any = true;
+    }
+    persistentChildren(reg, world.roots(), children_tmp_);
+    if (children_tmp_ != roots_) {
+        if (step != nullptr) step->orders.push_back(Order{Uuid{}, roots_, children_tmp_});
+        roots_ = children_tmp_;
+        any = true;
+    }
     return any;
 }
 
@@ -554,6 +569,110 @@ void UndoHistory::sync(ecs::World& world) {
         return;
     }
     diff(world, nullptr, nullptr);
+}
+
+void UndoHistory::absorb(ecs::World& world) {
+    if (!valid_ || !g_undo_absorb.get() || world.origin() != header_.origin) {
+        // Con el origen movido los registros de las raices son de otro origen:
+        // sync los rehace todos (y lo nuevo, con el de ahora).
+        sync(world);
+        return;
+    }
+    // Sin cambios de estructura no entro ni salio nada (lo demas, al paso).
+    const auto start = std::chrono::steady_clock::now();
+    if (!refreshSlots(world)) return;
+    CR_PROFILE_SCOPE("Deshacer: absorber celdas");
+    const entt::registry& reg = world.registry();
+    // Lo nuevo: las entidades sin registro (las que acaban de entrar).
+    changed_.clear();
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        if (slots_[i].entry == nullptr) changed_.push_back(static_cast<std::uint32_t>(i));
+    }
+    destroyed_.clear();
+    for (const auto& [uuid, entry] : entries_) {
+        if (entry.seen != epoch_) destroyed_.push_back(uuid);
+    }
+    // Su huella y su registro (en paralelo si son muchas); hashes_ va aqui
+    // por el indice en changed_ (diff lo rehace entero con hashAll).
+    hashes_.resize(changed_.size());
+    texts_.resize(changed_.size());
+    run(changed_.size(), 32, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t k = begin; k < end; ++k) {
+            const entt::entity e = slots_[changed_[k]].handle;
+            hashes_[k] = hashEntity(world, e);
+            texts_[k] = ecs::serializeEntityRecord(world, world.wrap(e));
+        }
+    });
+    bool any = false;
+    for (std::size_t k = 0; k < changed_.size(); ++k) {
+        Slot& slot = slots_[changed_[k]];
+        Entry& entry = entries_[slot.uuid];  // los nodos del mapa no se mueven
+        snapshot_bytes_ += texts_[k].size();
+        entry.record = std::make_shared<const std::string>(std::move(texts_[k]));
+        entry.hash = hashes_[k];
+        entry.parent = parentUuid(reg, slot.handle);
+        entry.seen = epoch_;
+        slot.entry = &entry;
+        any = true;
+    }
+    if (forgetDestroyed(nullptr)) any = true;
+    if (diffOrders(world, nullptr)) any = true;
+    stats_.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    stats_.entities = slots_.size();
+    stats_.changed = changed_.size();
+    stats_.recorded = changed_.size() + destroyed_.size();
+    if (any) ++version_;
+}
+
+std::size_t UndoHistory::rewriteRecords(const RecordEdit& edit, Frozen* extra) {
+    if (!edit) return 0;
+    // Registro de antes -> el nuevo (nullptr = no cambia). El de antes sigue
+    // vivo en el mapa: su direccion no se reutiliza mientras tanto.
+    struct Rewritten {
+        RecordPtr before;
+        RecordPtr after;
+    };
+    std::unordered_map<const std::string*, Rewritten> done;
+    std::size_t count = 0;
+    const auto rewrite = [&](RecordPtr& record) {
+        if (!record) return false;
+        const auto [it, added] = done.try_emplace(record.get(), Rewritten{record, nullptr});
+        if (added) {
+            if (std::optional<std::string> text = edit(*record); text && *text != *record) {
+                it->second.after = std::make_shared<const std::string>(std::move(*text));
+                ++count;
+            }
+        }
+        if (!it->second.after) return false;
+        record = it->second.after;
+        return true;
+    };
+    for (auto& [uuid, entry] : entries_) {
+        const std::size_t old_size = entry.record ? entry.record->size() : 0;
+        if (!rewrite(entry.record)) continue;
+        snapshot_bytes_ = snapshot_bytes_ - std::min(snapshot_bytes_, old_size) + entry.record->size();
+        // La huella era la de la entidad con el texto de antes: el siguiente
+        // paso la vuelve a mirar (si el mundo ya lo tiene igual, no hay paso).
+        entry.hash = ~entry.hash;
+    }
+    for (std::deque<Step>* steps : {&undo_, &redo_}) {
+        for (Step& step : *steps) {
+            bool touched = false;
+            for (Change& change : step.changes) {
+                touched = rewrite(change.before) || touched;
+                touched = rewrite(change.after) || touched;
+            }
+            if (!touched) continue;
+            steps_bytes_ -= std::min(steps_bytes_, step.bytes);
+            step.bytes = stepBytes(step);
+            steps_bytes_ += step.bytes;
+        }
+    }
+    if (extra != nullptr) {
+        for (RecordPtr& record : extra->records) rewrite(record);
+    }
+    if (count > 0) dropText();  // el autoguardado, con los nuevos
+    return count;
 }
 
 bool UndoHistory::revert(ecs::World& world, std::uint64_t frozen_version) {

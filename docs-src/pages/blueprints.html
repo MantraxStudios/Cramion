@@ -78,7 +78,9 @@
 <ul>
   <li>Renombrar o mover el Blueprint en el navegador del proyecto se lleva su <code>.crgraph</code> (con el nombre nuevo) y
     cambia la ruta en las escenas y prefabs que lo usan. No renombres ni muevas el <code>.crgraph</code> a mano: el
-    Blueprint lo busca por su ruta.</li>
+    Blueprint lo busca por su ruta. El historial de deshacer de todas las pestañas de escena abiertas (y lo guardado al
+    dar Play) también pasa a la ruta nueva: deshacer después de renombrar ya no devuelve la ruta vieja, que no existe, y
+    el cambio de ruta no cuenta como un paso que se pueda deshacer.</li>
   <li><em>Huesos: Todos</em> añade un objeto por hueso a cada copia (60-200 en un personaje): mejor convertir solo los que
     hagan falta.</li>
   <li>Una copia en la que cambias una variable guarda todas sus variables como cambio propio: un nuevo valor por defecto en el

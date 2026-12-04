@@ -7,6 +7,7 @@
 
 #include "EditorHistory.h"
 
+#include "CramionCore/ecs/Blueprint.h"
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/ecs/Prefab.h"
 #include "CramionCore/ecs/SceneSerializer.h"
@@ -14,9 +15,11 @@
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/physics/PhysicsComponents.h"
 #include "CramionCore/scripting/Scripting.h"
+#include "CramionCore/scripting/VisualScript.h"
 
 #include <chrono>
 #include <cstdio>
+#include <optional>
 #include <string>
 
 using namespace cramion;
@@ -184,6 +187,136 @@ void large() {
     check(entities[5000].localPosition().x == 5000.0f, "posicion de antes");
 }
 
+// Celdas del World Partition en el editor (absorb): lo que entra y sale no es
+// un paso, solo se miran las entidades nuevas y lo demas sigue pendiente.
+void absorbCells() {
+    std::printf("Celdas que entran y salen (absorb)\n");
+    jobs::setWorkerCount(0);
+    ecs::World world;
+    ecs::Entity a = world.create("A");
+    ecs::Entity old_cell = world.create("Celda que sale");
+    world.create("Pieza vieja", old_cell);
+    for (int i = 0; i < 200; ++i) world.create("E" + std::to_string(i));
+    UndoHistory history;
+    history.reset(world);
+    a.setLocalPosition(Vec3{1.0f, 0.0f, 0.0f});
+    check(history.commit(world), "mover A");
+    // Un cambio aun sin paso (un script, una herramienta)...
+    a.setLocalPosition(Vec3{2.0f, 0.0f, 0.0f});
+    // ... y entra una celda (una raiz con un hijo) y sale otra (como
+    // WorldPartitionSystem::destroyLater: inactiva, transitoria y sin UUID).
+    ecs::Entity cell = world.create("Celda que entra");
+    world.create("Pieza nueva", cell).setLocalPosition(Vec3{0.0f, 1.0f, 0.0f});
+    const Uuid old_uuid = old_cell.uuid();
+    old_cell.setActive(false);
+    world.registry().get<ecs::EntityInfo>(old_cell.handle()).transient = true;
+    world.releaseUuids(old_cell);
+    const std::size_t steps = history.undoCount();
+    history.absorb(world);
+    std::printf("    absorber: %.3f ms, %zu entidades miradas de %zu\n", history.lastStats().ms, history.lastStats().changed,
+                history.lastStats().entities);
+    check(history.lastStats().changed == 2, "solo se miran las 2 entidades nuevas (no las 202 de siempre)");
+    check(history.lastStats().recorded == 4, "2 nuevas y 2 que salieron");
+    check(history.undoCount() == steps, "lo que entro y salio no es un paso");
+    check(history.commit(world) && history.lastStats().changed == 1 && history.lastStats().recorded == 1,
+          "el cambio de A sigue pendiente: su paso, solo con A (las huellas de lo nuevo, como las de hashAll)");
+    check(!history.commit(world), "nada mas pendiente");
+    // Borrar lo que ya salio (pumpDestroys) no es un paso.
+    world.destroy(old_cell);
+    check(!history.commit(world), "borrar lo que ya salio no es un paso");
+    // Lo que entro se edita y se deshace (su registro es el bueno).
+    cell.setLocalPosition(Vec3{0.0f, 5.0f, 0.0f});
+    check(history.commit(world), "mover la celda que entro");
+    check(history.undo(world) && cell.localPosition().y == 0.0f, "deshacer la celda que entro");
+    check(history.undo(world) && history.undo(world) && a.localPosition().x == 0.0f, "deshacer los dos pasos de A");
+    check(world.find(cell.uuid()).valid(), "la celda que entro sigue (no era un paso)");
+    check(!world.find(old_uuid).valid(), "la que salio no vuelve");
+    ecs::World copy;
+    check(ecs::deserializeWorld(copy, history.sceneText(world)) && ecs::serializeWorld(copy) == ecs::serializeWorld(world),
+          "el texto de la instantanea es el del mundo");
+
+    // Con el origen flotante movido, absorb hace sync (los registros de las
+    // raices son de otro origen).
+    world.shiftOrigin(Vec3{50.0f, 0.0f, 0.0f});
+    world.create("Otra celda");
+    history.absorb(world);
+    check(history.lastStats().changed > 2, "origen movido: todas las huellas (como sync)");
+    check(!history.commit(world), "y sin paso");
+
+    // Un mundo grande: 100 entidades nuevas entre 10000.
+    jobs::setWorkerCount(-1);
+    ecs::World big;
+    for (int i = 0; i < 10000; ++i) {
+        ecs::Entity e = big.create("E" + std::to_string(i));
+        if (i % 3 == 0) e.add<physics::BoxCollider>();
+    }
+    UndoHistory big_history;
+    big_history.reset(big);
+    ecs::Entity big_cell = big.create("Celda");
+    for (int i = 0; i < 99; ++i) big.create("P" + std::to_string(i), big_cell).add<physics::BoxCollider>();
+    big_history.absorb(big);
+    std::printf("    absorber 100 entre 10000: %.2f ms\n", big_history.lastStats().ms);
+    check(big_history.lastStats().changed == 100, "solo las 100 nuevas");
+    big.create("Otra").add<physics::BoxCollider>();
+    const auto sync_start = std::chrono::steady_clock::now();
+    big_history.sync(big);
+    const double sync_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sync_start).count();
+    std::printf("    sync de 1 entre 10101 (todas las huellas): %.2f ms\n", sync_ms);
+    check(!big_history.commit(big), "tras absorber, nada pendiente");
+}
+
+// Renombrar un Blueprint: su Event Graph cambia de ruta y deshacer (en esta
+// pestana y en las demas) no vuelve a la vieja.
+void rewriteGraphPath() {
+    std::printf("Renombrar un Blueprint (rewriteRecords)\n");
+    jobs::setWorkerCount(0);
+    const std::string old_graph = "Blueprints/Puerta.crgraph";
+    const std::string new_graph = "Blueprints/Porton.crgraph";
+    ecs::World world;
+    ecs::Entity a = world.create("A");
+    a.add<vscript::VisualScript>().graph = old_graph;
+    ecs::Entity b = world.create("B");
+    b.add<vscript::VisualScript>().graph = old_graph;
+    world.create("C");
+    const Uuid a_uuid = a.uuid();
+    const Uuid b_uuid = b.uuid();
+    UndoHistory history;
+    history.reset(world);
+    a.setLocalPosition(Vec3{1.0f, 0.0f, 0.0f});
+    check(history.commit(world), "mover A");
+    world.destroy(b);
+    check(history.commit(world), "borrar B");
+    // Otra pestana: su mundo en texto y su historial, guardados (y el mundo
+    // congelado al dar Play).
+    std::string stashed = history.sceneText(world);
+    UndoHistory::Frozen play = history.freeze(world);
+    UndoHistory other = std::move(history);
+    // Se renombra el Blueprint en otra pestana: el grafo se mueve.
+    const auto rename = [&](const std::string& record) -> std::optional<std::string> {
+        if (record.find("\"graph\"") == std::string::npos) return std::nullopt;
+        std::string text = record;
+        if (ecs::replaceGraphReferences(text, old_graph, new_graph) == 0) return std::nullopt;
+        return text;
+    };
+    check(ecs::replaceGraphReferences(stashed, old_graph, new_graph) == 1, "el mundo guardado de la pestana (A)");
+    check(other.rewriteRecords(rename, &play) == 3, "3 registros con la ruta vieja: A antes y despues de moverlo, y B");
+    check(play.text().find(old_graph) == std::string::npos && play.text().find(new_graph) != std::string::npos,
+          "el mundo congelado de Play, con la ruta nueva");
+    // La pestana vuelve: su mundo del texto y su historial.
+    ecs::deserializeWorld(world, stashed);
+    history = std::move(other);
+    check(!history.commit(world), "la ruta nueva no es un paso");
+    check(history.undo(world), "deshacer borrar B");
+    const ecs::Entity b2 = world.find(b_uuid);
+    check(b2.valid() && b2.get<vscript::VisualScript>().graph == new_graph, "B vuelve con la ruta nueva");
+    check(history.undo(world), "deshacer mover A");
+    const ecs::Entity a2 = world.find(a_uuid);
+    check(a2.valid() && a2.get<vscript::VisualScript>().graph == new_graph && a2.localPosition().x == 0.0f,
+          "A en su sitio y con la ruta nueva");
+    check(history.redo(world) && history.redo(world) && !world.find(b_uuid).valid(), "rehacer");
+    check(history.rewriteRecords(rename) == 0, "otra vez: nada que cambiar");
+}
+
 }  // namespace
 
 int main() {
@@ -194,6 +327,8 @@ int main() {
     basics(true);
     floatingOrigin();
     large();
+    absorbCells();
+    rewriteGraphPath();
     jobs::shutdown();
     std::printf("%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
