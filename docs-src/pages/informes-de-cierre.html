@@ -74,6 +74,8 @@ if (Game::crashReportsEnabled().asBool()) {
 </p>
 <pre><code>python3 cramion_api.py selftest</code></pre>
 <p>
-  Para probar el envío desde el PC, arranca el servidor en local y pon la dirección
-  <code>http://127.0.0.1:&lt;puerto&gt;/api/crash/&lt;proyecto&gt;?key=&lt;clave&gt;</code>.
+  Para probar el envío desde el PC, arranca el servidor en local
+  (<code>python3 cramion_api.py serve --port 8000</code>) y pon la dirección
+  <code>http://127.0.0.1:8000/api/crash/&lt;proyecto&gt;?key=&lt;clave&gt;</code>. En Android hace falta una dirección
+  <code>https://</code>: el sistema no deja enviar sin cifrar.
 </p>
