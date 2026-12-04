@@ -273,7 +273,7 @@
         {
           "slug": "editor-interfaz",
           "title": "Interfaz y pestañas",
-          "desc": "El Hub, los paneles, los menús y las pestañas de Escena, Prefab y Script."
+          "desc": "El Hub, los paneles, los menús, las pestañas de Escena, Prefab y Script, las disposiciones con nombre, la escala de la interfaz y las Preferencias."
         },
         {
           "slug": "editor-tema",
@@ -283,12 +283,12 @@
         {
           "slug": "editor-escena",
           "title": "Vista Escena y gizmos",
-          "desc": "Moverse, seleccionar, gizmos, snap, modos Lit/Unlit/Wireframe y proporción (Free Aspect)."
+          "desc": "Moverse, seleccionar (clic y recuadro), gizmos, snap, ajuste a vértice y a superficie, bajar al suelo, modos Lit/Unlit/Wireframe y proporción (Free Aspect)."
         },
         {
           "slug": "editor-jerarquia",
           "title": "Jerarquía e Inspector",
-          "desc": "Emparentar, multiselección, Static, tags, capas y editar varios a la vez."
+          "desc": "Emparentar, multiselección, buscar con t: l: p:, Static, tags, capas y editar varios a la vez."
         },
         {
           "slug": "editor-proyecto",
@@ -378,7 +378,7 @@
         {
           "slug": "editor-ventanas",
           "title": "Ventanas de herramientas",
-          "desc": "Física, Navegación, Animator, Cinemática, Consola y Estadísticas."
+          "desc": "Física, Navegación, Animator, Cinemática, Consola (niveles, agrupar, ir al objeto) y Estadísticas."
         },
         {
           "slug": "maquinas-de-estados",
@@ -498,7 +498,7 @@
         {
           "slug": "atajos",
           "title": "Atajos de teclado",
-          "desc": "Todos los atajos del editor."
+          "desc": "Todos los atajos del editor y cómo cambiarlos."
         },
         {
           "slug": "actualizaciones",

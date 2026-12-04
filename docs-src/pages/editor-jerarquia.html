@@ -1,7 +1,7 @@
 <h3 id="jerarquia">Jerarquía</h3>
 <p>
   Todas las entidades de la escena en árbol: un hijo se mueve, gira y escala con su padre. El botón
-  <code>+</code> crea objetos (los mismos que el menú <em>GameObject</em>) y el buscador filtra por nombre.
+  <code>+</code> crea objetos (los mismos que el menú <em>GameObject</em>) y el buscador filtra (ver abajo).
 </p>
 <table>
   <thead><tr><th>Acción</th><th>Cómo</th></tr></thead>
@@ -19,6 +19,29 @@
 <p>
   Los objetos inactivos salen en gris y las instancias de prefab en <span class="text-sky-400">azul</span> (en rojo si su
   prefab ya no existe). Cada fila lleva el icono de su componente principal.
+</p>
+
+<h3 id="buscar">Buscar y filtrar</h3>
+<p>
+  El buscador de la Jerarquía muestra en una lista los objetos que cumplen todo lo escrito (separado por espacios), sin
+  importar mayúsculas ni tildes:
+</p>
+<table>
+  <thead><tr><th>Escribe</th><th>Salen</th></tr></thead>
+  <tbody>
+    <tr><td><code>puerta</code></td><td>Los que tienen <em>puerta</em> en el nombre.</td></tr>
+    <tr><td><code>t:Light</code></td><td>Los que tienen ese componente (por su nombre o el que sale en el Inspector: <code>t:luz</code>, <code>t:BoxCollider</code>, <code>t:script</code>...).</td></tr>
+    <tr><td><code>l:Enemigos</code></td><td>Los de esa capa (por su nombre en <em>Física &gt; Capas</em> o su número: <code>l:3</code>).</td></tr>
+    <tr><td><code>p:Arbol</code></td><td>Las instancias de un prefab cuyo nombre lo contiene (<code>p:</code> solo: todas las instancias).</td></tr>
+    <tr><td><code>-t:Camera</code></td><td>Con un <code>-</code> delante, los que <em>no</em> lo cumplen.</td></tr>
+    <tr><td><code>"casa vieja"</code></td><td>Entre comillas, el texto con sus espacios.</td></tr>
+  </tbody>
+</table>
+<p>
+  Ejemplo: <code>t:luz l:Interior -p:</code> son las luces de la capa <em>Interior</em> que no son la raíz de un prefab.
+  La lista se guarda y solo se rehace al cambiar el texto o la estructura de la escena (crear, borrar, emparentar, añadir
+  o quitar componentes), y como mucho una vez por segundo para los cambios de nombre o de capa: en escenas enormes
+  escribir no se nota.
 </p>
 
 <h3 id="inspector">Inspector</h3>

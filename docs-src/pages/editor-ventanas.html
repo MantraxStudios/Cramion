@@ -68,8 +68,25 @@
 <h3 id="consola">Consola</h3>
 <p>
   Todo lo que escriben el motor y los scripts: <code>Debug::log</code>, <code>Debug::warning</code>,
-  <code>Debug::error</code> y los fallos de los scripts (con el archivo y la línea). Filtro de texto, <em>Limpiar</em> y
-  <em>Auto-desplazar</em>. En la pestaña de un script hay además la <strong>Consola C++</strong>: los errores de compilación (doble
+  <code>Debug::error</code> y los fallos de los scripts (con el archivo y la línea). Cada línea lleva su
+  <strong>hora</strong> (se puede quitar). En la barra:
+</p>
+<ul>
+  <li><em>Info</em>, <em>Avisos</em> y <em>Errores</em> con <strong>cuántas líneas</strong> hay de cada nivel: un clic oculta o
+    muestra ese nivel.</li>
+  <li><em>Agrupar</em>: las líneas iguales (mismo texto y nivel) salen en una sola fila con cuántas son, a la derecha.</li>
+  <li>El <strong>buscador</strong> no distingue mayúsculas ni tildes y se puede combinar con los niveles.</li>
+  <li><em>Limpiar</em> y <em>Auto-desplazar</em>.</li>
+</ul>
+<p>
+  <strong>Doble clic</strong> en una línea (o clic derecho &gt; <em>Ir al objeto</em>) elige y enfoca el objeto que nombra:
+  por su UUID, por su nombre entre comillas o paréntesis (los errores de los scripts dicen <code>Clase (Objeto)</code>) o
+  los objetos que llevan el script o el grafo nombrado; si ninguno está en la escena, abre el script. El menú también
+  copia la línea (o <code>Ctrl+C</code> con la línea elegida) o todo lo que se ve. Solo se dibujan las filas visibles, así
+  que miles de líneas no se notan, y lo que va llegando se añade sin volver a recorrer todo.
+</p>
+<p>
+  En la pestaña de un script hay además la <strong>Consola C++</strong>: los errores de compilación (doble
   clic va a la línea) y una línea de comandos para CVars o llamadas a la API (en Play, dentro del juego). Fuera de Play
   trabaja sobre la escena del editor: <code>Scene.destroy(e)</code> borra al terminar el comando,
   <code>e.parent = grupo</code> emparenta conservando la posición en el mundo (<code>nil</code> = a la raíz) y el cambio se
