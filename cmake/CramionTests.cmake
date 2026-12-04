@@ -142,6 +142,7 @@ function(cramion_register_tests)
     cramion_test(CramionCompletionTests LABELS rapidos editor)
     cramion_test(CramionMultiEditTests LABELS rapidos editor)
     cramion_test(CramionHistoryTests LABELS rapidos editor)
+    cramion_test(CramionBannerTests LABELS rapidos editor)
     # El icono se escribe en una copia de un .exe cualquiera (el de la propia
     # prueba: CramionPlayer no hace falta compilarlo) con el PNG de la web.
     cramion_test(CramionBuildConfigTests LABELS rapidos editor

@@ -11,7 +11,10 @@
 
 #include "PlatformWindow.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <filesystem>
@@ -25,9 +28,66 @@ class Bitmap;
 
 namespace cramion::editor {
 
-// Fondo del banner del motor (player_banner.png): el mismo en la pantalla de
-// GDI, en el juego y en el dialogo de carga del editor.
-inline constexpr unsigned char kBannerBackground[3] = {12, 14, 17};
+// Fondo del banner del motor (player_banner.png) cuando no se puede leer el
+// color del borde de la imagen: el mismo en la pantalla de GDI y en el juego.
+// Negro, como el borde del banner del motor (antes {12, 14, 17}: al maximizar,
+// las franjas que dejaba el banner ajustado se veian azuladas junto al negro).
+inline constexpr unsigned char kBannerBackground[3] = {0, 0, 0};
+
+// Parte central de la imagen del banner (fraccion del ancho y del alto) que
+// siempre se ve: el logo y el texto.
+inline constexpr float kBannerSafeArea = 0.6f;
+
+// Rectangulo de la imagen del banner en la ventana.
+struct BannerRect {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+};
+
+// Banner a pantalla completa: cubre toda la ventana (como "cover" en CSS) y
+// recorta lo que sobra por los lados o por arriba y abajo, sin recortar nunca
+// el centro de la imagen (kBannerSafeArea). En pantallas muy alargadas (un
+// movil en vertical, 32:9) lo que la imagen no llega a cubrir se pinta con el
+// color de su borde (bannerEdgeColor), asi que tampoco se nota.
+inline BannerRect bannerFillRect(float window_w, float window_h, float image_w, float image_h) {
+    if (window_w <= 0.0f || window_h <= 0.0f || image_w <= 0.0f || image_h <= 0.0f) return {};
+    const float cover = std::max(window_w / image_w, window_h / image_h);
+    const float contain = std::min(window_w / image_w, window_h / image_h);
+    const float safe = std::min(window_w / (image_w * kBannerSafeArea), window_h / (image_h * kBannerSafeArea));
+    const float scale = std::max(contain, std::min(cover, safe));
+    const float w = image_w * scale;
+    const float h = image_h * scale;
+    return {(window_w - w) * 0.5f, (window_h - h) * 0.5f, w, h};
+}
+
+// Color del borde de una imagen RGBA8 (media del contorno; lo transparente,
+// sobre kBannerBackground): el fondo del banner.
+inline std::array<unsigned char, 3> bannerEdgeColor(const unsigned char* rgba, unsigned width, unsigned height) {
+    std::array<unsigned char, 3> out{kBannerBackground[0], kBannerBackground[1], kBannerBackground[2]};
+    if (rgba == nullptr || width == 0 || height == 0) return out;
+    double sum[3] = {0.0, 0.0, 0.0};
+    double count = 0.0;
+    const auto add = [&](unsigned x, unsigned y) {
+        const unsigned char* p = rgba + (static_cast<std::size_t>(y) * width + x) * 4;
+        const double a = p[3] / 255.0;
+        for (int c = 0; c < 3; ++c) sum[c] += p[c] * a + kBannerBackground[c] * (1.0 - a);
+        count += 1.0;
+    };
+    for (unsigned x = 0; x < width; ++x) {
+        add(x, 0);
+        if (height > 1) add(x, height - 1);
+    }
+    for (unsigned y = 1; y + 1 < height; ++y) {
+        add(0, y);
+        if (width > 1) add(width - 1, y);
+    }
+    for (int c = 0; c < 3; ++c) {
+        out[static_cast<std::size_t>(c)] = static_cast<unsigned char>(std::clamp(sum[c] / count + 0.5, 0.0, 255.0));
+    }
+    return out;
+}
 
 class LoadingScreen {
 public:
@@ -40,6 +100,10 @@ public:
     // fraction: 0..1. Repinta como mucho ~60 veces por segundo.
     void show(float fraction, const char* status);
 
+    // Fondo del banner: el color del borde de la imagen (kBannerBackground si
+    // no se pudo leer). El juego lo sigue usando al pintarlo con Vulkan.
+    std::array<unsigned char, 3> background() const { return background_color_; }
+
 private:
     void paint(float fraction, const std::wstring& text);
 
@@ -47,6 +111,7 @@ private:
     bool banner_only_ = false;
     int painted_width_ = 0;
     int painted_height_ = 0;
+    std::array<unsigned char, 3> background_color_{kBannerBackground[0], kBannerBackground[1], kBannerBackground[2]};
 #if defined(_WIN32)
     ULONG_PTR gdiplus_token_ = 0;
     std::unique_ptr<Gdiplus::Bitmap> image_;
