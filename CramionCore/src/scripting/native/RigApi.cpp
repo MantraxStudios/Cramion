@@ -232,7 +232,7 @@ void registerBlendShapes(Runtime& rt) {
         r->blend_shapes.push_back(ecs::MeshRenderer::BlendShapeWeight{name, weight, -1});
         return api::Value(true);
     }, {"\"Blink\", 1.0", "Peso de una forma de mezcla (nombre o indice; 0..1, puede pasar de 1) en su MeshRenderer "
-                          "(o en el del primer hijo con formas). Una animacion que la mueva manda sobre el",
+                          "(o en el del primer hijo con formas). Una animacion que la mueva manda sobre este peso",
         "bool"});
     api.method("Entity", "getBlendShapeWeight", [&rt](api::Call& c) {
         const asset::ModelData* data = nullptr;
