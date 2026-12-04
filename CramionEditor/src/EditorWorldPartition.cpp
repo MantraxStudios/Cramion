@@ -177,6 +177,16 @@ void EditorApp::drawWorldPartitionInspector(ecs::Entity entity) {
                                 static_cast<int>(grids[g].cells.size()));
         }
         ImGui::TextDisabled("Un objeto va a la rejilla de su \"Objeto del World Partition\" o a la de su etiqueta.");
+        if (wp->auto_grid) {
+            ImGui::TextDisabled("Si no pide ninguna, a la de su tamano (se mide al guardar y al dar Play).");
+            if (ImGui::Button("Medir tamanos ahora", ImVec2(-1.0f, 0.0f))) {
+                const int measured = measurePartitionSizes();
+                pushToast("World Partition", std::to_string(measured) + " objeto(s) con otro tamano medido");
+            }
+            ImGui::SetItemTooltip("Mide cada objeto que se descarga con la caja de sus mallas y lo deja en su\n"
+                                  "\"Objeto del World Partition\" (Tamano medido): lo grande va a las rejillas de\n"
+                                  "celdas grandes (se carga de mas lejos). El juego y el servidor usan lo medido.");
+        }
     }
     ImGui::TextDisabled("Sin Fuente de carga, carga la camara. \"Siempre cargado\" lo excluye.");
 
@@ -762,15 +772,51 @@ void EditorApp::updateEditorRegions() {
     }
     editor_regions_.update(world_, scene_.camera().position());
     // Lo que entro o salio (aqui, al guardar o antes de Play) no es un paso de
-    // deshacer: el historial lo da por hecho.
+    // deshacer: el historial lo da por hecho. Solo lo nuevo y lo que salio,
+    // sin las huellas del mundo entero en cada frame con celdas entrando
+    // (editor.undo.AbsorbCells; ROADMAP P1, punto 4).
     if (editor_regions_.worldChanges() != ui.synced_changes) {
-        history_.sync(world_);
+        history_.absorb(world_);
         ui.synced_changes = editor_regions_.worldChanges();
     }
     ui.seen_epoch = editor_regions_.loadEpoch();
 }
 
+// Rejilla por tamano (WorldPartition::auto_grid): mide las raices que se
+// descargan con las cajas de sus mallas (las del renderizador) y lo deja en
+// su PartitionObject::size, que es lo que lee gridOf (tambien el juego y el
+// servidor, sin renderizador). No es un paso de deshacer: es un dato que sale
+// de la escena. Devuelve cuantas cambiaron.
+int EditorApp::measurePartitionSizes() {
+    const worldpart::WorldPartition* wp = scenePartition(world_);
+    if (wp == nullptr || !wp->enabled || !wp->auto_grid || !sync_) return 0;
+    const WorldPartitionSystem::LocalBounds bounds = [this](const ecs::Entity& e, Vec3& lo, Vec3& hi) {
+        const int actor = sync_->actorIndex(e);
+        return actor >= 0 && sync_->actorLocalBounds(static_cast<std::uint32_t>(actor), lo, hi);
+    };
+    std::vector<ecs::Entity> roots;
+    for (const entt::entity h : world_.roots()) {
+        const ecs::Entity root = world_.wrap(h);
+        if (WorldPartitionSystem::streamable(root)) roots.push_back(root);
+    }
+    int changed = 0;
+    for (ecs::Entity& root : roots) {
+        worldpart::PartitionObject* po = root.tryGet<worldpart::PartitionObject>();
+        // Pide una rejilla que existe: su tamano no cuenta.
+        if (po != nullptr && !po->grid.empty() && WorldPartitionSystem::findGrid(*wp, po->grid) >= 0) continue;
+        const float size = WorldPartitionSystem::measureRoot(root, bounds);
+        if (size <= 0.0f) continue;  // sin caja todavia (sin subir): se queda lo de antes
+        if (po != nullptr && std::fabs(size - po->size) <= 0.01f * std::max(size, 1.0f)) continue;
+        if (po == nullptr) po = &root.add<worldpart::PartitionObject>();
+        po->size = size;
+        ++changed;
+    }
+    if (changed > 0) history_.sync(world_);
+    return changed;
+}
+
 void EditorApp::prepareRegionsForPlay() {
+    measurePartitionSizes();  // la rejilla por tamano, con lo que hay ahora
     if (!editor_regions_.active()) {
         world_partition_.inheritUnloadedFrom(nullptr);
         return;
@@ -785,6 +831,7 @@ void EditorApp::prepareRegionsForPlay() {
 }
 
 void EditorApp::prepareRegionsForSave(const worldpart::WorldPartition* external) {
+    measurePartitionSizes();  // la rejilla por tamano: lo medido va con la escena y sus celdas
     if (!editor_regions_.active()) return;
     if (external != nullptr && editor_regions_.sameLayout(*external)) {
         editor_regions_.refreshSettings(*external);

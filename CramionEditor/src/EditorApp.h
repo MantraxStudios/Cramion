@@ -1103,6 +1103,7 @@ private:
     void drawWorldPartitionInspector(ecs::Entity entity);
     void drawWorldPartitionGrid();
     int buildHlods(const worldpart::WorldPartition& wp);  // celdas con HLOD creado
+    int measurePartitionSizes();  // rejilla por tamano: PartitionObject::size de las raices (cuantas cambiaron)
     // Data Layers ocultas en el editor: sus objetos no se dibujan en la Escena
     // (EntityInfo::editor_hidden, no se guarda). Cada frame; en Play, nada oculto.
     void updateDataLayerVisibility();
