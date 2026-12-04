@@ -244,6 +244,8 @@ TITLES = {
     "BehaviorTree": "Behavior Trees: tareas de script, ruidos y avisos a todos los árboles.",
     "Test": "Pruebas automáticas: casos y esperas.",
     "Assert": "Comprobaciones de las pruebas automáticas.",
+    "Tween": "Tweens: animar la interfaz y los objetos con curvas, retraso, bucles y secuencias.",
+    "UI": "Interfaz del juego: navegación con teclado y mando, foco de los campos, el ratón y lo que se arrastra, y la escala del Canvas.",
 }
 
 # Secciones de mas en una pagina de TITLES (ambitos que no tienen pagina propia).

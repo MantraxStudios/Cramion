@@ -322,13 +322,19 @@ const std::map<std::string, std::string>& intros() {
                           "En un prefab ajusta la frecuencia y el suavizado; si no lo lleva, se anade solo. Ver "
                           "<a href=\"red.html#objetos\">Network</a>."},
         {"UICanvas", "La raiz de una interfaz: todo lo que cuelga de el se dibuja encima del juego. <em>Referencia</em> es la "
-                     "resolucion de diseno (1920x1080) y se escala con la pantalla."},
+                     "resolucion de diseno (1920x1080) y se escala con la pantalla. Con <em>Navegacion (teclado y mando)</em> "
+                     "sus controles se eligen con las flechas, la cruceta o el stick (ver <a "
+                     "href=\"ui-juego.html#navegacion\">Interfaz del juego</a>)."},
         {"RectTransform", "Rectangulo de un elemento de interfaz: anclas (0..1 del padre), pivote, posicion desde el ancla y "
-                          "tamano. Anclas separadas estiran el elemento con su padre. Desde un script: <code>uiPosition()</code> y "
-                          "<code>uiSize()</code>."},
+                          "tamano. Anclas separadas estiran el elemento con su padre. <em>Giro</em> y <em>Escala</em> (sobre el "
+                          "pivote) los heredan los hijos. Desde un script: <code>uiPosition()</code>, <code>uiSize()</code>, "
+                          "<code>uiRotation()</code> y <code>uiScale()</code>."},
         {"UIImage", "Rectangulo de color o con imagen (<code>entity.texture</code>, <code>color</code>, <code>alpha</code>), con "
-                    "esquinas redondeadas."},
-        {"UIText", "Texto (<code>entity.text</code>), tamano, color, alineacion, ajuste de linea y sombra."},
+                    "esquinas redondeadas. Con <em>Relleno</em> solo se ve una parte (barras y enfriamientos radiales; "
+                    "<code>fillAmount</code>)."},
+        {"UIText", "Texto (<code>entity.text</code>), tamano, color, alineacion, ajuste de linea y sombra; auto-size, elipsis, "
+                   "iconos (<code>&lt;sprite=moneda&gt;</code>) y enlaces (<code>&lt;link=id&gt;</code>). Ver <a "
+                   "href=\"ui-juego.html#texto\">Interfaz del juego</a>."},
         {"UIButton", "Boton: colores por estado y el metodo del script al que llama al pulsarlo (<em>Al pulsar</em>, en el "
                      "objeto <em>Destino</em> o en el propio boton): <code>function X:OnJugar(boton)</code>."},
         {"UISlider", "Barra con un valor entre minimo y maximo (<code>entity.value</code>) que avisa al cambiar."},
@@ -371,7 +377,18 @@ const std::map<std::string, std::string>& intros() {
                          "con Layout Group y <em>Ajustar al contenido</em> crece solo."},
         {"UILayoutGroup", "Coloca a los hijos en columna, fila o rejilla, con separacion, margen y alineacion; "
                           "<em>Ajustar al contenido</em> hace crecer el rectangulo."},
-        {"UIMask", "Recorta a los hijos a su rectangulo."},
+        {"UIMask", "Recorta a los hijos a su rectangulo, a una elipse o al alfa de un sprite (las dos ultimas tambien el "
+                   "raton). Ver <a href=\"ui-juego.html#mascaras\">Interfaz del juego</a>."},
+        {"UICanvasGroup", "Opacidad de todo lo de dentro, que no responda (<em>Interactivo</em>) o que el raton lo "
+                          "atraviese (<em>Recibe el raton</em>), como el CanvasGroup de uGUI. Desde un script: "
+                          "<code>groupAlpha</code> y <code>Tween::alpha</code>."},
+        {"UINavigation", "Como se llega a este control con el teclado o el mando (automatica, solo horizontal o vertical, "
+                         "explicita o ninguna) y si da la vuelta en el borde. Se usa con <em>Navegacion (teclado y mando)</em> "
+                         "del Canvas. Ver <a href=\"ui-juego.html#navegacion\">Interfaz del juego</a>."},
+        {"UIEventTrigger", "Metodos del script para los eventos del puntero sobre este elemento (entrar, salir, clic, rueda, "
+                           "arrastrar y soltar, pulsar y soltar con cualquier boton, pulsacion larga) y de la navegacion "
+                           "(seleccionar, Enviar, Cancelar), como el EventTrigger de uGUI. Ver <a "
+                           "href=\"ui-juego.html#eventos\">Interfaz del juego</a>."},
     };
     return kIntros;
 }

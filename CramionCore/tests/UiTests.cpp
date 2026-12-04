@@ -6,12 +6,14 @@
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/scripting/NativeApi.h"
 #include "CramionCore/scripting/Scripting.h"
+#include "CramionCore/ui/Tween.h"
 #include "CramionCore/ui/UI.h"
 
 #include <CramionDM/Input.h>
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -32,6 +34,898 @@ struct Message {
     std::string method;
     nlohmann::json arg;
 };
+
+// --- 3.0: giro y escala, navegacion, relleno, mascaras con forma, texto,
+// grupos, eventos del puntero y tweens -------------------------------------
+
+using EvList = std::vector<ui::UiEvent>;
+
+// Un frame de la interfaz a 1920x1080 (Canvas de referencia: escala 1).
+void frame30(ui::UiSystem& sys, ecs::World& w, const ui::UiInput& in, float& t, EvList* evs) {
+    sys.update(w, 1920, 1080, in, true, t += 0.016f);
+    for (ui::UiEvent& e : sys.takeEvents()) {
+        if (evs != nullptr) evs->push_back(std::move(e));
+    }
+}
+
+// Clic izquierdo (pulsar y soltar) en (x, y).
+void click30(ui::UiSystem& sys, ecs::World& w, float x, float y, float& t, EvList* evs) {
+    ui::UiInput in;
+    in.mouse_x = x; in.mouse_y = y; in.mouse_pressed = true; in.mouse_down = true;
+    frame30(sys, w, in, t, evs);
+    in.mouse_pressed = false; in.mouse_down = false; in.mouse_released = true;
+    frame30(sys, w, in, t, evs);
+}
+
+int countEvent(const EvList& evs, const char* method, entt::entity source = entt::null, int button = -1) {
+    int n = 0;
+    for (const ui::UiEvent& e : evs) {
+        if (e.method != method) continue;
+        if (source != entt::null && e.source.handle() != source) continue;
+        if (button >= 0 && e.button != button) continue;
+        ++n;
+    }
+    return n;
+}
+bool hasEvent(const EvList& evs, const char* method, entt::entity source = entt::null, int button = -1) {
+    return countEvent(evs, method, source, button) > 0;
+}
+
+ecs::Entity element30(ecs::World& w, const char* name, ecs::Entity parent, core::Vec2 size, core::Vec2 position) {
+    ecs::Entity e = w.create(name, parent);
+    ui::RectTransform& rt = e.add<ui::RectTransform>();
+    rt.size = size;
+    rt.position = position;
+    return e;
+}
+
+const ui::UiDrawCommand* commandOf(const ui::UiSystem& sys, entt::entity e) {
+    for (const ui::UiDrawCommand& c : sys.drawList()) {
+        if (c.entity == e) return &c;
+    }
+    return nullptr;
+}
+
+float piecesArea(const std::vector<ui::UiPolygon>& pieces) {
+    float a = 0.0f;
+    for (const ui::UiPolygon& p : pieces) a += std::abs(ui::polygonArea(p));
+    return a;
+}
+bool piecesContain(const std::vector<ui::UiPolygon>& pieces, float x, float y) {
+    for (const ui::UiPolygon& p : pieces) {
+        if (ui::pointInConvex(p, x, y)) return true;
+    }
+    return false;
+}
+
+void pruebasGiroEscala() {
+    std::printf("3.0: giro y escala del RectTransform (raton, hijos, dibujo, layout)\n");
+    ecs::World w;
+    ui::UiSystem sys;
+    float t = 0.0f;
+    ecs::Entity cv = w.create("Canvas");
+    cv.add<ui::Canvas>();
+    ecs::Entity a = element30(w, "A", cv, core::Vec2{200, 100}, core::Vec2{0, 0});  // (860, 490, 200, 100)
+    a.add<ui::Image>();
+    ecs::Entity child = element30(w, "Hijo", a, core::Vec2{40, 40}, core::Vec2{50, 0});
+    child.add<ui::Image>();
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    check(sys.pick(1050, 540) == a.handle() && sys.pick(960, 450) != a.handle(), "sin giro: como siempre");
+    a.get<ui::RectTransform>().rotation = 90.0f;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    ui::UiRect plain, bounds;
+    check(sys.rectOf(a.handle(), plain) && near(plain.x, 860) && near(plain.y, 490) && near(plain.w, 200) && near(plain.h, 100),
+          "rectOf: el rectangulo sin girar (el layout no cambia)");
+    check(sys.screenBoundsOf(a.handle(), bounds) && near(bounds.x, 910) && near(bounds.y, 440) && near(bounds.w, 100) &&
+              near(bounds.h, 200),
+          "screenBoundsOf: la caja del elemento girado");
+    check(sys.pick(960, 450) == a.handle() && sys.pick(1050, 540) != a.handle(), "giro de 90: el raton dentro del girado y no en el de antes");
+    check(sys.pick(960, 490) == child.handle() && sys.pick(1010, 540) != child.handle() && sys.screenBoundsOf(child.handle(), bounds) &&
+              near(bounds.x, 940) && near(bounds.y, 470),
+          "el hijo gira con el padre (alrededor del pivote del padre; positivo = antihorario)");
+    const ui::UiDrawCommand* ca = commandOf(sys, a.handle());
+    check(ca != nullptr && !ca->xform.isIdentity() && near(ca->rect.x, 860) && ca->xform.a == 0.0f && near(std::abs(ca->xform.b), 1.0f),
+          "dibujo: el rectangulo sin girar y su transformacion (90 exactos)");
+    a.get<ui::RectTransform>().rotation = 0.0f;
+    a.get<ui::RectTransform>().scale = core::Vec2{2.0f, 0.5f};
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    check(sys.screenBoundsOf(a.handle(), bounds) && near(bounds.x, 760) && near(bounds.w, 400) && near(bounds.y, 515) && near(bounds.h, 50),
+          "escala (2, 0,5) alrededor del pivote");
+    check(sys.pick(780, 540) == a.handle() && sys.pick(960, 500) != a.handle(), "el raton con escala");
+    a.get<ui::RectTransform>().pivot = core::Vec2{0.0f, 0.0f};
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    check(sys.screenBoundsOf(a.handle(), bounds) && near(bounds.x, 960) && near(bounds.y, 540) && near(bounds.w, 400) && near(bounds.h, 50),
+          "con pivote (0, 0) escala desde esa esquina");
+    a.get<ui::RectTransform>().pivot = core::Vec2{0.5f, 0.5f};
+    a.get<ui::RectTransform>().scale = core::Vec2{1.0f, 1.0f};
+
+    // Un boton girado 45 grados: el clic en su punta llega; en la esquina del
+    // rectangulo sin girar, no.
+    ecs::Entity bt = element30(w, "Boton", cv, core::Vec2{100, 100}, core::Vec2{-600, 0});  // centro (360, 540)
+    bt.get<ui::RectTransform>().rotation = 45.0f;
+    bt.add<ui::Button>().on_click = "OnGirado";
+    EvList evs;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    click30(sys, w, 360, 475, t, &evs);
+    check(hasEvent(evs, "OnGirado", bt.handle()), "boton girado 45: el clic en su punta llega");
+    evs.clear();
+    click30(sys, w, 405, 495, t, &evs);
+    check(!hasEvent(evs, "OnGirado"), "boton girado: en la esquina del rectangulo sin girar no hay clic");
+
+    // Layout Group: el giro y la escala de un hijo no mueven a los demas.
+    ecs::Entity col = element30(w, "Columna", cv, core::Vec2{300, 500}, core::Vec2{600, 0});
+    col.add<ui::LayoutGroup>();
+    ecs::Entity i1 = element30(w, "1", col, core::Vec2{100, 80}, core::Vec2{0, 0});
+    ecs::Entity i2 = element30(w, "2", col, core::Vec2{100, 80}, core::Vec2{0, 0});
+    i1.add<ui::Image>();
+    i2.add<ui::Image>();
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    ui::UiRect before2, after2, after1;
+    sys.rectOf(i2.handle(), before2);
+    i1.get<ui::RectTransform>().rotation = 30.0f;
+    i1.get<ui::RectTransform>().scale = core::Vec2{2.0f, 2.0f};
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    check(sys.rectOf(i2.handle(), after2) && sys.rectOf(i1.handle(), after1) && near(before2.x, after2.x) && near(before2.y, after2.y) &&
+              near(after1.h, 80.0f),
+          "Layout Group: el giro y la escala de un hijo no cambian el reparto (como Unity)");
+
+    // Se guardan y se leen; un RectTransform viejo: sin giro y escala 1.
+    a.get<ui::RectTransform>().rotation = 33.0f;
+    a.get<ui::RectTransform>().scale = core::Vec2{1.5f, 0.75f};
+    const std::string saved = ecs::serializeWorld(w);
+    ecs::World copy;
+    const ecs::Entity ac = ecs::deserializeWorld(copy, saved) ? copy.find(a.uuid()) : ecs::Entity{};
+    const ui::RectTransform* rc = ac.valid() ? ac.tryGet<ui::RectTransform>() : nullptr;
+    check(rc != nullptr && near(rc->rotation, 33.0f) && near(rc->scale.x, 1.5f) && near(rc->scale.y, 0.75f), "giro y escala se guardan y se leen");
+    ecs::Entity old = w.create("Viejo", cv);
+    check(ecs::componentFromJson(w, old, "RectTransform", "{}") && old.get<ui::RectTransform>().rotation == 0.0f &&
+              old.get<ui::RectTransform>().scale.x == 1.0f && old.get<ui::RectTransform>().scale.y == 1.0f,
+          "RectTransform de una escena vieja: sin giro y escala 1");
+}
+
+void pruebasNavegacion() {
+    std::printf("3.0: navegacion con teclado y mando\n");
+    ecs::World w;
+    ui::UiSystem sys;
+    float t = 0.0f;
+    ecs::Entity cv = w.create("Menu");
+    cv.add<ui::Canvas>().navigation = true;
+    // Rejilla de 3x2 botones de 200x80 (columnas en x -300, 0, 300; filas en y -100, 100).
+    ecs::Entity grid[2][3];
+    for (int r = 0; r < 2; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            grid[r][c] = element30(w, "B", cv, core::Vec2{200, 80},
+                                   core::Vec2{-300.0f + 300.0f * static_cast<float>(c), -100.0f + 200.0f * static_cast<float>(r)});
+            grid[r][c].add<ui::Button>().on_click = "OnPulsar";
+        }
+    }
+    cv.get<ui::Canvas>().first_selected = grid[0][1].uuid();
+    EvList evs;
+    const auto nav = [&](bool up, bool down, bool left, bool right, bool submit = false, bool cancel = false) {
+        ui::UiNavInput n;
+        n.up = up; n.down = down; n.left = left; n.right = right; n.submit = submit; n.cancel = cancel;
+        sys.setNavigationInput(n);
+        frame30(sys, w, ui::UiInput{}, t, &evs);
+    };
+    frame30(sys, w, ui::UiInput{}, t, &evs);
+    check(sys.selected() == grid[0][1].handle() && sys.navigationHighlight(), "first_selected: elegido al aparecer el Canvas (con contorno)");
+    bool ring = false;
+    for (const ui::UiDrawCommand& c : sys.drawList()) {
+        ring = ring || (c.type == ui::UiDrawCommand::Type::Line && c.entity == grid[0][1].handle() && near(c.thickness, 3.0f));
+    }
+    check(ring, "contorno del seleccionado (selection_width = 3)");
+    std::vector<entt::entity> path;
+    nav(false, false, false, true); path.push_back(sys.selected());  // derecha
+    nav(false, true, false, false); path.push_back(sys.selected());  // abajo
+    nav(false, false, true, false); path.push_back(sys.selected());  // izquierda
+    nav(false, false, true, false); path.push_back(sys.selected());  // izquierda
+    nav(true, false, false, false); path.push_back(sys.selected());  // arriba
+    nav(false, false, true, false); path.push_back(sys.selected());  // izquierda en el borde
+    const std::vector<entt::entity> expected{grid[0][2].handle(), grid[1][2].handle(), grid[1][1].handle(),
+                                             grid[1][0].handle(), grid[0][0].handle(), grid[0][0].handle()};
+    check(path == expected, "automatica: el vecino mas cercano en cada direccion (en el borde no se mueve)");
+    grid[0][0].add<ui::Navigation>().wrap = true;
+    nav(false, false, true, false);
+    check(sys.selected() == grid[0][2].handle(), "wrap: en el borde da la vuelta (al otro extremo de la fila)");
+    {
+        ui::Navigation& ex = grid[0][2].add<ui::Navigation>();
+        ex.mode = ui::NavigationMode::Explicit;
+        ex.down = grid[1][0].uuid();
+    }
+    nav(false, false, false, true);
+    check(sys.selected() == grid[0][2].handle(), "explicita: una direccion sin destino no se mueve");
+    nav(false, true, false, false);
+    check(sys.selected() == grid[1][0].handle(), "explicita: abajo va al que se eligio");
+    cv.add<ui::EventTrigger>().on_cancel = "OnAtras";
+    evs.clear();
+    nav(false, false, false, false, true);
+    check(hasEvent(evs, "OnPulsar", grid[1][0].handle()), "enviar (Enter / A): el clic del boton seleccionado");
+    evs.clear();
+    nav(false, false, false, false, false, true);
+    check(hasEvent(evs, "OnAtras", cv.handle()), "cancelar (Escape / B): sube al Canvas que tiene on_cancel");
+    {
+        ui::EventTrigger& st = grid[1][1].add<ui::EventTrigger>();
+        st.on_select = "OnElegido";
+        st.on_deselect = "OnDejado";
+    }
+    evs.clear();
+    nav(false, false, false, true);
+    check(sys.selected() == grid[1][1].handle() && hasEvent(evs, "OnElegido", grid[1][1].handle()), "on_select al llegar");
+    evs.clear();
+    nav(false, false, false, true);
+    check(hasEvent(evs, "OnDejado", grid[1][1].handle()), "on_deselect al irse");
+    grid[0][1].get<ui::Button>().interactable = false;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    check(!sys.select(w, grid[0][1].handle()), "un boton que no responde no se puede seleccionar");
+    // El raton selecciona sin contorno; el teclado sigue desde ahi.
+    ui::UiRect r10;
+    sys.rectOf(grid[1][0].handle(), r10);
+    evs.clear();
+    click30(sys, w, r10.x + 10.0f, r10.y + 10.0f, t, &evs);
+    check(sys.selected() == grid[1][0].handle() && !sys.navigationHighlight() && hasEvent(evs, "OnPulsar", grid[1][0].handle()),
+          "el raton selecciona sin contorno (y el clic va)");
+    nav(false, false, false, true);
+    check(sys.selected() == grid[1][1].handle() && sys.navigationHighlight(), "y el teclado sigue desde ahi");
+    // Slider: su eje cambia el valor; el otro navega.
+    ecs::Entity sl = element30(w, "Volumen", cv, core::Vec2{400, 40}, core::Vec2{0, 300});
+    sl.add<ui::Slider>().value = 0.5f;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    check(sys.select(w, sl.handle()), "(seleccionar el slider)");
+    nav(false, false, false, true);
+    const bool slider_up = near(sl.get<ui::Slider>().value, 0.6f) && sys.selected() == sl.handle();
+    nav(false, false, true, false);
+    check(slider_up && near(sl.get<ui::Slider>().value, 0.5f), "slider: derecha e izquierda cambian el valor un 10 %");
+    nav(true, false, false, false);
+    check(sys.selected() != sl.handle(), "arriba sale del slider");
+    // Campo de texto: enviar le da el foco; escribiendo no se navega; cancelar lo quita.
+    ecs::Entity fe = element30(w, "Nombre", cv, core::Vec2{300, 50}, core::Vec2{600, 300});
+    fe.add<ui::InputField>();
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    sys.select(w, fe.handle());
+    nav(false, false, false, false, true);
+    const bool focused = sys.typing();
+    nav(false, false, true, false);
+    check(focused && sys.typing() && sys.selected() == fe.handle(), "campo de texto: enviar da el foco y las flechas son del campo");
+    nav(false, false, false, false, false, true);
+    check(!sys.typing() && sys.selected() == fe.handle(), "cancelar quita el foco y deja la seleccion");
+    // Desplegable: enviar abre; abajo y enviar eligen.
+    ecs::Entity dd = element30(w, "Calidad", cv, core::Vec2{300, 50}, core::Vec2{-600, 300});
+    dd.add<ui::Dropdown>().options = {"Baja", "Media", "Alta"};
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    sys.select(w, dd.handle());
+    nav(false, false, false, false, true);
+    const bool opened = dd.get<ui::Dropdown>().open;
+    nav(false, true, false, false);
+    nav(false, false, false, false, true);
+    check(opened && !dd.get<ui::Dropdown>().open && dd.get<ui::Dropdown>().value == 1, "desplegable: enviar abre, abajo y enviar eligen");
+    // Teclado de verdad: un paso, espera y repite.
+    dm::Input keys;
+    dm::Event ev;
+    ev.type = dm::EventType::KeyPressed;
+    ev.key = dm::Key::Down;
+    keys.onEvent(ev);
+    ui::UiNavRepeat rep;
+    const ui::UiNavInput n1 = ui::navigationFromInput(keys, rep, 0.016f);
+    keys.newFrame();
+    const ui::UiNavInput n2 = ui::navigationFromInput(keys, rep, 0.2f);
+    keys.newFrame();
+    const ui::UiNavInput n3 = ui::navigationFromInput(keys, rep, 0.25f);
+    check(n1.down && !n2.down && n3.down && !n1.up, "flecha abajo mantenida: un paso, espera (ui.NavRepeatDelay) y repite");
+    // Un Canvas sin navegacion: como antes.
+    ecs::World w2;
+    ui::UiSystem s2;
+    ecs::Entity c2 = w2.create("Canvas");
+    c2.add<ui::Canvas>();
+    element30(w2, "B", c2, core::Vec2{200, 80}, core::Vec2{0, 0}).add<ui::Button>();
+    ui::UiNavInput down;
+    down.down = true;
+    down.submit = true;
+    s2.setNavigationInput(down);
+    s2.update(w2, 1920, 1080, ui::UiInput{}, true, 0.0f);
+    check(s2.selected() == entt::entity{entt::null} && s2.takeEvents().empty(), "Canvas sin navegacion: el teclado no selecciona nada (como antes)");
+}
+
+void pruebasRelleno() {
+    std::printf("3.0: relleno de UIImage (horizontal, vertical, radial)\n");
+    using FM = ui::FillMethod;
+    const auto h0 = ui::fillPieces(FM::Horizontal, 0, true, 0.3f);
+    const auto h1 = ui::fillPieces(FM::Horizontal, 1, true, 0.3f);
+    check(near(piecesArea(h0), 0.3f) && piecesContain(h0, 0.1f, 0.5f) && !piecesContain(h0, 0.5f, 0.5f) && piecesContain(h1, 0.9f, 0.5f) &&
+              !piecesContain(h1, 0.1f, 0.5f),
+          "horizontal: desde la izquierda (0) o la derecha (1)");
+    const auto v0 = ui::fillPieces(FM::Vertical, 0, true, 0.25f);
+    const auto v1 = ui::fillPieces(FM::Vertical, 1, true, 0.25f);
+    check(near(piecesArea(v0), 0.25f) && piecesContain(v0, 0.5f, 0.9f) && !piecesContain(v0, 0.5f, 0.5f) && piecesContain(v1, 0.5f, 0.1f),
+          "vertical: desde abajo (0) o arriba (1)");
+    // Radial 360: cada octavo del cuadrado (desde el centro de un lado) es 1/8 del area.
+    bool areas = true;
+    for (int o = 0; o < 4; ++o) {
+        for (const bool cw : {true, false}) {
+            for (const float amount : {0.125f, 0.25f, 0.5f, 0.875f}) {
+                if (!near(piecesArea(ui::fillPieces(FM::Radial360, o, cw, amount)), amount)) areas = false;
+            }
+            if (!near(piecesArea(ui::fillPieces(FM::Radial90, o, cw, 0.5f)), 0.5f)) areas = false;
+            if (!near(piecesArea(ui::fillPieces(FM::Radial180, o, cw, 0.25f)), 0.125f)) areas = false;
+            if (!near(piecesArea(ui::fillPieces(FM::Radial180, o, cw, 0.5f)), 0.5f)) areas = false;
+            if (!near(piecesArea(ui::fillPieces(FM::Radial180, o, cw, 0.75f)), 0.875f)) areas = false;
+        }
+    }
+    check(areas, "radial 90/180/360: el area de la geometria en todos los origenes y sentidos");
+    const auto top_cw = ui::fillPieces(FM::Radial360, 2, true, 0.25f);
+    const auto top_ccw = ui::fillPieces(FM::Radial360, 2, false, 0.25f);
+    check(piecesContain(top_cw, 0.75f, 0.25f) && !piecesContain(top_cw, 0.25f, 0.25f) && piecesContain(top_ccw, 0.25f, 0.25f) &&
+              !piecesContain(top_ccw, 0.75f, 0.25f),
+          "radial 360 desde arriba: horario hacia la derecha, antihorario hacia la izquierda");
+    const auto corner = ui::fillPieces(FM::Radial90, 0, true, 0.5f);
+    check(piecesContain(corner, 0.2f, 0.3f) && !piecesContain(corner, 0.8f, 0.9f),
+          "radial 90 desde abajo a la izquierda (horario: empieza por el lado izquierdo)");
+    check(ui::fillPieces(FM::Radial360, 0, true, 0.0f).empty() && near(piecesArea(ui::fillPieces(FM::Radial360, 0, true, 1.0f)), 1.0f) &&
+              near(piecesArea(ui::fillPieces(FM::None, 0, true, 0.2f)), 1.0f),
+          "0 = nada, 1 = todo; sin relleno, toda la imagen");
+    ecs::World w;
+    ui::UiSystem sys;
+    float t = 0.0f;
+    ecs::Entity cv = w.create("Canvas");
+    cv.add<ui::Canvas>();
+    ecs::Entity img = element30(w, "Barra", cv, core::Vec2{200, 200}, core::Vec2{0, 0});
+    ui::Image& im = img.add<ui::Image>();
+    im.fill_method = FM::Radial360;
+    im.fill_origin = 2;
+    im.fill_clockwise = false;
+    im.fill_amount = 0.3f;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    const ui::UiDrawCommand* c = commandOf(sys, img.handle());
+    check(c != nullptr && c->fill_method == static_cast<int>(FM::Radial360) && c->fill_origin == 2 && !c->fill_clockwise &&
+              near(c->fill_amount, 0.3f),
+          "el relleno llega a la lista de dibujo");
+}
+
+void pruebasMascaras() {
+    std::printf("3.0: mascaras de elipse y de sprite\n");
+    const float pi = 3.14159265f;
+    const ui::UiPolygon e = ui::ellipsePolygon(ui::UiRect{0, 0, 200, 100});
+    check(std::abs(std::abs(ui::polygonArea(e)) - pi * 100.0f * 50.0f) < 0.01f * pi * 100.0f * 50.0f, "elipse: su area con menos de un 1 % de error");
+    ecs::World w;
+    ui::UiSystem sys;
+    float t = 0.0f;
+    ecs::Entity cv = w.create("Canvas");
+    cv.add<ui::Canvas>();
+    ecs::Entity m = element30(w, "Marco", cv, core::Vec2{200, 200}, core::Vec2{0, 0});  // (860, 440, 200, 200)
+    m.add<ui::Image>();
+    m.add<ui::Mask>().shape = ui::MaskShape::Ellipse;
+    ecs::Entity in = w.create("Retrato", m);
+    ui::RectTransform& irt = in.add<ui::RectTransform>();
+    irt.anchor_min = core::Vec2{0, 0};
+    irt.anchor_max = core::Vec2{1, 1};
+    irt.size = core::Vec2{0, 0};
+    in.add<ui::Image>();
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    check(sys.pick(960, 540) == in.handle() && sys.pick(865, 445) != in.handle() && sys.pick(865, 445) != m.handle(),
+          "elipse: el raton solo dentro (en la esquina del rectangulo no hay nada)");
+    const ui::UiDrawCommand* ci = commandOf(sys, in.handle());
+    check(ci != nullptr && ci->shape != nullptr && ci->shape->contains(960, 540) && !ci->shape->contains(865, 445),
+          "dibujo: el hijo lleva la forma de la elipse (recorte en la CPU)");
+    m.get<ui::Mask>().shape = ui::MaskShape::Rectangle;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    ci = commandOf(sys, in.handle());
+    check(ci != nullptr && ci->shape == nullptr && ci->clipped, "mascara rectangular: el recorte de siempre (scissor, sin forma)");
+    m.get<ui::RectTransform>().rotation = 30.0f;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    ci = commandOf(sys, in.handle());
+    check(ci != nullptr && ci->shape != nullptr && !ci->xform.isIdentity(), "mascara rectangular girada: recorte con forma (no cabe en un scissor)");
+    // Sprite (alfa): un cuadrado de 4x4 opaco en una imagen de 8x8.
+    std::vector<std::uint8_t> alpha(64, 0);
+    for (int y = 2; y < 6; ++y) {
+        for (int x = 2; x < 6; ++x) alpha[static_cast<std::size_t>(y * 8 + x)] = 255;
+    }
+    const std::vector<ui::UiPolygon> pieces = ui::alphaMaskPieces(alpha.data(), 8, 8, 0.4f);
+    const float area = piecesArea(pieces);
+    check(piecesContain(pieces, 0.5f, 0.5f) && !piecesContain(pieces, 0.05f, 0.05f) && !piecesContain(pieces, 0.5f, 0.1f) && area > 0.15f &&
+              area < 0.3f,
+          "mascara por sprite: piezas convexas donde el alfa llega al umbral");
+}
+
+void pruebasTexto() {
+    std::printf("3.0: texto: desbordar, cortar, elipsis, auto-size, iconos y enlaces\n");
+    const ui::TextPieceMeasure measure;  // sin fuente: medio tamano por letra
+    ui::UiDrawCommand c;
+    c.type = ui::UiDrawCommand::Type::Text;
+    c.text = "Hola mundo cruel";
+    c.font_size = 20.0f;
+    c.rect = ui::UiRect{0, 0, 100, 25};
+    c.wrap = true;
+    c.h_align = 0;
+    c.v_align = 0;
+    const ui::TextLayout full = ui::layoutCommand(c, measure);
+    check(full.lines.size() == 3 && !full.truncated, "desbordar (como antes): tres lineas aunque no quepan");
+    c.overflow = static_cast<int>(ui::TextOverflow::Truncate);
+    const ui::TextLayout cut = ui::layoutCommand(c, measure);
+    check(cut.lines.size() == 1 && cut.truncated && cut.lines[0].pieces.size() == 1 && cut.lines[0].pieces[0].text == "Hola ",
+          "cortar: solo las lineas que caben");
+    c.overflow = static_cast<int>(ui::TextOverflow::Ellipsis);
+    const ui::TextLayout dots = ui::layoutCommand(c, measure);
+    check(dots.lines.size() == 1 && dots.lines[0].pieces.size() == 2 && dots.lines[0].pieces[0].text == "Hola" &&
+              dots.lines[0].pieces[1].text == "..." && near(dots.lines[0].width, 70.0f),
+          "elipsis: \"Hola...\" en la ultima linea que cabe");
+    c.text = "abcdefghijklmnop";
+    c.wrap = false;
+    const ui::TextLayout one = ui::layoutCommand(c, measure);
+    check(one.lines.size() == 1 && one.lines[0].pieces.size() == 2 && one.lines[0].pieces[0].text == "abcdefg" && one.lines[0].width <= 100.5f,
+          "elipsis en una linea sin ajuste: quita las letras que no caben");
+    ui::UiDrawCommand a;
+    a.type = ui::UiDrawCommand::Type::Text;
+    a.text = "Hola";
+    a.font_size = 20.0f;
+    a.rect = ui::UiRect{0, 0, 100, 100};
+    a.auto_size = true;
+    a.size_min = 10.0f;
+    a.size_max = 72.0f;
+    const bool fit_width = near(ui::layoutCommand(a, measure).size, 50.0f);
+    a.rect.h = 30.0f;
+    const bool fit_height = near(ui::layoutCommand(a, measure).size, 30.0f);
+    a.size_max = 24.0f;
+    const bool fit_max = near(ui::layoutCommand(a, measure).size, 24.0f);
+    a.rect = ui::UiRect{0, 0, 10, 10};
+    const bool fit_min = near(ui::layoutCommand(a, measure).size, 10.0f);
+    check(fit_width && fit_height && fit_max && fit_min, "auto-size: el mayor que cabe (ancho y alto), entre el minimo y el maximo");
+    bool sprite = false, link = false, after = false;
+    for (const ui::RichRun& r :
+         ui::parseRichText("Oro <sprite=moneda> y <link=tienda>tienda</link>!", core::Vec4{1, 1, 1, 1}, 20.0f, 1.0f, false, false)) {
+        sprite = sprite || r.sprite == "moneda";
+        link = link || (r.link == "tienda" && r.text == "tienda");
+        after = after || (r.text == "!" && r.link.empty());
+    }
+    check(sprite && link && after, "<sprite=nombre> y <link=id>...</link> en el texto enriquecido");
+    ui::UiDrawCommand rc;
+    rc.type = ui::UiDrawCommand::Type::Text;
+    rc.rich = true;
+    rc.text = "<sprite=moneda> 50";
+    rc.font_size = 20.0f;
+    rc.rect = ui::UiRect{0, 0, 300, 40};
+    rc.h_align = 0;
+    rc.v_align = 0;
+    const ui::TextLayout icons = ui::layoutCommand(rc, measure);
+    check(!icons.lines.empty() && !icons.lines[0].pieces.empty() && icons.lines[0].pieces[0].sprite == "moneda" &&
+              near(icons.lines[0].pieces[0].width, 20.0f),
+          "icono en linea: un cuadrado del tamano de la letra");
+    // Clic en un enlace de un UIText (on_link).
+    ecs::World w;
+    ui::UiSystem sys;
+    float t = 0.0f;
+    ecs::Entity cv = w.create("Canvas");
+    cv.add<ui::Canvas>();
+    ecs::Entity te = element30(w, "Texto", cv, core::Vec2{400, 40}, core::Vec2{0, 0});  // (760, 520, 400, 40)
+    ui::Text& tx = te.add<ui::Text>();
+    tx.text = "Ver <link=tienda>tienda</link>";
+    tx.font_size = 20.0f;
+    tx.h_align = ui::HAlign::Left;
+    tx.v_align = ui::VAlign::Top;
+    tx.on_link = "OnEnlace";
+    EvList evs;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    click30(sys, w, 760.0f + 70.0f, 530.0f, t, &evs);  // "Ver " = 40 px; "tienda" de 40 a 100
+    bool got = false;
+    for (const ui::UiEvent& e : evs) {
+        got = got || (e.kind == ui::UiEvent::Kind::Text && e.method == "OnEnlace" && e.text == "tienda" && e.source.handle() == te.handle());
+    }
+    check(got, "clic en un enlace: on_link(\"tienda\")");
+    evs.clear();
+    click30(sys, w, 760.0f + 15.0f, 530.0f, t, &evs);
+    check(!hasEvent(evs, "OnEnlace"), "fuera del enlace: nada");
+}
+
+void pruebasGrupo() {
+    std::printf("3.0: UICanvasGroup (alfa, interactable, blocks_raycasts, ignore_parent_groups)\n");
+    ecs::World w;
+    ui::UiSystem sys;
+    float t = 0.0f;
+    ecs::Entity cv = w.create("Canvas");
+    cv.add<ui::Canvas>();
+    ecs::Entity panel = element30(w, "Panel", cv, core::Vec2{600, 400}, core::Vec2{0, 0});
+    panel.add<ui::CanvasGroup>().alpha = 0.5f;
+    ecs::Entity img = element30(w, "Imagen", panel, core::Vec2{100, 100}, core::Vec2{-150, 0});
+    img.add<ui::Image>().alpha = 0.8f;
+    ecs::Entity bt = element30(w, "Boton", panel, core::Vec2{100, 60}, core::Vec2{150, 0});
+    bt.add<ui::Button>().on_click = "OnPulsar";
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    const auto alphaOf = [&](entt::entity e) {
+        const ui::UiDrawCommand* c = commandOf(sys, e);
+        return c != nullptr ? c->color.w : -1.0f;
+    };
+    check(near(alphaOf(img.handle()), 0.4f), "el alfa del grupo multiplica el de lo de dentro (0,5 x 0,8)");
+    panel.get<ui::CanvasGroup>().alpha = 0.0f;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    check(alphaOf(img.handle()) < 0.0f, "alfa 0: no se pinta");
+    panel.get<ui::CanvasGroup>().alpha = 0.5f;
+    img.add<ui::CanvasGroup>().ignore_parent_groups = true;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    check(near(alphaOf(img.handle()), 0.8f), "ignore_parent_groups: no le afecta el grupo del padre");
+    img.get<ui::CanvasGroup>().ignore_parent_groups = false;
+    panel.get<ui::CanvasGroup>().interactable = false;
+    frame30(sys, w, ui::UiInput{}, t, nullptr);
+    ui::UiRect br;
+    sys.rectOf(bt.handle(), br);
+    EvList evs;
+    click30(sys, w, br.x + br.w * 0.5f, br.y + br.h * 0.5f, t, &evs);
+    check(!hasEvent(evs, "OnPulsar"), "interactable = false: el boton no responde");
+    panel.get<ui::CanvasGroup>().interactable = true;
+    evs.clear();
+    click30(sys, w, br.x + br.w * 0.5f, br.y + br.h * 0.5f, t, &evs);
+    check(hasEvent(evs, "OnPulsar"), "interactable = true: responde otra vez");
+    ui::UiRect ir;
+    sys.rectOf(img.handle(), ir);
+    ui::UiInput over;
+    over.mouse_x = ir.x + ir.w * 0.5f;
+    over.mouse_y = ir.y + ir.h * 0.5f;
+    frame30(sys, w, over, t, nullptr);
+    const bool blocks = sys.pointerOverUi();
+    panel.get<ui::CanvasGroup>().blocks_raycasts = false;
+    frame30(sys, w, over, t, nullptr);
+    check(blocks && !sys.pointerOverUi(), "blocks_raycasts = false: el raton pasa a traves (llega al juego)");
+}
+
+void pruebasPuntero() {
+    std::printf("3.0: pulsar, soltar, clic central, pulsacion larga y rueda (UIEventTrigger)\n");
+    ecs::World w;
+    ui::UiSystem sys;
+    ecs::Entity cv = w.create("Canvas");
+    cv.add<ui::Canvas>();
+    ecs::Entity slot = element30(w, "Casilla", cv, core::Vec2{200, 200}, core::Vec2{0, 0});
+    slot.add<ui::Image>();
+    {
+        ui::EventTrigger& tr = slot.add<ui::EventTrigger>();
+        tr.on_pointer_down = "OnAbajo";
+        tr.on_pointer_up = "OnArriba";
+        tr.on_middle_click = "OnCentral";
+        tr.on_long_press = "OnLarga";
+        tr.long_press_time = 0.5f;
+        tr.on_click = "OnClic";
+        tr.on_scroll = "OnRueda";
+    }
+    EvList evs;
+    const auto at = [&](const ui::UiInput& in, float time) {
+        sys.update(w, 1920, 1080, in, true, time);
+        for (ui::UiEvent& e : sys.takeEvents()) evs.push_back(std::move(e));
+    };
+    ui::UiInput in;
+    in.mouse_x = 960.0f;
+    in.mouse_y = 540.0f;
+    at(in, 9.0f);
+    evs.clear();
+    in.mouse_pressed = true;
+    in.mouse_down = true;
+    at(in, 10.0f);
+    in.mouse_pressed = false;
+    at(in, 10.3f);
+    const bool early = hasEvent(evs, "OnLarga");
+    at(in, 10.6f);
+    at(in, 10.8f);
+    in.mouse_down = false;
+    in.mouse_released = true;
+    at(in, 10.9f);
+    check(hasEvent(evs, "OnAbajo", slot.handle(), 0) && hasEvent(evs, "OnArriba", slot.handle(), 0), "on_pointer_down y on_pointer_up (boton 0)");
+    check(!early && countEvent(evs, "OnLarga") == 1 && !hasEvent(evs, "OnClic"),
+          "pulsacion larga: una vez tras long_press_time y despues no hay clic");
+    evs.clear();
+    in = ui::UiInput{};
+    in.mouse_x = 960.0f;
+    in.mouse_y = 540.0f;
+    in.mouse_pressed = true;
+    in.mouse_down = true;
+    at(in, 11.0f);
+    in.mouse_pressed = false;
+    in.mouse_down = false;
+    in.mouse_released = true;
+    at(in, 11.1f);
+    check(hasEvent(evs, "OnClic") && !hasEvent(evs, "OnLarga"), "clic corto: on_click y sin pulsacion larga");
+    evs.clear();
+    in = ui::UiInput{};
+    in.mouse_x = 960.0f;
+    in.mouse_y = 540.0f;
+    in.middle_pressed = true;
+    in.middle_down = true;
+    at(in, 12.0f);
+    in.middle_pressed = false;
+    in.middle_down = false;
+    in.middle_released = true;
+    at(in, 12.1f);
+    check(hasEvent(evs, "OnAbajo", slot.handle(), 2) && hasEvent(evs, "OnArriba", slot.handle(), 2) &&
+              hasEvent(evs, "OnCentral", slot.handle(), 2) && !hasEvent(evs, "OnClic"),
+          "boton central: down/up con button 2 y on_middle_click");
+    evs.clear();
+    in = ui::UiInput{};
+    in.mouse_x = 960.0f;
+    in.mouse_y = 540.0f;
+    in.wheel = 2.0f;
+    at(in, 13.0f);
+    bool wheel = false;
+    for (const ui::UiEvent& e : evs) wheel = wheel || (e.method == "OnRueda" && near(e.number, 2.0f));
+    const ui::UiEvent* last_ev = sys.lastPointerEvent();
+    check(wheel && last_ev != nullptr && last_ev->method == "OnRueda" && near(last_ev->number, 2.0f),
+          "rueda: on_scroll con el valor y el ultimo evento (UI.pointerEvent)");
+}
+
+void pruebasTweens() {
+    std::printf("3.0: tweens (curvas, retraso, bucles, secuencias, tiempo real, objetos destruidos)\n");
+    bool ends = true;
+    for (int i = 0; i < static_cast<int>(ui::Ease::Count); ++i) {
+        const auto e = static_cast<ui::Ease>(i);
+        if (std::abs(ui::ease(e, 0.0f)) > 1e-4f || std::abs(ui::ease(e, 1.0f) - 1.0f) > 1e-4f) {
+            std::printf("    %s: %f %f\n", ui::easeName(e), ui::ease(e, 0.0f), ui::ease(e, 1.0f));
+            ends = false;
+        }
+    }
+    check(ends, "todas las curvas valen 0 en 0 y 1 en 1");
+    using ui::Ease;
+    check(near(ui::ease(Ease::Linear, 0.3f), 0.3f) && near(ui::ease(Ease::InQuad, 0.5f), 0.25f) && near(ui::ease(Ease::OutQuad, 0.5f), 0.75f) &&
+              near(ui::ease(Ease::InOutCubic, 0.5f), 0.5f) && near(ui::ease(Ease::InCubic, 0.5f), 0.125f) &&
+              near(ui::ease(Ease::InQuart, 0.5f), 0.0625f) && near(ui::ease(Ease::InExpo, 0.5f), 0.03125f),
+          "lineal, cuadratica, cubica, cuartica y exponencial");
+    check(ui::ease(Ease::OutBack, 0.7f) > 1.05f && ui::ease(Ease::InBack, 0.3f) < 0.0f && ui::ease(Ease::OutElastic, 0.1f) > 1.1f,
+          "back y elastic se pasan del destino");
+    check(near(ui::ease(Ease::OutBounce, 0.5f), 0.765625f) && near(ui::ease(Ease::InBounce, 0.5f), 0.234375f) &&
+              near(ui::ease(Ease::OutSine, 0.5f), std::sin(3.14159265f / 4.0f)),
+          "rebote y seno");
+    Ease parsed = Ease::Linear;
+    check(ui::easeFromName("easeOutBounce", parsed) && parsed == Ease::OutBounce && ui::easeFromName("in_out_quad", parsed) &&
+              parsed == Ease::InOutQuad && ui::easeFromName("Linear", parsed) && parsed == Ease::Linear && !ui::easeFromName("rarisima", parsed) &&
+              std::string(ui::easeName(Ease::InOutBack)) == "inOutBack",
+          "nombres de las curvas (outQuad, easeOutQuad, out_quad)");
+
+    ecs::World w;
+    ecs::Entity cv = w.create("Canvas");
+    cv.add<ui::Canvas>();
+    ecs::Entity box = element30(w, "Caja", cv, core::Vec2{100, 100}, core::Vec2{0, 0});
+    box.add<ui::Image>();
+    ui::TweenSystem tw;
+    ui::TweenOptions lin;
+    lin.ease = Ease::Linear;
+    using ui::TweenTarget;
+    const auto rt = [&]() -> ui::RectTransform& { return box.get<ui::RectTransform>(); };
+    int done = 0;
+    ui::TweenId id = tw.tween(box.handle(), TweenTarget::UiPosition, core::Vec4{100, 0, 0, 0}, 1.0f, lin);
+    tw.onComplete(id, [&] { ++done; });
+    tw.update(w, 0.5f, 0.5f);
+    check(near(rt().position.x, 50.0f) && near(rt().position.y, 0.0f) && done == 0 && tw.isPlaying(id),
+          "mover: a la mitad del tiempo, a la mitad (lineal)");
+    tw.update(w, 0.7f, 0.7f);
+    check(near(rt().position.x, 100.0f) && done == 1 && !tw.exists(id) && tw.count() == 0,
+          "al terminar: el destino exacto, onComplete una vez y se borra");
+    // Retraso: empieza desde el valor que tenga al empezar.
+    rt().position = core::Vec2{0, 0};
+    ui::TweenOptions late = lin;
+    late.delay = 0.5f;
+    id = tw.tween(box.handle(), TweenTarget::UiPosition, core::Vec4{100, 0, 0, 0}, 1.0f, late);
+    rt().position.x = 20.0f;
+    tw.update(w, 0.25f, 0.25f);
+    const bool waited = near(rt().position.x, 20.0f);
+    tw.update(w, 0.75f, 0.75f);
+    check(waited && near(rt().position.x, 60.0f), "retraso: quieto hasta su hora y desde el valor de ese momento");
+    check(tw.killAll(box.handle()) == 1 && tw.count() == 0, "killAll(objeto)");
+    // Bucles.
+    rt().position = core::Vec2{0, 0};
+    ui::TweenOptions yoyo = lin;
+    yoyo.loops = 2;
+    yoyo.loop_type = ui::TweenLoop::Yoyo;
+    id = tw.tween(box.handle(), TweenTarget::UiPosition, core::Vec4{100, 0, 0, 0}, 1.0f, yoyo);
+    tw.update(w, 1.5f, 1.5f);
+    const float back = rt().position.x;
+    tw.update(w, 1.0f, 1.0f);
+    check(near(back, 50.0f) && near(rt().position.x, 0.0f) && !tw.exists(id), "yoyo x2: vuelve por el mismo camino y acaba en el inicio");
+    ui::TweenOptions forever = lin;
+    forever.loops = -1;
+    id = tw.tween(box.handle(), TweenTarget::UiPosition, core::Vec4{100, 0, 0, 0}, 1.0f, forever);
+    tw.update(w, 10.25f, 10.25f);
+    check(near(rt().position.x, 25.0f) && tw.exists(id), "sin fin (reiniciar): a los 10,25 s va por el 25 %");
+    tw.pause(id);
+    tw.update(w, 0.5f, 0.5f);
+    const bool paused = near(rt().position.x, 25.0f) && !tw.isPlaying(id);
+    tw.resume(id);
+    tw.update(w, 0.25f, 0.25f);
+    check(paused && near(rt().position.x, 50.0f), "pause y resume");
+    tw.kill(id, true, &w);
+    check(near(rt().position.x, 100.0f) && !tw.exists(id), "kill(completar) de uno sin fin: a su destino (el final de una vuelta)");
+    // Tiempo real: avanza con el juego en pausa.
+    rt().rotation = 0.0f;
+    ui::TweenOptions real = lin;
+    real.realtime = true;
+    const ui::TweenId rid = tw.tween(box.handle(), TweenTarget::UiRotation, core::Vec4{90, 0, 0, 0}, 1.0f, real);
+    const ui::TweenId gid = tw.tween(box.handle(), TweenTarget::UiSize, core::Vec4{200, 200, 0, 0}, 1.0f, lin);
+    tw.update(w, 0.0f, 0.5f);
+    check(near(rt().rotation, 45.0f) && near(rt().size.x, 100.0f), "tiempo real: avanza con el juego en pausa (el del juego no)");
+    tw.kill(rid);
+    tw.kill(gid);
+    // Relativo, desde un valor, kill completando, color y alfa.
+    rt().position = core::Vec2{10, 0};
+    ui::TweenOptions rel = lin;
+    rel.relative = true;
+    tw.tween(box.handle(), TweenTarget::UiPosition, core::Vec4{50, 0, 0, 0}, 1.0f, rel);
+    tw.update(w, 1.0f, 1.0f);
+    check(near(rt().position.x, 60.0f), "relative: el destino se suma al inicio");
+    ui::TweenOptions from = lin;
+    from.has_from = true;
+    from.from = core::Vec4{0, 0, 0, 0};
+    int completed = 0;
+    id = tw.tween(box.handle(), TweenTarget::Alpha, core::Vec4{1, 0, 0, 0}, 1.0f, from);
+    tw.onComplete(id, [&] { ++completed; });
+    tw.update(w, 0.25f, 0.25f);
+    const bool from_ok = near(box.get<ui::Image>().alpha, 0.25f);
+    tw.kill(id, true, &w);
+    check(from_ok && near(box.get<ui::Image>().alpha, 1.0f) && completed == 1, "from (alfa de la UIImage) y kill(completar): salta al final");
+    box.get<ui::Image>().color = core::Vec3{1, 1, 1};
+    id = tw.tween(box.handle(), TweenTarget::Color, core::Vec4{1, 0, 0, 0}, 1.0f, lin);
+    tw.update(w, 0.5f, 0.5f);
+    check(near(box.get<ui::Image>().color.y, 0.5f) && near(box.get<ui::Image>().color.x, 1.0f), "color de la UIImage");
+    tw.kill(id);
+    ecs::Entity panel = element30(w, "Panel", cv, core::Vec2{300, 300}, core::Vec2{0, 0});
+    tw.tween(panel.handle(), TweenTarget::Alpha, core::Vec4{0, 0, 0, 0}, 1.0f, lin);
+    tw.update(w, 0.5f, 0.5f);
+    check(panel.has<ui::CanvasGroup>() && near(panel.get<ui::CanvasGroup>().alpha, 0.5f), "alfa de un elemento sin imagen: le pone un UICanvasGroup");
+    tw.killAll(entt::null);
+    ecs::Entity cube = w.create("Cubo");
+    tw.tween(cube.handle(), TweenTarget::Position, core::Vec4{0, 5, 0, 0}, 1.0f, lin);
+    tw.update(w, 0.5f, 0.5f);
+    check(near(cube.localPosition().y, 2.5f), "3D: la posicion local de un objeto");
+    tw.killAll(entt::null);
+    // Secuencias.
+    rt().position = core::Vec2{0, 0};
+    rt().size = core::Vec2{100, 100};
+    rt().rotation = 0.0f;
+    rt().scale = core::Vec2{1, 1};
+    int calls = 0;
+    const ui::TweenId seq = tw.sequence();
+    tw.append(seq, tw.tween(box.handle(), TweenTarget::UiPosition, core::Vec4{100, 0, 0, 0}, 1.0f, lin));
+    tw.append(seq, tw.tween(box.handle(), TweenTarget::UiSize, core::Vec4{300, 100, 0, 0}, 1.0f, lin));
+    tw.appendCallback(seq, [&] { ++calls; });
+    const bool length = near(tw.sequenceDuration(seq), 2.0f);
+    tw.update(w, 0.5f, 0.5f);
+    const bool first = near(rt().position.x, 50.0f) && near(rt().size.x, 100.0f);
+    tw.update(w, 1.0f, 1.0f);
+    const bool second = near(rt().position.x, 100.0f) && near(rt().size.x, 200.0f) && calls == 0;
+    tw.update(w, 0.6f, 0.6f);
+    check(length && first && second && near(rt().size.x, 300.0f) && calls == 1 && !tw.exists(seq),
+          "secuencia: append uno detras de otro y la llamada al final");
+    const ui::TweenId seq2 = tw.sequence();
+    tw.append(seq2, tw.tween(box.handle(), TweenTarget::UiRotation, core::Vec4{90, 0, 0, 0}, 1.0f, lin));
+    tw.join(seq2, tw.tween(box.handle(), TweenTarget::UiScale, core::Vec4{2, 2, 0, 0}, 1.0f, lin));
+    tw.update(w, 0.5f, 0.5f);
+    check(near(rt().rotation, 45.0f) && near(rt().scale.x, 1.5f) && near(tw.sequenceDuration(seq2), 1.0f), "join: a la vez que el anterior");
+    tw.kill(seq2);
+    // Un objeto destruido: sus tweens se paran solos (sin callback).
+    ecs::Entity temp = element30(w, "Temporal", cv, core::Vec2{50, 50}, core::Vec2{0, 0});
+    int temp_done = 0;
+    id = tw.tween(temp.handle(), TweenTarget::UiPosition, core::Vec4{100, 0, 0, 0}, 1.0f, lin);
+    tw.onComplete(id, [&] { ++temp_done; });
+    float seen = -1.0f;
+    const ui::TweenId vid = tw.value(0.0f, 10.0f, 1.0f, [&](float v) { seen = v; }, lin, temp.handle());
+    tw.update(w, 0.2f, 0.2f);
+    const bool ran = near(seen, 2.0f);
+    w.destroy(temp);
+    tw.update(w, 0.2f, 0.2f);
+    check(ran && !tw.exists(id) && !tw.exists(vid) && temp_done == 0 && near(seen, 2.0f), "objeto destruido: sus tweens se paran sin callback");
+}
+
+void pruebasApi30() {
+    std::printf("3.0: API de los scripts (Tween.*, UI.select/navigate, Entity.uiRotation...)\n");
+    ecs::World w;
+    ui::UiSystem sys;
+    float t = 0.0f;
+    ecs::Entity cv = w.create("Menu");
+    cv.add<ui::Canvas>().navigation = true;
+    ecs::Entity b1 = element30(w, "Jugar", cv, core::Vec2{300, 80}, core::Vec2{0, -100});
+    b1.add<ui::Button>().on_click = "OnJugar";
+    ecs::Entity b2 = element30(w, "Salir", cv, core::Vec2{300, 80}, core::Vec2{0, 100});
+    b2.add<ui::Button>().on_click = "OnSalir";
+    ecs::Entity icon = element30(w, "Icono", cv, core::Vec2{64, 64}, core::Vec2{-600, 0});
+    icon.add<ui::Image>();
+    scripting::ScriptSystem sc;
+    std::vector<Message> msgs;
+    sc.setMessageListener([&](ecs::Entity target, const std::string& method, const std::string& arg) {
+        msgs.push_back(Message{target, method, nlohmann::json::parse(arg, nullptr, false)});
+    });
+    sc.start(w);
+    sc.setUi(&sys);
+    // Como el editor y el juego (los eventos de la interfaz llegan a C++ por
+    // su cuenta): los onComplete = "Metodo" de los tweens tienen que llegar igual.
+    sc.setCallMethodToCpp(false);
+    EvList evs;
+    frame30(sys, w, ui::UiInput{}, t, &evs);
+    const auto ref = [](ecs::Entity e) {
+        return nlohmann::json{{"$e", static_cast<std::uint64_t>(entt::to_integral(e.handle())) + 1}};
+    };
+    const auto vec = [](float x, float y, float z) {
+        nlohmann::json v = nlohmann::json::object();
+        v["$v"] = nlohmann::json::array({x, y, z});
+        return v;
+    };
+    const auto call = [&](const char* fn, nlohmann::json args) {
+        nlohmann::json req = nlohmann::json::object();
+        req["op"] = "call";
+        req["fn"] = fn;
+        req["args"] = std::move(args);
+        return nlohmann::json::parse(sc.bridgeCall(req.dump()));
+    };
+    const auto args = [](std::initializer_list<nlohmann::json> list) {
+        nlohmann::json out = nlohmann::json::array();
+        for (const nlohmann::json& j : list) out.push_back(j);
+        return out;
+    };
+    nlohmann::json opts = nlohmann::json::object();
+    opts["ease"] = "linear";
+    opts["onComplete"] = "OnLlego";
+    nlohmann::json lin = nlohmann::json::object();
+    lin["ease"] = "linear";
+    nlohmann::json bad = nlohmann::json::object();
+    bad["ease"] = "rarisima";
+    nlohmann::json r = call("Tween.move", args({ref(icon), vec(100, 0, 0), 1.0, opts}));
+    check(r["ok"] == true && r["result"].is_number() && r["result"].get<double>() > 0.0, "Tween.move devuelve un id");
+    sc.update(w, 0.5f);
+    const bool half = near(icon.get<ui::RectTransform>().position.x, -250.0f);
+    sc.update(w, 0.6f);
+    bool arrived = false;
+    for (const Message& m : msgs) arrived = arrived || (m.target == icon && m.method == "OnLlego");
+    check(half && near(icon.get<ui::RectTransform>().position.x, 100.0f) && arrived,
+          "Tween.move: con el tiempo del juego y onComplete = \"OnLlego\" a su objeto (tambien a sus scripts de C++)");
+    call("Tween.alpha", args({ref(icon), 0.0, 1.0, lin}));
+    sc.update(w, 0.5f);
+    check(near(icon.get<ui::Image>().alpha, 0.5f), "Tween.alpha: el de su UIImage");
+    check(near(call("Tween.evaluate", args({"outQuad", 0.5}))["result"].get<float>(), 0.75f), "Tween.evaluate");
+    check(call("Tween.move", args({ref(icon), vec(0, 0, 0), 1.0, bad}))["ok"] == false, "una curva que no existe: error");
+    call("Tween.rotate", args({ref(icon), 90, 1.0}));
+    const double alive = call("Tween.count", nlohmann::json::array())["result"].get<double>();
+    const double killed = call("Tween.killAll", args({ref(icon)}))["result"].get<double>();
+    check(alive >= 2.0 && killed >= 2.0 && call("Tween.count", nlohmann::json::array())["result"].get<double>() == 0.0,
+          "Tween.count y Tween.killAll(entidad)");
+    const nlohmann::json seq = call("Tween.sequence", nlohmann::json::array())["result"];
+    const nlohmann::json m1 = call("Tween.move", args({ref(icon), vec(0, 0, 0), 1.0, lin}))["result"];
+    const nlohmann::json m2 = call("Tween.rotate", args({ref(icon), 90, 1.0, lin}))["result"];
+    call("Tween.append", args({seq, m1}));
+    call("Tween.append", args({seq, m2}));
+    sc.update(w, 1.5f);
+    check(near(icon.get<ui::RectTransform>().position.x, 0.0f) && near(icon.get<ui::RectTransform>().rotation, 45.0f),
+          "Tween.sequence + Tween.append: uno detras de otro");
+    call("Tween.killAll", nlohmann::json::array());
+    // Propiedades de los elementos.
+    scripting::api::NativeApi& api = sc.nativeApi();
+    const Value vb1 = Value::entity(b1.handle());
+    api.set("uiRotation", Value(30.0), vb1);
+    api.set("uiScale", Value(1.5), vb1);
+    check(near(b1.get<ui::RectTransform>().rotation, 30.0f) && near(b1.get<ui::RectTransform>().scale.x, 1.5f) &&
+              near(b1.get<ui::RectTransform>().scale.y, 1.5f) && near(static_cast<float>(api.get("uiRotation", vb1).asNumber()), 30.0f),
+          "Entity.uiRotation y Entity.uiScale");
+    api.set("uiRotation", Value(0.0), vb1);
+    api.set("uiScale", Value(core::Vec3{1, 1, 1}), vb1);
+    api.set("fillAmount", Value(0.25), Value::entity(icon.handle()));
+    api.set("groupAlpha", Value(0.5), Value::entity(b2.handle()));
+    check(near(icon.get<ui::Image>().fill_amount, 0.25f) && b2.has<ui::CanvasGroup>() && near(b2.get<ui::CanvasGroup>().alpha, 0.5f),
+          "Entity.fillAmount y Entity.groupAlpha (le pone un UICanvasGroup)");
+    // Navegacion desde los scripts.
+    frame30(sys, w, ui::UiInput{}, t, &evs);
+    check(call("UI.select", args({ref(b2)}))["result"] == true && sys.selected() == b2.handle() &&
+              call("UI.selected", nlohmann::json::array())["result"] == ref(b2),
+          "UI.select y UI.selected");
+    check(call("UI.navigate", args({"up"}))["result"] == true, "(UI.navigate)");
+    frame30(sys, w, ui::UiInput{}, t, &evs);
+    check(sys.selected() == b1.handle(), "UI.navigate(\"up\"): al de arriba en el siguiente frame");
+    evs.clear();
+    call("UI.navigate", args({"submit"}));
+    frame30(sys, w, ui::UiInput{}, t, &evs);
+    check(hasEvent(evs, "OnJugar", b1.handle()) && call("UI.navigate", args({"nada"}))["result"] == false,
+          "UI.navigate(\"submit\"): el clic del seleccionado");
+    // La flecha del teclado llega por la fase Input de los scripts.
+    dm::Input keys;
+    sc.setInput(&keys);
+    dm::Event ev;
+    ev.type = dm::EventType::KeyPressed;
+    ev.key = dm::Key::Down;
+    keys.onEvent(ev);
+    sc.update(w, 0.016f);
+    frame30(sys, w, ui::UiInput{}, t, &evs);
+    check(sys.selected() == b2.handle(), "flecha abajo del teclado: mueve la seleccion (ui.NavigationInput)");
+    sc.setInput(nullptr);
+    check(call("UI.pointerEvent", nlohmann::json::array())["result"].is_null(), "UI.pointerEvent: nil sin eventos");
+    sc.stop();
+}
 
 int main() {
     std::printf("Anclas\n");
@@ -818,6 +1712,60 @@ int main() {
         tap(lx, box.y + box.h * 1.5f);
         check(!dd2.open && dd2.value == 2, "toque sin mover: elige (la tercera, tras bajar dos)");
     }
+    std::printf("3.0: una escena sin lo nuevo se pinta y se lee como antes\n");
+    {
+        system.update(world, 960, 540, ui::UiInput{}, true, 0.0f);
+        bool plain = !system.drawList().empty();
+        for (const ui::UiDrawCommand& c : system.drawList()) {
+            plain = plain && c.xform.isIdentity() && c.shape == nullptr && c.fill_method == 0 && c.overflow == 0 && !c.auto_size;
+        }
+        check(plain, "lista de dibujo sin giro, forma, relleno ni desbordamiento (el render va por el camino de siempre)");
+        ecs::Entity old = world.create("Viejo", canvas);
+        const bool loaded = ecs::componentFromJson(world, old, "RectTransform", "{}") &&
+                            ecs::componentFromJson(world, old, "UIText", R"({"text": "Hola"})") &&
+                            ecs::componentFromJson(world, old, "UIMask", "{}") &&
+                            ecs::componentFromJson(world, old, "UIEventTrigger", R"({"on_click": "OnX"})");
+        const ui::Text& otx = old.get<ui::Text>();
+        const ui::Mask& om = old.get<ui::Mask>();
+        const ui::EventTrigger& oe = old.get<ui::EventTrigger>();
+        check(loaded && otx.overflow == ui::TextOverflow::Overflow && !otx.auto_size && otx.on_link.empty() &&
+                  om.shape == ui::MaskShape::Rectangle && om.show_graphic && oe.on_long_press.empty() && near(oe.long_press_time, 0.5f),
+              "UIText, UIMask y UIEventTrigger viejos: lo nuevo con sus valores por defecto");
+        ecs::Entity old_image = world.create("ViejaImagen", canvas);
+        ecs::Entity old_canvas = world.create("ViejoCanvas");
+        check(ecs::componentFromJson(world, old_image, "UIImage", "{}") && old_image.get<ui::Image>().fill_method == ui::FillMethod::None &&
+                  old_image.get<ui::Image>().fill_amount == 1.0f && ecs::componentFromJson(world, old_canvas, "UICanvas", "{}") &&
+                  !old_canvas.get<ui::Canvas>().navigation,
+              "UIImage y UICanvas viejos: sin relleno ni navegacion");
+        world.destroy(old);
+        world.destroy(old_image);
+        world.destroy(old_canvas);
+        ecs::World wa;
+        ecs::Entity e = wa.create("E");
+        e.add<ui::CanvasGroup>().alpha = 0.25f;
+        {
+            ui::Navigation& n = e.add<ui::Navigation>();
+            n.mode = ui::NavigationMode::Explicit;
+            n.up = e.uuid();
+            n.wrap = true;
+        }
+        ecs::World wb;
+        const ecs::Entity eb = ecs::deserializeWorld(wb, ecs::serializeWorld(wa)) ? wb.find(e.uuid()) : ecs::Entity{};
+        check(eb.valid() && eb.has<ui::CanvasGroup>() && near(eb.get<ui::CanvasGroup>().alpha, 0.25f) && eb.has<ui::Navigation>() &&
+                  eb.get<ui::Navigation>().mode == ui::NavigationMode::Explicit && eb.get<ui::Navigation>().up == e.uuid() &&
+                  eb.get<ui::Navigation>().wrap,
+              "UICanvasGroup y UINavigation se guardan y se leen");
+    }
+    pruebasGiroEscala();
+    pruebasNavegacion();
+    pruebasRelleno();
+    pruebasMascaras();
+    pruebasTexto();
+    pruebasGrupo();
+    pruebasPuntero();
+    pruebasTweens();
+    pruebasApi30();
+
     std::printf("\n%d fallos\n", failures);
     return failures == 0 ? 0 : 1;
 }

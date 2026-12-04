@@ -3175,6 +3175,156 @@ inline Value systemLanguage(Mas&&... mas) {
 }
 }  // namespace Text
 
+namespace Tween {
+/// Tween.alpha(entidad, destino, segundos, opciones)
+/// opacidad (0..1): la de su UICanvasGroup (todo lo de dentro) o la de su UIImage/UIText (sin ninguno, le pone un grupo)
+/// Devuelve: id
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value alpha(const T0& entidad = {}, const T1& destino = {}, const T2& segundos = {}, const T3& opciones = {}) {
+    return detail::api("Tween.alpha", Values{Value(entidad), Value(destino), Value(segundos), Value(opciones)});
+}
+/// Tween.append(secuencia, tween)
+/// el tween va despues de todo lo anterior
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value>
+inline Value append(const T0& secuencia = {}, const T1& tween = {}) {
+    return detail::api("Tween.append", Values{Value(secuencia), Value(tween)});
+}
+/// Tween.callback(secuencia, function() end, objeto)
+/// una llamada en ese punto de la secuencia (o "Metodo" de ese objeto)
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
+inline Value callback(const T0& secuencia = {}, const T1& callback = {}, const T2& objeto = {}) {
+    return detail::api("Tween.callback", Values{Value(secuencia), Value(callback), Value(objeto)});
+}
+/// Tween.color(entidad, color, segundos, opciones)
+/// color de su UIImage o UIText: Vec3(r, g, b)
+/// Devuelve: id
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value color(const T0& entidad = {}, const T1& color = {}, const T2& segundos = {}, const T3& opciones = {}) {
+    return detail::api("Tween.color", Values{Value(entidad), Value(color), Value(segundos), Value(opciones)});
+}
+/// Tween.count()
+/// tweens y secuencias vivos
+/// Devuelve: numero
+template <typename... Mas>
+inline Value count(Mas&&... mas) {
+    return detail::api("Tween.count", Values{Value(std::forward<Mas>(mas))...});
+}
+/// Tween.evaluate(curva, t)
+/// la curva ("outBounce", "inOutSine"...) en t (0..1): para animar a mano
+/// Devuelve: numero
+template <typename T0 = Value, typename T1 = Value>
+inline Value evaluate(const T0& curva = {}, const T1& t = {}) {
+    return detail::api("Tween.evaluate", Values{Value(curva), Value(t)});
+}
+/// Tween.insert(secuencia, segundo, tween)
+/// el tween empieza en ese segundo de la secuencia
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
+inline Value insert(const T0& secuencia = {}, const T1& segundo = {}, const T2& tween = {}) {
+    return detail::api("Tween.insert", Values{Value(secuencia), Value(segundo), Value(tween)});
+}
+/// Tween.interval(secuencia, segundos)
+/// una espera al final de la secuencia
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value>
+inline Value interval(const T0& secuencia = {}, const T1& segundos = {}) {
+    return detail::api("Tween.interval", Values{Value(secuencia), Value(segundos)});
+}
+/// Tween.isPlaying(id)
+/// existe y no esta en pausa
+/// Devuelve: bool
+template <typename T0 = Value>
+inline Value isPlaying(const T0& id = {}) {
+    return detail::api("Tween.isPlaying", Values{Value(id)});
+}
+/// Tween.join(secuencia, tween)
+/// el tween va a la vez que lo ultimo anadido
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value>
+inline Value join(const T0& secuencia = {}, const T1& tween = {}) {
+    return detail::api("Tween.join", Values{Value(secuencia), Value(tween)});
+}
+/// Tween.kill(id, completar)
+/// lo para (completar = true: salta al final y llama a onComplete)
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value>
+inline Value kill(const T0& id = {}, const T1& completar = {}) {
+    return detail::api("Tween.kill", Values{Value(id), Value(completar)});
+}
+/// Tween.killAll(entidad)
+/// para los tweens de esa entidad (sin entidad: todos)
+/// Devuelve: numero
+template <typename T0 = Value>
+inline Value killAll(const T0& entidad = {}) {
+    return detail::api("Tween.killAll", Values{Value(entidad)});
+}
+/// Tween.move(entidad, destino, segundos, opciones)
+/// mueve un elemento de la interfaz (su posicion del RectTransform: Vec3(x, y, 0)) o un objeto (posicion local) en esos segundos (0.3 por defecto); opciones: {ease = "outQuad", delay, loops (-1 sin fin), loopType = "yoyo", realtime, relative, from, onComplete = function o "Metodo", target}
+/// Devuelve: id
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value move(const T0& entidad = {}, const T1& destino = {}, const T2& segundos = {}, const T3& opciones = {}) {
+    return detail::api("Tween.move", Values{Value(entidad), Value(destino), Value(segundos), Value(opciones)});
+}
+/// Tween.onComplete(id, function() end, objeto)
+/// al terminar (o "Metodo" de ese objeto; no si se para con kill o porque su objeto se destruye)
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
+inline Value onComplete(const T0& id = {}, const T1& callback = {}, const T2& objeto = {}) {
+    return detail::api("Tween.onComplete", Values{Value(id), Value(callback), Value(objeto)});
+}
+/// Tween.pause(id)
+/// lo pausa (uno de una secuencia: la secuencia)
+/// Devuelve: bool
+template <typename T0 = Value>
+inline Value pause(const T0& id = {}) {
+    return detail::api("Tween.pause", Values{Value(id)});
+}
+/// Tween.resume(id)
+/// sigue tras pause
+/// Devuelve: bool
+template <typename T0 = Value>
+inline Value resume(const T0& id = {}) {
+    return detail::api("Tween.resume", Values{Value(id)});
+}
+/// Tween.rotate(entidad, destino, segundos, opciones)
+/// gira: la interfaz en grados (o Vec3.z); un objeto, a esos angulos (Vec3; un numero = Y)
+/// Devuelve: id
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value rotate(const T0& entidad = {}, const T1& destino = {}, const T2& segundos = {}, const T3& opciones = {}) {
+    return detail::api("Tween.rotate", Values{Value(entidad), Value(destino), Value(segundos), Value(opciones)});
+}
+/// Tween.scale(entidad, destino, segundos, opciones)
+/// escala (un numero = uniforme, o Vec3) de un elemento de la interfaz o de un objeto: Tween.scale(boton, 1.2, 0.2, {loops = 2, loopType = "yoyo"})
+/// Devuelve: id
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value scale(const T0& entidad = {}, const T1& destino = {}, const T2& segundos = {}, const T3& opciones = {}) {
+    return detail::api("Tween.scale", Values{Value(entidad), Value(destino), Value(segundos), Value(opciones)});
+}
+/// Tween.sequence(opciones)
+/// secuencia vacia (retraso, bucles y tiempo real del conjunto, p. ej. {loops = -1, loopType = "yoyo"}): append/join/insert/interval/callback
+/// Devuelve: id
+template <typename T0 = Value>
+inline Value sequence(const T0& opciones = {}) {
+    return detail::api("Tween.sequence", Values{Value(opciones)});
+}
+/// Tween.size(entidad, destino, segundos, opciones)
+/// tamano del RectTransform: Vec3(ancho, alto, 0)
+/// Devuelve: id
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value size(const T0& entidad = {}, const T1& destino = {}, const T2& segundos = {}, const T3& opciones = {}) {
+    return detail::api("Tween.size", Values{Value(entidad), Value(destino), Value(segundos), Value(opciones)});
+}
+/// Tween.value(desde, hasta, segundos, function(v) end, opciones)
+/// un numero de un valor a otro (la funcion lo recibe cada frame); con target, se para si ese objeto se destruye
+/// Devuelve: id
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value, typename T4 = Value>
+inline Value value(const T0& desde = {}, const T1& hasta = {}, const T2& segundos = {}, const T3& callback = {}, const T4& opciones = {}) {
+    return detail::api("Tween.value", Values{Value(desde), Value(hasta), Value(segundos), Value(callback), Value(opciones)});
+}
+}  // namespace Tween
+
 namespace UI {
 /// UI.draggedElement()
 /// el elemento con UIEventTrigger que se esta arrastrando (on_drag_begin..on_drag_end) o nil
@@ -3197,6 +3347,20 @@ template <typename... Mas>
 inline Value isTyping(Mas&&... mas) {
     return detail::api("UI.isTyping", Values{Value(std::forward<Mas>(mas))...});
 }
+/// UI.navigate(direccion)
+/// como pulsar "up", "down", "left", "right", "submit" o "cancel" (en el siguiente frame de la interfaz)
+/// Devuelve: bool
+template <typename T0 = Value>
+inline Value navigate(const T0& direccion = {}) {
+    return detail::api("UI.navigate", Values{Value(direccion)});
+}
+/// UI.pointerEvent()
+/// el ultimo evento de UIEventTrigger: {entity, method, position, button, wheel, other} (Visual Scripts)
+/// Devuelve: objeto o nil
+template <typename... Mas>
+inline Value pointerEvent(Mas&&... mas) {
+    return detail::api("UI.pointerEvent", Values{Value(std::forward<Mas>(mas))...});
+}
 /// UI.pointerOverUi()
 /// el raton esta sobre la interfaz (un control, una imagen que recibe el raton, un ScrollView)
 /// Devuelve: bool
@@ -3210,6 +3374,20 @@ inline Value pointerOverUi(Mas&&... mas) {
 template <typename T0 = Value>
 inline Value scale(const T0& elemento = {}) {
     return detail::api("UI.scale", Values{Value(elemento)});
+}
+/// UI.select(control)
+/// selecciona un control para el teclado y el mando (se ve su contorno); nil quita la seleccion
+/// Devuelve: bool
+template <typename T0 = Value>
+inline Value select(const T0& control = {}) {
+    return detail::api("UI.select", Values{Value(control)});
+}
+/// UI.selected()
+/// el elemento seleccionado con el teclado o el mando
+/// Devuelve: Entity o nil
+template <typename... Mas>
+inline Value selected(Mas&&... mas) {
+    return detail::api("UI.selected", Values{Value(std::forward<Mas>(mas))...});
 }
 }  // namespace UI
 

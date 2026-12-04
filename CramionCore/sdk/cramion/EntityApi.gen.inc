@@ -205,6 +205,9 @@ template <typename T0 = Value>
 Value equals(const T0& otra = {}) const {
     return call("equals", Values{Value(otra)});
 }
+/// entity.fillAmount: relleno de su UIImage (0..1; con Relleno horizontal, vertical o radial) (numero)
+Value fillAmount() const { return get("fillAmount"); }
+void setFillAmount(const Value& v) const { set("fillAmount", v); }
 /// entity().find("hijo")
 /// un hijo por nombre
 /// Devuelve: Entity
@@ -315,6 +318,9 @@ template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
 Value getTile(const T0& x = {}, const T1& y = {}, const T2& capa = {}) const {
     return call("getTile", Values{Value(x), Value(y), Value(capa)});
 }
+/// entity.groupAlpha: opacidad de su UICanvasGroup (todo lo de dentro; si no tiene, se le pone) (numero)
+Value groupAlpha() const { return get("groupAlpha"); }
+void setGroupAlpha(const Value& v) const { set("groupAlpha", v); }
 /// entity().hasComponent("Rigidbody")
 /// tiene ese componente?
 /// Devuelve: bool
@@ -893,8 +899,14 @@ Value translateLocal(const T0& vec = {}) const {
 /// entity.uiPosition: Vec3 posicion de su RectTransform (Vec3)
 Value uiPosition() const { return get("uiPosition"); }
 void setUiPosition(const Value& v) const { set("uiPosition", v); }
+/// entity.uiRotation: giro del RectTransform (grados, sobre el pivote; lo heredan los hijos) (numero)
+Value uiRotation() const { return get("uiRotation"); }
+void setUiRotation(const Value& v) const { set("uiRotation", v); }
+/// entity.uiScale: escala del RectTransform (Vec3: x, y; un numero = uniforme) (Vec3)
+Value uiScale() const { return get("uiScale"); }
+void setUiScale(const Value& v) const { set("uiScale", v); }
 /// entity().uiScreenRect()
-/// rectangulo en pantalla (pixeles de la vista, ultimo frame): {x, y, width, height} o nil si no se ve
+/// rectangulo en pantalla (pixeles de la vista, ultimo frame; con giro o escala, la caja que lo contiene): {x, y, width, height} o nil si no se ve
 /// Devuelve: objeto
 template <typename... Mas>
 Value uiScreenRect(Mas&&... mas) const {

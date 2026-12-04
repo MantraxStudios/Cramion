@@ -655,7 +655,7 @@ void registerUi(Runtime& rt) {
            [&rt](api::Call& c) -> api::Value {
                const ecs::Entity x = rt.selfEntity(c);
                ui::UiRect r;
-               if (rt.ui == nullptr || !rt.ui->rectOf(x.handle(), r)) return {};
+               if (rt.ui == nullptr || !rt.ui->screenBoundsOf(x.handle(), r)) return {};
                api::Value out = api::Value::object();
                out.set("x", r.x);
                out.set("y", r.y);
@@ -663,7 +663,7 @@ void registerUi(Runtime& rt) {
                out.set("height", r.h);
                return out;
            },
-           {"", "rectangulo en pantalla (pixeles de la vista, ultimo frame): {x, y, width, height} o nil si no se ve", "objeto"});
+           {"", "rectangulo en pantalla (pixeles de la vista, ultimo frame; con giro o escala, la caja que lo contiene): {x, y, width, height} o nil si no se ve", "objeto"});
     // Escala del Canvas (pixeles de la vista por unidad del Canvas): para
     // colocar en la interfaz algo medido en pixeles (Input.mouse, un punto
     // del mundo en pantalla): unidades = pixeles / UI.scale().

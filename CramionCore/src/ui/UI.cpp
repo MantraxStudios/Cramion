@@ -5,7 +5,10 @@
 #include "CramionCore/gameplay/DialogueUi.h"
 #include "CramionCore/gameplay/Localization.h"
 
+#include "CramionCore/cvar/CVar.h"
+
 #include <CramionDM/Input.h>
+#include <CramionFX/asset/ImageFile.h>
 
 #include <algorithm>
 #include <cctype>
@@ -13,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
 
 namespace cramion::ui {
 
@@ -168,6 +172,47 @@ float caretOffset(const FieldGlyphs& g, const UiInput& in, int caret, float px) 
     return measureText(in, g.display, px);
 }
 
+cvar::CVar<int> g_sprite_mask_size("ui.MaskSpriteSize", 64,
+                                   "Interfaz: lado maximo (pixeles) al que se reduce la imagen de una mascara por sprite "
+                                   "(mas = borde mas fiel y mas piezas que recortar)",
+                                   cvar::Saved, 8, 256);
+
+std::filesystem::path utf8Path(const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
+
+// El comando de dibujo de un UIText (buildDraw y los enlaces).
+void fillTextCommand(UiDrawCommand& c, const Text& text, float s) {
+    c.type = UiDrawCommand::Type::Text;
+    c.text = text.localization_key.empty() ? text.text : gameplay::localization().get(text.localization_key);
+    const float k = s * gameplay::accessibility().text_scale;
+    c.font_size = text.font_size * k;
+    c.color = rgba(text.color, text.alpha);
+    c.h_align = static_cast<int>(text.h_align);
+    c.v_align = static_cast<int>(text.v_align);
+    c.wrap = text.wrap;
+    c.shadow = text.shadow;
+    c.rich = text.rich_text && c.text.find('<') != std::string::npos;
+    c.bold = text.bold;
+    c.italic = text.italic;
+    c.font = text.font;
+    c.outline = text.outline * s;
+    c.outline_color = rgba(text.outline_color, text.alpha);
+    if (gameplay::accessibility().high_contrast_ui) {
+        // Alto contraste: contorno oscuro en todo el texto (antes el
+        // color del componente lo pisaba justo despues).
+        c.outline = std::max(c.outline, 1.5f * s);
+        c.outline_color = Vec4{0.0f, 0.0f, 0.0f, text.alpha};
+    }
+    c.line_spacing = text.line_spacing;
+    // 3.0
+    c.overflow = static_cast<int>(text.overflow);
+    c.auto_size = text.auto_size;
+    if (text.auto_size) {
+        c.size_min = std::max(text.font_size_min, 1.0f) * k;
+        c.size_max = std::max(text.font_size_max, 1.0f) * k;
+    }
+    c.sprite_folder = text.sprite_folder;
+}
+
 // El cursor mas cercano a `x` pixeles desde el principio del texto.
 int caretAtX(const InputField& f, const UiInput& in, float px, float x) {
     const FieldGlyphs g = fieldGlyphs(f);
@@ -218,6 +263,18 @@ void Canvas::reflect(ecs::PropertyVisitor& v) {
                 pixels_per_meter, FloatRange{50.0f, 10000.0f, 10.0f, "%.0f"});
     }
     v.field({"sort_order", "Orden"}, sort_order, -100, 100);
+    v.field({"navigation", "Navegacion (teclado y mando)",
+             "Flechas/WASD, Enter/Espacio y Escape; cruceta/stick, A y B (o las acciones UINavigate, UISubmit y UICancel "
+             "del proyecto). Apagada: el teclado no mueve nada en este Canvas"},
+            navigation);
+    if (v.wantsAllFields() || navigation) {
+        v.entity({"first_selected", "Primer seleccionado",
+                  "El que se selecciona al aparecer el Canvas (vacio = el de arriba a la izquierda al pulsar una direccion)"},
+                 first_selected);
+        v.field({"selection_color", "Color de la seleccion"}, selection_color, Vec3Kind::Color);
+        v.field({"selection_width", "Grosor de la seleccion", "Contorno del seleccionado (unidades del Canvas; 0 = sin contorno)"},
+                selection_width, FloatRange{0.0f, 20.0f, 0.1f, "%.1f"});
+    }
 }
 
 void RectTransform::reflect(ecs::PropertyVisitor& v) {
@@ -226,6 +283,10 @@ void RectTransform::reflect(ecs::PropertyVisitor& v) {
     v.field({"pivot", "Pivote"}, pivot, 0.01f);
     v.field({"position", "Posicion"}, position, 1.0f);
     v.field({"size", "Tamano", "Con anclas separadas se suma al hueco entre ellas"}, size, 1.0f);
+    v.field({"rotation", "Giro", "Grados sobre el pivote (positivo = antihorario); lo heredan los hijos"}, rotation,
+            FloatRange{-36000.0f, 36000.0f, 0.5f, "%.1f"});
+    v.field({"scale", "Escala", "Sobre el pivote; la heredan los hijos. Los Layout Group no la ven (como en Unity)"}, scale,
+            0.01f);
 }
 
 void Image::reflect(ecs::PropertyVisitor& v) {
@@ -248,6 +309,21 @@ void Image::reflect(ecs::PropertyVisitor& v) {
     v.field({"slice_scale", "9-slice: escala de los bordes", "Unidades del Canvas por pixel de la imagen"}, slice_scale,
             FloatRange{0.01f, 20.0f, 0.01f, "%.2f"});
     v.field({"slice_fill_center", "9-slice: rellenar el centro"}, slice_fill_center);
+    // Los nombres se guardan en la escena: no cambiarlos.
+    static constexpr std::array<const char*, 6> kFill = {"Ninguno", "Horizontal", "Vertical", "Radial 90", "Radial 180",
+                                                         "Radial 360"};
+    ecs::enumField(v, {"fill_method", "Relleno", "Como Image Type = Filled de Unity: barras de vida y enfriamientos"},
+                   fill_method, kFill);
+    if (v.wantsAllFields() || fill_method != FillMethod::None) {
+        v.field({"fill_origin", "Origen del relleno",
+                 "Horizontal: 0 izquierda, 1 derecha. Vertical: 0 abajo, 1 arriba. Radial 90 (la esquina del centro): 0 "
+                 "abajo-izq, 1 arriba-izq, 2 arriba-der, 3 abajo-der. Radial 180 (el borde del centro): 0 abajo, 1 izquierda, "
+                 "2 arriba, 3 derecha. Radial 360 (donde empieza): 0 abajo, 1 derecha, 2 arriba, 3 izquierda"},
+                fill_origin, 0, 3);
+        v.field({"fill_clockwise", "Sentido horario", "Los radiales crecen como las agujas del reloj"}, fill_clockwise);
+        v.field({"fill_amount", "Cantidad", "0..1 (Entity.fillAmount desde los scripts)"}, fill_amount,
+                FloatRange{0.0f, 1.0f, 0.005f, "%.3f", true});
+    }
 }
 
 void Text::reflect(ecs::PropertyVisitor& v) {
@@ -263,13 +339,31 @@ void Text::reflect(ecs::PropertyVisitor& v) {
     ecs::enumField(v, {"v_align", "Vertical"}, v_align, kV);
     v.field({"wrap", "Ajustar lineas"}, wrap);
     v.field({"shadow", "Sombra"}, shadow);
-    v.field({"rich_text", "Texto enriquecido", "<b> <i> <u> <s> <color=#ff8800> <size=40> <br>"}, rich_text);
+    v.field({"rich_text", "Texto enriquecido",
+             "<b> <i> <u> <s> <color=#ff8800> <size=40> <br> <sprite=nombre> <link=id>texto</link>"},
+            rich_text);
     v.field({"bold", "Negrita"}, bold);
     v.field({"italic", "Cursiva"}, italic);
     v.field({"font", "Fuente", "Archivo .ttf u .otf de Assets (vacio = la del motor)"}, font);
     v.field({"outline", "Contorno"}, outline, FloatRange{0.0f, 20.0f, 0.1f, "%.1f"});
     v.field({"outline_color", "Color del contorno"}, outline_color, Vec3Kind::Color);
     v.field({"line_spacing", "Interlineado"}, line_spacing, FloatRange{0.5f, 3.0f, 0.01f, "%.2f"});
+    v.field({"auto_size", "Auto-size", "El mayor tamano entre el minimo y el maximo con el que cabe en su rectangulo"},
+            auto_size);
+    if (v.wantsAllFields() || auto_size) {
+        v.field({"font_size_min", "Tamano minimo"}, font_size_min, FloatRange{1.0f, 400.0f, 0.5f, "%.0f"});
+        v.field({"font_size_max", "Tamano maximo"}, font_size_max, FloatRange{1.0f, 400.0f, 0.5f, "%.0f"});
+    }
+    // Los nombres se guardan en la escena: no cambiarlos.
+    static constexpr std::array<const char*, 3> kOverflow = {"Desbordar", "Cortar", "Elipsis"};
+    ecs::enumField(v, {"overflow", "Si no cabe",
+                       "Desbordar: se sale (como antes). Cortar: las lineas que no caben no se ven (ni lo que se sale por "
+                       "los lados). Elipsis: ademas, lo ultimo que se ve termina en ..."},
+                   overflow, kOverflow);
+    v.field({"sprite_folder", "Carpeta de iconos", "<sprite=moneda>: la imagen Carpeta/moneda.png de Assets (vacia = Assets)"},
+            sprite_folder);
+    v.entity({"link_target", "Objeto de los enlaces", "Quien recibe on_link (vacio = este objeto)"}, link_target);
+    v.field({"on_link", "Al pulsar un enlace", "<link=id>texto</link>: function X:OnEnlace(id)"}, on_link);
 }
 
 void Dropdown::reflect(ecs::PropertyVisitor& v) {
@@ -319,7 +413,20 @@ void LayoutGroup::reflect(ecs::PropertyVisitor& v) {
             fit_content);
 }
 
-void Mask::reflect(ecs::PropertyVisitor& v) { v.field({"enabled", "Recortar a los hijos"}, enabled); }
+void Mask::reflect(ecs::PropertyVisitor& v) {
+    v.field({"enabled", "Recortar a los hijos"}, enabled);
+    // Los nombres se guardan en la escena: no cambiarlos.
+    static constexpr std::array<const char*, 3> kShapes = {"Rectangulo", "Elipse", "Sprite (alfa)"};
+    ecs::enumField(v, {"shape", "Forma",
+                       "Rectangulo: como antes. Elipse: la inscrita en el rectangulo. Sprite: donde el alfa de la imagen "
+                       "llega al umbral. Elipse y sprite recortan tambien su propia imagen y el raton"},
+                   shape, kShapes);
+    if (v.wantsAllFields() || shape == MaskShape::Sprite) {
+        v.field({"texture", "Imagen de la forma", "Archivo en Assets (vacio = la de su UIImage)"}, texture);
+        v.field({"alpha_threshold", "Umbral de alfa"}, alpha_threshold, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+    }
+    v.field({"show_graphic", "Mostrar su imagen", "No: su UIImage solo da la forma"}, show_graphic);
+}
 
 void EventTrigger::reflect(ecs::PropertyVisitor& v) {
     v.entity({"target", "Objeto del script", "Quien recibe los eventos (vacio = este objeto)"}, target);
@@ -335,6 +442,44 @@ void EventTrigger::reflect(ecs::PropertyVisitor& v) {
     v.field({"on_drop", "Le sueltan algo encima (other = lo que se arrastraba)"}, on_drop);
     v.field({"drag_threshold", "Umbral de arrastre", "Pixeles que se mueve el raton antes de empezar a arrastrar"},
             drag_threshold, FloatRange{0.0f, 100.0f, 0.5f, "%.1f"});
+    v.field({"on_pointer_down", "Al pulsar", "Cualquier boton: {button} (0 izquierdo, 1 derecho, 2 central)"}, on_pointer_down);
+    v.field({"on_pointer_up", "Al soltar", "Lo recibe el que se pulso, aunque se suelte fuera (other = donde)"}, on_pointer_up);
+    v.field({"on_middle_click", "Clic central"}, on_middle_click);
+    v.field({"on_long_press", "Pulsacion larga", "El boton izquierdo quieto el tiempo de abajo (despues ya no hay clic)"},
+            on_long_press);
+    v.field({"long_press_time", "Tiempo de la pulsacion larga", "Segundos"}, long_press_time,
+            FloatRange{0.1f, 10.0f, 0.05f, "%.2f"});
+    v.field({"on_select", "Al seleccionarse", "Teclado, mando, clic (en un Canvas con navegacion) o UI.select (other = el anterior)"},
+            on_select);
+    v.field({"on_deselect", "Al dejar de estar seleccionado", "other = el nuevo"}, on_deselect);
+    v.field({"on_submit", "Enviar (Enter / A)", "Del seleccionado o de su padre mas cercano que lo tenga (other = el seleccionado)"},
+            on_submit);
+    v.field({"on_cancel", "Cancelar (Escape / B)", "Como Enviar: un menu recibe el Cancelar de sus botones"}, on_cancel);
+}
+
+void CanvasGroup::reflect(ecs::PropertyVisitor& v) {
+    v.field({"alpha", "Opacidad", "Multiplica la de todo lo de dentro (Tween.alpha la anima)"}, alpha,
+            FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+    v.field({"interactable", "Interactivo", "No: sus controles no responden y se ven desactivados"}, interactable);
+    v.field({"blocks_raycasts", "Recibe el raton", "No: el raton y los toques lo atraviesan (a el y a lo de dentro)"},
+            blocks_raycasts);
+    v.field({"ignore_parent_groups", "Ignorar los grupos de arriba"}, ignore_parent_groups);
+}
+
+void Navigation::reflect(ecs::PropertyVisitor& v) {
+    // Los nombres se guardan en la escena: no cambiarlos.
+    static constexpr std::array<const char*, 5> kModes = {"Automatica", "Horizontal", "Vertical", "Explicita", "Ninguna"};
+    ecs::enumField(v, {"mode", "Modo",
+                       "Automatica: el mas cercano en cada direccion. Horizontal / Vertical: solo en ese eje. Explicita: "
+                       "los de abajo. Ninguna: no se puede seleccionar"},
+                   mode, kModes);
+    if (v.wantsAllFields() || mode == NavigationMode::Explicit) {
+        v.entity({"up", "Arriba"}, up);
+        v.entity({"down", "Abajo"}, down);
+        v.entity({"left", "Izquierda"}, left);
+        v.entity({"right", "Derecha"}, right);
+    }
+    v.field({"wrap", "Dar la vuelta", "Sin vecino en esa direccion: salta al otro extremo"}, wrap);
 }
 
 void Button::reflect(ecs::PropertyVisitor& v) {
@@ -450,6 +595,19 @@ void UiSystem::reset() {
     hover_trigger_ = right_target_ = drag_source_ = entt::null;
     drag_active_ = false;
     ignore_enter_ = false;
+    down_target_ = {entt::null, entt::null, entt::null};
+    long_target_ = link_entity_ = entt::null;
+    long_fired_ = false;
+    link_id_.clear();
+    has_last_pointer_ = false;
+    selected_ = entt::null;
+    nav_highlight_ = false;
+    pending_nav_ = UiNavInput{};
+    nav_canvases_.clear();
+    frame_nav_canvases_.clear();
+    dropdown_nav_ = -1;
+    shape_cache_.clear();
+    sprite_masks_.clear();  // al empezar o parar Play se vuelven a leer (por si cambio la imagen)
 }
 
 void UiSystem::filterGameInput(dm::Input& input) {
@@ -489,15 +647,93 @@ float UiSystem::scaleOf(entt::entity entity) const {
     return 1.0f;
 }
 
+const UiSystem::Laid* UiSystem::laidOf(entt::entity entity) const {
+    if (entity == entt::null) return nullptr;
+    for (const Laid& l : laid_) {
+        if (l.entity == entity) return &l;
+    }
+    return nullptr;
+}
+
+bool UiSystem::xformOf(entt::entity entity, UiXform& xform) const {
+    const Laid* l = laidOf(entity);
+    if (l == nullptr) return false;
+    xform = l->transformed ? l->xform : UiXform{};
+    return true;
+}
+
+bool UiSystem::screenBoundsOf(entt::entity entity, UiRect& rect) const {
+    const Laid* l = laidOf(entity);
+    if (l == nullptr) return false;
+    rect = l->transformed ? transformedBounds(l->rect, l->xform) : l->rect;
+    return true;
+}
+
+void UiSystem::setAssetsRoot(const std::filesystem::path& root) {
+    if (root == assets_root_) return;
+    assets_root_ = root;
+    sprite_masks_.clear();
+    shape_cache_.clear();
+}
+
+const UiSystem::SpriteMask& UiSystem::spriteMask(const std::string& image, float threshold) const {
+    const std::string key = image + '|' + std::to_string(std::lround(threshold * 1000.0f));
+    if (const auto it = sprite_masks_.find(key); it != sprite_masks_.end()) return it->second;
+    SpriteMask mask;
+    asset::ImageRgba8 img;
+    const auto size = static_cast<std::uint32_t>(std::clamp(g_sprite_mask_size.get(), 8, 256));
+    if (!image.empty() && !assets_root_.empty() && asset::loadImageRgba8(assets_root_ / utf8Path(image), img, size) &&
+        img.width > 0 && img.height > 0) {
+        std::vector<std::uint8_t> alpha(static_cast<std::size_t>(img.width) * img.height);
+        for (std::size_t i = 0; i < alpha.size(); ++i) alpha[i] = img.pixels[i * 4 + 3];
+        mask.pieces = alphaMaskPieces(alpha.data(), static_cast<int>(img.width), static_cast<int>(img.height), threshold);
+        mask.ok = true;
+    }
+    if (sprite_masks_.size() >= 256) sprite_masks_.clear();
+    return sprite_masks_.emplace(key, std::move(mask)).first->second;
+}
+
+std::shared_ptr<const UiClipShape> UiSystem::maskShape(entt::entity entity, const Mask& mask, const std::string& image,
+                                                       const UiRect& px, const UiXform& xform,
+                                                       const std::shared_ptr<const UiClipShape>& parent) const {
+    ShapeCache& c = shape_cache_[entity];
+    const bool same_rect = c.px.x == px.x && c.px.y == px.y && c.px.w == px.w && c.px.h == px.h;
+    const bool same_xform = c.xform.a == xform.a && c.xform.b == xform.b && c.xform.c == xform.c && c.xform.d == xform.d &&
+                            c.xform.tx == xform.tx && c.xform.ty == xform.ty;
+    if (c.result != nullptr && same_rect && same_xform && c.parent == parent && c.shape == static_cast<int>(mask.shape) &&
+        c.image == image && c.threshold == mask.alpha_threshold) {
+        c.frame = frame_;
+        return c.result;
+    }
+    UiClipShape own;
+    if (mask.shape == MaskShape::Ellipse) {
+        own = shapeFromPolygon(ellipsePolygon(px, xform));
+    } else {
+        const SpriteMask& sprite = spriteMask(image, mask.alpha_threshold);
+        // Sin imagen (o sin leer): el rectangulo.
+        own = sprite.ok ? mapUnitPieces(sprite.pieces, px, xform) : shapeFromPolygon(rectPolygon(px, xform));
+    }
+    c.result = intersectShapes(parent, own);
+    c.px = px;
+    c.xform = xform;
+    c.parent = parent;
+    c.shape = static_cast<int>(mask.shape);
+    c.image = image;
+    c.threshold = mask.alpha_threshold;
+    c.frame = frame_;
+    return c.result;
+}
+
 bool UiSystem::interactiveAt(const ecs::World& world, float x, float y) const {
     const entt::registry& r = world.registry();
     for (auto it = laid_.rbegin(); it != laid_.rend(); ++it) {
-        if (!visibleAt(*it, x, y) || !r.valid(it->entity)) continue;
-        if (const Button* b = r.try_get<Button>(it->entity); b != nullptr && b->interactable) return true;
-        if (const Slider* s = r.try_get<Slider>(it->entity); s != nullptr && s->interactable) return true;
-        if (const Toggle* t = r.try_get<Toggle>(it->entity); t != nullptr && t->interactable) return true;
-        if (const InputField* f = r.try_get<InputField>(it->entity); f != nullptr && f->interactable) return true;
-        if (const Dropdown* d = r.try_get<Dropdown>(it->entity); d != nullptr && d->interactable) return true;
+        if (!hitAt(*it, x, y) || !r.valid(it->entity)) continue;
+        const bool group = it->interactable;  // UICanvasGroup
+        if (const Button* b = r.try_get<Button>(it->entity); b != nullptr && b->interactable && group) return true;
+        if (const Slider* s = r.try_get<Slider>(it->entity); s != nullptr && s->interactable && group) return true;
+        if (const Toggle* t = r.try_get<Toggle>(it->entity); t != nullptr && t->interactable && group) return true;
+        if (const InputField* f = r.try_get<InputField>(it->entity); f != nullptr && f->interactable && group) return true;
+        if (const Dropdown* d = r.try_get<Dropdown>(it->entity); d != nullptr && d->interactable && group) return true;
         if (r.all_of<ScrollView>(it->entity) || r.all_of<EventTrigger>(it->entity)) return true;
     }
     return open_dropdown_ != entt::null;
@@ -505,7 +741,7 @@ bool UiSystem::interactiveAt(const ecs::World& world, float x, float y) const {
 
 entt::entity UiSystem::pick(float x, float y) const {
     for (auto it = laid_.rbegin(); it != laid_.rend(); ++it) {
-        if (visibleAt(*it, x, y)) return it->entity;
+        if (containsPoint(*it, x, y)) return it->entity;
     }
     return entt::null;
 }
@@ -513,11 +749,14 @@ entt::entity UiSystem::pick(float x, float y) const {
 void UiSystem::update(ecs::World& world, float width, float height, const UiInput& input, bool interactive, float time) {
     laid_.clear();
     draw_.clear();
+    frame_nav_canvases_.clear();
     if (width <= 0.0f || height <= 0.0f) return;
     view_width_ = width;
     view_height_ = height;
+    ++frame_;
     const float dt = last_time_ < 0.0f ? 0.0f : std::clamp(time - last_time_, 0.0f, 0.1f);
     last_time_ = time;
+    any_group_ = !world.registry().view<CanvasGroup>().empty();
 
     // Canvas raiz (sin Canvas por encima) de la pantalla, por orden.
     const std::vector<ecs::Entity> canvases = rootCanvases(world, false);
@@ -526,9 +765,15 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
     for (const ecs::Entity& canvas_entity : canvases) {
         // La raiz es toda la vista en unidades del Canvas: las anclas van a
         // los bordes de la vista (no a los de la resolucion de referencia).
-        const float scale = canvasScale(canvas_entity.get<Canvas>(), width, height);
+        const Canvas& canvas = canvas_entity.get<Canvas>();
+        const float scale = canvasScale(canvas, width, height);
         const UiRect root{0.0f, -view_offset_y_ / scale, width / scale, height / scale};
         layoutCanvas(world, canvas_entity, root, scale, laid_);
+        if (canvas.navigation) frame_nav_canvases_.push_back(canvas_entity.handle());
+    }
+    // Recortes de mascaras de elementos que ya no estan (cada ~2 s).
+    if ((frame_ & 127u) == 0u && !shape_cache_.empty()) {
+        std::erase_if(shape_cache_, [&](const auto& kv) { return kv.second.frame + 120u < frame_; });
     }
     // El campo con el foco se oculto (setActive(false) suyo o de un padre),
     // se borro o dejo de responder: pierde el foco. Si no, UI.isTyping seguia
@@ -542,6 +787,17 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
         }
     }
 
+    // Navegacion de este frame: la de los scripts y la de UiInput.
+    UiNavInput nav = pending_nav_;
+    pending_nav_ = UiNavInput{};
+    nav.up = nav.up || input.nav_up;
+    nav.down = nav.down || input.nav_down;
+    nav.left = nav.left || input.nav_left;
+    nav.right = nav.right || input.nav_right;
+    nav.submit = nav.submit || input.submit;
+    nav.cancel = nav.cancel || input.cancel;
+    const bool was_typing = focused_ != entt::null;
+
     // --- Interaccion: el control mas arriba bajo el raton ---
     capturing_mouse_ = false;
     entt::entity hovered = entt::null;
@@ -551,17 +807,20 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
         bool over_dropdown_list = false;
         if (open_dropdown_ != entt::null) {
             Dropdown* d = world.registry().valid(open_dropdown_) ? world.registry().try_get<Dropdown>(open_dropdown_) : nullptr;
-            UiRect box;
-            if (d == nullptr || !d->open || !rectOf(open_dropdown_, box)) {
+            const Laid* dl = laidOf(open_dropdown_);
+            if (d == nullptr || !d->open || dl == nullptr) {
                 if (d != nullptr) d->open = false;
                 open_dropdown_ = entt::null;
                 list_drag_ = false;
             } else {
+                // El raton en el espacio del desplegable (girado o no).
+                const UiRect box = dl->rect;
+                const Vec2 mouse = localPoint(dl, input.mouse_x, input.mouse_y);
                 const int count = static_cast<int>(d->options.size());
                 const int visible = std::clamp(d->max_visible, 1, std::max(count, 1));
                 const UiRect list{box.x, dropdownItemRect(box, *d, 0).y + d->list_scroll * box.h, box.w,
                                   box.h * static_cast<float>(visible)};
-                const bool over_list = list.contains(input.mouse_x, input.mouse_y);
+                const bool over_list = list.contains(mouse.x, mouse.y);
                 over_dropdown_list = over_list;
                 if (over_list) {
                     capturing_mouse_ = true;
@@ -578,22 +837,22 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
                     consumed = true;
                     list_drag_ = true;
                     list_drag_moved_ = false;
-                    list_drag_start_y_ = list_drag_last_y_ = input.mouse_y;
+                    list_drag_start_y_ = list_drag_last_y_ = mouse.y;
                 }
                 int pick_index = -1;
                 if (list_drag_) {
                     consumed = true;
                     capturing_mouse_ = true;
-                    const float dy = input.mouse_y - list_drag_last_y_;
-                    list_drag_last_y_ = input.mouse_y;
-                    if (std::abs(input.mouse_y - list_drag_start_y_) > std::max(item_h * 0.3f, 8.0f)) list_drag_moved_ = true;
+                    const float dy = mouse.y - list_drag_last_y_;
+                    list_drag_last_y_ = mouse.y;
+                    if (std::abs(mouse.y - list_drag_start_y_) > std::max(item_h * 0.3f, 8.0f)) list_drag_moved_ = true;
                     if (list_drag_moved_ && max_scroll > 0.0f) {
                         d->list_scroll = std::clamp(d->list_scroll - dy / item_h, 0.0f, max_scroll);
                     }
                     if (input.mouse_released || !input.mouse_down) {
                         list_drag_ = false;
                         if (!list_drag_moved_ && over_list) {
-                            pick_index = static_cast<int>(std::floor((input.mouse_y - list.y) / item_h + d->list_scroll));
+                            pick_index = static_cast<int>(std::floor((mouse.y - list.y) / item_h + d->list_scroll));
                             if (pick_index < 0 || pick_index >= count) pick_index = -2;  // fuera: solo cerrar
                         }
                     }
@@ -634,11 +893,14 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
             return x.has<Button>() || x.has<Slider>() || x.has<InputField>() || x.has<Toggle>() || x.has<Dropdown>();
         };
         for (auto it = laid_.rbegin(); it != laid_.rend() && !consumed; ++it) {
-            if (!visibleAt(*it, input.mouse_x, input.mouse_y)) continue;
+            if (!hitAt(*it, input.mouse_x, input.mouse_y)) continue;
             const ecs::Entity e = world.wrap(it->entity);
             const Image* image = e.tryGet<Image>();
             const bool blocks_image = image != nullptr && image->raycast_target && image->alpha > 0.0f;
-            if (!is_control(e) && !blocks_image && !e.has<ScrollView>() && !e.has<EventTrigger>()) continue;
+            // Un texto con enlaces (on_link) tambien recibe el raton.
+            const Text* text = e.tryGet<Text>();
+            const bool link_text = text != nullptr && !text->on_link.empty();
+            if (!is_control(e) && !blocks_image && !link_text && !e.has<ScrollView>() && !e.has<EventTrigger>()) continue;
             capturing_mouse_ = true;
             for (ecs::Entity p = e; p.valid(); p = p.parent()) {
                 if (is_control(p)) {
@@ -648,6 +910,11 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
                 if (p.has<Canvas>()) break;
             }
             break;
+        }
+        // Un control de un grupo que no responde (UICanvasGroup.interactable) no se pulsa.
+        if (hovered != entt::null && any_group_) {
+            const Laid* hl = laidOf(hovered);
+            if (hl != nullptr && !hl->interactable) hovered = entt::null;
         }
         // UIEventTrigger bajo el raton (o el padre que lo tiene).
         const entt::entity trigger = over_dropdown_list ? entt::entity{entt::null}
@@ -661,7 +928,7 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
         ScrollView* wheel_target = nullptr;
         entt::entity scroll_under = entt::null;
         for (auto it = laid_.rbegin(); it != laid_.rend(); ++it) {
-            if (!visibleAt(*it, input.mouse_x, input.mouse_y)) continue;
+            if (!hitAt(*it, input.mouse_x, input.mouse_y)) continue;
             if (ScrollView* sv = world.registry().try_get<ScrollView>(it->entity)) {
                 wheel_target = sv;
                 scroll_under = it->entity;
@@ -703,7 +970,10 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
                     }
                 }
                 if (scroll_drag_moved_) {
-                    const Vec2 delta{(input.mouse_x - scroll_drag_last_.x) / sc, (input.mouse_y - scroll_drag_last_.y) / sc};
+                    // Girado o escalado: el movimiento en su espacio.
+                    Vec2 move{input.mouse_x - scroll_drag_last_.x, input.mouse_y - scroll_drag_last_.y};
+                    if (const Laid* sl = laidOf(scroll_drag_); sl != nullptr && sl->transformed) move = sl->inverse.applyVector(move);
+                    const Vec2 delta{move.x / sc, move.y / sc};
                     scroll_drag_last_ = Vec2{input.mouse_x, input.mouse_y};
                     if (sv->horizontal) sv->scroll.x -= delta.x;
                     if (sv->vertical) sv->scroll.y -= delta.y;
@@ -729,6 +999,13 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
                 }
                 if (Slider* slider = e.tryGet<Slider>(); slider != nullptr && slider->interactable) dragging_ = hovered;
             }
+            // Navegacion: el clic elige ese control sin ensenar el contorno
+            // (el raton no rompe la seleccion: pulsar fuera no la quita).
+            if (!frame_nav_canvases_.empty()) {
+                const Laid* hl = laidOf(hovered);
+                if (hl != nullptr && navigationCanvas(hl->canvas) && selectable(world, *hl)) setSelected(world, hovered);
+                nav_highlight_ = false;
+            }
         }
         // Arrastrar dentro del campo con el foco: seleccionar.
         if (input.mouse_down && !input.mouse_pressed && pressed_ != entt::null && pressed_ == focused_ &&
@@ -745,13 +1022,16 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
         }
         // Arrastrar un slider.
         if (dragging_ != entt::null && world.registry().valid(dragging_) && input.mouse_down) {
-            UiRect r;
-            if (rectOf(dragging_, r) && r.w > 1.0f) {
-                setSlider(world, world.wrap(dragging_), std::clamp((input.mouse_x - r.x) / r.w, 0.0f, 1.0f));
+            const Laid* sl = laidOf(dragging_);
+            if (sl != nullptr && sl->rect.w > 1.0f) {
+                const Vec2 mouse = localPoint(sl, input.mouse_x, input.mouse_y);
+                setSlider(world, world.wrap(dragging_), std::clamp((mouse.x - sl->rect.x) / sl->rect.w, 0.0f, 1.0f));
             }
         }
-        // UIEventTrigger: entrar/salir, clic derecho, doble clic, arrastrar y soltar.
-        updatePointerEvents(world, input, trigger, consumed);
+        // UIEventTrigger: entrar/salir, pulsar/soltar, clics, pulsacion larga,
+        // arrastrar y soltar; y los enlaces de los UIText.
+        updatePointerEvents(world, input, trigger, consumed, time);
+        updateLinks(world, input, consumed || over_dropdown_list);
         // Escribir en el campo con el foco.
         if (focused_ != entt::null && world.registry().valid(focused_)) {
             ecs::Entity e = world.wrap(focused_);
@@ -762,12 +1042,21 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
                 focused_ = entt::null;
             }
         }
+        // Teclado y mando (Canvas con navegacion).
+        updateNavigation(world, nav, was_typing);
     } else {
         pressed_ = dragging_ = focused_ = entt::null;
         scroll_drag_ = entt::null;
         list_drag_ = false;
         hover_trigger_ = right_target_ = drag_source_ = entt::null;
         drag_active_ = false;
+        down_target_ = {entt::null, entt::null, entt::null};
+        long_target_ = link_entity_ = entt::null;
+        long_fired_ = false;
+        selected_ = entt::null;
+        nav_highlight_ = false;
+        nav_canvases_.clear();
+        dropdown_nav_ = -1;
     }
     // Inercia de los ScrollView que no se arrastran.
     if (dt > 0.0f) {
@@ -903,6 +1192,13 @@ Vec2 preferredSize(ecs::World& world, const ecs::Entity& e, float width_hint, in
 
 void UiSystem::layoutCanvas(ecs::World& world, const ecs::Entity& canvas, const UiRect& root, float scale,
                             std::vector<Laid>& out) const {
+    NodeState state;
+    state.canvas = canvas.handle();
+    if (const CanvasGroup* g = canvas.tryGet<CanvasGroup>()) {
+        state.alpha = std::clamp(g->alpha, 0.0f, 1.0f);
+        state.interactable = g->interactable;
+        state.blocks = g->blocks_raycasts;
+    }
     for (const ecs::Entity& child : activeChildren(world, canvas)) {
         UiRect r = root;
         if (const RectTransform* rt = child.tryGet<RectTransform>()) r = layoutRect(*rt, root);
@@ -911,15 +1207,16 @@ void UiSystem::layoutCanvas(ecs::World& world, const ecs::Entity& canvas, const 
             if (lg->type == LayoutType::Horizontal) r.w = pref.x;
             else r.h = pref.y;
         }
-        layoutNode(world, child, r, scale, false, UiRect{}, out);
+        layoutNode(world, child, r, scale, state, out);
     }
 }
 
 // El elemento (con su rectangulo ya calculado) y, debajo, sus hijos: con su
 // LayoutGroup, dentro de su ScrollView (desplazados y recortados) o con sus
-// RectTransform.
-void UiSystem::layoutNode(ecs::World& world, const ecs::Entity& e, const UiRect& rect_in, float scale, bool clipped,
-                          const UiRect& clip, std::vector<Laid>& out) const {
+// RectTransform. Los rectangulos son siempre sin giro ni escala (los
+// LayoutGroup no los ven); el giro y la escala van aparte (xform), heredados.
+void UiSystem::layoutNode(ecs::World& world, const ecs::Entity& e, const UiRect& rect_in, float scale, const NodeState& parent,
+                          std::vector<Laid>& out) const {
     UiRect rect = rect_in;
     const std::vector<ecs::Entity> kids = activeChildren(world, e);
     const LayoutGroup* lg = e.tryGet<LayoutGroup>();
@@ -947,16 +1244,69 @@ void UiSystem::layoutNode(ecs::World& world, const ecs::Entity& e, const UiRect&
             content.y = std::max(content.y, r.y + r.h - rect.y);
         }
     }
-    out.push_back(Laid{e.handle(), scaled(rect, scale), rect_in, scale, clipped, clip});
-
-    bool child_clipped = clipped;
-    UiRect child_clip = clip;
+    const UiRect px = scaled(rect, scale);
+    NodeState state = parent;
+    // Giro y escala propios, sobre su pivote.
+    if (const RectTransform* rt = e.tryGet<RectTransform>();
+        rt != nullptr && (rt->rotation != 0.0f || rt->scale.x != 1.0f || rt->scale.y != 1.0f)) {
+        const Vec2 pivot{px.x + px.w * rt->pivot.x, px.y + px.h * rt->pivot.y};
+        const UiXform own = UiXform::rotateScaleAbout(pivot, rt->rotation, rt->scale);
+        state.xform = parent.transformed ? parent.xform * own : own;
+        state.transformed = true;
+    }
+    // Grupo (UICanvasGroup).
+    if (const CanvasGroup* g = e.tryGet<CanvasGroup>()) {
+        const float a = std::clamp(g->alpha, 0.0f, 1.0f);
+        if (g->ignore_parent_groups) {
+            state.alpha = a;
+            state.interactable = g->interactable;
+            state.blocks = g->blocks_raycasts;
+        } else {
+            state.alpha *= a;
+            state.interactable = state.interactable && g->interactable;
+            state.blocks = state.blocks && g->blocks_raycasts;
+        }
+    }
+    Laid laid;
+    laid.entity = e.handle();
+    laid.rect = px;
+    laid.parent = rect_in;
+    laid.scale = scale;
+    laid.clipped = parent.clipped;
+    laid.clip = parent.clip;
+    laid.transformed = state.transformed;
+    laid.xform = state.xform;
+    laid.alpha = state.alpha;
+    laid.interactable = state.interactable;
+    laid.blocks = state.blocks;
+    laid.canvas = state.canvas;
+    laid.shape = parent.shape;
+    if (state.transformed) {
+        if (state.xform.invertible()) laid.inverse = state.xform.inverse();
+        else laid.shape = std::make_shared<UiClipShape>();  // escala 0: ni se ve ni recibe el raton
+    }
+    // Mascara eliptica o por sprite: recorta tambien su propia imagen.
     const Mask* mask = e.tryGet<Mask>();
+    if (mask != nullptr && mask->enabled && mask->shape != MaskShape::Rectangle &&
+        (laid.shape == nullptr || !laid.shape->empty())) {
+        const Image* image = e.tryGet<Image>();
+        const std::string& texture = mask->texture.empty() && image != nullptr ? image->texture : mask->texture;
+        laid.shape = maskShape(e.handle(), *mask, texture, px, state.transformed ? state.xform : UiXform{}, laid.shape);
+    }
+    out.push_back(laid);
+
+    NodeState child = state;
+    child.shape = laid.shape;
     ScrollView* sv = e.tryGet<ScrollView>();
-    if (sv != nullptr || (mask != nullptr && mask->enabled)) {
-        const UiRect px = scaled(rect, scale);
-        child_clip = clipped ? intersect(clip, px) : px;
-        child_clipped = true;
+    if (sv != nullptr || (mask != nullptr && mask->enabled && mask->shape == MaskShape::Rectangle)) {
+        if (!state.transformed || state.xform.axisAligned()) {
+            // Sigue siendo un rectangulo de la pantalla: tijera, como antes.
+            const UiRect box = state.transformed ? transformedBounds(px, state.xform) : px;
+            child.clip = parent.clipped ? intersect(parent.clip, box) : box;
+            child.clipped = true;
+        } else {
+            child.shape = intersectShapes(child.shape, shapeFromPolygon(rectPolygon(px, state.xform)));
+        }
     }
     if (sv != nullptr) {
         sv->content = content;
@@ -969,7 +1319,7 @@ void UiSystem::layoutNode(ecs::World& world, const ecs::Entity& e, const UiRect&
             r.y -= sv->scroll.y;
         }
     }
-    for (std::size_t i = 0; i < kids.size(); ++i) layoutNode(world, kids[i], rects[i], scale, child_clipped, child_clip, out);
+    for (std::size_t i = 0; i < kids.size(); ++i) layoutNode(world, kids[i], rects[i], scale, child, out);
 }
 
 UiRect UiSystem::dropdownItemRect(const UiRect& box, const Dropdown& d, int i) const {
@@ -999,6 +1349,7 @@ void UiSystem::activate(ecs::World& world, ecs::Entity e) {
             const int count = static_cast<int>(d->options.size());
             const int visible = std::clamp(d->max_visible, 1, std::max(count, 1));
             d->list_scroll = static_cast<float>(std::clamp(d->value - visible / 2, 0, std::max(count - visible, 0)));
+            dropdown_nav_ = d->value;
         } else if (open_dropdown_ == e.handle()) {
             open_dropdown_ = entt::null;
         }
@@ -1042,6 +1393,28 @@ void UiSystem::setSlider(ecs::World& world, ecs::Entity e, float t) {
     }
 }
 
+void UiSystem::pickDropdown(ecs::World& world, entt::entity entity, Dropdown& d, int index) {
+    const int count = static_cast<int>(d.options.size());
+    if (index >= 0 && index < count) {
+        d.value = index;
+        if (!d.on_change.empty()) {
+            ecs::Entity src = world.wrap(entity);
+            UiEvent ev;
+            ev.source = src;
+            ev.target = targetOf(world, src, d.target);
+            ev.method = d.on_change;
+            ev.kind = UiEvent::Kind::Number;
+            ev.number = static_cast<float>(index + 1);
+            ev.text = d.options[static_cast<std::size_t>(index)];
+            events_.push_back(ev);
+        }
+    }
+    list_drag_ = false;
+    d.open = false;
+    if (open_dropdown_ == entity) open_dropdown_ = entt::null;
+    pressed_ = entt::null;
+}
+
 bool UiSystem::focus(ecs::World& world, entt::entity field) {
     if (field == entt::null) {
         focused_ = entt::null;
@@ -1057,11 +1430,12 @@ bool UiSystem::focus(ecs::World& world, entt::entity field) {
 }
 
 void UiSystem::placeCaret(entt::entity entity, InputField& field, const UiInput& input, bool keep_anchor) const {
-    UiRect r;
-    if (!rectOf(entity, r)) return;
-    const float s = scaleOf(entity);
+    const Laid* l = laidOf(entity);
+    if (l == nullptr) return;
+    const UiRect& r = l->rect;
+    const float s = l->scale;
     const float px = field.font_size * s * gameplay::accessibility().text_scale;
-    const float x = input.mouse_x - (r.x + 10.0f * s) + field.scroll;
+    const float x = localPoint(l, input.mouse_x, input.mouse_y).x - (r.x + 10.0f * s) + field.scroll;
     const int previous = clampCaret(field.text, field.caret);
     field.caret = caretAtX(field, input, px, x);
     if (!keep_anchor) field.anchor = field.caret;
@@ -1156,7 +1530,7 @@ void UiSystem::editField(ecs::World& world, ecs::Entity e, InputField& field, co
 entt::entity UiSystem::triggerAt(ecs::World& world, float x, float y, entt::entity exclude) const {
     const ecs::Entity excluded = exclude != entt::null && world.registry().valid(exclude) ? world.wrap(exclude) : ecs::Entity{};
     for (auto it = laid_.rbegin(); it != laid_.rend(); ++it) {
-        if (!visibleAt(*it, x, y) || !world.registry().valid(it->entity)) continue;
+        if (!hitAt(*it, x, y) || !world.registry().valid(it->entity)) continue;
         const ecs::Entity e = world.wrap(it->entity);
         if (excluded.valid() && (e == excluded || excluded.isAncestorOf(e))) continue;
         // Lo que recibe el raton: un control, una imagen que lo recibe, un
@@ -1191,9 +1565,11 @@ void UiSystem::pointerEvent(ecs::World& world, entt::entity source, std::string 
     ev.button = button;
     if (other != entt::null && world.registry().valid(other)) ev.other = world.wrap(other);
     events_.push_back(std::move(ev));
+    last_pointer_ = events_.back();
+    has_last_pointer_ = true;
 }
 
-void UiSystem::updatePointerEvents(ecs::World& world, const UiInput& input, entt::entity trigger, bool consumed) {
+void UiSystem::updatePointerEvents(ecs::World& world, const UiInput& input, entt::entity trigger, bool consumed, float time) {
     entt::registry& r = world.registry();
     if (hover_trigger_ != entt::null && !r.valid(hover_trigger_)) hover_trigger_ = entt::null;
     // Entrar y salir.
@@ -1210,18 +1586,64 @@ void UiSystem::updatePointerEvents(ecs::World& world, const UiInput& input, entt
             if (t != nullptr && !t->on_scroll.empty()) {
                 pointerEvent(world, p.handle(), &EventTrigger::on_scroll, input, 0, entt::null);
                 if (!events_.empty()) events_.back().number = input.wheel;
+                last_pointer_.number = input.wheel;
                 break;
             }
             if (p.has<Canvas>()) break;
         }
     }
-    // Clic izquierdo: pulsar y soltar sobre el mismo, sin haber empezado a arrastrar.
+    // Pulsar y soltar con cualquier boton (el soltar, al que se pulso).
+    const std::array<bool, 3> pressed{input.mouse_pressed, input.right_pressed, input.middle_pressed};
+    const std::array<bool, 3> released{input.mouse_released, input.right_released, input.middle_released};
+    for (int b = 0; b < 3; ++b) {
+        const std::size_t i = static_cast<std::size_t>(b);
+        if (down_target_[i] != entt::null && !r.valid(down_target_[i])) down_target_[i] = entt::null;
+        if (pressed[i]) {
+            down_target_[i] = consumed ? entt::entity{entt::null} : trigger;
+            pointerEvent(world, down_target_[i], &EventTrigger::on_pointer_down, input, b, entt::null);
+        }
+        if (released[i]) {
+            pointerEvent(world, down_target_[i], &EventTrigger::on_pointer_up, input, b, trigger);
+            if (b == 2 && down_target_[i] != entt::null && down_target_[i] == trigger) {
+                pointerEvent(world, trigger, &EventTrigger::on_middle_click, input, 2, entt::null);
+            }
+            down_target_[i] = entt::null;
+        }
+    }
+    // Pulsacion larga: el izquierdo quieto long_press_time sobre el mismo.
+    if (input.mouse_pressed && !consumed && trigger != entt::null && !r.get<EventTrigger>(trigger).on_long_press.empty()) {
+        long_target_ = trigger;
+        long_start_ = time;
+        long_pos_ = Vec2{input.mouse_x, input.mouse_y};
+        long_fired_ = false;
+    }
+    if (long_target_ != entt::null && input.mouse_down && !long_fired_) {
+        const EventTrigger* lt = r.valid(long_target_) ? r.try_get<EventTrigger>(long_target_) : nullptr;
+        const float dx = input.mouse_x - long_pos_.x;
+        const float dy = input.mouse_y - long_pos_.y;
+        const float slop = lt != nullptr ? std::max(lt->drag_threshold, 6.0f) : 6.0f;
+        if (lt == nullptr || dx * dx + dy * dy > slop * slop || drag_active_) {
+            long_target_ = entt::null;  // se movio: ya no es una pulsacion larga
+        } else if (time - long_start_ >= std::max(lt->long_press_time, 0.0f)) {
+            pointerEvent(world, long_target_, &EventTrigger::on_long_press, input, 0, entt::null);
+            long_fired_ = true;
+            pressed_ = entt::null;  // ni el clic del boton
+        }
+    }
+    // Clic izquierdo: pulsar y soltar sobre el mismo, sin haber empezado a
+    // arrastrar ni haber sido una pulsacion larga.
     if (input.mouse_pressed) left_target_ = consumed ? entt::entity{entt::null} : trigger;
     if (input.mouse_released) {
-        if (left_target_ != entt::null && left_target_ == trigger && !(drag_active_ && drag_source_ == trigger)) {
+        if (left_target_ != entt::null && left_target_ == trigger && !(drag_active_ && drag_source_ == trigger) &&
+            !(long_fired_ && left_target_ == long_target_)) {
             pointerEvent(world, trigger, &EventTrigger::on_click, input, 0, entt::null);
         }
         left_target_ = entt::null;
+        long_target_ = entt::null;
+        long_fired_ = false;
+    } else if (!input.mouse_down) {
+        long_target_ = entt::null;
+        long_fired_ = false;
     }
     // Clic derecho: pulsar y soltar sobre el mismo.
     if (input.right_pressed) right_target_ = consumed ? entt::entity{entt::null} : trigger;
@@ -1278,6 +1700,72 @@ void UiSystem::updatePointerEvents(ecs::World& world, const UiInput& input, entt
     }
     drag_source_ = entt::null;
     drag_active_ = false;
+}
+
+std::string UiSystem::linkAt(ecs::World& world, const Laid& l, float x, float y) const {
+    const Text* text = world.registry().try_get<Text>(l.entity);
+    if (text == nullptr || text->on_link.empty()) return {};
+    UiDrawCommand c;
+    c.rect = l.rect;
+    c.scale = l.scale;
+    fillTextCommand(c, *text, l.scale);
+    if (!c.rich) return {};
+    const std::string font = c.font;
+    const TextPieceMeasure measure = [&font](const std::string& t, float size, bool bold) {
+        return measureUiText(t, size, bold, font);
+    };
+    const TextLayout layout = layoutCommand(c, measure);
+    const Vec2 p = localPoint(&l, x, y);
+    const float lx = p.x - c.rect.x;
+    const float ly = p.y - c.rect.y;
+    for (const TextLine& line : layout.lines) {
+        if (ly < line.y || ly >= line.y + line.height * std::max(c.line_spacing, 1.0f)) continue;
+        for (const TextPiece& piece : line.pieces) {
+            const float x0 = line.x + piece.x;
+            if (!piece.link.empty() && lx >= x0 && lx < x0 + piece.width) return piece.link;
+        }
+    }
+    return {};
+}
+
+void UiSystem::updateLinks(ecs::World& world, const UiInput& input, bool consumed) {
+    if (!input.mouse_pressed && !input.mouse_released) return;
+    const entt::registry& r = world.registry();
+    // El texto con enlaces mas arriba bajo el raton (si no lo tapa nada).
+    entt::entity hit = entt::null;
+    std::string id;
+    for (auto it = laid_.rbegin(); it != laid_.rend(); ++it) {
+        if (!hitAt(*it, input.mouse_x, input.mouse_y) || !r.valid(it->entity)) continue;
+        if (const Text* t = r.try_get<Text>(it->entity); t != nullptr && !t->on_link.empty()) {
+            hit = it->entity;
+            id = linkAt(world, *it, input.mouse_x, input.mouse_y);
+            break;
+        }
+        const Image* image = r.try_get<Image>(it->entity);
+        if (r.any_of<Button, Slider, InputField, Toggle, Dropdown, ScrollView, EventTrigger>(it->entity) ||
+            (image != nullptr && image->raycast_target && image->alpha > 0.0f)) {
+            break;
+        }
+    }
+    if (input.mouse_pressed) {
+        link_entity_ = consumed || id.empty() ? entt::entity{entt::null} : hit;
+        link_id_ = link_entity_ != entt::null ? id : std::string();
+    }
+    if (input.mouse_released) {
+        if (link_entity_ != entt::null && link_entity_ == hit && link_id_ == id && r.valid(hit)) {
+            const Text& t = r.get<Text>(hit);
+            const ecs::Entity src = world.wrap(hit);
+            UiEvent ev;
+            ev.source = src;
+            ev.target = targetOf(world, src, t.link_target);
+            ev.method = t.on_link;
+            ev.kind = UiEvent::Kind::Text;
+            ev.text = id;
+            events_.push_back(std::move(ev));
+        }
+        link_entity_ = entt::null;
+        link_id_.clear();
+    }
 }
 
 void UiSystem::updateWorld(ecs::World& world, const std::array<UiPointer, kMaxPointers>& pointers, bool interactive,
@@ -1340,7 +1828,8 @@ void UiSystem::updateWorld(ecs::World& world, const std::array<UiPointer, kMaxPo
             for (auto it = items.rbegin(); it != items.rend(); ++it) {
                 const ecs::Entity e = world.wrap(it->entity);
                 const bool control = e.has<Button>() || e.has<Slider>() || e.has<InputField>() || e.has<Toggle>();
-                if (control && it->rect.contains(hit_pixel[p].x, hit_pixel[p].y)) {
+                const Vec2 hp = localPoint(&*it, hit_pixel[p].x, hit_pixel[p].y);
+                if (control && it->blocks && it->interactable && it->rect.contains(hp.x, hp.y)) {
                     state.hovered[p] = it->entity;
                     pointer_hits_[p].over_control = true;
                     break;
@@ -1371,7 +1860,8 @@ void UiSystem::updateWorld(ecs::World& world, const std::array<UiPointer, kMaxPo
         if (down && ps.dragging != entt::null && world.registry().valid(ps.dragging) && hit_canvas[p] >= 0) {
             for (const Laid& l : laid[static_cast<std::size_t>(hit_canvas[p])]) {
                 if (l.entity != ps.dragging || l.rect.w <= 1.0f) continue;
-                setSlider(world, world.wrap(ps.dragging), std::clamp((hit_pixel[p].x - l.rect.x) / l.rect.w, 0.0f, 1.0f));
+                const Vec2 hp = localPoint(&l, hit_pixel[p].x, hit_pixel[p].y);
+                setSlider(world, world.wrap(ps.dragging), std::clamp((hp.x - l.rect.x) / l.rect.w, 0.0f, 1.0f));
                 break;
             }
         }
@@ -1399,10 +1889,58 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
     };
     std::vector<UiDrawCommand> late;     // barras de desplazamiento (encima de su contenido)
     std::vector<UiDrawCommand> overlay;  // listas abiertas de los Dropdown (encima de todo)
-    for (const Laid& l : laid) {
+    // 3.0: lo de un elemento con giro o escala se hace en el espacio de su
+    // rectangulo (sin giro) y al final se le pone su xform; sus recortes
+    // propios pasan a ser poligonos y los de arriba siguen aparte. Tambien el
+    // alfa de su grupo. Sin nada de eso, los comandos quedan como antes.
+    const auto finish = [&](const Laid& src, std::vector<UiDrawCommand>& list, std::size_t begin, bool inherit_clip) {
+        if (begin >= list.size()) return;
+        const bool fade = src.alpha < 1.0f;
+        if (!src.transformed && src.shape == nullptr && !fade) return;
+        if (fade && src.alpha <= 0.0f) {
+            list.resize(begin);
+            return;
+        }
+        for (std::size_t i = begin; i < list.size(); ++i) {
+            UiDrawCommand& c = list[i];
+            if (fade) {
+                c.color.w *= src.alpha;
+                c.outline_color.w *= src.alpha;
+            }
+            if (src.transformed) {
+                std::shared_ptr<const UiClipShape> shape = inherit_clip ? src.shape : nullptr;
+                if (c.clipped) shape = intersectShapes(shape, shapeFromPolygon(rectPolygon(c.clip, src.xform)));
+                c.xform = src.xform;
+                c.shape = std::move(shape);
+                c.clipped = inherit_clip && src.clipped;
+                c.clip = inherit_clip ? src.clip : UiRect{};
+            } else if (inherit_clip) {
+                c.shape = src.shape;
+            }
+        }
+    };
+    const Vec2 mouse_px{input.mouse_x, input.mouse_y};
+    for (const Laid& item : laid) {
+        // Sin nada visible (escala 0 o fuera de su mascara).
+        if (item.shape != nullptr && item.shape->empty()) continue;
+        Laid local;
+        const Laid* lp = &item;
+        if (item.transformed) {
+            local = item;
+            local.clipped = false;
+            local.clip = UiRect{};
+            lp = &local;
+        }
+        const Laid& l = *lp;
+        const std::size_t out_begin = out.size();
+        const std::size_t late_begin = late.size();
+        const std::size_t overlay_begin = overlay.size();
         const ecs::Entity e = world.wrap(l.entity);
         const UiRect& r = l.rect;
         const float s = l.scale;
+        const bool group_ok = l.interactable;  // UICanvasGroup
+        const bool nav_selected = nav_highlight_ && l.entity == selected_;
+        float ring_radius = 0.0f;
         UiDrawCommand base;
         base.rect = r;
         base.entity = l.entity;
@@ -1440,11 +1978,13 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
             }
         }
         if (const Dropdown* d = e.tryGet<Dropdown>()) {
+            const bool usable = d->interactable && group_ok;
             UiDrawCommand box = base;
             Vec3 bg = d->background;
-            if (hovered_by_any(l.entity) && d->interactable) bg = bg * 1.25f;
-            box.color = rgba(bg, d->interactable ? 1.0f : 0.5f);
+            if ((hovered_by_any(l.entity) || nav_selected) && usable) bg = bg * 1.25f;
+            box.color = rgba(bg, usable ? 1.0f : 0.5f);
             box.radius = d->corner_radius * s;
+            ring_radius = box.radius;
             out.push_back(box);
             UiDrawCommand label = base;
             label.type = UiDrawCommand::Type::Text;
@@ -1454,7 +1994,7 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
             label.text = d->value >= 0 && d->value < static_cast<int>(d->options.size())
                              ? d->options[static_cast<std::size_t>(d->value)]
                              : std::string();
-            label.color = rgba(d->text_color, d->interactable ? 1.0f : 0.5f);
+            label.color = rgba(d->text_color, usable ? 1.0f : 0.5f);
             out.push_back(label);
             UiDrawCommand arrow = base;
             arrow.type = UiDrawCommand::Type::Triangle;
@@ -1478,10 +2018,12 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
                 fill.rect = list;
                 fill.color = rgba(d->background * 0.85f, 0.98f);
                 overlay.push_back(fill);
+                // El raton en el espacio del desplegable (girado o no).
+                const Vec2 mouse = localPoint(&item, mouse_px.x, mouse_px.y);
                 for (int i = 0; i < count; ++i) {
                     const UiRect ir = dropdownItemRect(r, *d, i);
                     if (ir.y + ir.h <= list.y + 0.5f || ir.y >= list.y + list.h - 0.5f) continue;
-                    const bool over = ir.contains(input.mouse_x, input.mouse_y);
+                    const bool over = ir.contains(mouse.x, mouse.y) || (nav_highlight_ && i == dropdown_nav_);
                     if (over || i == d->value) {
                         UiDrawCommand hl;
                         hl.rect = ir;
@@ -1521,19 +2063,27 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
         }
         if (const Button* button = e.tryGet<Button>()) {
             Vec3 color = button->normal;
-            if (!button->interactable) {
+            if (!button->interactable || !group_ok) {
                 color = button->disabled;
             } else if (pressed_by_any(l.entity)) {
                 color = button->pressed;
-            } else if (hovered_by_any(l.entity)) {
+            } else if (hovered_by_any(l.entity) || nav_selected) {
                 color = button->hover;
             }
             UiDrawCommand c = base;
             c.color = rgba(color, 1.0f);
             c.radius = button->corner_radius * s;
+            ring_radius = c.radius;
             out.push_back(c);
         }
-        if (const Image* image = e.tryGet<Image>()) {
+        // UIMask con "Mostrar su imagen" apagado: su UIImage solo da la forma.
+        const Mask* own_mask = e.tryGet<Mask>();
+        const bool hide_graphic = own_mask != nullptr && own_mask->enabled && !own_mask->show_graphic;
+        if (hide_graphic && e.has<Button>() && !out.empty() && out.back().entity == l.entity &&
+            out.back().type == UiDrawCommand::Type::Rect) {
+            out.pop_back();
+        }
+        if (const Image* image = hide_graphic ? nullptr : e.tryGet<Image>()) {
             UiDrawCommand c = base;
             c.type = image->texture.empty() ? UiDrawCommand::Type::Rect : UiDrawCommand::Type::Image;
             c.texture = image->texture;
@@ -1546,6 +2096,11 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
                            std::max(image->slice_right_bottom.x, 0.0f), std::max(image->slice_right_bottom.y, 0.0f)};
             c.slice_scale = std::max(image->slice_scale, 0.0f) * s;
             c.slice_fill = image->slice_fill_center;
+            c.fill_method = static_cast<int>(image->fill_method);
+            c.fill_origin = image->fill_origin;
+            c.fill_clockwise = image->fill_clockwise;
+            c.fill_amount = std::clamp(image->fill_amount, 0.0f, 1.0f);
+            if (ring_radius == 0.0f) ring_radius = c.radius;
             // Con Button, la imagen se tine con el color del estado.
             if (e.has<Button>() && !out.empty() && out.back().entity == l.entity && out.back().type == UiDrawCommand::Type::Rect) {
                 c.color = Vec4{c.color.x * out.back().color.x * 1.6f, c.color.y * out.back().color.y * 1.6f,
@@ -1570,7 +2125,7 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
             handle.type = UiDrawCommand::Type::Circle;
             const float radius = r.h * 0.42f;
             handle.rect = UiRect{r.x + r.w * t - radius, r.y + r.h * 0.5f - radius, radius * 2.0f, radius * 2.0f};
-            handle.color = rgba(slider->handle, slider->interactable ? 1.0f : 0.5f);
+            handle.color = rgba(slider->handle, slider->interactable && group_ok ? 1.0f : 0.5f);
             out.push_back(handle);
         }
         if (InputField* field = e.tryGet<InputField>()) {
@@ -1671,33 +2226,40 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
         }
         if (const Text* text = e.tryGet<Text>()) {
             UiDrawCommand c = base;
-            c.type = UiDrawCommand::Type::Text;
-            c.text = text->localization_key.empty() ? text->text : gameplay::localization().get(text->localization_key);
-            c.font_size = text->font_size * s * gameplay::accessibility().text_scale;
-            c.color = rgba(text->color, text->alpha);
-            c.h_align = static_cast<int>(text->h_align);
-            c.v_align = static_cast<int>(text->v_align);
-            c.wrap = text->wrap;
-            c.shadow = text->shadow;
-            c.rich = text->rich_text && c.text.find('<') != std::string::npos;
-            c.bold = text->bold;
-            c.italic = text->italic;
-            c.font = text->font;
-            c.outline = text->outline * s;
-            c.outline_color = rgba(text->outline_color, text->alpha);
-            if (gameplay::accessibility().high_contrast_ui) {
-                // Alto contraste: contorno oscuro en todo el texto (antes el
-                // color del componente lo pisaba justo despues).
-                c.outline = std::max(c.outline, 1.5f * s);
-                c.outline_color = Vec4{0.0f, 0.0f, 0.0f, text->alpha};
+            fillTextCommand(c, *text, s);
+            if (text->overflow != TextOverflow::Overflow) {
+                // Cortar / Elipsis: nada fuera de su rectangulo (con margen
+                // para el contorno y la sombra).
+                const float pad = c.outline + (c.shadow ? std::max(1.0f, std::round(c.font_size * 0.06f)) : 0.0f) + 1.0f;
+                const UiRect box{r.x - pad, r.y - pad, r.w + 2.0f * pad, r.h + 2.0f * pad};
+                c.clip = l.clipped ? intersect(l.clip, box) : box;
+                c.clipped = true;
             }
-            c.line_spacing = text->line_spacing;
             out.push_back(c);
         }
         // Caja de dialogo (gameplay/DialogueUi.cpp): el dialogo que corre.
         if (const gameplay::DialogueBox* box = e.tryGet<gameplay::DialogueBox>()) {
             if (gameplay::updateDialogueBox(*box, r, s, input, interactive, l.entity, out)) capturing_mouse_ = true;
         }
+        // Navegacion: contorno del seleccionado (encima de su contenido).
+        if (nav_selected) {
+            const entt::registry& reg = world.registry();
+            const Canvas* cv = l.canvas != entt::null && reg.valid(l.canvas) ? reg.try_get<Canvas>(l.canvas) : nullptr;
+            if (cv != nullptr && cv->selection_width > 0.0f) {
+                const float w = cv->selection_width * s;
+                const float grow = w * 0.5f + s;
+                UiDrawCommand ring = base;
+                ring.type = UiDrawCommand::Type::Line;
+                ring.rect = UiRect{r.x - grow, r.y - grow, r.w + 2.0f * grow, r.h + 2.0f * grow};
+                ring.color = rgba(cv->selection_color, 1.0f);
+                ring.radius = ring_radius > 0.0f ? ring_radius + grow : 0.0f;
+                ring.thickness = w;
+                late.push_back(ring);
+            }
+        }
+        finish(item, out, out_begin, true);
+        finish(item, late, late_begin, true);
+        finish(item, overlay, overlay_begin, false);
     }
     out.insert(out.end(), late.begin(), late.end());
     out.insert(out.end(), overlay.begin(), overlay.end());
@@ -1760,6 +2322,7 @@ std::vector<RichRun> parseRichText(const std::string& text, const Vec4& color, f
     std::vector<RichRun> runs;
     std::vector<Vec4> colors{color};
     std::vector<float> sizes{size};
+    std::vector<std::string> links;
     int b = bold ? 1 : 0, i = italic ? 1 : 0, u = 0, st = 0;
     RichRun cur;
     const auto style = [&]() {
@@ -1769,6 +2332,7 @@ std::vector<RichRun> parseRichText(const std::string& text, const Vec4& color, f
         cur.italic = i > 0;
         cur.underline = u > 0;
         cur.strike = st > 0;
+        cur.link = links.empty() ? std::string() : links.back();
     };
     const auto flush = [&]() {
         if (!cur.text.empty()) runs.push_back(cur);
@@ -1833,6 +2397,21 @@ std::vector<RichRun> parseRichText(const std::string& text, const Vec4& color, f
                     flush();
                     if (sizes.size() > 1) sizes.pop_back();
                     style();
+                } else if ((tag == "sprite" || tag == "sprite name") && !value.empty()) {
+                    // Icono en linea: un trozo sin texto.
+                    flush();
+                    RichRun icon = cur;
+                    icon.text.clear();
+                    icon.sprite = value;
+                    runs.push_back(std::move(icon));
+                } else if (tag == "link" && !value.empty()) {
+                    flush();
+                    links.push_back(value);
+                    style();
+                } else if (tag == "/link") {
+                    flush();
+                    if (!links.empty()) links.pop_back();
+                    style();
                 } else {
                     known = false;
                 }
@@ -1871,6 +2450,8 @@ void registerUiComponents() {
     registry.registerComponent<LayoutGroup>("UILayoutGroup", "Layout Group", "UI");
     registry.registerComponent<Mask>("UIMask", "Mascara (recorte)", "UI");
     registry.registerComponent<EventTrigger>("UIEventTrigger", "Eventos del puntero", "UI");
+    registry.registerComponent<CanvasGroup>("UICanvasGroup", "Grupo (Canvas Group)", "UI");
+    registry.registerComponent<Navigation>("UINavigation", "Navegacion (teclado y mando)", "UI");
 }
 
 }  // namespace cramion::ui
