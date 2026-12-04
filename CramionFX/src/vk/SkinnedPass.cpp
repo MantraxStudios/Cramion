@@ -164,6 +164,10 @@ void SkinnedPass::create(const VulkanDevice& device, const GBuffer& gbuffer,
     frame_bindings[8].descriptorType = vk::DescriptorType::eStorageBuffer;
     frame_bindings[8].descriptorCount = 1;
     frame_bindings[8].stageFlags = vk::ShaderStageFlagBits::eFragment;
+    // Tambien en los vertices (INSTANCE_DATA en vertex() de los .crshader:
+    // surface.vert y surface_shadow.vert) fuera del modo compatible; en el, los
+    // vertices ya llegan al minimo de 4 storage buffers y no hay .crshader.
+    if (!compat::lite()) frame_bindings[8].stageFlags |= vk::ShaderStageFlagBits::eVertex;
     // Los decals (GpuDecalBuffer): cabecera, datos y mascaras por tesela.
     frame_bindings[kDecalBufferBinding].binding = kDecalBufferBinding;
     frame_bindings[kDecalBufferBinding].descriptorType = vk::DescriptorType::eStorageBuffer;
@@ -371,6 +375,11 @@ vk::raii::Pipeline SkinnedPass::createSurfacePipeline(const VulkanDevice& device
     vk::ShaderModuleCreateInfo fragment_info{};
     fragment_info.setCode(fragment_spirv);
     const vk::raii::ShaderModule fragment_module(device.handle(), fragment_info);
+    // Nombres de depuracion (la pipeline los toma; RenderSync le pone despues
+    // el del .crshader con VulkanRenderer::nameSurfaceShader).
+    shaders::nameModule(device, *vertex_module, "surface.vert (.crshader)");
+    shaders::nameModule(device, *fragment_module,
+                        transparent ? "surface_forward.frag (.crshader)" : "surface.frag (.crshader)");
     if (!transparent) return buildGeometryPipeline(device, vertex_module, fragment_module);
 
     // --- domain transparent: como el vidrio (createGlassPipeline) ---
@@ -768,7 +777,9 @@ vk::raii::Pipeline SkinnedPass::createShadowPipeline(const VulkanDevice& device,
         }
         vk::ShaderModuleCreateInfo info{};
         info.setCode(*surface_vertex);
-        return vk::raii::ShaderModule(device.handle(), info);
+        vk::raii::ShaderModule module(device.handle(), info);
+        shaders::nameModule(device, *module, "surface_shadow.vert (.crshader)");
+        return module;
     };
     const vk::raii::ShaderModule vertex_module = load_vertex();
     const vk::raii::ShaderModule fragment_module =

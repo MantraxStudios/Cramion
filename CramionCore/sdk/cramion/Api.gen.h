@@ -4285,6 +4285,10 @@ public:
     Value clone(Mas&&... mas) const {
         return handle.call("clone", Values{Value(std::forward<Mas>(mas))...});
     }
+    /// Mesh.colors: colores por vertice {r, g, b, a} (Vec3 = alfa 1; vacia = sin color) (lista)
+    Value colors() const { return handle.get("colors"); }
+    /// Cambia Mesh.colors
+    void setColors(const Value& v) const { handle.setField("colors", v); }
     /// Mesh.cube(tamano)
     /// cubo (numero o Vec3)
     /// Devuelve: Mesh

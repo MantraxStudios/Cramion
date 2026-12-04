@@ -644,6 +644,11 @@
           "slug": "graphics",
           "title": "Graphics (opciones gráficas)",
           "desc": "Configuración gráfica y post-procesado desde C++: calidad, resolución, sombras, texturas, ventana."
+        },
+        {
+          "slug": "color-vertice",
+          "title": "Color de vértice y datos por instancia",
+          "desc": "VERTEX_COLOR e INSTANCE_DATA en materiales, shaders y Shader Graph; Voronoi; nombres en RenderDoc."
         }
       ]
     },

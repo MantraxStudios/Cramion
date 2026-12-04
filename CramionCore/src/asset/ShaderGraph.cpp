@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -50,6 +51,8 @@ enum class K {
     Split, Combine, Swizzle, Custom,
     // Escena (dominios transparentes)
     ScreenUV, SceneColor, SceneDepth, ScenePosition, DepthFade,
+    // Entrada (nuevos: al final; el .crshadergraph guarda el nombre, no esto)
+    InstanceData,
 };
 
 // Entradas del nodo Salida.
@@ -142,6 +145,12 @@ const std::vector<Entry>& entries() {
         add(K::VertexColor, "vertex_color", "Color de vértice", "Entrada",
             "Color por vértice del modelo (COLOR_0 del archivo). Blanco si el modelo no lo trae.", "vertex color",
             {}, {pin("RGBA", V4), pin("RGB", V3)});
+        add(K::InstanceData, "instance_data", "Datos de instancia", "Entrada",
+            "Los dos vec4 propios de cada objeto: INSTANCE_DATA(0) e INSTANCE_DATA(1) (MeshRenderer.instance_data o "
+            "setMaterialParam(0/1, ...) desde un script). No rompen el lote ni piden otro material; también en los "
+            "vértices. Cero si el objeto no los da.",
+            "instance data custom primitive per object parameter",
+            {}, {pin("Dato 0", V4), pin("Dato 1", V4)});
         add(K::MaterialBase, "material", "Material (base)", "Entrada",
             "La superficie que calcula el material (texturas y factores del .crmat) antes del grafo.",
             "material base surface albedo",
@@ -303,10 +312,13 @@ const std::vector<Entry>& entries() {
             "perlin gradient noise", {pin("UV", V2, {}, UVB), pin("Escala", F, s4(10.0f))}, {pin("Ruido", F)});
         add(K::Fbm, "fbm", "Ruido fractal", "Ruido", "Cinco capas de ruido (nubes, roca, suciedad), 0..1.",
             "fbm fractal noise clouds", {pin("UV", V2, {}, UVB), pin("Escala", F, s4(4.0f))}, {pin("Ruido", F)});
-        add(K::Voronoi, "voronoi", "Voronoi", "Ruido", "Celdas: distancia al centro mas cercano y un valor por celda.",
-            "voronoi cellular worley cells",
+        // El voronoi() de los .crshader (surface_common.glsl): una sola version.
+        add(K::Voronoi, "voronoi", "Voronoi", "Ruido",
+            "Celdas: distancia al centro mas cercano, un valor por celda y los bordes entre celdas (la distancia "
+            "al segundo centro menos la del primero). Es voronoi() de los .crshader.",
+            "voronoi cellular worley cells edges",
             {pin("UV", V2, {}, UVB), pin("Escala", F, s4(5.0f)), pin("Aleatorio", F, s4(1.0f))},
-            {pin("Distancia", F), pin("Celdas", F)});
+            {pin("Distancia", F), pin("Celdas", F), pin("Bordes", F)});
 
         // --- UV ---
         add(K::TilingOffset, "tiling_offset", "Repetir y desplazar", "UV", "UV × Repetición + Desplazamiento.",
@@ -584,25 +596,8 @@ float sg_perlin(vec2 p) {
     float d = dot(sg_gradient(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0));
     return clamp(mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 0.7071 + 0.5, 0.0, 1.0);
 })"},
-        {"voronoi", R"(vec2 sg_voronoi(vec2 p, float jitter) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    float best = 8.0;
-    float cell = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            vec2 o = vec2(float(x), float(y));
-            vec2 h = vec2(hash(i + o), hash(i + o + vec2(17.31, 9.73)));
-            vec2 r = o + h * jitter - f;
-            float d = dot(r, r);
-            if (d < best) {
-                best = d;
-                cell = h.x;
-            }
-        }
-    }
-    return vec2(sqrt(best), cell);
-})"},
+        // (El Voronoi ya no lleva funcion propia: llama a voronoi(p, jitter)
+        // de surface_common.glsl, la misma de los .crshader.)
         {"triplanar", R"(vec4 sg_triplanar(sampler2D t, vec3 p, vec3 n, float tiling, float blend) {
     vec3 w = pow(abs(normalize(n)), vec3(max(blend, 0.01)));
     w /= max(w.x + w.y + w.z, 1e-5);
@@ -871,9 +866,9 @@ std::vector<Expr> Gen::emit(const Node& n, const Entry& e, const std::vector<Exp
             return {{"sg_perlin(" + c(0) + " * " + c(1) + ")", 1}};
         case K::Fbm: return {{"fbm(" + c(0) + " * " + c(1) + ")", 1}};
         case K::Voronoi:
-            helpers_.insert("voronoi");
-            line(n.id, "vec2 " + temp + " = sg_voronoi(" + c(0) + " * " + c(1) + ", " + c(2) + ");");
-            return {{temp + ".x", 1}, {temp + ".y", 1}};
+            // voronoi() de surface_common.glsl: x = F1, y = F2, z = valor de la celda.
+            line(n.id, "vec3 " + temp + " = voronoi(" + c(0) + " * " + c(1) + ", " + c(2) + ");");
+            return {{temp + ".x", 1}, {temp + ".z", 1}, {"(" + temp + ".y - " + temp + ".x)", 1}};
         case K::TilingOffset: return {{"(" + c(0) + " * " + c(1) + " + " + c(2) + ")", 2}};
         case K::Panner: return {{"(" + c(0) + " + " + c(1) + " * " + c(2) + ")", 2}};
         case K::RotateUV:
@@ -936,6 +931,9 @@ std::vector<Expr> Gen::emit(const Node& n, const Entry& e, const std::vector<Exp
         case K::SceneDepth: return {{"sceneDepth(" + c(0) + ")", 1}, {"sceneLinearDepth(" + c(0) + ")", 1}};
         case K::ScenePosition: return {{"sceneWorldPosition(" + c(0) + ")", 3}};
         case K::DepthFade: return {{"depthFade(s, " + c(0) + ")", 1}};
+        // INSTANCE_DATA: lo definen las plantillas (surface.vert/.frag,
+        // surface_shadow.vert, surface_forward.frag); en las demas, cero.
+        case K::InstanceData: return {{"INSTANCE_DATA(0)", 4}, {"INSTANCE_DATA(1)", 4}};
     }
     return {};
 }
@@ -1121,27 +1119,65 @@ float perlin2(float px, float py) {
     return std::clamp((ab + (cd - ab) * uy) * 0.7071f + 0.5f, 0.0f, 1.0f);
 }
 
-void voronoi2(float px, float py, float jitter, float& distance, float& cell) {
-    const float ix = std::floor(px), iy = std::floor(py);
-    const float fx = px - ix, fy = py - iy;
-    float best = 8.0f;
-    cell = 0.0f;
+// Igual que pcgHash()/pcgHash2() de surface_common.glsl (enteros de 32 bits
+// que dan la vuelta, como uint en GLSL).
+std::uint32_t pcgHash(std::uint32_t v) {
+    const std::uint32_t state = v * 747796405u + 2891336453u;
+    const std::uint32_t word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+void pcgHash2(std::uint32_t& x, std::uint32_t& y) {
+    x = x * 1664525u + 1013904223u;
+    y = y * 1664525u + 1013904223u;
+    x += y * 1664525u;
+    y += x * 1664525u;
+    x ^= x >> 16u;
+    y ^= y >> 16u;
+    x += y * 1664525u;
+    y += x * 1664525u;
+    x ^= x >> 16u;
+    y ^= y >> 16u;
+}
+
+}  // namespace
+
+// voronoi(p, jitter) de surface_common.glsl en la CPU (la vista previa del
+// nodo Voronoi): F1, F2 y el valor de la celda (0..1).
+core::Vec3 voronoiPreview(float px, float py, float jitter) {
+    // (Sin pasar de lo que cabe en un int: en la GPU tampoco esta definido.
+    // NaN, como 0: std::clamp no lo recorta y no se puede pasar a int.)
+    if (std::isnan(px)) px = 0.0f;
+    if (std::isnan(py)) py = 0.0f;
+    const float floor_x = std::clamp(std::floor(px), -2.0e9f, 2.0e9f);
+    const float floor_y = std::clamp(std::floor(py), -2.0e9f, 2.0e9f);
+    const auto cell_x = static_cast<std::int32_t>(floor_x);
+    const auto cell_y = static_cast<std::int32_t>(floor_y);
+    const float fx = px - floor_x, fy = py - floor_y;
+    const float scale = jitter / 4294967296.0f;
+    float d1 = 8.0f, d2 = 8.0f, id = 0.0f;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
-            const float ox = static_cast<float>(x), oy = static_cast<float>(y);
-            const float hx = hash2(ix + ox, iy + oy);
-            const float hy = hash2(ix + ox + 17.31f, iy + oy + 9.73f);
-            const float rx = ox + hx * jitter - fx;
-            const float ry = oy + hy * jitter - fy;
+            // uvec2(cell + offset): de int a uint con el mismo patron de bits.
+            std::uint32_t hx = static_cast<std::uint32_t>(cell_x) + static_cast<std::uint32_t>(x);
+            std::uint32_t hy = static_cast<std::uint32_t>(cell_y) + static_cast<std::uint32_t>(y);
+            pcgHash2(hx, hy);
+            const float rx = static_cast<float>(x) + static_cast<float>(hx) * scale - fx;
+            const float ry = static_cast<float>(y) + static_cast<float>(hy) * scale - fy;
             const float d = rx * rx + ry * ry;
-            if (d < best) {
-                best = d;
-                cell = hx;
+            if (d < d1) {
+                d2 = d1;
+                d1 = d;
+                id = static_cast<float>(pcgHash(hx ^ hy)) * (1.0f / 4294967296.0f);
+            } else if (d < d2) {
+                d2 = d;
             }
         }
     }
-    distance = std::sqrt(best);
+    return core::Vec3{std::sqrt(d1), std::sqrt(d2), id};
 }
+
+namespace {
 
 Value normalizeV(const Value& a) {
     const float len = std::sqrt(std::max(dotv(a, a), 0.0f));
@@ -1936,9 +1972,8 @@ const std::vector<Evaluator::Value>& Evaluator::outputs(int id, int depth) {
         case K::PerlinNoise: o = {scalar(perlin2(a(0).v[0] * a(1).v[0], a(0).v[1] * a(1).v[0]))}; break;
         case K::Fbm: o = {scalar(fbm2(a(0).v[0] * a(1).v[0], a(0).v[1] * a(1).v[0]))}; break;
         case K::Voronoi: {
-            float distance = 0.0f, cell = 0.0f;
-            voronoi2(a(0).v[0] * a(1).v[0], a(0).v[1] * a(1).v[0], a(2).v[0], distance, cell);
-            o = {scalar(distance), scalar(cell)};
+            const core::Vec3 r = voronoiPreview(a(0).v[0] * a(1).v[0], a(0).v[1] * a(1).v[0], a(2).v[0]);
+            o = {scalar(r.x), scalar(r.z), scalar(r.y - r.x)};
             break;
         }
         case K::TilingOffset:
@@ -2012,6 +2047,8 @@ const std::vector<Evaluator::Value>& Evaluator::outputs(int id, int depth) {
         case K::SceneDepth: o = {scalar(0.99f), scalar(10.0f)}; break;
         case K::ScenePosition: o = {vec3v(point_.position - point_.view * 10.0f)}; break;
         case K::DepthFade: o = {scalar(1.0f)}; break;
+        // Sin objeto en la vista previa: los de un MeshRenderer sin datos.
+        case K::InstanceData: o = {vec(0.0f, 0.0f, 0.0f, 0.0f, 4), vec(0.0f, 0.0f, 0.0f, 0.0f, 4)}; break;
     }
     for (Value& v : o) {
         for (float& x : v.v) {

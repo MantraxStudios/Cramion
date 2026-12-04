@@ -39,6 +39,11 @@ vec4 instanceData(uint i) {
 bool instanceReceivesDecals() {
     return (lightmap_records[v_instance_slot].info.w & 1u) == 0u;
 }
+// true: el color de vertice multiplica al color base solo en esta instancia
+// (MeshRenderer.vertex_color; info.w bit 1).
+bool instanceVertexColor() {
+    return (lightmap_records[v_instance_slot].info.w & 2u) != 0u;
+}
 
 // Disolucion por tramado de lo opaco con opacidad < 1 (no se puede mezclar
 // en el G-buffer): ruido de gradiente entrelazado (Jimenez 2014) que cambia

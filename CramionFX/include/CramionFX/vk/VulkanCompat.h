@@ -83,7 +83,8 @@ void pipelineBarrier(const vk::raii::CommandBuffer& cmd, const vk::DependencyInf
 // Crea un pipeline grafico (con la cache de pipelines del dispositivo). Sin
 // dynamic rendering, con un render pass compatible con su
 // VkPipelineRenderingCreateInfo. `name` (opcional): nombre de depuracion
-// (VulkanDevice::setObjectName; nada sin la validacion).
+// (VulkanDevice::setObjectName; nada sin VK_EXT_debug_utils). Sin el, los de
+// sus shaders (shaders::moduleName: "skinned.vert + skinned.frag").
 vk::raii::Pipeline makeGraphicsPipeline(const VulkanDevice& device, vk::GraphicsPipelineCreateInfo info,
                                         const char* name = nullptr);
 

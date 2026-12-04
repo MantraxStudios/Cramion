@@ -363,7 +363,10 @@ vec4 shadeTransparent(uint blend, bool unlit, vec2 uv) {
     float instance_emission = unpackHalf2x16(instance_records[v_instance_slot].info.z).x;
     vec3 base = toLinear(texel.rgb) * push.base_color.rgb * instance_tint.rgb;
     float alpha = clamp(texel.a * push.base_color.a * instance_tint.a, 0.0, 1.0);
-    if ((push.pick_id & kShadingVertexColorBit) != 0u) base *= v_color.rgb;
+    // (O el MeshRenderer de la instancia: info.w bit 1.)
+    if ((push.pick_id & kShadingVertexColorBit) != 0u || (instance_records[v_instance_slot].info.w & 2u) != 0u) {
+        base *= v_color.rgb;
+    }
     vec3 emission = toLinear(texture(emissive_map, uv).rgb) * push.emissive.rgb * kEmissiveIntensity *
                     instance_emission;
 

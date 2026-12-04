@@ -95,8 +95,8 @@ public:
     // pagina, instruccion no valida, tiempo agotado...) y en que direccion.
     bool deviceFaultEnabled() const { return device_fault_enabled_; }
     // Etiquetas de VK_EXT_debug_utils en los command buffers (markPass, para
-    // RenderDoc, Nsight y los mensajes de la validacion). Solo con la
-    // validacion activa: es cuando la instancia trae la extension.
+    // RenderDoc, Nsight y los mensajes de la validacion). Solo si la instancia
+    // trae la extension: con la validacion o con CRAMION_VK_DEBUG_NAMES=1.
     bool debugLabelsEnabled() const { return debug_labels_enabled_; }
     // Extensiones de salida activadas (DisplayOutput.h): present_id,
     // present_wait, NVIDIA Reflex, AMD Anti-Lag 2 y metadatos HDR. Todas
@@ -104,8 +104,8 @@ public:
     const OutputExtensions& outputExtensions() const { return output_extensions_; }
     // Nombre de un objeto de Vulkan (buffer, imagen, pipeline, command
     // buffer...) para RenderDoc, Nsight y los mensajes de la validacion
-    // (vkSetDebugUtilsObjectNameEXT). No hace nada sin VK_EXT_debug_utils (la
-    // validacion apagada), con el handle nulo o sin nombre. El texto se copia:
+    // (vkSetDebugUtilsObjectNameEXT). No hace nada sin VK_EXT_debug_utils (sin
+    // la validacion ni CRAMION_VK_DEBUG_NAMES), con el handle nulo o sin nombre. El texto se copia:
     // vale un temporal. Desde cualquier hilo (el objeto no debe usarse a la
     // vez en otro, como pide Vulkan). La plantilla toma el handle de
     // vulkan-hpp sin raii (`*buffer_`, `cmd`...).

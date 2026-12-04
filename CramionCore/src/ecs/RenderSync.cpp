@@ -644,6 +644,7 @@ void RenderSync::compileSurfaceShader(const std::string& path, SurfaceShaderEntr
                                                                          programs.shadow_vertex, transparent, &error)) >= 0;
         if (ok) {
             entry.error.clear();
+            renderer_->nameSurfaceShader(entry.id, path);  // (RenderDoc/Nsight)
             std::cout << "[Shader] " << path << " compilado\n";
             return;
         }
@@ -725,6 +726,7 @@ void RenderSync::pollSurfaceShaders() {
                                                                              &error)) >= 0;
             if (ok) {
                 entry.error.clear();
+                renderer_->nameSurfaceShader(entry.id, path);
                 std::cout << "[Shader] " << path << " instalado (compilado antes del renderizador)\n";
             } else {
                 entry.error = error.empty() ? "no se pudo crear el pipeline de " + path : error;
@@ -761,6 +763,7 @@ void RenderSync::pollSurfaceShaders() {
                                                                  &error)) >= 0;
             if (ok) {
                 entry.error.clear();
+                renderer_->nameSurfaceShader(entry.id, path);
                 std::cout << "[Shader] " << path << " compilado (en segundo plano)\n";
                 // Los materiales que lo usan se rehacen con el shader propio.
                 for (const auto& [uuid, material] : materials_) {
@@ -4705,6 +4708,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         actor.emission_scale = std::max(renderer_component->emission_scale, 0.0f);
         actor.receive_decals = renderer_component->receive_decals;
         actor.smooth_fade = renderer_component->smooth_fade;
+        actor.vertex_color = renderer_component->vertex_color;
         // INSTANCE_DATA(i) de su .crshader.
         for (int k = 0; k < MeshRenderer::kInstanceDataCount; ++k) {
             actor.instance_data[k] = renderer_component->instance_data[k];

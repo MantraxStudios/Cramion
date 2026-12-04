@@ -170,6 +170,49 @@ void testMaterials(ApiFixture& t) {
     check(mesh->materials.size() == 3, "setMaterial crea el hueco");
 }
 
+// v3-material: mesh.colors (como en Unity) y vertexColor del material.
+void testColors(ApiFixture& t) {
+    std::printf("Color por vertice\n");
+    const Value m = t.call("Mesh.new", {Value("Tri")});
+    ecs::Entity e = t.world.create("Colores");
+    t.set("mesh", m, ApiFixture::entity(e));
+    const std::shared_ptr<ecs::Mesh> mesh = e.has<ecs::MeshRenderer>() ? e.get<ecs::MeshRenderer>().mesh : nullptr;
+    check(mesh != nullptr, "la malla en el MeshRenderer");
+    if (!mesh) return;
+    t.set("vertices", vec3List({{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}), m);
+    t.set("triangles", numbers({0, 1, 2}), m);
+    check(t.get("colors", m).size() == 0 && mesh->toModelData().vertex_colors.empty(),
+          "sin colores: lista vacia y el modelo no lleva color");
+    Value::Array list;
+    list.emplace_back(Vec3{1, 0, 0});  // Vec3: alfa 1
+    list.emplace_back(Value::Array{Value(0.0), Value(1.0), Value(0.0)});
+    list.emplace_back(Value::Array{Value(0.0), Value(0.0), Value(1.0), Value(0.5)});
+    const std::uint64_t before = mesh->version();
+    t.set("colors", Value(std::move(list)), m);
+    const Value got = t.get("colors", m);
+    check(got.size() == 3 && got[0][0].asNumber() == 1.0 && got[0][3].asNumber() == 1.0 && got[1][1].asNumber() == 1.0 &&
+              std::abs(got[2][3].asNumber() - 0.5) < 1e-6,
+          "colors: Vec3 (alfa 1), {r, g, b} y {r, g, b, a}");
+    check(mesh->version() > before, "cambiar los colores vuelve a subir la malla");
+    check(t.call("validate", {}, m).asString().empty() && mesh->toModelData().vertex_colors.size() == 3,
+          "validate y el modelo con su color (RGBA8)");
+    check(throws([&] { t.set("colors", numbers({1, 2, 3}), m); }, "no es un color"), "colors con numeros sueltos: error");
+    t.set("colors", Value(Value::Array{}), m);
+    check(mesh->colors.empty() && t.get("colors", m).size() == 0, "una lista vacia los quita");
+
+    t.call("setMaterial", {Value(0), Value::object()}, m);  // crea el hueco
+    check(!t.call("getMaterial", {Value(0)}, m)["vertexColor"].truthy(), "vertexColor apagado por defecto");
+    const std::uint64_t v1 = mesh->version(), mv1 = mesh->materialVersion();
+    Value mat = Value::object();
+    mat.set("vertexColor", true);
+    t.call("setMaterial", {Value(0), mat}, m);
+    check(!mesh->materials.empty() && mesh->materials[0].vertex_color &&
+              t.call("getMaterial", {Value(0)}, m)["vertexColor"].truthy(),
+          "setMaterial / getMaterial: vertexColor");
+    check(mesh->version() == v1 && mesh->materialVersion() > mv1,
+          "vertexColor es un factor: no vuelve a subir la malla");
+}
+
 void testHandles() {
     std::printf("Handles y Entity.mesh\n");
     ApiFixture t;
@@ -247,6 +290,7 @@ int main() {
         testCreate(t);
         testPrimitives(t);
         testMaterials(t);
+        testColors(t);
     }
     testHandles();
     return finish();

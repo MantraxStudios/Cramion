@@ -11,7 +11,8 @@ layout(std430, set = 0, binding = 5) readonly buffer SurfaceParams {
 #define CRAMION_PARAM(i) surface_params[push.pick_id * 16u + uint(i)]  // 16 = asset::kSurfaceParamCount
 
 // Color de vertice del modelo (COLOR_0, RGBA 0..1; blanco si no lo trae).
-// Lo definen surface.vert y surface.frag; en las demas plantillas, blanco.
+// Lo definen surface.vert, surface_shadow.vert, surface.frag y
+// surface_forward.frag; en las demas plantillas, blanco.
 #ifndef VERTEX_COLOR
 #define VERTEX_COLOR vec4(1.0)
 #endif
@@ -19,8 +20,10 @@ layout(std430, set = 0, binding = 5) readonly buffer SurfaceParams {
 // Datos propios de cada objeto (como el Custom Primitive Data de Unreal):
 // INSTANCE_DATA(0) e INSTANCE_DATA(1), dos vec4 de su MeshRenderer
 // (instance_data, entity().setMaterialParam(0, ...)). No rompen el lote ni
-// piden otro .crmat. Los dan surface.frag y surface_forward.frag (en
-// surface()); en vertex() y en la sombra valen cero.
+// piden otro .crmat. Los dan surface.vert y surface_shadow.vert (en
+// vertex(): la sombra se mueve igual) y surface.frag y surface_forward.frag
+// (en surface()). En el modo compatible (sin .crshader) y en las demas
+// plantillas valen cero.
 #ifndef INSTANCE_DATA
 #define INSTANCE_DATA(i) vec4(0.0)
 #endif
@@ -327,7 +330,10 @@ float ridgedNoise(vec3 p, int octaves) {
 }
 // Celdas (Worley): x = distancia al centro mas cercano, y = al segundo
 // (y - x: los bordes entre celdas), z = un valor por celda (0..1).
-vec3 voronoi(vec2 p) {
+// jitter: cuanto se apartan los centros de la rejilla (0 = cuadricula, 1 =
+// al azar, lo de voronoi(p)). Es la que usa el nodo Voronoi del Shader Graph
+// (su vista previa la replica en la CPU, ShaderGraph.cpp): una sola version.
+vec3 voronoi(vec2 p, float jitter) {
     ivec2 cell = ivec2(floor(p));
     vec2 f = p - floor(p);
     float d1 = 8.0;
@@ -337,7 +343,7 @@ vec3 voronoi(vec2 p) {
         for (int x = -1; x <= 1; ++x) {
             ivec2 offset = ivec2(x, y);
             uvec2 h = pcgHash2(uvec2(cell + offset));
-            vec2 r = vec2(offset) + vec2(h) * (1.0 / 4294967296.0) - f;
+            vec2 r = vec2(offset) + vec2(h) * (jitter / 4294967296.0) - f;
             float d = dot(r, r);
             if (d < d1) {
                 d2 = d1;
@@ -350,7 +356,10 @@ vec3 voronoi(vec2 p) {
     }
     return vec3(sqrt(d1), sqrt(d2), id);
 }
-vec3 voronoi(vec3 p) {
+vec3 voronoi(vec2 p) {
+    return voronoi(p, 1.0);
+}
+vec3 voronoi(vec3 p, float jitter) {
     ivec3 cell = ivec3(floor(p));
     vec3 f = p - floor(p);
     float d1 = 8.0;
@@ -361,7 +370,7 @@ vec3 voronoi(vec3 p) {
             for (int x = -1; x <= 1; ++x) {
                 ivec3 offset = ivec3(x, y, z);
                 uvec3 h = pcgHash3(uvec3(cell + offset));
-                vec3 r = vec3(offset) + vec3(h) * (1.0 / 4294967296.0) - f;
+                vec3 r = vec3(offset) + vec3(h) * (jitter / 4294967296.0) - f;
                 float d = dot(r, r);
                 if (d < d1) {
                     d2 = d1;
@@ -374,6 +383,9 @@ vec3 voronoi(vec3 p) {
         }
     }
     return vec3(sqrt(d1), sqrt(d2), id);
+}
+vec3 voronoi(vec3 p) {
+    return voronoi(p, 1.0);
 }
 // Campo sin divergencia (remolinos, viento en vertex()): el rotacional de
 // tres ruidos de gradiente, con sus derivadas exactas.

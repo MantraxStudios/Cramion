@@ -463,9 +463,10 @@ property float velocidad = 1.0
 // s.worldPosition, s.vertexNormal, s.viewDirection (solo lectura).
 // Tambien TIME (segundos), DELTA_TIME, CAMERA_POSITION, fresnel(s, p) y ruido:
 // noise(), fbm(), gradientNoise(), simplexNoise(), fbmNoise(p, octavas),
-// ridgedNoise(), voronoi(), curlNoise(), random()...
+// ridgedNoise(), voronoi(p) o voronoi(p, jitter), curlNoise(), random()...
 // Por objeto, sin otro material: INSTANCE_DATA(0) e INSTANCE_DATA(1) (vec4 del
-// MeshRenderer; desde un script, entity().setMaterialParam(0, x, y, z, w)).
+// MeshRenderer; desde un script, entity().setMaterialParam(0, x, y, z, w)),
+// en surface() y en vertex(). VERTEX_COLOR: el color de vertice del modelo.
 void surface(inout Surface s) {
     s.albedo *= tinte;
     // Un pulso de luz con el tiempo.

@@ -122,6 +122,7 @@ int VulkanRenderer::lightmapDebugView() const {
         case SceneDrawMode::LightmapIrradiance: return 1;
         case SceneDrawMode::SunVisibility: return 2;
         case SceneDrawMode::LightmapUv: return 3;
+        case SceneDrawMode::VertexColor: return 4;  // (gbuffer_surface.glsl)
         default: return 0;
     }
 }
@@ -167,7 +168,8 @@ void VulkanRenderer::writeLightmapRecords(const scene::Scene& scene, std::uint32
             if (slot >= count) continue;
             lightmap_record_staging_[slot].tint = tint;
             lightmap_record_staging_[slot].emission = emission;
-            lightmap_record_staging_[slot].flags = actor.receive_decals ? 0u : GpuLightmapRecord::kFlagNoDecals;
+            lightmap_record_staging_[slot].flags = (actor.receive_decals ? 0u : GpuLightmapRecord::kFlagNoDecals) |
+                                                   (actor.vertex_color ? GpuLightmapRecord::kFlagVertexColor : 0u);
             // INSTANCE_DATA(i) de los .crshader.
             static_assert(sizeof(scene::Actor::instance_data) == sizeof(core::Vec4) * kInstanceDataCount);
             for (std::uint32_t k = 0; k < kInstanceDataCount; ++k) {

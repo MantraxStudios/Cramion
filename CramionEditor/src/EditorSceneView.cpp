@@ -231,11 +231,11 @@ void EditorApp::drawSceneDrawModeMenu() {
     ImGui::SetItemTooltip("Vistas de los lightmaps");
     if (ImGui::BeginPopup("lightmap_views")) {
         static const char* const kViews[] = {"Ninguna (el modo de arriba)", "Lightmap (irradiancia)", "Visibilidad del sol",
-                                             "UV de lightmap (densidad)"};
-        for (int i = 0; i < 4; ++i) {
+                                             "UV de lightmap (densidad)", "Color de vértice"};
+        for (int i = 0; i < 5; ++i) {
             if (ImGui::RadioButton(kViews[i], lightmap_debug_view_ == i)) lightmap_debug_view_ = i;
         }
-        ImGui::TextDisabled("Magenta oscuro: sin lightmap (lo iluminan las sondas).");
+        ImGui::TextDisabled("Magenta oscuro: sin lightmap (lo iluminan las sondas)\no sin color de vértice.");
         ImGui::EndPopup();
     }
 }

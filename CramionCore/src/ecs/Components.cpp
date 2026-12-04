@@ -76,6 +76,10 @@ void MeshRenderer::reflect(PropertyVisitor& v) {
         const bool changed_w = v.field(kDataW[k], w, FloatRange{0.0f, 0.0f, 0.01f, "%.3f"});
         if (changed_xyz || changed_w) d = core::Vec4{xyz.x, xyz.y, xyz.z, w};
     }
+    v.field({"vertex_color", "Color de vertice",
+             "Multiplica el color de sus materiales por el color de vertice del modelo (COLOR_0), solo en este "
+             "objeto. Si el modelo no lo trae, no cambia nada"},
+            vertex_color);
     // El Inspector los dibuja aparte (con el nombre de cada hueco).
     if (v.wantsAllFields()) {
         listField(v, {"materials", "Materiales"}, materials, [](assets::AssetRef& ref, PropertyVisitor& item) {

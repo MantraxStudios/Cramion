@@ -139,6 +139,10 @@ struct MeshRenderer {
     // una luz, su sombra si comparte alguna con su shadow_layers. Por defecto
     // la capa 0 ("Default"), que todas ven.
     std::uint32_t render_layers = 1u;
+    // Color de vertice del modelo (COLOR_0) por el color base de todos sus
+    // materiales, solo en este objeto (como la casilla del .crmat, sin crear
+    // uno). Si el modelo no lo trae, nada. Va por instancia: no rompe el lote.
+    bool vertex_color = false;
 
     void reflect(PropertyVisitor& v);
 };

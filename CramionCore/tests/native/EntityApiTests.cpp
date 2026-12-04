@@ -473,6 +473,12 @@ void testRendering() {
     check(!t.call("setMaterialParam", {Value(2), Value(1)}, va).truthy(), "setMaterialParam fuera de rango: false");
     check(!t.call("setMaterialParam", {Value("tint"), Value(Vec3{1, 1, 1})}, t.entity(t.world.create("D"))).truthy(),
           "setMaterialParam sin MeshRenderer ni ParticleSystem: false");
+    // v3-material: color de vertice por objeto (MeshRenderer.vertex_color).
+    check(!renderer.vertex_color && t.call("setMaterialParam", {Value("vertexColor"), Value(true)}, va).truthy() &&
+              renderer.vertex_color,
+          "setMaterialParam(\"vertexColor\", true)");
+    check(t.call("setMaterialParam", {Value("vertexColor"), Value(false)}, va).truthy() && !renderer.vertex_color,
+          "setMaterialParam(\"vertexColor\", false)");
 
     check(t.get("castShadows", va).truthy(), "castShadows (por defecto)");
     t.set("castShadows", Value(false), va);

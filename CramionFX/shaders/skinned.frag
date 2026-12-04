@@ -128,7 +128,7 @@ void main() {
     // sombreado). Los dos son factores lineales: al sRGB del albedo.
     vec4 instance_tint = instanceTint();
     vec3 linear_factor = instance_tint.rgb;
-    if ((push.pick_id & kShadingVertexColorBit) != 0u) linear_factor *= v_color.rgb;
+    if ((push.pick_id & kShadingVertexColorBit) != 0u || instanceVertexColor()) linear_factor *= v_color.rgb;
     albedo.rgb *= pow(linear_factor, vec3(1.0 / 2.2));
 
     // Recorte por alfa (pelo, pestanas): un diferido no puede mezclar
@@ -229,6 +229,9 @@ void main() {
     }
 
     setupLightmap(v_world_position, camera.position.xyz);
+    // Para la vista de depuracion del color de vertice (si el modelo lo trae:
+    // GpuSkinnedPush::kFlagVertexColor).
+    if ((push.flags & (1u << 7)) != 0u) surface_vertex_color = v_color;
     surface_receive_decals = instanceReceivesDecals();
     writeSurface(albedo, n, normal, tangent_normal, aa_normal, metallic, roughness, occlusion, emissive,
                  reflectance, v_world_position);

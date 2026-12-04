@@ -51,6 +51,9 @@ struct MeshMaterial {
     float normal_strength = 1.0f;
     core::Vec2 tiling{1.0f, 1.0f};  // repeticiones de la textura
     core::Vec2 offset{0.0f, 0.0f};
+    // El color de vertice de la malla (Mesh::colors) multiplica al color
+    // (como la casilla Color de vertice de un .crmat). Sin colors, nada.
+    bool vertex_color = false;
 };
 
 class Mesh {
@@ -63,6 +66,11 @@ public:
     std::vector<core::Vec3> normals;
     std::vector<core::Vec4> tangents;  // xyz = +U, w = +-1 (bitangente)
     std::vector<core::Vec2> uv;
+    // Color por vertice (RGBA 0..1, como el COLOR_0 de un glTF; vacio = sin
+    // color, la malla no paga nada). Lo leen VERTEX_COLOR de los .crshader, el
+    // nodo Color de vertice del Shader Graph y los materiales con
+    // MeshMaterial::vertex_color (o la casilla del .crmat). Se guarda en RGBA8.
+    std::vector<core::Vec4> colors;
 
     // Material por submalla (el indice es el de la submalla).
     std::vector<MeshMaterial> materials;
@@ -110,6 +118,10 @@ public:
     asset::ModelData toModelData(const std::filesystem::path& assets_root = {}) const;
     // Material del renderizador de una submalla (factores, sin texturas).
     static void applyFactors(const MeshMaterial& m, void* material_data);
+    // Color de vertice a RGBA8 (r en los 8 bits bajos, 0..1 recortado: el
+    // formato de ModelData::vertex_colors) y al reves.
+    static std::uint32_t packColor(const core::Vec4& color);
+    static core::Vec4 unpackColor(std::uint32_t packed);
 
     // --- Primitivas (centradas en el origen, UV de 0 a 1 por cara) ---
     static std::shared_ptr<Mesh> cube(const core::Vec3& size = {1.0f, 1.0f, 1.0f});

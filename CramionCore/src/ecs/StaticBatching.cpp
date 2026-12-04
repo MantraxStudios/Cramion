@@ -370,6 +370,7 @@ bool buildStaticBatch(World& world, const assets::AssetDatabase& database, const
         }
         if (renderer->tint.x != 1.0f || renderer->tint.y != 1.0f || renderer->tint.z != 1.0f ||
             renderer->alpha != 1.0f || renderer->emission_scale != 1.0f || !renderer->receive_decals || instance_data ||
+            renderer->vertex_color ||  // (color de vertice por instancia: tambien va en su registro)
             renderer->render_layers != 1u) {  // otras capas de render (RM-capas): el lote es de la capa 0
             ++report.kept_movable;
             return;
