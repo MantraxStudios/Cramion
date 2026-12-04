@@ -6,6 +6,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -52,12 +53,6 @@ struct Piece {
     bool strike = false;
     float x = 0.0f;  // relativo al principio de la linea
     float width = 0.0f;
-};
-
-struct Line {
-    std::vector<Piece> pieces;
-    float width = 0.0f;
-    float height = 0.0f;
 };
 
 // Inclina los vertices anadidos desde `first` (cursiva).
@@ -113,83 +108,314 @@ void drawPiece(ImDrawList* draw, const Piece& p, ImVec2 pos, float outline, ImU3
     }
 }
 
-// Texto (enriquecido o no) con ajuste de lineas, alineacion, contorno y
-// sombra. `regular` y `bold` son las fuentes (bold puede ser nullptr: se
-// simula pintando dos veces).
-void drawText(ImDrawList* draw, const ui::UiDrawCommand& c, ImVec2 min, ImFont* regular, ImFont* bold) {
-    const float base_size = std::max(c.font_size, 1.0f);
-    std::vector<ui::RichRun> runs;
-    if (c.rich) {
-        runs = ui::parseRichText(c.text, c.color, base_size, c.scale, c.bold, c.italic);
-    } else {
-        ui::RichRun r;
-        r.text = c.text;
-        r.color = c.color;
-        r.size = base_size;
-        r.bold = c.bold;
-        r.italic = c.italic;
-        runs.push_back(std::move(r));
+// Un icono en linea (<sprite=nombre>): la imagen Carpeta/nombre(.png) de
+// Assets en un cuadrado del tamano de la letra (sin deformarla).
+void drawSprite(ImDrawList* draw, const ui::UiDrawCommand& c, const ui::TextPiece& p, ImVec2 pos, ImGuiLayer& imgui,
+                const std::filesystem::path& assets_root) {
+    std::string file = c.sprite_folder.empty() ? p.sprite : c.sprite_folder + "/" + p.sprite;
+    if (std::filesystem::path(file).extension().empty()) file += ".png";
+    ImVec2 size{};
+    const ImTextureID texture = imgui.uiImage(assets_root, file, &size);
+    if (texture == 0) return;
+    float w = p.size;
+    float h = p.size;
+    if (size.x > 0.0f && size.y > 0.0f) {
+        if (size.x >= size.y) h = p.size * size.y / size.x;
+        else w = p.size * size.x / size.y;
     }
-    const float wrap_width = c.wrap ? c.rect.w : 0.0f;
-    std::vector<Line> lines(1);
-    const auto newLine = [&]() { lines.emplace_back(); };
-    for (const ui::RichRun& run : runs) {
-        ImFont* font = run.bold && bold != nullptr ? bold : regular;
-        const ImU32 color = toColor(run.color);
-        // Trocea en palabras (con su espacio detras) y saltos de linea.
-        std::size_t i = 0;
-        while (i < run.text.size()) {
-            if (run.text[i] == '\n') {
-                lines.back().height = std::max(lines.back().height, run.size);
-                newLine();
-                ++i;
+    const ImVec2 a(pos.x + (p.size - w) * 0.5f, pos.y + (p.size - h) * 0.5f);
+    const auto alpha = static_cast<int>(std::lround(255.0f * std::clamp(p.color.w, 0.0f, 1.0f)));
+    draw->AddImage(texture, a, ImVec2(a.x + w, a.y + h), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32(255, 255, 255, alpha));
+}
+
+// Texto (enriquecido o no) con ajuste de lineas, alineacion, contorno,
+// sombra, desbordamiento, auto-size e iconos. Las lineas las coloca el
+// nucleo (ui::layoutCommand, la colocacion de siempre) con las medidas de
+// estas fuentes. `regular` y `bold` son las fuentes (bold puede ser nullptr:
+// se simula pintando dos veces).
+void drawText(ImDrawList* draw, const ui::UiDrawCommand& c, ImVec2 min, ImFont* regular, ImFont* bold, ImGuiLayer& imgui,
+              const std::filesystem::path& assets_root) {
+    const auto measure = [&](const std::string& text, float size, bool b) {
+        ImFont* font = b && bold != nullptr ? bold : regular;
+        return font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str(), text.c_str() + text.size()).x;
+    };
+    // Auto-size: se busca midiendo a un tamano fijo y escalando (asi no se
+    // crean letras de cada tamano que se prueba).
+    constexpr float kReference = 32.0f;
+    const auto fit_measure = [&](const std::string& text, float size, bool b) {
+        return measure(text, kReference, b) * size / kReference;
+    };
+    const ui::TextLayout layout = ui::layoutCommand(c, measure, fit_measure);
+    const ImU32 outline_color = toColor(c.outline_color);
+    for (const ui::TextLine& line : layout.lines) {
+        for (const ui::TextPiece& tp : line.pieces) {
+            // Las letras mas pequenas de la linea se apoyan en la misma base.
+            const float dy = (line.height - tp.size) * 0.8f;
+            const ImVec2 pos(min.x + line.x + tp.x, min.y + line.y + dy);
+            if (!tp.sprite.empty()) {
+                drawSprite(draw, c, tp, pos, imgui, assets_root);
                 continue;
             }
-            std::size_t j = i;
-            while (j < run.text.size() && run.text[j] != ' ' && run.text[j] != '\n') ++j;
-            while (j < run.text.size() && run.text[j] == ' ') ++j;
             Piece p;
-            p.text = run.text.substr(i, j - i);
-            p.font = font;
-            p.size = run.size;
-            p.color = color;
-            p.fake_bold = run.bold && bold == nullptr;
-            p.italic = run.italic;
-            p.underline = run.underline;
-            p.strike = run.strike;
-            p.width = font->CalcTextSizeA(p.size, FLT_MAX, 0.0f, p.text.c_str(), p.text.c_str() + p.text.size()).x;
-            Line& line = lines.back();
-            if (wrap_width > 0.0f && !line.pieces.empty() && line.width + p.width > wrap_width + 0.5f) {
-                // Sin los espacios del final al medir la palabra que salta.
-                newLine();
+            p.text = tp.text;
+            p.font = tp.bold && bold != nullptr ? bold : regular;
+            p.size = tp.size;
+            p.color = toColor(tp.color);
+            p.fake_bold = tp.bold && bold == nullptr;
+            p.italic = tp.italic;
+            p.underline = tp.underline;
+            p.strike = tp.strike;
+            p.width = tp.width;
+            drawPiece(draw, p, pos, c.outline, outline_color, c.shadow);
+        }
+    }
+}
+
+// Medida del texto de la interfaz para el nucleo (enlaces de UIText): las
+// mismas fuentes con las que se pinta.
+ImGuiLayer* g_measure_imgui = nullptr;
+std::filesystem::path g_measure_assets;
+
+void registerTextMeasure(ImGuiLayer& imgui, const std::filesystem::path& assets_root) {
+    static bool registered = false;
+    g_measure_imgui = &imgui;
+    if (g_measure_assets != assets_root) g_measure_assets = assets_root;
+    if (registered) return;
+    registered = true;
+    ui::setTextMeasure([](const std::string& text, float size, bool b, const std::string& font_file) {
+        if (text.empty() || ImGui::GetCurrentContext() == nullptr) return 0.0f;
+        ImFont* regular = ImGui::GetFont();
+        ImFont* bold = theme::boldFont();
+        if (!font_file.empty() && g_measure_imgui != nullptr) {
+            if (ImFont* custom = g_measure_imgui->uiFont(g_measure_assets, font_file)) {
+                regular = custom;
+                bold = nullptr;
             }
-            Line& target = lines.back();
-            p.x = target.width;
-            target.width += p.width;
-            target.height = std::max(target.height, p.size);
-            target.pieces.push_back(std::move(p));
-            i = j;
+        }
+        ImFont* f = b && bold != nullptr ? bold : regular;
+        if (f == nullptr) return 0.5f * size * static_cast<float>(text.size());
+        return f->CalcTextSizeA(std::max(size, 1.0f), FLT_MAX, 0.0f, text.c_str(), text.c_str() + text.size()).x;
+    });
+}
+
+// Un comando de la lista en `draw` (sin giro: en origin + c.rect). En
+// `drawn`, si no es nullptr, el rectangulo que ocupa de verdad la imagen
+// (con "mantener proporcion"): ahi va su relleno.
+void drawCommand(ImDrawList* draw, ImVec2 origin, const ui::UiDrawCommand& c, ImGuiLayer& imgui,
+                 const std::filesystem::path& assets_root, ui::UiRect* drawn) {
+    const ImVec2 min{origin.x + c.rect.x, origin.y + c.rect.y};
+    const ImVec2 max{min.x + c.rect.w, min.y + c.rect.h};
+    const ImU32 color = toColor(c.color);
+    switch (c.type) {
+        case ui::UiDrawCommand::Type::Triangle: {
+            // radius 1 = hacia arriba, 0 = hacia abajo.
+            if (c.radius > 0.5f) {
+                draw->AddTriangleFilled(ImVec2(min.x, max.y), ImVec2(max.x, max.y), ImVec2((min.x + max.x) * 0.5f, min.y), color);
+            } else {
+                draw->AddTriangleFilled(ImVec2(min.x, min.y), ImVec2((min.x + max.x) * 0.5f, max.y), ImVec2(max.x, min.y), color);
+            }
+            break;
+        }
+        case ui::UiDrawCommand::Type::Rect:
+            draw->AddRectFilled(min, max, color, c.radius);
+            break;
+        case ui::UiDrawCommand::Type::Line:
+            draw->AddRect(min, max, color, c.radius, 0, c.thickness);
+            break;
+        case ui::UiDrawCommand::Type::Circle:
+            draw->AddCircleFilled(ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f), c.rect.w * 0.5f, color, 32);
+            break;
+        case ui::UiDrawCommand::Type::Image: {
+            ImVec2 image_size{};
+            ImTextureID texture = 0;
+            if (isRenderTexturePath(c.texture)) {
+                // Render Texture (camara o video): la imagen del
+                // renderizador, que cambia cada frame (no se lee de disco).
+                const std::int32_t id =
+                    g_render_texture_resolver ? g_render_texture_resolver(c.texture, &image_size) : -1;
+                texture = id >= 0 ? imgui.renderTexture(id) : 0;
+            } else {
+                texture = imgui.uiImage(assets_root, c.texture, &image_size);
+            }
+            if (texture == 0) {
+                draw->AddRectFilled(min, max, (color & 0x00FFFFFFu) | 0x40000000u, c.radius);
+                break;
+            }
+            ImVec2 a = min;
+            ImVec2 b = max;
+            const ImVec2 uv0{c.uv0.x, c.uv0.y};
+            const ImVec2 uv1{c.uv1.x, c.uv1.y};
+            // Tamano en pixeles de la parte que se ve (atlas).
+            const ImVec2 part{image_size.x * std::abs(uv1.x - uv0.x), image_size.y * std::abs(uv1.y - uv0.y)};
+            const bool sliced = c.slice.x > 0.0f || c.slice.y > 0.0f || c.slice.z > 0.0f || c.slice.w > 0.0f;
+            if (sliced && image_size.x > 0.0f && image_size.y > 0.0f) {
+                // 9-slice: las esquinas no se estiran; los lados, en una
+                // direccion; el centro, en las dos.
+                float l = c.slice.x * c.slice_scale, t = c.slice.y * c.slice_scale;
+                float r = c.slice.z * c.slice_scale, bt = c.slice.w * c.slice_scale;
+                if (l + r > c.rect.w && l + r > 0.0f) {
+                    const float k = c.rect.w / (l + r);
+                    l *= k;
+                    r *= k;
+                }
+                if (t + bt > c.rect.h && t + bt > 0.0f) {
+                    const float k = c.rect.h / (t + bt);
+                    t *= k;
+                    bt *= k;
+                }
+                const float su = uv1.x >= uv0.x ? 1.0f : -1.0f;  // atlas al reves
+                const float sv = uv1.y >= uv0.y ? 1.0f : -1.0f;
+                const float xs[4] = {min.x, min.x + l, max.x - r, max.x};
+                const float ys[4] = {min.y, min.y + t, max.y - bt, max.y};
+                const float us[4] = {uv0.x, uv0.x + su * c.slice.x / image_size.x, uv1.x - su * c.slice.z / image_size.x, uv1.x};
+                const float vs[4] = {uv0.y, uv0.y + sv * c.slice.y / image_size.y, uv1.y - sv * c.slice.w / image_size.y, uv1.y};
+                for (int j = 0; j < 3; ++j) {
+                    for (int i = 0; i < 3; ++i) {
+                        if (i == 1 && j == 1 && !c.slice_fill) continue;
+                        if (xs[i + 1] - xs[i] <= 0.0f || ys[j + 1] - ys[j] <= 0.0f) continue;
+                        draw->AddImage(texture, ImVec2(xs[i], ys[j]), ImVec2(xs[i + 1], ys[j + 1]), ImVec2(us[i], vs[j]),
+                                       ImVec2(us[i + 1], vs[j + 1]), color);
+                    }
+                }
+                break;
+            }
+            if (c.preserve_aspect && part.x > 0.0f && part.y > 0.0f) {
+                const float aspect = part.x / part.y;
+                float w = c.rect.w;
+                float h = c.rect.h;
+                if (w / std::max(h, 1.0f) > aspect) w = h * aspect;
+                else h = w / aspect;
+                a = ImVec2(min.x + (c.rect.w - w) * 0.5f, min.y + (c.rect.h - h) * 0.5f);
+                b = ImVec2(a.x + w, a.y + h);
+                if (drawn != nullptr) *drawn = ui::UiRect{a.x - origin.x, a.y - origin.y, w, h};
+            }
+            draw->AddImageRounded(texture, a, b, uv0, uv1, color, c.radius);
+            break;
+        }
+        case ui::UiDrawCommand::Type::Text: {
+            if (c.text.empty()) break;
+            ImFont* regular = ImGui::GetFont();
+            ImFont* bold = theme::boldFont();
+            if (!c.font.empty()) {
+                if (ImFont* custom = imgui.uiFont(assets_root, c.font)) {
+                    regular = custom;
+                    bold = nullptr;  // con fuente propia la negrita se simula
+                }
+            }
+            // Varias lineas (ajuste o saltos) centradas o a la derecha: cada
+            // linea se alinea sola en drawText (AddText las deja todas a la
+            // izquierda del bloque: un texto centrado con wrap salia torcido).
+            const bool multiline = c.wrap || c.text.find('\n') != std::string::npos;
+            const bool simple = !c.rich && !c.bold && !c.italic && c.outline <= 0.0f && c.line_spacing == 1.0f &&
+                                (c.h_align == 0 || !multiline) && c.overflow == 0 && !c.auto_size;
+            if (simple) {
+                const float size = std::max(c.font_size, 1.0f);
+                const float wrap = c.wrap ? c.rect.w : 0.0f;
+                const ImVec2 text_size = regular->CalcTextSizeA(size, FLT_MAX, wrap, c.text.c_str());
+                float x = min.x;
+                float y = min.y;
+                if (c.h_align == 1) x += (c.rect.w - text_size.x) * 0.5f;
+                if (c.h_align == 2) x += c.rect.w - text_size.x;
+                if (c.v_align == 1) y += (c.rect.h - text_size.y) * 0.5f;
+                if (c.v_align == 2) y += c.rect.h - text_size.y;
+                x = std::floor(x + 0.5f);
+                y = std::floor(y + 0.5f);
+                if (c.shadow) {
+                    const float d = std::max(1.0f, std::round(size * 0.06f));
+                    draw->AddText(regular, size, ImVec2(x + d, y + d), IM_COL32(0, 0, 0, static_cast<int>(170.0f * std::clamp(c.color.w, 0.0f, 1.0f))),
+                                  c.text.c_str(), nullptr, wrap);
+                }
+                draw->AddText(regular, size, ImVec2(x, y), color, c.text.c_str(), nullptr, wrap);
+            } else {
+                drawText(draw, c, min, regular, bold, imgui, assets_root);
+            }
+            break;
         }
     }
-    float total_h = 0.0f;
-    for (Line& line : lines) {
-        if (line.height <= 0.0f) line.height = base_size;
-        total_h += line.height * c.line_spacing;
-    }
-    float y = min.y;
-    if (c.v_align == 1) y += (c.rect.h - total_h) * 0.5f;
-    if (c.v_align == 2) y += c.rect.h - total_h;
-    const ImU32 outline_color = toColor(c.outline_color);
-    for (const Line& line : lines) {
-        float x = min.x;
-        if (c.h_align == 1) x += (c.rect.w - line.width) * 0.5f;
-        if (c.h_align == 2) x += c.rect.w - line.width;
-        for (const Piece& p : line.pieces) {
-            // Las letras mas pequenas de la linea se apoyan en la misma base.
-            const float dy = (line.height - p.size) * 0.8f;
-            drawPiece(draw, p, ImVec2(x + p.x, y + dy), c.outline, outline_color, c.shadow);
+}
+
+// Con giro o escala (c.xform), recorte no rectangular (c.shape) o relleno:
+// se pinta en una lista aparte (`scratch`) sin giro y sus triangulos se copian
+// transformados y recortados (en la CPU, ver UiGeometry.h), con sus texturas.
+void drawShaped(ImDrawList* draw, ImDrawList* scratch, ImVec2 origin, const ui::UiDrawCommand& c, ImGuiLayer& imgui,
+                const std::filesystem::path& assets_root, bool fill) {
+    scratch->_ResetForNewFrame();
+    // Los bordes suavizados y las mallas grandes (VtxOffset) como en la lista de destino.
+    scratch->Flags = draw->Flags;
+    scratch->PushTexture(ImGui::GetIO().Fonts->TexRef);
+    scratch->PushClipRect(ImVec2(-1.0e6f, -1.0e6f), ImVec2(1.0e6f, 1.0e6f));
+    ui::UiRect drawn = c.rect;
+    drawCommand(scratch, ImVec2(0.0f, 0.0f), c, imgui, assets_root, &drawn);
+    // Relleno: piezas en pixeles del rectangulo de la imagen (sin girar).
+    thread_local std::vector<ui::UiPolygon> fill_polys;
+    fill_polys.clear();
+    if (fill) {
+        for (const ui::UiPolygon& unit :
+             ui::fillPieces(static_cast<ui::FillMethod>(c.fill_method), c.fill_origin, c.fill_clockwise, c.fill_amount)) {
+            ui::UiPolygon poly;
+            poly.reserve(unit.size());
+            for (const core::Vec2& v : unit) poly.push_back(core::Vec2{drawn.x + v.x * drawn.w, drawn.y + v.y * drawn.h});
+            fill_polys.push_back(std::move(poly));
         }
-        y += line.height * c.line_spacing;
+        if (fill_polys.empty()) return;
+    }
+    const ui::UiClipShape* shape = c.shape.get();
+    thread_local std::vector<ui::UiVertex> tri(3), piece, moved, clipped, tmp;
+    const auto write = [&](const std::vector<ui::UiVertex>& poly) {
+        const int n = static_cast<int>(poly.size());
+        if (n < 3) return;
+        draw->PrimReserve((n - 2) * 3, n);
+        const auto first = static_cast<ImDrawIdx>(draw->_VtxCurrentIdx);
+        for (const ui::UiVertex& v : poly) draw->PrimWriteVtx(ImVec2(origin.x + v.x, origin.y + v.y), ImVec2(v.u, v.v), v.color);
+        for (int k = 1; k + 1 < n; ++k) {
+            draw->PrimWriteIdx(first);
+            draw->PrimWriteIdx(static_cast<ImDrawIdx>(first + k));
+            draw->PrimWriteIdx(static_cast<ImDrawIdx>(first + k + 1));
+        }
+    };
+    // Un trozo (pixeles sin girar): a la pantalla y recortado por la forma.
+    const auto emit = [&](const std::vector<ui::UiVertex>& poly) {
+        moved = poly;
+        float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+        for (ui::UiVertex& v : moved) {
+            const core::Vec2 p = c.xform.apply(v.x, v.y);
+            v.x = p.x;
+            v.y = p.y;
+            x0 = std::min(x0, p.x);
+            y0 = std::min(y0, p.y);
+            x1 = std::max(x1, p.x);
+            y1 = std::max(y1, p.y);
+        }
+        if (shape == nullptr) {
+            write(moved);
+            return;
+        }
+        if (x1 < shape->box.x || y1 < shape->box.y || x0 > shape->box.x + shape->box.w || y0 > shape->box.y + shape->box.h) return;
+        for (std::size_t i = 0; i < shape->pieces.size(); ++i) {
+            const ui::UiRect& b = shape->bounds[i];
+            if (x1 < b.x || y1 < b.y || x0 > b.x + b.w || y0 > b.y + b.h) continue;
+            ui::clipVertices(moved, shape->pieces[i], clipped, tmp);
+            write(clipped);
+        }
+    };
+    for (const ImDrawCmd& cmd : scratch->CmdBuffer) {
+        if (cmd.UserCallback != nullptr || cmd.ElemCount == 0) continue;
+        draw->PushTexture(cmd.TexRef);
+        for (unsigned int k = 0; k + 2 < cmd.ElemCount; k += 3) {
+            for (unsigned int j = 0; j < 3; ++j) {
+                const ImDrawVert& v = scratch->VtxBuffer[static_cast<int>(cmd.VtxOffset + scratch->IdxBuffer[static_cast<int>(cmd.IdxOffset + k + j)])];
+                tri[j] = ui::UiVertex{v.pos.x, v.pos.y, v.uv.x, v.uv.y, v.col};
+            }
+            if (!fill) {
+                emit(tri);
+                continue;
+            }
+            for (const ui::UiPolygon& f : fill_polys) {
+                ui::clipVertices(tri, f, piece, tmp);
+                if (piece.size() >= 3) emit(piece);
+            }
+        }
+        draw->PopTexture();
     }
 }
 
@@ -199,140 +425,27 @@ void setUiRenderTextureResolver(UiRenderTextureResolver resolver) { g_render_tex
 
 void drawUiList(ImDrawList* draw, ImVec2 origin, const std::vector<ui::UiDrawCommand>& list, ImGuiLayer& imgui,
                 const std::filesystem::path& assets_root) {
-    ImFont* font = ImGui::GetFont();
+    registerTextMeasure(imgui, assets_root);
+    // La lista aparte de drawShaped: solo si hay algo girado, recortado con
+    // forma o rellenado, y solo mientras se pinta (como las de los Canvas del
+    // mundo: una que durase mas seguiria registrada en el contexto de ImGui
+    // al cerrarlo).
+    std::optional<ImDrawList> scratch;
     for (const ui::UiDrawCommand& c : list) {
-        const ImVec2 min{origin.x + c.rect.x, origin.y + c.rect.y};
-        const ImVec2 max{min.x + c.rect.w, min.y + c.rect.h};
-        const ImU32 color = toColor(c.color);
+        // 3.0: relleno de UIImage (vacio: no se ve), forma (fuera: no se ve).
+        const bool fill = c.fill_method != 0 && c.fill_amount < 1.0f;
+        if (fill && !(c.fill_amount > 0.0f)) continue;
+        if (c.shape != nullptr && c.shape->empty()) continue;
         if (c.clipped) {
             if (c.clip.w <= 0.0f || c.clip.h <= 0.0f) continue;
             draw->PushClipRect(ImVec2(origin.x + c.clip.x, origin.y + c.clip.y),
                                ImVec2(origin.x + c.clip.x + c.clip.w, origin.y + c.clip.y + c.clip.h), true);
         }
-        switch (c.type) {
-            case ui::UiDrawCommand::Type::Triangle: {
-                // radius 1 = hacia arriba, 0 = hacia abajo.
-                if (c.radius > 0.5f) {
-                    draw->AddTriangleFilled(ImVec2(min.x, max.y), ImVec2(max.x, max.y), ImVec2((min.x + max.x) * 0.5f, min.y), color);
-                } else {
-                    draw->AddTriangleFilled(ImVec2(min.x, min.y), ImVec2((min.x + max.x) * 0.5f, max.y), ImVec2(max.x, min.y), color);
-                }
-                break;
-            }
-            case ui::UiDrawCommand::Type::Rect:
-                draw->AddRectFilled(min, max, color, c.radius);
-                break;
-            case ui::UiDrawCommand::Type::Line:
-                draw->AddRect(min, max, color, c.radius, 0, 2.0f);
-                break;
-            case ui::UiDrawCommand::Type::Circle:
-                draw->AddCircleFilled(ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f), c.rect.w * 0.5f, color, 32);
-                break;
-            case ui::UiDrawCommand::Type::Image: {
-                ImVec2 image_size{};
-                ImTextureID texture = 0;
-                if (isRenderTexturePath(c.texture)) {
-                    // Render Texture (camara o video): la imagen del
-                    // renderizador, que cambia cada frame (no se lee de disco).
-                    const std::int32_t id =
-                        g_render_texture_resolver ? g_render_texture_resolver(c.texture, &image_size) : -1;
-                    texture = id >= 0 ? imgui.renderTexture(id) : 0;
-                } else {
-                    texture = imgui.uiImage(assets_root, c.texture, &image_size);
-                }
-                if (texture == 0) {
-                    draw->AddRectFilled(min, max, (color & 0x00FFFFFFu) | 0x40000000u, c.radius);
-                    break;
-                }
-                ImVec2 a = min;
-                ImVec2 b = max;
-                const ImVec2 uv0{c.uv0.x, c.uv0.y};
-                const ImVec2 uv1{c.uv1.x, c.uv1.y};
-                // Tamano en pixeles de la parte que se ve (atlas).
-                const ImVec2 part{image_size.x * std::abs(uv1.x - uv0.x), image_size.y * std::abs(uv1.y - uv0.y)};
-                const bool sliced = c.slice.x > 0.0f || c.slice.y > 0.0f || c.slice.z > 0.0f || c.slice.w > 0.0f;
-                if (sliced && image_size.x > 0.0f && image_size.y > 0.0f) {
-                    // 9-slice: las esquinas no se estiran; los lados, en una
-                    // direccion; el centro, en las dos.
-                    float l = c.slice.x * c.slice_scale, t = c.slice.y * c.slice_scale;
-                    float r = c.slice.z * c.slice_scale, bt = c.slice.w * c.slice_scale;
-                    if (l + r > c.rect.w && l + r > 0.0f) {
-                        const float k = c.rect.w / (l + r);
-                        l *= k;
-                        r *= k;
-                    }
-                    if (t + bt > c.rect.h && t + bt > 0.0f) {
-                        const float k = c.rect.h / (t + bt);
-                        t *= k;
-                        bt *= k;
-                    }
-                    const float su = uv1.x >= uv0.x ? 1.0f : -1.0f;  // atlas al reves
-                    const float sv = uv1.y >= uv0.y ? 1.0f : -1.0f;
-                    const float xs[4] = {min.x, min.x + l, max.x - r, max.x};
-                    const float ys[4] = {min.y, min.y + t, max.y - bt, max.y};
-                    const float us[4] = {uv0.x, uv0.x + su * c.slice.x / image_size.x, uv1.x - su * c.slice.z / image_size.x, uv1.x};
-                    const float vs[4] = {uv0.y, uv0.y + sv * c.slice.y / image_size.y, uv1.y - sv * c.slice.w / image_size.y, uv1.y};
-                    for (int j = 0; j < 3; ++j) {
-                        for (int i = 0; i < 3; ++i) {
-                            if (i == 1 && j == 1 && !c.slice_fill) continue;
-                            if (xs[i + 1] - xs[i] <= 0.0f || ys[j + 1] - ys[j] <= 0.0f) continue;
-                            draw->AddImage(texture, ImVec2(xs[i], ys[j]), ImVec2(xs[i + 1], ys[j + 1]), ImVec2(us[i], vs[j]),
-                                           ImVec2(us[i + 1], vs[j + 1]), color);
-                        }
-                    }
-                    break;
-                }
-                if (c.preserve_aspect && part.x > 0.0f && part.y > 0.0f) {
-                    const float aspect = part.x / part.y;
-                    float w = c.rect.w;
-                    float h = c.rect.h;
-                    if (w / std::max(h, 1.0f) > aspect) w = h * aspect;
-                    else h = w / aspect;
-                    a = ImVec2(min.x + (c.rect.w - w) * 0.5f, min.y + (c.rect.h - h) * 0.5f);
-                    b = ImVec2(a.x + w, a.y + h);
-                }
-                draw->AddImageRounded(texture, a, b, uv0, uv1, color, c.radius);
-                break;
-            }
-            case ui::UiDrawCommand::Type::Text: {
-                if (c.text.empty()) break;
-                ImFont* regular = font;
-                ImFont* bold = theme::boldFont();
-                if (!c.font.empty()) {
-                    if (ImFont* custom = imgui.uiFont(assets_root, c.font)) {
-                        regular = custom;
-                        bold = nullptr;  // con fuente propia la negrita se simula
-                    }
-                }
-                // Varias lineas (ajuste o saltos) centradas o a la derecha: cada
-                // linea se alinea sola en drawText (AddText las deja todas a la
-                // izquierda del bloque: un texto centrado con wrap salia torcido).
-                const bool multiline = c.wrap || c.text.find('\n') != std::string::npos;
-                const bool simple = !c.rich && !c.bold && !c.italic && c.outline <= 0.0f && c.line_spacing == 1.0f &&
-                                    (c.h_align == 0 || !multiline);
-                if (simple) {
-                    const float size = std::max(c.font_size, 1.0f);
-                    const float wrap = c.wrap ? c.rect.w : 0.0f;
-                    const ImVec2 text_size = regular->CalcTextSizeA(size, FLT_MAX, wrap, c.text.c_str());
-                    float x = min.x;
-                    float y = min.y;
-                    if (c.h_align == 1) x += (c.rect.w - text_size.x) * 0.5f;
-                    if (c.h_align == 2) x += c.rect.w - text_size.x;
-                    if (c.v_align == 1) y += (c.rect.h - text_size.y) * 0.5f;
-                    if (c.v_align == 2) y += c.rect.h - text_size.y;
-                    x = std::floor(x + 0.5f);
-                    y = std::floor(y + 0.5f);
-                    if (c.shadow) {
-                        const float d = std::max(1.0f, std::round(size * 0.06f));
-                        draw->AddText(regular, size, ImVec2(x + d, y + d), IM_COL32(0, 0, 0, static_cast<int>(170.0f * std::clamp(c.color.w, 0.0f, 1.0f))),
-                                      c.text.c_str(), nullptr, wrap);
-                    }
-                    draw->AddText(regular, size, ImVec2(x, y), color, c.text.c_str(), nullptr, wrap);
-                } else {
-                    drawText(draw, c, min, regular, bold);
-                }
-                break;
-            }
+        if (!fill && c.shape == nullptr && c.xform.isIdentity()) {
+            drawCommand(draw, origin, c, imgui, assets_root, nullptr);  // como siempre
+        } else {
+            if (!scratch) scratch.emplace(ImGui::GetDrawListSharedData());
+            drawShaped(draw, &*scratch, origin, c, imgui, assets_root, fill);
         }
         if (c.clipped) draw->PopClipRect();
     }
@@ -347,6 +460,7 @@ ui::UiInput uiInputFromImGui(ImVec2 origin, ImVec2 size, bool hovered, bool typi
         input.mouse_pressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
         input.right_pressed = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
         input.double_click = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+        input.middle_pressed = ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
     } else {
         input.mouse_x = input.mouse_y = -1.0f;
     }
@@ -356,6 +470,8 @@ ui::UiInput uiInputFromImGui(ImVec2 origin, ImVec2 size, bool hovered, bool typi
     input.mouse_released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
     input.right_down = ImGui::IsMouseDown(ImGuiMouseButton_Right);
     input.right_released = ImGui::IsMouseReleased(ImGuiMouseButton_Right);
+    input.middle_down = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+    input.middle_released = ImGui::IsMouseReleased(ImGuiMouseButton_Middle);
     input.shift = io.KeyShift;
     if (typing) {
         for (const ImWchar c : io.InputQueueCharacters) appendUtf8(input.typed, c);
