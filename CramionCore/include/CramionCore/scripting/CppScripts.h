@@ -170,6 +170,9 @@ public:
     bool inProcess() const;  // la DLL esta cargada en este proceso ahora
     const std::filesystem::path& dll() const;
     std::vector<std::string> classes() const;
+    // La prioridad que da la propia clase (static constexpr int kExecutionOrder)
+    // en la ultima carga de la DLL; nullopt si no se conoce (sin cargar aun).
+    std::optional<int> classExecutionOrder(const std::string& cls) const;
 
     // --- Play ---
     void start(ecs::World& world);

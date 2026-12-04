@@ -9,8 +9,11 @@
 
 #include "ApiTest.h"
 
+#include "CramionCore/cvar/CVar.h"
+#include "CramionCore/scripting/GameTime.h"
 #include "CramionCore/scripting/VisualScript.h"
 
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -49,6 +52,97 @@ std::string variable(ApiFixture& t, ecs::Entity e, const char* name) {
     if (!t.scripts.visualScriptDebug(e, d)) return "(sin instancia)";
     const auto it = d.variables.find(name);
     return it == d.variables.end() ? "(no existe)" : it->second;
+}
+
+// Las esperas de las corrutinas en Visual Scripts (Wait Frames, Wait Until,
+// Delay en tiempo real), Time.timeScale y el orden de ejecucion por grafo.
+void corrutinasVisuales() {
+    std::printf("Corrutinas, Time.timeScale y orden en Visual Scripts\n");
+    // Start -> Print "w0" -> Wait Frames 2 -> Print "w2"; Wait Until (var listo) -> Print "listo";
+    // Delay (tiempo real) 0.875 -> Print "real".
+    writeGraph("Esperas.crgraph", R"({
+        "variables": [{"name": "listo", "type": "bool", "value": "false"}],
+        "nodes": [
+            {"id": 1, "kind": "event.start"},
+            {"id": 2, "kind": "flow.sequence"},
+            {"id": 3, "kind": "debug.print", "values": {"Texto": "w0"}},
+            {"id": 4, "kind": "flow.wait_frames", "values": {"Frames": "2"}},
+            {"id": 5, "kind": "debug.print", "values": {"Texto": "w2"}},
+            {"id": 6, "kind": "flow.wait_until"},
+            {"id": 7, "kind": "var.get", "fn": "listo"},
+            {"id": 8, "kind": "debug.print", "values": {"Texto": "listo"}},
+            {"id": 9, "kind": "flow.delay_realtime", "values": {"Segundos": "0.875"}},
+            {"id": 10, "kind": "debug.print", "values": {"Texto": "real"}},
+            {"id": 11, "kind": "event.custom", "values": {"Nombre": "Listo"}},
+            {"id": 12, "kind": "var.set", "fn": "listo", "values": {"Valor": "true"}}
+        ],
+        "links": [
+            {"from": 1, "to": 2},
+            {"from": 2, "out": "Then 0", "to": 3},
+            {"from": 3, "to": 4},
+            {"from": 4, "out": "Completado", "to": 5},
+            {"from": 2, "out": "Then 1", "to": 6},
+            {"from": 7, "to": 6, "in": "Condicion"},
+            {"from": 6, "out": "Completado", "to": 8},
+            {"from": 2, "out": "Then 2", "to": 9},
+            {"from": 9, "out": "Completado", "to": 10},
+            {"from": 11, "to": 12}
+        ]
+    })");
+    // El orden: cada grafo escribe su letra en la variable global (Update).
+    const auto letter = [](const char* l) {
+        return std::string(R"({"nodes": [
+            {"id": 1, "kind": "event.update"},
+            {"id": 2, "kind": "debug.print", "values": {"Texto": "orden-)") + l + R"("}}
+        ], "links": [{"from": 1, "to": 2}]})";
+    };
+    writeGraph("OrdenP.crgraph", letter("P"));
+    writeGraph("OrdenQ.crgraph", letter("Q"));
+
+    ApiFixture t(false);
+    t.scripts.setAssetsRoot(kRoot);
+    ecs::Entity esperas = withGraph(t.world, "Esperas", "Esperas.crgraph");
+    withGraph(t.world, "P", "OrdenP.crgraph");  // creado antes: sin ajustes va primero
+    withGraph(t.world, "Q", "OrdenQ.crgraph");
+    cvar::Registry::instance().set("script.ExecutionOrder", "OrdenQ=-1");
+    gametime::reset();
+    t.scripts.start(t.world);
+    const auto order_of_last_frame = [&] {
+        std::string out;
+        for (const auto& [level, message] : t.log) {
+            if (message.rfind("orden-", 0) == 0) out += message.substr(6);
+        }
+        return out.size() >= 2 ? out.substr(out.size() - 2) : out;
+    };
+    const auto frame = [&](float dt) {
+        gametime::beginFrame(dt);
+        t.frame(dt * gametime::scale());  // como el bucle del juego (GameTime.h)
+    };
+    frame(0.125f);  // Start: w0 y las esperas empiezan
+    check(t.logged("w0") && !t.logged("w2") && !t.logged("listo") && !t.logged("real"), "las esperas empiezan en Start");
+    check(order_of_last_frame() == "QP", ("orden por grafo (script.ExecutionOrder: OrdenQ=-1) (" + order_of_last_frame() + ")").c_str());
+    cvar::Registry::instance().set("script.ExecutionOrder", "OrdenP=-2; OrdenQ=-1");
+    frame(0.125f);
+    check(!t.logged("w2"), "Wait Frames 2: aun no en el primer frame");
+    check(order_of_last_frame() == "PQ", ("cambiar el orden en Play vale desde el frame siguiente (" + order_of_last_frame() + ")").c_str());
+    frame(0.125f);
+    check(t.logged("w2"), "Wait Frames 2: sigue en el segundo frame");
+    check(!t.logged("listo"), "Wait Until: espera mientras la condicion es falsa");
+    t.scripts.callMethod(esperas, "Listo", std::string());  // Custom Event: listo = true
+    frame(0.125f);
+    check(t.logged("listo"), "Wait Until: sigue cuando la condicion se cumple");
+    // Time.timeScale = 0: el tiempo del juego se para; el Delay en tiempo real sigue.
+    t.set("Time.timeScale", Value(0.0));
+    check(std::abs(t.get("Time.timeScale").asNumber()) < 1e-9 && gametime::scale() == 0.0f, "Time.timeScale = 0 desde la API");
+    frame(0.25f);
+    check(!t.logged("real"), "Delay (tiempo real): aun no (0.625 de 0.875 s reales; el frame de Start cuenta, como Delay)");
+    frame(0.25f);
+    check(t.logged("real"), "Delay (tiempo real): sigue con el juego parado (Time.timeScale = 0)");
+    check(std::abs(t.get("Time.unscaledDeltaTime").asNumber() - 0.25) < 1e-6 && t.get("Time.deltaTime").asNumber() == 0.0,
+          "Time.unscaledDeltaTime real y Time.deltaTime escalado (0)");
+    t.scripts.stop();
+    gametime::reset();
+    cvar::Registry::instance().find("script.ExecutionOrder")->reset();
 }
 
 int dataPins(const vscript::Node& n, vscript::PinType type) {
@@ -983,6 +1077,7 @@ int main() {
     (void)delay;
 
     t.scripts.stop();
+    corrutinasVisuales();
     std::filesystem::remove_all(kRoot);
     return finish();
 }

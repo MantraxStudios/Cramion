@@ -2312,8 +2312,10 @@ private:
     OverlayCallback overlay_;
     OverlayGeometry overlay_geometry_;
     OverlayGeometry debug_geometry_;   // Debug.draw* de los scripts
-    OverlayGeometry overlay_merged_;   // gizmos + depuracion en la vista de Escena (se reutiliza)
     OverlayPass overlay_pass_{};
+    // Debug.draw* en su propio pase (sus buffers, su grosor y su ocultacion),
+    // tras los gizmos del editor en la vista de Escena con Play.
+    OverlayPass debug_overlay_pass_{};
     WorldUiPass world_ui_pass_{};
     // Texturas de la interfaz.
     std::unordered_map<std::uint32_t, VulkanTexture> ui_textures_;

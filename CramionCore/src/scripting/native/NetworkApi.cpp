@@ -22,6 +22,7 @@
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/MathUtil.h"
 #include "CramionCore/ecs/Prefab.h"
+#include "CramionCore/scripting/GameTime.h"
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/net/NetworkObject.h"
 
@@ -509,8 +510,11 @@ void registerNetworkApi(Runtime& rt) {
     auto state = std::make_shared<NetState>();
 
     // Lo primero del frame: lo que llego. Lo ultimo: lo mio que se movio.
-    rt.onFrame(Phase::Begin, [&rt, state](float dt) { pollNetwork(rt, *state, dt); });
-    rt.onFrame(Phase::End, [&rt](float dt) { sendNetworkTransforms(rt, dt); });
+    // La red va con el tiempo real: Time.timeScale (camara lenta, pausa por
+    // codigo) no frena los envios ni el suavizado. Con escala 1, el dt de siempre.
+    const auto net_dt = [](float dt) { return gametime::scale() == 1.0f ? dt : gametime::unscaledDelta(); };
+    rt.onFrame(Phase::Begin, [&rt, state, net_dt](float dt) { pollNetwork(rt, *state, net_dt(dt)); });
+    rt.onFrame(Phase::End, [&rt, net_dt](float dt) { sendNetworkTransforms(rt, net_dt(dt)); });
     // El origen flotante se desplazo: lo recibido que se guarda en local se
     // mueve con las entidades (si no, los objetos de otros saltarian 1 km).
     rt.onOriginShift([&rt](const Vec3& offset) {

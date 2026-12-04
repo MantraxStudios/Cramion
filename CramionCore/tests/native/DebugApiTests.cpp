@@ -220,7 +220,7 @@ void testStrokeFont() {
     }
     check(glyphs_ok, "todas las letras: puntos de dos cifras dentro de la rejilla");
     check(known >= 66, "cifras, A-Z y la puntuacion comun");
-    check(gfx::strokeGlyph('a') == gfx::strokeGlyph('A'), "las minusculas salen en mayusculas");
+    check(gfx::strokeGlyph('a') == gfx::strokeGlyph('A'), "las minusculas usan los trazos de la mayuscula (versalitas)");
 
     std::vector<gfx::StrokeSegment> segs;
     gfx::strokeText("I", 16.0f, segs);
@@ -239,7 +239,22 @@ void testStrokeFont() {
     const std::size_t accents = gfx::strokeText("\xC3\x81rbol \xC3\xB1u", 14.0f, segs);  // "Arbol nu" con tilde y enie
     std::vector<gfx::StrokeSegment> plain;
     gfx::strokeText("ARBOL NU", 14.0f, plain);
-    check(accents == plain.size(), "tildes y enie se dibujan como la letra base");
+    check(accents == plain.size() + 4, "tildes y enie: la letra base y su marca (tilde 1 trazo, enie 3)");
+    {
+        // Versalitas: 'a' es la 'A' mas baja (mismos trazos, menos alto).
+        std::vector<gfx::StrokeSegment> upper, lower;
+        gfx::strokeText("A", 16.0f, upper);
+        gfx::strokeText("a", 16.0f, lower);
+        float top_upper = -1e9f, top_lower = -1e9f, bottom_upper = 1e9f, bottom_lower = 1e9f;
+        for (const auto& s : upper) top_upper = std::max({top_upper, s.y0, s.y1}), bottom_upper = std::min({bottom_upper, s.y0, s.y1});
+        for (const auto& s : lower) top_lower = std::max({top_lower, s.y0, s.y1}), bottom_lower = std::min({bottom_lower, s.y0, s.y1});
+        check(upper.size() == lower.size() && top_lower < top_upper - 3.0f && std::abs(bottom_lower - bottom_upper) < 1e-4f,
+              "minusculas en versalitas (mas bajas, sobre la misma linea)");
+        std::vector<gfx::StrokeSegment> diaeresis, plain_u;
+        gfx::strokeText("\xC3\xBC", 16.0f, diaeresis);  // u con dieresis
+        gfx::strokeText("u", 16.0f, plain_u);
+        check(diaeresis.size() == plain_u.size() + 2, "la u con dieresis: dos trazos encima");
+    }
     segs.clear();
     gfx::strokeText("A\nB", 8.0f, segs);
     float top = -1e9f, bottom = 1e9f;

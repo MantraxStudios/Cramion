@@ -12,6 +12,7 @@
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/physics/PhysicsSystem.h"
 #include "CramionCore/scripting/CppScriptIpc.h"
+#include "CramionCore/scripting/GameTime.h"
 #include "CramionCore/scripting/NativeApi.h"
 #include "CramionCore/scripting/ScriptOrder.h"
 
@@ -827,6 +828,9 @@ struct HostProcess {
     std::vector<int> class_orders;
     // La DLL en el mismo proceso (LocalScripts) en vez de CramionScriptHost.
     bool local = false;
+    // Status::CrashOwner de la ultima respuesta (Call): el id de la instancia
+    // duena de la corrutina que fallo (0 = ninguna).
+    std::uint32_t fault_owner = 0;
 
     // CallMany: 1 + el indice de la llamada que estaba en curso (0 = ninguna).
     std::uint32_t progress() const { return block != nullptr ? block->progress.load(std::memory_order_acquire) : 0; }
@@ -970,6 +974,7 @@ struct HostProcess {
     // Una peticion; las RPC del script se contestan mientras se espera.
     Outcome request(ipc::Op op, const proto::Writer& w, std::string& message, std::vector<std::uint8_t>* payload,
                     int timeout_ms, const RpcHandler& handler) {
+        fault_owner = 0;
         if (local) return requestLocal(op, w, message, payload, handler);
 #if defined(_WIN32)
         if (block == nullptr || !running()) {
@@ -1012,6 +1017,11 @@ struct HostProcess {
                     proto::Reader r(block->data, block->size);
                     const auto status = static_cast<ipc::Status>(r.u32());
                     message = r.str();
+                    fault_owner = 0;
+                    if (status == ipc::Status::CrashOwner) {
+                        proto::Reader owner = r;
+                        fault_owner = owner.u32();
+                    }
                     if (payload != nullptr) {
                         const std::size_t used = block->size - r.remaining();
                         payload->assign(block->data + used, block->data + block->size);
@@ -1092,6 +1102,11 @@ struct HostProcess {
                     proto::Reader r(block->data, block->size);
                     const auto st = static_cast<ipc::Status>(r.u32());
                     message = r.str();
+                    fault_owner = 0;
+                    if (st == ipc::Status::CrashOwner) {
+                        proto::Reader owner = r;
+                        fault_owner = owner.u32();
+                    }
                     if (payload != nullptr) {
                         const std::size_t used = block->size - r.remaining();
                         payload->assign(block->data + used, block->data + block->size);
@@ -1593,6 +1608,9 @@ struct CppScriptSystem::Impl {
     float time = 0.0f;
     std::uint64_t frame = 0;
     float fixed_step = 1.0f / 60.0f;
+    float last_delta = 0.0f;                // el delta del ultimo update (evento Frame)
+    std::uint64_t sent_frame = 0;           // el frame del ultimo evento enviado a la DLL
+    std::uint64_t update_frame_index = 0;   // gametime::frameIndex() del ultimo update
     int memory_listener = -1;
     // Lote de eventos de la fase en curso (Op::CallMany) y vectores que se
     // reutilizan cada frame (sin reservar memoria en el camino de juego).
@@ -1610,6 +1628,8 @@ struct CppScriptSystem::Impl {
     std::vector<entt::entity> pending;  // sync()
     // Orden de ejecucion (ScriptOrder.h): lo leido de script.ExecutionOrder y un vector que se reutiliza.
     std::string order_text;
+    std::uint64_t order_version = 0;  // version de script.ExecutionOrder ya leida
+    bool order_read = false;
     std::unordered_map<std::string, int> order_overrides;
     std::vector<std::pair<ScriptOrderKey, entt::entity>> order_scratch;
     static constexpr std::size_t kBatchMax = 16384;  // ~1,3 MB por mensaje (el bloque es de 4 MB)
@@ -1687,11 +1707,26 @@ struct CppScriptSystem::Impl {
     // La prioridad de una clase: la de los ajustes del proyecto (script.ExecutionOrder)
     // o la de la clase (kExecutionOrder, de la ultima carga); 0 si ninguna la dice.
     int orderOf(const std::string& cls) {
-        const std::string text = g_execution_order.get();
-        if (text != order_text) {
-            order_text = text;
-            order_overrides = parseExecutionOrder(text);
-        }
+        refreshOrders();
+        return lookupOrder(cls);
+    }
+
+    // script.ExecutionOrder cambio (tambien en mitad del Play: la ventana de
+    // Configuracion del motor o la consola): todas las instancias, tambien las
+    // ya creadas, toman su prioridad nueva desde este frame.
+    void refreshOrders() {
+        const std::uint64_t version = g_execution_order.version();
+        if (order_read && version == order_version) return;
+        order_read = true;
+        order_version = version;
+        std::string text = g_execution_order.get();
+        if (text == order_text) return;
+        order_text = std::move(text);
+        order_overrides = parseExecutionOrder(order_text);
+        for (auto& [h, inst] : instances) inst.order = lookupOrder(inst.cls);
+    }
+
+    int lookupOrder(const std::string& cls) const {
         if (const auto it = order_overrides.find(cls); it != order_overrides.end()) return it->second;
         for (std::size_t i = 0; i < classes.size() && i < host.class_orders.size(); ++i) {
             if (classes[i] == cls) return host.class_orders[i];
@@ -1737,13 +1772,30 @@ struct CppScriptSystem::Impl {
 
     bool callEvent(entt::entity h, Instance& inst, proto::Event event, const proto::EventArgs& args) {
         if (!wants(inst, event)) return true;  // metodo vacio (el de Script): nada que llamar
+        sent_frame = args.frame;
         proto::Writer w;
         w.u32(inst.id).u32(static_cast<std::uint32_t>(event)).raw(&args, sizeof(args));
         std::string message;
         const Outcome o = request(ipc::Op::Call, w, message);
         if (o == Outcome::Ok) return true;
+        // Un fallo de hardware en una corrutina de otra instancia: se desactiva su duena.
+        if (o == Outcome::ScriptError && host.fault_owner != 0) {
+            faultOwner(host.fault_owner, message);
+            return true;
+        }
         fault(h, inst, eventName(event), o, message);
         return false;
+    }
+
+    // Culpa a la instancia con ese id (la duena de una corrutina que fallo);
+    // si ya no esta, solo el error (quien recibio el evento Time no tiene la culpa).
+    void faultOwner(std::uint32_t id, const std::string& message) {
+        for (auto& [h, inst] : instances) {
+            if (inst.id != id || !inst.created) continue;
+            if (!faulted.contains(h)) fault(h, inst, "una corrutina o un invoke", Outcome::ScriptError, message);
+            return;
+        }
+        error({}, 0, "una corrutina o un invoke: " + message);
     }
 
     static const char* eventName(proto::Event e) {
@@ -1763,6 +1815,7 @@ struct CppScriptSystem::Impl {
             case proto::Event::Enable: return "onEnable()";
             case proto::Event::Disable: return "onDisable()";
             case proto::Event::Time: return "Time (fin de frame)";
+            case proto::Event::Frame: return "Frame (antes de un callback o un mensaje)";
             default: return "?";
         }
     }
@@ -2533,6 +2586,7 @@ struct CppScriptSystem::Impl {
     void post(entt::entity h, const Instance& inst, proto::Event event, const proto::EventArgs& a) {
         if (!wants(inst, event)) return;  // la clase no lo sobrescribe: ni lote ni viaje
         ++posted;
+        sent_frame = a.frame;
         if (g_profile.get()) {
             auto it = instances.find(h);
             if (it == instances.end() || !it->second.created) return;
@@ -2573,7 +2627,13 @@ struct CppScriptSystem::Impl {
                 const std::uint32_t index = r.u32();
                 const auto status = static_cast<ipc::Status>(r.u32());
                 const std::string text = r.str();
+                const std::uint32_t owner = status == ipc::Status::CrashOwner ? r.u32() : 0;
                 if (!r.ok() || index >= batch.size()) break;
+                // Un fallo de hardware en una corrutina de otra instancia: se desactiva su duena.
+                if (owner != 0) {
+                    faultOwner(owner, text.empty() ? std::string("fallo de hardware") : text);
+                    continue;
+                }
                 failCall(batch[index], status == ipc::Status::Missing ? Outcome::Missing : Outcome::ScriptError,
                          text.empty() ? std::string("fallo (sin detalle: demasiados fallos en el lote)") : text);
             }
@@ -2658,10 +2718,33 @@ struct CppScriptSystem::Impl {
         runBatch();
     }
 
+    // Antes de un callback o un mensaje: si la DLL aun tiene el frame anterior
+    // (no le llego ningun evento de este), un evento Frame con el actual. Asi
+    // una corrutina que empieza o espera ahi (nextFrame, invoke) no se reanuda
+    // en el Time de este mismo frame. Fuera de update() (otro sistema manda un
+    // mensaje antes que los scripts de C++ en el bucle), el frame que empieza.
+    // `target`: a quien se envia (cualquiera viva si no se dice).
+    void ensureFrame(entt::entity target = entt::null) {
+        if (!host.running()) return;
+        const std::uint64_t f = gametime::frameIndex() != update_frame_index ? frame + 1 : frame;
+        if (sent_frame == f) return;
+        auto it = target != entt::null ? instances.find(target) : instances.end();
+        if (it == instances.end() || !it->second.created || faulted.contains(it->first)) {
+            for (it = instances.begin(); it != instances.end(); ++it) {
+                if (it->second.created && !faulted.contains(it->first)) break;
+            }
+        }
+        if (it == instances.end()) return;
+        proto::EventArgs a = args(last_delta);
+        a.frame = f;
+        callEvent(it->first, it->second, proto::Event::Frame, a);
+    }
+
     // Los callbacks que la API llamo (botones, red, acciones...).
     void dispatchCallbacks() {
         std::vector<std::pair<std::uint64_t, std::string>> list;
         list.swap(callbacks);
+        if (!list.empty()) ensureFrame();
         for (const auto& [id, args_json] : list) {
             // De un proceso anterior (el SDK guarda el proceso en 31 bits: el 63 es de kLocalCallbackBase).
             if ((id >> 32) != (host.serial & 0x7FFFFFFFu) || !host.running()) continue;
@@ -3294,6 +3377,13 @@ bool CppScriptSystem::inProcess() const { return impl_->host.local; }
 
 const std::filesystem::path& CppScriptSystem::dll() const { return impl_->dll_path; }
 std::vector<std::string> CppScriptSystem::classes() const { return impl_->classes; }
+std::optional<int> CppScriptSystem::classExecutionOrder(const std::string& cls) const {
+    const Impl& d = *impl_;
+    for (std::size_t i = 0; i < d.classes.size() && i < d.host.class_orders.size(); ++i) {
+        if (d.classes[i] == cls) return d.host.class_orders[i];
+    }
+    return std::nullopt;
+}
 
 void CppScriptSystem::start(ecs::World& world) {
     Impl& d = *impl_;
@@ -3423,6 +3513,7 @@ void CppScriptSystem::fixedUpdate(ecs::World& world, float step, int steps) {
     if (!d.playing || steps <= 0) return;
     d.world = &world;
     d.fixed_step = step;
+    d.refreshOrders();
     if (!d.sync(world)) return;
     // Todos los pasos en un lote (entre pasos no se simula: el orden es el mismo).
     const proto::EventArgs a = d.args(step);
@@ -3449,6 +3540,9 @@ void CppScriptSystem::update(ecs::World& world, float delta_seconds) {
     d.calls = 0;
     d.time += delta_seconds;
     ++d.frame;
+    d.last_delta = delta_seconds;
+    d.update_frame_index = gametime::frameIndex();
+    d.refreshOrders();  // script.ExecutionOrder cambiado en Play: reordena las ya creadas
     const bool profiling = g_profile.get();
     const auto since = [](std::chrono::steady_clock::time_point t) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -3548,7 +3642,11 @@ const std::vector<ScriptError>& CppScriptSystem::errors() const { return impl_->
 void CppScriptSystem::sendMessage(ecs::Entity target, const std::string& method, const std::string& value_json) {
     Impl& d = *impl_;
     if (!d.playing || !target.valid() || method.empty()) return;
-    const auto it = d.instances.find(target.handle());
+    auto it = d.instances.find(target.handle());
+    if (it == d.instances.end() || !it->second.created || !d.host.running()) return;
+    // nextFrame() desde onMessage espera de verdad al frame siguiente.
+    d.ensureFrame(target.handle());
+    it = d.instances.find(target.handle());
     if (it == d.instances.end() || !it->second.created || !d.host.running()) return;
     proto::Writer w;
     w.u32(it->second.id).str(method).str(value_json);

@@ -4,8 +4,9 @@
 // Letra de trazos (segmentos) para el texto de depuracion en el mundo
 // (Debug.drawText): sin textura ni atlas, se dibuja con las mismas lineas
 // de grosor constante que los gizmos (OverlayPass). Mayusculas, cifras y la
-// puntuacion comun; las minusculas salen en mayusculas, las vocales con
-// tilde y la enie sin la marca (a, e, n...) y lo que no conoce, como '?'.
+// puntuacion comun; las minusculas salen en versalitas (la mayuscula mas baja),
+// las vocales con tilde o dieresis y la enie con su marca encima y lo que no
+// conoce, como '?'.
 //
 // Cada letra va en una rejilla de 4 x 8 unidades (y hacia arriba) y avanza 6.
 

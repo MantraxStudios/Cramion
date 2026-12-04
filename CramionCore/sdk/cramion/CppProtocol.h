@@ -36,6 +36,12 @@ enum class Event : std::uint32_t {
     // hubo viaje (los callbacks y corrutinas leen Time::). Una DLL anterior lo
     // trata igual (evento desconocido = no llama a nada).
     Time,
+    // Solo pone el frame y el tiempo (Time::frameCount...) sin llamar a nada ni
+    // reanudar corrutinas: el motor lo envia antes de un callback o un mensaje
+    // cuando el SDK aun tiene el frame anterior (asi una corrutina que espera
+    // desde ahi, nextFrame(), espera de verdad al siguiente). Una DLL anterior
+    // no hace nada con el.
+    Frame,
     Count
 };
 

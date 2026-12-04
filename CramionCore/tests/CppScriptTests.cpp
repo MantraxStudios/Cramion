@@ -11,6 +11,7 @@
 #include "CramionCore/gameplay/Localization.h"
 #include "CramionCore/scripting/CppScripts.h"
 #include "CramionCore/scripting/DebugDraw.h"
+#include "CramionCore/scripting/GameTime.h"
 #include "CramionCore/scripting/NativeApi.h"
 #include "CramionCore/scripting/ScriptOrder.h"
 #include "CramionCore/scripting/Scripting.h"
@@ -365,6 +366,83 @@ CRAMION_SCRIPT(OrdenB)
 CRAMION_SCRIPT(OrdenC)
 CRAMION_SCRIPT(OrdenD)
 )");
+    // Segunda tanda: corrutinas desde un mensaje (nextFrame espera de verdad al
+    // frame siguiente), un fallo de hardware dentro de una corrutina (se culpa a
+    // su duena), el orden cambiado en mitad del Play y Time.timeScale.
+    write(assets / "Scripts" / "Mensajes.cpp", R"(#include <cramion/Script.h>
+#include <string>
+using namespace cramion;
+class Mensajero : public Script {
+public:
+    void onMessage(const std::string& name, const Value& value) override {
+        if (name == "Empieza") startCoroutine(trasMensaje());
+        Script::onMessage(name, value);
+    }
+    Task<> trasMensaje() {
+        entity().setName("m0");
+        co_await nextFrame();
+        entity().setName("m1");
+    }
+};
+class Primera : public Script {
+public:
+    static constexpr int kExecutionOrder = -1000;  // recibe el evento Time (la primera del orden)
+    int n = 0;
+    void update(float) override { entity().setName("p" + std::to_string(++n)); }
+};
+class Rompe : public Script {
+public:
+    void start() override { startCoroutine(romper()); }
+    Task<> romper() {
+        entity().setName("r0");
+        co_await nextFrame();
+        volatile int* nulo = nullptr;
+        *nulo = 1;  // fallo de hardware dentro de la corrutina (en el evento Time de Primera)
+        entity().setName("r1");
+    }
+};
+class Sigue : public Script {
+public:
+    void start() override { startCoroutine(girar()); }
+    Task<> girar() {
+        for (int i = 1;; ++i) {
+            entity().setName("s" + std::to_string(i));
+            co_await nextFrame();
+        }
+    }
+};
+static void marca(const char* m) {
+    static std::string marcas;
+    static std::uint64_t frame = 0;
+    if (Time::frameCount() != frame) marcas.clear();  // las de este frame
+    frame = Time::frameCount();
+    marcas += m;
+    Scene::find("Orden2").setName(marcas);
+}
+
+class MarcaX : public Script {
+public:
+    void update(float) override { marca("X"); }
+};
+class MarcaY : public Script {
+public:
+    void update(float) override { marca("Y"); }
+};
+class Escala : public Script {
+public:
+    void start() override {
+        Time::setTimeScale(0.25f);
+        entity().setName(std::to_string(static_cast<int>(Time::timeScale() * 100.0f + 0.5f)));
+    }
+};
+CRAMION_SCRIPT(Mensajero)
+CRAMION_SCRIPT(Primera)
+CRAMION_SCRIPT(Rompe)
+CRAMION_SCRIPT(Sigue)
+CRAMION_SCRIPT(MarcaX)
+CRAMION_SCRIPT(MarcaY)
+CRAMION_SCRIPT(Escala)
+)");
     // La plantilla de un script nuevo: Plantilla.h (clase) + Plantilla.cpp (metodos).
     write(assets / "Scripts" / "Plantilla.h", scripting::cppScriptHeaderTemplate("Plantilla"));
     write(assets / "Scripts" / "Plantilla.cpp", scripting::cppScriptTemplate("Plantilla"));
@@ -633,6 +711,80 @@ CRAMION_SCRIPT(OrdenD)
         co_scripts.stop();
         debugdraw::shared().setEditor(false);
         cvar::Registry::instance().find("script.ExecutionOrder")->reset();
+    }
+    // Segunda tanda: nextFrame desde un mensaje, fallo de hardware en una
+    // corrutina, orden cambiado en Play y Time.timeScale desde C++.
+    {
+        ecs::World w2;
+        ecs::Entity orden2 = w2.create("Orden2");
+        const auto make = [&](const char* name, const char* cls) {
+            ecs::Entity e = w2.create(name);
+            e.add<scripting::CppScript>().class_name = cls;
+            return e;
+        };
+        ecs::Entity primera = make("Primera", "Primera");
+        ecs::Entity mensajero = make("Mensajero", "Mensajero");
+        ecs::Entity rompe = make("Rompe", "Rompe");
+        ecs::Entity sigue = make("Sigue", "Sigue");
+        make("MarcaX", "MarcaX");
+        make("MarcaY", "MarcaY");
+        ecs::Entity escala = make("Escala", "Escala");
+        cvar::Registry::instance().set("script.ExecutionOrder", "MarcaX=1; MarcaY=2");
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "3000");
+        scripting::ScriptSystem w2_scripts;
+        w2_scripts.start(w2);
+        cpp.setScriptSystem(&w2_scripts);
+        cpp.clearErrors();
+        cpp.start(w2);
+        const float dt = 1.0f / 60.0f;
+        // Cada vuelta del bucle del juego: gametime::beginFrame y despues los scripts.
+        const auto loop = [&] {
+            gametime::beginFrame(dt);
+            orden2.setName("");
+            cpp.update(w2, dt);
+        };
+        loop();  // awake, start (Rompe y Sigue empiezan sus corrutinas), update
+        check(orden2.name() == "XY", "orden de los ajustes del proyecto (" + orden2.name() + ")");
+        check(escala.name() == "25" && std::abs(gametime::scale() - 0.25f) < 1e-6f,
+              "Time::setTimeScale / timeScale desde C++ (" + escala.name() + ")");
+        gametime::reset();
+        cvar::Registry::instance().set("script.ExecutionOrder", "MarcaX=2; MarcaY=1");
+        loop();
+        check(orden2.name() == "YX", "cambiar script.ExecutionOrder en Play reordena lo ya creado (" + orden2.name() + ")");
+        // El fallo de hardware de Rompe salto en el Time de este frame (que recibe Primera).
+        const std::string p_before = primera.name();
+        bool blamed = false, wrong = false;
+        for (const auto& e : cpp.errors()) {
+            std::printf("    [%s:%d] %s\n", e.file.c_str(), e.line, e.message.c_str());
+            blamed = blamed || (e.message.find("Rompe") != std::string::npos && e.message.find("corrutina") != std::string::npos);
+            wrong = wrong || e.message.find("Primera") != std::string::npos;
+        }
+        check(blamed && !wrong, "un fallo de hardware en una corrutina se culpa a su script dueno, no a quien recibio el Time");
+        check(rompe.name() == "r0" && cpp.stats().faulted == 1, "solo se desactiva el dueno (Rompe)");
+        const std::string s_before = sigue.name();
+        loop();
+        check(primera.name() != p_before && sigue.name() != s_before,
+              "las demas siguen: update y corrutinas tras el fallo (" + primera.name() + ", " + sigue.name() + ")");
+        // Un mensaje tras los scripts del frame (la interfaz): nextFrame sigue en el frame siguiente.
+        cpp.sendMessage(mensajero, "Empieza", "null");
+        check(mensajero.name() == "m0", "startCoroutine desde onMessage corre hasta su primera espera");
+        loop();
+        check(mensajero.name() == "m1", "mensaje tras el frame: nextFrame sigue en el frame siguiente (" + mensajero.name() + ")");
+        // Un mensaje al empezar la vuelta, antes de los scripts de C++ (otro sistema): el frame que empieza.
+        gametime::beginFrame(dt);
+        cpp.sendMessage(mensajero, "Empieza", "null");
+        orden2.setName("");
+        cpp.update(w2, dt);
+        check(mensajero.name() == "m0", "mensaje antes de los scripts del frame: nextFrame no sigue en ese mismo frame (" +
+                                            mensajero.name() + ")");
+        loop();
+        check(mensajero.name() == "m1", "y sigue en el siguiente (" + mensajero.name() + ")");
+        cpp.stop();
+        w2_scripts.stop();
+        gametime::reset();
+        cvar::Registry::instance().find("script.ExecutionOrder")->reset();
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "1500");
+        cpp.clearErrors();
     }
     // El texto de los ajustes del proyecto (script.ExecutionOrder).
     {

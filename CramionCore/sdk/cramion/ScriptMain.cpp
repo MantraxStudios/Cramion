@@ -525,8 +525,13 @@ struct CoEntry {
 
 std::vector<std::unique_ptr<CoEntry>> g_co;
 std::uint64_t g_co_next = 1;
-std::uint64_t g_co_running = 0;  // la corrutina que se esta ejecutando
+// Las corrutinas (e invoke) que se estan ejecutando, de fuera a dentro: una
+// corrutina puede empezar otra (startCoroutine corre ya hasta su primera
+// espera). Ninguna de ellas esta suspendida: no se destruyen hasta que esperan.
+std::vector<std::uint64_t> g_co_running;
 int g_co_depth = 0;              // > 0: dentro de coTick o de una corrutina (no se compacta)
+
+bool coInFlight(std::uint64_t id) { return std::find(g_co_running.begin(), g_co_running.end(), id) != g_co_running.end(); }
 
 CoEntry* coFind(std::uint64_t id) {
     for (const auto& e : g_co) {
@@ -545,7 +550,7 @@ void coCompact() {
 void coRelease(CoEntry& e) {
     e.dead = true;
     e.fn = nullptr;
-    if (e.handle && e.id != g_co_running) {
+    if (e.handle && !coInFlight(e.id)) {
         std::coroutine_handle<> h = std::exchange(e.handle, {});
         e.promise = nullptr;
         try {
@@ -584,14 +589,14 @@ void coResume(CoEntry& e) {
     CoPromiseBase* root = e.promise;
     if (root == nullptr || !e.handle) return;
     root->wait = {};
-    const std::uint64_t prev = std::exchange(g_co_running, e.id);
+    g_co_running.push_back(e.id);
     ++g_co_depth;
     {
         const CurrentScript scope(e.owner);
         root->leaf.resume();  // las excepciones del cuerpo quedan en su promesa
     }
     --g_co_depth;
-    g_co_running = prev;
+    g_co_running.pop_back();
     if (e.handle.done()) {
         if (root->error) coReportError(e, root->error, "Corrutina");
         coRelease(e);
@@ -711,10 +716,13 @@ void coTick() {
                 e->dead = true;  // ya salta (invoke)
             }
             const std::function<void()> fn = e->fn;  // copia: puede cancelarse a si mismo
+            g_co_running.push_back(id);  // un fallo de hardware aqui es de su dueno (coFault)
             try {
                 const CurrentScript scope(e->owner);
                 fn();
+                g_co_running.pop_back();
             } catch (...) {
+                g_co_running.pop_back();
                 if (CoEntry* again = coFind(id)) {
                     coReportError(*again, std::current_exception(), "invoke");
                     coRelease(*again);
@@ -724,10 +732,17 @@ void coTick() {
             continue;
         }
         bool ready = false;
+        g_co_running.push_back(id);  // la condicion de waitUntil es codigo del dueno (coFault)
         try {
             ready = coReady(e->promise->wait, dt);
+            g_co_running.pop_back();
         } catch (...) {  // la condicion de waitUntil / waitWhile fallo
+            g_co_running.pop_back();
             coReportError(*e, std::current_exception(), "Corrutina (condicion de waitUntil/waitWhile)");
+            coRelease(*e);
+            continue;
+        }
+        if (e->dead) {  // la condicion la paro (stopCoroutine): ahora que no corre, fuera
             coRelease(*e);
             continue;
         }
@@ -735,6 +750,24 @@ void coTick() {
     }
     --g_co_depth;
     coCompact();
+}
+
+Script* coFault() {
+    Script* owner = nullptr;
+    for (auto it = g_co_running.rbegin(); it != g_co_running.rend(); ++it) {
+        CoEntry* e = coFind(*it);
+        if (e == nullptr) continue;
+        if (owner == nullptr) owner = e->owner;  // la mas interna: la que fallo
+        // A medias: su marco no se puede reanudar ni destruir sin riesgo (se pierde).
+        e->dead = true;
+        e->fn = nullptr;
+        e->handle = {};
+        e->promise = nullptr;
+    }
+    g_co_running.clear();
+    g_co_depth = 0;
+    coCompact();
+    return owner;
 }
 
 Value apiRequest(const Value& request) {
@@ -933,6 +966,8 @@ CRAMION_EXPORT int cramion_call(void* instance, std::uint32_t event, const cpppr
             case cppproto::Event::TriggerExit: s->onTriggerExit(c.other); break;
             // Fin de los update del frame: las corrutinas y los invoke de todos los scripts.
             case cppproto::Event::Time: detail::coTick(); break;
+            // Solo el frame y el tiempo (g_event, arriba): antes de un callback o un mensaje.
+            case cppproto::Event::Frame: break;
             default: break;
         }
     } catch (const std::exception& e) {
@@ -948,6 +983,12 @@ CRAMION_EXPORT int cramion_call(void* instance, std::uint32_t event, const cpppr
     }
     return result;
 }
+
+// Tras un fallo de hardware en un evento (lo llama CramionScriptHost.exe): el
+// script dueno de la corrutina o del invoke que se estaba ejecutando (nullptr
+// si no era una corrutina), para culparle a el y no a quien recibio el evento
+// Time. Opcional: sin esta exportacion (DLL anterior), se culpa a ese.
+CRAMION_EXPORT void* cramion_co_fault() { return detail::coFault(); }
 
 CRAMION_EXPORT int cramion_callback(std::uint64_t id, const char* args_json, char* error, int error_size) {
     const auto it = detail::g_callbacks.find(id);

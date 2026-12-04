@@ -762,6 +762,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
         game_outline_pass_.create(device_, game_outline);
         // Gizmos del editor en 3D, con prueba contra el depth de la escena.
         overlay_pass_.create(device_, kLdrFormat, gbuffer_.depthFormat(), kMaxFramesInFlight);
+        debug_overlay_pass_.create(device_, kLdrFormat, gbuffer_.depthFormat(), kMaxFramesInFlight);
         // UI en el mundo: sus texturas y sus paneles (igual: tras el tono).
         world_ui_pass_.create(device_, kLdrFormat, gbuffer_.depthFormat(), kMaxFramesInFlight);
         // Video: conversion YUV -> RGBA de las texturas de video y planos de camara.
@@ -1247,6 +1248,7 @@ void VulkanRenderer::shutdown() {
     outline_pass_.destroy();
     game_outline_pass_.destroy();
     overlay_pass_.destroy();
+    debug_overlay_pass_.destroy();
     world_ui_pass_.destroy();
     video_textures_.destroy();
     particle_pass_.destroy();
@@ -11295,24 +11297,15 @@ void VulkanRenderer::recordOverlayPass(const vk::raii::CommandBuffer& cmd,
                                        std::uint32_t frame_index) {
     const vk::Extent2D extent = ldr_color_.extent();
     // Los gizmos del editor (vista de Escena) y el dibujo de depuracion de los
-    // scripts (Debug.draw*, tambien en la de Juego y en el juego): uno, el
-    // otro o los dos juntos (con el grosor y los rayos X de los gizmos).
-    const bool helpers = editor_helpers_ && !overlay_geometry_.empty();
-    const bool debug = !debug_geometry_.empty() && render_texture_target_ < 0;
-    const OverlayGeometry* geometry = helpers ? &overlay_geometry_ : &debug_geometry_;
-    if (helpers && debug) {
-        overlay_merged_ = overlay_geometry_;
-        const auto append = [](std::vector<OverlayVertex>& to, const std::vector<OverlayVertex>& from) {
-            to.insert(to.end(), from.begin(), from.end());
-        };
-        append(overlay_merged_.lines, debug_geometry_.lines);
-        append(overlay_merged_.triangles, debug_geometry_.triangles);
-        append(overlay_merged_.top_lines, debug_geometry_.top_lines);
-        append(overlay_merged_.top_triangles, debug_geometry_.top_triangles);
-        overlay_merged_.texts.insert(overlay_merged_.texts.end(), debug_geometry_.texts.begin(), debug_geometry_.texts.end());
-        geometry = &overlay_merged_;
-    }
-    if (!overlay_pass_.prepare(device_, frame_index, *geometry, camera_view_projection_, extent)) {
+    // scripts (Debug.draw*, tambien en la de Juego y en el juego), cada uno con
+    // su pase (OverlayPass y buffers propios): la depuracion conserva su grosor
+    // y su ocultacion (lo tapado no se ve) aunque haya gizmos, y va encima de
+    // ellos. Los dos en el mismo renderizado (mismas barreras).
+    const bool helpers = editor_helpers_ && !overlay_geometry_.empty() &&
+                         overlay_pass_.prepare(device_, frame_index, overlay_geometry_, camera_view_projection_, extent);
+    const bool debug = !debug_geometry_.empty() && render_texture_target_ < 0 &&
+                       debug_overlay_pass_.prepare(device_, frame_index, debug_geometry_, camera_view_projection_, extent);
+    if (!helpers && !debug) {
         return;
     }
 
@@ -11365,7 +11358,8 @@ void VulkanRenderer::recordOverlayPass(const vk::raii::CommandBuffer& cmd,
     rendering_info.pDepthAttachment = &depth_attachment;
 
     compat::beginRendering(cmd, rendering_info);
-    overlay_pass_.record(cmd, frame_index, extent, *geometry);
+    if (helpers) overlay_pass_.record(cmd, frame_index, extent, overlay_geometry_);
+    if (debug) debug_overlay_pass_.record(cmd, frame_index, extent, debug_geometry_);
     compat::endRendering(cmd);
     pipelineBarrier(cmd, writtenToSampled(*ldr_color_.handle()));
 }

@@ -121,6 +121,8 @@ CallbackFn g_callback = nullptr;
 MessageFn g_message = nullptr;  // opcional
 SnapshotFn g_snapshot = nullptr;  // opcional (recarga en caliente)
 RestoreFn g_restore = nullptr;    // opcional
+using CoFaultFn = void* (*)();
+CoFaultFn g_co_fault = nullptr;   // opcional (cramion_co_fault: corrutinas)
 
 std::unordered_map<std::uint32_t, void*> g_instances;
 
@@ -712,7 +714,8 @@ std::string describeFault() {
 // Llamadas protegidas: sin objetos de C++ en esta funcion (SEH no se mezcla
 // con su limpieza).
 struct Job {
-    int kind;  // 0 crear, 1 evento, 2 destruir, 3 describir, 4 callback, 5 mensaje (cls = metodo), 6 snapshot, 7 restaurar
+    int kind;  // 0 crear, 1 evento, 2 destruir, 3 describir, 4 callback, 5 mensaje (cls = metodo), 6 snapshot, 7 restaurar,
+               // 8 duena de la corrutina que fallo (created = cramion_co_fault())
     const char* cls;
     std::uint64_t entity;
     const char* json;
@@ -742,6 +745,8 @@ void runJob(Job* j) {
         j->result = g_snapshot != nullptr ? g_snapshot(j->instance, j->out, j->out_size, j->error, j->error_size) : 0;
     } else if (j->kind == 7) {
         j->result = g_restore != nullptr ? g_restore(j->instance, j->json, j->error, j->error_size) : 0;
+    } else if (j->kind == 8) {
+        j->created = g_co_fault != nullptr ? g_co_fault() : nullptr;
     } else {
         j->result = g_callback(j->entity, j->json, j->error, j->error_size);
     }
@@ -833,6 +838,7 @@ void load(proto::Reader& r) {
     g_message = reinterpret_cast<MessageFn>(GetProcAddress(g_dll, "cramion_message"));
     g_snapshot = reinterpret_cast<SnapshotFn>(GetProcAddress(g_dll, "cramion_snapshot"));
     g_restore = reinterpret_cast<RestoreFn>(GetProcAddress(g_dll, "cramion_restore"));
+    g_co_fault = reinterpret_cast<CoFaultFn>(GetProcAddress(g_dll, "cramion_co_fault"));
     if (abi == nullptr || init == nullptr || count == nullptr || name == nullptr || g_create == nullptr || g_call == nullptr ||
         g_destroy == nullptr || g_describe == nullptr || g_callback == nullptr) {
         sendDone(ipc::Status::Missing, "la DLL no es de scripts de Cramion (faltan exportaciones del SDK)");
@@ -896,6 +902,7 @@ void load(proto::Reader& r) {
     g_message = reinterpret_cast<MessageFn>(get("cramion_message"));
     g_snapshot = reinterpret_cast<SnapshotFn>(get("cramion_snapshot"));
     g_restore = reinterpret_cast<RestoreFn>(get("cramion_restore"));
+    g_co_fault = reinterpret_cast<CoFaultFn>(get("cramion_co_fault"));
     if (abi == nullptr || init == nullptr || count == nullptr || name == nullptr || g_create == nullptr || g_call == nullptr ||
         g_destroy == nullptr || g_describe == nullptr || g_callback == nullptr) {
         sendDone(ipc::Status::Missing, "la DLL no es de scripts de Cramion (faltan exportaciones del SDK)");
@@ -940,6 +947,19 @@ void create(proto::Reader& r) {
     sendDone(ipc::Status::Ok, {});
 }
 
+// Tras un fallo de hardware: la instancia duena de la corrutina o del invoke
+// que se estaba ejecutando (0 si no corria ninguna o la DLL es anterior). El
+// planificador de la DLL descarta lo que quedo a medias y sigue en pie.
+std::uint32_t coroutineOwner() {
+    if (g_co_fault == nullptr) return 0;
+    Job job{8, nullptr, 0, nullptr, nullptr, 0, nullptr, 0, nullptr, nullptr, 0, nullptr, 0};
+    if (!guarded(&job) || job.created == nullptr) return 0;
+    for (const auto& [id, instance] : g_instances) {
+        if (instance == job.created) return id;
+    }
+    return 0;
+}
+
 // Las clases y sus propiedades (crea cada una un momento, sin llamar a nada).
 void describe() {
     char error[2048] = {};
@@ -969,6 +989,7 @@ void callback(proto::Reader& r) {
     g_current = "un callback";
     Job job{4, nullptr, id, args.c_str(), nullptr, 0, nullptr, 0, nullptr, error, sizeof(error), nullptr, 0};
     if (!guarded(&job)) {
+        coroutineOwner();  // deja las corrutinas en pie (el motor no sabe de quien es el callback)
         sendDone(ipc::Status::Crash, describeFault());
         return;
     }
@@ -1049,19 +1070,24 @@ void callMany(proto::Reader& r) {
         Job job{1, nullptr, 0, nullptr, nullptr, 0, it->second, event, &args, error, sizeof(error), nullptr, 0};
         ipc::Status status = ipc::Status::Ok;
         std::string text;
+        std::uint32_t owner = 0;
         if (!guarded(&job)) {
             status = ipc::Status::Crash;
             text = describeFault();
+            // En una corrutina o un invoke (evento Time, que recibe una cualquiera): la culpa es de su duena.
+            owner = coroutineOwner();
+            if (owner != 0) status = ipc::Status::CrashOwner;
         } else if (job.result != 0) {
             status = ipc::Status::Exception;
             text = error;
         } else {
             continue;
         }
-        broken.push_back(id);
+        broken.push_back(status == ipc::Status::CrashOwner ? owner : id);
         // Sin pasarse del bloque: con muchos fallos, los ultimos van sin texto.
         if (failures.bytes.size() + text.size() > ipc::kDataSize / 2) text.clear();
         failures.u32(i).u32(static_cast<std::uint32_t>(status)).str(text);
+        if (status == ipc::Status::CrashOwner) failures.u32(owner);
         ++failed;
     }
     g_block->progress.store(0, std::memory_order_release);
@@ -1194,9 +1220,22 @@ int main(int argc, char** argv) {
                 char error[2048] = {};
                 g_current = "un evento";
                 Job job{1, nullptr, 0, nullptr, nullptr, 0, it->second, event, &args, error, sizeof(error), nullptr, 0};
-                if (!guarded(&job)) sendDone(ipc::Status::Crash, describeFault());
-                else if (job.result != 0) sendDone(ipc::Status::Exception, error);
-                else sendDone(ipc::Status::Ok, {});
+                if (!guarded(&job)) {
+                    const std::string text = describeFault();
+                    // En una corrutina o un invoke (evento Time, que recibe una cualquiera): la culpa es de su duena.
+                    const std::uint32_t owner = coroutineOwner();
+                    if (owner != 0) {
+                        proto::Writer extra;
+                        extra.u32(owner);
+                        sendDone(ipc::Status::CrashOwner, text, &extra);
+                    } else {
+                        sendDone(ipc::Status::Crash, text);
+                    }
+                } else if (job.result != 0) {
+                    sendDone(ipc::Status::Exception, error);
+                } else {
+                    sendDone(ipc::Status::Ok, {});
+                }
                 break;
             }
             case ipc::Op::CallMany: callMany(r); break;
@@ -1217,7 +1256,10 @@ int main(int argc, char** argv) {
                 char error[2048] = {};
                 g_current = "un mensaje";
                 Job job{5, method.c_str(), 0, value.c_str(), nullptr, 0, it->second, 0, nullptr, error, sizeof(error), nullptr, 0};
-                if (!guarded(&job)) sendDone(ipc::Status::Crash, describeFault());
+                if (!guarded(&job)) {
+                    coroutineOwner();  // deja las corrutinas en pie; el mensaje es de esta instancia
+                    sendDone(ipc::Status::Crash, describeFault());
+                }
                 else if (job.result != 0) sendDone(ipc::Status::Exception, error);
                 else sendDone(ipc::Status::Ok, {});
                 break;

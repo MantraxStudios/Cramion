@@ -4,6 +4,7 @@
 #include "CramionCore/audio/AudioStream.h"
 
 #include "CramionCore/environment/Environment.h"
+#include "CramionCore/scripting/GameTime.h"
 #include "WeatherAudio.h"
 
 #include <miniaudio.h>
@@ -1000,7 +1001,8 @@ struct AudioSystem::Impl {
         ma_sound& s = voice.sound;
         const bool muted = source.mute || (!voice.stream && ownedByStream(entity));
         ma_sound_set_volume(&s, muted ? 0.0f : std::max(source.volume, 0.0f));
-        ma_sound_set_pitch(&s, std::max(source.pitch, 0.01f));
+        // time.ScaleAudio: el tono sigue a Time.timeScale (si no, 1).
+        ma_sound_set_pitch(&s, std::max(source.pitch * gametime::audioPitch(), 0.01f));
         ma_sound_set_looping(&s, source.loop ? MA_TRUE : MA_FALSE);
         ma_sound_set_spatialization_enabled(&s, source.spatial ? MA_TRUE : MA_FALSE);
         if (source.spatial) {

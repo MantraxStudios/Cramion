@@ -395,6 +395,15 @@ std::vector<NodeInfo> buildCatalog() {
     c.back().dynamic_outputs = true;
     node("Flujo", "flow.retrig_delay", "Retriggerable Delay", "Espera unos segundos; si vuelve a entrar antes, la cuenta empieza de nuevo",
          "esperar wait delay retraso reiniciar retriggerable", {X(""), P("Segundos", kFloat, "0.2")}, {X("Completado")}, true);
+    // Las esperas de las corrutinas de C++ (waitFrames / nextFrame, waitUntil,
+    // waitSecondsRealtime), con la misma maquinaria que Delay.
+    node("Flujo", "flow.wait_frames", "Wait Frames", "Espera N frames y sigue (1 = el siguiente frame, como nextFrame)",
+         "esperar wait frames frame siguiente next corrutina", {X(""), P("Frames", kInt, "1")}, {X("Completado")}, true);
+    node("Flujo", "flow.wait_until", "Wait Until", "Sigue cuando la condicion sea verdadera (la mira cada frame)",
+         "esperar wait until hasta condicion corrutina", {X(""), P("Condicion", kBool, "false")}, {X("Completado")}, true);
+    node("Flujo", "flow.delay_realtime", "Delay (tiempo real)",
+         "Espera unos segundos reales: no le afecta Time.timeScale (camara lenta, pausa por codigo)",
+         "esperar wait delay retraso real realtime unscaled", {X(""), P("Segundos", kFloat, "1")}, {X("Completado")}, true);
     node("Flujo", "flow.is_valid", "Is Valid", "Sigue por Valido si el objeto existe; si no, por No valido",
          "valido existe valid nil comprobar", {X(""), P("Objeto", kAny)}, {X("Valido"), X("No valido")});
     pure("Logica", "flow.select_int", "Select", "La opcion con el numero del Indice (desde 0)", "seleccionar elegir select indice opcion",
