@@ -603,7 +603,7 @@
         {
           "slug": "red",
           "title": "Network (multijugador)",
-          "desc": "Partidas por red: crear y unirse, mensajes, objetos y variables sincronizados."
+          "desc": "Partidas por red: crear y unirse, mensajes fiables o no, RPC, objetos y variables sincronizados, replicación por deltas y servidor dedicado."
         },
         {
           "slug": "http",

@@ -302,6 +302,20 @@ PAGE_NOTES = {
         "    <tr><td><code>net.WsLog</code></td><td>Consola: 1 abrir, cerrar y errores; 2 también cada mensaje (200 bytes).</td></tr>\n"
         "  </tbody>\n</table>\n"
         "<p>Más en <a href=\"websocket.html#opciones\">WebSocket</a>.</p>\n"
+        "<h3 id=\"cvars-red\">CVars de red (Network)</h3>\n"
+        "<table>\n  <tbody>\n"
+        "    <tr><td><code>net.Replication</code></td><td>1 = replicación por deltas (protocolo 3); el juego y el servidor deben coincidir (0).</td></tr>\n"
+        "    <tr><td><code>net.PositionPrecision</code></td><td>Protocolo 3: metros por paso de las posiciones (0.001).</td></tr>\n"
+        "    <tr><td><code>net.RotationBits</code></td><td>Protocolo 3: bits por componente del giro, de 6 a 15 (10).</td></tr>\n"
+        "    <tr><td><code>net.SnapshotRate</code></td><td>Protocolo 3: instantáneas por segundo del servidor (20).</td></tr>\n"
+        "    <tr><td><code>net.BandwidthBudget</code></td><td>Protocolo 3: bytes por segundo de instantáneas por jugador; 0 = sin límite (64000).</td></tr>\n"
+        "    <tr><td><code>net.InterestRadius</code></td><td>Protocolo 3: más lejos del jugador no se manda; 0 = todo (0).</td></tr>\n"
+        "    <tr><td><code>net.PriorityDistance</code></td><td>Protocolo 3: a esta distancia un objeto tiene la mitad de prioridad (25).</td></tr>\n"
+        "    <tr><td><code>net.RpcRateLimit</code></td><td>RPC por segundo que el servidor acepta de cada conexión; 0 = sin límite (60).</td></tr>\n"
+        "    <tr><td><code>net.RpcMaxBytes</code></td><td>Tamaño máximo de un RPC en bytes (8192).</td></tr>\n"
+        "    <tr><td><code>net.SimLatencyMs</code>, <code>net.SimJitterMs</code>, <code>net.SimLossPercent</code></td><td>Simulador de red mala (como <code>Network::simulate</code>).</td></tr>\n"
+        "  </tbody>\n</table>\n"
+        "<p>Más en <a href=\"red.html#deltas\">Network</a>.</p>\n"
     ),
 }
 
