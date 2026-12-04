@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Scripts de bash de la CI: con LF tambien en Windows (no todos los bash aceptan CRLF).
+.github/scripts/*.sh text eol=lf

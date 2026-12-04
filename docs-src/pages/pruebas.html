@@ -68,3 +68,16 @@ echo %ERRORLEVEL%</code></pre>
   Mismos códigos de salida (3: el juego no llegó a ejecutarlas, por ejemplo porque la escena inicial no cargó). En Android no
   hay línea de comandos.
 </p>
+
+<h3 id="motor">Pruebas del propio motor</h3>
+<p>
+  Si tienes el código fuente de Cramion, el motor tiene sus propias pruebas de consola (sin ventana ni GPU) en
+  <strong>CTest</strong>, y la integración continua de GitHub (<code>.github/workflows/ci.yml</code>) las pasa en cada push
+  y pull request: en <strong>Windows</strong> todas las rápidas, los shaders (también los del modo compatible), el SDK de los
+  scripts de C++ y este manual al día con el código; en <strong>Linux</strong> el núcleo y el servidor dedicado; en Windows
+  con <strong>ASan + UBSan</strong> (errores de memoria y comportamiento indefinido) y el runtime de
+  <strong>Android</strong> para arm64-v8a y armeabi-v7a, como lo compila el editor al exportar. Los formatos que llegan de
+  fuera (<code>.crwpack</code>, <code>.datapack</code>, <code>.crscene</code>/<code>.crprefab</code>, <code>.crdata</code> y
+  los paquetes de red) tienen además objetivos de <em>fuzzing</em> con libFuzzer. Cómo se ejecuta todo en local y cómo ver
+  la CI: <code>PRUEBAS.md</code> en la raíz del código.
+</p>
