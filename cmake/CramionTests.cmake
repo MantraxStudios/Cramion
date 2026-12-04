@@ -7,7 +7,8 @@
 #   rapidos  sin GPU, sin ventana, sin Internet y sin sonido: los que corre la
 #            CI (ctest -L rapidos). Tardan segundos.
 #   lentos   sin GPU pero tardan (compilan scripts de C++, generan mundos).
-#            La CI de Windows tambien los corre; la de Linux no.
+#            La CI no los corre (solo compila): a mano, ctest --preset
+#            todas-sin-gpu (PRUEBAS.md).
 #   editor   pruebas del codigo del editor (CramionEditor/tests), sin ventana.
 #   red      abren sockets en 127.0.0.1 (servidor y clientes en el proceso).
 #   gpu      necesitan GPU con Vulkan y abren una ventana invisible: NUNCA en
