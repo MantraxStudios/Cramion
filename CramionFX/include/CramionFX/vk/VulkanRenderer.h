@@ -74,6 +74,7 @@
 namespace cramion::scene {
 class Camera;
 class Scene;
+struct Actor;
 }
 namespace cramion::asset {
 struct ImageRgba8;
@@ -1525,6 +1526,24 @@ private:
     void writeLightmapDescriptors(std::uint32_t frame_index);
     void uploadLightmaps();
     void writeLightmapRecords(const scene::Scene& scene, std::uint32_t frame_index);
+    // --- Formas de mezcla (VulkanRendererMorph.cpp) ---
+    // Al empezar updateActors (vista principal: los pesos de ahora pasan a ser
+    // "los del frame anterior").
+    void beginMorph(bool main_view);
+    // El actor tiene algun peso distinto de 0 (o lo tenia el frame anterior):
+    // su instancia deformada (indice en morph_instances_) o UINT32_MAX.
+    std::uint32_t addMorphInstance(const scene::Scene& scene, const scene::Actor& actor, std::uint64_t identity,
+                                   bool main_view);
+    // Tras los huesos del frame anterior: la region de las posiciones de
+    // antes de las instancias (vectores de movimiento; un vec4 por vertice).
+    void reserveMorphPrevious();
+    // Con los huesos de un hueco de frame ya escritos: sus pesos, el buffer de
+    // vertices por instancia y (sin compute) los vertices deformados en la CPU.
+    void writeMorphFrame(std::uint32_t frame_index);
+    // morph.comp de las instancias (una vez por command buffer: lo llaman
+    // recordCommandBuffer y recordShadowPass, el primero que llegue).
+    void recordMorph(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    void destroyMorphResources();
     // weather.lightmap (modo, fuerza de la sombra horneada, vista de depuracion).
     core::Vec4 lightmapUniform(const core::Vec3& sun_direction) const;
     // La vista de depuracion de los lightmaps de este dibujo (0 = ninguna).
@@ -2139,7 +2158,46 @@ private:
         // llevado al campo de vision del viewmodel; fuera de los lotes de la
         // GPU, de las sombras y de la escena de rayos (drawViewmodelActors).
         bool viewmodel = false;
+        // Formas de mezcla activas: su instancia en morph_instances_ (sus
+        // vertices deformados); UINT32_MAX = los del modelo.
+        std::uint32_t morph = UINT32_MAX;
     };
+    // Una instancia con formas de mezcla de este frame (VulkanRendererMorph.cpp).
+    struct MorphInstance {
+        std::uint32_t model = 0;
+        const asset::ModelData* data = nullptr;
+        std::uint32_t vertex_base = 0;      // primer vertice en morph_vertex_buffers_
+        std::uint32_t vertex_count = 0;
+        std::uint32_t weight_base = 0;      // pesos de sus destinos en morph_weight_staging_
+        std::uint32_t previous_weight = 0;  // los del frame anterior
+        std::uint32_t previous_rel = 0;     // sus vec4 dentro de la region de antes
+        std::uint32_t previous_base = UINT32_MAX;  // primer vec4 en el buffer de huesos
+        std::uint32_t targets = 0;
+    };
+    std::vector<MorphInstance> morph_instances_;
+    std::vector<float> morph_weight_staging_;
+    std::vector<float> morph_targets_scratch_;
+    std::uint32_t morph_vertex_count_ = 0;
+    std::uint32_t morph_previous_vec4_ = 0;
+    // Pesos de destino de cada actor (por identidad) en el frame anterior y
+    // en este (vista principal): vectores de movimiento.
+    std::unordered_map<std::uint64_t, std::vector<float>> morph_last_weights_;
+    std::unordered_map<std::uint64_t, std::vector<float>> morph_next_weights_;
+    // Por hueco de frame: vertices por instancia (GPU: device local; sin
+    // compute: visible desde la CPU) y pesos (visible desde la CPU).
+    std::array<VulkanBuffer, kMaxFramesInFlight> morph_vertex_buffers_;
+    std::array<VulkanBuffer, kMaxFramesInFlight> morph_weight_buffers_;
+    std::array<std::uint8_t, kMaxFramesInFlight> morph_vertex_kind_{};  // 0 nada, 1 GPU, 2 CPU
+    vk::raii::DescriptorPool morph_pool_{nullptr};
+    std::vector<vk::raii::DescriptorSet> morph_frame_sets_;
+    std::uint32_t morph_frame_ = 0;  // el hueco de los ultimos writeMorphFrame
+    bool morph_pending_ = false;     // writeMorphFrame hecho y morph.comp sin grabar
+    // El buffer de vertices de un dibujo: el suyo deformado o el del modelo.
+    void bindActorVertices(const vk::raii::CommandBuffer& cmd, const ActorDraw& draw, const SkinnedModel& model) const;
+    // G-buffer: firstInstance (su primer vec4 de posiciones de antes) y el bit
+    // GpuSkinnedPush::kFlagMorphMotion de un dibujo (0 y 0 sin formas).
+    std::uint32_t morphFirstInstance(const ActorDraw& draw) const;
+    std::uint32_t morphMotionFlag(const ActorDraw& draw) const;
     // drawCpuActors (modo compatible): rigidos ordenados por (modelo, LOD,
     // disolucion) y sus submallas visibles, reutilizados de frame en frame.
     std::vector<std::uint32_t> cpu_rigid_order_;

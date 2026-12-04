@@ -16,6 +16,7 @@
 #include "CramionCore/physics/Ragdoll.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -167,6 +168,68 @@ void assignTarget(const Runtime& rt, const api::Call& c, std::size_t i, Uuid& id
         id = Uuid{};
         use_position = false;
     }
+}
+
+// --- Formas de mezcla (morph targets / blend shapes) ---------------------------
+// Pesos por entidad en su MeshRenderer (blend_shapes, por nombre). Los nombres
+// y los pesos por defecto son los del modelo (rt.skeleton_host.skeleton); sin
+// el, solo por nombre. Una pista de la animacion que mueva la forma manda.
+
+// Nombre de la forma: texto tal cual, o indice en el modelo ("" si no hay).
+std::string blendShapeKey(const Runtime& rt, ecs::Entity x, const api::Value& key) {
+    if (key.isString()) return key.asString();
+    if (!key.isNumber()) return {};
+    const asset::ModelData* data = skeletonOf(rt, x, nullptr);
+    const long long index = static_cast<long long>(key.asNumber(-1.0));
+    if (data == nullptr || index < 0 || static_cast<std::size_t>(index) >= data->blend_shapes.size()) return {};
+    return data->blend_shapes[static_cast<std::size_t>(index)].name;
+}
+
+void registerBlendShapes(Runtime& rt) {
+    api::NativeApi& api = rt.native;
+    api.method("Entity", "setBlendShapeWeight", [&rt](api::Call& c) {
+        const ecs::Entity x = rt.selfEntity(c);
+        ecs::MeshRenderer* r = x.tryGet<ecs::MeshRenderer>();
+        const std::string name = blendShapeKey(rt, x, c.arg(0));
+        if (r == nullptr || name.empty()) return api::Value(false);
+        const float weight = static_cast<float>(c.number(1, 0.0));
+        if (!std::isfinite(weight)) return api::Value(false);
+        for (ecs::MeshRenderer::BlendShapeWeight& w : r->blend_shapes) {
+            if (w.name == name) {
+                w.weight = weight;
+                return api::Value(true);
+            }
+        }
+        r->blend_shapes.push_back(ecs::MeshRenderer::BlendShapeWeight{name, weight, -1});
+        return api::Value(true);
+    }, {"\"Blink\", 1.0", "Peso de una forma de mezcla (nombre o indice; 0..1, puede pasar de 1) en su MeshRenderer. "
+                          "Una animacion que la mueva manda sobre el",
+        "bool"});
+    api.method("Entity", "getBlendShapeWeight", [&rt](api::Call& c) {
+        const ecs::Entity x = rt.selfEntity(c);
+        const ecs::MeshRenderer* r = x.tryGet<ecs::MeshRenderer>();
+        const std::string name = blendShapeKey(rt, x, c.arg(0));
+        if (r == nullptr || name.empty()) return api::Value(0.0);
+        for (const ecs::MeshRenderer::BlendShapeWeight& w : r->blend_shapes) {
+            if (w.name == name) return api::Value(static_cast<double>(w.weight));
+        }
+        const asset::ModelData* data = skeletonOf(rt, x, nullptr);
+        const std::int32_t index = data != nullptr ? asset::findBlendShape(*data, name) : -1;
+        return api::Value(index >= 0 ? static_cast<double>(data->blend_shapes[static_cast<std::size_t>(index)].default_weight)
+                                     : 0.0);
+    }, {"\"Blink\"", "Peso de una forma de mezcla (nombre o indice): el puesto en su MeshRenderer o el de por defecto "
+                     "del modelo",
+        "numero"});
+    api.method("Entity", "blendShapeCount", [&rt](api::Call& c) {
+        const ecs::Entity x = rt.selfEntity(c);
+        const asset::ModelData* data = x.has<ecs::MeshRenderer>() ? skeletonOf(rt, x, nullptr) : nullptr;
+        return api::Value(static_cast<double>(data != nullptr ? data->blend_shapes.size() : 0));
+    }, {"", "Cuantas formas de mezcla tiene su modelo", "numero"});
+    api.method("Entity", "blendShapeName", [&rt](api::Call& c) {
+        const ecs::Entity x = rt.selfEntity(c);
+        const std::string name = x.has<ecs::MeshRenderer>() ? blendShapeKey(rt, x, api::Value(c.number(0, -1.0))) : "";
+        return name.empty() ? api::Value{} : api::Value(name);
+    }, {"0", "Nombre de la forma de mezcla de ese indice", "texto o nil"});
 }
 
 void registerIK(Runtime& rt) {
@@ -477,6 +540,7 @@ void registerCharacter(Runtime& rt) {
 
 void registerRigApi(Runtime& rt) {
     registerBones(rt);
+    registerBlendShapes(rt);
     registerIK(rt);
     registerRagdoll(rt);
     registerNavigation(rt);

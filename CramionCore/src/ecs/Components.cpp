@@ -81,6 +81,16 @@ void MeshRenderer::reflect(PropertyVisitor& v) {
         listField(v, {"materials", "Materiales"}, materials, [](assets::AssetRef& ref, PropertyVisitor& item) {
             item.asset({"material", "Material"}, ref, assets::AssetType::Material);
         });
+        // Pesos de las formas de mezcla (el Inspector tambien los dibuja aparte,
+        // con los nombres del modelo). Vacia no se escribe: las escenas de
+        // antes y las que no los usan quedan igual.
+        if (!blend_shapes.empty() || !v.writer()) {
+            listField(v, {"blend_shapes", "Formas de mezcla"}, blend_shapes,
+                      [](BlendShapeWeight& item, PropertyVisitor& iv) {
+                          iv.field({"name", "Forma"}, item.name);
+                          iv.field({"weight", "Peso"}, item.weight, FloatRange{0.0f, 1.0f, 0.01f, "%.2f"});
+                      });
+        }
     }
 }
 

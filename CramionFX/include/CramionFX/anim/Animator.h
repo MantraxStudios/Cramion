@@ -28,6 +28,11 @@ struct LocalPose {
     std::vector<core::Vec3> translation;
     std::vector<core::Quat> rotation;
     std::vector<core::Vec3> scale;
+    // Pesos de las formas de mezcla (ModelData::blend_shapes) y si alguna
+    // muestra los anima (1) o son los de por defecto (0). Vacios en los
+    // modelos sin formas (no cuestan nada).
+    std::vector<float> shapes;
+    std::vector<std::uint8_t> shape_animated;
 
     std::size_t size() const { return translation.size(); }
     void resize(std::size_t n) {
@@ -161,8 +166,23 @@ public:
     // Una matriz por hueso de asset::ModelData::bones, en espacio del modelo.
     const std::vector<core::Mat4>& boneMatrices() const { return bone_matrices_; }
     // Solo las matrices de los huesos de otro animador del mismo modelo (lo que
-    // lee el render): sin copiar los clips, la pose local y la global.
-    void copyBonesFrom(const Animator& other) { bone_matrices_ = other.bone_matrices_; }
+    // lee el render): sin copiar los clips, la pose local y la global. Tambien
+    // los pesos de las formas (vacios si el modelo no tiene).
+    void copyBonesFrom(const Animator& other) {
+        bone_matrices_ = other.bone_matrices_;
+        shape_weights_ = other.shape_weights_;
+        shape_animated_ = other.shape_animated_;
+    }
+
+    // --- Formas de mezcla (morph targets) ---
+    // Peso de cada forma del modelo tras la ultima evaluacion: el de las
+    // pistas (AnimationClip::blend_tracks) de los clips que suenan, mezclado
+    // como la pose (fundidos, Blend Trees, capas override y aditivas), o el de
+    // por defecto (BlendShape::default_weight) si ninguno la anima.
+    // blendShapeAnimated()[i] = 1 si alguna muestra la anima (entonces manda
+    // sobre el peso del script, como en Unity). Vacios sin formas.
+    const std::vector<float>& blendShapeWeights() const { return shape_weights_; }
+    const std::vector<std::uint8_t>& blendShapeAnimated() const { return shape_animated_; }
 
     // Pose de cada nodo (espacio del padre y del modelo) tras evaluate(): la
     // cinematica inversa la retoca y luego rehace las matrices con
@@ -221,6 +241,13 @@ private:
     RootMotion activeRootMotion(float total) const;
     // Para evaluateLayered (se reutilizan).
     LocalPose layer_base_, layer_pose_, layer_ref_;
+    // Formas: pesos y si estan animados (ver blendShapeWeights).
+    std::vector<float> shape_weights_;
+    std::vector<std::uint8_t> shape_animated_;
+    // Los pesos de las formas mezclando blend_active_ (con su total).
+    void blendShapes(float total, std::vector<float>& weights, std::vector<std::uint8_t>& animated) const;
+    // Los de por defecto (nada animado).
+    void restShapes(std::vector<float>& weights, std::vector<std::uint8_t>& animated) const;
 
     std::vector<core::Mat4> local_;
     std::vector<core::Mat4> global_;

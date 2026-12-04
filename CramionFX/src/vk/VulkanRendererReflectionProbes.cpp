@@ -189,6 +189,7 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
                 ensureBoneCapacity(current_frame_, bone_staging_.size());
                 bone_buffers_[current_frame_].write(bone_staging_.data(), sizeof(core::Mat4) * bone_staging_.size());
                 writeLightmapRecords(scene, current_frame_);
+                writeMorphFrame(current_frame_);
             }
         }
         updateUniforms(scene, camera, current_frame_);

@@ -725,7 +725,10 @@ void EditorApp::drawInspectorContents() {
             if (type.name == "RectTransform") drawRectTransformInspector(entity);
             if (type.name == "AudioSource") drawAudioInspector(entity);
             if (type.name == "VideoPlayer") drawVideoInspector(entity);  // EditorVideo.cpp
-            if (type.name == "MeshRenderer") drawMeshMaterials(entity);
+            if (type.name == "MeshRenderer") {
+                drawMeshMaterials(entity);
+                drawBlendShapeWeights(entity);  // formas de mezcla del modelo
+            }
             if (type.name == "XrController") drawXrControllerInspector(entity);
             if (type.name == "Skeleton" || type.name == "BoneSocket" || type.name == "InverseKinematics" ||
                 type.name == "Ragdoll" || type.name == "PhysBones") {

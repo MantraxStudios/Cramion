@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <mutex>
 #include <cctype>
 #include <chrono>
@@ -34,6 +35,7 @@ namespace {
 // Cargador de FBX y formas de mezcla (CVars de CramionCore).
 std::atomic<FbxLoader> g_fbx_loader{FbxLoader::Assimp};
 std::atomic<bool> g_import_blend_shapes{true};
+std::atomic<bool> g_import_blend_shape_meshes{false};
 
 bool isFbx(const std::filesystem::path& path) {
     std::string extension = path.extension().string();
@@ -1340,6 +1342,13 @@ ModelData importWithAssimp(const std::filesystem::path& path, bool force_static,
             skinned = node != nullptr && subtreeHasMeshes(node);
         }
     }
+    // Mallas con formas de mezcla sin esqueleto (asset.import.BlendShapeMeshes):
+    // pieza animada (sin hornear) para que conserven sus formas y pistas.
+    if (!force_static && importBlendShapes() && importBlendShapeMeshes()) {
+        for (unsigned int m = 0; m < scene->mNumMeshes && !skinned; ++m) {
+            skinned = scene->mMeshes[m]->mNumAnimMeshes > 0;
+        }
+    }
     if (!skinned) {
         scene = importer.ApplyPostProcessing(aiProcess_PreTransformVertices);
         timer.lap("horneado de nodos");
@@ -1620,6 +1629,9 @@ void scaleModel(ModelData& model, float scale) {
     for (SkinnedVertex& v : model.vertices) v.position = v.position * scale;
     for (BlendShape& shape : model.blend_shapes) {
         for (Vec3& delta : shape.position_deltas) delta = delta * scale;
+        for (BlendShapeInBetween& in_between : shape.in_betweens) {
+            for (Vec3& delta : in_between.position_deltas) delta = delta * scale;
+        }
     }
     for (Node& n : model.nodes) scaleTranslation(n.local);
     for (Bone& b : model.bones) scaleTranslation(b.offset);
@@ -1699,23 +1711,175 @@ FbxLoader fbxLoader() { return g_fbx_loader.load(); }
 void setImportBlendShapes(bool enabled) { g_import_blend_shapes.store(enabled); }
 bool importBlendShapes() { return g_import_blend_shapes.load(); }
 
+void setImportBlendShapeMeshes(bool enabled) { g_import_blend_shape_meshes.store(enabled); }
+bool importBlendShapeMeshes() { return g_import_blend_shape_meshes.load(); }
+
+namespace {
+// Los destinos de una forma, en el orden de blendShapeTargetWeights: el suyo
+// (peso 1) y sus intermedias.
+template <typename Fn>
+void forEachTarget(const BlendShape& shape, Fn&& fn) {
+    fn(shape.vertices, shape.position_deltas, shape.normal_deltas);
+    for (const BlendShapeInBetween& in_between : shape.in_betweens) {
+        fn(in_between.vertices, in_between.position_deltas, in_between.normal_deltas);
+    }
+}
+}  // namespace
+
+std::uint32_t blendShapeTargetCount(const ModelData& model) {
+    std::size_t count = 0;
+    for (const BlendShape& shape : model.blend_shapes) count += 1 + shape.in_betweens.size();
+    return static_cast<std::uint32_t>(count);
+}
+
+bool blendShapeTargetWeights(const ModelData& model, const float* weights, std::size_t count,
+                             std::vector<float>& targets) {
+    targets.assign(blendShapeTargetCount(model), 0.0f);
+    bool any = false;
+    std::size_t t = 0;
+    for (std::size_t s = 0; s < model.blend_shapes.size(); ++s) {
+        const BlendShape& shape = model.blend_shapes[s];
+        const float w = s < count && weights != nullptr && std::isfinite(weights[s]) ? weights[s] : 0.0f;
+        const std::size_t first = t;
+        t += 1 + shape.in_betweens.size();
+        if (w == 0.0f) continue;
+        any = true;
+        if (shape.in_betweens.empty()) {
+            targets[first] = w;
+            continue;
+        }
+        // Destinos ordenados por peso de canal: base (0), intermedias, la forma
+        // (1). Entre dos consecutivos, lineal; fuera de [0, 1], el tramo del
+        // extremo (como el FBX SDK y Unity).
+        struct Stop {
+            float at;
+            std::int64_t target;  // -1 = la base
+        };
+        std::vector<Stop> stops;
+        stops.reserve(shape.in_betweens.size() + 2);
+        stops.push_back({0.0f, -1});
+        for (std::size_t k = 0; k < shape.in_betweens.size(); ++k) {
+            stops.push_back({shape.in_betweens[k].weight, static_cast<std::int64_t>(first + 1 + k)});
+        }
+        stops.push_back({1.0f, static_cast<std::int64_t>(first)});
+        std::stable_sort(stops.begin(), stops.end(), [](const Stop& a, const Stop& b) { return a.at < b.at; });
+        std::size_t seg = 0;
+        while (seg + 2 < stops.size() && w > stops[seg + 1].at) ++seg;
+        const Stop& a = stops[seg];
+        const Stop& b = stops[seg + 1];
+        const float span = b.at - a.at;
+        const float f = span > 1e-6f ? (w - a.at) / span : 1.0f;
+        if (a.target >= 0) targets[static_cast<std::size_t>(a.target)] += 1.0f - f;
+        if (b.target >= 0) targets[static_cast<std::size_t>(b.target)] += f;
+    }
+    return any;
+}
+
+PackedBlendShapes packBlendShapes(const ModelData& model) {
+    PackedBlendShapes packed;
+    packed.targets = blendShapeTargetCount(model);
+    const std::size_t vertex_count = model.vertices.size();
+    if (model.blend_shapes.empty() || vertex_count == 0) return packed;
+    // Cuantas entradas tiene cada vertice y luego, por orden, cada una.
+    std::vector<std::uint32_t> counts(vertex_count, 0);
+    for (const BlendShape& shape : model.blend_shapes) {
+        forEachTarget(shape, [&](const std::vector<std::uint32_t>& vertices, const std::vector<Vec3>& deltas,
+                                 const std::vector<Vec3>&) {
+            for (std::size_t i = 0; i < vertices.size() && i < deltas.size(); ++i) {
+                if (vertices[i] < vertex_count) ++counts[vertices[i]];
+            }
+        });
+    }
+    packed.offsets.assign(vertex_count + 1, 0);
+    for (std::size_t v = 0; v < vertex_count; ++v) packed.offsets[v + 1] = packed.offsets[v] + counts[v];
+    const std::uint32_t total = packed.offsets[vertex_count];
+    if (total == 0) {
+        packed.offsets.clear();
+        return packed;
+    }
+    packed.entries.assign(static_cast<std::size_t>(total) * 8, 0.0f);
+    std::vector<std::uint32_t> cursor(packed.offsets.begin(), packed.offsets.end() - 1);
+    std::uint32_t target = 0;
+    for (const BlendShape& shape : model.blend_shapes) {
+        forEachTarget(shape, [&](const std::vector<std::uint32_t>& vertices, const std::vector<Vec3>& deltas,
+                                 const std::vector<Vec3>& normals) {
+            const bool has_normals = normals.size() == vertices.size();
+            for (std::size_t i = 0; i < vertices.size() && i < deltas.size(); ++i) {
+                const std::uint32_t v = vertices[i];
+                if (v >= vertex_count) continue;
+                float* e = packed.entries.data() + static_cast<std::size_t>(cursor[v]++) * 8;
+                e[0] = deltas[i].x;
+                e[1] = deltas[i].y;
+                e[2] = deltas[i].z;
+                e[3] = std::bit_cast<float>(target);
+                if (has_normals) {
+                    e[4] = normals[i].x;
+                    e[5] = normals[i].y;
+                    e[6] = normals[i].z;
+                    e[7] = 1.0f;  // esta entrada mueve la normal (se renormaliza)
+                }
+            }
+            ++target;
+        });
+    }
+    return packed;
+}
+
+void applyPackedBlendShapes(const ModelData& model, const PackedBlendShapes& packed, const float* target_weights,
+                            SkinnedVertex* out) {
+    const std::size_t vertex_count = model.vertices.size();
+    const bool any = !packed.empty() && packed.offsets.size() == vertex_count + 1;
+    for (std::size_t v = 0; v < vertex_count; ++v) {
+        SkinnedVertex vertex = model.vertices[v];
+        if (any && packed.offsets[v] != packed.offsets[v + 1]) {
+            // La misma cuenta que morph.comp (en el mismo orden).
+            Vec3 position = vertex.position;
+            Vec3 normal = vertex.normal;
+            bool normal_moved = false;
+            for (std::uint32_t k = packed.offsets[v]; k < packed.offsets[v + 1]; ++k) {
+                const float* e = packed.entries.data() + static_cast<std::size_t>(k) * 8;
+                const std::uint32_t t = std::bit_cast<std::uint32_t>(e[3]);
+                const float w = t < packed.targets ? target_weights[t] : 0.0f;
+                if (w == 0.0f) continue;
+                position = position + Vec3{e[0], e[1], e[2]} * w;
+                if (e[7] != 0.0f) {
+                    normal = normal + Vec3{e[4], e[5], e[6]} * w;
+                    normal_moved = true;
+                }
+            }
+            vertex.position = position;
+            if (normal_moved) {
+                const float length = core::length(normal);
+                if (length > 1e-12f) vertex.normal = normal * (1.0f / length);
+            }
+        }
+        out[v] = vertex;
+    }
+}
+
 std::vector<SkinnedVertex> applyBlendShapes(const ModelData& model, const std::vector<float>& weights) {
     std::vector<SkinnedVertex> vertices = model.vertices.get();
     std::vector<bool> touched(vertices.size(), false);
-    for (std::size_t s = 0; s < model.blend_shapes.size() && s < weights.size(); ++s) {
-        const float weight = weights[s];
-        if (weight == 0.0f) continue;
-        const BlendShape& shape = model.blend_shapes[s];
-        const bool normals = shape.normal_deltas.size() == shape.vertices.size();
-        for (std::size_t i = 0; i < shape.vertices.size() && i < shape.position_deltas.size(); ++i) {
-            const std::uint32_t v = shape.vertices[i];
-            if (v >= vertices.size()) continue;
-            vertices[v].position = vertices[v].position + shape.position_deltas[i] * weight;
-            if (normals) {
-                vertices[v].normal = vertices[v].normal + shape.normal_deltas[i] * weight;
-                touched[v] = true;
+    // Pesos por destino (con las intermedias): cada destino, su lista.
+    std::vector<float> target_weights;
+    blendShapeTargetWeights(model, weights.data(), weights.size(), target_weights);
+    std::size_t t = 0;
+    for (const BlendShape& shape : model.blend_shapes) {
+        forEachTarget(shape, [&](const std::vector<std::uint32_t>& list, const std::vector<Vec3>& deltas,
+                                 const std::vector<Vec3>& normal_deltas) {
+            const float weight = target_weights[t++];
+            if (weight == 0.0f) return;
+            const bool normals = normal_deltas.size() == list.size();
+            for (std::size_t i = 0; i < list.size() && i < deltas.size(); ++i) {
+                const std::uint32_t v = list[i];
+                if (v >= vertices.size()) continue;
+                vertices[v].position = vertices[v].position + deltas[i] * weight;
+                if (normals) {
+                    vertices[v].normal = vertices[v].normal + normal_deltas[i] * weight;
+                    touched[v] = true;
+                }
             }
-        }
+        });
     }
     for (std::size_t v = 0; v < vertices.size(); ++v) {
         if (!touched[v]) continue;

@@ -212,6 +212,11 @@ struct GpuSkinnedPush {
     // Bits 8-15: teselacion maxima del material (1..64).
     static constexpr std::uint32_t kTessFactorShift = 8;
     static constexpr std::uint32_t kTessFactorMask = 0xFFu << kTessFactorShift;
+    // Formas de mezcla: los vertices vienen deformados (morph.comp) y la
+    // posicion del frame anterior esta en el buffer de huesos, un vec4 por
+    // vertice desde gl_InstanceIndex (firstInstance del dibujo). Solo en los
+    // dibujos sin instanciar (bit 0 apagado) del G-buffer.
+    static constexpr std::uint32_t kFlagMorphMotion = 1u << 16;
 };
 
 // Escalado temporal / TAA (taa.frag).

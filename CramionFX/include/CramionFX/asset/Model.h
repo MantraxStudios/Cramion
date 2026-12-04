@@ -311,12 +311,26 @@ struct AnimationClip {
 // de los vertices del modelo con peso 1. La posicion final es
 // base + sum(peso * delta). Las de varias mallas con el mismo nombre (la
 // cara y las pestanas con "Blink") son una sola forma.
+// Forma intermedia (in-between de FBX): otro destino del mismo canal con su
+// peso de canal (0 < weight < 1). Entre dos destinos consecutivos (la base
+// en 0, las intermedias y la forma en 1) el canal interpola lineal; las
+// deltas son absolutas respecto a la base, como las de la forma.
+struct BlendShapeInBetween {
+    float weight = 0.5f;
+    std::vector<std::uint32_t> vertices;
+    std::vector<core::Vec3> position_deltas;
+    std::vector<core::Vec3> normal_deltas;
+};
+
 struct BlendShape {
     std::string name;
     float default_weight = 0.0f;              // el del archivo (0..1)
     std::vector<std::uint32_t> vertices;      // indices en ModelData::vertices, crecientes
     std::vector<core::Vec3> position_deltas;  // uno por vertice de la lista
     std::vector<core::Vec3> normal_deltas;    // vacio, o uno por vertice de la lista
+    // Intermedias, ordenadas por peso (vacio casi siempre). Van en el .crdata
+    // como extension al final del bloque BSHP: los lectores de antes la saltan.
+    std::vector<BlendShapeInBetween> in_betweens;
 };
 
 // Nivel de detalle simplificado (LOD1, LOD2...) de un modelo estatico. Usa los
@@ -387,6 +401,32 @@ float sampleBlendShapeTrack(const BlendShapeTrack& track, float time);
 // Indice de la forma `name` en el modelo, o -1.
 std::int32_t findBlendShape(const ModelData& model, const std::string& name);
 
+// --- Formas en la GPU (morph.comp) ---
+// Cada forma es uno o varios "destinos": el suyo (peso 1) y sus intermedias,
+// en ese orden. blendShapeTargetCount = destinos del modelo.
+std::uint32_t blendShapeTargetCount(const ModelData& model);
+// Peso de cada destino a partir de los pesos de las formas (`count` de
+// `weights`; los que falten, 0). Sin intermedias, el mismo peso. Devuelve si
+// alguno es distinto de 0.
+bool blendShapeTargetWeights(const ModelData& model, const float* weights, std::size_t count,
+                             std::vector<float>& targets);
+// Las formas por vertice (lo que lee morph.comp): `offsets` (vertices + 1)
+// da el tramo de cada vertice en `entries`, 8 floats por entrada: delta de la
+// posicion y el destino (bits de un uint en el 4.o), delta de la normal y 0.
+// `touches_normals`: por vertice, 1 si alguna entrada mueve la normal.
+struct PackedBlendShapes {
+    std::vector<std::uint32_t> offsets;
+    std::vector<float> entries;
+    std::uint32_t targets = 0;
+    bool empty() const { return entries.empty(); }
+};
+PackedBlendShapes packBlendShapes(const ModelData& model);
+// Referencia en la CPU de morph.comp (pruebas y el modo compatible): los
+// vertices con los pesos de destino aplicados (normales renormalizadas donde
+// alguna delta las mueve). `out` debe tener el tamano del modelo.
+void applyPackedBlendShapes(const ModelData& model, const PackedBlendShapes& packed, const float* target_weights,
+                            SkinnedVertex* out);
+
 // --- Cargador de FBX (CVar asset.fbx.Loader en CramionCore) ---
 // Assimp es el de siempre; Ufbx el nuevo (ufbx 0.23.1). Solo cambia como se
 // leen los .fbx: glTF y DAE siguen con assimp y OBJ con el lector propio.
@@ -397,6 +437,12 @@ FbxLoader fbxLoader();
 // asset.import.BlendShapes). Con false, como antes.
 void setImportBlendShapes(bool enabled);
 bool importBlendShapes();
+// Mallas con formas sin esqueleto ni nodos animados (una cara suelta, un
+// objeto con morphs): con true se importan como pieza animada para conservar
+// sus formas y sus pistas de peso (CVar asset.import.BlendShapeMeshes; por
+// defecto false: como antes, horneadas o partidas en piezas y sin formas).
+void setImportBlendShapeMeshes(bool enabled);
+bool importBlendShapeMeshes();
 
 // Lo que hace sourceIsAnimated en el importador de CramionCore (tomas, o
 // piel con 2 huesos distintos) leido con ufbx: -1 si no aplica (no es FBX o

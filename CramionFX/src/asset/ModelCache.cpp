@@ -1,5 +1,6 @@
 #include "CramionFX/asset/ModelCache.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -26,6 +27,10 @@ constexpr std::uint32_t kVertexColorTag = 0x4C4F4356u;  // "VCOL"
 // que no conoce y asi no pierde el color de vertice.
 constexpr std::uint32_t kBlendShapeTag = 0x50485342u;  // "BSHP"
 constexpr std::uint32_t kBlendShapeBlockVersion = 1;
+// Extension del bloque BSHP v1 (detras de las pistas, dentro de su tamano: los
+// lectores de antes saltan al final del bloque y no la ven): las formas
+// intermedias (in-betweens). Solo se escribe si alguna forma las tiene.
+constexpr std::uint32_t kInBetweenTag = 0x57544249u;  // "IBTW"
 
 // Identidad del archivo original: si cambia, la cache no vale.
 struct SourceStamp {
@@ -236,6 +241,20 @@ void writeBlendShapes(Writer& out, const ModelData& model) {
             out.podVector(track.keys);
         }
     }
+    const bool in_betweens = std::any_of(model.blend_shapes.begin(), model.blend_shapes.end(),
+                                         [](const BlendShape& shape) { return !shape.in_betweens.empty(); });
+    if (in_betweens) {
+        out.pod(kInBetweenTag);
+        for (const BlendShape& shape : model.blend_shapes) {
+            out.pod(static_cast<std::uint64_t>(shape.in_betweens.size()));
+            for (const BlendShapeInBetween& in_between : shape.in_betweens) {
+                out.pod(in_between.weight);
+                out.podVector(in_between.vertices);
+                out.podVector(in_between.position_deltas);
+                out.podVector(in_between.normal_deltas);
+            }
+        }
+    }
 }
 
 void readBlendShapes(Reader& in, ModelData& model, std::streampos end) {
@@ -272,6 +291,35 @@ void readBlendShapes(Reader& in, ModelData& model, std::streampos end) {
             std::erase_if(list, [&](const BlendShapeTrack& t) { return t.shape >= model.blend_shapes.size(); });
             model.animations[static_cast<std::size_t>(c)].blend_tracks = std::move(list);
         }
+    }
+    // Extensiones (dentro del bloque): las intermedias.
+    if (in.remaining(end) >= static_cast<std::int64_t>(sizeof(std::uint32_t))) {
+        std::uint32_t tag = 0;
+        in.pod(tag);
+        if (tag == kInBetweenTag) {
+            for (BlendShape& shape : model.blend_shapes) {
+                std::uint64_t n = 0;
+                in.pod(n);
+                if (n > 64) throw std::runtime_error("formas intermedias corruptas");
+                shape.in_betweens.resize(static_cast<std::size_t>(n));
+                for (BlendShapeInBetween& in_between : shape.in_betweens) {
+                    in.pod(in_between.weight);
+                    in.podVectorWithin(in_between.vertices, end);
+                    in.podVectorWithin(in_between.position_deltas, end);
+                    in.podVectorWithin(in_between.normal_deltas, end);
+                    if (in_between.position_deltas.size() != in_between.vertices.size()) {
+                        in_between.position_deltas.resize(in_between.vertices.size());
+                    }
+                    if (!in_between.normal_deltas.empty() && in_between.normal_deltas.size() != in_between.vertices.size()) {
+                        in_between.normal_deltas.clear();
+                    }
+                    for (const std::uint32_t v : in_between.vertices) {
+                        if (v >= model.vertices.size()) throw std::runtime_error("forma intermedia fuera del modelo");
+                    }
+                }
+            }
+        }
+        // (Otra etiqueta: de una version futura; el lector salta al final del bloque.)
     }
 }
 

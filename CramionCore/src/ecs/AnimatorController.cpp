@@ -439,6 +439,19 @@ bool saveAnimationClip(const asset::ModelData& model, const asset::AnimationClip
     }
     json body;
     body["channels"] = std::move(channels);
+    // Pesos de las formas de mezcla (por nombre de forma: valen en otro modelo
+    // con las mismas formas). Solo si el clip los tiene: los .cranim de
+    // siempre quedan igual y los motores de antes ignoran la clave.
+    if (!clip.blend_tracks.empty()) {
+        json blend = json::array();
+        for (const asset::BlendShapeTrack& track : clip.blend_tracks) {
+            if (track.shape >= model.blend_shapes.size() || track.keys.empty()) continue;
+            json keys = json::array();
+            for (const asset::BlendShapeKey& k : track.keys) keys.push_back({k.time, k.weight});
+            blend.push_back({{"shape", model.blend_shapes[track.shape].name}, {"k", std::move(keys)}});
+        }
+        if (!blend.empty()) body["blend"] = std::move(blend);
+    }
     // El esqueleto de origen (nombres, jerarquia y reposo): hace falta para
     // pasar el clip a otro esqueleto humanoide con otros nombres.
     json skeleton = json::array();
@@ -455,6 +468,27 @@ bool saveAnimationClip(const asset::ModelData& model, const asset::AnimationClip
 }
 
 namespace {
+// Las pistas de peso de las formas de mezcla de un .cranim ("blend"), con las
+// formas de `model` por nombre (las que no tiene se descartan).
+void readBlendTracks(const json& body, const asset::ModelData& model, asset::AnimationClip& clip) {
+    clip.blend_tracks.clear();
+    const auto blend = body.find("blend");
+    if (blend == body.end() || !blend->is_array() || model.blend_shapes.empty()) return;
+    for (const json& j : *blend) {
+        if (!j.is_object()) continue;
+        const std::int32_t shape = asset::findBlendShape(model, j.value("shape", std::string{}));
+        const auto keys = j.find("k");
+        if (shape < 0 || keys == j.end() || !keys->is_array()) continue;
+        asset::BlendShapeTrack track;
+        track.shape = static_cast<std::uint32_t>(shape);
+        for (const json& k : *keys) {
+            if (!k.is_array() || k.size() != 2 || !k[0].is_number() || !k[1].is_number()) continue;
+            track.keys.push_back({k[0].get<float>(), k[1].get<float>()});
+        }
+        if (!track.keys.empty()) clip.blend_tracks.push_back(std::move(track));
+    }
+}
+
 // Las claves de un canal (p, r, s) sin copiar sus arrays (json::value los copiaba enteros).
 void readChannelKeys(const json& j, asset::AnimationChannel& channel) {
     if (const auto p = j.find("p"); p != j.end() && p->is_array()) {
@@ -535,6 +569,7 @@ bool loadAnimationClip(const std::filesystem::path& path, const asset::ModelData
         std::string why;
         if (humanoid::retargetClip(source, source_clip, model.nodes, out, &why)) {
             if (const auto m = header.find("meta"); m != header.end()) applyClipMeta(out, clipMetaFromJsonPublic(*m));
+            readBlendTracks(body, model, out);
             std::cout << "[Animacion] " << source_clip.name << ": convertido de otro humanoide ("
                       << out.channels.size() << " huesos)\n";
             return true;
@@ -555,6 +590,7 @@ bool loadAnimationClip(const std::filesystem::path& path, const asset::ModelData
         clip.channels.push_back(std::move(channel));
     }
     if (const auto m = header.find("meta"); m != header.end()) applyClipMeta(clip, clipMetaFromJsonPublic(*m));
+    readBlendTracks(body, model, clip);
     out = std::move(clip);
     return true;
 }

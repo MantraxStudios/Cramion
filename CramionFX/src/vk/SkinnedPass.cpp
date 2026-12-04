@@ -234,6 +234,7 @@ void SkinnedPass::create(const VulkanDevice& device, const GBuffer& gbuffer,
 
     hdr_format_ = hdr_format;
     createGeometryPipeline(device, gbuffer);
+    createMorphPipeline(device);
 
     // --- Sombras: set 0 (los huesos) y set 1 (el material, para el alfa) ---
     vk::PushConstantRange shadow_push{};
@@ -977,6 +978,10 @@ void SkinnedPass::destroy() {
     shadow_opaque_pipeline_ = nullptr;
     local_shadow_pipeline_ = nullptr;
     shadow_pipeline_ = nullptr;
+    morph_pipeline_ = nullptr;
+    morph_layout_ = nullptr;
+    morph_frame_set_layout_ = nullptr;
+    morph_model_set_layout_ = nullptr;
     shadow_layout_ = nullptr;
     geometry_pipeline_ = nullptr;
     // La de los opacos sin discard (early-Z) tambien: si queda viva, su
@@ -992,6 +997,44 @@ void SkinnedPass::destroy() {
     frame_set_layout_ = nullptr;
     dummy_lightmap_uvs_.destroy();
     sampler_ = nullptr;
+}
+
+void SkinnedPass::createMorphPipeline(const VulkanDevice& device) {
+    // Modo compatible: en la CPU (VulkanRendererMorph.cpp), sin compute.
+    if (compat::lite()) return;
+    const auto storageLayout = [&](std::uint32_t count) {
+        std::vector<vk::DescriptorSetLayoutBinding> bindings(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            bindings[i].binding = i;
+            bindings[i].descriptorType = vk::DescriptorType::eStorageBuffer;
+            bindings[i].descriptorCount = 1;
+            bindings[i].stageFlags = vk::ShaderStageFlagBits::eCompute;
+        }
+        vk::DescriptorSetLayoutCreateInfo info{};
+        info.setBindings(bindings);
+        return vk::raii::DescriptorSetLayout(device.handle(), info);
+    };
+    try {
+        morph_model_set_layout_ = storageLayout(3);
+        morph_frame_set_layout_ = storageLayout(3);
+        const std::array<vk::DescriptorSetLayout, 2> sets = {*morph_model_set_layout_, *morph_frame_set_layout_};
+        const vk::PushConstantRange push{vk::ShaderStageFlagBits::eCompute, 0, kMorphPushSize};
+        vk::PipelineLayoutCreateInfo layout_info{};
+        layout_info.setSetLayouts(sets);
+        layout_info.setPushConstantRanges(push);
+        morph_layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
+        const vk::raii::ShaderModule module = shaders::loadModule(device, "morph.comp.spv");
+        vk::ComputePipelineCreateInfo pipeline_info{};
+        pipeline_info.stage.stage = vk::ShaderStageFlagBits::eCompute;
+        pipeline_info.stage.module = *module;
+        pipeline_info.stage.pName = "main";
+        pipeline_info.layout = *morph_layout_;
+        morph_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline_info);
+    } catch (const std::exception& e) {
+        // Sin el compute las formas van por la CPU (como en el modo compatible).
+        std::cerr << "[Vulkan] Formas de mezcla: sin morph.comp (" << e.what() << "); se aplican en la CPU\n";
+        morph_pipeline_ = nullptr;
+    }
 }
 
 std::uint32_t SkinnedPass::materialBindingCount() {

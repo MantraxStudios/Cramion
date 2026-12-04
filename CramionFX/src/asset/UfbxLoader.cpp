@@ -730,23 +730,50 @@ private:
                 if (shape == nullptr || shape->num_offsets == 0) continue;
                 const std::uint32_t index = shapeFor(channel);
                 BlendShape& out = out_.blend_shapes[index];
-                const bool normals = shape->normal_offsets.count == shape->num_offsets;
-                for (std::size_t v = 0; v < corners.size(); ++v) {
-                    const std::uint32_t offset = ufbx_get_blend_shape_offset_index(shape, corners[v].logical);
-                    if (offset == UFBX_NO_INDEX || offset >= shape->position_offsets.count) continue;
-                    const Vec3 delta = toVec3(shape->position_offsets.data[offset]);
-                    const Vec3 normal = normals ? toVec3(shape->normal_offsets.data[offset]) : Vec3{0.0f, 0.0f, 0.0f};
-                    if (core::dot(delta, delta) == 0.0f && core::dot(normal, normal) == 0.0f) continue;
-                    // Las de otras mallas ya guardadas no tienen normales: se
-                    // rellenan con ceros para que vayan a la par.
-                    if (normals && out.normal_deltas.size() < out.position_deltas.size()) {
-                        out.normal_deltas.resize(out.position_deltas.size(), Vec3{0.0f, 0.0f, 0.0f});
+                appendShapeDeltas(*shape, corners, base_vertex, out.vertices, out.position_deltas, out.normal_deltas);
+                // Intermedias (in-betweens): los demas destinos del canal, con
+                // su peso de canal (FullWeights / 100) entre 0 y 1.
+                for (std::size_t k = 0; k < channel.keyframes.count; ++k) {
+                    const ufbx_blend_keyframe& key = channel.keyframes.data[k];
+                    const float at = static_cast<float>(key.target_weight);
+                    if (key.shape == nullptr || key.shape == shape || !(at > 1e-4f && at < 1.0f - 1e-4f)) continue;
+                    auto it = std::find_if(out.in_betweens.begin(), out.in_betweens.end(), [&](const BlendShapeInBetween& b) {
+                        return std::abs(b.weight - at) < 1e-4f;
+                    });
+                    if (it == out.in_betweens.end()) {
+                        BlendShapeInBetween created{};
+                        created.weight = at;
+                        it = out.in_betweens.insert(
+                            std::upper_bound(out.in_betweens.begin(), out.in_betweens.end(), at,
+                                             [](float w, const BlendShapeInBetween& b) { return w < b.weight; }),
+                            std::move(created));
                     }
-                    out.vertices.push_back(base_vertex + static_cast<std::uint32_t>(v));
-                    out.position_deltas.push_back(delta);
-                    if (normals || !out.normal_deltas.empty()) out.normal_deltas.push_back(normal);
+                    appendShapeDeltas(*key.shape, corners, base_vertex, it->vertices, it->position_deltas, it->normal_deltas);
                 }
             }
+        }
+    }
+
+    // Las deltas de un destino en los vertices de esta malla (dispersas: solo
+    // las que mueven algo).
+    static void appendShapeDeltas(const ufbx_blend_shape& shape, const std::vector<Corner>& corners,
+                                  std::uint32_t base_vertex, std::vector<std::uint32_t>& vertices,
+                                  std::vector<Vec3>& position_deltas, std::vector<Vec3>& normal_deltas) {
+        const bool normals = shape.normal_offsets.count == shape.num_offsets;
+        for (std::size_t v = 0; v < corners.size(); ++v) {
+            const std::uint32_t offset = ufbx_get_blend_shape_offset_index(&shape, corners[v].logical);
+            if (offset == UFBX_NO_INDEX || offset >= shape.position_offsets.count) continue;
+            const Vec3 delta = toVec3(shape.position_offsets.data[offset]);
+            const Vec3 normal = normals ? toVec3(shape.normal_offsets.data[offset]) : Vec3{0.0f, 0.0f, 0.0f};
+            if (core::dot(delta, delta) == 0.0f && core::dot(normal, normal) == 0.0f) continue;
+            // Las de otras mallas ya guardadas no tienen normales: se
+            // rellenan con ceros para que vayan a la par.
+            if (normals && normal_deltas.size() < position_deltas.size()) {
+                normal_deltas.resize(position_deltas.size(), Vec3{0.0f, 0.0f, 0.0f});
+            }
+            vertices.push_back(base_vertex + static_cast<std::uint32_t>(v));
+            position_deltas.push_back(delta);
+            if (normals || !normal_deltas.empty()) normal_deltas.push_back(normal);
         }
     }
 
@@ -1066,6 +1093,14 @@ bool isAnimatedScene(const ufbx_scene& scene) {
         meshes = true;
         if (mesh.skin_deformers.count > 0 && mesh.skin_deformers.data[0]->clusters.count > 0) return true;
     }
+    // Mallas con formas de mezcla sin esqueleto (asset.import.BlendShapeMeshes):
+    // pieza animada para conservarlas.
+    if (importBlendShapes() && importBlendShapeMeshes()) {
+        for (std::size_t m = 0; m < scene.meshes.count; ++m) {
+            const ufbx_mesh& mesh = *scene.meshes.data[m];
+            if (mesh.num_triangles > 0 && mesh.instances.count > 0 && mesh.blend_deformers.count > 0) return true;
+        }
+    }
     bool any_stack = false;
     for (std::size_t s = 0; s < scene.anim_stacks.count; ++s) {
         const ufbx_anim_stack& stack = *scene.anim_stacks.data[s];
@@ -1178,6 +1213,7 @@ int ufbxSourceIsAnimated(const std::filesystem::path& path) {
     for (std::size_t s = 0; s < scene->anim_stacks.count; ++s) {
         if (detail::stackHasCurves(*scene->anim_stacks.data[s])) return 1;
     }
+    if (importBlendShapes() && importBlendShapeMeshes() && scene->blend_deformers.count > 0) return 1;
     // Piel con al menos 2 huesos distintos que pesen.
     std::unordered_set<std::string> bones;
     for (std::size_t c = 0; c < scene->skin_clusters.count; ++c) {

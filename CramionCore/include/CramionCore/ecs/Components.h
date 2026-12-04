@@ -139,6 +139,17 @@ struct MeshRenderer {
     // una luz, su sombra si comparte alguna con su shadow_layers. Por defecto
     // la capa 0 ("Default"), que todas ven.
     std::uint32_t render_layers = 1u;
+    // Pesos de las formas de mezcla (morph targets) de su modelo, por nombre
+    // (como SetBlendShapeWeight de Unity; scripts: entity().setBlendShapeWeight).
+    // Las que no esten usan el peso por defecto del modelo; una pista de la
+    // animacion que mueva la forma manda sobre este peso. Vacio = ninguno (no
+    // se escribe en la escena).
+    struct BlendShapeWeight {
+        std::string name;
+        float weight = 0.0f;
+        int index_hint = -1;  // indice en el modelo la ultima vez (no se guarda)
+    };
+    std::vector<BlendShapeWeight> blend_shapes;
 
     void reflect(PropertyVisitor& v);
 };

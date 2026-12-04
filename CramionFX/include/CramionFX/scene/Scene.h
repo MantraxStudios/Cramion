@@ -66,6 +66,11 @@ struct Actor {
     // Datos propios de la instancia (MeshRenderer.instance_data): los lee el
     // .crshader con INSTANCE_DATA(0) e INSTANCE_DATA(1).
     core::Vec4 instance_data[2]{};
+    // Pesos finales de las formas de mezcla de su modelo (uno por
+    // ModelData::blend_shapes: animacion, script e Inspector ya juntos; ver
+    // RenderSync). Vacio o todos 0 = la malla base, sin coste: el
+    // renderizador solo deforma (morph.comp) las instancias con algun peso.
+    std::vector<float> blend_weights;
     bool hasInstanceData() const {
         for (const core::Vec4& d : instance_data) {
             if (d.x != 0.0f || d.y != 0.0f || d.z != 0.0f || d.w != 0.0f) return true;

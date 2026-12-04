@@ -77,6 +77,45 @@ cvar::CVar<float> g_voxel_tess_density("voxel.tess.Density", 16.0f,
 // UNLIT: modo de dibujo del juego para gama ultra baja (VulkanRenderer::setGameUnlit). Lo cambia
 // tambien Graphics.set("draw_mode", "unlit" | "lit") y se guarda en el Graphics.ini del jugador
 // (Graphics.save()); no en CVars.json: un Play del editor no debe dejar el juego exportado en Unlit.
+// Formas de mezcla (morph targets) al dibujar: pesos del Animator (pistas de
+// los clips), del script y del Inspector (MeshRenderer.blend_shapes). Sin
+// formas en el modelo no cuesta nada; con false, la malla base (como antes).
+cvar::CVar<bool> g_render_blend_shapes("render.BlendShapes", true,
+                                       "Aplicar las formas de mezcla (morph targets) de los modelos al dibujar "
+                                       "(animacion, scripts e Inspector; en la GPU con morph.comp)",
+                                       cvar::Saved);
+
+// Pesos finales de las formas de un actor (uno por forma del modelo): la
+// pista de la animacion si alguna la mueve; si no, el del MeshRenderer (por
+// nombre) o el de por defecto del modelo. Vacio si el modelo no tiene.
+void fillBlendWeights(scene::Actor& actor, const MeshRenderer& renderer, const asset::ModelData& data,
+                      const anim::Animator* animator) {
+    const std::size_t n = data.blend_shapes.size();
+    if (n == 0 || !g_render_blend_shapes.get()) {
+        actor.blend_weights.clear();
+        return;
+    }
+    actor.blend_weights.resize(n);
+    for (std::size_t s = 0; s < n; ++s) actor.blend_weights[s] = data.blend_shapes[s].default_weight;
+    for (const MeshRenderer::BlendShapeWeight& w : renderer.blend_shapes) {
+        int index = w.index_hint;
+        if (index < 0 || static_cast<std::size_t>(index) >= n || data.blend_shapes[static_cast<std::size_t>(index)].name != w.name) {
+            index = asset::findBlendShape(data, w.name);
+            // (Cache del indice: el componente es del juego, pero la pista no
+            // cambia lo que se guarda.)
+            const_cast<MeshRenderer::BlendShapeWeight&>(w).index_hint = index;
+        }
+        if (index >= 0 && std::isfinite(w.weight)) actor.blend_weights[static_cast<std::size_t>(index)] = w.weight;
+    }
+    if (animator != nullptr && animator->blendShapeWeights().size() == n && animator->blendShapeAnimated().size() == n) {
+        const std::vector<float>& animated = animator->blendShapeWeights();
+        const std::vector<std::uint8_t>& on = animator->blendShapeAnimated();
+        for (std::size_t s = 0; s < n; ++s) {
+            if (on[s] != 0) actor.blend_weights[s] = animated[s];
+        }
+    }
+}
+
 cvar::CVar<bool> g_game_unlit("render.Unlit", false,
                               "Modo Unlit del juego (equipos de gama ultra baja): color de los materiales con una "
                               "luz minima, sin sombras, SSAO, GI, reflejos, nubes volumetricas, bloom ni TAA");
@@ -4709,6 +4748,8 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         for (int k = 0; k < MeshRenderer::kInstanceDataCount; ++k) {
             actor.instance_data[k] = renderer_component->instance_data[k];
         }
+        // Formas de mezcla: animacion (Animator), script e Inspector.
+        fillBlendWeights(actor, *renderer_component, data, state.rest_only ? nullptr : &state.animator);
 
         actor_entities_.push_back(e.handle());
         actor_models_.push_back(*model);
