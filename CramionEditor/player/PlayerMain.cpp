@@ -1613,6 +1613,12 @@ int runPlayer() {
             // Sondas de reflexion colocadas: su <escena>.crrefl (sin el, ninguna).
             lighting::loadSceneReflectionProbes(file, renderer);
         };
+        // Malla de navegacion horneada (<escena>.crnav): las baldosas que no
+        // cambiaron se cargan sin generar (sin archivo, se genera como siempre).
+        const auto apply_scene_navigation = [&](const std::filesystem::path& file) {
+            std::string nav_error;
+            if (!navigation::loadSceneNavMesh(nav, file, &nav_error)) std::cerr << "[Juego] " << nav_error << std::endl;
+        };
         // Fisica, navegacion, bloques, audio, video (y los scripts si
         // with_scripts) con la escena ya en el mundo y en la GPU.
         const auto start_scene_systems = [&](bool with_scripts) {
@@ -1728,6 +1734,7 @@ int runPlayer() {
                     // Sus celdas en disco (World Partition) se leen al acercarse.
                     partition.setSceneFile(load.file, false);
                     apply_scene_lighting(load.file);
+                    apply_scene_navigation(load.file);
                     // Instancias de prefab guardadas con una revision vieja: al dia.
                     ecs::syncOutdatedInstances(world, [&](const Uuid& id) {
                         const auto info = database.find(id);
@@ -1857,6 +1864,7 @@ int runPlayer() {
         async_scene_host.after_single = [&](const std::filesystem::path& file) {
             partition.setSceneFile(file, false);
             apply_scene_lighting(file);
+            apply_scene_navigation(file);
             ecs::syncOutdatedInstances(world, [&](const Uuid& id) {
                 const auto info = database.find(id);
                 return info && info->type == assets::AssetType::Prefab ? ecs::readPrefabFile(info->path) : std::string{};

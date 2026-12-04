@@ -80,6 +80,7 @@ std::optional<Icon> componentIcon(const std::string& name) {
     if (name == "StateMachine") return Icon::NavMeshAgent;
     if (name == "NavModifier") return Icon::NavMeshObstacle;
     if (name == "NavMeshBounds") return Icon::TriggerVolume;
+    if (name == "NavMeshLink") return Icon::Waypoint;
     if (name == "Vehicle") return Icon::Rigidbody;
     if (name == "WheelCollider") return Icon::ColliderCapsule;
     if (name == "WaterBody") return Icon::FogVolume;
@@ -720,6 +721,9 @@ void EditorApp::drawInspectorContents() {
             if (type.name == "Fire") drawFireInspector(entity);
             if (type.name == "Environment") drawEnvironmentInspector(entity);
             if (type.name == "NavMeshBounds") drawNavMeshBoundsInspector(entity);
+            if (type.name == "NavAgent" || type.name == "NavModifier" || type.name == "NavMeshLink") {
+                drawNavigationComponentInspector(type.name, entity);  // EditorNavigation.cpp
+            }
             if (type.name == "CppScript") drawCppScriptInspector(entity, false);
             if (type.name == "StateMachine") drawStateMachineInspector(entity);
             if (type.name == "RectTransform") drawRectTransformInspector(entity);

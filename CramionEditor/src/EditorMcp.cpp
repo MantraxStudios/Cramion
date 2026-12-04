@@ -556,6 +556,12 @@ const std::vector<ToolDef>& toolDefs() {
         d.push_back({"create_behavior_tree", "Crea un Behavior Tree (.crbt): example=true el guardia de ejemplo; 'tree' el JSON (blackboard [{name,type,value}], nodes [{kind, name, children, decorators, services, params, position}]). attach_to: le pone el componente.",
                      {{"name", prop("string", "Nombre del archivo")}, {"folder", prop("string", "Carpeta (IA)")}, {"example", prop("boolean", "El guardia de ejemplo")},
                       {"tree", prop("object", "JSON del arbol")}, {"attach_to", entity}}, {}});
+        d.push_back({"bake_navmesh", "Hornea la malla de navegacion de la escena abierta (todos los tipos de agente) en <escena>.crnav: al abrir la escena, en Play, en el juego y en el servidor se cargan las baldosas que no cambiaron (las demas se generan). Hace falta la escena guardada y estar fuera de Play. Devuelve lo de navmesh_state y el mensaje.", json::object(), {}});
+        d.push_back({"navmesh_state", "Estado de la navegacion: por tipo de agente (baldosas, poligonos, horneadas, enlaces NavMeshLink enganchados, agentes), las areas del proyecto con su coste y el .crnav de la escena (si existe, cuantas baldosas se cargaron y cuantas se generaron).", json::object(), {}});
+        d.push_back({"set_navigation_settings", "Tipos de agente (una malla por tipo: NavAgent.agent_type) y areas del proyecto (NavModifier 'Area del proyecto', NavMeshLink.area, NavAgent.areas) en ProjectSettings/Navigation.json. Lo que se pasa sustituye a lo que habia.",
+                     {{"agent_name", prop("string", "Nombre del tipo principal (por defecto Humanoide)")},
+                      {"agent_types", prop("array", "Tipos extra: [{name, radius, height, max_step_height, max_slope}] (hasta 15)")},
+                      {"areas", prop("array", "Areas: [{name, cost}] (hasta 14; Suelo y Evitar ya existen)")}}, {}});
         d.push_back({"undo", "Deshace la ultima accion.", json::object(), {}});
         d.push_back({"redo", "Rehace.", json::object(), {}});
         return d;
@@ -2686,6 +2692,13 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         if (args.contains("attach_to")) in["attach_to"] = entity(arg(args, "attach_to")).uuid().toString();
         std::string error;
         const std::string out = a.stateMachineMcpTool(name, in.dump(), error);
+        if (!error.empty()) throw ToolError(error);
+        return json::parse(out, nullptr, false);
+    }
+    if (name == "bake_navmesh" || name == "navmesh_state" || name == "set_navigation_settings") {
+        needProject();
+        std::string error;
+        const std::string out = a.navigationMcpTool(name, args.dump(), error);
         if (!error.empty()) throw ToolError(error);
         return json::parse(out, nullptr, false);
     }

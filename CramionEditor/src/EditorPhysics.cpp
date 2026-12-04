@@ -364,6 +364,7 @@ void EditorApp::exitPlay() {
     if (play_lighting_changed_) {
         play_lighting_changed_ = false;
         loadSceneLighting();
+        loadSceneNavigation();  // y la malla horneada de la escena abierta
     }
     physics_.start(world_);
     cinematics_.reset();
@@ -465,6 +466,7 @@ void EditorApp::updateScriptsAndAudio(float delta_seconds, int physics_steps) {
         scripts_.setSceneName(std::string(stem.begin(), stem.end()));
         // Iluminacion horneada del nivel nuevo (al parar vuelve la de la escena).
         loadSceneLighting(next);
+        loadSceneNavigation(next);
         play_lighting_changed_ = true;
         // Celdas en disco del nivel nuevo: no estan en el mundo (como en el
         // juego, begin las registra descargadas y las lee al acercarse).
@@ -513,6 +515,7 @@ void EditorApp::updateScriptsAndAudio(float delta_seconds, int physics_steps) {
             const std::u8string stem = next.stem().u8string();
             scripts_.setSceneName(std::string(stem.begin(), stem.end()));
             loadSceneLighting(next);
+            loadSceneNavigation(next);
             play_lighting_changed_ = true;
             world_partition_.setSceneFile(next, false);
             world_partition_.begin(world_, scene_.camera().position());

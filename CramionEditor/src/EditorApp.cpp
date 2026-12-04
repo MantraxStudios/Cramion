@@ -432,6 +432,7 @@ void EditorApp::newScene() {
     ecs::populateDefaultScene(world_);
     scene_path_.clear();
     loadSceneLighting();  // sin escena: fuera las sondas y el lightmap de la anterior
+    loadSceneNavigation();
     clearSelection();
     resetUndo();
     dirty_ = false;
@@ -472,6 +473,7 @@ bool EditorApp::openScene(const std::filesystem::path& path) {
         ecs::populateDefaultScene(world_);
         scene_path_.clear();
         loadSceneLighting();
+        loadSceneNavigation();
         clearSelection();
         resetUndo();
         dirty_ = false;
@@ -497,6 +499,7 @@ bool EditorApp::openScene(const std::filesystem::path& path) {
     scene_path_ = path;
     setCrashContext("Escena", dialogs::utf8(path));
     loadSceneLighting();  // iluminacion horneada de la escena (EditorLighting.cpp)
+    loadSceneNavigation();  // malla de navegacion horneada (EditorNavigation.cpp)
     clearSelection();
     syncPrefabInstances();  // prefabs que cambiaron con la escena cerrada
     resetUndo();
