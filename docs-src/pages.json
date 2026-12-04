@@ -296,6 +296,11 @@
           "desc": "Assets, formatos que se importan, reimportar y la estructura del proyecto."
         },
         {
+          "slug": "dependencias",
+          "title": "Dependencias de assets",
+          "desc": "Quién usa cada asset, borrar sin romper nada, exportar solo lo usado, cambios con el editor cerrado y recarga en caliente."
+        },
+        {
           "slug": "editor-play",
           "title": "Play, deshacer y escenas",
           "desc": "Jugar dentro del editor, deshacer, guardar y la escena inicial."

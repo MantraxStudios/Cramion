@@ -151,6 +151,10 @@ public:
     // Una vez por frame: sube las miniaturas decodificadas y libera las que
     // hace tiempo que no se usan.
     void updateThumbnails();
+    // Recarga en caliente: algo cambio en Assets/. Las imagenes ya cargadas
+    // (miniaturas y la UI del juego) miran su fecha la proxima vez que se
+    // usan, sin esperar a su revision de cada 1,5 s.
+    void recheckImages();
 
 private:
     void applyStyle(float dpi_scale);

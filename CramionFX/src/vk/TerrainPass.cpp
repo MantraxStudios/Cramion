@@ -2179,4 +2179,44 @@ std::uint32_t TerrainPass::chunkCount() const {
     return count;
 }
 
+int TerrainPass::reloadLayerFile(const std::filesystem::path& file) {
+    if (file.empty() || device_ == nullptr) return 0;
+    // La misma ruta aunque cambien los separadores (y, en Windows, las mayusculas).
+    const auto same = [](const std::filesystem::path& path) {
+        const std::u8string text = path.lexically_normal().generic_u8string();
+        std::string out(text.begin(), text.end());
+#if defined(_WIN32)
+        for (char& c : out) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+#endif
+        return out;
+    };
+    const std::string wanted = same(file);
+    std::vector<std::string> stale;  // claves de layer_sets_ con esa imagen
+    int count = 0;
+    for (const auto& [id, terrain] : terrains_) {
+        bool uses = false;
+        for (std::uint32_t i = 0; i < kMaxTerrainLayers && !uses; ++i) {
+            uses = (!terrain->albedo_paths[i].empty() && same(terrain->albedo_paths[i]) == wanted) ||
+                   (!terrain->normal_paths[i].empty() && same(terrain->normal_paths[i]) == wanted);
+        }
+        if (!uses) continue;
+        ++count;
+        const std::string key = layerKey(terrain->albedo_paths, terrain->normal_paths);
+        if (std::find(stale.begin(), stale.end(), key) == stale.end()) stale.push_back(key);
+    }
+    if (count == 0) return 0;
+    // Fuera de la cache: se vuelven a leer (los terrenos siguen con las de
+    // antes hasta que esten, y esas se retiran como al cambiar las rutas).
+    // Las que aun se estan leyendo terminan con lo que leyeron.
+    for (const std::string& key : stale) layer_sets_.erase(key);
+    for (auto& [id, terrain] : terrains_) {
+        if (std::find(stale.begin(), stale.end(), layerKey(terrain->albedo_paths, terrain->normal_paths)) != stale.end()) {
+            requestLayerTextures(*terrain);
+        }
+    }
+    return count;
+}
+
 }  // namespace cramion::gfx

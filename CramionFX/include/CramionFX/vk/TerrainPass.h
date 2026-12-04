@@ -152,6 +152,10 @@ public:
     void setAsyncLayers(bool async) { async_layers_ = async; }
     void destroyTerrain(std::uint32_t id);
     void setDesc(std::uint32_t id, const TerrainDesc& desc);
+    // Recarga en caliente: una imagen de capa (albedo o normal, ruta absoluta)
+    // cambio en disco. Los terrenos que la usan vuelven a leer sus capas (el
+    // set de antes se retira como al cambiar las rutas). Devuelve cuantos.
+    int reloadLayerFile(const std::filesystem::path& file);
     // Sube una region (x, y, ancho, alto en texeles) de las alturas completas
     // (resolution^2 valores 0..1) / de los pesos (splat_resolution^2 * 4 bytes
     // por mapa). Se graba en el siguiente frame.

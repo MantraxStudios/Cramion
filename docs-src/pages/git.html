@@ -22,6 +22,22 @@
     corren en segundo plano; su salida está en la pestaña <em>Salida</em>.</li>
 </ul>
 
+<h3 id="lfs">Git LFS: completar y bloquear</h3>
+<p>
+  <strong>Completar .gitattributes</strong> (barra de arriba) añade los patrones que falten de la plantilla de Cramion sin tocar
+  los que ya tienes: LFS para imágenes (también BMP, GIF, TIFF, DDS, WebP), modelos (Blend, DAE, 3DS, PLY, STL, VOX), audio
+  (FLAC, AIFF), vídeo (WebM, MOV, MKV, AVI, OGV), fuentes y los binarios del motor (<code>.cranim</code>, <code>.crbake</code>,
+  <code>.crterrain</code>, <code>.crrefl</code>, <code>.crnav</code>, <code>.crwpack</code>), y saltos de línea normales para sus
+  formatos de texto (<code>.crgraph</code>, <code>.crvfx</code>, <code>.crui</code>...). Lo que ya estaba subido sigue fuera de
+  LFS hasta <code>git lfs migrate</code> o <code>git add --renormalize .</code>
+</p>
+<p>
+  Si el proyecto está en un repositorio y <code>git-lfs</code> está instalado, el menú del Proyecto de cada archivo tiene
+  <strong>Git LFS</strong>: <em>Bloquear</em> (<code>git lfs lock</code>: nadie más podrá subir cambios a ese archivo),
+  <em>Desbloquear</em> y <em>Actualizar bloqueos</em> (quién tiene cada uno). Hace falta un servidor con bloqueos (GitHub,
+  GitLab, Gitea...); el editor solo habla con él cuando pulsas una de esas opciones.
+</p>
+
 <h3 id="ramas">Ramas e historial</h3>
 <p>
   El desplegable de arriba cambia de rama; <em>Crear rama</em> hace una nueva y se pasa a ella. La pestaña

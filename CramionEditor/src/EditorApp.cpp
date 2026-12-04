@@ -398,6 +398,7 @@ void EditorApp::closeProject() {
     }
     sync_.reset();
     stopTextureImport();
+    assetGraphClose();  // grafo de dependencias: termina y guarda su cache (EditorAssetGraph.cpp)
     asset_manager_.reset();
     database_.reset();
     asset::setTextureCacheFolder({});
@@ -2309,6 +2310,7 @@ void EditorApp::drawModals() {
         pending_delete_asset_ = {};
     }
     drawDeleteModal();
+    drawAssetReferencesWindow();  // menu del Proyecto > Buscar referencias (EditorAssetGraph.cpp)
     drawNewCppScriptModal();
 }
 

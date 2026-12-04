@@ -288,6 +288,7 @@ void EditorApp::drawBuildConfigsWindow() {
                               "X-Cramion-Crash: 1. Solo https:// (http:// solo a este PC, para probar).\n"
                               "Avisa a tus jugadores (politica de privacidad): el informe lleva el final del registro.");
     }
+    drawExportOnlyUsed(c, changed);  // Assets: exportar solo lo usado (EditorAssetGraph.cpp)
 
     ImGui::Separator();
     const bool is_active = build_config_selected_ == build_configs_.active;

@@ -94,6 +94,16 @@ BuildConfigs loadBuildConfigs(const std::filesystem::path& file) {
                     s.resolution = std::clamp(a->value("resolution", s.resolution), -1, 4320);
                     s.texture_format = std::clamp(a->value("texture_format", s.texture_format), 0, 2);
                 }
+                b.export_only_used = c.value("export_only_used", b.export_only_used);
+                const auto strings = [&](const char* key, std::vector<std::string>& list) {
+                    if (const auto it = c.find(key); it != c.end() && it->is_array()) {
+                        for (const json& v : *it) {
+                            if (v.is_string() && !v.get<std::string>().empty()) list.push_back(v.get<std::string>());
+                        }
+                    }
+                };
+                strings("build_scenes", b.build_scenes);
+                strings("always_include", b.always_include);
                 out.configs.push_back(std::move(b));
             }
         } catch (const std::exception&) {
@@ -154,6 +164,10 @@ bool saveBuildConfigs(const std::filesystem::path& file, const BuildConfigs& con
                                   {"target_fps", s.target_fps},
                                   {"resolution", s.resolution},
                                   {"texture_format", s.texture_format}};
+        // Exportar solo lo usado (las versiones de antes no lo leen: va todo).
+        list.back()["export_only_used"] = b.export_only_used;
+        list.back()["build_scenes"] = b.build_scenes;
+        list.back()["always_include"] = b.always_include;
     }
     const json root = {{"format", "CramionBuildConfigs"}, {"version", 1}, {"active", configs.active}, {"configs", list}};
     std::error_code e;

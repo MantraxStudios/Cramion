@@ -1,0 +1,78 @@
+<p>
+  El editor sabe <strong>qué usa cada asset y quién lo usa</strong>: escenas, prefabs, modelos, materiales, texturas, audio,
+  scripts de C++, Visual Scripts y Blueprints, terrenos, cielos, efectos... (como el Reference Viewer de Unreal o las
+  dependencias de Unity). Con eso avisa antes de borrar algo que se usa, <a href="exportar.html#solo-lo-usado">exporta solo lo
+  que el juego necesita</a> y recarga más cosas al cambiarlas fuera del editor.
+</p>
+
+<h3 id="dep-grafo">Cómo lo sabe</h3>
+<p>
+  Al abrir el proyecto se leen los archivos de <code>Assets/</code> en segundo plano y se apuntan sus referencias, cada una con
+  su tipo:
+</p>
+<table>
+  <thead><tr><th>Tipo</th><th>Qué es</th></tr></thead>
+  <tbody>
+    <tr><td><code>uuid</code></td><td>El UUID de un asset dentro del archivo (escenas, prefabs, materiales, modelos <code>.crdata</code>, cielos, Visual Scripts...).</td></tr>
+    <tr><td><code>ruta</code></td><td>Una ruta de <code>Assets</code> entre comillas (<code>"Audio/golpe.wav"</code>), también relativa a la carpeta del archivo (el <code>#include "comun.glsl"</code> de un shader).</td></tr>
+    <tr><td><code>carpeta</code></td><td>Una carpeta que se lee entera (las teselas de un terreno por cuadrícula, las de un tileset...).</td></tr>
+    <tr><td><code>hermano</code></td><td>Los archivos que van con otro: el <code>.crbake</code>, <code>.crrefl</code>, <code>.crnav</code> y la carpeta <code>.cells</code> de una escena, el <code>.crgraph</code> (Blueprint) de un prefab, el <code>.meta</code> y el <code>.crsprite</code> de una imagen.</td></tr>
+    <tr><td><code>original</code></td><td>El archivo del que se importó un <code>.crdata</code> (el FBX o el HDR): no se exporta.</td></tr>
+    <tr><td><code>nombre</code>, <code>codigo</code></td><td><strong>Heurísticas</strong>: el nombre suelto de una escena o un prefab (<code>"Nivel2"</code>) y los textos de los scripts de C++ que parecen rutas (<code>Audio::play("Audio/disparo.ogg")</code>).</td></tr>
+  </tbody>
+</table>
+<p>
+  Lo leído se guarda en <code>Library/AssetDependencies.json</code>: al volver a abrir solo se leen los archivos con otra fecha o
+  tamaño. Lo que cambia con el editor abierto (lo ve el vigilante de <code>Assets/</code>) se pone al día solo, en segundo
+  plano. Los valores de campos como <code>name</code>, <code>tag</code>, <code>layer</code> o <code>text</code> no cuentan como
+  rutas.
+</p>
+
+<h3 id="dep-referencias">Buscar referencias</h3>
+<p>
+  Clic derecho en un archivo o una carpeta del Proyecto &gt; <strong>Buscar referencias</strong> abre la ventana
+  <em>Referencias de assets</em>:
+</p>
+<ul>
+  <li><strong>Lo usan</strong>: quién se rompería si lo borras o lo mueves. Con una carpeta, lo de fuera que usa algo de dentro.</li>
+  <li><strong>Usa</strong>: lo que necesita.</li>
+  <li><strong>Referencias rotas</strong>: rutas que nombra y no existen.</li>
+  <li>Arriba, cuánto arrastra con todo lo que usa (lo que iría con él al exportar).</li>
+</ul>
+<p>
+  Doble clic en una línea mira las suyas; clic derecho: mostrar en el Proyecto o copiar la ruta. El filtro de arriba busca en
+  las listas.
+</p>
+
+<h3 id="dep-borrar">Borrar sin romper nada</h3>
+<p>
+  Al borrar (<code>Supr</code>), si algo de fuera usa lo que se borra, la ventana de confirmar lo lista y el botón pasa a ser
+  <strong>Borrar igualmente</strong> (Intro ya no borra). <em>Cancelar y ver las referencias</em> abre la ventana de arriba.
+  La herramienta MCP <code>delete_file</code> hace lo mismo: no borra y devuelve quién lo usa, salvo con <code>force</code>.
+</p>
+
+<h3 id="dep-cerrado">Cambios con el editor cerrado</h3>
+<p>
+  Al abrir el proyecto, la Consola dice qué archivos aparecieron, cambiaron (de contenido, no solo de fecha) o desaparecieron
+  desde la última vez y si dejaron referencias rotas; la lista entera está también en la ventana <em>Referencias de
+  assets</em>. Los originales de los modelos (FBX, glTF, OBJ...) que cambiaron se avisan; con la CVar
+  <code>editor.assets.ReimportOnOpen</code> se reimportan solos al abrir.
+</p>
+
+<h3 id="dep-recarga">Recarga en caliente de assets</h3>
+<p>Al guardar un archivo desde otro programa, el editor lo vuelve a leer sin cerrar la escena:</p>
+<ul>
+  <li>Modelos y materiales con sus texturas (también las incrustadas en el <code>.crdata</code>), shaders, vídeo, animaciones y prefabs.</li>
+  <li>Las imágenes de los <strong>sprites</strong> y sus ajustes (<code>.crsprite</code>), los <strong>tilesets</strong> y las imágenes de la <strong>interfaz</strong>.</li>
+  <li>Las capas de los <strong>terrenos</strong> (color y normal).</li>
+  <li>Los <strong>cielos HDR</strong> (el <code>.crdata</code> de un cielo reimportado).</li>
+</ul>
+<div class="note">
+  El <code>.crterrain</code> (alturas y pintura) no se recarga si cambia fuera con la escena abierta: vuelve a abrir la escena.
+</div>
+
+<h3 id="dep-mcp">Para la IA (MCP)</h3>
+<ul>
+  <li><code>asset_dependencies</code> <code>{path, recursive}</code>: lo que usa una ruta, carpeta o UUID; con <code>recursive</code>, todo lo que arrastra y su tamaño.</li>
+  <li><code>asset_references</code> <code>{path}</code>: quién lo usa.</li>
+</ul>
