@@ -68,7 +68,28 @@ Cambios pequenos y localizados (lo nuevo al final de listas y structs):
 - Editor: `BuildConfig::export_only_used`, `build_scenes`, `always_include`; MCP `asset_dependencies`, `asset_references`, `delete_file.force`.
 
 ## Pruebas y resultado
-PENDIENTE (se rellena al compilar).
+Compilado en `build-rm` (Release, clang, Windows; sin Android: el bloque no lo toca) con `v3-tanda/compila.sh`:
+`CramionEditor` (enlaza, con `CramionPlayer` y el SDK que arrastra), `CramionAssetGraphTests` y
+`CramionBuildConfigTests`, sin avisos nuevos en los archivos del bloque. (Una pasada del 06/12 tuvo un cierre de
+clang, `0xC0000005` al leer `EditorAssetGraph.cpp`, justo mientras se editaba ese archivo y con tres compilaciones a
+la vez; la siguiente lo compilo sin cambios en esa parte: no es un error del codigo.)
+
+- `CramionAssetGraphTests` (nueva, etiqueta `rapidos`, sin GPU): **TODO BIEN, 0 fallos** (127
+  comprobaciones). Proyecto sintetico en `%TEMP%/cramion_asset_graph_test` (se borra al acabar) con escenas, prefab
+  con Blueprint, material, shader con `#include`, texturas con `.meta`/`.crsprite`, audio con acentos y `\\`,
+  scripts de C++, dialogos, terreno por teselas, celdas, `.crbake`, un cielo `.crdata` con su original y un ajuste
+  de `ProjectSettings`. Prueba: grafo (UUID, ruta, carpeta, hermanos, codigo, nombre, original, referencias rotas,
+  claves ignoradas), indice inverso, recursivo, conjunto exportado (incluidos/excluidos, bytes, informe, escenas por
+  UUID, lista Siempre, escena y carpeta de la lista que no existen, sin codigo), borrado peligroso (carpeta, varios a
+  la vez, lo de dentro no cuenta), que recargar segun quien usa cada archivo, incremental (cambiado, nuevo, carpeta
+  borrada, renombrado, lo cambiado en disco sin el vigilante) y la cache (abrir sin leer nada, cambios con el editor
+  cerrado, guardado igual no cuenta, cache danada).
+- `CramionBuildConfigTests` (etiqueta `rapidos editor`): pasa, con los campos nuevos (ida y vuelta, apagado por
+  defecto, archivo de antes sin los campos).
+- `ctest --test-dir build-rm -R "CramionBuildConfigTests|CramionAssetGraphTests"`: 2/2.
+- Sin probar aqui (necesitan GPU, ventana o el editor abierto, prohibido en la tanda): la ventana *Referencias de
+  assets*, el borrado con aviso, la exportacion real con *solo lo usado*, las recargas en caliente nuevas y los
+  bloqueos de LFS. Ver *Que probar a mano*.
 
 ## Pendiente (y por que)
 - **Recargar un `.crterrain` (alturas y pintura) cambiado fuera** con la escena abierta: el editor escribe esos archivos el mismo (pintar, esculpir, guardar), puede tener cambios sin guardar en memoria que se perderian, el streaming de teselas tiene sus propias copias y RenderSync guarda los datos de GPU por terreno; hacerlo bien es un bloque propio (preguntar si descartar los cambios, distinguir las escrituras propias). Queda documentado en el manual (volver a abrir la escena). `hotReloadTargets` ya lo distingue (`kReloadTerrainData`).

@@ -77,6 +77,8 @@ constexpr const char* kMenu = "4b1c2d3e-0000-4000-8000-000000000003";
 constexpr const char* kPrefab = "4b1c2d3e-0000-4000-8000-000000000004";
 constexpr const char* kMaterial = "4b1c2d3e-0000-4000-8000-000000000005";
 constexpr const char* kSky = "4b1c2d3e-0000-4000-8000-000000000006";
+constexpr const char* kMerchant = "4b1c2d3e-0000-4000-8000-000000000007";
+constexpr const char* kShop = "4b1c2d3e-0000-4000-8000-000000000008";
 
 void makeProject(const std::filesystem::path& project) {
     const std::filesystem::path a = project / "Assets";
@@ -128,8 +130,8 @@ void makeProject(const std::filesystem::path& project) {
     write(a, "Scripts/Comun.h", "#pragma once\n");
     // Dialogos: el juego los busca por nombre o por ruta sin extension (findDialogue).
     write(a, "Dialogos/Mercader.crdialog",
-          "{\"nodes\": [{\"text\": \"Hola\", \"next_dialogue\": \"Dialogos/Tienda\"}]}\n");
-    write(a, "Dialogos/Tienda.crdialog", "{\"nodes\": []}\n");
+          std::string("{\"uuid\": \"") + kMerchant + "\", \"nodes\": [{\"text\": \"Hola\", \"next_dialogue\": \"Dialogos/Tienda\"}]}\n");
+    write(a, "Dialogos/Tienda.crdialog", std::string("{\"uuid\": \"") + kShop + "\", \"nodes\": []}\n");
     write(a, "Resources/Icono.png", std::string(500, 'i'));
     write(a, "Personajes/Resources/Cara.png", std::string(500, 'f'));
     write(a, "Viejo/basura.wav", std::string(10000, 'b'));
@@ -162,6 +164,7 @@ int main() {
     AssetDatabase database;
     database.open(root);
     check(database.find(Uuid::parse(kSky)).has_value(), "la base de datos ve el cielo .crdata");
+    check(database.find(Uuid::parse(kMerchant)).has_value(), "y los dialogos");
 
     std::printf("Grafo:\n");
     AssetDependencyGraph graph;
