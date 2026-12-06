@@ -36,10 +36,18 @@ inline constexpr double kSanitizerTimeScale = 1.0;
 inline double timeScale() {
     static const double scale = [] {
         double s = kSanitizerTimeScale;
-        if (const char* e = std::getenv("CRAMION_TESTS_TIME_SCALE")) {
-            const double v = std::atof(e);
-            if (v > 1.0) s *= v;
-        }
+        // CRAMION_TESTS_TIME_SCALE (_dupenv_s en Windows, como JobSystem.cpp: getenv esta
+        // marcada como obsoleta en su CRT y avisaba en cada prueba que incluye esto).
+        double v = 0.0;
+#ifdef _WIN32
+        char* e = nullptr;
+        std::size_t size = 0;
+        if (_dupenv_s(&e, &size, "CRAMION_TESTS_TIME_SCALE") == 0 && e != nullptr) v = std::atof(e);
+        std::free(e);
+#else
+        if (const char* e = std::getenv("CRAMION_TESTS_TIME_SCALE")) v = std::atof(e);
+#endif
+        if (v > 1.0) s *= v;
         if (s > 1.0) std::printf("  (limites de tiempo x%.1f: sanitizers o CRAMION_TESTS_TIME_SCALE)\n", s);
         return s;
     }();

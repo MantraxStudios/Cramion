@@ -34,7 +34,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <utility>
 #include <vector>
 
 using namespace cramion;
@@ -73,14 +72,29 @@ void busy(double ms) {
 //   2 ms) es un fallo de verdad: con 3 asi, la prueba falla;
 // - si el sistema paro el hilo en todos los intentos (12), lo que falla no se puede
 //   comprobar con el PC asi: se avisa y no cuenta (sin carga se comprueba siempre).
+// Lo que no depende del tiempo de los frames (el arbol de zonas, las llamadas, los
+// contadores) va con timing = false: si falla es un fallo de verdad aunque el sistema
+// parara el hilo, y nunca sale "sin comprobar".
 struct Attempt {
-    std::vector<std::pair<bool, std::string>> results;
-    void check(bool condition, const char* what) { results.emplace_back(condition, what); }
+    struct Result {
+        bool ok;
+        std::string what;
+        bool timing;
+    };
+    std::vector<Result> results;
+    void check(bool condition, const char* what, bool timing = true) { results.push_back(Result{condition, what, timing}); }
     bool ok() const {
         for (const auto& r : results) {
-            if (!r.first) return false;
+            if (!r.ok) return false;
         }
         return true;
+    }
+    // Falla algo que no depende del tiempo.
+    bool failsUntimed() const {
+        for (const auto& r : results) {
+            if (!r.ok && !r.timing) return true;
+        }
+        return false;
     }
 };
 
@@ -97,7 +111,7 @@ void retried(F&& scenario) {
         g_busy_late_ms = 0.0;
         scenario(last);
         if (last.ok()) break;
-        const bool stalled = g_busy_late_ms >= kStallMs;
+        const bool stalled = g_busy_late_ms >= kStallMs && !last.failsUntimed();
         worst_stall_ms = std::max(worst_stall_ms, g_busy_late_ms);
         if (!stalled) ++clean_failures;
         if (clean_failures == kCleanFailures || i == kTries) break;
@@ -109,11 +123,11 @@ void retried(F&& scenario) {
                     "falla no se puede comprobar)\n",
                     kTries, worst_stall_ms);
     }
-    for (const auto& [condition, what] : last.results) {
-        if (unknown && !condition) {
-            std::printf("  ----  %s (sin comprobar)\n", what.c_str());
+    for (const auto& r : last.results) {
+        if (unknown && !r.ok && r.timing) {
+            std::printf("  ----  %s (sin comprobar)\n", r.what.c_str());
         } else {
-            check(condition, what.c_str());
+            check(r.ok, r.what.c_str());
         }
     }
 }
@@ -151,19 +165,19 @@ void profilerStats(Attempt& t) {
     const prof::ZoneStats* fis = find(z, "Fisica");
     const prof::ZoneStats* jolt = find(z, "Fisica/Jolt");
     const prof::ZoneStats* script = find(z, "Script");
-    t.check(fis && jolt && script, "arbol de zonas: Fisica, Fisica/Jolt y Script");
+    t.check(fis && jolt && script, "arbol de zonas: Fisica, Fisica/Jolt y Script", false);
     if (fis && jolt && script) {
         std::printf("  (Fisica %.2f ms, propio %.2f; Jolt %.2f; Script %.2f ms en %.1f llamadas)\n", fis->avg_ms,
                     fis->self_ms, jolt->avg_ms, script->avg_ms, script->calls);
         t.check(fis->avg_ms > jolt->avg_ms && fis->avg_ms >= 0.95, "lo de dentro cuenta en el padre (inclusivo)");
         t.check(fis->self_ms > 0.3 && fis->self_ms < fis->avg_ms - 0.4, "tiempo propio sin los hijos");
-        t.check(jolt->depth == 1 && fis->depth == 0, "profundidad de cada zona");
-        t.check(script->calls > 2.9 && script->calls < 3.1, "llamadas por frame");
+        t.check(jolt->depth == 1 && fis->depth == 0, "profundidad de cada zona", false);
+        t.check(script->calls > 2.9 && script->calls < 3.1, "llamadas por frame", false);
         t.check(fis->p95_ms >= fis->avg_ms * 0.9 && fis->max_ms >= fis->p95_ms, "p95 y maximo");
     }
     const auto counters = prof::counters(50);
     t.check(!counters.empty() && counters.front().name == "Cosas" && counters.front().last == 49.0,
-            "contadores por frame");
+            "contadores por frame", false);
     const prof::FrameSummary s = prof::summary(50);
     t.check(s.p50_ms > 1.0 && s.p99_ms >= s.p95_ms && s.p95_ms >= s.p50_ms, "percentiles del frame");
 }
