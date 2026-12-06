@@ -466,6 +466,11 @@
           "desc": "Luz rebotada en sondas para Android y PCs sin rayos."
         },
         {
+          "slug": "sondas-reflexion",
+          "title": "Sondas de reflexión",
+          "desc": "Reflection Probe con caja: reflejos de interiores horneados, proyección de caja, móvil y scripts."
+        },
+        {
           "slug": "exportar",
           "title": "Exportar y compilación",
           "desc": "Crear el juego, configuraciones de compilación, nombre e icono."

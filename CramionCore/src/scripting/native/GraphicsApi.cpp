@@ -5,6 +5,8 @@
 //   Graphics.set{ textures = 2048, shadows = true }
 //   Graphics.post.bloom = false           post-procesado global de la escena
 //   Graphics.save()                       el juego la recupera al abrirse
+//   Graphics.bakeReflectionProbes()       hornea las Reflection Probe (en memoria)
+//   Graphics.reflectionProbes()           su estado (horneada, movida...)
 // Las opciones las da el host (setGraphics); sin host las funciones avisan y
 // no hacen nada. Graphics.post funciona siempre: es de la escena.
 
@@ -12,6 +14,7 @@
 
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/ecs/Reflection.h"
+#include "CramionCore/lighting/ReflectionProbes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -359,6 +362,63 @@ void registerGraphicsApi(Runtime& rt) {
             setPostField(rt, c.string(0), c.arg(1));
             return api::Value{};
         });
+
+    // --- Sondas de reflexion colocadas (componente ReflectionProbeBox) ---
+    // Hornear en el juego (p. ej. al cambiar la hora del dia o al abrir una
+    // puerta): en memoria, sin .crrefl. Espera a la GPU (decenas de ms por
+    // sonda): para momentos puntuales, no cada frame.
+    n.function("Graphics.bakeReflectionProbes", [&rt](api::Call& c) -> api::Value {
+        if (rt.graphics == nullptr) {
+            rt.write(1, kNoHost);
+            return -1;
+        }
+        ecs::World& world = rt.requireWorld();
+        std::vector<Uuid> only;
+        const api::Value& target = c.arg(0);
+        if (target.isEntity()) {
+            const ecs::Entity e = rt.entityArg(c, 0);
+            if (!e.valid() || e.tryGet<lighting::ReflectionProbeBox>() == nullptr) {
+                rt.write(1, "Graphics.bakeReflectionProbes: la entidad no tiene Reflection Probe");
+                return -1;
+            }
+            only.push_back(e.uuid());
+        } else if (!target.isNil()) {
+            // Un nombre u otra cosa: no se hornean todas por error.
+            rt.write(1, "Graphics.bakeReflectionProbes: espera una entidad (o nada, para todas)");
+            return -1;
+        }
+        std::string error;
+        const int baked = rt.graphics->bakeReflectionProbes(world, only, error);
+        if (!error.empty()) rt.write(1, "Graphics.bakeReflectionProbes: " + error);
+        return baked;
+    }, {"entidad", "hornea en memoria las Reflection Probe (la entidad es opcional: sin ella, todas); espera a la GPU",
+        "numero de horneadas (-1 si no se pudo)"});
+    n.function("Graphics.reflectionProbes", [&rt](api::Call&) -> api::Value {
+        api::Value::Array t;
+        if (rt.world == nullptr) return api::Value(std::move(t));
+        ecs::World& world = *rt.world;
+        for (const entt::entity h : world.registry().view<lighting::ReflectionProbeBox>()) {
+            const ecs::Entity e = world.wrap(h);
+            const lighting::ReflectionProbeBox& probe = e.get<lighting::ReflectionProbeBox>();
+            const core::Vec3 position = e.worldPosition();
+            core::Vec3 baked_at{};
+            const bool baked = rt.graphics != nullptr && rt.graphics->reflectionProbeBakedAt(e.uuid(), baked_at);
+            const float moved = baked ? core::length(position - baked_at) : 0.0f;
+            api::Value r = api::Value::object();
+            r.set("entity", rt.entityValue(e));
+            r.set("active", e.activeInHierarchy());
+            r.set("position", position);
+            r.set("size", probe.size);
+            r.set("priority", probe.priority);
+            r.set("intensity", probe.intensity);
+            r.set("baked", baked);
+            r.set("stale", baked && moved > lighting::kReflectionProbeMovedLimit);
+            r.set("moved", moved);
+            t.push_back(std::move(r));
+        }
+        return api::Value(std::move(t));
+    }, {"", "las Reflection Probe de la escena: {entity, active, position, size, priority, intensity, baked, stale, moved}",
+        "lista de objetos"});
 
     // Graphics.vsync, Graphics.textures = 2048...: las claves que no son
     // funciones van a las opciones del host (lo registrado arriba manda).

@@ -16,12 +16,16 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "PlatformWindow.h"
 
 namespace cramion::gfx {
 class VulkanRenderer;
+}
+namespace cramion::scene {
+class Scene;
 }
 
 namespace cramion::editor {
@@ -106,6 +110,14 @@ public:
     std::string quality() const override { return quality_; }
     std::vector<std::pair<int, int>> resolutions() const override;
     bool save(std::string& error) override;
+    // Sondas de reflexion (en memoria; necesitan la escena: setScene).
+    int bakeReflectionProbes(ecs::World& world, const std::vector<Uuid>& only, std::string& error) override;
+    bool reflectionProbeBakedAt(const Uuid& id, core::Vec3& position) const override;
+    // La escena que dibuja el renderizador (camara y luces del horneado).
+    void setScene(const scene::Scene* scene) { scene_ = scene; }
+    // Si un script horneo sondas desde la ultima llamada (el editor, al salir
+    // de Play, vuelve a leer las del .crrefl de la escena).
+    bool takeReflectionProbesBaked() { return std::exchange(reflection_probes_baked_, false); }
 
     WindowMode windowMode() const { return window_mode_; }
     int windowWidth() const { return window_width_; }
@@ -121,6 +133,8 @@ private:
     gfx::VulkanRenderer& renderer_;
     HWND window_ = nullptr;
     Saver saver_;
+    const scene::Scene* scene_ = nullptr;
+    bool reflection_probes_baked_ = false;
     std::string quality_ = "Personalizada";
     WindowMode window_mode_ = WindowMode::Maximized;
     int window_width_ = 1600;

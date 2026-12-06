@@ -1405,6 +1405,7 @@ int runPlayer() {
         // Graphics (scripts): menu de opciones del juego. Graphics::save() lo
         // guarda para el jugador (se lee al volver a abrir el juego).
         editor::RendererGraphicsHost graphics_host(renderer, window.handle(), nullptr);
+        graphics_host.setScene(&scene);  // sondas de reflexion (Graphics.bakeReflectionProbes)
         graphics_host.setWindowState(static_cast<editor::WindowMode>(window_mode), window_width, window_height);
         graphics_host.setFpsLimit(editor::readFpsLimit(player_graphics));  // tope de FPS del jugador (0 = sin tope)
         graphics_host.setSaver([&](std::string& error) {

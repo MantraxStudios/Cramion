@@ -232,6 +232,7 @@ bool EditorApp::openProject(const std::filesystem::path& path, bool open_scene) 
             return false;
         });
     }
+    graphics_host_->setScene(&scene_);  // sondas de reflexion (Graphics.bakeReflectionProbes)
     scripts_.setGraphics(graphics_host_.get());
     sync_ = std::make_unique<ecs::RenderSync>(*asset_manager_);
     // Video: sale al renderizador por RenderSync (Render Texture, Material

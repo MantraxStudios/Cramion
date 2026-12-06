@@ -2500,6 +2500,8 @@ private:
     // el boton Hornear del Inspector, y la herramienta MCP bake_reflection_probes.
     void drawReflectionProbeInspector(ecs::Entity entity);
     std::string bakeReflectionProbesJson(const std::string& args_json);
+    std::string reflectionProbesJson(const std::string& args_json);  // MCP reflection_probes
+    void drawReflectionProbeGizmos();  // caja de influencia en la vista Escena
     // MCP de la 2.1 (EditorMcp21.cpp): pruebas, horneado, VFX, grafos y arboles.
     std::string mcpTools21(const std::string& name, const std::string& args_json, std::string& error);
     // --- Motion Matching (EditorMotion.cpp) ---

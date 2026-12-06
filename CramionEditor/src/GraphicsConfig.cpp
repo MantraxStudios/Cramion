@@ -4,6 +4,7 @@
 #include "GraphicsConfig.h"
 
 #include <CramionCore/cvar/CVar.h>
+#include <CramionCore/lighting/ReflectionProbes.h>
 #include <CramionCore/vfx/VisualEffect.h>
 #include <CramionFX/vk/FrameBudget.h>
 #include <CramionFX/vk/GraphicsSettings.h>
@@ -729,6 +730,32 @@ void applyWindowMode(HWND hwnd, WindowMode mode, int width, int height) {
 
 RendererGraphicsHost::RendererGraphicsHost(gfx::VulkanRenderer& renderer, HWND window, Saver saver)
     : renderer_(renderer), window_(window), saver_(std::move(saver)) {}
+
+int RendererGraphicsHost::bakeReflectionProbes(ecs::World& world, const std::vector<Uuid>& only, std::string& error) {
+    if (scene_ == nullptr) {
+        error = "sin escena";
+        return -1;
+    }
+    // En memoria: en el juego exportado la escena va dentro del paquete y en
+    // Play el editor no guarda nada de lo que hagan los scripts (al salir de
+    // Play vuelven las del .crrefl: takeReflectionProbesBaked).
+    const lighting::ReflectionBakeReport report =
+        lighting::bakeReflectionProbes(world, renderer_, *scene_, {}, only, /*save=*/false);
+    reflection_probes_baked_ = true;
+    if (report.baked == 0 && !report.error.empty()) {
+        error = report.error;
+        return -1;
+    }
+    if (!report.error.empty()) error = report.error;
+    return report.baked;
+}
+
+bool RendererGraphicsHost::reflectionProbeBakedAt(const Uuid& id, core::Vec3& position) const {
+    const gfx::BakedReflectionCube* cube = lighting::bakedCubeOf(renderer_, id);
+    if (cube == nullptr) return false;
+    position = cube->position;
+    return true;
+}
 
 void RendererGraphicsHost::setWindowState(WindowMode mode, int width, int height) {
     window_mode_ = mode;

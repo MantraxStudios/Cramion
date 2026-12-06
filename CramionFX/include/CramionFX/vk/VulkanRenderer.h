@@ -931,8 +931,12 @@ public:
     // sonda que sigue a la camara).
     void setPlacedProbesEnabled(bool enabled) { placed_probes_enabled_ = enabled; }
     bool placedProbesEnabled() const { return placed_probes_enabled_; }
-    // La GPU puede (fuera del modo compatible y con imageCubeArray).
-    bool placedProbesSupported() const { return reflection_probe_.placedSupported(); }
+    // La GPU puede: fuera del modo compatible con imageCubeArray (mezcla de 2
+    // por pixel) y en el modo compatible con una sola por frame (la que manda
+    // donde esta la camara, en el hueco de la sonda de la camara).
+    bool placedProbesSupported() const {
+        return reflection_probe_.placedSupported() || reflection_probe_.singleSupported();
+    }
     // Los cubos horneados (el .crrefl de la escena): sustituyen a los que
     // hubiera (como mucho kMaxPlacedProbeCubes). Espera a la GPU: al abrir la
     // escena o tras hornear. Vacio: ninguna sonda colocada se usa.
@@ -941,8 +945,9 @@ public:
     // Hornea un cubo desde `position` con la escena tal como se ve ahora: las
     // seis caras (como la sonda de la camara), el prefiltrado por rugosidad y
     // la lectura a la CPU. Espera a la GPU; entre frames (no en medio de uno).
-    // false con el motivo si no se puede (modo compatible, trazado de rayos,
-    // sin un frame dibujado antes).
+    // Con el trazado de rayos encendido se hornea con la rasterizacion (el
+    // trazado se apaga solo durante el horneado y vuelve igual). false con el
+    // motivo si no se puede (modo compatible, sin un frame dibujado antes).
     bool bakeReflectionCube(const scene::Scene& scene, const core::Vec3& position, BakedReflectionCube& out,
                             std::string* error = nullptr);
     // Cuantas sondas colocadas leyo la iluminacion en el ultimo frame de pantalla.
@@ -950,8 +955,9 @@ public:
 
     // GTAO (gtao.frag, CVar render.ao.Gtao) en lugar del SSAO de siempre, con
     // normales dobladas y oclusion especular. Solo con el SSAO encendido,
-    // desde el nivel Medio y fuera del modo compatible (gtaoActive); en gama
-    // baja sigue el SSAO. Con GI por rayos no hay ninguno de los dos.
+    // desde el nivel Medio (gtaoActive); en gama baja sigue el SSAO. En el
+    // modo compatible, una version ligera (1 corte, sin normal doblada) que
+    // se lee como el SSAO. Con GI por rayos no hay ninguno de los dos.
     void setGtaoEnabled(bool enabled) { gtao_requested_ = enabled; }
     bool gtaoEnabled() const { return gtao_requested_; }
     bool gtaoActive() const;
@@ -1850,9 +1856,19 @@ private:
     bool baking_reflection_ = false;  // horneando: la captura no se refleja en las sondas colocadas
     std::uint32_t placed_active_count_ = 0;
     // Las sondas colocadas de esta vista en el UBO de las luces (al final).
-    void fillPlacedProbes(GpuLights& light_data, const core::Vec3& eye);
-    // El array de cubos en el binding 31 de la iluminacion (todos los sets).
+    // En el modo compatible, ademas, el cubo de la elegida en el binding 18
+    // del set de iluminacion de `frame_index` y en el 7 de su set del vidrio
+    // (tras la espera de su fence).
+    void fillPlacedProbes(GpuLights& light_data, const core::Vec3& eye, std::uint32_t frame_index);
+    // El array de cubos en el binding 31 de la iluminacion y en el 12 del
+    // vidrio y el agua (todos los sets); en el modo compatible, el binding 18
+    // (y el 7 del vidrio) vuelve al cubo de la camara (compat_probe_bound_ = -1).
     void writePlacedProbeDescriptors();
+    // Modo compatible: que cubo suelto hay en el binding 18 de cada set de
+    // iluminacion y en el 7 del vidrio del mismo hueco (-1 = el de la sonda de
+    // la camara, el de siempre).
+    std::array<int, kMaxFramesInFlight> compat_probe_bound_{};
+    void bindCompatPlacedProbe(std::uint32_t frame_index, int cube);
     // GTAO: misma disposicion que ssao_pass_ (usa ssao_sets_), con push constants.
     FullscreenPass gtao_pass_{};
     bool gtao_requested_ = false;

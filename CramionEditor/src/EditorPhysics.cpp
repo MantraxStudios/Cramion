@@ -14,11 +14,13 @@
 
 #include <CramionCore/spline/Spline.h>
 #include <CramionCore/cvar/CVar.h>
+#include <CramionCore/lighting/ReflectionProbes.h>
 #include <CramionCore/profiling/Profiler.h>
 #include <CramionCore/scripting/DebugDraw.h>
 #include <CramionCore/scripting/GameTime.h>
 #include <CramionCore/scripting/NativeApi.h>
 #include "EditorApp.h"
+#include "GraphicsConfig.h"
 
 #include "BlenderUi.h"
 
@@ -364,9 +366,13 @@ void EditorApp::exitPlay() {
         play_graphics_.reset();
     }
     // Scene.load cargo la iluminacion horneada de otro nivel: vuelve la de la escena.
+    // Graphics.bakeReflectionProbes horneo en memoria: vuelven las sondas del .crrefl.
+    const bool probes_baked = graphics_host_ && graphics_host_->takeReflectionProbesBaked();
     if (play_lighting_changed_) {
         play_lighting_changed_ = false;
         loadSceneLighting();
+    } else if (probes_baked) {
+        lighting::loadSceneReflectionProbes(scene_path_, renderer_);
     }
     physics_.start(world_);
     cinematics_.reset();

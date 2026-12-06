@@ -112,6 +112,24 @@ public:
     virtual std::vector<std::pair<int, int>> resolutions() const = 0;
     // Guarda la configuracion (el juego la recupera al volver a abrirse).
     virtual bool save(std::string& error) = 0;
+
+    // --- Sondas de reflexion colocadas (Graphics.bakeReflectionProbes y
+    // Graphics.reflectionProbes; lighting/ReflectionProbes.h). Por defecto,
+    // sin renderizador: no hay nada que hornear. ---
+    // Hornea en memoria (sin .crrefl) las sondas de `world` (`only` vacio:
+    // todas). Las horneadas, o -1 con `error`. Espera a la GPU.
+    virtual int bakeReflectionProbes(ecs::World& world, const std::vector<Uuid>& only, std::string& error) {
+        (void)world;
+        (void)only;
+        error = "este programa no hornea sondas de reflexion";
+        return -1;
+    }
+    // Donde se horneo la sonda `id` (false si no tiene horneado).
+    virtual bool reflectionProbeBakedAt(const Uuid& id, core::Vec3& position) const {
+        (void)id;
+        (void)position;
+        return false;
+    }
 };
 
 struct ScriptError {

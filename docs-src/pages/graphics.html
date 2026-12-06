@@ -31,6 +31,8 @@ Graphics::save();                       // el juego lo recuerda la próxima vez<
     <tr><td><code>Graphics::setTextureLodBias(sesgo)</code><br><code>Graphics::textureLodBias()</code></td><td>Sesgo de los mipmaps (<code>texture_lod_bias</code>, -1 .. 2): negativo = texturas más nítidas de lejos (y más parpadeo), positivo = más suaves y menos ancho de banda. 0 = normal. Al momento.</td></tr>
     <tr><td><code>Graphics::resolutions()</code></td><td>Resoluciones del monitor, de mayor a menor: una lista de objetos con <code>width</code> y <code>height</code> (<code>r["width"].asInt()</code>).</td></tr>
     <tr><td><code>Graphics::save()</code></td><td>En el juego exportado guarda la configuración del jugador (incluida la ventana) en <code>%LOCALAPPDATA%/Cramion/Saves/&lt;juego&gt;.graphics.ini</code>. Al volver a abrir el juego se aplica encima de la de <em>ProjectSettings/Graphics.ini</em>. En el editor no guarda nada.</td></tr>
+    <tr><td><code>Graphics::bakeReflectionProbes()</code><br><code>Graphics::bakeReflectionProbes(entidad)</code></td><td>Hornea en memoria (sin escribir el <code>.crrefl</code>) las <a href="sondas-reflexion.html">sondas de reflexión</a> de la escena, o solo esa entidad: por ejemplo, al cambiar la hora del día. Espera a la GPU (decenas de ms por sonda). Devuelve cuántas horneó (<code>.asInt()</code>) o <code>-1</code> si no se pudo.</td></tr>
+    <tr><td><code>Graphics::reflectionProbes()</code></td><td>Cada Reflection Probe de la escena con <code>entity</code>, <code>active</code>, <code>position</code>, <code>size</code>, <code>priority</code>, <code>intensity</code>, <code>baked</code>, <code>stale</code> (se movió desde el horneado) y <code>moved</code> (metros).</td></tr>
   </tbody>
 </table>
 

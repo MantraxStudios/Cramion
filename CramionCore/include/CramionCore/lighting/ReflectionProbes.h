@@ -24,6 +24,19 @@
 // u64 low (UUID del objeto), f32 x3 (posicion del horneado), u32 lado,
 // u32 mips, u64 halfs, u64 FNV-1a de los halfs, y los halfs (RGBA16F, mips
 // seguidos y en cada uno las 6 caras, como BakedReflectionCube).
+// .crrefl v2: igual, pero tras el FNV van u32 codec y u64 bytes
+// guardados: codec 0 = los halfs tal cual (como v1), 1 = zstd de la
+// diferencia de cada half con el del mismo canal del texel anterior (16 bits,
+// con vuelta), separada en dos planos (primero todos los bytes bajos y luego
+// todos los altos); un cubo que asi no ocupa menos va con el codec 0. ~1 MB
+// por sonda en v1; en v2 una fraccion (ReflectionProbeTests lo mide). Se
+// siguen leyendo los v1 ya guardados; se escribe siempre v2. (No BC6H: el
+// cubo se sube una vez al abrir la escena y en el movil no hay BC; lo que se
+// gana es disco y paquete.)
+//
+// En el juego (scripts: Graphics.bakeReflectionProbes) se puede hornear en
+// memoria, sin archivo (bakeReflectionProbes con save = false), p. ej. al
+// cambiar la hora del dia; Graphics.reflectionProbes da su estado.
 
 #include "CramionCore/Uuid.h"
 #include "CramionCore/ecs/Reflection.h"
@@ -47,7 +60,7 @@ class Scene;
 namespace cramion::lighting {
 
 inline constexpr const char* kReflectionProbesExtension = ".crrefl";
-inline constexpr std::uint32_t kReflectionProbesVersion = 1;
+inline constexpr std::uint32_t kReflectionProbesVersion = 2;
 
 struct ReflectionProbeBox {
     core::Vec3 size{10.0f, 5.0f, 10.0f};  // m: caja de influencia y de proyeccion, centrada en el objeto
@@ -68,9 +81,10 @@ gfx::PlacedProbeId placedProbeId(const Uuid& id);
 // --- Archivo .crrefl ---
 std::filesystem::path reflectionProbesFile(const std::filesystem::path& scene_file);
 // Se escribe a <archivo>.tmp y se renombra. Sin cubos validos, borra el archivo.
+// v2; `compress` false: codec 0 (sin comprimir; para las pruebas).
 bool saveReflectionProbes(const std::filesystem::path& file, const std::vector<gfx::BakedReflectionCube>& cubes,
-                          std::string* error = nullptr);
-// Lee v1 (una version posterior o un archivo danado: false, sin cubos).
+                          std::string* error = nullptr, bool compress = true);
+// Lee v1 y v2 (una version posterior o un archivo danado: false, sin cubos).
 bool loadReflectionProbes(const std::filesystem::path& file, std::vector<gfx::BakedReflectionCube>& cubes,
                           std::string* error = nullptr);
 
@@ -86,15 +100,47 @@ struct ReflectionBakeReport {
     int failed = 0;
     int total = 0;   // sondas en la escena
     std::string error;
-    std::filesystem::path file;
+    std::filesystem::path file;  // vacio si no se guardo (save = false)
 };
 // Hornea las sondas de la escena (`only` vacio: todas; si no, esas), guarda
-// el .crrefl junto a `scene_file` (conserva el horneado de las demas y quita
-// el de las que ya no existen) y lo pone en el renderizador. Entre frames:
-// espera a la GPU en cada sonda.
+// el .crrefl junto a `scene_file` (conserva el horneado de las demas; el de
+// las que no estan en el mundo solo se quita al hornear todas y guardar: con
+// World Partition pueden estar en una celda descargada) y lo pone en el
+// renderizador. Entre frames: espera a la GPU en cada sonda. Con `save` false
+// no hace falta la escena guardada ni se escribe nada: el horneado se queda
+// en memoria (scripts en el juego exportado, donde la escena va dentro del
+// paquete).
 ReflectionBakeReport bakeReflectionProbes(ecs::World& world, gfx::VulkanRenderer& renderer, const scene::Scene& scene,
                                           const std::filesystem::path& scene_file,
-                                          const std::vector<Uuid>& only = {});
+                                          const std::vector<Uuid>& only = {}, bool save = true);
+// Los cubos que quedan tras hornear (bakeReflectionProbes): los de `previous`
+// de las sondas de `present` (las que estan en el mundo), con los de `baked`
+// encima (por id; los nuevos detras) y, sin `prune`, los de las demas al
+// final mientras quepan (kMaxPlacedProbeCubes). bakeReflectionProbes solo
+// poda al hornear todas y guardar.
+std::vector<gfx::BakedReflectionCube> mergeBakedReflectionCubes(const std::vector<gfx::BakedReflectionCube>& previous,
+                                                                const std::vector<gfx::PlacedProbeId>& present,
+                                                                std::vector<gfx::BakedReflectionCube> baked,
+                                                                bool prune);
+
+// Estado de cada sonda de la escena (MCP reflection_probes, scripts
+// Graphics.reflectionProbes, gizmo del editor): horneada o no, y cuanto se
+// ha movido desde el horneado (> kReflectionProbeMovedLimit: hay que volver a
+// hornearla).
+inline constexpr float kReflectionProbeMovedLimit = 0.05f;  // m
+struct ReflectionProbeStatus {
+    Uuid entity;
+    std::string name;
+    core::Vec3 position{};
+    ReflectionProbeBox probe{};
+    bool active = false;          // activa en la jerarquia
+    bool baked = false;           // tiene cubo en el renderizador
+    float moved_since_bake = 0.0f;  // m desde donde se horneo (0 sin hornear)
+    bool stale() const { return baked && moved_since_bake > kReflectionProbeMovedLimit; }
+};
+std::vector<ReflectionProbeStatus> reflectionProbeStatus(ecs::World& world, const gfx::VulkanRenderer& renderer);
+// El cubo horneado de esa sonda (nullptr si no tiene).
+const gfx::BakedReflectionCube* bakedCubeOf(const gfx::VulkanRenderer& renderer, const Uuid& id);
 
 }  // namespace cramion::lighting
 

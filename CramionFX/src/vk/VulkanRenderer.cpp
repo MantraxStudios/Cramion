@@ -680,9 +680,10 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
         ssao_pass_.create(device_, ssao);
         // GTAO (gtao.frag, CVar render.ao.Gtao): los mismos descriptores (usa
         // ssao_sets_) y la misma imagen, con el radio y el patron temporal por
-        // push constant. Sin el shader (instalacion antigua), solo SSAO. Ni en
-        // el modo compatible ni en gama baja (ssaoFormat: alli solo SSAO).
-        if (ssaoFormat() == kGtaoFormat) {
+        // push constant. Sin el shader (instalacion antigua), solo SSAO. En
+        // gama baja no (ssaoFormat: alli solo SSAO); en el modo compatible, la
+        // version ligera de gtao.frag (1 corte, sin normal doblada, RG16F).
+        if (ssaoFormat() == kGtaoFormat || device_.compatMode()) {
             FullscreenPassDesc gtao = ssao;
             gtao.fragment_shader = "gtao.frag.spv";
             gtao.push_constant_size = sizeof(GpuBloomPush);
@@ -1904,8 +1905,9 @@ void VulkanRenderer::createDescriptors() {
     {
         const std::array<vk::DescriptorPoolSize, 3> glass_sizes = {
             vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, kMaxFramesInFlight * 3},
+            // (+ el array de cubos de las sondas colocadas, binding 12.)
             vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler,
-                                   kMaxFramesInFlight * 7},
+                                   kMaxFramesInFlight * 8},
             // + las luces por clusteres (10 y 11).
             vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, kMaxFramesInFlight * 2}};
         vk::DescriptorPoolCreateInfo glass_pool_info{};
@@ -3760,7 +3762,9 @@ void VulkanRenderer::updateGlassDescriptors() {
                 writes[b].pImageInfo = &images[b - 3];
             }
         }
-        // Modo compatible: el set no tiene las sondas ni la luz volumetrica.
+        // Modo compatible: el set llega al 7 (aqui el cubo de la camara;
+        // bindCompatPlacedProbe pone el de la sonda colocada del frame), sin
+        // la otra sonda ni la luz volumetrica.
         device_.handle().updateDescriptorSets(
             vk::ArrayProxy<const vk::WriteDescriptorSet>(
                 std::min(SkinnedPass::glassBindingCount(), SkinnedPass::kGlassClusterBinding), writes.data()),
@@ -5635,7 +5639,10 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     // Con el path tracing pintando la vista no se calculan (ver pathTraceReplacesLighting).
     const bool path_traced = pathTraceReplacesLighting();
     // 1 = SSAO, 2 = GTAO (lighting.frag lee ademas la normal doblada).
-    light_data.ssao_enabled = post_.ambient_occlusion && !path_traced && !rayTracedGiActive() ? (gtaoActive() ? 2 : 1) : 0;
+    // (El GTAO del modo compatible no trae normal doblada: se lee como el SSAO.)
+    light_data.ssao_enabled = post_.ambient_occlusion && !path_traced && !rayTracedGiActive()
+                                  ? (gtaoActive() && !device_.compatMode() ? 2 : 1)
+                                  : 0;
     light_data.gi_enabled = (post_.global_illumination || bakedGiActive()) && !path_traced ? 1 : 0;
     // --- Lluvia ---
     if (!isolated()) {
@@ -5954,7 +5961,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     light_data.sky_tint = core::Vec4{sky_push_.sun_tint.x, sky_push_.sun_tint.y, sky_push_.sun_tint.z,
                                      sky_push_.custom.x};
     // Sondas de reflexion colocadas de esta vista (VulkanRendererReflectionProbes.cpp).
-    fillPlacedProbes(light_data, camera.position());
+    fillPlacedProbes(light_data, camera.position(), frame_index);
     light_buffers_[frame_index].write(&light_data, sizeof(light_data));
     // Luces que ve el path tracing (sin lo que cambia cada frame: lluvia).
     if (!isolated()) {

@@ -521,8 +521,9 @@ const std::vector<ToolDef>& toolDefs() {
                       {"debug_view", prop("string", "Vista de la escena: lightmap, sun_visibility, uv2 o none")}}, {}});
         d.push_back({"generate_lightmap_uvs", "Genera las UV de lightmap (xatlas) de los objetos Static sin hornear y las aplica (vista uv2). Corre en segundo plano: mira lighting_state.uv_generation (parts, cache_hits, charts, utilization, ignored_triangles_percent, max_layout_size, seconds).",
                      {{"texels_per_meter", prop("number", "Densidad (20)")}}, {}});
-        d.push_back({"bake_reflection_probes", "Hornea las Reflection Probe (componente ReflectionProbeBox: caja de influencia con fundido, prioridad y proyeccion de caja) de la escena abierta: un cubo por sonda desde su posicion con la escena como se ve ahora, prefiltrado por rugosidad y guardado en <escena>.crrefl (lo cargan el editor y el juego). Sin entity, todas. Espera a la GPU; no con trazado de rayos. Devuelve baked, failed, total, file, error y probes (cada una con su caja y si esta horneada).",
+        d.push_back({"bake_reflection_probes", "Hornea las Reflection Probe (componente ReflectionProbeBox: caja de influencia con fundido, prioridad y proyeccion de caja) de la escena abierta: un cubo por sonda desde su posicion con la escena como se ve ahora, prefiltrado por rugosidad y guardado en <escena>.crrefl (lo cargan el editor y el juego). Sin entity, todas. Espera a la GPU; con trazado de rayos se hornea por rasterizacion. Devuelve baked, failed, total, file, error y probes (cada una con su caja, si esta horneada y si se movio desde el horneado: stale).",
                      {{"entity", prop("string", "Solo esta sonda (nombre o UUID); vacio = todas")}}, {}});
+        d.push_back({"reflection_probes", "Consulta las Reflection Probe de la escena abierta sin hornear: supported, enabled, active_last_frame (las que leyo la iluminacion en el ultimo frame), file (.crrefl), stale y unbaked (cuantas), y probes (entity, name, active, position, size, blend_distance, priority, intensity, box_projection, baked, stale, moved_since_bake).", json::object(), {}});
         d.push_back({"lighting_state", "Estado de la iluminacion horneada: baking, progress, mode (baked/realtime), version del .crbake, volumes, probes, probe_coverage, lightmaps (paginas, atlas, registros, objetos con lightmap y con sondas, densidad, texeles no validos, disposiciones UV2, registros desactualizados), sun (bake_mode, shadow_source, direction_matches), timings, debug_view, uv_generation, seconds, last_error y gather_report.", json::object(), {}});
         // --- Package Manager: paquetes .crwpack de la Cramion Store (EditorPackageManager.cpp) ---
         d.push_back({"packages", "Paquetes del proyecto (Ventana > Package Manager): los instalados (en Assets/Packages/<nombre>, con version, origen store/local y dependencias) y, con store=true (o query/category), el catalogo de la Cramion Store con la ultima version de cada paquete y si hay actualizacion.",
@@ -2707,6 +2708,7 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
     }
     if (name == "run_tests" || name == "test_results" || name == "bake_lighting" || name == "lighting_state" ||
         name == "set_lighting_mode" || name == "generate_lightmap_uvs" || name == "bake_reflection_probes" ||
+        name == "reflection_probes" ||
         name == "create_vfx" || name == "vfx_control" || name == "vfx_push_event" || name == "create_visual_script" ||
         name == "create_shader_graph" ||
         name == "create_behavior_tree") {

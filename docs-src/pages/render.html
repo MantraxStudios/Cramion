@@ -16,7 +16,7 @@
     <tr><td><code>Sombras</code></td><td>Activa las sombras. <em>Ver cascadas</em> colorea cada cascada del sol para depurar.</td></tr>
     <tr><td><code>Iluminación global</code></td><td>Luz rebotada (el color de las paredes tiñe lo de alrededor).</td></tr>
     <tr><td><code>Trazado de rayos (RTX)</code></td><td>GI, reflejos y sombras (sol y luces locales) con trazado de rayos por hardware (solo en GPU que lo admiten). Ver <a href="#escena-rayos">La escena de rayos</a>.</td></tr>
-    <tr><td><code>Sonda de reflexión</code></td><td>Captura del entorno para los reflejos de las superficies.</td></tr>
+    <tr><td><code>Sonda de reflexión</code></td><td>Captura del entorno para los reflejos de las superficies. Para interiores, <a href="sondas-reflexion.html">sondas de reflexión colocadas</a> con su caja.</td></tr>
     <tr><td><code>Oclusión del cielo (sin RT)</code></td><td>Lo que tapa el cielo por encima (copas, tejados, voladizos) aunque no salga en pantalla. Ver <a href="#oclusion-cielo">Oclusión del cielo</a>.</td></tr>
     <tr><td><code>Occlusion culling (GPU)</code></td><td>No dibuja lo que queda tapado por otros objetos.</td></tr>
   </tbody>
@@ -176,6 +176,22 @@
 <p>
   Se activa en <em>Ajustes de render</em> (<em>Oclusión del cielo (sin RT)</em>) o con
   <code>Graphics::set("sky_occlusion", false)</code>. Con el trazado de rayos no se usa: la GI de rayos ya lo ve.
+</p>
+
+<h3 id="gtao">Oclusión ambiental: SSAO y GTAO</h3>
+<p>
+  La oclusión ambiental de pantalla oscurece los contactos y los huecos (una silla con el suelo, una maceta con la pared). Por
+  defecto es el <strong>SSAO</strong> (16 muestras en una semiesfera). Con la CVar <code>render.ao.Gtao</code> se usa en su
+  lugar el <strong>GTAO</strong> (por horizontes, como XeGTAO): no oscurece las superficies planas ni vistas de refilón y da la
+  <em>normal doblada</em> (por dónde llega la luz), con la que el cielo ilumina mejor los rincones y los reflejos se tapan en
+  los huecos. Va desde el nivel Medio; en un PC de gama baja sigue el SSAO, y con la GI por rayos no hay ninguno de los dos.
+  Con TAA o escalado temporal su patrón cambia cada frame y se acumula.
+</p>
+<p>
+  En el <strong>modo compatible</strong> (Android, Vulkan 1.0) hay una versión ligera: un corte con 4 pasos a cada lado (8
+  lecturas de profundidad, la mitad que el SSAO) y sin normal doblada; la iluminación la lee y la suaviza como al SSAO. Va a la
+  misma resolución que el SSAO, con la mitad de lecturas (a media resolución haría falta otra imagen y otra pasada para subirla
+  sin borrar los bordes); mide su coste en tu móvil antes de encenderla. Está apagada por defecto, como en el PC.
 </p>
 
 <h3 id="penumbra">Sombras del sol con penumbra</h3>
