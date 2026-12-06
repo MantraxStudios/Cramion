@@ -1,4 +1,7 @@
-<p>Todos los atajos de teclado del editor.</p>
+<p>
+  Todos los atajos de teclado del editor. Los de las tablas de <em>Generales</em>, <em>Vista Escena</em> y
+  <em>Jerarquía</em> se pueden cambiar (ver <a href="#configurar">Cambiar los atajos</a>); aquí salen los de siempre.
+</p>
 
 <h3 id="generales">Generales</h3>
 <table>
@@ -28,6 +31,12 @@
     <tr><td><code>B</code></td><td>Pintar prefabs (<code>Mayús</code>: borrar; <code>[</code> <code>]</code> o <code>Ctrl</code>+rueda: radio).</td></tr>
     <tr><td><code>P</code></td><td>Mostrar la malla de navegación.</td></tr>
     <tr><td><code>Ctrl</code>+clic</td><td>Añadir o quitar de la selección.</td></tr>
+    <tr><td>Arrastrar (botón izquierdo)</td><td>Seleccionar con un recuadro (<code>Mayús</code>: sumar; <code>Ctrl</code>: alternar).</td></tr>
+    <tr><td>Mantener <code>V</code></td><td>Ajuste a vértice (arrastrar desde un vértice de la selección).</td></tr>
+    <tr><td>Mantener <code>Ctrl+Mayús</code></td><td>Ajuste a superficie mientras se arrastra el gizmo de mover.</td></tr>
+    <tr><td><code>Fin</code></td><td>Bajar la selección al suelo.</td></tr>
+    <tr><td><code>Z</code></td><td>Pivote: el centro de la selección o el del objeto activo.</td></tr>
+    <tr><td><code>I</code> / <code>Alt+I</code></td><td>Insertar / quitar claves de posición, rotación y escala (con el ratón sobre la vista).</td></tr>
     <tr><td><code>Alt</code>+clic</td><td>Raycast de prueba.</td></tr>
     <tr><td><code>Supr</code>, <code>Ctrl+D</code>, <code>Ctrl+C</code>, <code>Ctrl+V</code></td><td>Borrar, duplicar, copiar, pegar.</td></tr>
     <tr><td><code>Esc</code></td><td>Salir de la herramienta (estampar, pintar, rampa del terreno); en Play, soltar el ratón.</td></tr>
@@ -53,6 +62,36 @@
     <tr><td><code>F</code>, <code>Supr</code>, <code>Ctrl+D</code>, <code>Ctrl+C</code>, <code>Ctrl+V</code></td><td>Enfocar, borrar, duplicar, copiar, pegar.</td></tr>
   </tbody>
 </table>
+
+<h3 id="configurar">Cambiar los atajos</h3>
+<p>
+  En <em>Editar &gt; Preferencias &gt; Atajos</em> sale cada acción con su atajo: haz clic en el atajo y pulsa la
+  combinación nueva (<code>Esc</code> cancela). Con clic derecho se deja <em>Sin atajo</em>, se pone uno de
+  <em>Solo modificadores</em> (para los que se mantienen, como el ajuste a superficie) o se vuelve al <em>de siempre</em>;
+  <em>Restablecer todos</em> los devuelve todos. Si dos acciones tienen el mismo atajo, se avisa arriba en rojo. Los menús
+  muestran siempre el atajo que tengas puesto.
+</p>
+<p>
+  Se guardan en <code>%LOCALAPPDATA%/Cramion/Settings/EditorShortcuts.ini</code>, un texto que también se puede editar a
+  mano (botones <em>Abrir el archivo de atajos</em> y <em>Volver a leer el archivo</em>): una línea
+  <code>accion = Atajo</code> por acción. Las que tienen el de siempre salen comentadas con <code>#</code> (así, si una
+  versión nueva cambia el de siempre, te llega) y las cambiadas dicen cuál era. Lo que va tras un <code>#</code> no cuenta.
+</p>
+<pre><code># --- Vista de Escena ---
+# vista.seleccionar = Q    # Herramienta: seleccionar (sin gizmo)
+vista.mover = M    # Herramienta: mover (de siempre: W)
+
+# --- Ajustes y colocación ---
+ajuste.superficie = Alt    # solo modificadores: se mantiene
+objeto.bajar_al_suelo = Ninguno</code></pre>
+<p>
+  Las teclas se escriben como en los menús: <code>Ctrl</code>, <code>Mayús</code> (o <code>Shift</code>), <code>Alt</code>,
+  letras, números, <code>F1</code>..<code>F12</code>, <code>Supr</code>, <code>Fin</code>, <code>Inicio</code>,
+  <code>RePág</code>, <code>AvPág</code>, <code>Intro</code>, <code>Esc</code>, <code>Espacio</code>, <code>Num0</code>..<code>Num9</code>,
+  <code>Num+</code> y símbolos como <code>,</code> o <code>[</code>. Una línea que no se entiende se ignora (se queda el
+  de siempre) y la Consola dice cuál. Los atajos de las herramientas (pinceles, terreno, gráficos, editor de código) siguen
+  fijos.
+</p>
 
 <h3 id="proyecto">Proyecto</h3>
 <table>

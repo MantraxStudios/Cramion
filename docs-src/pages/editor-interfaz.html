@@ -25,13 +25,35 @@
     <tr><td><code>Jerarquía</code></td><td>Las entidades de la escena en árbol. Ver <a href="editor-jerarquia.html">Jerarquía e Inspector</a>.</td></tr>
     <tr><td><code>Inspector</code></td><td>Los componentes del objeto elegido (o de varios a la vez) y el editor de materiales.</td></tr>
     <tr><td><code>Proyecto</code></td><td>Las carpetas y assets de <code>Assets/</code>. Ver <a href="editor-proyecto.html">Proyecto e importación</a>.</td></tr>
-    <tr><td><code>Consola</code></td><td>Mensajes del motor y de los scripts (<code>Debug::log</code>), con filtro, errores en rojo y auto-desplazamiento.</td></tr>
+    <tr><td><code>Consola</code></td><td>Mensajes del motor y de los scripts (<code>Debug::log</code>) con su hora, filtros por nivel con sus contadores, agrupar repetidos, buscar e ir al objeto que nombra una línea. Ver <a href="editor-ventanas.html#consola">Consola</a>.</td></tr>
     <tr><td><code>Estadísticas</code></td><td>FPS, tiempos de CPU por parte (física, scripts, render...), GPU por pasada, triángulos, actores y VRAM.</td></tr>
     <tr><td><code>Ajustes de render</code> / <code>Configuración gráfica</code></td><td>Sombras, GI, trazado de rayos, escalado, calidad y el presupuesto adaptativo. Ver <a href="render.html">Render y rendimiento</a>.</td></tr>
     <tr><td><code>Física</code>, <code>Navegación</code>, <code>Animator</code>, <code>Cinemática</code>, <code>Pintar prefabs</code>, <code>MCP (IA)</code></td><td>Ventanas de herramientas, en el menú <em>Ventana</em>. Ver <a href="editor-ventanas.html">Ventanas de herramientas</a>.</td></tr>
   </tbody>
 </table>
 <p><em>Ventana &gt; Restablecer diseño</em> vuelve a colocar todos los paneles como al principio.</p>
+
+<h3 id="disposiciones">Disposiciones con nombre</h3>
+<p>
+  <em>Ventana &gt; Disposiciones</em> guarda cómo está todo (dónde está cada panel, sus tamaños y cuáles están abiertos)
+  con un nombre: escríbelo y pulsa <em>Guardar la actual</em>. Elegir una la carga al momento. Con clic derecho sobre una
+  se sustituye por la actual o se borra. Son de este PC, no del proyecto (en
+  <code>%LOCALAPPDATA%/Cramion/Settings/Layouts</code>), así que sirven en todos tus proyectos.
+</p>
+
+<h3 id="preferencias">Preferencias</h3>
+<p>
+  <em>Editar &gt; Preferencias...</em> tiene lo que es de tu PC y no del proyecto (se guarda en
+  <code>%LOCALAPPDATA%/Cramion/Settings/EditorPreferences.ini</code>):
+</p>
+<ul>
+  <li><strong class="text-white">Interfaz</strong>: la <strong>escala de la interfaz</strong> (letras y espacios, del 50% al 300%,
+    sobre la escala del monitor; se aplica al soltar el control) y las disposiciones guardadas.</li>
+  <li><strong class="text-white">Vista de Escena</strong>: la <a href="editor-escena.html#seleccion">selección por recuadro</a>
+    y el radio del <a href="editor-escena.html#ajustes">ajuste a vértice</a>.</li>
+  <li><strong class="text-white">Consola</strong>: hora, niveles que se ven y agrupar repetidos (lo mismo que su barra).</li>
+  <li><strong class="text-white">Atajos</strong>: cambiar cualquier atajo del editor (ver <a href="atajos.html#configurar">Atajos</a>).</li>
+</ul>
 
 <h3 id="pestanas">Pestañas de trabajo (Escena, Prefab, Script)</h3>
 <p>
@@ -60,9 +82,9 @@
   <thead><tr><th>Menú</th><th>Contenido</th></tr></thead>
   <tbody>
     <tr><td><code>Archivo</code></td><td>Nueva escena, abrir, guardar (Ctrl+S), guardar como, importar assets, usar como escena inicial, <a href="exportar.html">configuraciones de compilación, exportar juego</a>, guardar el proyecto como plantilla, volver al Hub, salir.</td></tr>
-    <tr><td><code>Editar</code></td><td>Deshacer (Ctrl+Z), rehacer (Ctrl+Y), copiar, pegar, duplicar, borrar, enfocar la selección.</td></tr>
+    <tr><td><code>Editar</code></td><td>Deshacer (Ctrl+Z), rehacer (Ctrl+Y), copiar, pegar, duplicar, borrar, enfocar la selección, bajar al suelo (Fin), <a href="#preferencias">Preferencias</a> y la configuración del motor. Junto a cada orden sale su atajo (el que tengas puesto).</td></tr>
     <tr><td><code>GameObject</code></td><td>Crear: vacío, objetos 3D, luces, volúmenes de post-procesado (global, caja, esfera), física, efectos, terreno, mundo de bloques, agua (océano, lago, río), navegación, cámaras de cine, riel, secuencia, interfaz.</td></tr>
-    <tr><td><code>Ventana</code></td><td>Mostrar u ocultar cada panel y restablecer el diseño.</td></tr>
+    <tr><td><code>Ventana</code></td><td>Mostrar u ocultar cada panel, restablecer el diseño y las <a href="#disposiciones">disposiciones con nombre</a>.</td></tr>
     <tr><td><code>Ayuda</code></td><td>Este manual (F1), la web, Discord, <a href="actualizaciones.html">buscar actualizaciones</a> y <a href="mcp.html">Conectar una IA (MCP)</a>.</td></tr>
   </tbody>
 </table>

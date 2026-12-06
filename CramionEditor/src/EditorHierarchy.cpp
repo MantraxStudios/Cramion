@@ -7,6 +7,7 @@
 #include "BlenderUi.h"
 
 #include "Dialogs.h"
+#include "EditorShortcuts.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -20,12 +21,6 @@ namespace cramion::editor {
 
 namespace {
 
-
-std::string lower(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return text;
-}
 
 // Donde cae lo arrastrado respecto a una fila: antes, dentro o despues.
 enum class DropZone { Before, Inside, After };
@@ -115,7 +110,7 @@ void EditorApp::drawHierarchy() {
     bool open_create = false;
     const auto header = [&] {
         const float button = ImGui::GetFrameHeight();
-        theme::searchBox("buscar", hierarchy_filter_, "Buscar...",
+        theme::searchBox("buscar", hierarchy_filter_, "Buscar (t: l: p:)...",
                          std::max(ImGui::GetContentRegionAvail().x - button - 10.0f, 60.0f));
         ImGui::SameLine(0.0f, 4.0f);
         if (blender::iconButton("##crear", blender::Glyph::Plus, false, "Crear objeto")) open_create = true;
@@ -343,17 +338,17 @@ void EditorApp::drawHierarchyContents(ecs::Entity root_filter) {
 
     // Atajos de la jerarquia (con la ventana enfocada).
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !ImGui::GetIO().WantTextInput) {
-        ImGuiIO& io = ImGui::GetIO();
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete)) deleteSelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) pasteClipboard();
-        if (ImGui::IsKeyPressed(ImGuiKey_F2) && active_.valid()) {
+        using shortcuts::Action;  // configurables (Editar > Preferencias > Atajos)
+        if (shortcuts::pressed(Action::Delete)) deleteSelection();
+        if (shortcuts::pressed(Action::Duplicate)) duplicateSelection();
+        if (shortcuts::pressed(Action::Copy)) copySelection();
+        if (shortcuts::pressed(Action::Paste)) pasteClipboard();
+        if (shortcuts::pressed(Action::Rename) && active_.valid()) {
             renaming_ = active_;
             rename_buffer_ = world_.find(active_).name();
             rename_focus_ = true;
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_F, false)) focusSelection();
+        if (shortcuts::pressed(Action::Focus)) focusSelection();
     }
     hierarchy_root_filter_ = {};
 }
@@ -363,13 +358,8 @@ void EditorApp::drawHierarchyContents(ecs::Entity root_filter) {
 void EditorApp::buildHierarchyRows() {
     hierarchy_rows_.clear();
     if (!hierarchy_filter_.empty()) {
-        const std::string needle = lower(hierarchy_filter_);
-        world_.forEachDepthFirst([&](ecs::Entity e) {
-            if (isStageHelper(e.uuid())) return;
-            if (lower(e.name()).find(needle) != std::string::npos) {
-                hierarchy_rows_.push_back(HierarchyRow{e.handle(), 0});
-            }
-        });
+        // Nombre y t: (componente), l: (capa), p: (prefab), con cache (EditorSceneTools.cpp).
+        hierarchyFilterRows();
         return;
     }
     const ecs::Entity reveal_target = reveal_.valid() ? world_.find(reveal_) : ecs::Entity{};

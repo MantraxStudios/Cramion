@@ -21,6 +21,42 @@
   (del modelo a su pieza). <code>Ctrl</code> + clic añade o quita de la selección. La selección se
   ve con un contorno.
 </p>
+<p>
+  <strong class="text-white">Seleccionar con un recuadro</strong>: arrastra con el botón izquierdo desde un sitio libre
+  (fuera del gizmo y de las asas). Sin teclas, lo que toca el recuadro pasa a ser la selección; con <code>Mayús</code> se
+  suma a la que había y con <code>Ctrl</code> alterna (lo que ya estaba sale y lo nuevo entra). <code>Esc</code> lo cancela.
+  Como el primer clic, elige la raíz de cada objeto. Las luces, cámaras, decals y demás iconos entran por su posición
+  (con los gizmos a la vista, <code>G</code>). Los terrenos y los sprites y tilemaps 2D no entran: se eligen con clic.
+</p>
+<p>
+  En <em>Editar &gt; Preferencias &gt; Vista de Escena</em> se elige qué entra: lo que <em>toca</em> el recuadro (por
+  defecto), lo que queda <em>entero dentro</em> o <em>según la dirección</em> (como en los programas de CAD: arrastrando hacia la
+  izquierda, en verde, lo que toca; hacia la derecha, en azul, lo que queda dentro); y si elige la raíz o la pieza que se ve.
+  Ahí también se puede apagar el recuadro (arrastrar vuelve a no hacer nada).
+</p>
+
+<h3 id="ajustes">Ajustes al mover: vértice, superficie y suelo</h3>
+<table>
+  <thead><tr><th>Ajuste</th><th>Cómo</th></tr></thead>
+  <tbody>
+    <tr><td>A vértice</td><td>Mantén <code>V</code> con algo elegido: el gizmo se esconde y un cuadrado amarillo marca el vértice
+      de la selección más cercano al ratón. Arrastra desde ahí: la selección se mueve para que ese vértice caiga en el vértice
+      de otro objeto que haya bajo el ratón (círculo verde). Sin ninguno cerca, sigue al ratón en el plano de la pantalla.
+      El radio de búsqueda está en las Preferencias. Cada arrastre es un paso de deshacer.</td></tr>
+    <tr><td>A superficie</td><td>Con el gizmo de mover (<code>W</code>), mantén <code>Ctrl+Mayús</code> mientras arrastras: la caja de la
+      selección se apoya, por la cara que mira hacia ella, en la superficie que hay bajo el ratón (mallas, terrenos o el
+      plano del suelo y = 0). Se dibujan el punto tocado y su normal. Al soltar las teclas el gizmo sigue como siempre.</td></tr>
+    <tr><td>Bajar al suelo</td><td><code>Fin</code> o <em>Editar &gt; Bajar al suelo</em>: cada objeto elegido baja (o sube, si está
+      hundido) hasta que su caja se apoya en lo que tiene debajo. Usa cinco rayos (el centro y las esquinas) que no cuentan
+      la propia selección y se queda con el suelo más alto. Hundido en parte en un terreno, sube a su superficie; del todo
+      bajo él (una cueva, un sótano), baja a lo que tenga debajo. Lo que no tiene nada debajo no se mueve (la Consola lo
+      dice). Un paso de deshacer.</td></tr>
+  </tbody>
+</table>
+<p>
+  Los ajustes miran la malla de verdad (sus vértices y triángulos) cuando está en memoria; las mallas enormes o sin datos
+  usan su caja. Las teclas se cambian en <a href="atajos.html#configurar">Preferencias &gt; Atajos</a>.
+</p>
 
 <h3 id="gizmos">Gizmos: mover, rotar, escalar</h3>
 <table>

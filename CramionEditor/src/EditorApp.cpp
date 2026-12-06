@@ -20,6 +20,8 @@
 #include <CramionFX/asset/TextureCompression.h>
 
 #include "SystemUtil.h"
+#include "EditorShortcuts.h"
+#include "EditorUxState.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -1517,6 +1519,7 @@ void EditorApp::drawUi(float delta_seconds) {
     drawEffectsWindows();   // VFX Graph y Repeticiones (EditorEffects.cpp)
     drawGraphEditors();     // Shader Graph, Visual Script, Behavior Tree y 2D
     drawPhysicsToolWindows();  // Fracturar, vehiculo, Motion Matching e Iluminacion
+    drawPreferencesWindow();   // Editar > Preferencias (EditorPreferencesWindow.cpp)
     if (workspace != WorkspaceKind::Scene) {
         const CpuClock::time_point t = CpuClock::now();
         drawWorkspacePanels(delta_seconds);
@@ -1586,7 +1589,7 @@ void EditorApp::drawUi(float delta_seconds) {
     // Atajos globales (no mientras se escribe ni se vuela; en un script, el
     // editor de codigo tiene los suyos).
     ImGuiIO& io = ImGui::GetIO();
-    if (workspace == WorkspaceKind::Graph && !io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+    if (workspace == WorkspaceKind::Graph && !io.WantTextInput && shortcuts::pressed(shortcuts::Action::SaveScene)) {
         if (const Workspace* ws = findWorkspace(active_workspace_)) saveGraphDoc(ws->graph);  // el grafo, no la escena
     }
     // Pestana Blueprint: con el Event Graph enfocado, Ctrl+Z/Y son del grafo
@@ -1594,26 +1597,25 @@ void EditorApp::drawUi(float delta_seconds) {
     // entero en los dos casos (una vez, al principio del frame que viene).
     BlueprintEditorState* blueprint = workspace == WorkspaceKind::Blueprint ? activeBlueprint() : nullptr;
     const bool blueprint_graph_keys = blueprint != nullptr && (blueprint->graph_focused || blueprint->graph.focused);
-    if (blueprint != nullptr && !io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+    if (blueprint != nullptr && !io.WantTextInput && shortcuts::pressed(shortcuts::Action::SaveScene)) {
         blueprint->save_requested = true;
     }
     if (!io.WantTextInput && !flying_ && workspace != WorkspaceKind::Script && workspace != WorkspaceKind::StateMachine &&
         workspace != WorkspaceKind::Graph) {
-        if (blueprint == nullptr && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
-            if (io.KeyShift) {
-                saveSceneAs();
-            } else {
-                saveScene();
-            }
+        // Atajos configurables (Editar > Preferencias > Atajos, EditorShortcuts.h).
+        if (blueprint == nullptr && shortcuts::pressed(shortcuts::Action::SaveSceneAs)) {
+            saveSceneAs();
+        } else if (blueprint == nullptr && shortcuts::pressed(shortcuts::Action::SaveScene)) {
+            saveScene();
         }
-        if (!blueprint_graph_keys && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z)) undo();
-        if (!blueprint_graph_keys && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y)) redo();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) runOrAskToSave(PendingAction::NewScene);
+        if (!blueprint_graph_keys && shortcuts::pressed(shortcuts::Action::Undo)) undo();
+        if (!blueprint_graph_keys && shortcuts::pressed(shortcuts::Action::Redo)) redo();
+        if (shortcuts::pressed(shortcuts::Action::NewScene)) runOrAskToSave(PendingAction::NewScene);
         // Play (Ctrl+P) y pausa (Ctrl+Mayus+P), como Unity.
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
-            if (io.KeyShift) {
-                togglePause();
-            } else if (playing()) {
+        if (shortcuts::pressed(shortcuts::Action::Pause)) {
+            togglePause();
+        } else if (shortcuts::pressed(shortcuts::Action::Play)) {
+            if (playing()) {
                 exitPlay();
             } else {
                 enterPlay();
@@ -1794,16 +1796,19 @@ void EditorApp::drawMenuBar() {
     caption_blockers_.clear();
     caption_height_ = ImGui::GetWindowHeight();
     drawCaptionLogo();
+    // Los atajos de los menus son los configurables (Editar > Preferencias > Atajos).
+    using shortcuts::Action;
+    const auto keys = [](Action action) { return shortcuts::label(action); };
     if (ImGui::BeginMenu("Archivo")) {
-        if (ImGui::MenuItem("Nueva escena", "Ctrl+N")) runOrAskToSave(PendingAction::NewScene);
+        if (ImGui::MenuItem("Nueva escena", keys(Action::NewScene).c_str())) runOrAskToSave(PendingAction::NewScene);
         if (ImGui::MenuItem("Abrir escena...")) {
             const std::filesystem::path path = dialogs::openFile(
                 window_.handle(), L"Escena de Cramion (*.crscene)\0*.crscene\0",
                 project_.assetsFolder() / "Scenes");
             if (!path.empty()) runOrAskToSave(PendingAction::OpenScene, path);
         }
-        if (ImGui::MenuItem("Guardar", "Ctrl+S")) saveScene();
-        if (ImGui::MenuItem("Guardar como...", "Ctrl+Shift+S")) saveSceneAs();
+        if (ImGui::MenuItem("Guardar", keys(Action::SaveScene).c_str())) saveScene();
+        if (ImGui::MenuItem("Guardar como...", keys(Action::SaveSceneAs).c_str())) saveSceneAs();
         ImGui::Separator();
         if (ImGui::MenuItem("Importar assets...")) {
             const auto files = dialogs::openFiles(
@@ -1840,17 +1845,19 @@ void EditorApp::drawMenuBar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Editar")) {
-        if (ImGui::MenuItem("Deshacer", "Ctrl+Z", false, history_.canUndo() || !terrain_undo_.empty())) undo();
-        if (ImGui::MenuItem("Rehacer", "Ctrl+Y", false, history_.canRedo() || !terrain_redo_.empty())) redo();
+        if (ImGui::MenuItem("Deshacer", keys(Action::Undo).c_str(), false, history_.canUndo() || !terrain_undo_.empty())) undo();
+        if (ImGui::MenuItem("Rehacer", keys(Action::Redo).c_str(), false, history_.canRedo() || !terrain_redo_.empty())) redo();
         ImGui::Separator();
         const bool any = !selection_.empty();
-        if (ImGui::MenuItem("Copiar", "Ctrl+C", false, any)) copySelection();
-        if (ImGui::MenuItem("Pegar", "Ctrl+V", false, !clipboard_.empty())) pasteClipboard();
-        if (ImGui::MenuItem("Duplicar", "Ctrl+D", false, any)) duplicateSelection();
-        if (ImGui::MenuItem("Borrar", "Supr", false, any)) deleteSelection();
+        if (ImGui::MenuItem("Copiar", keys(Action::Copy).c_str(), false, any)) copySelection();
+        if (ImGui::MenuItem("Pegar", keys(Action::Paste).c_str(), false, !clipboard_.empty())) pasteClipboard();
+        if (ImGui::MenuItem("Duplicar", keys(Action::Duplicate).c_str(), false, any)) duplicateSelection();
+        if (ImGui::MenuItem("Borrar", keys(Action::Delete).c_str(), false, any)) deleteSelection();
         ImGui::Separator();
-        if (ImGui::MenuItem("Enfocar selección", "F", false, any)) focusSelection();
+        if (ImGui::MenuItem("Enfocar selección", keys(Action::Focus).c_str(), false, any)) focusSelection();
+        if (ImGui::MenuItem("Bajar al suelo", keys(Action::DropToGround).c_str(), false, any)) dropSelectionToGround();
         ImGui::Separator();
+        if (ImGui::MenuItem("Preferencias...")) ux().show_preferences = true;  // EditorPreferencesWindow.cpp
         ImGui::MenuItem("Configuración del motor...", nullptr, &show_engine_settings_);
         drawAutosaveMenu();
         drawBackgroundMenu();  // ritmo en segundo plano (EditorBackground.cpp)
@@ -1904,6 +1911,7 @@ void EditorApp::drawMenuBar() {
             show_hierarchy_ = show_inspector_ = show_project_ = show_statistics_ = show_console_ =
                 show_render_settings_ = show_physics_ = show_game_ = show_cinematic_ = show_animation_ = true;
         }
+        drawLayoutsMenu();  // disposiciones con nombre (EditorPreferencesWindow.cpp)
         ImGui::EndMenu();
     }
     // Ayuda: el manual y la comunidad en el navegador.
@@ -1925,7 +1933,7 @@ void EditorApp::drawMenuBar() {
         ImGui::MenuItem("Conectar una IA (MCP)...", nullptr, &show_mcp_);
         ImGui::EndMenu();
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_F1, false) && !ImGui::GetIO().WantTextInput) {
+    if (shortcuts::pressed(shortcuts::Action::Manual) && !ImGui::GetIO().WantTextInput) {
         sys::openWithSystem(std::string("https://cramion.faset.lat/manual/index.html"));
     }
 
@@ -2398,76 +2406,8 @@ void EditorApp::drawConsole() {
         return;
     }
     if (activeWorkspaceKind() == WorkspaceKind::Scene) console_dock_id_ = ImGui::GetWindowDockID();
-    EditorLog& log = EditorLog::instance();
-    if (ImGui::Button("Limpiar")) log.clear();
-    ImGui::SameLine();
-    ImGui::Checkbox("Auto-desplazar", &console_autoscroll_);
-    // Cuantos avisos (amarillo) y errores (rojo) hay.
-    {
-        std::size_t warnings = 0;
-        std::size_t errors = 0;
-        {
-            std::lock_guard lock(log.mutex());
-            for (const EditorLog::Entry& entry : log.entries()) {
-                if (entry.level == EditorLog::Level::Warning) ++warnings;
-                if (entry.level == EditorLog::Level::Error) ++errors;
-            }
-        }
-        const std::string error_text = std::to_string(errors) + (errors == 1 ? " error" : " errores");
-        const std::string warning_text = std::to_string(warnings) + (warnings == 1 ? " aviso" : " avisos");
-        ImGui::SameLine();
-        theme::badge(error_text.c_str(), errors > 0 ? theme::kRed : theme::kBg4);
-        ImGui::SameLine(0.0f, 4.0f);
-        theme::badge(warning_text.c_str(), warnings > 0 ? theme::kYellow : theme::kBg4);
-    }
-    ImGui::SameLine();
-    theme::searchBox("filter", console_filter_, "Filtrar...");
-    ImGui::Separator();
-    ImGui::BeginChild("log", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_HorizontalScrollbar);
-    {
-        std::lock_guard lock(log.mutex());
-        const auto line = [](const EditorLog::Entry& entry) {
-            // Avisos en amarillo y errores en rojo, con una marca a la izquierda.
-            ImU32 color = theme::kLabel;
-            ImU32 mark = 0;
-            if (entry.level == EditorLog::Level::Warning) color = mark = theme::kYellow;
-            if (entry.level == EditorLog::Level::Error) {
-                color = theme::kRedText;
-                mark = theme::kRed;
-            }
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            ImGui::SetCursorScreenPos(ImVec2(at.x + 8.0f, at.y));
-            ImGui::PushStyleColor(ImGuiCol_Text, color);
-            ImGui::TextUnformatted(entry.text.c_str());
-            ImGui::PopStyleColor();
-            if (mark != 0) {
-                ImDrawList* draw = ImGui::GetWindowDrawList();
-                const ImVec2 max = ImGui::GetItemRectMax();
-                const float right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
-                draw->AddRectFilled(ImVec2(at.x, at.y), ImVec2(std::max(max.x, right), max.y),
-                                    theme::withAlpha(mark, 18));
-                draw->AddRectFilled(ImVec2(at.x, at.y), ImVec2(at.x + 3.0f, max.y), mark);
-            }
-        };
-        const auto& entries = log.entries();
-        if (console_filter_.empty()) {
-            // Solo se dibujan las lineas visibles (miles de lineas no cuestan).
-            ImGuiListClipper clipper;
-            clipper.Begin(static_cast<int>(entries.size()));
-            while (clipper.Step()) {
-                for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) line(entries[i]);
-            }
-        } else {
-            for (const EditorLog::Entry& entry : entries) {
-                if (entry.text.find(console_filter_) != std::string::npos) line(entry);
-            }
-        }
-    }
-    if (console_autoscroll_ && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.0f) {
-        ImGui::SetScrollHereY(1.0f);
-    }
-    ImGui::EndChild();
+    // Niveles con contadores, agrupar, buscar, hora e ir al objeto (EditorConsole.cpp).
+    drawConsoleContents();
     endArea();
 }
 

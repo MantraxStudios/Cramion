@@ -7,6 +7,7 @@
 #include "BlenderUi.h"
 
 #include "Dialogs.h"
+#include "EditorShortcuts.h"
 
 #include <CramionCore/ecs/MathUtil.h>
 
@@ -517,7 +518,8 @@ void EditorApp::drawSceneView() {
     const bool terrain_tool = drawTerrainTool(frame_delta_);
     collider_handle = collider_handle || waypoint_handle || terrain_tool;
     const bool stamping = drawStampTool() || drawPrefabPaintTool() || draw2DTileTool();
-    if (!stamping && collider_handle_drag_ == 0 && !(terrain_edit_ && terrain_tool)) drawGizmo();
+    // Con V (ajuste a vertice) no hay gizmo: el clic es de la herramienta (EditorSceneTools.cpp).
+    if (!stamping && collider_handle_drag_ == 0 && !(terrain_edit_ && terrain_tool) && !vertexSnapEngaged()) drawGizmo();
     handleCameraControls();
     // Modelado: clic y caja eligen vertices/aristas/caras (no objetos).
     const bool modeling_click = handleModelingInput();
@@ -541,41 +543,46 @@ void EditorApp::drawSceneView() {
     if (std::optional<gfx::VulkanRenderer::PickResult> result = renderer_.takePickResult()) {
         finishPick(*result);
     }
+    // Recuadro (Mayus suma, Ctrl alterna) y ajuste a vertice (V): EditorSceneTools.cpp.
+    const bool tool_click =
+        handleSceneSelectTools(io.KeyAlt || light_handle || collider_handle || stamping || modeling_click || free_rotate_hover_);
     // Seleccionar: clic izquierdo sin arrastrar, fuera del gizmo.
     if (view_hovered_ && !io.KeyAlt && !light_handle && !collider_handle && !stamping && !modeling_click && !free_rotate_hover_ &&
-        ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !ImGuizmo::IsUsing() &&
+        !tool_click && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !ImGuizmo::IsUsing() &&
         !ImGuizmo::IsOver() && ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 2.0f).x == 0.0f &&
         ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 2.0f).y == 0.0f) {
         pickAt(io.MousePos.x, io.MousePos.y);
     }
 
-    // Atajos de la vista.
+    // Atajos de la vista (configurables: Editar > Preferencias > Atajos).
     if ((view_hovered_ || view_focused_) && !io.WantTextInput && !flying_) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Q, false)) gizmo_ = GizmoOperation::None;
-        if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmo_ = GizmoOperation::Translate;
-        if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmo_ = GizmoOperation::Rotate;
-        if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmo_ = GizmoOperation::Scale;
-        if (ImGui::IsKeyPressed(ImGuiKey_X, false)) gizmo_local_ = !gizmo_local_;
-        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) gizmo_center_ = !gizmo_center_;
-        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_G, false)) show_gizmos_ = !show_gizmos_;
-        if (ImGui::IsKeyPressed(ImGuiKey_T, false)) {
+        using shortcuts::Action;
+        if (shortcuts::pressed(Action::ToolNone)) gizmo_ = GizmoOperation::None;
+        if (shortcuts::pressed(Action::ToolMove)) gizmo_ = GizmoOperation::Translate;
+        if (shortcuts::pressed(Action::ToolRotate)) gizmo_ = GizmoOperation::Rotate;
+        if (shortcuts::pressed(Action::ToolScale)) gizmo_ = GizmoOperation::Scale;
+        if (shortcuts::pressed(Action::ToggleSpace)) gizmo_local_ = !gizmo_local_;
+        if (shortcuts::pressed(Action::TogglePivot)) gizmo_center_ = !gizmo_center_;
+        if (shortcuts::pressed(Action::ToggleGizmos)) show_gizmos_ = !show_gizmos_;
+        if (shortcuts::pressed(Action::StampMode)) {
             stamp_mode_ = !stamp_mode_;
             if (stamp_mode_) paint_mode_ = false;
         }
-        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_B, false)) {
+        if (shortcuts::pressed(Action::PaintMode)) {
             paint_mode_ = !paint_mode_;
             if (paint_mode_) {
                 stamp_mode_ = false;
                 show_paint_window_ = true;
             }
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_F, false)) focusSelection();
+        if (shortcuts::pressed(Action::Focus)) focusSelection();
         // Como Blender: I inserta claves de posicion, rotacion y escala; Alt+I las quita.
         // (Solo con el raton encima: sobre el Inspector, I es de la propiedad.)
-        if (view_hovered_ && !io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_I, false)) insertSelectionKeys(io.KeyAlt);
+        if (view_hovered_ && shortcuts::pressed(Action::InsertKeys)) insertSelectionKeys(false);
+        if (view_hovered_ && shortcuts::pressed(Action::RemoveKeys)) insertSelectionKeys(true);
         // Supr con un punto de riel elegido borra el punto, no el objeto; en
         // modelado, los elementos elegidos.
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete) && !modelingDeleteSelection() && !deleteSelectedWaypoint()) deleteSelection();
+        if (shortcuts::pressed(Action::Delete) && !modelingDeleteSelection() && !deleteSelectedWaypoint()) deleteSelection();
         // Modelado: 1 objeto, 2 vertices, 3 aristas, 4 caras.
         if (!io.KeyCtrl && modelingTarget() != nullptr && !playing()) {
             if (ImGui::IsKeyPressed(ImGuiKey_1, false)) model_mode_ = ModelMode::Object;
@@ -583,10 +590,12 @@ void EditorApp::drawSceneView() {
             if (ImGui::IsKeyPressed(ImGuiKey_3, false)) model_mode_ = ModelMode::Edge;
             if (ImGui::IsKeyPressed(ImGuiKey_4, false)) model_mode_ = ModelMode::Face;
         }
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelection();
+        if (shortcuts::pressed(Action::Duplicate)) duplicateSelection();
+        if (shortcuts::pressed(Action::Copy)) copySelection();
         // Texto http(s) en el portapapeles: pantalla de video con esa URL.
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && !pasteVideoUrl()) pasteClipboard();
+        if (shortcuts::pressed(Action::Paste) && !pasteVideoUrl()) pasteClipboard();
+        // Bajar la seleccion al suelo (EditorSceneTools.cpp).
+        if (shortcuts::pressed(Action::DropToGround)) dropSelectionToGround();
     }
 
     flushOverlay();
@@ -1041,8 +1050,10 @@ void EditorApp::drawGizmo() {
 
     const Mat4 before = handle();
     Mat4 matrix = before;
-    const bool manipulated = ImGuizmo::Manipulate(&view.m[0][0], &projection.m[0][0], operation, mode,
-                                                  &matrix.m[0][0], nullptr, snapping ? snap : nullptr);
+    bool manipulated = ImGuizmo::Manipulate(&view.m[0][0], &projection.m[0][0], operation, mode,
+                                            &matrix.m[0][0], nullptr, snapping ? snap : nullptr);
+    // Ajuste a superficie: Ctrl+Mayus al arrastrar el gizmo de mover (EditorSceneTools.cpp).
+    manipulated = applySurfaceSnap(before, matrix) || manipulated;
     // Un objeto que sigue a un hueso (Huesos como objetos): al moverlo, pasa a
     // mover el hueso (si no, el hueso lo devolveria a su sitio).
     const auto take_bone = [](ecs::Entity e) {

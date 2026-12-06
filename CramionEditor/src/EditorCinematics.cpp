@@ -1033,6 +1033,7 @@ void EditorApp::setCinema(bool enabled, int width, int height, float fps) {
 }
 
 void EditorApp::applyWindowRequests() {
+    applyInterfaceRequests();  // escala de la interfaz y disposiciones (EditorPreferencesWindow.cpp)
     const int request = cinema_window_request_;
     if (request == 0) return;
     cinema_window_request_ = 0;

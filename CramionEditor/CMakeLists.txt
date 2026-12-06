@@ -217,6 +217,19 @@ add_executable(CramionAndroidBuildTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/Andro
 target_include_directories(CramionAndroidBuildTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(CramionAndroidBuildTests PRIVATE Cramion::Core ${CRAMION_SHELL_LIBS})
 
+# Prueba de la UX del editor (consola, sin ventana): seleccion por recuadro y
+# ajustes de la vista de Escena, la Consola, el filtro de la Jerarquia, los
+# atajos configurables y las preferencias / disposiciones (ROADMAP 3.4).
+add_executable(CramionEditorUxTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/EditorUxTests.cpp"
+                                    "${CMAKE_CURRENT_SOURCE_DIR}/src/SceneSelectMath.cpp"
+                                    "${CMAKE_CURRENT_SOURCE_DIR}/src/ConsoleModel.cpp"
+                                    "${CMAKE_CURRENT_SOURCE_DIR}/src/HierarchyFilter.cpp"
+                                    "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorShortcuts.cpp"
+                                    "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorPreferences.cpp")
+target_include_directories(CramionEditorUxTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(CramionEditorUxTests PRIVATE Cramion::Core cramion_imgui)
+target_compile_options(CramionEditorUxTests PRIVATE -Wall -Wextra)
+
 # --- CramionServer: servidor dedicado sin ventana ni GPU (consola) ---
 # Simula la escena (fisica, navegacion, scripts) a un ritmo fijo y abre la
 # partida en red. Se copia junto al juego al exportar con "Servidor dedicado".
