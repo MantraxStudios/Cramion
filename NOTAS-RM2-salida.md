@@ -33,8 +33,8 @@ El indicador de latencia de Reflex (`latency_flash`) esta apagado por defecto au
 - **LUT .cube**: cache de 4 LUT subidas (cambiar de volumen no relee el disco ni espera a la GPU: el binding de cada
   hueco de frame se cambia cuando ese hueco ya no esta en vuelo); editar el `.cube` en disco lo recarga (se mira la
   fecha cada segundo; si el archivo nuevo no se puede leer se queda la LUT anterior, y una que fallo se reintenta
-  cuando el archivo cambia). Inspector: el campo `LUT (.cube)` del PostProcessing tiene el buscador de archivos y
-  acepta soltar el archivo.
+  cuando el archivo cambia). Inspector: el campo `LUT (.cube)` del PostProcessing tiene el buscador de archivos
+  (los `.cube` de Assets; el panel Proyecto no los enseña, asi que no se arrastran desde ahi).
 - **Manual**: pagina nueva "Salida de imagen: HDR, baja latencia y LUT" (Graficos) y las opciones de salida en la
   tabla de `Graphics` y la LUT en la del PostProcessing.
 
@@ -73,8 +73,10 @@ El indicador de latencia de Reflex (`latency_flash`) esta apagado por defecto au
   `fps_limit`.
 - `CramionEditor/src/EditorApp.cpp`: casilla "Indicador de latencia (Reflex)" en Ajustes de render > Salida (solo
   con la baja latencia activada).
-- `CramionEditor/src/PropertyInspector.cpp`: `color_lut` es una ruta de archivo `.cube` (buscador y soltar).
+- `CramionEditor/src/PropertyInspector.cpp`: `color_lut` es una ruta de archivo `.cube` (con el buscador; soltar
+  solo valdria con un `.cube` arrastrado del Proyecto, que no los lista).
 - `CramionCore/tests/OutputTests.cpp`: pruebas nuevas.
+- `CramionCore/src/ecs/Components.cpp` (de la revision): solo el texto de ayuda del campo `color_lut`.
 - `docs-src/pages/salida-imagen.html` (nueva, registrada al final de "Graficos" en `docs-src/pages.json`),
   `docs-src/pages/graphics.html` (opciones de salida), `docs-src/pages/componentes-basicos.html` (LUT del
   PostProcessing). No se regenero `docs/manual`.
@@ -86,7 +88,8 @@ El indicador de latencia de Reflex (`latency_flash`) esta apagado por defecto au
   0 sin Reflex). Sin cambios en el SDK (las opciones de Graphics van por nombre): no hizo falta `cramion_sdkgen`.
 - C++: `VulkanRenderer::latencyTriggerFlash()`, `VulkanRenderer::frameRateCapByDriver()`,
   `OutputStatus::breakdown` (`gfx::LatencyBreakdown`), `VulkanDevice::notifyTransferQueueOutOfBand()`,
-  `gfx::hdrGain`, `gfx::latencyBackendCapsFps`, `GraphicsSettings::latency_flash`.
+  `gfx::hdrGain`, `gfx::latencyBackendCapsFps`, `GraphicsSettings::latency_flash`; de la revision,
+  `gfx::accumulateReflexReport`.
 
 ## Pruebas
 
@@ -111,6 +114,7 @@ Resultados (`ctest -R` con `bajo.sh`, una a una; las tres con la etiqueta `rapid
 - `CramionApiGraphicsApiTests`: 69 comprobaciones, 0 fallos.
 
 Sin pruebas con GPU ni ventana (no se abrio el editor, el Player ni ninguna ventana): ver "Probar a mano".
+Tras la revision las cifras son otras (`CramionOutputTests` 110): ver "Pruebas de la revision".
 
 ## Revision del trabajo a medias (lo que se cambio al terminarlo)
 
@@ -187,7 +191,9 @@ Sin pruebas con GPU ni ventana (no se abrio el editor, el Player ni ninguna vent
   Vulkan; si otro bloque anade un binding a la composicion hay que anadirlo tambien en `composite_bindings` de
   `createOutputTargets` (VulkanRendererOutput.cpp).
 - En HDR, una copia RGBA8 de la imagen y un mapa RGBA16F a la resolucion de salida (4K: 33 + 66 MB) y un pase de
-  composicion mas (la mitad del shader). Solo con HDR y sin vistas del editor.
+  composicion mas (la mitad del shader). La memoria, siempre que haya salida HDR (tambien en el editor, que no la
+  usa: ver "Revision"); el pase, solo sin vistas del editor, y la copia, ademas, solo en los frames con algo dibujado
+  tras la composicion.
 - Bordes: en el borde de una UI en el mundo semitransparente sobre una luz fuerte puede quedar 1 px con ganancia; el
   FXAA mezcla pixeles de los dos lados de un borde y el mapa no (un borde muy brillante puede salir un poco mas
   blando o mas duro que en SDR). Con saturaciones extremas (cerca de 2) un canal que el SDR deja en 0 no sube.
@@ -215,4 +221,169 @@ Sin pruebas con GPU ni ventana (no se abrio el editor, el Player ni ninguna vent
 6. Editor: en el PostProcessing, el boton de buscar del campo LUT lista los `.cube`; editar el `.cube` y guardarlo
    lo recarga en un segundo; guardar un `.cube` roto deja la LUT de antes (y un error en el log); dos volumenes con
    LUT distintas: cruzar el borde no da tirones (sin "LUT de color:" en el log al volver a una ya cargada).
-7. Editor con salida HDR: las vistas se ven al brillo de papel (lo esperado) y sin coste extra de GPU.
+7. Editor con salida HDR: las vistas se ven al brillo de papel (lo esperado) y sin pases extra en la GPU (la
+   memoria del mapa y de la copia si se reserva: ver "Revision").
+8. (Revision) Con Reflex, la `latencia del PC` de `[Rendimiento]` se parece a la *PC Latency* de la superposicion
+   de NVIDIA (antes salia algo mas baja: contaba frames aun en la GPU). Si Reflex falla en marcha (log "se sigue sin
+   el"), la linea deja de llevar `latencia del PC` y `pc_latency_ms` vuelve a 0.
+9. (Revision) HDR en un juego sin UI en el mundo, video, contornos ni lineas de depuracion: la misma imagen que con
+   la copia (en RenderDoc / Nsight ya no sale la copia a `HdrSceneSnapshot`); al aparecer un cartel de UI en el mundo
+   delante del sol, el cartel sigue sin deslumbrar desde su primer frame.
+10. (Revision 06/12) HDR con `hdr_max_nits` igual a `hdr_paper_white` (sin margen): la misma imagen que antes y sin
+    el pase del mapa (`HdrGain`) ni la copia en RenderDoc / Nsight; al subir `hdr_max_nits` vuelven los dos.
+
+## Revision
+
+Revision independiente de `git diff main...rm2-salida` (22 archivos, los 4 commits del bloque) antes de fusionar.
+Se miro la logica, la retrocompatibilidad (escenas, prefabs, `.crdata`, `Graphics.ini`, juegos como Horizonz), la
+sincronizacion de Vulkan y de hilos, fugas, el coste con todo apagado, los casos limite, las pruebas y lo que las
+notas y el manual dicen que hay. Empezo el 04/12 y se corto por el limite de uso con sus arreglos sin commit y sin
+compilar (copia en `v3-tanda/respaldo-0612`). Se termino el 06/12: cada arreglo a medias se reviso uno a uno (todos
+bien encaminados: se quedan como estaban), se compilo, se pasaron las pruebas y se hizo otra pasada completa del
+bloque, porque la lista de hallazgos del 04/12 se perdio. Lo marcado "(06/12)" es de esa segunda pasada.
+
+### Arreglado
+
+- **La latencia del PC de Reflex salia baja** (`DisplayOutput.cpp`, `VulkanRendererOutput.cpp`): cada 16 frames
+  se leian los tiempos de Reflex justo despues de presentar, y los ultimos frames de la lista (uno o dos) seguian
+  en la GPU (`gpuRenderEndTimeUs` 0). `reflexBreakdown` les ponia de final el de la presentacion (solo la CPU:
+  p. ej. 3,6 ms en vez de 12) y, como quedaban ya medidos, no se volvian a medir: la media movil y `latency_ms`
+  quedaban por debajo de la real. (La primera tanda descartaba esos frames; el cambio del trabajo a medias, que
+  mide "hasta lo ultimo" del frame, los volvio a contar.) Ahora un frame sin el final en la GPU no es una muestra,
+  y `accumulateReflexReport` (nueva) ordena la lista por `presentID` y deja los que siguen en vuelo para la
+  consulta siguiente.
+- **La latencia del PC se quedaba tras fallar Reflex**: si `setLatencySleepModeNV` o `latencySleepNV` fallaban en
+  marcha se seguia sin Reflex, pero `OutputStatus::breakdown` seguia dando la ultima media (`[Rendimiento]` y
+  `pc_latency_ms` con un valor viejo para siempre). Ahora solo con Reflex en uso.
+- **Copia de la escena en cada frame HDR** (`recordHdrSceneSnapshot`): se copiaba `ldr_color_` (a 4K, unos 33 MB
+  leidos y 33 escritos por frame) aunque no se fuera a dibujar nada encima, que es lo normal en un juego sin UI en
+  el mundo. Ahora solo si hay algo que pueda dibujarse entre la composicion y el FXAA (video, UI en el mundo,
+  contornos de juego o de seleccion, gizmos, lineas de depuracion; las mismas listas que miran esos pases, sin
+  sus otras condiciones: si alguna duda, se copia); si no, `ui_mask` 0 y la misma imagen (sin nada encima la
+  imagen final es la compuesta y la mascara daria 0 en todas partes). Un comentario en `recordCommandBuffer` y en
+  la funcion avisa de que un pase nuevo ahi tiene que contar.
+- **Coste de la cache de LUT sin LUT**: `releaseColorLuts` montaba un vector por frame aunque no hubiera nada que
+  soltar; ahora sale antes (mismo resultado que `lutCacheVictim` en ese caso).
+- **El manual y las notas decian que el `.cube` se puede soltar en el campo**: el panel Proyecto no enseña los
+  `.cube` (no hay nada que arrastrar). Corregido en `salida-imagen.html` y aqui; el coste del HDR en el manual
+  tambien (la copia ya no es por frame).
+- **Pruebas**: el caso "sin GPU, hasta la presentacion" probaba justo el error de arriba; ahora prueba lo
+  contrario, y hay pruebas de la consulta de Reflex (orden, ya medidos, en vuelo que se mide en la siguiente) y una
+  nueva, `testShaderSync`: lee `composite.frag` y `hdr_output.frag` (sin comentarios ni espacios) y falla si entre
+  el tono y la LUT hay algo mas que la saturacion, la viveza y el tope (lo que repite el mapa: el riesgo de las
+  notas pasa a ser una prueba que falla) o si las formulas del mapa y de la mascara ya no son las de `hdrGain` y
+  `hdrUiCover` (las pruebas de C++ dejarian de probar lo que va en la GPU).
+- **(06/12) Reflex seguia durmiendo tras fallar** (`latencySleep`): con un tope de FPS nuevo se vuelve a aplicar
+  el modo (`applyLatencyMode`); si `setLatencySleepModeNV` fallaba ahi, el renderizador pasaba a "sin Reflex" pero
+  ese frame aun llamaba a `latencySleepNV` con el modo de antes. Ahora sale del caso de Reflex en cuanto falla.
+- **(06/12) Mapa de ganancia sin margen** (`hdrGainWanted`): con `hdr_max_nits` <= `hdr_paper_white` (pico 1)
+  `hdr_output.frag` no aplica la ganancia (`peak > 1.001`), pero el pase del mapa (y la copia) se grababan igual
+  en cada frame. Ahora no se graban (la salida ya recibe `gain_strength` 0).
+- **(06/12) Ayuda del campo LUT** (`Components.cpp`, solo el texto): decia "relativo al proyecto", pero la ruta se
+  resuelve desde la raiz de Assets (`RenderSync`), que es lo que da el buscador del Inspector y lo que dice el
+  manual: ahora "relativo a Assets". No se guarda en nada (`pathFieldOf` reconoce el campo por la clave) y es el
+  texto que pondria `cramion_docgen` en la tabla del PostProcessing.
+- **(06/12) `testShaderSync`**: sin las fuentes de los shaders se saltaba en silencio (si `__FILE__` dejara de dar
+  la ruta, la prueba no avisaria nunca); ahora falla. Y comprueba ademas que el mapa y la imagen parten del mismo
+  color (el bloque `CRAMION_HDR_GAIN` empieza con el tono del SDR y el tono de la composicion va justo despues de
+  su `#endif`: un paso nuevo puesto entre los dos solo lo veria la imagen), la condicion del daltonismo del mapa y
+  el pico de `hdr_output.frag` (el de `hdrPeakRatio`).
+
+### Comprobado (sin cambios)
+
+- Con todo apagado: `composite.frag` sin el define hace la misma aritmetica (el tono solo pasa a una funcion);
+  `recordHdrGain` / `recordHdrSceneSnapshot` salen al principio; la LUT identidad se enlaza como antes; el
+  Player no cambia nada (`latencyTriggerFlash` sale sin `latency_flash`, `frameRateCapByDriver` es false sin
+  Reflex / Anti-Lag 2); `latency_flash` al final del struct y del ini (los ini viejos cargan igual, apagado); la
+  linea `[Rendimiento]` solo crece al final y solo con Reflex. Sin cambios de serializacion de escenas, prefabs,
+  `.crdata` ni mundos (`color_lut` ya existia: solo cambia el widget del Inspector).
+- Vulkan: las barreras de la copia (de textura a origen de copia y vuelta, con las etapas de los pases de
+  despues), del mapa de ganancia (de `kRead` a destino y vuelta) y de la salida HDR; el set de la composicion
+  usado por el pipeline del mapa (mismos 8 bindings y tipos que `composite_pass_`: layout compatible); push
+  constants de 32 y 16 B (< 128); los sets de la salida solo se usan con los 5 bindings escritos
+  (`hdr_output_written_`); el binding 7 de cada hueco solo cambia tras esperar a su fence (`bindColorLutSlot`) y
+  una LUT enlazada en algun hueco no se suelta. `notifyTransferQueueOutOfBand` solo con una familia de
+  transferencia dedicada (nunca la de graficos) y con el mutex de esa cola.
+- Reflex: marcas en orden (SIM_START e INPUT_SAMPLE tras la espera, SIM_END y RENDERSUBMIT_START antes del render,
+  RENDERSUBMIT_END tras el envio, PRESENT_START/END alrededor de la presentacion), `presentID` del frame en curso
+  (`present_id_ + 1` hasta presentar), `VkLatencySubmissionPresentIdNV` en el envio, tope de FPS re-aplicado al
+  cambiar (y el bucle espera ese primer frame), Anti-Lag 2 con `maxFPS` en las dos marcas y apagado explicito.
+- MEJORA.md: push constants, orden y nombres de los pases y de `[Rendimiento]` respetados (el mapa va dentro de la
+  marca "Composicion"; no hay marcas nuevas). En el modo compatible, `composite.frag` solo cambia de forma (el
+  tono en una funcion, la misma aritmetica) y `hdr_output.frag` no se usa (sin HDR); el mapa solo se compila
+  para Vulkan 1.3.
+- (06/12) Los arreglos del 04/12, uno a uno: `accumulateReflexReport` (la lista ordenada, los ya medidos fuera, el
+  ultimo medido solo avanza con frames medidos: en una cola los frames acaban en orden, asi que uno en vuelo
+  nunca queda detras de uno medido); `outputStatus` (la media se reinicia al cambiar de metodo en
+  `prepareSwapchainOutput`); la lista de `drawn_over` cubre todos los pases entre la copia y el FXAA (el picking
+  escribe en su propia imagen y las copias a las vistas, Render Textures y VR solo leen); la salida temprana de
+  `releaseColorLuts` da lo mismo que `lutCacheVictim`; los cambios del manual (`acceptDroppedFile` solo acepta
+  imagenes, scripts, audio, video y assets de la base de datos, y un `.cube` no es ninguno).
+- (06/12) `findTransferFamily` nunca devuelve la familia de graficos ni la de presentacion (avisar fuera de banda
+  la de graficos sacaria de la medida el frame entero). La variante del mapa no lee `ldr_color_` (solo las
+  entradas de la composicion) y no usa el grano, el ruido ni `film.zw`: es igual a la resolucion de salida aunque
+  la composicion vaya a la interna (cadena corta de FSR 1). Con el HDR apagado en marcha, los sets de la salida
+  apuntan a imagenes destruidas pero no se enlazan (`hdrOutputReady` es false) y se reescriben antes de volver a
+  usarse. Un render a textura, un ojo de VR o una vista secundaria no graban el mapa (`presenting_`, sus
+  destinos) y no tocan los indicadores del frame principal (`recordHdrPostProcess` los deja a false).
+- (06/12) Cache de LUT: una textura solo se suelta si ningun hueco la tiene enlazada, y un hueco solo cambia su
+  binding 7 al grabar la composicion tras esperar a su fence: ninguna textura soltada esta en un command buffer
+  en vuelo. Un `.cube` que no esta en disco (borrado, ruta mal escrita): `fileTime` da 0 y no se reintenta cada
+  segundo (si cuando el archivo aparece). En el juego exportado el Player descomprime el `.crpack` a disco al
+  arrancar, asi que la LUT se lee y se vigila igual que en el editor. `composite_hdr_gain.frag.spv` esta en
+  `CramionFX_shaders` y `cramionfx_deploy` copia la carpeta entera (llega al editor, al Player y a los juegos
+  exportados).
+- (06/12) Sin GPU no se puede probar la presentacion, pero las cuentas que si se pueden estan en las pruebas: la
+  ganancia con los tres tonos de prueba, por canal, saturacion, viveza, daltonismo, entradas raras y la mascara;
+  y los shaders quedan atados a esas cuentas por `testShaderSync`.
+
+### Riesgos que quedan (no se arreglan, y por que)
+
+- **Memoria del HDR en el editor**: con salida HDR, el mapa y la copia (4K: ~99 MB) se crean aunque el editor no
+  los use (vistas de ImGui). Los sets de la salida necesitan imagenes validas en los 5 bindings; crearlas solo al
+  hacer falta pide imagenes de relleno y reescribir los sets al cambiar: solo editor + HDR, se deja.
+- **Hueco 2 (sondas) y la cache de LUT**: el hueco de las sondas no graba la composicion, asi que su binding 7 se
+  queda con la LUT que hubiera en la ultima reescritura de todos los huecos (`writeColorLutDescriptors`: al crear
+  o redimensionar los destinos) y esa LUT queda fijada: como mucho una LUT de mas en memoria (33^3 en RGBA16F:
+  ~0,3 MB). (06/12) Si es una que se edito en disco (vieja), ademas `releaseColorLuts` vuelve a mirar la cache en
+  cada frame (un vector de unas 5 entradas) hasta esa reescritura. Soltarla antes pediria dar por hecho que el
+  hueco de las sondas nunca enlaza la composicion; no merece el riesgo.
+- **Sin `composite_hdr_gain.frag.spv`** (instalacion vieja): se reintenta y se escribe el error en cada
+  recreacion de la swapchain (al redimensionar); el HDR sigue, sin luces por encima del papel.
+- **Grano y vineta en las luces**: la ganancia multiplica la imagen ya terminada; el grano de una luz sube con
+  ella (la misma amplitud relativa que en SDR).
+- **La lista de `drawn_over`** (`recordHdrSceneSnapshot`) tiene que seguir a los pases entre la composicion y el
+  FXAA: un pase nuevo que no se anada ahi aclararia lo que dibuje en HDR (hay comentario en los dos sitios).
+- **(06/12) La copia en `[Rendimiento]`**: va despues de la marca "Composicion", asi que su tiempo (solo con HDR y
+  algo dibujado encima) se suma al pase que se marca despues (video, UI en el mundo, contornos o gizmos). No se
+  pone una marca nueva para no cambiar la lista de pases (MEJORA.md); a 4K es una copia de 33 MB.
+- **(06/12) Filas de la LUT en `componentes-basicos.html`**: escritas a mano (con el enlace a "LUT de color");
+  si se regenera la pagina con `cramion_docgen`, salen con el texto de la ayuda del campo.
+- Sin GPU: nada de esto se ha visto en pantalla (ver "Probar a mano": 8, 9 y 10 son de la revision).
+
+### Pruebas de la revision
+
+Compilado el 06/12 con `compila.sh` en `build-rm`: `CramionOutputTests`, `CramionFX_shaders`, `CramionCoreTests`,
+`CramionApiGraphicsApiTests` y `CramionShaderTests`, sin errores. Los avisos del log son los de `main` (`getenv` y
+`sscanf` deprecados, un `-Wswitch` de formatos de textura en `VulkanRenderer.cpp`, funciones sin usar en
+`RenderSync.cpp` y `PhysicsSystem.cpp`): ninguno en lo que toca el bloque. El editor y el Player no se volvieron a
+compilar (la revision no toca su codigo ni las cabeceras que incluyen, salvo una declaracion nueva en
+`DisplayOutput.h`). Pruebas con `bajo.sh`, una a una:
+
+- `CramionOutputTests`: **110 comprobaciones, 0 fallos** (99 antes de la revision). Las 11 nuevas: Reflex (un
+  frame aun en la GPU no es una muestra; GPU que acaba antes que la presentacion; la consulta en orden de
+  `presentID`, sin los ya medidos ni el que sigue en vuelo; ese frame en la consulta siguiente; solo frames en
+  vuelo, nada) y `testShaderSync` (las fuentes estan; la luminancia; entre el tono y la LUT solo lo que repite el
+  mapa; el mapa y la imagen parten del mismo color; las formulas del mapa; el pico, el tope y la mascara de
+  `hdr_output.frag`).
+- Que `testShaderSync` falla de verdad (el shader cambiado a mano y vuelto a dejar igual, comprobado con `cmp`):
+  con un paso de mas tras el tope del SDR (`color *= 1.0;`) falla "entre el tono y la LUT..." (110, 1 fallo), y
+  con uno entre el `#endif` del bloque y el tono del SDR (`color *= 2.0;`) falla "el mapa y la imagen parten del
+  mismo color" (110, 1 fallo).
+- `CramionCoreTests`: 102 comprobaciones, 0 fallos.
+- `CramionApiGraphicsApiTests`: 69 comprobaciones, 0 fallos.
+- `CramionShaderTests`: 19 comprobaciones, 0 fallos.
+- Shaders: `CramionFX_shaders` deja `composite_hdr_gain.frag.spv` y las variantes compatibles de `composite.frag` y
+  `hdr_output.frag` (la revision no cambia ningun shader).
+
+Sin GPU ni ventana: no se abrio el editor, el Player ni ninguna ventana (ver "Probar a mano", 8 a 10).

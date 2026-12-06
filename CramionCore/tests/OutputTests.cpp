@@ -4,7 +4,8 @@
 // (Reflex, Anti-Lag 2, present_wait), la medida de la latencia y la LUT en el
 // componente PostProcessing (guardar, leer y mezclar volumenes). RM2: el mapa
 // de ganancia por canal de la salida HDR, la cache de LUT y los tiempos de
-// Reflex (tope de FPS, latencia del PC). Devuelve 0 si todo va.
+// Reflex (tope de FPS, latencia del PC); y que los shaders sigan con las
+// formulas que repite DisplayOutput.cpp. Devuelve 0 si todo va.
 
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/ecs/SceneSerializer.h"
@@ -19,11 +20,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <vector>
@@ -544,9 +548,19 @@ void testReflex() {
           std::to_string(b.pc_latency_ms) + " " + std::to_string(b.gpu_ms));
     gfx::ReflexFrameTimes no_input = t;
     no_input.input_sample = 0;
-    no_input.gpu_render_end = 0;  // sin GPU: hasta el final de la presentacion
-    check(gfx::reflexBreakdown(no_input, b) && approx(b.pc_latency_ms, 3.6f),
-          "sin marca de entrada: desde el inicio de la simulacion; sin GPU, hasta la presentacion");
+    check(gfx::reflexBreakdown(no_input, b) && approx(b.pc_latency_ms, 12.1f),
+          "sin marca de entrada: desde el inicio de la simulacion");
+    // (Revision) Antes un frame sin el final en la GPU contaba hasta la
+    // presentacion (3,6 ms en vez de 12): los ultimos de cada consulta siguen
+    // en vuelo y bajaban la media.
+    gfx::ReflexFrameTimes in_flight = t;
+    in_flight.gpu_render_end = 0;
+    check(!gfx::reflexBreakdown(in_flight, b), "sin el final en la GPU (aun en vuelo): no es una muestra");
+    gfx::ReflexFrameTimes light_gpu = t;
+    light_gpu.gpu_render_start = 2000;
+    light_gpu.gpu_render_end = 4000;  // la GPU acaba antes que la presentacion
+    check(gfx::reflexBreakdown(light_gpu, b) && approx(b.pc_latency_ms, 3.5f) && approx(b.gpu_ms, 2.0f),
+          "GPU antes que la presentacion: hasta el final de la presentacion");
     gfx::ReflexFrameTimes broken = t;
     broken.sim_start = 0;
     broken.input_sample = 0;
@@ -566,6 +580,143 @@ void testReflex() {
     gfx::LatencyBreakdown empty{};
     gfx::accumulateBreakdown(avg, empty);
     check(avg.samples == 2, "una muestra vacia no cuenta");
+
+    // (Revision) Una consulta de Reflex como la del renderizador
+    // (latencyAfterPresent): la lista en cualquier orden, sin los ya medidos
+    // y sin el que aun esta en la GPU, que se mide en la consulta siguiente.
+    const auto frame = [&](std::uint64_t id, std::uint64_t gpu_end) {
+        gfx::ReflexFrameTimes f = t;
+        f.present_id = id;
+        f.gpu_render_end = gpu_end;
+        return f;
+    };
+    std::vector<gfx::ReflexFrameTimes> first = {frame(12, 0), frame(10, 13000), frame(11, 15000), frame(9, 13000)};
+    gfx::LatencyBreakdown report{};
+    std::vector<float> samples;
+    const std::uint64_t last = gfx::accumulateReflexReport(first, 9, report, samples);
+    check(last == 11 && samples.size() == 2 && approx(samples[0], 12.0f) && approx(samples[1], 14.0f) &&
+              report.samples == 2 && approx(report.pc_latency_ms, 12.25f),
+          "consulta de Reflex: en orden de presentID, sin los ya medidos ni el que sigue en la GPU",
+          std::to_string(last) + " " + std::to_string(samples.size()));
+    std::vector<gfx::ReflexFrameTimes> second = {frame(13, 0), frame(12, 13000), frame(11, 15000)};
+    samples.clear();
+    const std::uint64_t next = gfx::accumulateReflexReport(second, last, report, samples);
+    check(next == 12 && samples.size() == 1 && approx(samples[0], 12.0f) && report.samples == 3,
+          "el frame que estaba en vuelo se mide en la consulta siguiente");
+    std::vector<gfx::ReflexFrameTimes> none = {frame(14, 0)};
+    samples.clear();
+    check(gfx::accumulateReflexReport(none, next, report, samples) == next && samples.empty() && report.samples == 3,
+          "solo frames en vuelo: nada (el ultimo medido no cambia)");
+}
+
+// (Revision) hdrGain y hdrUiCover repiten en C++ lineas de los shaders, y el
+// mapa de ganancia repite lo que hace la composicion entre el tono y la LUT:
+// si alguien cambia o anade un paso ahi en el shader y no en el bloque
+// CRAMION_HDR_GAIN ni en DisplayOutput.cpp, las pruebas de arriba dejan de
+// probar lo que va en la GPU. Se comparan sin comentarios ni espacios con las
+// fuentes (junto a esta, por __FILE__); sin ellas falla (una prueba que se
+// salta sola no avisaria de nada).
+std::string withoutSpaces(std::string text) {
+    text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char c) { return std::isspace(c) != 0; }),
+               text.end());
+    return text;
+}
+
+std::string withoutComments(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text.compare(i, 2, "//") == 0) {
+            i = text.find('\n', i);
+            if (i == std::string::npos) break;
+        }
+        out += text[i];
+    }
+    return out;
+}
+
+std::string shaderSource(const char* name) {
+    const std::filesystem::path dir =
+        std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "CramionFX" / "shaders";
+    std::ifstream in(dir / name, std::ios::binary);
+    if (!in) return {};
+    return withoutSpaces(
+        withoutComments(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>())));
+}
+
+// Lo que hay entre `from` y `to` (sin incluirlos), o "<no esta>".
+std::string between(const std::string& text, const char* from, const char* to) {
+    const std::string a = withoutSpaces(from);
+    const std::size_t begin = text.find(a);
+    if (begin == std::string::npos) return "<no esta>";
+    const std::size_t end = text.find(withoutSpaces(to), begin + a.size());
+    if (end == std::string::npos) return "<no esta>";
+    return text.substr(begin + a.size(), end - begin - a.size());
+}
+
+void testShaderSync() {
+    std::printf("Salida HDR: los shaders y su copia en C++ (hdrGain, hdrUiCover)\n");
+    const std::string composite = shaderSource("composite.frag");
+    const std::string output = shaderSource("hdr_output.frag");
+    check(!composite.empty() && !output.empty(), "las fuentes de composite.frag y hdr_output.frag (por __FILE__)",
+          (std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "CramionFX" / "shaders")
+              .string());
+    if (composite.empty() || output.empty()) return;
+    const auto all = [](const std::string& text, std::initializer_list<const char*> lines, std::string& missing) {
+        for (const char* line : lines) {
+            if (text.find(withoutSpaces(line)) == std::string::npos) missing += std::string(" [") + line + "]";
+        }
+        return missing.empty();
+    };
+    check(composite.find(withoutSpaces("return dot(c, vec3(0.2126, 0.7152, 0.0722));")) != std::string::npos,
+          "composite.frag: la luminancia (Rec. 709) que usa hdrGain");
+    // Entre el tono del SDR y la LUT, exactamente la saturacion, la viveza y
+    // el tope (lo que el mapa aplica a los dos lados): un paso nuevo ahi hay
+    // que llevarlo tambien al bloque CRAMION_HDR_GAIN y a hdrGain.
+    const std::string after_tone = between(composite, "color = applyTone(color, tonemapper);",
+                                           "if (settings.lut_min.w > 0.0) {");
+    const std::string expected = withoutSpaces(
+        "color = max(mix(vec3(luminance(color)), color, settings.tone.z), vec3(0.0));"
+        "float chroma = max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b));"
+        "color = max(mix(vec3(luminance(color)), color, 1.0 + settings.look.x * (1.0 - chroma)), vec3(0.0));"
+        "color = min(color, vec3(1.0));");
+    check(after_tone == expected,
+          "composite.frag: entre el tono y la LUT solo la saturacion, la viveza y el tope (lo que repite el mapa)",
+          after_tone);
+    // (Revision) Y las dos variantes parten del mismo color: el bloque
+    // CRAMION_HDR_GAIN empieza con el tono del SDR y la composicion normal hace
+    // ese mismo tono justo despues del bloque (un paso nuevo antes del tono que
+    // quedara entre el #endif y el tono solo lo veria la imagen, no el mapa).
+    check(composite.find(withoutSpaces("#ifdef CRAMION_HDR_GAIN {"
+                                       "float peak = max(hdr_gain.params.x, 1.0);"
+                                       "vec3 sdr = applyTone(color, tonemapper);")) != std::string::npos &&
+              composite.find(withoutSpaces("#endif color = applyTone(color, tonemapper);")) != std::string::npos,
+          "composite.frag: el mapa y la imagen parten del mismo color (nada entre el bloque y el tono del SDR)");
+    std::string missing;
+    check(all(composite,
+              {"vec3 extended = applyTone(color / peak, tonemapper) * peak;",
+               "float w = smoothstep(0.5, 0.95, max(sdr.r, max(sdr.g, sdr.b)));",
+               "vec3 hdr = mix(sdr, max(sdr, extended), w);",
+               "vec3 s = max(mix(vec3(luminance(sdr)), sdr, settings.tone.z), vec3(0.0));",
+               "vec3 h = max(mix(vec3(luminance(hdr)), hdr, settings.tone.z), vec3(0.0));",
+               "float chroma = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));",
+               "float vibrance = 1.0 + settings.look.x * (1.0 - chroma);",
+               "s = min(max(mix(vec3(luminance(s)), s, vibrance), vec3(0.0)), vec3(1.0));",
+               "h = min(max(mix(vec3(luminance(h)), h, vibrance), vec3(0.0)), vec3(peak));",
+               "vec3 gain = vec3(1.0);",
+               "gain[i] = s[i] > 1e-4 ? clamp(h[i] / s[i], 0.0, peak) : 1.0;",
+               "if (int(settings.color_filter.w + 0.5) > 0) {",
+               "float lum_gain = clamp(luminance(h) / max(luminance(s), 1e-4), 1.0, peak);",
+               "gain = mix(gain, vec3(lum_gain), clamp(settings.lift.w, 0.0, 1.0));"},
+              missing),
+          "composite.frag (CRAMION_HDR_GAIN): las formulas de hdrGain", missing);
+    missing.clear();
+    check(all(output,
+              {"float paper = max(push.paper_white, 1.0);", "float peak = max(push.max_nits / paper, 1.0);",
+               "gain = clamp(texture(gain_map, v_uv).rgb, vec3(0.0), vec3(peak));",
+               "float cover = clamp(max(d.r, max(d.g, d.b)) * 255.0 - 1.0, 0.0, 1.0);"},
+              missing),
+          "hdr_output.frag: el pico (hdrPeakRatio), el tope de la ganancia y la mascara (hdrUiCover)", missing);
 }
 
 }  // namespace
@@ -578,6 +729,7 @@ int main() {
     testHdrGain();
     testLutCache();
     testReflex();
+    testShaderSync();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

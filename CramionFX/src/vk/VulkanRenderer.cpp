@@ -7454,7 +7454,8 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     recordCompositePass(cmd, frame_index);
     markPass(cmd, frame_index, "Composicion");
     }
-    // Salida HDR: copia de la escena compuesta (mascara de lo que se dibuja encima).
+    // Salida HDR: copia de la escena compuesta (mascara de lo que se dibuja
+    // encima; un pase nuevo de aqui al FXAA va tambien en su lista).
     recordHdrSceneSnapshot(cmd);
     // Planos de camara del video (lejano: donde no hay geometria; cercano:
     // encima). Solo en la vista de juego, antes de la UI en el mundo.

@@ -50,8 +50,9 @@ Graphics::save();</code></pre>
   (sin luces por encima: son imágenes dentro de la interfaz); el juego exportado sí tiene el HDR completo. Las capturas
   de pantalla, las <a href="render-textures.html">Render Textures</a> y la <a href="realidad-virtual.html">realidad
   virtual</a> siguen en SDR. En Android y en el modo compatible (Vulkan 1.0) no hay salida HDR.<br>
-  <strong>Coste:</strong> con HDR, una copia de la imagen y un pase más de media composición por frame (a 4K, unos
-  100 MB de memoria de vídeo). Con SDR no cuesta nada.
+  <strong>Coste:</strong> con HDR, un pase más de media composición por frame y, solo en los frames en los que se
+  dibuja algo después de la escena (UI en el mundo, vídeo, contornos, gizmos o líneas de depuración), una copia de la
+  imagen (a 4K, unos 100 MB de memoria de vídeo en total). Con SDR no cuesta nada.
 </div>
 
 <h3 id="baja-latencia">Baja latencia: Reflex, Anti-Lag 2 y present_wait</h3>
@@ -91,8 +92,9 @@ Graphics::save();</code></pre>
   En el <a href="componentes-basicos.html#PostProcessing">PostProcessing</a>, <em>Gradación de color</em> &gt;
   <strong>LUT (.cube)</strong> aplica una tabla de color 3D exportada de DaVinci Resolve, Photoshop, Premiere o
   cualquier programa que guarde <code>.cube</code>, sobre la imagen ya con el tono (en sRGB, como la hacen esos
-  programas). El botón de buscar del Inspector lista los <code>.cube</code> del proyecto y también se puede soltar el
-  archivo encima. <strong>Intensidad de la LUT</strong> mezcla de 0 (sin efecto) a 1 (la LUT entera).
+  programas). El botón de buscar del Inspector lista los <code>.cube</code> de <em>Assets</em>; también se puede
+  escribir la ruta (relativa a <em>Assets</em>). El panel Proyecto no enseña los <code>.cube</code>, así que no se
+  pueden arrastrar desde ahí. <strong>Intensidad de la LUT</strong> mezcla de 0 (sin efecto) a 1 (la LUT entera).
 </p>
 <ul>
   <li>Un <a href="componentes-basicos.html#PostProcessing">volumen local</a> con otra LUT funde al entrar: la de fuera

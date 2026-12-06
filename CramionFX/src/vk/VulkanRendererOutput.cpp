@@ -184,7 +184,9 @@ VulkanRenderer::OutputStatus VulkanRenderer::outputStatus() const {
     s.latency_measured = latency_backend_ == LatencyBackend::Reflex || latency_backend_ == LatencyBackend::PresentWait;
     s.color_lut_loaded = !post_.color_lut.empty() && color_lut_active_ != nullptr &&
                          post_.color_lut == color_lut_active_->path && color_lut_active_->size >= 2;
-    s.breakdown = latency_breakdown_;
+    // (Revision) Solo con Reflex en uso: si falla y se sigue sin el, la media
+    // de antes ya no vale ([Rendimiento] y pc_latency_ms vuelven a lo de sin Reflex).
+    if (latency_backend_ == LatencyBackend::Reflex) s.breakdown = latency_breakdown_;
     return s;
 }
 
@@ -289,7 +291,9 @@ void VulkanRenderer::latencySleep(bool from_loop) {
             if (reflex_applied_mode_ >= 0 && reflexMinimumIntervalUs(frame_rate_cap_) != reflex_applied_interval_us_) {
                 applyLatencyMode();
             }
-            if (reflex_applied_mode_ < 0 || !*latency_semaphore_) break;
+            // (Revision) Si al volver a aplicarlo fallo, se sigue sin Reflex
+            // ya en este frame (antes dormia una vez mas con el modo viejo).
+            if (latency_backend_ != LatencyBackend::Reflex || reflex_applied_mode_ < 0 || !*latency_semaphore_) break;
             vk::LatencySleepInfoNV sleep{};
             sleep.signalSemaphore = *latency_semaphore_;
             sleep.value = ++latency_sleep_value_;
@@ -426,10 +430,14 @@ void VulkanRenderer::latencyAfterPresent() {
     info.timingCount = static_cast<std::uint32_t>(reports.size());
     info.pTimings = reports.data();
     swapchain_.handle().getLatencyTimingsNV(&info);
+    // (Revision) Los frames de la lista que aun estan en la GPU (los ultimos)
+    // no cuentan: se miden en la siguiente consulta (accumulateReflexReport).
+    std::vector<ReflexFrameTimes> frames;
+    frames.reserve(reports.size());
     for (std::uint32_t i = 0; i < info.timingCount && i < reports.size(); ++i) {
         const vk::LatencyTimingsFrameReportNV& r = reports[i];
         if (r.presentID <= latency_reported_id_) continue;
-        ReflexFrameTimes t{};
+        ReflexFrameTimes& t = frames.emplace_back();
         t.present_id = r.presentID;
         t.input_sample = r.inputSampleTimeUs;
         t.sim_start = r.simStartTimeUs;
@@ -444,12 +452,10 @@ void VulkanRenderer::latencyAfterPresent() {
         t.os_queue_end = r.osRenderQueueEndTimeUs;
         t.gpu_render_start = r.gpuRenderStartTimeUs;
         t.gpu_render_end = r.gpuRenderEndTimeUs;
-        LatencyBreakdown sample{};
-        if (!reflexBreakdown(t, sample)) continue;
-        latency_meter_.addSample(sample.pc_latency_ms);
-        accumulateBreakdown(latency_breakdown_, sample);
-        latency_reported_id_ = r.presentID;
     }
+    std::vector<float> samples;
+    latency_reported_id_ = accumulateReflexReport(frames, latency_reported_id_, latency_breakdown_, samples);
+    for (const float ms : samples) latency_meter_.addSample(ms);
 #endif
 }
 
@@ -631,8 +637,11 @@ void VulkanRenderer::writeOutputDescriptors() {
 bool VulkanRenderer::hdrGainWanted() const {
     // Con vistas del editor (imagenes de ImGui) la escena de la swapchain no
     // se ve (la tapa la UI, que va al papel): sin el pase ni la copia.
+    // (Revision) Sin margen por encima del papel (maximo <= papel) la salida
+    // no aplica la ganancia (hdr_output.frag, peak > 1.001): tampoco el pase.
     return hdrOutputReady() && presenting_ && !mirror_only_ && xr_eye_target_ < 0 && render_texture_target_ < 0 &&
-           !view_images_used_ && *hdr_gain_pass_.pipeline() && hdr_gain_.isValid();
+           !view_images_used_ && *hdr_gain_pass_.pipeline() && hdr_gain_.isValid() &&
+           hdrPeakRatio(graphics_.hdr_max_nits, graphics_.hdr_paper_white) > 1.001f;
 }
 
 void VulkanRenderer::recordHdrGain(const vk::raii::CommandBuffer& cmd, const vk::raii::DescriptorSet& composite_set) {
@@ -659,6 +668,14 @@ void VulkanRenderer::recordHdrGain(const vk::raii::CommandBuffer& cmd, const vk:
 
 void VulkanRenderer::recordHdrSceneSnapshot(const vk::raii::CommandBuffer& cmd) {
     if (!hdr_gain_frame_ || !hdr_scene_snapshot_.isValid() || !ldr_color_.isValid()) return;
+    // (Revision) Sin nada que pueda dibujarse tras la composicion (los pases
+    // de recordCommandBuffer entre esta copia y el FXAA: video, UI en el
+    // mundo, contornos, gizmos y lineas de depuracion) la imagen final es la
+    // compuesta: sin copia (a 4K, ~66 MB de trafico) ni mascara (ui_mask 0).
+    // Un pase nuevo que dibuje ahi en ldr_color_ tiene que contar aqui.
+    const bool drawn_over = video_textures_.hasPlanes() || !world_ui_pass_.empty() || !game_outlines_.empty() ||
+                            !outlined_actors_.empty() || !overlay_geometry_.empty() || !debug_geometry_.empty();
+    if (!drawn_over) return;
     const vk::Extent2D extent = ldr_color_.extent();
     if (hdr_scene_snapshot_.extent().width != extent.width || hdr_scene_snapshot_.extent().height != extent.height) {
         return;
@@ -859,6 +876,11 @@ VulkanRenderer::ColorLutTexture* VulkanRenderer::colorLutIdentity() {
 }
 
 void VulkanRenderer::releaseColorLuts() {
+    // (Revision) Lo normal (sin LUT, o pocas y ninguna vieja): nada que
+    // soltar y sin reservar memoria cada frame.
+    const bool any_stale =
+        std::any_of(color_luts_.begin(), color_luts_.end(), [](const auto& t) { return t->stale; });
+    if (!any_stale && color_luts_.size() <= kColorLutCache + 1) return;
     // Se suelta una por llamada (basta: se llama cada frame).
     std::vector<LutCacheEntryState> states;
     states.reserve(color_luts_.size());

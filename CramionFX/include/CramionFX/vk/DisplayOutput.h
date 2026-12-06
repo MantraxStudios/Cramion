@@ -163,10 +163,19 @@ struct LatencyBreakdown {
 };
 
 // Un frame de Reflex -> sus tiempos. false si el frame no esta completo (sin
-// inicio o sin final) o los tiempos no tienen sentido.
+// inicio, o sin el final del render en la GPU: aun en vuelo) o los tiempos
+// no tienen sentido.
 bool reflexBreakdown(const ReflexFrameTimes& t, LatencyBreakdown& out);
 // Media movil (exponencial, 1/8 por muestra; la primera entra entera).
 void accumulateBreakdown(LatencyBreakdown& average, const LatencyBreakdown& sample);
+// (Revision) Una consulta de Reflex (vkGetLatencyTimingsNV; la lista puede
+// venir en cualquier orden): los frames posteriores a `last_reported` ya
+// terminados en la GPU, en orden de presentID, a la media `average` y su
+// latencia del PC (ms) a `samples`. Los que siguen en vuelo no cuentan y se
+// miden en la siguiente consulta. Devuelve el ultimo presentID medido (o
+// `last_reported` si ninguno). Ordena `frames`.
+std::uint64_t accumulateReflexReport(std::vector<ReflexFrameTimes>& frames, std::uint64_t last_reported,
+                                     LatencyBreakdown& average, std::vector<float>& samples);
 
 // Medida de la latencia: desde que empieza el frame (antes de leer la
 // entrada) hasta que se presenta (o, sin present_wait, hasta que la GPU lo

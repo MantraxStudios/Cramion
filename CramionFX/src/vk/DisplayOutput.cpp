@@ -222,8 +222,12 @@ bool latencyBackendCapsFps(LatencyBackend backend, float fps_cap) {
 
 bool reflexBreakdown(const ReflexFrameTimes& t, LatencyBreakdown& out) {
     const std::uint64_t start = t.input_sample != 0 ? t.input_sample : t.sim_start;
+    // (Revision) Sin el final del render en la GPU el frame sigue en vuelo
+    // (los ultimos de cada consulta, justo tras presentar): no es una
+    // muestra. Antes contaba hasta el final de la presentacion (solo la CPU,
+    // bastante menos) y ese frame ya no se volvia a medir: la media salia baja.
+    if (start == 0 || t.gpu_render_end <= start) return false;
     const std::uint64_t end = std::max(t.gpu_render_end, t.present_end);
-    if (start == 0 || end <= start) return false;
     const auto span = [](std::uint64_t a, std::uint64_t b) {
         return a != 0 && b > a ? static_cast<float>(b - a) / 1000.0f : 0.0f;
     };
@@ -259,6 +263,21 @@ void accumulateBreakdown(LatencyBreakdown& average, const LatencyBreakdown& samp
     mix(average.os_queue_ms, sample.os_queue_ms);
     mix(average.gpu_ms, sample.gpu_ms);
     ++average.samples;
+}
+
+std::uint64_t accumulateReflexReport(std::vector<ReflexFrameTimes>& frames, std::uint64_t last_reported,
+                                     LatencyBreakdown& average, std::vector<float>& samples) {
+    std::sort(frames.begin(), frames.end(),
+              [](const ReflexFrameTimes& a, const ReflexFrameTimes& b) { return a.present_id < b.present_id; });
+    for (const ReflexFrameTimes& t : frames) {
+        if (t.present_id <= last_reported) continue;
+        LatencyBreakdown sample{};
+        if (!reflexBreakdown(t, sample)) continue;  // en vuelo (o roto): la siguiente consulta
+        samples.push_back(sample.pc_latency_ms);
+        accumulateBreakdown(average, sample);
+        last_reported = t.present_id;
+    }
+    return last_reported;
 }
 
 const char* latencyBackendName(LatencyBackend backend) {
