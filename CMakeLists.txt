@@ -208,7 +208,9 @@ if(CRAMION_ANDROID)
     set(CRAMION_FFMPEG_ANDROID_ROOT "" CACHE PATH
         "FFmpeg para Android con CRAMION_WITH_FFMPEG: <carpeta>/<abi>/include y lib/ (arm64-v8a, armeabi-v7a...)")
     foreach(_abi IN LISTS CRAMION_ANDROID_ABIS)
-        set(_ffmpeg_args "")
+        # Siempre explicito: la cache de build-android* se queda con lo ultimo
+        # que se le paso (apagar la opcion aqui la apaga tambien alli).
+        set(_ffmpeg_args "-DCRAMION_WITH_FFMPEG=OFF")
         set(_ffmpeg_copy "")
         if(CRAMION_WITH_FFMPEG)
             set(_ffmpeg_abi "${CRAMION_FFMPEG_ANDROID_ROOT}/${_abi}")

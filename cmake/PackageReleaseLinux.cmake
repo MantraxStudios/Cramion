@@ -41,6 +41,10 @@ file(GLOB ffmpeg_libs "${BIN_DIR}/libavformat.so*" "${BIN_DIR}/libavcodec.so*" "
                       "${BIN_DIR}/libswscale.so*" "${BIN_DIR}/libswresample.so*")
 if(ffmpeg_libs)
     file(COPY ${ffmpeg_libs} DESTINATION "${stage}")
+    # Su licencia (LGPL) con ellas: la exportacion la copia a cada juego.
+    if(EXISTS "${BIN_DIR}/ffmpeg-LICENSE.txt")
+        file(COPY_FILE "${BIN_DIR}/ffmpeg-LICENSE.txt" "${stage}/ffmpeg-LICENSE.txt")
+    endif()
 endif()
 if(EXISTS "${SOURCE_DIR}/assets/icon.png")
     file(COPY_FILE "${SOURCE_DIR}/assets/icon.png" "${stage}/cramion.png")

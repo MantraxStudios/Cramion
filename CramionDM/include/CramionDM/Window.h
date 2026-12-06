@@ -140,6 +140,13 @@ private:
     float rumble_low_ = 0.0f;
     float rumble_high_ = 0.0f;
     double rumble_until_ = 0.0;
+    // Lo ultimo que se mando al Vibrator: lo mismo sin tiempo (un juego que
+    // lo pide en cada frame) no vuelve a pasar por Java.
+    int32_t rumble_sent_device_ = -1;
+    int rumble_sent_level_ = 0;  // 0 = parado; 1..255 = fuerza
+    bool rumble_sent_forever_ = true;
+    bool rumble_sent_ok_ = false;
+    double rumble_sent_at_ = 0.0;
 };
 
 }  // namespace cramion::dm

@@ -335,6 +335,14 @@ void testRealApk(const std::filesystem::path& so, const std::filesystem::path& i
     in.icon = icon;
     in.fallback_icon = icon;
     in.libraries = {{"arm64-v8a", lib}};
+    // Las otras .so junto a libmain.so (FFmpeg con CRAMION_WITH_FFMPEG): la
+    // de x86_64 no va (esa ABI no se empaqueta) y otra libmain.so tampoco.
+    std::filesystem::create_directories(dir / "otra", e);
+    std::ofstream(dir / "libavprueba.so", std::ios::binary) << std::string(5000, 'f');
+    std::ofstream(dir / "libsolox86.so", std::ios::binary) << std::string(5000, 'g');
+    std::ofstream(dir / "otra" / "libmain.so", std::ios::binary) << std::string(5000, 'm');
+    in.extra_libraries = {{"arm64-v8a", dir / "libavprueba.so"}, {"x86_64", dir / "libsolox86.so"},
+                          {"arm64-v8a", dir / "otra" / "libmain.so"}};
     in.assets = {{"shaders/a.spv", dir / "a.spv"}, {"Game/game.ini", dir / "game.ini"}};
     in.pack = dir / "pack.crpack";
     in.pack_name = "Prueba.crpack";
@@ -398,6 +406,21 @@ void testRealApk(const std::filesystem::path& so, const std::filesystem::path& i
     const std::string zcommand = shQuote((tools.build_tools / "zipalign").string()) + " -c -P 16 4 " + shQuote(result.apk.string());
 #endif
     check(std::system(zcommand.c_str()) == 0, "zipalign -c -P 16");
+
+    // Las otras .so: en lib/<abi>/ (los nombres de un zip van sin comprimir:
+    // cabecera local y directorio central, igual que libmain.so).
+    {
+        std::ifstream apk(result.apk, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(apk)), std::istreambuf_iterator<char>());
+        const auto count = [&bytes](const std::string& name) {
+            std::size_t n = 0;
+            for (std::size_t at = bytes.find(name); at != std::string::npos; at = bytes.find(name, at + 1)) ++n;
+            return n;
+        };
+        check(count("lib/arm64-v8a/libavprueba.so") > 0 && count("lib/x86_64/") == 0 &&
+                  count("lib/arm64-v8a/libmain.so") == count("lib/arm64-v8a/libavprueba.so"),
+              "las otras .so (FFmpeg) en lib/<abi>/: solo las de las ABI que van y sin otra libmain.so");
+    }
 
     // Con OBB: el paquete fuera del APK.
     in.split_obb = true;

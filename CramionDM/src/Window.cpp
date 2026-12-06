@@ -567,6 +567,13 @@ struct Window::Gamepads {
             return nullptr;
         }
         if (name.find(L"IG_") != std::wstring::npos || name.find(L"ig_") != std::wstring::npos) return nullptr;
+        // Los mandos de Microsoft (Xbox) y el virtual de Steam van por XInput
+        // aunque su ruta no diga "IG_" (por Bluetooth LE): con XInput, no se
+        // leen dos veces (como hace SDL). Los joysticks (uso 4) si se leen.
+        if (get_state != nullptr && info.usUsage == 0x05 &&
+            (info.dwVendorId == 0x045E || (info.dwVendorId == 0x28DE && info.dwProductId == 0x11FF))) {
+            return nullptr;
+        }
         auto pad = std::make_unique<Generic>();
         pad->device = device;
         UINT bytes = 0;

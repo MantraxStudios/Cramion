@@ -1038,13 +1038,16 @@ bool Window::setGamepadVibration(int pad, float low, float high, float seconds) 
     return applyPadRumble();
 }
 
-// Manda lo pedido al mando: sin foco, parado; con tiempo, lo que quede.
+// Manda lo pedido al mando: sin foco, parado; con tiempo, lo que quede. Lo
+// mismo que ya se mando sin tiempo (o parar otra vez) no vuelve a pasar por
+// Java ni por el servicio de vibracion: un juego puede pedirlo en cada frame.
 bool Window::applyPadRumble() {
     if (g_app == nullptr || pad_device_ < 0) return false;
     float strength = std::max(rumble_low_, rumble_high_);
     jlong milliseconds = kPadRumbleForeverMs;
+    const double now = padNowSeconds();
     if (rumble_until_ > 0.0) {
-        const double left = rumble_until_ - padNowSeconds();
+        const double left = rumble_until_ - now;
         if (left <= 0.0) {
             strength = 0.0f;
         } else {
@@ -1052,9 +1055,24 @@ bool Window::applyPadRumble() {
         }
     }
     if (!focused_) strength = 0.0f;
+    const int level = strength > 0.0f ? static_cast<int>(std::clamp(std::lround(strength * 255.0f), 1l, 255l)) : 0;
+    const bool forever = level == 0 || rumble_until_ <= 0.0;
+    if (forever && rumble_sent_forever_ && level == rumble_sent_level_ && pad_device_ == rumble_sent_device_ &&
+        now - rumble_sent_at_ < static_cast<double>(kPadRumbleForeverMs) / 2000.0) {
+        return rumble_sent_ok_;
+    }
     Jni jni(g_app->activity);
     if (jni.env == nullptr) return false;
-    return vibrateInputDevice(jni.env, pad_device_, strength, milliseconds);
+    // Otro mando paso a ser el ultimo: el de antes no se queda vibrando.
+    if (rumble_sent_device_ >= 0 && rumble_sent_device_ != pad_device_ && rumble_sent_level_ > 0) {
+        vibrateInputDevice(jni.env, rumble_sent_device_, 0.0f, 0);
+    }
+    rumble_sent_ok_ = vibrateInputDevice(jni.env, pad_device_, strength, milliseconds);
+    rumble_sent_device_ = pad_device_;
+    rumble_sent_level_ = level;
+    rumble_sent_forever_ = forever;
+    rumble_sent_at_ = now;
+    return rumble_sent_ok_;
 }
 
 }  // namespace cramion::dm
