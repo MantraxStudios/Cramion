@@ -64,7 +64,7 @@ private:
     void appendClipSegment(core::Vec4 ca, core::Vec4 cb, std::uint32_t color_a, std::uint32_t color_b, float extent,
                            float sx, float sy);
     void appendTexts(const std::vector<OverlayText>& texts, bool on_top, const core::Mat4& view_projection,
-                     float half_width, vk::Extent2D viewport);
+                     float half_width, vk::Extent2D viewport, float background = 0.0f);
 
     vk::raii::PipelineLayout layout_{nullptr};
     vk::raii::Pipeline visible_pipeline_{nullptr};

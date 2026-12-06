@@ -57,6 +57,7 @@ enum class Status : std::uint32_t {
     Missing = 3,    // no hay esa clase / instancia, o la DLL no carga
     // Fallo de hardware dentro de una corrutina o un invoke: la culpa es de su
     // duena (no de la que recibio el evento Time). Tras el texto va su id (u32).
+    // En respuesta a Call, CallMany, Callback y Message.
     CrashOwner = 4,
 };
 

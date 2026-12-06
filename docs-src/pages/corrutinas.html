@@ -74,7 +74,10 @@ CRAMION_SCRIPT(Puerta)</code></pre>
   <li>Una <strong>excepción</strong> dentro de una corrutina o de un invoke sale en la Consola y para solo esa corrutina (el
     script sigue). Un <strong>fallo de hardware</strong> (puntero nulo, división por cero...) desactiva al script
     <strong>dueño</strong> de la corrutina hasta el siguiente Play (la Consola dice "en una corrutina o un invoke"); los
-    demás scripts y sus corrutinas siguen en el frame siguiente.</li>
+    demás scripts y sus corrutinas siguen en el frame siguiente. También si la corrutina empezó en un callback o en un
+    mensaje (antes de su primera espera).</li>
+  <li>En <code>onAfterReload</code> (<a href="recarga.html">recarga en caliente</a>) el script ya sabe el frame y el
+    tiempo (<code>Time::frameCount()</code>): las corrutinas que vuelve a lanzar ahí cuentan desde ese frame.</li>
 </ul>
 
 <h3 id="timescale">Time.timeScale</h3>
@@ -165,4 +168,6 @@ Task&lt;&gt; Jugador::balaLenta() {
     (<code>debug.draw.LineWidth</code>) y lo tapado no se ve. El gizmo de mover/rotar/escalar queda siempre encima.</li>
   <li>El texto usa una letra de trazos de alto constante en píxeles: las minúsculas salen en versalitas (más bajas que
     las mayúsculas) y las vocales con tilde o diéresis y la eñe llevan su marca.</li>
+  <li>Con la CVar <code>debug.draw.TextBackground</code> (de 0 a 1; 0 por defecto, sin fondo) cada texto lleva detrás un
+    rectángulo negro con esa opacidad (<code>0.5</code>: se lee sobre fondos claros).</li>
 </ul>

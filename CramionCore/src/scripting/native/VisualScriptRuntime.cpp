@@ -509,14 +509,20 @@ struct Host final : VisualScriptDebugHost {
         }
         // La prioridad de cada una, una vez (no en cada comparacion).
         order_scratch.clear();
+        bool any = false;
         for (const auto& [h, inst] : instances) {
             int priority = 0;
             if (inst.graph) {
                 if (const auto o = graph_orders.find(inst.graph->name); o != graph_orders.end()) priority = o->second;
             }
+            any = any || priority != 0;
             order_scratch.emplace_back(priority, h);
         }
-        std::stable_sort(order_scratch.begin(), order_scratch.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        // Ningun grafo de los que corren tiene prioridad (la lista solo nombra clases
+        // de C++, por ejemplo): el orden de siempre, sin ordenar (stable_sort reserva memoria).
+        if (any) {
+            std::stable_sort(order_scratch.begin(), order_scratch.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        }
         for (const auto& [priority, h] : order_scratch) out.push_back(h);
         return out;
     }

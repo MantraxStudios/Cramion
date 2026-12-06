@@ -451,6 +451,53 @@ public:
         co_return;
     }
 };
+// Corrutinas empezadas en un callback del motor (Text.onLanguageChanged) y en
+// onAfterReload (recarga en caliente): fuera de los eventos con frame.
+class Idioma : public Script {
+public:
+    void start() override {
+        Api::call("Text.onLanguageChanged", {Value([this](const Values&) { startCoroutine(trasIdioma()); })});
+    }
+    Task<> trasIdioma() {
+        entity().setName("i0");
+        co_await nextFrame();
+        entity().setName("i1");
+    }
+};
+class IdiomaRompe : public Script {
+public:
+    void start() override {
+        Api::call("Text.onLanguageChanged", {Value([this](const Values&) { startCoroutine(romper()); })});
+    }
+    Task<> romper() {
+        volatile int* nulo = nullptr;
+        *nulo = 3;  // en una corrutina que empezo el callback, antes de su primera espera
+        co_return;
+    }
+};
+// Y en un mensaje (on_click, Behavior Trees...).
+class MensajeRompe : public Script {
+public:
+    void onMessage(const std::string& name, const Value&) override {
+        if (name == "Rompe") startCoroutine(romper());
+    }
+    Task<> romper() {
+        volatile int* nulo = nullptr;
+        *nulo = 4;  // en una corrutina que empezo el mensaje, antes de su primera espera
+        co_return;
+    }
+};
+class Recarga : public Script {
+public:
+    void onAfterReload(const Value&) override {
+        entity().setName("f" + std::to_string(Time::frameCount()));
+        startCoroutine(tras());
+    }
+    Task<> tras() {
+        co_await nextFrame();
+        entity().setName("recargado");
+    }
+};
 CRAMION_SCRIPT(Mensajero)
 CRAMION_SCRIPT(Primera)
 CRAMION_SCRIPT(Rompe)
@@ -459,6 +506,10 @@ CRAMION_SCRIPT(MarcaX)
 CRAMION_SCRIPT(MarcaY)
 CRAMION_SCRIPT(Escala)
 CRAMION_SCRIPT(RompeYa)
+CRAMION_SCRIPT(Idioma)
+CRAMION_SCRIPT(IdiomaRompe)
+CRAMION_SCRIPT(MensajeRompe)
+CRAMION_SCRIPT(Recarga)
 )");
     // Pruebas del juego (sdk/cramion/Test.h, las corre el script CramionTests).
     write(assets / "Scripts" / "Pruebas.cpp", R"(#include <cramion/Test.h>
@@ -883,6 +934,71 @@ CRAMION_TEST(Rapida) {
         cpp.stop();
         w4_scripts.stop();
         gametime::reset();
+        cpp.clearErrors();
+    }
+    // Revision: corrutinas empezadas fuera de los eventos con frame. En un
+    // callback (cambio de idioma: llega al empezar el frame, antes de cualquier
+    // evento) y en onAfterReload (proceso nuevo: no sabia el frame, Time a 0).
+    // Un fallo de hardware en la corrutina de un callback se culpa a su duena.
+    {
+        ecs::World w5;
+        const auto make5 = [&](const char* name, const char* cls) {
+            ecs::Entity e = w5.create(name);
+            e.add<scripting::CppScript>().class_name = cls;
+            return e;
+        };
+        ecs::Entity idioma = make5("Idioma", "Idioma");
+        make5("IdiomaRompe", "IdiomaRompe");
+        ecs::Entity mensaje_rompe = make5("MensajeRompe", "MensajeRompe");
+        ecs::Entity recarga = make5("Recarga", "Recarga");
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "3000");
+        scripting::ScriptSystem w5_scripts;
+        w5_scripts.start(w5);
+        cpp.setScriptSystem(&w5_scripts);
+        cpp.clearErrors();
+        cpp.start(w5);
+        const float dt = 1.0f / 60.0f;
+        const auto loop = [&] {
+            gametime::beginFrame(dt);
+            cpp.update(w5, dt);
+        };
+        loop();  // awake y start: Idioma e IdiomaRompe se apuntan al cambio de idioma
+        check(cpp.classExecutionOrder("Primera") == -1000 && !cpp.classExecutionOrder("NoHay").has_value(),
+              "kExecutionOrder de cada clase de la DLL cargada (tabla de Configuracion del motor)");
+        gameplay::localization().languages.push_back({"zz", "Otra"});
+        w5_scripts.nativeApi().call("Text.setLanguage", {scripting::api::Value("zz")});
+        loop();  // los callbacks, al empezar el frame
+        check(idioma.name() == "i0", "nextFrame desde un callback: no sigue en el mismo frame (" + idioma.name() + ")");
+        bool blamed = false;
+        for (const auto& e : cpp.errors()) {
+            std::printf("    [%s:%d] %s\n", e.file.c_str(), e.line, e.message.c_str());
+            blamed = blamed || (e.message.find("IdiomaRompe") != std::string::npos && e.message.find("corrutina") != std::string::npos);
+        }
+        check(blamed && cpp.stats().faulted == 1, "un fallo de hardware en una corrutina que empezo un callback: se culpa y se "
+                                                  "desactiva su duena (IdiomaRompe)");
+        // Lo mismo en una corrutina que empezo un mensaje (entre dos frames, como un boton de la UI).
+        cpp.clearErrors();
+        cpp.sendMessage(mensaje_rompe, "Rompe", "null");
+        bool blamed_message = false;
+        for (const auto& e : cpp.errors()) {
+            std::printf("    [%s:%d] %s\n", e.file.c_str(), e.line, e.message.c_str());
+            blamed_message = blamed_message || (e.message.find("MensajeRompe") != std::string::npos &&
+                                                e.message.find("corrutina") != std::string::npos);
+        }
+        check(blamed_message && cpp.stats().faulted == 2, "y en una corrutina que empezo un mensaje (MensajeRompe)");
+        loop();
+        check(idioma.name() == "i1", "y sigue en el frame siguiente (" + idioma.name() + ")");
+        cpp.reload();  // recarga en caliente (la misma DLL): onAfterReload en vez de awake/start
+        loop();
+        const std::string after = recarga.name();
+        check(after.size() > 1 && after[0] == 'f' && after != "f0",
+              "onAfterReload sabe el frame (Time::frameCount) antes de lanzar sus corrutinas (" + after + ")");
+        loop();
+        check(recarga.name() == "recargado", "su corrutina (nextFrame) sigue en el frame siguiente, no en el de la recarga (" +
+                                                 recarga.name() + ")");
+        cpp.stop();
+        w5_scripts.stop();
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "1500");
         cpp.clearErrors();
     }
     // El texto de los ajustes del proyecto (script.ExecutionOrder).

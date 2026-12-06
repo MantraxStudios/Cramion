@@ -30,6 +30,15 @@ std::size_t strokeText(std::string_view text, float height, std::vector<StrokeSe
 // separadas por espacio). nullptr si no la conoce. Para las pruebas.
 const char* strokeGlyph(char c);
 
+// El bloque que ocupa strokeText (centrado en (0, 0)), en pixeles: el ancho de
+// la linea mas larga y el alto de todas las lineas (sin las marcas de encima).
+// Para el fondo del texto de depuracion. {0, 0} si no hay nada que dibujar.
+struct StrokeSize {
+    float width = 0.0f;
+    float height = 0.0f;
+};
+StrokeSize strokeTextSize(std::string_view text, float height, std::size_t max_chars = 256);
+
 }  // namespace cramion::gfx
 
 #endif  // CRAMION_VK_STROKE_FONT_H

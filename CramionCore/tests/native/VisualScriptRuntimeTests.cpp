@@ -145,6 +145,14 @@ void corrutinasVisuales() {
     check(t.logged("real"), "Delay (tiempo real): sigue con el juego parado (Time.timeScale = 0)");
     check(std::abs(t.get("Time.unscaledDeltaTime").asNumber() - 0.25) < 1e-6 && t.get("Time.deltaTime").asNumber() == 0.0,
           "Time.unscaledDeltaTime real y Time.deltaTime escalado (0)");
+    // Una lista que solo nombra clases de C++ (ningun grafo) no cambia el orden de los grafos.
+    cvar::Registry::instance().find("script.ExecutionOrder")->reset();
+    frame(0.125f);
+    const std::string natural = order_of_last_frame();
+    cvar::Registry::instance().set("script.ExecutionOrder", "Jugador=-5; Camara=3");
+    frame(0.125f);
+    check(natural.size() == 2 && order_of_last_frame() == natural,
+          ("script.ExecutionOrder sin grafos: el orden de siempre (" + natural + ", " + order_of_last_frame() + ")").c_str());
     t.scripts.stop();
     gametime::reset();
     cvar::Registry::instance().find("script.ExecutionOrder")->reset();

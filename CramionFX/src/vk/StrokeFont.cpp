@@ -2,6 +2,7 @@
 
 #include "CramionFX/vk/StrokeFont.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <utility>
 
@@ -152,6 +153,29 @@ char nextChar(std::string_view text, std::size_t& i, Mark& mark) {
     }
 }
 
+// Las letras ya traducidas de `text` (con su marca) y donde empieza cada linea
+// (la ultima entrada es el final): lo que miden strokeText y strokeTextSize.
+void layoutText(std::string_view text, std::size_t max_chars, std::vector<char>& chars, std::vector<Mark>& marks,
+                std::vector<std::size_t>& line_start) {
+    chars.reserve(text.size());
+    marks.reserve(text.size());
+    line_start.assign(1, 0);
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < text.size() && count < max_chars;) {
+        Mark mark = kNoMark;
+        const char c = nextChar(text, i, mark);
+        if (c == '\r') continue;
+        if (c == '\n') {
+            line_start.push_back(chars.size());
+            continue;
+        }
+        chars.push_back(c == '\t' ? ' ' : c);
+        marks.push_back(mark);
+        ++count;
+    }
+    line_start.push_back(chars.size());
+}
+
 }  // namespace
 
 const char* strokeGlyph(char c) {
@@ -167,23 +191,8 @@ std::size_t strokeText(std::string_view text, float height, std::vector<StrokeSe
     // Las lineas (en caracteres ya traducidos) para medirlas y centrarlas.
     std::vector<char> chars;
     std::vector<Mark> marks;
-    chars.reserve(text.size());
-    marks.reserve(text.size());
-    std::vector<std::size_t> line_start{0};
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < text.size() && count < max_chars;) {
-        Mark mark = kNoMark;
-        const char c = nextChar(text, i, mark);
-        if (c == '\r') continue;
-        if (c == '\n') {
-            line_start.push_back(chars.size());
-            continue;
-        }
-        chars.push_back(c == '\t' ? ' ' : c);
-        marks.push_back(mark);
-        ++count;
-    }
-    line_start.push_back(chars.size());
+    std::vector<std::size_t> line_start;
+    layoutText(text, max_chars, chars, marks, line_start);
     const std::size_t line_count = line_start.size() - 1;
     const float unit = height / 8.0f;
     const float total_h = static_cast<float>(line_count * 8 + (line_count - 1) * (kLineHeight - 8));
@@ -247,6 +256,23 @@ std::size_t strokeText(std::string_view text, float height, std::vector<StrokeSe
         }
     }
     return out.size() - before;
+}
+
+StrokeSize strokeTextSize(std::string_view text, float height, std::size_t max_chars) {
+    if (text.empty() || !(height > 0.0f)) return {};
+    std::vector<char> chars;
+    std::vector<Mark> marks;
+    std::vector<std::size_t> line_start;
+    layoutText(text, max_chars, chars, marks, line_start);
+    const std::size_t line_count = line_start.size() - 1;
+    std::size_t widest = 0;
+    for (std::size_t l = 0; l < line_count; ++l) widest = std::max(widest, line_start[l + 1] - line_start[l]);
+    if (widest == 0) return {};
+    // Las mismas medidas que strokeText (ancho de cada linea y alto del bloque).
+    const float unit = height / 8.0f;
+    const float width = static_cast<float>(widest * kAdvance - (kAdvance - 4));
+    const float total_h = static_cast<float>(line_count * 8 + (line_count - 1) * (kLineHeight - 8));
+    return StrokeSize{width * unit, total_h * unit};
 }
 
 }  // namespace cramion::gfx

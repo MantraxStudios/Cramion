@@ -939,6 +939,19 @@ std::uint32_t coroutineOwner() {
     return 0;
 }
 
+// La respuesta a un fallo de hardware: Crash o, si fallo dentro de una corrutina
+// o un invoke, CrashOwner con el id de su duena (el motor la desactiva a ella).
+void sendCrash(const std::string& text) {
+    const std::uint32_t owner = coroutineOwner();
+    if (owner == 0) {
+        sendDone(ipc::Status::Crash, text);
+        return;
+    }
+    proto::Writer extra;
+    extra.u32(owner);
+    sendDone(ipc::Status::CrashOwner, text, &extra);
+}
+
 void create(proto::Reader& r) {
     const std::uint32_t id = r.u32();
     const std::string cls = r.str();
@@ -994,9 +1007,9 @@ void callback(proto::Reader& r) {
     g_current = "un callback";
     Job job{4, nullptr, id, args.c_str(), nullptr, 0, nullptr, 0, nullptr, error, sizeof(error), nullptr, 0};
     if (!guarded(&job)) {
-        const std::string text = describeFault();
-        coroutineOwner();  // deja las corrutinas en pie (el motor no sabe de quien es el callback)
-        sendDone(ipc::Status::Crash, text);
+        // El motor no sabe de quien es el callback: solo se culpa a alguien si
+        // fallo una corrutina que el empezo (deja ademas las corrutinas en pie).
+        sendCrash(describeFault());
         return;
     }
     sendDone(job.result != 0 ? ipc::Status::Exception : ipc::Status::Ok, error);
@@ -1237,16 +1250,8 @@ int main(int argc, char** argv) {
                 g_current = "un evento";
                 Job job{1, nullptr, 0, nullptr, nullptr, 0, it->second, event, &args, error, sizeof(error), nullptr, 0};
                 if (!guarded(&job)) {
-                    const std::string text = describeFault();
                     // En una corrutina o un invoke (evento Time, que recibe una cualquiera): la culpa es de su duena.
-                    const std::uint32_t owner = coroutineOwner();
-                    if (owner != 0) {
-                        proto::Writer extra;
-                        extra.u32(owner);
-                        sendDone(ipc::Status::CrashOwner, text, &extra);
-                    } else {
-                        sendDone(ipc::Status::Crash, text);
-                    }
+                    sendCrash(describeFault());
                 } else if (job.result != 0) {
                     sendDone(ipc::Status::Exception, error);
                 } else {
@@ -1273,9 +1278,8 @@ int main(int argc, char** argv) {
                 g_current = "un mensaje";
                 Job job{5, method.c_str(), 0, value.c_str(), nullptr, 0, it->second, 0, nullptr, error, sizeof(error), nullptr, 0};
                 if (!guarded(&job)) {
-                    const std::string text = describeFault();
-                    coroutineOwner();  // deja las corrutinas en pie; el mensaje es de esta instancia
-                    sendDone(ipc::Status::Crash, text);
+                    // Una corrutina que empezo el mensaje: la culpa es de su duena (casi siempre esta instancia).
+                    sendCrash(describeFault());
                 } else if (job.result != 0) {
                     sendDone(ipc::Status::Exception, error);
                 } else {

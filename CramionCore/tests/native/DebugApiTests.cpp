@@ -268,6 +268,39 @@ void testStrokeFont() {
     segs.clear();
     gfx::strokeText(std::string(1000, 'W'), 14.0f, segs, 10);
     check(segs.size() == 40, "tope de letras por texto (10 W de 4 trazos)");
+    // El bloque que ocupa (para el fondo del texto): mismo ancho y alto que los trazos.
+    {
+        const gfx::StrokeSize one = gfx::strokeTextSize("H", 16.0f);
+        check(std::abs(one.width - 8.0f) < 1e-4f && std::abs(one.height - 16.0f) < 1e-4f,
+              "strokeTextSize: una letra de 16 px son 4 x 8 unidades (8 x 16 px)");
+        const gfx::StrokeSize two = gfx::strokeTextSize("AB\nC", 8.0f);
+        check(std::abs(two.width - 10.0f) < 1e-4f && std::abs(two.height - 20.0f) < 1e-4f,
+              "strokeTextSize: la linea mas larga y las dos lineas con su hueco");
+        segs.clear();
+        gfx::strokeText("Wq\nM", 12.0f, segs);
+        float min_x = 1e9f, max_x = -1e9f;
+        for (const auto& s : segs) {
+            min_x = std::min({min_x, s.x0, s.x1});
+            max_x = std::max({max_x, s.x0, s.x1});
+        }
+        const gfx::StrokeSize box = gfx::strokeTextSize("Wq\nM", 12.0f);
+        check(min_x >= -box.width * 0.5f - 1e-4f && max_x <= box.width * 0.5f + 1e-4f, "los trazos caben en ese ancho");
+        const gfx::StrokeSize none = gfx::strokeTextSize("\n", 14.0f);
+        check(none.width == 0.0f && gfx::strokeTextSize("", 14.0f).width == 0.0f && gfx::strokeTextSize("x", 0.0f).height == 0.0f,
+              "strokeTextSize: sin letras o alto 0, nada");
+    }
+    // El fondo del texto: la CVar llega a la geometria (0 por defecto: sin fondo, como antes).
+    {
+        debugdraw::DebugDraw& dd = debugdraw::shared();
+        gfx::OverlayGeometry g;
+        dd.build(g);
+        check(g.text_background == 0.0f, "debug.draw.TextBackground: 0 por defecto");
+        cvar::Registry::instance().set("debug.draw.TextBackground", "0.5");
+        gfx::OverlayGeometry g2;
+        dd.build(g2);
+        check(std::abs(g2.text_background - 0.5f) < 1e-6f, "debug.draw.TextBackground llega a la geometria");
+        cvar::Registry::instance().find("debug.draw.TextBackground")->reset();
+    }
 }
 
 }  // namespace
