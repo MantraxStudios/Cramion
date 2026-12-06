@@ -17,9 +17,43 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip listo para usar (editor, player y documentación) está en <https://cramion.faset.lat>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **3.0** listo para usar (editor, player y documentación) está en <https://cramion.faset.lat>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 3.0
+
+La 3.0 junta lo que se preparó para la 2.8, que no salió por separado, con lo nuevo de la 3.0. Lo nuevo viene apagado o con el valor de siempre salvo lo que cuenta *Cambios a tener en cuenta* en [CHANGELOG.md](CHANGELOG.md): las escenas, los prefabs y los juegos de antes cargan igual.
+
+**Scripts con corrutinas, tiempo y orden**: `startCoroutine`, `waitSeconds` e `invoke` como en Unity (también en Visual Scripts y Blueprints), `Time.timeScale` para la cámara lenta y la pausa, un orden de ejecución estable que se elige por clase y `Debug.drawLine`, `Debug.drawRay` y compañía para ver en la escena lo que hace el juego. Ver [Corrutinas, tiempo y orden](docs/manual/corrutinas.html).
+
+**Audio con mezclador**: buses como el AudioMixer de Unity con efectos (filtros, compresor, reverb, limitador), envíos, solo, ducking, instantáneas y la ventana *Mezclador de audio* con vúmetros. Ver [Mezclador de audio](docs/manual/mezclador-audio.html).
+
+**Física**: `boxCast`, `capsuleCast`, sus versiones *All* y `overlapCapsule`, y juntas completas (fija, bisagra, corredera, distancia, muelle y configurable) con límites, motores, drives por eje, rotura, gizmos con asas y red. Ver [Juntas de física](docs/manual/juntas.html).
+
+**Animación de juego**: capas con máscara de huesos y aditivas en el Animator, root motion, eventos, curvas y secciones en los clips, montages y **formas de mezcla** (caras y deformaciones) que se importan de FBX y glTF y se dibujan en la GPU. Ver [Animación de juego](docs/manual/animacion-juego.html) y [Formas de mezcla](docs/manual/formas-de-mezcla.html).
+
+**Render para juego**: capas de render con *Culling Mask* en cámaras, sombras y sondas; arma en primera persona que no atraviesa paredes; contornos de juego; DLSS con máscara reactiva; salida HDR10/scRGB, NVIDIA Reflex y AMD Anti-Lag 2, y LUT de color `.cube`. Ver [Capas de render](docs/manual/capas-render.html) y [Salida de imagen](docs/manual/salida-imagen.html).
+
+**Luz y transparencias**: sondas de reflexión con caja para los interiores (como las Reflection Probe de Unity), GTAO, niebla y luz volumétrica en todo lo transparente, el humo detrás del vidrio en su sitio y OIT opcional; color de vértice y datos por instancia en los materiales y el Shader Graph. Ver [Sondas de reflexión](docs/manual/sondas-reflexion.html), [Transparentes](docs/manual/transparentes.html) y [Color de vértice](docs/manual/color-vertice.html).
+
+**Terreno**: agujeros para cuevas y túneles (sin colisión ni NavMesh), capas triplanares sin estiramiento en los acantilados y mezcla por altura, también desde los scripts. Ver [Terreno: agujeros y capas](docs/manual/terreno-avanzado.html) y [Terrain](docs/manual/cpp-terrain.html).
+
+**Interfaz del juego**: giro y escala en el RectTransform, navegación con teclado y mando, rellenos radiales, máscaras con forma, texto con iconos, enlaces y tamaño automático, grupos (`UICanvasGroup`) y tweens. Ver [Interfaz del juego](docs/manual/ui-juego.html), [UI](docs/manual/cpp-ui.html) y [Tween](docs/manual/cpp-tween.html).
+
+**Navegación**: la NavMesh se hornea y se guarda con la escena, con enlaces (saltos, escaleras), áreas con coste y varios tipos de agente. Ver [Navegación](docs/manual/navegacion.html).
+
+**Red**: RPC por objeto, mensajes no fiables y secuenciados, replicación por deltas con presupuesto (opcional), informes de cierre del servidor dedicado y **Jugar en red** desde el editor: Play abre el servidor y de 1 a 8 jugadores. Ver [Network](docs/manual/red.html).
+
+**Prefabs anidados y variantes**: un prefab dentro de otro que se actualiza solo, variantes que heredan de su base y aplicar o revertir cada cambio por separado. Ver [Prefabs](docs/manual/prefabs.html).
+
+**Editor**: selección por recuadro, ajuste a vértice y a superficie, *Bajar al suelo*, una Consola con hora, filtros y repetidos agrupados, filtro de la Jerarquía con prefijos, disposiciones con nombre, escala de la interfaz y atajos configurables; y con el grafo de dependencias de los assets, *Buscar referencias*, borrado seguro y *Exportar solo lo usado*. Ver [Atajos de teclado](docs/manual/atajos.html) y [Dependencias de assets](docs/manual/dependencias.html).
+
+**Seguridad**: el actualizador solo descarga por HTTPS, exige el SHA-256 y comprueba la firma de la versión cuando la trae; el código C++ de un paquete de la Store no se compila sin tu permiso; y el juego exportado comprueba y repara sus assets al arrancar. Ver [Actualizaciones](docs/manual/actualizaciones.html) y [Cramion Store y paquetes](docs/manual/paquetes.html).
+
+**Android**: presupuesto de RAM y avisos de memoria baja, informes de cierre con el permiso del jugador, texturas ASTC/ETC2 y vibración del mando. Ver [Memoria en el móvil](docs/manual/memoria.html) e [Informes de cierre](docs/manual/informes-de-cierre.html).
+
+**Arreglos**: el banner del arranque del juego llena la ventana (ya no se ven franjas azuladas al maximizar) y ya no se corta el final de los sonidos (miniaudio 0.11.26). La web, la Store y el actualizador pasan al dominio nuevo, **cramion.faset.lat**.
 
 ## Novedades de la 2.3
 
@@ -334,6 +368,7 @@ La 2.1 incluye también todo lo de la 2.0 (más abajo), que no se publicó por s
 
 ## Índice
 
+- [Novedades de la 3.0](#novedades-de-la-30)
 - [Novedades de la 2.3](#novedades-de-la-23)
 - [Novedades de la 2.2](#novedades-de-la-22)
 - [Novedades de la 2.1](#novedades-de-la-21)

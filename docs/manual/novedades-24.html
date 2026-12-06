@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Novedades · Documentación de Cramion</title>
-  <meta name="description" content="Splines, UI completa, World Partition, HLOD, netcode, servidor dedicado, voz, multitudes, niebla, pelo, DDGI, accesibilidad, mods...">
+  <meta name="description" content="La 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...">
   <meta name="theme-color" content="#232323">
   <link rel="icon" href="../img/icon.png">
   <script>
@@ -26,7 +26,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v2.7.1</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.0</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -84,14 +84,65 @@
       <div class="doc-inner">
         <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>Primeros pasos</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Novedades</span></nav>
         <h1>Novedades</h1>
-        <p class="lede">Splines, UI completa, World Partition, HLOD, netcode, servidor dedicado, voz, multitudes, niebla, pelo, DDGI, accesibilidad, mods...</p>
+        <p class="lede">La 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...</p>
         <details class="toc-inline"><summary>En esta página <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><nav class="onpage"></nav></details>
         <div class="body">
 <p>
-  Lo nuevo de esta versión: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 3.0 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v300">3.0: scripts con corrutinas, mezclador de audio, red con RPC, UI de juego y render con capas y HDR</h3>
+<p>
+  Junta lo que se preparó para la 2.8 (que no salió por separado) con lo nuevo de la 3.0. Lo nuevo viene apagado o con el
+  valor de siempre salvo lo que cuenta «Cambios a tener en cuenta» en el <code>CHANGELOG.md</code>: las escenas, los prefabs
+  y los juegos de antes cargan igual.
+</p>
+<ul>
+  <li><strong>Scripts</strong>: corrutinas e <code>invoke</code> como en Unity (también en Visual Scripts y Blueprints),
+    <code>Time.timeScale</code>, un orden de ejecución estable que se elige por clase y <code>Debug.drawLine</code> y compañía.
+    Ver <a href="corrutinas.html">Corrutinas, tiempo y orden</a>.</li>
+  <li><strong>Audio</strong>: buses con efectos (filtros, compresor, reverb, limitador), envíos, solo, ducking, instantáneas
+    y la ventana Mezclador con vúmetros. Ver <a href="mezclador-audio.html">Mezclador de audio</a>.</li>
+  <li><strong>Física</strong>: <code>boxCast</code>, <code>capsuleCast</code> y sus versiones <em>All</em>, y juntas
+    completas (fija, bisagra, corredera, distancia, muelle y configurable) con límites, motores, drives por eje, rotura,
+    gizmos con asas y red. Ver <a href="juntas.html">Juntas de física</a>.</li>
+  <li><strong>Animación de juego</strong>: capas con máscara de huesos y aditivas, root motion, eventos, curvas y secciones en
+    los clips, montages y formas de mezcla dibujadas en la GPU. Ver <a href="animacion-juego.html">Animación de juego</a> y
+    <a href="formas-de-mezcla.html">Formas de mezcla</a>.</li>
+  <li><strong>Render para juego</strong>: capas de render con <em>Culling Mask</em> en cámaras, sombras y sondas, arma en
+    primera persona, contornos de juego, DLSS con máscara reactiva, salida HDR10/scRGB, NVIDIA Reflex, AMD Anti-Lag 2 y LUT
+    <code>.cube</code>. Ver <a href="capas-render.html">Capas de render</a> y
+    <a href="salida-imagen.html">Salida de imagen</a>.</li>
+  <li><strong>Luz y transparencias</strong>: sondas de reflexión con caja, GTAO, niebla y luz volumétrica en todo lo
+    transparente, orden entre familias y OIT, color de vértice y datos por instancia. Ver
+    <a href="sondas-reflexion.html">Sondas de reflexión</a>, <a href="transparentes.html">Transparentes</a> y
+    <a href="color-vertice.html">Color de vértice</a>.</li>
+  <li><strong>Terreno</strong>: agujeros para cuevas y túneles, capas triplanares y mezcla por altura. Ver
+    <a href="terreno-avanzado.html">Terreno: agujeros y capas</a> y <a href="cpp-terrain.html">Terrain</a>.</li>
+  <li><strong>Interfaz del juego</strong>: giro y escala, navegación con teclado y mando, rellenos, máscaras con forma, texto
+    con iconos y enlaces, grupos y tweens. Ver <a href="ui-juego.html">Interfaz del juego</a>, <a href="cpp-ui.html">UI</a> y
+    <a href="cpp-tween.html">Tween</a>.</li>
+  <li><strong>Navegación</strong>: malla horneada con la escena, enlaces, áreas con coste y tipos de agente. Ver
+    <a href="navegacion.html">Navegación</a>.</li>
+  <li><strong>Red</strong>: RPC por objeto, mensajes no fiables, replicación por deltas (opcional), informes de cierre del
+    servidor dedicado y «Jugar en red» desde el editor. Ver <a href="red.html">Network (multijugador)</a>.</li>
+  <li><strong>Prefabs y assets</strong>: prefabs anidados y variantes, grafo de dependencias, <em>Buscar referencias</em>,
+    borrado seguro y exportar solo lo usado. Ver <a href="prefabs.html">Prefabs</a> y
+    <a href="dependencias.html">Dependencias de assets</a>.</li>
+  <li><strong>Editor</strong>: selección por recuadro, ajuste a vértice y a superficie, <em>Bajar al suelo</em>, Consola
+    nueva, filtro de la Jerarquía, disposiciones, escala de la interfaz y atajos configurables. Ver
+    <a href="atajos.html">Atajos de teclado</a>.</li>
+  <li><strong>Seguridad</strong>: actualizaciones solo por HTTPS, con SHA-256 y la firma comprobada si la versión la trae; el código C++ de los paquetes solo con
+    permiso; y los assets del juego exportado se comprueban al arrancar. Ver <a href="actualizaciones.html">Actualizaciones</a>
+    y <a href="paquetes.html">Cramion Store y paquetes</a>.</li>
+  <li><strong>Android</strong>: presupuesto de RAM, avisos de memoria baja, informes de cierre con el permiso del jugador,
+    texturas ASTC/ETC2 y vibración del mando. Ver <a href="memoria.html">Memoria en el móvil</a> e
+    <a href="informes-de-cierre.html">Informes de cierre</a>.</li>
+  <li><strong>Arreglos</strong>: el banner del arranque del juego llena la ventana (ya no se ven franjas azuladas al
+    maximizar) y la web, la Store y el actualizador pasan a <code>cramion.faset.lat</code>.</li>
+</ul>
 
 <h3 id="v263">2.6.3: efectos nítidos y que no desaparecen en combate</h3>
 <p>
@@ -480,7 +531,7 @@ Camera::shake(0.6f, 0.4f);</code></pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 2.7.1. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.0. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>

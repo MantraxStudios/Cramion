@@ -8,7 +8,7 @@
         {
           "slug": "novedades-24",
           "title": "Novedades",
-          "desc": "Splines, UI completa, World Partition, HLOD, netcode, servidor dedicado, voz, multitudes, niebla, pelo, DDGI, accesibilidad, mods..."
+          "desc": "La 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes..."
         },
         {
           "slug": "primer-script",

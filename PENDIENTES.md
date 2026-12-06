@@ -1,11 +1,13 @@
 # Pendientes de Cramion
 
-Actualizado: 2026-10-31. El rendimiento va aparte, en `MEJORA.md`, y los lightmaps en `PLAN-LIGHTMAPS.md` (fases 0-2 escritas, 3 casi y 4 a medias).
+Actualizado: 2026-12-06, con la 3.0.0. Lo que queda del ROADMAP y lo que pasa a la 3.1 está en `ROADMAP.md`. El rendimiento va aparte, en `MEJORA.md`, y los lightmaps en `PLAN-LIGHTMAPS.md` (fases 0-2 escritas, 3 casi y 4 a medias).
 
-## Lo primero: probar el trabajo del 2026-10-19
+## Lo primero: probar la 3.0.0
+Compila entera y pasan las pruebas de consola, pero lo visual, las ventanas del editor, Android, Linux y la red en un juego de verdad están sin ver. La lista, por área, está en `CHANGELOG.md` (3.0.0, «Falta probar en GPU, en el editor y en el móvil»).
+
+## Probar el trabajo del 2026-10-19
 Ya compila entero y pasan los tests. Falta probarlo en el editor y en el juego (riesgos de abajo).
 - **Falta:** probar los shaders en modo compatible (`CRAMION_VK_COMPAT=1`). Repetir `CramionTemplateTests coches` varias veces.
-- **Regenerar el manual** con `python docs-src/build_manual.py` (se editó `docs-src`: vídeo, pruebas, red, mundos grandes, Blueprints, Visual Script, render, iluminación horneada).
 - **Documentar en Graphics** las opciones nuevas: `borderless`, `window_size`, `monitor_*`, `windowed_max_*`, `fps_limit` y `lighting_quality`. Si se quiere, cubrir el modo 3 (sin bordes) en `BuildConfigTests`.
 
 ### Riesgos a probar, por área
@@ -29,10 +31,7 @@ Ya compila entero y pasan los tests. Falta probarlo en el editor y en el juego (
 ## Decisiones y restos del 2026-10-19
 - **SVGF con sondas dinámicas:** hoy la copia sin SVGF solo va con `!dynamicProbesActive()` (criterio de la GI horneada sin SVGF). La 0.1 de lightmaps lo quitaba siempre en modo horneado; para eso basta con borrar ese `if`.
 - **Escena con lightmaps y sin sondas:** `bakedGiActive()` exige sondas o superficie, así que iría por la rama SSGI y la palanca Gi no baja a 0. Comprobar si un `.crbake` v4 siempre lleva sondas.
-- **`LightmapAtlas`** reserva con `vk::raii::DeviceMemory` y `findMemoryType`, sin VMA, y su subida es síncrona (`submitOneTime`).
-- **`ShadowCascades::casterMargin()`:** falta el accesor; el 60 del margen está copiado a mano en `VulkanRenderer` (parche 0013).
 - **Parche 0032 de Keryan** (LOD por parches): pospuesto, ver `MEJORA.md` §7.
-- **Restos menores:** `tiny_actors_` sigue por índice; Do Once/Gate dentro de una macro de Blueprint guardan estado por objeto y no por llamada; al renombrar un Blueprint no se actualiza el deshacer de otras pestañas; las luces de una capa oculta en el editor siguen iluminando; asignación automática de rejilla por tamaño en World Partition; FFmpeg: sus DLL no se copian al editor ni al juego, la opción no llega al ExternalProject de Android y `rtsp://` no tiene política de dominio.
 
 ## Publicación
 - **Cramion Store pública:** subir la API al servidor (copiar `web-api/cramion_api.py` y arrancarlo en lugar del `python3 -m http.server`; pasos en `web-api/README.md`). Hasta entonces el Package Manager dice «No se pudo conectar».
