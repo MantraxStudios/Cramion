@@ -3,6 +3,10 @@
 // escenas de antes cargan igual), el culling por capas, la matriz del
 // viewmodel, el empaquetado de los estilos del contorno, la recogida de los
 // Outline del mundo y las sombras de las luces locales por capas.
+// RM2-capas: las capas del resto de cosas (particulas, VFX, terrenos,
+// vegetacion, bloques, agua, sprites, tilemaps y decals), la mascara de las
+// sondas, el filtrado de listas por capas, la mascara de la TLAS de las
+// sombras por rayos y las opciones nuevas del viewmodel.
 // Devuelve 0 si todo va.
 
 #include "CramionCore/ecs/Components.h"
@@ -10,19 +14,44 @@
 #include "CramionCore/ecs/RenderLayers.h"
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
+#include "CramionCore/foliage/Foliage.h"
+#include "CramionCore/lighting/ReflectionProbes.h"
+#include "CramionCore/physics/Particles.h"
+#include "CramionCore/physics/PhysicsComponents.h"
 #include "CramionCore/physics/PhysicsSettings.h"
+#include "CramionCore/terrain/Terrain.h"
+#include "CramionCore/terrain/TerrainGrid.h"
+#include "CramionCore/twod/Sprite2D.h"
+#include "CramionCore/twod/System2D.h"
+#include "CramionCore/twod/Tilemap2D.h"
+#include "CramionCore/vfx/VisualEffect.h"
+#include "CramionCore/voxel/Voxel.h"
+#include "CramionCore/water/Water.h"
 
 #include <CramionFX/scene/Camera.h>
 #include <CramionFX/scene/Light.h>
 #include <CramionFX/scene/LocalLightShadows.h>
 #include <CramionFX/scene/RenderLayers.h>
 #include <CramionFX/scene/Scene.h>
+#include <CramionFX/vk/ParticleGeometry.h>
+#include <CramionFX/vk/SpriteGeometry.h>
+#include <CramionFX/vk/TerrainPass.h>
+#include <CramionFX/vk/VfxPass.h>
+#include <CramionFX/vk/VulkanRenderer.h>
+#include <CramionFX/vk/WaterPass.h>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <type_traits>
+#include <vector>
+
+// windows.h (por Vulkan, con VulkanRenderer.h) define near/far.
+#undef near
+#undef far
 
 using namespace cramion;
 using core::Vec3;
@@ -352,6 +381,332 @@ void testLocalShadowLayers() {
     check(shadows.spots()[0].dirty && shadows.points()[0].dirty, "otras capas: se redibuja");
 }
 
+// --- RM2-capas ---------------------------------------------------------------
+
+void registerRm2Components() {
+    static bool done = false;  // (una vez: no todas miran si ya estan)
+    if (done) return;
+    done = true;
+    physics::registerPhysicsComponents();
+    vfx::registerVfxComponents();
+    terrain::registerTerrainComponents();
+    terrain::registerTerrainGridComponent();
+    foliage::registerFoliageComponents();
+    voxel::registerVoxelComponents();
+    water::registerWaterComponents();
+    twod::register2DComponents();
+    lighting::registerReflectionProbeComponent();
+}
+
+void testRm2Defaults() {
+    std::printf("RM2: valores por defecto (la capa 0, como antes)\n");
+    check(physics::ParticleSystem{}.render_layers == 1u && vfx::VisualEffect{}.render_layers == 1u,
+          "particulas y VFX en la capa 0");
+    check(terrain::Terrain{}.render_layers == 1u && terrain::TerrainGrid{}.render_layers == 1u,
+          "terreno y terreno por teselas en la capa 0");
+    check(foliage::Foliage{}.render_layers == 1u && voxel::VoxelWorld{}.render_layers == 1u,
+          "vegetacion y bloques en la capa 0");
+    check(water::WaterBody{}.render_layers == 1u && ecs::Decal{}.render_layers == 1u, "agua y decals en la capa 0");
+    check(twod::SpriteRenderer{}.render_layers == 1u && twod::Tilemap{}.render_layers == 1u,
+          "sprites y tilemaps en la capa 0");
+    check(lighting::ReflectionProbeBox{}.culling_mask == 0xFFFFFFFFu, "la sonda colocada ve todas las capas");
+    ecs::Camera cam;
+    check(!cam.viewmodel_shadows && !cam.viewmodel_vr && !cam.reflection_mask_custom &&
+              cam.reflection_mask == 0xFFFFFFFFu,
+          "camara: arma sin sombra ni VR, sonda sin capas propias");
+    // Lo que llega al renderizador.
+    check(gfx::TerrainDesc{}.render_layers == 1u && gfx::WaterBodyDesc{}.render_layers == 1u &&
+              gfx::VfxInstanceDesc{}.layers == 1u && gfx::SpriteQuad{}.layers == 1u &&
+              gfx::VulkanRenderer::Decal{}.layers == 1u,
+          "terreno, agua, VFX, sprites y decals del render en la capa 0");
+    check(gfx::VfxView{}.layer_mask == 0xFFFFFFFFu, "la vista del VFX ve todo por defecto");
+    const gfx::ParticleDrawList particles;
+    check(particles.alpha_layers.empty() && particles.additive_layers.empty() && particles.distortion_layers.empty(),
+          "particulas sin listas de capas (todas en la 0)");
+    scene::CameraViewmodel vm;
+    check(!vm.casts_shadows && !vm.in_vr, "viewmodel del render sin sombra ni VR");
+}
+
+void testRm2Serialization() {
+    std::printf("RM2: guardar y leer las capas nuevas\n");
+    registerRm2Components();
+    const std::uint32_t nueve = physics::layerBit(9);
+    ecs::World world;
+    world.create("Humo").add<physics::ParticleSystem>().render_layers = nueve;
+    world.create("Efecto").add<vfx::VisualEffect>().render_layers = nueve;
+    world.create("Suelo").add<terrain::Terrain>().render_layers = nueve;
+    world.create("Mundo").add<terrain::TerrainGrid>().render_layers = nueve;
+    world.create("Bosque").add<foliage::Foliage>().render_layers = nueve;
+    world.create("Bloques").add<voxel::VoxelWorld>().render_layers = nueve;
+    world.create("Lago").add<water::WaterBody>().render_layers = nueve;
+    world.create("Sprite").add<twod::SpriteRenderer>().render_layers = nueve;
+    world.create("Mapa").add<twod::Tilemap>().render_layers = nueve;
+    world.create("Charco").add<ecs::Decal>().render_layers = nueve;
+    world.create("Sonda").add<lighting::ReflectionProbeBox>().culling_mask = ~nueve;
+    ecs::Camera& cam = world.create("Camara").add<ecs::Camera>();
+    cam.viewmodel_layers = physics::layerBit(8);
+    cam.viewmodel_shadows = true;
+    cam.viewmodel_vr = true;
+    cam.reflection_mask_custom = true;
+    cam.reflection_mask = ~nueve;
+
+    const std::string text = ecs::serializeWorld(world);
+    ecs::World copy;
+    check(ecs::deserializeWorld(copy, text), "la escena se lee");
+    const auto layers_of = [](ecs::World& w, const char* name, auto* tag) -> std::uint32_t {
+        using T = std::remove_pointer_t<decltype(tag)>;
+        const T* c = w.findByName(name).tryGet<T>();
+        return c != nullptr ? c->render_layers : 0u;
+    };
+    check(layers_of(copy, "Humo", static_cast<physics::ParticleSystem*>(nullptr)) == nueve, "particulas");
+    check(layers_of(copy, "Efecto", static_cast<vfx::VisualEffect*>(nullptr)) == nueve, "VFX");
+    check(layers_of(copy, "Suelo", static_cast<terrain::Terrain*>(nullptr)) == nueve, "terreno");
+    check(layers_of(copy, "Mundo", static_cast<terrain::TerrainGrid*>(nullptr)) == nueve, "terreno por teselas");
+    check(layers_of(copy, "Bosque", static_cast<foliage::Foliage*>(nullptr)) == nueve, "vegetacion");
+    check(layers_of(copy, "Bloques", static_cast<voxel::VoxelWorld*>(nullptr)) == nueve, "bloques");
+    check(layers_of(copy, "Lago", static_cast<water::WaterBody*>(nullptr)) == nueve, "agua");
+    check(layers_of(copy, "Sprite", static_cast<twod::SpriteRenderer*>(nullptr)) == nueve, "sprite");
+    check(layers_of(copy, "Mapa", static_cast<twod::Tilemap*>(nullptr)) == nueve, "tilemap");
+    check(layers_of(copy, "Charco", static_cast<ecs::Decal*>(nullptr)) == nueve, "decal");
+    const lighting::ReflectionProbeBox* probe = copy.findByName("Sonda").tryGet<lighting::ReflectionProbeBox>();
+    check(probe != nullptr && probe->culling_mask == ~nueve, "culling mask de la sonda colocada");
+    const ecs::Camera* c2 = copy.findByName("Camara").tryGet<ecs::Camera>();
+    check(c2 != nullptr && c2->viewmodel_shadows && c2->viewmodel_vr && c2->reflection_mask_custom &&
+              c2->reflection_mask == ~nueve,
+          "sombra y VR del arma y capas de la sonda de la camara");
+
+    // Escena de antes: sin las claves nuevas, todo como siempre.
+    nlohmann::json old = nlohmann::json::parse(text);
+    for (const char* key : {"render_layers", "culling_mask", "viewmodel_shadows", "viewmodel_vr",
+                            "reflection_mask_custom", "reflection_mask"}) {
+        stripKey(old, key);
+    }
+    ecs::World legacy;
+    check(ecs::deserializeWorld(legacy, old.dump()), "la escena de antes se lee");
+    bool all_default = true;
+    for (const char* name : {"Humo", "Efecto", "Suelo", "Mundo", "Bosque", "Bloques", "Lago", "Sprite", "Mapa", "Charco"}) {
+        const ecs::Entity e = legacy.findByName(name);
+        std::uint32_t got = 0;
+        if (const auto* c = e.tryGet<physics::ParticleSystem>()) got = c->render_layers;
+        if (const auto* c = e.tryGet<vfx::VisualEffect>()) got = c->render_layers;
+        if (const auto* c = e.tryGet<terrain::Terrain>()) got = c->render_layers;
+        if (const auto* c = e.tryGet<terrain::TerrainGrid>()) got = c->render_layers;
+        if (const auto* c = e.tryGet<foliage::Foliage>()) got = c->render_layers;
+        if (const auto* c = e.tryGet<voxel::VoxelWorld>()) got = c->render_layers;
+        if (const auto* c = e.tryGet<water::WaterBody>()) got = c->render_layers;
+        if (const auto* c = e.tryGet<twod::SpriteRenderer>()) got = c->render_layers;
+        if (const auto* c = e.tryGet<twod::Tilemap>()) got = c->render_layers;
+        if (const auto* c = e.tryGet<ecs::Decal>()) got = c->render_layers;
+        all_default = all_default && got == 1u;
+    }
+    check(all_default, "sin capas: todo en la capa 0");
+    const lighting::ReflectionProbeBox* p3 = legacy.findByName("Sonda").tryGet<lighting::ReflectionProbeBox>();
+    check(p3 != nullptr && p3->culling_mask == 0xFFFFFFFFu, "sonda de antes: ve todo");
+    const ecs::Camera* c3 = legacy.findByName("Camara").tryGet<ecs::Camera>();
+    check(c3 != nullptr && !c3->viewmodel_shadows && !c3->viewmodel_vr && !c3->reflection_mask_custom,
+          "camara de antes: sin sombra del arma, sin VR, sonda con su culling mask");
+}
+
+void testRm2CameraProbeMask() {
+    std::printf("RM2: mascara de la sonda de la camara y opciones del arma\n");
+    ecs::Camera cam;
+    cam.culling_mask = ~physics::layerBit(8);
+    scene::Camera view;
+    ecs::applyCameraLayers(cam, view);
+    check(view.reflectionMask() == ~physics::layerBit(8) && !view.reflectionMaskCustom(),
+          "sin capas propias: la sonda ve lo de la culling mask (como antes)");
+    cam.reflection_mask_custom = true;
+    cam.reflection_mask = physics::layerBit(0) | physics::layerBit(8);
+    ecs::applyCameraLayers(cam, view);
+    check(view.reflectionMask() == (physics::layerBit(0) | physics::layerBit(8)) && view.reflectionMaskCustom(),
+          "con capas propias: las suyas (aunque la camara no vea la 8)");
+    cam.viewmodel_layers = physics::layerBit(9);
+    cam.viewmodel_shadows = true;
+    cam.viewmodel_vr = true;
+    ecs::applyCameraLayers(cam, view);
+    check(view.viewmodel().casts_shadows && view.viewmodel().in_vr, "sombra y VR del arma llegan al render");
+}
+
+void testRm2FilterByLayers() {
+    std::printf("RM2: listas filtradas por capas (particulas)\n");
+    const std::vector<int> items = {10, 11, 12, 13};
+    std::vector<int> out = {99};
+    check(!scene::filterByLayers(items, {}, scene::kAllRenderLayers, out) && out.size() == 1,
+          "sin capas y viendo todo: nada que quitar (no copia)");
+    check(!scene::filterByLayers(items, {}, 1u, out), "sin capas y viendo la 0: nada que quitar");
+    check(scene::filterByLayers(items, {}, 2u, out) && out.empty(), "sin capas y sin ver la 0: todo fuera");
+    const std::vector<std::uint32_t> layers = {1u, 4u, 1u | 4u, 8u};
+    check(scene::filterByLayers(items, layers, 1u, out) && out == std::vector<int>({10, 12}),
+          "viendo la capa 0: las de la 0 (y la que tiene 0 y 2)");
+    check(scene::filterByLayers(items, layers, 4u | 8u, out) && out == std::vector<int>({11, 12, 13}),
+          "viendo las capas 2 y 3");
+    check(!scene::filterByLayers(items, layers, scene::kAllRenderLayers, out), "viendo todas: nada que quitar");
+    const std::vector<std::uint32_t> short_layers = {4u};
+    check(scene::filterByLayers(items, short_layers, 4u, out) && out == std::vector<int>({10}),
+          "lista de capas corta: las que faltan, en la capa 0");
+}
+
+void testRm2ParticleLayers() {
+    std::printf("RM2: las particulas llevan las capas de su emisor\n");
+    registerRm2Components();
+    ecs::World world;
+    physics::ParticleSystem& humo = world.create("Humo").add<physics::ParticleSystem>();
+    humo.blend = physics::ParticleBlend::Alpha;
+    humo.burst = 5;
+    humo.rate = 0.0f;
+    humo.collision = false;
+    humo.gravity_modifier = 0.0f;
+    physics::ParticleSystem& chispas = world.create("Chispas").add<physics::ParticleSystem>();
+    chispas.blend = physics::ParticleBlend::Additive;
+    chispas.burst = 3;
+    chispas.rate = 0.0f;
+    chispas.collision = false;
+    physics::ParticleWorld particles;
+    particles.update(world, 0.016f, nullptr);
+    gfx::ParticleDrawList list = particles.drawList(Vec3{0.0f, 0.0f, 10.0f});
+    check(list.alpha.size() == 5 && list.additive.size() == 3, "las dos rafagas");
+    check(list.alpha_layers.empty() && list.additive_layers.empty(), "todo en la capa 0: sin listas de capas");
+    world.findByName("Humo").get<physics::ParticleSystem>().render_layers = physics::layerBit(9);
+    particles.update(world, 0.016f, nullptr);
+    list = particles.drawList(Vec3{0.0f, 0.0f, 10.0f});
+    bool humo_ok = list.alpha_layers.size() == list.alpha.size();
+    for (const std::uint32_t l : list.alpha_layers) humo_ok = humo_ok && l == physics::layerBit(9);
+    bool chispas_ok = list.additive_layers.size() == list.additive.size();
+    for (const std::uint32_t l : list.additive_layers) chispas_ok = chispas_ok && l == 1u;
+    check(humo_ok, "el humo, en la capa 9 (tambien las que ya estaban vivas)");
+    check(chispas_ok, "las chispas, en la 0");
+    std::vector<gfx::ParticleInstance> visible;
+    check(scene::filterByLayers(list.alpha, list.alpha_layers, ~physics::layerBit(9), visible) && visible.empty(),
+          "una camara sin la capa 9 no dibuja el humo");
+}
+
+// Sombras por rayos: que instancias ve cada rayo (TLAS: impacto si la mascara
+// de la instancia y la del rayo comparten algun bit).
+void testRm2RayTracingMasks() {
+    std::printf("RM2: mascara de la TLAS con las capas con sombra\n");
+    constexpr std::uint8_t kScenery = 0x01, kTerrain = 0x02, kFoliage = 0x04, kNoShadow = 0x08, kCharacter = 0x10;
+    constexpr std::uint32_t kSunRay = 0x01u | 0x02u | 0x80u;  // rt_shadows.comp
+    constexpr std::uint32_t kLocalRay = 0xFFu & ~0x08u;
+    constexpr std::uint32_t kLayeredLocalRay = kLocalRay & ~(0x40u | 0x80u);
+    const auto hits = [](std::uint8_t instance, std::uint32_t ray) { return (instance & ray) != 0u; };
+
+    scene::RtShadowLayers none;
+    check(!none.active(), "sin capas propias: inactivo");
+    for (const std::uint8_t base : {kScenery, kTerrain, kFoliage, kNoShadow,
+                                    static_cast<std::uint8_t>(kScenery | kCharacter)}) {
+        if (scene::rtInstanceMask(base, physics::layerBit(9), none) != base) {
+            check(false, "sin capas propias, la mascara de siempre");
+            return;
+        }
+    }
+    check(true, "sin capas propias, la mascara de siempre (todas las clases)");
+
+    // Sol sin las capas 9 y 11; las locales con capas propias sin la 10 y la 11.
+    // (Algo en las capas 9 y 10 a la vez si hace sombra de las dos: cada luz ve
+    // una de sus capas. Fuera de las dos solo queda lo que esta en la 11.)
+    scene::RtShadowLayers shadows;
+    shadows.sun = ~(physics::layerBit(9) | physics::layerBit(11));
+    shadows.addLocal(~(physics::layerBit(10) | physics::layerBit(11)));
+    shadows.addLocal(~(physics::layerBit(10) | physics::layerBit(11)));  // repetida: una
+    shadows.addLocal(scene::kAllRenderLayers);                          // todas: no cuenta
+    check(shadows.active() && shadows.local.size() == 1, "mascaras distintas de las locales");
+
+    const std::uint32_t normal = 1u, out_sun = physics::layerBit(9), out_local = physics::layerBit(10),
+                        out_both = physics::layerBit(11);
+    check(shadows.castsSun(physics::layerBit(9) | physics::layerBit(10)) &&
+              shadows.castsLocal(physics::layerBit(9) | physics::layerBit(10)),
+          "en las capas 9 y 10 a la vez: sombra del sol y de las locales");
+    struct Case {
+        std::uint8_t base;
+        std::uint32_t layers;
+        bool sun, local, layered_local, general;
+        const char* what;
+    };
+    const Case cases[] = {
+        {kScenery, normal, true, true, true, true, "escenario normal: lo ven todos los rayos"},
+        {kScenery, out_sun, false, true, true, true, "fuera del sol: el sol no lo ve, las locales si"},
+        {kScenery, out_local, true, true, false, true, "fuera de las locales con capas: el sol si"},
+        {kScenery, out_both, false, true, false, true, "fuera de las dos: solo las locales sin capas"},
+        {static_cast<std::uint8_t>(kScenery | kCharacter), out_sun, false, true, true, true,
+         "personaje fuera del sol"},
+        {kTerrain, out_local, true, true, false, true, "terreno fuera de las locales con capas"},
+        {kFoliage, out_sun, false, true, true, true, "arbol: el sol nunca lo traza"},
+        {kFoliage, out_local, false, true, false, true, "arbol fuera de las locales con capas"},
+        {kNoShadow, normal, false, false, false, true, "sin sombra: igual que antes"},
+    };
+    for (const Case& c : cases) {
+        const std::uint8_t mask = scene::rtInstanceMask(c.base, c.layers, shadows);
+        check(hits(mask, kSunRay) == c.sun && hits(mask, kLocalRay) == c.local &&
+                  hits(mask, kLayeredLocalRay) == c.layered_local && hits(mask, 0xFFu) == c.general,
+              c.what);
+    }
+    // Sin la capa propia del rayo del sol (0x80) las instancias de siempre no cambian.
+    check(scene::rtInstanceMask(kScenery, normal, shadows) == kScenery, "las de siempre, con su mascara");
+}
+
+// Las push constants de rt_shadows.comp con las capas (los mismos bits que lee
+// el shader: z bits 0-1 lo que se traza, 2 y 3 los bloques, 4..11 los focos; y
+// y w, las puntuales). Van en floats: tienen que quedar enteros exactos.
+void testRm2RtShadowPush() {
+    std::printf("RM2: push constants de las sombras por rayos con capas\n");
+    const scene::RtShadowLayerPush none = scene::rtShadowLayerPush(3u, 0u, 0u, false, false);
+    check(none.z == 3u && none.y == 0u && none.w == 0u, "sin capas propias: como antes (z = lo que se traza)");
+    const scene::RtShadowLayerPush p =
+        scene::rtShadowLayerPush(1u, (1u << 0) | (1u << 17) | (1u << 31), (1u << 0) | (1u << 7), true, true);
+    check((p.z & 3u) == 1u && (p.z & 4u) != 0u && (p.z & 8u) != 0u, "lo que se traza y los bloques");
+    check(((p.z >> 4u) & 0xFFu) == 0x81u, "focos 0 y 7 con capas propias");
+    const std::uint32_t points = p.y | (p.w << 16u);
+    check(points == ((1u << 0) | (1u << 17) | (1u << 31)), "puntuales 0, 17 y 31 (16 + 16 bits)");
+    const scene::RtShadowLayerPush full = scene::rtShadowLayerPush(3u, 0xFFFFFFFFu, 0xFFu, true, true);
+    bool exact = true;
+    for (const std::uint32_t v : {full.y, full.z, full.w}) {
+        exact = exact && static_cast<std::uint32_t>(static_cast<float>(v) + 0.5f) == v;
+    }
+    check(exact && full.z < (1u << 24) && full.y <= 0xFFFFu && full.w <= 0xFFFFu, "enteros exactos en un float");
+    check(scene::rtShadowLayerPush(7u, 0u, 0u, false, false).z == 3u, "solo los bits de lo que se traza");
+}
+
+// La firma de la luz de la sonda de la camara: quitar o poner cualquier capa
+// tiene que contar como cambio con la tolerancia relativa de signatureChanged
+// (VulkanRenderer.cpp: |a - b| > 0.03 * max(1, |b|)).
+void testRm2ProbeLayerSignature() {
+    std::printf("RM2: la sonda se recaptura al cambiar sus capas\n");
+    const auto changed = [](const std::vector<float>& a, const std::vector<float>& b) {
+        if (a.size() != b.size()) return true;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (std::abs(a[i] - b[i]) > 0.03f * std::max(1.0f, std::abs(b[i]))) return true;
+        }
+        return false;
+    };
+    const auto signature = [](std::uint32_t mask) {
+        std::vector<float> s;
+        scene::appendLayerSignature(s, mask);
+        return s;
+    };
+    check(signature(0u).size() == 8 && !changed(signature(0xFFFFFFFFu), signature(0xFFFFFFFFu)),
+          "ocho valores; la misma mascara no cambia");
+    bool every_layer = true;
+    for (const std::uint32_t mask : {0u, 1u, 0xFFFFu, 0xFFFFFFFFu, 0x80000001u, 0x5A5A5A5Au}) {
+        for (std::uint32_t bit = 0; bit < 32u; ++bit) {
+            every_layer = every_layer && changed(signature(mask ^ (1u << bit)), signature(mask));
+        }
+    }
+    check(every_layer, "cualquier capa que entre o salga cuenta como cambio");
+}
+
+// Las luces de una Data Layer oculta en la Escena del editor no iluminan
+// (RenderSync::syncLightsAndEnvironment usa ecs::hiddenInEditor).
+void testRm2HiddenInEditor() {
+    std::printf("RM2: lo oculto en la Escena del editor\n");
+    ecs::World world;
+    ecs::Entity lamp = world.create("Farol");
+    lamp.add<ecs::Light>();
+    check(!ecs::hiddenInEditor(lamp), "por defecto se ve (e ilumina)");
+    lamp.get<ecs::EntityInfo>().editor_hidden = true;
+    check(ecs::hiddenInEditor(lamp), "en una Data Layer oculta: no ilumina");
+    check(!ecs::hiddenInEditor(ecs::Entity{}), "entidad vacia: no esta oculta");
+}
+
 }  // namespace
 
 int main() {
@@ -362,6 +717,15 @@ int main() {
     testOutlineStyles();
     testCollectOutlines();
     testLocalShadowLayers();
+    testRm2Defaults();
+    testRm2Serialization();
+    testRm2CameraProbeMask();
+    testRm2FilterByLayers();
+    testRm2ParticleLayers();
+    testRm2RayTracingMasks();
+    testRm2RtShadowPush();
+    testRm2ProbeLayerSignature();
+    testRm2HiddenInEditor();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

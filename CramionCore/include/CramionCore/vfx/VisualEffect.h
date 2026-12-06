@@ -526,6 +526,9 @@ struct VisualEffect {
     // un padre manda sobre los dos (se suma: basta con que uno lo pida).
     bool local_player = false;
     int priority = 0;
+    // Capas de render (RM2-capas): las camaras con alguna en su culling mask lo
+    // dibujan (sus subemisores tambien). Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 
     void reflect(ecs::PropertyVisitor& v);
 };

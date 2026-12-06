@@ -308,6 +308,11 @@ const uint kMaskTerrain = 0x02u;
 const uint kMaskFoliage = 0x04u;
 const uint kMaskNoShadow = 0x08u;  // rigidos sin sombra: los rayos de sombra no los ven
 const uint kMaskCharacter = 0x10u;  // personajes animados (BLAS deformada cada frame)
+// Capas con sombra (RM2-capas, scene::rtInstanceMask): lo que el sol, las luces
+// locales con capas propias o las dos dejan fuera de su sombra.
+const uint kMaskLayerSunOut = 0x20u;
+const uint kMaskLayerBothOut = 0x40u;
+const uint kMaskLayerLocalOut = 0x80u;
 const uint kMaskAll = 0xFFu;
 
 // Material de un impacto en un bloque (voxel_occupancy.glsl): este bit mas

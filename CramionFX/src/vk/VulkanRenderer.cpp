@@ -2072,16 +2072,28 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     const scene::Camera& view_camera = camera_override_ != nullptr ? *camera_override_ : scene.camera();
     const std::uint32_t culling_mask = view_camera.cullingMask();
     const scene::Camera::Viewmodel& viewmodel = view_camera.viewmodel();
-    const bool viewmodel_on = viewmodel.active() && !view_camera.orthographic() && !xr_view_frame_ &&
-                              xr_eye_target_ < 0;
-    const core::Mat4 viewmodel_matrix = viewmodel_on ? scene::viewmodelMatrix(view_camera) : core::Mat4::identity();
+    // VR (RM2-capas, CameraViewmodel::in_vr): sin tocar la geometria (matriz
+    // identidad: la misma en los dos ojos), solo la profundidad comprimida.
+    const bool xr_view = xr_view_frame_ || xr_eye_target_ >= 0;
+    const bool viewmodel_on = viewmodel.active() && !view_camera.orthographic() && (!xr_view || viewmodel.in_vr);
+    const core::Mat4 viewmodel_matrix =
+        viewmodel_on && !xr_view ? scene::viewmodelMatrix(view_camera) : core::Mat4::identity();
     const float viewmodel_radius_scale =
-        viewmodel_on ? scene::viewmodelDepthScale(view_camera.nearPlane(), viewmodel.near_plane) *
-                           std::max(1.0f, scene::viewmodelFovScale(view_camera.fovY(), viewmodel.fov_y))
-                     : 1.0f;
+        viewmodel_on && !xr_view
+            ? scene::viewmodelDepthScale(view_camera.nearPlane(), viewmodel.near_plane) *
+                  std::max(1.0f, scene::viewmodelFovScale(view_camera.fovY(), viewmodel.fov_y))
+            : 1.0f;
     viewmodel_depth_range_ = scene::viewmodelDepthRange(viewmodel);
     viewmodel_draws_ = 0;
+    viewmodel_shadow_draws_.clear();
+    const bool viewmodel_shadows = viewmodel_on && viewmodel.casts_shadows;
     sun_shadow_layers_ = scene.lights().sun.shadow_layers;
+    // La culling mask de esta vista (RM2-capas): la usan tambien las
+    // particulas, el VFX, los terrenos, los bloques, la vegetacion, el agua,
+    // los sprites y los decals.
+    view_layers_ = culling_mask;
+    actor_view_layers_ = culling_mask;
+    layer_override_ = false;
 
     for (const scene::Actor& actor : scene.actors()) {
         if (actor.model >= skinned_models_.size()) {
@@ -2164,6 +2176,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         }
         draw.cast_shadows = actor.cast_shadows && !draw.viewmodel;
         draw.shadows_only = actor.shadows_only || !layer_visible;
+        draw.actor_shadows_only = actor.shadows_only;
         draw.dissolve = actor.tint.w < 0.999f;
         draw.smooth_fade = draw.dissolve && actor.smooth_fade;
         draw.opacity = std::clamp(actor.tint.w, 0.0f, 1.0f);
@@ -2470,7 +2483,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                 // (Un rigido con formas de mezcla pasa a animado y vuelve cuando
                 // sus pesos vuelven a 0: before->animated != animated.)
                 if (animated || before->animated != animated || before->cast_shadows != draw.cast_shadows ||
-                    before->model != draw.model || before->opacity != draw.opacity ||
+                    before->model != draw.model || before->opacity != draw.opacity || before->layers != draw.layers ||
                     std::memcmp(&before->transform, &draw.transform, sizeof(core::Mat4)) != 0) {
                     moved_spheres_.push_back(toVec4(before->center, before->radius));
                     moved_spheres_.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
@@ -2504,6 +2517,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             record.first_lod_bounds = draw.first_lod_bounds;
             record.max_scale = draw.max_scale;
             record.world_box = draw.world_box;
+            record.layers = draw.layers;  // (RM2-capas)
             actor_motion_.push_back(record);
         }
         bone_staging_.insert(bone_staging_.end(), bones.begin(), bones.end());
@@ -2519,6 +2533,24 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         }
         actor_draws_.back().bone_entries =
             static_cast<std::uint32_t>(bones.size()) + (draw.per_submesh ? 1u : 0u);
+        // Sombra del arma en primera persona (RM2-capas): una copia con el
+        // transform real (sus huesos son los mismos, en el espacio del
+        // modelo) que solo dibujan los mapas de sombras. Como un animado: va
+        // en las cascadas cada frame y sin las cajas por cluster (las del
+        // actor estan en el sitio del viewmodel).
+        if (viewmodel_shadows && actor_draws_.back().viewmodel && actor.cast_shadows) {
+            ActorDraw shadow = actor_draws_.back();
+            shadow.transform = actor.transform;
+            shadow.bounds_center = actor.bounds_center;
+            shadow.bounds_radius = actor.bounds_radius;
+            shadow.per_submesh = false;
+            shadow.viewmodel = false;
+            shadow.cast_shadows = true;
+            shadow.shadows_only = true;
+            shadow.lod_fade_slot = UINT32_MAX;
+            shadow.shadow_lod = shadow.lod;
+            viewmodel_shadow_draws_.push_back(shadow);
+        }
     }
 
     // Los que salieron (ya no estan, o no estan en la GPU): solo su esfera.
@@ -2530,6 +2562,19 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             if (!gone.cast_shadows) continue;
             moved_spheres_.push_back(toVec4(gone.center, gone.radius));
             moved_sphere_animated_.push_back(gone.animated);
+        }
+        // La sombra del arma en primera persona (RM2-capas) se mueve con la
+        // camara: sus esferas de ahora y del frame anterior redibujan las
+        // luces locales que toca (como un animado).
+        for (const core::Vec4& sphere : viewmodel_shadow_spheres_) {
+            moved_spheres_.push_back(sphere);
+            moved_sphere_animated_.push_back(true);
+        }
+        viewmodel_shadow_spheres_.clear();
+        for (const ActorDraw& shadow : viewmodel_shadow_draws_) {
+            viewmodel_shadow_spheres_.push_back(toVec4(shadow.bounds_center, shadow.bounds_radius));
+            moved_spheres_.push_back(viewmodel_shadow_spheres_.back());
+            moved_sphere_animated_.push_back(true);
         }
     }
 
@@ -2667,6 +2712,17 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         // frame). Los fundidos del todo no entran.
         constexpr std::size_t kRtSkinnedActors = 32;
         constexpr float kRtMinOpacity = 0.01f;
+        // Capas con sombra de cada luz (RM2-capas): las instancias que alguna
+        // quita llevan otra mascara (scene::rtInstanceMask) y los rayos de esa
+        // luz no las ven. Sin capas propias en ninguna luz, nada cambia.
+        rt_shadow_layers_ = scene::RtShadowLayers{};
+        rt_shadow_layers_.sun = scene.lights().sun.shadow_layers;
+        for (const scene::PointLight& light : scene.lights().points) {
+            if (light.cast_shadows) rt_shadow_layers_.addLocal(light.shadow_layers);
+        }
+        for (const scene::SpotLight& light : scene.lights().spots) {
+            if (light.enabled && light.cast_shadows) rt_shadow_layers_.addLocal(light.shadow_layers);
+        }
         std::vector<RayTracing::Instance> instances;
         std::vector<std::uint32_t> rigid_draws;  // el actor de cada instancia rigida
         std::vector<std::pair<float, std::uint32_t>> skinned_draws;  // (distancia^2, actor)
@@ -2696,7 +2752,8 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                 // ven, como los mapas de sombras (los mandos de VR dejaban sombra).
                 instances.push_back(RayTracing::Instance{
                     draw.model, draw.transform * bone_staging_[draw.bone_offset],
-                    draw.cast_shadows ? RayTracing::kMaskScenery : RayTracing::kMaskNoShadow});
+                    scene::rtInstanceMask(draw.cast_shadows ? RayTracing::kMaskScenery : RayTracing::kMaskNoShadow,
+                                          draw.layers, rt_shadow_layers_)});
                 rigid_draws.push_back(d);
             }
         }
@@ -2723,8 +2780,10 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             if (draw.morph < morph_instances_.size()) skinned.morph_base = morph_instances_[draw.morph].vertex_base;
             // Con sombra: tambien el bit de los escenarios (los rayos de sombra
             // del sol los ven sin cambiar su mascara).
-            skinned.mask = draw.cast_shadows ? static_cast<std::uint8_t>(RayTracing::kMaskScenery | RayTracing::kMaskCharacter)
-                                             : RayTracing::kMaskNoShadow;
+            skinned.mask = scene::rtInstanceMask(
+                draw.cast_shadows ? static_cast<std::uint8_t>(RayTracing::kMaskScenery | RayTracing::kMaskCharacter)
+                                  : RayTracing::kMaskNoShadow,
+                draw.layers, rt_shadow_layers_);
             skinned_instances.push_back(skinned);
         }
         std::vector<std::uint8_t> skinned_in_tlas;
@@ -2746,7 +2805,11 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         // cualquiera de los dos en la escena, los rayos no ven todo lo que
         // proyecta sombra y no pueden sustituir a los mapas (sin esto, un
         // mundo de bloques perdia las sombras de las hojas y del terreno).
-        bool complete = ray_tracing_.ready() && voxel_pass_.empty() && foliage_pass_.empty();
+        // (RM2-capas) Tampoco con varias mascaras de capas distintas en las luces
+        // locales (los rayos las juntan: ver scene::rtInstanceMask) ni con la
+        // sombra del arma en primera persona (no esta en la escena de rayos).
+        bool complete = ray_tracing_.ready() && voxel_pass_.empty() && foliage_pass_.empty() &&
+                        rt_shadow_layers_.local.size() <= 1 && viewmodel_shadow_draws_.empty();
         for (const ActorDraw& draw : actor_draws_) {
             if (!complete) break;
             if (draw.cast_shadows && draw.opacity > kRtMinOpacity && !draw.in_tlas) complete = false;
@@ -3039,9 +3102,16 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
     // Luces locales: solo los actores de las celdas que alcanza (rejilla), no
     // todos (cada cara de cada luz los recorria enteros).
     const std::vector<std::uint32_t>* nearby = local ? &actorsNear(light_position, range) : nullptr;
-    const std::size_t candidates = nearby != nullptr ? nearby->size() : actor_draws_.size();
+    const std::size_t listed = nearby != nullptr ? nearby->size() : actor_draws_.size();
+    // Y detras, la sombra del arma en primera persona (RM2-capas): sus copias
+    // con el transform real (no estan en la rejilla de las luces locales). Solo
+    // en las sombras de las luces (cascadas del sol y luces locales): el mapa
+    // de la lluvia y el del cielo (shadow_cascade_drawing_ = -1) no la llevan.
+    const bool light_shadow = local || shadow_cascade_drawing_ >= 0;
+    const std::size_t candidates = listed + (light_shadow ? viewmodel_shadow_draws_.size() : 0u);
     for (std::size_t n = 0; n < candidates; ++n) {
-        const ActorDraw& draw = actor_draws_[nearby != nullptr ? (*nearby)[n] : n];
+        const ActorDraw& draw = n >= listed ? viewmodel_shadow_draws_[n - listed]
+                                            : actor_draws_[nearby != nullptr ? (*nearby)[n] : n];
         if (!draw.cast_shadows) {
             continue;  // MeshRenderer con "Proyecta sombras" apagado.
         }
@@ -5397,6 +5467,16 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     // solo se redibuja lo que haya cambiado entretanto. Las caras de la sonda
     // usan los mapas tal como estan: su camara no debe decidir los huecos.
     if (shadowsOn() && !isolated() && !xrSecondEye()) {  // UNLIT: shadowsOn
+        // Otras capas de render en un terreno o en los bloques (RM2-capas): las
+        // luces con capas con sombra propias pueden dejar de verlos (o empezar
+        // a verlos) y sus mapas en cache no lo sabrian. Pasa al cambiarlas a
+        // mano: todos de nuevo.
+        const std::uint64_t layer_key =
+            (static_cast<std::uint64_t>(terrain_pass_.layersRevision()) << 32u) | voxel_layers_;
+        if (layer_key != local_shadow_layer_key_) {
+            local_shadow_layer_key_ = layer_key;
+            local_shadows_.invalidate();
+        }
         local_shadows_.update(shadow_camera, lights, LocalShadowMaps::kSpotResolution,
                               LocalShadowMaps::kPointResolution);
         requestLocalShadowMaps();
@@ -5446,6 +5526,10 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         const Vec3 r{range, range, range};
         return light_frustum.intersects(core::Aabb{position - r, position + r});
     };
+    // Que luces del UBO tienen capas con sombra propias (RM2-capas): sus rayos
+    // de sombra no ven lo que esas capas quitan (rt_shadows.comp).
+    rt_layer_points_ = 0;
+    rt_layer_spots_ = 0;
     cluster_lights_.clear();
     std::int32_t point_count = 0;
     for (std::size_t index = 0; index < lights.points.size(); ++index) {
@@ -5465,6 +5549,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
             continue;
         }
         const std::int32_t i = point_count++;
+        if (light.shadow_layers != scene::kAllRenderLayers) rt_layer_points_ |= 1u << static_cast<std::uint32_t>(i);
         light_data.points[i].position_range = toVec4(light.position, light.range);
         light_data.points[i].color_intensity = toVec4(linear_color(light.color), light.intensity);
         light_data.points[i].shadow = Vec4{
@@ -5551,6 +5636,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
             continue;
         }
 
+        if (light.shadow_layers != scene::kAllRenderLayers) rt_layer_spots_ |= 1u << static_cast<std::uint32_t>(spot_count);
         GpuSpotLight& gpu = light_data.spots[spot_count];
         gpu.position_range = toVec4(light.position, light.range);
         gpu.direction_intensity = toVec4(core::normalize(light.direction), light.intensity);
@@ -5682,6 +5768,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     std::uint32_t decal_count = 0;
     for (const Decal& decal : decals_) {
         if (decal_count >= kMaxDecals) break;
+        if (!scene::layersVisible(decal.layers, view_layers_)) continue;  // capas de render (RM2-capas)
         // La caja en el mundo: sus 8 esquinas (la caja unidad deshecha).
         const core::Mat4 decal_to_world = core::inverse(decal.world_to_decal);
         std::array<Vec3, 8> corners{};
@@ -6068,17 +6155,25 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         const bool kept_clear = !sun_cascades && cascades_clear_ && !isolated();
         // Otras capas con sombra del sol (Light.shadow_layers, RM-capas): las
         // cascadas guardadas (y su cache) tienen otros proyectores.
-        const bool layers_changed = sun_shadow_layers_ != cascade_shadow_layers_;
-        if (!isolated()) cascade_shadow_layers_ = sun_shadow_layers_;
+        // (RM2-capas: y si los bloques o la vegetacion entran o salen de ellas.)
+        const std::uint32_t layer_casters = (scene::layersVisible(voxel_layers_, sun_shadow_layers_) ? 1u : 0u) |
+                                            (scene::layersVisible(foliage_layers_, sun_shadow_layers_) ? 2u : 0u);
+        const bool layers_changed =
+            sun_shadow_layers_ != cascade_shadow_layers_ || layer_casters != cascade_layer_casters_;
+        if (!isolated()) {
+            cascade_shadow_layers_ = sun_shadow_layers_;
+            cascade_layer_casters_ = layer_casters;
+        }
         const bool redraw_all = !kept_clear && (isolated() || !cascades_valid_ || !sun_cascades || actor_set_reset_ ||
                                                 detail_changed || layers_changed);
         const std::uint64_t far_period = 4ull * budget_.farCascadeInterval();
         // La cache de lo estatico solo con animados que proyectan sombra (se
         // crea al frame siguiente; se suelta tras ~10 s sin ninguno).
         if (!isolated() && !xrSecondEye()) {
-            const bool animated = sun_cascades && std::any_of(actor_draws_.begin(), actor_draws_.end(), [](const ActorDraw& d) {
-                return !d.per_submesh && d.cast_shadows;
-            });
+            const bool animated = sun_cascades && (!viewmodel_shadow_draws_.empty() ||
+                                                   std::any_of(actor_draws_.begin(), actor_draws_.end(), [](const ActorDraw& d) {
+                                                       return !d.per_submesh && d.cast_shadows;
+                                                   }));
             if (animated) shadow_cache_used_frame_ = frame_count_;
             const bool want = shadow_map_.canCacheStatic() &&
                               (animated || (shadow_map_.hasStaticCache() && frame_count_ - shadow_cache_used_frame_ < 600));
@@ -6124,13 +6219,15 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         // Actores animados (esqueleto) que proyectan sombra dentro de una cascada.
         const auto animated_inside = [this](const scene::ShadowCascade& cascade, std::uint32_t index) {
             const core::Frustum frustum(cascade.light_view_projection, /*ignore_near=*/true);
-            for (const ActorDraw& draw : actor_draws_) {
-                if (draw.per_submesh || !draw.cast_shadows) continue;
-                if (!animatedShadowInCascade(draw, index)) continue;  // su sombra no cae en esta cascada
+            const auto inside = [&](const ActorDraw& draw) {
+                if (draw.per_submesh || !draw.cast_shadows) return false;
+                if (!animatedShadowInCascade(draw, index)) return false;  // su sombra no cae en esta cascada
                 const Vec3 r{draw.bounds_radius, draw.bounds_radius, draw.bounds_radius};
-                if (frustum.intersects(core::Aabb{draw.bounds_center - r, draw.bounds_center + r})) return true;
-            }
-            return false;
+                return frustum.intersects(core::Aabb{draw.bounds_center - r, draw.bounds_center + r});
+            };
+            // (Y la sombra del arma en primera persona, RM2-capas.)
+            return std::any_of(actor_draws_.begin(), actor_draws_.end(), inside) ||
+                   std::any_of(viewmodel_shadow_draws_.begin(), viewmodel_shadow_draws_.end(), inside);
         };
         for (std::uint32_t i = 0; i < scene::kShadowCascadeCount; ++i) {
             const scene::ShadowCascade& current = cascades_.cascade(i);
@@ -7040,6 +7137,14 @@ std::vector<float> VulkanRenderer::lightingSignature(const scene::Scene& scene) 
     signature.push_back(post_.global_illumination ? 1.0f : 0.0f);
     signature.push_back(post_.ambient_occlusion ? 1.0f : 0.0f);
     signature.push_back(clouds_enabled_ && clouds_allowed_ ? 1.0f : 0.0f);
+    // Lo que ve la sonda (RM2-capas): su mascara de capas y las de los bloques y
+    // la vegetacion (scene::appendLayerSignature: de 4 en 4 bits, para que
+    // cualquier capa cuente como cambio con la tolerancia relativa). Del
+    // terreno, la revision de sus capas (sube cuando alguno cambia de capas).
+    for (const std::uint32_t mask : {scene.camera().reflectionMask(), voxel_layers_, foliage_layers_,
+                                     terrain_pass_.layersRevision()}) {
+        scene::appendLayerSignature(signature, mask);
+    }
     return signature;
 }
 
@@ -7115,6 +7220,11 @@ void VulkanRenderer::captureProbeFace(const scene::Scene& scene) {
     }
 
     capturing_ = true;
+    // Capas que ve la sonda (RM2-capas, Camera::reflectionMask: la culling mask
+    // de la camara si no tiene una propia). Otra que la de los actores de este
+    // frame: el escenario va por drawCpuActors (layer_override_).
+    view_layers_ = scene.camera().reflectionMask();
+    layer_override_ = view_layers_ != actor_view_layers_;
     updateUniforms(scene, camera, current_frame_);
     // Trozos del terreno vistos desde la cara (antes se dibujaban los de la
     // camara de pantalla: a las caras de detras les faltaba el suelo y las
@@ -7183,6 +7293,8 @@ void VulkanRenderer::captureProbeFace(const scene::Scene& scene) {
     // cubo, en finishProbeCapture cuando su fence ya se haya cumplido.
     current_frame_ = screen_frame;
     capturing_ = false;
+    view_layers_ = actor_view_layers_;  // (la de la vista de pantalla, RM2-capas)
+    layer_override_ = false;
     camera_view_projection_ = view_projection;
     previous_view_projection_ = previous_view_projection;
     probe_next_face_frame_ = frame_count_ + probeFaceInterval();
@@ -7615,7 +7727,8 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
                     terrain_shadow_signature_[cascade & 3u] = terrain_main_signature_;
                 }
                 if (marks) cmd.setCheckpointNV(*kTerrainMark);
-                terrain_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], light_view_projection);
+                terrain_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], light_view_projection, false,
+                                           sun_shadow_layers_);  // (capas, RM2-capas)
                 if (marks) cmd.setCheckpointNV(*kVoxelMark);
                 // Sin las cuevas cerradas (el sol no llega; la corteza ya tapa).
                 // Los que proyectan se eligen SOLO por la luz (la columna de
@@ -7668,10 +7781,15 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
                         return beyond <= 0.0f || box.max.y >= lowest + beyond * rise;
                     };
                 }
-                voxel_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], light_view_projection,
-                                         /*sun=*/true, keep);
+                // Bloques y vegetacion: si sus capas tienen sombra del sol (RM2-capas).
+                if (scene::layersVisible(voxel_layers_, sun_shadow_layers_)) {
+                    voxel_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], light_view_projection,
+                                             /*sun=*/true, keep);
+                }
                 if (marks) cmd.setCheckpointNV(*kFoliageMark);
-                foliage_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], light_view_projection);
+                if (scene::layersVisible(foliage_layers_, sun_shadow_layers_)) {
+                    foliage_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], light_view_projection);
+                }
             }
         }
         compat::endRendering(cmd);
@@ -7996,8 +8114,10 @@ void VulkanRenderer::recordLocalShadowPass(const vk::raii::CommandBuffer& cmd,
                            job.range, job.texel_scale, ShadowActors::All, job.layers);
         // El terreno y los bloques tambien tapan la luz de antorchas y focos.
         terrain_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], job.light_view_projection,
-                                   /*local=*/true);
-        voxel_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], job.light_view_projection);
+                                   /*local=*/true, job.layers);
+        if (scene::layersVisible(voxel_layers_, job.layers)) {
+            voxel_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], job.light_view_projection);
+        }
 
         compat::endRendering(cmd);
     }
@@ -8025,7 +8145,7 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
 
     // --- Culling en GPU, fase temprana: lo visible el frame anterior ---
     // (No en el modo compatible: el escenario lo dibuja drawCpuActors.)
-    const bool gpu_scenery = !device_.compatMode() && gpu_culling_.clusterCount() > 0;
+    const bool gpu_scenery = !device_.compatMode() && gpu_culling_.clusterCount() > 0 && !layer_override_;
     // El vidrio solo se prueba contra la piramide si se construye este frame
     // (abajo); si no, la de un frame o una vista anterior no vale.
     glass_occlusion_ready_ = false;
@@ -8117,16 +8237,22 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
     if (gpu_scenery && (debug_skip_ & 8u) == 0) drawGpuClusters(cmd, frame_index, 0);
     if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: clusters");
     // El terreno, pronto: tapa mucho y entra en la piramide Hi-Z.
+    // (Cada terreno, con su hierba, si la culling mask de esta vista ve sus capas: RM2-capas.)
+    terrain_pass_.setViewLayers(view_layers_);
     if ((debug_skip_ & 16u) == 0) terrain_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
     // La hierba no entra en las caras de la sonda: sus briznas estan
     // recortadas para la camara de pantalla y en un cubo de 128 no se notan.
     if (!capturing_ && (debug_skip_ & 16u) == 0) terrain_pass_.recordGrassGBuffer(cmd, frame_index, skin_sets_[frame_index]);
     if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: terreno y hierba");
     // Los voxeles tambien tapan mucho: pronto, de cerca a lejos.
-    if ((debug_skip_ & 1u) == 0) voxel_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
+    if ((debug_skip_ & 1u) == 0 && scene::layersVisible(voxel_layers_, view_layers_)) {
+        voxel_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
+    }
     if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: voxeles");
     // Vegetacion: una llamada indirecta por especie (sus 3 niveles).
-    if ((debug_skip_ & 32u) == 0) foliage_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
+    if ((debug_skip_ & 32u) == 0 && scene::layersVisible(foliage_layers_, view_layers_)) {
+        foliage_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
+    }
     if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: vegetacion");
     compat::endRendering(cmd);
 
@@ -8198,7 +8324,8 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
 // que tapan ni se sombrea. Van al G-buffer como los demas: se iluminan, reciben
 // sombras (en su posicion junto a la camara) y llevan vectores de movimiento
 // (skinned.vert con sus matrices del frame anterior). Lo transparente del arma
-// sigue en la pasada del vidrio sin comprimir (limitacion conocida).
+// (cristal de la mira) va en recordGlassPass con el mismo viewport comprimido,
+// el ultimo: tampoco lo tapan las paredes cercanas.
 void VulkanRenderer::drawViewmodelActors(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
                                          vk::Extent2D extent) {
     if (viewmodel_draws_ == 0 || capturing_ || extent.width == 0 || extent.height == 0) return;
@@ -8261,12 +8388,18 @@ void VulkanRenderer::drawCpuActors(const vk::raii::CommandBuffer& cmd,
     std::int32_t bound_shader = -1;
     const core::Frustum frustum(camera_view_projection_);
 
-    // Modo compatible: tambien el escenario (sin culling en GPU).
-    const bool scenery = device_.compatMode();
+    // Modo compatible: tambien el escenario (sin culling en GPU). Y una captura
+    // con otra mascara de capas que la de la camara (RM2-capas, sonda con
+    // capas propias): los lotes de la GPU estan hechos con la de la camara,
+    // asi que el escenario va por aqui y lo que se ve lo deciden sus capas.
+    const bool scenery = device_.compatMode() || layer_override_;
     cpu_rigid_order_.clear();
     for (std::uint32_t d = 0; d < actor_draws_.size(); ++d) {
         const ActorDraw& draw = actor_draws_[d];
-        if ((draw.per_submesh && !scenery) || draw.shadows_only || draw.smooth_fade || draw.viewmodel) {
+        const bool hidden = layer_override_
+                                ? draw.actor_shadows_only || !scene::layersVisible(draw.layers, view_layers_)
+                                : draw.shadows_only;
+        if ((draw.per_submesh && !scenery) || hidden || draw.smooth_fade || draw.viewmodel) {
             continue;  // Escenario (lo dibuja drawGpuClusters), solo sombras, fundido suave (recordGlassPass)
                        // o arma en primera persona (drawViewmodelActors).
         }
@@ -8713,7 +8846,15 @@ void VulkanRenderer::recordRtShadowPass(const vk::raii::CommandBuffer& cmd, std:
     push.previous_view_projection = previous_view_projection_;
     // x: numero de frame (el mismo en los dos ojos de VR: la acumulacion es
     // por ojo); z: que se traza (1 = luces locales, 2 = sol).
-    push.params = Vec4{static_cast<float>(noise_frame_ % 1024), 0.0f, static_cast<float>(rt_shadow_flags_), 0.0f};
+    // Capas con sombra (RM2-capas, scene::rtShadowLayerPush): en z, si los
+    // bloques hacen sombra del sol y de las luces locales con capas propias y
+    // que focos las tienen; en y, w, que puntuales. Sin capas propias en
+    // ninguna luz, como antes (y = w = 0).
+    const scene::RtShadowLayerPush layer_push = scene::rtShadowLayerPush(
+        rt_shadow_flags_, rt_layer_points_, rt_layer_spots_, !scene::layersVisible(voxel_layers_, sun_shadow_layers_),
+        !rt_shadow_layers_.castsLocal(voxel_layers_));
+    push.params = Vec4{static_cast<float>(noise_frame_ % 1024), static_cast<float>(layer_push.y),
+                       static_cast<float>(layer_push.z), static_cast<float>(layer_push.w)};
     ray_tracing_.record(cmd, frame_index, RayTracing::Pass::Shadows, rt_shadow_mask_.extent(), push);
     pipelineBarrier(cmd, colorBarrier(*rt_shadow_mask_.handle(), vk::ImageLayout::eGeneral,
                                       vk::ImageLayout::eShaderReadOnlyOptimal,
@@ -9392,6 +9533,7 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
     cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
                                     0.0f, 1.0f});
     cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, extent});
+    water_pass_.setViewLayers(view_layers_, voxel_layers_);  // (capas de render, RM2-capas)
     water_pass_.record(cmd, frame_index, skin_sets_[frame_index], glass_sets_[frame_index]);
     compat::endRendering(cmd);
 }
@@ -9807,9 +9949,10 @@ void VulkanRenderer::recordGameOutlinePass(const vk::raii::CommandBuffer& cmd, s
     }
     std::vector<const ActorDraw*> outlined;
     for (const ActorDraw& draw : actor_draws_) {
-        // Lo que esta vista no ve (capas, solo sombras) y el arma en primera
-        // persona (su profundidad esta comprimida) no llevan contorno.
-        if (draw.shadows_only || draw.viewmodel || draw.scene_actor >= style_of.size()) continue;
+        // Lo que esta vista no ve (capas, solo sombras) no lleva contorno. El
+        // arma en primera persona si (RM2-capas): se dibuja con su misma
+        // profundidad comprimida (abajo).
+        if (draw.shadows_only || draw.scene_actor >= style_of.size()) continue;
         if (style_of[draw.scene_actor] != 0) outlined.push_back(&draw);
     }
     if (outlined.empty()) return;
@@ -9859,7 +10002,16 @@ void VulkanRenderer::recordGameOutlinePass(const vk::raii::CommandBuffer& cmd, s
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *skinned_pass_.gameOutlineMaskPipeline(visible_only != 0));
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *skinned_pass_.geometryLayout(), 0,
                                *skin_sets_[frame_index], nullptr);
+        bool viewmodel_viewport = false;
         for (const ActorDraw* draw : outlined) {
+            if (draw->viewmodel != viewmodel_viewport) {
+                // Arma en primera persona: el rango de profundidad comprimido
+                // del G-buffer (drawViewmodelActors), o "lo visible" no casaria.
+                viewmodel_viewport = draw->viewmodel;
+                cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width),
+                                                static_cast<float>(extent.height), 0.0f,
+                                                viewmodel_viewport ? viewmodel_depth_range_ : 1.0f});
+            }
             const SkinnedModel& model = skinned_models_[draw->model];
             bindActorVertices(cmd, frame_index, *draw, model);
             cmd.bindIndexBuffer(*model.indices().handle(), 0, vk::IndexType::eUint32);
@@ -9880,6 +10032,10 @@ void VulkanRenderer::recordGameOutlinePass(const vk::raii::CommandBuffer& cmd, s
                 }
                 cmd.drawIndexed(submeshes[i].index_count, 1, submeshes[i].first_index, 0, 0);
             }
+        }
+        if (viewmodel_viewport) {
+            cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width),
+                                            static_cast<float>(extent.height), 0.0f, 1.0f});
         }
     }
     compat::endRendering(cmd);
@@ -11083,8 +11239,25 @@ void VulkanRenderer::recordDistortionPass(const vk::raii::CommandBuffer& cmd, st
 void VulkanRenderer::recordParticlePass(const vk::raii::CommandBuffer& cmd,
                                         std::uint32_t frame_index) {
     const vk::Extent2D extent = scene_color_.extent();
+    // Capas de render (RM2-capas): sin las que la culling mask de esta vista
+    // no ve (una copia solo si hay alguna que quitar).
+    const ParticleDrawList* particles = &particles_;
+    ParticleDrawList filtered;
+    {
+        const bool alpha = scene::filterByLayers(particles_.alpha, particles_.alpha_layers, view_layers_, filtered.alpha);
+        const bool additive =
+            scene::filterByLayers(particles_.additive, particles_.additive_layers, view_layers_, filtered.additive);
+        const bool distortion =
+            scene::filterByLayers(particles_.distortion, particles_.distortion_layers, view_layers_, filtered.distortion);
+        if (alpha || additive || distortion) {
+            if (!alpha) filtered.alpha = particles_.alpha;
+            if (!additive) filtered.additive = particles_.additive;
+            if (!distortion) filtered.distortion = particles_.distortion;
+            particles = &filtered;
+        }
+    }
     // Con el jitter del TAA, como lo opaco (jittered_projection_).
-    if (!particle_pass_.prepare(device_, frame_index, particles_, camera_view_,
+    if (!particle_pass_.prepare(device_, frame_index, *particles, camera_view_,
                                 current_jittered_view_projection_)) {
         return;
     }

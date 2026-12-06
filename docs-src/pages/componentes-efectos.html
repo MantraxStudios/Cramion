@@ -37,6 +37,7 @@
     <tr><td>Mezcla<br><code>blend</code></td><td>opcion</td><td>Aditiva</td><td>Transparente, Aditiva, Distorsion</td><td></td></tr>
     <tr><td>Tinte<br><code>tint</code></td><td>Color</td><td>(1; 1; 1)</td><td></td><td>Multiplica al color de todas sus particulas (tambien las vivas)</td></tr>
     <tr><td>Opacidad<br><code>alpha</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>Multiplica a la opacidad de todas sus particulas (tambien las vivas)</td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras dibujan sus particulas si su Culling Mask incluye alguna de sus capas</td></tr>
     <tr><td colspan="5"><strong class="text-white">Colision</strong></td></tr>
     <tr><td>Chocar con el mundo<br><code>collision</code></td><td>si/no</td><td>si</td><td></td><td>Con los colliders de fisica (no con los triggers)</td></tr>
     <tr><td>Chocar con<br><code>collides_with</code></td><td>capas de fisica</td><td>todas</td><td></td><td>Capas contra las que chocan</td></tr>
@@ -127,6 +128,7 @@
     <tr><td>Apartar hierba (m)<br><code>grass_radius</code></td><td>numero</td><td>0</td><td>0 a 20</td><td>Aparta la hierba del terreno en este radio alrededor del efecto, sin fisica (circulos de suelo, impactos a ras de suelo). 0 = no</td></tr>
     <tr><td>Del jugador local<br><code>local_player</code></td><td>si/no</td><td>no</td><td></td><td>Nunca se descarta por el presupuesto (ni por distancia ni por tope) y usa los limites de Heroe</td></tr>
     <tr><td>Prioridad<br><code>priority</code></td><td>entero</td><td>0</td><td>-100 a 100</td><td>Con el tope lleno se quedan antes los de mas prioridad</td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)</td></tr>
     <tr><td colspan="5"><strong class="text-white">Parámetros (lista)</strong> <code>params</code> — Valores de los parametros expuestos del efecto para este objeto</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Nombre<br><code>name</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Valor<br><code>value</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Float = X; Color = RGB (y A abajo)</td></tr>

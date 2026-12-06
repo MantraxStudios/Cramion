@@ -126,6 +126,7 @@
     <tr><td>Colision (fisica)<br><code>collision</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>
     <tr><td>Friccion<br><code>friction</code></td><td>numero</td><td>0,8</td><td>0 a 2</td><td></td></tr>
     <tr><td>Detalle a distancia<br><code>lod_distance</code></td><td>numero</td><td>2</td><td>0,5 a 8</td><td>Mas = mas triangulos lejos</td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras lo dibujan (con su hierba) si su Culling Mask incluye alguna de sus capas; las luces, su sombra si sus Capas con sombra incluyen alguna</td></tr>
     <tr><td colspan="5"><strong class="text-white">Capas (lista)</strong> <code>layers</code></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Nombre<br><code>name</code></td><td>texto</td><td>&quot;Hierba&quot;</td><td></td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Color<br><code>tint</code></td><td>Color</td><td>(0,36; 0,47; 0,22)</td><td></td><td></td></tr>
@@ -179,6 +180,7 @@
     <tr><td>Colision (fisica)<br><code>collision</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>
     <tr><td>Friccion<br><code>friction</code></td><td>numero</td><td>0,8</td><td>0 a 2</td><td></td></tr>
     <tr><td>Detalle a distancia<br><code>lod_distance</code></td><td>numero</td><td>2</td><td>0,5 a 8</td><td>Mas = mas triangulos lejos</td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras lo dibujan (con su hierba) si su Culling Mask incluye alguna de sus capas; las luces, su sombra si sus Capas con sombra incluyen alguna</td></tr>
     <tr><td colspan="5"><strong class="text-white">Capas (lista)</strong> <code>layers</code></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Nombre<br><code>name</code></td><td>texto</td><td>&quot;Hierba&quot;</td><td></td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Color<br><code>tint</code></td><td>Color</td><td>(0,36; 0,47; 0,22)</td><td></td><td></td></tr>
@@ -237,6 +239,7 @@
     <tr><td colspan="5"><strong class="text-white">Puntos del rio (lista)</strong> <code>points</code> — Locales a la entidad</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Posicion<br><code>position</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Ancho<br><code>width</code></td><td>numero</td><td>8</td><td>0,5 a 500</td><td></td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)</td></tr>
   </tbody>
 </table>
 <h3 id="Foliage">Vegetacion (bosque instanciado) <code>Foliage</code></h3>
@@ -274,6 +277,7 @@
     <tr><td>Hojas<br><code>leaf_density</code></td><td>numero</td><td>1</td><td>0,1 a 3</td><td>Cuantas hojas (1 = normal)</td></tr>
     <tr><td>Ramas<br><code>branch_density</code></td><td>numero</td><td>1</td><td>0,2 a 2,5</td><td>Cuantas ramas (1 = normal)</td></tr>
     <tr><td>Torcido<br><code>gnarl</code></td><td>numero</td><td>1</td><td>0 a 3</td><td>Ramas mas rectas (0) o mas retorcidas</td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras dibujan los arboles si su Culling Mask incluye alguna de sus capas; las luces, su sombra si sus Capas con sombra incluyen alguna (una para toda la vegetacion: la del bosque que manda)</td></tr>
   </tbody>
 </table>
 <h3 id="Grass">Hierba (en un terreno) <code>Grass</code></h3>
@@ -357,5 +361,6 @@
     <tr><td>Densidad de arboles<br><code>tree_density</code></td><td>numero</td><td>1</td><td>0 a 2</td><td>1 = como siempre. Menos de 1: bosques solo en manchas con praderas abiertas entre ellas (0 = sin arboles); hasta 2: mas arboles</td></tr>
     <tr><td>Claros<br><code>clearings</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>Huecos y praderas dentro de los bosques (0 = ninguno, 1 = muchos)</td></tr>
     <tr><td>Entradas de cueva<br><code>cave_entrances</code></td><td>entero</td><td>1</td><td>0 a 2</td><td>Generador Aventura: bocas en laderas, simas con rampa y grietas que bajan andando a las cuevas. 0 = solo las aberturas naturales, 1 = una cada ~160 m (mas en las montanas), 2 = el doble</td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras dibujan los bloques (y su agua) si su Culling Mask incluye alguna de sus capas; las luces, su sombra si sus Capas con sombra incluyen alguna</td></tr>
   </tbody>
 </table>

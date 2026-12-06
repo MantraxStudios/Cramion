@@ -56,8 +56,9 @@ struct EntityInfo {
     // en la escena ni se copia con su padre. No se serializa.
     bool transient = false;
     // Oculta en la Escena del editor (una Data Layer del World Partition con
-    // "Visible en el editor" apagado): RenderSync no dibuja su malla. Lo pone
-    // y lo quita el editor cada frame; no se serializa.
+    // "Visible en el editor" apagado): RenderSync no dibuja su malla ni
+    // ilumina con su Light (RM2-capas). Lo pone y lo quita el editor cada
+    // frame; no se serializa.
     bool editor_hidden = false;
     // DontDestroyOnLoad (Entity:dontDestroyOnLoad, solo en la raiz): sobrevive
     // a los cambios de escena (Scene.load / Scene.loadAsync en modo Single).
@@ -477,6 +478,14 @@ struct Camera {
     float viewmodel_fov = 60.0f;
     float viewmodel_near = 0.01f;
     float viewmodel_depth = 0.02f;
+    // RM2-capas: el arma proyecta su sombra (desde su sitio real) y se usa
+    // tambien en VR (sin tocar el campo de vision: solo delante de todo).
+    bool viewmodel_shadows = false;
+    bool viewmodel_vr = false;
+    // RM2-capas: capas que ve la sonda de reflexion que sigue a esta camara.
+    // Sin mascara propia (por defecto), las de la culling mask.
+    bool reflection_mask_custom = false;
+    std::uint32_t reflection_mask = 0xFFFFFFFFu;
 
     void reflect(PropertyVisitor& v);
 };
@@ -588,6 +597,9 @@ struct Decal {
     std::string emission_texture;        // sin ella, emite el color de la estampa
     core::Vec3 emission_color{1.0f, 1.0f, 1.0f};
     float emission_intensity = 0.0f;     // 0 = sin emision
+    // Capas de render (RM2-capas): las camaras con alguna en su culling mask
+    // lo dibujan. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 
     void reflect(PropertyVisitor& v);
 };

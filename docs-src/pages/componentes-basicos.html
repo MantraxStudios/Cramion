@@ -66,11 +66,15 @@
     <tr><td>Ortográfica<br><code>orthographic</code></td><td>si/no</td><td>no</td><td></td><td>Sin perspectiva (juegos 2D)</td></tr>
     <tr><td>Tamaño<br><code>ortho_size</code></td><td>numero</td><td>5</td><td>0,05 a 10000</td><td>Mitad de lo que se ve en vertical (m)</td></tr>
     <tr><td>Target Texture<br><code>target_texture</code></td><td>asset (Render Texture)</td><td>(ninguno)</td><td>arrastrar desde el Proyecto</td><td>Render Texture (.crrt) donde se dibuja lo que ve esta camara (pantallas, espejos, minimapas). Con una asignada no se usa como camara del juego</td></tr>
-    <tr><td>Culling Mask<br><code>culling_mask</code></td><td>capas de fisica</td><td>todas</td><td></td><td>Capas de render (Mesh Renderer) que dibuja esta camara</td></tr>
+    <tr><td>Culling Mask<br><code>culling_mask</code></td><td>capas de fisica</td><td>todas</td><td></td><td>Capas de render que dibuja esta camara (Mesh Renderer, particulas, VFX, terrenos, bloques, vegetacion, agua, sprites y decals)</td></tr>
     <tr><td>Capas del arma (viewmodel)<br><code>viewmodel_layers</code></td><td>capas de fisica</td><td>0</td><td></td><td>Arma en primera persona: estas capas se dibujan con su propio campo de vision y delante de todo (no atraviesan paredes). Ninguna = apagado</td></tr>
     <tr><td>Campo de vision del arma<br><code>viewmodel_fov</code></td><td>numero</td><td>60</td><td>10 a 150</td><td>Vertical, en grados</td></tr>
     <tr><td>Plano cercano del arma<br><code>viewmodel_near</code></td><td>numero</td><td>0,01</td><td>0,001 a 1</td><td>Lo mas cerca del ojo que queda el arma</td></tr>
     <tr><td>Profundidad del arma<br><code>viewmodel_depth</code></td><td>numero</td><td>0,02</td><td>0,0005 a 0,5</td><td>Parte del rango de profundidad que ocupa (delante de todo lo demas)</td></tr>
+    <tr><td>El arma proyecta sombra<br><code>viewmodel_shadows</code></td><td>si/no</td><td>no</td><td></td><td>Su sombra (desde donde esta de verdad, no desde su campo de vision) en el sol y las luces locales</td></tr>
+    <tr><td>Arma tambien en VR<br><code>viewmodel_vr</code></td><td>si/no</td><td>no</td><td></td><td>Con el casco: sin cambiar el campo de vision (el del casco), solo delante de todo</td></tr>
+    <tr><td>Capas propias de la sonda<br><code>reflection_mask_custom</code></td><td>si/no</td><td>no</td><td></td><td>La sonda de reflexion que sigue a esta camara ve sus propias capas (si no, las de la Culling Mask)</td></tr>
+    <tr><td>Capas de la sonda<br><code>reflection_mask</code></td><td>capas de fisica</td><td>todas</td><td></td><td>Capas de render que ve la sonda de reflexion de esta camara</td></tr>
   </tbody>
 </table>
 <h3 id="PostProcessing">Post-procesado <code>PostProcessing</code></h3>
@@ -192,6 +196,7 @@
     <tr><td>Intensidad de emision<br><code>emission_intensity</code></td><td>numero</td><td>0</td><td>0 a 100</td><td>0 = sin emision</td></tr>
     <tr><td>Borde suave<br><code>edge_softness</code></td><td>numero</td><td>0,15</td><td>0 a 0,5</td><td></td></tr>
     <tr><td>Angulo maximo<br><code>max_angle</code></td><td>numero</td><td>60</td><td>1 a 90</td><td>No pinta superficies mas inclinadas respecto al eje</td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)</td></tr>
   </tbody>
 </table>
 <h3 id="Outline">Contorno (Outline) <code>Outline</code></h3>

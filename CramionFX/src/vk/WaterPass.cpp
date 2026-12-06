@@ -764,11 +764,18 @@ void WaterPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0,
                            {*frame_set, *sets_[frame], *scene_set}, nullptr);
     const auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
+    // Capas de render (RM2-capas): el agua de bloques y cada cuerpo, si esta
+    // vista los ve (el efecto de bajo el agua, con el cuerpo en que se esta).
+    const bool voxel_visible = (voxel_layers_ & view_layers_) != 0u;
+    const auto body_visible = [&](int body) {
+        return body < 0 || body >= static_cast<int>(bodies_.size()) ||
+               (bodies_[static_cast<std::size_t>(body)].render_layers & view_layers_) != 0u;
+    };
     const int voxel_body = voxelBodyIndex();
     const int underwater = voxel_body >= 0 && voxel_inside_ ? voxel_body : underwater_;
     // Primero lo que se ve bajo el agua (con la copia de la escena), despues
     // las superficies encima.
-    if (underwater >= 0) {
+    if (underwater >= 0 && (underwater == voxel_body ? voxel_visible : body_visible(underwater))) {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *underwater_pipeline_);
         GpuWaterPush push{};
         push.body = static_cast<std::uint32_t>(underwater);
@@ -780,7 +787,7 @@ void WaterPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
         cmd.draw(3, 1, 0, 0);
     }
     // Agua de bloques, de lejos a cerca (antes que los cuerpos de la escena).
-    if (voxel_body >= 0 && *voxel_pipeline_) {
+    if (voxel_body >= 0 && *voxel_pipeline_ && voxel_visible) {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *voxel_pipeline_);
         voxels_->drawWater(cmd, [&](const core::Vec3& origin) {
             GpuWaterPush push{};
@@ -792,6 +799,7 @@ void WaterPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
     }
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline_);
     for (std::uint32_t i = 0; i < bodies_.size(); ++i) {
+        if (!body_visible(static_cast<int>(i))) continue;
         const float type = bodies_[i].params.extent.z;
         GpuWaterPush push{};
         push.body = i;

@@ -1727,6 +1727,8 @@ void EditorApp::syncWorld(float delta_seconds, bool secondary) {
     }
     if (!secondary) last_render_view_ = view;
     if (game) saved_camera_ = scene_.camera();  // afterRender la devuelve
+    // Vista Escena: la vista previa de la Culling Mask (RM2-capas; todas sin ella).
+    if (!game) scene_.camera().setCullingMask(sceneLayerPreviewMask());
 
     const CpuClock::time_point t = CpuClock::now();
     ecs::RenderSync::Options options;

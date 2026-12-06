@@ -50,7 +50,7 @@ const float kSunAngularRadius = 0.00465;
 // Como unoccludedMask (rt_common.glsl) pero devuelve la distancia al primer
 // impacto que encuentra (-1 = nada tapa). No es la del mas cercano (el rayo
 // acaba en el primero), pero basta para estimar el tamano de la penumbra.
-float occluderDistance(vec3 origin, vec3 direction, float max_distance, uint mask) {
+float occluderDistance(vec3 origin, vec3 direction, float max_distance, uint mask, bool voxels) {
     rayQueryEXT query;
     rayQueryInitializeEXT(query, scene_tlas, gl_RayFlagsTerminateOnFirstHitEXT, mask, origin,
                           0.0, direction, max_distance);
@@ -66,7 +66,7 @@ float occluderDistance(vec3 origin, vec3 direction, float max_distance, uint mas
                     : rayQueryGetIntersectionTEXT(query, true);
     // Los bloques (voxel_occupancy.glsl), hasta lo que encontro la TLAS: tapan
     // por las dos caras, tambien a las luces dentro de una cueva o una casa.
-    if ((mask & kMaskTerrain) != 0u && voxelGridActive()) {
+    if (voxels && (mask & kMaskTerrain) != 0u && voxelGridActive()) {
         // Hasta lo que encontro la TLAS; sin impacto, hasta la luz (y el
         // bloque de la propia luz no tapa: voxelShadowDistance).
         float voxel;
@@ -208,7 +208,10 @@ void main() {
             float r = kSunAngularRadius * sqrt(xi.x);
             float angle = 2.0 * kPi * xi.y;
             vec3 direction = normalize(to_sun + (sun_tangent * cos(angle) + sun_bitangent * sin(angle)) * r);
-            float sun_hit = occluderDistance(origin, direction, 20000.0, kMaskScenery | kMaskTerrain);
+            // (kMaskLayerLocalOut: lo que solo quitan las luces locales sigue tapando el
+            // sol; los bloques, si sus capas tienen sombra del sol: bit 2. RM2-capas.)
+            float sun_hit = occluderDistance(origin, direction, 20000.0, kMaskScenery | kMaskTerrain | kMaskLayerLocalOut,
+                                             (flags & 4) == 0);
             // Penumbra del sol: el diametro angular del disco por la distancia.
             result[k] = float(id + 1) * 32.0 + encodeVisibility(sun_hit, sun_hit * 2.0 * kSunAngularRadius);
             continue;
@@ -233,7 +236,14 @@ void main() {
         float max_distance = length_to_target - max(kNearPlane, radius);
         float hit = -1.0;
         if (max_distance > 0.0) {
-            hit = occluderDistance(origin, ray / length_to_target, max_distance, kMaskAll & ~kMaskNoShadow);
+            // Luz con capas con sombra propias (RM2-capas): sin lo que las capas de
+            // las locales quitan (ni los bloques si las suyas no estan: bit 3).
+            uint index = uint(spot ? id - kMaxPointLights : id);
+            uint points = uint(push.params.y + 0.5) | (uint(push.params.w + 0.5) << 16u);
+            bool layered = spot ? ((uint(flags) >> (4u + index)) & 1u) != 0u : ((points >> index) & 1u) != 0u;
+            uint mask = kMaskAll & ~kMaskNoShadow;
+            if (layered) mask &= ~(kMaskLayerBothOut | kMaskLayerLocalOut);
+            hit = occluderDistance(origin, ray / length_to_target, max_distance, mask, !layered || (flags & 8) == 0);
         }
         float penumbra_width = 2.0 * radius * max(hit, 0.0) / max(length_to_target - hit, 0.05);
         result[k] = float(id + 1) * 32.0 + encodeVisibility(hit, penumbra_width);

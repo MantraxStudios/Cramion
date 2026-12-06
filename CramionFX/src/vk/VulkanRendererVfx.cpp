@@ -27,6 +27,7 @@ void VulkanRenderer::recordVfxPass(const vk::raii::CommandBuffer& cmd, std::uint
     view.to_sun = ibl_to_light_;  // (las mallas iluminadas)
     view.extent = gbuffer_.depth().extent();
     view.scene_depth = *gbuffer_.depth().view();
+    view.layer_mask = view_layers_;  // (capas de render, RM2-capas)
     // Luz real de los "lit": las luces, las cascadas y los clusteres de este
     // hueco de frame (VfxPass reescribe los descriptores en cada prepare, asi
     // que valen aunque los clusteres hayan crecido).

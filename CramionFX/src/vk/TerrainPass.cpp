@@ -961,7 +961,10 @@ void TerrainPass::recordGrassGBuffer(const vk::raii::CommandBuffer& cmd, std::ui
     bool bound = false;
     for (const auto& [id, terrain] : terrains_) {
         const Terrain& t = *terrain;
-        if (!t.grass || !t.grass->culled || frame >= t.grass->sets.size()) continue;
+        if (!t.grass || !t.grass->culled || frame >= t.grass->sets.size() ||
+            (t.desc.render_layers & view_layers_) == 0u) {
+            continue;  // (sin hierba, o sus capas no se ven en esta vista: RM2-capas)
+        }
         if (!bound) {
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *grass_pipeline_);
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *grass_draw_layout_, 0, *frame_set, nullptr);
@@ -1269,6 +1272,10 @@ void TerrainPass::setDesc(std::uint32_t id, const TerrainDesc& desc) {
     const auto it = terrains_.find(id);
     if (it == terrains_.end()) return;
     Terrain& t = *it->second;
+    // Otras capas en un terreno que ya estaba (RM2-capas). Uno nuevo (una
+    // tesela que entra) no cuenta: no estaba en ningun mapa.
+    if (t.desc_set && desc.render_layers != t.desc.render_layers) ++layers_revision_;
+    t.desc_set = true;
     t.desc = desc;
     if (t.desc.layers.size() > kMaxTerrainLayers) t.desc.layers.resize(kMaxTerrainLayers);
     // Las texturas de las capas solo se recargan si cambian sus rutas.
@@ -1918,6 +1925,7 @@ std::vector<TerrainPass::RayTracingSource> TerrainPass::rayTracingSources() cons
         s.size = t.desc.size;
         s.max_height = t.desc.max_height;
         s.visible = t.desc.visible;
+        s.render_layers = t.desc.render_layers;
         s.heights = t.cpu_heights->data();
         s.splat0 = t.cpu_splat0->data();
         s.splat1 = t.cpu_splat1->data();
@@ -2289,6 +2297,7 @@ void TerrainPass::updateShadowSignature() {
         mix(d.cast_shadows ? 1u : 0u);
         // Agujeros: abrir o tapar cambia la sombra.
         if (holesReady(*terrain)) mix(terrain->holes_revision);
+        mix(d.render_layers);  // (sus capas: las luces con shadow_layers lo quitan o lo ponen)
         if (d.cast_shadows) {
             // Donde esta y cuanto mide (mover una tesela tambien mueve su sombra).
             mix(std::bit_cast<std::uint32_t>(d.origin.x));
@@ -2315,7 +2324,9 @@ void TerrainPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
     bool bound = false;
     vk::Pipeline bound_pipeline{};  // la variante de cada terreno (agujeros, triplanar...)
     for (const auto& [id, terrain] : terrains_) {
-        if (terrain->chunks.empty() || frame >= terrain->sets.size()) continue;
+        if (terrain->chunks.empty() || frame >= terrain->sets.size() || (terrain->desc.render_layers & view_layers_) == 0u) {
+            continue;  // (o sus capas no se ven en esta vista: RM2-capas)
+        }
         const vk::Pipeline pipeline = gbufferPipelineFor(*terrain);
         if (pipeline != bound_pipeline) {
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
@@ -2339,12 +2350,15 @@ void TerrainPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
 
 void TerrainPass::recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                                const vk::raii::DescriptorSet& frame_set, const core::Mat4& light_view_projection,
-                               bool local) const {
+                               bool local, std::uint32_t layer_mask) const {
     bool bound = false;
     vk::Pipeline bound_pipeline{};
     const core::Frustum light_frustum(light_view_projection, /*ignore_near=*/!local);
     for (const auto& [id, terrain] : terrains_) {
-        if (terrain->chunks.empty() || !terrain->desc.cast_shadows || frame >= terrain->sets.size()) continue;
+        if (terrain->chunks.empty() || !terrain->desc.cast_shadows || frame >= terrain->sets.size() ||
+            (terrain->desc.render_layers & layer_mask) == 0u) {
+            continue;  // (o sus capas sin sombra de esta luz: RM2-capas)
+        }
         // Con agujeros, la que los descarta (si se pudo crear).
         const bool holes = holesReady(*terrain) && *shadow_holes_pipeline_;
         const vk::Pipeline pipeline = holes ? *shadow_holes_pipeline_ : *shadow_pipeline_;

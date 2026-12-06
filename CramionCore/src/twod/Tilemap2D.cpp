@@ -383,6 +383,9 @@ void Tilemap::reflect(ecs::PropertyVisitor& v) {
     v.field({"sorting_layer", "Capa de orden"}, sorting_layer);
     v.field({"order_in_layer", "Orden en la capa"}, order_in_layer, -32768, 32767);
     v.field({"lit", "Iluminado", "Le afectan las Light2D"}, lit);
+    v.layerMask({"render_layers", "Capas de render",
+                 "Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)"},
+                render_layers);
     bool cells_changed = false;
     ecs::listField(v, {"layers", "Capas", "Fondo, suelo, detalles... (la paleta pinta en la elegida)"}, layers,
                    [&cells_changed](TilemapLayer& l, ecs::PropertyVisitor& item) {

@@ -15,6 +15,7 @@
     <tr><td>Corte alfa<br><code>alpha_cutoff</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>0 = mezcla suave; &gt; 0 descarta los pixeles con menos alfa</td></tr>
     <tr><td>Modo de dibujo<br><code>draw_mode</code></td><td>opcion</td><td>Simple</td><td>Simple, Mosaico</td><td>Mosaico: repite el corte hasta llenar el tamano</td></tr>
     <tr><td>Tamano<br><code>size</code></td><td>Vec2</td><td>(1; 1)</td><td></td><td>Mosaico: ancho y alto en unidades</td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)</td></tr>
   </tbody>
 </table>
 <h3 id="SpriteAnimator">Sprite Animator <code>SpriteAnimator</code></h3>
@@ -52,6 +53,7 @@
     <tr><td>Capa de orden<br><code>sorting_layer</code></td><td>texto</td><td>&quot;Default&quot;</td><td></td><td></td></tr>
     <tr><td>Orden en la capa<br><code>order_in_layer</code></td><td>entero</td><td>0</td><td>-32768 a 32767</td><td></td></tr>
     <tr><td>Iluminado<br><code>lit</code></td><td>si/no</td><td>no</td><td></td><td>Le afectan las Light2D</td></tr>
+    <tr><td>Capas de render<br><code>render_layers</code></td><td>capas de fisica</td><td>1</td><td></td><td>Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)</td></tr>
     <tr><td colspan="5"><strong class="text-white">Capas (lista)</strong> <code>layers</code> — Fondo, suelo, detalles... (la paleta pinta en la elegida)</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Nombre<br><code>name</code></td><td>texto</td><td>&quot;Capa&quot;</td><td></td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Visible<br><code>visible</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>

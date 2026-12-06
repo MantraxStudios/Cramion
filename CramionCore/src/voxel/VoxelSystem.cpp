@@ -1509,6 +1509,7 @@ void VoxelSystem::update(float delta_seconds, const Vec3& viewer) {
         if (const VoxelWorld* w = d.scene->registry().try_get<VoxelWorld>(d.world_entity)) {
             d.settings.render_distance = w->render_distance;
             d.settings.collision_distance = w->collision_distance;
+            d.settings.render_layers = w->render_layers;  // capas de render (RM2-capas), en vivo
         }
     }
     d.collect(6.0);
@@ -1543,6 +1544,7 @@ void VoxelSystem::syncRenderer(gfx::VulkanRenderer& renderer) {
     const std::string signature = folder.string() + "|" + std::to_string(size) + (flat ? "|liso" : "") + "|" +
                                   pack.string() + "|" + std::to_string(texturePackGeneration());
     renderer.setVoxelFlatColors(flat);
+    renderer.setVoxelLayers(d.settings.render_layers);  // capas de render (RM2-capas)
     if (signature != d.textures_signature && !d.textures_future.valid()) {
         d.textures_signature = signature;
         // En el sistema de jobs (antes un std::async por textura: un hilo del

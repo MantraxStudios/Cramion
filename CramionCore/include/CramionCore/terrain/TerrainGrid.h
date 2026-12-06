@@ -68,6 +68,10 @@ struct TerrainGrid {
     float lod_distance = 2.0f;
     bool height_blend = false;    // como Terrain::height_blend
     float blend_contrast = 0.6f;
+    // Capas de render (RM2-capas, como MeshRenderer): las camaras con alguna en
+    // su culling mask lo dibujan (con su hierba); las luces con alguna en sus
+    // capas con sombra, su sombra. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 
     TerrainGrid();
     void reflect(ecs::PropertyVisitor& v);

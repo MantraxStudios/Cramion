@@ -1682,6 +1682,9 @@ void VisualEffect::reflect(ecs::PropertyVisitor& v) {
              "Nunca se descarta por el presupuesto (ni por distancia ni por tope) y usa los limites de Heroe"},
             local_player);
     v.field({"priority", "Prioridad", "Con el tope lleno se quedan antes los de mas prioridad"}, priority, -100, 100);
+    v.layerMask({"render_layers", "Capas de render",
+                 "Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)"},
+                render_layers);
     ecs::listField(v, {"params", "Parámetros", "Valores de los parametros expuestos del efecto para este objeto"}, params,
                    [](ParamOverride& p, ecs::PropertyVisitor& pv) {
                        pv.field({"name", "Nombre"}, p.name);
@@ -2805,6 +2808,7 @@ void VfxSystem::update(ecs::World& world, float delta_seconds, bool simulate, co
         resolveChannels(*g, desc);
         desc.id = inst.id;
         desc.transform = e.worldMatrix();
+        desc.layers = component.render_layers;  // capas de render (RM2-capas)
         desc.reset = inst.reset;
         desc.spawn_count = std::min(spawn, desc.capacity);
         desc.delta_seconds = dt;
@@ -2872,6 +2876,7 @@ void VfxSystem::update(ecs::World& world, float delta_seconds, bool simulate, co
             // Como el padre: su orden, si se ve y lo que la calidad apaga.
             cd.sort_order = desc.sort_order;
             cd.visible = desc.visible;
+            cd.layers = desc.layers;
             cd.disabled_outputs = desc.disabled_outputs;
             type_ids_.emplace_back(cd.id, static_cast<int>(type_index));
             resolveResources(target, *cg, child->points, child->points_model, cd, renderer);

@@ -129,6 +129,10 @@ struct TerrainDesc {
     // `blend_contrast` 0..1: 0 = mezcla suave, 1 = borde duro.
     bool height_blend = false;
     float blend_contrast = 0.6f;
+    // Capas de render (RM2-capas; bit i = capa i, como MeshRenderer): las
+    // vistas con esas capas en su culling mask lo dibujan (con su hierba) y
+    // las luces con alguna en sus shadow_layers, su sombra. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 };
 
 class TerrainPass {
@@ -210,13 +214,21 @@ public:
     // mueve solo".
     std::uint64_t shadowSignature() const { return shadow_signature_; }
 
+    // Culling mask de la vista que se dibuja (RM2-capas): recordGBuffer y
+    // recordGrassGBuffer saltan los terrenos sin ninguna de sus capas.
+    void setViewLayers(std::uint32_t mask) { view_layers_ = mask; }
+    // Sube cada vez que un terreno cambia de capas de render (setDesc): los
+    // mapas de sombra en cache de las luces locales se rehacen (RM2-capas).
+    std::uint32_t layersRevision() const { return layers_revision_; }
     // Dentro del pase de geometria (G-buffer abierto, set 0 del frame).
     void recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                        const vk::raii::DescriptorSet& frame_set) const;
     // Dentro de una cascada de sombra, o del mapa de una luz puntual/foco
     // (`local`: se descartan los trozos fuera del volumen de la luz).
+    // `layer_mask`: las shadow_layers de la luz (RM2-capas).
     void recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set,
-                      const core::Mat4& light_view_projection, bool local = false) const;
+                      const core::Mat4& light_view_projection, bool local = false,
+                      std::uint32_t layer_mask = 0xFFFFFFFFu) const;
 
     std::uint32_t chunkCount() const;
 
@@ -260,6 +272,7 @@ public:
         float size = 0.0f;
         float max_height = 0.0f;
         bool visible = true;
+        std::uint32_t render_layers = 1u;  // TerrainDesc::render_layers (sombras por rayos con capas, RM2-capas)
         const float* heights = nullptr;        // resolution^2 (0..1)
         const std::uint8_t* splat0 = nullptr;  // splat_resolution^2 x 4
         const std::uint8_t* splat1 = nullptr;
@@ -360,6 +373,7 @@ private:
         bool holes_needs_clear = false;  // imagen nueva: a cero en el siguiente recordUploads
         std::uint64_t holes_revision = 0;
         bool features = false;  // triplanar o mezcla por altura (otra variante de la pipeline)
+        bool desc_set = false;  // ya paso un setDesc (RM2-capas: layers_revision_)
     };
 
     void createPipelines(const VulkanDevice& device, std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
@@ -479,6 +493,8 @@ private:
     // Camara del ultimo prepare(): decide el LOD tambien en los mapas de las
     // luces locales.
     core::Vec3 lod_camera_{};
+    std::uint32_t view_layers_ = 0xFFFFFFFFu;  // setViewLayers (RM2-capas)
+    std::uint32_t layers_revision_ = 0;        // layersRevision (RM2-capas)
     std::vector<Upload> uploads_;
     std::vector<VulkanBuffer> staging_;  // por frame en vuelo (tamano fijo con tope)
     std::size_t upload_budget_ = std::size_t{16} << 20;

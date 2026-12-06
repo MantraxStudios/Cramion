@@ -21,7 +21,10 @@ void applyCameraLayers(const Camera& camera, scene::Camera& view) {
     vm.fov_y = std::clamp(camera.viewmodel_fov, 10.0f, 150.0f) * kDegToRad;
     vm.near_plane = std::clamp(camera.viewmodel_near, 0.001f, 1.0f);
     vm.depth_range = std::clamp(camera.viewmodel_depth, 0.0005f, 0.5f);
+    vm.casts_shadows = camera.viewmodel_shadows;  // (RM2-capas)
+    vm.in_vr = camera.viewmodel_vr;
     view.setViewmodel(vm);
+    view.setReflectionMask(camera.reflection_mask, camera.reflection_mask_custom);
 }
 
 scene::OutlineStyle outlineStyle(const Outline& outline, float time_seconds) {
@@ -55,6 +58,11 @@ scene::GameOutlines collectOutlines(World& world, float time_seconds,
 
 std::uint32_t renderLayerMask(std::initializer_list<std::string_view> names) {
     return physics::projectPhysicsSettings().mask(names);
+}
+
+bool hiddenInEditor(const Entity& e) {
+    const EntityInfo* info = e.valid() ? e.tryGet<EntityInfo>() : nullptr;
+    return info != nullptr && info->editor_hidden;
 }
 
 }  // namespace cramion::ecs

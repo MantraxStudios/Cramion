@@ -68,6 +68,9 @@ struct ReflectionProbeBox {
     int priority = 0;                      // la de mas prioridad manda donde se solapan
     float intensity = 1.0f;                // multiplica el reflejo
     bool box_projection = true;            // paralaje de caja (interiores); apagado: como un cielo lejano
+    // Capas de render que ve al hornearse (RM2-capas, el Culling Mask de la
+    // Reflection Probe de Unity). Todas por defecto.
+    std::uint32_t culling_mask = 0xFFFFFFFFu;
     void reflect(ecs::PropertyVisitor& v);
 };
 

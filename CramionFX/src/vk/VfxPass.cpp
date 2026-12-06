@@ -1510,7 +1510,8 @@ bool VfxPass::prepare(std::uint32_t frame, const VfxView& view, bool simulate) {
         ++effects;
         // Se dibujan las que ya tienen contadores validos (o los tendran tras
         // la simulacion de este mismo frame).
-        if (d.visible && (simulate || (slot.simulated && !slot.reset))) {
+        // (Y si la culling mask de esta vista ve sus capas: RM2-capas.)
+        if (d.visible && (d.layers & view.layer_mask) != 0u && (simulate || (slot.simulated && !slot.reset))) {
             const core::Vec3 position{d.transform.m[3][0], d.transform.m[3][1], d.transform.m[3][2]};
             const bool mesh_draw = d.output == VfxOutput::Mesh;
             // La calidad puede apagar la salida Malla de este tipo de efecto.

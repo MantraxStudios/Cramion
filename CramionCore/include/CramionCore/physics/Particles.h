@@ -73,6 +73,9 @@ struct ParticleSystem {
     // color de equipo, destello, fundido al apagar un efecto desde un script.
     core::Vec3 tint{1.0f, 1.0f, 1.0f};
     float alpha = 1.0f;
+    // Capas de render (RM2-capas): las camaras con alguna en su culling mask
+    // dibujan sus particulas. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 
     // --- Colision ---
     bool collision = true;
@@ -159,6 +162,7 @@ private:
         core::Vec4 color_start{}, color_end{};
         float intensity = 1.0f;  // fuerza de la distorsion
         bool world_space = true;
+        std::uint32_t layers = 1u;  // ParticleSystem::render_layers (RM2-capas)
     };
 
     void emit(Emitter& emitter, const ParticleSystem& settings, int count);

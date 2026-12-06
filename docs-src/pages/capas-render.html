@@ -1,0 +1,141 @@
+<p>
+  Las <strong>capas de render</strong> deciden qué ve cada cámara, de qué proyecta sombra cada luz y qué sale en los
+  reflejos, como la <em>Culling Mask</em> de Unity. Cada cosa que se dibuja está en una o varias de las 32 capas del
+  proyecto (las mismas que usa la física: <em>Proyecto &gt; Capas</em>, con sus nombres). Por defecto todo está en la
+  capa 0 (<em>Default</em>) y las cámaras, las luces y las sondas lo ven todo: nada cambia hasta que lo tocas.
+</p>
+<p>
+  En la misma cámara está el <strong>arma en primera persona</strong> (<em>viewmodel</em>): unas capas que se dibujan
+  con su propio campo de visión y delante de todo, sin atravesar paredes. Y el componente <strong>Outline</strong>
+  dibuja contornos de juego (objetos que se pueden coger, enemigos detrás de una pared).
+</p>
+
+<h3 id="capas-donde">Qué tiene capas</h3>
+<p>
+  El campo se llama <strong>Capas de render</strong> (<code>render_layers</code>) en todos estos componentes; se elige
+  con la misma lista de capas que la física:
+</p>
+<table>
+  <thead><tr><th>Componente</th><th>Notas</th></tr></thead>
+  <tbody>
+    <tr><td><code>Mesh Renderer</code></td><td>También los personajes animados.</td></tr>
+    <tr><td><code>Particle System</code></td><td>Sus partículas, también las que ya estaban en el aire al cambiarlo.</td></tr>
+    <tr><td><code>Visual Effect</code></td><td>El efecto del VFX Graph con sus subemisores.</td></tr>
+    <tr><td><code>Terreno</code> y <code>Terreno grande</code></td><td>Con su hierba. El terreno por teselas pasa sus capas a todas las teselas.</td></tr>
+    <tr><td><code>Vegetación</code></td><td>Una para toda la vegetación instanciada: la del bosque que manda.</td></tr>
+    <tr><td><code>Mundo de bloques</code></td><td>Los bloques y su agua.</td></tr>
+    <tr><td><code>Agua</code></td><td>Lagos, ríos y mar.</td></tr>
+    <tr><td><code>Sprite Renderer</code> y <code>Tilemap</code></td><td>Lo 2D.</td></tr>
+    <tr><td><code>Decal</code></td><td>Charcos, pintadas, manchas.</td></tr>
+  </tbody>
+</table>
+<p>
+  No tienen capas (las ven todas las cámaras, como antes): el fuego, los fluidos, la lluvia y la nieve del ambiente y
+  la interfaz en el mundo.
+</p>
+
+<h3 id="capas-camara">Culling Mask de la cámara</h3>
+<p>
+  La <strong>Culling Mask</strong> (<code>culling_mask</code>) del componente <code>Camera</code> dice qué capas dibuja.
+  Vale para la cámara del juego, para cada cámara con <a href="render-textures.html">Render Texture</a> (cada una con la
+  suya) y para los dos ojos en VR. Lo que la cámara no dibuja <strong>sigue haciendo sombra</strong> (como en Unity): el
+  cuerpo del jugador en primera persona puede estar fuera de la cámara y seguir dejando su sombra en el suelo.
+</p>
+<ul>
+  <li>Minimapa: una cámara cenital con Render Texture que solo ve la capa <em>Minimapa</em> (iconos y un plano del
+    terreno simplificado), mientras la del juego no la ve.</li>
+  <li>Primera persona: el cuerpo del jugador en la capa <em>Cuerpo</em>, fuera de la Culling Mask; su sombra sigue.</li>
+  <li>Retrato en la interfaz: una cámara con Render Texture que solo ve la capa <em>Retrato</em>.</li>
+</ul>
+
+<h3 id="capas-sombras">Capas con sombra de las luces</h3>
+<p>
+  Cada <code>Light</code> (sol, puntual y foco) tiene <strong>Capas con sombra</strong> (<code>shadow_layers</code>,
+  todas por defecto): solo proyecta la sombra de lo que está en alguna de ellas. Cuenta para los mapas de sombras
+  (mallas, terreno, bloques y vegetación) y para las <strong>sombras por trazado de rayos</strong>. Sirve para que el
+  arma o un efecto no ensucien el suelo de sombras, o para que una luz de relleno no dé sombra de lo pequeño.
+</p>
+<p>
+  Con sombras por rayos y <em>varias luces locales con capas con sombra distintas</em>, los rayos usan la suma de
+  todas (una cosa queda fuera si alguna de esas luces la quita) y la sombra exacta de cada luz la pone su mapa de
+  sombras; con una sola máscara distinta (lo normal) los rayos son exactos. Las capas no deciden a qué ilumina una luz
+  (<em>light layers</em>): todas las luces iluminan todo.
+</p>
+
+<h3 id="capas-reflejos">Reflejos: sondas con capas</h3>
+<ul>
+  <li><strong>La sonda que sigue a la cámara</strong> (los reflejos del agua, el metal y los cristales) ve por defecto lo
+    mismo que la cámara. Con <strong>Capas propias de la sonda</strong> (<code>reflection_mask_custom</code>) en la
+    cámara, ve las de <strong>Capas de la sonda</strong> (<code>reflection_mask</code>): el cuerpo del jugador que la
+    cámara no ve puede salir en los charcos, o un holograma puede no reflejarse.</li>
+  <li><strong>Una Reflection Probe colocada</strong> tiene su <strong>Culling Mask</strong> (<code>culling_mask</code>,
+    todas por defecto): lo que ve al hornearse.</li>
+</ul>
+<p>
+  Si la sonda ve otras capas que la cámara, el escenario de esa captura se dibuja por la CPU (los lotes de la GPU están
+  hechos con las capas de la cámara): cuesta más, así que úsalo solo si hace falta. Las cámaras con Render Texture usan
+  los reflejos de la cámara del juego.
+</p>
+
+<h3 id="capas-arma">Arma en primera persona (viewmodel)</h3>
+<p>
+  En la cámara, <strong>Capas del arma</strong> (<code>viewmodel_layers</code>) elige las capas que se dibujan como
+  arma: con su <strong>campo de visión</strong> (<code>viewmodel_fov</code>), sin cortarse con el plano cercano
+  (<code>viewmodel_near</code>) y delante de todo lo demás (<code>viewmodel_depth</code>: la parte del rango de
+  profundidad que ocupa), así no atraviesa las paredes al pegarte a ellas. El arma tiene que estar también en la Culling
+  Mask. Lo transparente del arma (el cristal de una mira) también va delante de las paredes.
+</p>
+<table>
+  <thead><tr><th>Campo</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>El arma proyecta sombra</code></td><td><code>viewmodel_shadows</code>. Su sombra en el sol y en las luces locales, desde donde está de verdad (no desde su campo de visión). Apagado por defecto.</td></tr>
+    <tr><td><code>Arma también en VR</code></td><td><code>viewmodel_vr</code>. Con el casco, el arma va delante de todo en los dos ojos, sin cambiar el campo de visión (el del casco). Apagado: en VR el arma es un objeto más.</td></tr>
+  </tbody>
+</table>
+<p>
+  Un <code>Outline</code> en el arma dibuja su contorno donde se ve el arma. En la vista Escena del editor el arma se ve
+  en su sitio real; el efecto se ve en la vista Juego.
+</p>
+
+<h3 id="capas-contornos">Contornos de juego (Outline)</h3>
+<p>
+  El componente <strong>Outline</strong> dibuja un contorno alrededor de la entidad (y de sus hijos con <em>Incluir
+  hijos</em>): <strong>Color</strong>, <strong>Opacidad</strong>, <strong>Grosor</strong> (píxeles), <strong>Cuándo</strong>
+  (<em>Siempre</em>: toda la silueta; <em>Solo tapado</em>: lo que algo tapa, para ver a través de paredes, con un
+  <em>Relleno tapado</em> opcional; <em>Solo visible</em>: lo que se ve) y un <strong>Pulso</strong> que hace latir la
+  opacidad. Hay hasta 15 estilos distintos a la vez (los contornos iguales comparten estilo); si hay más, los de más
+  usan el último.
+</p>
+
+<h3 id="capas-editor">En el editor</h3>
+<ul>
+  <li>Botón <strong>Capas</strong> en la cabecera de la vista Escena: <em>Todas</em> (lo normal), <em>Culling Mask de la
+    cámara principal</em> (la vista Escena oculta lo mismo que el juego) o <em>Elegidas a mano</em>. Solo cambia la
+    vista Escena y no se guarda en la escena.</li>
+  <li>Las <a href="mundos-grandes.html#rejillas">Data Layers</a> con <em>Visible en el editor</em> apagado ocultan sus
+    objetos en la vista Escena, y <strong>sus luces dejan de iluminar</strong> (un sol oculto deja el del cielo). En Play
+    todo se ve como en el juego.</li>
+</ul>
+
+<h3 id="capas-scripts">Desde scripts</h3>
+<p>
+  Las máscaras se hacen con <code>Physics::layerMask</code> (los nombres de las capas del proyecto) y se ponen con
+  <code>setField</code>, como cualquier campo:
+</p>
+<pre><code class="language-cpp">// La camara del minimapa solo ve la capa "Minimapa":
+minimapa.setField("Camera", "culling_mask", Physics::layerMask("Minimapa"));
+// El humo de la granada en la capa "Efectos" (la camara del retrato no la ve):
+humo.setField("ParticleSystem", "render_layers", Physics::layerMask("Efectos"));
+// La sonda de la camara del jugador ve tambien su cuerpo:
+camara.setField("Camera", "reflection_mask_custom", true);
+camara.setField("Camera", "reflection_mask", Physics::layerMask("Default", "Cuerpo"));
+</code></pre>
+
+<h3 id="capas-rendimiento">Rendimiento</h3>
+<ul>
+  <li>Con los valores por defecto no cuesta nada. Cambiar capas en marcha vuelve a dibujar una vez las sombras
+    guardadas (y, con trazado de rayos, rehace la escena de rayos).</li>
+  <li>Una sonda con capas distintas de las de la cámara dibuja el escenario por la CPU en cada captura.</li>
+  <li>La sombra del arma se dibuja cada frame (como un personaje que se mueve) y vuelve a dibujar las sombras de las
+    luces locales cercanas.</li>
+</ul>

@@ -177,7 +177,8 @@ void Camera::reflect(PropertyVisitor& v) {
              "Render Texture (.crrt) donde se dibuja lo que ve esta camara (pantallas, espejos, minimapas). "
              "Con una asignada no se usa como camara del juego"},
             target_texture, assets::AssetType::RenderTexture);
-    v.layerMask({"culling_mask", "Culling Mask", "Capas de render (Mesh Renderer) que dibuja esta camara"},
+    v.layerMask({"culling_mask", "Culling Mask", "Capas de render que dibuja esta camara (Mesh Renderer, particulas, VFX, terrenos, bloques, vegetacion, agua, "
+                 "sprites y decals)"},
                 culling_mask);
     v.layerMask({"viewmodel_layers", "Capas del arma (viewmodel)",
                  "Arma en primera persona: estas capas se dibujan con su propio campo de vision y delante de todo "
@@ -191,6 +192,19 @@ void Camera::reflect(PropertyVisitor& v) {
         v.field({"viewmodel_depth", "Profundidad del arma",
                  "Parte del rango de profundidad que ocupa (delante de todo lo demas)"},
                 viewmodel_depth, FloatRange{0.0005f, 0.5f, 0.001f, "%.4f"});
+        v.field({"viewmodel_shadows", "El arma proyecta sombra",
+                 "Su sombra (desde donde esta de verdad, no desde su campo de vision) en el sol y las luces locales"},
+                viewmodel_shadows);
+        v.field({"viewmodel_vr", "Arma tambien en VR",
+                 "Con el casco: sin cambiar el campo de vision (el del casco), solo delante de todo"},
+                viewmodel_vr);
+    }
+    v.field({"reflection_mask_custom", "Capas propias de la sonda",
+             "La sonda de reflexion que sigue a esta camara ve sus propias capas (si no, las de la Culling Mask)"},
+            reflection_mask_custom);
+    if (v.wantsAllFields() || reflection_mask_custom) {
+        v.layerMask({"reflection_mask", "Capas de la sonda", "Capas de render que ve la sonda de reflexion de esta camara"},
+                    reflection_mask);
     }
 }
 
@@ -327,6 +341,9 @@ void Decal::reflect(PropertyVisitor& v) {
     v.field({"edge_softness", "Borde suave"}, edge_softness, FloatRange{0.0f, 0.5f, 0.01f, "%.2f", true});
     v.field({"max_angle", "Angulo maximo", "No pinta superficies mas inclinadas respecto al eje"}, max_angle,
             FloatRange{1.0f, 90.0f, 0.5f, "%.0f grados", true});
+    v.layerMask({"render_layers", "Capas de render",
+                 "Las camaras lo dibujan si su Culling Mask incluye alguna de sus capas (nombres: capas del proyecto)"},
+                render_layers);
 }
 
 void Profiler::reflect(PropertyVisitor& v) {

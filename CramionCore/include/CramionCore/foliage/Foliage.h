@@ -71,6 +71,10 @@ struct Foliage {
     float shadow_distance = 140.0f;
     bool cast_shadows = true;
     float wind = 1.0f;
+    // Capas de render (RM2-capas): la vegetacion se dibuja (y hace sombra) por
+    // ellas, como un MeshRenderer. Una para toda: la del bosque cuyas especies
+    // se dibujan. Por defecto la 0.
+    std::uint32_t render_layers = 1u;
 
     // Especies (arboles procedurales): tipo de cada una de las 3 (pesos de
     // arriba: pine/oak/birch = especie 1/2/3) y como son.
