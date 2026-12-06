@@ -400,7 +400,8 @@ bool buildStaticBatch(World& world, const assets::AssetDatabase& database, const
         const auto& asset = it->second;
         if (!asset || renderer->part < 0 || static_cast<std::size_t>(renderer->part) >= asset->parts.size()) return;
         const asset::ModelData& part = *asset->parts[static_cast<std::size_t>(renderer->part)];
-        if (part.bones.size() > 1 || !part.animations.empty() || part.vertices.empty()) {
+        // (Con formas de mezcla tambien: sus pesos la deforman al dibujarla.)
+        if (part.bones.size() > 1 || !part.animations.empty() || part.vertices.empty() || !part.blend_shapes.empty()) {
             ++report.kept_movable;  // con esqueleto: se deforma
             return;
         }

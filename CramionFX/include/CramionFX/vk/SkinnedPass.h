@@ -233,7 +233,27 @@ public:
     static constexpr vk::Format kPickFormat = vk::Format::eR32Uint;
     const vk::raii::Pipeline& pickPipeline() const { return pick_pipeline_; }
 
+    // --- Formas de mezcla (morph.comp) ---
+    // Compute que deforma los vertices de una instancia con sus pesos
+    // (VulkanRendererMorph.cpp). Set 0 = el del modelo (SkinnedModel::morphSet:
+    // vertices de reposo, tramos y entradas), set 1 = el del frame (pesos,
+    // vertices por instancia y buffer de huesos). Sin el (modo compatible o
+    // si no se pudo crear) las formas se aplican en la CPU.
+    bool morphEnabled() const { return *morph_pipeline_ != nullptr; }
+    const vk::raii::DescriptorSetLayout& morphModelSetLayout() const { return morph_model_set_layout_; }
+    const vk::raii::DescriptorSetLayout& morphFrameSetLayout() const { return morph_frame_set_layout_; }
+    const vk::raii::PipelineLayout& morphLayout() const { return morph_layout_; }
+    const vk::raii::Pipeline& morphPipeline() const { return morph_pipeline_; }
+    // Push constant de morph.comp (6 uint).
+    static constexpr std::uint32_t kMorphPushSize = 6 * sizeof(std::uint32_t);
+
 private:
+    void createMorphPipeline(const VulkanDevice& device);
+    vk::raii::DescriptorSetLayout morph_model_set_layout_{nullptr};
+    vk::raii::DescriptorSetLayout morph_frame_set_layout_{nullptr};
+    vk::raii::PipelineLayout morph_layout_{nullptr};
+    vk::raii::Pipeline morph_pipeline_{nullptr};
+
     void createGeometryPipeline(const VulkanDevice& device, const GBuffer& gbuffer);
     enum class GeometryVariant { Fill, Wire, WireOverlay };
     vk::raii::Pipeline buildGeometryPipeline(const VulkanDevice& device, const vk::raii::ShaderModule& vertex_module,

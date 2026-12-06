@@ -490,7 +490,11 @@ struct RayTracing::Resources {
         std::uint8_t mask = 0;
         std::uint32_t bone_first = 0;  // en skin_bone_staging
         std::uint32_t bone_count = 0;
+        // Formas de mezcla: su primer vertice en morph_source (UINT32_MAX = no).
+        std::uint32_t morph_base = UINT32_MAX;
     };
+    // Los vertices deformados por las formas de este frame (setMorphSource).
+    vk::Buffer morph_source{};
     std::array<SkinSlot, kSkinSlots> skin_slots{};
     std::uint32_t skin_row_base = 0;  // la fila del hueco 0 (detras de las mallas extra)
     // Los vertices de reposo (asset::SkinnedVertex tal cual, 80 bytes) de cada
@@ -510,6 +514,8 @@ struct RayTracing::Resources {
     vk::raii::DescriptorSetLayout skin_layout{nullptr};
     vk::raii::DescriptorPool skin_pool{nullptr};
     std::vector<vk::raii::DescriptorSet> skin_sets;  // uno por hueco de frame
+    // Los mismos con el binding 0 en morph_source (personajes con formas).
+    std::vector<vk::raii::DescriptorSet> skin_morph_sets;
     vk::raii::PipelineLayout skin_pipeline_layout{nullptr};
     vk::raii::Pipeline skin_pipeline{nullptr};
     static constexpr vk::BuildAccelerationStructureFlagsKHR kSkinBlasFlags =
@@ -553,10 +559,11 @@ struct RayTracing::Resources {
         vk::DescriptorSetLayoutCreateInfo layout_info{};
         layout_info.setBindings(bindings);
         skin_layout = vk::raii::DescriptorSetLayout(gpu.handle(), layout_info);
-        const vk::DescriptorPoolSize pool_size{vk::DescriptorType::eStorageBuffer, 3 * kMaxFramesInFlight};
+        // (Dos por hueco de frame: el de siempre y el de las formas de mezcla.)
+        const vk::DescriptorPoolSize pool_size{vk::DescriptorType::eStorageBuffer, 3 * 2 * kMaxFramesInFlight};
         vk::DescriptorPoolCreateInfo pool_info{};
         pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-        pool_info.maxSets = kMaxFramesInFlight;
+        pool_info.maxSets = 2 * kMaxFramesInFlight;
         pool_info.setPoolSizes(pool_size);
         skin_pool = vk::raii::DescriptorPool(gpu.handle(), pool_info);
         const std::vector<vk::DescriptorSetLayout> layouts(kMaxFramesInFlight, *skin_layout);
@@ -564,6 +571,7 @@ struct RayTracing::Resources {
         alloc.descriptorPool = *skin_pool;
         alloc.setSetLayouts(layouts);
         skin_sets = vk::raii::DescriptorSets(gpu.handle(), alloc);
+        skin_morph_sets = vk::raii::DescriptorSets(gpu.handle(), alloc);
         const vk::PushConstantRange push_range{vk::ShaderStageFlagBits::eCompute, 0, 16};
         const vk::DescriptorSetLayout raw_layout = *skin_layout;
         vk::PipelineLayoutCreateInfo pipeline_layout_info{};
@@ -617,6 +625,20 @@ struct RayTracing::Resources {
             writes[i].setBufferInfo(infos[i]);
         }
         gpu.handle().updateDescriptorSets(writes, nullptr);
+        // Formas de mezcla: los mismos, con los vertices ya deformados de este frame.
+        bool any_morph = false;
+        for (const std::uint32_t k : active) any_morph = any_morph || skin_slots[k].morph_base != UINT32_MAX;
+        any_morph = any_morph && morph_source != vk::Buffer{} && slot < skin_morph_sets.size();
+        const vk::DescriptorSet morph_set = any_morph ? *skin_morph_sets[slot] : vk::DescriptorSet{};
+        if (any_morph) {
+            const std::array<vk::DescriptorBufferInfo, 3> morph_infos = {
+                vk::DescriptorBufferInfo{morph_source, 0, VK_WHOLE_SIZE}, infos[1], infos[2]};
+            for (std::uint32_t i = 0; i < writes.size(); ++i) {
+                writes[i].dstSet = morph_set;
+                writes[i].setBufferInfo(morph_infos[i]);
+            }
+            gpu.handle().updateDescriptorSets(writes, nullptr);
+        }
 
         // Los frames anteriores dejan de leer estos vertices (rayos y
         // reajustes de las BLAS) y las subidas de este frame ya estan.
@@ -628,13 +650,21 @@ struct RayTracing::Resources {
                       vk::PipelineStageFlagBits2::eComputeShader,
                       vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *skin_pipeline);
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *skin_pipeline_layout, 0, set, nullptr);
-        for (const std::uint32_t k : active) {
-            const SkinSlot& s = skin_slots[k];
-            const std::array<std::uint32_t, 4> push = {s.source_base, s.vertex_base, s.vertex_count, s.bone_first};
-            cmd.pushConstants<std::array<std::uint32_t, 4>>(*skin_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
-                                                            push);
-            cmd.dispatch((s.vertex_count + 63) / 64, 1, 1);
+        // Primero los de siempre (vertices de reposo) y luego los que tienen
+        // formas activas (los suyos ya deformados por morph.comp).
+        for (int pass = 0; pass < (any_morph ? 2 : 1); ++pass) {
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *skin_pipeline_layout, 0,
+                                   pass == 0 ? set : morph_set, nullptr);
+            for (const std::uint32_t k : active) {
+                const SkinSlot& s = skin_slots[k];
+                const bool morphed = any_morph && s.morph_base != UINT32_MAX;
+                if (morphed != (pass == 1)) continue;
+                const std::array<std::uint32_t, 4> push = {morphed ? s.morph_base : s.source_base, s.vertex_base,
+                                                           s.vertex_count, s.bone_first};
+                cmd.pushConstants<std::array<std::uint32_t, 4>>(*skin_pipeline_layout, vk::ShaderStageFlagBits::eCompute,
+                                                                0, push);
+                cmd.dispatch((s.vertex_count + 63) / 64, 1, 1);
+            }
         }
         memoryBarrier(cmd, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
                       vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR | kRayStages,
@@ -2869,9 +2899,14 @@ void RayTracing::setSkinnedInstances(const std::vector<SkinnedInstance>& instanc
         s.mask = in.mask;
         s.bone_first = static_cast<std::uint32_t>(r.skin_bone_staging.size());
         s.bone_count = in.bone_count;
+        s.morph_base = in.morph_base;
         r.skin_bone_staging.insert(r.skin_bone_staging.end(), in.bones, in.bones + in.bone_count);
         in_tlas[static_cast<std::size_t>(taken[k])] = 1;
     }
+}
+
+void RayTracing::setMorphSource(vk::Buffer buffer) {
+    if (resources_) resources_->morph_source = buffer;
 }
 
 bool RayTracing::updateMaterial(std::uint32_t model, std::uint32_t material, const SkinnedModel& gpu) {

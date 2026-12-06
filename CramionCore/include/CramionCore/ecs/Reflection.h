@@ -63,6 +63,9 @@ public:
     // Los serializadores necesitan todos los campos; la UI puede ocultar los
     // que no aplican (p. ej. los angulos de un foco en una luz puntual).
     virtual bool wantsAllFields() const { return true; }
+    // Escribe (serializa) en lugar de leer o editar: una lista opcional vacia
+    // se puede omitir (no anade claves nuevas a las escenas que no la usan).
+    virtual bool writer() const { return false; }
 
     // Grupo con cabecera (Bloom, Vineta...). Devuelve si hay que visitar su
     // contenido (la UI puede tenerlo plegado). Siempre emparejado con

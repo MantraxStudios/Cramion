@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <atomic>
 #include <cmath>
 #include <chrono>
@@ -545,6 +546,67 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
                                                    vk::BufferUsageFlagBits::eStorageBuffer, *batch);
         });
     }
+    // Formas de mezcla: empaquetadas por vertice para morph.comp (o, sin
+    // compute, en la CPU). Sin formas no hay nada (coste cero).
+    morph_sets_.clear();
+    morph_pool_ = nullptr;
+    morph_offsets_.reset();
+    morph_entries_.reset();
+    morph_packed_.reset();
+    morph_targets_ = 0;
+    morph_vertex_count_ = 0;
+    morph_reach_ = 0.0f;
+    if (!model.blend_shapes.empty()) {
+        auto packed = std::make_shared<asset::PackedBlendShapes>(asset::packBlendShapes(model));
+        if (!packed->empty()) {
+            morph_targets_ = packed->targets;
+            morph_vertex_count_ = static_cast<std::uint32_t>(model.vertices.size());
+            // La delta mayor de cada destino, sumadas (cota de lo que se sale).
+            std::vector<float> reach(packed->targets, 0.0f);
+            for (std::size_t e = 0; e + 7 < packed->entries.size(); e += 8) {
+                const std::uint32_t t = std::bit_cast<std::uint32_t>(packed->entries[e + 3]);
+                const float d = std::sqrt(packed->entries[e] * packed->entries[e] +
+                                          packed->entries[e + 1] * packed->entries[e + 1] +
+                                          packed->entries[e + 2] * packed->entries[e + 2]);
+                if (t < reach.size()) reach[t] = std::max(reach[t], d);
+            }
+            for (const float r : reach) morph_reach_ += r;
+            if (pass.morphEnabled()) {
+                morph_offsets_ = VulkanBuffer::createDeviceLocal(device, packed->offsets.data(),
+                                                                 sizeof(std::uint32_t) * packed->offsets.size(),
+                                                                 vk::BufferUsageFlagBits::eStorageBuffer, *batch);
+                morph_entries_ = VulkanBuffer::createDeviceLocal(device, packed->entries.data(),
+                                                                 sizeof(float) * packed->entries.size(),
+                                                                 vk::BufferUsageFlagBits::eStorageBuffer, *batch);
+                const vk::DescriptorPoolSize size{vk::DescriptorType::eStorageBuffer, 3};
+                vk::DescriptorPoolCreateInfo morph_pool_info{};
+                morph_pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
+                morph_pool_info.maxSets = 1;
+                morph_pool_info.setPoolSizes(size);
+                morph_pool_ = vk::raii::DescriptorPool(device.handle(), morph_pool_info);
+                const vk::DescriptorSetLayout layout = *pass.morphModelSetLayout();
+                vk::DescriptorSetAllocateInfo alloc{};
+                alloc.descriptorPool = *morph_pool_;
+                alloc.setSetLayouts(layout);
+                morph_sets_ = vk::raii::DescriptorSets(device.handle(), alloc);
+                const std::array<vk::DescriptorBufferInfo, 3> infos = {
+                    vk::DescriptorBufferInfo{*vertices_->handle(), 0, VK_WHOLE_SIZE},
+                    vk::DescriptorBufferInfo{*morph_offsets_->handle(), 0, VK_WHOLE_SIZE},
+                    vk::DescriptorBufferInfo{*morph_entries_->handle(), 0, VK_WHOLE_SIZE}};
+                std::array<vk::WriteDescriptorSet, 3> writes{};
+                for (std::uint32_t i = 0; i < writes.size(); ++i) {
+                    writes[i].dstSet = *morph_sets_[0];
+                    writes[i].dstBinding = i;
+                    writes[i].descriptorType = vk::DescriptorType::eStorageBuffer;
+                    writes[i].setBufferInfo(infos[i]);
+                }
+                device.handle().updateDescriptorSets(writes, nullptr);
+            } else {
+                morph_packed_ = std::move(packed);
+            }
+        }
+    }
+
     submeshes_ = model.submeshes;
     lods_.clear();
     for (const asset::MeshLod& lod : model.lods) {
@@ -1025,6 +1087,14 @@ void SkinnedModel::refreshSampler(const VulkanDevice& device, const SkinnedPass&
 }
 
 void SkinnedModel::destroy() {
+    morph_reach_ = 0.0f;
+    morph_sets_.clear();
+    morph_pool_ = nullptr;
+    morph_offsets_.reset();
+    morph_entries_.reset();
+    morph_packed_.reset();
+    morph_targets_ = 0;
+    morph_vertex_count_ = 0;
     meshlet_sets_.clear();
     meshlet_pool_ = nullptr;
     // (Si la GPU aun los copia, el lote de subida los mantiene vivos.)

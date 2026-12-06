@@ -82,6 +82,14 @@ layout(location = 10) out vec4 v_color;
 const uint kFlagVertexColor = 1u << 7;
 vec4 cramion_vertex_color = vec4(1.0);
 #define VERTEX_COLOR cramion_vertex_color
+// Formas de mezcla: como skinned.vert (la posicion del frame anterior en el
+// buffer de huesos, desde gl_InstanceIndex).
+const uint kFlagMorphMotion = 1u << 16;
+vec3 cramionPreviousPosition() {
+    if ((push.flags & kFlagMorphMotion) == 0u) return in_position;
+    uint i = uint(gl_InstanceIndex) + uint(gl_VertexIndex);
+    return bones[i >> 2u][i & 3u].xyz;
+}
 
 #define CRAMION_VERTEX_STAGE 1
 #include "surface_common.glsl"
@@ -144,7 +152,7 @@ void main() {
                          in_weights.z * bones[previous + in_joints.z] +
                          in_weights.w * bones[previous + in_joints.w];
     v_current_clip = camera.unjittered_view_projection * world_position;
-    vec4 previous_world = previous_skin * vec4(in_position, 1.0);
+    vec4 previous_world = previous_skin * vec4(cramionPreviousPosition(), 1.0);
 #ifdef CRAMION_HAS_VERTEX
     // El vertice del frame anterior pasa otra vez por vertex(), con su pose
     // y su tiempo (TIME - DELTA_TIME): lo que mueve el usuario tambien tiene

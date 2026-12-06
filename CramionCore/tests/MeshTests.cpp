@@ -8,6 +8,10 @@
 #include <CramionFX/asset/Dds.h>
 #include <CramionFX/asset/TextureCompression.h>
 #include "CramionCore/ecs/Components.h"
+#include "CramionCore/ecs/AnimatorController.h"
+#include "CramionCore/anim/Inertialization.h"
+#include <CramionFX/anim/Animator.h>
+#include <iterator>
 #include "CramionCore/ecs/RuntimeMesh.h"
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/StaticBatching.h"
@@ -21,6 +25,7 @@
 #include "CramionCore/scripting/NativeApi.h"
 #include "CramionCore/scripting/Scripting.h"
 #include "CramionCore/asset/Importer.h"
+#include "CramionCore/asset/LightmapUv.h"
 #include "CramionCore/asset/MaterialAsset.h"
 #include "CramionCore/ui/UI.h"
 
@@ -574,6 +579,341 @@ void testBlendShapeStorage() {
     check(asset::findBlendShape(model, "Smile") == 0 && asset::findBlendShape(model, "X") == -1, "findBlendShape");
     asset::scaleModel(model, 2.0f);
     check(std::abs(model.blend_shapes[0].position_deltas[1].y - 4.0f) < 1e-6f, "scaleModel escala las deltas");
+}
+
+// Formas de mezcla, segunda tanda (RM2-morph): empaquetado para morph.comp
+// (misma cuenta que applyBlendShapes), formas intermedias, extension IBTW del
+// bloque BSHP, pesos del Animator (clip, fundido, capas), pesos por entidad
+// (MeshRenderer, escena y API de scripts) y pistas en los .cranim.
+void testBlendShapeGpu() {
+    std::printf("\n[Formas de mezcla: GPU, intermedias, Animator, API y .cranim]\n");
+    asset::ModelData model{};
+    model.name = "Cara";
+    std::vector<asset::SkinnedVertex>& vertices = model.vertices.mut();
+    for (int i = 0; i < 5; ++i) {
+        asset::SkinnedVertex v{};
+        v.position = Vec3{static_cast<float>(i), 0.0f, 0.0f};
+        v.normal = Vec3{0.0f, 1.0f, 0.0f};
+        v.weights[0] = 1.0f;
+        vertices.push_back(v);
+    }
+    model.indices = std::vector<std::uint32_t>{0, 1, 2, 0, 2, 3, 0, 3, 4};
+    asset::SubMesh sub{};
+    sub.index_count = 9;
+    model.submeshes.push_back(sub);
+    model.materials.push_back(asset::MaterialData{});
+    model.nodes.push_back(asset::Node{"Cara", -1, core::Mat4::identity()});
+    model.bones.push_back(asset::Bone{"Cara", 0, core::Mat4::identity()});
+    // "Open": la forma en 1 sube los vertices 1 y 2; su intermedia en 0.5 solo
+    // sube el 1 (0.2). "Blink": el 2 y el 4, con normal.
+    asset::BlendShape open{};
+    open.name = "Open";
+    open.vertices = {1, 2};
+    open.position_deltas = {Vec3{0.0f, 1.0f, 0.0f}, Vec3{0.0f, 2.0f, 0.0f}};
+    asset::BlendShapeInBetween half{};
+    half.weight = 0.5f;
+    half.vertices = {1};
+    half.position_deltas = {Vec3{0.0f, 0.2f, 0.0f}};
+    open.in_betweens.push_back(half);
+    asset::BlendShape blink{};
+    blink.name = "Blink";
+    blink.default_weight = 0.0f;
+    blink.vertices = {2, 4};
+    blink.position_deltas = {Vec3{1.0f, 0.0f, 0.0f}, Vec3{0.0f, 0.0f, 1.0f}};
+    blink.normal_deltas = {Vec3{1.0f, 0.0f, 0.0f}, Vec3{0.0f, 0.0f, 0.0f}};
+    model.blend_shapes = {open, blink};
+
+    // --- Pesos de los destinos (intermedias) ---
+    std::vector<float> targets;
+    const float w025[2] = {0.25f, 0.0f};
+    check(asset::blendShapeTargetCount(model) == 3, "3 destinos: Open, su intermedia y Blink");
+    check(asset::blendShapeTargetWeights(model, w025, 2, targets) && targets.size() == 3 &&
+              std::abs(targets[0]) < 1e-6f && std::abs(targets[1] - 0.5f) < 1e-6f && targets[2] == 0.0f,
+          "Open 0.25: la intermedia a la mitad, la forma a 0");
+    const float w075[2] = {0.75f, 0.0f};
+    asset::blendShapeTargetWeights(model, w075, 2, targets);
+    check(std::abs(targets[0] - 0.5f) < 1e-6f && std::abs(targets[1] - 0.5f) < 1e-6f,
+          "Open 0.75: mitad de la intermedia y mitad de la forma");
+    const float w15[2] = {1.5f, 0.0f};
+    asset::blendShapeTargetWeights(model, w15, 2, targets);
+    check(std::abs(targets[0] - 2.0f) < 1e-6f && std::abs(targets[1] + 1.0f) < 1e-6f,
+          "Open 1.5: el ultimo tramo se extrapola (como el FBX SDK)");
+    const float zero[2] = {0.0f, 0.0f};
+    check(!asset::blendShapeTargetWeights(model, zero, 2, targets), "todo a 0: nada que deformar (coste cero)");
+    const std::vector<asset::SkinnedVertex> quarter = asset::applyBlendShapes(model, {0.25f});
+    check(std::abs(quarter[1].position.y - 0.1f) < 1e-6f && std::abs(quarter[2].position.y) < 1e-6f,
+          "applyBlendShapes con la intermedia (0.25 -> vertice 1 a 0.1, el 2 quieto)");
+
+    // --- Empaquetado de morph.comp: la misma cuenta ---
+    const asset::PackedBlendShapes packed = asset::packBlendShapes(model);
+    check(packed.targets == 3 && packed.offsets.size() == 6 && packed.offsets[5] == 5 && packed.entries.size() == 40,
+          "packBlendShapes: tramos por vertice y 5 entradas de 8 floats");
+    bool same = true;
+    for (const std::vector<float>& weights : {std::vector<float>{0.25f, 0.0f}, std::vector<float>{0.75f, 0.6f},
+                                              std::vector<float>{1.0f, 1.0f}, std::vector<float>{1.3f, -0.4f}}) {
+        const std::vector<asset::SkinnedVertex> reference = asset::applyBlendShapes(model, weights);
+        asset::blendShapeTargetWeights(model, weights.data(), weights.size(), targets);
+        std::vector<asset::SkinnedVertex> gpu(model.vertices.size());
+        asset::applyPackedBlendShapes(model, packed, targets.data(), gpu.data());
+        for (std::size_t v = 0; v < gpu.size(); ++v) {
+            same = same && core::length(gpu[v].position - reference[v].position) < 1e-5f &&
+                   core::length(gpu[v].normal - reference[v].normal) < 1e-5f;
+        }
+    }
+    check(same, "applyPackedBlendShapes (lo que hace morph.comp) = applyBlendShapes");
+    asset::ModelData no_shapes = model;
+    no_shapes.blend_shapes.clear();
+    check(asset::packBlendShapes(no_shapes).empty() && asset::blendShapeTargetCount(no_shapes) == 0,
+          "sin formas: nada que subir");
+
+    // --- Extension IBTW del bloque BSHP ---
+    {
+        std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+        asset::writeModelPayload(stream, model);
+        const std::string bytes = stream.str();
+        std::stringstream in(bytes, std::ios::in | std::ios::binary);
+        asset::ModelData read{};
+        check(asset::readModelPayload(in, read, false, static_cast<std::streampos>(bytes.size())) &&
+                  read.blend_shapes.size() == 2 && read.blend_shapes[0].in_betweens.size() == 1 &&
+                  std::abs(read.blend_shapes[0].in_betweens[0].weight - 0.5f) < 1e-6f &&
+                  read.blend_shapes[0].in_betweens[0].vertices == std::vector<std::uint32_t>{1} &&
+                  read.blend_shapes[1].in_betweens.empty(),
+              "las intermedias vuelven del .crdata");
+        // Sin intermedias: el bloque es el de la primera tanda (sin la extension).
+        asset::ModelData plain = model;
+        plain.blend_shapes[0].in_betweens.clear();
+        std::stringstream plain_stream(std::ios::in | std::ios::out | std::ios::binary);
+        asset::writeModelPayload(plain_stream, plain);
+        check(plain_stream.str().find("IBTW") == std::string::npos && bytes.find("IBTW") != std::string::npos,
+              "sin intermedias no se escribe la extension");
+        // Un lector de la primera tanda salta al final del bloque por su
+        // tamano: la extension queda dentro (lo que venga detras sigue igual).
+        std::string tail = bytes + std::string("ZZZZ", 4) + std::string(8, '\0');
+        std::stringstream tail_in(tail, std::ios::in | std::ios::binary);
+        asset::ModelData tail_read{};
+        check(asset::readModelPayload(tail_in, tail_read, false, static_cast<std::streampos>(tail.size())) &&
+                  tail_read.blend_shapes.size() == 2 && tail_read.blend_shapes[0].in_betweens.size() == 1,
+              "la extension va dentro del tamano del bloque");
+        // Extension danada (indice fuera del modelo): sin formas, el modelo vale.
+        asset::ModelData bad = model;
+        bad.blend_shapes[0].in_betweens[0].vertices[0] = 77;
+        std::stringstream bad_stream(std::ios::in | std::ios::out | std::ios::binary);
+        asset::writeModelPayload(bad_stream, bad);
+        const std::string bad_bytes = bad_stream.str();
+        std::stringstream bad_in(bad_bytes, std::ios::in | std::ios::binary);
+        asset::ModelData bad_read{};
+        check(asset::readModelPayload(bad_in, bad_read, false, static_cast<std::streampos>(bad_bytes.size())) &&
+                  bad_read.blend_shapes.empty() && bad_read.indices.size() == 9,
+              "intermedia danada: el modelo vale sin formas");
+        // Peso de intermedia imposible (NaN o fuera de (0, 1), el importador
+        // nunca los da): tambien danada.
+        bool rejected = true;
+        for (const float weight : {std::nanf(""), 1.0f, 0.0f, -0.5f}) {
+            asset::ModelData odd = model;
+            odd.blend_shapes[0].in_betweens[0].weight = weight;
+            std::stringstream odd_stream(std::ios::in | std::ios::out | std::ios::binary);
+            asset::writeModelPayload(odd_stream, odd);
+            const std::string odd_bytes = odd_stream.str();
+            std::stringstream odd_in(odd_bytes, std::ios::in | std::ios::binary);
+            asset::ModelData odd_read{};
+            rejected = rejected &&
+                       asset::readModelPayload(odd_in, odd_read, false, static_cast<std::streampos>(odd_bytes.size())) &&
+                       odd_read.blend_shapes.empty() && odd_read.indices.size() == 9;
+        }
+        check(rejected, "peso de intermedia imposible (NaN, 1, 0, negativo): el modelo vale sin formas");
+    }
+    asset::ModelData scaled = model;
+    asset::scaleModel(scaled, 2.0f);
+    check(std::abs(scaled.blend_shapes[0].in_betweens[0].position_deltas[0].y - 0.4f) < 1e-6f,
+          "scaleModel escala tambien las intermedias");
+
+    // --- Animator: pistas de peso de los clips ---
+    asset::AnimationClip talk{};
+    talk.name = "Hablar";
+    talk.duration = 2.0f;
+    asset::BlendShapeTrack track{};
+    track.shape = 1;  // Blink
+    track.keys = {{0.0f, 0.0f}, {2.0f, 1.0f}};
+    talk.blend_tracks.push_back(track);
+    asset::AnimationClip idle{};
+    idle.name = "Quieto";
+    idle.duration = 2.0f;
+    model.animations = {talk, idle};
+    model.blend_shapes[1].default_weight = 0.2f;
+    anim::Animator animator(model);
+    check(animator.blendShapeWeights().size() == 2 && std::abs(animator.blendShapeWeights()[1] - 0.2f) < 1e-6f &&
+              animator.blendShapeAnimated()[1] == 0,
+          "Animator en reposo: los pesos por defecto, sin animar");
+    animator.play(0);
+    animator.setTime(1.0f);
+    check(std::abs(animator.blendShapeWeights()[1] - 0.5f) < 1e-6f && animator.blendShapeAnimated()[1] == 1 &&
+              animator.blendShapeAnimated()[0] == 0,
+          "play + evaluate: la pista de Blink a mitad (0.5)");
+    const std::vector<anim::ClipSample> fade = {anim::ClipSample{0, 2.0f, 0.5f}, anim::ClipSample{1, 0.0f, 0.5f}};
+    animator.evaluateBlend(fade);
+    check(std::abs(animator.blendShapeWeights()[1] - 0.6f) < 1e-5f && animator.blendShapeAnimated()[1] == 1,
+          "fundido 50/50 con un clip sin pista: (1 + 0.2 por defecto) / 2");
+    anim::LayeredPosePlan plan;
+    plan.base.push_back(anim::ClipSample{1, 0.0f, 1.0f});
+    anim::PoseLayerJob& layer = plan.addLayer();
+    layer.samples.push_back(anim::ClipSample{0, 2.0f, 1.0f});
+    layer.weight = 0.5f;
+    animator.evaluateLayered(plan);
+    check(std::abs(animator.blendShapeWeights()[1] - 0.6f) < 1e-5f, "capa override al 50 %: entre 0.2 y 1");
+    anim::PoseLayerJob& additive = plan.layers[0];
+    additive.mode = anim::LayerBlendMode::Additive;
+    additive.weight = 1.0f;  // referencia = el primer fotograma (0): suma 1
+    animator.evaluateLayered(plan);
+    check(std::abs(animator.blendShapeWeights()[1] - 1.2f) < 1e-5f, "capa aditiva: 0.2 + (1 - 0)");
+    asset::ModelData plain_model = no_shapes;
+    anim::Animator plain_animator(plain_model);
+    check(plain_animator.blendShapeWeights().empty(), "un modelo sin formas no tiene pesos (coste cero)");
+
+    // --- Transicion inercial (la de por defecto): los pesos no saltan ---
+    {
+        const float dt = 1.0f / 60.0f;
+        anim::Inertializer inertial;
+        std::vector<core::Mat4> locals(1, core::Mat4::identity());
+        std::vector<float> seen = {1.0f, 0.0f};  // se veia Open entera
+        std::vector<std::uint8_t> seen_on = {1, 0};
+        inertial.apply(locals, dt);
+        inertial.applyShapes(seen, seen_on, dt);
+        inertial.start(locals, locals, 0.3f, dt);
+        const std::vector<float> fresh = {0.0f, 0.0f};  // el estado nuevo no la anima
+        inertial.startShapes(fresh);
+        std::vector<float> now = fresh;
+        std::vector<std::uint8_t> now_on = {0, 0};
+        inertial.apply(locals, dt);
+        inertial.applyShapes(now, now_on, dt);
+        check(now[0] > 0.8f && now[0] < 1.0f && now_on[0] == 1 && now[1] == 0.0f && now_on[1] == 0,
+              "transicion inercial: la forma baja desde lo que se veia (sin saltar)");
+        for (int f = 0; f < 60; ++f) {
+            now = fresh;
+            now_on = {0, 0};
+            inertial.apply(locals, dt);
+            inertial.applyShapes(now, now_on, dt);
+        }
+        check(now[0] == 0.0f && now_on[0] == 0, "y al acabar, el peso nuevo");
+        std::vector<float> none;
+        std::vector<std::uint8_t> none_on;
+        inertial.applyShapes(none, none_on, dt);
+        inertial.startShapes(none);
+        check(none.empty(), "sin formas, nada");
+    }
+
+    // --- UV2 de lightmap: los vertices que se duplican en las costuras llevan
+    // las formas de su original (si no, la malla se abre al deformarla) ---
+    {
+        asset::ModelData lit = model;
+        lighting::LightmapUvLayout layout{};
+        layout.source_hash = lighting::lightmapMeshHash(lit);
+        layout.source_vertices = static_cast<std::uint32_t>(lit.vertices.size());
+        layout.source_indices = static_cast<std::uint32_t>(lit.indices.size());
+        layout.duplicates = {2, 3};  // nuevos: 5 (copia del 2) y 6 (del 3)
+        layout.patch_corner = {4};   // la esquina del vertice 2 en el segundo triangulo
+        layout.patch_vertex = {5};
+        layout.uv.assign(lit.vertices.size() + 2, 0u);
+        check(lighting::applyLightmapUvs(lit, layout) && lit.vertices.size() == 7, "UV2 aplicada (2 duplicados)");
+        const asset::BlendShape& open = lit.blend_shapes[0];
+        const asset::BlendShape& blink = lit.blend_shapes[1];
+        check(open.vertices == std::vector<std::uint32_t>{1, 2, 5} && open.position_deltas.size() == 3 &&
+                  open.position_deltas[2].y == 2.0f && open.in_betweens.size() == 1 &&
+                  open.in_betweens[0].vertices == std::vector<std::uint32_t>{1},
+              "UV2: la copia del vertice 2 lleva su delta de Open (la intermedia no lo mueve)");
+        check(blink.vertices == std::vector<std::uint32_t>{2, 4, 5} && blink.normal_deltas.size() == 3 &&
+                  blink.normal_deltas[2].x == 1.0f,
+              "UV2: y la de Blink, con su normal (el 3 no tiene formas)");
+    }
+
+    // --- MeshRenderer: escena (vacio no se escribe) y API de scripts ---
+    {
+        ecs::World world;
+        ecs::Entity e = world.create("Cara");
+        ecs::MeshRenderer& mr = e.add<ecs::MeshRenderer>();
+        const std::string without = ecs::serializeWorld(world);
+        check(without.find("blend_shapes") == std::string::npos, "sin pesos, la escena no lleva la clave");
+        mr.blend_shapes.push_back(ecs::MeshRenderer::BlendShapeWeight{"Blink", 0.75f, -1});
+        const std::string with = ecs::serializeWorld(world);
+        ecs::World loaded;
+        check(ecs::deserializeWorld(loaded, with) && loaded.findByName("Cara").valid() &&
+                  loaded.findByName("Cara").get<ecs::MeshRenderer>().blend_shapes.size() == 1 &&
+                  loaded.findByName("Cara").get<ecs::MeshRenderer>().blend_shapes[0].name == "Blink" &&
+                  std::abs(loaded.findByName("Cara").get<ecs::MeshRenderer>().blend_shapes[0].weight - 0.75f) < 1e-6f,
+              "los pesos por nombre vuelven de la escena");
+        ecs::World old;
+        check(ecs::deserializeWorld(old, without) && old.findByName("Cara").get<ecs::MeshRenderer>().blend_shapes.empty(),
+              "una escena de antes se lee sin pesos");
+        // Un script en la raiz de un personaje importado (sin MeshRenderer):
+        // los pesos van al primer hijo con formas. Sin ninguno, nada.
+        ecs::Entity root = world.create("Personaje");
+        ecs::Entity body = world.create("Cuerpo", root);
+        body.add<ecs::MeshRenderer>();
+        world.create("Vacia");
+
+        using scripting::api::Value;
+        scripting::ScriptSystem scripts;
+        scripts.setSkeletonHost(scripting::ScriptSystem::SkeletonHost{
+            nullptr, nullptr, [&](ecs::Entity, float* scale) -> const asset::ModelData* {
+                if (scale != nullptr) *scale = 1.0f;
+                return &model;
+            }});
+        scripts.start(world);
+        scripting::api::NativeApi& api = scripts.nativeApi();
+        const Value cara = api.call("Scene.find", {Value("Cara")});
+        check(api.call("Entity:blendShapeCount", {}, cara).asNumber() == 2.0 &&
+                  api.call("Entity:blendShapeName", {Value(1)}, cara).asString() == "Blink" &&
+                  api.call("Entity:blendShapeName", {Value(7)}, cara).isNil(),
+              "blendShapeCount y blendShapeName");
+        check(std::abs(api.call("Entity:getBlendShapeWeight", {Value("Blink")}, cara).asNumber() - 0.75) < 1e-6 &&
+                  std::abs(api.call("Entity:getBlendShapeWeight", {Value(0)}, cara).asNumber()) < 1e-6,
+              "getBlendShapeWeight: el del MeshRenderer o el del modelo");
+        check(api.call("Entity:setBlendShapeWeight", {Value(0), Value(0.4)}, cara).truthy() &&
+                  api.call("Entity:setBlendShapeWeight", {Value("Blink"), Value(1.0)}, cara).truthy() &&
+                  !api.call("Entity:setBlendShapeWeight", {Value(9), Value(1.0)}, cara).truthy(),
+              "setBlendShapeWeight por indice y por nombre (indice fuera: false)");
+        const ecs::MeshRenderer& after = e.get<ecs::MeshRenderer>();
+        check(after.blend_shapes.size() == 2 && after.blend_shapes[0].weight == 1.0f && after.blend_shapes[1].name == "Open" &&
+                  std::abs(after.blend_shapes[1].weight - 0.4f) < 1e-6f,
+              "los pesos quedan en el MeshRenderer, por nombre");
+        const Value personaje = api.call("Scene.find", {Value("Personaje")});
+        check(api.call("Entity:blendShapeCount", {}, personaje).asNumber() == 2.0 &&
+                  api.call("Entity:setBlendShapeWeight", {Value("Open"), Value(0.3)}, personaje).truthy() &&
+                  std::abs(api.call("Entity:getBlendShapeWeight", {Value(0)}, personaje).asNumber() - 0.3) < 1e-6 &&
+                  body.get<ecs::MeshRenderer>().blend_shapes.size() == 1 &&
+                  body.get<ecs::MeshRenderer>().blend_shapes[0].name == "Open",
+              "en la raiz sin MeshRenderer: el MeshRenderer del primer hijo con formas");
+        const Value vacia = api.call("Scene.find", {Value("Vacia")});
+        check(api.call("Entity:blendShapeCount", {}, vacia).asNumber() == 0.0 &&
+                  !api.call("Entity:setBlendShapeWeight", {Value("Open"), Value(1.0)}, vacia).truthy() &&
+                  api.call("Entity:getBlendShapeWeight", {Value("Open")}, vacia).asNumber() == 0.0,
+              "sin MeshRenderer ni hijos: nada");
+        scripts.stop();
+    }
+
+    // --- .cranim: las pistas de peso, por nombre de forma ---
+    {
+        const std::filesystem::path file = std::filesystem::temp_directory_path() / "cramion_morph_test.cranim";
+        check(ecs::saveAnimationClip(model, model.animations[0], file), "guardar un .cranim con pesos");
+        asset::ModelData other = model;
+        std::swap(other.blend_shapes[0], other.blend_shapes[1]);  // otro orden: Blink es la 0
+        asset::AnimationClip loaded{};
+        check(ecs::loadAnimationClip(file, other, loaded) && loaded.blend_tracks.size() == 1 &&
+                  loaded.blend_tracks[0].shape == 0 && loaded.blend_tracks[0].keys.size() == 2,
+              "el .cranim trae la pista a la forma con el mismo nombre");
+        asset::AnimationClip without_shapes{};
+        check(ecs::loadAnimationClip(file, plain_model, without_shapes) && without_shapes.blend_tracks.empty(),
+              "en un modelo sin esa forma la pista se descarta");
+        // Un clip sin pesos: el .cranim de siempre (sin la clave "blend").
+        const std::filesystem::path plain_file = std::filesystem::temp_directory_path() / "cramion_morph_plain.cranim";
+        ecs::saveAnimationClip(model, model.animations[1], plain_file);
+        std::ifstream plain_in(plain_file, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(plain_in)), std::istreambuf_iterator<char>());
+        check(!text.empty() && text.find("\"blend\"") == std::string::npos, "sin pesos, el .cranim no cambia");
+        plain_in.close();
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+        std::filesystem::remove(plain_file, ec);
+    }
 }
 
 // Static batching (exportar): cubos Static en un lote, un espejo sigue con
@@ -1805,6 +2145,7 @@ int main() {
     testClusters();
     testImportProgress();
     testBlendShapeStorage();
+    testBlendShapeGpu();
     testStaticBatching();
     testFloatingOrigin();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);

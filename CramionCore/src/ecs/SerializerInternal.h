@@ -31,6 +31,7 @@ inline bool readFloat(const json& j, float& out) {
 class JsonWriter final : public PropertyVisitor {
 public:
     explicit JsonWriter(json& out) : stack_{&out} {}
+    bool writer() const override { return true; }
 
     bool field(const Meta& m, float& v, const FloatRange&) override {
         top()[m.key] = v;

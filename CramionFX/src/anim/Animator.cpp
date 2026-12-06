@@ -222,7 +222,45 @@ Animator::Animator(const asset::ModelData& model) : model_(&model) {
     for (std::size_t i = 0; i < model.nodes.size(); ++i) {
         decompose(model.nodes[i].local, rest_translation_[i], rest_rotation_[i], rest_scale_[i]);
     }
+    restShapes(shape_weights_, shape_animated_);
     evaluate();
+}
+
+void Animator::restShapes(std::vector<float>& weights, std::vector<std::uint8_t>& animated) const {
+    const std::size_t n = model_ != nullptr ? model_->blend_shapes.size() : 0;
+    weights.resize(n);
+    animated.assign(n, 0);
+    for (std::size_t s = 0; s < n; ++s) weights[s] = model_->blend_shapes[s].default_weight;
+}
+
+void Animator::blendShapes(float total, std::vector<float>& weights, std::vector<std::uint8_t>& animated) const {
+    restShapes(weights, animated);
+    const std::size_t n = weights.size();
+    if (n == 0 || !(total > 0.0f)) return;
+    // Cada muestra aporta su pista o, si no la tiene, el peso por defecto (como
+    // los nodos sin pista aportan su reposo): v = suma(w_i * pista_i) +
+    // defecto * (1 - suma(w_i de las que la tienen)).
+    thread_local std::vector<float> covered;
+    thread_local std::vector<float> sum;
+    covered.assign(n, 0.0f);
+    sum.assign(n, 0.0f);
+    bool any = false;
+    for (const BlendActive& a : blend_active_) {
+        if (a.clip == nullptr || a.clip->blend_tracks.empty()) continue;
+        const float w = a.weight / total;
+        for (const asset::BlendShapeTrack& track : a.clip->blend_tracks) {
+            if (track.shape >= n || track.keys.empty()) continue;
+            sum[track.shape] += w * asset::sampleBlendShapeTrack(track, a.time);
+            covered[track.shape] += w;
+            animated[track.shape] = 1;
+            any = true;
+        }
+    }
+    if (!any) return;
+    for (std::size_t s = 0; s < n; ++s) {
+        if (animated[s] == 0) continue;
+        weights[s] = sum[s] + weights[s] * std::max(0.0f, 1.0f - covered[s]);
+    }
 }
 
 float Animator::gatherActive(const ClipSample* samples, std::size_t count) {
@@ -321,6 +359,13 @@ void Animator::evaluateBlend(const ClipSample* samples, std::size_t count) {
         global_[i] = (node.parent >= 0) ? global_[static_cast<std::size_t>(node.parent)] * local_[i] : local_[i];
     }
     root_motion_ = root_node_ >= 0 && !empty ? activeRootMotion(total) : RootMotion{};
+    if (!model_->blend_shapes.empty()) {
+        if (empty) {
+            restShapes(shape_weights_, shape_animated_);
+        } else {
+            blendShapes(total, shape_weights_, shape_animated_);
+        }
+    }
     updateBones();
 }
 
@@ -337,6 +382,7 @@ void Animator::samplePose(const ClipSample* samples, std::size_t count, LocalPos
     for (std::size_t i = 0; i < node_count; ++i) {
         blendNode(i, total, out.translation[i], out.rotation[i], out.scale[i]);
     }
+    blendShapes(total, out.shapes, out.shape_animated);
     if (motion != nullptr) *motion = root_node_ >= 0 ? activeRootMotion(total) : RootMotion{};
 }
 
@@ -348,6 +394,7 @@ void Animator::restPose(LocalPose& out) const {
         out.rotation[i] = rest_rotation_[i];
         out.scale[i] = rest_scale_[i];
     }
+    restShapes(out.shapes, out.shape_animated);
 }
 
 void Animator::applyPose(const LocalPose& pose) {
@@ -356,6 +403,12 @@ void Animator::applyPose(const LocalPose& pose) {
         const asset::Node& node = model_->nodes[i];
         local_[i] = core::composeTrs(pose.translation[i], pose.rotation[i], pose.scale[i]);
         global_[i] = (node.parent >= 0) ? global_[static_cast<std::size_t>(node.parent)] * local_[i] : local_[i];
+    }
+    // Las formas, si la pose las trae (una pose de otro sitio sin ellas no las toca).
+    if (!model_->blend_shapes.empty() && pose.shapes.size() == model_->blend_shapes.size() &&
+        pose.shape_animated.size() == pose.shapes.size()) {
+        shape_weights_ = pose.shapes;
+        shape_animated_ = pose.shape_animated;
     }
     updateBones();
 }
@@ -476,6 +529,16 @@ void blendPoseOverride(LocalPose& base, const LocalPose& layer, float weight, co
         base.scale[i] = core::lerp(base.scale[i], layer.scale[i], w);
         base.rotation[i] = core::slerp(base.rotation[i], layer.rotation[i], w);
     }
+    // Formas: las que anima la capa, con su peso (la mascara es por nodo: no
+    // se aplica a las formas).
+    const std::size_t shapes = std::min({base.shapes.size(), layer.shapes.size(), base.shape_animated.size(),
+                                         layer.shape_animated.size()});
+    const float shape_weight = std::clamp(weight, 0.0f, 1.0f);
+    for (std::size_t s = 0; s < shapes && shape_weight > 1e-5f; ++s) {
+        if (layer.shape_animated[s] == 0) continue;
+        base.shapes[s] = base.shapes[s] + (layer.shapes[s] - base.shapes[s]) * shape_weight;
+        base.shape_animated[s] = 1;
+    }
 }
 
 void makeAdditivePose(LocalPose& pose, const LocalPose& reference) {
@@ -488,6 +551,8 @@ void makeAdditivePose(LocalPose& pose, const LocalPose& reference) {
         pose.scale[i] = Vec3{std::abs(rs.x) > 1e-8f ? s.x / rs.x : 1.0f, std::abs(rs.y) > 1e-8f ? s.y / rs.y : 1.0f,
                              std::abs(rs.z) > 1e-8f ? s.z / rs.z : 1.0f};
     }
+    const std::size_t shapes = std::min(pose.shapes.size(), reference.shapes.size());
+    for (std::size_t s = 0; s < shapes; ++s) pose.shapes[s] -= reference.shapes[s];
 }
 
 void applyAdditivePose(LocalPose& base, const LocalPose& delta, float weight, const std::vector<float>* mask) {
@@ -500,6 +565,15 @@ void applyAdditivePose(LocalPose& base, const LocalPose& delta, float weight, co
         base.rotation[i] = core::normalize(qmul(base.rotation[i], d));
         const Vec3 one{1.0f, 1.0f, 1.0f};
         base.scale[i] = base.scale[i] * core::lerp(one, delta.scale[i], w);
+    }
+    // Formas: se suma la diferencia con la referencia (sin mascara).
+    const std::size_t shapes = std::min({base.shapes.size(), delta.shapes.size(), base.shape_animated.size(),
+                                         delta.shape_animated.size()});
+    const float shape_weight = std::max(weight, 0.0f);
+    for (std::size_t s = 0; s < shapes && shape_weight > 1e-5f; ++s) {
+        if (delta.shape_animated[s] == 0) continue;
+        base.shapes[s] += delta.shapes[s] * shape_weight;
+        base.shape_animated[s] = 1;
     }
 }
 
@@ -638,6 +712,18 @@ void Animator::evaluate() {
 
         global_[i] = (node.parent >= 0) ? global_[static_cast<std::size_t>(node.parent)] * local_[i]
                                         : local_[i];
+    }
+
+    // --- Formas: las pistas de peso del clip (las demas, su peso por defecto) ---
+    if (!model_->blend_shapes.empty()) {
+        restShapes(shape_weights_, shape_animated_);
+        if (animation != nullptr) {
+            for (const asset::BlendShapeTrack& track : animation->blend_tracks) {
+                if (track.shape >= shape_weights_.size() || track.keys.empty()) continue;
+                shape_weights_[track.shape] = asset::sampleBlendShapeTrack(track, time_);
+                shape_animated_[track.shape] = 1;
+            }
+        }
     }
 
     updateBones();

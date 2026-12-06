@@ -176,6 +176,30 @@ std::string animatedCubeFbx() {
     return s.str();
 }
 
+// Una cara sin esqueleto ni tomas (RM2-morph): la caja con un canal "Open"
+// con dos destinos, una intermedia (FullWeights 50: la cara de arriba sube
+// 0.2) y la forma (100: sube 1).
+std::string morphMeshFbx() {
+    std::ostringstream s;
+    s << kHeader << "Objects:  {\n" << cubeGeometry(1000, "Face") << model(2000, "Face", "Mesh", "0,0,0")
+      << "\tMaterial: 4000, \"Material::Skin\", \"\" {\n\t\tVersion: 102\n\t\tShadingModel: \"lambert\"\n"
+      << "\t\tMultiLayer: 0\n\t\tProperties70:  {\n\t\t\tP: \"DiffuseColor\", \"Color\", \"\", \"A\",1,0.8,0.7\n"
+      << "\t\t}\n\t}\n"
+      << "\tDeformer: 6000, \"Deformer::Morph\", \"BlendShape\" {\n\t\tVersion: 100\n\t}\n"
+      << "\tDeformer: 6001, \"SubDeformer::Open\", \"BlendShapeChannel\" {\n\t\tVersion: 100\n\t\tDeformPercent: 0\n"
+      << "\t\tFullWeights: *2 {\n\t\t\ta: 50,100\n\t\t}\n\t}\n"
+      << "\tGeometry: 7000, \"Geometry::OpenHalf\", \"Shape\" {\n\t\tVersion: 100\n"
+      << "\t\tIndexes: *4 {\n\t\t\ta: 4,5,6,7\n\t\t}\n"
+      << "\t\tVertices: *12 {\n\t\t\ta: 0,0.2,0,0,0.2,0,0,0.2,0,0,0.2,0\n\t\t}\n\t}\n"
+      << "\tGeometry: 7001, \"Geometry::Open\", \"Shape\" {\n\t\tVersion: 100\n"
+      << "\t\tIndexes: *4 {\n\t\t\ta: 4,5,6,7\n\t\t}\n"
+      << "\t\tVertices: *12 {\n\t\t\ta: 0,1,0,0,1,0,0,1,0,0,1,0\n\t\t}\n\t}\n"
+      << "}\n"
+      << "Connections:  {\n\tC: \"OO\",2000,0\n\tC: \"OO\",1000,2000\n\tC: \"OO\",4000,2000\n"
+      << "\tC: \"OO\",6000,1000\n\tC: \"OO\",6001,6000\n\tC: \"OO\",7000,6001\n\tC: \"OO\",7001,6001\n}\n";
+    return s.str();
+}
+
 // Escenario estatico: dos rocas (LOD0 y LOD1, la segunda desplazada) sin
 // piel ni tomas.
 std::string staticLodFbx() {
@@ -576,6 +600,10 @@ void testAnimatedCube(asset::FbxLoader loader) {
         check(clips.size() == 1 && !clips[0].channels.empty(), "loadAnimationClips con ufbx");
     } else {
         std::printf("  (assimp: %zu formas)\n", m.blend_shapes.size());
+        // Un canal de un solo destino: assimp le da peso 1, pero el del archivo
+        // (DeformPercent 0) es la cara neutra (con 1 la forma se veria entera).
+        check(m.blend_shapes.size() == 1 && m.blend_shapes[0].default_weight == 0.0f,
+              "assimp: el peso por defecto de Bulge es 0 (su DeformPercent), no 1");
     }
 
     // Paridad con el otro cargador en este archivo.
@@ -759,6 +787,63 @@ void testGltfMorph() {
           "asset.import.BlendShapes = false: sin formas ni pistas");
 }
 
+// Mallas con formas sin esqueleto (asset.import.BlendShapeMeshes) y formas
+// intermedias de FBX (ufbx).
+void testMorphMesh() {
+    std::printf("\n[Formas sin esqueleto e intermedias]\n");
+    const std::filesystem::path file = writeTemp("morph_mesh.fbx", morphMeshFbx());
+    // Por defecto (apagada): como antes, horneada y sin formas, con los dos.
+    check(!asset::importBlendShapeMeshes(), "asset.import.BlendShapeMeshes apagada por defecto");
+    for (const asset::FbxLoader loader : {asset::FbxLoader::Assimp, asset::FbxLoader::Ufbx}) {
+        const LoadResult r = load(file, loader, false);
+        check(r.ok && r.model.blend_shapes.empty(),
+              loader == asset::FbxLoader::Ufbx ? "ufbx: sin la CVar, sin formas (como antes)"
+                                                : "assimp: sin la CVar, sin formas (como antes)");
+    }
+    asset::setImportBlendShapeMeshes(true);
+    const LoadResult u = load(file, asset::FbxLoader::Ufbx, false);
+    const LoadResult a = load(file, asset::FbxLoader::Assimp, false);
+    asset::setImportBlendShapeMeshes(false);
+    check(u.ok && u.model.blend_shapes.size() == 1 && u.model.blend_shapes[0].name == "Open",
+          "ufbx: con la CVar, la forma Open");
+    if (u.ok && u.model.blend_shapes.size() == 1) {
+        const asset::ModelData& m = u.model;
+        const asset::BlendShape& open = m.blend_shapes[0];
+        std::printf("    Open: %zu vertices, %zu intermedias\n", open.vertices.size(), open.in_betweens.size());
+        check(open.in_betweens.size() == 1 && approx(open.in_betweens[0].weight, 0.5f, 1e-4f) &&
+                  open.in_betweens[0].vertices.size() == open.vertices.size(),
+              "la intermedia (FullWeights 50) con sus vertices");
+        // La cara de arriba: el vertice que mas sube.
+        float top = -1e9f;
+        for (const asset::SkinnedVertex& v : m.vertices) top = std::max(top, v.position.y);
+        const auto risen = [&](float weight) {
+            const std::vector<asset::SkinnedVertex> moved = asset::applyBlendShapes(m, {weight});
+            float high = -1e9f;
+            for (const asset::SkinnedVertex& v : moved) high = std::max(high, v.position.y);
+            return high - top;
+        };
+        // Las unidades: la caja mide lo mismo que su forma (cm -> m igual en las dos).
+        const float full = risen(1.0f);
+        check(full > 0.0f && approx(risen(0.5f), full * 0.2f, full * 1e-3f), "al 50 %: la intermedia (0.2 de 1)");
+        check(approx(risen(0.25f), full * 0.1f, full * 1e-3f), "al 25 %: la mitad de la intermedia");
+        check(approx(risen(0.75f), full * 0.6f, full * 1e-3f), "al 75 %: entre la intermedia y la forma");
+        // Y vuelven del .crdata.
+        std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+        asset::writeModelPayload(stream, m);
+        const std::string bytes = stream.str();
+        std::stringstream in(bytes, std::ios::in | std::ios::binary);
+        asset::ModelData read{};
+        check(asset::readModelPayload(in, read, false, static_cast<std::streampos>(bytes.size())) &&
+                  read.blend_shapes.size() == 1 && read.blend_shapes[0].in_betweens.size() == 1,
+              "las intermedias se guardan en el .crdata");
+        check(!m.bones.empty() && m.animations.empty(), "pieza animada (con su hueso), sin tomas");
+    }
+    check(a.ok && !a.model.blend_shapes.empty(), "assimp: con la CVar tambien conserva las formas");
+    if (a.ok) {
+        std::printf("    assimp: %zu formas (las intermedias, como formas sueltas)\n", a.model.blend_shapes.size());
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -824,6 +909,7 @@ int main(int argc, char** argv) {
         testHierarchy();
         testBrokenTake();
         testGltfMorph();
+        testMorphMesh();
     }
     std::string env;
 #if defined(_WIN32)

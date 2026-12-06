@@ -526,6 +526,59 @@ void EditorApp::drawMaterialEditor(const Uuid& uuid) {
     if (changed || material_unsaved_) flushMaterialEdit(structural);
 }
 
+// Formas de mezcla (morph targets) del modelo: un deslizador por forma con su
+// peso en este objeto (MeshRenderer.blend_shapes, por nombre). Sin tocar, el
+// del modelo; "x" lo devuelve. Una animacion que mueva la forma manda (en Play
+// y con la vista previa del Animator).
+void EditorApp::drawBlendShapeWeights(ecs::Entity entity) {
+    ecs::MeshRenderer* mr = entity.tryGet<ecs::MeshRenderer>();
+    if (mr == nullptr) return;
+    const asset::ModelData* data = sync_ ? sync_->actorModelData(entity, scene_) : nullptr;
+    if (data == nullptr || data->blend_shapes.empty()) return;
+    if (!ImGui::TreeNodeEx("##blend_shapes", ImGuiTreeNodeFlags_SpanAvailWidth, "Formas de mezcla (%d)",
+                           static_cast<int>(data->blend_shapes.size()))) {
+        return;
+    }
+    bool edited = false;
+    for (std::size_t s = 0; s < data->blend_shapes.size(); ++s) {
+        const asset::BlendShape& shape = data->blend_shapes[s];
+        ImGui::PushID(static_cast<int>(s));
+        auto it = std::find_if(mr->blend_shapes.begin(), mr->blend_shapes.end(),
+                               [&](const ecs::MeshRenderer::BlendShapeWeight& w) { return w.name == shape.name; });
+        const bool set = it != mr->blend_shapes.end();
+        float weight = set ? it->weight : shape.default_weight;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+        if (ImGui::SliderFloat("##w", &weight, 0.0f, 1.0f, "%.2f")) {
+            if (set) {
+                it->weight = weight;
+            } else {
+                mr->blend_shapes.push_back(ecs::MeshRenderer::BlendShapeWeight{shape.name, weight, static_cast<int>(s)});
+            }
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) edited = true;
+        ImGui::SameLine();
+        if (set) {
+            if (ImGui::SmallButton("x")) {
+                mr->blend_shapes.erase(std::find_if(mr->blend_shapes.begin(), mr->blend_shapes.end(),
+                                                    [&](const ecs::MeshRenderer::BlendShapeWeight& w) {
+                                                        return w.name == shape.name;
+                                                    }));
+                edited = true;
+            }
+            ImGui::SetItemTooltip("Volver al peso del modelo (%.2f)", static_cast<double>(shape.default_weight));
+            ImGui::SameLine();
+        }
+        if (set) {
+            ImGui::TextUnformatted(shape.name.c_str());
+        } else {
+            ImGui::TextDisabled("%s", shape.name.c_str());
+        }
+        ImGui::PopID();
+    }
+    ImGui::TreePop();
+    if (edited) commit();
+}
+
 // Huecos de material del Mesh Renderer (debajo de sus propiedades): el del
 // modelo o el .crmat que lo sustituye; se sueltan materiales encima.
 void EditorApp::drawMeshMaterials(ecs::Entity entity) {

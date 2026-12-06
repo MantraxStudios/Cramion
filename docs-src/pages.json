@@ -629,6 +629,11 @@
           "slug": "mallas",
           "title": "Mallas por código",
           "desc": "Crea y modifica mallas con varios materiales desde C++."
+        },
+        {
+          "slug": "formas-de-mezcla",
+          "title": "Formas de mezcla (morph targets)",
+          "desc": "Caras y deformaciones: importar las formas de FBX y glTF, sus pesos en el Inspector, desde C++ y en las animaciones."
         }
       ]
     },

@@ -343,6 +343,7 @@ void ComponentRegistry::registerComponent(std::string name, std::string label,
                 bool changed = false;
                 explicit Counting(PropertyVisitor& v) : inner(v) {}
                 bool wantsAllFields() const override { return inner.wantsAllFields(); }
+                bool writer() const override { return inner.writer(); }
                 bool beginGroup(const char* l, bool o) override { return inner.beginGroup(l, o); }
                 void endGroup() override { inner.endGroup(); }
                 bool mark(bool c) { changed |= c; return c; }

@@ -108,6 +108,20 @@ Value attachToBone(const T0& modelo = {}, const T1& texto = {}, const T2& offset
 /// entity.audioOcclusion: oclusion de su Audio Listener (true/false) (bool)
 Value audioOcclusion() const { return get("audioOcclusion"); }
 void setAudioOcclusion(const Value& v) const { set("audioOcclusion", v); }
+/// entity().blendShapeCount()
+/// Cuantas formas de mezcla tiene su modelo
+/// Devuelve: numero
+template <typename... Mas>
+Value blendShapeCount(Mas&&... mas) const {
+    return call("blendShapeCount", Values{Value(std::forward<Mas>(mas))...});
+}
+/// entity().blendShapeName(0)
+/// Nombre de la forma de mezcla de ese indice
+/// Devuelve: texto o nil
+template <typename T0 = Value>
+Value blendShapeName(const T0& valor = {}) const {
+    return call("blendShapeName", Values{Value(valor)});
+}
 /// entity.castShadows: su MeshRenderer proyecta sombra (bool)
 Value castShadows() const { return get("castShadows"); }
 void setCastShadows(const Value& v) const { set("castShadows", v); }
@@ -237,6 +251,13 @@ Value gear() const { return get("gear"); }
 template <typename... Mas>
 Value getBehaviorTree(Mas&&... mas) const {
     return call("getBehaviorTree", Values{Value(std::forward<Mas>(mas))...});
+}
+/// entity().getBlendShapeWeight("Blink")
+/// Peso de una forma de mezcla (nombre o indice): el puesto en su MeshRenderer o el de por defecto del modelo
+/// Devuelve: numero
+template <typename T0 = Value>
+Value getBlendShapeWeight(const T0& texto = {}) const {
+    return call("getBlendShapeWeight", Values{Value(texto)});
 }
 /// entity().getBonePosition("Head")
 /// Posicion del hueso en el mundo
@@ -568,6 +589,13 @@ Value setAnimatorFloat(const T0& texto = {}, const T1& valor = {}) const {
 template <typename T0 = Value>
 Value setAnimatorTrigger(const T0& texto = {}) const {
     return call("setAnimatorTrigger", Values{Value(texto)});
+}
+/// entity().setBlendShapeWeight("Blink", 1.0)
+/// Peso de una forma de mezcla (nombre o indice; 0..1, puede pasar de 1) en su MeshRenderer (o en el del primer hijo con formas). Una animacion que la mueva manda sobre este peso
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value>
+Value setBlendShapeWeight(const T0& texto = {}, const T1& valor = {}) const {
+    return call("setBlendShapeWeight", Values{Value(texto), Value(valor)});
 }
 /// entity().setBoneOffset("Hips", Vec3)
 /// Desplaza el hueso

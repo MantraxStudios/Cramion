@@ -49,6 +49,13 @@ bool prefabFileDependsOn(const std::filesystem::path& file, const Uuid& target);
 std::string nestedEntityId(const std::string& nested, const std::string& child);
 // Ruta de un prefab para un enlace: relativa a la carpeta de `from`, con "/".
 std::string prefabLinkPath(const std::filesystem::path& target, const std::filesystem::path& from);
+// La lista de `component` que el escritor omite cuando esta vacia
+// (MeshRenderer.blend_shapes, ver MeshRenderer::reflect), o nullptr. En los
+// registros, sin esa clave = lista vacia: comparar, sincronizar y revertir
+// lo tienen que tratar asi (el lector deja como esta lo que no viene).
+inline const char* omittedEmptyList(const std::string& component) {
+    return component == "MeshRenderer" ? "blend_shapes" : nullptr;
+}
 
 // Edita el documento resuelto de `file` (sus registros planos) y lo guarda
 // con su estructura (revision + 1). `resolved_out`: el texto resuelto nuevo.

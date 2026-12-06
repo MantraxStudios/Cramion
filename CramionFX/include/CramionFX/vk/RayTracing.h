@@ -80,6 +80,9 @@ public:
         std::uint32_t bone_count = 0;
         const asset::ModelData* data = nullptr;
         std::uint8_t mask = kMaskCharacter;
+        // Formas de mezcla: su primer vertice ya deformado (morph.comp) en el
+        // buffer de setMorphSource; UINT32_MAX = los de reposo del modelo.
+        std::uint32_t morph_base = UINT32_MAX;
     };
 
     // Vertice de la escena de rayos (igual que rt_common.glsl, 32 bytes).
@@ -211,6 +214,10 @@ public:
     // `in_tlas[i]` = 1 si el i-esimo esta en la TLAS de este frame (su modelo
     // ya esta en la escena y le toco hueco).
     void setSkinnedInstances(const std::vector<SkinnedInstance>& instances, std::vector<std::uint8_t>& in_tlas);
+    // El buffer de vertices por instancia de las formas de mezcla de este
+    // frame (VulkanRendererMorph.cpp; ya escrito antes de recordUpdates): los
+    // personajes con SkinnedInstance::morph_base parten de ahi. Nulo = ninguno.
+    void setMorphSource(vk::Buffer buffer);
     // Instancias dinamicas de este frame (actores rigidos, terrenos). Solo
     // para la CPU: se escribe en el buffer de instancias solo lo que cambio;
     // si solo se movieron, la TLAS se reajusta (MODE_UPDATE) en vez de

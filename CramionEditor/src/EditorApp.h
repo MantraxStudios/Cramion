@@ -1182,6 +1182,8 @@ private:
     void flushMaterialEdit(bool force_structure);
     void drawMaterialEditor(const Uuid& uuid);
     void drawMeshMaterials(ecs::Entity entity);
+    // Pesos de las formas de mezcla del modelo (EditorMaterials.cpp).
+    void drawBlendShapeWeights(ecs::Entity entity);
     // Render Texture (.crrt) elegida en el Proyecto: su Inspector.
     Uuid inspected_render_texture_{};
     Uuid render_texture_edit_uuid_{};

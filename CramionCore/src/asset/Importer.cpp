@@ -40,6 +40,14 @@ cvar::CVar<std::string> g_fbx_loader("asset.fbx.Loader", "anterior",
 // guardan en el .crdata (bloque BSHP) y no cambian como se ve el modelo.
 cvar::CVar<bool> g_import_blend_shapes("asset.import.BlendShapes", true,
                                        "Importar las formas de mezcla (morph targets) de FBX y glTF", cvar::Saved);
+// Mallas con formas sin esqueleto ni nodos animados (una cara suelta, un
+// objeto con morphs): como pieza animada, con sus formas y pistas de peso.
+// Apagada por defecto: cambia la estructura (piezas) de esos modelos al
+// reimportarlos (las escenas apuntan a sus piezas por indice).
+cvar::CVar<bool> g_import_blend_shape_meshes("asset.import.BlendShapeMeshes", false,
+                                             "Importar las mallas con formas de mezcla sin esqueleto como pieza "
+                                             "animada (conservan sus formas; cambia sus piezas al reimportar)",
+                                             cvar::Saved);
 
 void applyFbxLoader(const std::string& value) {
     std::string v = value;
@@ -50,6 +58,9 @@ void applyFbxLoader(const std::string& value) {
 [[maybe_unused]] const bool g_fbx_cvars_hooked = [] {
     applyFbxLoader(g_fbx_loader.get());
     asset::setImportBlendShapes(g_import_blend_shapes.get());
+    asset::setImportBlendShapeMeshes(g_import_blend_shape_meshes.get());
+    g_import_blend_shape_meshes.onChanged(
+        [](cvar::CVarBase&) { asset::setImportBlendShapeMeshes(g_import_blend_shape_meshes.get()); });
     g_fbx_loader.onChanged([](cvar::CVarBase& v) { applyFbxLoader(v.toString()); });
     g_import_blend_shapes.onChanged(
         [](cvar::CVarBase&) { asset::setImportBlendShapes(g_import_blend_shapes.get()); });
@@ -904,6 +915,12 @@ static bool sourceIsAnimated(const std::filesystem::path& source) {
     const aiScene* scene = importer.ReadFile(crdata::utf8(source), 0);
     if (scene == nullptr) return false;
     if (scene->mNumAnimations > 0) return true;
+    // Formas de mezcla sin esqueleto (asset.import.BlendShapeMeshes).
+    if (asset::importBlendShapes() && asset::importBlendShapeMeshes()) {
+        for (unsigned m = 0; m < scene->mNumMeshes; ++m) {
+            if (scene->mMeshes[m] != nullptr && scene->mMeshes[m]->mNumAnimMeshes > 0) return true;
+        }
+    }
     std::unordered_set<std::string> bones;
     for (unsigned m = 0; m < scene->mNumMeshes; ++m) {
         const aiMesh* mesh = scene->mMeshes[m];

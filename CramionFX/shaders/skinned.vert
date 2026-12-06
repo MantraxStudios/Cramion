@@ -70,6 +70,17 @@ layout(std430, set = 1, binding = 11) readonly buffer VertexColors {
 };
 layout(location = 10) out vec4 v_color;
 const uint kFlagVertexColor = 1u << 7;
+// Formas de mezcla (morph.comp, GpuSkinnedPush::kFlagMorphMotion): los
+// vertices vienen ya deformados (buffer por instancia) y la posicion del frame
+// anterior esta en el buffer de huesos (un vec4 por vertice, a partir de
+// gl_InstanceIndex: el dibujo lleva ahi su primer vec4 como firstInstance).
+const uint kFlagMorphMotion = 1u << 16;
+
+vec3 previousPosition() {
+    if ((push.flags & kFlagMorphMotion) == 0u) return in_position;
+    uint i = uint(gl_InstanceIndex) + uint(gl_VertexIndex);
+    return bones[i >> 2u][i & 3u].xyz;
+}
 
 void main() {
     // Instanciado: push.model es la identidad y la matriz de mundo del actor
@@ -117,7 +128,7 @@ void main() {
                          in_weights.z * bones[previous + in_joints.z] +
                          in_weights.w * bones[previous + in_joints.w];
     v_current_clip = camera.unjittered_view_projection * world_position;
-    vec4 previous_world = previous_skin * vec4(in_position, 1.0);
+    vec4 previous_world = previous_skin * vec4(previousPosition(), 1.0);
     v_previous_clip = camera.previous_view_projection * previous_world;
     v_previous_world = previous_world.xyz;
 

@@ -147,6 +147,33 @@ bool applyLightmapUvs(asset::ModelData& model, const LightmapUvLayout& layout) {
         colors.reserve(vertex_count + added);
         for (std::size_t i = 0; i < added; ++i) colors.push_back(colors[layout.duplicates[i]]);
     }
+    // Las formas de mezcla de los duplicados, las de su original (si no, la
+    // malla se abriria por las costuras de la UV2 al deformarla).
+    const auto extend_shape = [&](std::vector<std::uint32_t>& list, std::vector<Vec3>& positions,
+                                  std::vector<Vec3>& normals) {
+        const std::size_t original = list.size();
+        if (positions.size() != original) return;
+        const bool with_normals = normals.size() == original;
+        for (std::size_t i = 0; i < added; ++i) {
+            const auto end = list.begin() + static_cast<std::ptrdiff_t>(original);
+            const auto it = std::lower_bound(list.begin(), end, layout.duplicates[i]);
+            if (it == end || *it != layout.duplicates[i]) continue;
+            const auto k = static_cast<std::size_t>(it - list.begin());
+            const Vec3 delta = positions[k];
+            const Vec3 normal = with_normals ? normals[k] : Vec3{};
+            list.push_back(static_cast<std::uint32_t>(vertex_count + i));
+            positions.push_back(delta);
+            if (with_normals) normals.push_back(normal);
+        }
+    };
+    if (added > 0) {
+        for (asset::BlendShape& shape : model.blend_shapes) {
+            extend_shape(shape.vertices, shape.position_deltas, shape.normal_deltas);
+            for (asset::BlendShapeInBetween& in_between : shape.in_betweens) {
+                extend_shape(in_between.vertices, in_between.position_deltas, in_between.normal_deltas);
+            }
+        }
+    }
     if (!layout.patch_corner.empty()) {
         std::vector<std::uint32_t>& indices = model.indices.mut();
         for (std::size_t j = 0; j < layout.patch_corner.size(); ++j) indices[layout.patch_corner[j]] = layout.patch_vertex[j];
