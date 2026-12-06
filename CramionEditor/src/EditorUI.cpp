@@ -66,6 +66,7 @@ void EditorApp::drawGameUi(ImVec2 origin, ImVec2 size) {
     const bool hovered = ImGui::IsWindowHovered();
     const bool running = play_state_ == PlayState::Playing;
     const ui::UiInput input = uiInputFromImGui(origin, size, hovered && running, running && ui_.typing());
+    ui_.setAssetsRoot(project_.assetsFolder());  // mascaras por sprite
     ui_.update(world_, size.x, size.y, input, running, static_cast<float>(ImGui::GetTime()));
     dispatchUiEvents();
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -81,12 +82,23 @@ void EditorApp::drawGameUi(ImVec2 origin, ImVec2 size) {
         ui::UiRect sel_rect;
         const bool has_rect = selected.valid() && selected.has<ui::RectTransform>() && ui_.rectOf(selected.handle(), sel_rect);
         int hovered_handle = -1;  // 0 mover, 1..4 esquinas
+        // Girado o escalado (RectTransform.rotation/scale): su contorno real,
+        // sin asas de las esquinas (el tamano se cambia en el Inspector).
+        ui::UiXform sel_xform;
+        const bool sel_transformed = has_rect && ui_.xformOf(selected.handle(), sel_xform) && !sel_xform.isIdentity();
         if (has_rect) {
             const ImVec2 a{origin.x + sel_rect.x, origin.y + sel_rect.y};
             const ImVec2 b{a.x + sel_rect.w, a.y + sel_rect.h};
-            draw->AddRect(a, b, kSelection, 0.0f, 0, 2.0f);
+            if (sel_transformed) {
+                const ui::UiPolygon q = ui::rectPolygon(sel_rect, sel_xform);
+                ImVec2 outline[4];
+                for (int i = 0; i < 4; ++i) outline[i] = ImVec2(origin.x + q[static_cast<std::size_t>(i)].x, origin.y + q[static_cast<std::size_t>(i)].y);
+                draw->AddPolyline(outline, 4, kSelection, ImDrawFlags_Closed, 2.0f);
+            } else {
+                draw->AddRect(a, b, kSelection, 0.0f, 0, 2.0f);
+            }
             const ImVec2 corners[4] = {a, ImVec2(b.x, a.y), b, ImVec2(a.x, b.y)};
-            for (int i = 0; i < 4; ++i) {
+            for (int i = 0; i < 4 && !sel_transformed; ++i) {
                 const bool over = hovered && std::abs(io.MousePos.x - corners[i].x) < 7.0f && std::abs(io.MousePos.y - corners[i].y) < 7.0f;
                 if (over) hovered_handle = i + 1;
                 draw->AddRectFilled(ImVec2(corners[i].x - 5, corners[i].y - 5), ImVec2(corners[i].x + 5, corners[i].y + 5),
@@ -103,7 +115,8 @@ void EditorApp::drawGameUi(ImVec2 origin, ImVec2 size) {
                 const ImVec2 p{origin.x + parent.x + parent.w * ax, origin.y + parent.y + parent.h * ay};
                 draw->AddTriangleFilled(p, ImVec2(p.x - 6, p.y - 10), ImVec2(p.x + 6, p.y - 10), IM_COL32(120, 200, 255, 230));
             }
-            if (hovered && hovered_handle < 0 && sel_rect.contains(mx, my)) hovered_handle = 0;
+            const core::Vec2 local = sel_transformed ? sel_xform.inverse().apply(mx, my) : core::Vec2{mx, my};
+            if (hovered && hovered_handle < 0 && sel_rect.contains(local.x, local.y)) hovered_handle = 0;
         }
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             if (hovered_handle >= 1 || (hovered_handle == 0 && has_rect)) {

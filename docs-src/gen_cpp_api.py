@@ -245,6 +245,8 @@ TITLES = {
     "Test": "Pruebas automáticas: casos y esperas.",
     "Assert": "Comprobaciones de las pruebas automáticas.",
     "Terrain": "Agujeros del terreno (cuevas, túneles, minas): abrir, tapar y consultar.",
+    "Tween": "Tweens: animar la interfaz y los objetos con curvas, retraso, bucles y secuencias.",
+    "UI": "Interfaz del juego: navegación con teclado y mando, foco de los campos, el ratón y lo que se arrastra, y la escala del Canvas.",
 }
 
 # Secciones de mas en una pagina de TITLES (ambitos que no tienen pagina propia).

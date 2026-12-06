@@ -55,6 +55,7 @@ void registerVideoApi(Runtime& rt);          // Entity:video*, Video, eventos On
 void registerJointsApi(Runtime& rt);         // Physics.createJoint/breakJoint..., evento OnJointBreak
 void registerAudioMixerApi(Runtime& rt);     // Audio.setBusEffect/addBusSend/getBusMeter... (audiofis 2)
 void registerAnimApi(Runtime& rt);           // capas, montages, curvas, OnAnimationEvent y root motion
+void registerUiApi(Runtime& rt);             // Tween, UI.select/navigate/pointerEvent, Entity.uiRotation...
 
 // Todos, en orden (ScriptSystem::ScriptSystem).
 inline void registerAll(Runtime& rt) {
@@ -83,6 +84,7 @@ inline void registerAll(Runtime& rt) {
     registerJointsApi(rt);
     registerAudioMixerApi(rt);
     registerAnimApi(rt);
+    registerUiApi(rt);
 }
 
 }  // namespace cramion::scripting::native

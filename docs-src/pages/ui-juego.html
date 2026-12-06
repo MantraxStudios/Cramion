@@ -1,0 +1,230 @@
+<p>
+        La interfaz del juego (Canvas, imágenes, textos, botones...) en Cramion 3.0 suma lo que faltaba para hacer menús
+        de consola y HUD animados sin escribir geometría a mano: <strong>giro y escala</strong> en el RectTransform,
+        <strong>navegación con teclado y mando</strong>, más <strong>eventos del puntero</strong>, <strong>rellenos</strong>
+        (barras y enfriamientos radiales), <strong>máscaras con forma</strong> (elipse y alfa de un sprite), texto con
+        <strong>auto-size, elipsis, iconos y enlaces</strong>, <strong>grupos</strong> (UICanvasGroup) y
+        <strong>tweens</strong>. Todo es opcional: una escena hecha antes se ve y se comporta igual, y lo que no se usa no
+        cuesta nada.
+      </p>
+      <p>La referencia de cada campo está en <a href="componentes-ui.html">Interfaz (UI)</a>; aquí, cómo se usa.</p>
+
+      <h3 id="giro">Giro y escala</h3>
+      <p>
+        El <em>Rect Transform</em> tiene <code>rotation</code> (<em>Giro</em>, en grados; positivo = antihorario, como en
+        Unity) y <code>scale</code> (<em>Escala</em>, x e y), los dos sobre el <em>Pivote</em>. Los hijos los heredan
+        (un panel que gira lleva sus botones), y se aplican a todo: imágenes, 9-slice, texto, máscaras y el ratón (el clic
+        se prueba con la transformación inversa: un botón girado 45° responde en su rombo, no en el rectángulo de antes).
+      </p>
+      <ul>
+        <li>Los <em>Layout Group</em> no ven ni el giro ni la escala de sus hijos (como en Unity): un botón que crece al pasar
+          el ratón no empuja a los demás.</li>
+        <li>El layout sigue usando el rectángulo sin girar; <code>entity().uiScreenRect()</code> da la caja que contiene al
+          elemento ya girado y escalado.</li>
+        <li>En la vista Juego del editor, un elemento girado se selecciona con su contorno real; su tamaño se cambia en el
+          Inspector (las asas de las esquinas solo salen sin giro).</li>
+        <li>Desde un script: <code>entity().uiRotation()</code> / <code>setUiRotation(30)</code> y
+          <code>uiScale()</code> / <code>setUiScale(1.2)</code> (un número = uniforme; un <code>Vec3</code> = x, y).</li>
+      </ul>
+
+      <h3 id="eventos">Eventos del puntero</h3>
+      <p>El <em>UIEventTrigger</em> (Eventos del puntero) suma a entrar, salir, clic, rueda, arrastrar y soltar:</p>
+      <table>
+        <thead><tr><th>Campo</th><th>Cuándo</th></tr></thead>
+        <tbody>
+          <tr><td><code>on_pointer_down</code> / <code>on_pointer_up</code></td><td>Pulsar y soltar con cualquier botón (<code>button</code>: 0 izquierdo, 1 derecho, 2 central). El soltar lo recibe el que se pulsó aunque se suelte fuera (<code>other</code> = el de debajo).</td></tr>
+          <tr><td><code>on_middle_click</code></td><td>Pulsar y soltar el botón central encima.</td></tr>
+          <tr><td><code>on_long_press</code> + <code>long_press_time</code></td><td>El botón izquierdo (o el dedo) quieto ese tiempo (0,5 s por defecto). Llega una vez y después ya no hay clic: el menú contextual de un móvil.</td></tr>
+          <tr><td><code>on_select</code> / <code>on_deselect</code></td><td>Se selecciona (con el teclado, el mando, un clic en un Canvas con navegación o <code>UI::select</code>) / deja de estarlo. <code>other</code>: el anterior / el nuevo.</td></tr>
+          <tr><td><code>on_submit</code> / <code>on_cancel</code></td><td>Enter / A y Escape / B sobre el seleccionado. Suben al padre más cercano que los tenga: un menú recibe el <em>Cancelar</em> de todos sus botones.</td></tr>
+        </tbody>
+      </table>
+      <p>
+        En C++ llegan como cualquier mensaje de la UI, con <code>{entity, position, button, wheel, other}</code>:
+      </p>
+      <pre><code class="language-cpp">void Inventario::awake() {
+    on("OnSoltarObjeto", [this](const Value&amp; ev) {
+        if (ev["button"].asNumber() == 1) abrirMenu(ev["entity"]);   // boton derecho
+    });
+    on("OnAtras", [this](const Value&amp;) { cerrar(); });           // on_cancel del panel
+}</code></pre>
+      <p>
+        Los Visual Scripts reciben el evento con la entidad, y <code>UI.pointerEvent()</code> da ese mismo evento con todos
+        sus datos (<code>{entity, method, position, button, wheel, other}</code>): aunque en un frame lleguen varios (soltar y
+        clic, salir de uno y entrar en otro), cada uno ve el suyo. Fuera de un evento da el último.
+      </p>
+
+      <h3 id="navegacion">Navegación con teclado y mando</h3>
+      <p>
+        En el <em>Canvas</em>, activa <em>Navegación (teclado y mando)</em> y elige el <em>Primer seleccionado</em>: al
+        aparecer el Canvas ese control queda seleccionado, con un contorno (<em>Color</em> y <em>Grosor de la
+        selección</em>). Se pueden seleccionar los botones, casillas, sliders, campos de texto, desplegables y lo que tenga
+        un <em>UINavigation</em> (por ejemplo un Scroll View); lo escondido con escala 0 no.
+      </p>
+      <table>
+        <thead><tr><th>Entrada</th><th>Qué hace</th></tr></thead>
+        <tbody>
+          <tr><td>Flechas, W/A/S/D, cruceta, stick izquierdo</td><td>Al vecino en esa dirección (mantenido: espera y repite). En un slider, su eje cambia el valor (un 10 % o 1 con enteros); en un Scroll View, lo desplaza hasta el borde.</td></tr>
+          <tr><td>Enter, Espacio, mando A</td><td>Enviar: pulsa el botón, cambia la casilla, abre el desplegable (después arriba/abajo y Enviar eligen) o da el foco al campo de texto. Llega <code>on_submit</code>.</td></tr>
+          <tr><td>Escape, mando B</td><td>Cancelar: cierra la lista abierta o quita el foco del campo; si no, <code>on_cancel</code> del seleccionado o de su padre.</td></tr>
+        </tbody>
+      </table>
+      <p>
+        Si el proyecto tiene las acciones <code>UINavigate</code> (Axis2D; <code>y</code> positivo = arriba),
+        <code>UISubmit</code> y <code>UICancel</code> (o <code>Navigate</code>, <code>Submit</code> y <code>Cancel</code>)
+        en sus <a href="input-actions.html">Input Actions</a>, también navegan, con sus propias teclas. Mientras se escribe
+        en un campo, las flechas son del campo. El ratón no rompe la selección: un clic selecciona ese control (sin
+        contorno) y el teclado sigue desde ahí. Un Canvas sin navegación funciona como siempre (y sin ninguno con navegación
+        no se leen ni el teclado ni el mando). En el frame en que aparece un Canvas con navegación (o un panel cuyo
+        botón se elige con <code>UI::select</code> al abrirlo) no se navega: la tecla que lo abrió (el Escape del menú de
+        pausa) no le llega como Cancelar.
+      </p>
+      <p>
+        <strong>Vecinos.</strong> Con el <em>UINavigation</em> de un control: <em>Automática</em> (el más cercano en esa
+        dirección, como Unity), <em>Horizontal</em> o <em>Vertical</em> (solo ese eje), <em>Explícita</em> (eliges el de
+        arriba, abajo, izquierda y derecha) o <em>Ninguna</em> (no se selecciona). <em>Dar la vuelta</em> salta al otro
+        extremo cuando no hay vecino.
+      </p>
+      <pre><code class="language-cpp">void Pausa::mostrar() {
+    entity().setActive(true);
+    UI::select(Scene::find("Continuar"));   // recien activado: queda seleccionado en el siguiente frame
+}
+// Un boton de "abajo" hecho a mano (por ejemplo una pantalla tactil):
+UI::navigate("down");      // "up", "down", "left", "right", "submit", "cancel"
+Value actual = UI::selected();</code></pre>
+      <table>
+        <thead><tr><th>CVar</th><th>Qué hace</th></tr></thead>
+        <tbody>
+          <tr><td><code>ui.NavigationInput</code></td><td>El teclado, el mando y las acciones mueven la selección (1).</td></tr>
+          <tr><td><code>ui.NavWasd</code></td><td>W/A/S/D también navegan (1).</td></tr>
+          <tr><td><code>ui.NavRepeatDelay</code> / <code>ui.NavRepeatRate</code></td><td>Mantener una dirección: primera repetición (0,4 s) y cada cuánto después (0,1 s).</td></tr>
+          <tr><td><code>ui.NavStickThreshold</code></td><td>Cuánto hay que inclinar el stick (0,5).</td></tr>
+        </tbody>
+      </table>
+
+      <h3 id="relleno">Relleno (barras y enfriamientos)</h3>
+      <p>
+        En la <em>UIImage</em>, <em>Relleno</em> (como <em>Image Type = Filled</em> de Unity) enseña solo una parte de la
+        imagen según <em>Cantidad</em> (0..1): <em>Horizontal</em>, <em>Vertical</em>, <em>Radial 90</em>, <em>Radial
+        180</em> o <em>Radial 360</em>, con su <em>Origen</em> y <em>Sentido horario</em>. Funciona con color liso,
+        texturas, atlas, 9-slice y giro.
+      </p>
+      <table>
+        <thead><tr><th>Relleno</th><th>Origen 0</th><th>1</th><th>2</th><th>3</th></tr></thead>
+        <tbody>
+          <tr><td>Horizontal</td><td>izquierda</td><td>derecha</td><td></td><td></td></tr>
+          <tr><td>Vertical</td><td>abajo</td><td>arriba</td><td></td><td></td></tr>
+          <tr><td>Radial 90 (esquina del centro)</td><td>abajo-izq.</td><td>arriba-izq.</td><td>arriba-der.</td><td>abajo-der.</td></tr>
+          <tr><td>Radial 180 (borde del centro)</td><td>abajo</td><td>izquierda</td><td>arriba</td><td>derecha</td></tr>
+          <tr><td>Radial 360 (donde empieza)</td><td>abajo</td><td>derecha</td><td>arriba</td><td>izquierda</td></tr>
+        </tbody>
+      </table>
+      <pre><code class="language-cpp">// Enfriamiento de 3 s: el icono se vuelve a llenar en sentido horario.
+icono.setFillAmount(0.0);
+Tween::value(0.0, 1.0, 3.0, [this](const Values&amp; v) { icono.setFillAmount(v[0]); }, Value{{"ease", "linear"}});</code></pre>
+
+      <h3 id="mascaras">Máscaras con forma</h3>
+      <p>
+        La <em>UIMask</em> tiene <em>Forma</em>: <em>Rectángulo</em> (la de siempre), <em>Elipse</em> (la inscrita en su
+        rectángulo: retratos redondos, minimapas) o <em>Sprite (alfa)</em> (donde el alfa de <em>Imagen de la forma</em>,
+        o la de su UIImage, llega al <em>Umbral de alfa</em>). Elipse y sprite recortan también su propia imagen y el ratón:
+        en la esquina de un retrato redondo no hay clic. Con <em>Mostrar su imagen</em> en no, su imagen solo da la forma.
+      </p>
+      <p>
+        <strong>Cómo se hace y cuánto cuesta.</strong> El recorte se hace en la CPU sobre la geometría (no con stencil ni en
+        el shader): la forma se convierte en polígonos convexos (una elipse en 16 a 96 lados según su tamaño; un sprite con
+        <em>marching squares</em> sobre su alfa reducido a <code>ui.MaskSpriteSize</code> píxeles, 64 por defecto, con el
+        interior en rectángulos) y los triángulos de cada hijo se recortan contra ellos (Sutherland-Hodgman), interpolando
+        coordenadas de textura y color. Así funciona igual en el editor, en el juego, en Android y en los Canvas del mundo,
+        con cualquier anidación y giro. El coste va con los vértices de lo recortado (un retrato o un minimapa son unos
+        pocos cientos); la forma se calcula una vez y se guarda mientras no cambie. Un rectángulo sin girar sigue siendo un
+        <em>scissor</em> (gratis). El borde no se suaviza (como la máscara por stencil de uGUI): para bordes suaves usa una
+        imagen con alfa encima.
+      </p>
+
+      <h3 id="texto">Texto: auto-size, desbordamiento, iconos y enlaces</h3>
+      <ul>
+        <li><strong>Auto-size</strong> (<em>Tamaño mínimo</em> y <em>máximo</em>): el mayor tamaño con el que el texto cabe
+          en su rectángulo (con o sin ajuste de línea).</li>
+        <li><strong>Si no cabe</strong>: <em>Desbordar</em> (como antes), <em>Cortar</em> (solo las líneas que caben) o
+          <em>Elipsis</em> (la última línea termina en «...»).</li>
+        <li><strong>Iconos en línea</strong> con texto enriquecido: <code>Oro: &lt;sprite=moneda&gt; 120</code> pinta
+          <code>Carpeta de iconos/moneda.png</code> del tamaño de la letra.</li>
+        <li><strong>Enlaces</strong>: <code>Lee las &lt;link=reglas&gt;reglas&lt;/link&gt;</code>. Al pulsarlo llega
+          <em>Al pulsar un enlace</em> (<code>on_link</code>) con el id (<code>"reglas"</code>) al <em>Objeto de los
+          enlaces</em> (o al del texto).</li>
+      </ul>
+      <pre><code class="language-cpp">void Ayuda::awake() {
+    on("OnEnlace", [this](const Value&amp; id) {
+        if (id.asString() == "reglas") abrirReglas();
+    });
+}</code></pre>
+
+      <h3 id="grupos">Grupos (UICanvasGroup)</h3>
+      <p>
+        Como el CanvasGroup de uGUI: <em>Opacidad</em> multiplica la de todo lo de dentro (para hacer aparecer un panel
+        entero); con <em>Interactivo</em> en no, sus controles no responden; con <em>Recibe el ratón</em> en no, el ratón
+        lo atraviesa (llega al juego o a lo de debajo), e <em>Ignorar los grupos de arriba</em> corta la herencia. Con opacidad
+        0 no se pinta nada. Desde un script: <code>entity().setGroupAlpha(0.5)</code> (a un elemento de la interfaz o un
+        Canvas sin grupo se le pone uno; a un objeto 3D, no).
+      </p>
+
+      <h3 id="tweens">Tweens</h3>
+      <p>
+        Animaciones de una propiedad en el tiempo con una curva, como DOTween o LeanTween. Sirven para la interfaz
+        (RectTransform, opacidad, color) y para cualquier objeto (posición, escala y giro locales). Cada función devuelve un
+        id:
+      </p>
+      <table>
+        <thead><tr><th>Función</th><th>Qué anima</th></tr></thead>
+        <tbody>
+          <tr><td><code>Tween::move(e, destino, segundos, opciones)</code></td><td>Posición del RectTransform (Vec3 x, y) o posición local de un objeto.</td></tr>
+          <tr><td><code>Tween::scale(e, destino, ...)</code></td><td>Escala (un número = uniforme).</td></tr>
+          <tr><td><code>Tween::rotate(e, destino, ...)</code></td><td>Giro de la interfaz en grados, o ángulos de un objeto (Vec3; un número = Y).</td></tr>
+          <tr><td><code>Tween::size(e, Vec3(ancho, alto, 0), ...)</code></td><td>Tamaño del RectTransform.</td></tr>
+          <tr><td><code>Tween::alpha(e, destino, ...)</code></td><td>Opacidad: la de su UICanvasGroup o la de su UIImage/UIText (a un elemento de la interfaz o un Canvas sin ninguno le pone un grupo; en un objeto 3D no hace nada).</td></tr>
+          <tr><td><code>Tween::color(e, Vec3(r, g, b), ...)</code></td><td>Color de su UIImage o UIText.</td></tr>
+          <tr><td><code>Tween::value(desde, hasta, segundos, funcion, opciones)</code></td><td>Un número cualquiera: la función lo recibe cada frame.</td></tr>
+        </tbody>
+      </table>
+      <p>
+        Opciones (todas opcionales): <code>ease</code> (por defecto <code>"outQuad"</code>), <code>delay</code>,
+        <code>loops</code> (veces; -1 sin fin), <code>loopType</code> (<code>"restart"</code> o <code>"yoyo"</code>),
+        <code>realtime</code> (sigue con el juego en pausa: menús de pausa), <code>relative</code> (el destino se suma al
+        valor de partida), <code>from</code> (empezar desde ese valor), <code>onComplete</code> (una función o el nombre de
+        un método del objeto) y <code>target</code> (el objeto que recibe ese método).
+      </p>
+      <p>
+        Curvas: <code>linear</code> y <code>in</code>/<code>out</code>/<code>inOut</code> de <code>Sine</code>,
+        <code>Quad</code>, <code>Cubic</code>, <code>Quart</code>, <code>Expo</code>, <code>Back</code>,
+        <code>Elastic</code> y <code>Bounce</code> (<code>"outBack"</code>, <code>"easeInOutSine"</code> y
+        <code>"out_bounce"</code> valen). <code>Tween::evaluate("outBounce", t)</code> da la curva para animar a mano.
+      </p>
+      <pre><code class="language-cpp">// Un panel que entra desde abajo y aparece.
+Tween::move(panel, Vec3(0, -60, 0), 0.4, Value{{"ease", "outBack"}, {"relative", true}});
+Tween::alpha(panel, 1.0, 0.25, Value{{"from", 0.0}});
+
+// Un boton que late sin fin y una secuencia: crecer, girar y avisar.
+Tween::scale(boton, 1.08, 0.6, Value{{"ease", "inOutSine"}, {"loops", -1}, {"loopType", "yoyo"}});
+Value seq = Tween::sequence();
+Tween::append(seq, Tween::scale(icono, 1.4, 0.15));
+Tween::join(seq, Tween::rotate(icono, 15, 0.15));
+Tween::append(seq, Tween::scale(icono, 1.0, 0.2, Value{{"ease", "outBounce"}}));
+Tween::callback(seq, [this](const Values&amp;) { sonar(); });</code></pre>
+      <p>
+        Secuencias: <code>Tween::sequence(opciones)</code> (retraso, bucles y tiempo real del conjunto),
+        <code>append</code> (después de lo anterior), <code>join</code> (a la vez que lo último), <code>insert(seq,
+        segundo, tween)</code>, <code>interval(seq, segundos)</code> y <code>callback(seq, funcion)</code>. Control:
+        <code>kill(id, completar)</code>, <code>killAll(entidad)</code> (sin entidad: todos), <code>pause</code>,
+        <code>resume</code>, <code>isPlaying</code>, <code>onComplete(id, funcion)</code> y <code>count()</code>. Un tween
+        cuyo objeto se destruye se para solo (sin <code>onComplete</code>), y todos se paran al salir de Play.
+      </p>
+
+      <h3 id="rendimiento">Rendimiento</h3>
+      <ul>
+        <li>Sin giro, escala, relleno ni máscaras con forma, cada elemento se dibuja por el mismo camino que antes.</li>
+        <li>Lo girado, escalado, rellenado o recortado con forma se pinta en una lista aparte y sus triángulos se copian
+          transformados y recortados: coste proporcional a sus vértices.</li>
+        <li>El auto-size busca el tamaño con pocas medidas y lo recuerda mientras no cambian el texto ni el rectángulo.</li>
+        <li>La navegación solo trabaja en los Canvas que la tienen activada; los tweens, solo si hay alguno vivo.</li>
+      </ul>

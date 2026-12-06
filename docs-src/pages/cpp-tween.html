@@ -1,0 +1,28 @@
+<p>Tweens: animar la interfaz y los objetos con curvas, retraso, bucles y secuencias.</p>
+
+<h3 id="tween">Tween</h3>
+<table>
+  <tbody>
+    <tr><td><code>Value alpha(entidad, destino, segundos, opciones)</code></td><td>opacidad (0..1): la de su UICanvasGroup (todo lo de dentro) o la de su UIImage/UIText (a un elemento de la interfaz o un Canvas sin ninguno le pone un grupo) Devuelve: id</td></tr>
+    <tr><td><code>Value append(secuencia, tween)</code></td><td>el tween va despues de todo lo anterior Devuelve: bool</td></tr>
+    <tr><td><code>Value callback(secuencia, callback, objeto)</code></td><td>end, objeto) una llamada en ese punto de la secuencia (o &quot;Metodo&quot; de ese objeto) Devuelve: bool</td></tr>
+    <tr><td><code>Value color(entidad, color, segundos, opciones)</code></td><td>color de su UIImage o UIText: Vec3(r, g, b) Devuelve: id</td></tr>
+    <tr><td><code>Value count(...)</code></td><td>tweens y secuencias vivos Devuelve: numero</td></tr>
+    <tr><td><code>Value evaluate(curva, t)</code></td><td>la curva (&quot;outBounce&quot;, &quot;inOutSine&quot;...) en t (0..1): para animar a mano Devuelve: numero</td></tr>
+    <tr><td><code>Value insert(secuencia, segundo, tween)</code></td><td>el tween empieza en ese segundo de la secuencia Devuelve: bool</td></tr>
+    <tr><td><code>Value interval(secuencia, segundos)</code></td><td>una espera al final de la secuencia Devuelve: bool</td></tr>
+    <tr><td><code>Value isPlaying(id)</code></td><td>existe y no esta en pausa Devuelve: bool</td></tr>
+    <tr><td><code>Value join(secuencia, tween)</code></td><td>el tween va a la vez que lo ultimo anadido Devuelve: bool</td></tr>
+    <tr><td><code>Value kill(id, completar)</code></td><td>lo para (completar = true: salta al final y llama a onComplete) Devuelve: bool</td></tr>
+    <tr><td><code>Value killAll(entidad)</code></td><td>para los tweens de esa entidad (sin entidad: todos) Devuelve: numero</td></tr>
+    <tr><td><code>Value move(entidad, destino, segundos, opciones)</code></td><td>mueve un elemento de la interfaz (su posicion del RectTransform: Vec3(x, y, 0)) o un objeto (posicion local) en esos segundos (0.3 por defecto); opciones: {ease = &quot;outQuad&quot;, delay, loops (-1 sin fin), loopType = &quot;yoyo&quot;, realtime, relative, from, onComplete = function o &quot;Metodo&quot;, target} Devuelve: id</td></tr>
+    <tr><td><code>Value onComplete(id, callback, objeto)</code></td><td>end, objeto) al terminar (o &quot;Metodo&quot; de ese objeto; no si se para con kill o porque su objeto se destruye) Devuelve: bool</td></tr>
+    <tr><td><code>Value pause(id)</code></td><td>lo pausa (uno de una secuencia: la secuencia) Devuelve: bool</td></tr>
+    <tr><td><code>Value resume(id)</code></td><td>sigue tras pause Devuelve: bool</td></tr>
+    <tr><td><code>Value rotate(entidad, destino, segundos, opciones)</code></td><td>gira: la interfaz en grados (o Vec3.z); un objeto, a esos angulos (Vec3; un numero = Y) Devuelve: id</td></tr>
+    <tr><td><code>Value scale(entidad, destino, segundos, opciones)</code></td><td>escala (un numero = uniforme, o Vec3) de un elemento de la interfaz o de un objeto: Tween.scale(boton, 1.2, 0.2, {loops = 2, loopType = &quot;yoyo&quot;}) Devuelve: id</td></tr>
+    <tr><td><code>Value sequence(opciones)</code></td><td>secuencia vacia (retraso, bucles y tiempo real del conjunto, p. ej. {loops = -1, loopType = &quot;yoyo&quot;}): append/join/insert/interval/callback Devuelve: id</td></tr>
+    <tr><td><code>Value size(entidad, destino, segundos, opciones)</code></td><td>tamano del RectTransform: Vec3(ancho, alto, 0) Devuelve: id</td></tr>
+    <tr><td><code>Value value(desde, hasta, segundos, callback, opciones)</code></td><td>end, opciones) un numero de un valor a otro (la funcion lo recibe cada frame); con target, se para si ese objeto se destruye Devuelve: id</td></tr>
+  </tbody>
+</table>

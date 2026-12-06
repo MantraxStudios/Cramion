@@ -101,6 +101,8 @@
     <tr><td><code>void setDropdownValue(const Value&amp; v) const</code></td><td></td></tr>
     <tr><td><code>Value effectParticles() const</code></td><td>entity.effectParticles: particulas vivas de su VisualEffect (numero)</td></tr>
     <tr><td><code>Value equals(otra) const</code></td><td>entity().equals(otra) es la misma entidad? Devuelve: bool</td></tr>
+    <tr><td><code>Value fillAmount() const</code></td><td>entity.fillAmount: relleno de su UIImage (0..1; con Relleno horizontal, vertical o radial) (numero)</td></tr>
+    <tr><td><code>void setFillAmount(const Value&amp; v) const</code></td><td></td></tr>
     <tr><td><code>Value find(texto) const</code></td><td>entity().find(&quot;hijo&quot;) un hijo por nombre Devuelve: Entity</td></tr>
     <tr><td><code>Value fitColliderToMesh(...) const</code></td><td>entity().fitColliderToMesh() ajusta su BoxCollider/SphereCollider/CapsuleCollider al AABB de su malla Devuelve: bool</td></tr>
     <tr><td><code>Value flipX() const</code></td><td>entity.flipX: voltea su sprite (bool)</td></tr>
@@ -120,6 +122,8 @@
     <tr><td><code>Value getSplineControlPoint(valor) const</code></td><td>entity().getSplineControlPoint(1) Spline: punto de control (mundo) o nil Devuelve: Vec3</td></tr>
     <tr><td><code>Value getStateMachine(...) const</code></td><td>entity().getStateMachine() su StateMachine (sm.go/trigger/get/set) o nil Devuelve: StateMachine</td></tr>
     <tr><td><code>Value getTile(x, y, capa) const</code></td><td>entity().getTile(x, y, capa) Tilemap: lo que hay en una celda Devuelve: numero</td></tr>
+    <tr><td><code>Value groupAlpha() const</code></td><td>entity.groupAlpha: opacidad de su UICanvasGroup (todo lo de dentro; a un elemento de la interfaz o un Canvas sin grupo se le pone) (numero)</td></tr>
+    <tr><td><code>void setGroupAlpha(const Value&amp; v) const</code></td><td></td></tr>
     <tr><td><code>Value hasComponent(texto) const</code></td><td>entity().hasComponent(&quot;Rigidbody&quot;) tiene ese componente? Devuelve: bool</td></tr>
     <tr><td><code>Value health() const</code></td><td>entity.health: vida de su Destructible (numero)</td></tr>
     <tr><td><code>Value interactable() const</code></td><td>entity.interactable: su boton/slider/campo/casilla/desplegable responde (bool)</td></tr>
@@ -243,7 +247,11 @@
     <tr><td><code>Value translateLocal(vec) const</code></td><td>entity().translateLocal(Vec3) mueve en sus ejes</td></tr>
     <tr><td><code>Value uiPosition() const</code></td><td>entity.uiPosition: Vec3 posicion de su RectTransform (Vec3)</td></tr>
     <tr><td><code>void setUiPosition(const Value&amp; v) const</code></td><td></td></tr>
-    <tr><td><code>Value uiScreenRect(...) const</code></td><td>entity().uiScreenRect() rectangulo en pantalla (pixeles de la vista, ultimo frame): {x, y, width, height} o nil si no se ve Devuelve: objeto</td></tr>
+    <tr><td><code>Value uiRotation() const</code></td><td>entity.uiRotation: giro del RectTransform (grados, sobre el pivote; lo heredan los hijos) (numero)</td></tr>
+    <tr><td><code>void setUiRotation(const Value&amp; v) const</code></td><td></td></tr>
+    <tr><td><code>Value uiScale() const</code></td><td>entity.uiScale: escala del RectTransform (Vec3: x, y; un numero = uniforme) (Vec3)</td></tr>
+    <tr><td><code>void setUiScale(const Value&amp; v) const</code></td><td></td></tr>
+    <tr><td><code>Value uiScreenRect(...) const</code></td><td>entity().uiScreenRect() rectangulo en pantalla (pixeles de la vista, ultimo frame; con giro o escala, la caja que lo contiene): {x, y, width, height} o nil si no se ve Devuelve: objeto</td></tr>
     <tr><td><code>Value uiSize() const</code></td><td>entity.uiSize: Vec3 tamano de su RectTransform (Vec3)</td></tr>
     <tr><td><code>void setUiSize(const Value&amp; v) const</code></td><td></td></tr>
     <tr><td><code>Value uvRect(...) const</code></td><td>entity().uvRect() parte de la textura de su UIImage: {x, y, width, height} (0..1) Devuelve: objeto</td></tr>

@@ -2711,6 +2711,7 @@ int runPlayer() {
                 {
                     // Zonas propias de la interfaz en el perfil ([Rendimiento] zonas).
                     prof::Scope ui_zone("Interfaz (UiSystem)");
+                    game_ui.setAssetsRoot(project->assetsFolder());  // mascaras por sprite
                     game_ui.update(world, display.x, display.y, ui_input, true, static_cast<float>(ImGui::GetTime()));
                 }
 #if defined(__ANDROID__)

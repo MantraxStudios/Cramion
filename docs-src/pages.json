@@ -256,6 +256,16 @@
           "desc": "Localización: textos en el idioma actual, plurales y cambio de idioma."
         },
         {
+          "slug": "cpp-tween",
+          "title": "Tween",
+          "desc": "Tweens: animar la interfaz y los objetos con curvas, retraso, bucles y secuencias."
+        },
+        {
+          "slug": "cpp-ui",
+          "title": "UI",
+          "desc": "Interfaz del juego: navegación con teclado y mando, foco de los campos, el ratón y lo que se arrastra, y la escala del Canvas."
+        },
+        {
           "slug": "cpp-voxel",
           "title": "Voxel",
           "desc": "Mundo de bloques: leer y poner bloques, mundos guardados."
@@ -689,6 +699,11 @@
           "slug": "formas-de-mezcla",
           "title": "Formas de mezcla (morph targets)",
           "desc": "Caras y deformaciones: importar las formas de FBX y glTF, sus pesos en el Inspector, desde C++ y en las animaciones."
+        },
+        {
+          "slug": "ui-juego",
+          "title": "Interfaz del juego (UI 3.0)",
+          "desc": "Giro y escala, navegación con teclado y mando, rellenos, máscaras con forma, texto con iconos y enlaces, grupos y tweens."
         }
       ]
     },
