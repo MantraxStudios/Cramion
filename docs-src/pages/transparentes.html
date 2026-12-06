@@ -1,0 +1,118 @@
+<p>
+  Lo <strong class="text-white">transparente</strong> no se dibuja como lo opaco: el vidrio y los
+  <a href="shaders.html">shaders propios</a> con <code>domain transparent</code>, el <a href="agua.html">agua</a>, las
+  partículas, los efectos del <a href="vfx-graph.html">VFX Graph</a> y los <a href="2d.html">sprites</a> se mezclan
+  encima de la imagen ya iluminada, cada familia en su propia pasada. Cramion 3.0 añade tres opciones para que se
+  integren mejor en la escena. Las tres están <strong class="text-white">apagadas por defecto</strong>: con los valores
+  de fábrica todo se ve exactamente como antes.
+</p>
+<table>
+  <thead><tr><th>CVar</th><th>Por defecto</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>render.FogOnTransparents</code></td><td>0</td><td>La niebla de lo opaco (y la luz volumétrica) también en todo lo transparente.</td></tr>
+    <tr><td><code>render.TransparentSort</code></td><td>0</td><td>Vidrio, sprites, partículas y VFX ordenados juntos por distancia.</td></tr>
+    <tr><td><code>render.Oit</code></td><td>0</td><td>Transparencia independiente del orden (weighted blended OIT) para partículas y VFX.</td></tr>
+  </tbody>
+</table>
+<p>
+  Se cambian en <em>Ventana &gt; Variables (CVars) y memoria</em> (se guardan con el proyecto, en
+  <code>ProjectSettings/CVars.json</code>) o desde un script con <code>CVars::set("render.FogOnTransparents", "2")</code>.
+  Se aplican al momento, sin reiniciar.
+</p>
+
+<h3 id="niebla">Niebla en lo transparente</h3>
+<p>
+  Antes, la niebla por altura y la luz volumétrica solo se aplicaban a lo opaco: una partícula o un sprite a 200 m se
+  veía tan nítido como uno a 2 m, el humo "brillaba" a través de la niebla y el vidrio y el agua usaban cada uno su
+  propia aproximación. Con <code>render.FogOnTransparents</code> todo lo transparente lee la <strong>misma
+  niebla</strong> que el suelo y las paredes que tiene detrás:
+</p>
+<table>
+  <thead><tr><th>Valor</th><th>Resultado</th></tr></thead>
+  <tbody>
+    <tr><td><code>0</code></td><td>Como antes: el vidrio y el agua con su niebla, las partículas, los VFX y los sprites sin ella.</td></tr>
+    <tr><td><code>1</code></td><td>La niebla de altura/distancia del <a href="componentes-basicos.html#PostProcessing">post-procesado</a> en todo lo transparente, con el mismo color que en lo opaco (la luz del cielo, el halo hacia el sol y el mínimo nocturno).</td></tr>
+    <tr><td><code>2</code></td><td>Además, la <a href="render.html#volumetrica">luz volumétrica</a> (polvo, volúmenes de niebla, haces del sol y de las luces) hasta cada partícula o cristal, como en lo opaco.</td></tr>
+  </tbody>
+</table>
+<p>
+  Cada familia la aplica según cómo se mezcla: lo que tapa lo de detrás (mezcla alfa, vidrio) recibe la luz de la
+  niebla; lo aditivo (chispas, brillos) solo se apaga con la distancia, para no "iluminar" la niebla dos veces. Las vistas
+  del editor sin luz (<em>Sin iluminación</em>, <em>Alambre</em>) no llevan niebla.
+</p>
+<p>
+  Con <code>2</code>, la luz volumétrica se integra además en un volumen de <strong>froxels</strong> (160 × 90 columnas
+  de pantalla y 64 rebanadas de 0,25 a 250 m, unos 7 MB de vídeo que solo se reservan la primera vez que se pide).
+  Cuesta una fracción del pase volumétrico y solo se calcula cuando la luz volumétrica está activa en esa vista y la
+  cámara es en perspectiva (con una cámara ortográfica se queda en la niebla de <code>1</code>).
+</p>
+<div class="note">
+  En el <strong>modo compatible</strong> (Android y GPUs sin Vulkan 1.3) no hay luz volumétrica: <code>2</code> se
+  comporta como <code>1</code>. El fuego y humo volumétricos, la lluvia y la nieve y los líquidos siguen con su propio
+  aspecto (todavía no leen esta niebla).
+</div>
+
+<h3 id="orden">Orden entre vidrio, sprites, partículas y VFX</h3>
+<p>
+  Cada familia de transparentes se dibujaba en su pasada y en un orden fijo (vidrio, sprites, partículas, VFX): el humo
+  que sale de una chimenea <em>detrás</em> de una ventana se pintaba <em>encima</em> del cristal, y una partícula delante
+  de un sprite podía quedar detrás de él. Con <code>render.TransparentSort</code> se ordenan juntas de atrás adelante
+  por su distancia a la cámara (con una cámara ortográfica, por su profundidad a lo largo de la vista):
+</p>
+<ul>
+  <li>Las piezas <strong>grandes</strong> —cada parte de un objeto de vidrio, cada lote de sprites seguidos con la misma
+    textura y cada efecto del VFX Graph— se intercalan por distancia sin cambiar el orden que ya traían dentro de su
+    familia (el orden de capas de los sprites y el orden manual de los VFX se respetan).</li>
+  <li>Las <strong>partículas</strong> (muchas y pequeñas) no se ordenan una a una contra todo: cada una cae en el hueco
+    que le toca entre las piezas grandes. Dentro de cada hueco siguen de atrás adelante.</li>
+  <li>En <strong>2D</strong> (cámara ortográfica) cuenta la profundidad, no dónde cae cada cosa en la pantalla: todo lo
+    que está en el mismo plano (por ejemplo en z = 0) empata y se mantiene el orden de antes (las capas de sprites,
+    después las partículas y después los VFX). En perspectiva, a la misma distancia, también.</li>
+  <li>El <strong>agua</strong> y los <strong>líquidos</strong> se dibujan antes que todo lo demás. Las partículas, los
+    sprites y los VFX ya iban después; el <strong>vidrio</strong>, que iba antes que el agua, ahora va detrás: una
+    ventana con un lago al fondo se ve bien, pero un vidrio sumergido visto desde fuera del agua se pinta encima de
+    la superficie.</li>
+</ul>
+<p>
+  El coste es pequeño: un ordenamiento en la CPU (las partículas solo se reparten por huecos) y, como mucho, unas
+  pocas copias más de la imagen para el vidrio con transmisión cuando hay algo entre dos cristales (hasta 4 por vista).
+  Sin vidrio, sprites ni VFX en pantalla se dibuja igual que antes.
+</p>
+<div class="note">
+  Se ordena por piezas, no por píxeles: un objeto de vidrio muy grande que rodea a una partícula, o dos efectos que se
+  cruzan, pueden seguir viéndose en el orden equivocado. Para el cruce de partículas usa además el OIT.
+</div>
+
+<h3 id="oit">Transparencia independiente del orden (OIT)</h3>
+<p>
+  Las partículas y los efectos de mezcla alfa se ordenan de atrás adelante, pero cuando dos nubes de humo se
+  cruzan, el orden cambia de un frame a otro y se ve un <strong>parpadeo</strong>. Con <code>render.Oit</code> las
+  partículas de mezcla alfa y los VFX de mezcla <em>alfa</em> y <em>premultiplicada</em> se suman sin ordenar en dos
+  imágenes aparte y se componen una sola vez sobre la escena (<em>weighted blended OIT</em>: cada capa pesa según su
+  opacidad y su cercanía a la cámara). El resultado ya no depende del orden, así que no parpadea.
+</p>
+<ul>
+  <li>Lo <strong>aditivo</strong> (chispas, fuego, brillos) no lo necesita y se dibuja después, encima, como antes.</li>
+  <li>Los VFX <strong>opacos</strong> se dibujan antes que lo del OIT.</li>
+  <li>Con <code>render.TransparentSort</code> también encendido, el vidrio y los sprites se ordenan juntos y las
+    partículas y los VFX van por el OIT, después (como en el orden de siempre).</li>
+  <li>Necesita unos 10 bytes de vídeo por píxel (unos 20 MB a 1080p), que se reservan al encenderlo y se liberan al
+    apagarlo. El primer frame tras encenderlo (o tras agrandar la ventana) aún se dibuja sin OIT.</li>
+</ul>
+<div class="note">
+  El OIT es una aproximación: con capas muy opacas el color resultante es una media ponderada y no exactamente el de la
+  capa de delante, y un VFX opaco delante del humo queda detrás de él. En un VFX de mezcla premultiplicada, lo que
+  tiene opacidad 0 y solo suma luz (el brillo alrededor de una llama, por ejemplo) no se ve con el OIT: para eso usa
+  un efecto con mezcla aditiva. No existe en el modo compatible (se ignora).
+</div>
+
+<h3 id="probar">Cómo probarlo</h3>
+<ul>
+  <li><strong>Niebla</strong>: sube la niebla del post-procesado (por ejemplo a 0,02), pon un sistema de partículas o un
+    VFX lejos de la cámara y cambia <code>render.FogOnTransparents</code> entre 0 y 1: con 1 se funden con el fondo
+    como las paredes. Con luz volumétrica y un foco, el valor 2 deja ver el cono de luz también delante del humo.</li>
+  <li><strong>Orden</strong>: un VFX de humo detrás de una ventana. Con <code>render.TransparentSort</code> a 0 el humo
+    se ve por encima del cristal; a 1, a través de él.</li>
+  <li><strong>OIT</strong>: dos emisores de humo que se crucen; con <code>render.Oit</code> a 1 desaparece el parpadeo
+    donde se mezclan.</li>
+</ul>

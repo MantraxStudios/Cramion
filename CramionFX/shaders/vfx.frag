@@ -20,6 +20,19 @@ layout(location = 6) in vec3 v_flip;       // flipbook fundido: UV del cuadro si
 
 layout(location = 0) out vec4 out_color;
 
+// Cramion 3.0: la niebla de lo transparente (set 1 del layout de VfxPass,
+// render.FogOnTransparents).
+#define TRANSPARENT_FOG_SET 1
+#include "transparent_fog_common.glsl"
+// Cramion 3.0 (render.Oit): con la constante 20, las de mezcla alfa y
+// premultiplicada van a los destinos del OIT (oit_common.glsl). No existe en
+// el modo compatible.
+#ifndef CRAMION_COMPAT
+layout(constant_id = 20) const bool kVfxOit = false;
+layout(location = 1) out float out_oit_weight;
+#include "oit_common.glsl"
+#endif
+
 // --- Luz real de los efectos "lit" (VfxPass, bindings 13..17) ---
 // Solo el principio de GpuLights (como glass.frag): el sol, el ambiente y las
 // luces principales (32 puntuales y 8 focos). Las demas van por clusteres y
@@ -265,11 +278,11 @@ void main() {
     // reactiva del TAA y de FSR 3; ver VfxPass::createDrawPipeline).
     if (blend == 4u) {
         // Opaca (material opaco): sin mezcla.
-        out_color = vec4(rgb, 1.0);
+        out_color = vec4(fogTransparent(rgb, 1.0), 1.0);
     } else if (blend == 0u) {
         // Aditiva: suma color * opacidad. El alfa no entra en la mezcla del
         // color: va la mascara reactiva (cuanto aporta, hasta 1).
-        vec3 added = rgb * color.a;
+        vec3 added = fogTransparent(rgb * color.a, 0.0);  // la niebla solo la apaga
         out_color = vec4(added, clamp(max(added.r, max(added.g, added.b)), 0.0, 1.0));
     } else if (blend == 2u) {
         // Premultiplicada: el color de la textura ya lleva su opacidad; solo
@@ -278,8 +291,14 @@ void main() {
         // (bordes oscuros).
         // (rest_alpha: con textura de alfa 0 la division daba 0 y la luz
         // que solo se suma no salia.)
-        out_color = vec4(rgb * rest_alpha, color.a);
+        out_color = vec4(fogTransparent(rgb * rest_alpha, color.a), color.a);
+#ifndef CRAMION_COMPAT
+        if (kVfxOit) oitOutputs(out_color.rgb, color.a, out_color, out_oit_weight);
+#endif
     } else {
-        out_color = vec4(rgb, color.a);
+        out_color = vec4(fogTransparent(rgb, 1.0), color.a);
+#ifndef CRAMION_COMPAT
+        if (kVfxOit) oitOutputs(out_color.rgb * color.a, color.a, out_color, out_oit_weight);
+#endif
     }
 }

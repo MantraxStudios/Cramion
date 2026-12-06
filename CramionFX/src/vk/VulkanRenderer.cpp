@@ -1006,6 +1006,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
                     vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
                     vk::ImageAspectFlagBits::eColor);
     ibl_probe_.create(device_, sky_lut_);
+    createTransparentFog();  // v3-transparentes: tras la sonda (lee su irradiancia)
     reflection_probe_.create(device_);
     cloud_noise_.create(device_);
     cloud_shadow_image_.create(device_, vk::Extent2D{kCloudShadowSize, kCloudShadowSize}, vk::Format::eR16Sfloat,
@@ -1338,6 +1339,7 @@ void VulkanRenderer::shutdown() {
     cloud_shadow_image_.destroy();
     cloud_noise_.destroy();
     reflection_probe_.destroy();
+    destroyTransparents();  // v3-transparentes
     ibl_probe_.destroy();
     sky_lut_.destroy();
     ssao_image_.destroy();
@@ -6050,6 +6052,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     // Sondas de reflexion colocadas de esta vista (VulkanRendererReflectionProbes.cpp).
     fillPlacedProbes(light_data, camera.position(), frame_index);
     light_buffers_[frame_index].write(&light_data, sizeof(light_data));
+    updateTransparentFog(frame_index, camera_data, light_data);  // v3-transparentes
     // Luces que ve el path tracing (sin lo que cambia cada frame: lluvia).
     if (!isolated()) {
         std::uint64_t hash = 1469598103934665603ull;
@@ -6430,6 +6433,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     if (local_shadow_maps_dirty_) applyLocalShadowMaps();
     if (shadow_cache_dirty_) applyShadowCache();
     if (texture_filtering_dirty_) applyTextureFiltering();
+    applyTransparents();  // v3-transparentes
     // En VR la segunda vista del editor (Escena y Juego a la vez) no se
     // dibuja: el casco necesita la GPU para llegar a sus Hz.
     if (!present && xr_eye_target_ < 0 && render_texture_target_ < 0 && xrViewsMode()) {
@@ -7525,7 +7529,11 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     recordPathTracePass(cmd, frame_index);
     markPass(cmd, frame_index, "Path tracing");
     const bool wire_only = drawModeNow() == SceneDrawMode::Wireframe;
-    if (!wire_only && (debug_skip_ & 64u) == 0) recordGlassPass(cmd, frame_index);
+    // v3-transparentes: con render.TransparentSort el vidrio, los sprites, las
+    // particulas y los VFX van juntos y ordenados, tras el agua y los liquidos
+    // (recordSortedTransparents, VulkanRendererTransparents.cpp).
+    const bool sorted_transparents = transparent_sort_ && !capturing_ && !wire_only;
+    if (!sorted_transparents && !wire_only && (debug_skip_ & 64u) == 0) recordGlassPass(cmd, frame_index);
     // El vidrio con su marca justo detras (antes iba despues del agua: el
     // vidrio se cobraba al agua y "Vidrio" medio 0).
     markPass(cmd, frame_index, "Vidrio");
@@ -7537,19 +7545,32 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
         recordFluidPass(cmd, frame_index);
         markPass(cmd, frame_index, "Liquidos");
     }
-    if (!sprites_.empty() && !capturing_ && !wire_only) {
+    if (!sorted_transparents && !sprites_.empty() && !capturing_ && !wire_only) {
         recordSpritePass(cmd, frame_index);
         markPass(cmd, frame_index, "Sprites 2D");
     }
     const bool particles_drawn = !particles_.empty() && !capturing_ && !wire_only && (debug_skip_ & 128u) == 0;
-    if (particles_drawn) {
+    // v3-transparentes: con render.Oit las particulas y los VFX van por el OIT
+    // (recordOitTransparents), tambien con el orden comun.
+    const bool oit_transparents = (particles_drawn || vfx_pass_.active()) && !capturing_ && !wire_only &&
+                                  (debug_skip_ & 128u) == 0 && oitUsable(scene_color_.extent());
+    if (particles_drawn && !sorted_transparents && !oit_transparents) {
         recordParticlePass(cmd, frame_index);
         markPass(cmd, frame_index, "Particulas");
     }
     const bool vfx_drawn = vfx_pass_.active() && !capturing_ && !wire_only && (debug_skip_ & 128u) == 0;
-    if (vfx_drawn) {
+    if (vfx_drawn && !sorted_transparents && !oit_transparents) {
         recordVfxPass(cmd, frame_index);
         markPass(cmd, frame_index, "VFX Graph");
+    }
+    if (sorted_transparents) {
+        recordSortedTransparents(cmd, frame_index, (debug_skip_ & 64u) == 0, !sprites_.empty(),
+                                 particles_drawn && !oit_transparents, vfx_drawn && !oit_transparents);
+        markPass(cmd, frame_index, "Transparentes (orden comun)");
+    }
+    if (oit_transparents) {
+        recordOitTransparents(cmd, frame_index, particles_drawn, vfx_drawn);
+        markPass(cmd, frame_index, "Transparentes (OIT)");
     }
     // Buffer de distorsion (lo lee la composicion): las particulas y los VFX
     // con mezcla Distorsion (tras su simulacion). Sin ninguno solo se graba
@@ -8814,6 +8835,7 @@ void VulkanRenderer::recordVolumetricPass(const vk::raii::CommandBuffer& cmd,
                    &push);
 
     pipelineBarrier(cmd, writtenToSampled(*volumetric_image_.handle()));
+    recordTransparentFroxels(cmd, frame_index, push);  // v3-transparentes: la misma luz en froxels
 }
 
 // Sombras por rayos de las luces locales (rt_shadows.comp): en cada pixel,
@@ -9601,17 +9623,15 @@ void VulkanRenderer::recordPathTracePass(const vk::raii::CommandBuffer& cmd, std
                                            vk::AccessFlagBits2::eTransferRead)});
 }
 
-void VulkanRenderer::recordGlassPass(const vk::raii::CommandBuffer& cmd,
-                                     std::uint32_t frame_index) {
+// v3-transparentes: preparar (que vidrio se ve, su orden, la oclusion y la
+// copia de la escena) y dibujar van aparte: el orden comun de lo transparente
+// (render.TransparentSort) dibuja el vidrio por tramos entre lo demas.
+bool VulkanRenderer::prepareGlassDraws(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
     // --- Que vidrio se ve ---
     // Pocas submallas (las ventanas): se prueban en la CPU contra el frustum.
     const core::Frustum frustum(camera_view_projection_);
-    struct GlassDraw {
-        const ActorDraw* actor;
-        std::uint32_t submesh;
-        bool fade = false;  // submalla opaca de un fundido suave: mezcla alfa
-    };
-    std::vector<GlassDraw> visible;
+    std::vector<GlassDraw>& visible = glass_draws_;
+    visible.clear();
     // Que modelos tienen algo transparente (una vez por modelo y frame, no
     // por objeto): casi ninguno, y asi la mayoria de objetos no se recorren.
     glass_models_.assign(skinned_models_.size(), 0);
@@ -9650,7 +9670,7 @@ void VulkanRenderer::recordGlassPass(const vk::raii::CommandBuffer& cmd,
     }
     if (visible.empty()) {
         glass_occlusion_ready_ = false;
-        return;
+        return false;
     }
     // De atras adelante: la mezcla alfa (premultiplicada) y el vidrio sobre
     // vidrio dependen del orden. Por el centro de su caja (o de su esfera).
@@ -9711,8 +9731,17 @@ void VulkanRenderer::recordGlassPass(const vk::raii::CommandBuffer& cmd,
         glass_indirect = gpu_culling_.recordGlassCull(device_, cmd, frame_index, glass_items_, camera_buffers_);
     }
 
+    glass_indirect_ = glass_indirect;
+    glass_occlusion_ready_ = false;
+
     // --- Copia de la imagen sin vidrio: es lo que el vidrio refleja ---
     copySceneForTransparency(cmd);
+    return true;
+}
+
+void VulkanRenderer::recordGlassPass(const vk::raii::CommandBuffer& cmd,
+                                     std::uint32_t frame_index) {
+    if (!prepareGlassDraws(cmd, frame_index)) return;
     const vk::Extent2D extent = render_extent_;
 
     // --- Dibujo, mezclado sobre la imagen HDR ---
@@ -9735,6 +9764,15 @@ void VulkanRenderer::recordGlassPass(const vk::raii::CommandBuffer& cmd,
     rendering_info.pDepthAttachment = &depth_attachment;
 
     compat::beginRendering(cmd, rendering_info);
+    drawGlassRange(cmd, frame_index, 0, static_cast<std::uint32_t>(glass_draws_.size()));
+    compat::endRendering(cmd);
+}
+
+// Las submallas [first, first + count) de glass_draws_ (con el renderizado
+// abierto sobre la imagen HDR y el depth en solo lectura).
+void VulkanRenderer::drawGlassRange(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                                    std::uint32_t first, std::uint32_t count) {
+    const vk::Extent2D extent = render_extent_;
     cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width),
                                     static_cast<float>(extent.height), 0.0f, 1.0f});
     cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, extent});
@@ -9743,16 +9781,19 @@ void VulkanRenderer::recordGlassPass(const vk::raii::CommandBuffer& cmd,
                            *skin_sets_[frame_index], nullptr);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *skinned_pass_.glassLayout(), 2,
                            *glass_sets_[frame_index], nullptr);
+    bindTransparentFog(cmd, *skinned_pass_.glassLayout(), 3, frame_index);  // v3-transparentes
 
     const ActorDraw* bound_actor = nullptr;
     std::uint32_t bound_material = UINT32_MAX;
     // Pipeline enlazada: -1 el vidrio, si no el id del .crshader (domain
     // transparent). Mismo layout: los sets siguen valiendo al cambiar.
     std::int32_t bound_glass_shader = -1;
-    const vk::Buffer glass_commands = glass_indirect ? *gpu_culling_.glassCommands(frame_index).handle() : vk::Buffer{};
-    std::uint32_t glass_slot = 0;
+    const vk::Buffer glass_commands = glass_indirect_ ? *gpu_culling_.glassCommands(frame_index).handle() : vk::Buffer{};
+    std::uint32_t glass_slot = first;
     bool viewmodel_viewport = false;
-    for (const GlassDraw& glass : visible) {
+    const std::uint32_t end = std::min(first + count, static_cast<std::uint32_t>(glass_draws_.size()));
+    for (std::uint32_t g = first; g < end; ++g) {
+        const GlassDraw& glass = glass_draws_[g];
         const ActorDraw& draw = *glass.actor;
         const SkinnedModel& model = skinned_models_[draw.model];
         if (draw.viewmodel != viewmodel_viewport) {
@@ -9809,7 +9850,7 @@ void VulkanRenderer::recordGlassPass(const vk::raii::CommandBuffer& cmd,
                 vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, push);
             bound_material = submesh.material;
         }
-        if (glass_indirect) {
+        if (glass_indirect_) {
             cmd.drawIndexedIndirect(glass_commands, static_cast<vk::DeviceSize>(glass_slot) * GpuCulling::kCommandSize, 1,
                                     GpuCulling::kCommandSize);
         } else {
@@ -9821,9 +9862,6 @@ void VulkanRenderer::recordGlassPass(const vk::raii::CommandBuffer& cmd,
         cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
                                         0.0f, 1.0f});
     }
-
-    compat::endRendering(cmd);
-    glass_occlusion_ready_ = false;
 }
 
 void VulkanRenderer::recordOutlinePass(const vk::raii::CommandBuffer& cmd,
@@ -11246,28 +11284,29 @@ void VulkanRenderer::recordDistortionPass(const vk::raii::CommandBuffer& cmd, st
     distortion_dirty_ = has;
 }
 
+const ParticleDrawList& VulkanRenderer::visibleParticles(ParticleDrawList& scratch) const {
+    // Capas de render (RM2-capas): sin las que la culling mask de esta vista
+    // no ve (una copia solo si hay alguna que quitar).
+    scratch = ParticleDrawList{};
+    const bool alpha = scene::filterByLayers(particles_.alpha, particles_.alpha_layers, view_layers_, scratch.alpha);
+    const bool additive =
+        scene::filterByLayers(particles_.additive, particles_.additive_layers, view_layers_, scratch.additive);
+    const bool distortion =
+        scene::filterByLayers(particles_.distortion, particles_.distortion_layers, view_layers_, scratch.distortion);
+    if (!alpha && !additive && !distortion) return particles_;
+    if (!alpha) scratch.alpha = particles_.alpha;
+    if (!additive) scratch.additive = particles_.additive;
+    if (!distortion) scratch.distortion = particles_.distortion;
+    return scratch;
+}
+
 void VulkanRenderer::recordParticlePass(const vk::raii::CommandBuffer& cmd,
                                         std::uint32_t frame_index) {
     const vk::Extent2D extent = scene_color_.extent();
-    // Capas de render (RM2-capas): sin las que la culling mask de esta vista
-    // no ve (una copia solo si hay alguna que quitar).
-    const ParticleDrawList* particles = &particles_;
+    // Con el jitter del TAA, como lo opaco (jittered_projection_), y solo las
+    // de las capas que ve esta vista.
     ParticleDrawList filtered;
-    {
-        const bool alpha = scene::filterByLayers(particles_.alpha, particles_.alpha_layers, view_layers_, filtered.alpha);
-        const bool additive =
-            scene::filterByLayers(particles_.additive, particles_.additive_layers, view_layers_, filtered.additive);
-        const bool distortion =
-            scene::filterByLayers(particles_.distortion, particles_.distortion_layers, view_layers_, filtered.distortion);
-        if (alpha || additive || distortion) {
-            if (!alpha) filtered.alpha = particles_.alpha;
-            if (!additive) filtered.additive = particles_.additive;
-            if (!distortion) filtered.distortion = particles_.distortion;
-            particles = &filtered;
-        }
-    }
-    // Con el jitter del TAA, como lo opaco (jittered_projection_).
-    if (!particle_pass_.prepare(device_, frame_index, *particles, camera_view_,
+    if (!particle_pass_.prepare(device_, frame_index, visibleParticles(filtered), camera_view_,
                                 current_jittered_view_projection_)) {
         return;
     }

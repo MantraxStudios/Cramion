@@ -15,6 +15,8 @@
 namespace cramion::gfx {
 
 class VulkanDevice;
+class TransparentFog;
+struct TransparentSortKey;
 
 // Dibuja SpriteDrawList (sprites y tilemaps 2D) sobre la imagen HDR con
 // prueba de profundidad (sin escribirla) y mezcla alfa, en el orden dado.
@@ -36,6 +38,13 @@ public:
 
     // Graba el dibujo (renderizado ya abierto sobre la HDR, depth en solo lectura).
     void record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport) const;
+    // Cramion 3.0 (orden comun de lo transparente, TransparentOrder.h): los
+    // lotes [first, first + count) y la clave de cada lote (la de su esquina
+    // mas lejana: distancia a la camara, o profundidad si es ortografica).
+    // Tras prepare.
+    void recordBatches(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
+                       std::uint32_t first, std::uint32_t count) const;
+    void batchDistances(std::uint32_t frame, const TransparentSortKey& key, std::vector<float>& out) const;
 
     // Vuelve a leer de disco las texturas (el editor, al cambiar una imagen).
     void reloadTextures() { reload_requested_ = true; }
@@ -111,6 +120,16 @@ private:
     std::uint64_t frame_counter_ = 0;
     std::uint32_t frames_in_flight_ = 2;
     bool reload_requested_ = false;
+
+public:
+    // Cramion 3.0 (v3-transparentes): la niebla de lo transparente, el set de
+    // TransparentFog (el ultimo del layout; TransparentFog::createSetLayout).
+    // El renderizador la pone al crear la pasada: sin ella el set no se enlaza.
+    void setFog(const TransparentFog* fog) { fog_ = fog; }
+
+private:
+    const TransparentFog* fog_ = nullptr;
+    vk::raii::DescriptorSetLayout fog_layout_{nullptr};
 };
 
 }  // namespace cramion::gfx

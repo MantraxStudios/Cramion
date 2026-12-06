@@ -1,6 +1,7 @@
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/WaterPass.h"
 
+#include "CramionFX/vk/TransparentFog.h"
 #include "CramionFX/vk/VoxelPass.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
@@ -113,7 +114,10 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
     set_info.setBindings(bindings);
     set_layout_ = vk::raii::DescriptorSetLayout(device.handle(), set_info);
 
-    const std::array<vk::DescriptorSetLayout, 3> set_layouts = {*frame_layout, *set_layout_, *scene_layout};
+    // Set 3: la niebla de lo transparente (Cramion 3.0, water.frag).
+    fog_layout_ = TransparentFog::createSetLayout(device);
+    const std::array<vk::DescriptorSetLayout, 4> set_layouts = {*frame_layout, *set_layout_, *scene_layout,
+                                                                *fog_layout_};
     vk::PushConstantRange push{};
     push.stageFlags = stages;
     push.size = sizeof(GpuWaterPush);
@@ -479,6 +483,7 @@ void WaterPass::destroy() {
     voxel_pipeline_ = nullptr;
     layout_ = nullptr;
     set_layout_ = nullptr;
+    fog_layout_ = nullptr;
     fft_sets_.clear();
     fft_pool_ = nullptr;
     fft_pass_.destroy();
@@ -763,6 +768,9 @@ void WaterPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
     if (empty() || frame >= sets_.size()) return;
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0,
                            {*frame_set, *sets_[frame], *scene_set}, nullptr);
+    if (fog_ != nullptr && fog_->ready()) {
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 3, fog_->set(frame), nullptr);
+    }
     const auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
     // Capas de render (RM2-capas): el agua de bloques y cada cuerpo, si esta
     // vista los ve (el efecto de bajo el agua, con el cuerpo en que se esta).

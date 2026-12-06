@@ -9,25 +9,30 @@
 
 namespace cramion::gfx {
 
+const SpriteDrawList& VulkanRenderer::visibleSprites(SpriteDrawList& scratch) const {
+    // Capas de render (RM2-capas): sin los que la culling mask de esta vista no
+    // ve (una copia solo si hay alguno que quitar).
+    if (std::none_of(sprites_.quads.begin(), sprites_.quads.end(),
+                     [&](const SpriteQuad& q) { return !scene::layersVisible(q.layers, view_layers_); })) {
+        return sprites_;
+    }
+    scratch = SpriteDrawList{};
+    scratch.textures = sprites_.textures;
+    scratch.lights = sprites_.lights;
+    scratch.ambient = sprites_.ambient;
+    for (const SpriteQuad& q : sprites_.quads) {
+        if (scene::layersVisible(q.layers, view_layers_)) scratch.quads.push_back(q);
+    }
+    return scratch;
+}
+
 void VulkanRenderer::recordSpritePass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
     const vk::Extent2D extent = scene_color_.extent();
     if (extent.width == 0 || extent.height == 0) return;
-    // Con el jitter del TAA, como lo opaco (jittered_projection_).
-    // Capas de render (RM2-capas): sin los que la culling mask de esta vista no
-    // ve (una copia solo si hay alguno que quitar).
-    const SpriteDrawList* sprites = &sprites_;
+    // Con el jitter del TAA, como lo opaco (jittered_projection_), y solo los
+    // de las capas que ve esta vista.
     SpriteDrawList filtered;
-    if (std::any_of(sprites_.quads.begin(), sprites_.quads.end(),
-                    [&](const SpriteQuad& q) { return !scene::layersVisible(q.layers, view_layers_); })) {
-        filtered.textures = sprites_.textures;
-        filtered.lights = sprites_.lights;
-        filtered.ambient = sprites_.ambient;
-        for (const SpriteQuad& q : sprites_.quads) {
-            if (scene::layersVisible(q.layers, view_layers_)) filtered.quads.push_back(q);
-        }
-        sprites = &filtered;
-    }
-    if (!sprite_pass_.prepare(device_, frame_index, *sprites, current_jittered_view_projection_)) return;
+    if (!sprite_pass_.prepare(device_, frame_index, visibleSprites(filtered), current_jittered_view_projection_)) return;
 
     // Como las particulas: la imagen HDR sigue como destino de color (solo hay
     // que ordenar las escrituras) y el depth de la escena en solo lectura.

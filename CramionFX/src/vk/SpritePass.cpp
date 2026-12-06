@@ -3,14 +3,18 @@
 
 #include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/asset/MobileTextures.h"
+#include "CramionFX/vk/TransparentFog.h"
+#include "CramionFX/vk/TransparentOrder.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <iostream>
+#include <limits>
 
 namespace cramion::gfx {
 
@@ -45,7 +49,9 @@ void SpritePass::create(const VulkanDevice& device, vk::Format color_format, vk:
     light_info.setBindings(light_binding);
     light_layout_ = vk::raii::DescriptorSetLayout(device.handle(), light_info);
 
-    const std::array<vk::DescriptorSetLayout, 2> set_layouts = {*texture_layout_, *light_layout_};
+    // Set 2: la niebla de lo transparente (Cramion 3.0, sprite.frag).
+    fog_layout_ = TransparentFog::createSetLayout(device);
+    const std::array<vk::DescriptorSetLayout, 3> set_layouts = {*texture_layout_, *light_layout_, *fog_layout_};
     vk::PushConstantRange push{};
     push.stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
     push.size = sizeof(Push);
@@ -128,6 +134,7 @@ void SpritePass::destroy() {
     pool_ = nullptr;
     light_layout_ = nullptr;
     texture_layout_ = nullptr;
+    fog_layout_ = nullptr;
 }
 
 vk::raii::Pipeline SpritePass::createPipeline(const VulkanDevice& device, vk::Format color_format,
@@ -383,7 +390,13 @@ bool SpritePass::prepare(const VulkanDevice& device, std::uint32_t frame, const 
 }
 
 void SpritePass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport) const {
-    if (frame >= batches_.size() || batches_[frame].empty()) return;
+    if (frame >= batches_.size()) return;
+    recordBatches(cmd, frame, viewport, 0, static_cast<std::uint32_t>(batches_[frame].size()));
+}
+
+void SpritePass::recordBatches(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
+                               std::uint32_t first, std::uint32_t count) const {
+    if (frame >= batches_.size() || batches_[frame].empty() || count == 0) return;
     cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(viewport.width),
                                     static_cast<float>(viewport.height), 0.0f, 1.0f});
     cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, viewport});
@@ -392,10 +405,30 @@ void SpritePass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
     cmd.pushConstants<Push>(*layout_, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0,
                             pushes_[frame]);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 1, *light_sets_[frame], nullptr);
-    for (const Batch& batch : batches_[frame]) {
+    if (fog_ != nullptr && fog_->ready()) {
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 2, fog_->set(frame), nullptr);
+    }
+    const std::size_t end = std::min<std::size_t>(static_cast<std::size_t>(first) + count, batches_[frame].size());
+    for (std::size_t b = first; b < end; ++b) {
+        const Batch& batch = batches_[frame][b];
         const vk::DescriptorSet set{batch.set};
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0, set, nullptr);
         cmd.draw(batch.count, 1, batch.first, 0);
+    }
+}
+
+void SpritePass::batchDistances(std::uint32_t frame, const TransparentSortKey& key, std::vector<float>& out) const {
+    out.clear();
+    if (frame >= batches_.size()) return;
+    // Los vertices del ultimo prepare (scratch_): la esquina mas lejana (en
+    // ortografica la profundidad puede ser negativa: se empieza en la menor).
+    for (const Batch& batch : batches_[frame]) {
+        float farthest = std::numeric_limits<float>::lowest();
+        for (std::uint32_t v = batch.first; v < batch.first + batch.count && v < scratch_.size(); ++v) {
+            farthest = std::max(farthest, key(core::Vec3{scratch_[v].position[0], scratch_[v].position[1],
+                                                         scratch_[v].position[2]}));
+        }
+        out.push_back(farthest == std::numeric_limits<float>::lowest() ? 0.0f : farthest);
     }
 }
 

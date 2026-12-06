@@ -25,6 +25,7 @@
 #include "CramionCore/lighting/ReflectionProbes.h"
 #include "CramionCore/terrain/TerrainGrid.h"
 #include "CramionCore/terrain/TerrainTools.h"
+#include "RenderSyncTransparents.h"  // v3-transparentes
 
 #include <CramionFX/asset/ImageFile.h>
 #include <CramionFX/asset/TextureCompression.h>
@@ -4028,6 +4029,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         renderer.setPlacedProbesEnabled(g_probe_placed.get());
         renderer.setGtaoEnabled(g_ao_gtao.get());
     }
+    syncTransparentSettings(renderer);  // v3-transparentes (RenderSyncTransparents.cpp)
     // Shaders de superficie compilados en segundo plano: sus materiales se rehacen.
     pollSurfaceShaders();
     // Recarga en caliente: modelos y clips releidos en otro hilo, en el sitio.

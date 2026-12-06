@@ -3,6 +3,9 @@
 
 #include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/asset/MobileTextures.h"
+#include "CramionFX/vk/OitPass.h"
+#include "CramionFX/vk/TransparentFog.h"
+#include "CramionFX/vk/TransparentOrder.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
 
@@ -303,8 +306,11 @@ void VfxPass::create(const VulkanDevice& device, vk::Format color_format, vk::Fo
     }
     {
         vk::PushConstantRange push{kAllStages, 0, sizeof(Push)};
+        // Set 1: la niebla de lo transparente (Cramion 3.0, vfx.frag).
+        fog_layout_ = TransparentFog::createSetLayout(device);
+        const std::array<vk::DescriptorSetLayout, 2> set_layouts = {*set_layout_, *fog_layout_};
         vk::PipelineLayoutCreateInfo layout_info{};
-        layout_info.setSetLayouts(*set_layout_);
+        layout_info.setSetLayouts(set_layouts);
         layout_info.setPushConstantRanges(push);
         layout_ = vk::raii::PipelineLayout(dev, layout_info);
     }
@@ -462,17 +468,28 @@ void VfxPass::create(const VulkanDevice& device, vk::Format color_format, vk::Fo
 }
 
 vk::raii::Pipeline VfxPass::createDrawPipeline(vk::Format color_format, vk::Format depth_format, VfxBlend mode,
-                                               bool mesh) const {
+                                               bool mesh, bool oit) const {
     const VulkanDevice& device = *device_;
     const vk::raii::ShaderModule vertex = shaders::loadModule(device, "vfx.vert.spv");
     // Distorsion: su propio fragmento (sin luz; escribe el desplazamiento).
     const vk::raii::ShaderModule fragment =
         shaders::loadModule(device, mode == VfxBlend::Distortion ? "vfx_distortion.frag.spv" : "vfx.frag.spv");
     const TextureSpecialization specialization(texture_limit_);  // ranuras de textura (vfx_common.glsl)
-    const std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {{
+    std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {{
         {{}, vk::ShaderStageFlagBits::eVertex, *vertex, "main", &specialization.info},
         {{}, vk::ShaderStageFlagBits::eFragment, *fragment, "main", &specialization.info},
     }};
+    // Cramion 3.0 (render.Oit): ademas la constante 20 de vfx.frag.
+    const std::array<std::uint32_t, 2> oit_constants = {texture_limit_, VK_TRUE};
+    const std::array<vk::SpecializationMapEntry, 2> oit_entries = {{
+        {0, 0, sizeof(std::uint32_t)},
+        {20, sizeof(std::uint32_t), sizeof(VkBool32)},
+    }};
+    vk::SpecializationInfo oit_specialization{};
+    oit_specialization.setMapEntries(oit_entries);
+    oit_specialization.dataSize = sizeof(oit_constants);
+    oit_specialization.pData = oit_constants.data();
+    if (oit) stages[1].pSpecializationInfo = &oit_specialization;
     vk::PipelineVertexInputStateCreateInfo vertex_input{};
     vk::PipelineInputAssemblyStateCreateInfo input_assembly{};
     input_assembly.topology = vk::PrimitiveTopology::eTriangleList;
@@ -534,11 +551,17 @@ vk::raii::Pipeline VfxPass::createDrawPipeline(vk::Format color_format, vk::Form
                                      vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
     vk::PipelineColorBlendStateCreateInfo color_blend{};
     color_blend.setAttachments(blend);
+    // OIT: los dos destinos, con la misma mezcla (OitPass::targetBlend).
+    const std::array<vk::PipelineColorBlendAttachmentState, 2> oit_blends = {OitPass::targetBlend(),
+                                                                             OitPass::targetBlend()};
+    const std::array<vk::Format, 2> oit_formats = {OitPass::kAccumFormat, OitPass::kWeightFormat};
+    if (oit) color_blend.setAttachments(oit_blends);
     const std::array<vk::DynamicState, 2> dynamic_states = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
     vk::PipelineDynamicStateCreateInfo dynamic{};
     dynamic.setDynamicStates(dynamic_states);
     vk::PipelineRenderingCreateInfo rendering{};
     rendering.setColorAttachmentFormats(color_format);
+    if (oit) rendering.setColorAttachmentFormats(oit_formats);
     rendering.depthAttachmentFormat = depth_format;
 
     vk::GraphicsPipelineCreateInfo info{};
@@ -653,9 +676,11 @@ void VfxPass::destroy() {
     for (vk::raii::Pipeline& p : draw_pipelines_) p = nullptr;
     for (vk::raii::Pipeline& p : opaque_pipelines_) p = nullptr;
     for (vk::raii::Pipeline& p : distortion_pipelines_) p = nullptr;
+    for (vk::raii::Pipeline& p : oit_pipelines_) p = nullptr;  // v3-transparentes
     distortion_draws_.clear();
     layout_ = nullptr;
     set_layout_ = nullptr;
+    fog_layout_ = nullptr;
     depth_sampler_ = nullptr;
     texture_sampler_ = nullptr;
     instances_.clear();
@@ -1530,7 +1555,7 @@ bool VfxPass::prepare(std::uint32_t frame, const VfxView& view, bool simulate) {
             const bool mesh_off = mesh_draw && (d.disabled_outputs & kVfxOutMesh) != 0u;
             if ((!mesh_draw || has_mesh) && !mesh_off) {
                 const DrawItem item{slot.index, d.blend, mesh_draw, core::length(position - view.camera_position),
-                                    d.sort_order};
+                                    d.sort_order, position};
                 if (d.blend == VfxBlend::Distortion) {
                     // Al buffer de distorsion, no a la imagen. Apagada por la
                     // calidad (o en este tipo de efecto): no se dibuja nada.
@@ -1930,18 +1955,86 @@ void VfxPass::recordSimulate(const vk::raii::CommandBuffer& cmd, std::uint32_t f
 }
 
 void VfxPass::recordDraw(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport) const {
-    if (device_ == nullptr || frame >= draws_.size() || draws_[frame].empty()) return;
+    if (frame >= draws_.size()) return;
+    recordDrawRange(cmd, frame, viewport, 0, static_cast<std::uint32_t>(draws_[frame].size()));
+}
+
+void VfxPass::drawDistances(std::uint32_t frame, const TransparentSortKey& key, std::vector<float>& out) const {
+    out.clear();
+    if (frame >= draws_.size()) return;
+    for (const DrawItem& item : draws_[frame]) out.push_back(key(item.position));
+}
+
+void VfxPass::recordDrawRange(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
+                              std::uint32_t first, std::uint32_t count) const {
+    recordItems(cmd, frame, viewport, first, count, -1);
+}
+
+bool VfxPass::ensureOitPipelines() {
+    if (device_ == nullptr) return false;
+    if (oitReady()) return true;
+    try {
+        for (std::uint32_t mesh = 0; mesh < 2; ++mesh) {
+            if (!*oit_pipelines_[mesh]) {
+                oit_pipelines_[mesh] = createDrawPipeline(color_format_, depth_format_, VfxBlend::Alpha, mesh != 0, true);
+            }
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "[VFX] No se pudo crear el pipeline del OIT: " << e.what() << "\n";
+        return false;
+    }
+    return oitReady();
+}
+
+namespace {
+// A que tramo del OIT va cada efecto: opacos antes, alfa y premultiplicada
+// al OIT, aditivos despues.
+int oitSubsetOf(VfxBlend blend) {
+    if (blend == VfxBlend::Opaque) return static_cast<int>(VfxPass::OitSubset::Opaque);
+    if (blend == VfxBlend::Additive) return static_cast<int>(VfxPass::OitSubset::Additive);
+    return static_cast<int>(VfxPass::OitSubset::Oit);
+}
+}  // namespace
+
+bool VfxPass::hasSubset(std::uint32_t frame, OitSubset subset) const {
+    if (frame >= draws_.size()) return false;
+    for (const DrawItem& item : draws_[frame]) {
+        if (oitSubsetOf(item.blend) == static_cast<int>(subset)) return true;
+    }
+    return false;
+}
+
+void VfxPass::recordDrawSubset(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
+                               OitSubset subset) const {
+    if (subset == OitSubset::Oit && !oitReady()) return;
+    recordItems(cmd, frame, viewport, 0, UINT32_MAX, static_cast<int>(subset));
+}
+
+void VfxPass::recordItems(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
+                          std::uint32_t first, std::uint32_t count, int subset) const {
+    if (device_ == nullptr || frame >= draws_.size() || draws_[frame].empty() || count == 0) return;
     cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(viewport.width), static_cast<float>(viewport.height),
                                     0.0f, 1.0f});
     cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, viewport});
+    if (fog_ != nullptr && fog_->ready()) {
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 1, fog_->set(frame), nullptr);
+    }
     int bound = -1;
-    for (const DrawItem& item : draws_[frame]) {
-        // 0..5 las de siempre; 6/7 la opaca (quads y cintas / mallas).
+    const std::size_t end = std::min<std::size_t>(static_cast<std::size_t>(first) + count, draws_[frame].size());
+    for (std::size_t d = first; d < end; ++d) {
+        const DrawItem& item = draws_[frame][d];
+        if (subset >= 0 && oitSubsetOf(item.blend) != subset) continue;
+        // 0..5 las de siempre; 6/7 la opaca (quads y cintas / mallas); 8/9
+        // las del OIT.
         const bool opaque = item.blend == VfxBlend::Opaque;
-        const auto pipeline = opaque ? 6 + (item.mesh ? 1 : 0) : static_cast<int>(item.blend) + (item.mesh ? 3 : 0);
+        const bool oit = subset == static_cast<int>(OitSubset::Oit);
+        const auto pipeline = oit      ? 8 + (item.mesh ? 1 : 0)
+                              : opaque ? 6 + (item.mesh ? 1 : 0)
+                                       : static_cast<int>(item.blend) + (item.mesh ? 3 : 0);
         if (pipeline != bound) {
-            const vk::raii::Pipeline& p = opaque ? opaque_pipelines_[item.mesh ? 1 : 0]
-                                                 : draw_pipelines_[static_cast<std::size_t>(pipeline)];
+            const vk::raii::Pipeline& p = oit      ? oit_pipelines_[item.mesh ? 1 : 0]
+                                          : opaque ? opaque_pipelines_[item.mesh ? 1 : 0]
+                                                   : draw_pipelines_[static_cast<std::size_t>(pipeline)];
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *p);
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0, *sets_[frame], nullptr);
             bound = pipeline;

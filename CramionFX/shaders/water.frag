@@ -109,6 +109,11 @@ layout(set = 2, binding = 7) uniform samplerCube placed_probe_single;
 #ifndef CRAMION_COMPAT
 layout(set = 2, binding = 9) uniform sampler2D volumetric_map;
 #endif
+// Cramion 3.0: la niebla comun de lo transparente (set 3 del layout de
+// WaterPass, render.FogOnTransparents): la luz del cielo como lo opaco y la
+// volumetrica en froxels hasta la superficie.
+#define TRANSPARENT_FOG_SET 3
+#include "transparent_fog_common.glsl"
 
 // Niebla por altura: MISMOS valores que lighting.frag, para que el agua quede
 // dentro de la niebla como todo lo demas (no "por encima").
@@ -888,13 +893,25 @@ void main() {
     fog_color += sun_radiance * pow(sun_alignment, 10.0) * 0.35 * smoothstep(-0.05, 0.1, sun_direction.y);
     // Muy lejos, el agua se funde con el horizonte (bruma del aire).
     fog = max(fog, 1.0 - exp(-surface_distance * 0.00012));
+    // Cramion 3.0: con render.FogOnTransparents, la niebla de todo lo
+    // transparente (el color de la de lo opaco), con la misma bruma lejana.
+    if (transparentFogMode() > 0) {
+        fog = transparent_fog.fog.w > 0.5 ? 0.0
+                                          : max(transparentHeightFog(surface_distance, ray_direction),
+                                                1.0 - exp(-surface_distance * 0.00012));
+        fog_color = transparentFogSkyColor(ray_direction);
+    }
     color = mix(color, fog_color, fog);
 
     // --- Luz volumetrica hasta la superficie ---
     // El mapa esta integrado hasta el fondo que hay detras del agua: se usa
     // solo el tramo camara -> superficie.
 #ifndef CRAMION_COMPAT
-    if (lights.environment.y > 0.5) {
+    if (transparentFogMode() >= 2 && transparent_fog.volumetric.x > 0.5) {
+        // Froxels: la integral exacta de la camara a la superficie.
+        vec4 volume = transparentFroxels(surface_distance, gl_FragCoord.xy * transparent_fog.screen.xy);
+        color = color * volume.a + volume.rgb;
+    } else if (lights.environment.y > 0.5) {
         vec4 volume = textureLod(volumetric_map, screen_uv, 0.0);
         float behind = sky_behind ? kVolumetricDistance : min(length(floor_position - camera.position.xyz), kVolumetricDistance);
         float fraction = clamp(min(surface_distance, kVolumetricDistance) / max(behind, 0.001), 0.0, 1.0);

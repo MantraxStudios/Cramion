@@ -120,9 +120,11 @@ void IblProbe::create(const VulkanDevice& device, const VulkanImage& sky_lut) {
     // --- Irradiancia (9 coeficientes vec4) ---
     const std::array<core::Vec4, 9> zero{};
     // (+ origen de copia: el horneado lee el cielo, VulkanRenderer::readSkyIrradianceSh.)
+    // (+ uniform: la niebla de lo transparente, TransparentFog binding 1.)
     irradiance_ = VulkanBuffer::createDeviceLocal(device, zero.data(), sizeof(zero),
                                                   vk::BufferUsageFlagBits::eStorageBuffer |
-                                                      vk::BufferUsageFlagBits::eTransferSrc);
+                                                      vk::BufferUsageFlagBits::eTransferSrc |
+                                                      vk::BufferUsageFlagBits::eUniformBuffer);
 
     // Trilineal: la rugosidad elige un mip fraccionario del cubo.
     vk::SamplerCreateInfo sampler_info{};
@@ -365,7 +367,8 @@ void IblProbe::record(const vk::raii::CommandBuffer& cmd, const core::Vec3& ligh
     barrier.srcStageMask = Stage::eComputeShader;
     barrier.srcAccessMask = Access::eShaderStorageWrite;
     barrier.dstStageMask = reader_stages_;
-    barrier.dstAccessMask = Access::eShaderStorageRead;
+    // (+ uniform: los armonicos tambien como UBO en la niebla de lo transparente.)
+    barrier.dstAccessMask = Access::eShaderStorageRead | Access::eUniformRead;
     vk::DependencyInfo dependency{};
     dependency.setMemoryBarriers(barrier);
     compat::pipelineBarrier(cmd, dependency);

@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Sprites y tilemaps 2D: la textura (sRGB guardada como UNORM) se pasa a
 // lineal, se tine y, si el sprite es iluminado, se multiplica por la luz
@@ -28,6 +29,11 @@ layout(location = 3) in vec3 v_world;
 
 layout(location = 0) out vec4 out_color;
 
+// Cramion 3.0: la niebla de lo transparente (set 2 del layout de SpritePass,
+// render.FogOnTransparents; mezcla alfa: tapa lo de detras).
+#define TRANSPARENT_FOG_SET 2
+#include "transparent_fog_common.glsl"
+
 void main() {
     vec4 texel = texture(sprite_texture, v_uv);
     if (v_params.y > 0.0 && texel.a < v_params.y) {
@@ -51,5 +57,5 @@ void main() {
         }
         color *= light;
     }
-    out_color = vec4(color, alpha);
+    out_color = vec4(fogTransparent(color, 1.0), alpha);
 }
