@@ -76,9 +76,35 @@
     <tr><td><code>Mostrar FPS</code></td><td>Para versiones de desarrollo: FPS, CPU, GPU y memoria en una esquina (como el componente Profiler).</td></tr>
     <tr><td><code>Realidad virtual (OpenXR)</code></td><td>Solo Windows. Si hay un casco conectado (SteamVR, Meta Quest Link, WMR...), el juego se ve en él y la ventana hace de espejo; sin casco se juega normal. Ver <a href="realidad-virtual.html">Realidad virtual</a>.</td></tr>
     <tr><td><code>Comprobar los assets</code></td><td>Al arrancar: <em>Rápida</em> (por defecto, tamaño y fecha de cada archivo), <em>Completa</em> (su suma: lee todo) o <em>No</em> (solo si cambia el paquete, como antes de la 3.0). Ver <a href="#integridad">Integridad de los assets</a>.</td></tr>
+    <tr><td><code>Exportar solo lo usado</code></td><td>Apagado por defecto. El paquete lleva solo lo que usan las escenas de la compilación (y lo que se pide): ver <a href="#solo-lo-usado">abajo</a>.</td></tr>
   </tbody>
 </table>
 <div class="note">Por ejemplo, una configuración <em>Desarrollo</em> (ventana, con FPS) y otra <em>Final</em> (pantalla completa, con icono y versión).</div>
+
+<h3 id="solo-lo-usado">Exportar solo lo usado</h3>
+<p>
+  En <em>Configuraciones de compilación &gt; Assets: exportar solo lo usado</em> (apagado por defecto: va <code>Assets/</code>
+  entero, como siempre). Encendido, el <code>.crpack</code> lleva solo:
+</p>
+<ul>
+  <li>las <strong>escenas de la compilación</strong> que marques (ninguna marcada = todas) y la escena inicial, con todo lo que usan: prefabs, modelos, materiales, texturas, audio, scripts, terrenos, horneados... (el <a href="dependencias.html">grafo de dependencias</a>);</li>
+  <li><code>Resources/</code> (a cualquier profundidad), <code>Mods/</code>, <code>TexturePacks/</code> y <code>Presets/</code>, enteras;</li>
+  <li>la lista <strong>Siempre</strong> (archivos o carpetas de <code>Assets</code>);</li>
+  <li>lo que nombran los ajustes del proyecto que lee el juego (<code>ProjectSettings/</code>: interfaz táctil, entrada, idiomas...; no los del editor: las configuraciones de compilación, <code>ModelMaterials.json</code>, <code>Packages.json</code>, las vistas y los favoritos) y las rutas que aparecen como texto en los scripts de C++ y en los Visual Scripts;</li>
+  <li>lo que el reproductor carga por su nombre si el proyecto lo tiene (la fuente y las piezas de <code>UI/Pixel/</code> de la interfaz táctil);</li>
+  <li>los scripts de C++.</li>
+</ul>
+<p>
+  <em>Ver qué quedaría fuera</em> lo enseña antes de exportar. Al exportar, el registro dice cuántos archivos y megas se quedaron
+  fuera (los más grandes primero), el mensaje final lo resume y la lista entera queda en <code>Library/ExportAssets.txt</code>.
+  Los originales de los modelos (el FBX de un <code>.crdata</code>) no van, ni las texturas comprimidas
+  (<code>TextureCache/</code>) de los materiales que se quedan fuera. Una escena de la lista que ya no existe (renombrada o
+  borrada) sale en naranja para quitarla y el informe la avisa.
+</p>
+<div class="note">
+  Una ruta que un script arma por partes (<code>"Niveles/" + nombre</code>) no se ve: pon esos archivos en <code>Resources/</code>
+  o en la lista <em>Siempre</em>.
+</div>
 
 <h3 id="android">Android (APK, AAB y OBB)</h3>
 <p>

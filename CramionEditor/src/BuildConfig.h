@@ -117,6 +117,14 @@ struct BuildConfig {
     // defecto), 2 ademas el XXH64 de cada archivo (lee todo). Lo que falte o
     // haya cambiado se vuelve a sacar del paquete. verify_assets= en game.ini.
     int verify_assets = 1;
+    // Exportar solo lo que se usa de Assets/ (grafo de dependencias,
+    // CramionCore/asset/AssetDependencies.h): las escenas de la compilacion,
+    // Resources/ (y Mods/, TexturePacks/, Presets/), la lista de siempre, lo
+    // que nombran los ajustes del proyecto y los scripts, y todo lo que eso
+    // usa. Apagado (por defecto) = Assets/ entero, como siempre.
+    bool export_only_used = false;
+    std::vector<std::string> build_scenes;    // relativas a Assets; vacia = todas las escenas
+    std::vector<std::string> always_include;  // archivos o carpetas (relativas a Assets) que van siempre
 };
 
 struct BuildConfigs {

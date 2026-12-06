@@ -23,6 +23,7 @@
 #include "EditorApp.h"
 
 #include "Dialogs.h"
+#include "EditorAssetGraph.h"
 #include "SystemUtil.h"
 
 #include <CramionCore/ecs/SceneSerializer.h>
@@ -547,7 +548,18 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
         }
     };
     pack_file(project_.file, project_.file.filename());
-    pack_folder(project_.assetsFolder(), "Assets");
+    // Exportar solo lo usado (Configuraciones de compilacion, apagado por
+    // defecto): lo que arrastran las escenas de la compilacion, Resources/ y
+    // lo demas que se pide (EditorAssetGraph.cpp). Sin grafo: Assets/ entero.
+    std::vector<std::filesystem::path> used_assets;
+    if (config.export_only_used && exportUsedAssets(config, used_assets, job->assets_summary)) {
+        for (const std::filesystem::path& file : used_assets) {
+            std::error_code fe;
+            pack_file(file, std::filesystem::path("Assets") / std::filesystem::relative(file, project_.assetsFolder(), fe));
+        }
+    } else {
+        pack_folder(project_.assetsFolder(), "Assets");
+    }
     pack_folder(project_.settingsFolder(), "ProjectSettings");
 
     // Escena inicial: la del proyecto o la que esta abierta.
@@ -578,6 +590,8 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
     job->mobile_texture_format = android && sync_ && asset::textureCacheWritable() ? config.android.texture_format : 0;
     job->mobile_cache = project_.libraryFolder() / "Cache" / "MobileTextures";
     if (job->compress_textures || job->mobile_texture_format > 0) job->material_textures = sync_->materialTextureSources();
+    // Solo lo usado: sin las de los materiales que no van (EditorAssetGraph.cpp).
+    if (!used_assets.empty()) keepUsedTextures(job->material_textures, project_.assetsFolder(), used_assets);
 
     // --- El hilo que copia ---
     ExportJob* j = job.get();
@@ -1037,6 +1051,7 @@ void EditorApp::drawExportProgress() {
                 }
                 if (!j.android_device.empty()) export_message_ += "\n\nInstalado y abierto en " + j.android_device + ".";
                 if (!j.batch_summary.empty()) export_message_ += "\n\nStatic batching:" + j.batch_summary;
+                if (!j.assets_summary.empty()) export_message_ += "\n\n" + j.assets_summary;
                 export_message_ += j.android_notes;
                 if (j.android_device.empty()) {
 #if defined(_WIN32)
@@ -1048,6 +1063,7 @@ void EditorApp::drawExportProgress() {
             } else {
                 export_message_ = "Juego exportado en " + dialogs::utf8(j.target) + " (escena inicial: " + j.scene_name + ")";
                 if (!j.batch_summary.empty()) export_message_ += "\n\nStatic batching:" + j.batch_summary;
+                if (!j.assets_summary.empty()) export_message_ += "\n\n" + j.assets_summary;
 #if defined(_WIN32)
                 if (j.run_after) {
                     ShellExecuteW(nullptr, L"open", j.exe.wstring().c_str(), nullptr, j.target.wstring().c_str(), SW_SHOWNORMAL);

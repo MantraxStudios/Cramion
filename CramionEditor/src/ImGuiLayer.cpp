@@ -771,6 +771,10 @@ ImTextureID ImGuiLayer::loadTexture(const std::filesystem::path& file, const std
     return thumb.set != VK_NULL_HANDLE ? toTextureId(thumb.set) : 0;
 }
 
+void ImGuiLayer::recheckImages() {
+    for (auto& [key, thumb] : thumbnails_) thumb.stamp_checked = {};
+}
+
 void ImGuiLayer::updateThumbnails() {
     ++frame_;
     // Subir las que terminaron (como mucho unas pocas por frame).

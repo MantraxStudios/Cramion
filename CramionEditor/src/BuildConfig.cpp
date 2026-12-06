@@ -96,6 +96,16 @@ BuildConfigs loadBuildConfigs(const std::filesystem::path& file) {
                     s.allow_backup = a->value("allow_backup", s.allow_backup);
                 }
                 b.verify_assets = std::clamp(c.value("verify_assets", b.verify_assets), 0, 2);
+                b.export_only_used = c.value("export_only_used", b.export_only_used);
+                const auto strings = [&](const char* key, std::vector<std::string>& list) {
+                    if (const auto it = c.find(key); it != c.end() && it->is_array()) {
+                        for (const json& v : *it) {
+                            if (v.is_string() && !v.get<std::string>().empty()) list.push_back(v.get<std::string>());
+                        }
+                    }
+                };
+                strings("build_scenes", b.build_scenes);
+                strings("always_include", b.always_include);
                 out.configs.push_back(std::move(b));
             }
         } catch (const std::exception&) {
@@ -158,6 +168,10 @@ bool saveBuildConfigs(const std::filesystem::path& file, const BuildConfigs& con
                                   {"texture_format", s.texture_format},
                                   {"allow_backup", s.allow_backup}};
         list.back()["verify_assets"] = b.verify_assets;
+        // Exportar solo lo usado (las versiones de antes no lo leen: va todo).
+        list.back()["export_only_used"] = b.export_only_used;
+        list.back()["build_scenes"] = b.build_scenes;
+        list.back()["always_include"] = b.always_include;
     }
     const json root = {{"format", "CramionBuildConfigs"}, {"version", 1}, {"active", configs.active}, {"configs", list}};
     std::error_code e;

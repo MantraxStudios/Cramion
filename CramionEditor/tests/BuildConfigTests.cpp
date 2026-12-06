@@ -14,7 +14,9 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
 
 using namespace cramion::editor;
 
@@ -71,6 +73,9 @@ int main(int argc, char** argv) {
     configs.configs[1].graphics_lock = true;
     configs.configs[1].android.allow_backup = true;
     configs.configs[1].verify_assets = 2;
+    configs.configs[1].export_only_used = true;
+    configs.configs[1].build_scenes = {"Escenas/Nivel1.crscene", "Escenas/Menu.crscene"};
+    configs.configs[1].always_include = {"Datos"};
     configs.active = 1;
     const std::filesystem::path file = folder / "ProjectSettings" / "BuildConfigs.json";
     check(saveBuildConfigs(file, configs), "se guardan las configuraciones");
@@ -84,6 +89,20 @@ int main(int argc, char** argv) {
           "la casilla de respetar los ajustes graficos sobrevive (y por defecto va apagada)");
     check(shipping.android.allow_backup && !loaded.configs[0].android.allow_backup,
           "Android: la copia de seguridad (allowBackup) sobrevive y por defecto va apagada");
+    check(shipping.export_only_used && shipping.build_scenes.size() == 2 && shipping.build_scenes[1] == "Escenas/Menu.crscene" &&
+              shipping.always_include == std::vector<std::string>{"Datos"} && !loaded.configs[0].export_only_used &&
+              loaded.configs[0].build_scenes.empty(),
+          "exportar solo lo usado, sus escenas y la lista sobreviven (y por defecto va apagado)");
+    {
+        // Un archivo de antes (sin los campos nuevos): todo Assets, como siempre.
+        const std::filesystem::path old_file = folder / "ProjectSettings" / "Viejo.json";
+        std::ofstream(old_file, std::ios::binary)
+            << R"({"format": "CramionBuildConfigs", "version": 1, "active": 0, "configs": [{"name": "Vieja"}]})";
+        const BuildConfigs old_configs = loadBuildConfigs(old_file);
+        check(old_configs.configs.size() == 1 && !old_configs.configs[0].export_only_used &&
+                  old_configs.configs[0].build_scenes.empty() && old_configs.configs[0].always_include.empty(),
+              "configuracion de antes: sin exportar solo lo usado");
+    }
     check(loadBuildConfigs(folder / "no_existe.json").configs.size() == 1, "sin archivo: una predeterminada");
     const std::string ini = buildConfigIni(shipping, "Mi Juego");
     check(ini.find("title=Mi Juego 2.3.1\n") != std::string::npos && ini.find("window=1\n") != std::string::npos &&

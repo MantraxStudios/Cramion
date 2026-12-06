@@ -12,6 +12,7 @@
 #include "EditorApp.h"
 
 #include "Dialogs.h"
+#include "EditorAssetGraph.h"
 
 #include <CramionCore/asset/FileWatcher.h>
 #include <CramionCore/asset/PathReferences.h>
@@ -32,6 +33,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -110,6 +112,7 @@ void EditorApp::refreshDatabase() {
         database_->refresh();
     }
     ++database_version_;  // la cache del navegador se rehara
+    assetGraphRebuild();  // el grafo de dependencias tambien (en su hilo, con su cache)
     model_previews_.invalidate();  // reimportados: se vuelve a mirar su fecha
     clip_source_.reset();
     clip_source_uuid_ = {};
@@ -161,6 +164,9 @@ struct EditorApp::AssetHotReload {
     std::unordered_map<Uuid, std::filesystem::file_time_type> source_stamps;
     std::unordered_set<std::string> source_keys;  // originales conocidos (sourceKey)
     bool sources_wanted = true;   // mirar en cuanto se pueda (la primera: fechas de referencia)
+    // Fechas de los originales de la sesion anterior (Library/SourceStamps.json):
+    // la primera pasada sabe que original cambio con el editor cerrado.
+    std::unordered_map<Uuid, std::int64_t> last_session;
     bool focused = true;
     jobs::JobHandle source_job;
     std::shared_ptr<std::vector<SourceStamp>> source_result;
@@ -181,6 +187,47 @@ cvar::CVar<bool> g_auto_reimport("editor.assets.AutoReimport", true,
                                  "Reimportar un modelo cuando cambia su archivo original (FBX, glTF, OBJ...): se mira "
                                  "al volver a la ventana y cuando el vigilante de Assets/ lo ve cambiar",
                                  cvar::Saved);
+
+// Lo cambiado con el editor cerrado (tanda 3.0): un original cuya fecha no
+// es la de la sesion anterior se reimporta al abrir solo con esta CVar; si no,
+// se avisa en la Consola (antes, abrir solo apuntaba las fechas).
+cvar::CVar<bool> g_reimport_on_open("editor.assets.ReimportOnOpen", false,
+                                    "Al abrir el proyecto, reimportar los modelos cuyo original (FBX, glTF, OBJ...) "
+                                    "cambio con el editor cerrado (apagado: solo se avisa en la Consola)",
+                                    cvar::Saved);
+
+std::int64_t stampCount(std::filesystem::file_time_type time) {
+    return static_cast<std::int64_t>(time.time_since_epoch().count());
+}
+
+std::unordered_map<Uuid, std::int64_t> loadSourceStamps(const std::filesystem::path& file) {
+    std::unordered_map<Uuid, std::int64_t> out;
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return out;
+    const nlohmann::json json = nlohmann::json::parse(in, nullptr, false);
+    if (!json.is_object() || !json.contains("stamps") || !json["stamps"].is_object()) return out;
+    for (const auto& [key, value] : json["stamps"].items()) {
+        const Uuid uuid = Uuid::parse(key);
+        if (uuid.valid() && value.is_number_integer()) out.emplace(uuid, value.get<std::int64_t>());
+    }
+    return out;
+}
+
+void saveSourceStamps(const std::filesystem::path& file, const std::unordered_map<Uuid, std::filesystem::file_time_type>& stamps) {
+    nlohmann::json list = nlohmann::json::object();
+    for (const auto& [uuid, time] : stamps) list[uuid.toString()] = stampCount(time);
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    std::filesystem::path temp = file;
+    temp += ".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out << nlohmann::json{{"format", "cramion-source-stamps"}, {"stamps", std::move(list)}}.dump();
+    }
+    std::filesystem::rename(temp, file, ec);
+    if (ec) std::filesystem::remove(temp, ec);
+}
 
 // Clave de una ruta para comparar (separadores y, en Windows, mayusculas).
 std::string sourceKey(const std::filesystem::path& path) {
@@ -256,12 +303,14 @@ void EditorApp::watchAssets() {
     }
     if (!hot_reload_) {
         hot_reload_ = std::make_shared<AssetHotReload>();
+        hot_reload_->last_session = loadSourceStamps(project_.libraryFolder() / "SourceStamps.json");
         hot_reload_->watching = hot_reload_->watcher.start(project_.assetsFolder());
         if (!hot_reload_->watching) {
             std::cerr << "[Proyecto] No se pueden vigilar los cambios de Assets/ en este sistema: "
                          "lo editado fuera no se vera hasta refrescar\n";
         }
     }
+    assetGraphFrame();  // grafo de dependencias (EditorAssetGraph.cpp)
     AssetHotReload& hot = *hot_reload_;
     // --- Originales cambiados (editor.assets.AutoReimport) ---
     {
@@ -273,6 +322,8 @@ void EditorApp::watchAssets() {
             hot.source_job.reset();
             const std::shared_ptr<std::vector<SourceStamp>> result = std::move(hot.source_result);
             int started = 0;
+            int closed_changes = 0;  // originales cambiados con el editor cerrado (sin reimportar)
+            bool stamps_changed = false;
             const std::vector<SourceStamp> none;
             for (const SourceStamp& s : (!failed && result) ? *result : none) {
                 hot.source_keys.insert(s.key);
@@ -280,6 +331,16 @@ void EditorApp::watchAssets() {
                 const auto it = hot.source_stamps.find(s.model);
                 if (it == hot.source_stamps.end()) {
                     hot.source_stamps.emplace(s.model, s.time);  // primera vez: solo su fecha
+                    stamps_changed = true;
+                    // Otra fecha que en la sesion anterior: cambio con el editor cerrado.
+                    const auto last = hot.last_session.find(s.model);
+                    if (last != hot.last_session.end() && last->second != stampCount(s.time)) {
+                        if (g_reimport_on_open.get() && !playing() && !sceneLoading()) {
+                            if (startReimport(s.model)) ++started;
+                        } else {
+                            ++closed_changes;
+                        }
+                    }
                     continue;
                 }
                 if (it->second == s.time) continue;
@@ -289,11 +350,18 @@ void EditorApp::watchAssets() {
                     continue;
                 }
                 it->second = s.time;
+                stamps_changed = true;
                 if (startReimport(s.model)) ++started;  // con sus ajustes de importacion
             }
             if (started > 0) {
                 std::cout << "[Proyecto] Original cambiado en disco: reimportando " << started << " modelo(s)\n";
             }
+            if (closed_changes > 0) {
+                std::cout << "[Proyecto] " << closed_changes << " original(es) de modelo cambiaron con el editor cerrado: "
+                             "reimportalos (menu del Proyecto) o activa editor.assets.ReimportOnOpen\n";
+            }
+            hot.last_session.clear();  // solo servia para la primera pasada
+            if (stamps_changed) saveSourceStamps(project_.libraryFolder() / "SourceStamps.json", hot.source_stamps);
         }
         if (hot.sources_wanted && !hot.source_job && g_auto_reimport.get() && !playing() && !sceneLoading()) {
             hot.sources_wanted = false;
@@ -457,6 +525,18 @@ void EditorApp::applyAssetScan() {
         } else if (video::isVideoFile(change.path)) {
             video_.invalidateFile(assetRelative(change.path));
         }
+    }
+    // El grafo de dependencias y lo que no se recargaba (sprites, tilesets,
+    // imagenes de la interfaz, capas de terreno, cielos): EditorAssetGraph.cpp.
+    {
+        std::vector<std::filesystem::path> all;
+        std::vector<std::filesystem::path> changed;
+        for (const assets::FileWatcher::Change& change : hot.changes) {
+            all.push_back(change.path);
+            if (change.kind != assets::FileWatcher::Kind::Removed) changed.push_back(change.path);
+        }
+        assetGraphChanged(all);
+        assetGraphHotReload(changed);
     }
     hot.changes.clear();
 
@@ -1227,6 +1307,7 @@ void EditorApp::browserItemMenu(const BrowserItem& item) {
             }
             if (ImGui::MenuItem("Nueva carpeta dentro")) createFolderIn(item.path);
             if (ImGui::MenuItem("Mostrar en el Explorador")) show_in_explorer(item.path, false);
+            assetMenuItems(item.path);  // Buscar referencias (EditorAssetGraph.cpp)
             if (item.path != project_.assetsFolder()) {
                 ImGui::Separator();
                 if (ImGui::MenuItem("Borrar", "Supr")) requestDelete({item.path});
@@ -1437,6 +1518,7 @@ void EditorApp::browserItemMenu(const BrowserItem& item) {
             if (ImGui::MenuItem("Copiar UUID")) ImGui::SetClipboardText(info.uuid.toString().c_str());
             if (ImGui::MenuItem("Copiar ruta")) ImGui::SetClipboardText(assetRelative(info.path).c_str());
             if (ImGui::MenuItem("Mostrar en el Explorador")) show_in_explorer(info.path, true);
+            assetMenuItems(info.path);  // Buscar referencias y Git LFS (EditorAssetGraph.cpp)
             ImGui::Separator();
             if (ImGui::MenuItem("Borrar", "Supr")) requestDelete({info.path});
             return;
@@ -1450,6 +1532,7 @@ void EditorApp::browserItemMenu(const BrowserItem& item) {
     }
     if (ImGui::MenuItem("Copiar ruta")) ImGui::SetClipboardText(assetRelative(item.path).c_str());
     if (ImGui::MenuItem("Mostrar en el Explorador")) show_in_explorer(item.path, true);
+    assetMenuItems(item.path);  // Buscar referencias y Git LFS (EditorAssetGraph.cpp)
     ImGui::Separator();
     if (ImGui::MenuItem("Borrar", "Supr")) requestDelete({item.path});
 }
@@ -2237,37 +2320,45 @@ void EditorApp::drawDeleteModal() {
     } else {
         ImGui::Text("¿Borrar estos %zu elementos?", paths.size());
     }
-    std::size_t files_inside = 0;
-    for (std::size_t i = 0; i < paths.size(); ++i) {
-        std::error_code ec;
-        if (std::filesystem::is_directory(paths[i], ec)) {
-            for (std::filesystem::recursive_directory_iterator it(paths[i], ec), end; !ec && it != end; it.increment(ec)) {
-                if (it->is_regular_file(ec)) ++files_inside;
-            }
-        }
-        if (paths.size() > 1 && i < 10) ImGui::BulletText("%s", assetRelative(paths[i]).c_str());
+    for (std::size_t i = 0; i < paths.size() && i < 10; ++i) {
+        if (paths.size() > 1) ImGui::BulletText("%s", assetRelative(paths[i]).c_str());
     }
     if (paths.size() > 10) ImGui::TextDisabled("... y %zu mas", paths.size() - 10);
-    if (files_inside > 0) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Con %zu archivos dentro.", files_inside);
+    // Lo que se calcula una vez al pedirlo (antes se recorrian las carpetas en
+    // cada frame): archivos de dentro, sus .h/.cpp y quien de fuera los usa.
+    const DeletePlan& plan = deletePlan();
+    if (plan.files_inside > 0) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Con %zu archivos dentro.", plan.files_inside);
     // El .h de un .cpp (o el .cpp de un .h).
-    std::vector<std::filesystem::path> companions;
-    for (const std::filesystem::path& p : paths) {
-        const std::filesystem::path other = cppCounterpart(p);
-        if (!other.empty() && std::find(paths.begin(), paths.end(), other) == paths.end() &&
-            std::find(companions.begin(), companions.end(), other) == companions.end()) {
-            companions.push_back(other);
-        }
-    }
+    const std::vector<std::filesystem::path> companions = plan.companions;
     if (!companions.empty()) {
         const std::string label = companions.size() == 1 ? "Borrar también " + dialogs::utf8(companions.front().filename())
                                                          : "Borrar también sus " + std::to_string(companions.size()) + " .h/.cpp";
         ImGui::Checkbox(label.c_str(), &delete_companions_);
     }
+    // Quien de fuera lo usa (grafo de dependencias): sus referencias se romperian.
+    const std::vector<assets::ExternalReference> references =
+        delete_companions_ && !companions.empty() ? plan.with_companions : plan.references;
+    bool show_references = false;
+    if (!references.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "Lo usan %zu referencia(s) de fuera: se romperán.",
+                           references.size());
+        for (std::size_t i = 0; i < references.size() && i < 8; ++i) {
+            const assets::ExternalReference& r = references[i];
+            ImGui::BulletText("%s  usa  %s  (%s)", r.user.c_str(), r.target.c_str(), assets::dependencyKindName(r.kind));
+        }
+        if (references.size() > 8) ImGui::TextDisabled("... y %zu mas", references.size() - 8);
+        show_references = ImGui::SmallButton("Cancelar y ver las referencias");
+    } else if (!plan.graph_ready) {
+        ImGui::TextDisabled("(Aún se está mirando qué usa el proyecto: no se sabe si algo lo usa.)");
+    }
     ImGui::TextDisabled("Va a la Papelera de reciclaje (se puede recuperar).");
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(170, 45, 45, 255));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(200, 60, 60, 255));
-    const bool confirm = ImGui::Button("Borrar", ImVec2(120.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+    // Con referencias, Intro no borra: hay que pulsar "Borrar igualmente".
+    const bool referenced = !references.empty();
+    const bool confirm = ImGui::Button(referenced ? "Borrar igualmente" : "Borrar", ImVec2(referenced ? 160.0f : 120.0f, 0.0f)) ||
+                         (!referenced && ImGui::IsKeyPressed(ImGuiKey_Enter, false));
     ImGui::PopStyleColor(2);
     ImGui::SameLine();
     const bool cancel = ImGui::Button("Cancelar", ImVec2(120.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
@@ -2277,7 +2368,8 @@ void EditorApp::drawDeleteModal() {
         pending_delete_paths_.clear();
         ImGui::CloseCurrentPopup();
         deletePaths(all);
-    } else if (cancel) {
+    } else if (cancel || show_references) {
+        if (show_references && !paths.empty()) openAssetReferences(paths.front());
         pending_delete_paths_.clear();
         ImGui::CloseCurrentPopup();
     }

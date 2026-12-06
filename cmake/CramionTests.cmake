@@ -141,6 +141,7 @@ function(cramion_register_tests)
     cramion_test(CramionRamCrashTests)            # ANDROID: presupuesto de RAM e informes de cierre
     # Cramion 3.0 (v3-*): las pruebas nuevas de cada bloque.
     cramion_test(CramionTransparentTests)         # v3-transparentes: orden entre familias, niebla en froxels, OIT
+    cramion_test(CramionAssetGraphTests)          # ASSETS: grafo de dependencias, exportar lo usado, borrado seguro
 
     # --- CramionCore/tests/native: una por modulo de la API de scripting ---
     file(GLOB api_tests "${CMAKE_SOURCE_DIR}/CramionCore/tests/native/*Tests.cpp")

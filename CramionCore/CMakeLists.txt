@@ -693,6 +693,13 @@ add_executable(CramionTransparentTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/Transp
 target_link_libraries(CramionTransparentTests PRIVATE Cramion::FX)
 target_compile_options(CramionTransparentTests PRIVATE -Wall -Wextra)
 
+# Tanda 3.0 (v3-assets): grafo de dependencias de los assets, exportar solo
+# lo usado, borrado seguro y cambios con el editor cerrado (sin GPU).
+add_executable(CramionAssetGraphTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/AssetGraphTests.cpp")
+target_link_libraries(CramionAssetGraphTests PRIVATE Cramion::Core)
+target_include_directories(CramionAssetGraphTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")  # asset/CrData.h
+target_compile_options(CramionAssetGraphTests PRIVATE -Wall -Wextra)
+
 # Herramienta: banco de pruebas del render (ventana invisible): tiempos de GPU
 # por pasada y ruido temporal con la camara quieta (el "hormigueo" del
 # trazado de rayos). En su propia carpeta (bench/) con sus shaders: compilarla

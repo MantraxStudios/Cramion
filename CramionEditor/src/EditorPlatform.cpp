@@ -43,6 +43,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -194,11 +195,93 @@ constexpr const char* kGitAttributes = R"(# Cramion: binarios grandes con Git LF
 *.crpack filter=lfs diff=lfs merge=lfs -text
 *.crdata filter=lfs diff=lfs merge=lfs -text
 *.crfracture filter=lfs diff=lfs merge=lfs -text
+*.bmp filter=lfs diff=lfs merge=lfs -text
+*.gif filter=lfs diff=lfs merge=lfs -text
+*.tif filter=lfs diff=lfs merge=lfs -text
+*.tiff filter=lfs diff=lfs merge=lfs -text
+*.dds filter=lfs diff=lfs merge=lfs -text
+*.ktx filter=lfs diff=lfs merge=lfs -text
+*.webp filter=lfs diff=lfs merge=lfs -text
+*.blend filter=lfs diff=lfs merge=lfs -text
+*.dae filter=lfs diff=lfs merge=lfs -text
+*.3ds filter=lfs diff=lfs merge=lfs -text
+*.ply filter=lfs diff=lfs merge=lfs -text
+*.stl filter=lfs diff=lfs merge=lfs -text
+*.vox filter=lfs diff=lfs merge=lfs -text
+*.flac filter=lfs diff=lfs merge=lfs -text
+*.aif filter=lfs diff=lfs merge=lfs -text
+*.aiff filter=lfs diff=lfs merge=lfs -text
+*.webm filter=lfs diff=lfs merge=lfs -text
+*.mov filter=lfs diff=lfs merge=lfs -text
+*.mkv filter=lfs diff=lfs merge=lfs -text
+*.avi filter=lfs diff=lfs merge=lfs -text
+*.ogv filter=lfs diff=lfs merge=lfs -text
+*.m4v filter=lfs diff=lfs merge=lfs -text
+*.ttf filter=lfs diff=lfs merge=lfs -text
+*.otf filter=lfs diff=lfs merge=lfs -text
+# Binarios del motor: animaciones, horneados (luz, reflejos, navegacion) y terrenos
+*.cranim filter=lfs diff=lfs merge=lfs -text
+*.crbake filter=lfs diff=lfs merge=lfs -text
+*.crrefl filter=lfs diff=lfs merge=lfs -text
+*.crnav filter=lfs diff=lfs merge=lfs -text
+*.crterrain filter=lfs diff=lfs merge=lfs -text
+*.crwpack filter=lfs diff=lfs merge=lfs -text
+# Bloqueos (git lfs lock, menu del Proyecto > Git LFS): para que Git deje de
+# solo lectura lo que no tengas bloqueado, anade "lockable" a esos patrones
+# (p. ej. *.crscene ... lockable). No va por defecto: el editor no podria
+# guardar sin bloquear antes.
 # Texto de Cramion: siempre con saltos de linea normales
 *.crscene text eol=lf
 *.crprefab text eol=lf
 *.crmat text eol=lf
+*.cranimator text eol=lf
+*.crvfx text eol=lf
+*.crgraph text eol=lf
+*.crshadergraph text eol=lf
+*.crshader text eol=lf
+*.crdialog text eol=lf
+*.crfsm text eol=lf
+*.crbt text eol=lf
+*.crui text eol=lf
+*.crsprite text eol=lf
+*.crtileset text eol=lf
 )";
+
+// Anade al .gitattributes los patrones de kGitAttributes que falten (los que
+// ya estan, con lo que tengan, no se tocan). Devuelve cuantos anadio o -1 si
+// no se pudo escribir.
+int completeGitAttributes(const std::filesystem::path& file) {
+    std::string current;
+    {
+        std::ifstream in(file, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        current = ss.str();
+    }
+    const auto pattern = [](const std::string& line) {
+        std::istringstream words(line);
+        std::string first;
+        return (words >> first) && first[0] != '#' ? first : std::string();
+    };
+    std::set<std::string> present;
+    for (const std::string& line : splitLines(current)) {
+        if (const std::string p = pattern(line); !p.empty()) present.insert(p);
+    }
+    std::string added;
+    int count = 0;
+    for (const std::string& line : splitLines(kGitAttributes)) {
+        const std::string p = pattern(line);
+        if (p.empty() || !present.insert(p).second) continue;
+        added += line + "\n";
+        ++count;
+    }
+    if (count == 0) return 0;
+    std::ofstream out(file, std::ios::binary | std::ios::app);
+    if (!out) return -1;
+    if (!current.empty() && current.back() != '\n') out << "\n";
+    out << "# Cramion: anadido por el editor (Control de versiones > Completar .gitattributes)\n" << added;
+    return out ? count : -1;
+}
 
 }  // namespace
 
@@ -598,6 +681,19 @@ void EditorApp::drawGitWindow() {
     if (ImGui::Button("Pull")) startGitJob(p, folder, "Pull", {{"pull", "--ff-only"}});
     ImGui::SameLine();
     if (ImGui::Button("Push")) startGitJob(p, folder, "Push", {{"push", "-u", "origin", p.git_branch}});
+    ImGui::SameLine();
+    if (ImGui::Button("Completar .gitattributes")) {
+        const int added = completeGitAttributes(folder / ".gitattributes");
+        if (added < 0) pushToast("No se pudo escribir .gitattributes", "", 3);
+        else if (added == 0) pushToast(".gitattributes ya estaba completo", "", 1);
+        else pushToast(".gitattributes: " + std::to_string(added) + " patron(es) nuevo(s)",
+                       "Los archivos ya subidos de esos tipos siguen fuera de LFS hasta 'git lfs migrate' o "
+                       "'git add --renormalize .'", 1);
+        gitRefresh();
+    }
+    ImGui::SetItemTooltip("Anade los patrones que falten de la plantilla de Cramion: Git LFS para imagenes, modelos,\n"
+                          "audio, video, fuentes y los binarios del motor (.crbake, .crterrain, .crrefl, .crnav...)\n"
+                          "y saltos de linea normales para sus formatos de texto. Lo que ya esta no se toca.");
     ImGui::EndDisabled();
     if (p.git_busy) {
         ImGui::SameLine();

@@ -15,6 +15,7 @@
 #include "CramionCore/project/DataPack.h"
 
 #include "Dialogs.h"
+#include "EditorAssetGraph.h"
 #include "EditorLog.h"
 #include "ProjectTemplates.h"
 
@@ -293,8 +294,9 @@ const std::vector<ToolDef>& toolDefs() {
         d.push_back({"read_file", "Lee un archivo de texto del proyecto (ruta relativa a Assets, p. ej. Scripts/Jugador.cpp).", {{"path", prop("string", "Ruta dentro de Assets")}}, {"path"}});
         d.push_back({"write_file", "Escribe (crea o reemplaza) un archivo de texto en Assets: scripts, shaders, materiales, datos. Se recarga en caliente.",
                      {{"path", prop("string", "Ruta dentro de Assets")}, {"content", prop("string", "Contenido completo")}}, {"path", "content"}});
-        d.push_back({"delete_file", "Borra un archivo, asset o carpeta (con todo) de Assets: va a la Papelera de reciclaje y se cierran sus pestanas. Con 'ask' muestra la ventana de confirmar del editor.",
-                     {{"path", prop("string", "Ruta dentro de Assets")}, {"ask", prop("boolean", "Preguntar en el editor en vez de borrar ya")}}, {"path"}});
+        d.push_back({"delete_file", "Borra un archivo, asset o carpeta (con todo) de Assets: va a la Papelera de reciclaje y se cierran sus pestanas. Con 'ask' muestra la ventana de confirmar del editor. Si algo de fuera lo usa (escenas, prefabs, materiales, scripts... segun el grafo de dependencias) no se borra: devuelve el error con quien lo usa, salvo con 'force'.",
+                     {{"path", prop("string", "Ruta dentro de Assets")}, {"ask", prop("boolean", "Preguntar en el editor en vez de borrar ya")},
+                      {"force", prop("boolean", "Borrar aunque algo lo use (sus referencias se romperan)")}}, {"path"}});
         d.push_back({"create_script", "Crea un script de C++ (con la plantilla, Scripts/<name>.h y .cpp, o solo el .cpp con el codigo dado) y opcionalmente lo engancha a una entidad. Compilalo con cpp_compile.",
                      {{"name", prop("string", "Nombre de la clase (sera Scripts/<name>.cpp)")}, {"code", prop("string", "Codigo C++ completo del .cpp (con CRAMION_SCRIPT(<name>) al final)")}, {"attach_to", entity}}, {"name"}});
         d.push_back({"create_shader", "Crea un shader de superficie GLSL (.crshader) y lo compila. Devuelve los errores si los hay.",
@@ -584,6 +586,12 @@ const std::vector<ToolDef>& toolDefs() {
                       {"areas", prop("array", "Areas: [{name, cost}] (hasta 14; Suelo y Evitar ya existen)")}}, {}});
         d.push_back({"undo", "Deshace la ultima accion.", json::object(), {}});
         d.push_back({"redo", "Rehace.", json::object(), {}});
+        // Tanda 3.0 (v3-assets): grafo de dependencias de los assets.
+        d.push_back({"asset_dependencies", "Lo que usa un asset o archivo de Assets (escena, prefab, material, modelo .crdata, script, Visual Script, terreno...) segun el grafo de dependencias: cada referencia con su tipo (uuid, ruta, carpeta, hermano, original; nombre y codigo son heuristicas) y las rutas que nombra y no existen. recursive=true: todo lo que arrastra (lo que iria con el al exportar solo lo usado) y su tamano.",
+                     {{"path", prop("string", "Ruta dentro de Assets, carpeta o UUID")}, {"recursive", prop("boolean", "Tambien lo que usan sus dependencias")},
+                      {"include_sources", prop("boolean", "Con recursive: contar tambien los originales (FBX de los .crdata)")}}, {"path"}});
+        d.push_back({"asset_references", "Quien usa un asset o lo de dentro de una carpeta de Assets (escenas, prefabs, materiales, scripts, Visual Scripts...): lo que se romperia al borrarlo o moverlo.",
+                     {{"path", prop("string", "Ruta dentro de Assets, carpeta o UUID")}}, {"path"}});
         return d;
     }();
     return defs;
@@ -600,6 +608,7 @@ giros en grados (Euler, orden YXZ como Unity).
 3. Crea/cambia con create_entity, modify_entity, set_component (list_component_types da los campos).
 4. Logica: create_script (C++) y engancharlo (attach_to); cpp_compile compila en segundo plano y cpp_compile_status da los errores. Aspecto: create_material / create_shader.
 5. Prueba con play, get_console (errores), screenshot; stop. Guarda con save_scene.
+6. Antes de borrar o mover un asset: asset_references (quien lo usa); asset_dependencies (que usa).
 
 ## Scripts de C++ (Assets/Scripts/*.cpp; la clase se llama como el archivo)
 #include <cramion/Script.h>
@@ -1674,12 +1683,39 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
     }
     if (name == "delete_file") {
         std::filesystem::path file = assetPath(arg(args, "path"));
-        if (const auto info = findAsset(arg(args, "path")); info && !info->path.empty()) file = info->path;
         std::error_code ec;
+        if (const auto info = findAsset(arg(args, "path")); info && !info->path.empty()) {
+            // La ruta del asset tal como la tiene el proyecto (sus pestanas y lo
+            // cargado se reconocen por ella); por UUID o por nombre solo si la
+            // ruta no existe: una carpeta "Texturas" no se cambia por un
+            // Texturas.png de otro sitio.
+            std::error_code same;
+            if (!std::filesystem::exists(file, ec) || std::filesystem::equivalent(info->path, file, same)) file = info->path;
+        }
         if (!std::filesystem::exists(file, ec)) throw ToolError("no existe " + arg(args, "path"));
+        // La carpeta Assets entera no ("." o "Assets/" la nombraban).
+        if (std::filesystem::equivalent(file, a.project_.assetsFolder(), ec)) throw ToolError("no se borra la carpeta Assets entera");
         if (args.value("ask", false)) {  // la ventana de confirmar del editor (como Supr)
             a.requestDelete({file});
             return json{{"asking", arg(args, "path")}};
+        }
+        // Borrado seguro: si algo de fuera lo usa, error con la lista (force: igualmente).
+        if (!args.value("force", false)) {
+            if (const std::shared_ptr<const assets::AssetDependencyGraph> graph = a.freshAssetGraph(/*rescan=*/true)) {
+                // (Vacia seria "todo Assets": nada de fuera y se borraba sin mirar.)
+                const std::string relative = graph->relative(file);
+                if (relative.empty()) throw ToolError("no se pudo ver quien usa " + arg(args, "path") + " (force=true para borrarlo igualmente)");
+                const std::vector<assets::ExternalReference> refs = graph->externalReferences({relative});
+                if (!refs.empty()) {
+                    std::string list;
+                    for (std::size_t i = 0; i < refs.size() && i < 12; ++i) {
+                        list += "\n  " + refs[i].user + " usa " + refs[i].target + " (" + assets::dependencyKindName(refs[i].kind) + ")";
+                    }
+                    if (refs.size() > 12) list += "\n  ... y " + std::to_string(refs.size() - 12) + " mas";
+                    throw ToolError("no se borra " + arg(args, "path") + ": lo usan " + std::to_string(refs.size()) +
+                                    " referencia(s) del proyecto (force=true para borrar igualmente, ask=true para preguntar en el editor):" + list);
+                }
+            }
         }
         // Lo mismo que Borrar en el editor: cierra sus pestanas, carpetas con todo, a la Papelera.
         a.deletePaths({file});
@@ -2788,6 +2824,13 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
     if (name == "redo") {
         a.redo();
         return json{{"ok", true}};
+    }
+    if (name == "asset_dependencies" || name == "asset_references") {  // EditorAssetGraph.cpp
+        needProject();
+        std::string error;
+        const std::string out = a.assetGraphMcpTool(name, args.dump(), error);
+        if (!error.empty()) throw ToolError(error);
+        return json::parse(out, nullptr, false);
     }
     throw ToolError("herramienta desconocida: " + name);
 }

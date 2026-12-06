@@ -1117,6 +1117,8 @@ public:
     std::size_t gpuAsyncInFlight() const { return device_.asyncInFlight(); }
     void destroyTerrain(std::uint32_t id);
     void setTerrainDesc(std::uint32_t id, const TerrainDesc& desc) { terrain_pass_.setDesc(id, desc); }
+    // Una imagen de capa de terreno cambio en disco (ruta absoluta): sus terrenos la releen.
+    int reloadTerrainLayerFile(const std::filesystem::path& file) { return terrain_pass_.reloadLayerFile(file); }
     // Lo que aparta la hierba: xyz = centro, w = radio (hasta 32). Tambien
     // aparta las plantas de los voxeles (VoxelPass::setInteractors).
     void setGrassInteractors(const std::vector<core::Vec4>& spheres) {

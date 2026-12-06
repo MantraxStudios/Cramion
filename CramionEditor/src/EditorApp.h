@@ -96,6 +96,10 @@
 #include <unordered_set>
 #include <vector>
 
+namespace cramion::assets {
+class AssetDependencyGraph;  // CramionCore/asset/AssetDependencies.h
+}
+
 namespace cramion::editor {
 
 // Editar > Realidad virtual (EditorVR.ini del usuario; main.cpp lo lee antes
@@ -140,6 +144,8 @@ struct KeyframeEditorState;  // EditorKeyframes.cpp: Dope Sheet y Graficas
 struct PhysicsToolsState;    // EditorDestruction.cpp: fracturar y asistente de vehiculo
 struct ClipEditorState;      // EditorClips.cpp: ventana de clips (eventos, vista previa)
 struct EditorUxState;        // EditorSceneTools.cpp: recuadro, ajustes, Consola y Preferencias (3.4)
+struct AssetGraphState;      // EditorAssetGraph.h: grafo de dependencias de los assets
+struct DeletePlan;           // EditorAssetGraph.h: lo calculado al pedir borrar
 
 // std::find sobre Uuid: la STL de MSVC intenta vectorizar la comparacion de
 // 16 bytes y con clang falla una static_assert; find_if la evita.
@@ -957,6 +963,8 @@ private:
         std::string android_device;
         std::string android_notes;  // avisos para el mensaje final (no paran la exportacion)
         std::atomic<float> phase{-1.0f};  // >= 0: progreso del empaquetado (en vez de los bytes)
+        // Exportar solo lo usado (BuildConfig::export_only_used): resumen para el mensaje final.
+        std::string assets_summary;
     };
     void exportGame(bool run_after);
     void drawExportProgress();
@@ -2847,6 +2855,37 @@ private:
     MultiPlay multiplay_;
     void startMultiPlay();
     void drawMultiPlayOptions();  // en el desplegable de Play
+
+    // Grafo de dependencias de los assets (EditorAssetGraph.cpp, tanda 3.0):
+    // quien usa que (Buscar referencias, borrar con aviso, exportar solo lo
+    // usado, MCP asset_dependencies/asset_references), lo cambiado con el
+    // editor cerrado y la recarga en caliente de sprites, tilesets, imagenes
+    // de la interfaz, capas de terreno y cielos. Se construye en un hilo al
+    // abrir el proyecto (cache en Library/AssetDependencies.json) y se pone al
+    // dia con las rutas que avisa el vigilante de Assets/ (watchAssets).
+    std::shared_ptr<AssetGraphState> asset_graph_;
+    AssetGraphState& assetGraphState();
+    void assetGraphFrame();  // cada frame (desde watchAssets)
+    void assetGraphChanged(const std::vector<std::filesystem::path>& paths);
+    void assetGraphRebuild();  // todo otra vez (refreshDatabase)
+    void assetGraphClose();    // guarda la cache (closeProject)
+    // Lo que no recargaba applyAssetScan (archivos cambiados o nuevos).
+    void assetGraphHotReload(const std::vector<std::filesystem::path>& changed);
+    // Al dia ya (espera al hilo o lo construye aqui): exportar y el MCP.
+    // `rescan`: ademas mira las fechas en disco (lo recien guardado que el
+    // vigilante aun no ha avisado).
+    std::shared_ptr<const assets::AssetDependencyGraph> freshAssetGraph(bool rescan = false);
+    const DeletePlan& deletePlan();  // la de pending_delete_paths_ (se calcula una vez)
+    void openAssetReferences(const std::filesystem::path& path);
+    void drawAssetReferencesWindow();
+    // Menu del Proyecto: Buscar referencias y los bloqueos de Git LFS.
+    void assetMenuItems(const std::filesystem::path& path);
+    // Configuraciones de compilacion: "Exportar solo lo usado".
+    void drawExportOnlyUsed(BuildConfig& config, bool& changed);
+    // Los archivos de Assets que van al paquete (false: el grafo no esta; va todo).
+    bool exportUsedAssets(const BuildConfig& config, std::vector<std::filesystem::path>& files, std::string& summary);
+    // Herramientas MCP asset_dependencies y asset_references.
+    std::string assetGraphMcpTool(const std::string& name, const std::string& args_json, std::string& error);
 };
 
 }  // namespace cramion::editor

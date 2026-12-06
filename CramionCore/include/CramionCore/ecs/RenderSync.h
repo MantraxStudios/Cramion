@@ -252,6 +252,13 @@ public:
     // rehacen sus variantes y la GPU deja de compartir la textura vieja.
     // Devuelve cuantos materiales la usan.
     int reloadTextureFile(const std::string& relative);
+    // Un cielo HDR (.crdata) cambio en disco: si es el que se ve, se vuelve a
+    // cargar en la siguiente sincronizacion (el AssetManager lo extrae otra
+    // vez: el .crdata es mas nuevo que su copia). Si habia fallado, se reintenta.
+    void reloadEnvironment(const Uuid& uuid) {
+        if (loaded_environment_ == uuid) loaded_environment_ = {};
+        if (failed_environment_ == uuid) failed_environment_ = {};
+    }
     // Queda alguna recarga por llegar.
     bool reloadsPending() const { return !model_reloads_.empty() || !clip_reloads_.empty() || !clip_reload_requests_.empty(); }
 

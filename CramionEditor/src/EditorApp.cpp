@@ -150,6 +150,7 @@ EditorApp::~EditorApp() {
     scripts_.setTerrainStore(nullptr);
     voxels_.stop();
     cancelExport();
+    assetGraphClose();  // al salir sin cerrar el proyecto: la cache del grafo de dependencias
     // Las importaciones en curso terminan antes de destruir nada.
     for (ImportJob& job : imports_) {
         if (job.result.valid()) {
@@ -405,6 +406,7 @@ void EditorApp::closeProject() {
     }
     sync_.reset();
     stopTextureImport();
+    assetGraphClose();  // grafo de dependencias: termina y guarda su cache (EditorAssetGraph.cpp)
     asset_manager_.reset();
     database_.reset();
     asset::setTextureCacheFolder({});
@@ -2341,6 +2343,7 @@ void EditorApp::drawModals() {
         pending_delete_asset_ = {};
     }
     drawDeleteModal();
+    drawAssetReferencesWindow();  // menu del Proyecto > Buscar referencias (EditorAssetGraph.cpp)
     drawNewCppScriptModal();
 }
 

@@ -300,6 +300,7 @@ void EditorApp::drawBuildConfigsWindow() {
                               "Avisa a tus jugadores (politica de privacidad): el informe lleva el final del registro\n"
                               "(sin la carpeta ni el nombre del usuario: se quitan antes de enviarlo).");
     }
+    drawExportOnlyUsed(c, changed);  // Assets: exportar solo lo usado (EditorAssetGraph.cpp)
 
     ImGui::Separator();
     const bool is_active = build_config_selected_ == build_configs_.active;
