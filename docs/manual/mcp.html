@@ -166,12 +166,34 @@
     <tr><td><code>prefab_overrides</code>, <code>prefab_override</code>, <code>prefab_apply</code>, <code>prefab_revert</code></td><td>Los cambios propios de una instancia (en la pestaña del prefab, sus diferencias en vivo con la base) con su clave, tipo y descripción; <code>prefab_override</code> revierte (<code>revert</code>), aplica al prefab (<code>apply</code>) o a la base (<code>apply_base</code>) uno suelto; o la instancia entera.</td></tr>
     <tr><td><code>new_scene</code>, <code>open_scene</code>, <code>save_scene</code>, <code>list_scenes</code></td><td>Escenas.</td></tr>
     <tr><td><code>play</code>, <code>stop</code>, <code>pause</code>, <code>run_console</code></td><td>Probar el juego y consultar su estado con una línea de la consola de la API (<code>Audio.playOneShot("x.wav")</code>, <code>return Prefs.getInt("record")</code>).</td></tr>
-    <tr><td><code>get_console</code>, <code>screenshot</code></td><td>Ver errores y el resultado en imagen.</td></tr>
+    <tr><td><code>get_console</code>, <code>screenshot</code></td><td>Ver errores y el resultado en imagen. <code>screenshot</code> dibuja desde la <a href="#camara">cámara de la IA</a>; con <code>source</code>: <code>editor</code> (la vista Escena), <code>game</code> (la cámara del juego) o <code>window</code> (la ventana entera, con los paneles).</td></tr>
     <tr><td><code>packages</code>, <code>package_versions</code>, <code>package_install</code>, <code>package_remove</code>, <code>package_state</code>, <code>package_registry</code>, <code>package_export</code></td><td>El <a href="paquetes.html">Package Manager</a>: buscar en la Cramion Store, instalar, actualizar o bajar de versión, quitar y exportar paquetes <code>.crwpack</code>. El código C++ de un paquete se instala <a href="paquetes.html#codigo">bloqueado</a> salvo con <code>"allow_cpp": true</code> en <code>package_install</code>; <code>package_versions</code> y el catálogo dicen qué versiones lo traen (<code>has_code</code>).</td></tr>
     <tr><td><code>asset_dependencies</code>, <code>asset_references</code></td><td>Qué usa un asset (con <code>recursive</code>, todo lo que arrastra) y quién lo usa: el <a href="dependencias.html">grafo de dependencias</a>. <code>delete_file</code> no borra lo que algo usa salvo con <code>force</code>.</td></tr>
-    <tr><td><code>select</code>, <code>inspect_asset</code>, <code>set_camera</code>, <code>set_gizmo</code>, <code>undo</code>, <code>redo</code></td><td>Enseñarte algo en el editor y deshacer.</td></tr>
+    <tr><td><code>select</code>, <code>inspect_asset</code>, <code>set_camera</code>, <code>set_gizmo</code>, <code>undo</code>, <code>redo</code></td><td>Enseñarte algo en el editor y deshacer. <code>set_camera</code> y <code>select</code> mueven la cámara de la IA, no tu vista.</td></tr>
   </tbody>
 </table>
+
+<h3 id="camara">La cámara de la IA</h3>
+<p>
+  La IA mira la escena por una cámara propia, aparte de la tuya: <code>screenshot</code> dibuja desde ella sin pasar por
+  la vista del editor, así que puedes seguir moviéndote, seleccionando y editando mientras trabaja. Al empezar (y al
+  cambiar de escena) copia lo que ve tu vista; después la colocan <code>set_camera</code> (posición, punto al que mira y
+  campo de visión) y <code>select</code>, que la encuadra en la entidad elegida. <code>editor_state</code> dice dónde está
+  (<code>mcp_camera</code>).
+</p>
+<ul>
+  <li><code>screenshot</code> también acepta <code>position</code>, <code>target</code> y <code>fov</code> (coloca la cámara y
+    captura en una sola llamada) y el tamaño de la imagen, <code>width</code> × <code>height</code> (1280 × 720 por defecto).</li>
+  <li><code>source: "game"</code> captura desde la cámara del juego: en Play, lo que ve el jugador.</li>
+  <li><code>source: "window"</code> es la captura de antes, la ventana entera con los paneles (en el Hub, sin proyecto, es
+    la única).</li>
+  <li>Tu vista solo se mueve si la IA lo pide expresamente: <code>set_camera</code> con <code>editor: true</code> o
+    <code>select</code> con <code>focus_editor: true</code>.</li>
+</ul>
+<div class="note">
+  Lo que se carga por distancia (el terreno y los mundos de bloques) sigue a tu vista, o al jugador en Play: si la IA
+  lleva su cámara muy lejos, ahí puede faltar detalle.
+</div>
 
 <h3 id="ejemplos">Qué pedirle</h3>
 <ul>

@@ -17,7 +17,12 @@
 //                        [--assets carpeta] [--clouds] [--volumetric 0|1]
 //                        [--bc-test] [--orbit] [--animated archivo]
 //                        [--shadow-res N] [--tier low|medium|high|ultra]
-//                        [--freeze-budget] [--sky] [--cloud-steps N]
+//                        [--freeze-budget] [--sky] [--cloud-steps N] [--rt-check]
+//
+// --rt-check prueba lo que usa la camara propia del MCP en el editor
+// (screenshot): dibuja la escena desde otra camara en una Render Texture,
+// la lee a la CPU (readRenderTexture) y comprueba que tiene imagen y que el
+// frame siguiente de la pantalla sale igual. Codigo 3 si falla.
 //
 // --sky apunta la camara al cielo (unos 27 grados hacia arriba) y
 // --cloud-steps fija los pasos por rayo de las nubes (8-128): con --clouds,
@@ -115,6 +120,7 @@ struct Options {
     float fog_density = -1.0f;  // --fog-density: polvo de la volumetrica (-1 = el de la escena)
     int volumetric_steps = 0;   // --volumetric-steps: tramos por rayo (8-32; 0 = los del preset)
     bool sky = false;           // --sky: la camara mira al cielo
+    bool rt_check = false;      // --rt-check: Render Texture leida a la CPU (camara del MCP)
     int cloud_steps = 0;        // --cloud-steps: pasos por rayo de las nubes (0 = los del preset)
 };
 
@@ -159,6 +165,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--fog-density") o.fog_density = static_cast<float>(std::atof(next().c_str()));
         else if (a == "--volumetric-steps") o.volumetric_steps = std::atoi(next().c_str());
         else if (a == "--sky") o.sky = true;
+        else if (a == "--rt-check") o.rt_check = true;
         else if (a == "--cloud-steps") o.cloud_steps = std::atoi(next().c_str());
         else std::cerr << "Opcion desconocida: " << a << "\n";
     }
@@ -757,6 +764,62 @@ int main(int argc, char** argv) {
             if (!options.out.empty() && renderer.readSceneImage(image)) {
                 std::filesystem::create_directories(options.out);
                 asset::saveImagePng(options.out / "movimiento.png", image);
+            }
+        }
+
+        // --- Render Texture leida a la CPU (la camara propia del MCP) ---
+        if (options.rt_check) {
+            const auto spread = [](const asset::ImageRgba8& image) {
+                // Desviacion de la luminancia: 0 en una imagen de un solo color.
+                double sum = 0.0, sum2 = 0.0;
+                const std::size_t count = image.pixels.size() / 4;
+                for (std::size_t i = 0; i < count; ++i) {
+                    const double y = 0.2126 * image.pixels[i * 4] + 0.7152 * image.pixels[i * 4 + 1] +
+                                     0.0722 * image.pixels[i * 4 + 2];
+                    sum += y;
+                    sum2 += y * y;
+                }
+                const double mean = count > 0 ? sum / static_cast<double>(count) : 0.0;
+                return count > 0 ? std::sqrt(std::max(sum2 / static_cast<double>(count) - mean * mean, 0.0)) : 0.0;
+            };
+            asset::ImageRgba8 before;
+            frame();
+            renderer.readSceneImage(before);
+            // Otra camara: de lado y mas alta, mirando al mismo punto.
+            scene::Camera view = scene.camera();
+            view.setPosition(camera_target + core::Vec3{7.0f, 4.0f, 3.0f});
+            view.lookAt(camera_target);
+            const std::int32_t id = renderer.createRenderTexture(640, 360);
+            asset::ImageRgba8 shot;
+            const bool drawn = id >= 0 && renderer.renderToTexture(scene, view, id);
+            const bool read = drawn && renderer.readRenderTexture(id, shot);
+            if (id >= 0) renderer.destroyRenderTexture(id);
+            frame();
+            asset::ImageRgba8 after;
+            renderer.readSceneImage(after);
+            // La pantalla no cambia por haber dibujado la otra camara.
+            double screen_diff = 0.0;
+            if (before.pixels.size() == after.pixels.size() && !before.pixels.empty()) {
+                for (std::size_t i = 0; i < before.pixels.size(); ++i) {
+                    screen_diff += std::abs(static_cast<int>(before.pixels[i]) - static_cast<int>(after.pixels[i]));
+                }
+                screen_diff /= static_cast<double>(before.pixels.size());
+            }
+            const double shot_spread = read ? spread(shot) : 0.0;
+            const bool ok = read && shot.width == 640 && shot.height == 360 && shot_spread > 4.0 && screen_diff < 2.0;
+            std::cout << "Render Texture: dibujada " << (drawn ? "si" : "no") << ", leida " << (read ? "si" : "no") << " ("
+                      << shot.width << "x" << shot.height << "), desviacion " << shot_spread
+                      << ", la pantalla cambia " << screen_diff << " /255 -> " << (ok ? "OK" : "FALLA") << "
+";
+            if (!options.out.empty() && read) {
+                std::filesystem::create_directories(options.out);
+                asset::saveImagePng(options.out / "render_texture.png", shot);
+            }
+            if (!ok) {
+                renderer.waitIdle();
+                renderer.shutdown();
+                window.destroy();
+                return 3;
             }
         }
 

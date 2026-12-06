@@ -329,6 +329,12 @@ public:
     // terreno debajo. Para los efectos (VfxSystem::setGroundQuery).
     bool terrainHeight(float x, float z, float& height) const { return groundHeight(x, z, height); }
 
+    // La camara del juego (la Camera principal activa, sin Target Texture)
+    // en `view`, como la pone la vista Juego (con `shake`, tambien el temblor
+    // de Camera.shake). false si la escena no tiene ninguna. El MCP captura
+    // con ella lo que ve el jugador sin tocar la vista del editor.
+    bool gameCameraView(World& world, scene::Camera& view, bool shake = false);
+
 private:
     struct PartKey {
         Uuid uuid;

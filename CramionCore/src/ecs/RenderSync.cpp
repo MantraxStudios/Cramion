@@ -5283,7 +5283,9 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
         global_weather != nullptr && global_weather->rain);
 }
 
-void RenderSync::syncCamera(World& world, scene::Scene& scene) {
+void RenderSync::syncCamera(World& world, scene::Scene& scene) { gameCameraView(world, scene.camera(), true); }
+
+bool RenderSync::gameCameraView(World& world, scene::Camera& view, bool shake) {
     Entity main;
     forEachActiveWith<Camera>(world, [&](Entity e) {
         const Camera* camera = e.tryGet<Camera>();
@@ -5296,12 +5298,11 @@ void RenderSync::syncCamera(World& world, scene::Scene& scene) {
         }
     });
     if (!main.valid()) {
-        return;
+        return false;
     }
     const Camera& camera = main.get<Camera>();
-    scene::Camera& view = scene.camera();
     Vec3 shake_pos{}, shake_rot{};
-    if (gameplay::cameraShakeOffset(environment_delta_, shake_pos, shake_rot)) {
+    if (shake && gameplay::cameraShakeOffset(environment_delta_, shake_pos, shake_rot)) {
         // Temblor de camara (Camera.shake): en los ejes de la camara.
         const Vec3 forward = main.forward();
         const Vec3 up = main.up();
@@ -5322,6 +5323,7 @@ void RenderSync::syncCamera(World& world, scene::Scene& scene) {
     // juego usaba siempre 0.1 - 500 m.
     view.setClipPlanes(camera.near_plane, camera.far_plane);
     applyCameraLayers(camera, view);  // culling mask y viewmodel (RM-capas)
+    return true;
 }
 
 int RenderSync::actorIndex(Entity entity) const {

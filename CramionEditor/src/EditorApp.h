@@ -345,6 +345,19 @@ private:
     bool show_mcp_ = false;
     std::string mcp_error_;
     std::deque<std::string> mcp_log_;
+    // Camara propia del MCP: screenshot captura desde ella y set_camera y
+    // select la mueven, sin tocar la vista del editor (el usuario sigue
+    // moviendose mientras la IA trabaja). Posicion absoluta: el origen
+    // flotante no la mueve. Hasta el primer uso (y al cambiar de escena)
+    // copia la del editor.
+    struct McpCamera {
+        bool valid = false;
+        Uuid scene{};  // la escena en la que se coloco
+        ecs::DVec3 position{};
+        core::Vec3 forward{0.0f, 0.0f, -1.0f};
+        float fov_y = 0.0f;  // radianes; 0 = la de la camara del editor
+    };
+    McpCamera mcp_camera_;
 
     // --- Terminal integrada (EditorTerminal.cpp, Terminal.h) ---
     enum class TerminalKind { PowerShell, Cmd, ClaudeCode, Codex, Gemini, InstallClaude };

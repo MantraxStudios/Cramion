@@ -5,6 +5,7 @@
 // principal y con deshacer como si lo hiciera el usuario.
 
 #include "EditorApp.h"
+#include <CramionFX/asset/ImageFile.h>
 
 #include <CramionCore/terrain/TerrainGenerator.h>
 #include <CramionCore/environment/Environment.h>
@@ -187,7 +188,7 @@ const std::vector<ToolDef>& toolDefs() {
         const json entity = prop("string", "La entidad: su UUID, su nombre o una ruta Padre/Hijo");
         std::vector<ToolDef> d;
         d.push_back({"help", "Guia rapida del motor Cramion para la IA: convenciones, formatos (.cpp, .crshader, .crmat) y flujo de trabajo recomendado. Llamala primero.", json::object(), {}});
-        d.push_back({"editor_state", "Estado del editor: proyecto abierto, escena, si hay cambios sin guardar, modo Play, seleccion y camara.", json::object(), {}});
+        d.push_back({"editor_state", "Estado del editor: proyecto abierto, escena, si hay cambios sin guardar, modo Play, seleccion, la camara de la vista del editor (camera_position, camera_forward) y TU camara, la de screenshot (mcp_camera).", json::object(), {}});
         d.push_back({"list_projects", "Proyectos recientes y plantillas disponibles para crear uno.", json::object(), {}});
         d.push_back({"open_project", "Abre un proyecto (.crproj o su carpeta).", {{"path", prop("string", "Ruta del .crproj o de la carpeta del proyecto")}, {"force", prop("boolean", "Descartar cambios sin guardar")}, {"show_loading", prop("boolean", "Abrir como el Hub, con el dialogo de carga (vuelve enseguida)")}}, {"path"}});
         d.push_back({"create_project", "Crea un proyecto nuevo desde una plantilla y lo abre.", {{"name", prop("string", "Nombre del proyecto")}, {"folder", prop("string", "Carpeta donde crearlo (por defecto Documentos/Cramion Projects)")}, {"template", prop("string", "Id de la plantilla (ver list_projects); por defecto 'blank'")}}, {"name"}});
@@ -261,7 +262,9 @@ const std::vector<ToolDef>& toolDefs() {
         d.push_back({"fit_collider", "Ajusta el BoxCollider/SphereCollider/CapsuleCollider de una entidad al AABB de su malla (o de las de sus hijos), como al anadirlo en Unity. Lo anade si no tiene ninguno (shape: box, sphere o capsule; box por defecto).",
                      {{"entity", entity}, {"shape", prop("string", "box, sphere o capsule (si hay que anadirlo)")}}, {"entity"}});
         d.push_back({"remove_component", "Quita un componente de una entidad.", {{"entity", entity}, {"component", prop("string", "Nombre del tipo")}}, {"entity", "component"}});
-        d.push_back({"select", "Selecciona una entidad en el editor y opcionalmente centra la camara en ella.", {{"entity", entity}, {"focus", prop("boolean", "Centrar la camara")}}, {"entity"}});
+        d.push_back({"select", "Selecciona una entidad en el editor y encuadra en ella TU camara (la de screenshot), sin mover la vista del usuario.",
+                     {{"entity", entity}, {"focus", prop("boolean", "Encuadrarla con tu camara (true por defecto)")},
+                      {"focus_editor", prop("boolean", "Centrar tambien la vista del editor, la del usuario (solo si lo pide)")}}, {"entity"}});
         d.push_back({"inspect_asset", "Muestra un asset en el Inspector (material, Render Texture o los ajustes de importacion de un modelo: Scale Factor...), como elegirlo en el Proyecto.", {{"asset", prop("string", "Ruta, nombre o UUID")}}, {"asset"}});
         d.push_back({"set_gizmo", "Cambia el gizmo de la vista de escena: none, move, rotate o scale, si va en ejes locales, y si se ven los iconos y guias.",
                      {{"mode", prop("string", "none | move | rotate | scale")}, {"local", prop("boolean", "Ejes locales (false = mundo)")},
@@ -273,7 +276,10 @@ const std::vector<ToolDef>& toolDefs() {
                       {"prefabs", prop("array", "Nombres, rutas o UUID de prefabs (si no hay grupo)")}, {"align", prop("number", "0 vertical .. 1 sigue el suelo")},
                       {"scale_min", prop("number", "Escala minima (0.9)")}, {"scale_max", prop("number", "Escala maxima (1.1)")},
                       {"erase", prop("boolean", "Borrar en vez de pintar")}}, {"center"}});
-        d.push_back({"set_camera", "Coloca la camara del editor. position y target son LOCALES al origen flotante (ver origin en editor_state).", {{"position", vec3Prop("Posicion")}, {"target", vec3Prop("Punto al que mira")}}, {"position", "target"}});
+        d.push_back({"set_camera", "Coloca TU camara, la de screenshot, aparte de la vista del editor: el usuario puede seguir moviendose mientras trabajas. position y target son LOCALES al origen flotante (ver origin en editor_state); con absolute=true, absolutas.",
+                     {{"position", vec3Prop("Posicion")}, {"target", vec3Prop("Punto al que mira")},
+                      {"fov", prop("number", "Opcional: campo de vision vertical en grados")}, {"absolute", absoluteProp()},
+                      {"editor", prop("boolean", "Mover tambien la vista del editor, la del usuario (solo si lo pide)")}}, {"position", "target"}});
         d.push_back({"set_weather", "Ambiente (como Enviro): cambia el clima con una transicion suave. Crea el componente Environment (con cielo fisico) si la escena no tiene. Climas: Clear, Cloudy, Overcast, Foggy, LightRain, Rain, Storm, LightSnow, Snow, Blizzard, Sandstorm (tambien en espanol).",
                      {{"weather", prop("string", "Clima (p. ej. Storm, Nieve)")}, {"seconds", prop("number", "Segundos de la transicion (0 = al instante, tambien la humedad y la nieve acumulada)")},
                       {"random", prop("boolean", "Clima al azar segun la estacion")}, {"snow_cover", prop("number", "Nieve acumulada 0..1 al instante")},
@@ -472,8 +478,14 @@ const std::vector<ToolDef>& toolDefs() {
                      {{"code", prop("string", "Llamadas a la API separadas por ';' (return para obtener un valor)")}}, {"code"}});
         d.push_back({"get_console", "Ultimas lineas de la consola del editor (logs, avisos, errores de scripts y shaders).",
                      {{"lines", prop("integer", "Cuantas (por defecto 60)")}, {"level", prop("string", "all, warnings o errors")}}, {}});
-        d.push_back({"screenshot", "Captura del editor (imagen PNG) para ver el resultado. Con 'path' la guarda en ese archivo y no devuelve la imagen (para grabar frames).",
-                     {{"path", prop("string", "Opcional: ruta absoluta del PNG")}}, {}});
+        d.push_back({"screenshot", "Captura PNG para ver el resultado. Por defecto dibuja la escena desde TU camara (set_camera, select), aparte de la vista del editor: no mueve la del usuario. source: camera (la tuya), editor (lo que ve la vista Escena), game (la Camera del juego: en Play, lo que ve el jugador) o window (la ventana entera con los paneles; sin proyecto, siempre esta). Con 'path' la guarda en ese archivo y no devuelve la imagen (para grabar frames).",
+                     {{"source", prop("string", "camera (por defecto), editor, game o window")},
+                      {"position", vec3Prop("Opcional: antes, mueve tu camara aqui (local al origen flotante salvo absolute=true)")},
+                      {"target", vec3Prop("Opcional: antes, tu camara mira a este punto")}, {"absolute", absoluteProp()},
+                      {"fov", prop("number", "Opcional: campo de vision vertical de tu camara, en grados")},
+                      {"width", prop("integer", "Ancho de la imagen (1280; no con window)")},
+                      {"height", prop("integer", "Alto de la imagen (720; no con window)")},
+                      {"path", prop("string", "Opcional: ruta absoluta del PNG")}}, {}});
         d.push_back({"cinema", "Modo cine para grabar trailers: la ventana pasa a ser SOLO la imagen de la escena (sin paneles ni gizmos) del tamano pedido, calidad maxima (sin presupuesto adaptativo) y el tiempo del motor (viento, agua, nubes, fisica) se para: solo avanza 1/fps por cada paso de cinema_step.",
                      {{"enabled", prop("boolean", "Activar o salir")}, {"width", prop("integer", "Ancho (1920)")}, {"height", prop("integer", "Alto (1080)")}, {"fps", prop("number", "Frames por segundo del video (30)")}}, {"enabled"}});
         d.push_back({"cinema_step", "En modo cine: coloca la camara (opcional) y avanza el tiempo 'frames' pasos. Devuelve el contador de frames; espera con cinema_state a que pase de ese valor + 3 antes de capturar.",
@@ -532,7 +544,7 @@ const std::vector<ToolDef>& toolDefs() {
                      {{"store", prop("boolean", "Consultar tambien el catalogo de la Store")}, {"query", prop("string", "Buscar en la Store (nombre, etiquetas, autor)")},
                       {"category", prop("string", "Categoria: 3d, 2d, materiales, entornos, personajes, animaciones, audio, vfx, shaders, scripts, ui, herramientas, plantillas u otros")},
                       {"sort", prop("string", "downloads (por defecto), recent, name o featured")}, {"limit", prop("integer", "Cuantos (1-100, 50)")},
-                      {"show", prop("boolean", "Abrir la ventana del Package Manager (para ensenarla o capturarla con screenshot)")},
+                      {"show", prop("boolean", "Abrir la ventana del Package Manager (para ensenarla o capturarla con screenshot source=window)")},
                       {"select", prop("string", "Con show: el paquete elegido en la ventana")}}, {}});
         d.push_back({"package_versions", "Todas las versiones publicadas de un paquete de la Store, de la mas nueva a la mas vieja: tamano, SHA-256, cambios, dependencias, motor, si trae codigo C++ (has_code: package_install pide allow_cpp) y si el autor la retiro; y la version instalada.",
                      {{"name", prop("string", "Identificador del paquete (com.autor.paquete)")}}, {"name"}});
@@ -607,8 +619,18 @@ giros en grados (Euler, orden YXZ como Unity).
 2. list_entities para ver la escena; get_entity para los detalles.
 3. Crea/cambia con create_entity, modify_entity, set_component (list_component_types da los campos).
 4. Logica: create_script (C++) y engancharlo (attach_to); cpp_compile compila en segundo plano y cpp_compile_status da los errores. Aspecto: create_material / create_shader.
-5. Prueba con play, get_console (errores), screenshot; stop. Guarda con save_scene.
+5. Prueba con play, get_console (errores), screenshot (source game: lo que ve el jugador); stop. Guarda con save_scene.
 6. Antes de borrar o mover un asset: asset_references (quien lo usa); asset_dependencies (que usa).
+
+## Tu camara (no es la del usuario)
+screenshot dibuja desde TU camara, aparte de la vista del editor: el usuario sigue moviendose
+mientras trabajas. set_camera la coloca (position, target, fov), select la encuadra en la entidad
+y editor_state.mcp_camera dice donde esta; al empezar (y al cambiar de escena) copia la vista del
+editor. screenshot acepta tambien position/target/fov/width/height y source: editor (la vista
+Escena), game (la Camera del juego) o window (la ventana con los paneles). La vista del usuario
+solo se mueve con set_camera editor=true o select focus_editor=true: hazlo solo si te lo pide.
+Lo que se carga por distancia (terreno, voxeles) sigue a la vista del editor (en Play, al
+jugador): lejos de ella puede faltar detalle.
 
 ## Scripts de C++ (Assets/Scripts/*.cpp; la clase se llama como el archivo)
 #include <cramion/Script.h>
@@ -628,7 +650,7 @@ API: Vec3, Quat, Mathf, Entity (position, setPosition, rotate, lookAt, velocity,
 script<T>, destroy...), Scene (find, create, instantiate, load), Input, Time, Physics::raycast,
 Audio, Prefs, Game, Debug::log, Navigation, Mesh, Voxel, Graphics. Mensajes de la UI y de otros
 scripts: on("OnJugar", [](const Value& v) {...}) en awake().
-Manual completo: https://cramion.faset.lat/manual/index.html
+Manual completo: https://cramion.mantraxstudios.com/manual/index.html
 
 ## Shaders de superficie (Assets/Shaders/*.crshader, GLSL)
 property color tinte = 1, 0.5, 0.2
@@ -846,6 +868,78 @@ private:
     bool unsavedBlocks(const json& args) const {
         return a.dirty_ && !args.value("force", false);
     }
+
+    // --- Camara propia del MCP (EditorApp::mcp_camera_) ---
+    // La de la IA: screenshot dibuja desde ella y set_camera/select la mueven
+    // sin tocar la vista del editor. La primera vez (y en otra escena), donde
+    // mira la del editor.
+    EditorApp::McpCamera& mcpCamera() {
+        EditorApp::McpCamera& c = a.mcp_camera_;
+        if (!c.valid || !(c.scene == a.world_.sceneUuid())) {
+            const scene::Camera& editor = a.scene_.camera();
+            c.position = a.world_.absolute(editor.position());
+            c.forward = editor.forward();
+            c.fov_y = 0.0f;
+            c.scene = a.world_.sceneUuid();
+            c.valid = true;
+        }
+        return c;
+    }
+    // position, target y fov opcionales de los argumentos (local al origen
+    // flotante salvo absolute=true; fov en grados).
+    void aimMcpCamera(const json& args) {
+        EditorApp::McpCamera& c = mcpCamera();
+        if (args.contains("position")) c.position = a.world_.absolute(readPosition(args, "position", {}, a.world_));
+        if (args.contains("target")) {
+            const Vec3 direction = readPosition(args, "target", {}, a.world_) - a.world_.local(c.position);
+            if (core::length(direction) > 1e-4f) c.forward = core::normalize(direction);
+        }
+        const auto fov = args.find("fov");
+        if (fov != args.end() && fov->is_number()) {
+            c.fov_y = std::clamp(fov->get<float>(), 5.0f, 150.0f) * (3.14159265f / 180.0f);
+        }
+    }
+    // Encuadra la seleccion con la camara del MCP: lo que hace F en la vista
+    // (EditorApp::focusSelection), con su direccion y su campo de vision.
+    void frameSelectionWithMcpCamera() {
+        Vec3 low{};
+        Vec3 high{};
+        if (!a.selectionBounds(low, high)) return;
+        EditorApp::McpCamera& c = mcpCamera();
+        const Vec3 center = (low + high) * 0.5f;
+        const float radius = std::max(core::length(high - low) * 0.5f, 0.5f);
+        const float fov = c.fov_y > 0.0f ? c.fov_y : a.scene_.camera().fovY();
+        c.position = a.world_.absolute(center - c.forward * (radius / std::tan(fov * 0.5f) * 1.1f));
+    }
+    // La vista desde la camara del MCP: la del editor (planos, proyeccion)
+    // con su posicion, direccion y campo de vision, y todas las capas.
+    scene::Camera mcpView() {
+        const EditorApp::McpCamera& c = mcpCamera();
+        scene::Camera view = a.scene_.camera();
+        const Vec3 position = a.world_.local(c.position);
+        view.setPosition(position);
+        view.lookAt(position + c.forward);
+        if (c.fov_y > 0.0f) view.setFovY(c.fov_y);
+        view.setCullingMask(0xFFFFFFFFu);
+        return view;
+    }
+    // Dibuja `view` en una Render Texture de width x height (fuera de la
+    // pantalla: la vista del editor no cambia) y la guarda en `png`. Una
+    // textura nueva cada vez: un id guardado podria ser de otra cosa tras
+    // cambiar de proyecto.
+    void renderPng(const scene::Camera& view, std::uint32_t width, std::uint32_t height,
+                   const std::filesystem::path& png) {
+        gfx::VulkanRenderer& renderer = a.renderer_;
+        const std::int32_t id = renderer.createRenderTexture(width, height);
+        if (id < 0) throw ToolError("no se pudo crear la imagen de la captura");
+        asset::ImageRgba8 image;
+        const bool drawn = renderer.renderToTexture(a.scene_, view, id) && renderer.readRenderTexture(id, image);
+        renderer.destroyRenderTexture(id);
+        if (!drawn || image.pixels.empty()) {
+            throw ToolError("no se pudo dibujar la captura (ventana minimizada?); prueba source=window");
+        }
+        if (!asset::saveImagePng(png, image)) throw ToolError("no se pudo guardar el PNG: " + dialogs::utf8(png));
+    }
 };
 
 json McpTools::call(const std::string& name, const json& args, bool& image, std::string& image_data) {
@@ -873,6 +967,12 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
             j["origin"] = originJson(a.world_);
             j["camera_position"] = vec(a.scene_.camera().position());
             j["camera_forward"] = vec(a.scene_.camera().forward());
+            // La camara propia de la IA (screenshot, set_camera, select).
+            const EditorApp::McpCamera& camera = mcpCamera();
+            const float fov = camera.fov_y > 0.0f ? camera.fov_y : a.scene_.camera().fovY();
+            j["mcp_camera"] = json{{"position", vec(a.world_.local(camera.position))},
+                                   {"forward", vec(camera.forward)},
+                                   {"fov", fov * (180.0f / 3.14159265f)}};
         }
         return j;
     }
@@ -919,13 +1019,34 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         return json{{"project", created.name}, {"folder", dialogs::utf8(created.folder)}};
     }
 
-    // Tambien en el Hub (sin proyecto).
+    // Tambien en el Hub (sin proyecto): alli solo la ventana.
     if (name == "screenshot") {
         const bool to_file = args.contains("path") && args["path"].is_string() && !arg(args, "path").empty();
         const std::filesystem::path png = to_file ? dialogs::fromUtf8(arg(args, "path"))
                                                   : std::filesystem::temp_directory_path() / "cramion_mcp_screenshot.png";
-        const std::vector<std::uint8_t> pixels = captureEditorWindow(a.window_.handle(), png);
-        if (pixels.empty()) throw ToolError("no se pudo capturar la ventana (minimizada?)");
+        // Con proyecto, por defecto la camara propia de la IA: se dibuja
+        // aparte y la vista del usuario no se mueve.
+        const bool scene_ready = a.has_project_ && !a.projectLoading() && a.sync_ != nullptr;
+        const std::string source = arg(args, "source", scene_ready ? "camera" : "window");
+        if (source == "window") {
+            const std::vector<std::uint8_t> pixels = captureEditorWindow(a.window_.handle(), png);
+            if (pixels.empty()) throw ToolError("no se pudo capturar la ventana (minimizada?)");
+        } else {
+            if (source != "camera" && source != "editor" && source != "game") {
+                throw ToolError("source debe ser camera, editor, game o window");
+            }
+            if (!scene_ready) throw ToolError("sin proyecto abierto (o cargandose) solo vale source=window");
+            scene::Camera view = a.scene_.camera();  // editor: la de la vista Escena
+            if (source == "camera") {
+                aimMcpCamera(args);
+                view = mcpView();
+            } else if (source == "game" && !a.sync_->gameCameraView(a.world_, view)) {
+                throw ToolError("la escena no tiene una Camera de juego activa");
+            }
+            const int width = std::clamp(args.value("width", 1280), 64, 3840);
+            const int height = std::clamp(args.value("height", 720), 64, 2160);
+            renderPng(view, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), png);
+        }
         if (to_file) return json{{"path", arg(args, "path")}};
         image = true;
         image_data = base64(readBytes(png));
@@ -1479,7 +1600,9 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         const ecs::Entity e = entity(arg(args, "entity"));
         a.selectOnly(e.uuid());
         a.revealInHierarchy(e.uuid());
-        if (args.value("focus", true)) a.focusSelection();
+        // La camara de la IA; la vista del usuario solo si se pide.
+        if (args.value("focus", true)) frameSelectionWithMcpCamera();
+        if (args.value("focus_editor", false)) a.focusSelection();
         return summary(e);
     }
     if (name == "set_gizmo") {
@@ -1534,8 +1657,13 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
                     {"ground", {point.x, point.y, point.z}}};
     }
     if (name == "set_camera") {
-        a.scene_.placeCamera(readVec(args, "position", {}), readVec(args, "target", {}));
-        return json{{"ok", true}};
+        // La camara de la IA (la de screenshot); la vista del usuario solo con editor=true.
+        aimMcpCamera(args);
+        const bool editor = args.value("editor", false);
+        if (editor) {
+            a.scene_.placeCamera(readPosition(args, "position", {}, a.world_), readPosition(args, "target", {}, a.world_));
+        }
+        return json{{"ok", true}, {"moved", editor ? "mcp_camera+editor" : "mcp_camera"}};
     }
 
     // --- Ambiente (environment::Environment) ---

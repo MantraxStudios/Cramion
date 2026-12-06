@@ -10352,7 +10352,8 @@ void VulkanRenderer::createRenderTextureImage(RenderTextureSlot& slot, std::uint
     // sRGB la devuelve lineal, como cualquier textura de color.
     slot.image.create(device_, vk::Extent2D{std::clamp(width, 1u, 8192u), std::clamp(height, 1u, 8192u)},
                       vk::Format::eR8G8B8A8Unorm,
-                      vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+                      vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst |
+                          vk::ImageUsageFlagBits::eTransferSrc,  // readRenderTexture (capturas del MCP)
                       vk::ImageAspectFlagBits::eColor, 1, vk::Format::eR8G8B8A8Srgb);
     vk::ImageViewCreateInfo ui_info{};
     ui_info.image = *slot.image.handle();
@@ -10516,8 +10517,8 @@ void VulkanRenderer::recordVideoPlanes(const vk::raii::CommandBuffer& cmd, std::
                                  [this](std::int32_t id) { return videoTarget(id); });
 }
 
-void VulkanRenderer::renderToTexture(const scene::Scene& scene, const scene::Camera& camera, std::int32_t id) {
-    if (!initialized_ || !renderTextureValid(id) || !swapchain_.isValid()) return;
+bool VulkanRenderer::renderToTexture(const scene::Scene& scene, const scene::Camera& camera, std::int32_t id) {
+    if (!initialized_ || !renderTextureValid(id) || !swapchain_.isValid()) return false;
     const vk::Extent2D extent = render_textures_[id]->image.extent();
     // La camara con la proporcion de la textura: la imagen de la escena (la de
     // la vista) se estira al copiarla y la geometria queda bien.
@@ -10527,7 +10528,9 @@ void VulkanRenderer::renderToTexture(const scene::Scene& scene, const scene::Cam
     editor_helpers_ = false;  // sin contorno, gizmos ni picking
     camera_override_ = &view;
     render_texture_target_ = id;
+    const std::uint64_t copies = render_texture_copies_;
     drawFrame(scene, false);
+    const bool drawn = render_texture_copies_ != copies;
     render_texture_target_ = -1;
     camera_override_ = nullptr;
     editor_helpers_ = helpers;
@@ -10539,6 +10542,42 @@ void VulkanRenderer::renderToTexture(const scene::Scene& scene, const scene::Cam
         render_texture_draw_count_ = 0;
         render_texture_second_ = now;
     }
+    return drawn;
+}
+
+bool VulkanRenderer::readRenderTexture(std::int32_t id, asset::ImageRgba8& image) {
+    image = asset::ImageRgba8{};
+    if (!initialized_ || !renderTextureValid(id)) return false;
+    VulkanImage& source = render_textures_[static_cast<std::size_t>(id)]->image;
+    device_.waitIdle();  // el frame que la relleno ya termino
+    const vk::Extent2D extent = source.extent();
+    const vk::DeviceSize size = static_cast<vk::DeviceSize>(extent.width) * extent.height * 4;
+    VulkanBuffer staging;
+    staging.create(device_, size, vk::BufferUsageFlagBits::eTransferDst,
+                   vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+    // Siempre en lectura de shader (al crearla y tras cada copia).
+    constexpr vk::ImageLayout kRead = vk::ImageLayout::eShaderReadOnlyOptimal;
+    device_.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
+        pipelineBarrier(cmd, colorBarrier(*source.handle(), kRead, vk::ImageLayout::eTransferSrcOptimal,
+                                          vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eMemoryWrite,
+                                          vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferRead));
+        vk::BufferImageCopy region{};
+        region.imageSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+        region.imageExtent = vk::Extent3D{extent.width, extent.height, 1};
+        cmd.copyImageToBuffer(*source.handle(), vk::ImageLayout::eTransferSrcOptimal, *staging.handle(), region);
+        pipelineBarrier(cmd, colorBarrier(*source.handle(), vk::ImageLayout::eTransferSrcOptimal, kRead,
+                                          vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferRead,
+                                          vk::PipelineStageFlagBits2::eFragmentShader,
+                                          vk::AccessFlagBits2::eShaderSampledRead));
+    });
+    const auto* pixels = static_cast<const std::uint8_t*>(staging.mapped());
+    if (pixels == nullptr) return false;
+    image.width = extent.width;
+    image.height = extent.height;
+    image.pixels.assign(pixels, pixels + size);  // UNORM con los bytes ya en sRGB
+    for (std::size_t i = 3; i < image.pixels.size(); i += 4) image.pixels[i] = 255;
+    staging.destroy();
+    return true;
 }
 
 // -----------------------------------------------------------------------------
@@ -10917,6 +10956,7 @@ void VulkanRenderer::recordXrEyeCopy(const vk::raii::CommandBuffer& cmd) {
 
 // El resultado (compuesto, con tonemapping) a la textura, escalado.
 void VulkanRenderer::recordRenderTextureCopy(const vk::raii::CommandBuffer& cmd) {
+    ++render_texture_copies_;
     VulkanImage& target = render_textures_[render_texture_target_]->image;
     constexpr vk::ImageLayout kRead = vk::ImageLayout::eShaderReadOnlyOptimal;
     pipelineBarrier(cmd, {colorBarrier(*ldr_color_.handle(), kRead, vk::ImageLayout::eTransferSrcOptimal,

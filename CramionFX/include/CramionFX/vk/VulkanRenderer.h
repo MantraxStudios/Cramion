@@ -1396,7 +1396,11 @@ public:
     std::uint64_t renderTextureGeneration() const { return render_texture_generation_; }
     // Dibuja la escena desde `camera` (con la proporcion de la textura) y la
     // deja en la textura `id`. Un frame completo: llamar antes de drawFrame.
-    void renderToTexture(const scene::Scene& scene, const scene::Camera& camera, std::int32_t id);
+    // false si no se dibujo (id no valido, ventana minimizada, redimension).
+    bool renderToTexture(const scene::Scene& scene, const scene::Camera& camera, std::int32_t id);
+    // Lo que tiene la textura `id` en RGBA8 con gamma (como un PNG). Espera
+    // a la GPU: para capturas (la camara del MCP), no para cada frame.
+    bool readRenderTexture(std::int32_t id, asset::ImageRgba8& image);
     // Veces que se dibujo alguna el ultimo segundo (estadisticas).
     std::uint32_t renderTextureDraws() const { return render_texture_draws_; }
 
@@ -2631,6 +2635,7 @@ private:
     void clearXrImage(VkImage image);
     const scene::Camera* camera_override_ = nullptr;
     std::uint64_t render_texture_generation_ = 0;
+    std::uint64_t render_texture_copies_ = 0;  // recordRenderTextureCopy grabadas (renderToTexture)
     std::uint32_t render_texture_draws_ = 0;
     std::uint32_t render_texture_draw_count_ = 0;
     std::chrono::steady_clock::time_point render_texture_second_{};
