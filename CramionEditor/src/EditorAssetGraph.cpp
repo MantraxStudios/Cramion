@@ -188,8 +188,8 @@ void EditorApp::assetGraphFrame() {
     // --- Lanzar el siguiente ---
     // La primera construccion espera a que termine de cargar la escena (sin
     // cache lee todos los textos del proyecto: no le quita disco a la carga).
-    const bool wait_first = !g.graph && sceneLoading();
-    if (!g.job && !wait_first) {
+    const bool wait_first = !g.graph && (sceneLoading() || projectLoading());
+    if (!g.job && !wait_first && !g.hold) {
         if (g.rebuild_wanted || (!g.graph && !g.pending.empty())) {
             g.rebuild_wanted = false;
             g.pending.clear();  // la construccion entera ya los ve
@@ -223,7 +223,7 @@ void EditorApp::assetGraphFrame() {
         else g.save_after = nowSeconds() + 60.0;  // Library/ sin escribir: otra vez en un rato
         g.save_job.reset();
     }
-    if (g.graph && !g.save_job && !g.job && g.graph->version() != g.saved_version && nowSeconds() >= g.save_after) {
+    if (g.graph && !g.save_job && !g.job && !g.hold && g.graph->version() != g.saved_version && nowSeconds() >= g.save_after) {
         g.saving_version = g.graph->version();
         g.save_job = jobs::scheduleIo(
             [graph = g.graph, file = g.cache_file] {
@@ -245,8 +245,7 @@ void EditorApp::assetGraphFrame() {
             g.locks_known = true;
         }
         if (r.code != 0) {
-            pushToast(g.lfs_job_name + ": fallo", trimmed(r.output).substr(0, 300), 3);
-            std::cerr << "[Git LFS] " << g.lfs_job_name << ": " << trimmed(r.output) << "\n";
+            pushToast(g.lfs_job_name + ": fallo", trimmed(r.output).substr(0, 300), 3);  // (tambien a la Consola)
         } else if (!r.list || g.lfs_job_name != "Bloqueos") {
             pushToast(g.lfs_job_name, "", 1);
         }
@@ -280,7 +279,10 @@ void EditorApp::assetGraphClose() {
     } catch (const std::exception& e) {
         std::cerr << "[Assets] Grafo de dependencias: " << e.what() << "\n";
     }
-    if (g.job && g.job->done() && !g.job->failed() && g.result && g.result->ready()) g.graph = std::move(g.result);
+    if (g.job && g.job->done() && !g.job->failed() && g.result && g.result->ready()) {
+        if (g.job_full && !g.result->dirty()) g.saved_version = g.result->version();  // la guardo el hilo
+        g.graph = std::move(g.result);
+    }
     if (g.save_job && g.save_job->done() && !g.save_job->failed()) g.saved_version = g.saving_version;
     if (g.graph && g.graph->version() != g.saved_version) g.graph->saveCache(g.cache_file);
     asset_graph_.reset();
@@ -289,30 +291,37 @@ void EditorApp::assetGraphClose() {
 std::shared_ptr<const assets::AssetDependencyGraph> EditorApp::freshAssetGraph(bool rescan) {
     if (!has_project_ || !database_) return nullptr;
     AssetGraphState& g = assetGraphState();
-    // Lo que este en marcha termina antes (su resultado se recoge y puede
-    // lanzar el siguiente: las rutas que esperaban).
-    for (int i = 0; i < 3 && (g.job || g.save_job); ++i) {
+    // Lo que este en marcha termina antes y se recoge sin lanzar nada mas (lo
+    // que espera se hace aqui mismo: dos escrituras de la cache a la vez no).
+    if (g.job || g.save_job) {
         try {
             if (g.job) jobs::wait(g.job);
             if (g.save_job) jobs::wait(g.save_job);
         } catch (const std::exception&) {
         }
+        g.hold = true;
         assetGraphFrame();
+        g.hold = false;
     }
-    // Lo recien guardado (la escena antes de exportar, un write_file del MCP)
-    // aun no lo ha avisado el vigilante: por fechas y tamanos, sin leer todo.
-    if (rescan && g.graph && !g.rebuild_wanted && g.pending.empty() && !g.job) {
-        bool ok = false;
-        const std::vector<std::filesystem::path> changed = g.graph->changedOnDisk(&ok);
-        if (!ok) {
-            g.rebuild_wanted = true;
-        } else if (!changed.empty()) {
+    // Las rutas avisadas que esperaban y, con `rescan`, lo recien guardado (la
+    // escena antes de exportar, un write_file del MCP) que el vigilante aun no
+    // ha avisado: por fechas y tamanos, sin leer todo.
+    if (g.graph && !g.rebuild_wanted && !g.job) {
+        std::vector<std::filesystem::path> paths = std::move(g.pending);
+        g.pending.clear();
+        if (rescan) {
+            bool ok = false;
+            const std::vector<std::filesystem::path> changed = g.graph->changedOnDisk(&ok);
+            if (!ok) g.rebuild_wanted = true;
+            else paths.insert(paths.end(), changed.begin(), changed.end());
+        }
+        if (!g.rebuild_wanted && !paths.empty()) {
             auto next = std::make_shared<assets::AssetDependencyGraph>(*g.graph);
-            next->apply(assets::AssetDependencyGraph::scanPaths(g.root, changed), *database_);
+            next->apply(assets::AssetDependencyGraph::scanPaths(g.root, paths), *database_);
             g.graph = std::move(next);
         }
     }
-    if (!g.graph || g.rebuild_wanted || !g.pending.empty() || g.job) {
+    if (!g.graph || g.rebuild_wanted || g.job) {
         // Aqui mismo (exportar, MCP): con la cache solo se lee lo que cambio.
         auto next = std::make_shared<assets::AssetDependencyGraph>();
         next->build(g.root, *database_, g.cache_file);

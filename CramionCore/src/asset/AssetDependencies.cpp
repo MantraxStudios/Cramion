@@ -652,10 +652,11 @@ void AssetDependencyGraph::resolveReference(Edges& edges, std::size_t self, cons
     const auto here = [&](const std::string& text, DependencyKind kind) -> bool {
         if (resolveCandidate(edges, self, text, kind)) return true;
         if (folder.empty() || text.empty()) return false;
-        std::string near = utf8(fromUtf8(folder + "/" + text).lexically_normal());
-        if (!text.empty() && text.back() == '/' && (near.empty() || near.back() != '/')) near += '/';
-        if (near.empty() || startsWith(near, "..")) return false;
-        return resolveCandidate(edges, self, near, kind);
+        // (nada de "near": windows.h lo define como macro)
+        std::string beside = utf8(fromUtf8(folder + "/" + text).lexically_normal());
+        if (!text.empty() && text.back() == '/' && (beside.empty() || beside.back() != '/')) beside += '/';
+        if (beside.empty() || startsWith(beside, "..")) return false;
+        return resolveCandidate(edges, self, beside, kind);
     };
     switch (ref.kind) {
         case DependencyKind::Uuid: {

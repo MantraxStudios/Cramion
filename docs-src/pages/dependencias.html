@@ -15,7 +15,7 @@
   <tbody>
     <tr><td><code>uuid</code></td><td>El UUID de un asset dentro del archivo (escenas, prefabs, materiales, modelos <code>.crdata</code>, cielos, Visual Scripts...).</td></tr>
     <tr><td><code>ruta</code></td><td>Una ruta de <code>Assets</code> entre comillas (<code>"Audio/golpe.wav"</code>), también relativa a la carpeta del archivo (el <code>#include "comun.glsl"</code> de un shader).</td></tr>
-    <tr><td><code>carpeta</code></td><td>Una carpeta que se lee entera (las teselas de un terreno por cuadrícula, las de un tileset...).</td></tr>
+    <tr><td><code>carpeta</code></td><td>Una carpeta que se lee entera: las teselas de un terreno por cuadrícula, una ruta que acaba en <code>/</code> o el valor de un campo cuyo nombre dice carpeta (<code>folder</code>, <code>data_folder</code>, <code>carpeta</code>, <code>directory</code>).</td></tr>
     <tr><td><code>hermano</code></td><td>Los archivos que van con otro: el <code>.crbake</code>, <code>.crrefl</code>, <code>.crnav</code> y la carpeta <code>.cells</code> de una escena, el <code>.crgraph</code> (Blueprint) de un prefab, el <code>.meta</code> y el <code>.crsprite</code> de una imagen.</td></tr>
     <tr><td><code>original</code></td><td>El archivo del que se importó un <code>.crdata</code> (el FBX o el HDR): no se exporta.</td></tr>
     <tr><td><code>nombre</code>, <code>codigo</code></td><td><strong>Heurísticas</strong>: el nombre suelto de una escena o un prefab (<code>"Nivel2"</code>) y los textos de los scripts de C++ que parecen rutas (<code>Audio::play("Audio/disparo.ogg")</code>).</td></tr>
@@ -24,7 +24,8 @@
 <p>
   Lo leído se guarda en <code>Library/AssetDependencies.json</code>: al volver a abrir solo se leen los archivos con otra fecha o
   tamaño. Lo que cambia con el editor abierto (lo ve el vigilante de <code>Assets/</code>) se pone al día solo, en segundo
-  plano. Los valores de campos como <code>name</code>, <code>tag</code>, <code>layer</code> o <code>text</code> no cuentan como
+  plano; antes de exportar y en las herramientas MCP se miran además las fechas de todo <code>Assets/</code> (lo recién
+  guardado que el vigilante aún no avisó). Los valores de campos como <code>name</code>, <code>tag</code>, <code>layer</code> o <code>text</code> no cuentan como
   rutas.
 </p>
 

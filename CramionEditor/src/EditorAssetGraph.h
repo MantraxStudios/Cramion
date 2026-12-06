@@ -43,6 +43,7 @@ struct AssetGraphState {
     bool rebuild_wanted = true;
     bool first = true;  // la primera construccion: cuenta lo cambiado con el editor cerrado
     std::vector<std::filesystem::path> pending;  // rutas avisadas que esperan su turno
+    bool hold = false;  // freshAssetGraph recoge lo terminado sin lanzar nada nuevo
     // La cache en disco: la version del grafo que tiene guardada.
     std::uint64_t saved_version = 0;
     double save_after = 0.0;
