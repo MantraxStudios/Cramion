@@ -125,7 +125,8 @@ struct GpuLights {
     std::uint32_t point_tiles[kMaxLightTiles]{};
     // Sondas de reflexion colocadas (ReflectionProbeSet.h; lighting.frag,
     // binding 31): las de este frame en orden de prioridad. placed_info[0] =
-    // cuantas (0 = ninguna: como antes). Solo las lee lighting.frag.
+    // cuantas (0 = ninguna: como antes). Las leen lighting.frag, glass.frag y
+    // water.frag (ReflectionProbeTests compara sus offsets con los de aqui).
     std::uint32_t placed_info[4]{};
     GpuPlacedProbe placed[kMaxActivePlacedProbes]{};
 };

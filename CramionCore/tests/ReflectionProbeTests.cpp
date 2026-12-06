@@ -5,9 +5,10 @@
 // las 2 que mas pesan, empaquetado std140, el archivo .crrefl (ida y vuelta,
 // danados, version futura; v2 comprimido y v1 ya guardados), el componente
 // (registro y escena guardada y vuelta a leer), la unica sonda del modo
-// compatible, GpuLights tal como lo declaran el vidrio y el agua, y la API de
-// los scripts (Graphics.reflectionProbes / bakeReflectionProbes con un host de
-// prueba). Devuelve 0 si todo va.
+// compatible, GpuLights tal como lo declaran los shaders (sus fuentes, en las
+// dos variantes) con el sampler de las sondas colocadas de cada uno, y la API
+// de los scripts (Graphics.reflectionProbes / bakeReflectionProbes con un host
+// de prueba). Devuelve 0 si todo va.
 
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
@@ -18,14 +19,23 @@
 
 #include <CramionFX/vk/GpuTypes.h>
 #include <CramionFX/vk/ReflectionProbeSet.h>
+#include <CramionFX/vk/SkinnedPass.h>
 
+// windows.h (por Vulkan, en SkinnedPass.h) define near/far.
+#undef near
+#undef far
+
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -600,17 +610,398 @@ void compressedFile() {
     std::filesystem::remove_all(root, ec);
 }
 
-// El vidrio y el agua declaran GpuLights hasta las sondas colocadas
-// (glass.frag, water.frag): mismos offsets std140 que en C++.
-void glassLayout() {
-    std::printf("GpuLights en el vidrio y el agua\n");
-    // 5 vec4 + ivec4 + 32 puntuales (3 vec4) + 8 focos (4 vec4) + probes[2] +
-    // clouds + environment + 8 vec4 (rain..sky_tint) + light_tiles + point_tiles[576].
-    const std::size_t vec4 = 16;
-    const std::size_t placed_info = vec4 * (5 + 1 + 32 * 3 + 8 * 4 + 2 + 1 + 1 + 8 + 1 + 576);
-    check(offsetof(gfx::GpuLights, placed_info) == placed_info, "placed_info donde lo leen glass.frag y water.frag");
-    check(offsetof(gfx::GpuLights, placed) == placed_info + vec4, "y placed[] justo detras");
+// --- GpuLights tal como lo declaran los shaders ---
+// Se leen los fuentes de CramionFX/shaders (CRAMION_SHADER_DIR, CMake): el
+// bloque `uniform LightBuffer { ... } lights;` de cada shader que lo declara,
+// con y sin CRAMION_COMPAT, con los offsets std140 de cada campo, y que
+// sampler usa placed_probes.glsl en cada variante. (Antes la prueba sumaba a
+// mano los vec4 de un comentario: no leia ningun shader.)
+
+#ifndef CRAMION_SHADER_DIR
+#define CRAMION_SHADER_DIR ""
+#endif
+
+std::string readText(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// Sin comentarios (// y /* */, que conserva los saltos de linea).
+std::string stripComments(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();) {
+        if (text.compare(i, 2, "//") == 0) {
+            while (i < text.size() && text[i] != '\n') ++i;
+        } else if (text.compare(i, 2, "/*") == 0) {
+            const std::size_t end = std::min(text.find("*/", i + 2), text.size());
+            for (std::size_t k = i; k < end; ++k) {
+                if (text[k] == '\n') out += '\n';
+            }
+            i = std::min(end + 2, text.size());
+            out += ' ';
+        } else {
+            out += text[i++];
+        }
+    }
+    return out;
+}
+
+std::string trim(const std::string& s) {
+    const std::size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return {};
+    return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+}
+
+// Las lineas que ve el compilador con o sin CRAMION_COMPAT (#ifdef, #ifndef,
+// #if [!]defined(...), #else, #endif). Una condicion con otras macros deja
+// sus ramas (aqui no hay ninguna en lo que se mira).
+std::string activeLines(const std::string& text, bool compat) {
+    struct Level {
+        int state;  // 1 activa, 0 no, 2 no se sabe
+        bool taken;
+    };
+    std::vector<Level> levels;
+    std::string out;
+    std::size_t begin = 0;
+    while (begin < text.size()) {
+        std::size_t end = text.find('\n', begin);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = trim(text.substr(begin, end - begin));
+        begin = end + 1;
+        if (line.rfind("#if", 0) == 0) {
+            int state = 2;
+            if (line.find("CRAMION_COMPAT") != std::string::npos) {
+                const bool negated = line.rfind("#ifndef", 0) == 0 || line.find('!') != std::string::npos;
+                state = compat != negated ? 1 : 0;
+            }
+            levels.push_back(Level{state, state == 1});
+            continue;
+        }
+        if (line.rfind("#elif", 0) == 0 || line.rfind("#else", 0) == 0) {
+            if (!levels.empty()) {
+                Level& level = levels.back();
+                level.state = level.taken ? 0 : (level.state == 0 && line.rfind("#else", 0) == 0 ? 1 : 2);
+                level.taken = level.taken || level.state == 1;
+            }
+            continue;
+        }
+        if (line.rfind("#endif", 0) == 0) {
+            if (!levels.empty()) levels.pop_back();
+            continue;
+        }
+        if (std::any_of(levels.begin(), levels.end(), [](const Level& l) { return l.state == 0; })) continue;
+        out += line;
+        out += '\n';
+    }
+    return out;
+}
+
+// Constantes enteras y structs del shader y de sus #include (todas las
+// variantes: los cuerpos se filtran al usarlos).
+struct GlslSource {
+    std::map<std::string, long> constants;
+    std::map<std::string, std::string> structs;  // nombre -> cuerpo
+    std::vector<std::string> files;
+};
+
+void collectGlsl(const std::filesystem::path& file, GlslSource& out) {
+    const std::string name = file.filename().string();
+    if (std::find(out.files.begin(), out.files.end(), name) != out.files.end()) return;
+    out.files.push_back(name);
+    const std::string text = stripComments(readText(file));
+    std::size_t begin = 0;
+    while (begin < text.size()) {
+        std::size_t end = text.find('\n', begin);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = trim(text.substr(begin, end - begin));
+        begin = end + 1;
+        if (line.rfind("#include \"", 0) == 0) {
+            const std::size_t quote = line.find('"', 10);
+            const std::filesystem::path included =
+                file.parent_path() / line.substr(10, quote == std::string::npos ? 0 : quote - 10);
+            std::error_code ec;
+            if (quote != std::string::npos && std::filesystem::is_regular_file(included, ec)) {
+                collectGlsl(included, out);
+            }
+        }
+        for (const char* prefix : {"const int ", "const uint "}) {
+            const std::size_t length = std::strlen(prefix);
+            const std::size_t equal = line.find('=');
+            if (line.rfind(prefix, 0) != 0 || equal == std::string::npos || equal < length) continue;
+            out.constants[trim(line.substr(length, equal - length))] = std::strtol(line.c_str() + equal + 1, nullptr, 10);
+        }
+    }
+    for (std::size_t pos = text.find("struct "); pos != std::string::npos; pos = text.find("struct ", pos + 7)) {
+        if (pos > 0 && (std::isalnum(static_cast<unsigned char>(text[pos - 1])) != 0 || text[pos - 1] == '_')) continue;
+        const std::size_t open = text.find('{', pos);
+        const std::size_t semicolon = text.find(';', pos);
+        if (open == std::string::npos || (semicolon != std::string::npos && semicolon < open)) continue;
+        const std::size_t close = text.find('}', open);
+        if (close == std::string::npos) break;
+        out.structs[trim(text.substr(pos + 7, open - pos - 7))] = text.substr(open + 1, close - open - 1);
+    }
+}
+
+struct GlslField {
+    std::string name;
+    std::size_t offset = 0;
+    std::size_t size = 0;
+};
+
+std::size_t roundUp(std::size_t value, std::size_t align) { return (value + align - 1) / align * align; }
+
+bool std140Fields(const std::string& body, const GlslSource& source, bool compat, int depth,
+                  std::vector<GlslField>& fields, std::size_t& end, std::size_t& max_align, std::string& error);
+
+// Tamano y alineacion std140 de un tipo basico o de un struct del shader.
+bool std140Type(const std::string& type, const GlslSource& source, bool compat, int depth, std::size_t& size,
+                std::size_t& align, std::string& error) {
+    struct Basic {
+        const char* name;
+        std::size_t size;
+        std::size_t align;
+    };
+    static const Basic kBasics[] = {{"float", 4, 4},  {"int", 4, 4},    {"uint", 4, 4},   {"bool", 4, 4},
+                                    {"vec2", 8, 8},   {"ivec2", 8, 8},  {"uvec2", 8, 8},  {"vec3", 12, 16},
+                                    {"ivec3", 12, 16}, {"uvec3", 12, 16}, {"vec4", 16, 16}, {"ivec4", 16, 16},
+                                    {"uvec4", 16, 16}, {"mat3", 48, 16}, {"mat4", 64, 16}};
+    for (const Basic& b : kBasics) {
+        if (type == b.name) {
+            size = b.size;
+            align = b.align;
+            return true;
+        }
+    }
+    const auto it = source.structs.find(type);
+    if (it == source.structs.end() || depth > 8) {
+        error = "tipo desconocido: " + type;
+        return false;
+    }
+    std::vector<GlslField> members;
+    std::size_t end = 0;
+    std::size_t member_align = 0;
+    if (!std140Fields(activeLines(it->second, compat), source, compat, depth + 1, members, end, member_align, error)) {
+        return false;
+    }
+    align = roundUp(member_align, 16);  // std140: un struct se alinea como un vec4
+    size = roundUp(end, align);
+    return true;
+}
+
+// Los campos de un cuerpo "tipo nombre;" / "tipo nombre[N];" (N literal o
+// constante del shader) con sus offsets std140.
+bool std140Fields(const std::string& body, const GlslSource& source, bool compat, int depth,
+                  std::vector<GlslField>& fields, std::size_t& end, std::size_t& max_align, std::string& error) {
+    std::size_t offset = 0;
+    max_align = 4;
+    std::size_t begin = 0;
+    for (std::size_t semicolon = body.find(';'); semicolon != std::string::npos;
+         begin = semicolon + 1, semicolon = body.find(';', begin)) {
+        const std::string declaration = trim(body.substr(begin, semicolon - begin));
+        if (declaration.empty()) continue;
+        const std::size_t space = declaration.find_first_of(" \t\r\n");
+        if (space == std::string::npos || declaration.find_first_of(",#") != std::string::npos) {
+            error = "no se entiende: " + declaration;
+            return false;
+        }
+        const std::string type = declaration.substr(0, space);
+        std::string name = trim(declaration.substr(space));
+        std::size_t count = 0;
+        const std::size_t bracket = name.find('[');
+        if (bracket != std::string::npos) {
+            const std::size_t close = name.find(']', bracket);
+            const std::string n = trim(name.substr(bracket + 1, close == std::string::npos ? 0 : close - bracket - 1));
+            name = trim(name.substr(0, bracket));
+            const auto constant = source.constants.find(n);
+            if (!n.empty() && std::isdigit(static_cast<unsigned char>(n[0])) != 0) {
+                count = std::strtoul(n.c_str(), nullptr, 10);
+            } else if (constant != source.constants.end()) {
+                count = static_cast<std::size_t>(constant->second);
+            }
+            if (count == 0) {
+                error = "tamano de array desconocido: " + declaration;
+                return false;
+            }
+        }
+        std::size_t size = 0;
+        std::size_t align = 0;
+        if (!std140Type(type, source, compat, depth, size, align, error)) return false;
+        if (count > 0) {  // std140: cada elemento de un array, alineado como un vec4
+            align = roundUp(align, 16);
+            size = roundUp(size, 16) * count;
+        }
+        offset = roundUp(offset, align);
+        fields.push_back(GlslField{name, offset, size});
+        offset += size;
+        max_align = std::max(max_align, align);
+    }
+    end = offset;
+    return true;
+}
+
+// El cuerpo de `uniform LightBuffer { ... } lights;` en un texto ya filtrado.
+std::string lightBufferBody(const std::string& text) {
+    const std::size_t block = text.find("uniform LightBuffer");
+    const std::size_t open = block == std::string::npos ? std::string::npos : text.find('{', block);
+    const std::size_t close = open == std::string::npos ? std::string::npos : text.find('}', open);
+    return close == std::string::npos ? std::string{} : text.substr(open + 1, close - open - 1);
+}
+
+struct CppLightField {
+    const char* name;
+    std::size_t offset;
+    std::size_t size;
+};
+#define CRAMION_LIGHT_FIELD(f) CppLightField{#f, offsetof(gfx::GpuLights, f), sizeof(gfx::GpuLights::f)}
+
+// Cada shader que declara LightBuffer (iluminacion, vidrio, agua, liquidos,
+// volumetrica, rayos, shaders propios), en sus dos variantes: cada campo en
+// el offset y con el tamano del de GpuLights. El vidrio, el agua y la
+// iluminacion llegan hasta las sondas colocadas tambien en el modo compatible.
+void shaderLightLayout() {
+    std::printf("GpuLights tal como lo declaran los shaders (std140, con y sin CRAMION_COMPAT)\n");
+    const CppLightField cpp[] = {
+        CRAMION_LIGHT_FIELD(sun_direction_intensity),
+        CRAMION_LIGHT_FIELD(sun_color_ambient),
+        CRAMION_LIGHT_FIELD(ambient_color),
+        CRAMION_LIGHT_FIELD(sky_sun),
+        CRAMION_LIGHT_FIELD(sky_moon),
+        CppLightField{"counts", offsetof(gfx::GpuLights, point_count), 4 * sizeof(std::int32_t)},
+        CRAMION_LIGHT_FIELD(points),
+        CRAMION_LIGHT_FIELD(spots),
+        CRAMION_LIGHT_FIELD(probes),
+        CRAMION_LIGHT_FIELD(clouds),
+        CRAMION_LIGHT_FIELD(environment),
+        CRAMION_LIGHT_FIELD(rain),
+        CRAMION_LIGHT_FIELD(flood),
+        CRAMION_LIGHT_FIELD(cloud_shadow),
+        CRAMION_LIGHT_FIELD(rt_shadows),
+        CRAMION_LIGHT_FIELD(sky_map),
+        CRAMION_LIGHT_FIELD(sky_map_depth),
+        CRAMION_LIGHT_FIELD(probe_trust),
+        CRAMION_LIGHT_FIELD(sky_tint),
+        CRAMION_LIGHT_FIELD(light_tiles),
+        CRAMION_LIGHT_FIELD(point_tiles),
+        CRAMION_LIGHT_FIELD(placed_info),
+        CRAMION_LIGHT_FIELD(placed),
+    };
+    check(offsetof(gfx::GpuLights, gi_enabled) == offsetof(gfx::GpuLights, point_count) + 3 * sizeof(std::int32_t),
+          "counts (ivec4): los cuatro int seguidos en C++");
     check(sizeof(gfx::GpuLights) <= 16384, "GpuLights cabe en el minimo de un UBO (16 KB, tambien en el movil)");
+
+    const std::filesystem::path dir = CRAMION_SHADER_DIR;
+    std::error_code ec;
+    const bool found = !dir.empty() && std::filesystem::is_directory(dir, ec);
+    check(found, "se encuentran los fuentes de los shaders (CRAMION_SHADER_DIR)");
+    if (!found) return;
+    std::vector<std::filesystem::path> files;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        const std::string ext = entry.path().extension().string();
+        if (ext != ".frag" && ext != ".vert" && ext != ".comp" && ext != ".glsl" && ext != ".rgen" &&
+            ext != ".rmiss" && ext != ".rahit" && ext != ".rchit" && ext != ".mesh" && ext != ".task") {
+            continue;
+        }
+        if (readText(entry.path()).find("uniform LightBuffer") != std::string::npos) files.push_back(entry.path());
+    }
+    std::sort(files.begin(), files.end());
+
+    int key_variants = 0;
+    for (const std::filesystem::path& file : files) {
+        GlslSource source;
+        collectGlsl(file, source);
+        const std::string text = stripComments(readText(file));
+        const std::string name = file.filename().string();
+        for (const bool compat : {false, true}) {
+            const std::string variant = name + (compat ? " (compatible)" : " (Vulkan 1.3)");
+            const std::string body = lightBufferBody(activeLines(text, compat));
+            std::vector<GlslField> fields;
+            std::size_t end = 0;
+            std::size_t align = 0;
+            std::string error = body.empty() ? "sin bloque LightBuffer" : "";
+            bool ok = !body.empty() && std140Fields(body, source, compat, 0, fields, end, align, error) &&
+                      !fields.empty();
+            for (const GlslField& f : fields) {
+                const CppLightField* match = nullptr;
+                for (const CppLightField& c : cpp) {
+                    if (f.name == c.name) match = &c;
+                }
+                if (match == nullptr || match->offset != f.offset || match->size != f.size) {
+                    ok = false;
+                    const std::string expected = match == nullptr ? std::string("no existe")
+                                                                  : std::to_string(match->offset) + " (" +
+                                                                        std::to_string(match->size) + " bytes)";
+                    std::printf("    %s: %s en %zu (%zu bytes); en GpuLights %s\n", variant.c_str(), f.name.c_str(),
+                                f.offset, f.size, expected.c_str());
+                }
+            }
+            if (!error.empty()) std::printf("    %s: %s\n", variant.c_str(), error.c_str());
+            check(ok, ("LightBuffer de " + variant + ": cada campo en el offset y con el tamano de GpuLights").c_str());
+            const bool placed = ok && fields.back().name == "placed";
+            if (placed) check(end == sizeof(gfx::GpuLights), (variant + ": llega justo al final de GpuLights").c_str());
+            if (name == "glass.frag" || name == "water.frag" || name == "lighting_body.glsl") {
+                check(placed, (variant + ": declara placed_info y placed[] (las sondas colocadas)").c_str());
+                ++key_variants;
+            }
+        }
+    }
+    check(files.size() >= 3 && key_variants == 6,
+          "se leen los shaders con LightBuffer (al menos la iluminacion, el vidrio y el agua)");
+}
+
+// Que sampler lee placed_probes.glsl en cada variante. Sin PLACED_PROBE_ARRAY
+// ni PLACED_PROBE_SINGLE el shader compila igual pero no refleja ninguna
+// sonda (placedProbeReflection devuelve 0): eso no lo ve ningun compilador.
+// Los bindings, los que escribe el renderizador: la iluminacion 31 (array) y
+// 18 (compatible: el hueco de la sonda de la camara); el vidrio y el agua
+// SkinnedPass::kGlassPlacedProbeBinding y kGlassSinglePlacedProbeBinding.
+void placedProbeSamplers() {
+    std::printf("Sampler de las sondas colocadas en cada shader y variante\n");
+    const std::filesystem::path dir = CRAMION_SHADER_DIR;
+    struct Expected {
+        const char* file;
+        int set;
+        int array_binding;
+        int single_binding;
+    };
+    constexpr int kGlassArray = static_cast<int>(gfx::SkinnedPass::kGlassPlacedProbeBinding);
+    constexpr int kGlassSingle = static_cast<int>(gfx::SkinnedPass::kGlassSinglePlacedProbeBinding);
+    const Expected expected[] = {{"lighting_body.glsl", 0, 31, 18},
+                                 {"glass.frag", 2, kGlassArray, kGlassSingle},
+                                 {"water.frag", 2, kGlassArray, kGlassSingle}};
+    for (const Expected& e : expected) {
+        const std::string text = stripComments(readText(dir / e.file));
+        for (const bool compat : {false, true}) {
+            const std::string active = activeLines(text, compat);
+            const std::string macro = compat ? "#define PLACED_PROBE_SINGLE " : "#define PLACED_PROBE_ARRAY ";
+            const std::string other = compat ? "#define PLACED_PROBE_ARRAY " : "#define PLACED_PROBE_SINGLE ";
+            const std::size_t at = active.find(macro);
+            const std::string sampler =
+                at == std::string::npos ? std::string{}
+                                        : trim(active.substr(at + macro.size(), active.find('\n', at) - at - macro.size()));
+            // layout(set = S, binding = B) uniform samplerCube[Array] <sampler>;
+            const std::string declaration =
+                std::string(compat ? "uniform samplerCube " : "uniform samplerCubeArray ") + sampler + ";";
+            const std::size_t line_end = sampler.empty() ? std::string::npos : active.find(declaration);
+            const std::size_t line_begin =
+                line_end == std::string::npos ? std::string::npos : active.rfind('\n', line_end) + 1;
+            const std::string line =
+                line_begin == std::string::npos ? std::string{} : active.substr(line_begin, line_end - line_begin);
+            const auto number = [&](const char* key) {
+                std::size_t k = line.rfind("layout(", 0) == 0 ? line.find(key) : std::string::npos;
+                if (k != std::string::npos) k = line.find('=', k);
+                return k == std::string::npos ? -1 : static_cast<int>(std::strtol(line.c_str() + k + 1, nullptr, 10));
+            };
+            const int set = number("set");
+            const int binding = number("binding");
+            const int wanted = compat ? e.single_binding : e.array_binding;
+            const std::string what = std::string(e.file) + (compat ? " (compatible)" : " (Vulkan 1.3)") + ": " +
+                                     trim(macro.substr(8)) + " = " + (sampler.empty() ? "?" : sampler) +
+                                     " en set " + std::to_string(e.set) + ", binding " + std::to_string(wanted);
+            check(!sampler.empty() && set == e.set && binding == wanted && active.find(other) == std::string::npos,
+                  what.c_str());
+        }
+    }
 }
 
 // Un host de Graphics de prueba (sin GPU): cuenta los horneados y dice donde
@@ -712,7 +1103,8 @@ int main() {
     component();
     single();
     compressedFile();
-    glassLayout();
+    shaderLightLayout();
+    placedProbeSamplers();
     scriptApi();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;

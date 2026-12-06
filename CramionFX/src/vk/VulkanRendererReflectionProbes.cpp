@@ -8,7 +8,8 @@
 //     sonda de la camara, el prefiltrado y la lectura a la CPU; con el
 //     trazado de rayos encendido, por rasterizacion).
 //   - En el modo compatible: una sola sonda por frame (pickSinglePlacedProbe)
-//     con su cubo suelto en el binding 18 (bindCompatPlacedProbe).
+//     con su cubo suelto en el binding 18 de la iluminacion y en el 7 del set
+//     del vidrio y el agua (bindCompatPlacedProbe).
 // Y si el GTAO va en lugar del SSAO (gtaoActive).
 
 #include "CramionFX/vk/VulkanCompat.h"
@@ -73,7 +74,8 @@ void VulkanRenderer::fillPlacedProbes(GpuLights& light_data, const core::Vec3& e
     const std::vector<SelectedPlacedProbe> picked = selectPlacedProbes(placed_probes_, placed_cube_ids_, eye);
     if (reflection_probe_.singleSupported()) {
         // Modo compatible: una sola, la que manda donde esta la camara, con
-        // su cubo en el hueco de la sonda de la camara (binding 18).
+        // su cubo en el hueco de la sonda de la camara (binding 18; y el 7
+        // del set del vidrio).
         std::vector<PlacedReflectionProbe> ordered;
         ordered.reserve(picked.size());
         for (const SelectedPlacedProbe& p : picked) ordered.push_back(placed_probes_[p.probe]);
@@ -113,12 +115,24 @@ void VulkanRenderer::bindCompatPlacedProbe(std::uint32_t frame_index, int cube) 
     info.imageView = cube >= 0 ? *reflection_probe_.singleView(static_cast<std::uint32_t>(cube))
                                : *reflection_probe_.view(0);
     info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-    vk::WriteDescriptorSet write{};
-    write.dstSet = *lighting_sets_[frame_index];
-    write.dstBinding = 18;
-    write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-    write.setImageInfo(info);
-    device_.handle().updateDescriptorSets(write, nullptr);
+    std::array<vk::WriteDescriptorSet, 2> writes{};
+    writes[0].dstSet = *lighting_sets_[frame_index];
+    writes[0].dstBinding = 18;
+    writes[0].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+    writes[0].setImageInfo(info);
+    std::uint32_t count = 1;
+    // El vidrio y el agua (glass.frag, water.frag: set 2, binding 7), con el
+    // mismo cubo: el set del vidrio de este hueco tampoco esta en uso.
+    if (frame_index < glass_sets_.size() &&
+        SkinnedPass::glassBindingCount() > SkinnedPass::kGlassSinglePlacedProbeBinding) {
+        writes[count].dstSet = *glass_sets_[frame_index];
+        writes[count].dstBinding = SkinnedPass::kGlassSinglePlacedProbeBinding;
+        writes[count].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        writes[count].setImageInfo(info);
+        ++count;
+    }
+    device_.handle().updateDescriptorSets(vk::ArrayProxy<const vk::WriteDescriptorSet>(count, writes.data()),
+                                          nullptr);
     compat_probe_bound_[frame_index] = cube;
 }
 

@@ -3737,7 +3737,9 @@ void VulkanRenderer::updateGlassDescriptors() {
                 writes[b].pImageInfo = &images[b - 3];
             }
         }
-        // Modo compatible: el set no tiene las sondas ni la luz volumetrica.
+        // Modo compatible: el set llega al 7 (aqui el cubo de la camara;
+        // bindCompatPlacedProbe pone el de la sonda colocada del frame), sin
+        // la otra sonda ni la luz volumetrica.
         device_.handle().updateDescriptorSets(
             vk::ArrayProxy<const vk::WriteDescriptorSet>(
                 std::min(SkinnedPass::glassBindingCount(), SkinnedPass::kGlassClusterBinding), writes.data()),

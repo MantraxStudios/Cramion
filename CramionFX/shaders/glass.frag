@@ -97,8 +97,8 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     SpotLightGpu spots[8];
     vec4 probes[2];
     vec4 clouds;  // y, z = niebla (densidad, caida): transparent_fog.glsl
-#ifndef CRAMION_COMPAT
-    // Hasta el final (lo que hay en medio no se lee): las sondas colocadas.
+    // Hasta el final (lo que hay en medio no se lee): las sondas colocadas
+    // (tambien en el modo compatible: alli, la unica del frame).
     vec4 environment;
     vec4 rain;
     vec4 flood;
@@ -112,7 +112,6 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     uvec4 point_tiles[576];
     uvec4 placed_info;  // sondas de reflexion colocadas (placed_probes.glsl): x = cuantas
     PlacedProbeGpu placed[kMaxPlacedProbes];
-#endif
 } lights;
 
 layout(set = 2, binding = 2) uniform ShadowBuffer {
@@ -127,8 +126,9 @@ layout(set = 2, binding = 4) uniform sampler2D g_depth;
 // La imagen HDR iluminada de este frame, sin el vidrio.
 layout(set = 2, binding = 5) uniform sampler2D scene_color;
 layout(set = 2, binding = 6) uniform samplerCube environment_map;
-// Modo compatible (moviles): sin sondas de reflexion (16 texturas por shader
-// como mucho entre los tres sets): el entorno del cielo.
+// Modo compatible (moviles): sin la sonda de la camara (16 texturas por shader
+// como mucho entre los tres sets): el entorno del cielo y la unica sonda
+// colocada del frame (abajo).
 #ifndef CRAMION_COMPAT
 layout(set = 2, binding = 7) uniform samplerCube reflection_probe_0;
 layout(set = 2, binding = 8) uniform samplerCube reflection_probe_1;
@@ -143,6 +143,13 @@ layout(set = 2, binding = 8) uniform samplerCube reflection_probe_1;
 // que el binding 31 de la iluminacion.
 layout(set = 2, binding = 12) uniform samplerCubeArray placed_probe_cubes;
 #define PLACED_PROBE_ARRAY placed_probe_cubes
+#include "placed_probes.glsl"
+#else
+// Modo compatible: la unica sonda colocada del frame (placed[0]), con su cubo
+// en el hueco de la sonda de la camara, como el binding 18 de la iluminacion
+// (bindCompatPlacedProbe; 14 de 16 texturas con los sets 0 y 1).
+layout(set = 2, binding = 7) uniform samplerCube placed_probe_single;
+#define PLACED_PROBE_SINGLE placed_probe_single
 #include "placed_probes.glsl"
 #endif
 
@@ -477,10 +484,11 @@ vec4 shadeTransparent(uint blend, bool unlit, vec2 uv) {
             }
             environment = probe / probe_weight;
         }
-        // Las sondas colocadas (caja con su fundido) mandan donde llegan.
+#endif
+        // Las sondas colocadas (caja con su fundido) mandan donde llegan (en
+        // el modo compatible, la unica del frame).
         vec4 placed = placedProbeReflection(v_world_position, reflected, roughness * 5.0);
         environment = environment * (1.0 - placed.a) + placed.rgb;
-#endif
         vec3 ambient = textureLod(environment_map, normal, 5.0).rgb;
         lit += diffuse_color * (1.0 - env_fresnel) * ambient + min(environment, vec3(kMaxRadiance)) * env_fresnel;
     }
@@ -573,10 +581,11 @@ void main() {
         }
         fallback = probe / probe_weight;
     }
-    // Las sondas colocadas (caja con su fundido) mandan donde llegan.
+#endif
+    // Las sondas colocadas (caja con su fundido) mandan donde llegan (en el
+    // modo compatible, la unica del frame).
     vec4 placed = placedProbeReflection(v_world_position, reflected, lod);
     fallback = fallback * (1.0 - placed.a) + placed.rgb;
-#endif
     vec3 reflection = mix(min(fallback, vec3(kMaxRadiance)), screen.rgb, screen.a);
 
     // --- Brillo del sol en el cristal ---

@@ -509,6 +509,9 @@ target_compile_options(CramionOutputTests PRIVATE -Wall -Wextra)
 add_executable(CramionReflectionProbeTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/ReflectionProbeTests.cpp")
 target_link_libraries(CramionReflectionProbeTests PRIVATE Cramion::Core)
 target_compile_options(CramionReflectionProbeTests PRIVATE -Wall -Wextra)
+# Lee los fuentes de los shaders (GpuLights tal como lo declaran).
+target_compile_definitions(CramionReflectionProbeTests PRIVATE
+    CRAMION_SHADER_DIR="${CMAKE_SOURCE_DIR}/CramionFX/shaders")
 
 # --- Pruebas de la animacion (consola) ---
 add_executable(CramionAnimationTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/AnimationTests.cpp")

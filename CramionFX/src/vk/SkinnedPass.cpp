@@ -154,7 +154,7 @@ void SkinnedPass::create(const VulkanDevice& device, const GBuffer& gbuffer,
     frame_bindings[6].descriptorCount = 1;
     frame_bindings[6].stageFlags = both;
     // Lightmaps horneados (PLAN-LIGHTMAPS 2.5): 7 = el atlas (array 2D RGBA16F,
-    // la unica textura nueva: en el modo compatible el vidrio llega justo a
+    // la unica textura nueva: en el modo compatible el vidrio llega a 14 de
     // 16), 8 = los registros de cada instancia (GpuLightmapRecord).
     frame_bindings[7].binding = 7;
     frame_bindings[7].descriptorType = vk::DescriptorType::eCombinedImageSampler;
@@ -1000,7 +1000,8 @@ std::uint32_t SkinnedPass::materialBindingCount() {
 }
 
 std::uint32_t SkinnedPass::glassBindingCount() {
-    return compat::lite() ? 7u : kGlassBindingCount;
+    // Modo compatible: hasta el 7 (la unica sonda colocada del frame).
+    return compat::lite() ? kGlassSinglePlacedProbeBinding + 1 : kGlassBindingCount;
 }
 
 }  // namespace cramion::gfx

@@ -1829,14 +1829,16 @@ private:
     std::uint32_t placed_active_count_ = 0;
     // Las sondas colocadas de esta vista en el UBO de las luces (al final).
     // En el modo compatible, ademas, el cubo de la elegida en el binding 18
-    // del set de iluminacion de `frame_index` (tras la espera de su fence).
+    // del set de iluminacion de `frame_index` y en el 7 de su set del vidrio
+    // (tras la espera de su fence).
     void fillPlacedProbes(GpuLights& light_data, const core::Vec3& eye, std::uint32_t frame_index);
     // El array de cubos en el binding 31 de la iluminacion y en el 12 del
     // vidrio y el agua (todos los sets); en el modo compatible, el binding 18
-    // vuelve al cubo de la camara (compat_probe_bound_ = -1).
+    // (y el 7 del vidrio) vuelve al cubo de la camara (compat_probe_bound_ = -1).
     void writePlacedProbeDescriptors();
     // Modo compatible: que cubo suelto hay en el binding 18 de cada set de
-    // iluminacion (-1 = el de la sonda de la camara, el de siempre).
+    // iluminacion y en el 7 del vidrio del mismo hueco (-1 = el de la sonda de
+    // la camara, el de siempre).
     std::array<int, kMaxFramesInFlight> compat_probe_bound_{};
     void bindCompatPlacedProbe(std::uint32_t frame_index, int cube);
     // GTAO: misma disposicion que ssao_pass_ (usa ssao_sets_), con push constants.

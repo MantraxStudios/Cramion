@@ -91,8 +91,9 @@ public:
     // del material (tiling del .crmat): un vec4. Detras de las texturas y con
     // el mismo numero tambien en el modo compatible (alli faltan 5..8).
     static constexpr std::uint32_t kMaterialUvBinding = kMaterialBindingCount;
-    // Bindings del set del vidrio: en el modo compatible, sin las sondas ni la
-    // luz volumetrica (0..6).
+    // Bindings del set del vidrio: en el modo compatible 0..7 (el 7, la unica
+    // sonda colocada del frame), sin el otro cubo de la camara, la luz
+    // volumetrica, los clusteres ni el array de cubos.
     static std::uint32_t glassBindingCount();
     // Propiedades (vec4) de un material con shader propio.
     static constexpr std::uint32_t kSurfaceParamCount = static_cast<std::uint32_t>(asset::kSurfaceParamCount);
@@ -205,12 +206,14 @@ public:
     // cascadas, 4 profundidad, 5 imagen HDR sin vidrio, 6 entorno IBL,
     // 7 y 8 cubos de la sonda de reflexion, 9 luz volumetrica (la usa el agua),
     // 10 y 11 las luces por clusteres (light_clusters.glsl; no en el modo
-    // compatible, que se queda en los 7 primeros), 12 el array de cubos de las
+    // compatible, que se queda en los 8 primeros), 12 el array de cubos de las
     // sondas de reflexion colocadas (placed_probes.glsl; lo escribe
-    // VulkanRenderer::writePlacedProbeDescriptors).
+    // VulkanRenderer::writePlacedProbeDescriptors). En el modo compatible el 7
+    // es la unica sonda colocada del frame (VulkanRenderer::bindCompatPlacedProbe).
     static constexpr std::uint32_t kGlassBindingCount = 13;
     static constexpr std::uint32_t kGlassClusterBinding = 10;
     static constexpr std::uint32_t kGlassPlacedProbeBinding = 12;
+    static constexpr std::uint32_t kGlassSinglePlacedProbeBinding = 7;
     const vk::raii::DescriptorSetLayout& glassSetLayout() const { return glass_set_layout_; }
     const vk::raii::Pipeline& glassPipeline() const { return glass_pipeline_; }
 
