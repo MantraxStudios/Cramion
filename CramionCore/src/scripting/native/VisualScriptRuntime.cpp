@@ -1943,6 +1943,13 @@ struct Host final : VisualScriptDebugHost {
                 inst.slots[{n.id, 2}] = ev["time"];
                 inst.slots[{n.id, 3}] = ev["count"];
                 inst.slots[{n.id, 4}] = ev["message"];
+            } else if (n.kind == "event.nav_link") {
+                // Enlace, Desde, Hasta y Area ({type, link, from, to, area} de RigApi.cpp).
+                const api::Value& ev = args.empty() ? api::Value::nil() : args[0];
+                inst.slots[{n.id, 1}] = ev["link"];
+                inst.slots[{n.id, 2}] = ev["from"];
+                inst.slots[{n.id, 3}] = ev["to"];
+                inst.slots[{n.id, 4}] = ev["area"];
             } else if (n.outputs.size() > 1) {
                 inst.slots[{n.id, 1}] = args.empty() ? api::Value{} : args[0];
             }
@@ -2029,6 +2036,20 @@ struct Host final : VisualScriptDebugHost {
             if (inst.failed) return;
             std::string want = !n->inputs.empty() ? lowerText(trimText(n->inputs[0].value)) : std::string();
             if (want.rfind("onvideo", 0) == 0) want = want.substr(7);
+            if (!want.empty() && want != "any" && want != "cualquiera" && want != type) continue;
+            event(inst, *n, {value});
+        }
+    }
+
+    // On Nav Link: OnNavLinkStart / OnNavLinkEnd del NavAgent del objeto (Evento = Start, End o Any).
+    void navLinkEvent(Instance& inst, const std::string& method, const api::Value& value) {
+        if (inst.failed || method.rfind("OnNavLink", 0) != 0) return;
+        const std::shared_ptr<const Loaded> g = inst.graph;
+        const std::string type = lowerText(method.substr(9));
+        for (const Node* n : g->eventsOf("event.nav_link")) {
+            if (inst.failed) return;
+            std::string want = !n->inputs.empty() ? lowerText(trimText(n->inputs[0].value)) : std::string();
+            if (want.rfind("onnavlink", 0) == 0) want = want.substr(9);
             if (!want.empty() && want != "any" && want != "cualquiera" && want != type) continue;
             event(inst, *n, {value});
         }
@@ -2431,6 +2452,9 @@ void registerVisualScriptRuntime(Runtime& rt) {
         // Otra busqueda: el Custom Event pudo destruir el objeto (y su instancia).
         if (method.rfind("OnVideo", 0) == 0) {
             if (Instance* inst = h->live(target.handle())) h->videoEvent(*inst, method, value);
+        }
+        if (method.rfind("OnNavLink", 0) == 0) {
+            if (Instance* inst = h->live(target.handle())) h->navLinkEvent(*inst, method, value);
         }
     });
     rt.onDestroying([h](entt::entity e) {

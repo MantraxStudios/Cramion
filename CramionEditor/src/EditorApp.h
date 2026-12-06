@@ -750,9 +750,16 @@ private:
     void drawNavigationStats();
     void drawNavMeshBoundsInspector(ecs::Entity entity);
     void drawNavigationCreateMenu();
-    ecs::Entity createNavigationEntity(int kind);  // 0 volumen, 1 modificador
+    ecs::Entity createNavigationEntity(int kind);  // 0 volumen, 1 modificador, 2 enlace
     bool navigationSceneBounds(core::Vec3& lo, core::Vec3& hi) const;
     void fitNavBoundsToScene(ecs::Entity volume);
+    // 3.0: malla horneada (<escena>.crnav), tipos de agente y areas.
+    void loadSceneNavigation();  // la de la escena abierta (al abrirla y al parar Play)
+    void loadSceneNavigation(const std::filesystem::path& scene);
+    bool bakeNavigation(std::string* message = nullptr);  // Hornear: guarda <escena>.crnav
+    std::string navigationMcpTool(const std::string& name, const std::string& args_json, std::string& error);
+    void drawNavigationTypesAndAreas();
+    void drawNavigationComponentInspector(const std::string& type, ecs::Entity entity);  // tipos y areas por nombre
     void drawPlayControls();
     void drawPhysicsWindow();
     void drawPhysicsGizmos();
@@ -2582,6 +2589,10 @@ private:
     core::Vec3 nav_draw_offset_{};
     std::vector<gfx::OverlayVertex> nav_draw_triangles_;
     std::vector<gfx::OverlayVertex> nav_draw_edges_;
+    std::vector<gfx::OverlayVertex> nav_draw_links_;
+    int nav_draw_type_ = -1;          // tipo de agente de lo dibujado
+    int nav_debug_type_ = 0;          // tipo de agente cuya malla se ve
+    std::string nav_bake_message_;    // resultado del ultimo Hornear
     // Gizmos de fisica.
     bool gizmo_all_colliders_ = false;
     bool gizmo_contacts_ = true;

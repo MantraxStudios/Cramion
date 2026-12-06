@@ -131,6 +131,7 @@
     <tr><td><code>Value isMine(...) const</code></td><td>entity().isMine() red: este objeto lo controlas tu (sin red, siempre) Devuelve: bool</td></tr>
     <tr><td><code>Value isMontagePlaying(...) const</code></td><td>entity().isMontagePlaying() suena un montage? Devuelve: bool</td></tr>
     <tr><td><code>Value isMoving() const</code></td><td>entity.isMoving: Su NavAgent va hacia un destino (booleano)</td></tr>
+    <tr><td><code>Value isOnNavLink() const</code></td><td>entity.isOnNavLink: Su NavAgent esta cruzando un NavMeshLink (un salto, una escalera...) (booleano)</td></tr>
     <tr><td><code>Value isPlayingSound(...) const</code></td><td>entity().isPlayingSound() suena? Devuelve: bool</td></tr>
     <tr><td><code>Value isSleeping2D(...) const</code></td><td>entity().isSleeping2D() el cuerpo 2D esta dormido Devuelve: bool</td></tr>
     <tr><td><code>Value layerState(texto) const</code></td><td>entity().layerState(&quot;Torso&quot;) estado que suena en una capa del Animator Devuelve: texto</td></tr>
@@ -143,6 +144,7 @@
     <tr><td><code>Value motionClip() const</code></td><td>entity.motionClip: clip que eligio el Motion Matching (texto)</td></tr>
     <tr><td><code>Value movePosition2D(arg) const</code></td><td>entity().movePosition2D(Vec3(x, y, 0)) lleva el cuerpo 2D ahi (sin chocar)</td></tr>
     <tr><td><code>Value moveTo(vec) const</code></td><td>entity().moveTo(Vec3) Su NavAgent camina hasta alli por la malla Devuelve: booleano</td></tr>
+    <tr><td><code>Value navAgentType() const</code></td><td>entity.navAgentType: Tipo de agente de su NavAgent (el nombre) (texto)</td></tr>
     <tr><td><code>Value navVelocity() const</code></td><td>entity.navVelocity: Velocidad de su NavAgent (Vec3)</td></tr>
     <tr><td><code>Value netId() const</code></td><td>entity.netId: red: id del objeto (0 = no es de red) (numero)</td></tr>
     <tr><td><code>Value netOwner() const</code></td><td>entity.netOwner: red: id del jugador dueno (numero)</td></tr>

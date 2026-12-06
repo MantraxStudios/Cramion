@@ -469,6 +469,14 @@ struct Collision {
     Vec3 relativeVelocity;
 };
 
+/// Navegacion: el NavAgent del objeto cruza un NavMeshLink (onNavLinkStart / onNavLinkEnd).
+struct NavLinkEvent {
+    Entity link;       // la entidad del NavMeshLink
+    Vec3 from;         // donde empieza el tramo (en el sentido en que lo cruza)
+    Vec3 to;           // donde acaba
+    std::string area;  // "Suelo", "Evitar" o una del proyecto
+};
+
 // --- Referencias a assets (se arrastran en el Inspector) ---
 enum class AssetKind : int { Model = 1, Environment = 2, Scene = 3, AnimatorController = 4, AnimationClip = 5, Material = 6,
                              Prefab = 7, RenderTexture = 8, StateMachine = 9 };
@@ -1221,6 +1229,11 @@ public:
         if (name == "OnNetVar") onNetVar(value["key"].asString(), value["value"]);
         if (name == "OnAnimationEvent") onAnimationEvent(value["name"].asString(), value["clip"].asString(), value["params"]);
         if (name == "OnAnimatorMove") onAnimatorMove(value["deltaPosition"].asVec3(), value["deltaRotation"].asFloat());
+        if (name == "OnNavLinkStart" || name == "OnNavLinkEnd") {
+            const NavLinkEvent e{value["link"].asEntity(), value["from"].asVec3(), value["to"].asVec3(), value["area"].asString()};
+            if (name == "OnNavLinkStart") onNavLinkStart(e);
+            else onNavLinkEnd(e);
+        }
         const auto it = handlers_.find(name);
         if (it != handlers_.end()) it->second(value);
     }
@@ -1234,6 +1247,11 @@ public:
     /// Root motion del Animator en modo Script: lo que la animacion avanzo (mundo) y giro en Y (grados)
     /// este frame. Aplicalo tu (move, Transform...), como OnAnimatorMove de Unity.
     virtual void onAnimatorMove(const Vec3& /*delta_position*/, float /*delta_yaw_degrees*/) {}
+    /// Su NavAgent empieza a cruzar un NavMeshLink (salta el hueco, sube la escalera...): pon aqui la
+    /// animacion. Mientras dura, entity().isOnNavLink() es true.
+    virtual void onNavLinkStart(const NavLinkEvent& /*link*/) {}
+    /// Su NavAgent acaba de cruzar el NavMeshLink (ya esta en `to`).
+    virtual void onNavLinkEnd(const NavLinkEvent& /*link*/) {}
     /// Recarga en caliente (guardaste el .cpp en Play): lo que devuelvas aqui llega a onAfterReload
     /// de la instancia nueva. Las Property<T> se conservan solas; guarda aqui el resto (variables privadas).
     /// Las corrutinas vivas (co_await) NO se conservan: su trama y su codigo son de la DLL anterior.

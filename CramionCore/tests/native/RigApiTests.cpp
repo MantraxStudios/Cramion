@@ -265,6 +265,24 @@ void testNavigationWithoutMesh() {
         missing = true;
     }
     check(missing, "findPath sin destino da error");
+    // 3.0: tipos de agente, areas, enlaces y malla horneada (sin sistema: vacios y sin error).
+    check(t.call("Navigation.agentTypes").size() == 0 && t.call("Navigation.areas").size() == 0,
+          "agentTypes y areas vacios");
+    check(t.call("Navigation.areaCost", {Value("Agua")}).asNumber() == 1.0 &&
+              !t.call("Navigation.setAreaCost", {Value("Agua"), Value(5)}).truthy() &&
+              !t.call("Navigation.isReadyFor", {Value("Gigante")}).truthy(),
+          "areaCost 1, setAreaCost e isReadyFor false");
+    check(t.call("Navigation.findPathFor", {Value("Gigante"), Value(Vec3{}), Value(Vec3{1.0f, 0.0f, 0.0f})}).isNil() &&
+              t.call("Navigation.projectPointFor", {Value("Gigante"), Value(Vec3{})}).isNil() &&
+              t.call("Navigation.randomPointFor", {Value("Gigante"), Value(Vec3{}), Value(3)}).isNil(),
+          "findPathFor, projectPointFor y randomPointFor dan nil");
+    const Value ray = t.call("Navigation.raycastFor", {Value("Gigante"), Value(Vec3{}), Value(Vec3{4.0f, 0.0f, 0.0f})});
+    check(ray.size() == 2 && !ray[0].truthy() && ray[1].isVec3() && ray[1].asVec3().x == 4.0f,
+          "raycastFor da [false, hasta]");
+    const Value bake = t.call("Navigation.bakeStatus");
+    check(!bake["loaded"].truthy() && bake["reused"].asNumber() == 0.0, "bakeStatus sin malla horneada");
+    check(!t.get("isOnNavLink", self).truthy() && t.get("navAgentType", self).asString().empty(),
+          "isOnNavLink false y navAgentType vacio");
 }
 
 void testCharacter() {

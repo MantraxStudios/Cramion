@@ -3,10 +3,20 @@
 <h3 id="navigation">Navigation</h3>
 <table>
   <tbody>
+    <tr><td><code>Value agentTypes(...)</code></td><td>Los tipos de agente del proyecto (el primero es el principal) Devuelve: lista de textos</td></tr>
+    <tr><td><code>Value areaCost(area)</code></td><td>Coste por metro de un area (nombre o indice) para todos los agentes Devuelve: numero</td></tr>
+    <tr><td><code>Value areas(...)</code></td><td>Las areas por indice: 0 Suelo, 1 Evitar y las del proyecto (&quot;&quot; = hueco sin usar) Devuelve: lista de textos</td></tr>
+    <tr><td><code>Value bakeStatus(...)</code></td><td>La malla horneada (.crnav) de la escena: {loaded, fileTiles, reused, rebuilt, file} Devuelve: objeto</td></tr>
     <tr><td><code>Value findPath(desde, hasta)</code></td><td>Camino por la malla (los puntos de giro) Devuelve: lista de Vec3 o nil</td></tr>
+    <tr><td><code>Value findPathFor(filtro, desde, hasta)</code></td><td>Camino para un tipo de agente (&quot;Gigante&quot;) o con un filtro {type, avoid = {areas}, costs = {area = coste}} Devuelve: lista de Vec3 o nil</td></tr>
     <tr><td><code>Value isReady(...)</code></td><td>Hay malla de navegacion? Devuelve: booleano</td></tr>
+    <tr><td><code>Value isReadyFor(tipo)</code></td><td>Hay malla para ese tipo de agente? Devuelve: booleano</td></tr>
     <tr><td><code>Value projectPoint(vec, radio)</code></td><td>El punto de la malla mas cercano Devuelve: Vec3 o nil</td></tr>
+    <tr><td><code>Value projectPointFor(filtro, vec, radio)</code></td><td>El punto mas cercano de la malla de un tipo de agente (o con un filtro) Devuelve: Vec3 o nil</td></tr>
     <tr><td><code>Value randomPoint(centro, radio)</code></td><td>Un punto al azar de la malla Devuelve: Vec3 o nil</td></tr>
+    <tr><td><code>Value randomPointFor(filtro, centro, radio)</code></td><td>Un punto al azar de la malla de un tipo de agente (o con un filtro) Devuelve: Vec3 o nil</td></tr>
     <tr><td><code>Value raycast(desde, hasta)</code></td><td>Linea recta por la malla: llega?, punto del choque Devuelve: lista [booleano, Vec3]</td></tr>
+    <tr><td><code>Value raycastFor(filtro, desde, hasta)</code></td><td>Linea recta por la malla de un tipo de agente: llega?, punto del choque Devuelve: lista [booleano, Vec3]</td></tr>
+    <tr><td><code>Value setAreaCost(area, coste)</code></td><td>Cambia en el juego el coste de un area para todos los agentes (negativo = el del proyecto) Devuelve: booleano</td></tr>
   </tbody>
 </table>

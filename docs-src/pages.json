@@ -411,6 +411,11 @@
           "desc": "Física, Navegación, Animator, Cinemática, Consola (niveles, agrupar, ir al objeto) y Estadísticas."
         },
         {
+          "slug": "navegacion",
+          "title": "Navegación",
+          "desc": "NavMesh: malla horneada (.crnav), enlaces (saltos, escaleras), áreas con coste y tipos de agente."
+        },
+        {
           "slug": "maquinas-de-estados",
           "title": "Máquinas de estados",
           "desc": "IA como Bolt: estados que avisan a los scripts de C++, condiciones con expresiones, transiciones y depuración en vivo."

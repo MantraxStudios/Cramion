@@ -482,6 +482,10 @@ int main(int argc, char** argv) {
         // La colision de las teselas se prepara en otro hilo: lista antes de
         // que entre nadie.
         physics.flushPendingTerrain();
+        // La malla horneada (<escena>.crnav): lo que no cambio se carga sin generar.
+        if (std::string nav_error; !navigation::loadSceneNavMesh(nav, file, &nav_error)) {
+            std::cerr << "[Servidor] " << nav_error << "\n";
+        }
         nav.waitForBuild(world, 30.0f);
         crowds.begin(world);
         scripts.start(world);
@@ -552,6 +556,9 @@ int main(int argc, char** argv) {
                 terrain_streamer.loadNow(world, terrains, spawn_point);
                 physics.start(world);
                 physics.flushPendingTerrain();
+                if (std::string nav_error; !navigation::loadSceneNavMesh(nav, file, &nav_error)) {
+                    std::cerr << "[Servidor] " << nav_error << "\n";
+                }
                 nav.waitForBuild(world, 30.0f);
                 crowds.begin(world);
             };

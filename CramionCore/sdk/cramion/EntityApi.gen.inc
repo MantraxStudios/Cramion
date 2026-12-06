@@ -387,6 +387,8 @@ Value isMontagePlaying(Mas&&... mas) const {
 }
 /// entity.isMoving: Su NavAgent va hacia un destino (booleano)
 Value isMoving() const { return get("isMoving"); }
+/// entity.isOnNavLink: Su NavAgent esta cruzando un NavMeshLink (un salto, una escalera...) (booleano)
+Value isOnNavLink() const { return get("isOnNavLink"); }
 /// entity().isPlayingSound()
 /// suena?
 /// Devuelve: bool
@@ -453,6 +455,8 @@ template <typename T0 = Value>
 Value moveTo(const T0& vec = {}) const {
     return call("moveTo", Values{Value(vec)});
 }
+/// entity.navAgentType: Tipo de agente de su NavAgent (el nombre) (texto)
+Value navAgentType() const { return get("navAgentType"); }
 /// entity.navVelocity: Velocidad de su NavAgent (Vec3)
 Value navVelocity() const { return get("navVelocity"); }
 /// entity.netId: red: id del objeto (0 = no es de red) (numero)

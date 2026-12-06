@@ -1739,12 +1739,47 @@ inline Value setEnabled(const T0& id = {}, const T1& activar = {}) {
 }  // namespace Mods
 
 namespace Navigation {
+/// Navigation.agentTypes()
+/// Los tipos de agente del proyecto (el primero es el principal)
+/// Devuelve: lista de textos
+template <typename... Mas>
+inline Value agentTypes(Mas&&... mas) {
+    return detail::api("Navigation.agentTypes", Values{Value(std::forward<Mas>(mas))...});
+}
+/// Navigation.areaCost(area)
+/// Coste por metro de un area (nombre o indice) para todos los agentes
+/// Devuelve: numero
+template <typename T0 = Value>
+inline Value areaCost(const T0& area = {}) {
+    return detail::api("Navigation.areaCost", Values{Value(area)});
+}
+/// Navigation.areas()
+/// Las areas por indice: 0 Suelo, 1 Evitar y las del proyecto ("" = hueco sin usar)
+/// Devuelve: lista de textos
+template <typename... Mas>
+inline Value areas(Mas&&... mas) {
+    return detail::api("Navigation.areas", Values{Value(std::forward<Mas>(mas))...});
+}
+/// Navigation.bakeStatus()
+/// La malla horneada (.crnav) de la escena: {loaded, fileTiles, reused, rebuilt, file}
+/// Devuelve: objeto
+template <typename... Mas>
+inline Value bakeStatus(Mas&&... mas) {
+    return detail::api("Navigation.bakeStatus", Values{Value(std::forward<Mas>(mas))...});
+}
 /// Navigation.findPath(desde, hasta)
 /// Camino por la malla (los puntos de giro)
 /// Devuelve: lista de Vec3 o nil
 template <typename T0 = Value, typename T1 = Value>
 inline Value findPath(const T0& desde = {}, const T1& hasta = {}) {
     return detail::api("Navigation.findPath", Values{Value(desde), Value(hasta)});
+}
+/// Navigation.findPathFor(filtro, desde, hasta)
+/// Camino para un tipo de agente ("Gigante") o con un filtro {type, avoid = {areas}, costs = {area = coste}}
+/// Devuelve: lista de Vec3 o nil
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
+inline Value findPathFor(const T0& filtro = {}, const T1& desde = {}, const T2& hasta = {}) {
+    return detail::api("Navigation.findPathFor", Values{Value(filtro), Value(desde), Value(hasta)});
 }
 /// Navigation.isReady()
 /// Hay malla de navegacion?
@@ -1753,12 +1788,26 @@ template <typename... Mas>
 inline Value isReady(Mas&&... mas) {
     return detail::api("Navigation.isReady", Values{Value(std::forward<Mas>(mas))...});
 }
+/// Navigation.isReadyFor(tipo)
+/// Hay malla para ese tipo de agente?
+/// Devuelve: booleano
+template <typename T0 = Value>
+inline Value isReadyFor(const T0& tipo = {}) {
+    return detail::api("Navigation.isReadyFor", Values{Value(tipo)});
+}
 /// Navigation.projectPoint(Vec3, radio)
 /// El punto de la malla mas cercano
 /// Devuelve: Vec3 o nil
 template <typename T0 = Value, typename T1 = Value>
 inline Value projectPoint(const T0& vec = {}, const T1& radio = {}) {
     return detail::api("Navigation.projectPoint", Values{Value(vec), Value(radio)});
+}
+/// Navigation.projectPointFor(filtro, Vec3, radio)
+/// El punto mas cercano de la malla de un tipo de agente (o con un filtro)
+/// Devuelve: Vec3 o nil
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
+inline Value projectPointFor(const T0& filtro = {}, const T1& vec = {}, const T2& radio = {}) {
+    return detail::api("Navigation.projectPointFor", Values{Value(filtro), Value(vec), Value(radio)});
 }
 /// Navigation.randomPoint(centro, radio)
 /// Un punto al azar de la malla
@@ -1767,12 +1816,33 @@ template <typename T0 = Value, typename T1 = Value>
 inline Value randomPoint(const T0& centro = {}, const T1& radio = {}) {
     return detail::api("Navigation.randomPoint", Values{Value(centro), Value(radio)});
 }
+/// Navigation.randomPointFor(filtro, centro, radio)
+/// Un punto al azar de la malla de un tipo de agente (o con un filtro)
+/// Devuelve: Vec3 o nil
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
+inline Value randomPointFor(const T0& filtro = {}, const T1& centro = {}, const T2& radio = {}) {
+    return detail::api("Navigation.randomPointFor", Values{Value(filtro), Value(centro), Value(radio)});
+}
 /// Navigation.raycast(desde, hasta)
 /// Linea recta por la malla: llega?, punto del choque
 /// Devuelve: lista [booleano, Vec3]
 template <typename T0 = Value, typename T1 = Value>
 inline Value raycast(const T0& desde = {}, const T1& hasta = {}) {
     return detail::api("Navigation.raycast", Values{Value(desde), Value(hasta)});
+}
+/// Navigation.raycastFor(filtro, desde, hasta)
+/// Linea recta por la malla de un tipo de agente: llega?, punto del choque
+/// Devuelve: lista [booleano, Vec3]
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
+inline Value raycastFor(const T0& filtro = {}, const T1& desde = {}, const T2& hasta = {}) {
+    return detail::api("Navigation.raycastFor", Values{Value(filtro), Value(desde), Value(hasta)});
+}
+/// Navigation.setAreaCost(area, coste)
+/// Cambia en el juego el coste de un area para todos los agentes (negativo = el del proyecto)
+/// Devuelve: booleano
+template <typename T0 = Value, typename T1 = Value>
+inline Value setAreaCost(const T0& area = {}, const T1& coste = {}) {
+    return detail::api("Navigation.setAreaCost", Values{Value(area), Value(coste)});
 }
 }  // namespace Navigation
 
