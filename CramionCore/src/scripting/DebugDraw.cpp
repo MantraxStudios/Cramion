@@ -24,6 +24,10 @@ cvar::CVar<int> g_max_texts("debug.draw.MaxTexts", 512, "Tope de textos vivos de
                             cvar::Saved, 0, 100000);
 cvar::CVar<float> g_line_width("debug.draw.LineWidth", 2.0f, "Grosor en pixeles de las lineas de depuracion", cvar::Saved,
                                1.0f, 16.0f);
+cvar::CVar<float> g_text_background("debug.draw.TextBackground", 0.0f,
+                                    "Opacidad del fondo negro detras de cada texto de depuracion (Debug.drawText; "
+                                    "0 = sin fondo, 0.5 = medio)",
+                                    cvar::Saved, 0.0f, 1.0f);
 
 // Sin dibujarse en este tiempo de mas (ninguna vista lo pinta) se tira.
 constexpr float kStaleSeconds = 1.0f;
@@ -181,6 +185,7 @@ void DebugDraw::build(gfx::OverlayGeometry& out) {
     out.line_width = width;
     out.top_line_width = width;
     out.occluded_alpha = 0.0f;  // con prueba de profundidad, lo tapado no se ve (como Unity)
+    out.text_background = g_text_background.get();
     for (Segment& s : segments_) {
         std::vector<gfx::OverlayVertex>& to = s.depth_test ? out.lines : out.top_lines;
         to.push_back(gfx::OverlayVertex{s.a, s.color});

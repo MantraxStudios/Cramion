@@ -220,7 +220,7 @@ void testStrokeFont() {
     }
     check(glyphs_ok, "todas las letras: puntos de dos cifras dentro de la rejilla");
     check(known >= 66, "cifras, A-Z y la puntuacion comun");
-    check(gfx::strokeGlyph('a') == gfx::strokeGlyph('A'), "las minusculas salen en mayusculas");
+    check(gfx::strokeGlyph('a') == gfx::strokeGlyph('A'), "las minusculas usan los trazos de la mayuscula (versalitas)");
 
     std::vector<gfx::StrokeSegment> segs;
     gfx::strokeText("I", 16.0f, segs);
@@ -239,7 +239,22 @@ void testStrokeFont() {
     const std::size_t accents = gfx::strokeText("\xC3\x81rbol \xC3\xB1u", 14.0f, segs);  // "Arbol nu" con tilde y enie
     std::vector<gfx::StrokeSegment> plain;
     gfx::strokeText("ARBOL NU", 14.0f, plain);
-    check(accents == plain.size(), "tildes y enie se dibujan como la letra base");
+    check(accents == plain.size() + 4, "tildes y enie: la letra base y su marca (tilde 1 trazo, enie 3)");
+    {
+        // Versalitas: 'a' es la 'A' mas baja (mismos trazos, menos alto).
+        std::vector<gfx::StrokeSegment> upper, lower;
+        gfx::strokeText("A", 16.0f, upper);
+        gfx::strokeText("a", 16.0f, lower);
+        float top_upper = -1e9f, top_lower = -1e9f, bottom_upper = 1e9f, bottom_lower = 1e9f;
+        for (const auto& s : upper) top_upper = std::max({top_upper, s.y0, s.y1}), bottom_upper = std::min({bottom_upper, s.y0, s.y1});
+        for (const auto& s : lower) top_lower = std::max({top_lower, s.y0, s.y1}), bottom_lower = std::min({bottom_lower, s.y0, s.y1});
+        check(upper.size() == lower.size() && top_lower < top_upper - 3.0f && std::abs(bottom_lower - bottom_upper) < 1e-4f,
+              "minusculas en versalitas (mas bajas, sobre la misma linea)");
+        std::vector<gfx::StrokeSegment> diaeresis, plain_u;
+        gfx::strokeText("\xC3\xBC", 16.0f, diaeresis);  // u con dieresis
+        gfx::strokeText("u", 16.0f, plain_u);
+        check(diaeresis.size() == plain_u.size() + 2, "la u con dieresis: dos trazos encima");
+    }
     segs.clear();
     gfx::strokeText("A\nB", 8.0f, segs);
     float top = -1e9f, bottom = 1e9f;
@@ -253,6 +268,39 @@ void testStrokeFont() {
     segs.clear();
     gfx::strokeText(std::string(1000, 'W'), 14.0f, segs, 10);
     check(segs.size() == 40, "tope de letras por texto (10 W de 4 trazos)");
+    // El bloque que ocupa (para el fondo del texto): mismo ancho y alto que los trazos.
+    {
+        const gfx::StrokeSize one = gfx::strokeTextSize("H", 16.0f);
+        check(std::abs(one.width - 8.0f) < 1e-4f && std::abs(one.height - 16.0f) < 1e-4f,
+              "strokeTextSize: una letra de 16 px son 4 x 8 unidades (8 x 16 px)");
+        const gfx::StrokeSize two = gfx::strokeTextSize("AB\nC", 8.0f);
+        check(std::abs(two.width - 10.0f) < 1e-4f && std::abs(two.height - 20.0f) < 1e-4f,
+              "strokeTextSize: la linea mas larga y las dos lineas con su hueco");
+        segs.clear();
+        gfx::strokeText("Wq\nM", 12.0f, segs);
+        float min_x = 1e9f, max_x = -1e9f;
+        for (const auto& s : segs) {
+            min_x = std::min({min_x, s.x0, s.x1});
+            max_x = std::max({max_x, s.x0, s.x1});
+        }
+        const gfx::StrokeSize box = gfx::strokeTextSize("Wq\nM", 12.0f);
+        check(min_x >= -box.width * 0.5f - 1e-4f && max_x <= box.width * 0.5f + 1e-4f, "los trazos caben en ese ancho");
+        const gfx::StrokeSize none = gfx::strokeTextSize("\n", 14.0f);
+        check(none.width == 0.0f && gfx::strokeTextSize("", 14.0f).width == 0.0f && gfx::strokeTextSize("x", 0.0f).height == 0.0f,
+              "strokeTextSize: sin letras o alto 0, nada");
+    }
+    // El fondo del texto: la CVar llega a la geometria (0 por defecto: sin fondo, como antes).
+    {
+        debugdraw::DebugDraw& dd = debugdraw::shared();
+        gfx::OverlayGeometry g;
+        dd.build(g);
+        check(g.text_background == 0.0f, "debug.draw.TextBackground: 0 por defecto");
+        cvar::Registry::instance().set("debug.draw.TextBackground", "0.5");
+        gfx::OverlayGeometry g2;
+        dd.build(g2);
+        check(std::abs(g2.text_background - 0.5f) < 1e-6f, "debug.draw.TextBackground llega a la geometria");
+        cvar::Registry::instance().find("debug.draw.TextBackground")->reset();
+    }
 }
 
 }  // namespace

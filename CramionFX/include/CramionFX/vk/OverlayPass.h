@@ -38,10 +38,15 @@ public:
     bool prepare(const VulkanDevice& device, std::uint32_t frame, const OverlayGeometry& geometry,
                  const core::Mat4& view_projection, vk::Extent2D viewport);
 
+    // Que grabar: todo, solo lo que se prueba contra la escena (tapado y
+    // visible) o solo la parte "top". Asi otro pase (Debug.draw*) puede ir
+    // entre medias y el gizmo de transformar sigue encima de todo.
+    enum class Parts { All, Tested, Top };
+
     // Graba las dos pasadas (con el renderizado ya abierto sobre el destino
     // de color y el depth de la escena en solo lectura).
     void record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
-                const OverlayGeometry& geometry) const;
+                const OverlayGeometry& geometry, Parts parts = Parts::All) const;
 
 private:
     struct Vertex {
@@ -59,7 +64,7 @@ private:
     void appendClipSegment(core::Vec4 ca, core::Vec4 cb, std::uint32_t color_a, std::uint32_t color_b, float extent,
                            float sx, float sy);
     void appendTexts(const std::vector<OverlayText>& texts, bool on_top, const core::Mat4& view_projection,
-                     float half_width, vk::Extent2D viewport);
+                     float half_width, vk::Extent2D viewport, float background = 0.0f);
 
     vk::raii::PipelineLayout layout_{nullptr};
     vk::raii::Pipeline visible_pipeline_{nullptr};

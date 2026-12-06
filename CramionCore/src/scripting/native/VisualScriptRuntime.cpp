@@ -47,6 +47,9 @@
 #include "CramionCore/ecs/MathUtil.h"
 #include "CramionCore/ecs/Prefab.h"
 #include "CramionCore/ecs/Reflection.h"
+#include "CramionCore/cvar/CVar.h"
+#include "CramionCore/scripting/GameTime.h"
+#include "CramionCore/scripting/ScriptOrder.h"
 #include "CramionCore/scripting/VisualScript.h"
 
 #include <algorithm>
@@ -99,6 +102,7 @@ struct Loaded {
     };
 
     std::string file;
+    std::string name;  // el archivo sin carpeta ni extension (orden de ejecucion: script.ExecutionOrder)
     Graph graph;
     std::unordered_map<int, const Node*> nodes;
     std::unordered_map<int, Meta> meta;
@@ -138,6 +142,13 @@ bool reserved(const std::string& name) {
 std::shared_ptr<Loaded> prepare(const std::string& file, Graph graph) {
     auto out = std::make_shared<Loaded>();
     out->file = file;
+    {
+        // Sin std::filesystem: el nombre va en UTF-8 (en Windows, path(string) lo leeria como ANSI).
+        const std::size_t slash = file.find_last_of("/\\");
+        out->name = slash == std::string::npos ? file : file.substr(slash + 1);
+        const std::size_t dot = out->name.rfind('.');
+        if (dot != std::string::npos && dot > 0) out->name.resize(dot);
+    }
     out->graph = std::move(graph);
     const Graph& g = out->graph;
     for (const Node& n : g.nodes) {
@@ -191,7 +202,10 @@ struct Frame {
 
 struct Pending {
     std::vector<Frame> frames;
-    double wait = 0.0;
+    double wait = 0.0;      // segundos (del juego, o reales con realtime)
+    int frames_left = 0;    // Wait Frames: frames que faltan (> 0: no mira wait)
+    bool realtime = false;  // Delay (tiempo real): sin Time.timeScale
+    std::uint64_t made = 0;  // Time.frameCount al empezar a esperar (Wait Frames cuenta desde el siguiente)
 };
 
 struct Timer {
@@ -240,6 +254,8 @@ struct Exec {
     int depth = 0;
     std::vector<Frame> frames;  // al cortarse: de dentro afuera
     double wait = 0.0;
+    int wait_frames = 0;     // Wait Frames
+    bool wait_real = false;  // Delay (tiempo real)
     // Llamadas a macro en marcha (ids de sus macro.call; la de dentro al final):
     // las entradas de una macro se leen de su llamada y sus salidas siguen por ella.
     std::vector<int> macros;
@@ -478,11 +494,51 @@ struct Host final : VisualScriptDebugHost {
         }
     }
 
-    std::vector<entt::entity> order() const {
+    // Orden de ejecucion (como los scripts de C++, ScriptOrder.h): la prioridad
+    // del grafo en script.ExecutionOrder, por el nombre del .crgraph sin
+    // extension ("Puerta=-10; Jugador=-100"; menor = antes) y, a igual
+    // prioridad, como siempre (por objeto). Sin nada para los grafos, el orden
+    // de siempre. Un cambio en mitad del Play vale desde el frame siguiente.
+    std::vector<entt::entity> order() {
         std::vector<entt::entity> out;
         out.reserve(instances.size());
-        for (const auto& [h, inst] : instances) out.push_back(h);
+        refreshGraphOrders();
+        if (graph_orders.empty() || instances.size() < 2) {
+            for (const auto& [h, inst] : instances) out.push_back(h);
+            return out;
+        }
+        // La prioridad de cada una, una vez (no en cada comparacion).
+        order_scratch.clear();
+        bool any = false;
+        for (const auto& [h, inst] : instances) {
+            int priority = 0;
+            if (inst.graph) {
+                if (const auto o = graph_orders.find(inst.graph->name); o != graph_orders.end()) priority = o->second;
+            }
+            any = any || priority != 0;
+            order_scratch.emplace_back(priority, h);
+        }
+        // Ningun grafo de los que corren tiene prioridad (la lista solo nombra clases
+        // de C++, por ejemplo): el orden de siempre, sin ordenar (stable_sort reserva memoria).
+        if (any) {
+            std::stable_sort(order_scratch.begin(), order_scratch.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        }
+        for (const auto& [priority, h] : order_scratch) out.push_back(h);
         return out;
+    }
+
+    cvar::CVarBase* order_cvar = nullptr;
+    std::uint64_t order_version = 0;
+    bool order_read = false;
+    std::unordered_map<std::string, int> graph_orders;
+    std::vector<std::pair<int, entt::entity>> order_scratch;  // order(): se reutiliza
+    void refreshGraphOrders() {
+        if (order_cvar == nullptr) order_cvar = cvar::Registry::instance().find("script.ExecutionOrder");
+        if (order_cvar == nullptr) return;
+        if (order_read && order_cvar->version() == order_version) return;
+        order_read = true;
+        order_version = order_cvar->version();
+        graph_orders = parseExecutionOrder(order_cvar->toString());
     }
 
     // --- Errores y depuracion ---
@@ -1248,11 +1304,32 @@ struct Host final : VisualScriptDebugHost {
             forEach(x, n, a(1), 0);
         } else if (k == "flow.while") {
             whileLoop(x, n, 0, static_cast<long long>(lenient(a(2), 10000.0)));
-        } else if (k == "flow.delay") {
+        } else if (k == "flow.delay" || k == "flow.delay_realtime") {
             x.wait = lenient(a(1));
+            x.wait_real = k == "flow.delay_realtime";
             x.frames.push_back(Frame{n.id});
             x.frames.back().macros = x.macros;
             throw Suspend{};
+        } else if (k == "flow.wait_frames") {
+            // Como co_await waitFrames(n): 1 = el frame siguiente; 0 (o menos) sigue sin esperar.
+            const double count = lenient(a(1));
+            if (!(count >= 1.0)) {  // tambien NaN
+                follow(x, n, 0);
+                return;
+            }
+            x.wait_frames = static_cast<int>(std::min(count, 1e9));
+            x.frames.push_back(Frame{n.id});
+            x.frames.back().macros = x.macros;
+            throw Suspend{};
+        } else if (k == "flow.wait_until") {
+            // Como co_await waitUntil(...): si ya se cumple, sigue sin esperar.
+            if (a(1).truthy()) {
+                follow(x, n, 0);
+            } else {
+                x.frames.push_back(Frame{n.id});
+                x.frames.back().macros = x.macros;
+                throw Suspend{};
+            }
         } else if (k == "flow.do_once") {
             if (in == 0) {
                 if (inst.state[n.id].truthy()) return;
@@ -1450,7 +1527,7 @@ struct Host final : VisualScriptDebugHost {
             trace(x, n.id);
             follow(x, n, out);
         } catch (const Suspend&) {
-            inst.pending.push_back(Pending{std::move(x.frames), x.wait});
+            inst.pending.push_back(Pending{std::move(x.frames), x.wait, x.wait_frames, x.wait_real, rt.frame});
         } catch (const Abort&) {
         } catch (const Returned&) {
         } catch (const api::Error& e) {
@@ -1732,7 +1809,17 @@ struct Host final : VisualScriptDebugHost {
                 for (const int call : x.macros) {
                     if (x.inst.graph->node(call) == nullptr) return;
                 }
-                if (n->kind == "flow.delay") follow(x, *n, 0);
+                if (n->kind == "flow.delay" || n->kind == "flow.delay_realtime" || n->kind == "flow.wait_frames") {
+                    follow(x, *n, 0);
+                } else if (n->kind == "flow.wait_until") {
+                    // Cada frame se mira otra vez; sigue esperando (con lo de fuera detras) hasta que se cumpla.
+                    if (!input(x, *n, 1).truthy()) {
+                        x.frames.push_back(Frame{n->id});
+                        x.frames.back().macros = x.macros;
+                        throw Suspend{};
+                    }
+                    follow(x, *n, 0);
+                }
                 else if (n->kind == "flow.retrig_delay") {
                     // Una espera que se volvio a lanzar: esta cadena ya no sigue (la nueva si).
                     const auto it = x.inst.state.find(n->id);
@@ -1788,7 +1875,7 @@ struct Host final : VisualScriptDebugHost {
             }
             follow(x, n, 0);
         } catch (const Suspend&) {
-            inst.pending.push_back(Pending{std::move(x.frames), x.wait});
+            inst.pending.push_back(Pending{std::move(x.frames), x.wait, x.wait_frames, x.wait_real, rt.frame});
         } catch (const Abort&) {
         } catch (const Returned&) {
         } catch (const api::Error& e) {
@@ -1814,16 +1901,25 @@ struct Host final : VisualScriptDebugHost {
             list.swap(inst.pending);
             for (Pending& p : list) {
                 if (inst.failed) return;
-                p.wait -= dt;
-                if (p.wait > 0.0) {
-                    inst.pending.push_back(std::move(p));
-                    continue;
+                if (p.frames_left > 0) {
+                    // Puesta en este mismo frame (Start, un evento): se cuenta desde el siguiente.
+                    if (p.made == rt.frame || --p.frames_left > 0) {
+                        inst.pending.push_back(std::move(p));
+                        continue;
+                    }
+                } else {
+                    // Delay (tiempo real): segundos reales (con escala 1, el mismo dt).
+                    p.wait -= p.realtime && gametime::scale() != 1.0f ? static_cast<double>(gametime::unscaledDelta()) : dt;
+                    if (p.wait > 0.0) {
+                        inst.pending.push_back(std::move(p));
+                        continue;
+                    }
                 }
                 Exec x{inst};
                 try {
                     resume(x, p.frames);
                 } catch (const Suspend&) {
-                    inst.pending.push_back(Pending{std::move(x.frames), x.wait});
+                    inst.pending.push_back(Pending{std::move(x.frames), x.wait, x.wait_frames, x.wait_real, rt.frame});
                 } catch (const Abort&) {
                 } catch (const Returned&) {
                 } catch (const api::Error& e) {

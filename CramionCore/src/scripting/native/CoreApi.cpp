@@ -6,6 +6,7 @@
 #include "CramionCore/audio/Audio.h"
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/profiling/Profiler.h"
+#include "CramionCore/scripting/GameTime.h"
 
 #include <algorithm>
 #include <cctype>
@@ -38,6 +39,17 @@ void registerTime(Runtime& rt) {
                        {"", "Frames desde el Play", "numero"});
     rt.native.property("Time", "fixedDeltaTime", [&rt](api::Call&) { return api::Value(rt.fixed_delta); }, {},
                        {"", "Paso fijo de la fisica", "numero"});
+    // La escala del tiempo del juego (GameTime.h): 0 pausa, 0.5 camara lenta, 1 normal.
+    rt.native.property("Time", "timeScale", [](api::Call&) { return api::Value(gametime::scale()); },
+                       [](api::Call& c) -> api::Value {
+                           gametime::setScale(static_cast<float>(c.number(0, 1.0)));
+                           return {};
+                       },
+                       {"", "Escala del tiempo del juego (0 pausa, 0.5 camara lenta, 1 normal)", "numero"});
+    rt.native.property("Time", "unscaledDeltaTime", [](api::Call&) { return api::Value(gametime::unscaledDelta()); }, {},
+                       {"", "Segundos reales desde el frame anterior (sin timeScale)", "numero"});
+    rt.native.property("Time", "unscaledTime", [](api::Call&) { return api::Value(gametime::unscaledTime()); }, {},
+                       {"", "Segundos reales desde el Play (sin timeScale)", "numero"});
 }
 
 // --- Scene -------------------------------------------------------------------------

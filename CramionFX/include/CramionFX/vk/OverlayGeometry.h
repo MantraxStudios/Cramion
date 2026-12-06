@@ -50,6 +50,9 @@ struct OverlayGeometry {
     float line_width = 2.5f;        // pixeles
     float top_line_width = 5.0f;    // pixeles de las lineas "top" (gizmo, gruesas como Unreal)
     float occluded_alpha = 0.25f;   // opacidad de lo que queda tapado (0 = oculto)
+    // Fondo de los textos: un rectangulo negro con esta opacidad detras de cada
+    // texto, en pantalla y a su profundidad (0 = sin fondo, como los gizmos).
+    float text_background = 0.0f;
 
     bool empty() const {
         return lines.empty() && triangles.empty() && top_lines.empty() && top_triangles.empty() && texts.empty();

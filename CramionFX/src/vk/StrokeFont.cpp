@@ -2,7 +2,9 @@
 
 #include "CramionFX/vk/StrokeFont.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <utility>
 
 namespace cramion::gfx {
 
@@ -90,8 +92,13 @@ constexpr Glyph kGlyphs[] = {
 constexpr int kAdvance = 6;      // unidades por letra (4 de letra + 2 de hueco)
 constexpr int kLineHeight = 12;  // unidades por linea (8 de letra + 4 de hueco)
 
-// Lee un caracter UTF-8 y devuelve el que se dibuja (ASCII) o 0 si no se sabe.
-char nextChar(std::string_view text, std::size_t& i) {
+// La marca de una letra con tilde, enie o dieresis (se dibuja encima).
+enum Mark : char { kNoMark = 0, kAcute, kTilde, kDiaeresis };
+
+// Lee un caracter UTF-8 y devuelve el que se dibuja (ASCII: la letra base, en
+// minuscula si lo era) con su marca, o '?' si no se sabe.
+char nextChar(std::string_view text, std::size_t& i, Mark& mark) {
+    mark = kNoMark;
     const auto b0 = static_cast<unsigned char>(text[i++]);
     if (b0 < 0x80) return static_cast<char>(b0);
     std::uint32_t cp = 0;
@@ -112,19 +119,61 @@ char nextChar(std::string_view text, std::size_t& i) {
         if (i >= text.size() || (static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) return '?';
         cp = (cp << 6) | (static_cast<unsigned char>(text[i++]) & 0x3Fu);
     }
+    // Latin-1: las vocales (con su marca), la enie y la cedilla; 0xE0.. son las minusculas.
+    if ((cp >= 0xC0 && cp <= 0xDC) || (cp >= 0xE0 && cp <= 0xFC)) {
+        const bool lower = cp >= 0xE0;
+        const std::uint32_t up = lower ? cp - 0x20 : cp;
+        char base = 0;
+        switch (up) {
+            case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4: base = 'A'; break;
+            case 0xC8: case 0xC9: case 0xCA: case 0xCB: base = 'E'; break;
+            case 0xCC: case 0xCD: case 0xCE: case 0xCF: base = 'I'; break;
+            case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: base = 'O'; break;
+            case 0xD9: case 0xDA: case 0xDB: case 0xDC: base = 'U'; break;
+            case 0xD1: base = 'N'; break;
+            case 0xC7: base = 'C'; break;
+            default: break;
+        }
+        if (base != 0) {
+            switch (up) {
+                case 0xC0: case 0xC1: case 0xC2: case 0xC8: case 0xC9: case 0xCA: case 0xCC: case 0xCD: case 0xCE:
+                case 0xD2: case 0xD3: case 0xD4: case 0xD9: case 0xDA: case 0xDB: mark = kAcute; break;
+                case 0xC3: case 0xD1: case 0xD5: mark = kTilde; break;
+                case 0xC4: case 0xCB: case 0xCF: case 0xD6: case 0xDC: mark = kDiaeresis; break;
+                default: break;
+            }
+            return lower ? static_cast<char>(base - 'A' + 'a') : base;
+        }
+    }
     switch (cp) {
-        case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4: case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: return 'A';
-        case 0xC8: case 0xC9: case 0xCA: case 0xCB: case 0xE8: case 0xE9: case 0xEA: case 0xEB: return 'E';
-        case 0xCC: case 0xCD: case 0xCE: case 0xCF: case 0xEC: case 0xED: case 0xEE: case 0xEF: return 'I';
-        case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: case 0xF2: case 0xF3: case 0xF4: case 0xF5: case 0xF6: return 'O';
-        case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xF9: case 0xFA: case 0xFB: case 0xFC: return 'U';
-        case 0xD1: case 0xF1: return 'N';
-        case 0xC7: case 0xE7: return 'C';
         case 0xBF: return '?';
         case 0xA1: return '!';
         case 0xB0: return '\x01';
         default: return '?';
     }
+}
+
+// Las letras ya traducidas de `text` (con su marca) y donde empieza cada linea
+// (la ultima entrada es el final): lo que miden strokeText y strokeTextSize.
+void layoutText(std::string_view text, std::size_t max_chars, std::vector<char>& chars, std::vector<Mark>& marks,
+                std::vector<std::size_t>& line_start) {
+    chars.reserve(text.size());
+    marks.reserve(text.size());
+    line_start.assign(1, 0);
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < text.size() && count < max_chars;) {
+        Mark mark = kNoMark;
+        const char c = nextChar(text, i, mark);
+        if (c == '\r') continue;
+        if (c == '\n') {
+            line_start.push_back(chars.size());
+            continue;
+        }
+        chars.push_back(c == '\t' ? ' ' : c);
+        marks.push_back(mark);
+        ++count;
+    }
+    line_start.push_back(chars.size());
 }
 
 }  // namespace
@@ -141,20 +190,9 @@ std::size_t strokeText(std::string_view text, float height, std::vector<StrokeSe
     if (text.empty() || !(height > 0.0f)) return 0;
     // Las lineas (en caracteres ya traducidos) para medirlas y centrarlas.
     std::vector<char> chars;
-    chars.reserve(text.size());
-    std::vector<std::size_t> line_start{0};
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < text.size() && count < max_chars;) {
-        const char c = nextChar(text, i);
-        if (c == '\r') continue;
-        if (c == '\n') {
-            line_start.push_back(chars.size());
-            continue;
-        }
-        chars.push_back(c == '\t' ? ' ' : c);
-        ++count;
-    }
-    line_start.push_back(chars.size());
+    std::vector<Mark> marks;
+    std::vector<std::size_t> line_start;
+    layoutText(text, max_chars, chars, marks, line_start);
     const std::size_t line_count = line_start.size() - 1;
     const float unit = height / 8.0f;
     const float total_h = static_cast<float>(line_count * 8 + (line_count - 1) * (kLineHeight - 8));
@@ -168,10 +206,36 @@ std::size_t strokeText(std::string_view text, float height, std::vector<StrokeSe
         const float base_x = -width * 0.5f;
         const float base_y = total_h * 0.5f - 8.0f - static_cast<float>(l * kLineHeight);
         for (std::size_t k = 0; k < n; ++k) {
-            const char* strokes = strokeGlyph(chars[first + k]);
-            if (chars[first + k] == ' ') continue;
+            const char ch = chars[first + k];
+            const char* strokes = strokeGlyph(ch);
+            if (ch == ' ') continue;
             if (strokes == nullptr) strokes = strokeGlyph('?');
             const float ox = base_x + static_cast<float>(k * kAdvance);
+            // Las minusculas, en versalitas: la misma letra, mas baja y un poco
+            // mas estrecha (se distinguen de las mayusculas).
+            const bool small = ch >= 'a' && ch <= 'z';
+            const float sx = small ? 0.85f : 1.0f, sy = small ? 0.7f : 1.0f, dx = small ? 0.3f : 0.0f;
+            const auto at = [&](float gx, float gy) { return std::pair<float, float>{ox + dx + gx * sx, base_y + gy * sy}; };
+            const auto segment = [&](float ax, float ay, float bx, float by) {
+                const auto [x0, y0] = at(ax, ay);
+                const auto [x1, y1] = at(bx, by);
+                out.push_back(StrokeSegment{x0 * unit, y0 * unit, x1 * unit, y1 * unit});
+            };
+            // La marca encima (en unidades de la rejilla, sobre el alto de la letra).
+            const float top = 8.0f + (small ? 1.0f : 0.6f) / sy;
+            switch (marks[first + k]) {
+                case kAcute: segment(1.6f, top, 2.6f, top + 1.0f / sy); break;
+                case kTilde:
+                    segment(0.6f, top, 1.4f, top + 0.7f / sy);
+                    segment(1.4f, top + 0.7f / sy, 2.6f, top);
+                    segment(2.6f, top, 3.4f, top + 0.7f / sy);
+                    break;
+                case kDiaeresis:
+                    segment(1.2f, top, 1.2f, top + 0.6f / sy);
+                    segment(2.8f, top, 2.8f, top + 0.6f / sy);
+                    break;
+                default: break;
+            }
             // Cada polilinea: puntos de dos cifras seguidos.
             bool have_prev = false;
             float px = 0.0f, py = 0.0f;
@@ -182,8 +246,7 @@ std::size_t strokeText(std::string_view text, float height, std::vector<StrokeSe
                     continue;
                 }
                 if (s[1] == '\0') break;  // punto a medias: mal escrito
-                const float x = ox + static_cast<float>(s[0] - '0');
-                const float y = base_y + static_cast<float>(s[1] - '0');
+                const auto [x, y] = at(static_cast<float>(s[0] - '0'), static_cast<float>(s[1] - '0'));
                 ++s;
                 if (have_prev) out.push_back(StrokeSegment{px * unit, py * unit, x * unit, y * unit});
                 px = x;
@@ -193,6 +256,23 @@ std::size_t strokeText(std::string_view text, float height, std::vector<StrokeSe
         }
     }
     return out.size() - before;
+}
+
+StrokeSize strokeTextSize(std::string_view text, float height, std::size_t max_chars) {
+    if (text.empty() || !(height > 0.0f)) return {};
+    std::vector<char> chars;
+    std::vector<Mark> marks;
+    std::vector<std::size_t> line_start;
+    layoutText(text, max_chars, chars, marks, line_start);
+    const std::size_t line_count = line_start.size() - 1;
+    std::size_t widest = 0;
+    for (std::size_t l = 0; l < line_count; ++l) widest = std::max(widest, line_start[l + 1] - line_start[l]);
+    if (widest == 0) return {};
+    // Las mismas medidas que strokeText (ancho de cada linea y alto del bloque).
+    const float unit = height / 8.0f;
+    const float width = static_cast<float>(widest * kAdvance - (kAdvance - 4));
+    const float total_h = static_cast<float>(line_count * 8 + (line_count - 1) * (kLineHeight - 8));
+    return StrokeSize{width * unit, total_h * unit};
 }
 
 }  // namespace cramion::gfx

@@ -12,6 +12,7 @@
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/physics/PhysicsSystem.h"
 #include "CramionCore/scripting/CppScriptIpc.h"
+#include "CramionCore/scripting/GameTime.h"
 #include "CramionCore/scripting/NativeApi.h"
 #include "CramionCore/scripting/ScriptOrder.h"
 
@@ -429,6 +430,8 @@ std::vector<CppClassInfo> parseSchema(const std::string& text, const std::filesy
             prop.default_json = p.contains("default") ? p["default"].dump() : "null";
             if (!prop.name.empty()) info.properties.push_back(std::move(prop));
         }
+        // Opcional (un schema.json anterior no la trae).
+        if (c.contains("order") && c["order"].is_number_integer()) info.execution_order = c["order"].get<int>();
         if (!info.name.empty()) out.push_back(std::move(info));
     }
     return out;
@@ -827,6 +830,12 @@ struct HostProcess {
     std::vector<int> class_orders;
     // La DLL en el mismo proceso (LocalScripts) en vez de CramionScriptHost.
     bool local = false;
+    // Status::CrashOwner de la ultima respuesta (Call, Callback, Message): el id
+    // de la instancia duena de la corrutina que fallo (0 = ninguna).
+    std::uint32_t fault_owner = 0;
+    // Los nombres de las clases de la ultima carga, en el orden de class_orders
+    // (la lista del sistema cambia al compilar, antes de cargar la DLL nueva).
+    std::vector<std::string> class_names;
 
     // CallMany: 1 + el indice de la llamada que estaba en curso (0 = ninguna).
     std::uint32_t progress() const { return block != nullptr ? block->progress.load(std::memory_order_acquire) : 0; }
@@ -970,6 +979,7 @@ struct HostProcess {
     // Una peticion; las RPC del script se contestan mientras se espera.
     Outcome request(ipc::Op op, const proto::Writer& w, std::string& message, std::vector<std::uint8_t>* payload,
                     int timeout_ms, const RpcHandler& handler) {
+        fault_owner = 0;
         if (local) return requestLocal(op, w, message, payload, handler);
 #if defined(_WIN32)
         if (block == nullptr || !running()) {
@@ -1012,6 +1022,11 @@ struct HostProcess {
                     proto::Reader r(block->data, block->size);
                     const auto status = static_cast<ipc::Status>(r.u32());
                     message = r.str();
+                    fault_owner = 0;
+                    if (status == ipc::Status::CrashOwner) {
+                        proto::Reader owner = r;
+                        fault_owner = owner.u32();
+                    }
                     if (payload != nullptr) {
                         const std::size_t used = block->size - r.remaining();
                         payload->assign(block->data + used, block->data + block->size);
@@ -1092,6 +1107,11 @@ struct HostProcess {
                     proto::Reader r(block->data, block->size);
                     const auto st = static_cast<ipc::Status>(r.u32());
                     message = r.str();
+                    fault_owner = 0;
+                    if (st == ipc::Status::CrashOwner) {
+                        proto::Reader owner = r;
+                        fault_owner = owner.u32();
+                    }
                     if (payload != nullptr) {
                         const std::size_t used = block->size - r.remaining();
                         payload->assign(block->data + used, block->data + block->size);
@@ -1302,6 +1322,7 @@ struct HostProcess {
                 if (r.ok() && i < class_orders.size()) class_orders[i] = order;
             }
         }
+        class_names = classes;
         return true;
     }
 
@@ -1337,6 +1358,7 @@ struct HostProcess {
             class_events.push_back(l.events != nullptr ? l.events(i) : ~0u);
             class_orders.push_back(l.order != nullptr ? l.order(i) : 0);
         }
+        class_names = classes;
         local = true;
         return true;
     }
@@ -1593,6 +1615,9 @@ struct CppScriptSystem::Impl {
     float time = 0.0f;
     std::uint64_t frame = 0;
     float fixed_step = 1.0f / 60.0f;
+    float last_delta = 0.0f;                // el delta del ultimo update (evento Frame)
+    std::uint64_t sent_frame = 0;           // el frame del ultimo evento enviado a la DLL
+    std::uint64_t update_frame_index = 0;   // gametime::frameIndex() del ultimo update
     int memory_listener = -1;
     // Lote de eventos de la fase en curso (Op::CallMany) y vectores que se
     // reutilizan cada frame (sin reservar memoria en el camino de juego).
@@ -1610,6 +1635,8 @@ struct CppScriptSystem::Impl {
     std::vector<entt::entity> pending;  // sync()
     // Orden de ejecucion (ScriptOrder.h): lo leido de script.ExecutionOrder y un vector que se reutiliza.
     std::string order_text;
+    std::uint64_t order_version = 0;  // version de script.ExecutionOrder ya leida
+    bool order_read = false;
     std::unordered_map<std::string, int> order_overrides;
     std::vector<std::pair<ScriptOrderKey, entt::entity>> order_scratch;
     static constexpr std::size_t kBatchMax = 16384;  // ~1,3 MB por mensaje (el bloque es de 4 MB)
@@ -1649,6 +1676,7 @@ struct CppScriptSystem::Impl {
         callbacks.clear();
         batch.clear();
         batch_supported = true;
+        sent_frame = ~0ull;  // un proceso nuevo aun no sabe el frame (ensureFrame se lo manda)
     }
     // Tras cerrar el proceso para reiniciarlo (fallo o recarga): los callbacks de
     // C++ del motor ya no valen. No en closeHost(): stop() lo llama desde el
@@ -1687,16 +1715,38 @@ struct CppScriptSystem::Impl {
     // La prioridad de una clase: la de los ajustes del proyecto (script.ExecutionOrder)
     // o la de la clase (kExecutionOrder, de la ultima carga); 0 si ninguna la dice.
     int orderOf(const std::string& cls) {
-        const std::string text = g_execution_order.get();
-        if (text != order_text) {
-            order_text = text;
-            order_overrides = parseExecutionOrder(text);
-        }
+        refreshOrders();
+        return lookupOrder(cls);
+    }
+
+    // script.ExecutionOrder cambio (tambien en mitad del Play: la ventana de
+    // Configuracion del motor o la consola): todas las instancias, tambien las
+    // ya creadas, toman su prioridad nueva desde este frame.
+    void refreshOrders() {
+        const std::uint64_t version = g_execution_order.version();
+        if (order_read && version == order_version) return;
+        order_read = true;
+        order_version = version;
+        std::string text = g_execution_order.get();
+        if (text == order_text) return;
+        order_text = std::move(text);
+        order_overrides = parseExecutionOrder(order_text);
+        for (auto& [h, inst] : instances) inst.order = lookupOrder(inst.cls);
+    }
+
+    int lookupOrder(const std::string& cls) const {
         if (const auto it = order_overrides.find(cls); it != order_overrides.end()) return it->second;
-        for (std::size_t i = 0; i < classes.size() && i < host.class_orders.size(); ++i) {
-            if (classes[i] == cls) return host.class_orders[i];
+        return classOrder(cls).value_or(0);
+    }
+
+    // kExecutionOrder de la clase en la ultima carga (con los nombres de esa
+    // carga: tras compilar, `classes` ya es la lista nueva y las prioridades aun
+    // las de la DLL anterior).
+    std::optional<int> classOrder(const std::string& cls) const {
+        for (std::size_t i = 0; i < host.class_names.size() && i < host.class_orders.size(); ++i) {
+            if (host.class_names[i] == cls) return host.class_orders[i];
         }
-        return 0;
+        return std::nullopt;
     }
 
     // Ordena instancias por prioridad de su clase y despues por creacion (su id
@@ -1718,8 +1768,8 @@ struct CppScriptSystem::Impl {
     // Los eventos que sobrescribe una clase (de la ultima carga; todos si no se sabe).
     std::uint32_t eventsOf(const std::string& cls) const {
         if (!g_skip_empty.get()) return ~0u;
-        for (std::size_t i = 0; i < classes.size() && i < host.class_events.size(); ++i) {
-            if (classes[i] == cls) return host.class_events[i];
+        for (std::size_t i = 0; i < host.class_names.size() && i < host.class_events.size(); ++i) {
+            if (host.class_names[i] == cls) return host.class_events[i];
         }
         return ~0u;
     }
@@ -1737,13 +1787,31 @@ struct CppScriptSystem::Impl {
 
     bool callEvent(entt::entity h, Instance& inst, proto::Event event, const proto::EventArgs& args) {
         if (!wants(inst, event)) return true;  // metodo vacio (el de Script): nada que llamar
+        sent_frame = args.frame;
         proto::Writer w;
         w.u32(inst.id).u32(static_cast<std::uint32_t>(event)).raw(&args, sizeof(args));
         std::string message;
         const Outcome o = request(ipc::Op::Call, w, message);
         if (o == Outcome::Ok) return true;
+        // Un fallo de hardware en una corrutina: se desactiva su duena (que
+        // puede ser esta misma, si la empezo aqui: entonces esta llamada fallo).
+        if (o == Outcome::ScriptError && host.fault_owner != 0) {
+            faultOwner(host.fault_owner, message);
+            return !faulted.contains(h);
+        }
         fault(h, inst, eventName(event), o, message);
         return false;
+    }
+
+    // Culpa a la instancia con ese id (la duena de una corrutina que fallo);
+    // si ya no esta, solo el error (quien recibio el evento Time no tiene la culpa).
+    void faultOwner(std::uint32_t id, const std::string& message) {
+        for (auto& [h, inst] : instances) {
+            if (inst.id != id || !inst.created) continue;
+            if (!faulted.contains(h)) fault(h, inst, "una corrutina o un invoke", Outcome::ScriptError, message);
+            return;
+        }
+        error({}, 0, "una corrutina o un invoke: " + message);
     }
 
     static const char* eventName(proto::Event e) {
@@ -1763,6 +1831,7 @@ struct CppScriptSystem::Impl {
             case proto::Event::Enable: return "onEnable()";
             case proto::Event::Disable: return "onDisable()";
             case proto::Event::Time: return "Time (fin de frame)";
+            case proto::Event::Frame: return "Frame (antes de un callback o un mensaje)";
             default: return "?";
         }
     }
@@ -2456,6 +2525,11 @@ struct CppScriptSystem::Impl {
                 proto::Writer restore;
                 restore.u32(inst.id).str(saved->second.json);
                 reload_state.erase(saved);
+                // El proceso nuevo aun no sabe el frame ni el tiempo (Time::frameCount()
+                // a 0): onAfterReload suele volver a lanzar corrutinas e invoke, que
+                // cuentan desde el frame en que empiezan (nextFrame no sigue en este).
+                ensureFrame(h);
+                if (!host.running() || !inst.created) continue;
                 std::string restore_message;
                 const Outcome ro = request(ipc::Op::Restore, restore, restore_message);
                 if (ro != Outcome::Ok) {
@@ -2533,6 +2607,7 @@ struct CppScriptSystem::Impl {
     void post(entt::entity h, const Instance& inst, proto::Event event, const proto::EventArgs& a) {
         if (!wants(inst, event)) return;  // la clase no lo sobrescribe: ni lote ni viaje
         ++posted;
+        sent_frame = a.frame;
         if (g_profile.get()) {
             auto it = instances.find(h);
             if (it == instances.end() || !it->second.created) return;
@@ -2573,7 +2648,13 @@ struct CppScriptSystem::Impl {
                 const std::uint32_t index = r.u32();
                 const auto status = static_cast<ipc::Status>(r.u32());
                 const std::string text = r.str();
+                const std::uint32_t owner = status == ipc::Status::CrashOwner ? r.u32() : 0;
                 if (!r.ok() || index >= batch.size()) break;
+                // Un fallo de hardware en una corrutina de otra instancia: se desactiva su duena.
+                if (owner != 0) {
+                    faultOwner(owner, text.empty() ? std::string("fallo de hardware") : text);
+                    continue;
+                }
                 failCall(batch[index], status == ipc::Status::Missing ? Outcome::Missing : Outcome::ScriptError,
                          text.empty() ? std::string("fallo (sin detalle: demasiados fallos en el lote)") : text);
             }
@@ -2658,10 +2739,33 @@ struct CppScriptSystem::Impl {
         runBatch();
     }
 
+    // Antes de un callback o un mensaje: si la DLL aun tiene el frame anterior
+    // (no le llego ningun evento de este), un evento Frame con el actual. Asi
+    // una corrutina que empieza o espera ahi (nextFrame, invoke) no se reanuda
+    // en el Time de este mismo frame. Fuera de update() (otro sistema manda un
+    // mensaje antes que los scripts de C++ en el bucle), el frame que empieza.
+    // `target`: a quien se envia (cualquiera viva si no se dice).
+    void ensureFrame(entt::entity target = entt::null) {
+        if (!host.running()) return;
+        const std::uint64_t f = gametime::frameIndex() != update_frame_index ? frame + 1 : frame;
+        if (sent_frame == f) return;
+        auto it = target != entt::null ? instances.find(target) : instances.end();
+        if (it == instances.end() || !it->second.created || faulted.contains(it->first)) {
+            for (it = instances.begin(); it != instances.end(); ++it) {
+                if (it->second.created && !faulted.contains(it->first)) break;
+            }
+        }
+        if (it == instances.end()) return;
+        proto::EventArgs a = args(last_delta);
+        a.frame = f;
+        callEvent(it->first, it->second, proto::Event::Frame, a);
+    }
+
     // Los callbacks que la API llamo (botones, red, acciones...).
     void dispatchCallbacks() {
         std::vector<std::pair<std::uint64_t, std::string>> list;
         list.swap(callbacks);
+        if (!list.empty()) ensureFrame();
         for (const auto& [id, args_json] : list) {
             // De un proceso anterior (el SDK guarda el proceso en 31 bits: el 63 es de kLocalCallbackBase).
             if ((id >> 32) != (host.serial & 0x7FFFFFFFu) || !host.running()) continue;
@@ -2669,7 +2773,10 @@ struct CppScriptSystem::Impl {
             w.u64(id).str(args_json);
             std::string message;
             const Outcome o = request(ipc::Op::Callback, w, message);
-            if (o == Outcome::ScriptError) {
+            if (o == Outcome::ScriptError && host.fault_owner != 0) {
+                // Un fallo de hardware en una corrutina que empezo el callback: se desactiva su duena.
+                faultOwner(host.fault_owner, "callback: " + message);
+            } else if (o == Outcome::ScriptError) {
                 error({}, 0, "callback: " + message);
             } else if (o == Outcome::HostDied || o == Outcome::Timeout) {
                 reportFault("un callback", message + "  -> los scripts se reinician");
@@ -2735,6 +2842,10 @@ struct CppScriptSystem::Impl {
             }
         };
         if (!temp.launch(host_exe, dll, g_next_serial++, message, names, quiet)) return false;
+        // La prioridad de cada clase (kExecutionOrder) llega con la carga: asi
+        // el editor la ensena antes de Play.
+        const std::vector<std::string> order_names = temp.class_names;
+        const std::vector<int> orders = temp.class_orders;
         std::vector<std::uint8_t> payload;
         const Outcome o = temp.request(ipc::Op::Describe, proto::Writer{}, message, &payload, std::max(g_timeout_ms.get(), 10000), quiet);
         std::string text;
@@ -2747,6 +2858,11 @@ struct CppScriptSystem::Impl {
         if (temp.running()) temp.request(ipc::Op::Quit, quit, ignored, nullptr, 2000, quiet);
         temp.close();
         out = parseSchema(text, assets_root);
+        for (CppClassInfo& c : out) {
+            for (std::size_t i = 0; i < order_names.size() && i < orders.size(); ++i) {
+                if (order_names[i] == c.name) c.execution_order = orders[i];
+            }
+        }
         return o == Outcome::Ok || !out.empty();
     }
 
@@ -2762,7 +2878,9 @@ struct CppScriptSystem::Impl {
                                      {"min", p.min}, {"max", p.max}, {"options", opts},
                                      {"default", json::parse(p.default_json, nullptr, false)}});
             }
-            j.push_back(json{{"class", c.name}, {"file", c.file}, {"properties", props}});
+            json entry{{"class", c.name}, {"file", c.file}, {"properties", props}};
+            if (c.execution_order) entry["order"] = *c.execution_order;
+            j.push_back(std::move(entry));
         }
         std::error_code ec;
         std::filesystem::create_directories(build_folder, ec);
@@ -3294,6 +3412,12 @@ bool CppScriptSystem::inProcess() const { return impl_->host.local; }
 
 const std::filesystem::path& CppScriptSystem::dll() const { return impl_->dll_path; }
 std::vector<std::string> CppScriptSystem::classes() const { return impl_->classes; }
+std::optional<int> CppScriptSystem::classExecutionOrder(const std::string& cls) const {
+    if (const std::optional<int> loaded = impl_->classOrder(cls)) return loaded;
+    // Sin cargar aun (el editor antes de Play): la de la ultima compilacion.
+    const CppClassInfo* info = findCppScriptClass(cls);
+    return info != nullptr ? info->execution_order : std::nullopt;
+}
 
 void CppScriptSystem::start(ecs::World& world) {
     Impl& d = *impl_;
@@ -3423,6 +3547,7 @@ void CppScriptSystem::fixedUpdate(ecs::World& world, float step, int steps) {
     if (!d.playing || steps <= 0) return;
     d.world = &world;
     d.fixed_step = step;
+    d.refreshOrders();
     if (!d.sync(world)) return;
     // Todos los pasos en un lote (entre pasos no se simula: el orden es el mismo).
     const proto::EventArgs a = d.args(step);
@@ -3449,6 +3574,9 @@ void CppScriptSystem::update(ecs::World& world, float delta_seconds) {
     d.calls = 0;
     d.time += delta_seconds;
     ++d.frame;
+    d.last_delta = delta_seconds;
+    d.update_frame_index = gametime::frameIndex();
+    d.refreshOrders();  // script.ExecutionOrder cambiado en Play: reordena las ya creadas
     const bool profiling = g_profile.get();
     const auto since = [](std::chrono::steady_clock::time_point t) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -3548,13 +3676,22 @@ const std::vector<ScriptError>& CppScriptSystem::errors() const { return impl_->
 void CppScriptSystem::sendMessage(ecs::Entity target, const std::string& method, const std::string& value_json) {
     Impl& d = *impl_;
     if (!d.playing || !target.valid() || method.empty()) return;
-    const auto it = d.instances.find(target.handle());
+    auto it = d.instances.find(target.handle());
+    if (it == d.instances.end() || !it->second.created || !d.host.running()) return;
+    // nextFrame() desde onMessage espera de verdad al frame siguiente.
+    d.ensureFrame(target.handle());
+    it = d.instances.find(target.handle());
     if (it == d.instances.end() || !it->second.created || !d.host.running()) return;
     proto::Writer w;
     w.u32(it->second.id).str(method).str(value_json);
     std::string message;
     const Outcome o = d.request(ipc::Op::Message, w, message);
-    if (o != Outcome::Ok) d.fault(target.handle(), it->second, (method + "()").c_str(), o, message);
+    if (o == Outcome::ScriptError && d.host.fault_owner != 0) {
+        // Un fallo de hardware en una corrutina que empezo el mensaje: la culpa es de su duena.
+        d.faultOwner(d.host.fault_owner, method + "(): " + message);
+    } else if (o != Outcome::Ok) {
+        d.fault(target.handle(), it->second, (method + "()").c_str(), o, message);
+    }
 }
 
 void CppScriptSystem::shiftOrigin(const core::Vec3& offset) {

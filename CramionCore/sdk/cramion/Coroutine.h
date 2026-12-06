@@ -28,8 +28,11 @@
 //
 // Se reanudan una vez por frame, despues de todos los update() y antes de los
 // lateUpdate() (como en Unity). Una espera puesta en un frame se mira desde el
-// siguiente: nextFrame() siempre espera un frame. Una excepcion dentro de una
-// corrutina sale en la Consola y para esa corrutina (el script sigue).
+// siguiente: nextFrame() siempre espera un frame, tambien desde un callback o
+// un mensaje (el motor avisa del frame nuevo antes de llamarlos). Una
+// excepcion dentro de una corrutina sale en la Consola y para esa corrutina
+// (el script sigue); un fallo de hardware (puntero nulo...) desactiva al
+// script dueno de la corrutina. waitSeconds e invoke siguen Time::timeScale().
 // Para salir antes: co_return (no return). La recarga en caliente no conserva
 // las corrutinas: vuelve a lanzarlas en onAfterReload().
 //
@@ -88,6 +91,10 @@ bool timerAny(const Script* owner);
 std::size_t coCount(const Script* owner);
 // Un frame del juego: reanuda lo que toca (evento Time, tras los update).
 void coTick();
+// Tras un fallo de hardware dentro de una corrutina o un invoke: su dueno
+// (nullptr si no corria ninguna). Las que estaban a medias se descartan y el
+// planificador queda listo para el frame siguiente.
+Script* coFault();
 
 // La espera de waitSeconds, nextFrame, waitUntil...
 struct CoWaiter {

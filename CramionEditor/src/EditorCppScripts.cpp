@@ -9,6 +9,8 @@
 #include <CramionCore/cvar/CVar.h>
 #include <CramionCore/jobs/JobSystem.h>
 #include <CramionCore/scripting/CppScripts.h>
+#include <CramionCore/scripting/GameTime.h>
+#include <CramionCore/scripting/ScriptOrder.h>
 
 #include <nlohmann/json.hpp>
 
@@ -1086,6 +1088,95 @@ void EditorApp::drawCppConsole(ScriptTab& tab) {
     }
 }
 
+// Configuracion del motor > Orden de ejecucion de los scripts: la CVar
+// script.ExecutionOrder ("Jugador=-100; Camara=50") como tabla. Las clases de
+// C++ que se conocen (con su kExecutionOrder) y lo que ya diga la CVar (los
+// Visual Scripts van por el nombre de su .crgraph). En Play se aplica al
+// momento: reordena tambien lo ya creado.
+static void drawExecutionOrderSection(const scripting::CppScriptSystem& cpp, bool playing) {
+    cvar::CVarBase* order_cvar = cvar::Registry::instance().find("script.ExecutionOrder");
+    if (order_cvar == nullptr) return;
+    ImGui::TextWrapped("Prioridad de cada clase de C++ o Visual Script (por el nombre de su .crgraph): menor = antes; "
+                       "0 por defecto; a igual prioridad, en el orden en que se crearon. Pisa kExecutionOrder de la clase.%s",
+                       playing ? " En Play se aplica al momento." : "");
+    std::unordered_map<std::string, int> overrides = scripting::parseExecutionOrder(order_cvar->toString());
+    std::vector<std::string> names = cpp.classes();
+    for (const auto& [name, priority] : overrides) {
+        if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+    }
+    std::sort(names.begin(), names.end());
+    bool changed = false;
+    std::string remove;
+    if (ImGui::BeginTable("exec_order", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Clase / grafo");
+        ImGui::TableSetupColumn("En la clase", ImGuiTableColumnFlags_WidthFixed, 80.0f);
+        ImGui::TableSetupColumn("Proyecto", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 24.0f);
+        ImGui::TableHeadersRow();
+        for (const std::string& name : names) {
+            ImGui::PushID(name.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::TableNextColumn();
+            const std::optional<int> from_class = cpp.classExecutionOrder(name);
+            if (from_class) ImGui::Text("%d", *from_class);
+            else ImGui::TextDisabled("-");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("static constexpr int kExecutionOrder de la clase (- si no es de C++ o aun no se compilo)");
+            ImGui::TableNextColumn();
+            const auto it = overrides.find(name);
+            bool set = it != overrides.end();
+            if (ImGui::Checkbox("##set", &set)) {
+                if (set) overrides[name] = from_class.value_or(0);
+                else overrides.erase(name);
+                changed = true;
+            }
+            ImGui::SetItemTooltip("Marcado: la prioridad del proyecto pisa la de la clase");
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!set);
+            int value = set ? overrides[name] : from_class.value_or(0);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::InputInt("##prio", &value, 10, 100) && set) {
+                overrides[name] = value;
+                changed = true;
+            }
+            ImGui::EndDisabled();
+            ImGui::TableNextColumn();
+            if (set && ImGui::SmallButton("x")) remove = name;
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (!remove.empty()) {
+        overrides.erase(remove);
+        changed = true;
+    }
+    static std::string added;
+    ImGui::SetNextItemWidth(200.0f);
+    ImGui::InputTextWithHint("##add_order", "Clase o grafo", &added);
+    ImGui::SameLine();
+    // Sin espacios alrededor (el texto de la CVar los quitaria al leerlo).
+    const std::size_t first = added.find_first_not_of(" \t");
+    const std::string trimmed =
+        first == std::string::npos ? std::string() : added.substr(first, added.find_last_not_of(" \t") - first + 1);
+    ImGui::BeginDisabled(trimmed.empty() || trimmed.find_first_of("=:;,\n") != std::string::npos);
+    if (ImGui::Button("Añadir")) {
+        overrides.emplace(trimmed, 0);
+        added.clear();
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    if (!changed) return;
+    // De vuelta a texto, por prioridad y nombre (estable entre guardados).
+    std::vector<std::pair<std::string, int>> sorted(overrides.begin(), overrides.end());
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second < b.second : a.first < b.first;
+    });
+    std::string text;
+    for (const auto& [name, priority] : sorted) text += (text.empty() ? "" : "; ") + name + "=" + std::to_string(priority);
+    order_cvar->fromString(text);
+}
+
 void EditorApp::drawEngineSettingsWindow() {
     if (!show_engine_settings_) return;
     ImGui::SetNextWindowSize(ImVec2(620.0f, 520.0f), ImGuiCond_FirstUseEver);
@@ -1173,6 +1264,25 @@ void EditorApp::drawEngineSettingsWindow() {
         cvar_bool("script.cpp.Optimize", "Compilar optimizado (-O2)");
         cvar_bool("script.cpp.Enabled", "Ejecutar los scripts de C++ en Play");
         if (ImGui::Button("Abrir todas las variables (CVars)")) show_cvars_window_ = true;
+    }
+    if (ImGui::CollapsingHeader("Orden de ejecución de los scripts")) {
+        drawExecutionOrderSection(cpp_scripts_, playing());
+    }
+    if (ImGui::CollapsingHeader("Tiempo del juego")) {
+        ImGui::TextWrapped("Time.timeScale (los scripts lo cambian: 0 pausa, 0.5 cámara lenta). Vuelve a 1 al entrar y salir de Play.");
+        // Solo en Play: al entrar vuelve a 1, asi que fuera de Play no serviria de nada.
+        ImGui::BeginDisabled(!playing());
+        float scale = gametime::scale();
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::SliderFloat("Escala (Time.timeScale)", &scale, 0.0f, 4.0f, "%.2f")) gametime::setScale(scale);
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", playing() ? "Lo del juego (física, scripts, animación, partículas) va a esta velocidad"
+                                              : "Disponible en Play");
+        if (cvar::CVarBase* v = cvar::Registry::instance().find("time.ScaleAudio")) {
+            bool b = v->toString() == "true" || v->toString() == "1";
+            if (ImGui::Checkbox("El tono del audio sigue a la escala", &b)) v->fromString(b ? "true" : "false");
+            ImGui::SetItemTooltip("%s", v->description().c_str());
+        }
     }
     ImGui::End();
 }

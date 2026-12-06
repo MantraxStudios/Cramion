@@ -14,6 +14,7 @@
 
 #include "CramionCore/project/DataPack.h"
 #include "CramionCore/cvar/CVar.h"
+#include "CramionCore/scripting/GameTime.h"
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/profiling/Profiler.h"
 #include "CramionCore/net/WebSocket.h"
@@ -1462,9 +1463,13 @@ void EditorApp::drawUi(float delta_seconds) {
         audio_.setPaused(play_state_ == PlayState::Paused);
         video_.setPaused(play_state_ == PlayState::Paused);  // imagen y sonido congelados
         updateVideoEditor(delta_seconds);  // vista previa sin Play y lecturas pendientes
-        updatePhysics(delta_seconds);
-        updateNavigation(delta_seconds);
-        updateVoxels(delta_seconds);
+        // Time.timeScale (GameTime.h): en Play, lo del juego va escalado; en
+        // edicion y en pausa, el tiempo real (la escala vuelve a 1 al salir).
+        const float scaled_delta = gametime::beginFrame(delta_seconds);
+        const float game_delta = play_state_ == PlayState::Playing ? scaled_delta : delta_seconds;
+        updatePhysics(game_delta);
+        updateNavigation(game_delta);
+        updateVoxels(game_delta);  // agua y senales de los bloques (en Play, con Time.timeScale)
         if (scripts_.cursorLocked() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) scripts_.releaseCursor();
         if (quit_play_requested_) {  // Game.quit() en Play
             quit_play_requested_ = false;
@@ -1472,8 +1477,8 @@ void EditorApp::drawUi(float delta_seconds) {
         }
         // Animacion por claves y despues las camaras de cine (pueden seguir a
         // un cuerpo o a algo animado).
-        updateKeyframes(delta_seconds);
-        updateCinematics(delta_seconds);
+        updateKeyframes(game_delta);
+        updateCinematics(game_delta);
         // UI en el mundo (VR): con los objetos donde quedan este frame.
         if (has_project_) updateWorldUi();
         addCpuSample(kCpuPhysics, millisecondsSince(physics_start));
@@ -1727,7 +1732,11 @@ void EditorApp::syncWorld(float delta_seconds, bool secondary) {
     options.apply_main_camera = game;
     options.render_textures = !secondary;
     // La segunda vista no avanza animaciones ni agua (ya lo hace la principal).
-    sync_->sync(world_, scene_, renderer_, secondary ? 0.0f : delta_seconds, options);
+    // Animaciones con Time.timeScale en Play (1 = el delta de siempre).
+    const float anim_delta = play_state_ == PlayState::Playing && gametime::scale() != 1.0f
+                                 ? delta_seconds * gametime::scale()
+                                 : delta_seconds;
+    sync_->sync(world_, scene_, renderer_, secondary ? 0.0f : anim_delta, options);
     // Luces reales de antorchas, farolas... (despues de sync, que rehace la lista).
     voxels_.appendBlockLights(scene_.camera().position(), scene_.lights().points);
     if (!secondary) voxels_.syncRenderer(renderer_);

@@ -11,6 +11,7 @@
 #include "CramionCore/gameplay/Localization.h"
 #include "CramionCore/scripting/CppScripts.h"
 #include "CramionCore/scripting/DebugDraw.h"
+#include "CramionCore/scripting/GameTime.h"
 #include "CramionCore/scripting/NativeApi.h"
 #include "CramionCore/scripting/ScriptOrder.h"
 #include "CramionCore/scripting/Scripting.h"
@@ -365,6 +366,163 @@ CRAMION_SCRIPT(OrdenB)
 CRAMION_SCRIPT(OrdenC)
 CRAMION_SCRIPT(OrdenD)
 )");
+    // Segunda tanda: corrutinas desde un mensaje (nextFrame espera de verdad al
+    // frame siguiente), un fallo de hardware dentro de una corrutina (se culpa a
+    // su duena), el orden cambiado en mitad del Play y Time.timeScale. En su
+    // propio archivo (Mensajes.cpp ya es el de Buzon, Preguntador...).
+    write(assets / "Scripts" / "Tanda2.cpp", R"(#include <cramion/Script.h>
+#include <string>
+using namespace cramion;
+class Mensajero : public Script {
+public:
+    void onMessage(const std::string& name, const Value& value) override {
+        if (name == "Empieza") startCoroutine(trasMensaje());
+        Script::onMessage(name, value);
+    }
+    Task<> trasMensaje() {
+        entity().setName("m0");
+        co_await nextFrame();
+        entity().setName("m1");
+    }
+};
+class Primera : public Script {
+public:
+    static constexpr int kExecutionOrder = -1000;  // recibe el evento Time (la primera del orden)
+    int n = 0;
+    void update(float) override { entity().setName("p" + std::to_string(++n)); }
+};
+class Rompe : public Script {
+public:
+    void start() override { startCoroutine(romper()); }
+    Task<> romper() {
+        entity().setName("r0");
+        co_await nextFrame();
+        volatile int* nulo = nullptr;
+        *nulo = 1;  // fallo de hardware dentro de la corrutina (en el evento Time de Primera)
+        entity().setName("r1");
+    }
+};
+class Sigue : public Script {
+public:
+    void start() override { startCoroutine(girar()); }
+    Task<> girar() {
+        for (int i = 1;; ++i) {
+            entity().setName("s" + std::to_string(i));
+            co_await nextFrame();
+        }
+    }
+};
+// Las marcas de este frame, en el nombre de "Orden2" (se busca una vez: su
+// nombre cambia con las marcas).
+static void marca(const char* m) {
+    static std::string marcas;
+    static std::uint64_t frame = 0;
+    static Entity destino;
+    if (!destino) destino = Scene::find("Orden2");
+    if (Time::frameCount() != frame) marcas.clear();  // las de este frame
+    frame = Time::frameCount();
+    marcas += m;
+    destino.setName(marcas);
+}
+
+class MarcaX : public Script {
+public:
+    void update(float) override { marca("X"); }
+};
+class MarcaY : public Script {
+public:
+    void update(float) override { marca("Y"); }
+};
+class Escala : public Script {
+public:
+    void start() override {
+        Time::setTimeScale(0.25f);
+        entity().setName(std::to_string(static_cast<int>(Time::timeScale() * 100.0f + 0.5f)));
+    }
+};
+// Una corrutina que falla antes de su primera espera: dentro del start() que la empieza.
+class RompeYa : public Script {
+public:
+    void start() override { startCoroutine(romper()); }
+    Task<> romper() {
+        volatile int* nulo = nullptr;
+        *nulo = 2;
+        entity().setName("siguio");
+        co_return;
+    }
+};
+// Corrutinas empezadas en un callback del motor (Text.onLanguageChanged) y en
+// onAfterReload (recarga en caliente): fuera de los eventos con frame.
+class Idioma : public Script {
+public:
+    void start() override {
+        Api::call("Text.onLanguageChanged", {Value([this](const Values&) { startCoroutine(trasIdioma()); })});
+    }
+    Task<> trasIdioma() {
+        entity().setName("i0");
+        co_await nextFrame();
+        entity().setName("i1");
+    }
+};
+class IdiomaRompe : public Script {
+public:
+    void start() override {
+        Api::call("Text.onLanguageChanged", {Value([this](const Values&) { startCoroutine(romper()); })});
+    }
+    Task<> romper() {
+        volatile int* nulo = nullptr;
+        *nulo = 3;  // en una corrutina que empezo el callback, antes de su primera espera
+        co_return;
+    }
+};
+// Y en un mensaje (on_click, Behavior Trees...).
+class MensajeRompe : public Script {
+public:
+    void onMessage(const std::string& name, const Value&) override {
+        if (name == "Rompe") startCoroutine(romper());
+    }
+    Task<> romper() {
+        volatile int* nulo = nullptr;
+        *nulo = 4;  // en una corrutina que empezo el mensaje, antes de su primera espera
+        co_return;
+    }
+};
+class Recarga : public Script {
+public:
+    void onAfterReload(const Value&) override {
+        entity().setName("f" + std::to_string(Time::frameCount()));
+        startCoroutine(tras());
+    }
+    Task<> tras() {
+        co_await nextFrame();
+        entity().setName("recargado");
+    }
+};
+CRAMION_SCRIPT(Mensajero)
+CRAMION_SCRIPT(Primera)
+CRAMION_SCRIPT(Rompe)
+CRAMION_SCRIPT(Sigue)
+CRAMION_SCRIPT(MarcaX)
+CRAMION_SCRIPT(MarcaY)
+CRAMION_SCRIPT(Escala)
+CRAMION_SCRIPT(RompeYa)
+CRAMION_SCRIPT(Idioma)
+CRAMION_SCRIPT(IdiomaRompe)
+CRAMION_SCRIPT(MensajeRompe)
+CRAMION_SCRIPT(Recarga)
+)");
+    // Pruebas del juego (sdk/cramion/Test.h, las corre el script CramionTests).
+    write(assets / "Scripts" / "Pruebas.cpp", R"(#include <cramion/Test.h>
+using namespace cramion;
+
+// Con Time.timeScale = 0 no llega nunca: la corta su limite (en tiempo real).
+CRAMION_TEST_TIMEOUT(Colgada, 0.25f) {
+    co_await Test::waitSeconds(1000.0f);
+}
+CRAMION_TEST(Rapida) {
+    Assert::isTrue(true, "va");
+}
+)");
     // La plantilla de un script nuevo: Plantilla.h (clase) + Plantilla.cpp (metodos).
     write(assets / "Scripts" / "Plantilla.h", scripting::cppScriptHeaderTemplate("Plantilla"));
     write(assets / "Scripts" / "Plantilla.cpp", scripting::cppScriptTemplate("Plantilla"));
@@ -399,6 +557,17 @@ CRAMION_SCRIPT(OrdenD)
     const scripting::CppClassInfo* plantilla = scripting::findCppScriptClass("Plantilla");
     check(plantilla != nullptr && plantilla->file == "Scripts/Plantilla.cpp" && plantilla->properties.size() == 3,
           "la plantilla .h + .cpp compila y se describe (3 propiedades, archivo .cpp)");
+    // El kExecutionOrder de cada clase ya sale de la descripcion: la tabla del
+    // editor lo ensena antes de Play (sin scripts cargados), y queda en schema.json.
+    check(cpp.classExecutionOrder("Primera") == -1000 && cpp.classExecutionOrder("OrdenC") == -5 &&
+              cpp.classExecutionOrder("OrdenD") == 0 && !cpp.classExecutionOrder("NoHay").has_value(),
+          "kExecutionOrder de cada clase al compilar (antes de cargar los scripts)");
+    {
+        std::ifstream in(root / "Library" / "CppScripts" / "schema.json", std::ios::binary);
+        std::stringstream text;
+        text << in.rdbuf();
+        check(text.str().find("\"order\": -1000") != std::string::npos, "y se guarda en schema.json");
+    }
 
     // Lo que declara cada clase (el Inspector).
     const scripting::CppClassInfo* mover_info = scripting::findCppScriptClass("Mover");
@@ -633,6 +802,215 @@ CRAMION_SCRIPT(OrdenD)
         co_scripts.stop();
         debugdraw::shared().setEditor(false);
         cvar::Registry::instance().find("script.ExecutionOrder")->reset();
+    }
+    // Segunda tanda: nextFrame desde un mensaje, fallo de hardware en una
+    // corrutina, orden cambiado en Play y Time.timeScale desde C++.
+    {
+        ecs::World w2;
+        ecs::Entity orden2 = w2.create("Orden2");
+        const auto make = [&](const char* name, const char* cls) {
+            ecs::Entity e = w2.create(name);
+            e.add<scripting::CppScript>().class_name = cls;
+            return e;
+        };
+        ecs::Entity primera = make("Primera", "Primera");
+        ecs::Entity mensajero = make("Mensajero", "Mensajero");
+        ecs::Entity rompe = make("Rompe", "Rompe");
+        ecs::Entity sigue = make("Sigue", "Sigue");
+        make("MarcaX", "MarcaX");
+        make("MarcaY", "MarcaY");
+        ecs::Entity escala = make("Escala", "Escala");
+        cvar::Registry::instance().set("script.ExecutionOrder", "MarcaX=1; MarcaY=2");
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "3000");
+        scripting::ScriptSystem w2_scripts;
+        w2_scripts.start(w2);
+        cpp.setScriptSystem(&w2_scripts);
+        cpp.clearErrors();
+        cpp.start(w2);
+        const float dt = 1.0f / 60.0f;
+        // Cada vuelta del bucle del juego: gametime::beginFrame y despues los scripts.
+        const auto loop = [&] {
+            gametime::beginFrame(dt);
+            cpp.update(w2, dt);
+        };
+        loop();  // awake, start (Rompe y Sigue empiezan sus corrutinas), update
+        check(orden2.name() == "XY", "orden de los ajustes del proyecto (" + orden2.name() + ")");
+        check(escala.name() == "25" && std::abs(gametime::scale() - 0.25f) < 1e-6f,
+              "Time::setTimeScale / timeScale desde C++ (" + escala.name() + ")");
+        gametime::reset();
+        cvar::Registry::instance().set("script.ExecutionOrder", "MarcaX=2; MarcaY=1");
+        loop();
+        check(orden2.name() == "YX", "cambiar script.ExecutionOrder en Play reordena lo ya creado (" + orden2.name() + ")");
+        // El fallo de hardware de Rompe salto en el Time de este frame (que recibe Primera).
+        const std::string p_before = primera.name();
+        bool blamed = false, wrong = false;
+        for (const auto& e : cpp.errors()) {
+            std::printf("    [%s:%d] %s\n", e.file.c_str(), e.line, e.message.c_str());
+            blamed = blamed || (e.message.find("Rompe") != std::string::npos && e.message.find("corrutina") != std::string::npos);
+            wrong = wrong || e.message.find("Primera") != std::string::npos;
+        }
+        check(blamed && !wrong, "un fallo de hardware en una corrutina se culpa a su script dueno, no a quien recibio el Time");
+        check(rompe.name() == "r0" && cpp.stats().faulted == 1, "solo se desactiva el dueno (Rompe)");
+        const std::string s_before = sigue.name();
+        loop();
+        check(primera.name() != p_before && sigue.name() != s_before,
+              "las demas siguen: update y corrutinas tras el fallo (" + primera.name() + ", " + sigue.name() + ")");
+        // Un mensaje tras los scripts del frame (la interfaz): nextFrame sigue en el frame siguiente.
+        cpp.sendMessage(mensajero, "Empieza", "null");
+        check(mensajero.name() == "m0", "startCoroutine desde onMessage corre hasta su primera espera");
+        loop();
+        check(mensajero.name() == "m1", "mensaje tras el frame: nextFrame sigue en el frame siguiente (" + mensajero.name() + ")");
+        // Un mensaje al empezar la vuelta, antes de los scripts de C++ (otro sistema): el frame que empieza.
+        gametime::beginFrame(dt);
+        cpp.sendMessage(mensajero, "Empieza", "null");
+        cpp.update(w2, dt);
+        check(mensajero.name() == "m0", "mensaje antes de los scripts del frame: nextFrame no sigue en ese mismo frame (" +
+                                            mensajero.name() + ")");
+        loop();
+        check(mensajero.name() == "m1", "y sigue en el siguiente (" + mensajero.name() + ")");
+        cpp.stop();
+        w2_scripts.stop();
+        gametime::reset();
+        cvar::Registry::instance().find("script.ExecutionOrder")->reset();
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "1500");
+        cpp.clearErrors();
+    }
+    // Una corrutina que falla antes de su primera espera, en el mismo start()
+    // que la empieza: la culpa es de su duena, que es quien recibio la llamada
+    // (con lotes, Op::CallMany, y sin ellos, Op::Call). Las demas siguen.
+    for (const bool batched : {true, false}) {
+        ecs::World w3;
+        const auto make3 = [&](const char* name, const char* cls) {
+            ecs::Entity e = w3.create(name);
+            e.add<scripting::CppScript>().class_name = cls;
+            return e;
+        };
+        ecs::Entity rompe_ya = make3("RompeYa", "RompeYa");
+        ecs::Entity sigue3 = make3("Sigue", "Sigue");
+        cvar::Registry::instance().set("script.cpp.BatchCalls", batched ? "true" : "false");
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "3000");
+        scripting::ScriptSystem w3_scripts;
+        w3_scripts.start(w3);
+        cpp.setScriptSystem(&w3_scripts);
+        cpp.clearErrors();
+        cpp.start(w3);
+        const float dt = 1.0f / 60.0f;
+        for (int i = 0; i < 3; ++i) {
+            gametime::beginFrame(dt);
+            cpp.update(w3, dt);
+        }
+        bool blamed = false;
+        for (const auto& e : cpp.errors()) {
+            std::printf("    [%s:%d] %s\n", e.file.c_str(), e.line, e.message.c_str());
+            blamed = blamed || (e.message.find("RompeYa") != std::string::npos && e.message.find("corrutina") != std::string::npos);
+        }
+        const std::string mode = batched ? " (con lotes)" : " (sin lotes)";
+        check(blamed && cpp.stats().faulted == 1 && rompe_ya.name() == "RompeYa",
+              "una corrutina que falla en el start() que la empieza: se culpa y se desactiva su duena" + mode);
+        const std::string s3 = sigue3.name();
+        check(s3.size() >= 2 && s3[0] == 's' && s3 != "s1", "las demas corrutinas siguen (" + s3 + ")" + mode);
+        cpp.stop();
+        w3_scripts.stop();
+        cpp.clearErrors();
+    }
+    cvar::Registry::instance().find("script.cpp.BatchCalls")->reset();
+    cvar::Registry::instance().set("script.cpp.TimeoutMs", "1500");
+    // Test.h (el script CramionTests): el limite de cada prueba va en tiempo
+    // real. Con Time.timeScale = 0 la prueba que espera tiempo del juego no
+    // sigue nunca, pero su limite (0,25 s) la corta igual y corre la siguiente.
+    {
+        ecs::World w4;
+        w4.create("Pruebas").add<scripting::CppScript>().class_name = "CramionTests";
+        scripting::ScriptSystem w4_scripts;
+        w4_scripts.start(w4);
+        cpp.setScriptSystem(&w4_scripts);
+        cpp.clearErrors();
+        gametime::reset();
+        gametime::setScale(0.0f);
+        cpp.start(w4);
+        const float dt = 1.0f / 60.0f;
+        scripting::api::Value r;
+        for (int i = 0; i < 90; ++i) {  // 1,5 s reales como mucho
+            cpp.update(w4, gametime::beginFrame(dt));
+            r = w4_scripts.nativeApi().call("Test.results", {});
+            if (r["done"].truthy()) break;
+        }
+        const bool done = r["done"].truthy() && r["cases"].size() == 2;
+        const std::string failure = done ? r["cases"][0]["failure"].asString() : std::string();
+        check(done && r["cases"][0]["name"].asString() == "Colgada" && failure.find("tiempo agotado") != std::string::npos,
+              "Test.h: el limite de la prueba va en tiempo real (con Time.timeScale = 0 tambien corta) (" + failure + ")");
+        check(done && r["passed"].asNumber() == 1 && r["failed"].asNumber() == 1 && r["cases"][1]["passed"].truthy(),
+              "y despues corre la siguiente (Rapida)");
+        check(cpp.errors().empty() && cpp.stats().faulted == 0, "el ejecutor de pruebas sin errores");
+        cpp.stop();
+        w4_scripts.stop();
+        gametime::reset();
+        cpp.clearErrors();
+    }
+    // Revision: corrutinas empezadas fuera de los eventos con frame. En un
+    // callback (cambio de idioma: llega al empezar el frame, antes de cualquier
+    // evento) y en onAfterReload (proceso nuevo: no sabia el frame, Time a 0).
+    // Un fallo de hardware en la corrutina de un callback se culpa a su duena.
+    {
+        ecs::World w5;
+        const auto make5 = [&](const char* name, const char* cls) {
+            ecs::Entity e = w5.create(name);
+            e.add<scripting::CppScript>().class_name = cls;
+            return e;
+        };
+        ecs::Entity idioma = make5("Idioma", "Idioma");
+        make5("IdiomaRompe", "IdiomaRompe");
+        ecs::Entity mensaje_rompe = make5("MensajeRompe", "MensajeRompe");
+        ecs::Entity recarga = make5("Recarga", "Recarga");
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "3000");
+        scripting::ScriptSystem w5_scripts;
+        w5_scripts.start(w5);
+        cpp.setScriptSystem(&w5_scripts);
+        cpp.clearErrors();
+        cpp.start(w5);
+        const float dt = 1.0f / 60.0f;
+        const auto loop = [&] {
+            gametime::beginFrame(dt);
+            cpp.update(w5, dt);
+        };
+        loop();  // awake y start: Idioma e IdiomaRompe se apuntan al cambio de idioma
+        check(cpp.classExecutionOrder("Primera") == -1000 && !cpp.classExecutionOrder("NoHay").has_value(),
+              "kExecutionOrder de cada clase de la DLL cargada (tabla de Configuracion del motor)");
+        gameplay::localization().languages.push_back({"zz", "Otra"});
+        w5_scripts.nativeApi().call("Text.setLanguage", {scripting::api::Value("zz")});
+        loop();  // los callbacks, al empezar el frame
+        check(idioma.name() == "i0", "nextFrame desde un callback: no sigue en el mismo frame (" + idioma.name() + ")");
+        bool blamed = false;
+        for (const auto& e : cpp.errors()) {
+            std::printf("    [%s:%d] %s\n", e.file.c_str(), e.line, e.message.c_str());
+            blamed = blamed || (e.message.find("IdiomaRompe") != std::string::npos && e.message.find("corrutina") != std::string::npos);
+        }
+        check(blamed && cpp.stats().faulted == 1, "un fallo de hardware en una corrutina que empezo un callback: se culpa y se "
+                                                  "desactiva su duena (IdiomaRompe)");
+        // Lo mismo en una corrutina que empezo un mensaje (entre dos frames, como un boton de la UI).
+        cpp.clearErrors();
+        cpp.sendMessage(mensaje_rompe, "Rompe", "null");
+        bool blamed_message = false;
+        for (const auto& e : cpp.errors()) {
+            std::printf("    [%s:%d] %s\n", e.file.c_str(), e.line, e.message.c_str());
+            blamed_message = blamed_message || (e.message.find("MensajeRompe") != std::string::npos &&
+                                                e.message.find("corrutina") != std::string::npos);
+        }
+        check(blamed_message && cpp.stats().faulted == 2, "y en una corrutina que empezo un mensaje (MensajeRompe)");
+        loop();
+        check(idioma.name() == "i1", "y sigue en el frame siguiente (" + idioma.name() + ")");
+        cpp.reload();  // recarga en caliente (la misma DLL): onAfterReload en vez de awake/start
+        loop();
+        const std::string after = recarga.name();
+        check(after.size() > 1 && after[0] == 'f' && after != "f0",
+              "onAfterReload sabe el frame (Time::frameCount) antes de lanzar sus corrutinas (" + after + ")");
+        loop();
+        check(recarga.name() == "recargado", "su corrutina (nextFrame) sigue en el frame siguiente, no en el de la recarga (" +
+                                                 recarga.name() + ")");
+        cpp.stop();
+        w5_scripts.stop();
+        cvar::Registry::instance().set("script.cpp.TimeoutMs", "1500");
+        cpp.clearErrors();
     }
     // El texto de los ajustes del proyecto (script.ExecutionOrder).
     {

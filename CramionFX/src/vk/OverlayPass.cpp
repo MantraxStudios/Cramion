@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <utility>
 
 namespace cramion::gfx {
 
@@ -231,12 +232,15 @@ void OverlayPass::appendClipSegment(core::Vec4 ca, core::Vec4 cb, std::uint32_t 
 }
 
 // Debug.drawText: los trazos de cada texto (StrokeFont) alrededor de su punto
-// proyectado, con el alto en pixeles y todos a la profundidad del punto.
+// proyectado, con el alto en pixeles y todos a la profundidad del punto. Con
+// `background` > 0, antes (debajo) un rectangulo negro con esa opacidad.
 void OverlayPass::appendTexts(const std::vector<OverlayText>& texts, bool on_top,
-                              const core::Mat4& view_projection, float half_width, vk::Extent2D viewport) {
+                              const core::Mat4& view_projection, float half_width, vk::Extent2D viewport,
+                              float background) {
     const float extent = half_width + 1.0f;
     const float sx = static_cast<float>(viewport.width) * 0.5f;
     const float sy = static_cast<float>(viewport.height) * 0.5f;
+    background = std::min(background, 1.0f);  // (<= 0 o NaN: sin fondo, abajo)
     for (const OverlayText& t : texts) {
         if (t.on_top != on_top || t.text.empty()) continue;
         const core::Vec4 c = toClip(view_projection, t.position);
@@ -244,7 +248,25 @@ void OverlayPass::appendTexts(const std::vector<OverlayText>& texts, bool on_top
         // Fuera de pantalla (con margen): nada.
         if (std::abs(c.x) > c.w * 4.0f || std::abs(c.y) > c.w * 4.0f) continue;
         text_segments_.clear();
-        strokeText(t.text, std::clamp(t.size, 4.0f, 256.0f), text_segments_);
+        const float size = std::clamp(t.size, 4.0f, 256.0f);
+        strokeText(t.text, size, text_segments_);
+        if (background > 0.0f && !text_segments_.empty()) {
+            // El bloque del texto mas un margen de 2 unidades de la rejilla (1/4
+            // del alto: caben las tildes) y el grosor de los trazos, en pixeles.
+            const StrokeSize box = strokeTextSize(t.text, size);
+            const float pad = size * 0.25f + extent;
+            const float hx = box.width * 0.5f + pad;
+            const float hy = box.height * 0.5f + pad;
+            const float alpha = background * static_cast<float>(t.color >> 24) / 255.0f;
+            const std::uint32_t shade = static_cast<std::uint32_t>(alpha * 255.0f + 0.5f) << 24;  // negro
+            const auto corner = [&](float px, float py) {
+                return Vertex{{c.x + px / sx * c.w, c.y - py / sy * c.w, c.z, c.w}, shade, 0.0f};
+            };
+            for (const auto& [px, py] : {std::pair{-hx, -hy}, std::pair{hx, -hy}, std::pair{hx, hy}, std::pair{-hx, -hy},
+                                         std::pair{hx, hy}, std::pair{-hx, hy}}) {
+                scratch_.push_back(corner(px, py));
+            }
+        }
         for (const StrokeSegment& s : text_segments_) {
             // Pixeles (y hacia arriba) a recorte (la y de Vulkan va hacia abajo).
             const core::Vec4 a{c.x + s.x0 / sx * c.w, c.y - s.y0 / sy * c.w, c.z, c.w};
@@ -273,13 +295,16 @@ bool OverlayPass::prepare(const VulkanDevice& device, std::uint32_t frame,
     // Primero lo que se prueba contra la escena y detras lo de encima.
     appendTriangles(geometry.triangles, view_projection);
     appendLines(geometry.lines, view_projection, half_width, viewport);
-    if (!geometry.texts.empty()) appendTexts(geometry.texts, false, view_projection, half_width, viewport);
+    if (!geometry.texts.empty()) {
+        appendTexts(geometry.texts, false, view_projection, half_width, viewport, geometry.text_background);
+    }
     tested_counts_[frame] = static_cast<std::uint32_t>(scratch_.size());
     appendTriangles(geometry.top_triangles, view_projection);
     appendLines(geometry.top_lines, view_projection, std::max(geometry.top_line_width * 0.5f, 0.5f),
                 viewport);
     if (!geometry.texts.empty()) {
-        appendTexts(geometry.texts, true, view_projection, std::max(geometry.top_line_width * 0.5f, 0.5f), viewport);
+        appendTexts(geometry.texts, true, view_projection, std::max(geometry.top_line_width * 0.5f, 0.5f), viewport,
+                    geometry.text_background);
     }
 
     if (scratch_.empty()) {
@@ -302,8 +327,13 @@ bool OverlayPass::prepare(const VulkanDevice& device, std::uint32_t frame,
 }
 
 void OverlayPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
-                         vk::Extent2D viewport, const OverlayGeometry& geometry) const {
+                         vk::Extent2D viewport, const OverlayGeometry& geometry, Parts parts) const {
     if (frame >= buffers_.size() || vertex_counts_[frame] == 0) {
+        return;
+    }
+    const std::uint32_t tested_count = parts == Parts::Top ? 0u : tested_counts_[frame];
+    const bool top = parts != Parts::Tested && vertex_counts_[frame] > tested_counts_[frame];
+    if (tested_count == 0 && !top) {
         return;
     }
     cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(viewport.width),
@@ -316,7 +346,7 @@ void OverlayPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame
 
     // Primero lo tapado (atenuado) y luego lo visible encima.
     const std::uint32_t tested = tested_counts_[frame];
-    if (tested > 0) {
+    if (tested_count > 0) {
         if (geometry.occluded_alpha > 0.0f) {
             push.alpha_scale = geometry.occluded_alpha;
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *occluded_pipeline_);
@@ -329,7 +359,7 @@ void OverlayPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame
         cmd.draw(tested, 1, 0, 0);
     }
     // El gizmo de transformar, siempre encima (con su grosor).
-    if (vertex_counts_[frame] > tested) {
+    if (top) {
         push.alpha_scale = 1.0f;
         push.half_width = std::max(geometry.top_line_width * 0.5f, 0.5f);
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *top_pipeline_);

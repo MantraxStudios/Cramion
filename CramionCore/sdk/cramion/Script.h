@@ -130,6 +130,19 @@ inline cppproto::Writer& scratchWriter() {
 namespace detail {
 // Un color con su alfa para la API (una lista: el Vec3 del lote no lleva alfa).
 inline Value drawColor(const Color& c) { return Value(Values{Value(c.r), Value(c.g), Value(c.b), Value(c.a)}); }
+// Debug.drawEnabled, preguntado como mucho cada 30 frames: en un juego sin
+// debug.draw.InGame, Debug::draw* no manda nada (antes iba en el lote y el
+// motor lo tiraba). Un cambio de la CVar se nota en medio segundo.
+inline bool drawOn() {
+    static std::uint64_t asked = ~0ull;
+    static bool on = true;
+    const std::uint64_t frame = g_event.frame;
+    if (asked == ~0ull || frame < asked || frame - asked >= 30) {
+        asked = frame;
+        on = apiGet("Debug.drawEnabled").asBool(true);
+    }
+    return on;
+}
 }  // namespace detail
 
 // --- Debug ---
@@ -161,27 +174,32 @@ inline void error(std::string_view text) {
 /// Linea de depuracion de `from` a `to`.
 inline void drawLine(const Vec3& from, const Vec3& to, const Color& color = Color(1, 1, 1), float duration = 0.0f,
                      bool depthTest = true) {
+    if (!detail::drawOn()) return;
     detail::api("Debug.drawLine", Values{Value(from), Value(to), detail::drawColor(color), Value(duration), Value(depthTest)});
 }
 /// Rayo de depuracion: de origin a origin + direction.
 inline void drawRay(const Vec3& origin, const Vec3& direction, const Color& color = Color(1, 1, 1), float duration = 0.0f,
                     bool depthTest = true) {
+    if (!detail::drawOn()) return;
     detail::api("Debug.drawRay", Values{Value(origin), Value(direction), detail::drawColor(color), Value(duration), Value(depthTest)});
 }
 /// Esfera de alambre de depuracion.
 inline void drawSphere(const Vec3& center, float radius, const Color& color = Color(1, 1, 1), float duration = 0.0f,
                        bool depthTest = true) {
+    if (!detail::drawOn()) return;
     detail::api("Debug.drawSphere", Values{Value(center), Value(radius), detail::drawColor(color), Value(duration), Value(depthTest)});
 }
 /// Caja de alambre de depuracion (size: tamano entero; rotation: su giro).
 inline void drawBox(const Vec3& center, const Vec3& size, const Quat& rotation = Quat{}, const Color& color = Color(1, 1, 1),
                     float duration = 0.0f, bool depthTest = true) {
+    if (!detail::drawOn()) return;
     detail::api("Debug.drawBox", Values{Value(center), Value(size), Value(rotation), detail::drawColor(color), Value(duration),
                                         Value(depthTest)});
 }
 /// Flecha de depuracion de `from` a `to` (head: largo de la punta en metros; <= 0, automatico).
 inline void drawArrow(const Vec3& from, const Vec3& to, const Color& color = Color(1, 1, 1), float duration = 0.0f,
                       bool depthTest = true, float head = -1.0f) {
+    if (!detail::drawOn()) return;
     detail::api("Debug.drawArrow", Values{Value(from), Value(to), detail::drawColor(color), Value(duration), Value(depthTest),
                                           Value(head)});
 }
@@ -189,6 +207,7 @@ inline void drawArrow(const Vec3& from, const Vec3& to, const Color& color = Col
 /// Por defecto se lee a traves de todo (depthTest false).
 inline void drawText(const Vec3& position, std::string_view text, const Color& color = Color(1, 1, 1), float duration = 0.0f,
                      float size = 14.0f, bool depthTest = false) {
+    if (!detail::drawOn()) return;
     detail::api("Debug.drawText", Values{Value(position), Value(text), detail::drawColor(color), Value(duration), Value(depthTest),
                                          Value(size)});
 }
@@ -1036,6 +1055,16 @@ inline float time() { return detail::g_event.time; }
 inline float fixedDeltaTime() { return detail::g_event.fixed_delta; }
 /// Frames desde que empezo el juego.
 inline std::uint64_t frameCount() { return detail::g_event.frame; }
+/// Escala del tiempo del juego: 0 pausa, 0.5 camara lenta, 1 normal (deltaTime,
+/// waitSeconds, invoke, la fisica y la animacion la siguen; waitSecondsRealtime no).
+inline float timeScale() { return detail::apiGet("Time.timeScale").asFloat(1.0f); }
+/// Cambia la escala del tiempo del juego (0 a 100; 1 = normal). Vale desde el frame
+/// siguiente; el editor la vuelve a 1 al entrar y salir de Play.
+inline void setTimeScale(float scale) { detail::apiSet("Time.timeScale", Value(static_cast<double>(scale))); }
+/// Segundos reales desde el frame anterior (sin timeScale).
+inline float unscaledDeltaTime() { return detail::apiGet("Time.unscaledDeltaTime").asFloat(); }
+/// Segundos reales desde que empezo el juego (en el editor, desde el Play; sin timeScale).
+inline double unscaledTime() { return detail::apiGet("Time.unscaledTime").asNumber(); }
 }  // namespace Time
 
 // --- Api: cualquier cosa de la API del motor por su nombre ---

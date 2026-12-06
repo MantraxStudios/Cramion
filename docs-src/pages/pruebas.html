@@ -41,6 +41,12 @@ CRAMION_TEST(ElJugadorSalta) {
   Una prueba falla en la primera comprobación que no se cumple (con su mensaje), con una excepción o al pasar su tiempo
   máximo (30 s, o el de <code>CRAMION_TEST_TIMEOUT</code>).
 </p>
+<p>
+  <code>Test::waitSeconds</code> y el límite de <code>Test::waitUntil</code> van con el tiempo del juego (siguen a
+  <a href="corrutinas.html#timescale"><code>Time.timeScale</code></a>); el tiempo máximo de cada prueba, con el real: una
+  prueba que deja el juego parado (<code>Time::setTimeScale(0)</code>) también se corta. Una prueba que cambie la escala
+  debe dejarla como estaba (las siguientes la heredan).
+</p>
 
 <h3 id="runner">Test Runner</h3>
 <p>

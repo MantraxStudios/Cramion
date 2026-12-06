@@ -16,6 +16,7 @@
 #include <CramionCore/cvar/CVar.h>
 #include <CramionCore/profiling/Profiler.h>
 #include <CramionCore/scripting/DebugDraw.h>
+#include <CramionCore/scripting/GameTime.h>
 #include <CramionCore/scripting/NativeApi.h>
 #include "EditorApp.h"
 
@@ -287,6 +288,7 @@ void EditorApp::enterPlay() {
     step_requests_ = 0;
     event_log_.clear();
     event_counts_.fill(0);
+    gametime::reset();  // Time.timeScale = 1 en cada Play (como Unity)
     std::cout << "[Fisica] Play" << std::endl;
 }
 
@@ -322,6 +324,7 @@ void EditorApp::exitPlay() {
     nav_.resetAgents();  // la malla se queda (el mundo vuelve con los mismos UUID)
     stopVoxels();        // guarda el mundo con nombre; editando vuelve la vista previa
     play_state_ = PlayState::Edit;
+    gametime::reset();  // lo que dejo el juego en Time.timeScale no se queda en el editor
     xr_rig_.reset();
     collider_handle_drag_ = 0;
     world_partition_.end(world_, false);  // el mundo entero vuelve con el snapshot
@@ -538,9 +541,12 @@ void EditorApp::updateScriptsAndAudio(float delta_seconds, int physics_steps) {
             forward = e.forward();
         }
     });
-    audio_.update(world_, delta_seconds, position, forward);
+    // El audio con el tiempo real (Time.timeScale no frena sus fundidos; el
+    // tono, con time.ScaleAudio). Con escala 1, el delta de siempre.
+    const float real_delta = gametime::scale() == 1.0f ? delta_seconds : gametime::unscaledDelta();
+    audio_.update(world_, real_delta, position, forward);
     // Video: reloj, frame a la GPU y audio a sus voces (antes de RenderSync::sync).
-    video_.update(world_, delta_seconds, delta_seconds);
+    video_.update(world_, delta_seconds, real_delta);
 }
 
 void EditorApp::togglePause() {
@@ -587,7 +593,7 @@ void EditorApp::updatePhysics(float delta_seconds) {
                 static float dropped_window = 0.0f;  // segundos perdidos desde el ultimo aviso
                 static float since_warning = 5.0f;   // segundos reales desde el ultimo aviso
                 dropped_window += physics_.takeDroppedTime();
-                since_warning += delta_seconds;
+                since_warning += gametime::unscaledDelta();  // sin Time.timeScale (con 0 tambien avanza)
                 // Umbral de 0,25 s: un tiron suelto (el primer frame de Play) no avisa.
                 if (dropped_window > 0.25f && since_warning >= 5.0f) {
                     std::cout << "AVISO: la fisica se ralentiza: ha perdido " << dropped_window

@@ -530,7 +530,11 @@ private:
 
     void tick(float dt) {
         if (!current_.handle) return;
-        elapsed_ += dt;
+        // El limite de la prueba va en tiempo real: con Time.timeScale = 0 (o a
+        // camara lenta) una prueba colgada tambien se corta. Las esperas
+        // (waitSeconds y el limite de waitUntil) siguen con el tiempo del juego.
+        const float real_dt = Time::unscaledDeltaTime();
+        elapsed_ += real_dt > 0.0f ? real_dt : dt;
         Wait& w = current_.promise->wait;
         bool ready = false;
         try {

@@ -4,7 +4,7 @@
         <tbody>
           <tr><td><code>awake()</code></td><td>Al crear la instancia: al entrar en Play o al instanciar el objeto. Aquí se registran los mensajes con <code>on(...)</code>.</td></tr>
           <tr><td><code>start()</code></td><td>Una vez, antes del primer <code>update</code> de la instancia.</td></tr>
-          <tr><td><code>update(float dt)</code></td><td>Cada frame, después de la física. <code>dt</code> son los segundos del frame.</td></tr>
+          <tr><td><code>update(float dt)</code></td><td>Cada frame, después de la física. <code>dt</code> son los segundos del frame (del juego: siguen a <a href="corrutinas.html#timescale"><code>Time.timeScale</code></a>).</td></tr>
           <tr><td><code>lateUpdate(float dt)</code></td><td>Cada frame, después de todos los <code>update</code>. Útil para cámaras.</td></tr>
           <tr><td><code>fixedUpdate(float step)</code></td><td>Una vez por cada paso de física del frame (paso fijo, 1/60 s por defecto).</td></tr>
           <tr><td><code>onCollisionEnter(const Collision&amp; c)</code></td><td>Empieza un choque con otro objeto. También <code>onCollisionStay</code> y <code>onCollisionExit</code>.</td></tr>
@@ -15,6 +15,12 @@
           <tr><td><code>onOriginShift(const Vec3&amp; offset)</code></td><td>En mundos grandes el motor recoloca el origen: todo se movió <code>-offset</code>. Resta <code>offset</code> a las posiciones del mundo que tengas guardadas.</td></tr>
         </tbody>
       </table>
+      <p>
+        Entre scripts, el orden de cada llamada lo da la prioridad de la clase (<code>kExecutionOrder</code> o
+        <em>Configuración del motor &gt; Orden de ejecución de los scripts</em>). Para esperar sin bloquear el juego
+        (segundos, frames, una condición) están las corrutinas y <code>invoke</code>: ver
+        <a href="corrutinas.html">Corrutinas, tiempo y orden</a>.
+      </p>
       <p>
         En los choques, <code>Collision</code> tiene <code>other</code> (la otra <a href="cpp-entity.html">Entity</a>),
         <code>point</code>, <code>normal</code> y <code>relativeVelocity</code> (todos <code>Vec3</code>).

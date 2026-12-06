@@ -17,6 +17,7 @@
 #include <CramionCore/asset/AssetManager.h>
 #include <CramionCore/audio/Audio.h>
 #include <CramionCore/cvar/CVar.h>
+#include <CramionCore/scripting/GameTime.h>
 #include <CramionCore/ecs/Components.h>
 #include <CramionCore/ecs/Prefab.h>
 #include <CramionCore/ecs/SceneReset.h>
@@ -498,7 +499,8 @@ int main(int argc, char** argv) {
     double worst_ms = 0.0;
     while (!g_quit) {
         const auto now = Clock::now();
-        const float dt = static_cast<float>(std::min(std::chrono::duration<double>(now - last).count(), 0.25));
+        const float real_dt = static_cast<float>(std::min(std::chrono::duration<double>(now - last).count(), 0.25));
+        const float dt = gametime::beginFrame(real_dt);  // Time.timeScale (GameTime.h; 1 = sin cambios)
         last = now;
         const auto work_start = Clock::now();
         const int steps = physics.update(world, dt, true);

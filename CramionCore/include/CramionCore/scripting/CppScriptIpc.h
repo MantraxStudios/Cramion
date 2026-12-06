@@ -41,7 +41,8 @@ enum class Op : std::uint32_t {
     Message = 8,   // u32 id, str metodo, str JSON del valor -> Done (botones de UI: on_click "OnJugar"...)
     Snapshot = 9,  // u32 id -> Done: str JSON {"props":{...},"state":...} (recarga en caliente)
     Restore = 10,  // u32 id, str JSON de Snapshot -> Done (propiedades + onAfterReload(state))
-    // u32 n, (u32 id, u32 evento, EventArgs) x n -> Done: u32 fallos, (u32 indice, u32 Status, str error) x fallos.
+    // u32 n, (u32 id, u32 evento, EventArgs) x n -> Done: u32 fallos, (u32 indice, u32 Status, str error
+    // [, u32 id de la duena si Status = CrashOwner]) x fallos.
     // Tras fallar, las demas llamadas de esa instancia en el lote se saltan; un id que ya no existe, tambien.
     CallMany = 11,
     Rpc = 100,       // proceso -> motor: u32 rpc, datos
@@ -54,6 +55,10 @@ enum class Status : std::uint32_t {
     Exception = 1,  // excepcion de C++ (std::exception o lo que sea)
     Crash = 2,      // fallo de hardware atrapado (acceso invalido, division por 0, pila llena...)
     Missing = 3,    // no hay esa clase / instancia, o la DLL no carga
+    // Fallo de hardware dentro de una corrutina o un invoke: la culpa es de su
+    // duena (no de la que recibio el evento Time). Tras el texto va su id (u32).
+    // En respuesta a Call, CallMany, Callback y Message.
+    CrashOwner = 4,
 };
 
 struct Block {

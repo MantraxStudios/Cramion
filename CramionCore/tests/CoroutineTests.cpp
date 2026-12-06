@@ -22,6 +22,7 @@ extern "C" int cramion_class_count();
 extern "C" const char* cramion_class_name(int i);
 extern "C" int cramion_class_order(int i);
 extern "C" std::uint32_t cramion_class_events(int i);
+extern "C" void* cramion_co_fault();
 
 namespace {
 
@@ -157,6 +158,38 @@ public:
     void start() override { startCoroutine(esperar()); }
 };
 
+// Una corrutina empezada fuera de los eventos (un callback o un mensaje).
+class Mensaje : public Script {
+public:
+    std::vector<std::string> log;
+    Task<> tras() {
+        log.push_back("m0");
+        co_await nextFrame();
+        log.push_back("m1");
+    }
+};
+
+// Una corrutina que para todas las del script mientras la que la empezo
+// sigue a medias (startCoroutine aun no ha vuelto): no se destruye hasta que
+// espera (antes se destruia en plena ejecucion).
+class Anidada : public Script {
+public:
+    bool hija_sigue = false;
+    bool madre_sigue = false;
+    Task<> hija() {
+        stopAllCoroutines();
+        co_await nextFrame();
+        hija_sigue = true;
+    }
+    Task<> principal() {
+        startCoroutine(hija());
+        madre_sigue = true;  // vuelve aqui sin problema
+        co_await nextFrame();
+        madre_sigue = false;
+    }
+    void start() override { startCoroutine(principal()); }
+};
+
 }  // namespace
 
 CRAMION_SCRIPT(Pasos)
@@ -274,6 +307,47 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(80));
         frame({s}, 0.0f);  // pausa: sin tiempo del juego
         check(s->hecho, "waitSecondsRealtime: sigue por el reloj real (tambien en pausa)");
+        cramion_destroy(s);
+    }
+
+    std::printf("nextFrame desde un callback o un mensaje (evento Frame)\n");
+    {
+        auto* s = new Mensaje();
+        frame({s});  // el frame N termino (Time con N)
+        // El motor, antes de un mensaje al empezar el frame N+1, avisa del frame nuevo.
+        ++g_frame;
+        send(s, cppproto::Event::Frame);
+        --g_frame;
+        s->startCoroutine(s->tras());
+        frame({s});  // frame N+1: no sigue en el mismo frame en que empezo
+        check(s->log.size() == 1, "con el evento Frame, nextFrame no sigue en el mismo frame");
+        frame({s});
+        check(s->log.size() == 2 && s->log.back() == "m1", "sigue en el frame siguiente");
+        // Sin aviso (el mensaje llega tras el Time del frame): sigue en el siguiente.
+        s->log.clear();
+        s->startCoroutine(s->tras());
+        frame({s});
+        check(s->log.size() == 2, "mensaje tras el Time: sigue en el frame siguiente");
+        cramion_destroy(s);
+    }
+
+    std::printf("Parar una corrutina que esta a medias\n");
+    {
+        auto* s = new Anidada();
+        send(s, cppproto::Event::Start);
+        check(s->madre_sigue && detail::coCount(s) == 0, "parar a la madre a medias: termina su paso y se descarta al esperar");
+        frame({s});
+        check(!s->hija_sigue && s->madre_sigue, "ninguna de las dos vuelve");
+        cramion_destroy(s);
+    }
+
+    std::printf("Fallo de hardware (cramion_co_fault)\n");
+    {
+        check(cramion_co_fault() == nullptr, "sin corrutina en marcha: nadie a quien culpar");
+        auto* s = new Pasos();
+        send(s, cppproto::Event::Start);
+        frame({s});
+        check(s->log.size() == 2, "el planificador sigue en pie tras cramion_co_fault");
         cramion_destroy(s);
     }
 

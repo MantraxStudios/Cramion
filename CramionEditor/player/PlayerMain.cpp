@@ -38,6 +38,7 @@
 
 #include <CramionCore/cvar/CVar.h>
 #include <CramionCore/scripting/DebugDraw.h>
+#include <CramionCore/scripting/GameTime.h>
 #include <CramionCore/jobs/JobSystem.h>
 #include <CramionCore/scripting/CppScripts.h>
 #include <CramionCore/scripting/ModEntry.h>
@@ -2412,6 +2413,9 @@ int runPlayer() {
             prof::beginFrame();
             const float clock_dt = clock.tick();  // sin recortar (el Profiler mide los frames reales)
             const float dt = std::min(clock_dt, 0.1f);
+            // Time.timeScale (GameTime.h): lo del juego va con game_dt; la
+            // interfaz, la camara orbital y el banner, con el tiempo real.
+            const float game_dt = gametime::beginFrame(dt);
             touch_time += clock_dt;
             // SALIDA: con baja latencia, la espera (Reflex / Anti-Lag 2 /
             // present_wait) va antes de leer la entrada. Apagada no hace nada.
@@ -2488,29 +2492,29 @@ int runPlayer() {
                     CR_PROFILE_SCOPE("Fisica");
                     const auto t = std::chrono::steady_clock::now();
                     xr_rig.updateCollisions(world);  // el Jugador VR no choca con lo que se coge
-                    steps = physics.update(world, dt, true);
+                    steps = physics.update(world, game_dt, true);
                     physics_ms = ms_since(t);
                 }
                 particles.setViewer(scene.camera().position(), scene.camera().forward());
-                particles.update(world, dt, &physics);
-                fluids.update(world, dt, true, &physics, renderer);
-                twod_system.update(world, dt, twod::System2D::Mode::Play);
-                fire::updateFires(world, dt, fire::FireMode::Play, &terrains);
-                spline::updateSplineFollowers(world, dt);
+                particles.update(world, game_dt, &physics);
+                fluids.update(world, game_dt, true, &physics, renderer);
+                twod_system.update(world, game_dt, twod::System2D::Mode::Play);
+                fire::updateFires(world, game_dt, fire::FireMode::Play, &terrains);
+                spline::updateSplineFollowers(world, game_dt);
                 {
                     const auto t = std::chrono::steady_clock::now();
                     partition.update(world, scene.camera().position());
                     terrain_streamer.update(world, terrains, scene.camera().position(), true, false);
                     streaming_ms = ms_since(t);
                 }
-                crowds.update(world, dt, scene.camera().position());
+                crowds.update(world, game_dt, scene.camera().position());
                 {
                     const gameplay::AccessibilitySettings& a = gameplay::accessibility();
                     renderer.setAccessibility({a.colorblind_mode, a.colorblind_strength, a.colorblind_correct, a.reduce_motion});
                 }
                 {
                     CR_PROFILE_SCOPE("Navegacion");
-                    nav.update(world, dt, true, nav_settings.runtime_generation);
+                    nav.update(world, game_dt, true, nav_settings.runtime_generation);
                 }
                 // Un clic sobre la interfaz no llega al juego.
                 script_input = input;
@@ -2534,17 +2538,17 @@ int runPlayer() {
                 {
                     CR_PROFILE_SCOPE("Scripts");
                     scripts.fixedUpdate(world, physics_settings.fixed_step, steps);
-                    scripts.update(world, dt);
+                    scripts.update(world, game_dt);
                 }
                 cpp_scripts.setInput(game_ui.typing() ? nullptr : &script_input);
                 {
                     CR_PROFILE_SCOPE("Scripts C++");
                     cpp_scripts.fixedUpdate(world, physics_settings.fixed_step, steps);
-                    cpp_scripts.update(world, dt);
+                    cpp_scripts.update(world, game_dt);
                 }
-                keyframes.update(world, dt);  // antes de las camaras: pueden seguir a lo animado
-                cinematics.update(world, dt, true);
-                replays.update(world, dt);  // despues de los scripts
+                keyframes.update(world, game_dt);  // antes de las camaras: pueden seguir a lo animado
+                cinematics.update(world, game_dt, true);
+                replays.update(world, game_dt);  // despues de los scripts
                 if (platform::Steam::instance().available()) platform::Steam::instance().update();
                 // Origen flotante: si la camara se alejo mucho del (0,0,0), todo
                 // se desplaza para que vuelva cerca (nada tiembla a 100 km).
@@ -2574,8 +2578,8 @@ int runPlayer() {
                 main_camera(position, forward);
                 audio.update(world, dt, position, forward);
                 // Video: reloj, frame a la GPU y audio a sus voces (antes de sync.sync).
-                video.update(world, dt, dt);
-                voxels.update(dt, position);
+                video.update(world, game_dt, dt);
+                voxels.update(game_dt, position);  // agua y senales de los bloques: con Time.timeScale
 #if defined(__ANDROID__)
                 pollAndroidCVars(false);
 #endif
@@ -2656,7 +2660,7 @@ int runPlayer() {
             // se sigue viendo lo anterior, tapado por la pantalla de carga.
             if (loaded && !scene_loading()) {
                 const auto t = std::chrono::steady_clock::now();
-                sync.sync(world, scene, renderer, running ? dt : 0.0f, sync_options);
+                sync.sync(world, scene, renderer, running ? game_dt : 0.0f, sync_options);
                 // Luces reales de antorchas, farolas... (despues de sync, que rehace la lista).
                 voxels.appendBlockLights(scene.camera().position(), scene.lights().points);
                 sync_ms = ms_since(t);
@@ -2672,7 +2676,7 @@ int runPlayer() {
                 // La camara (tras sync): distancia y vista de los efectos con tipo.
                 vfx_system.setCamera(scene.camera().position(), scene.camera().projection() * scene.camera().view());
                 vfx_system.setGroundQuery([&sync](float x, float z, float& h) { return sync.terrainHeight(x, z, h); });
-                vfx_system.update(world, running ? dt : 0.0f, true, {}, renderer);
+                vfx_system.update(world, running ? game_dt : 0.0f, true, {}, renderer);
                 renderer.setSprites(twod_system.drawList(world, scene.camera().position(), scene.camera().forward()));
                 voxels.syncRenderer(renderer);
             }

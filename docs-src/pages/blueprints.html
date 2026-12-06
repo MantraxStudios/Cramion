@@ -74,6 +74,16 @@
   control de su tipo. Cambiarla en una copia solo afecta a esa copia; <em>Por defecto</em> vuelve al valor del Blueprint.
 </p>
 
+<h3 id="bp-esperas">Esperas y orden de ejecución</h3>
+<p>
+  El <em>Event Graph</em> tiene las mismas <a href="visual-scripting.html#esperas">esperas</a> que cualquier grafo
+  (<em>Delay</em>, <em>Delay (tiempo real)</em>, <em>Wait Frames</em>, <em>Wait Until</em>, <em>Set Timer</em>). Para que
+  un Blueprint vaya antes o después que otros Blueprints y Visual Scripts, ponle prioridad por el nombre de su grafo (el
+  del Blueprint: <code>BP_Caballero=-10</code>) en <em>Configuración del motor &gt; Orden de ejecución de los scripts</em>;
+  ver <a href="corrutinas.html#orden-ejecucion">Orden de ejecución</a>. Renombrar el Blueprint cambia ese nombre. Los
+  scripts de C++ van aparte: en cada fase, después de los grafos.
+</p>
+
 <h3 id="bp-limites">Límites</h3>
 <ul>
   <li>Renombrar o mover el Blueprint en el navegador del proyecto se lleva su <code>.crgraph</code> (con el nombre nuevo) y

@@ -304,6 +304,17 @@ PAGE_NOTES = {
         "  </tbody>\n</table>\n"
         "<p>Más en <a href=\"websocket.html#opciones\">WebSocket</a>.</p>\n"
     ),
+    "cpp-time": (
+        "<p><code>deltaTime</code>, <code>time</code>, <code>waitSeconds</code> e <code>invoke</code> van con el tiempo del "
+        "juego (<code>timeScale</code>: 0 pausa, 0.5 cámara lenta); <code>unscaledDeltaTime</code>, "
+        "<code>unscaledTime</code> y <code>waitSecondsRealtime</code>, con el real. Más en "
+        "<a href=\"corrutinas.html#timescale\">Corrutinas, tiempo y orden</a>.</p>\n"
+    ),
+    "cpp-debug": (
+        "<p>El dibujo de depuración (<code>drawLine</code>, <code>drawSphere</code>, <code>drawText</code>...) se ve en el "
+        "Play del editor y, con la CVar <code>debug.draw.InGame</code>, en el juego. Más en "
+        "<a href=\"corrutinas.html#depuracion\">Dibujo de depuración</a>.</p>\n"
+    ),
 }
 
 

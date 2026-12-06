@@ -7,5 +7,11 @@
     <tr><td><code>float time()</code></td><td>Segundos desde que empezo el juego.</td></tr>
     <tr><td><code>float fixedDeltaTime()</code></td><td>Paso fijo de la fisica (segundos).</td></tr>
     <tr><td><code>std::uint64_t frameCount()</code></td><td>Frames desde que empezo el juego.</td></tr>
+    <tr><td><code>float timeScale()</code></td><td>Escala del tiempo del juego: 0 pausa, 0.5 camara lenta, 1 normal (deltaTime, waitSeconds, invoke, la fisica y la animacion la siguen; waitSecondsRealtime no).</td></tr>
+    <tr><td><code>void setTimeScale(float scale)</code></td><td>Cambia la escala del tiempo del juego (0 a 100; 1 = normal). Vale desde el frame siguiente; el editor la vuelve a 1 al entrar y salir de Play.</td></tr>
+    <tr><td><code>float unscaledDeltaTime()</code></td><td>Segundos reales desde el frame anterior (sin timeScale).</td></tr>
+    <tr><td><code>double unscaledTime()</code></td><td>Segundos reales desde que empezo el juego (en el editor, desde el Play; sin timeScale).</td></tr>
   </tbody>
 </table>
+
+<p><code>deltaTime</code>, <code>time</code>, <code>waitSeconds</code> e <code>invoke</code> van con el tiempo del juego (<code>timeScale</code>: 0 pausa, 0.5 cámara lenta); <code>unscaledDeltaTime</code>, <code>unscaledTime</code> y <code>waitSecondsRealtime</code>, con el real. Más en <a href="corrutinas.html#timescale">Corrutinas, tiempo y orden</a>.</p>
