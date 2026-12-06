@@ -20,6 +20,7 @@
 - **Las nubes ya no tiemblan.** Temblaban sin TAA (FSR 1, escalado apagado, la segunda vista del editor) o cuando el presupuesto adaptativo bajaba sus pasos, y solo paraban al cambiar la calidad gráfica. Con la cámara quieta, sin TAA y con 32 pasos, los píxeles de nube que cambian de un frame a otro bajan del 35 % al 0,01 %.
 - **La sombra de las nubes en el suelo** ya no parpadea ni cambia al moverte.
 - **Nubes con el editor abierto muchas horas**: su reloj ya no pierde precisión, así que ya no avanzan a saltos.
+- **Sondas de reflexión con caja**: el motor activa en Vulkan los arrays de cubos que usan. Antes los usaba sin activarlos, algo que la especificación no permite y cuyo resultado depende del driver.
 
 ## Cambios a tener en cuenta
 - **Dominio nuevo**: la web, el manual, la Cramion Store, la API de paquetes y el actualizador pasan a `cramion.mantraxstudios.com`. El de la 3.0.0 (`cramion.faset.lat`) sigue funcionando.

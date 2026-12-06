@@ -583,6 +583,9 @@ void VulkanDevice::createLogicalDevice() {
     features.features.tessellationShader = tessellation_supported_ ? VK_TRUE : VK_FALSE;
     // Filtro anisotropico (texturas del terreno), si la GPU lo tiene.
     features.features.samplerAnisotropy = physical_device_.getFeatures().samplerAnisotropy;
+    // Arrays de cubos (las sondas de reflexion con caja, ReflectionProbe):
+    // los usaba si la GPU los tiene, pero sin activarlos (error de validacion).
+    features.features.imageCubeArray = physical_device_.getFeatures().imageCubeArray;
     // Instancias en los comandos indirectos (batching por material).
     features.features.drawIndirectFirstInstance = VK_TRUE;
 

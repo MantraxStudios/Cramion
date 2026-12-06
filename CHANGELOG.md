@@ -21,6 +21,9 @@ Arreglos de la 3.0: las nubes que temblaban, una cámara propia para la IA (MCP)
 ### Dominio nuevo: cramion.mantraxstudios.com
 - La web, el manual, la Cramion Store, la API de paquetes (`kDefaultRegistry`), la página de novedades del actualizador y los enlaces del editor pasan de `cramion.faset.lat` a **`cramion.mantraxstudios.com`**. El de la 3.0.0 sigue funcionando (es el mismo servidor). Si el Package Manager tenía guardado un servidor oficial de antes (`cramion.faset.lat/api` o el desaparecido `cramion.mantraxtools.store/api`), pasa al nuevo.
 
+### Otros arreglos
+- **Las sondas de reflexión con caja activan los arrays de cubos de Vulkan** (`VulkanDevice`): los usaban si la GPU los tiene, pero el dispositivo se creaba sin la característica `imageCubeArray` (fuera del modo compatible, que no los usa). Con las capas de validación salían errores al crear los shaders de iluminación y la vista de las sondas; la especificación no lo permite y el resultado depende del driver. Lo encontró la prueba nueva `cramion_render_bench --rt-check`.
+
 ### Cambios a tener en cuenta
 - **MCP**: `set_camera` y `select` ya no mueven la vista del editor y `screenshot` ya no captura la ventana salvo con `source: "window"`. Una IA que hacía `set_camera` y luego `screenshot` sigue viendo lo mismo, ahora sin mover tu vista; una que quería capturar paneles del editor (el Package Manager, el Inspector) tiene que pedir `source: "window"`.
 
