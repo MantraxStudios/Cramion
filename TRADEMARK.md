@@ -1,6 +1,6 @@
 # Política de marca de Cramion
 
-"Cramion", "Cramion Engine" y el logotipo de Cramion identifican el motor oficial publicado por Josin (MantraxStudios), que se descarga gratis desde <https://cramion.faset.lat>. Esta política es independiente de la licencia del motor ([LICENSE](LICENSE)).
+"Cramion", "Cramion Engine" y el logotipo de Cramion identifican el motor oficial publicado por Josin (MantraxStudios), que se descarga gratis desde <https://cramion.mantraxstudios.com>. Esta política es independiente de la licencia del motor ([LICENSE](LICENSE)).
 
 ## Puedes, sin pedir permiso
 
@@ -19,7 +19,7 @@ Para cualquier otro uso: tupapienrakion1234@gmail.com.
 
 # Cramion trademark policy (English)
 
-"Cramion", "Cramion Engine" and the Cramion logo identify the official engine published by Josin (MantraxStudios), downloadable for free from <https://cramion.faset.lat>. This policy is separate from the engine license.
+"Cramion", "Cramion Engine" and the Cramion logo identify the official engine published by Josin (MantraxStudios), downloadable for free from <https://cramion.mantraxstudios.com>. This policy is separate from the engine license.
 
 **Allowed without asking:** saying your game is "Made with Cramion Engine" (unmodified logo included); talking about Cramion in tutorials, videos, articles, reviews and free courses.
 

@@ -4,7 +4,7 @@
 
 - **Requisitos:** solo Python 3.10 o superior, sin `pip install`. Usa sqlite3, scrypt y http.server.
 - **Web:** `docs/store/` (catálogo, cuenta, panel y admin) llama a la API en `/api` del mismo dominio.
-- **Editor:** el Package Manager (`Ventana › Package Manager`) usa `https://cramion.faset.lat/api`.
+- **Editor:** el Package Manager (`Ventana › Package Manager`) usa `https://cramion.mantraxstudios.com/api`.
 - **Herramienta de consola:** `crwpack.exe` crea, extrae y verifica paquetes. Va en el zip del motor, junto al editor (al compilar, en `build-release/`).
 
 ## Poner en marcha en el servidor (Ubuntu)

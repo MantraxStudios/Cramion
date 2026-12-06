@@ -39,7 +39,7 @@ namespace cramion::update {
 inline constexpr const char* kDefaultFeed = "https://api.github.com/repos/MantraxStudios/Cramion/releases/latest";
 // Canal beta: la lista de releases (incluye las previas; "latest" no las da).
 inline constexpr const char* kBetaFeed = "https://api.github.com/repos/MantraxStudios/Cramion/releases?per_page=30";
-inline constexpr const char* kReleasesPage = "https://cramion.faset.lat/#novedades";
+inline constexpr const char* kReleasesPage = "https://cramion.mantraxstudios.com/#novedades";
 #if defined(_WIN32)
 inline constexpr const char* kPackageAsset = "Cramion-win64.zip";
 #else

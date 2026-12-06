@@ -1,5 +1,5 @@
 // Package Manager (Ventana > Package Manager), como el de Unity: los paquetes
-// de assets de la Cramion Store (https://cramion.faset.lat/store/).
+// de assets de la Cramion Store (https://cramion.mantraxstudios.com/store/).
 //
 // - "En el proyecto": lo instalado, con su version, y si hay una mas nueva.
 // - "Cramion Store": el catalogo (busqueda y categorias).
@@ -53,8 +53,8 @@ using nlohmann::json;
 
 namespace {
 
-constexpr const char* kDefaultRegistry = "https://cramion.faset.lat/api";
-constexpr const char* kStoreWeb = "https://cramion.faset.lat/store/";
+constexpr const char* kDefaultRegistry = "https://cramion.mantraxstudios.com/api";
+constexpr const char* kStoreWeb = "https://cramion.mantraxstudios.com/store/";
 
 struct RemoteVersion {
     std::string version, sha256, changelog, engine;
@@ -338,6 +338,11 @@ struct PackageManagerState {
         const json j = json::parse(in, nullptr, false);
         if (j.is_object() && j.contains("registry") && j["registry"].is_string() && !j["registry"].get<std::string>().empty()) {
             registry = j["registry"].get<std::string>();
+        }
+        // Los dominios oficiales de antes (mantraxtools.store ya no existe;
+        // faset.lat, el de la 3.0.0) pasan al de ahora.
+        for (const char* old : {"https://cramion.mantraxtools.store/api", "https://cramion.faset.lat/api"}) {
+            if (registry == old || registry == std::string(old) + "/") registry = kDefaultRegistry;
         }
     }
 

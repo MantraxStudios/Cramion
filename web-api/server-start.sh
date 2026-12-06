@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # En el servidor (~/cramion/start.sh, lo copia deploy.sh): deja nginx de
-# cramion.faset.lat en limpio apuntando a la Store y levanta la web
+# cramion.mantraxstudios.com en limpio apuntando a la Store y levanta la web
 # (docs/) y la API en un screen llamado "cramion-store". Todo vive en esta
 # carpeta: cramion_api.py, vendor/, web/ (docs), data/ (paquetes) y logs/.
 #
@@ -16,7 +16,7 @@ cd "$here"
 [[ -f cramion.env ]] || { echo "[ERROR] Falta $here/cramion.env" >&2; exit 1; }
 set -a; . ./cramion.env; set +a
 port="${CRAMION_PORT:-2323}"
-domain="${CRAMION_DOMAIN:-cramion.faset.lat}"
+domain="${CRAMION_DOMAIN:-cramion.mantraxstudios.com}"
 data="${CRAMION_DATA:-$here/data}"
 session=cramion-store
 # Sin terminal (despliegue automatico): sudo pide la clave a SUDO_ASKPASS.

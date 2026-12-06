@@ -4,7 +4,7 @@
 (function () {
   "use strict";
 
-  const PUBLIC_API = "https://cramion.faset.lat/api";
+  const PUBLIC_API = "https://cramion.mantraxstudios.com/api";
   const API = window.CRAMION_API ||
     (location.protocol === "file:" ? PUBLIC_API : location.origin + "/api");
   const TOKEN_KEY = "cramion-token";
