@@ -267,17 +267,26 @@ void VulkanRenderer::recordSortedTransparents(const vk::raii::CommandBuffer& cmd
     if (sprites_on && sprite_pass_.prepare(device_, frame_index, sprites_, current_jittered_view_projection_)) {
         sprite_pass_.batchDistances(frame_index, key, sprite_keys);
     }
-    if (vfx_on && prepareVfxDraws(cmd, frame_index)) vfx_pass_.drawDistances(frame_index, key, vfx_keys);
+    const bool vfx_ready = vfx_on && prepareVfxDraws(cmd, frame_index);
+    if (vfx_ready) vfx_pass_.drawDistances(frame_index, key, vfx_keys);
 
     const std::vector<TransparentPiece> pieces = mergeTransparentPieces(glass_keys, sprite_keys, vfx_keys);
     const TransparentGaps gaps(pieces);
     std::vector<std::uint32_t> per_gap;
-    if (particles_on && particle_pass_.prepare(device_, frame_index, particles_, camera_view_,
-                                               current_jittered_view_projection_, &gaps, key)) {
-        particle_pass_.gapCounts(frame_index, per_gap);
-    }
+    const bool particles_ready = particles_on && particle_pass_.prepare(device_, frame_index, particles_, camera_view_,
+                                                                        current_jittered_view_projection_, &gaps, key);
+    if (particles_ready) particle_pass_.gapCounts(frame_index, per_gap);
     const std::vector<TransparentRun> runs = planTransparentRuns(pieces, per_gap);
-    if (runs.empty()) return;
+    if (runs.empty()) {
+        // Revision: particulas o VFX solo de distorsion (nada en la imagen HDR).
+        // recordDistortionPass usa el depth sin su propia barrera: cuenta con
+        // la de recordParticlePass / recordVfxPass, que la ponen aunque no
+        // dibujen nada; aqui tambien.
+        if (particles_ready || vfx_ready) {
+            transparentBarriers(cmd, *scene_color_.handle(), *gbuffer_.depth().handle());
+        }
+        return;
+    }
 
     transparentBarriers(cmd, *scene_color_.handle(), *gbuffer_.depth().handle());
     const HdrRendering hdr(*scene_color_.view(), *gbuffer_.depth().view(), extent);

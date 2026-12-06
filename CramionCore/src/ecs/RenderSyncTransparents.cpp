@@ -22,7 +22,8 @@ cvar::CVar<int> g_fog_on_transparents(
 cvar::CVar<bool> g_transparent_sort(
     "render.TransparentSort", false,
     "Orden entre familias de transparentes: vidrio, particulas, VFX y sprites ordenados juntos por distancia (el "
-    "humo detras de una ventana ya no se pinta encima del vidrio). El agua va antes que todos",
+    "humo detras de una ventana ya no se pinta encima del vidrio; con camara ortografica, por profundidad). El agua "
+    "va antes que todos",
     cvar::Saved);
 cvar::CVar<bool> g_oit("render.Oit", false,
                        "Transparencia independiente del orden (weighted blended OIT) para las particulas y los VFX "

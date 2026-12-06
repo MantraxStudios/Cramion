@@ -101,7 +101,9 @@
 </ul>
 <div class="note">
   El OIT es una aproximación: con capas muy opacas el color resultante es una media ponderada y no exactamente el de la
-  capa de delante, y un VFX opaco delante del humo queda detrás de él. No existe en el modo compatible (se ignora).
+  capa de delante, y un VFX opaco delante del humo queda detrás de él. En un VFX de mezcla premultiplicada, lo que
+  tiene opacidad 0 y solo suma luz (el brillo alrededor de una llama, por ejemplo) no se ve con el OIT: para eso usa
+  un efecto con mezcla aditiva. No existe en el modo compatible (se ignora).
 </div>
 
 <h3 id="probar">Cómo probarlo</h3>
