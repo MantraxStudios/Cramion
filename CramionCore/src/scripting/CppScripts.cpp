@@ -430,6 +430,8 @@ std::vector<CppClassInfo> parseSchema(const std::string& text, const std::filesy
             prop.default_json = p.contains("default") ? p["default"].dump() : "null";
             if (!prop.name.empty()) info.properties.push_back(std::move(prop));
         }
+        // Opcional (un schema.json anterior no la trae).
+        if (c.contains("order") && c["order"].is_number_integer()) info.execution_order = c["order"].get<int>();
         if (!info.name.empty()) out.push_back(std::move(info));
     }
     return out;
@@ -2840,6 +2842,10 @@ struct CppScriptSystem::Impl {
             }
         };
         if (!temp.launch(host_exe, dll, g_next_serial++, message, names, quiet)) return false;
+        // La prioridad de cada clase (kExecutionOrder) llega con la carga: asi
+        // el editor la ensena antes de Play.
+        const std::vector<std::string> order_names = temp.class_names;
+        const std::vector<int> orders = temp.class_orders;
         std::vector<std::uint8_t> payload;
         const Outcome o = temp.request(ipc::Op::Describe, proto::Writer{}, message, &payload, std::max(g_timeout_ms.get(), 10000), quiet);
         std::string text;
@@ -2852,6 +2858,11 @@ struct CppScriptSystem::Impl {
         if (temp.running()) temp.request(ipc::Op::Quit, quit, ignored, nullptr, 2000, quiet);
         temp.close();
         out = parseSchema(text, assets_root);
+        for (CppClassInfo& c : out) {
+            for (std::size_t i = 0; i < order_names.size() && i < orders.size(); ++i) {
+                if (order_names[i] == c.name) c.execution_order = orders[i];
+            }
+        }
         return o == Outcome::Ok || !out.empty();
     }
 
@@ -2867,7 +2878,9 @@ struct CppScriptSystem::Impl {
                                      {"min", p.min}, {"max", p.max}, {"options", opts},
                                      {"default", json::parse(p.default_json, nullptr, false)}});
             }
-            j.push_back(json{{"class", c.name}, {"file", c.file}, {"properties", props}});
+            json entry{{"class", c.name}, {"file", c.file}, {"properties", props}};
+            if (c.execution_order) entry["order"] = *c.execution_order;
+            j.push_back(std::move(entry));
         }
         std::error_code ec;
         std::filesystem::create_directories(build_folder, ec);
@@ -3399,7 +3412,12 @@ bool CppScriptSystem::inProcess() const { return impl_->host.local; }
 
 const std::filesystem::path& CppScriptSystem::dll() const { return impl_->dll_path; }
 std::vector<std::string> CppScriptSystem::classes() const { return impl_->classes; }
-std::optional<int> CppScriptSystem::classExecutionOrder(const std::string& cls) const { return impl_->classOrder(cls); }
+std::optional<int> CppScriptSystem::classExecutionOrder(const std::string& cls) const {
+    if (const std::optional<int> loaded = impl_->classOrder(cls)) return loaded;
+    // Sin cargar aun (el editor antes de Play): la de la ultima compilacion.
+    const CppClassInfo* info = findCppScriptClass(cls);
+    return info != nullptr ? info->execution_order : std::nullopt;
+}
 
 void CppScriptSystem::start(ecs::World& world) {
     Impl& d = *impl_;

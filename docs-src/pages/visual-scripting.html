@@ -86,7 +86,8 @@
   (<em>Configuración del motor &gt; Orden de ejecución de los scripts</em>, CVar <code>script.ExecutionOrder</code>) con
   el nombre de su <code>.crgraph</code> sin extensión: <code>Puerta=-10; BP_Enemigo=20</code> hace que los Start, Update,
   Late Update y Fixed Update de <em>Puerta</em> vayan antes que los de los demás grafos y los de <em>BP_Enemigo</em>
-  después. Sin entradas para los grafos, el orden es el de siempre. Ver <a href="corrutinas.html#orden-ejecucion">Orden de
+  después. Sin entradas para los grafos, el orden es el de siempre. Los grafos no se intercalan con los scripts de C++:
+  en cada fase van todos antes que ellos. Ver <a href="corrutinas.html#orden-ejecucion">Orden de
   ejecución</a>.
 </p>
 

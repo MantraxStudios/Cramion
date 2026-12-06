@@ -557,6 +557,17 @@ CRAMION_TEST(Rapida) {
     const scripting::CppClassInfo* plantilla = scripting::findCppScriptClass("Plantilla");
     check(plantilla != nullptr && plantilla->file == "Scripts/Plantilla.cpp" && plantilla->properties.size() == 3,
           "la plantilla .h + .cpp compila y se describe (3 propiedades, archivo .cpp)");
+    // El kExecutionOrder de cada clase ya sale de la descripcion: la tabla del
+    // editor lo ensena antes de Play (sin scripts cargados), y queda en schema.json.
+    check(cpp.classExecutionOrder("Primera") == -1000 && cpp.classExecutionOrder("OrdenC") == -5 &&
+              cpp.classExecutionOrder("OrdenD") == 0 && !cpp.classExecutionOrder("NoHay").has_value(),
+          "kExecutionOrder de cada clase al compilar (antes de cargar los scripts)");
+    {
+        std::ifstream in(root / "Library" / "CppScripts" / "schema.json", std::ios::binary);
+        std::stringstream text;
+        text << in.rdbuf();
+        check(text.str().find("\"order\": -1000") != std::string::npos, "y se guarda en schema.json");
+    }
 
     // Lo que declara cada clase (el Inspector).
     const scripting::CppClassInfo* mover_info = scripting::findCppScriptClass("Mover");

@@ -135,6 +135,9 @@ Task&lt;&gt; Jugador::balaLenta() {
   <li>Los <strong>Visual Scripts y Blueprints</strong> usan la misma lista por el nombre de su <code>.crgraph</code> sin
     extensión (<code>BP_Puerta=-10</code>). Sin entradas para los grafos, van como siempre. Un grafo y una clase de C++
     con el mismo nombre comparten la prioridad.</li>
+  <li>La prioridad ordena los grafos entre ellos y las clases de C++ entre ellas: no se intercalan. En cada fase
+    (<em>Fixed Update</em>, <em>Update</em>, <em>Late Update</em>) los grafos (Visual Scripts y Blueprints) van antes que
+    los scripts de C++, tengan la prioridad que tengan.</li>
   <li><code>script.cpp.StableOrder = false</code> vuelve al orden de antes en los scripts de C++ (sin garantías).</li>
 </ul>
 

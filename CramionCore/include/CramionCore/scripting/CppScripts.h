@@ -88,6 +88,8 @@ struct CppClassInfo {
     std::string name;
     std::string file;  // dentro de Assets
     std::vector<CppPropertyInfo> properties;
+    // kExecutionOrder de la clase al describirla (nullopt: schema.json de antes).
+    std::optional<int> execution_order;
 };
 
 // Las clases de la ultima DLL compilada (las comparte el editor y el Inspector).
@@ -171,7 +173,8 @@ public:
     const std::filesystem::path& dll() const;
     std::vector<std::string> classes() const;
     // La prioridad que da la propia clase (static constexpr int kExecutionOrder)
-    // en la ultima carga de la DLL; nullopt si no se conoce (sin cargar aun).
+    // en la ultima carga de la DLL; sin cargar aun (antes de Play), la de la
+    // ultima compilacion; nullopt si no se conoce.
     std::optional<int> classExecutionOrder(const std::string& cls) const;
 
     // --- Play ---
