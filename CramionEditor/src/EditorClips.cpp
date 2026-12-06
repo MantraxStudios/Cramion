@@ -2,7 +2,9 @@
 // animado seleccionado, lo reproduce o recorre con la linea de tiempo sobre el
 // propio modelo en la Escena (vista previa del Animator: runtime.preview_clip)
 // y marca sus eventos (notifies): doble clic en la linea para anadir,
-// arrastrar para mover, Supr para quitar. Guardar los escribe junto al clip:
+// arrastrar para mover, Supr para quitar. Las curvas float (las que leen los
+// scripts con entity().animatorCurve) se editan en su grafico: doble clic
+// para una clave, arrastrar para moverla en tiempo y valor. Guardar los escribe junto al clip:
 // en la cabecera de su .cranim o, si es un clip de dentro del modelo, en
 // <modelo>.crdata.crclipmeta (el .crdata no se toca).
 //
@@ -32,6 +34,13 @@ struct ClipEditorState {
     int selected = -1;
     int dragging = -1;
     std::string status;
+    // Curvas: la elegida, su clave elegida, la que se arrastra y el rango
+    // de valores mientras se arrastra (fijo: si no, el grafico se movia).
+    int curve = -1;
+    int key = -1;
+    int dragging_key = -1;
+    float drag_lo = 0.0f;
+    float drag_hi = 1.0f;
 };
 
 namespace {
@@ -111,6 +120,9 @@ void EditorApp::drawClipEditor() {
                 st.meta = ecs::clipMetaOf(data->animations[i]);
                 st.player = ecs::ClipPreviewPlayer{};
                 st.selected = -1;
+                st.curve = st.meta.curves.empty() ? -1 : 0;
+                st.key = -1;
+                st.dragging_key = -1;
                 st.dirty = false;
                 st.status.clear();
             }
@@ -273,8 +285,137 @@ void EditorApp::drawClipEditor() {
         }
         ImGui::TreePop();
     }
-    if (!st.meta.curves.empty()) {
-        ImGui::TextDisabled("Curvas: %zu (se leen con entity().animatorCurve)", st.meta.curves.size());
+    // --- Curvas (entity().animatorCurve("nombre")) ---
+    ImGui::SeparatorText("Curvas");
+    if (st.curve >= static_cast<int>(st.meta.curves.size())) st.curve = st.meta.curves.empty() ? -1 : 0;
+    {
+        const char* curve_label = st.curve >= 0 ? st.meta.curves[static_cast<std::size_t>(st.curve)].name.c_str() : "(ninguna)";
+        ImGui::SetNextItemWidth(160.0f);
+        if (ImGui::BeginCombo("##curve", curve_label)) {
+            for (std::size_t i = 0; i < st.meta.curves.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(st.meta.curves[i].name.c_str(), static_cast<int>(i) == st.curve)) {
+                    st.curve = static_cast<int>(i);
+                    st.key = -1;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("+ Curva")) {
+            st.curve = ecs::addClipCurve(st.meta, "Curva");
+            st.key = -1;
+            st.dirty = true;
+        }
+        if (st.curve >= 0) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Quitar curva")) {
+                ecs::removeClipCurve(st.meta, st.curve);
+                st.curve = st.meta.curves.empty() ? -1 : 0;
+                st.key = -1;
+                st.dirty = true;
+            }
+        }
+    }
+    if (st.curve >= 0) {
+        asset::ClipCurve& curve = st.meta.curves[static_cast<std::size_t>(st.curve)];
+        ImGui::SetNextItemWidth(160.0f);
+        if (ImGui::InputText("Nombre##curve_name", &curve.name)) st.dirty = true;
+        ImGui::SameLine();
+        ImGui::TextDisabled("valor en el cabezal: %.3f", curve.keys.empty() ? 0.0f : curve.sample(st.player.time));
+        // Grafico: doble clic anade una clave, arrastrar la mueve (tiempo y valor), Supr la quita.
+        const ImVec2 g0 = ImGui::GetCursorScreenPos();
+        const float gw = width;
+        const float gh = 110.0f;
+        ImGui::InvisibleButton("##curve_graph", ImVec2(gw, gh));
+        const bool graph_hovered = ImGui::IsItemHovered();
+        float lo = 0.0f;
+        float hi = 1.0f;
+        if (st.dragging_key >= 0) {
+            lo = st.drag_lo;
+            hi = st.drag_hi;
+        } else {
+            ecs::curveValueRange(curve, lo, hi);
+        }
+        draw->AddRectFilled(g0, ImVec2(g0.x + gw, g0.y + gh), IM_COL32(28, 30, 36, 255), 4.0f);
+        const float zero_y = ecs::curveGraphY(0.0f, g0.y, gh, lo, hi);
+        const float one_y = ecs::curveGraphY(1.0f, g0.y, gh, lo, hi);
+        draw->AddLine(ImVec2(g0.x, zero_y), ImVec2(g0.x + gw, zero_y), IM_COL32(90, 90, 100, 255));
+        draw->AddLine(ImVec2(g0.x, one_y), ImVec2(g0.x + gw, one_y), IM_COL32(70, 70, 80, 255));
+        draw->AddText(ImVec2(g0.x + 3.0f, zero_y - 14.0f), IM_COL32(120, 120, 130, 255), "0");
+        draw->AddText(ImVec2(g0.x + 3.0f, one_y - 14.0f), IM_COL32(120, 120, 130, 255), "1");
+        if (!curve.keys.empty()) {
+            constexpr int kSteps = 96;
+            ImVec2 prev{};
+            for (int k = 0; k <= kSteps; ++k) {
+                const float t = duration * static_cast<float>(k) / kSteps;
+                const ImVec2 p(ecs::timelineX(t, g0.x, gw, duration), ecs::curveGraphY(curve.sample(t), g0.y, gh, lo, hi));
+                if (k > 0) draw->AddLine(prev, p, IM_COL32(120, 210, 255, 255), 2.0f);
+                prev = p;
+            }
+        }
+        int hovered_key = -1;
+        for (std::size_t i = 0; i < curve.keys.size(); ++i) {
+            const ImVec2 p(ecs::timelineX(curve.keys[i].time, g0.x, gw, duration), ecs::curveGraphY(curve.keys[i].value, g0.y, gh, lo, hi));
+            const bool sel = static_cast<int>(i) == st.key;
+            draw->AddCircleFilled(p, sel ? 5.5f : 4.5f, sel ? IM_COL32(255, 200, 60, 255) : IM_COL32(230, 240, 255, 255));
+            if (std::abs(mouse.x - p.x) <= 6.0f && std::abs(mouse.y - p.y) <= 6.0f) hovered_key = static_cast<int>(i);
+        }
+        const float graph_head = ecs::timelineX(st.player.time, g0.x, gw, duration);
+        draw->AddLine(ImVec2(graph_head, g0.y), ImVec2(graph_head, g0.y + gh), IM_COL32(90, 170, 255, 160), 1.5f);
+        const float key_time = ecs::timelineTimeAt(mouse.x, g0.x, gw, duration, st.fps);
+        const float key_value = ecs::curveGraphValue(mouse.y, g0.y, gh, lo, hi);
+        if (graph_hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hovered_key < 0) {
+            st.key = ecs::addCurveKey(curve, key_time, key_value, duration);
+            st.dirty = true;
+        } else if (graph_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            st.key = hovered_key;
+            if (hovered_key >= 0) {
+                st.dragging_key = hovered_key;
+                st.drag_lo = lo;
+                st.drag_hi = hi;
+            }
+        }
+        if (st.dragging_key >= 0) {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && st.dragging_key < static_cast<int>(curve.keys.size())) {
+                const asset::CurveKey& k = curve.keys[static_cast<std::size_t>(st.dragging_key)];
+                if (std::abs(k.time - key_time) > 1e-6f || std::abs(k.value - key_value) > 1e-6f) {
+                    st.dragging_key = ecs::moveCurveKey(curve, st.dragging_key, key_time, key_value, duration);
+                    st.key = st.dragging_key;
+                    st.dirty = true;
+                }
+            } else {
+                st.dragging_key = -1;
+            }
+        }
+        if (graph_hovered && hovered_key >= 0 && st.dragging_key < 0) {
+            const asset::CurveKey& k = curve.keys[static_cast<std::size_t>(hovered_key)];
+            ImGui::SetTooltip("%.3f s  ->  %.3f", k.time, k.value);
+        }
+        if (st.key >= static_cast<int>(curve.keys.size())) st.key = -1;
+        if (st.key >= 0) {
+            asset::CurveKey& k = curve.keys[static_cast<std::size_t>(st.key)];
+            float t = k.time;
+            float v = k.value;
+            ImGui::SetNextItemWidth(110.0f);
+            const bool time_changed = ImGui::DragFloat("Tiempo##key", &t, 0.001f, 0.0f, duration, "%.3f s");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(110.0f);
+            const bool value_changed = ImGui::DragFloat("Valor##key", &v, 0.01f, 0.0f, 0.0f, "%.3f");
+            if (time_changed || value_changed) {
+                st.key = ecs::moveCurveKey(curve, st.key, t, v, duration);
+                st.dirty = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Quitar clave") || (ImGui::IsWindowFocused() && st.selected < 0 && ImGui::IsKeyPressed(ImGuiKey_Delete))) {
+                ecs::removeCurveKey(curve, st.key);
+                st.key = -1;
+                st.dirty = true;
+            }
+        } else {
+            ImGui::TextDisabled("Doble clic en el grafico: clave nueva. Arrastrar: moverla (tiempo y valor).");
+        }
     }
 
     // --- Guardar ---

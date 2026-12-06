@@ -313,11 +313,6 @@ std::vector<Entity> prefabInstances(World& world, const Uuid& prefab) {
     return out;
 }
 
-struct ParsedPrefab {
-    json root;
-    int revision = 0;
-};
-
 std::shared_ptr<const ParsedPrefab> parsePrefabText(const std::string& raw_text) {
     std::string resolved;
     const std::string* text = workingText(raw_text, resolved);
@@ -337,12 +332,10 @@ void recordOverrides(World& world, Entity root, const std::string& text) {
     recordOverrides(world, root, doc != nullptr ? *doc : ParsedPrefab{json::object(), 0});
 }
 
-void recordOverrides(World& world, Entity root, const ParsedPrefab& document) {
-    PrefabInstance* instance = root.valid() ? root.tryGet<PrefabInstance>() : nullptr;
-    if (instance == nullptr) return;
-    const json& prefab = document.root;
-    // Se recalculan desde cero (solo se llama con la misma revision): lo que
-    // vuelve a tener el valor del prefab deja de ser un cambio propio.
+// Lo que las entidades enlazadas de `root` tienen distinto de los registros
+// de `prefab` (claves de cambios propios). Las que no estan en `prefab` no
+// cuentan; las del prefab que faltan en la instancia, "id|-".
+static std::set<std::string> diffLinked(World& world, Entity root, const json& prefab) {
     std::set<std::string> overrides;
     const auto links = linkedEntities(world, root);
     // Las referencias a entidades de la instancia se comparan con los ids del prefab.
@@ -386,6 +379,15 @@ void recordOverrides(World& world, Entity root, const ParsedPrefab& document) {
             if (!technical(name) && !ours.contains(name)) overrides.insert(source + "|-" + name);
         }
     }
+    return overrides;
+}
+
+void recordOverrides(World& world, Entity root, const ParsedPrefab& document) {
+    PrefabInstance* instance = root.valid() ? root.tryGet<PrefabInstance>() : nullptr;
+    if (instance == nullptr) return;
+    // Se recalculan desde cero (solo se llama con la misma revision): lo que
+    // vuelve a tener el valor del prefab deja de ser un cambio propio.
+    const std::set<std::string> overrides = diffLinked(world, root, document.root);
     // Solo si cambia (el historial de deshacer no ve un cambio que no hay).
     if (!std::equal(overrides.begin(), overrides.end(), instance->overrides.begin(), instance->overrides.end())) {
         instance->overrides.assign(overrides.begin(), overrides.end());
@@ -404,6 +406,24 @@ void syncInstance(World& world, Entity root, const std::string& raw_text) {
     const auto links = linkedEntities(world, root);
     auto resolved = links;
     std::unordered_set<std::string> in_prefab;
+    // La raiz del prefab cambio de id (una variante que cambio de base,
+    // setPrefabVariantBase): la raiz de la instancia pasa a ser la nueva. Con
+    // un prefab de los de siempre no pasa nunca (la raiz conserva su id).
+    if (const PrefabLink* root_link = root.tryGet<PrefabLink>(); root_link != nullptr) {
+        std::string root_record;
+        bool root_known = false;
+        for (const json& record : entitiesOf(prefab)) {
+            if (!record.is_object()) continue;
+            const std::string id = record.value("uuid", std::string{});
+            if (id == root_link->source) root_known = true;
+            const auto parent = record.find("parent");
+            if (root_record.empty() && (parent == record.end() || !parent->is_string())) root_record = id;
+        }
+        if (!root_known && !root_record.empty() && resolved.find(root_record) == resolved.end()) {
+            resolved[root_record] = root;
+            root.get<PrefabLink>().source = root_record;
+        }
+    }
 
     for (const json& record : entitiesOf(prefab)) {
         if (!record.is_object()) continue;
@@ -750,7 +770,14 @@ bool writeKey(json& records, const std::string& target, const OverrideKey& k, co
             r[k.field] = value;
             return true;
         }
-        if (k.what == "-") return false;  // borrar entidades: con Aplicar (toda la instancia)
+        if (k.what == "-") {
+            // Una raiz no se borra nunca: la del prefab o, al aplicar a un
+            // anidado, la del prefab anidado (se quedaria vacio). Borrar la
+            // parte anidada entera se aplica al prefab que la contiene.
+            const auto parent = r.find("parent");
+            if (parent == r.end() || !parent->is_string() || parent->get_ref<const std::string&>().empty()) return false;
+            return !detail::eraseSubtree(records, target).empty();
+        }
         if (!r.contains("components") || !r["components"].is_object()) r["components"] = json::object();
         json& comps = r["components"];
         if (k.what[0] == '+') {
@@ -832,13 +859,47 @@ std::string createVariantFromInstance(World& world, Entity root, const std::file
     return applyInstance(world, root, variant_file, error);
 }
 
+// Las claves "x|-" de las entidades que cuelgan de `id` en el prefab (y la suya).
+static std::vector<std::string> deletedSubtreeKeys(const json& prefab, const std::string& id) {
+    std::unordered_set<std::string> ids{id};
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const json& r : entitiesOf(prefab)) {
+            if (!r.is_object()) continue;
+            const auto p = r.find("parent");
+            if (p != r.end() && p->is_string() && ids.count(p->get<std::string>()) != 0 &&
+                ids.insert(r.value("uuid", std::string{})).second) {
+                grew = true;
+            }
+        }
+    }
+    std::vector<std::string> keys;
+    for (const std::string& x : ids) keys.push_back(x + "|-");
+    return keys;
+}
+
+static void dropKeys(std::vector<std::string>& overrides, const std::vector<std::string>& keys) {
+    overrides.erase(std::remove_if(overrides.begin(), overrides.end(),
+                                   [&](const std::string& o) { return std::find(keys.begin(), keys.end(), o) != keys.end(); }),
+                    overrides.end());
+}
+
 bool revertOverride(World& world, Entity root, const std::string& key, const std::string& prefab_text) {
     if (!root.valid() || !root.has<PrefabInstance>()) return false;
     std::vector<std::string>& overrides = root.get<PrefabInstance>().overrides;
     const auto it = std::find(overrides.begin(), overrides.end(), key);
     if (it == overrides.end()) return false;
-    overrides.erase(it);
-    // Sincronizar: lo que ya no es propio toma el valor del prefab.
+    const std::optional<OverrideKey> k = parseOverrideKey(key);
+    if (k && k->what == "-") {
+        // Una entidad borrada vuelve con lo que colgaba de ella.
+        std::string resolved;
+        const std::string* text = workingText(prefab_text, resolved);
+        dropKeys(overrides, deletedSubtreeKeys(text != nullptr ? parse(*text) : json::object(), k->source));
+    } else {
+        overrides.erase(it);
+    }
+    // Sincronizar: lo que ya no es propio toma el valor del prefab (un
+    // componente anadido se quita, uno quitado vuelve, una entidad se recrea).
     syncInstance(world, root, prefab_text);
     return true;
 }
@@ -850,27 +911,40 @@ std::string applyOverride(World& world, Entity root, const std::string& key, con
         return {};
     }
     const std::optional<OverrideKey> k = parseOverrideKey(key);
-    if (!k || k->what == "-") {
-        if (error) *error = "ese cambio se aplica con Aplicar (toda la instancia)";
+    if (!k) {
+        if (error) *error = "clave de cambio propio no valida";
         return {};
     }
+    const bool removes_entity = k->what == "-";
     const auto links = linkedEntities(world, root);
     const auto at = links.find(k->source);
-    if (at == links.end()) {
+    if (!removes_entity && at == links.end()) {
         if (error) *error = "la entidad ya no esta en la instancia";
         return {};
     }
-    const Entity e = at->second;
+    if (removes_entity && at != links.end()) {
+        if (error) *error = "la entidad sigue en la instancia";
+        return {};
+    }
+    const PrefabLink* root_link = root.tryGet<PrefabLink>();
+    if (removes_entity && root_link != nullptr && root_link->source == k->source) {
+        if (error) *error = "la raiz no se puede borrar";
+        return {};
+    }
+    const Entity e = removes_entity ? Entity{} : at->second;
     if (k->info && k->field == "name" && e == root) {
         if (error) *error = "el nombre de la raiz es de cada instancia";
         return {};
     }
-    const json record = linkedRecord(world, root, e);
     json value;
-    if (!valueOf(record, *k, value)) {
+    if (!removes_entity && !valueOf(linkedRecord(world, root, e), *k, value)) {
         if (error) *error = "la entidad no tiene ese campo";
         return {};
     }
+    // Las claves que se van de la instancia (con una entidad borrada, tambien
+    // las de lo que colgaba de ella).
+    std::vector<std::string> done{key};
+    if (removes_entity) done = deletedSubtreeKeys(parse(readPrefabFile(file)), k->source);
     std::string resolved;
     if (!to_base) {
         if (!detail::editPrefabResolved(file, [&](json& records) { return writeKey(records, k->source, *k, value); }, error,
@@ -881,7 +955,11 @@ std::string applyOverride(World& world, Entity root, const std::string& key, con
         json base_record;
         PrefabOrigin where;
         if (!detail::originRecord(file, k->source, base_record, &where, error)) return {};
-        detail::toOriginSpace(file, k->source, value);
+        if (removes_entity && where.nested == k->source) {
+            if (error) *error = "la raiz de un prefab anidado no se borra de su prefab: Aplicar la quita del que la contiene";
+            return {};
+        }
+        if (!removes_entity) detail::toOriginSpace(file, k->source, value);
         if (!detail::editPrefabResolved(where.file, [&](json& records) { return writeKey(records, where.source, *k, value); },
                                         error, nullptr)) {
             return {};
@@ -891,9 +969,38 @@ std::string applyOverride(World& world, Entity root, const std::string& key, con
         resolved = readPrefabFile(file);
     }
     PrefabInstance& instance = root.get<PrefabInstance>();
-    instance.overrides.erase(std::remove(instance.overrides.begin(), instance.overrides.end(), key), instance.overrides.end());
+    dropKeys(instance.overrides, done);
     if (!resolved.empty()) instance.revision = prefabRevision(resolved);
     return resolved;
+}
+
+// Recrea en la pestana del prefab la entidad `k.source` (y lo que colgaba de
+// ella) como la da su base o su anidado.
+static bool restoreFromOrigin(World& world, Entity root, const OverrideKey& k, const std::filesystem::path& file) {
+    json records;
+    if (!detail::originSubtree(file, k.source, records, nullptr, nullptr) || records.empty()) return false;
+    auto links = linkedEntities(world, root);
+    const std::string parent_id = records[0].value("parent", std::string{});
+    const auto parent = links.find(parent_id);
+    if (parent == links.end()) return false;  // su padre tampoco esta: primero el padre
+    std::vector<Entity> created;
+    buildEntities(world, records, /*remap=*/true, parent->second, &created);
+    std::size_t i = 0;
+    for (const json& r : records) {
+        if (!r.is_object() || i >= created.size()) continue;
+        const std::string id = r.value("uuid", std::string{});
+        created[i].add<PrefabLink>().source = id;
+        links[id] = created[i];
+        ++i;
+    }
+    // Referencias con ids del prefab -> entidades de la pestana.
+    std::unordered_map<Uuid, Uuid> refs;
+    for (const auto& [source, linked] : links) {
+        const Uuid id = Uuid::parse(source);
+        if (id.valid() && world.registry().valid(linked.handle())) refs[id] = linked.uuid();
+    }
+    for (Entity c : created) world.remapEntityRefs(c, refs);
+    return !created.empty();
 }
 
 bool revertInheritedOverride(World& world, Entity root, const std::string& key, const std::filesystem::path& file) {
@@ -901,38 +1008,120 @@ bool revertInheritedOverride(World& world, Entity root, const std::string& key, 
     if (!root.valid() || !k) return false;
     const auto links = linkedEntities(world, root);
     const auto at = links.find(k->source);
+    if (k->what == "-") return at == links.end() && restoreFromOrigin(world, root, *k, file);
     if (at == links.end()) return false;
     json base_record;
     if (!detail::originRecord(file, k->source, base_record, nullptr, nullptr)) return false;
+    // Un componente anadido se quita y uno quitado vuelve con el registro
+    // entero de la base: solo los campos necesitan su valor.
     json value;
-    if (!valueOf(base_record, *k, value)) return false;
+    const bool structural = k->what[0] == '+' || k->what[0] == '-';
+    if (!structural && !valueOf(base_record, *k, value)) return false;
     return setOnEntity(world, root, at->second, *k, value, base_record);
 }
 
 bool applyInheritedOverride(World& world, Entity root, const std::string& key, const std::filesystem::path& file,
                             std::string* error) {
     const std::optional<OverrideKey> k = parseOverrideKey(key);
-    if (!root.valid() || !k || k->what == "-") {
-        if (error) *error = "ese cambio no se puede aplicar suelto";
+    if (!root.valid() || !k) {
+        if (error) *error = "clave de cambio propio no valida";
         return false;
     }
+    const bool removes_entity = k->what == "-";
     const auto links = linkedEntities(world, root);
     const auto at = links.find(k->source);
-    if (at == links.end()) {
-        if (error) *error = "la entidad ya no esta";
+    if (removes_entity != (at == links.end())) {
+        if (error) *error = removes_entity ? "la entidad sigue en el prefab" : "la entidad ya no esta";
         return false;
     }
     json value;
-    if (!valueOf(linkedRecord(world, root, at->second), *k, value)) {
+    if (!removes_entity && !valueOf(linkedRecord(world, root, at->second), *k, value)) {
         if (error) *error = "la entidad no tiene ese campo";
         return false;
     }
     json base_record;
     PrefabOrigin where;
     if (!detail::originRecord(file, k->source, base_record, &where, error)) return false;
-    detail::toOriginSpace(file, k->source, value);
+    if (removes_entity && where.nested == k->source) {
+        if (error) *error = "la raiz de un prefab anidado no se borra de su prefab: guarda el prefab sin ella";
+        return false;
+    }
+    if (!removes_entity) detail::toOriginSpace(file, k->source, value);
     return detail::editPrefabResolved(where.file, [&](json& records) { return writeKey(records, where.source, *k, value); },
                                       error, nullptr);
+}
+
+std::optional<PrefabOverrideKey> parsePrefabOverrideKey(const std::string& key) {
+    const std::optional<OverrideKey> k = parseOverrideKey(key);
+    if (!k) return std::nullopt;
+    PrefabOverrideKey out;
+    out.source = k->source;
+    out.what = k->what;
+    out.component = k->component;
+    out.field = k->field;
+    if (k->what == "-") out.kind = PrefabOverrideKey::Kind::RemovedEntity;
+    else if (k->info) out.kind = PrefabOverrideKey::Kind::Info;
+    else if (k->what[0] == '+') out.kind = PrefabOverrideKey::Kind::AddedComponent;
+    else if (k->what[0] == '-') out.kind = PrefabOverrideKey::Kind::RemovedComponent;
+    else out.kind = PrefabOverrideKey::Kind::Field;
+    return out;
+}
+
+std::string prefabRecordName(const ParsedPrefab& prefab, const std::string& id) {
+    for (const json& r : entitiesOf(prefab.root)) {
+        if (r.is_object() && r.value("uuid", std::string{}) == id) return r.value("name", std::string{});
+    }
+    return {};
+}
+
+std::string prefabRecordParent(const ParsedPrefab& prefab, const std::string& id) {
+    for (const json& r : entitiesOf(prefab.root)) {
+        if (!r.is_object() || r.value("uuid", std::string{}) != id) continue;
+        const auto p = r.find("parent");
+        return p != r.end() && p->is_string() ? p->get<std::string>() : std::string{};
+    }
+    return {};
+}
+
+std::string findPrefabRecord(const ParsedPrefab& prefab, const std::string& id_or_name) {
+    if (id_or_name.empty()) return {};
+    std::string by_name;
+    for (const json& r : entitiesOf(prefab.root)) {
+        if (!r.is_object()) continue;
+        const std::string id = r.value("uuid", std::string{});
+        if (id == id_or_name) return id;
+        if (by_name.empty() && r.value("name", std::string{}) == id_or_name) by_name = id;
+    }
+    return by_name;
+}
+
+std::vector<PrefabStructureOverride> prefabStructureOverrides(const std::vector<std::string>& keys, const ParsedPrefab* prefab,
+                                                              const std::string& source) {
+    std::vector<PrefabStructureOverride> out;
+    if (source.empty()) return out;
+    for (const std::string& key : keys) {
+        // Se llama cada frame con todas las claves: solo se parsean las que
+        // pueden ser filas ("<source>|-Comp" o "<id>|-"), no los campos.
+        const bool own_removed = key.size() > source.size() + 2 && key.compare(0, source.size(), source) == 0 &&
+                                 key[source.size()] == '|' && key[source.size() + 1] == '-';
+        const bool removed_entity = key.size() > 2 && key.compare(key.size() - 2, 2, "|-") == 0;
+        if (!own_removed && !removed_entity) continue;
+        const std::optional<PrefabOverrideKey> k = parsePrefabOverrideKey(key);
+        if (!k) continue;
+        if (k->kind == PrefabOverrideKey::Kind::RemovedComponent && k->source == source) {
+            out.push_back(PrefabStructureOverride{key, k->kind, k->component});
+        } else if (k->kind == PrefabOverrideKey::Kind::RemovedEntity && prefab != nullptr && k->source != source &&
+                   prefabRecordParent(*prefab, k->source) == source) {
+            out.push_back(PrefabStructureOverride{key, k->kind, prefabRecordName(*prefab, k->source)});
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> prefabStageOverrides(World& world, Entity root, const ParsedPrefab& baseline) {
+    if (!root.valid()) return {};
+    const std::set<std::string> keys = diffLinked(world, root, baseline.root);
+    return std::vector<std::string>(keys.begin(), keys.end());
 }
 
 }  // namespace cramion::ecs

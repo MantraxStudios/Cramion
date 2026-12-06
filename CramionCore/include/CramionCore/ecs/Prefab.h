@@ -55,6 +55,7 @@
 #include <optional>
 #include <utility>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace cramion::ecs {
@@ -188,11 +189,12 @@ std::optional<PrefabOrigin> prefabEntityOrigin(const std::filesystem::path& file
 // "id|+Comp", "id|-Comp", "id|-") con los ids del documento resuelto.
 std::vector<std::string> prefabInheritedOverrides(const std::filesystem::path& file);
 
-// Un cambio propio de una instancia ("id|Componente|campo" o "id|#clave"):
-// Revertir (vuelve al valor del prefab) y Aplicar (su valor pasa al prefab
-// `file`, o a la base / al anidado del que viene con `to_base`; en ese caso
-// la diferencia que tuviera el prefab en ese campo se quita). Devuelve el
-// texto nuevo (resuelto) del prefab de la instancia; vacio si no se pudo.
+// Un cambio propio de una instancia ("id|Componente|campo", "id|#clave" o uno
+// de estructura: "id|+Comp", "id|-Comp", "id|-"; ver mas abajo): Revertir
+// (vuelve al valor del prefab) y Aplicar (su valor pasa al prefab `file`, o a
+// la base / al anidado del que viene con `to_base`; en ese caso la diferencia
+// que tuviera el prefab en ese campo se quita). Devuelve el texto nuevo
+// (resuelto) del prefab de la instancia; vacio si no se pudo.
 bool revertOverride(World& world, Entity root, const std::string& key, const std::string& prefab_text);
 std::string applyOverride(World& world, Entity root, const std::string& key, const std::filesystem::path& file,
                           bool to_base = false, std::string* error = nullptr);
@@ -202,6 +204,80 @@ std::string applyOverride(World& world, Entity root, const std::string& key, con
 bool revertInheritedOverride(World& world, Entity root, const std::string& key, const std::filesystem::path& file);
 bool applyInheritedOverride(World& world, Entity root, const std::string& key, const std::filesystem::path& file,
                             std::string* error = nullptr);
+
+// --- Cambios propios: claves, pestana del prefab y estructura ------------------------
+//
+// Revertir y aplicar sirven tambien para los cambios de estructura: un
+// componente anadido ("id|+Comp": revertir lo quita), uno quitado ("id|-Comp":
+// revertir lo vuelve a poner) y una entidad borrada ("id|-": revertir la
+// recrea con lo que cuelga de ella; aplicar la borra del prefab o de la base).
+
+// Una clave de cambio propio por partes.
+struct PrefabOverrideKey {
+    enum class Kind { Field, Info, AddedComponent, RemovedComponent, RemovedEntity };
+    Kind kind = Kind::Field;
+    std::string source;     // id de la entidad en el prefab
+    std::string what;       // lo de detras de la primera barra
+    std::string component;  // Field, AddedComponent y RemovedComponent
+    std::string field;      // Field (campo) e Info (clave: name, active...)
+};
+std::optional<PrefabOverrideKey> parsePrefabOverrideKey(const std::string& key);
+// Nombre de la entidad `id` en el documento (para las borradas, que no estan en el mundo).
+std::string prefabRecordName(const ParsedPrefab& prefab, const std::string& id);
+// Id del padre de la entidad `id` en el documento (vacio si es la raiz o no esta).
+std::string prefabRecordParent(const ParsedPrefab& prefab, const std::string& id);
+// Id de una entidad del documento por su id o por su nombre (el primero que
+// se llame asi). Vacio si no hay ninguna.
+std::string findPrefabRecord(const ParsedPrefab& prefab, const std::string& id_or_name);
+// Inspector: los cambios de estructura que se ven en la entidad `source` (su
+// id en el documento), en el orden de `keys`: sus componentes quitados y sus
+// hijos borrados (solo el de mas arriba de cada rama: lo de debajo vuelve o
+// se va con el). `name`: el componente o el nombre del hijo en `prefab` (el
+// documento de la instancia o la linea base de la pestana; sin el, solo los
+// componentes).
+struct PrefabStructureOverride {
+    std::string key;
+    PrefabOverrideKey::Kind kind = PrefabOverrideKey::Kind::RemovedComponent;
+    std::string name;
+};
+std::vector<PrefabStructureOverride> prefabStructureOverrides(const std::vector<std::string>& keys, const ParsedPrefab* prefab,
+                                                              const std::string& source);
+
+// Pestana del prefab: los registros de sus entidades tal como los dan su base
+// y sus anidados (las propias no estan). nullptr en uno de los de siempre o si
+// no se puede resolver. Se guarda en cache mientras no cambien los archivos.
+std::shared_ptr<const ParsedPrefab> parsePrefabBaseline(const std::filesystem::path& file);
+// Lo que las entidades de la pestana (`root`, la raiz del prefab) tienen ahora
+// distinto de su base o de su anidado, aunque no se haya guardado: claves como
+// las de recordOverrides (la posicion y el nombre de la raiz no cuentan).
+std::vector<std::string> prefabStageOverrides(World& world, Entity root, const ParsedPrefab& baseline);
+
+// Cambia la base de una variante por `base_file`: el prefab da lo mismo que
+// antes; lo que coincide (por id) con la nueva base pasa a heredarse y lo
+// demas queda como diferencias o entidades propias. La raiz de la variante
+// toma el id de la raiz de la nueva base. Se rechaza un ciclo.
+bool setPrefabVariantBase(const std::filesystem::path& file, const std::filesystem::path& base_file,
+                          std::string* error = nullptr);
+// Anida: `file` gana una instancia enlazada de `child_file` bajo su entidad
+// `parent` (id en el documento resuelto; vacio = la raiz). Devuelve el id de
+// la raiz del anidado (vacio si no se pudo: ciclo, padre que no esta...).
+std::string addNestedPrefab(const std::filesystem::path& file, const std::filesystem::path& child_file,
+                            const std::string& parent = {}, std::string* error = nullptr);
+// Las raices de las partes anidadas del documento resuelto (su id -> el
+// prefab anidado: `prefab` y `file`; `nested` es la misma id), tambien las que
+// vienen de la base de una variante o de dentro de otro anidado. Vacio en uno
+// de los de siempre (sin parsear) o si no se puede resolver. Lo resuelve
+// entero una vez (el editor lo guarda en cache para los iconos).
+std::unordered_map<std::string, PrefabOrigin> prefabNestedRoots(const std::filesystem::path& file);
+
+// --- Caches por fecha de archivo -----------------------------------------------------
+// readPrefabFile y, en `dependencies`, los archivos de los prefabs que usa
+// (bases y anidados, recursivo; vacio en uno de los de siempre).
+std::string readPrefabFile(const std::filesystem::path& file, std::vector<std::filesystem::path>* dependencies);
+// Sello de las fechas de unos archivos: cambia si cambia (o desaparece)
+// alguno. Una cache de un prefab con anidados o variante lo compara ademas de
+// la fecha de su archivo: asi ve un hijo editado fuera del motor.
+std::uint64_t prefabFilesStamp(const std::vector<std::filesystem::path>& files);
 
 }  // namespace cramion::ecs
 

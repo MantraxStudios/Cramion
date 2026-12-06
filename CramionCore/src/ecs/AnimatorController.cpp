@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <fstream>
 #include <iterator>
 #include <iostream>
@@ -1347,5 +1348,219 @@ void ClipPreviewPlayer::step(float dt, float duration) {
 
 json clipMetaToJsonPublic(const ClipMeta& meta) { return clipMetaToJson(meta); }
 ClipMeta clipMetaFromJsonPublic(const json& j) { return clipMetaFromJson(j); }
+
+
+// --- Segunda tanda: estado en vivo por capa, curvas, mascaras, recarga y root motion ---
+
+RootMotionStep consumeRootMotion(AnimatorRuntime& runtime, float dt) {
+    RootMotionStep step;
+    step.delta = runtime.root_delta_position;
+    step.yaw = runtime.root_delta_yaw;
+    step.seconds = runtime.root_delta_seconds > 1e-6f ? runtime.root_delta_seconds : std::max(dt, 0.0f);
+    step.hold = runtime.root_lod_hold;
+    runtime.root_delta_position = core::Vec3{};
+    runtime.root_delta_yaw = 0.0f;
+    runtime.root_delta_seconds = 0.0f;
+    runtime.root_lod_hold = false;
+    return step;
+}
+
+AnimatorLiveState animatorLiveState(const AnimatorController& controller, const AnimatorRuntime& runtime, int layer) {
+    AnimatorLiveState live;
+    if (layer <= 0) {
+        live.state = runtime.state >= 0 && runtime.state < static_cast<int>(controller.states.size()) ? runtime.state : -1;
+        return live;
+    }
+    if (layer > static_cast<int>(controller.layers.size()) || static_cast<std::size_t>(layer) > runtime.layers.size()) return live;
+    const AnimatorLayer& def = controller.layers[static_cast<std::size_t>(layer - 1)];
+    const AnimatorLayerRuntime& rt = runtime.layers[static_cast<std::size_t>(layer - 1)];
+    // Una capa sincronizada pone sus clips en los estados de la que sigue (mismos indices).
+    const std::size_t states = def.sync_layer >= 0
+                                   ? (def.sync_layer == 0 ? controller.states.size()
+                                      : def.sync_layer <= static_cast<int>(controller.layers.size())
+                                          ? controller.layers[static_cast<std::size_t>(def.sync_layer - 1)].states.size()
+                                          : 0)
+                                   : def.states.size();
+    if (rt.state >= 0 && static_cast<std::size_t>(rt.state) < states) {
+        live.state = rt.state;
+        // La fase ya va en 0..1 (en bucle da la vuelta; sin bucle se para en 1):
+        // sin floor, un estado sin bucle que acabo se ve lleno y no vacio.
+        live.progress = std::clamp(rt.phase, 0.0f, 1.0f);
+    }
+    if (rt.fade_state >= 0 && static_cast<std::size_t>(rt.fade_state) < states && rt.fade_duration > 0.0f &&
+        rt.fade_time < rt.fade_duration) {
+        live.fade_state = rt.fade_state;
+    }
+    live.weight = rt.effective_weight;
+    return live;
+}
+
+bool jumpAnimatorState(const AnimatorController& controller, AnimatorRuntime& runtime, int layer, int state) {
+    if (layer <= 0) {
+        if (state < 0 || state >= static_cast<int>(controller.states.size())) return false;
+        runtime.state = state;
+        runtime.state_time = 0.0f;
+        return true;
+    }
+    if (layer > static_cast<int>(controller.layers.size())) return false;
+    const AnimatorLayer& def = controller.layers[static_cast<std::size_t>(layer - 1)];
+    if (def.sync_layer >= 0 || state < 0 || state >= static_cast<int>(def.states.size())) return false;  // la sincronizada sigue a otra
+    if (runtime.layers.size() < controller.layers.size()) runtime.layers.resize(controller.layers.size());
+    AnimatorLayerRuntime& rt = runtime.layers[static_cast<std::size_t>(layer - 1)];
+    rt.state = state;
+    rt.state_time = 0.0f;
+    rt.phase = 0.0f;
+    rt.fade_state = -1;
+    rt.fade_time = 0.0f;
+    rt.fade_duration = 0.0f;
+    rt.entered = true;
+    rt.state_name = def.states[static_cast<std::size_t>(state)].name;
+    return true;
+}
+
+int addClipCurve(ClipMeta& meta, const std::string& name) {
+    const std::string wanted = name.empty() ? std::string("Curva") : name;
+    std::string chosen = wanted;
+    const auto taken = [&](const std::string& n) {
+        return std::any_of(meta.curves.begin(), meta.curves.end(), [&](const asset::ClipCurve& c) { return c.name == n; });
+    };
+    for (int i = 2; taken(chosen); ++i) chosen = wanted + " " + std::to_string(i);
+    asset::ClipCurve curve;
+    curve.name = chosen;
+    meta.curves.push_back(std::move(curve));
+    return static_cast<int>(meta.curves.size()) - 1;
+}
+
+bool removeClipCurve(ClipMeta& meta, int index) {
+    if (index < 0 || index >= static_cast<int>(meta.curves.size())) return false;
+    meta.curves.erase(meta.curves.begin() + index);
+    return true;
+}
+
+namespace {
+
+constexpr float kKeySameTime = 1e-4f;
+
+int insertCurveKey(asset::ClipCurve& curve, asset::CurveKey key) {
+    // La que este en el mismo instante se sustituye (dos claves en el mismo
+    // tiempo harian un salto que no se puede editar).
+    for (std::size_t i = 0; i < curve.keys.size(); ++i) {
+        if (std::abs(curve.keys[i].time - key.time) <= kKeySameTime) {
+            curve.keys[i].value = key.value;
+            return static_cast<int>(i);
+        }
+    }
+    const auto at = std::upper_bound(curve.keys.begin(), curve.keys.end(), key.time,
+                                     [](float t, const asset::CurveKey& k) { return t < k.time; });
+    const auto it = curve.keys.insert(at, key);
+    return static_cast<int>(it - curve.keys.begin());
+}
+
+}  // namespace
+
+int addCurveKey(asset::ClipCurve& curve, float time, float value, float duration) {
+    asset::CurveKey key;
+    key.time = std::clamp(time, 0.0f, std::max(duration, 0.0f));
+    key.value = std::isfinite(value) ? value : 0.0f;
+    return insertCurveKey(curve, key);
+}
+
+int moveCurveKey(asset::ClipCurve& curve, int index, float time, float value, float duration) {
+    if (index < 0 || index >= static_cast<int>(curve.keys.size())) return -1;
+    // Arrastrada encima de otra (mismo instante, al fotograma): se queda en su
+    // tiempo y solo cambia el valor. Si no, addCurveKey la juntaria con la otra
+    // y una clave desapareceria solo por pasar el raton por encima.
+    const float wanted = std::clamp(time, 0.0f, std::max(duration, 0.0f));
+    for (std::size_t i = 0; i < curve.keys.size(); ++i) {
+        if (static_cast<int>(i) != index && std::abs(curve.keys[i].time - wanted) <= kKeySameTime) {
+            time = curve.keys[static_cast<std::size_t>(index)].time;
+            break;
+        }
+    }
+    curve.keys.erase(curve.keys.begin() + index);
+    return addCurveKey(curve, time, value, duration);
+}
+
+bool removeCurveKey(asset::ClipCurve& curve, int index) {
+    if (index < 0 || index >= static_cast<int>(curve.keys.size())) return false;
+    curve.keys.erase(curve.keys.begin() + index);
+    return true;
+}
+
+void curveValueRange(const asset::ClipCurve& curve, float& lo, float& hi) {
+    if (curve.keys.empty()) {
+        lo = 0.0f;
+        hi = 1.0f;
+        return;
+    }
+    lo = hi = curve.keys.front().value;
+    for (const asset::CurveKey& k : curve.keys) {
+        lo = std::min(lo, k.value);
+        hi = std::max(hi, k.value);
+    }
+    // Siempre incluye 0..1 (lo normal en curvas de peso) y deja margen.
+    lo = std::min(lo, 0.0f);
+    hi = std::max(hi, 1.0f);
+    const float pad = (hi - lo) * 0.1f;
+    lo -= pad;
+    hi += pad;
+}
+
+float curveGraphY(float value, float y0, float height, float lo, float hi) {
+    const float span = hi - lo;
+    if (!(span > 1e-6f)) return y0 + height * 0.5f;
+    return y0 + height * (1.0f - (value - lo) / span);
+}
+
+float curveGraphValue(float y, float y0, float height, float lo, float hi) {
+    if (!(height > 1e-6f)) return lo;
+    const float t = std::clamp(1.0f - (y - y0) / height, 0.0f, 1.0f);
+    return lo + t * (hi - lo);
+}
+
+bool isClipMetaSidecar(const std::filesystem::path& path) {
+    const std::u8string name = path.filename().u8string();
+    static const std::u8string kSuffix = u8".crclipmeta";
+    if (name.size() <= kSuffix.size()) return false;
+    std::u8string tail = name.substr(name.size() - kSuffix.size());
+    for (char8_t& c : tail) c = static_cast<char8_t>(std::tolower(static_cast<unsigned char>(c)));
+    return tail == kSuffix;
+}
+
+int applyModelClipMeta(asset::ModelData& data, const std::map<std::string, ClipMeta>& metas, const std::vector<bool>& external,
+                       bool clear_missing) {
+    int changed = 0;
+    for (std::size_t i = 0; i < data.animations.size(); ++i) {
+        if (i < external.size() && external[i]) continue;  // de un .cranim: su meta va en su cabecera
+        asset::AnimationClip& clip = data.animations[i];
+        if (const auto it = metas.find(clip.name); it != metas.end()) {
+            applyClipMeta(clip, it->second);
+            ++changed;
+        } else if (clear_missing && (!clip.events.empty() || !clip.curves.empty() || !clip.sections.empty())) {
+            applyClipMeta(clip, ClipMeta{});
+            ++changed;
+        }
+    }
+    return changed;
+}
+
+std::filesystem::path createBoneMaskAsset(const std::vector<BoneMaskEntry>& bones, const std::filesystem::path& wanted, Uuid* uuid,
+                                          std::string* error) {
+    std::filesystem::path path = wanted;
+    if (path.extension() != ".crmask") path += ".crmask";
+    std::error_code ec;
+    const std::u8string stem = path.stem().u8string();
+    for (int i = 2; std::filesystem::exists(path, ec); ++i) {
+        path = path.parent_path() / std::filesystem::path(stem + u8" " +
+                                                          std::filesystem::path(std::to_string(i)).u8string() + u8".crmask");
+    }
+    BoneMask mask;
+    mask.uuid = Uuid::generate();
+    mask.bones = bones;
+    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+    if (!saveBoneMask(mask, path, error)) return {};
+    if (uuid != nullptr) *uuid = mask.uuid;
+    return path;
+}
 
 }  // namespace cramion::ecs

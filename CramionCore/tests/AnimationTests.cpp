@@ -13,6 +13,8 @@
 #include "CramionCore/physics/PhysicsSystem.h"
 #include "CramionCore/physics/Ragdoll.h"
 #include "CramionCore/asset/AssetManager.h"
+#include "CramionCore/asset/AssetDatabase.h"
+#include "CramionCore/project/DataPack.h"
 #include "CramionCore/ecs/AnimatorController.h"
 #include "CramionCore/ecs/MathUtil.h"
 
@@ -1934,6 +1936,225 @@ void testClipMetaFiles() {
     check(player.time == 1.0f && !player.playing, "sin bucle se para al final");
 }
 
+
+// --- Segunda tanda: estado en vivo por capa, curvas, mascaras, recarga,
+// DataPacks, root motion pausado y con el LOD de animacion ---
+
+void testLiveStateAndJump() {
+    std::printf("\nVentana Animator: estado en vivo de cada capa\n");
+    const asset::ModelData model = makeGameplayModel();
+    ecs::AnimatorController c;
+    c.parameters.push_back({"apuntar", ecs::AnimatorParameterType::Bool, 0.0f});
+    ecs::AnimatorState walk;
+    walk.name = "Andar";
+    walk.clip_name = "Andar";
+    c.states.push_back(walk);
+    ecs::AnimatorLayer torso;
+    torso.name = "Torso";
+    ecs::AnimatorState rest;
+    rest.name = "Nada";
+    rest.clip_name = "Saludo";
+    ecs::AnimatorState aim;
+    aim.name = "Apuntar";
+    aim.clip_name = "Inclinar";
+    torso.states = {rest, aim};
+    ecs::AnimatorTransition t;
+    t.from = 0;
+    t.to = 1;
+    t.duration = 0.4f;
+    t.conditions.push_back({"apuntar", ecs::AnimatorConditionMode::If, 0.0f});
+    torso.transitions.push_back(t);
+    c.layers.push_back(torso);
+    ecs::AnimatorLayer synced;
+    synced.name = "Sincronizada";
+    synced.sync_layer = 1;
+    ecs::AnimatorState over;
+    over.clip_name = "Girar";
+    synced.states = {over, over};
+    c.layers.push_back(synced);
+
+    ecs::AnimatorRuntime runtime;
+    runtime.state = 0;
+    const ecs::AnimatorClipLookup lookup{
+        [&](const std::string& name, const assets::AssetRef&) {
+            for (std::size_t i = 0; i < model.animations.size(); ++i) {
+                if (model.animations[i].name == name) return static_cast<int>(i);
+            }
+            return -1;
+        },
+        [&](int clip) { return model.animations[static_cast<std::size_t>(clip)].duration; }};
+    std::vector<anim::ClipSample> out;
+    std::vector<float> scratch;
+    std::size_t begin = 0;
+    check(ecs::animatorLiveState(c, runtime, 1).state == -1, "una capa que aun no entro: sin estado en vivo");
+    ecs::stepAnimatorLayer(c, 1, runtime, 0.1f, 1.0f, lookup, out, begin, nullptr, scratch);
+    ecs::stepAnimatorLayer(c, 1, runtime, 0.25f, 1.0f, lookup, out, begin, nullptr, scratch);
+    ecs::AnimatorLiveState live = ecs::animatorLiveState(c, runtime, 1);
+    check(live.state == 0 && live.progress > 0.2f && live.progress < 0.5f && live.fade_state == -1,
+          "capa Torso: su estado y su fase (no los de la base)");
+    runtime.values["apuntar"] = 1.0f;
+    ecs::stepAnimatorLayer(c, 1, runtime, 0.1f, 1.0f, lookup, out, begin, nullptr, scratch);
+    live = ecs::animatorLiveState(c, runtime, 1);
+    check(live.state == 1 && live.fade_state == 0, "en un fundido: el que entra y el que se va");
+    runtime.layers[0].effective_weight = 0.6f;
+    check(std::abs(ecs::animatorLiveState(c, runtime, 1).weight - 0.6f) < 1e-6f, "el peso del ultimo frame");
+    const ecs::AnimatorLiveState base = ecs::animatorLiveState(c, runtime, 0);
+    check(base.state == 0 && base.progress < 0.0f && base.weight == 1.0f, "la base: su estado (la fase la saca la ventana de su clip)");
+    check(ecs::animatorLiveState(c, runtime, 7).state == -1, "capa que no existe: nada");
+    // Revision: un estado sin bucle que ya acabo (fase 1) se ve con la barra llena, no vacia.
+    c.layers[0].states[1].loop = false;
+    for (int i = 0; i < 20; ++i) ecs::stepAnimatorLayer(c, 1, runtime, 0.5f, 1.0f, lookup, out, begin, nullptr, scratch);
+    live = ecs::animatorLiveState(c, runtime, 1);
+    check(live.state == 1 && runtime.layers[0].phase == 1.0f && live.progress == 1.0f,
+          "un estado sin bucle que acabo: avance 1 (antes 0 por el floor)");
+    c.layers[0].states[1].loop = true;
+
+    check(ecs::jumpAnimatorState(c, runtime, 1, 0) && runtime.layers[0].state == 0 && runtime.layers[0].phase == 0.0f &&
+              runtime.layers[0].fade_state == -1 && runtime.state == 0,
+          "saltar a un estado de la capa toca la capa (antes tocaba la base con el indice de la capa)");
+    check(!ecs::jumpAnimatorState(c, runtime, 2, 1), "una capa sincronizada no salta (sigue a la otra)");
+    check(!ecs::jumpAnimatorState(c, runtime, 0, 5) && ecs::jumpAnimatorState(c, runtime, 0, 0) && runtime.state_time == 0.0f,
+          "en la base: solo estados que existen");
+    ecs::AnimatorRuntime fresh;
+    check(ecs::jumpAnimatorState(c, fresh, 1, 1) && fresh.layers.size() == 2 && fresh.layers[0].state == 1,
+          "saltar antes del primer frame prepara las capas");
+}
+
+void testCurveEditing() {
+    std::printf("\nCurvas de los clips (editor)\n");
+    ecs::ClipMeta meta;
+    const int a = ecs::addClipCurve(meta, "Peso");
+    const int b = ecs::addClipCurve(meta, "Peso");
+    const int c = ecs::addClipCurve(meta, "");
+    check(a == 0 && b == 1 && c == 2 && meta.curves[1].name == "Peso 2" && meta.curves[2].name == "Curva", "nombres sin repetir");
+    check(ecs::removeClipCurve(meta, 2) && !ecs::removeClipCurve(meta, 5) && meta.curves.size() == 2, "quitar una curva");
+    asset::ClipCurve& curve = meta.curves[0];
+    ecs::addCurveKey(curve, 0.5f, 1.0f, 1.0f);
+    ecs::addCurveKey(curve, 0.0f, 0.0f, 1.0f);
+    const int last = ecs::addCurveKey(curve, 3.0f, 0.25f, 1.0f);  // se recorta a la duracion
+    check(curve.keys.size() == 3 && curve.keys[0].time == 0.0f && curve.keys[1].time == 0.5f && last == 2 && curve.keys[2].time == 1.0f,
+          "claves ordenadas por tiempo y recortadas al clip");
+    const int same = ecs::addCurveKey(curve, 0.50001f, 2.0f, 1.0f);
+    check(same == 1 && curve.keys.size() == 3 && curve.keys[1].value == 2.0f, "una clave en el mismo instante sustituye a la otra");
+    const int moved = ecs::moveCurveKey(curve, 1, 0.9f, -1.0f, 1.0f);
+    check(moved == 1 && curve.keys[1].time == 0.9f && curve.keys[1].value == -1.0f, "mover una clave (tiempo y valor)");
+    const int moved2 = ecs::moveCurveKey(curve, 2, 0.1f, 0.5f, 1.0f);
+    check(moved2 == 1 && curve.keys[1].time == 0.1f && curve.keys[2].time == 0.9f, "moverla por delante de otra la reordena");
+    check(std::abs(curve.sample(0.05f) - 0.25f) < 1e-4f, "la curva editada se muestrea igual (lineal)");
+    const int onto = ecs::moveCurveKey(curve, 1, 0.9f, 0.75f, 1.0f);  // encima de la de 0.9
+    check(onto == 1 && curve.keys.size() == 3 && curve.keys[1].time == 0.1f && curve.keys[1].value == 0.75f && curve.keys[2].value == -1.0f,
+          "arrastrarla encima de otra no se come a la otra: se queda en su tiempo y cambia el valor");
+    check(ecs::removeCurveKey(curve, 0) && !ecs::removeCurveKey(curve, 9) && curve.keys.size() == 2, "quitar una clave");
+    float lo = 0.0f;
+    float hi = 0.0f;
+    ecs::curveValueRange(curve, lo, hi);
+    check(lo < -1.0f && hi > 1.0f, "el rango incluye las claves y 0..1 con margen");
+    asset::ClipCurve empty;
+    ecs::curveValueRange(empty, lo, hi);
+    check(lo == 0.0f && hi == 1.0f, "sin claves: 0..1");
+    const float y = ecs::curveGraphY(0.25f, 100.0f, 50.0f, 0.0f, 1.0f);
+    check(std::abs(y - 137.5f) < 1e-4f && std::abs(ecs::curveGraphValue(y, 100.0f, 50.0f, 0.0f, 1.0f) - 0.25f) < 1e-5f &&
+              ecs::curveGraphValue(0.0f, 100.0f, 50.0f, 0.0f, 1.0f) == 1.0f,
+          "valor <-> altura del grafico (y arriba = valor alto, recortado)");
+    // Se guardan y se leen con la meta del clip.
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "cramion_anim_tests";
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path sidecar = dir / "Curvas.crdata.crclipmeta";
+    std::map<std::string, ecs::ClipMeta> clips{{"Andar", meta}};
+    std::map<std::string, ecs::ClipMeta> back;
+    check(ecs::saveModelClipMeta(sidecar, clips) && ecs::loadModelClipMeta(sidecar, back) && back["Andar"].curves.size() == 2 &&
+              back["Andar"].curves[0].keys.size() == 2,
+          "las curvas editadas se guardan en el archivo lateral");
+}
+
+void testMetaReloadAndMasks() {
+    std::printf("\nRecarga de .crclipmeta y .crmask\n");
+    check(ecs::isClipMetaSidecar("Assets/Modelos/Orco.crdata.crclipmeta") && ecs::isClipMetaSidecar("x/A.CRDATA.CRCLIPMETA") &&
+              !ecs::isClipMetaSidecar("Orco.crdata") && !ecs::isClipMetaSidecar(".crclipmeta"),
+          "isClipMetaSidecar");
+    asset::ModelData model = makeGameplayModel();  // Andar trae eventos y una curva
+    // Clip 3 como si saliera de un .cranim (su meta va en su cabecera).
+    model.animations[3].events = {{"Propio", 0.1f, ""}};
+    std::map<std::string, ecs::ClipMeta> metas;
+    ecs::ClipMeta girar;
+    girar.events = {{"Giro", 0.5f, ""}};
+    metas["Girar"] = girar;
+    const std::vector<bool> external = {false, false, false, true};
+    int n = ecs::applyModelClipMeta(model, metas, external, /*clear_missing=*/false);
+    check(n == 1 && model.animations[1].events.size() == 1 && model.animations[0].events.size() == 2,
+          "primera lectura: pone lo del archivo y no quita lo demas");
+    metas.erase("Girar");
+    ecs::ClipMeta inclinar;
+    inclinar.events = {{"NoDebe", 0.2f, ""}};
+    metas["Inclinar"] = inclinar;
+    n = ecs::applyModelClipMeta(model, metas, external, /*clear_missing=*/true);
+    check(model.animations[1].events.empty() && model.animations[0].events.empty() && model.animations[0].curves.empty() &&
+              model.animations[3].events.size() == 1 && model.animations[3].events[0].name == "Propio",
+          "recarga: lo que ya no esta en el archivo se quita; los clips de .cranim no se tocan");
+
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "cramion_anim_tests" / "Mascaras";
+    std::filesystem::remove_all(dir);
+    Uuid first;
+    Uuid second;
+    std::string error;
+    const std::filesystem::path p1 = ecs::createBoneMaskAsset({{"Spine", true, 1.0f}}, dir / "Torso", &first, &error);
+    const std::filesystem::path p2 = ecs::createBoneMaskAsset({{"LeftArm", false, 0.5f}}, dir / "Torso.crmask", &second, &error);
+    ecs::BoneMask back;
+    check(!p1.empty() && !p2.empty() && p1 != p2 && p1.extension() == ".crmask" && first.valid() && second.valid() && first != second &&
+              ecs::loadBoneMask(p1, back) && back.uuid == first && back.bones.size() == 1 && back.bones[0].bone == "Spine",
+          "crear un .crmask: UUID nuevo, sin pisar el que ya existe");
+}
+
+void testDataPackClipMeta() {
+    std::printf("\nDataPack: archivo lateral de los clips y .cranimator\n");
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "cramion_anim_pack";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "Modelos");
+    std::filesystem::create_directories(root / "Clips");
+    std::ofstream(root / "Modelos" / "Orco.crdata", std::ios::binary) << "no es un modelo de verdad";
+    std::ofstream(root / "Modelos" / "Orco.crdata.crclipmeta", std::ios::binary) << "{\"version\":1,\"clips\":{}}";
+    std::ofstream(root / "Clips" / "Golpe.cranim", std::ios::binary) << "{}";
+    std::ofstream(root / "Orco.cranimator", std::ios::binary) << "{\"states\":[{\"clip_path\":\"Clips/Golpe.cranim\"}]}";
+    assets::AssetDatabase database;
+    database.open(root);
+    const project::DataPackCollection a = project::collectDependencies({root / "Modelos" / "Orco.crdata"}, root, database);
+    bool sidecar = false;
+    for (const auto& f : a.files) sidecar = sidecar || ecs::isClipMetaSidecar(f);
+    check(sidecar, "el modelo lleva su <modelo>.crdata.crclipmeta");
+    const project::DataPackCollection b = project::collectDependencies({root / "Orco.cranimator"}, root, database);
+    bool clip = false;
+    for (const auto& f : b.files) clip = clip || f.filename() == "Golpe.cranim";
+    check(clip, "un .cranimator se mira por dentro (sus .cranim por ruta)");
+    std::filesystem::remove_all(root);
+}
+
+void testRootMotionPauseAndLod() {
+    std::printf("\nRoot motion: pausado y con el LOD de animacion\n");
+    const asset::ModelData model = makeGameplayModel();
+    // Pausado y arrastrando el tiempo: la muestra va sin avance (delta 0).
+    anim::Animator a(model);
+    a.setRootMotionNode(1);
+    const anim::ClipSample scrub{0, 0.75f, 1.0f, 0.0f, true};
+    a.evaluateBlend(&scrub, 1);
+    check(std::abs(positionOf(a.globals()[1]).z) < 1e-4f && a.rootMotion().position.z == 0.0f && a.rootMotion().yaw == 0.0f,
+          "arrastrar el tiempo en pausa: en el sitio y sin movimiento (antes la raiz saltaba al punto del clip)");
+
+    // LOD: tres frames de 0.1 s; dos saltados y uno que trae el acumulado.
+    ecs::AnimatorRuntime r;
+    r.root_lod_hold = true;  // frame saltado
+    ecs::RootMotionStep step = ecs::consumeRootMotion(r, 0.1f);
+    check(step.still() && step.hold && !r.root_lod_hold, "frame saltado: sin movimiento pero 'mantener' (el cuerpo no se para)");
+    r.root_delta_position = Vec3{0.0f, 0.0f, 0.3f};
+    r.root_delta_seconds = 0.3f;
+    step = ecs::consumeRootMotion(r, 0.1f);
+    check(!step.still() && !step.hold && std::abs(step.seconds - 0.3f) < 1e-6f && std::abs(step.delta.z / step.seconds - 1.0f) < 1e-5f,
+          "el frame evaluado: 0.3 m en 0.3 s = 1 m/s (antes 0.3 / 0.1 = 3 m/s, el tiron)");
+    check(r.root_delta_seconds == 0.0f && r.root_delta_position.z == 0.0f, "y lo pendiente se vacia");
+    r.root_delta_position = Vec3{0.1f, 0.0f, 0.0f};
+    step = ecs::consumeRootMotion(r, 0.05f);
+    check(std::abs(step.seconds - 0.05f) < 1e-6f, "sin segundos apuntados, los del frame (como antes)");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1956,6 +2177,11 @@ int main(int argc, char** argv) {
     testControllerLayers();
     testMontages();
     testClipMetaFiles();
+    testLiveStateAndJump();
+    testCurveEditing();
+    testMetaReloadAndMasks();
+    testDataPackClipMeta();
+    testRootMotionPauseAndLod();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

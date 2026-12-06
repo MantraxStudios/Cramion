@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -211,6 +212,7 @@ struct Resolution {
     json doc;
     std::unordered_map<std::string, Origin> origins;  // primer nivel (base o anidado directo)
     std::vector<Uuid> dependencies;                   // todas, sin repetir
+    std::vector<std::filesystem::path> files;         // sus archivos (caches por fecha)
 };
 
 struct Context {
@@ -227,6 +229,14 @@ void addDependency(Resolution& out, const Uuid& id, const std::vector<Uuid>& mor
     };
     add(id);
     for (const Uuid& u : more) add(u);
+}
+
+void addDependencyFiles(Resolution& out, const std::filesystem::path& file, const std::vector<std::filesystem::path>& more) {
+    const auto add = [&](const std::filesystem::path& f) {
+        if (!f.empty() && std::find(out.files.begin(), out.files.end(), f) == out.files.end()) out.files.push_back(f);
+    };
+    add(file);
+    for (const std::filesystem::path& f : more) add(f);
 }
 
 // Cambia en todo el JSON los textos que son ids de `map` (referencias entre
@@ -392,6 +402,7 @@ bool expandList(const json& list, const std::filesystem::path& file, Context& ct
         Resolution sub;
         if (!resolveImpl(child.raw, child.file, ctx, sub)) return false;
         addDependency(out, child.uuid, sub.dependencies);
+        addDependencyFiles(out, child.file, sub.files);
         revisions.push_back(sub.doc.value("revision", 0));
         std::unordered_map<std::string, std::string> forward;
         std::vector<json> expanded = expandChild(sub.doc, nested, parent, forward);
@@ -438,6 +449,7 @@ bool resolveImpl(const json& raw, const std::filesystem::path& file, Context& ct
         Resolution sub;
         if (!resolveImpl(base.raw, base.file, ctx, sub)) return false;
         addDependency(out, base.uuid, sub.dependencies);
+        addDependencyFiles(out, base.file, sub.files);
         revisions.push_back(sub.doc.value("revision", 0));
         for (const json& r : entitiesOf(sub.doc)) {
             if (!r.is_object()) continue;
@@ -779,7 +791,7 @@ bool editPrefabResolved(const std::filesystem::path& file, const std::function<b
 }
 
 // Las diferencias de `file` para una entidad (id resuelto) y una clave
-// ("Comp|campo" o "#clave"): se quitan (revision + 1).
+// ("Comp|campo", "#clave", "+Comp" o "-Comp"): se quitan (revision + 1).
 bool removeOwnPatches(const std::filesystem::path& file, const std::string& source, const std::string& what,
                       std::string* error) {
     json raw = parseObject(readText(file));
@@ -793,26 +805,42 @@ bool removeOwnPatches(const std::filesystem::path& file, const std::string& sour
     const auto origin = r.origins.find(source);
     if (origin == r.origins.end()) return true;  // propia: no hay diferencia
     const std::string target = origin->second.source;
+    // La diferencia que corresponde a `what`: op y, segun el caso, componente o campo.
+    std::string op;
     std::string component;
     std::string field;
-    std::string info;
-    if (!what.empty() && what[0] == '#') {
-        info = what.substr(1);
+    if (what == "-") {
+        op = "removeEntity";
+    } else if (!what.empty() && what[0] == '#') {
+        op = "info";
+        field = what.substr(1);
     } else if (const std::size_t bar = what.find('|'); bar != std::string::npos) {
+        op = "set";
         component = what.substr(0, bar);
         field = what.substr(bar + 1);
+    } else if (what.size() > 1 && (what[0] == '+' || what[0] == '-')) {
+        op = what[0] == '+' ? "addComponent" : "removeComponent";
+        component = what.substr(1);
     } else {
         return false;
     }
+    // Un componente anadido o quitado: fuera todas las diferencias de ese
+    // componente en la entidad, tambien la contraria (una variante que lo
+    // quitaba lo seguiria quitando despues de que la base lo gane; uno que solo
+    // anadia la variante seguiria ahi despues de quitarlo de la base).
+    const bool structural = op == "addComponent" || op == "removeComponent";
     const auto drop = [&](json& patches) {
         if (!patches.is_array()) return false;
         const std::size_t before = patches.size();
         json kept = json::array();
         for (json& p : patches) {
-            const bool match = p.is_object() && p.value("target", std::string{}) == target &&
-                               (info.empty() ? (p.value("op", std::string{}) == "set" && p.value("component", std::string{}) == component &&
-                                                p.value("field", std::string{}) == field)
-                                             : (p.value("op", std::string{}) == "info" && p.value("field", std::string{}) == info));
+            bool match = p.is_object() && p.value("target", std::string{}) == target;
+            if (match) {
+                const std::string patch_op = p.value("op", std::string{});
+                match = structural ? (patch_op == "addComponent" || patch_op == "removeComponent" || patch_op == "set") : patch_op == op;
+            }
+            if (match && !component.empty()) match = p.value("component", std::string{}) == component;
+            if (match && !field.empty()) match = p.value("field", std::string{}) == field;
             if (!match) kept.push_back(std::move(p));
         }
         patches = std::move(kept);
@@ -867,13 +895,107 @@ bool originRecord(const std::filesystem::path& file, const std::string& source, 
     return false;
 }
 
-// Pasa un valor con ids de este prefab a los del origen de `source`.
+bool originSubtree(const std::filesystem::path& file, const std::string& source, json& records, PrefabOrigin* where,
+                   std::string* error) {
+    json raw;
+    Resolution r;
+    if (!resolveFile(file, &raw, r, error)) return false;
+    const auto origin = r.origins.find(source);
+    if (origin == r.origins.end() || origin->second.file.empty()) {
+        if (error) *error = "la entidad no viene de una base ni de un prefab anidado";
+        return false;
+    }
+    Resolution sub;
+    if (!resolveFile(origin->second.file, nullptr, sub, error)) return false;
+    const PartMaps maps = partMaps(r, origin->second.nested, origin->second.nested.empty());
+    // La entidad y lo que cuelga de ella en el origen (en su orden: padres antes).
+    std::unordered_set<std::string> ids{origin->second.source};
+    records = json::array();
+    for (const json& rec : entitiesOf(sub.doc)) {
+        const std::string id = idOf(rec);
+        if (id != origin->second.source && ids.count(parentOf(rec)) == 0) continue;
+        ids.insert(id);
+        json copy = rec;
+        remapStrings(copy, maps.from_origin);
+        records.push_back(std::move(copy));
+    }
+    if (records.empty()) {
+        if (error) *error = "la base ya no tiene esa entidad";
+        return false;
+    }
+    // La raiz de un anidado no tiene padre en su prefab: cuelga de donde la
+    // pone este (y su sitio, la posicion de la raiz, tambien es de este).
+    if (source == origin->second.nested) {
+        for (const json& rec : entitiesOf(r.doc)) {
+            if (idOf(rec) != source) continue;
+            records[0]["parent"] = rec.contains("parent") ? rec["parent"] : json(nullptr);
+            const auto comps = rec.find("components");
+            if (comps != rec.end() && comps->is_object() && comps->contains("Transform") && records[0].contains("components") &&
+                records[0]["components"].is_object()) {
+                records[0]["components"]["Transform"] = (*comps)["Transform"];
+            }
+            break;
+        }
+    }
+    if (where != nullptr) {
+        *where = PrefabOrigin{origin->second.prefab, origin->second.file, origin->second.source, origin->second.nested,
+                              origin->second.nested.empty()};
+    }
+    return true;
+}
+
+std::vector<std::string> eraseSubtree(json& records, const std::string& id) {
+    std::unordered_set<std::string> removed;
+    if (!records.is_array()) return {};
+    for (const json& r : records) {
+        if (idOf(r) == id) removed.insert(id);
+    }
+    if (removed.empty()) return {};
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const json& r : records) {
+            const std::string parent = parentOf(r);
+            if (!parent.empty() && removed.count(parent) != 0 && removed.insert(idOf(r)).second) grew = true;
+        }
+    }
+    json kept = json::array();
+    for (json& r : records) {
+        if (removed.count(idOf(r)) == 0) kept.push_back(std::move(r));
+    }
+    records = std::move(kept);
+    return std::vector<std::string>(removed.begin(), removed.end());
+}
+
+// Pasa un valor con ids de este prefab a los del origen de `source`. Una
+// referencia a una entidad de este prefab que no esta en el origen (una
+// propia de la variante, una de fuera del anidado) queda vacia: alli
+// apuntaria a un id que no existe.
 void toOriginSpace(const std::filesystem::path& file, const std::string& source, json& value) {
     Resolution r;
     if (!resolveFile(file, nullptr, r, nullptr)) return;
     const auto origin = r.origins.find(source);
     if (origin == r.origins.end()) return;
-    remapStrings(value, partMaps(r, origin->second.nested, origin->second.nested.empty()).to_origin);
+    std::unordered_map<std::string, std::string> map = partMaps(r, origin->second.nested, origin->second.nested.empty()).to_origin;
+    std::unordered_set<std::string> outside;
+    for (const json& rec : entitiesOf(r.doc)) {
+        const std::string id = idOf(rec);
+        if (!id.empty() && map.count(id) == 0) outside.insert(id);
+    }
+    int cleared = 0;
+    const std::function<void(const json&)> count = [&](const json& j) {
+        if (j.is_string()) {
+            if (outside.count(j.get_ref<const std::string&>()) != 0) ++cleared;
+        } else if (j.is_array() || j.is_object()) {
+            for (const json& item : j) count(item);
+        }
+    };
+    count(value);
+    if (cleared > 0) {
+        for (const std::string& id : outside) map.emplace(id, std::string{});
+        std::cerr << "[Prefab] " << cleared << " referencia(s) a entidades que no estan en \"" << toUtf8(origin->second.file.stem())
+                  << "\" quedan vacias alli\n";
+    }
+    remapStrings(value, map);
 }
 
 }  // namespace detail
@@ -1062,6 +1184,250 @@ std::vector<std::string> prefabInheritedOverrides(const std::filesystem::path& f
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
+}
+
+
+// --- Pestana del prefab, cambiar de base, anidar y caches -----------------------------
+
+std::shared_ptr<const ParsedPrefab> parsePrefabBaseline(const std::filesystem::path& file) {
+    if (plainPrefabFile(file)) return nullptr;
+    // Cache: mientras no cambie ningun archivo (el suyo y lo que usa) ni se
+    // escriba un .crprefab desde el motor, la misma linea base.
+    struct Cached {
+        std::uint64_t stamp = 0;
+        std::uint64_t writes = 0;
+        std::vector<std::filesystem::path> files;
+        std::shared_ptr<const ParsedPrefab> doc;
+    };
+    static std::mutex mutex;
+    static std::unordered_map<std::string, Cached> cache;
+    const std::string key = toUtf8(file);
+    const std::uint64_t writes = prefabWriteGeneration();
+    {
+        std::lock_guard lock(mutex);
+        const auto it = cache.find(key);
+        if (it != cache.end() && it->second.writes == writes && it->second.stamp == prefabFilesStamp(it->second.files)) {
+            return it->second.doc;
+        }
+    }
+    json raw;
+    Resolution r;
+    if (!resolveFile(file, &raw, r, nullptr)) return nullptr;
+    // El documento resuelto de cada origen, una vez, con sus registros por id.
+    std::unordered_map<std::string, std::unordered_map<std::string, json>> origin_records;
+    std::unordered_map<std::string, PartMaps> maps_by_part;
+    // Todas las entidades de la base y de los anidados, tambien las que este
+    // prefab borro (asi salen como "id|-"). En el orden de los ids (estable).
+    std::vector<std::string> ids;
+    ids.reserve(r.origins.size());
+    for (const auto& [id, origin] : r.origins) ids.push_back(id);
+    std::sort(ids.begin(), ids.end());
+    json entities = json::array();
+    for (const std::string& id : ids) {
+        const auto origin = r.origins.find(id);
+        if (origin->second.source.empty() || origin->second.file.empty()) continue;
+        const std::string file_key = toUtf8(origin->second.file);
+        auto docs = origin_records.find(file_key);
+        if (docs == origin_records.end()) {
+            Resolution sub;
+            std::unordered_map<std::string, json> by_id;
+            if (resolveFile(origin->second.file, nullptr, sub, nullptr)) {
+                for (const json& o : entitiesOf(sub.doc)) {
+                    if (o.is_object()) by_id[idOf(o)] = o;
+                }
+            }
+            docs = origin_records.emplace(file_key, std::move(by_id)).first;
+        }
+        const auto found = docs->second.find(origin->second.source);
+        if (found == docs->second.end()) continue;
+        const std::string part = origin->second.nested.empty() ? std::string("<base>") : origin->second.nested;
+        auto maps = maps_by_part.find(part);
+        if (maps == maps_by_part.end()) {
+            maps = maps_by_part.emplace(part, partMaps(r, origin->second.nested, origin->second.nested.empty())).first;
+        }
+        json record = found->second;
+        remapStrings(record, maps->second.from_origin);
+        // La raiz de un anidado no tiene padre en su prefab: el suyo es el de
+        // aqui (el Inspector la ensena como hijo borrado de esa entidad).
+        if (id == origin->second.nested) {
+            for (const json& rec : entitiesOf(r.doc)) {
+                if (idOf(rec) != id) continue;
+                record["parent"] = rec.contains("parent") ? rec["parent"] : json(nullptr);
+                break;
+            }
+        }
+        entities.push_back(std::move(record));
+    }
+    auto doc = std::make_shared<ParsedPrefab>();
+    doc->revision = r.doc.value("revision", 0);
+    doc->root = json::object();
+    doc->root["entities"] = std::move(entities);
+    std::vector<std::filesystem::path> files = r.files;
+    files.push_back(file);
+    std::lock_guard lock(mutex);
+    if (cache.size() > 64) cache.clear();
+    cache[key] = Cached{prefabFilesStamp(files), writes, std::move(files), doc};
+    return doc;
+}
+
+bool setPrefabVariantBase(const std::filesystem::path& file, const std::filesystem::path& base_file, std::string* error) {
+    const json raw = parseObject(readText(file));
+    if (raw.empty()) {
+        if (error) *error = "no se pudo leer " + toUtf8(file);
+        return false;
+    }
+    if (!isVariant(raw)) {
+        if (error) *error = "no es una variante";
+        return false;
+    }
+    const json base_raw = parseObject(readText(base_file));
+    const Uuid base_uuid = Uuid::parse(base_raw.value("uuid", std::string{}));
+    const Uuid self = Uuid::parse(raw.value("uuid", std::string{}));
+    if (!base_uuid.valid()) {
+        if (error) *error = "la base nueva no es un prefab valido";
+        return false;
+    }
+    if (base_uuid == self || detail::prefabFileDependsOn(base_file, self)) {
+        if (error) *error = "ciclo de prefabs: la base nueva es (o usa) esta variante";
+        return false;
+    }
+    // Lo que da ahora la variante (se conserva tal cual).
+    Resolution current;
+    Context ctx;
+    if (!resolveImpl(raw, file, ctx, current)) {
+        if (error) *error = ctx.error;
+        return false;
+    }
+    json base_doc;
+    if (!resolvedDocument(base_raw, base_file, base_doc, error)) return false;
+    json records = entitiesOf(current.doc);
+    const json& base_entities = entitiesOf(base_doc);
+    // La raiz de la variante pasa a ser la de la nueva base (si no, quedarian dos raices).
+    const std::string old_root = records.empty() ? std::string{} : idOf(records[0]);
+    const std::string new_root = base_entities.empty() ? std::string{} : idOf(base_entities[0]);
+    if (!old_root.empty() && !new_root.empty() && old_root != new_root) {
+        remapStrings(records, std::unordered_map<std::string, std::string>{{old_root, new_root}});
+    }
+    json previous = raw;
+    previous[kPrefabVariantKey] = {{"uuid", base_uuid.toString()},
+                                   {"path", detail::prefabLinkPath(base_file, file)},
+                                   {"name", base_raw.value("name", toUtf8(base_file.stem()))}};
+    json out = json::object();
+    for (auto it = raw.begin(); it != raw.end(); ++it) {
+        const std::string& key = it.key();
+        if (key == "entities" || key == "revision" || key == kPrefabVariantKey || key == "patches") continue;
+        out[key] = it.value();
+    }
+    out["revision"] = raw.value("revision", 0) + 1;
+    if (!detail::unresolvePrefab(previous, file, self, records, {}, out, error)) return false;
+    return writeFileAtomic(file, out.dump(2), error);
+}
+
+std::string addNestedPrefab(const std::filesystem::path& file, const std::filesystem::path& child_file,
+                            const std::string& parent, std::string* error) {
+    json raw = parseObject(readText(file));
+    if (raw.empty()) {
+        if (error) *error = "no se pudo leer " + toUtf8(file);
+        return {};
+    }
+    const json child_raw = parseObject(readText(child_file));
+    const Uuid child = Uuid::parse(child_raw.value("uuid", std::string{}));
+    const Uuid self = Uuid::parse(raw.value("uuid", std::string{}));
+    if (!child.valid()) {
+        if (error) *error = "el prefab que se anida no es valido";
+        return {};
+    }
+    if (child == self || detail::prefabFileDependsOn(child_file, self)) {
+        if (error) *error = "ciclo de prefabs: el que se anida es (o usa) este prefab";
+        return {};
+    }
+    json doc;
+    if (!resolvedDocument(raw, file, doc, error)) return {};
+    const json& records = entitiesOf(doc);
+    std::string parent_id = parent;
+    if (parent_id.empty() && !records.empty()) parent_id = idOf(records[0]);
+    const bool found = std::any_of(records.begin(), records.end(), [&](const json& r) { return idOf(r) == parent_id; });
+    if (parent_id.empty() || !found) {
+        if (error) *error = "el prefab no tiene esa entidad";
+        return {};
+    }
+    const std::string nested = Uuid::generate().toString();
+    json link = {{"uuid", child.toString()},
+                 {"path", detail::prefabLinkPath(child_file, file)},
+                 {"name", child_raw.value("name", toUtf8(child_file.stem()))}};
+    if (!raw.contains("entities") || !raw["entities"].is_array()) raw["entities"] = json::array();
+    raw["entities"].push_back({{"uuid", nested}, {"parent", parent_id}, {kPrefabNestedKey, std::move(link)}});
+    raw["revision"] = raw.value("revision", 0) + 1;
+    // Que se resuelva antes de escribir nada.
+    json check;
+    if (!detail::resolvePrefabJson(raw, file, check, error)) return {};
+    if (!writeFileAtomic(file, raw.dump(2), error)) return {};
+    return nested;
+}
+
+namespace {
+
+// prefabNestedRoots: las de primer nivel (raiz de cada anidado directo) y las
+// que vienen de dentro de sus origenes (base o anidados), pasadas a los ids de
+// aqui. `depth` corta una cadena demasiado larga (los ciclos ya no resuelven).
+void collectNestedRoots(const std::filesystem::path& file, int depth, std::unordered_map<std::string, PrefabOrigin>& out) {
+    if (depth > 16 || plainPrefabFile(file)) return;
+    Resolution r;
+    if (!resolveFile(file, nullptr, r, nullptr)) return;
+    for (const auto& [id, origin] : r.origins) {
+        if (!origin.nested.empty() && origin.nested == id) out[id] = PrefabOrigin{origin.prefab, origin.file, origin.source, id, false};
+    }
+    std::unordered_map<std::string, std::unordered_map<std::string, PrefabOrigin>> deeper;  // por archivo de origen
+    for (const auto& [id, origin] : r.origins) {
+        if (origin.file.empty() || origin.source.empty() || out.count(id) != 0) continue;
+        const std::string key = toUtf8(origin.file);
+        auto it = deeper.find(key);
+        if (it == deeper.end()) {
+            std::unordered_map<std::string, PrefabOrigin> sub;
+            collectNestedRoots(origin.file, depth + 1, sub);
+            it = deeper.emplace(key, std::move(sub)).first;
+        }
+        if (const auto found = it->second.find(origin.source); found != it->second.end()) {
+            PrefabOrigin o = found->second;
+            o.nested = id;
+            out[id] = std::move(o);
+        }
+    }
+}
+
+}  // namespace
+
+std::unordered_map<std::string, PrefabOrigin> prefabNestedRoots(const std::filesystem::path& file) {
+    std::unordered_map<std::string, PrefabOrigin> out;
+    collectNestedRoots(file, 0, out);
+    return out;
+}
+
+std::string readPrefabFile(const std::filesystem::path& file, std::vector<std::filesystem::path>* dependencies) {
+    if (dependencies != nullptr) dependencies->clear();
+    std::string text = readText(file);
+    if (!prefabNeedsResolve(text)) return text;
+    const json raw = parseObject(text);
+    if (!detail::hasPrefabStructure(raw)) return text;
+    Resolution r;
+    Context ctx;
+    if (!resolveImpl(raw, file, ctx, r)) {
+        std::cerr << "[Prefab] " << toUtf8(file.filename()) << ": " << ctx.error << "\n";
+        return {};
+    }
+    if (dependencies != nullptr) *dependencies = r.files;
+    return r.doc.dump(2);
+}
+
+std::uint64_t prefabFilesStamp(const std::vector<std::filesystem::path>& files) {
+    std::uint64_t h = 0;
+    for (const std::filesystem::path& f : files) {
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(f, ec);
+        const std::uint64_t t = ec ? 0x5A5A5A5Aull : static_cast<std::uint64_t>(stamp.time_since_epoch().count());
+        h = mix64(h ^ (t + 0x9E3779B97F4A7C15ull)) + 1;
+    }
+    return h;
 }
 
 }  // namespace cramion::ecs

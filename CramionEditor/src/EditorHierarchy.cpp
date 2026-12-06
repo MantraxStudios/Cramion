@@ -481,7 +481,9 @@ void EditorApp::drawHierarchyRow(const HierarchyRow& row, bool scroll_to) {
             ImU32 tint = IM_COL32_WHITE;
             const Icon icon = entityIcon(entity, tint);
             if (!entity.activeInHierarchy()) tint = (tint & 0x00FFFFFFu) | 0x70000000u;
-            imgui_.drawIcon(draw, icon, ImVec2(label_x, row_min.y + (row_h - icon_size) * 0.5f), icon_size, tint);
+            const ImVec2 icon_pos(label_x, row_min.y + (row_h - icon_size) * 0.5f);
+            // Raiz de un prefab anidado: su propio icono (caja dentro de caja).
+            if (!drawPrefabEntityIcon(draw, entity, icon_pos, icon_size, tint)) imgui_.drawIcon(draw, icon, icon_pos, icon_size, tint);
             if (!renaming) {
                 const std::string& label = entity.name();
                 const ImVec2 text_pos(name_x, row_min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f);

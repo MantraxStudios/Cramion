@@ -67,7 +67,7 @@ bool isTextAsset(const std::string& extension) {
     static const std::set<std::string> kText = {".crscene", ".crprefab", ".crmat", ".crrt",  ".crpaint", ".crshader",
                                                 ".cpp", ".h", ".crgraph", ".json",     ".txt",   ".ini",   ".crcontroller",
                                                 ".cranim",  ".crterrain", ".crui", ".csv",  ".crfsm",
-                                                ".crmmdb"};
+                                                ".crmmdb", ".cranimator"};
     return kText.count(extension) != 0;
 }
 
@@ -157,14 +157,26 @@ DataPackCollection collectDependencies(const std::vector<std::filesystem::path>&
 
     std::set<std::string> seen;  // rutas normalizadas (minusculas)
     std::deque<std::filesystem::path> queue;
-    const auto add = [&](const std::filesystem::path& file) {
+    const auto add_one = [&](const std::filesystem::path& file) {
         std::error_code ec;
         std::filesystem::path canonical = std::filesystem::weakly_canonical(file, ec);
-        if (ec || !std::filesystem::is_regular_file(canonical, ec) || !isInside(canonical, root)) return false;
-        if (!seen.insert(lower(utf8(canonical))).second) return true;
+        if (ec || !std::filesystem::is_regular_file(canonical, ec) || !isInside(canonical, root)) return std::filesystem::path{};
+        if (!seen.insert(lower(utf8(canonical))).second) return canonical;
         result.files.push_back(canonical);
         result.bytes += std::filesystem::file_size(canonical, ec);
         queue.push_back(canonical);
+        return canonical;
+    };
+    const auto add = [&](const std::filesystem::path& file) {
+        const std::filesystem::path canonical = add_one(file);
+        if (canonical.empty()) return false;
+        // Un modelo lleva al lado los eventos, curvas y secciones de sus clips
+        // (<modelo>.crdata.crclipmeta): no lo nombra nadie, va con el modelo.
+        if (lower(canonical.extension().string()) == ".crdata") {
+            std::error_code ec;
+            const std::filesystem::path sidecar = std::filesystem::path(canonical).concat(".crclipmeta");
+            if (std::filesystem::is_regular_file(sidecar, ec)) add_one(sidecar);
+        }
         return true;
     };
     for (const std::filesystem::path& scene : scenes) {

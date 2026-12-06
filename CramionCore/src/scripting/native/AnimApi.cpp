@@ -90,15 +90,15 @@ void rotateBy(ecs::Entity e, float yaw) {
 // Aplica (o entrega al script) el root motion pendiente de un Animator.
 void applyRootMotion(Runtime& rt, ecs::Entity e, ecs::Animator& a, float dt) {
     ecs::AnimatorRuntime& r = a.runtime;
-    const Vec3 delta = r.root_delta_position;
-    const float yaw = r.root_delta_yaw;
-    r.root_delta_position = Vec3{};
-    r.root_delta_yaw = 0.0f;
+    const ecs::RootMotionStep step = ecs::consumeRootMotion(r, dt);
+    const Vec3 delta = step.delta;
+    const float yaw = step.yaw;
     r.last_root_position = delta;
     r.last_root_yaw = yaw;
-    const bool still = delta.x == 0.0f && delta.y == 0.0f && delta.z == 0.0f && yaw == 0.0f;
-    if (a.root_motion != ecs::RootMotionMode::Rigidbody || !still) {
-        // (sigue abajo; el Rigidbody parado se trata aqui)
+    const bool still = step.still();
+    if (a.root_motion != ecs::RootMotionMode::Rigidbody || !still || step.hold) {
+        // (sigue abajo; el Rigidbody parado se trata aqui. Saltado por el LOD
+        // de animacion: conserva la velocidad que lleva.)
     } else if (r.root_body_driven) {
         // La animacion dejo de mover: se quita la velocidad que puso (una vez).
         r.root_body_driven = false;
@@ -125,11 +125,14 @@ void applyRootMotion(Runtime& rt, ecs::Entity e, ecs::Animator& a, float dt) {
         }
         case ecs::RootMotionMode::Rigidbody: {
             const ecs::Entity body = selfOrAncestorWith<physics::Rigidbody>(e);
-            if (!body.valid() || rt.physics == nullptr || dt <= 1e-6f) break;
-            // Velocidad en XZ (la caida la sigue llevando la fisica) y giro en Y.
+            const float seconds = step.seconds;
+            if (!body.valid() || rt.physics == nullptr || seconds <= 1e-6f) break;
+            // Velocidad en XZ (la caida la sigue llevando la fisica) y giro en
+            // Y, repartidos en los segundos de animacion que cubre el
+            // desplazamiento (con el LOD, varios frames: sin tirones).
             const Vec3 v = rt.physics->linearVelocity(body);
-            rt.physics->setLinearVelocity(body, Vec3{delta.x / dt, v.y, delta.z / dt});
-            rt.physics->setAngularVelocity(body, Vec3{0.0f, yaw / dt, 0.0f});
+            rt.physics->setLinearVelocity(body, Vec3{delta.x / seconds, v.y, delta.z / seconds});
+            rt.physics->setAngularVelocity(body, Vec3{0.0f, yaw / seconds, 0.0f});
             r.root_body_driven = true;
             break;
         }
@@ -153,7 +156,7 @@ void dispatchAnimation(Runtime& rt, float dt) {
     for (const entt::entity h : rt.world->registry().view<ecs::Animator>()) {
         const ecs::Animator& a = rt.world->registry().get<ecs::Animator>(h);
         const ecs::AnimatorRuntime& r = a.runtime;
-        const bool pending = !r.events.empty() || r.root_body_driven || r.root_delta_yaw != 0.0f ||
+        const bool pending = !r.events.empty() || r.root_body_driven || r.root_lod_hold || r.root_delta_yaw != 0.0f ||
                              r.root_delta_position.x != 0.0f || r.root_delta_position.y != 0.0f ||
                              r.root_delta_position.z != 0.0f || r.last_root_yaw != 0.0f ||
                              r.last_root_position.x != 0.0f || r.last_root_position.y != 0.0f ||
@@ -316,6 +319,8 @@ void registerAnimApi(Runtime& rt) {
             ecs::AnimatorRuntime& r = rt.world->registry().get<ecs::Animator>(h).runtime;
             r.root_delta_position = Vec3{};
             r.root_delta_yaw = 0.0f;
+            r.root_delta_seconds = 0.0f;
+            r.root_lod_hold = false;
             r.events.clear();
         }
     });

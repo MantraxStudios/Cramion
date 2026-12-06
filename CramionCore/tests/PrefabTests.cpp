@@ -21,6 +21,7 @@
 #include "CramionCore/scripting/Scripting.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -537,6 +538,540 @@ void testBlendShapeWeights(const std::filesystem::path& root) {
           "la variante guarda que no tiene pesos (y la base sigue con el suyo)");
 }
 
+// --- Segunda tanda: cambios de estructura sueltos, pestana en vivo, cambiar
+// la base, anidar desde fuera y caches con hijos editados fuera del motor ---
+
+bool hasKey(const std::vector<std::string>& keys, const std::string& key) {
+    return std::find(keys.begin(), keys.end(), key) != keys.end();
+}
+
+void testStructuralOverrides(const std::filesystem::path& root) {
+    std::printf("Cambios de estructura sueltos (componentes y entidades)\n");
+    std::string error;
+    const std::filesystem::path pf = root / "Prefabs" / "Estructura";
+    std::filesystem::create_directories(pf);
+    const std::filesystem::path base_file = pf / "Torre.crprefab";
+    const std::filesystem::path variant_file = pf / "TorreRoja.crprefab";
+    {
+        ecs::World w;
+        ecs::Entity tower = w.create("Torre");
+        tower.add<ecs::Light>().intensity = 4.0f;
+        ecs::Entity top = w.create("Almena", tower);
+        top.add<physics::BoxCollider>();
+        w.create("Bandera", top).add<physics::SphereCollider>();
+        w.create("Puerta", tower).add<physics::BoxCollider>();
+        check(ecs::createPrefab(w, tower, base_file, &error), "crear Torre (Almena > Bandera, Puerta)");
+    }
+    check(ecs::createPrefabVariant(base_file, variant_file, &error), "crear la variante TorreRoja");
+    locate({base_file, variant_file});
+
+    // Claves por partes.
+    const auto k1 = ecs::parsePrefabOverrideKey("a|-");
+    const auto k2 = ecs::parsePrefabOverrideKey("a|+Light");
+    const auto k3 = ecs::parsePrefabOverrideKey("a|-Light");
+    const auto k4 = ecs::parsePrefabOverrideKey("a|Light|range");
+    const auto k5 = ecs::parsePrefabOverrideKey("a|#tag");
+    check(k1 && k1->kind == ecs::PrefabOverrideKey::Kind::RemovedEntity && k2 && k2->kind == ecs::PrefabOverrideKey::Kind::AddedComponent &&
+              k2->component == "Light" && k3 && k3->kind == ecs::PrefabOverrideKey::Kind::RemovedComponent && k4 &&
+              k4->kind == ecs::PrefabOverrideKey::Kind::Field && k4->field == "range" && k5 && k5->kind == ecs::PrefabOverrideKey::Kind::Info &&
+              !ecs::parsePrefabOverrideKey("sinbarra"),
+          "parsePrefabOverrideKey distingue campo, info, componente anadido/quitado y entidad borrada");
+
+    ecs::World scene;
+    const auto make = [&](const std::filesystem::path& f) {
+        ecs::Entity e = ecs::instantiatePrefab(scene, ecs::readPrefabFile(f));
+        return e;
+    };
+    // Instancia con: Almena borrada, Light quitada de la raiz, SphereCollider anadido a la Puerta.
+    ecs::Entity inst = make(base_file);
+    ecs::Entity top = named(scene, inst, "Almena").front();
+    ecs::Entity door = named(scene, inst, "Puerta").front();
+    const std::string top_id = top.get<ecs::PrefabLink>().source;
+    const std::string flag_id = named(scene, inst, "Bandera").front().get<ecs::PrefabLink>().source;
+    const std::string door_id = door.get<ecs::PrefabLink>().source;
+    const std::string root_id = inst.get<ecs::PrefabLink>().source;
+    scene.destroy(top);
+    inst.remove<ecs::Light>();
+    door.add<physics::SphereCollider>().radius = 2.0f;
+    const std::string base_text = ecs::readPrefabFile(base_file);
+    ecs::recordOverrides(scene, inst, base_text);
+    const auto& ov = inst.get<ecs::PrefabInstance>().overrides;
+    check(hasKey(ov, top_id + "|-") && hasKey(ov, flag_id + "|-") && hasKey(ov, root_id + "|-Light") &&
+              hasKey(ov, door_id + "|+SphereCollider"),
+          "la instancia apunta la entidad borrada (y su hijo), el componente quitado y el anadido");
+
+    // Revertir uno a uno.
+    check(ecs::revertOverride(scene, inst, door_id + "|+SphereCollider", base_text) && !door.has<physics::SphereCollider>() &&
+              !hasKey(inst.get<ecs::PrefabInstance>().overrides, door_id + "|+SphereCollider"),
+          "revertir un componente anadido lo quita");
+    check(ecs::revertOverride(scene, inst, root_id + "|-Light", base_text) && inst.has<ecs::Light>() &&
+              inst.get<ecs::Light>().intensity == 4.0f,
+          "revertir un componente quitado lo vuelve a poner con los valores del prefab");
+    check(ecs::revertOverride(scene, inst, top_id + "|-", base_text) && named(scene, inst, "Almena").size() == 1 &&
+              named(scene, inst, "Bandera").size() == 1 && inst.get<ecs::PrefabInstance>().overrides.empty(),
+          "revertir una entidad borrada la recrea con lo que colgaba de ella");
+
+    // Aplicar uno a uno al prefab.
+    ecs::Entity inst2 = make(base_file);
+    named(scene, inst2, "Puerta").front().add<physics::SphereCollider>().radius = 3.0f;
+    scene.destroy(named(scene, inst2, "Almena").front());
+    ecs::recordOverrides(scene, inst2, base_text);
+    const std::string t1 = ecs::applyOverride(scene, inst2, door_id + "|+SphereCollider", base_file, false, &error);
+    ecs::World check1;
+    ecs::Entity fresh1 = ecs::instantiatePrefab(check1, t1);
+    check(!t1.empty() && named(check1, fresh1, "Puerta").front().has<physics::SphereCollider>() &&
+              named(check1, fresh1, "Puerta").front().get<physics::SphereCollider>().radius == 3.0f &&
+              named(check1, fresh1, "Almena").size() == 1,
+          "aplicar un componente anadido: el prefab lo gana (y la Almena sigue)");
+    const std::string t2 = ecs::applyOverride(scene, inst2, top_id + "|-", base_file, false, &error);
+    ecs::World check2;
+    ecs::Entity fresh2 = ecs::instantiatePrefab(check2, t2);
+    check(!t2.empty() && named(check2, fresh2, "Almena").empty() && named(check2, fresh2, "Bandera").empty() &&
+              inst2.get<ecs::PrefabInstance>().overrides.empty() && inst2.get<ecs::PrefabInstance>().revision == ecs::prefabRevision(t2),
+          "aplicar una entidad borrada: sale del prefab con sus hijos y la instancia queda al dia");
+    error.clear();
+    check(ecs::applyOverride(scene, inst2, root_id + "|-", base_file, false, &error).empty() && !error.empty(),
+          "la raiz no se puede borrar del prefab (ni esta borrada)");
+
+    // Variante: quitar la Puerta y un componente y aplicarlo a la base.
+    ecs::Entity red = make(variant_file);
+    ecs::Entity red_door = named(scene, red, "Puerta").front();
+    red_door.remove<physics::BoxCollider>();
+    const std::string variant_text = ecs::readPrefabFile(variant_file);
+    ecs::recordOverrides(scene, red, variant_text);
+    const std::string t3 = ecs::applyOverride(scene, red, door_id + "|-BoxCollider", variant_file, /*to_base=*/true, &error);
+    ecs::World check3;
+    ecs::Entity base_now = ecs::instantiatePrefab(check3, ecs::readPrefabFile(base_file));
+    check(!t3.empty() && !named(check3, base_now, "Puerta").front().has<physics::BoxCollider>() &&
+              ecs::readPrefabFileRaw(variant_file).find("removeComponent") == std::string::npos,
+          "aplicar a la base un componente quitado: la base lo pierde y la variante no guarda la diferencia");
+    scene.destroy(named(scene, red, "Puerta").front());
+    ecs::recordOverrides(scene, red, ecs::readPrefabFile(variant_file));
+    const std::string t4 = ecs::applyOverride(scene, red, door_id + "|-", variant_file, false, &error);
+    ecs::World check4;
+    ecs::Entity red_now = ecs::instantiatePrefab(check4, t4);
+    ecs::Entity base_again = ecs::instantiatePrefab(check4, ecs::readPrefabFile(base_file));
+    check(!t4.empty() && named(check4, red_now, "Puerta").empty() && named(check4, base_again, "Puerta").size() == 1 &&
+              ecs::readPrefabFileRaw(variant_file).find("removeEntity") != std::string::npos,
+          "aplicar a la variante una entidad borrada: diferencia removeEntity, la base la conserva");
+}
+
+// Revision: aplicar a la base un componente que la variante quita (o anade)
+// no debe dejar en la variante la diferencia contraria (la instancia seguiria
+// marcada y la variante no heredaria lo aplicado).
+void testStructuralToBaseClearsVariant(const std::filesystem::path& root) {
+    std::printf("Aplicar a la base cambios de estructura que la variante ya tenia\n");
+    std::string error;
+    const std::filesystem::path pf = root / "Prefabs" / "EstructuraBase";
+    std::filesystem::create_directories(pf);
+    const std::filesystem::path base_file = pf / "Faro.crprefab";
+    const std::filesystem::path variant_file = pf / "FaroViejo.crprefab";
+    {
+        ecs::World w;
+        ecs::Entity faro = w.create("Faro");
+        w.create("Lampara", faro).add<physics::SphereCollider>().radius = 1.0f;
+        w.create("Puerta", faro);
+        check(ecs::createPrefab(w, faro, base_file, &error), "crear Faro (Lampara con SphereCollider, Puerta sin nada)");
+    }
+    check(ecs::createPrefabVariant(base_file, variant_file, &error), "crear la variante FaroViejo");
+    locate({base_file, variant_file});
+
+    // La variante quita el SphereCollider de la Lampara y anade un BoxCollider a la Puerta.
+    ecs::World scene;
+    {
+        ecs::Entity v = ecs::instantiatePrefab(scene, ecs::readPrefabFile(variant_file));
+        ecs::Entity lamp = named(scene, v, "Lampara").front();
+        ecs::Entity door = named(scene, v, "Puerta").front();
+        const std::string lamp_id = lamp.get<ecs::PrefabLink>().source;
+        const std::string door_id = door.get<ecs::PrefabLink>().source;
+        lamp.remove<physics::SphereCollider>();
+        door.add<physics::BoxCollider>();
+        ecs::recordOverrides(scene, v, ecs::readPrefabFile(variant_file));
+        check(!ecs::applyOverride(scene, v, lamp_id + "|-SphereCollider", variant_file, false, &error).empty() &&
+                  !ecs::applyOverride(scene, v, door_id + "|+BoxCollider", variant_file, false, &error).empty(),
+              "la variante guarda las dos diferencias");
+        const std::string raw = ecs::readPrefabFileRaw(variant_file);
+        check(raw.find("removeComponent") != std::string::npos && raw.find("addComponent") != std::string::npos,
+              "como removeComponent y addComponent");
+        scene.destroy(v);
+    }
+
+    // Una instancia de la variante devuelve el SphereCollider (radio 5) y quita el BoxCollider.
+    ecs::Entity inst = ecs::instantiatePrefab(scene, ecs::readPrefabFile(variant_file));
+    ecs::Entity lamp = named(scene, inst, "Lampara").front();
+    ecs::Entity door = named(scene, inst, "Puerta").front();
+    const std::string lamp_id = lamp.get<ecs::PrefabLink>().source;
+    const std::string door_id = door.get<ecs::PrefabLink>().source;
+    check(!lamp.has<physics::SphereCollider>() && door.has<physics::BoxCollider>(), "la instancia nace como la variante");
+    lamp.add<physics::SphereCollider>().radius = 5.0f;
+    door.remove<physics::BoxCollider>();
+    ecs::recordOverrides(scene, inst, ecs::readPrefabFile(variant_file));
+    check(hasKey(inst.get<ecs::PrefabInstance>().overrides, lamp_id + "|+SphereCollider") &&
+              hasKey(inst.get<ecs::PrefabInstance>().overrides, door_id + "|-BoxCollider"),
+          "la instancia apunta el componente devuelto y el quitado");
+
+    const std::string t1 = ecs::applyOverride(scene, inst, lamp_id + "|+SphereCollider", variant_file, /*to_base=*/true, &error);
+    const std::string t2 = ecs::applyOverride(scene, inst, door_id + "|-BoxCollider", variant_file, /*to_base=*/true, &error);
+    const std::string raw = ecs::readPrefabFileRaw(variant_file);
+    check(!t1.empty() && !t2.empty() && raw.find("removeComponent") == std::string::npos && raw.find("addComponent") == std::string::npos,
+          "aplicar a la base quita de la variante la diferencia contraria (removeComponent / addComponent)");
+    ecs::World check1;
+    ecs::Entity base_now = ecs::instantiatePrefab(check1, ecs::readPrefabFile(base_file));
+    ecs::Entity variant_now = ecs::instantiatePrefab(check1, ecs::readPrefabFile(variant_file));
+    const ecs::Entity base_lamp = named(check1, base_now, "Lampara").front();
+    const ecs::Entity variant_lamp = named(check1, variant_now, "Lampara").front();
+    check(base_lamp.has<physics::SphereCollider>() && base_lamp.get<physics::SphereCollider>().radius == 5.0f &&
+              variant_lamp.has<physics::SphereCollider>() && variant_lamp.get<physics::SphereCollider>().radius == 5.0f,
+          "la base gana el componente con los valores de la instancia y la variante lo hereda");
+    check(!named(check1, base_now, "Puerta").front().has<physics::BoxCollider>() &&
+              !named(check1, variant_now, "Puerta").front().has<physics::BoxCollider>(),
+          "el componente que solo anadia la variante desaparece de las dos");
+    ecs::recordOverrides(scene, inst, ecs::readPrefabFile(variant_file));
+    check(inst.get<ecs::PrefabInstance>().overrides.empty(), "y la instancia queda sin cambios propios");
+}
+
+void testStageLive(const std::filesystem::path& root) {
+    std::printf("Pestana del prefab: marcas en vivo y estructura\n");
+    std::string error;
+    const std::filesystem::path pf = root / "Prefabs" / "Estructura";
+    const std::filesystem::path base_file = pf / "Torre.crprefab";
+    const std::filesystem::path variant_file = pf / "TorreRoja.crprefab";
+    locate({base_file, variant_file});
+    check(ecs::parsePrefabBaseline(pf / ".." / "Farola.crprefab") == nullptr, "un prefab de siempre no tiene linea base");
+    const auto baseline = ecs::parsePrefabBaseline(variant_file);
+    check(baseline != nullptr && ecs::parsePrefabBaseline(variant_file) == baseline, "linea base de la variante (y en cache)");
+    if (baseline == nullptr) return;
+
+    ecs::World tab;
+    ecs::Entity stage = ecs::instantiatePrefab(tab, ecs::readPrefabFile(variant_file));
+    const std::string root_id = stage.get<ecs::PrefabLink>().source;
+    // Lo guardado: la Puerta borrada (diferencia de la variante).
+    const auto saved = ecs::prefabStageOverrides(tab, stage, *baseline);
+    std::string door_id;
+    for (const std::string& k : saved) {
+        if (k.size() > 2 && k.compare(k.size() - 2, 2, "|-") == 0) door_id = k.substr(0, k.size() - 2);
+    }
+    check(!door_id.empty() && ecs::prefabRecordName(*baseline, door_id) == "Puerta", "en vivo: la Puerta borrada sale como diferencia");
+    check(ecs::prefabRecordParent(*baseline, door_id) == root_id && ecs::findPrefabRecord(*baseline, "Puerta") == door_id &&
+              ecs::findPrefabRecord(*baseline, door_id) == door_id && ecs::findPrefabRecord(*baseline, "NoEsta").empty() &&
+              ecs::prefabRecordParent(*baseline, root_id).empty(),
+          "nombre y padre de la entidad borrada (para el Inspector) y busqueda por id o nombre");
+    // Cambios sin guardar: un campo y un componente anadido.
+    stage.get<ecs::Light>().range = 77.0f;
+    stage.add<physics::SphereCollider>();
+    const auto live = ecs::prefabStageOverrides(tab, stage, *baseline);
+    check(hasKey(live, root_id + "|Light|range") && hasKey(live, root_id + "|+SphereCollider") &&
+              !hasKey(ecs::prefabInheritedOverrides(variant_file), root_id + "|Light|range"),
+          "en vivo: el campo y el componente aun sin guardar ya salen (las guardadas no)");
+    check(ecs::revertInheritedOverride(tab, stage, root_id + "|+SphereCollider", variant_file) && !stage.has<physics::SphereCollider>(),
+          "revertir en la pestana un componente anadido lo quita");
+    check(ecs::revertInheritedOverride(tab, stage, door_id + "|-", variant_file) && named(tab, stage, "Puerta").size() == 1 &&
+              !hasKey(ecs::prefabStageOverrides(tab, stage, *baseline), door_id + "|-"),
+          "revertir en la pestana una entidad borrada la recrea desde la base");
+    stage.add<physics::CapsuleCollider>();
+    check(ecs::applyInheritedOverride(tab, stage, root_id + "|+CapsuleCollider", variant_file, &error),
+          "aplicar a la base un componente anadido en la pestana");
+    ecs::World check1;
+    ecs::Entity base_now = ecs::instantiatePrefab(check1, ecs::readPrefabFile(base_file));
+    check(base_now.has<physics::CapsuleCollider>(), "la base lo tiene");
+    // Borrar en la pestana y aplicar el borrado a la base.
+    ecs::Entity tab_door = named(tab, stage, "Puerta").front();
+    tab.destroy(tab_door);
+    check(ecs::applyInheritedOverride(tab, stage, door_id + "|-", variant_file, &error), "aplicar a la base una entidad borrada en la pestana");
+    ecs::World check2;
+    check(named(check2, ecs::instantiatePrefab(check2, ecs::readPrefabFile(base_file)), "Puerta").empty(), "la base ya no la tiene");
+}
+
+void testRebaseAndNest(const std::filesystem::path& root) {
+    std::printf("Cambiar la base de una variante y anidar\n");
+    std::string error;
+    const std::filesystem::path pf = root / "Prefabs" / "Bases";
+    std::filesystem::create_directories(pf);
+    const std::filesystem::path a_file = pf / "Lampara.crprefab";
+    const std::filesystem::path mid_file = pf / "LamparaAzul.crprefab";
+    const std::filesystem::path v_file = pf / "LamparaGrande.crprefab";
+    const std::filesystem::path other_file = pf / "Farol.crprefab";
+    {
+        ecs::World w;
+        ecs::Entity lamp = w.create("Lampara");
+        lamp.add<ecs::Light>().intensity = 2.0f;
+        w.create("Pantalla", lamp).add<physics::BoxCollider>();
+        check(ecs::createPrefab(w, lamp, a_file, &error), "crear Lampara");
+        ecs::Entity farol = w.create("Farol");
+        farol.add<ecs::Light>().intensity = 9.0f;
+        check(ecs::createPrefab(w, farol, other_file, &error), "crear Farol (otro prefab)");
+    }
+    check(ecs::createPrefabVariant(a_file, mid_file, &error) && ecs::createPrefabVariant(a_file, v_file, &error), "dos variantes de Lampara");
+    locate({a_file, mid_file, v_file, other_file});
+    ecs::World w;
+    {
+        ecs::Entity mid = ecs::instantiatePrefab(w, ecs::readPrefabFile(mid_file));
+        mid.get<ecs::Light>().color = Vec3{0.0f, 0.0f, 1.0f};
+        check(!ecs::applyInstance(w, mid, mid_file, &error).empty(), "LamparaAzul: color azul");
+        ecs::Entity big = ecs::instantiatePrefab(w, ecs::readPrefabFile(v_file));
+        big.get<ecs::Light>().range = 40.0f;
+        check(!ecs::applyInstance(w, big, v_file, &error).empty(), "LamparaGrande: alcance 40");
+    }
+    ecs::World scene;
+    ecs::Entity placed = ecs::instantiatePrefab(scene, ecs::readPrefabFile(v_file));
+    placed.get<ecs::Light>().intensity = 6.0f;  // cambio propio de la instancia
+    ecs::recordOverrides(scene, placed, ecs::readPrefabFile(v_file));
+    const auto shape = [](ecs::World& world, ecs::Entity e) {
+        e.get<ecs::PrefabInstance>().revision = 0;
+        e.get<ecs::PrefabInstance>().overrides.clear();
+        return normalized(world, e);
+    };
+    ecs::World before_world;
+    const std::string before = shape(before_world, ecs::instantiatePrefab(before_world, ecs::readPrefabFile(v_file)));
+
+    check(ecs::setPrefabVariantBase(v_file, mid_file, &error) &&
+              ecs::prefabVariantBase(ecs::readPrefabFileRaw(v_file)) == ecs::prefabUuid(ecs::readPrefabFileRaw(mid_file)),
+          "LamparaGrande pasa a ser variante de LamparaAzul");
+    ecs::World after_world;
+    ecs::Entity after = ecs::instantiatePrefab(after_world, ecs::readPrefabFile(v_file));
+    check(shape(after_world, after) == before && after.get<ecs::Light>().range == 40.0f && after.get<ecs::Light>().color.z < 0.9f &&
+              after.get<ecs::Light>().color.x == 1.0f,
+          "da lo mismo que antes: su alcance y el color de antes (no el azul de la nueva base)");
+    check(ecs::readPrefabFileRaw(v_file).find("\"color\"") != std::string::npos, "el color de antes queda como diferencia");
+    {
+        ecs::Entity mid = ecs::instantiatePrefab(w, ecs::readPrefabFile(mid_file));
+        mid.get<ecs::Light>().intensity = 12.0f;
+        check(!ecs::applyInstance(w, mid, mid_file, &error).empty(), "cambiar la nueva base");
+    }
+    ecs::World after2;
+    check(ecs::instantiatePrefab(after2, ecs::readPrefabFile(v_file)).get<ecs::Light>().intensity == 12.0f,
+          "lo que cambia la nueva base le llega a la variante");
+    error.clear();
+    const std::string mid_before = ecs::readPrefabFileRaw(mid_file);
+    check(!ecs::setPrefabVariantBase(mid_file, v_file, &error) && error.find("ciclo") != std::string::npos &&
+              ecs::readPrefabFileRaw(mid_file) == mid_before,
+          "cambiar la base a una variante propia se rechaza (ciclo) sin tocar el archivo");
+    check(!ecs::setPrefabVariantBase(a_file, mid_file, &error), "un prefab que no es variante no cambia de base");
+
+    // A un prefab sin relacion: la raiz cambia de id y la instancia de la escena la sigue.
+    check(ecs::setPrefabVariantBase(v_file, other_file, &error), "LamparaGrande pasa a ser variante de Farol");
+    ecs::World after3;
+    ecs::Entity moved = ecs::instantiatePrefab(after3, ecs::readPrefabFile(v_file));
+    check(moved.get<ecs::Light>().range == 40.0f && moved.get<ecs::Light>().intensity == 12.0f &&
+              named(after3, moved, "Pantalla").size() == 1 && moved.childCount() == 1,
+          "con otra base da lo mismo que antes (la Pantalla queda como propia)");
+    const std::string v_text = ecs::readPrefabFile(v_file);
+    const int synced = ecs::syncOutdatedInstances(scene, [&](const Uuid& id) { return id == ecs::prefabUuid(v_text) ? v_text : std::string{}; });
+    const std::string new_root = moved.get<ecs::PrefabLink>().source;
+    check(synced == 1 && placed.get<ecs::PrefabLink>().source == new_root && placed.has<ecs::Light>() &&
+              placed.get<ecs::Light>().range == 40.0f && named(scene, placed, "Pantalla").size() == 1 && placed.childCount() == 1,
+          "la instancia de la escena se pone al dia: su raiz toma el id nuevo y no se duplica nada");
+
+    // Anidar desde fuera (herramientas MCP): Farol dentro de Lampara.
+    const std::string nested = ecs::addNestedPrefab(a_file, other_file, {}, &error);
+    ecs::World nw;
+    ecs::Entity with = ecs::instantiatePrefab(nw, ecs::readPrefabFile(a_file));
+    check(!nested.empty() && named(nw, with, "Farol").size() == 1 && ecs::prefabDependencies(a_file).size() == 1,
+          "addNestedPrefab: Lampara gana un Farol enlazado");
+    const auto origin = ecs::prefabEntityOrigin(a_file, nested);
+    check(origin && origin->nested == nested && std::filesystem::equivalent(origin->file, other_file), "el Farol sale como anidado");
+    error.clear();
+    const std::string farol_before = ecs::readPrefabFileRaw(other_file);
+    check(ecs::addNestedPrefab(other_file, a_file, {}, &error).empty() && error.find("ciclo") != std::string::npos &&
+              ecs::readPrefabFileRaw(other_file) == farol_before,
+          "anidar Lampara dentro de Farol (que ya esta dentro de ella) se rechaza");
+    check(ecs::addNestedPrefab(a_file, other_file, "no-existe", &error).empty(), "anidar bajo una entidad que no esta se rechaza");
+}
+
+void testDependencyStamps(const std::filesystem::path& root) {
+    std::printf("Caches: hijo editado fuera del motor\n");
+    const std::filesystem::path pf = root / "Prefabs" / "Bases";
+    const std::filesystem::path a_file = pf / "Lampara.crprefab";
+    const std::filesystem::path other_file = pf / "Farol.crprefab";
+    std::vector<std::filesystem::path> deps;
+    const std::string text = ecs::readPrefabFile(a_file, &deps);
+    check(!text.empty() && deps.size() == 1 && std::filesystem::equivalent(deps[0], other_file),
+          "readPrefabFile con dependencias: el archivo del Farol anidado");
+    std::vector<std::filesystem::path> none;
+    check(!ecs::readPrefabFile(root / "Prefabs" / "Farola.crprefab", &none).empty() && none.empty(),
+          "un prefab de siempre no tiene dependencias");
+    const std::uint64_t stamp = ecs::prefabFilesStamp(deps);
+    check(stamp == ecs::prefabFilesStamp(deps), "el sello es estable");
+    // Fuera del motor: otro texto y otra fecha (sin pasar por writeText).
+    std::string raw = ecs::readPrefabFileRaw(other_file);
+    const std::size_t at = raw.find("9.0");
+    if (at != std::string::npos) raw.replace(at, 3, "5.0");
+    const std::uint64_t writes = ecs::prefabWriteGeneration();
+    {
+        std::ofstream out(other_file, std::ios::binary | std::ios::trunc);
+        out << raw;
+    }
+    std::error_code ec;
+    std::filesystem::last_write_time(other_file, std::filesystem::last_write_time(other_file, ec) + std::chrono::seconds(5), ec);
+    check(ecs::prefabWriteGeneration() == writes && ecs::prefabFilesStamp(deps) != stamp,
+          "el sello cambia aunque el motor no se entere (sin prefabWriteGeneration)");
+}
+
+std::string linkOf(ecs::World& w, ecs::Entity root, const std::string& name) {
+    const std::vector<ecs::Entity> found = named(w, root, name);
+    return found.empty() ? std::string{} : found.front().get<ecs::PrefabLink>().source;
+}
+
+void testNestedRootsAndRows(const std::filesystem::path& root) {
+    std::printf("Anidados: raices, filas del Inspector y borrar la parte entera\n");
+    std::string error;
+    const std::filesystem::path pf = root / "Prefabs" / "Partes";
+    std::filesystem::create_directories(pf);
+    const std::filesystem::path wheel_file = pf / "Rodillo.crprefab";
+    const std::filesystem::path cart_file = pf / "Carro.crprefab";
+    const std::filesystem::path red_file = pf / "CarroRojo.crprefab";
+    const std::filesystem::path train_file = pf / "Tren.crprefab";
+    cvar::Registry::instance().set("prefab.SaveNested", "true", &error, true);
+    {
+        ecs::World w;
+        ecs::Entity wheel = w.create("Rodillo");
+        wheel.add<physics::BoxCollider>();
+        w.create("Eje", wheel).add<ecs::Light>().intensity = 3.0f;
+        check(ecs::createPrefab(w, wheel, wheel_file, &error), "crear Rodillo (Rodillo > Eje)");
+        locate({wheel_file});
+        ecs::Entity cart = w.create("Carro");
+        cart.add<ecs::Light>();
+        ecs::Entity chassis = w.create("Chasis", cart);
+        chassis.add<physics::BoxCollider>();
+        ecs::Entity placed = ecs::instantiatePrefab(w, wheel_file, chassis);
+        placed.setLocalPosition(Vec3{1.0f, 2.0f, 3.0f});
+        check(ecs::createPrefab(w, cart, cart_file, &error), "crear Carro (Carro > Chasis > Rodillo anidado)");
+        check(ecs::createPrefab(w, w.create("Tren"), train_file, &error), "crear Tren");
+    }
+    cvar::Registry::instance().set("prefab.SaveNested", "false", &error, true);
+    check(ecs::createPrefabVariant(cart_file, red_file, &error), "variante CarroRojo");
+    locate({wheel_file, cart_file, red_file});
+    const std::string in_train = ecs::addNestedPrefab(train_file, cart_file, {}, &error);
+    check(!in_train.empty(), "anidar el Carro en el Tren");
+    locate({wheel_file, cart_file, red_file, train_file});
+
+    ecs::World ids;
+    ecs::Entity cart_ids = ecs::instantiatePrefab(ids, ecs::readPrefabFile(cart_file));
+    ecs::Entity red_ids = ecs::instantiatePrefab(ids, ecs::readPrefabFile(red_file));
+    ecs::Entity train_ids = ecs::instantiatePrefab(ids, ecs::readPrefabFile(train_file));
+    const std::string cart_root = cart_ids.get<ecs::PrefabLink>().source;
+    const std::string chassis = linkOf(ids, cart_ids, "Chasis");
+    const std::string wheel = linkOf(ids, cart_ids, "Rodillo");
+    const std::string axle = linkOf(ids, cart_ids, "Eje");
+    check(!chassis.empty() && !wheel.empty() && !axle.empty() && jsonCount(ecs::readPrefabFileRaw(cart_file), "\"nestedPrefab\"") == 1,
+          "el Carro guarda el Rodillo como enlace");
+
+    // Raices de las partes anidadas (icono de la Jerarquia), tambien las que
+    // vienen de la base o de dentro de otro anidado.
+    check(ecs::prefabNestedRoots(wheel_file).empty(), "un prefab de siempre no tiene raices anidadas");
+    const auto cart_roots = ecs::prefabNestedRoots(cart_file);
+    check(cart_roots.size() == 1 && cart_roots.count(wheel) == 1 && cart_roots.at(wheel).nested == wheel &&
+              std::filesystem::equivalent(cart_roots.at(wheel).file, wheel_file),
+          "Carro: la raiz del Rodillo, con su archivo");
+    const auto red_roots = ecs::prefabNestedRoots(red_file);
+    const std::string red_wheel = linkOf(ids, red_ids, "Rodillo");
+    check(red_roots.size() == 1 && red_roots.count(red_wheel) == 1 && std::filesystem::equivalent(red_roots.at(red_wheel).file, wheel_file),
+          "CarroRojo: la del Rodillo que le da su base");
+    const auto train_roots = ecs::prefabNestedRoots(train_file);
+    const std::string train_cart = linkOf(ids, train_ids, "Carro");
+    const std::string train_wheel = linkOf(ids, train_ids, "Rodillo");
+    check(train_roots.size() == 2 && train_roots.count(train_cart) == 1 && train_roots.count(train_wheel) == 1 &&
+              std::filesystem::equivalent(train_roots.at(train_cart).file, cart_file) &&
+              std::filesystem::equivalent(train_roots.at(train_wheel).file, wheel_file) && train_roots.at(train_wheel).nested == train_wheel,
+          "Tren: la del Carro y la del Rodillo que va dentro del Carro");
+
+    // Linea base de la pestana: la raiz anidada cuelga de su padre de aqui.
+    const auto baseline = ecs::parsePrefabBaseline(cart_file);
+    check(baseline != nullptr && ecs::prefabRecordParent(*baseline, wheel) == chassis && ecs::prefabRecordName(*baseline, wheel) == "Rodillo" &&
+              ecs::prefabRecordParent(*baseline, axle) == wheel,
+          "linea base del Carro: el Rodillo cuelga del Chasis y el Eje del Rodillo");
+    const auto train_baseline = ecs::parsePrefabBaseline(train_file);
+    check(train_baseline != nullptr && ecs::prefabRecordParent(*train_baseline, train_cart) == train_ids.get<ecs::PrefabLink>().source &&
+              ecs::prefabRecordParent(*train_baseline, train_wheel) == linkOf(ids, train_ids, "Chasis"),
+          "linea base del Tren: el Carro bajo la raiz y su Rodillo bajo su Chasis");
+    if (baseline == nullptr) return;
+
+    // Filas de estructura del Inspector (componentes quitados e hijos borrados).
+    const std::vector<std::string> keys = {chassis + "|-BoxCollider", wheel + "|-", axle + "|-", cart_root + "|-Light",
+                                           chassis + "|Transform|position", chassis + "|+Light"};
+    const auto rows = ecs::prefabStructureOverrides(keys, baseline.get(), chassis);
+    check(rows.size() == 2 && rows[0].key == chassis + "|-BoxCollider" && rows[0].name == "BoxCollider" &&
+              rows[0].kind == ecs::PrefabOverrideKey::Kind::RemovedComponent && rows[1].key == wheel + "|-" && rows[1].name == "Rodillo" &&
+              rows[1].kind == ecs::PrefabOverrideKey::Kind::RemovedEntity,
+          "Chasis: su componente quitado y el Rodillo borrado (no el Eje, que colgaba del Rodillo)");
+    const auto root_rows = ecs::prefabStructureOverrides(keys, baseline.get(), cart_root);
+    check(root_rows.size() == 1 && root_rows[0].name == "Light", "raiz: solo su Light quitada");
+    check(ecs::prefabStructureOverrides(keys, nullptr, chassis).size() == 1 && ecs::prefabStructureOverrides(keys, baseline.get(), "").empty(),
+          "sin documento solo salen los componentes; sin entidad, nada");
+
+    // Pestana del Carro: borrar el Rodillo entero (sin guardar).
+    const std::string wheel_raw = ecs::readPrefabFileRaw(wheel_file);
+    ecs::World tab;
+    ecs::Entity stage = ecs::instantiatePrefab(tab, ecs::readPrefabFile(cart_file));
+    tab.destroy(named(tab, stage, "Rodillo").front());
+    const auto live = ecs::prefabStageOverrides(tab, stage, *baseline);
+    const auto live_rows = ecs::prefabStructureOverrides(live, baseline.get(), chassis);
+    check(hasKey(live, wheel + "|-") && hasKey(live, axle + "|-") && live_rows.size() == 1 && live_rows[0].name == "Rodillo",
+          "en vivo: el Rodillo borrado sale como hijo borrado del Chasis");
+    error.clear();
+    check(!ecs::applyInheritedOverride(tab, stage, wheel + "|-", cart_file, &error) && !error.empty() &&
+              ecs::readPrefabFileRaw(wheel_file) == wheel_raw,
+          "aplicar a la base el borrado de la raiz anidada se rechaza (el Rodillo no se toca)");
+    check(ecs::revertInheritedOverride(tab, stage, wheel + "|-", cart_file), "revertir en la pestana la raiz anidada borrada");
+    const std::vector<ecs::Entity> back = named(tab, stage, "Rodillo");
+    check(back.size() == 1 && back[0].parent() == named(tab, stage, "Chasis").front() && named(tab, back[0], "Eje").size() == 1 &&
+              back[0].localPosition().x == 1.0f && back[0].localPosition().z == 3.0f &&
+              !hasKey(ecs::prefabStageOverrides(tab, stage, *baseline), wheel + "|-"),
+          "vuelve bajo el Chasis, en su sitio del Carro y con su Eje");
+
+    // Aplicar a la base un componente con referencias: las de fuera del
+    // Rodillo (el Chasis del Carro) no se llevan alli.
+    ecs::Entity tab_wheel = back.empty() ? stage : back[0];
+    tab_wheel.add<ecs::PhysBones>().colliders = {named(tab, stage, "Chasis").front().uuid(), named(tab, stage, "Eje").front().uuid()};
+    check(ecs::applyInheritedOverride(tab, stage, wheel + "|+PhysBones", cart_file, &error), "aplicar al Rodillo un componente anadido");
+    const std::string wheel_now = ecs::readPrefabFileRaw(wheel_file);
+    ecs::World alone;
+    ecs::Entity solo = ecs::instantiatePrefab(alone, ecs::readPrefabFile(wheel_file));
+    int valid = 0;
+    bool to_axle = false;
+    for (const Uuid& id : solo.has<ecs::PhysBones>() ? solo.get<ecs::PhysBones>().colliders : std::vector<Uuid>{}) {
+        if (!id.valid()) continue;
+        ++valid;
+        to_axle = id == named(alone, solo, "Eje").front().uuid();
+    }
+    check(solo.has<ecs::PhysBones>() && valid == 1 && to_axle && wheel_now.find(chassis) == std::string::npos,
+          "el Rodillo guarda la referencia a su Eje; la del Chasis queda vacia alli");
+    const auto after_apply = ecs::prefabStageOverrides(tab, stage, *ecs::parsePrefabBaseline(cart_file));
+    check(!hasKey(after_apply, wheel + "|+PhysBones") && hasKey(after_apply, wheel + "|PhysBones|colliders"),
+          "en la pestana queda la referencia al Chasis como diferencia del Carro");
+
+    // Tren: el Rodillo que esta dentro del Carro anidado se borra del Carro.
+    ecs::World train_tab;
+    ecs::Entity train_stage = ecs::instantiatePrefab(train_tab, ecs::readPrefabFile(train_file));
+    train_tab.destroy(named(train_tab, train_stage, "Rodillo").front());
+    check(ecs::applyInheritedOverride(train_tab, train_stage, train_wheel + "|-", train_file, &error) &&
+              jsonCount(ecs::readPrefabFileRaw(cart_file), "\"nestedPrefab\"") == 0 && ecs::readPrefabFileRaw(wheel_file) == wheel_now,
+          "desde el Tren, aplicar a la base borra el Rodillo del Carro (el Rodillo no cambia)");
+
+    // Instancia en una escena: Aplicar quita la parte anidada del prefab.
+    const std::string again = ecs::addNestedPrefab(cart_file, wheel_file, chassis, &error);
+    check(!again.empty(), "volver a anidar el Rodillo en el Carro");
+    const std::string cart_text = ecs::readPrefabFile(cart_file);
+    ecs::World scene;
+    ecs::Entity inst = ecs::instantiatePrefab(scene, cart_text);
+    scene.destroy(named(scene, inst, "Rodillo").front());
+    ecs::recordOverrides(scene, inst, cart_text);
+    const std::vector<std::string> inst_keys = inst.get<ecs::PrefabInstance>().overrides;
+    const auto inst_rows = ecs::prefabStructureOverrides(inst_keys, ecs::parsePrefabText(cart_text).get(), chassis);
+    check(hasKey(inst_keys, again + "|-") && inst_rows.size() == 1 && inst_rows[0].name == "Rodillo",
+          "instancia: el Rodillo borrado sale en el Chasis");
+    error.clear();
+    check(ecs::applyOverride(scene, inst, again + "|-", cart_file, /*to_base=*/true, &error).empty() && !error.empty() &&
+              ecs::readPrefabFileRaw(wheel_file) == wheel_now,
+          "instancia: aplicar a la base (el Rodillo) el borrado de su raiz se rechaza");
+    const std::string applied = ecs::applyOverride(scene, inst, again + "|-", cart_file, false, &error);
+    ecs::World check1;
+    ecs::Entity fresh = ecs::instantiatePrefab(check1, applied);
+    check(!applied.empty() && named(check1, fresh, "Rodillo").empty() && named(check1, fresh, "Eje").empty() &&
+              jsonCount(ecs::readPrefabFileRaw(cart_file), "\"nestedPrefab\"") == 0 && inst.get<ecs::PrefabInstance>().overrides.empty(),
+          "Aplicar lo quita del Carro (enlace y entidades) y la instancia queda al dia");
+}
+
 }  // namespace
 
 int main() {
@@ -681,6 +1216,12 @@ int main() {
     testFlatUnchanged(root);
     testReview(root);
     testBlendShapeWeights(root);
+    testStructuralOverrides(root);
+    testStructuralToBaseClearsVariant(root);
+    testStageLive(root);
+    testRebaseAndNest(root);
+    testDependencyStamps(root);
+    testNestedRootsAndRows(root);
 
     std::filesystem::remove_all(root, ec);
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);

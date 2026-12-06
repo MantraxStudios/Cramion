@@ -285,9 +285,11 @@ std::string ScriptSystem::Impl::prefabText(const std::filesystem::path& file) {
     PrefabFile& entry = prefabs_[key];
     entry.last_use = ++prefab_clock_;
     const std::uint64_t writes = ecs::prefabWriteGeneration();
-    if (entry.text.empty() || entry.stamp != stamp || entry.writes != writes) {
+    if (entry.text.empty() || entry.stamp != stamp || entry.writes != writes ||
+        (!entry.deps.empty() && ecs::prefabFilesStamp(entry.deps) != entry.deps_stamp)) {
         prefab_bytes_ -= std::min(prefab_bytes_, entry.text.size());
-        entry.text = ecs::readPrefabFile(file);
+        entry.text = ecs::readPrefabFile(file, &entry.deps);
+        entry.deps_stamp = entry.deps.empty() ? 0 : ecs::prefabFilesStamp(entry.deps);
         entry.stamp = stamp;
         entry.writes = writes;
         prefab_bytes_ += entry.text.size();

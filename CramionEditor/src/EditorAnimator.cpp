@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <iostream>
 
@@ -122,6 +123,21 @@ void EditorApp::createAnimatorAsset(const std::filesystem::path& folder) {
         assignAnimatorToSelection(controller.uuid);
     }
     openAnimatorEditor(controller.uuid);
+}
+
+void EditorApp::createBoneMaskAsset(const std::filesystem::path& folder) {
+    // Lo mas comun: el torso de un humanoide (apuntar o disparar andando). Sus
+    // huesos se cambian en el panel de la capa que la use (ventana Animator).
+    std::string error;
+    const std::filesystem::path path =
+        ecs::createBoneMaskAsset({ecs::BoneMaskEntry{"Spine", true, 1.0f}}, folder / "Mascara", nullptr, &error);
+    if (path.empty()) {
+        std::cerr << "[Editor] No se pudo crear la mascara de huesos: " << error << "\n";
+        return;
+    }
+    refreshDatabase();
+    std::cout << "[Editor] Mascara de huesos creada: " << dialogs::utf8(path.filename())
+              << " (eligela en una capa del Animator para editar sus huesos)\n";
 }
 
 void EditorApp::openAnimatorEditor(const Uuid& uuid) {
@@ -337,12 +353,17 @@ void EditorApp::drawAnimatorEditor() {
         std::swap(controller.entry_position, l.entry_position);
         std::swap(controller.any_state_position, l.any_state_position);
     };
+    // Estado en vivo de la capa elegida (antes de cambiar sus estados de sitio).
+    ecs::Animator* live_animator = preview.valid() ? preview.tryGet<ecs::Animator>() : nullptr;
+    animator_live_ = live_animator != nullptr ? ecs::animatorLiveState(controller, live_animator->runtime, layer) : ecs::AnimatorLiveState{};
+    animator_jump_ = -1;
     swapLayer();
     drawAnimatorSidePanel(preview);
     ImGui::EndChild();
     ImGui::SameLine();
-    drawAnimatorGraph(layer == 0 ? preview : ecs::Entity{});  // el estado en vivo es el de la base
+    drawAnimatorGraph(preview);  // en vivo, el estado de la capa elegida
     swapLayer();
+    if (animator_jump_ >= 0 && live_animator != nullptr) ecs::jumpAnimatorState(controller, live_animator->runtime, layer, animator_jump_);
 
     // Se guarda solo al terminar cada cambio (no mientras se arrastra/escribe).
     if (animator_dirty_ && !ImGui::IsAnyItemActive() && animator_drag_ == -3) {
@@ -440,14 +461,56 @@ void EditorApp::drawAnimatorLayersPanel() {
     ImGui::SetItemTooltip("Sigue los estados y el ciclo de esa capa; cada estado de esta pone su propio clip\n"
                           "(el estado i de esta capa = el estado i de la otra; sin clip, el de la otra).");
     // Mascara: lista de huesos (o un .crmask).
-    if (l.mask.valid()) {
-        const auto info = database_->find(l.mask.uuid);
-        ImGui::Text("Mascara: %s", info ? info->name.c_str() : "(no encontrada)");
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Quitar##mask")) {
-            l.mask = assets::AssetRef{{}, assets::AssetType::BoneMask};
-            animator_dirty_ = true;
+    {
+        const auto info = l.mask.valid() ? database_->find(l.mask.uuid) : std::nullopt;
+        const std::string label = !l.mask.valid() ? std::string("(lista de aqui)") : info ? info->name : std::string("(no encontrada)");
+        if (ImGui::BeginCombo("Mascara", label.c_str())) {
+            if (ImGui::Selectable("(lista de aqui)", !l.mask.valid())) {
+                l.mask = assets::AssetRef{{}, assets::AssetType::BoneMask};
+                animator_dirty_ = true;
+            }
+            for (const assets::AssetInfo& m : database_->all()) {
+                if (m.type != assets::AssetType::BoneMask) continue;
+                ImGui::PushID(m.uuid.toString().c_str());
+                if (ImGui::Selectable(m.name.c_str(), l.mask.valid() && l.mask.uuid == m.uuid)) {
+                    l.mask = assets::AssetRef{m.uuid, assets::AssetType::BoneMask};
+                    animator_dirty_ = true;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
         }
+        ImGui::SetItemTooltip("Un .crmask (Avatar Mask reutilizable) o la lista de huesos de esta capa");
+        // Arrastrar un .crmask del Proyecto encima.
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload)) {
+                const AssetPayload dropped_payload = *static_cast<const AssetPayload*>(payload->Data);
+                const Uuid dropped = dropped_payload.uuid;
+                if (const auto d = database_->find(dropped); d && d->type == assets::AssetType::BoneMask) {
+                    l.mask = assets::AssetRef{dropped, assets::AssetType::BoneMask};
+                    animator_dirty_ = true;
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
+        if (!l.mask_bones.empty() && ImGui::SmallButton("Guardar como .crmask")) {
+            const std::filesystem::path folder = current_folder_.empty() ? project_.assetsFolder() : current_folder_;
+            Uuid made;
+            std::string error;
+            const std::filesystem::path file =
+                ecs::createBoneMaskAsset(l.mask_bones, folder / dialogs::fromUtf8(l.name.empty() ? "Mascara" : l.name), &made, &error);
+            if (file.empty()) {
+                std::cerr << "[Animator] No se pudo crear la mascara: " << error << "\n";
+            } else {
+                refreshDatabase();
+                l.mask = assets::AssetRef{made, assets::AssetType::BoneMask};
+                l.mask_bones.clear();
+                animator_dirty_ = true;
+                std::cout << "[Animator] Mascara creada: " << dialogs::utf8(file.filename()) << "\n";
+            }
+        }
+        if (!l.mask_bones.empty()) ImGui::SetItemTooltip("Estos huesos pasan a un .crmask nuevo (en la carpeta del Proyecto) y la capa lo usa");
+        if (l.mask.valid() && info) drawBoneMaskAssetEditor(l.mask.uuid, info->path);
     }
     ImGui::TextDisabled(l.mask_bones.empty() && !l.mask.valid() ? "Mascara: todo el cuerpo" : "Huesos de la mascara:");
     int remove = -1;
@@ -644,9 +707,11 @@ void EditorApp::drawAnimatorSidePanel(ecs::Entity preview) {
             animator_dirty_ = true;
         }
         ImGui::EndDisabled();
-        if (live != nullptr && live->runtime.state != animator_selected_state_ && ImGui::Button("Saltar a este estado")) {
-            live->runtime.state = animator_selected_state_;
-            live->runtime.state_time = 0.0f;
+        // En una capa sincronizada manda la capa que sigue: no se salta.
+        const bool synced = animator_layer_ >= 1 && animator_layer_ <= static_cast<int>(animator_.layers.size()) &&
+                            animator_.layers[static_cast<std::size_t>(animator_layer_ - 1)].sync_layer >= 0;
+        if (live != nullptr && !synced && animator_live_.state != animator_selected_state_ && ImGui::Button("Saltar a este estado")) {
+            animator_jump_ = animator_selected_state_;
         }
     }
 
@@ -837,10 +902,10 @@ void EditorApp::drawAnimatorGraph(ecs::Entity preview) {
         const bool selected = node >= 0 && node == animator_selected_state_;
         draw->AddRect(min, max, selected ? IM_COL32(255, 255, 255, 255) : IM_COL32(0, 0, 0, 160), 6.0f * zoom, 0,
                       selected ? 2.0f : 1.0f);
-        // Estado activo en la entidad en vivo: barra de progreso del clip.
-        if (node >= 0 && live != nullptr && live->runtime.state == node) {
-            float progress = 0.0f;
-            if (live_data != nullptr) {
+        // Estado activo en la entidad en vivo (en la capa elegida): barra de progreso del clip.
+        if (node >= 0 && live != nullptr && animator_live_.state == node) {
+            float progress = std::max(animator_live_.progress, 0.0f);  // capas: su fase
+            if (animator_live_.progress < 0.0f && live_data != nullptr) {
                 for (const asset::AnimationClip& clip : live_data->animations) {
                     if (clip.name == c.states[node].clip_name && clip.duration > 0.0f) {
                         progress = std::fmod(live->time, clip.duration) / clip.duration;
@@ -857,11 +922,17 @@ void EditorApp::drawAnimatorGraph(ecs::Entity preview) {
                       IM_COL32(245, 245, 245, 255), label);
         ImGui::PopFont();
     };
+    if (live != nullptr && animator_layer_ > 0) {
+        char text[64];
+        std::snprintf(text, sizeof(text), "En vivo: peso %.2f", animator_live_.weight);
+        draw->AddText(ImVec2(origin.x + 8.0f, origin.y + 6.0f), theme::kYellow, text);
+    }
     drawNode(kEntryNode, "Entry", IM_COL32(60, 140, 70, 255));
     drawNode(ecs::kAnyState, "Cualquier estado", IM_COL32(50, 130, 140, 255));
     for (int i = 0; i < state_count; ++i) {
         ImU32 fill = i == c.default_state ? IM_COL32(168, 36, 42, 255) : IM_COL32(62, 62, 68, 255);  // defecto en rojo
-        if (live != nullptr && live->runtime.state == i) fill = IM_COL32(150, 104, 0, 255);  // en vivo: ambar
+        if (live != nullptr && animator_live_.state == i) fill = IM_COL32(150, 104, 0, 255);  // en vivo: ambar
+        else if (live != nullptr && animator_live_.fade_state == i) fill = IM_COL32(110, 84, 30, 255);  // el que se va en un fundido
         const std::string label = c.states[i].isBlendTree()
                                       ? c.states[i].name + (c.states[i].motion == ecs::AnimatorMotion::BlendTree1D ? "\n(Blend 1D)" : "\n(Blend 2D)")
                                       : c.states[i].name;
@@ -1210,6 +1281,56 @@ void EditorApp::drawBlendTreeEditor(ecs::AnimatorState& st, const asset::ModelDa
         }
         ImGui::SetItemTooltip("1 quieto (0,0), 2 adelante, 3 adelante-derecha, 4 derecha... en el sentido de las agujas");
     }
+}
+
+
+// Huesos de un .crmask (el de la capa elegida): se editan aqui y Guardar
+// escribe el archivo y hace que el juego lo relea (sin esperar a la recarga).
+void EditorApp::drawBoneMaskAssetEditor(const Uuid& mask, const std::filesystem::path& path) {
+    BoneMaskEdit& st = bone_mask_edit_;
+    if (st.uuid != mask) {
+        st = BoneMaskEdit{};
+        st.uuid = mask;
+        std::string error;
+        if (!ecs::loadBoneMask(path, st.mask, &error)) std::cerr << "[Animator] " << error << "\n";
+    }
+    if (!ImGui::TreeNode("Huesos del .crmask")) return;
+    int remove = -1;
+    for (std::size_t i = 0; i < st.mask.bones.size(); ++i) {
+        ecs::BoneMaskEntry& b = st.mask.bones[i];
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+        if (ImGui::InputText("##bone", &b.bone)) st.dirty = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("hijos", &b.children)) st.dirty = true;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(40.0f);
+        if (ImGui::DragFloat("##w", &b.weight, 0.01f, 0.0f, 1.0f, "%.1f")) st.dirty = true;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        ImGui::PopID();
+    }
+    if (remove >= 0) {
+        st.mask.bones.erase(st.mask.bones.begin() + remove);
+        st.dirty = true;
+    }
+    if (ImGui::SmallButton("+ Hueso##crmask")) {
+        st.mask.bones.push_back(ecs::BoneMaskEntry{"Spine", true, 1.0f});
+        st.dirty = true;
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!st.dirty);
+    if (ImGui::SmallButton("Guardar .crmask")) {
+        std::string error;
+        if (ecs::saveBoneMask(st.mask, path, &error)) {
+            st.dirty = false;
+            if (sync_) sync_->reloadBoneMasks();  // todas las capas que la usan
+        } else {
+            std::cerr << "[Animator] No se pudo guardar la mascara: " << error << "\n";
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::TreePop();
 }
 
 }  // namespace cramion::editor

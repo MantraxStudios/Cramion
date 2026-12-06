@@ -419,16 +419,33 @@ void EditorApp::applyAssetScan() {
             case assets::AssetType::Prefab:
                 prefabs = prefabs || !added;
                 break;
+            case assets::AssetType::BoneMask:
+                // Las capas que la usan la releen (mascaras en cache por capa y
+                // modelo) y la ventana Animator tambien, si no tenia cambios suyos.
+                if (sync_ && !added) sync_->reloadBoneMasks();
+                if (bone_mask_edit_.uuid == uuid && !bone_mask_edit_.dirty) bone_mask_edit_ = BoneMaskEdit{};
+                if (!added) ++others;
+                break;
             default:
                 break;
         }
     };
     for (const Uuid& uuid : changes.modified) reload(uuid, false);
     for (const Uuid& uuid : changes.added) reload(uuid, true);
+    // Un .crmask borrado (ya no se sabe su tipo): las capas que lo usaban
+    // vuelven a su lista de huesos (la cache de mascaras se rehace sola).
+    if (!changes.removed.empty() && sync_) sync_->reloadBoneMasks();
 
     // Archivos sin UUID: imagenes (las de los .crmat), .crshader y videos.
     bool shaders = false;
     for (const assets::FileWatcher::Change& change : hot.changes) {
+        if (ecs::isClipMetaSidecar(change.path)) {
+            // Eventos, curvas y secciones de los clips de un modelo editados
+            // fuera (o borrados): se releen y lo que ya no este se quita.
+            if (sync_) sync_->reloadClipMeta();
+            ++clips;
+            continue;
+        }
         if (change.kind == assets::FileWatcher::Kind::Removed) continue;
         const std::string extension = lower(dialogs::utf8(change.path.extension()));
         if (isTextureFile(extension)) {
@@ -1360,6 +1377,7 @@ void EditorApp::browserItemMenu(const BrowserItem& item) {
                     }
                     ImGui::SetItemTooltip("Un prefab nuevo basado en este (al lado): hereda todo y guarda solo lo que cambies.\n"
                                           "Los cambios de este le llegan salvo lo que la variante sobrescriba.");
+                    drawPrefabBaseMenu(info.uuid, info.path.is_absolute() ? info.path : database_->root() / info.path);
                     const std::size_t count = ecs::prefabInstances(world_, info.uuid).size();
                     if (ImGui::MenuItem(("Seleccionar instancias (" + std::to_string(count) + ")").c_str(), nullptr, false, count > 0)) {
                         selectPrefabInstances(info.uuid);
@@ -1468,6 +1486,7 @@ void EditorApp::drawProject() {
         if (ImGui::MenuItem("Script C++")) createCppScriptAsset(target_folder, {});
         if (ImGui::MenuItem("Shader (GLSL)")) openScript(createShaderAsset(target_folder));
         if (ImGui::MenuItem("Animator")) createAnimatorAsset(target_folder);
+        if (ImGui::MenuItem("Máscara de huesos (.crmask)")) createBoneMaskAsset(target_folder);
         if (ImGui::BeginMenu("Máquina de estados (IA)")) {
             if (ImGui::MenuItem("Vacía")) createStateMachineAsset(target_folder, false);
             if (ImGui::MenuItem("Enemigo de ejemplo")) createStateMachineAsset(target_folder, true);
@@ -1784,6 +1803,18 @@ void EditorApp::drawProject() {
             draw->AddRectFilled(tmin, tmax, IM_COL32(40, 100, 210, 235), 3.0f);
             draw->AddText(ImVec2(tmin.x + 4.0f, tmin.y + 1.0f), IM_COL32(240, 245, 255, 255), tag);
         }
+        // Variante de prefab: su icono (la caja de la base y la suya) arriba a la derecha.
+        if (item.kind == Kind::Asset && item.info.type == assets::AssetType::Prefab) {
+            const float badge = std::max(12.0f, size * 0.24f);
+            const ImVec2 bmin(pos.x + size - badge - 4.0f, pos.y + 4.0f);
+            // (prefabStructured primero: un prefab de los de siempre no se lee mas.)
+            if (prefabStructured(item.info.uuid) && cachedPrefabVariantBase(item.info.uuid, item.path).valid()) {
+                draw->AddRectFilled(ImVec2(bmin.x - 2.0f, bmin.y - 2.0f), ImVec2(bmin.x + badge + 2.0f, bmin.y + badge + 2.0f),
+                                    IM_COL32(12, 14, 18, 220), 3.0f);
+                drawPrefabAssetIcon(draw, item.info.uuid, item.path, bmin, badge, IM_COL32(150, 200, 255, 255));
+                if (ImGui::IsMouseHoveringRect(bmin, ImVec2(bmin.x + badge, bmin.y + badge))) ImGui::SetTooltip("Variante de prefab");
+            }
+        }
         // Shader con error: marca roja.
         if (item.kind == Kind::Shader && sync_ && !sync_->surfaceShaderError(assetRelative(item.path)).empty()) {
             draw->AddCircleFilled(ImVec2(pos.x + size - 8.0f, pos.y + 8.0f), 5.0f, IM_COL32(255, 80, 80, 255));
@@ -1881,8 +1912,13 @@ void EditorApp::drawProject() {
                         item_interaction(item, static_cast<std::size_t>(row), hovered);
                         ImDrawList* row_draw = ImGui::GetWindowDrawList();
                         row_draw->AddRectFilled(p, ImVec2(p.x + 3.0f, p.y + h), itemColor(item));
-                        imgui_.drawIcon(row_draw, itemIcon(item), ImVec2(p.x + 8.0f, p.y + 2.0f), h - 4.0f,
-                                        item.kind == Kind::Folder ? IM_COL32(232, 194, 96, 255) : itemColor(item));
+                        const bool variant_icon = item.kind == Kind::Asset && item.info.type == assets::AssetType::Prefab &&
+                                                  drawPrefabAssetIcon(row_draw, item.info.uuid, item.path, ImVec2(p.x + 8.0f, p.y + 2.0f),
+                                                                      h - 4.0f, itemColor(item));
+                        if (!variant_icon) {
+                            imgui_.drawIcon(row_draw, itemIcon(item), ImVec2(p.x + 8.0f, p.y + 2.0f), h - 4.0f,
+                                            item.kind == Kind::Folder ? IM_COL32(232, 194, 96, 255) : itemColor(item));
+                        }
                         row_draw->AddText(ImVec2(p.x + h + 12.0f, p.y + 2.0f), ImGui::GetColorU32(ImGuiCol_Text), item.name.c_str());
                     }
                     ImGui::TableNextColumn();
@@ -1994,6 +2030,7 @@ void EditorApp::drawProject() {
             if (ImGui::MenuItem("Script C++")) createCppScriptAsset(target_folder, {});
             if (ImGui::MenuItem("Shader (GLSL)")) openScript(createShaderAsset(target_folder));
             if (ImGui::MenuItem("Animator")) createAnimatorAsset(target_folder);
+            if (ImGui::MenuItem("Máscara de huesos (.crmask)")) createBoneMaskAsset(target_folder);
             if (ImGui::MenuItem("Blueprint de actor vacío", nullptr, false, !playing())) {
                 requestNewBlueprint({}, assets::AssetType::Unknown, {}, dialogs::fromUtf8(assetRelative(target_folder)));
             }

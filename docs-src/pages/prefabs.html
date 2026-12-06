@@ -38,6 +38,68 @@
   exportado). Si borras el <code>.crprefab</code>, sus instancias siguen funcionando y salen en rojo en la Jerarquía.
 </div>
 
+<h3 id="sueltos">Revertir o aplicar un cambio suelto</h3>
+<p>En el Inspector de una instancia, cada cambio propio se puede revertir o aplicar por separado:</p>
+<ul>
+  <li><strong class="text-white">Un campo</strong>: lleva una barra azul a la izquierda; clic derecho en su etiqueta &gt;
+    <em>Revertir</em>, <em>Aplicar al prefab</em> o <em>Aplicar a la base</em> (si viene de la base de una variante o de un
+    prefab anidado).</li>
+  <li><strong class="text-white">Un componente añadido</strong>: su cabecera lleva la barra azul y su menú (clic derecho o «⋮»)
+    trae <em>Revertir (quitarlo)</em>, <em>Aplicar al prefab</em> y <em>Aplicar a la base</em>.</li>
+  <li><strong class="text-white">Componentes quitados e hijos borrados</strong>: salen debajo de la barra del prefab, en la
+    entidad donde estaban (<em>Componente quitado: Light</em>, <em>Hijo borrado: Puerta</em>), con <em>Revertir</em> (vuelve con
+    los valores del prefab; un hijo, con todo lo que colgaba de él), <em>Aplicar</em> y <em>Aplicar a la base</em>.</li>
+</ul>
+<div class="note">
+  La raíz de un prefab anidado que borras no se puede aplicar a su propio prefab (se quedaría vacío): <em>Aplicar</em> la quita
+  del prefab que la contiene. Si al aplicar a la base un valor apunta a una entidad que no está allí (por ejemplo, una de fuera
+  de la parte anidada), en la base esa referencia queda vacía (aviso en la Consola) y en el prefab que la contiene sigue como
+  diferencia.
+</div>
+
+<h3 id="anidados">Prefabs dentro de prefabs</h3>
+<p>
+  Con la CVar <code>prefab.SaveNested</code> encendida (apagada por defecto), al crear o aplicar un prefab las instancias de otros
+  prefabs que tenga dentro se guardan como <strong class="text-white">enlaces</strong>: si cambias el de dentro, cambia en todos los
+  que lo usan, salvo lo que cada uno sobrescriba.
+</p>
+<ul>
+  <li>En la Jerarquía, la raíz de cada parte anidada lleva su icono (una caja dentro de otra, lila); al pasar el ratón dice de qué
+    prefab viene, también si está dentro de otro anidado o llega desde la base de una variante.</li>
+  <li>Clic derecho &gt; <em>Prefab &gt; Abrir prefab anidado</em> abre su pestaña; <em>Desvincular prefab anidado</em> lo deja como
+    parte propia del prefab.</li>
+  <li>Si el <code>.crprefab</code> de dentro cambia fuera del motor (otro programa, git), los que lo usan se ponen al día solos,
+    también los que se instancian con <code>Scene::instantiate</code> en Play.</li>
+</ul>
+
+<h3 id="variantes">Variantes</h3>
+<p>
+  Una <strong class="text-white">variante</strong> es un prefab basado en otro: hereda todo y guarda solo lo que cambia (el orco
+  rojo a partir del orco). Los cambios de la base le llegan salvo lo que la variante sobrescriba, y se pueden encadenar.
+</p>
+<ul>
+  <li>Proyecto: clic derecho en el <code>.crprefab</code> &gt; <em>Crear variante</em>. Desde una instancia: «...» de la barra del
+    prefab &gt; <em>Crear variante desde esta instancia</em> (la instancia pasa a la variante y sus cambios propios quedan como
+    diferencias).</li>
+  <li>Las variantes llevan su icono en el Proyecto (la caja de la base y la suya), en la lista y en la cuadrícula.</li>
+  <li><em>Abrir la base</em>, <em>Desvincular de la base</em> (pasa a ser un prefab normal con lo que tenía) y
+    <em>Cambiar la base</em> (menú del <code>.crprefab</code> o «...» de una instancia): la variante sigue dando lo mismo; lo que
+    coincide con la nueva base pasa a heredarse y lo demás queda como diferencias. Un ciclo (la nueva base es o usa la variante) se
+    rechaza sin tocar nada.</li>
+</ul>
+
+<h3 id="pestana">La pestaña del prefab</h3>
+<p>
+  En la pestaña de una variante o de un prefab con anidados, el Inspector marca <strong class="text-white">en vivo</strong>, sin
+  guardar, lo que difiere de la base o del prefab anidado: campos, componentes añadidos o quitados y entidades borradas. Las marcas
+  se rehacen con cada cambio, al deshacer y al rehacer. <em>Revertir</em> lo deja como en la base (también recrea una entidad
+  borrada, en su sitio) y <em>Aplicar a la base</em> lo escribe en ella; la diferencia desaparece al guardar este prefab.
+</p>
+<p>
+  La IA conectada por MCP también puede crear variantes, cambiarles la base, anidar y revertir o aplicar cambios sueltos: ver
+  <a href="mcp.html#herramientas">Qué puede hacer la IA</a>.
+</p>
+
 <h3 id="script">Desde un script</h3>
 <p>Crea instancias en el juego por la ruta del prefab dentro de <code>Assets</code> (o con una <code>Property&lt;Prefab&gt;</code> arrastrada en el Inspector):</p>
 <pre><code class="language-cpp">class Generador : public Script {

@@ -15,6 +15,18 @@
 #include <string>
 #include <vector>
 
+namespace cramion::ecs {
+
+// Un .crprefab ya parseado (ver parsePrefabText en Prefab.h). Tambien la
+// "linea base" de la pestana de un prefab (parsePrefabBaseline): los registros
+// tal como los dan su base y sus anidados.
+struct ParsedPrefab {
+    nlohmann::json root;
+    int revision = 0;
+};
+
+}  // namespace cramion::ecs
+
 namespace cramion::ecs::detail {
 
 // Una instancia de otro prefab que estaba dentro de la que se aplica y pasa a
@@ -62,7 +74,8 @@ inline const char* omittedEmptyList(const std::string& component) {
 bool editPrefabResolved(const std::filesystem::path& file, const std::function<bool(nlohmann::json& records)>& edit,
                         std::string* error, std::string* resolved_out);
 // Quita de `file` sus diferencias para la entidad `source` (id resuelto) en
-// `what` ("Componente|campo" o "#clave"). Sin diferencias, no toca nada.
+// `what` ("Componente|campo" o "#clave"; con "+Comp" / "-Comp", todas las de
+// ese componente, tambien la contraria). Sin diferencias, no toca nada.
 bool removeOwnPatches(const std::filesystem::path& file, const std::string& source, const std::string& what,
                       std::string* error);
 // El registro de `source` como lo da su base o su anidado (sin las
@@ -71,6 +84,13 @@ bool originRecord(const std::filesystem::path& file, const std::string& source, 
                   PrefabOrigin* where, std::string* error);
 // Pasa los ids de este prefab que haya en `value` a los del origen de `source`.
 void toOriginSpace(const std::filesystem::path& file, const std::string& source, nlohmann::json& value);
+// Los registros de `source` y de lo que cuelga de el tal como los da su base
+// o su anidado (padres antes que hijos), con los ids de este prefab.
+bool originSubtree(const std::filesystem::path& file, const std::string& source, nlohmann::json& records,
+                   PrefabOrigin* where, std::string* error);
+// Quita de `records` (registros planos) la entidad `id` y lo que cuelga de
+// ella. Devuelve los ids quitados (vacio si no estaba).
+std::vector<std::string> eraseSubtree(nlohmann::json& records, const std::string& id);
 
 }  // namespace cramion::ecs::detail
 

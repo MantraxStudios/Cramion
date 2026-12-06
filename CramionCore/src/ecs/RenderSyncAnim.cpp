@@ -14,28 +14,45 @@ namespace cramion::ecs {
 void RenderSync::ensureClipMeta(std::uint32_t model, const Uuid& model_uuid, scene::Scene& scene) {
     if (clip_meta_done_.contains(model)) return;
     clip_meta_done_.insert(model);
+    // Ya tenia meta de su archivo lateral (recarga en caliente): lo que ya no
+    // este en el archivo se quita.
+    const bool had = clip_meta_applied_.erase(model) > 0;
     if (!model_uuid.valid() || model >= scene.models().size()) return;
     const auto info = assets_.database().find(model_uuid);
     if (!info || info->type != assets::AssetType::Model) return;
     const std::filesystem::path sidecar = clipMetaSidecarPath(info->path);
-    std::error_code ec;
-    if (!std::filesystem::exists(sidecar, ec)) return;  // lo normal: un stat por modelo y escena
     std::map<std::string, ClipMeta> metas;
-    std::string error;
-    if (!loadModelClipMeta(sidecar, metas, &error)) {
-        std::cerr << "[RenderSync] " << error << "\n";
+    std::error_code ec;
+    if (std::filesystem::exists(sidecar, ec)) {  // lo normal: no hay (un stat por modelo y escena)
+        std::string error;
+        if (!loadModelClipMeta(sidecar, metas, &error)) {
+            std::cerr << "[RenderSync] " << error << "\n";
+            if (had) clip_meta_applied_.insert(model);  // se queda lo que tenia
+            return;
+        }
+    } else if (!had) {
         return;
     }
-    if (metas.empty()) return;
+    if (metas.empty() && !had) return;
     asset::ModelData* data = scene.modelData(model);  // (avisa al streaming)
     if (data == nullptr) return;
-    for (asset::AnimationClip& clip : data->animations) {
-        if (const auto it = metas.find(clip.name); it != metas.end()) applyClipMeta(clip, it->second);
+    // Los clips que salen de un .cranim llevan su meta en su cabecera.
+    std::vector<bool> external(data->animations.size(), false);
+    for (const auto& [key, index] : external_clips_) {
+        if (key.model == model && index >= 0 && static_cast<std::size_t>(index) < external.size()) {
+            external[static_cast<std::size_t>(index)] = true;
+        }
     }
+    applyModelClipMeta(*data, metas, external, /*clear_missing=*/had);
+    if (!metas.empty()) clip_meta_applied_.insert(model);
 }
 
 void RenderSync::reloadClipMeta() {
     clip_meta_done_.clear();
+}
+
+void RenderSync::reloadBoneMasks() {
+    layer_masks_.clear();
 }
 
 Uuid RenderSync::actorClipAsset(Entity entity, int clip) const {
