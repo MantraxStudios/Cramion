@@ -1,8 +1,22 @@
 <p>
-  Lo nuevo de cada versión, de la 3.0 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 3.0.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v301">3.0.1: nubes sin temblor y la cámara de la IA</h3>
+<ul>
+  <li><strong>Las nubes ya no tiemblan</strong>: el ruido con que empieza cada rayo cambiaba en cada frame y solo el TAA lo
+    promediaba. Sin él (FSR 1, escalado apagado, la segunda vista del editor, las Render Textures) o con el presupuesto
+    adaptativo bajando sus pasos, temblaban hasta cambiar la calidad gráfica. Ahora el patrón no cambia salvo con filtro
+    temporal y pasos de sobra; la sombra de las nubes en el suelo tampoco parpadea.</li>
+  <li><strong>La IA tiene su propia cámara</strong> (<a href="mcp.html#camara">MCP</a>): <code>screenshot</code> dibuja
+    desde ella, aparte de tu vista, y <code>set_camera</code> y <code>select</code> la colocan. Puedes seguir moviéndote
+    por el editor mientras la IA trabaja. <code>source: "game"</code> captura lo que ve el jugador y
+    <code>source: "window"</code>, la ventana entera como antes.</li>
+  <li><strong>Dominio nuevo</strong>: la web, el manual, la Store, la API de paquetes y el actualizador pasan a
+    <code>cramion.mantraxstudios.com</code> (el de la 3.0.0 sigue funcionando).</li>
+</ul>
 
 <h3 id="v300">3.0: scripts con corrutinas, mezclador de audio, red con RPC, UI de juego y render con capas y HDR</h3>
 <p>

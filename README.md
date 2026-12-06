@@ -7,7 +7,7 @@ Motor de render en tiempo real para Windows con **renderizador diferido en Vulka
 
 El motor son dos librerías estáticas propias: **CramionFX**, el renderizador Vulkan con todos sus shaders, y **CramionDM**, la capa de plataforma (ventana, entrada y dispositivo DirectX 12). `cramion.exe` es solo una aplicación de ejemplo que las usa. Todo se compila con **CMake + Clang + Ninja**.
 
-**Licencia:** el editor es gratis y los juegos que hagas con él son tuyos: los vendes donde quieras, **sin regalías**. **El motor no se puede vender, revender ni resubir.** El **código fuente** es libre de descargar y modificar a tu gusto, siempre que mantengas el copyright y la licencia. La única descarga oficial es la de la web, <https://cramion.faset.lat>; si ves a alguien vendiéndolo, avisa en el Discord. Detalles en [LICENSE](LICENSE).
+**Licencia:** el editor es gratis y los juegos que hagas con él son tuyos: los vendes donde quieras, **sin regalías**. **El motor no se puede vender, revender ni resubir.** El **código fuente** es libre de descargar y modificar a tu gusto, siempre que mantengas el copyright y la licencia. La única descarga oficial es la de la web, <https://cramion.mantraxstudios.com>; si ves a alguien vendiéndolo, avisa en el Discord. Detalles en [LICENSE](LICENSE).
 
 **Comunidad:** dudas, ideas y lo que estés creando con Cramion, en el [Discord](https://discord.gg/zG7rSsUGEz).
 
@@ -17,9 +17,13 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **3.0** listo para usar (editor, player y documentación) está en <https://cramion.faset.lat>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **3.0.1** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 3.0.1
+
+Arreglos de la 3.0. **Las nubes ya no tiemblan**: sin TAA (FSR 1, escalado apagado, la segunda vista del editor) o con el presupuesto adaptativo bajando sus pasos se veían temblar hasta cambiar la calidad gráfica. **La IA tiene su propia cámara**: con el MCP, `screenshot` dibuja desde una cámara aparte que `set_camera` y `select` colocan, así que puedes seguir moviéndote por el editor mientras la IA trabaja. Y el dominio del motor pasa a **cramion.mantraxstudios.com**.
 
 ## Novedades de la 3.0
 
@@ -55,7 +59,7 @@ La 3.0 junta lo que se preparó para la 2.8, que no salió por separado, con lo 
 
 **Mundo de bloques** (lo hecho para Horizonz 1.0.31): el generador Aventura con océanos, naturaleza, ciudades grandes y aldeas en ladera, rieles, luces de bloque, terreno lejano y entradas de cueva que se recorren andando, e ids de bloque de 16 bits (más de 255 bloques).
 
-**Arreglos**: el banner del arranque del juego llena la ventana (ya no se ven franjas azuladas al maximizar), el juego ya no se queda congelado si la GPU se atasca y ya no se corta el final de los sonidos (miniaudio 0.11.26). La web, la Store y el actualizador pasan al dominio nuevo, **cramion.faset.lat**.
+**Arreglos**: el banner del arranque del juego llena la ventana (ya no se ven franjas azuladas al maximizar), el juego ya no se queda congelado si la GPU se atasca y ya no se corta el final de los sonidos (miniaudio 0.11.26). La web, la Store y el actualizador pasan a un dominio nuevo (desde la 3.0.1, **cramion.mantraxstudios.com**).
 
 ## Novedades de la 2.3
 
