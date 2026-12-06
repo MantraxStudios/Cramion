@@ -6,7 +6,7 @@
 
 - `Cramion-win64.zip`: descomprime y abre `CramionEditor.exe`. Si ya tienes Cramion, el actualizador te avisa solo.
 - SHA-256 de `Cramion-win64.zip`: `1c88f90a8c59b452f7e12751c59a98636af8d3650bac59937b7e8db3e3c81d25`
-- `Cramion-win64.zip.sig`: la firma Ed25519 del zip, que comprueba el actualizador.
+- `Cramion-win64.zip.sha256` y `Cramion-win64.zip.sig`: el SHA-256 y la firma Ed25519 del zip, que comprueba el actualizador.
 
 ## Lo nuevo
 
@@ -111,7 +111,8 @@
 - **Terreno con agujeros**: se guarda en un formato que las versiones anteriores no abren (sin agujeros, el de siempre).
 - **Banner del arranque**: los juegos exportados abren con el nuevo «Game powered by Cramion», que llena la ventana (fuera de 16:9 se recorta un poco por los bordes).
 - **Mundos de bloques** (generador Aventura): con la misma semilla, lo que se genera ahora cambia (océanos, ciudades, entradas de cueva...); lo ya guardado no. Lo que se guarda con la 3.0 no lo lee bien una versión anterior.
-- **Android**: con los avisos de memoria baja se sueltan modelos, texturas y sonidos sin usar (`memory.TrimOnPressure 0` lo apaga).
+- **Android, calidad inicial *Baja*** (la de por defecto en *Perfil móvil*): sin sombras del sol e iluminación ligera; vuelven con *Media* o más. *Baja* y *Media* escalan con FSR 1 (67 % y 75 %) en vez de TAA.
+- **Android, memoria baja**: con los avisos del sistema se sueltan modelos, texturas y sonidos sin usar (`memory.TrimOnPressure 0` lo apaga).
 - **SDK de C++**: `cramion::Terrain` y `cramion::Tween` son nuevos; un tipo tuyo con ese nombre y `using namespace cramion;` choca al compilar.
 - **Dominio nuevo**: la web, la Store y los enlaces del motor pasan a **cramion.faset.lat**.
 - **Linux**: esta versión sale solo para Windows. El paquete de Linux llegará aparte.
