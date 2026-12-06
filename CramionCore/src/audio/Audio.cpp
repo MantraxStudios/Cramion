@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -479,10 +480,13 @@ struct BusNode {
     std::array<std::atomic<bool>, kMaxBusSends> send_pre{};
     std::atomic<bool> paused{false};
     std::atomic<std::uint32_t> flush{0};
-    // Medidor (hilo de audio -> principal; se vacia al leerlo).
+    // Medidor (hilo de audio -> principal; se vacia al leerlo con exchange).
+    // Revision: el hilo de audio suma con compare_exchange (antes load + store:
+    // si el principal lo vaciaba en medio, un bloque se perdia o contaba dos
+    // veces) y la suma de cuadrados va con sus frames en un solo atomico
+    // (frames arriba, bits del float abajo): el RMS nunca mezcla dos lecturas.
     std::atomic<float> meter_peak{0.0f};
-    std::atomic<float> meter_sum{0.0f};
-    std::atomic<std::uint32_t> meter_frames{0};
+    std::atomic<std::uint64_t> meter_acc{0};
     // Estado del hilo de audio.
     std::uint32_t flushed = 0;
     Biquad lp;
@@ -497,6 +501,8 @@ struct BusNode {
     // Conexiones de ahora (hilo principal): serial del destino (0 = ninguno).
     std::uint64_t attached_parent = 0;
     std::array<std::uint64_t, kMaxBusSends> attached_sends{};
+    // Bus al que sirve ahora (hilo principal; los nodos se reutilizan por indice).
+    std::string key;
 
     BusNode() {
         for (auto& s : send_level) s.store(0.0f, std::memory_order_relaxed);
@@ -513,7 +519,7 @@ void busProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, flo
     const std::size_t total = static_cast<std::size_t>(frames) * channels;
     FreeverbCore* verb = b.reverb_core.load(std::memory_order_acquire);
     if (const std::uint32_t flush = b.flush.load(std::memory_order_acquire); flush != b.flushed) {
-        // Fin del Play: sin colas (reverberacion, compresor, filtros).
+        // Fin del Play (o el nodo pasa a otro bus): sin colas (reverberacion, compresor, filtros).
         b.flushed = flush;
         if (verb != nullptr) verb->clear();
         b.lp.reset();
@@ -564,10 +570,15 @@ void busProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, flo
     std::array<float, kMaxBusSends> send_target{};
     std::array<float, kMaxBusSends> send_step{};
     std::array<bool, kMaxBusSends> send_pre{};
+    std::array<bool, kMaxBusSends> send_on{};
     for (std::size_t k = 0; k < kMaxBusSends; ++k) {
         send_target[k] = b.send_level[k].load(std::memory_order_relaxed);
         send_pre[k] = b.send_pre[k].load(std::memory_order_relaxed);
         send_step[k] = frames > 0 ? (send_target[k] - b.send_current[k]) / static_cast<float>(frames) : 0.0f;
+        // Revision: un envio sin nivel (lo normal: ninguno) no se calcula muestra
+        // a muestra; su salida va en silencio de una vez.
+        send_on[k] = send_target[k] > 0.0f || b.send_current[k] > 0.0f;
+        if (!send_on[k]) std::fill(frames_out[1 + k], frames_out[1 + k] + total, 0.0f);
     }
 
     float peak = 0.0f;
@@ -576,7 +587,9 @@ void busProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, flo
     for (ma_uint32 i = 0; i < frames; ++i) {
         b.gain_current += gain_step;
         b.reverb_wet_current += verb_wet_step;
-        for (std::size_t k = 0; k < kMaxBusSends; ++k) b.send_current[k] += send_step[k];
+        for (std::size_t k = 0; k < kMaxBusSends; ++k) {
+            if (send_on[k]) b.send_current[k] += send_step[k];
+        }
         const float* src = (in != nullptr && i < available) ? in + static_cast<std::size_t>(i) * channels : nullptr;
         for (std::size_t c = 0; c < ch; ++c) {
             float v = src != nullptr ? src[c] : 0.0f;
@@ -607,7 +620,7 @@ void busProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, flo
         const std::size_t base_index = static_cast<std::size_t>(i) * channels;
         // Envios antes del fader.
         for (std::size_t k = 0; k < kMaxBusSends; ++k) {
-            if (!send_pre[k]) continue;
+            if (!send_on[k] || !send_pre[k]) continue;
             float* out = frames_out[1 + k] + base_index;
             for (std::size_t c = 0; c < channels; ++c) out[c] = (c < ch ? x[c] : (src != nullptr ? src[c] : 0.0f)) * b.send_current[k];
         }
@@ -628,18 +641,25 @@ void busProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, flo
         }
         // Envios despues del fader (y del limitador).
         for (std::size_t k = 0; k < kMaxBusSends; ++k) {
-            if (send_pre[k]) continue;
+            if (!send_on[k] || send_pre[k]) continue;
             float* out = frames_out[1 + k] + base_index;
             for (std::size_t c = 0; c < channels; ++c) out[c] = out0[c] * b.send_current[k];
         }
     }
     b.gain_current = gain_target;
     b.reverb_wet_current = verb_wet_target;
-    for (std::size_t k = 0; k < kMaxBusSends; ++k) b.send_current[k] = send_target[k];
-    // Medidor: acumula hasta que el hilo principal lo lea.
-    b.meter_peak.store(std::max(b.meter_peak.load(std::memory_order_relaxed), peak), std::memory_order_relaxed);
-    b.meter_sum.store(b.meter_sum.load(std::memory_order_relaxed) + sum, std::memory_order_relaxed);
-    b.meter_frames.store(b.meter_frames.load(std::memory_order_relaxed) + frames, std::memory_order_relaxed);
+    for (std::size_t k = 0; k < kMaxBusSends; ++k) b.send_current[k] = send_on[k] ? send_target[k] : 0.0f;
+    // Medidor: acumula hasta que el hilo principal lo lea (y lo vacie).
+    float held = b.meter_peak.load(std::memory_order_relaxed);
+    while (peak > held && !b.meter_peak.compare_exchange_weak(held, peak, std::memory_order_relaxed)) {}
+    std::uint64_t acc = b.meter_acc.load(std::memory_order_relaxed);
+    for (;;) {
+        const float total_sum = std::bit_cast<float>(static_cast<std::uint32_t>(acc & 0xFFFFFFFFull)) + sum;
+        const std::uint64_t total_frames = (acc >> 32) + frames;
+        const std::uint64_t next = (std::min<std::uint64_t>(total_frames, 0xFFFFFFFFull) << 32) |
+                                   static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(total_sum));
+        if (b.meter_acc.compare_exchange_weak(acc, next, std::memory_order_relaxed)) break;
+    }
 }
 
 ma_node_vtable kBusVtable = {busProcess, nullptr, 1, static_cast<ma_uint8>(kBusOutputs),
@@ -1289,6 +1309,13 @@ struct AudioSystem::Impl {
             BusNode* node = busNode(static_cast<int>(i));
             if (node == nullptr) continue;
             const Mixer::Bus& bus = mixer.buses[i];
+            if (node->key != bus.key) {
+                // Revision: otro bus en este nodo (al reaplicar el mezclador se
+                // reutilizan por indice): sin la cola de reverberacion, los
+                // filtros ni el compresor del que lo usaba antes.
+                if (!node->key.empty()) node->flush.fetch_add(1, std::memory_order_release);
+                node->key = bus.key;
+            }
             BusNode* parent = busNode(bus.parent);
             const std::uint64_t want = parent != nullptr ? parent->serial : kMasterSerial;
             if (node->attached_parent != want) {
@@ -1377,11 +1404,14 @@ struct AudioSystem::Impl {
                 continue;
             }
             const float peak = node->meter_peak.exchange(0.0f, std::memory_order_relaxed);
-            const float sum = node->meter_sum.exchange(0.0f, std::memory_order_relaxed);
-            const std::uint32_t frames = node->meter_frames.exchange(0, std::memory_order_relaxed);
+            const std::uint64_t acc = node->meter_acc.exchange(0, std::memory_order_relaxed);
+            const float sum = std::bit_cast<float>(static_cast<std::uint32_t>(acc & 0xFFFFFFFFull));
+            const auto frames = static_cast<std::uint32_t>(acc >> 32);
             if (frames > 0) {
-                m.peak = peak;
                 m.rms = std::sqrt(sum / static_cast<float>(static_cast<std::uint64_t>(frames) * std::max(node->channels, 1u)));
+                // El pico va en otro atomico: si la lectura cae entre los dos, el
+                // de un bloque llega en la siguiente (nunca un RMS por encima del pico).
+                m.peak = std::max(peak, m.rms);
             } else {
                 m.peak = m.rms = 0.0f;  // no se proceso nada (sin dispositivo y sin renderOffline)
             }
@@ -2177,20 +2207,26 @@ bool AudioSystem::setBusEffects(const std::string& name, const AudioBusEffects& 
     const int b = m.find(name);
     if (b < 0) return false;
     AudioBusEffects e = effects;
-    // Valores con sentido aunque vengan de un script o de un archivo editado a mano.
-    e.high_pass_cutoff = std::clamp(std::isfinite(e.high_pass_cutoff) ? e.high_pass_cutoff : 200.0f, 10.0f, 20000.0f);
-    e.low_pass_cutoff = std::clamp(std::isfinite(e.low_pass_cutoff) ? e.low_pass_cutoff : 5000.0f, 10.0f, 22000.0f);
-    e.compressor_threshold = std::clamp(e.compressor_threshold, -60.0f, 0.0f);
-    e.compressor_ratio = std::clamp(e.compressor_ratio, 1.0f, 20.0f);
-    e.compressor_attack = std::clamp(e.compressor_attack, 0.0001f, 1.0f);
-    e.compressor_release = std::clamp(e.compressor_release, 0.001f, 5.0f);
-    e.compressor_makeup = std::clamp(e.compressor_makeup, -24.0f, 24.0f);
-    e.reverb_room = std::clamp(e.reverb_room, 0.0f, 1.0f);
-    e.reverb_damping = std::clamp(e.reverb_damping, 0.0f, 1.0f);
-    e.reverb_wet = std::clamp(e.reverb_wet, 0.0f, 1.0f);
-    e.reverb_dry = std::clamp(e.reverb_dry, 0.0f, 1.0f);
-    e.limiter_ceiling = std::clamp(e.limiter_ceiling, -40.0f, 0.0f);
-    e.limiter_release = std::clamp(e.limiter_release, 0.001f, 2.0f);
+    // Valores con sentido aunque vengan de un script o de un archivo editado a
+    // mano. Revision: NaN tambien en todos (std::clamp deja pasar un NaN, y un
+    // NaN en el compresor o la reverberacion callaba todo lo que pasa por Master).
+    const AudioBusEffects def;
+    const auto fix = [](float value, float fallback, float lo, float hi) {
+        return std::clamp(std::isfinite(value) ? value : fallback, lo, hi);
+    };
+    e.high_pass_cutoff = fix(e.high_pass_cutoff, def.high_pass_cutoff, 10.0f, 20000.0f);
+    e.low_pass_cutoff = fix(e.low_pass_cutoff, def.low_pass_cutoff, 10.0f, 22000.0f);
+    e.compressor_threshold = fix(e.compressor_threshold, def.compressor_threshold, -60.0f, 0.0f);
+    e.compressor_ratio = fix(e.compressor_ratio, def.compressor_ratio, 1.0f, 20.0f);
+    e.compressor_attack = fix(e.compressor_attack, def.compressor_attack, 0.0001f, 1.0f);
+    e.compressor_release = fix(e.compressor_release, def.compressor_release, 0.001f, 5.0f);
+    e.compressor_makeup = fix(e.compressor_makeup, def.compressor_makeup, -24.0f, 24.0f);
+    e.reverb_room = fix(e.reverb_room, def.reverb_room, 0.0f, 1.0f);
+    e.reverb_damping = fix(e.reverb_damping, def.reverb_damping, 0.0f, 1.0f);
+    e.reverb_wet = fix(e.reverb_wet, def.reverb_wet, 0.0f, 1.0f);
+    e.reverb_dry = fix(e.reverb_dry, def.reverb_dry, 0.0f, 1.0f);
+    e.limiter_ceiling = fix(e.limiter_ceiling, def.limiter_ceiling, -40.0f, 0.0f);
+    e.limiter_release = fix(e.limiter_release, def.limiter_release, 0.001f, 2.0f);
     m.buses[static_cast<std::size_t>(b)].effects = e;
     impl_->mixerChanged();
     return true;
@@ -2345,10 +2381,13 @@ int AudioSystem::addDucking(const std::string& trigger, const std::string& targe
     // Revision: si uno cuelga del otro, lo que suena por el disparador ya
     // lleva la bajada (o es el mismo sonido): se bajaria a si mismo y oscilaria.
     if (m.ancestorOf(d.target, d.trigger) || m.ancestorOf(d.trigger, d.target)) return -1;
-    d.amount_db = std::clamp(amount_db, -80.0f, 0.0f);
-    d.attack = std::max(attack, 0.0f);
-    d.release = std::max(release, 0.0f);
-    d.threshold = std::max(threshold, 0.0f);
+    // Revision: un NaN (de un script) pasaba std::clamp/std::max y dejaba la
+    // bajada en NaN: el bus de destino y todo lo que cuelga de el, mudos.
+    const Mixer::Duck def;
+    d.amount_db = std::clamp(std::isfinite(amount_db) ? amount_db : def.amount_db, -80.0f, 0.0f);
+    d.attack = std::isnan(attack) ? def.attack : std::max(attack, 0.0f);
+    d.release = std::isnan(release) ? def.release : std::max(release, 0.0f);
+    d.threshold = std::isnan(threshold) ? def.threshold : std::max(threshold, 0.0f);
     d.id = m.next_duck++;
     m.ducks.push_back(d);
     return d.id;
@@ -2372,7 +2411,14 @@ void AudioSystem::clearDucking() {
 
 void AudioSystem::setSnapshot(const std::string& name, const std::vector<std::pair<std::string, float>>& volumes) {
     if (name.empty()) return;
-    impl_->mixer.snapshots[name] = volumes;
+    // Revision: sin NaN (al aplicarla dejaba el bus, y lo que cuelga de el, mudo).
+    std::vector<std::pair<std::string, float>> clean;
+    clean.reserve(volumes.size());
+    for (const auto& [bus, volume] : volumes) {
+        if (std::isnan(volume)) continue;
+        clean.emplace_back(bus, std::clamp(volume, 0.0f, 4.0f));
+    }
+    impl_->mixer.snapshots[name] = std::move(clean);
 }
 
 void AudioSystem::saveSnapshot(const std::string& name) {
@@ -2389,9 +2435,10 @@ bool AudioSystem::transitionToSnapshot(const std::string& name, float seconds) {
     for (const auto& [bus_name, volume] : it->second) {
         const int b = m.find(bus_name);
         if (b < 0) continue;
+        if (std::isnan(volume)) continue;  // Revision: ver setSnapshot
         Mixer::Bus& bus = m.buses[static_cast<std::size_t>(b)];
         const float target = std::clamp(volume, 0.0f, 4.0f);
-        if (seconds <= 0.0f) {
+        if (!(seconds > 0.0f)) {  // Revision: NaN = sin transicion
             bus.volume = target;
             bus.fading = false;
             continue;

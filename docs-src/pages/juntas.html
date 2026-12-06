@@ -77,7 +77,7 @@
   la red como siempre (la posición del dueño; con <em>Física local</em>, predicción).</p>
 
 <h3 id="scripts">Desde los scripts</h3>
-<pre><code class="language-cpp">// Puerta con bisagra: gira en Y entre 0 y 100 grados y se rompe con 4000 N.
+<pre><code class="language-cpp">// Puerta con bisagra: gira en Y de -100 a 0 grados (abre hacia un solo lado) y se rompe con 4000 N.
 Physics::createJoint(entity(), "Hinge", marco, Value{{"anchor", Vec3(0.5f, 0, 0)}, {"axis", Vec3(0, 1, 0)},
                                                   {"use_limits", true}, {"min_angle", -100}, {"max_angle", 0},
                                                   {"break_force", 4000}});

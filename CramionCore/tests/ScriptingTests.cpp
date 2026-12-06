@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -658,6 +659,82 @@ void testAudioMixer2() {
           "setBusParent no deja un ducking padre/hijo (como addDucking)");
     system.removeDucking(duck);
     check(system.setBusParent("Voces", "Musica"), "sin el ducking si se puede");
+
+    // Revision 3: un NaN (de un script) en los efectos, un ducking o una
+    // instantanea no calla la mezcla (std::clamp y std::max dejan pasar un NaN).
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const audio::AudioBusEffects def;
+    audio::AudioBusEffects broken;
+    broken.high_pass = broken.low_pass = broken.compressor = broken.reverb = broken.limiter = true;
+    for (float* v : {&broken.high_pass_cutoff, &broken.low_pass_cutoff, &broken.compressor_threshold, &broken.compressor_ratio,
+                     &broken.compressor_attack, &broken.compressor_release, &broken.compressor_makeup, &broken.reverb_room,
+                     &broken.reverb_damping, &broken.reverb_wet, &broken.reverb_dry, &broken.limiter_ceiling,
+                     &broken.limiter_release}) {
+        *v = nan;
+    }
+    system.setBusEffects("Efectos", broken);
+    const audio::AudioBusEffects kept = system.busEffects("Efectos");
+    const double with_nan = rms(10);
+    system.setBusEffects("Efectos", {});
+    const double after_nan = rms(10);
+    const int nan_duck = system.addDucking("Efectos", "Musica", nan, nan, nan, nan);
+    const int nan_duck_music = system.addDucking("Voces", "Efectos", nan, nan, nan, nan);
+    const double ducked_nan = rms(10);
+    audio::AudioDuckingInfo duck_kept;
+    for (const audio::AudioDuckingInfo& k : system.duckings()) {
+        if (k.id == nan_duck_music) duck_kept = k;
+    }
+    system.removeDucking(nan_duck);
+    system.removeDucking(nan_duck_music);
+    system.setSnapshot("Rota", {{"Efectos", nan}, {"Musica", 0.5f}});
+    const bool snap_ok = system.transitionToSnapshot("Rota", nan);
+    const float music_now = system.busVolume("Musica");
+    const double snap_rms = rms(10);
+    std::printf("  con NaN: efectos %.4f (sin ellos %.4f), ducking %.4f, instantanea %.4f (Musica %.2f)\n", with_nan, after_nan,
+                ducked_nan, snap_rms, music_now);
+    check(std::isfinite(with_nan) && with_nan > base * 0.05 && std::abs(after_nan / base - 1.0) < 0.05 &&
+              kept.high_pass_cutoff == def.high_pass_cutoff && kept.low_pass_cutoff == def.low_pass_cutoff &&
+              kept.compressor_threshold == def.compressor_threshold && kept.compressor_ratio == def.compressor_ratio &&
+              kept.compressor_attack == def.compressor_attack && kept.compressor_release == def.compressor_release &&
+              kept.compressor_makeup == def.compressor_makeup && kept.reverb_room == def.reverb_room &&
+              kept.reverb_damping == def.reverb_damping && kept.reverb_wet == def.reverb_wet && kept.reverb_dry == def.reverb_dry &&
+              kept.limiter_ceiling == def.limiter_ceiling && kept.limiter_release == def.limiter_release,
+          "setBusEffects con NaN: los valores por defecto y la mezcla sigue sonando");
+    check(nan_duck > 0 && nan_duck_music > 0 && std::isfinite(ducked_nan) && std::abs(ducked_nan / base - 1.0) < 0.05 &&
+              duck_kept.id == nan_duck_music && duck_kept.amount_db == -12.0f && std::isfinite(duck_kept.attack) &&
+              std::isfinite(duck_kept.release) && std::isfinite(duck_kept.threshold),
+          "addDucking con NaN: valores por defecto (sin bajar el bus de destino a NaN)");
+    check(snap_ok && std::abs(music_now - 0.5f) < 1e-5f && system.busVolume("Efectos") == 1.0f &&
+              std::abs(snap_rms / base - 1.0) < 0.05,
+          "instantanea con NaN: ese bus no se toca y un tiempo NaN la aplica ya");
+    system.setBusVolume("Musica", 1.0f);
+
+    // Revision 3: al reaplicar el mezclador los nodos se reutilizan por indice;
+    // el que pasa a otro bus empieza limpio (sin la cola del que estaba antes).
+    audio::AudioMixerSettings hall;
+    audio::AudioMixerSettings::Bus room;
+    room.name = "Sala";
+    room.effects.reverb = true;
+    room.effects.reverb_room = 0.95f;
+    room.effects.reverb_wet = 1.0f;
+    room.effects.reverb_dry = 0.0f;
+    audio::AudioMixerSettings::Bus effects_send;
+    effects_send.name = "Efectos";
+    effects_send.sends.push_back(audio::AudioBusSend{"Sala", 1.0f, false});
+    hall.buses = {room, effects_send};
+    system.applyMixerSettings(hall);
+    rms(20);
+    const float room_wet = system.busMeter("Sala").rms;
+    audio::AudioMixerSettings corridor = hall;
+    corridor.buses[0].name = "Pasillo";
+    corridor.buses[1].sends.clear();
+    system.applyMixerSettings(corridor);
+    rms(0);
+    const float stale = system.busMeter("Pasillo").rms;
+    std::printf("  Sala (reverberacion) %.5f; Pasillo en el mismo nodo, sin nada que le llegue: %.7f\n", room_wet, stale);
+    check(room_wet > 1e-4f && system.hasBus("Pasillo") && !system.hasBus("Sala") && stale < 1e-6f,
+          "un nodo reutilizado por otro bus empieza sin la cola de reverberacion del anterior");
+    system.applyMixerSettings({});
     system.stop();
 
     // Mezclador del proyecto: se aplica, resetBuses vuelve a el y se guarda/lee igual.

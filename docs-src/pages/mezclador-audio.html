@@ -53,7 +53,9 @@
 <p>En este orden: <strong>paso alto</strong>, <strong>paso bajo</strong>, <strong>compresor</strong> (umbral, relación,
   ataque, liberación y ganancia después), <strong>reverberación</strong> (tamaño, amortiguación, mojado y seco), el fader del
   bus y el <strong>limitador</strong> (techo en dB: lo que sale del bus nunca pasa de ahí; ponlo en Master para evitar
-  saturaciones). Todo apagado por defecto.</p>
+  saturaciones). Todo apagado por defecto. Un valor fuera de rango se acota y uno que no es un número (NaN, por ejemplo
+  de un 0/0 en un script) vuelve al de por defecto: no puede dejar el bus, ni Master, sin sonido. Lo mismo en
+  el ducking y las instantáneas (un volumen NaN en una instantánea deja ese bus como está).</p>
 
 <h3 id="envios">Envíos</h3>
 <p>Un envío manda una copia de lo que pasa por un bus a otro bus (hasta 4 por bus), con su nivel. <em>Antes del fader</em>: no
