@@ -42,11 +42,16 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
 #include <type_traits>
 #include <vector>
+
+// windows.h (por Vulkan, con VulkanRenderer.h) define near/far.
+#undef near
+#undef far
 
 using namespace cramion;
 using core::Vec3;
@@ -596,16 +601,21 @@ void testRm2RayTracingMasks() {
     }
     check(true, "sin capas propias, la mascara de siempre (todas las clases)");
 
-    // Sol sin la capa 9; las locales con capas propias sin la 10.
+    // Sol sin las capas 9 y 11; las locales con capas propias sin la 10 y la 11.
+    // (Algo en las capas 9 y 10 a la vez si hace sombra de las dos: cada luz ve
+    // una de sus capas. Fuera de las dos solo queda lo que esta en la 11.)
     scene::RtShadowLayers shadows;
-    shadows.sun = ~physics::layerBit(9);
-    shadows.addLocal(~physics::layerBit(10));
-    shadows.addLocal(~physics::layerBit(10));  // repetida: una
-    shadows.addLocal(scene::kAllRenderLayers);  // todas: no cuenta
+    shadows.sun = ~(physics::layerBit(9) | physics::layerBit(11));
+    shadows.addLocal(~(physics::layerBit(10) | physics::layerBit(11)));
+    shadows.addLocal(~(physics::layerBit(10) | physics::layerBit(11)));  // repetida: una
+    shadows.addLocal(scene::kAllRenderLayers);                          // todas: no cuenta
     check(shadows.active() && shadows.local.size() == 1, "mascaras distintas de las locales");
 
     const std::uint32_t normal = 1u, out_sun = physics::layerBit(9), out_local = physics::layerBit(10),
-                        out_both = physics::layerBit(9) | physics::layerBit(10);
+                        out_both = physics::layerBit(11);
+    check(shadows.castsSun(physics::layerBit(9) | physics::layerBit(10)) &&
+              shadows.castsLocal(physics::layerBit(9) | physics::layerBit(10)),
+          "en las capas 9 y 10 a la vez: sombra del sol y de las locales");
     struct Case {
         std::uint8_t base;
         std::uint32_t layers;
@@ -634,6 +644,69 @@ void testRm2RayTracingMasks() {
     check(scene::rtInstanceMask(kScenery, normal, shadows) == kScenery, "las de siempre, con su mascara");
 }
 
+// Las push constants de rt_shadows.comp con las capas (los mismos bits que lee
+// el shader: z bits 0-1 lo que se traza, 2 y 3 los bloques, 4..11 los focos; y
+// y w, las puntuales). Van en floats: tienen que quedar enteros exactos.
+void testRm2RtShadowPush() {
+    std::printf("RM2: push constants de las sombras por rayos con capas\n");
+    const scene::RtShadowLayerPush none = scene::rtShadowLayerPush(3u, 0u, 0u, false, false);
+    check(none.z == 3u && none.y == 0u && none.w == 0u, "sin capas propias: como antes (z = lo que se traza)");
+    const scene::RtShadowLayerPush p =
+        scene::rtShadowLayerPush(1u, (1u << 0) | (1u << 17) | (1u << 31), (1u << 0) | (1u << 7), true, true);
+    check((p.z & 3u) == 1u && (p.z & 4u) != 0u && (p.z & 8u) != 0u, "lo que se traza y los bloques");
+    check(((p.z >> 4u) & 0xFFu) == 0x81u, "focos 0 y 7 con capas propias");
+    const std::uint32_t points = p.y | (p.w << 16u);
+    check(points == ((1u << 0) | (1u << 17) | (1u << 31)), "puntuales 0, 17 y 31 (16 + 16 bits)");
+    const scene::RtShadowLayerPush full = scene::rtShadowLayerPush(3u, 0xFFFFFFFFu, 0xFFu, true, true);
+    bool exact = true;
+    for (const std::uint32_t v : {full.y, full.z, full.w}) {
+        exact = exact && static_cast<std::uint32_t>(static_cast<float>(v) + 0.5f) == v;
+    }
+    check(exact && full.z < (1u << 24) && full.y <= 0xFFFFu && full.w <= 0xFFFFu, "enteros exactos en un float");
+    check(scene::rtShadowLayerPush(7u, 0u, 0u, false, false).z == 3u, "solo los bits de lo que se traza");
+}
+
+// La firma de la luz de la sonda de la camara: quitar o poner cualquier capa
+// tiene que contar como cambio con la tolerancia relativa de signatureChanged
+// (VulkanRenderer.cpp: |a - b| > 0.03 * max(1, |b|)).
+void testRm2ProbeLayerSignature() {
+    std::printf("RM2: la sonda se recaptura al cambiar sus capas\n");
+    const auto changed = [](const std::vector<float>& a, const std::vector<float>& b) {
+        if (a.size() != b.size()) return true;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (std::abs(a[i] - b[i]) > 0.03f * std::max(1.0f, std::abs(b[i]))) return true;
+        }
+        return false;
+    };
+    const auto signature = [](std::uint32_t mask) {
+        std::vector<float> s;
+        scene::appendLayerSignature(s, mask);
+        return s;
+    };
+    check(signature(0u).size() == 8 && !changed(signature(0xFFFFFFFFu), signature(0xFFFFFFFFu)),
+          "ocho valores; la misma mascara no cambia");
+    bool every_layer = true;
+    for (const std::uint32_t mask : {0u, 1u, 0xFFFFu, 0xFFFFFFFFu, 0x80000001u, 0x5A5A5A5Au}) {
+        for (std::uint32_t bit = 0; bit < 32u; ++bit) {
+            every_layer = every_layer && changed(signature(mask ^ (1u << bit)), signature(mask));
+        }
+    }
+    check(every_layer, "cualquier capa que entre o salga cuenta como cambio");
+}
+
+// Las luces de una Data Layer oculta en la Escena del editor no iluminan
+// (RenderSync::syncLightsAndEnvironment usa ecs::hiddenInEditor).
+void testRm2HiddenInEditor() {
+    std::printf("RM2: lo oculto en la Escena del editor\n");
+    ecs::World world;
+    ecs::Entity lamp = world.create("Farol");
+    lamp.add<ecs::Light>();
+    check(!ecs::hiddenInEditor(lamp), "por defecto se ve (e ilumina)");
+    lamp.get<ecs::EntityInfo>().editor_hidden = true;
+    check(ecs::hiddenInEditor(lamp), "en una Data Layer oculta: no ilumina");
+    check(!ecs::hiddenInEditor(ecs::Entity{}), "entidad vacia: no esta oculta");
+}
+
 }  // namespace
 
 int main() {
@@ -650,6 +723,9 @@ int main() {
     testRm2FilterByLayers();
     testRm2ParticleLayers();
     testRm2RayTracingMasks();
+    testRm2RtShadowPush();
+    testRm2ProbeLayerSignature();
+    testRm2HiddenInEditor();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }
