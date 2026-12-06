@@ -113,9 +113,25 @@
     <tr><td><code>void onMessage(const std::string&amp; name, const Value&amp; value)</code></td><td>Un mensaje por su nombre: los botones (on_click &quot;OnJugar&quot;), sliders, casillas y campos de la UI lo envian al script del objeto. Por defecto llama al de on(...).</td></tr>
     <tr><td><code>void onOriginShift(const Vec3&amp; )</code></td><td>Mundos grandes: el motor recoloco el origen y todo se movio -offset (resta offset a las posiciones guardadas).</td></tr>
     <tr><td><code>void onNetVar(const std::string&amp; , const Value&amp; )</code></td><td>Objeto de red: llego un cambio de una variable sincronizada (setNetVar del dueno o del servidor).</td></tr>
+    <tr><td><code>void onAnimationEvent(const std::string&amp; , const std::string&amp; , const Value&amp; )</code></td><td>Evento (notify) de un clip que suena: el fotograma del golpe, un paso... (ventana de clips del editor). Llega una sola vez aunque el clip salte o de vueltas. `params`: texto o JSON del evento.</td></tr>
+    <tr><td><code>void onAnimatorMove(const Vec3&amp; , float )</code></td><td>Root motion del Animator en modo Script: lo que la animacion avanzo (mundo) y giro en Y (grados) este frame. Aplicalo tu (move, Transform...), como OnAnimatorMove de Unity.</td></tr>
     <tr><td><code>Value onBeforeReload()</code></td><td>Recarga en caliente (guardaste el .cpp en Play): lo que devuelvas aqui llega a onAfterReload de la instancia nueva. Las Property&lt;T&gt; se conservan solas; guarda aqui el resto (variables privadas). Las corrutinas vivas (co_await) NO se conservan: su trama y su codigo son de la DLL anterior. Guarda aqui su progreso (paso del recorrido, tiempo que falta...) para retomarlo despues.</td></tr>
     <tr><td><code>void onAfterReload(const Value&amp; )</code></td><td>Recarga en caliente: la instancia nueva ya tiene sus Property&lt;T&gt;; no se llama awake() ni start(). Vuelve a registrar aqui los callbacks (Input.bindAction, Network.on...) del proceso anterior y vuelve a lanzar las corrutinas que tenias (empiezan de cero: usa el progreso de onBeforeReload). Conexiones WebSocket: siguen abiertas, pero sus escuchas se pierden; guarda el nombre y usa WsClient::attach(nombre) aqui (y vuelve a poner onMessage...).</td></tr>
     <tr><td><code>void on(const std::string&amp; name, std::function&lt;void(const Value&amp;)&gt; fn)</code></td><td>Que hacer con un mensaje (en el constructor o en awake): on(&quot;OnJugar&quot;, [this](const Value&amp;) { Scene::load(&quot;Nivel1&quot;); }); on(&quot;OnVolumen&quot;, [this](const Value&amp; v) { Prefs::setFloat(&quot;volumen&quot;, v); });</td></tr>
+    <tr><td><code>Coroutine startCoroutine(Task&lt;&gt; task)</code></td><td>Empieza una corrutina: corre ya hasta su primera espera (co_await waitSeconds/nextFrame...).</td></tr>
+    <tr><td><code>void stopCoroutine(const Coroutine&amp; c)</code></td><td>Para una corrutina (si es la que corre, al llegar a su siguiente espera).</td></tr>
+    <tr><td><code>void stopAllCoroutines()</code></td><td>Para todas las corrutinas de este script (no los invoke: cancelInvoke).</td></tr>
+    <tr><td><code>Timer invoke(std::function&lt;void()&gt; fn, float delay = 0.0f)</code></td><td>Llama a fn dentro de `delay` segundos del juego (una vez).</td></tr>
+    <tr><td><code>Timer invokeRepeating(std::function&lt;void()&gt; fn, float delay, float interval)</code></td><td>Llama a fn dentro de `delay` segundos y despues cada `interval` segundos.</td></tr>
+    <tr><td><code>void cancelInvoke(const Timer&amp; t)</code></td><td>Cancela un invoke / invokeRepeating.</td></tr>
+    <tr><td><code>void cancelInvoke()</code></td><td>Cancela todos los invoke de este script.</td></tr>
+    <tr><td><code>bool isInvoking() const</code></td><td>Hay algun invoke pendiente en este script.</td></tr>
+    <tr><td><code>static detail::CoWaiter waitSeconds(float seconds)</code></td><td>co_await waitSeconds(1.5f): segundos del juego.</td></tr>
+    <tr><td><code>static detail::CoWaiter waitSecondsRealtime(float seconds)</code></td><td>co_await waitSecondsRealtime(1.5f): segundos reales (sigue en pausa).</td></tr>
+    <tr><td><code>static detail::CoWaiter waitFrames(int frames)</code></td><td>co_await waitFrames(3): frames del juego.</td></tr>
+    <tr><td><code>static detail::CoWaiter nextFrame()</code></td><td>co_await nextFrame(): el siguiente frame.</td></tr>
+    <tr><td><code>static detail::CoWaiter waitUntil(F condition)</code></td><td>co_await waitUntil([&amp;] { return listo; }): cada frame hasta que sea verdad.</td></tr>
+    <tr><td><code>static detail::CoWaiter waitWhile(F condition)</code></td><td>co_await waitWhile([&amp;] { return cargando; }): cada frame mientras sea verdad.</td></tr>
   </tbody>
 </table>
 

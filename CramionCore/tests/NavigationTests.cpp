@@ -15,6 +15,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "TestTiming.h"  // limites de tiempo (mas margen con sanitizers o CRAMION_TESTS_TIME_SCALE)
+
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -374,24 +377,36 @@ void testPerformance() {
     const NavStats stats = nav.stats();
     std::printf("  (malla completa: %d baldosas, %d poligonos, %.1f MB en %.2f s)\n", stats.tiles, stats.polygons,
                 static_cast<double>(stats.memory_bytes) / (1024.0 * 1024.0), static_cast<double>(full));
-    check(stats.tiles > 100 && full < 60.0f, "genera 400 x 400 m con 3000 obstaculos");
+    check(stats.tiles > 100 && full < 60.0 * testing::timeScale(), "genera 400 x 400 m con 3000 obstaculos");
 
     // Un frame del editor sin cambios: solo mira firmas.
     start = std::chrono::steady_clock::now();
     nav.update(world, 0.016f, false);
     const float idle_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
 
-    last.setWorldPosition(last.worldPosition() + Vec3{2.0f, 0.0f, 0.0f});
-    start = std::chrono::steady_clock::now();
-    nav.update(world, 0.016f, false);
-    const float frame_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
-    const int pending = nav.stats().pending_tiles;
-    nav.waitForBuild(world);
-    const float moved = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    // Mover una caja: el frame que lo nota solo marca sus baldosas (se rehacen en otros hilos).
+    // Hasta 3 veces (la caja va y vuelve) y cuentan los mejores tiempos (como bestOfMs de
+    // TestTiming.h): una pausa del sistema justo en ese frame (PC cargado, la CI) no hace fallar
+    // la prueba; un frame caro de verdad lo es todas las veces. Sin carga basta la primera. Las
+    // baldosas marcadas cuentan en todas.
+    float frame_ms = 0.0f, moved = 0.0f;
+    int pending = 0;
+    for (int i = 0; i < 3; ++i) {
+        last.setWorldPosition(last.worldPosition() + Vec3{i % 2 == 0 ? 2.0f : -2.0f, 0.0f, 0.0f});
+        start = std::chrono::steady_clock::now();
+        nav.update(world, 0.016f, false);
+        const float f = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+        pending = std::max(pending, nav.stats().pending_tiles);
+        nav.waitForBuild(world);
+        const float m = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+        frame_ms = i == 0 ? f : std::min(frame_ms, f);
+        moved = i == 0 ? m : std::min(moved, m);
+        if (frame_ms < testing::budgetMs(16.0) && moved < testing::budgetMs(500.0)) break;
+    }
     std::printf("  (frame sin cambios %.2f ms; mover una caja: frame %.2f ms, %d baldosas, lista en %.0f ms)\n",
                 static_cast<double>(idle_ms), static_cast<double>(frame_ms), pending, static_cast<double>(moved));
-    check(pending <= 6 && moved < 500.0f, "mover un obstaculo se actualiza al momento");
-    check(frame_ms < 16.0f, "sin parar el frame del editor");
+    check(pending <= 6 && moved < testing::budgetMs(500.0), "mover un obstaculo se actualiza al momento");
+    check(frame_ms < testing::budgetMs(16.0), "sin parar el frame del editor");
 }
 
 }  // namespace

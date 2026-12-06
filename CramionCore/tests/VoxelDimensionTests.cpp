@@ -15,6 +15,8 @@
 #include <CramionFX/asset/ImageFile.h>
 #include <CramionFX/vk/VoxelPass.h>
 
+#include "TestTiming.h"  // limites de tiempo (mas margen con sanitizers o CRAMION_TESTS_TIME_SCALE)
+
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -110,7 +112,7 @@ void testGenerators() {
         check(c.count[block::FireCap] > 100 && c.count[block::FireStem] > 20 && c.count[block::EmberGrass] > 100,
               "abismo: hongos de fuego y hierba de brasas");
         check(c.count[block::AbyssBricks] > 200, "abismo: fortalezas en ruinas");
-        check(c.ms_per_chunk < 8.0, "abismo: chunk dentro de presupuesto");
+        check(c.ms_per_chunk < testing::budgetMs(8.0), "abismo: chunk dentro de presupuesto");
     }
     {
         const Census c = census(VoxelGenerator::Sky, 777, -6, -6, 12);
@@ -122,7 +124,7 @@ void testGenerators() {
         check(c.count[block::FallingWater] > 50, "cielo: cascadas");
         check(c.count[block::SkyCrystal] > 5, "cielo: cristales");
         check(c.count[block::Water] == 0 && c.count[block::Bedrock] == 0, "cielo: sin agua del mar ni roca madre (vacio)");
-        check(c.ms_per_chunk < 8.0, "cielo: chunk dentro de presupuesto");
+        check(c.ms_per_chunk < testing::budgetMs(8.0), "cielo: chunk dentro de presupuesto");
     }
     {
         const Census c = census(VoxelGenerator::Crystal, 777, -6, -6, 12);
@@ -134,7 +136,7 @@ void testGenerators() {
         check(c.count[block::ShroomCapBlue] + c.count[block::ShroomCapViolet] > 500 && c.count[block::ShroomStem] > 50,
               "cristal: hongos gigantes");
         check(c.count[block::GlowGrass] > 500, "cristal: hierba luminosa");
-        check(c.ms_per_chunk < 8.0, "cristal: chunk dentro de presupuesto");
+        check(c.ms_per_chunk < testing::budgetMs(8.0), "cristal: chunk dentro de presupuesto");
     }
     // La altura del suelo de cada una tiene sentido.
     const Generator sky(5, 62, VoxelGenerator::Sky);
@@ -187,7 +189,7 @@ void testSwitching() {
         check(vox.setDimension("abismo"), "pasar al abismo");
         const double switch_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         std::printf("    (cambio %.2f ms)\n", switch_ms);
-        check(switch_ms < 50.0, "el cambio no cuelga (los chunks cargan en los hilos)");
+        check(switch_ms < testing::budgetMs(50.0), "el cambio no cuelga (los chunks cargan en los hilos)");
         check(vox.dimension() == "abismo" && vox.stats().chunks == 0, "descarga los chunks de la superficie");
         check(!vox.setDimension("inventada"), "una dimension que no existe: false");
         const auto s0 = std::chrono::steady_clock::now();
@@ -338,7 +340,7 @@ void testDeepRealm() {
         check(glow_blocks > 2000, "profundo: lo que da luz (enredaderas, raices, hongos, glifos, cristales, lava)");
         check(c.count[block::MithrilOre] + c.count[block::DiamondOre] + c.count[block::GoldOre] > 200, "profundo: menas hondas (mitril...)");
         check(c.count[block::Air] > 150000, "profundo: cavernas grandes");
-        check(c.ms_per_chunk < 12.0, "profundo: chunk dentro de presupuesto");
+        check(c.ms_per_chunk < testing::budgetMs(12.0), "profundo: chunk dentro de presupuesto");
         std::printf("    (umbral %lld, agua %lld, luz %lld, mitril %lld, aire %lld)\n", c.count[block::UmbralStone], c.count[block::Water],
                     glow_blocks, c.count[block::MithrilOre], c.count[block::Air]);
     }
@@ -656,7 +658,7 @@ void testDeepLayers() {
         }
     }
     std::printf("    peor capa: %.2f ms por chunk\n", worst_ms);
-    check(worst_ms < 15.0, "capas: chunk dentro de presupuesto");
+    check(worst_ms < testing::budgetMs(15.0), "capas: chunk dentro de presupuesto");
 
     // Pozos entre capas: el agujero de la capa k y el pozo de la k+1 en el mismo x, z; caer por uno y subir por el otro.
     for (int b = 1; b < Generator::kDeepLayers; ++b) {
@@ -796,7 +798,7 @@ void testDeepLayers() {
                 }
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 36.0;
             std::printf("    ciudad %s: %.2f ms por chunk (6 x 6 chunks sobre ella)\n", i.name.c_str(), ms);
-            check(ms < 15.0, "chunks de una ciudad dentro de presupuesto");
+            check(ms < testing::budgetMs(15.0), "chunks de una ciudad dentro de presupuesto");
             break;
         }
     }

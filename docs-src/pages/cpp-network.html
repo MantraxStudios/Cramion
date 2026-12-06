@@ -32,6 +32,7 @@
     <tr><td><code>Value players(...)</code></td><td>lista de ids de jugadores Devuelve: lista de numeros</td></tr>
     <tr><td><code>Value positionAt(netId, segundos)</code></td><td>donde estaba un objeto de red hace unos segundos (historia de 1,5 s) Devuelve: Vec3</td></tr>
     <tr><td><code>Value send(texto, datos, destino)</code></td><td>mensaje (destino: nil = todos, &quot;server&quot; o un id) Devuelve: bool</td></tr>
+    <tr><td><code>Value sendFast(texto, datos, destino)</code></td><td>mensaje no fiable por el canal rapido (destino: nil = todos, &quot;server&quot; o un id) Devuelve: bool</td></tr>
     <tr><td><code>Value simulate(tabla)</code></td><td>simula una red mala (ms de retraso, variacion y % de perdida; 0 = normal)</td></tr>
     <tr><td><code>Value spawn(texto, posicion, dueno, giro)</code></td><td>crea un objeto de red en todos (solo el servidor) Devuelve: Entity</td></tr>
     <tr><td><code>Value stats(...)</code></td><td>{sent, received, objects, sendRate, receiveRate, bytesSent, bytesReceived, ping, packetLoss} Devuelve: objeto</td></tr>

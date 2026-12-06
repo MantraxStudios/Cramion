@@ -767,7 +767,11 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         // (AgX y AgX Punchy al final: los indices de las escenas guardadas no cambian.)
         static constexpr std::array<const char*, 5> kTonemappers = {"PBR Neutral", "ACES", "Ninguno", "AgX",
                                                                     "AgX Punchy"};
-        enumField(v, {"tonemapper", "Modo"}, s.tonemapper, kTonemappers);
+        enumField(v,
+                  {"tonemapper", "Modo",
+                   "AgX es neutro y plano (para gradar encima); AgX Punchy le suma contraste y color y se expone como ACES: "
+                   "el fotografico"},
+                  s.tonemapper, kTonemappers);
         v.endGroup();
     }
 

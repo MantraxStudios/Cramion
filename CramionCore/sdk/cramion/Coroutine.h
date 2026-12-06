@@ -135,7 +135,10 @@ struct TaskResult<void> {
 template <class T = void>
 class [[nodiscard]] Task {
 public:
-    struct promise_type : detail::CoPromiseBase, detail::TaskResult<T> {
+    // TaskResult delante: en Task<> es una base vacia y, en el ABI de MSVC (Windows), una base vacia
+    // detras de una con datos queda justo al final del objeto. UBSan da entonces por error cada
+    // co_return ("member call ... with insufficient space"); delante va en el desplazamiento 0.
+    struct promise_type : detail::TaskResult<T>, detail::CoPromiseBase {
         Task get_return_object() noexcept { return Task(std::coroutine_handle<promise_type>::from_promise(*this)); }
         std::suspend_always initial_suspend() noexcept { return {}; }
         struct Final {

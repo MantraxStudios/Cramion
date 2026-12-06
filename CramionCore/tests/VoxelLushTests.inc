@@ -185,6 +185,17 @@ void lushReport(int seed, bool checks_on) {
     for (int k = 0; k < kKinds; ++k) {
         if (nearest[static_cast<std::size_t>(k)] >= 12000.0f) continue;
         const BlockPos at = where[static_cast<std::size_t>(k)];
+        // Terreno lejano: el bloque de arriba de lejos es el de la superficie del chunk y hay copas.
+        // Se compara en la columna de estos 5 x 5 chunks mas cercana al sitio que tiene su superficie
+        // natural: seca, fuera de las estructuras y sus caminos (aplanan y ponen su suelo; el terreno
+        // lejano solo toma su altura) y sin un hueco abierto al cielo encima (bocas de las cuevas
+        // inmensas, entradas de cueva y simas: el terreno lejano es el relieve sin ellos). En el mundo
+        // de ahora el sitio del pantano cae en el suelo aplanado de una estructura (67 en vez de 68) y
+        // el del otono en una boca de las cuevas inmensas (su chunk entero abierto hasta y = 10).
+        const Structures* st = gen.structures();
+        BlockPos surface{};
+        BlockId surface_top = block::Air;
+        int surface_d = -1;
         for (int dz = -2; dz <= 2; ++dz) {
             for (int dx = -2; dx <= 2; ++dx) {
                 ChunkData chunk;
@@ -212,23 +223,33 @@ void lushReport(int seed, bool checks_on) {
                             run = chunk.get(lx, y, lz) == block::JungleLog ? run + 1 : 0;
                             tallest_jungle = std::max(tallest_jungle, run);
                         }
-                        const Generator::AdventureColumn c = gen.adventureColumn(chunk.cx * kChunkSize + lx, chunk.cz * kChunkSize + lz);
+                        const int x = chunk.cx * kChunkSize + lx, z = chunk.cz * kChunkSize + lz;
+                        const Generator::AdventureColumn c = gen.adventureColumn(x, z);
                         if (c.pond > c.height) ++ponds;
+                        const int d = (x - at.x) * (x - at.x) + (z - at.z) * (z - at.z);
+                        if ((surface_d < 0 || d < surface_d) && c.water <= c.height && c.height >= 1 && c.height + 1 < kWorldHeight &&
+                            chunk.get(lx, c.height, lz) != block::Air && chunk.get(lx, c.height - 1, lz) != block::Air &&
+                            (st == nullptr || (!st->blocksTrees(x, z, 2.0f) && st->groundHeight(x, z, c.height) == c.height))) {
+                            surface = BlockPos{x, c.height, z};
+                            surface_top = chunk.get(lx, c.height, lz);
+                            surface_d = d;
+                        }
                     }
                 }
             }
         }
-        // Terreno lejano: el bloque de arriba de lejos es el de la superficie del chunk y hay copas.
-        Generator::FarColumn f;
-        gen.farColumn(at.x, at.z, f);
-        ChunkData chunk;
-        chunk.cx = static_cast<int>(std::floor(static_cast<float>(at.x) / kChunkSize));
-        chunk.cz = static_cast<int>(std::floor(static_cast<float>(at.z) / kChunkSize));
-        gen.generate(chunk);
-        const BlockId top = chunk.get(at.x - chunk.cx * kChunkSize, at.y, at.z - chunk.cz * kChunkSize);
-        if (top != f.top && top != block::Moss && top != block::Grass && top != block::Mud && top != block::LeafLitter) {
-            std::printf("    %s: de cerca %s, de lejos %s\n", names[k], blockDef(top).name.c_str(), blockDef(f.top).name.c_str());
+        if (surface_d < 0) {
+            std::printf("    %s: ninguna columna con la superficie natural en los 5 x 5 chunks del sitio\n", names[k]);
             far_ok = false;
+        } else {
+            Generator::FarColumn f;
+            gen.farColumn(surface.x, surface.z, f);
+            if (f.height != surface.y || (surface_top != f.top && surface_top != block::Moss && surface_top != block::Grass &&
+                                          surface_top != block::Mud && surface_top != block::LeafLitter)) {
+                std::printf("    %s en (%d, %d): de cerca %s a %d, de lejos %s a %d\n", names[k], surface.x, surface.z,
+                            blockDef(surface_top).name.c_str(), surface.y, blockDef(f.top).name.c_str(), f.height);
+                far_ok = false;
+            }
         }
         for (int z = at.z - 40; z <= at.z + 40; z += 3) {
             for (int x = at.x - 40; x <= at.x + 40; x += 3) {
@@ -262,8 +283,52 @@ void lushReport(int seed, bool checks_on) {
               count[block::AcaciaLeaves] > 0 && count[block::AutumnLeavesOrange] + count[block::AutumnLeavesRed] + count[block::AutumnLeavesYellow] > 0,
           "arboles de cada bioma (selva con lianas, cerezos, manglares, acacias, otono)");
     check(tallest_jungle >= 24, "arboles gigantes en la selva (tronco de mas de 24 m)");
-    check(ponds > 0 && count[block::LilyPad] > 0, "charcas con nenufares");
-    check(total_ms / std::max(1, chunks) < 45.0, "un chunk frondoso en menos de 45 ms de media");
+    // Charcas con nenufares. Las charcas solo salen en el corazon del pantano (GeneratorLush.cpp, fase 2:
+    // k >= 0.85, que tambien mira lo tierra adentro que esta, y sin rio), asi que alrededor de un sitio
+    // concreto puede no haber ninguna: en el mundo de ahora no hay en los 5 x 5 chunks del sitio del
+    // pantano de la semilla 1234 (en 24 km, ~1 de cada 6 columnas de pantano es charca). Se busca la
+    // charca del pantano mas cercana al sitio (en anillos cada 8 m, hasta 1 km), se generan los 3 x 3
+    // chunks de alrededor y se cuentan sus nenufares (~1 de cada 10 columnas de charca con aire encima);
+    // si no tiene ninguno, la siguiente.
+    int pond_columns = 0, lilies = 0;
+    BlockPos pond_at{};
+    if (nearest[2] < 12000.0f) {
+        const BlockPos s = where[2];
+        std::vector<std::pair<int, int>> generated;  // chunks ya contados
+        for (int r = 0; r <= 1024 && lilies == 0; r += 8) {
+            for (int dz = -r; dz <= r && lilies == 0; dz += 8) {
+                for (int dx = -r; dx <= r && lilies == 0; dx += 8) {
+                    if (std::max(std::abs(dx), std::abs(dz)) != r) continue;  // solo el anillo
+                    const Generator::AdventureColumn c = gen.adventureColumn(s.x + dx, s.z + dz);
+                    if (c.biome != Generator::ASwamp || c.pond <= c.height) continue;
+                    pond_at = BlockPos{s.x + dx, c.pond, s.z + dz};
+                    const int pcx = static_cast<int>(std::floor(static_cast<float>(pond_at.x) / kChunkSize));
+                    const int pcz = static_cast<int>(std::floor(static_cast<float>(pond_at.z) / kChunkSize));
+                    for (int cz = pcz - 1; cz <= pcz + 1; ++cz) {
+                        for (int cx = pcx - 1; cx <= pcx + 1; ++cx) {
+                            if (std::find(generated.begin(), generated.end(), std::make_pair(cx, cz)) != generated.end()) continue;
+                            generated.emplace_back(cx, cz);
+                            ChunkData chunk;
+                            chunk.cx = cx;
+                            chunk.cz = cz;
+                            gen.generate(chunk);
+                            for (BlockId id : chunk.blocks) lilies += id == block::LilyPad ? 1 : 0;
+                            for (int lz = 0; lz < kChunkSize; ++lz) {
+                                for (int lx = 0; lx < kChunkSize; ++lx) {
+                                    const Generator::AdventureColumn p = gen.adventureColumn(cx * kChunkSize + lx, cz * kChunkSize + lz);
+                                    if (p.pond > p.height) ++pond_columns;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::printf("    charca del pantano en (%d, %d, %d): %d columnas de charca y %d nenufares en sus 3 x 3 chunks\n", pond_at.x, pond_at.y,
+                pond_at.z, pond_columns, lilies);
+    check(pond_columns > 0 && lilies > 0, "charcas con nenufares");
+    check(total_ms / std::max(1, chunks) < testing::budgetMs(45.0), "un chunk frondoso en menos de 45 ms de media");
     check(far_ok && canopy && well_formed, "el terreno lejano conoce la superficie y las copas (mallas bien formadas)");
 
     // Sin cortes entre chunks: un arbol que cae entre dos chunks sale entero. Se genera una zona de 3 x 3

@@ -1,10 +1,7 @@
 <p>Fuentes de sonido, oyente y zonas de reverberacion. Referencia completa generada desde el motor.</p>
-<p>El sonido de un <a href="video.html">VideoPlayer</a> también pasa por aquí: con <em>Salida de audio</em> = <code>AudioSource</code>
-cada pista del vídeo suena por las Audio Source que elijas (una pista en varios altavoces, o una pista distinta en cada
-uno), con su volumen, su 3D, sus efectos, la oclusión y la reverberación. Mientras el vídeo usa una fuente, el clip propio
-de esa fuente se calla. Ver <a href="video.html#audio">Vídeo: audio</a>.</p>
 <h3 id="AudioSource">Audio Source <code>AudioSource</code></h3>
 <p>Un sonido en una entidad: clip (WAV, MP3, FLAC, OGG), volumen, tono, bucle, 2D o 3D con atenuacion y Doppler, y efectos: paso bajo, paso alto, eco y envio a reverberacion. Ver <a href="cpp-audio.html">Audio</a>.</p>
+<p>El sonido de un <a href="video.html">VideoPlayer</a> tambien pasa por aqui: con <em>Salida de audio</em> = <code>AudioSource</code> cada pista del video suena por las Audio Source que elijas (una pista en varios altavoces, o una pista distinta en cada uno), con su volumen, su 3D, sus efectos, la oclusion y la reverberacion. Mientras el video usa una fuente, el clip propio de esa fuente se calla. Ver <a href="video.html#audio">Video: audio</a>.</p>
 <table>
   <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
   <tbody>
@@ -30,6 +27,7 @@ de esa fuente se calla. Ver <a href="video.html#audio">Vídeo: audio</a>.</p>
     <tr><td>Repeticion<br><code>echo_decay</code></td><td>numero</td><td>0,45</td><td>0 a 0,95</td><td></td></tr>
     <tr><td>Mezcla del eco<br><code>echo_wet</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td></td></tr>
     <tr><td>Envio a reverberacion<br><code>reverb_send</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>Cuanto reverbera en las Audio Reverb Zone (0 = nada)</td></tr>
+    <tr><td>Bus<br><code>bus</code></td><td>texto</td><td>(vacio)</td><td></td><td>Bus del mezclador: Musica, Efectos, Ambiente, Voces, UI o uno del juego.<br>Vacio = Efectos. Desde un script: Audio.setBusVolume(&quot;Musica&quot;, 0.5)</td></tr>
   </tbody>
 </table>
 <h3 id="AudioListener">Audio Listener <code>AudioListener</code></h3>

@@ -8,3 +8,14 @@
     <tr><td>Intensidad<br><code>intensity</code></td><td>numero</td><td>1</td><td>0 a 10</td><td>Multiplica la luz rebotada horneada</td></tr>
   </tbody>
 </table>
+<h3 id="ReflectionProbeBox">Reflection Probe <code>ReflectionProbeBox</code></h3>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Tamaño<br><code>size</code></td><td>Vec3 (escala)</td><td>(10; 5; 10)</td><td></td><td>Caja de influencia y de proyeccion, centrada en el objeto (m, sin giro)</td></tr>
+    <tr><td>Fundido<br><code>blend_distance</code></td><td>numero</td><td>1</td><td>0 a 20</td><td>Metros hacia dentro desde el borde de la caja en que la sonda entra poco a poco</td></tr>
+    <tr><td>Prioridad<br><code>priority</code></td><td>entero</td><td>0</td><td>-100 a 100</td><td>Donde se solapan, manda la de mas prioridad (a igual prioridad, la caja mas pequena)</td></tr>
+    <tr><td>Intensidad<br><code>intensity</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Multiplica el reflejo de la sonda</td></tr>
+    <tr><td>Proyeccion de caja<br><code>box_projection</code></td><td>si/no</td><td>si</td><td></td><td>Corrige el reflejo con las paredes de la caja (interiores); apagado, como un cielo lejano</td></tr>
+  </tbody>
+</table>

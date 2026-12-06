@@ -340,7 +340,7 @@ void testStructures() {
                     ++n;
                 }
             std::printf("      %d chunks: %.2f ms de media (peor %.2f)\n", n, total / std::max(1, n), worst);
-            check(n > 0 && total / n < 4.0, "los chunks de una plaza hostil se generan rapido");
+            check(n > 0 && total / n < testing::budgetMs(4.0), "los chunks de una plaza hostil se generan rapido");
         }
         // Las aldeas y ciudades amigas: las plazas hostiles quedan lejos. CIUDADES-GRANDES: tambien las metropolis
         // (RegionPlan::shared), los castillos en colinas y los santuarios; y estos, lejos de todo lo demas.
@@ -421,7 +421,7 @@ void testStructures() {
         }
         std::printf("    plan de la capital %.1f ms; chunk en la capital %.2f ms de media (peor %.2f); chunk normal %.2f ms\n", plan_ms,
                     total / n, worst, plain / m);
-        check(total / n < 3.0, "un chunk dentro de la capital en menos de 3 ms de media");
+        check(total / n < testing::budgetMs(3.0), "un chunk dentro de la capital en menos de 3 ms de media");
     }
 }
 

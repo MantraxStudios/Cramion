@@ -18,6 +18,8 @@
 #include <CramionFX/vk/VoxelPass.h>
 #include <CramionFX/asset/ImageFile.h>
 
+#include "TestTiming.h"  // limites de tiempo (mas margen con sanitizers o CRAMION_TESTS_TIME_SCALE)
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -241,7 +243,7 @@ void testAdventure() {
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 16.0;
     std::printf("    %.2f ms por chunk\n", ms);
-    check(ms < 40.0, "un chunk de Aventura en menos de 40 ms");
+    check(ms < testing::budgetMs(40.0), "un chunk de Aventura en menos de 40 ms");
 }
 
 // Posicion de un vertice empaquetado.
@@ -634,7 +636,7 @@ void testPerformance() {
     const VoxelStats st = vox.stats();
     std::printf("  (distancia 8: %d chunks, %d secciones con caras en %.2f s)\n", st.chunks, st.sections,
                 static_cast<double>(seconds));
-    check(seconds < 30.0f, "genera y malla una distancia de 8 chunks a tiempo");
+    check(seconds < 30.0 * testing::timeScale(), "genera y malla una distancia de 8 chunks a tiempo");
     // El resto del anillo de carga llega frame a frame: el peor frame.
     float worst_ms = 0.0f;
     for (int i = 0; i < 20000 && (vox.stats().pending_generation > 0 || vox.stats().pending_meshes > 0); ++i) {
@@ -644,13 +646,13 @@ void testPerformance() {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     std::printf("  (peor frame mientras carga %.2f ms)\n", static_cast<double>(worst_ms));
-    check(worst_ms < 16.0f, "cargar no congela el frame");
+    check(worst_ms < testing::budgetMs(16.0), "cargar no congela el frame");
     // Un frame sin nada que hacer.
     const auto t = std::chrono::steady_clock::now();
     vox.update(0.016f, viewer);
     const float frame_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t).count();
     std::printf("  (frame sin cambios %.2f ms)\n", static_cast<double>(frame_ms));
-    check(frame_ms < 4.0f, "el frame sin cambios es barato");
+    check(frame_ms < testing::budgetMs(4.0), "el frame sin cambios es barato");
 }
 
 #include "VoxelStructureTests.inc"
@@ -698,7 +700,7 @@ int treeBlocks(const Generator& gen, int cx0, int cz0, int n, int* chunks_counte
 }
 
 // VoxelWorld::tree_density y clearings: por defecto el mundo de siempre (huella
-// tomada antes de existir los campos); 0 = sin arboles; menos de 1, menos
+// bloque a bloque, ver `before`); 0 = sin arboles; menos de 1, menos
 // arboles y en manchas. Y waterLevel con el suelo aplanado por las aldeas.
 void testVegetation() {
     std::printf("Densidad de arboles\n");
@@ -727,8 +729,16 @@ void testVegetation() {
         return std::array<std::uint64_t, 4>{chunkHash(adv, -3, -3, 6), chunkHash(classic, -3, -3, 6),
                                             chunkHash(adv, fax - 2, faz - 2, 5), chunkHash(classic, fcx - 2, fcz - 2, 5)};
     };
-    // Huellas de antes de tree_density / clearings (semilla 1234).
-    const std::array<std::uint64_t, 4> before = {4581862800975166454ull, 8828485424106083356ull, 10133045093403751905ull,
+    // Huellas del mundo con densidad 1 y sin claros (semilla 1234): la de los dos generadores
+    // cerca del origen y la de un bosque de cada uno. Las del Aventura se tomaron antes de
+    // tree_density / clearings (4581862800975166454 y 10133045093403751905) y cambiaron despues a
+    // proposito, sin interruptor, con Horizonz 1.0.15 (06/11: ARBOLES-HZ, arboles organicos con
+    // kReach 13 en todo el mundo; CIUDADES, farol de la puerta, sillas y armarios de las casas de
+    // la capital, que esta en el origen) y en la 1.0.31 con los arboles de NATURALEZA-HZ y las
+    // ramas de RAMAS-HZ (fuera de los 592 m del origen: el bosque de la muestra cae fuera). Los
+    // CramionVoxelTests de 07/11 ya daban esta huella del origen; las del Clasico no cambiaron.
+    // Son las del mundo de hoy: si cambian, algo cambia los mundos ya generados.
+    const std::array<std::uint64_t, 4> before = {9091606729703017557ull, 8828485424106083356ull, 15746546670277429866ull,
                                                  15734742874848356318ull};
     const std::array<std::uint64_t, 4> now = hashes();
     std::printf("    huellas %llu %llu %llu %llu\n", static_cast<unsigned long long>(now[0]), static_cast<unsigned long long>(now[1]),
@@ -1121,7 +1131,7 @@ void testFarTerrain() {
                     pass == 0 ? "primera vez" : "desde el disco", st.tiles, seconds, static_cast<unsigned long long>(st.quads),
                     static_cast<double>(bytes) / (1024.0 * 1024.0), worst_update, st.from_cache, st.generated);
         check(st.tiles > 100 && st.pending == 0, pass == 0 ? "4 km de terreno lejano construidos" : "y otra vez desde la cache");
-        check(worst_update < 4.0, "el hilo principal no se atasca (< 4 ms por frame)");
+        check(worst_update < testing::budgetMs(4.0), "el hilo principal no se atasca (< 4 ms por frame)");
         if (pass == 1) check(st.from_cache > 0, "la segunda vez lee la cache del disco");
     }
 }
@@ -1233,7 +1243,7 @@ void testWild() {
     check(count[block::RedSandstone] > 0 && count[block::PinkSand] > 0 && count[block::RoseQuartz] > 0 && count[block::Ash] > 0 &&
               count[block::BlightGrass] > 0 && count[block::SkyStone] > 0,
           "bloques de cada bioma e islas en los chunks");
-    check(total_ms / std::max(1, chunks) < 40.0, "un chunk salvaje en menos de 40 ms");
+    check(total_ms / std::max(1, chunks) < testing::budgetMs(40.0), "un chunk salvaje en menos de 40 ms");
 
     // 4) Una isla: hueco de aire entre el suelo y la panza.
     if (nearest[5] < 9000.0f) {
@@ -1962,7 +1972,7 @@ void testImmenseCaves() {
     check(count[block::Rail] > 50 && count[block::BufferStop] > 0, "las minas tienen vias viejas y algun tope");
     check(count[block::ArcaniteOre] > 0, "mena de arcanita en lo hondo");
     check(liquid > 0 && leaks * 100 < liquid, "lagos y lava sin paredes de liquido (menos del 1% junto a aire)");
-    check(worst < 25.0 && total / (kN * kN) < 12.0, "tiempo por chunk razonable");
+    check(worst < testing::budgetMs(25.0) && total / (kN * kN) < testing::budgetMs(12.0), "tiempo por chunk razonable");
     // Cargar con el sistema (generar, luz de la lava y las setas, mallar) junto al
     // origen (cuevas de siempre) y lejos (cuevas inmensas): tiempo y peor frame.
     if (std::getenv("CRAMION_IMMENSE_LOAD") != nullptr) {
@@ -1988,7 +1998,7 @@ void testImmenseCaves() {
             std::printf("    cargar en (%.0f, %.0f): distancia 8 en %.2f s, peor frame %.2f ms (%d secciones con caras)\n",
                         static_cast<double>(viewer.x), static_cast<double>(viewer.z), static_cast<double>(seconds),
                         static_cast<double>(worst_ms), vox.stats().sections);
-            check(worst_ms < 16.0f, "cargar las cuevas no congela el frame");
+            check(worst_ms < testing::budgetMs(16.0), "cargar las cuevas no congela el frame");
         }
     }
     // Determinista: otro generador con la misma semilla.
@@ -2134,7 +2144,7 @@ void testOceans() {
     check(leaks == 0, "ninguna cueva se abre al agua del mar (ni hacia abajo ni de lado)");
     std::printf("    %d columnas de mar, %d con oceanDepth distinto del agua de verdad\n", deep_columns, depth_mismatch);
     check(deep_columns > 0 && depth_mismatch == 0, "oceanDepth coincide con el agua del chunk");
-    check(total_ms / std::max(1, chunks) < 40.0, "un chunk del oceano en menos de 40 ms");
+    check(total_ms / std::max(1, chunks) < testing::budgetMs(40.0), "un chunk del oceano en menos de 40 ms");
 
     // 4) Determinista y el terreno lejano conoce el fondo.
     if (have_deep) {

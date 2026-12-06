@@ -483,7 +483,7 @@
         {
           "slug": "pruebas",
           "title": "Pruebas automáticas",
-          "desc": "Test Runner, Test.case/Assert y --run-tests para integración continua."
+          "desc": "Test Runner, Test.case/Assert, --run-tests para integración continua y las pruebas del propio motor."
         },
         {
           "slug": "datapacks",

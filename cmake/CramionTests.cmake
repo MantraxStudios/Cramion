@@ -7,7 +7,8 @@
 #   rapidos  sin GPU, sin ventana, sin Internet y sin sonido: los que corre la
 #            CI (ctest -L rapidos). Tardan segundos.
 #   lentos   sin GPU pero tardan (compilan scripts de C++, generan mundos).
-#            La CI de Windows tambien los corre; la de Linux no.
+#            La CI no los corre (solo compila): a mano, ctest --preset
+#            todas-sin-gpu (PRUEBAS.md).
 #   editor   pruebas del codigo del editor (CramionEditor/tests), sin ventana.
 #   red      abren sockets en 127.0.0.1 (servidor y clientes en el proceso).
 #   gpu      necesitan GPU con Vulkan y abren una ventana invisible: NUNCA en
@@ -32,6 +33,11 @@ function(cramion_test target)
     if(NOT T_TIMEOUT)
         set(T_TIMEOUT 120)
     endif()
+    # Con sanitizers todo va varias veces mas lento: el tiempo maximo de cada
+    # prueba se multiplica por 8 (los limites de dentro, TestTiming.h, por 16).
+    if(CRAMION_SANITIZE)
+        math(EXPR T_TIMEOUT "${T_TIMEOUT} * 8")
+    endif()
     if(NOT T_NAME)
         set(T_NAME ${target})
     endif()
@@ -41,6 +47,11 @@ function(cramion_test target)
     # cramion_tests compila todas las pruebas que no necesitan GPU (la CI).
     if(NOT "gpu" IN_LIST T_LABELS AND TARGET cramion_tests)
         add_dependencies(cramion_tests ${target})
+    endif()
+    # cramion_tests_rapidos, solo las de la etiqueta rapidos (lo que pasa
+    # ctest -L rapidos; el build con sanitizers no necesita mas).
+    if("rapidos" IN_LIST T_LABELS AND NOT "gpu" IN_LIST T_LABELS AND TARGET cramion_tests_rapidos)
+        add_dependencies(cramion_tests_rapidos ${target})
     endif()
     # Se ejecutan en la carpeta del .exe, como al lanzarlas a mano (sus
     # temporales y sus shaders quedan junto al ejecutable).
@@ -71,11 +82,15 @@ endfunction()
 function(cramion_register_tests)
     # Objetivo que compila todas las pruebas sin GPU:
     #   cmake --build build-release --target cramion_tests
+    # y el que compila solo las rapidas (preset clang-asan):
+    #   cmake --build build-asan --target cramion_tests_rapidos
     add_custom_target(cramion_tests)
+    add_custom_target(cramion_tests_rapidos)
     # El build de fuzzing (CRAMION_FUZZ) es solo para los objetivos de
     # libFuzzer: en Windows, con la cobertura de libFuzzer y sin enlazar
-    # libFuzzer, las excepciones de C++ fallan. Las pruebas normales con
-    # sanitizers van en el build de CRAMION_SANITIZE sin CRAMION_FUZZ.
+    # libFuzzer, las excepciones de C++ fallan (y con libFuzzer, algunos
+    # catch: PRUEBAS.md). Las pruebas normales con sanitizers van en el
+    # build de CRAMION_SANITIZE sin CRAMION_FUZZ.
     if(CRAMION_FUZZ)
         if(COMMAND cramion_register_fuzz_tests)
             cramion_register_fuzz_tests()
@@ -85,7 +100,7 @@ function(cramion_register_tests)
     # --- CramionCore/tests (consola, sin GPU) ---
     cramion_test(CramionCoreTests)
     cramion_test(CramionPhysicsTests)
-    cramion_test(CramionFeatures21Tests)
+    cramion_test(CramionFeatures21Tests TIMEOUT 300)  # hornea lightmaps con todos los hilos: con el PC cargado tarda varias veces mas
     cramion_test(CramionOptimizationTests)
     cramion_test(CramionCinematicsTests)
     cramion_test(CramionKeyframeTests)

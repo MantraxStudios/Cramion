@@ -317,3 +317,134 @@
     <tr><td>Máximo de trozos<br><code>max_active_pieces</code></td><td>entero</td><td>300</td><td>1 a 5000</td><td>En toda la escena: los mas viejos desaparecen</td></tr>
   </tbody>
 </table>
+<h3 id="FixedJoint">Fixed Joint <code>FixedJoint</code></h3>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Cuerpo conectado<br><code>connected_body</code></td><td>entidad</td><td>(ninguna)</td><td>arrastrar desde la Jerarquia</td><td>Objeto con Rigidbody o collider al que se une.<br>Vacio = el mundo (un punto fijo)</td></tr>
+    <tr><td>Anclaje<br><code>anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Punto de la junta, en el espacio local del objeto</td></tr>
+    <tr><td>Anclaje conectado automatico<br><code>auto_connected_anchor</code></td><td>si/no</td><td>si</td><td></td><td>El otro lado es el mismo punto del mundo al empezar (en Distance/Spring, el origen del conectado)</td></tr>
+    <tr><td>Anclaje conectado<br><code>connected_anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Local al cuerpo conectado (o del mundo si no hay)</td></tr>
+    <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
+    <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
+    <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+  </tbody>
+</table>
+<h3 id="HingeJoint">Hinge Joint (bisagra) <code>HingeJoint</code></h3>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Cuerpo conectado<br><code>connected_body</code></td><td>entidad</td><td>(ninguna)</td><td>arrastrar desde la Jerarquia</td><td>Objeto con Rigidbody o collider al que se une.<br>Vacio = el mundo (un punto fijo)</td></tr>
+    <tr><td>Anclaje<br><code>anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Punto de la junta, en el espacio local del objeto</td></tr>
+    <tr><td>Eje<br><code>axis</code></td><td>Vec3 (direccion)</td><td>(1; 0; 0)</td><td></td><td>Eje de giro (bisagra) o de movimiento (corredera), local al objeto</td></tr>
+    <tr><td>Anclaje conectado automatico<br><code>auto_connected_anchor</code></td><td>si/no</td><td>si</td><td></td><td>El otro lado es el mismo punto del mundo al empezar (en Distance/Spring, el origen del conectado)</td></tr>
+    <tr><td>Anclaje conectado<br><code>connected_anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Local al cuerpo conectado (o del mundo si no hay)</td></tr>
+    <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
+    <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
+    <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Limites<br><code>use_limits</code></td><td>si/no</td><td>no</td><td></td><td>Angulos minimo y maximo desde la pose de partida</td></tr>
+    <tr><td>Angulo minimo<br><code>min_angle</code></td><td>numero</td><td>-90</td><td>-180 a 0</td><td></td></tr>
+    <tr><td>Angulo maximo<br><code>max_angle</code></td><td>numero</td><td>90</td><td>0 a 180</td><td></td></tr>
+    <tr><td>Muelle<br><code>use_spring</code></td><td>si/no</td><td>no</td><td></td><td>Tira hacia el angulo objetivo</td></tr>
+    <tr><td>Rigidez<br><code>spring</code></td><td>numero</td><td>50</td><td>0 a 1e+07</td><td></td></tr>
+    <tr><td>Amortiguacion<br><code>damper</code></td><td>numero</td><td>5</td><td>0 a 1e+07</td><td></td></tr>
+    <tr><td>Angulo objetivo<br><code>target_angle</code></td><td>numero</td><td>0</td><td>-180 a 180</td><td></td></tr>
+    <tr><td>Motor<br><code>use_motor</code></td><td>si/no</td><td>no</td><td></td><td>Gira a una velocidad con un par maximo (manda sobre el muelle)</td></tr>
+    <tr><td>Velocidad<br><code>motor_speed</code></td><td>numero</td><td>90</td><td>-36000 a 36000</td><td></td></tr>
+    <tr><td>Par maximo<br><code>motor_force</code></td><td>numero</td><td>100</td><td>0 a 1e+09</td><td></td></tr>
+    <tr><td>Friccion<br><code>friction</code></td><td>numero</td><td>0</td><td>0 a 1e+07</td><td>Par que frena el giro sin motor</td></tr>
+  </tbody>
+</table>
+<h3 id="SliderJoint">Slider Joint (corredera) <code>SliderJoint</code></h3>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Cuerpo conectado<br><code>connected_body</code></td><td>entidad</td><td>(ninguna)</td><td>arrastrar desde la Jerarquia</td><td>Objeto con Rigidbody o collider al que se une.<br>Vacio = el mundo (un punto fijo)</td></tr>
+    <tr><td>Anclaje<br><code>anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Punto de la junta, en el espacio local del objeto</td></tr>
+    <tr><td>Eje<br><code>axis</code></td><td>Vec3 (direccion)</td><td>(1; 0; 0)</td><td></td><td>Eje de giro (bisagra) o de movimiento (corredera), local al objeto</td></tr>
+    <tr><td>Anclaje conectado automatico<br><code>auto_connected_anchor</code></td><td>si/no</td><td>si</td><td></td><td>El otro lado es el mismo punto del mundo al empezar (en Distance/Spring, el origen del conectado)</td></tr>
+    <tr><td>Anclaje conectado<br><code>connected_anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Local al cuerpo conectado (o del mundo si no hay)</td></tr>
+    <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
+    <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
+    <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Limites<br><code>use_limits</code></td><td>si/no</td><td>no</td><td></td><td>Recorrido minimo y maximo desde la pose de partida</td></tr>
+    <tr><td>Minimo<br><code>min_distance</code></td><td>numero</td><td>-1</td><td>-10000 a 0</td><td></td></tr>
+    <tr><td>Maximo<br><code>max_distance</code></td><td>numero</td><td>1</td><td>0 a 10000</td><td></td></tr>
+    <tr><td>Muelle<br><code>use_spring</code></td><td>si/no</td><td>no</td><td></td><td>Tira hacia la posicion objetivo</td></tr>
+    <tr><td>Rigidez<br><code>spring</code></td><td>numero</td><td>100</td><td>0 a 1e+08</td><td></td></tr>
+    <tr><td>Amortiguacion<br><code>damper</code></td><td>numero</td><td>10</td><td>0 a 1e+08</td><td></td></tr>
+    <tr><td>Posicion objetivo<br><code>target_position</code></td><td>numero</td><td>0</td><td>-10000 a 10000</td><td></td></tr>
+    <tr><td>Motor<br><code>use_motor</code></td><td>si/no</td><td>no</td><td></td><td>Se mueve a una velocidad con una fuerza maxima (manda sobre el muelle)</td></tr>
+    <tr><td>Velocidad<br><code>motor_speed</code></td><td>numero</td><td>1</td><td>-1000 a 1000</td><td></td></tr>
+    <tr><td>Fuerza maxima<br><code>motor_force</code></td><td>numero</td><td>1000</td><td>0 a 1e+09</td><td></td></tr>
+    <tr><td>Friccion<br><code>friction</code></td><td>numero</td><td>0</td><td>0 a 1e+08</td><td>Fuerza que frena el movimiento sin motor</td></tr>
+  </tbody>
+</table>
+<h3 id="DistanceJoint">Distance Joint <code>DistanceJoint</code></h3>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Cuerpo conectado<br><code>connected_body</code></td><td>entidad</td><td>(ninguna)</td><td>arrastrar desde la Jerarquia</td><td>Objeto con Rigidbody o collider al que se une.<br>Vacio = el mundo (un punto fijo)</td></tr>
+    <tr><td>Anclaje<br><code>anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Punto de la junta, en el espacio local del objeto</td></tr>
+    <tr><td>Anclaje conectado automatico<br><code>auto_connected_anchor</code></td><td>si/no</td><td>si</td><td></td><td>El otro lado es el mismo punto del mundo al empezar (en Distance/Spring, el origen del conectado)</td></tr>
+    <tr><td>Anclaje conectado<br><code>connected_anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Local al cuerpo conectado (o del mundo si no hay)</td></tr>
+    <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
+    <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
+    <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Distancia minima<br><code>min_distance</code></td><td>numero</td><td>-1</td><td>-1 a 10000</td><td>-1 = la de partida</td></tr>
+    <tr><td>Distancia maxima<br><code>max_distance</code></td><td>numero</td><td>-1</td><td>-1 a 10000</td><td>-1 = la de partida</td></tr>
+    <tr><td>Muelle (Hz)<br><code>spring_frequency</code></td><td>numero</td><td>0</td><td>0 a 100</td><td>0 = rigida; mas = mas dura</td></tr>
+    <tr><td>Amortiguacion<br><code>spring_damping</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td>0..1</td></tr>
+  </tbody>
+</table>
+<h3 id="SpringJoint">Spring Joint (muelle) <code>SpringJoint</code></h3>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Cuerpo conectado<br><code>connected_body</code></td><td>entidad</td><td>(ninguna)</td><td>arrastrar desde la Jerarquia</td><td>Objeto con Rigidbody o collider al que se une.<br>Vacio = el mundo (un punto fijo)</td></tr>
+    <tr><td>Anclaje<br><code>anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Punto de la junta, en el espacio local del objeto</td></tr>
+    <tr><td>Anclaje conectado automatico<br><code>auto_connected_anchor</code></td><td>si/no</td><td>si</td><td></td><td>El otro lado es el mismo punto del mundo al empezar (en Distance/Spring, el origen del conectado)</td></tr>
+    <tr><td>Anclaje conectado<br><code>connected_anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Local al cuerpo conectado (o del mundo si no hay)</td></tr>
+    <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
+    <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
+    <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Distancia minima<br><code>min_distance</code></td><td>numero</td><td>-1</td><td>-1 a 10000</td><td>-1 = la de partida</td></tr>
+    <tr><td>Distancia maxima<br><code>max_distance</code></td><td>numero</td><td>-1</td><td>-1 a 10000</td><td>-1 = la de partida</td></tr>
+    <tr><td>Muelle (Hz)<br><code>spring_frequency</code></td><td>numero</td><td>2</td><td>0 a 100</td><td>0 = rigida; mas = mas dura</td></tr>
+    <tr><td>Amortiguacion<br><code>spring_damping</code></td><td>numero</td><td>0,2</td><td>0 a 1</td><td>0..1</td></tr>
+  </tbody>
+</table>
+<h3 id="ConfigurableJoint">Configurable Joint (6DOF) <code>ConfigurableJoint</code></h3>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Cuerpo conectado<br><code>connected_body</code></td><td>entidad</td><td>(ninguna)</td><td>arrastrar desde la Jerarquia</td><td>Objeto con Rigidbody o collider al que se une.<br>Vacio = el mundo (un punto fijo)</td></tr>
+    <tr><td>Anclaje<br><code>anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Punto de la junta, en el espacio local del objeto</td></tr>
+    <tr><td>Eje<br><code>axis</code></td><td>Vec3 (direccion)</td><td>(1; 0; 0)</td><td></td><td>Eje de giro (bisagra) o de movimiento (corredera), local al objeto</td></tr>
+    <tr><td>Anclaje conectado automatico<br><code>auto_connected_anchor</code></td><td>si/no</td><td>si</td><td></td><td>El otro lado es el mismo punto del mundo al empezar (en Distance/Spring, el origen del conectado)</td></tr>
+    <tr><td>Anclaje conectado<br><code>connected_anchor</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td>Local al cuerpo conectado (o del mundo si no hay)</td></tr>
+    <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
+    <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
+    <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Eje secundario<br><code>secondary_axis</code></td><td>Vec3 (direccion)</td><td>(0; 1; 0)</td><td></td><td>Y de la junta (se hace perpendicular al eje)</td></tr>
+    <tr><td>Movimiento X<br><code>x_motion</code></td><td>opcion</td><td>Bloqueado</td><td>Bloqueado, Limitado, Libre</td><td></td></tr>
+    <tr><td>Movimiento Y<br><code>y_motion</code></td><td>opcion</td><td>Bloqueado</td><td>Bloqueado, Limitado, Libre</td><td></td></tr>
+    <tr><td>Movimiento Z<br><code>z_motion</code></td><td>opcion</td><td>Bloqueado</td><td>Bloqueado, Limitado, Libre</td><td></td></tr>
+    <tr><td>Giro X (twist)<br><code>angular_x_motion</code></td><td>opcion</td><td>Bloqueado</td><td>Bloqueado, Limitado, Libre</td><td></td></tr>
+    <tr><td>Giro Y (swing)<br><code>angular_y_motion</code></td><td>opcion</td><td>Bloqueado</td><td>Bloqueado, Limitado, Libre</td><td></td></tr>
+    <tr><td>Giro Z (swing)<br><code>angular_z_motion</code></td><td>opcion</td><td>Bloqueado</td><td>Bloqueado, Limitado, Libre</td><td></td></tr>
+    <tr><td>Limite lineal minimo<br><code>linear_limit_min</code></td><td>Vec3 (metros)</td><td>(-1; -1; -1)</td><td></td><td>m (ejes Limitados)</td></tr>
+    <tr><td>Limite lineal maximo<br><code>linear_limit_max</code></td><td>Vec3 (metros)</td><td>(1; 1; 1)</td><td></td><td>m (ejes Limitados)</td></tr>
+    <tr><td>Limite lineal blando<br><code>linear_limit_spring</code></td><td>numero</td><td>0</td><td>0 a 100</td><td>Hz (0 = rigido)</td></tr>
+    <tr><td>Limite de giro minimo<br><code>angular_limit_min</code></td><td>Vec3 (grados)</td><td>(-45; -45; -45)</td><td></td><td>grados (ejes Limitados)</td></tr>
+    <tr><td>Limite de giro maximo<br><code>angular_limit_max</code></td><td>Vec3 (grados)</td><td>(45; 45; 45)</td><td></td><td>grados (ejes Limitados)</td></tr>
+    <tr><td>Empuje a posicion<br><code>position_drive</code></td><td>si/no</td><td>no</td><td></td><td>Lleva los ejes no bloqueados a la posicion objetivo</td></tr>
+    <tr><td>Posicion objetivo<br><code>target_position</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td></td></tr>
+    <tr><td>Fuerza maxima<br><code>drive_max_force</code></td><td>numero</td><td>1000</td><td>0 a 1e+09</td><td></td></tr>
+    <tr><td>Empuje a giro<br><code>rotation_drive</code></td><td>si/no</td><td>no</td><td></td><td>Lleva los giros no bloqueados al giro objetivo</td></tr>
+    <tr><td>Giro objetivo<br><code>target_rotation</code></td><td>Vec3 (grados)</td><td>(0; 0; 0)</td><td></td><td></td></tr>
+    <tr><td>Par maximo<br><code>drive_max_torque</code></td><td>numero</td><td>1000</td><td>0 a 1e+09</td><td></td></tr>
+    <tr><td>Frecuencia<br><code>drive_frequency</code></td><td>numero</td><td>2</td><td>0 a 100</td><td></td></tr>
+    <tr><td>Amortiguacion<br><code>drive_damping</code></td><td>numero</td><td>1</td><td>0 a 1</td><td></td></tr>
+  </tbody>
+</table>

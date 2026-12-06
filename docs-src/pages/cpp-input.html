@@ -38,6 +38,7 @@
     <tr><td><code>Value getMouseButtonDown(valor)</code></td><td>boton pulsado este frame Devuelve: bool</td></tr>
     <tr><td><code>Value getMouseButtonUp(valor)</code></td><td>boton soltado Devuelve: bool</td></tr>
     <tr><td><code>Value getTouch(valor)</code></td><td>{id, position, delta, start, phase} de un dedo (1..touchCount) Devuelve: touch o nil</td></tr>
+    <tr><td><code>Value getTouchLayout(...)</code></td><td>la disposicion colocada en dp, en texto (para guardarla) Devuelve: texto</td></tr>
     <tr><td><code>Value hasMappingContext(texto)</code></td><td>esta activo? Devuelve: bool</td></tr>
     <tr><td><code>Value isActionOngoing(texto)</code></td><td>en curso (Hold todavia sin completar...) Devuelve: bool</td></tr>
     <tr><td><code>Value isActionTriggered(texto)</code></td><td>disparada este frame (segun sus triggers) Devuelve: bool</td></tr>
@@ -48,6 +49,7 @@
     <tr><td><code>Value lockCursor(activar)</code></td><td>captura el raton (primera persona); false lo suelta</td></tr>
     <tr><td><code>Value mouseDelta(...)</code></td><td>Vec3 con el movimiento Devuelve: Vec3</td></tr>
     <tr><td><code>Value mousePosition(...)</code></td><td>Vec3 con la posicion del raton Devuelve: Vec3</td></tr>
+    <tr><td><code>Value placeTouchButton(texto, texto2, valor, valor2, valor3, valor4, valor5, valor6)</code></td><td>coloca/crea un boton tactil: etiqueta, accion, ancla x/y (0..1), desplazamiento x/y y radio en dp, estilo (0 normal, 1 principal, 2 menu, 3 contextual) Devuelve: bool</td></tr>
     <tr><td><code>Value rebind(texto, texto2, valor, texto3)</code></td><td>cambia una tecla (1 = la primera de esa accion) Devuelve: bool</td></tr>
     <tr><td><code>Value removeMappingContext(texto)</code></td><td>desactiva un contexto</td></tr>
     <tr><td><code>Value resetBindings(...)</code></td><td>vuelve a las teclas del proyecto</td></tr>
@@ -56,11 +58,21 @@
     <tr><td><code>Value setCursorVisible(activar)</code></td><td>muestra u oculta el cursor sobre el juego (Locked siempre lo oculta)</td></tr>
     <tr><td><code>Value setGamepadVibration(valor, valor2, valor3, valor4)</code></td><td>vibra el mando: motor grave y agudo (0..1), segundos (0 = hasta pararla con 0, 0) y mando 1..4 (sin el, todos) Devuelve: bool</td></tr>
     <tr><td><code>Value setTouchButton(texto, activar)</code></td><td>muestra u oculta un boton tactil por su texto Devuelve: bool</td></tr>
+    <tr><td><code>Value setTouchButtonIcon(texto, texto2)</code></td><td>imagen (de Assets) de un boton tactil; vacio = su texto Devuelve: bool</td></tr>
+    <tr><td><code>Value setTouchButtonState(texto, valor, texto2, activar, valor2)</code></td><td>estado de un boton tactil: recarga que falta (0..1), texto encima, apagado y color del aro (0xRRGGBBAA, 0 = normal) Devuelve: bool</td></tr>
+    <tr><td><code>Value setTouchButtonText(texto, texto2)</code></td><td>texto que se dibuja en un boton tactil (vacio = su etiqueta) Devuelve: bool</td></tr>
     <tr><td><code>Value setTouchControls(activar)</code></td><td>muestra u oculta los controles tactiles</td></tr>
+    <tr><td><code>Value setTouchEditMode(activar)</code></td><td>abre o cierra el editor de los controles tactiles</td></tr>
     <tr><td><code>Value setTouchJoystick(activar)</code></td><td>joystick tactil</td></tr>
+    <tr><td><code>Value setTouchLayout(texto)</code></td><td>aplica una disposicion guardada con getTouchLayout</td></tr>
     <tr><td><code>Value setTouchLook(activar)</code></td><td>zona para mirar arrastrando</td></tr>
+    <tr><td><code>Value setTouchLookSensitivity(valor)</code></td><td>sensibilidad de la camara al arrastrar</td></tr>
+    <tr><td><code>Value setTouchOpacity(valor)</code></td><td>opacidad de los controles tactiles (0.05..1)</td></tr>
+    <tr><td><code>Value setTouchStick(valor, texto)</code></td><td>joystick flotante de radio en dp (0 = el clasico); empujarlo mas alla del aro mantiene la tecla (correr)</td></tr>
+    <tr><td><code>Value takeTouchEditEvent(...)</code></td><td>&quot;reset&quot;, &quot;done&quot; o &quot;&quot; (cada aviso una vez) Devuelve: texto</td></tr>
     <tr><td><code>Value touchControlsEnabled(...)</code></td><td>estan visibles? Devuelve: bool</td></tr>
     <tr><td><code>Value touchCount(...)</code></td><td>dedos en la pantalla Devuelve: numero</td></tr>
+    <tr><td><code>Value touchEditMode(...)</code></td><td>esta abierto el editor? Devuelve: bool</td></tr>
     <tr><td><code>Value unbindAction(id)</code></td><td>quita un bindAction</td></tr>
     <tr><td><code>Value vibrate(valor)</code></td><td>vibra el movil (ms); en PC, los mandos</td></tr>
     <tr><td><code>Value wasActionCanceled(texto)</code></td><td>se solto sin llegar a dispararse (Hold corto...) Devuelve: bool</td></tr>

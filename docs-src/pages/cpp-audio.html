@@ -3,10 +3,29 @@
 <h3 id="audio">Audio</h3>
 <table>
   <tbody>
+    <tr><td><code>Value addBus(texto, texto2)</code></td><td>Bus nuevo del juego bajo otro (por defecto Master) Devuelve: bool</td></tr>
+    <tr><td><code>Value addDucking(texto, texto2, valor, valor2, valor3, valor4)</code></td><td>Mientras suena el primero, el segundo baja esos dB (ataque y liberacion en s, umbral); devuelve su id Devuelve: numero</td></tr>
+    <tr><td><code>Value getBusGain(texto)</code></td><td>Volumen que llega a ese bus ahora (con sus padres, el silencio y el ducking) Devuelve: numero</td></tr>
+    <tr><td><code>Value getBusVolume(texto)</code></td><td>Volumen de un bus (lineal; -1 si no existe) Devuelve: numero</td></tr>
+    <tr><td><code>Value getBusVolumeDb(texto)</code></td><td>Volumen de un bus en decibelios Devuelve: numero</td></tr>
+    <tr><td><code>Value getBuses(...)</code></td><td>Los buses: {name, parent, volume, mute, gain, duck} Devuelve: lista de objetos</td></tr>
+    <tr><td><code>Value getSnapshots(...)</code></td><td>Nombres de las instantaneas Devuelve: lista de texto</td></tr>
+    <tr><td><code>Value getVolume(...)</code></td><td>Volumen general (el bus Master) Devuelve: numero</td></tr>
+    <tr><td><code>Value isBusMuted(texto)</code></td><td>Esta callado ese bus? Devuelve: bool</td></tr>
     <tr><td><code>Value occlusion(...)</code></td><td>Esta la oclusion activa? Devuelve: bool</td></tr>
-    <tr><td><code>Value playOneShot(texto, posicion, volumen)</code></td><td>Sonido suelto (sin posicion = 2D)</td></tr>
+    <tr><td><code>Value playOneShot(texto, posicion, volumen, bus)</code></td><td>Sonido suelto (sin posicion = 2D; bus: vacio = Efectos)</td></tr>
+    <tr><td><code>Value removeDucking(id)</code></td><td>Quita un ducking (sin id: todos)</td></tr>
+    <tr><td><code>Value resetBuses(...)</code></td><td>Todos los buses a 1, sin los del juego, ducking ni instantaneas</td></tr>
     <tr><td><code>Value reverbLevel(...)</code></td><td>Reverberacion que se oye ahora (zonas) Devuelve: numero</td></tr>
+    <tr><td><code>Value saveSnapshot(texto)</code></td><td>Guarda los volumenes de ahora como instantanea</td></tr>
+    <tr><td><code>Value setBusMute(texto, activar)</code></td><td>Calla (o no) un bus y todo lo que cuelga de el</td></tr>
+    <tr><td><code>Value setBusParent(texto, texto2)</code></td><td>Cambia el padre de un bus Devuelve: bool</td></tr>
+    <tr><td><code>Value setBusVolume(texto, valor)</code></td><td>Volumen de un bus (lineal, 0..4): Master, Musica, Efectos, Ambiente, Voces, UI o uno del juego</td></tr>
+    <tr><td><code>Value setBusVolumeDb(texto, valor)</code></td><td>Volumen de un bus en decibelios (-80 = nada, 0 = normal)</td></tr>
     <tr><td><code>Value setLowPass(activar, valor)</code></td><td>Todo apagado (bajo el agua, pausa)</td></tr>
     <tr><td><code>Value setOcclusion(activar)</code></td><td>Las paredes tapan los sonidos (Audio Listener)</td></tr>
+    <tr><td><code>Value setSnapshot(texto, tabla)</code></td><td>Define una instantanea (volumen lineal de cada bus)</td></tr>
+    <tr><td><code>Value setVolume(valor)</code></td><td>Volumen general (el bus Master, 0..4)</td></tr>
+    <tr><td><code>Value transitionToSnapshot(texto, valor)</code></td><td>Lleva los buses a una instantanea en esos segundos Devuelve: bool</td></tr>
   </tbody>
 </table>

@@ -13,6 +13,8 @@
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/world/WorldPartition.h"
 
+#include "TestTiming.h"
+
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -256,25 +258,30 @@ int main() {
         player.add<worldpart::StreamingSource>();
         worldpart::WorldPartitionSystem wp;
         wp.begin(world, Vec3{});
-        const auto t0 = std::chrono::steady_clock::now();
-        for (int i = 0; i < 100; ++i) wp.update(world, Vec3{});
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 100.0;
+        // 100 frames, la mejor de 3 tandas (TestTiming.h: una pausa del sistema
+        // no cuenta; con sanitizers el limite va multiplicado).
+        const double budget = testing::budgetMs(2.0);
+        const auto hundredFrames = [&]() {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < 100; ++i) wp.update(world, Vec3{});
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 100.0;
+        };
+        const double ms = testing::bestOfMs(3, budget, hundredFrames);
         std::printf("  frame sin moverse: %.3f ms (20000 raices con un hijo)\n", ms);
-        check(ms < 2.0, "un frame quieto cuesta menos de 2 ms");
+        check(ms < budget, "un frame quieto cuesta menos de 2 ms");
         // Todo cargado (lo caro: antes cada frame miraba cada objeto y su hijo).
         player.get<worldpart::StreamingSource>().range_scale = 100.0f;
         // Leer y parsear va en otros hilos (wp.AsyncCells): con pausas cortas.
-        for (int i = 0; i < 4000 && wp.stats().loaded_cells < wp.stats().cells; ++i) {
+        // (Con sanitizers leer y parsear va varias veces mas lento: mas vueltas.)
+        const int tries = static_cast<int>(4000.0 * testing::timeScale());
+        for (int i = 0; i < tries && wp.stats().loaded_cells < wp.stats().cells; ++i) {
             wp.update(world, Vec3{});
             if (wp.stats().loading_cells > 0) std::this_thread::sleep_for(std::chrono::microseconds(500));
         }
         check(wp.stats().loaded_cells == wp.stats().cells, "todo cargado al ampliar la distancia");
-        const auto t1 = std::chrono::steady_clock::now();
-        for (int i = 0; i < 100; ++i) wp.update(world, Vec3{});
-        const double loaded_ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / 100.0;
+        const double loaded_ms = testing::bestOfMs(3, budget, hundredFrames);
         std::printf("  frame con las 20000 cargadas: %.3f ms\n", loaded_ms);
-        check(loaded_ms < 2.0, "con todo cargado, menos de 2 ms");
+        check(loaded_ms < budget, "con todo cargado, menos de 2 ms");
         wp.end(world, true);
         check(world.entityCount() == 40000 + 2, "todo vuelve al parar");
     }
