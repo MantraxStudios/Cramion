@@ -52,11 +52,11 @@ std::vector<std::string> codeFilesIn(const fs::path& folder) {
     return out;
 }
 
-std::string trustKey(const std::string& registry, const std::string& store_user) {
+std::string trustKey(const std::string& registry, const std::string& store_user, std::uint64_t store_user_id) {
     if (registry.empty() || store_user.empty()) return {};
     std::string base = registry;
     while (!base.empty() && base.back() == '/') base.pop_back();
-    return base + "#" + store_user;
+    return base + "#" + store_user + (store_user_id != 0 ? "#" + std::to_string(store_user_id) : std::string());
 }
 
 TrustList loadTrust(const fs::path& file) {

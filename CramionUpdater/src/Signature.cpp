@@ -28,6 +28,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -321,8 +322,86 @@ const char* authenticodeStatusName(AuthenticodeStatus status) {
 }
 
 #if defined(_WIN32)
-AuthenticodeResult checkAuthenticode(const fs::path& file) {
+AuthenticodeResult classifyAuthenticode(long status, unsigned long last_error) {
     AuthenticodeResult result;
+    const DWORD last = static_cast<DWORD>(last_error);
+    char code[16];
+    std::snprintf(code, sizeof(code), "0x%08lX", static_cast<unsigned long>(status));
+    // Solo impide instalar lo que demuestra que un archivo firmado se cambio
+    // despues de firmarlo (o que su firmante esta desautorizado). Lo demas (un
+    // certificado o un sello de tiempo que no se pueden validar sin red, otra
+    // directiva, un error al leer el archivo...) se acepta con aviso: el zip
+    // ya se comprobo entero (SHA-256 y, si la trae, la firma Ed25519) y quitar
+    // la firma daria lo mismo (sin firma se acepta). Asi una actualizacion no
+    // se queda bloqueada por la cadena de un .dll de terceros que viene
+    // firmado (NVIDIA, AMD, LunarG, el runtime de Microsoft) en un PC concreto.
+    switch (status) {
+        case ERROR_SUCCESS:
+            result.status = AuthenticodeStatus::Valid;
+            break;
+        case TRUST_E_NOSIGNATURE:
+        case TRUST_E_SUBJECT_FORM_UNKNOWN:
+        case TRUST_E_PROVIDER_UNKNOWN:
+            // Sin firma (o un archivo que no es un ejecutable). Como en el
+            // ejemplo de Microsoft: TRUST_E_NOSIGNATURE con otro error de
+            // fondo es una firma que esta pero no se pudo leer (estropeada, o
+            // el archivo no se pudo abrir: un antivirus que lo tiene cogido).
+            if (status == static_cast<LONG>(TRUST_E_NOSIGNATURE) && last != static_cast<DWORD>(TRUST_E_NOSIGNATURE) &&
+                last != static_cast<DWORD>(TRUST_E_SUBJECT_FORM_UNKNOWN) &&
+                last != static_cast<DWORD>(TRUST_E_PROVIDER_UNKNOWN) && last != ERROR_SUCCESS) {
+                char last_code[16];
+                std::snprintf(last_code, sizeof(last_code), "0x%08lX", static_cast<unsigned long>(last));
+                result.status = AuthenticodeStatus::Untrusted;
+                result.detail = std::string("la firma esta pero no se pudo leer (") + last_code + ")";
+            } else {
+                result.status = AuthenticodeStatus::NotSigned;
+            }
+            break;
+        case TRUST_E_BAD_DIGEST:
+            result.status = AuthenticodeStatus::Invalid;
+            result.detail = "el archivo cambio despues de firmarse";
+            break;
+        case TRUST_E_EXPLICIT_DISTRUST:
+            result.status = AuthenticodeStatus::Invalid;
+            result.detail = "el certificado esta marcado como no fiable";
+            break;
+        case TRUST_E_CERT_SIGNATURE:
+            result.status = AuthenticodeStatus::Invalid;
+            result.detail = "la firma del certificado no es valida";
+            break;
+        case CERT_E_REVOKED:
+            result.status = AuthenticodeStatus::Invalid;
+            result.detail = "el certificado esta revocado";
+            break;
+        // La firma esta intacta pero su certificado no se puede validar aqui:
+        // sin red (WTD_CACHE_ONLY_URL_RETRIEVAL) Windows no descarga la raiz ni
+        // los intermedios que le falten. Quitar la firma daria lo mismo (sin
+        // firma se acepta), asi que no impide instalar: se avisa.
+        case CERT_E_UNTRUSTEDROOT:
+        case CERT_E_CHAINING:
+            result.status = AuthenticodeStatus::Untrusted;
+            result.detail = "el certificado no llega a una entidad de confianza de este PC";
+            break;
+        case CERT_E_EXPIRED:
+            result.status = AuthenticodeStatus::Untrusted;
+            result.detail = "el certificado caduco (y la firma no tiene sello de tiempo)";
+            break;
+        case CRYPT_E_SECURITY_SETTINGS:
+            result.status = AuthenticodeStatus::Untrusted;
+            result.detail = "la directiva de seguridad de este PC no permite comprobarla";
+            break;
+        default:
+            // Otro motivo (TRUST_E_TIME_STAMP, CERT_E_WRONG_USAGE...): no
+            // demuestra que el archivo cambiara. Se acepta con aviso.
+            result.status = AuthenticodeStatus::Untrusted;
+            result.detail = std::string("no se pudo validar (WinVerifyTrust ") + code + ")";
+            break;
+    }
+    return result;
+}
+
+AuthenticodeResult checkAuthenticode(const fs::path& file) {
+    std::string publisher;
     WINTRUST_FILE_INFO info{};
     info.cbStruct = sizeof(info);
     const std::wstring path = file.wstring();
@@ -347,7 +426,7 @@ AuthenticodeResult checkAuthenticode(const fs::path& file) {
                 signer->pasCertChain[0].pCert != nullptr) {
                 wchar_t name[512] = {};
                 if (CertGetNameStringW(signer->pasCertChain[0].pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, name, 512) > 1) {
-                    result.publisher = narrow(name);
+                    publisher = narrow(name);
                 }
             }
         }
@@ -355,64 +434,12 @@ AuthenticodeResult checkAuthenticode(const fs::path& file) {
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
 
-    char code[16];
-    std::snprintf(code, sizeof(code), "0x%08lX", static_cast<unsigned long>(status));
-    switch (status) {
-        case ERROR_SUCCESS:
-            result.status = AuthenticodeStatus::Valid;
-            break;
-        case TRUST_E_NOSIGNATURE:
-        case TRUST_E_SUBJECT_FORM_UNKNOWN:
-        case TRUST_E_PROVIDER_UNKNOWN:
-            // Sin firma (o un archivo que no es un ejecutable). Como en el
-            // ejemplo de Microsoft: TRUST_E_NOSIGNATURE con otro error de
-            // fondo es una firma que esta pero no se puede leer (rota).
-            if (status == static_cast<LONG>(TRUST_E_NOSIGNATURE) && last != static_cast<DWORD>(TRUST_E_NOSIGNATURE) &&
-                last != static_cast<DWORD>(TRUST_E_SUBJECT_FORM_UNKNOWN) &&
-                last != static_cast<DWORD>(TRUST_E_PROVIDER_UNKNOWN) && last != ERROR_SUCCESS) {
-                result.status = AuthenticodeStatus::Invalid;
-                result.detail = std::string("la firma esta pero no se puede leer (") + code + ")";
-            } else {
-                result.status = AuthenticodeStatus::NotSigned;
-            }
-            break;
-        case TRUST_E_BAD_DIGEST:
-            result.status = AuthenticodeStatus::Invalid;
-            result.detail = "el archivo cambio despues de firmarse";
-            break;
-        case TRUST_E_EXPLICIT_DISTRUST:
-            result.status = AuthenticodeStatus::Invalid;
-            result.detail = "el certificado esta marcado como no fiable";
-            break;
-        case TRUST_E_CERT_SIGNATURE:
-            result.status = AuthenticodeStatus::Invalid;
-            result.detail = "la firma del certificado no es valida";
-            break;
-        // La firma esta intacta pero su certificado no se puede validar aqui:
-        // sin red (WTD_CACHE_ONLY_URL_RETRIEVAL) Windows no descarga la raiz ni
-        // los intermedios que le falten. Quitar la firma daria lo mismo (sin
-        // firma se acepta), asi que no impide instalar: se avisa.
-        case CERT_E_UNTRUSTEDROOT:
-        case CERT_E_CHAINING:
-            result.status = AuthenticodeStatus::Untrusted;
-            result.detail = "el certificado no llega a una entidad de confianza de este PC";
-            break;
-        case CERT_E_EXPIRED:
-            result.status = AuthenticodeStatus::Untrusted;
-            result.detail = "el certificado caduco (y la firma no tiene sello de tiempo)";
-            break;
-        case CRYPT_E_SECURITY_SETTINGS:
-            result.status = AuthenticodeStatus::Untrusted;
-            result.detail = "la directiva de seguridad de este PC no permite comprobarla";
-            break;
-        default:
-            result.status = AuthenticodeStatus::Invalid;
-            result.detail = std::string("WinVerifyTrust ") + code;
-            break;
-    }
+    AuthenticodeResult result = classifyAuthenticode(status, last);
+    result.publisher = std::move(publisher);
     return result;
 }
 #else
+AuthenticodeResult classifyAuthenticode(long, unsigned long) { return {}; }
 AuthenticodeResult checkAuthenticode(const fs::path&) { return {}; }
 #endif
 

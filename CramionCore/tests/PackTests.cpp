@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -491,6 +492,25 @@ int main() {
                   "carpeta: los vuelve a sacar del paquete");
             check(project::checkPackFolder(game, pack_id, project::PackCheck::Quick).repair.empty(),
                   "carpeta: reparada, la comprobacion queda limpia");
+        }
+        // Mismo tamano y otra fecha (lo normal al editar un archivo): la rapida
+        // lo ve (en Android cuenta que file_size y last_write_time salgan del
+        // mismo stat).
+        {
+            const std::filesystem::path f = game / "Assets" / "grande.bin";
+            const auto when = std::filesystem::last_write_time(f);
+            {
+                std::fstream s(f, std::ios::binary | std::ios::in | std::ios::out);
+                s.seekp(2000);
+                s.put(static_cast<char>(big[2000] ^ 0x33));
+            }
+            std::filesystem::last_write_time(f, when + std::chrono::seconds(5));
+            const project::PackFolderCheck c = project::checkPackFolder(game, pack_id, project::PackCheck::Quick);
+            check(!c.full && c.repair.size() == 1 && c.repair[0] == "Assets/grande.bin",
+                  "carpeta: la rapida ve un archivo cambiado con el mismo tamano y otra fecha");
+            check(project::repairPackFolder(sums_pack, game, c.repair, {}, &error) && readAll(f) == big &&
+                      project::checkPackFolder(game, pack_id, project::PackCheck::Quick).repair.empty(),
+                  "carpeta: lo repara y la comprobacion queda limpia");
         }
         // Mismo tamano y misma fecha: la rapida (tamano y fecha) no tiene por
         // que verlo; la completa, si.

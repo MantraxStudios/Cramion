@@ -72,8 +72,9 @@ int main() {
     check(packagecode::codeFilesIn(root / "no existe").empty(), "carpeta que no existe: sin codigo");
 
     std::printf("Autores de confianza\n");
-    const std::string bob = packagecode::trustKey("https://cramion.mantraxtools.store/api/", "bob");
-    check(bob == "https://cramion.mantraxtools.store/api#bob", "clave servidor#usuario (sin la barra final)");
+    const std::string bob = packagecode::trustKey("https://cramion.mantraxtools.store/api/", "bob", 7);
+    check(bob == "https://cramion.mantraxtools.store/api#bob#7", "clave servidor#usuario#id (sin la barra final)");
+    check(packagecode::trustKey("https://x/api", "bob") == "https://x/api#bob", "sin id (un servidor que no lo da): servidor#usuario");
     check(packagecode::trustKey("https://x/api", "").empty() && packagecode::trustKey("", "bob").empty(),
           "sin usuario de la Store (un .crwpack del disco): sin clave");
     const fs::path trust_file = root / "Settings" / "PackageTrust.json";
@@ -88,10 +89,13 @@ int main() {
     std::printf("Decision\n");
     using packagecode::Decision;
     using packagecode::Policy;
-    const std::string alice = packagecode::trustKey("https://cramion.mantraxtools.store/api", "alice");
+    const std::string alice = packagecode::trustKey("https://cramion.mantraxtools.store/api", "alice", 8);
     check(packagecode::decide({}, alice, trust, Policy::Ask) == Decision::NoCode, "sin codigo: se instala sin preguntar");
     check(packagecode::decide(files, alice, trust, Policy::Ask) == Decision::Ask, "con codigo de alguien desconocido: pregunta");
     check(packagecode::decide(files, bob, trust, Policy::Ask) == Decision::Allow, "autor de confianza: no pregunta");
+    check(packagecode::decide(files, packagecode::trustKey("https://cramion.mantraxtools.store/api", "bob", 31), trust,
+                              Policy::Ask) == Decision::Ask,
+          "otra cuenta con el nombre de uno de confianza (borrada y vuelta a registrar): pregunta");
     check(packagecode::decide(files, "", trust, Policy::Ask) == Decision::Ask, "un .crwpack del disco (sin autor verificado): pregunta");
     packagecode::TrustList empty_key;
     empty_key.authors.insert("");
@@ -122,6 +126,16 @@ int main() {
               blocked_sources.size() == 1,
           "con la marca: solo se compila el del usuario (ni el .cpp del paquete ni sus subcarpetas)");
     check(packagecode::codeFilesIn(installed).size() == 3, "la marca no cuenta como codigo");
+    {
+        // Otro paquete cuyo nombre empieza igual (com.bob.rocas2): la marca de
+        // com.bob.rocas no lo bloquea (se compara por carpetas, no por texto).
+        const fs::path sibling = assets / "Packages" / "com.bob.rocas2";
+        write(sibling / "Otra.cpp", "// codigo");
+        const std::vector<fs::path> with_sibling = cpp.sources();
+        check(contains(with_sibling, sibling / "Otra.cpp") && !contains(with_sibling, installed / "Scripts" / "Roca.cpp"),
+              "un paquete con un nombre que empieza igual no queda bloqueado");
+        fs::remove_all(sibling, ec);
+    }
     check(packagecode::setBlocked(installed, false, {}, &error) && !packagecode::isBlocked(installed) &&
               contains(cpp.sources(), installed / "Scripts" / "Roca.cpp"),
           "al permitirlo se quita la marca y vuelve a compilarse");

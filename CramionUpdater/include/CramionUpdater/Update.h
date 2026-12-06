@@ -157,11 +157,12 @@ bool downloadFile(const std::string& url, const std::filesystem::path& destinati
                   std::string* error);
 
 // Direccion que acepta el actualizador: https:// o un archivo local (file:///
-// o una ruta: no pasa por la red). http:// solo en el modo de desarrollo.
+// o una ruta: no pasa por la red). http:// y las rutas de red de Windows
+// (\\servidor\carpeta) solo en el modo de desarrollo.
 bool secureUrl(const std::string& url, std::string* error = nullptr);
 // Modo de desarrollo explicito (update.json "dev_allow_unverified": true o
-// CRAMION_UPDATE_DEV=1): admite http:// y releases sin SHA-256. Apagado por
-// defecto; no se puede activar desde la interfaz.
+// CRAMION_UPDATE_DEV=1): admite http://, rutas de red y releases sin SHA-256.
+// Apagado por defecto; no se puede activar desde la interfaz.
 bool developerMode();
 // El zip de la release con secureUrl (descargar sin comprobar la direccion
 // es downloadFile).
@@ -189,9 +190,10 @@ int cleanupOldFiles();
 bool looksLikeEnginePackage(const std::filesystem::path& folder);
 // Authenticode de los .exe y .dll de la carpeta (sin subcarpetas): los que
 // vienen firmados tienen que tener una firma intacta (sin firma se aceptan:
-// hoy el motor sale sin firmar). false = alguno con la firma rota. `signed_count`
-// = cuantos venian firmados y valen; `warning` = los firmados cuyo certificado
-// no se pudo validar sin red (se aceptan). Fuera de Windows no comprueba nada.
+// hoy el motor sale sin firmar). false = alguno con la firma rota (cambiado
+// despues de firmarse). `signed_count` = cuantos venian firmados y valen;
+// `warning` = los firmados que no se pudieron validar en este PC sin red
+// (certificado, sello de tiempo...: se aceptan). Fuera de Windows no comprueba nada.
 bool checkPackageAuthenticode(const std::filesystem::path& folder, std::string* error, int* signed_count = nullptr,
                               std::string* warning = nullptr);
 

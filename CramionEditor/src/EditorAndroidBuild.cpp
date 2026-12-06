@@ -160,9 +160,9 @@ bool EditorApp::drawAndroidBuildSettings(BuildConfig& c) {
         changed |= ImGui::Checkbox("Microfono", &a.record_audio);
         indent();
         changed |= ImGui::Checkbox("Copia de seguridad de los datos (allowBackup)", &a.allow_backup);
-        ImGui::SetItemTooltip("Android guarda las partidas y los ajustes del juego en la cuenta de Google y deja\n"
-                              "copiarlos con \"adb backup\". Apagado por defecto: asi nadie con el movil y un\n"
-                              "cable puede sacar ni cambiar las partidas guardadas.");
+        ImGui::SetItemTooltip("Android guarda las partidas y los ajustes del juego en la cuenta de Google (y en\n"
+                              "Android 10 y 11 deja copiarlos con \"adb backup\"). Apagado por defecto: asi nadie\n"
+                              "con el movil y un cable puede sacar ni cambiar las partidas guardadas.");
     }
 
     if (ImGui::CollapsingHeader("Icono")) {

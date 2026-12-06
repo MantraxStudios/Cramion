@@ -346,7 +346,6 @@ private:
                 fail("El paquete descargado no es válido", error);
                 return;
             }
-            verified_ = check.sha256;
             {
                 std::lock_guard lock(error_mutex_);
                 check_summary_ = check.summary;
@@ -484,8 +483,7 @@ private:
     std::atomic<std::uint64_t> done_bytes_{0};
     std::atomic<std::uint64_t> total_bytes_{0};
     std::atomic<bool> cancel_{false};
-    std::atomic<bool> verified_{false};  // el zip coincidia con su SHA-256 publicado
-    std::string check_summary_;          // lo comprobado (SHA-256, firma); con error_mutex_
+    std::string check_summary_;  // lo comprobado (SHA-256, firma); con error_mutex_
     std::thread worker_;
     fs::path staged_;
     std::vector<update::RunningApp> apps_;

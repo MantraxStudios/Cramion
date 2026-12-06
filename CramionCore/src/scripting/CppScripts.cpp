@@ -378,6 +378,11 @@ std::filesystem::path searchLlvmTool(const std::string& exe) {
 
 std::vector<std::filesystem::path> sourcesIn(const std::filesystem::path& root, bool headers) {
     std::vector<std::filesystem::path> out;
+    // Carpetas con kCppBlockedMarker (codigo de un paquete sin permiso): su
+    // codigo no se compila. La marca sale en la propia enumeracion, sin mirar
+    // cada carpeta aparte: un proyecto sin paquetes bloqueados no paga nada
+    // (esto se recorre cada 2 s en el editor).
+    std::vector<std::filesystem::path> blocked;
     std::error_code ec;
     for (std::filesystem::recursive_directory_iterator it(root, std::filesystem::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
@@ -386,13 +391,20 @@ std::vector<std::filesystem::path> sourcesIn(const std::filesystem::path& root, 
             it.disable_recursion_pending();
             continue;
         }
-        // Codigo de un paquete sin permiso (kCppBlockedMarker): no se compila.
-        if (std::error_code marker_ec; it->is_directory(marker_ec) && std::filesystem::exists(it->path() / kCppBlockedMarker, marker_ec)) {
-            it.disable_recursion_pending();
+        if (lower(name) == kCppBlockedMarker) {
+            blocked.push_back(it->path().parent_path());
             continue;
         }
         const std::string ext = lower(utf8(it->path().extension()));
         if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || (headers && (ext == ".h" || ext == ".hpp"))) out.push_back(it->path());
+    }
+    if (!blocked.empty()) {
+        std::erase_if(out, [&](const std::filesystem::path& file) {
+            for (const std::filesystem::path& folder : blocked) {
+                if (std::mismatch(folder.begin(), folder.end(), file.begin(), file.end()).first == folder.end()) return true;
+            }
+            return false;
+        });
     }
     std::sort(out.begin(), out.end());
     return out;

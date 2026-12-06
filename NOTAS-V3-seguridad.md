@@ -174,7 +174,8 @@ No hay CVars nuevas en el registro del motor (el actualizador es una aplicacion 
 - `CRAMION_SIGN_KEY` (`-D` al configurar o entorno): la clave privada con la que `cramion_package` firma el paquete.
 - `game.ini`: `verify_assets=none|quick|full` (sin linea = `quick`). `BuildConfigs.json`: `verify_assets` (0, 1, 2;
   1 por defecto) y `android.allow_backup` (false por defecto).
-- `%LOCALAPPDATA%/Cramion/Settings/PackageTrust.json`: `{"authors": ["<servidor>#<usuario>", ...]}`.
+- `%LOCALAPPDATA%/Cramion/Settings/PackageTrust.json`: `{"authors": ["<servidor>#<usuario>#<id>", ...]}` (sin `#<id>`
+  si el servidor no da el numero de la cuenta; ver Revision).
 - `Assets/Packages/<paquete>/.cramion-codigo-bloqueado`: la marca del codigo bloqueado (texto con la lista de archivos).
 
 ## API
@@ -305,3 +306,74 @@ juegan las plantillas; el cambio en la busqueda de fuentes es solo saltarse las 
 - Cambiar de clave: `crfirma claves <nueva.key>`, anadir su publica **detras** de la actual en `kReleaseKeys`, publicar
   una version firmada con la vieja que ya conozca la nueva, y despues firmar con la nueva (la vieja se puede quitar de
   `kReleaseKeys` cuando ya no se firme con ella; si se filtro, en la primera version que se pueda).
+
+## Revision
+
+Revision independiente de `git diff main...v3-seguridad` entero (actualizador, `crfirma`, `FirmaRelease.cmake`,
+`.crpack` con `CRPX` y manifiesto, `PlayerMain`/`ServerMain`, `PackageCode` + Package Manager + MCP, `web-api`,
+Android, manual), con los arreglos en un commit aparte.
+
+**Comprobado y bien** (sin cambios):
+- Ed25519: la verificacion por partes (SHA-512(R||A||M) + `crypto_eddsa_reduce` + `crypto_eddsa_check_equation`) es
+  la misma cuenta que `crypto_ed25519_check`; vectores del RFC 8032; Monocypher fijado por SHA-256 y con su aviso en
+  `THIRD_PARTY_NOTICES.md`. `verifyReleaseSignatureFile` salta las claves a cero.
+- Retrocompatibilidad: el `.crpack` sigue en formato 1 (`CRPX` va detras del indice y un lector viejo lo ignora); el id
+  de un paquete viejo no cambia; una carpeta descomprimida por la 2.x (sin manifiesto) se descomprime entera una vez y
+  el juego no reescribe sus assets (la rapida no entra en bucle); un `update.json`, un `game.ini` o un
+  `BuildConfigs.json` de antes quedan con los valores por defecto. Escenas, prefabs, `.crdata`, mundos y juegos como
+  Horizonz no se tocan.
+- La marca de bloqueo se escribe antes de copiar los `.cpp`, `importFolder` la conserva y viaja en la exportacion (el
+  servidor de Linux tampoco compila ese codigo). El indice del `.crwpack` que lee `cramion_api.py` coincide con
+  `CrwPack.cpp` (ver Pruebas de la revision).
+- Clave privada: busqueda de la semilla (hex en minusculas y mayusculas y los 32 bytes en binario; sin imprimirla) en
+  este worktree, `v3-tanda`, `claves` y la carpeta temporal de los agentes, y en los 13 308 objetos del repositorio
+  (tambien los no alcanzables): **0 coincidencias**. El `.key` tiene permiso solo para su propietario y `build-rm` no
+  tiene `CRAMION_SIGN_KEY` ni zips.
+
+**Problemas encontrados y arreglados:**
+1. **Authenticode bloqueaba actualizaciones sin motivo**: cualquier codigo de `WinVerifyTrust` no previsto
+   (`TRUST_E_TIME_STAMP`, `CERT_E_WRONG_USAGE`...) y una firma «que no se puede leer» (`TRUST_E_NOSIGNATURE` con otro
+   `GetLastError`, que tambien sale si un antivirus tiene el archivo abierto) daban `Invalid` = no se instala. El
+   paquete del motor ya trae `.dll` de terceros firmados (NVIDIA, AMD, LunarG, Microsoft): bastaba un PC sin la cadena
+   o con un sello de tiempo que no valida sin red para quedarse sin actualizar, cuando quitar la firma daria lo mismo
+   (sin firma se acepta) y el zip ya se comprobo con su SHA-256 (y su firma Ed25519). Ahora solo bloquea lo que
+   demuestra un archivo cambiado o un firmante desautorizado (`TRUST_E_BAD_DIGEST`, `TRUST_E_EXPLICIT_DISTRUST`,
+   `TRUST_E_CERT_SIGNATURE` y `CERT_E_REVOKED`, que faltaba); lo demas es `Untrusted` (aviso con el codigo). La
+   decision va en `classifyAuthenticode` (`Signature.h`) y se prueba codigo a codigo.
+2. **Coste sin usar en el editor**: `sourcesIn` (la busqueda de `.cpp`, cada 2 s con el editor abierto) hacia un
+   `exists(<carpeta>/.cramion-codigo-bloqueado)` por cada carpeta de `Assets`, hubiera paquetes o no. Ahora la marca se
+   ve en la propia enumeracion (ninguna llamada de mas) y su carpeta se filtra al final, comparando por carpetas.
+3. **Android, comprobacion rapida en cada arranque**: `scanFolder` pedia `file_size` y `last_write_time` al
+   `directory_entry`; libc++ no los guarda al enumerar y hacia dos `stat` por archivo. Ahora `refresh()` una vez (un
+   `stat`) solo con libc++; con la STL de MSVC ya venian de la enumeracion.
+4. **Ventana del codigo C++ al cambiar de proyecto**: si se abria otro proyecto (por ejemplo por MCP) con la pregunta
+   pendiente, *Instalar* copiaba en el proyecto nuevo un paquete resuelto (y en la cache) del anterior, y `busy` se
+   quedaba puesto. `syncProject` ahora la descarta (tambien la de *Permitir el codigo...*) y las ventanas se cierran.
+5. **Autores de confianza por nombre**: la clave era `<servidor>#<usuario>`; el superadmin puede borrar cuentas y el
+   nombre se puede volver a registrar, heredando la confianza. Ahora `<servidor>#<usuario>#<id>` (la API ya devolvia
+   el id del autor); con un servidor que no lo de, como antes.
+6. **Rutas de red en el actualizador**: `\servidor\carpeta` (o `file:///%5C%5Cservidor...`) pasaba por «archivo
+   local»: iria por SMB, sin HTTPS, y Windows mandaria las credenciales del usuario a ese servidor. Ahora solo en el
+   modo de desarrollo.
+7. **Manual y textos**: `allowBackup` (con targetSdk 35, `adb backup` solo importa en Android 10 y 11; en Android 12 o
+   mas nuevo algunos moviles copian los datos en la transferencia directa aunque este apagado), que bloquea Authenticode
+   y que no, las rutas de red, `allow_cpp` en `mcp.html` y el aviso de la casilla de Android.
+8. Limpieza: `verified_` del actualizador ya no se leia (lo sustituyo `check_summary_`).
+
+**Pruebas de la revision:** ver mas abajo (se rellena al terminar).
+
+**Riesgos que quedan** (no arreglados, y por que):
+- **Vuelta a una version vieja**: la firma cubre los bytes del zip, no su version. Quien controle la release (o el feed)
+  puede servir un zip viejo bien firmado como si fuera nuevo, y con `require_signature` encendido seguiria valiendo.
+  Arreglo para una version posterior (cambia lo que se publica): firmar tambien la version (por ejemplo un `.sig` sobre
+  «version + SHA-256») o comprobar que el paquete trae la version anunciada.
+- **Id reutilizado en SQLite**: `users.id` es `INTEGER PRIMARY KEY` sin `AUTOINCREMENT`; si se borra la ultima cuenta,
+  la siguiente puede recibir su id (y, con el mismo nombre, la confianza). Tiene que ser justo el siguiente registro;
+  en MySQL (`AUTO_INCREMENT`) no pasa.
+- **Transferencia directa en Android 12+**: `allowBackup=false` no la impide en todos los moviles; seria con
+  `dataExtractionRules` (un XML en `res/xml`) y aun asi algunos fabricantes no lo respetan. No sirve para cambiar
+  partidas (no es una via para hacer trampas).
+- `crfirma claves` crea el `.key` con el permiso heredado de la carpeta y lo restringe justo despues (una ventana de
+  microsegundos). La clave de verdad ya tiene el permiso bien.
+- Sigue sin probarse con ventana ni GPU (ver *Que probar a mano*); anadir: con la pregunta del codigo C++ abierta,
+  abrir otro proyecto: la ventana se cierra y no se instala nada.

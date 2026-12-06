@@ -63,15 +63,17 @@
     versiones firmadas.</li>
   <li><strong>Solo HTTPS</strong>: la consulta, el zip, su <code>.sha256</code> y su <code>.sig</code> se piden por
     <code>https://</code> y una redirección a <code>http://</code> se rechaza. Un archivo local (<code>file:///</code> o una
-    ruta) también vale.</li>
+    ruta) también vale; una ruta de red (<code>\\servidor\carpeta</code>), no.</li>
   <li><strong>Authenticode</strong>: los <code>.exe</code> y <code>.dll</code> del zip que vengan con firma de Windows tienen que
-    tenerla intacta (una firma rota bloquea la instalación). Los que no traen firma se aceptan: hoy el motor sale sin
-    firmar. Sin conexión no se consultan revocaciones: un certificado que no se puede validar se acepta con un aviso.</li>
+    tenerla intacta: si uno cambió después de firmarse (o Windows tiene su certificado por no fiable) no se instala. Los
+    que no traen firma se aceptan: hoy el motor sale sin firmar. Sin conexión no se consultan revocaciones ni se
+    descargan certificados: una firma que no se puede validar en ese PC (la raíz, un certificado caducado, el sello de
+    tiempo) se acepta con un aviso.</li>
 </ul>
 <p>
   <strong>Modo de desarrollo</strong> (solo para quien prueba su propio servidor de versiones): con
   <code>"dev_allow_unverified": true</code> en <code>update.json</code> o la variable de entorno
-  <code>CRAMION_UPDATE_DEV=1</code> se admiten <code>http://</code> y releases sin SHA-256. No se puede activar desde la
+  <code>CRAMION_UPDATE_DEV=1</code> se admiten <code>http://</code>, rutas de red y releases sin SHA-256. No se puede activar desde la
   interfaz. Una firma que no vale se rechaza también en este modo.
 </p>
 

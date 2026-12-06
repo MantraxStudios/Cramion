@@ -18,6 +18,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winerror.h>  // TRUST_E_*, CERT_E_* (classifyAuthenticode)
 #else
 #include <cstdlib>
 #include <sys/stat.h>
@@ -535,6 +536,16 @@ int main(int argc, char** argv) {
         const bool http_rejected = !update::secureUrl("http://github.com/x.zip", &error) && error.find("HTTPS") != std::string::npos;
         check(http_rejected, "http:// se rechaza (" + error + ")");
         check(!update::secureUrl("ftp://x/y.zip"), "ftp:// se rechaza");
+#if defined(_WIN32)
+        // Una ruta de red no es un archivo de este PC: iria por SMB, sin HTTPS
+        // (secureUrl solo mira el texto: no se toca la red).
+        check(!update::secureUrl("\\\\servidor\\carpeta\\Cramion-win64.zip", &error) && error.find("red") != std::string::npos &&
+                  !update::secureUrl("//servidor/carpeta/Cramion-win64.zip") &&
+                  !update::secureUrl("file:///%5C%5Cservidor%5Ccarpeta%5CCramion-win64.zip") &&
+                  !update::secureUrl("\\\\?\\UNC\\servidor\\carpeta\\Cramion-win64.zip"),
+              "una ruta de red (\\\\servidor\\carpeta) se rechaza");
+        check(update::secureUrl("\\\\?\\C:\\Descargas\\Cramion-win64.zip"), "una ruta local con prefijo \\\\?\\ se acepta");
+#endif
         update::Release insecure = release;
         insecure.zip_url = "http://127.0.0.1:9/Cramion-win64.zip";
         check(!update::downloadPackage(insecure, root / "downloads" / "http.zip", {}, &error) &&
@@ -550,6 +561,9 @@ int main(int argc, char** argv) {
               "el .sha256 por http:// no se descarga");
         setEnv("CRAMION_UPDATE_DEV", &one);
         check(update::secureUrl("http://127.0.0.1:9/x.zip"), "modo de desarrollo: http:// se admite");
+#if defined(_WIN32)
+        check(update::secureUrl("\\\\servidor\\carpeta\\Cramion-win64.zip"), "modo de desarrollo: una ruta de red se admite");
+#endif
         setEnv("CRAMION_UPDATE_DEV", nullptr);
     }
     check(!update::downloadFile(release.zip_url, root / "downloads" / "cancelada.zip",
@@ -611,6 +625,33 @@ int main(int argc, char** argv) {
             check(!update::checkPackageAuthenticode(signed_dir, &error) && error.find("firmado.exe") != std::string::npos,
                   "paquete con una firma rota: no se instala");
         }
+        // Que decide cada codigo de WinVerifyTrust: solo bloquea lo que demuestra
+        // un archivo cambiado o un firmante desautorizado; lo que no se puede
+        // validar en este PC (sin red) se acepta con aviso.
+        using update::AuthenticodeStatus;
+        const auto status_of = [](HRESULT status, DWORD last) {
+            return update::classifyAuthenticode(static_cast<long>(status), static_cast<unsigned long>(last)).status;
+        };
+        check(status_of(ERROR_SUCCESS, 0) == AuthenticodeStatus::Valid, "codigo: correcto");
+        check(status_of(TRUST_E_NOSIGNATURE, static_cast<DWORD>(TRUST_E_NOSIGNATURE)) == AuthenticodeStatus::NotSigned &&
+                  status_of(TRUST_E_NOSIGNATURE, ERROR_SUCCESS) == AuthenticodeStatus::NotSigned &&
+                  status_of(TRUST_E_SUBJECT_FORM_UNKNOWN, 0) == AuthenticodeStatus::NotSigned,
+              "codigo: sin firma");
+        check(status_of(TRUST_E_BAD_DIGEST, 0) == AuthenticodeStatus::Invalid &&
+                  status_of(TRUST_E_EXPLICIT_DISTRUST, 0) == AuthenticodeStatus::Invalid &&
+                  status_of(TRUST_E_CERT_SIGNATURE, 0) == AuthenticodeStatus::Invalid &&
+                  status_of(CERT_E_REVOKED, 0) == AuthenticodeStatus::Invalid,
+              "codigo: cambiado despues de firmar, desautorizado o revocado: no se instala");
+        check(status_of(CERT_E_UNTRUSTEDROOT, 0) == AuthenticodeStatus::Untrusted &&
+                  status_of(CERT_E_CHAINING, 0) == AuthenticodeStatus::Untrusted &&
+                  status_of(CERT_E_EXPIRED, 0) == AuthenticodeStatus::Untrusted &&
+                  status_of(CRYPT_E_SECURITY_SETTINGS, 0) == AuthenticodeStatus::Untrusted,
+              "codigo: certificado que no se puede validar sin red: aviso");
+        const update::AuthenticodeResult time_stamp = update::classifyAuthenticode(static_cast<long>(TRUST_E_TIME_STAMP), 0);
+        check(time_stamp.status == AuthenticodeStatus::Untrusted && time_stamp.detail.find("0x80096005") != std::string::npos,
+              "codigo: otro (sello de tiempo) da aviso con el codigo, no bloquea: " + time_stamp.detail);
+        check(status_of(TRUST_E_NOSIGNATURE, ERROR_SHARING_VIOLATION) == AuthenticodeStatus::Untrusted,
+              "codigo: una firma que no se pudo leer (archivo cogido por otro programa): aviso");
     }
 #endif
 

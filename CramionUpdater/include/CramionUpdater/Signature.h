@@ -17,7 +17,8 @@
 //
 // Authenticode: sin certificado de firma de codigo los .exe salen sin firmar;
 // si un .exe del paquete viene firmado, la firma se comprueba (WinVerifyTrust,
-// sin red) y una firma rota impide instalar.
+// sin red) y una firma rota (el archivo cambio despues de firmarse) impide
+// instalar. Lo que no se puede validar en ese PC se acepta con aviso.
 
 #include <array>
 #include <cstddef>
@@ -108,11 +109,12 @@ void wipe(void* data, std::size_t size);
 enum class AuthenticodeStatus {
     NotSigned,    // sin firma: se acepta (hoy los .exe salen sin firmar)
     Valid,        // firma correcta y certificado de confianza
-    Invalid,      // firma rota (archivo cambiado despues de firmar, firma ilegible,
-                  // certificado desautorizado): no se instala
+    Invalid,      // firma rota (archivo cambiado despues de firmar, certificado
+                  // desautorizado o revocado, firma del certificado falsa): no se instala
     Unsupported,  // fuera de Windows
-    Untrusted,    // firma intacta pero su certificado no se pudo validar en este PC
-                  // sin red (raiz desconocida, cadena incompleta, caducado): se
+    Untrusted,    // firmado, pero no se pudo validar en este PC sin red (raiz
+                  // desconocida, cadena incompleta, caducado, sello de tiempo, una
+                  // firma que no se pudo leer, otro codigo de WinVerifyTrust): se
                   // acepta con aviso, como uno sin firma
 };
 struct AuthenticodeResult {
@@ -122,6 +124,10 @@ struct AuthenticodeResult {
 };
 // Sin conexion: la revocacion no se consulta y la cadena solo usa la cache.
 AuthenticodeResult checkAuthenticode(const std::filesystem::path& file);
+// Lo que checkAuthenticode decide con el codigo de WinVerifyTrust y el
+// GetLastError de despues (aparte para poder probar cada caso). Sin firmante.
+// Fuera de Windows: Unsupported.
+AuthenticodeResult classifyAuthenticode(long status, unsigned long last_error);
 const char* authenticodeStatusName(AuthenticodeStatus status);
 
 }  // namespace cramion::update

@@ -1312,11 +1312,35 @@ bool developerMode() {
     return loadSettings().dev_allow_unverified;
 }
 
+#if defined(_WIN32)
+// \\servidor\carpeta (o //servidor/...): una ruta de red. Las locales con
+// prefijo (\\?\C:\..., \\.\C:\...) no lo son; \\?\UNC\servidor\... si.
+static bool networkPath(const fs::path& path) {
+    const std::wstring s = path.wstring();
+    const auto sep = [](wchar_t c) { return c == L'\\' || c == L'/'; };
+    if (s.size() < 3 || !sep(s[0]) || !sep(s[1])) return false;
+    if ((s[2] == L'?' || s[2] == L'.') && (s.size() == 3 || sep(s[3]))) {
+        return s.size() >= 8 && lowerWide(s.substr(4, 3)) == L"unc" && sep(s[7]);
+    }
+    return true;
+}
+#endif
+
 bool secureUrl(const std::string& url, std::string* error) {
     const std::string low = lowerAscii(url);
     if (startsWith(low, "https://")) return true;
-    // file:/// o una ruta: un archivo de este PC, sin red de por medio.
-    if (!localPath(url).empty()) return true;
+    // file:/// o una ruta: un archivo de este PC, sin red de por medio. Una ruta
+    // de red (\\servidor\...) no: iria por SMB, sin HTTPS, y Windows le daria
+    // al servidor las credenciales del usuario.
+    if (const fs::path local = localPath(url); !local.empty()) {
+#if defined(_WIN32)
+        if (networkPath(local) && !developerMode()) {
+            setError(error, "Solo se descarga por HTTPS o de un archivo de este PC: " + url + " es una ruta de red");
+            return false;
+        }
+#endif
+        return true;
+    }
     if (startsWith(low, "http://")) {
         if (developerMode()) return true;
         setError(error, "Solo se descarga por HTTPS: " + url +

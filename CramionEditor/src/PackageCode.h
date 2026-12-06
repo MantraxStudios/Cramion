@@ -22,6 +22,7 @@
 //
 // Esta parte no usa ImGui: la prueba CramionPackageCodeTests.
 
+#include <cstdint>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -36,13 +37,16 @@ bool isCodeFile(const std::filesystem::path& file);
 // ordenadas. Sin la marca de bloqueo (no es codigo).
 std::vector<std::string> codeFilesIn(const std::filesystem::path& folder);
 
-// Autores de confianza: claves "<servidor>#<usuario>" (la cuenta de la Store
-// que publico el paquete, no el "author" del manifiesto, que lo escribe
-// cualquiera). Un .crwpack del disco no tiene autor verificado: siempre pregunta.
+// Autores de confianza: claves "<servidor>#<usuario>#<id>" (la cuenta de la
+// Store que publico el paquete, no el "author" del manifiesto, que lo escribe
+// cualquiera). El id (el numero de la cuenta) va porque un nombre se puede
+// volver a registrar si se borra la cuenta: el nuevo dueno del nombre no
+// hereda la confianza. Sin id (un servidor que no lo da): "<servidor>#<usuario>".
+// Un .crwpack del disco no tiene autor verificado: siempre pregunta.
 struct TrustList {
     std::set<std::string> authors;
 };
-std::string trustKey(const std::string& registry, const std::string& store_user);
+std::string trustKey(const std::string& registry, const std::string& store_user, std::uint64_t store_user_id = 0);
 TrustList loadTrust(const std::filesystem::path& file);
 bool saveTrust(const std::filesystem::path& file, const TrustList& trust);
 

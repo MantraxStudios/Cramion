@@ -872,10 +872,21 @@ std::unordered_map<std::string, DiskFile> scanFolder(const std::filesystem::path
         try {
             std::error_code fe;
             if (!it->is_regular_file(fe) || fe) continue;
-            DiskFile f;
-            f.size = it->file_size(fe);
+#if defined(_LIBCPP_VERSION) && !defined(_WIN32)
+            // libc++ (Android): sin refresh, file_size y last_write_time hacen
+            // un stat cada uno; con el, uno solo para los dos (esto corre en
+            // cada arranque del juego).
+            std::filesystem::directory_entry entry = *it;
+            entry.refresh(fe);
             if (fe) continue;
-            f.time = static_cast<std::int64_t>(it->last_write_time(fe).time_since_epoch().count());
+#else
+            // Windows: el tamano y la fecha ya vienen de la enumeracion.
+            const std::filesystem::directory_entry& entry = *it;
+#endif
+            DiskFile f;
+            f.size = entry.file_size(fe);
+            if (fe) continue;
+            f.time = static_cast<std::int64_t>(entry.last_write_time(fe).time_since_epoch().count());
             if (fe) continue;
             const std::u8string key = it->path().lexically_relative(folder).generic_u8string();
             files[std::string(key.begin(), key.end())] = f;

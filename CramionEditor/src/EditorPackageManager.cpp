@@ -67,7 +67,8 @@ struct RemoteVersion {
 
 struct RemotePackage {
     std::string name, display_name, description, category, license, author, repo_url;
-    std::string author_user;  // la cuenta de la Store (para "Confiar en este autor")
+    std::string author_user;     // la cuenta de la Store (para "Confiar en este autor")
+    std::uint64_t author_id = 0;  // y su numero (un nombre se puede volver a registrar)
     std::vector<std::string> tags;
     std::uint64_t downloads = 0;
     bool featured = false;
@@ -130,6 +131,7 @@ RemotePackage parsePackage(const json& j) {
     if (j.contains("author") && j["author"].is_object()) {
         p.author = str(j["author"], "display_name");
         p.author_user = str(j["author"], "username");
+        p.author_id = num(j["author"], "id");
     }
     if (j.contains("tags") && j["tags"].is_array()) {
         for (const json& t : j["tags"]) {
@@ -403,6 +405,16 @@ void syncProject(PackageManagerState& s, const fs::path& project) {
     s.selected.clear();
     s.last_result.clear();
     s.last_error.clear();
+    // Lo que esperaba permiso para su codigo C++ era para el otro proyecto (se
+    // abrio otro, por ejemplo por MCP): no se instala en este.
+    if (!s.code_prompt.empty()) {
+        s.code_prompt.clear();
+        s.busy = false;  // mientras se pregunta no hay ningun hilo en marcha
+        s.setStatus({});
+    }
+    s.code_prompt_open = false;
+    s.code_allow_name.clear();
+    s.code_allow_files.clear();
 }
 
 // Descarga (o toma de la cache), verifica y extrae un paquete y, antes, sus
@@ -456,7 +468,7 @@ public:
             const RemotePackage remote = parsePackage(reply.value("package", json::object()));
             // La cuenta de la Store que lo publico (no el "author" del manifiesto).
             author = remote.author.empty() ? remote.author_user : remote.author;
-            trust_key = packagecode::trustKey(registry_, remote.author_user);
+            trust_key = packagecode::trustKey(registry_, remote.author_user, remote.author_id);
             const RemoteVersion* chosen = nullptr;
             for (const RemoteVersion& v : remote.versions) {
                 if (pkg_version.empty() ? !v.yanked : v.version == pkg_version) {
@@ -938,6 +950,7 @@ void EditorApp::drawPackageManagerWindow() {
     }
     ImGui::SetNextWindowSize(ImVec2(640.0f, 0.0f), ImGuiCond_Appearing);
     if (ImGui::BeginPopupModal("Código C++ en el paquete##pm_code", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        if (s.code_prompt.empty()) ImGui::CloseCurrentPopup();  // se abrio otro proyecto (syncProject)
         ImGui::TextWrapped("Este paquete trae código C++. %s", kCodeWarning);
         std::vector<std::string> trust_keys, trust_names;
         for (const PackageStaged& st : s.code_prompt) {
@@ -968,6 +981,7 @@ void EditorApp::drawPackageManagerWindow() {
                               "en la ficha del paquete.");
         ImGui::SameLine();
         if (ImGui::Button("Cancelar") || ImGui::IsKeyPressed(ImGuiKey_Escape)) choice = 3;
+        if (s.code_prompt.empty()) choice = 0;  // ya descartada (syncProject): se esta cerrando
         if (choice != 0) {
             std::vector<PackageStaged> staged = std::move(s.code_prompt);
             s.code_prompt.clear();
@@ -1002,8 +1016,8 @@ void EditorApp::drawPackageManagerWindow() {
                            kCodeWarning);
         codeList("##pm_allow_files", s.code_allow_files);
         ImGui::Spacing();
-        bool close = false;
-        if (ImGui::Button("Permitir y compilar")) {
+        bool close = s.code_allow_name.empty();  // se abrio otro proyecto (syncProject)
+        if (ImGui::Button("Permitir y compilar") && !close) {
             std::string error;
             const fs::path folder = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(s.code_allow_name);
             if (packagecode::setBlocked(folder, false, {}, &error)) {
