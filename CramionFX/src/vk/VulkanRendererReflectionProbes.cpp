@@ -160,6 +160,11 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
     const core::Mat4 previous_view_projection = previous_view_projection_;
     const std::uint32_t screen_frame = current_frame_;
     current_frame_ = kProbeFrameSlot;
+    // Un atlas de lightmaps subido sin esperar (un horneado que acaba de
+    // terminar) ya esta en la GPU tras waitIdle: se adopta, o la sonda
+    // horneada (que se guarda) saldria sin lightmaps. Desde el hueco de la
+    // sonda: los de la pantalla se ponen al dia en su frame (refreshLightmapSet).
+    adoptLightmapAtlas();
     capturing_ = true;
     baking_reflection_ = true;
     const vk::raii::Fence& fence = in_flight_fences_[current_frame_];

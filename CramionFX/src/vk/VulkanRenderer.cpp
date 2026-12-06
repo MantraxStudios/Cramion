@@ -6828,8 +6828,11 @@ bool VulkanRenderer::probeCaptureDue(const scene::Scene& scene) {
     // Hacen falta los mapas de sombra locales y la imagen HDR de un frame ya
     // dibujado (se leen tal cual en la captura).
     // Con trazado de rayos la sonda no hace falta: nada de capturas.
+    // Ni con el atlas de lightmaps aun subiendose (uploadLightmaps, 1-2
+    // frames): la sonda saldria sin ellos y la firma de la luz no cambia al
+    // llegar, asi que se quedaba asi hasta moverse.
     if (!probe_enabled_ || game_unlit_ || rayTracingActive() || !scene_history_valid_ ||  // UNLIT
-        !local_shadow_layout_ready_) {
+        !local_shadow_layout_ready_ || pending_lightmap_atlas_) {
         return false;
     }
 
