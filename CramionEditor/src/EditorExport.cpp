@@ -37,6 +37,7 @@
 #include <imgui_stdlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <set>
 #include <cctype>
@@ -117,6 +118,82 @@ bool isInside(const std::filesystem::path& child, const std::filesystem::path& p
         if (ci == c.end() || *ci != *pi) return false;
     }
     return true;
+}
+
+// Las imagenes que nombran los scripts, las escenas y los prefabs del
+// proyecto ("UI/....png"): las de la interfaz en BC7 y, en Android, las
+// imagenes sueltas en ASTC/ETC2 (sprites, terreno, VFX, interfaz).
+std::set<std::filesystem::path> referencedImages(const std::filesystem::path& assets_root,
+                                                 const std::atomic<bool>& cancel) {
+    std::set<std::filesystem::path> ui_images;
+    // Textos entre comillas (en una linea) que acaban en una
+    // extension de imagen. A mano y no con std::regex: la
+    // implementacion recursiva de MSVC puede reventar la pila
+    // con textos entre comillas muy largos.
+    const std::filesystem::path root_normal = assets_root.lexically_normal();
+    const auto scanQuoted = [&](const std::string& text) {
+        static constexpr const char* kExtensions[] = {".png", ".jpg", ".jpeg", ".tga"};
+        std::size_t open = text.find('"');
+        while (open != std::string::npos) {
+            std::size_t close = open + 1;
+            while (close < text.size() && text[close] != '"' && text[close] != '\r' && text[close] != '\n') {
+                ++close;
+            }
+            if (close >= text.size()) break;
+            if (text[close] != '"') {  // fin de linea sin cerrar: la siguiente comilla
+                open = text.find('"', close);
+                continue;
+            }
+            std::string candidate = text.substr(open + 1, close - open - 1);
+            std::string lower = candidate;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            bool image = false;
+            for (const char* extension : kExtensions) {
+                const std::size_t n = std::strlen(extension);
+                if (lower.size() > n && lower.compare(lower.size() - n, n, extension) == 0) image = true;
+            }
+            if (!image) {
+                // Como la regex: la comilla de cierre puede abrir el siguiente texto.
+                open = close;
+                continue;
+            }
+            // "UI\\icono.png" en un .cpp: la barra escapada.
+            for (std::size_t p = candidate.find("\\\\"); p != std::string::npos;
+                 p = candidate.find("\\\\", p + 1)) {
+                candidate.replace(p, 2, "/");
+            }
+            const std::filesystem::path relative(std::u8string(candidate.begin(), candidate.end()));
+            if (relative.is_relative() && !relative.has_root_name()) {
+                const std::filesystem::path file = (assets_root / relative).lexically_normal();
+                // Solo lo que queda dentro de los assets del proyecto.
+                const std::filesystem::path inside = file.lexically_relative(root_normal);
+                std::error_code fe;
+                if (!inside.empty() && *inside.begin() != ".." && std::filesystem::is_regular_file(file, fe)) {
+                    ui_images.insert(file);
+                }
+            }
+            open = text.find('"', close + 1);
+        }
+    };
+    std::error_code e;
+    for (auto it = std::filesystem::recursive_directory_iterator(
+             assets_root, std::filesystem::directory_options::skip_permission_denied, e);
+         it != std::filesystem::recursive_directory_iterator() && !cancel; it.increment(e)) {
+        if (e || !it->is_regular_file(e)) continue;
+        std::string ext = dialogs::utf8(it->path().extension());
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (ext != ".cpp" && ext != ".h" && ext != ".hpp" && ext != ".crscene" && ext != ".crprefab") continue;
+        // (Una escena enorme no se lee entera por unas rutas.)
+        std::error_code se;
+        const auto file_bytes = it->file_size(se);
+        if (se || file_bytes > 64ull * 1024 * 1024) continue;
+        std::ifstream in(it->path(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        scanQuoted(text);
+    }
+    return ui_images;
 }
 
 std::filesystem::path exportFolderMemory(const project::ProjectInfo& project) {
@@ -631,74 +708,8 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
             // los scripts, las escenas y los prefabs del proyecto ("UI/....png"),
             // en BC7 si no pierden nitidez (loadUiTexture mide el PSNR).
             {
-                std::set<std::filesystem::path> ui_images;
-                // Textos entre comillas (en una linea) que acaban en una
-                // extension de imagen. A mano y no con std::regex: la
-                // implementacion recursiva de MSVC puede reventar la pila
-                // con textos entre comillas muy largos.
-                const std::filesystem::path root_normal = j->assets_root.lexically_normal();
-                const auto scanQuoted = [&](const std::string& text) {
-                    static constexpr const char* kExtensions[] = {".png", ".jpg", ".jpeg", ".tga"};
-                    std::size_t open = text.find('"');
-                    while (open != std::string::npos) {
-                        std::size_t close = open + 1;
-                        while (close < text.size() && text[close] != '"' && text[close] != '\r' && text[close] != '\n') {
-                            ++close;
-                        }
-                        if (close >= text.size()) break;
-                        if (text[close] != '"') {  // fin de linea sin cerrar: la siguiente comilla
-                            open = text.find('"', close);
-                            continue;
-                        }
-                        std::string candidate = text.substr(open + 1, close - open - 1);
-                        std::string lower = candidate;
-                        std::transform(lower.begin(), lower.end(), lower.begin(),
-                                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-                        bool image = false;
-                        for (const char* extension : kExtensions) {
-                            const std::size_t n = std::strlen(extension);
-                            if (lower.size() > n && lower.compare(lower.size() - n, n, extension) == 0) image = true;
-                        }
-                        if (!image) {
-                            // Como la regex: la comilla de cierre puede abrir el siguiente texto.
-                            open = close;
-                            continue;
-                        }
-                        // "UI\\icono.png" en un .cpp: la barra escapada.
-                        for (std::size_t p = candidate.find("\\\\"); p != std::string::npos;
-                             p = candidate.find("\\\\", p + 1)) {
-                            candidate.replace(p, 2, "/");
-                        }
-                        const std::filesystem::path relative(std::u8string(candidate.begin(), candidate.end()));
-                        if (relative.is_relative() && !relative.has_root_name()) {
-                            const std::filesystem::path file = (j->assets_root / relative).lexically_normal();
-                            // Solo lo que queda dentro de los assets del proyecto.
-                            const std::filesystem::path inside = file.lexically_relative(root_normal);
-                            std::error_code fe;
-                            if (!inside.empty() && *inside.begin() != ".." && std::filesystem::is_regular_file(file, fe)) {
-                                ui_images.insert(file);
-                            }
-                        }
-                        open = text.find('"', close + 1);
-                    }
-                };
+                const std::set<std::filesystem::path> ui_images = referencedImages(j->assets_root, j->cancel);
                 std::error_code e;
-                for (auto it = std::filesystem::recursive_directory_iterator(
-                         j->assets_root, std::filesystem::directory_options::skip_permission_denied, e);
-                     it != std::filesystem::recursive_directory_iterator() && !j->cancel; it.increment(e)) {
-                    if (e || !it->is_regular_file(e)) continue;
-                    std::string ext = dialogs::utf8(it->path().extension());
-                    std::transform(ext.begin(), ext.end(), ext.begin(),
-                                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-                    if (ext != ".cpp" && ext != ".h" && ext != ".hpp" && ext != ".crscene" && ext != ".crprefab") continue;
-                    // (Una escena enorme no se lee entera por unas rutas.)
-                    std::error_code se;
-                    const auto file_bytes = it->file_size(se);
-                    if (se || file_bytes > 64ull * 1024 * 1024) continue;
-                    std::ifstream in(it->path(), std::ios::binary);
-                    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-                    scanQuoted(text);
-                }
                 std::size_t ui_count = 0;
                 for (const std::filesystem::path& file : ui_images) {
                     if (j->cancel) break;
@@ -788,6 +799,49 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
                     add(texture);
                 }
             }
+            // Las imagenes que no pasan por los modelos (interfaz, sprites,
+            // terreno, VFX): las que nombran las escenas, los prefabs y los
+            // scripts, con su propia clave (asset::mobileImageKey). Solo si no
+            // pierden nitidez (como la interfaz en BC7): si no, RGBA8.
+            std::size_t images = 0;
+            std::size_t blurry = 0;
+            for (const std::filesystem::path& image : referencedImages(j->assets_root, j->cancel)) {
+                if (j->cancel) break;
+                {
+                    std::lock_guard lock(j->mutex);
+                    j->current = "Texturas de movil (imagenes): " + dialogs::utf8(image.filename());
+                }
+                for (const asset::MobileFormat format : formats) {
+                    std::filesystem::path file;
+                    double psnr = 0.0;
+                    const std::uint64_t key = asset::prepareMobileExportImage(image, j->assets_root, format,
+                                                                              j->mobile_cache, file, 4096, &psnr);
+                    if (key == 0) {
+                        if (psnr > 0.0) {
+                            ++blurry;
+                            std::cout << "[Exportar] " << dialogs::utf8(image.filename()) << " sin "
+                                      << (format == asset::MobileFormat::Astc4x4 ? "ASTC" : "ETC2") << " (PSNR "
+                                      << psnr << " dB < " << asset::kMinUiPsnr << "): RGBA8\n";
+                        }
+                        continue;
+                    }
+                    char name[48];
+                    std::snprintf(name, sizeof(name), "TextureCache/%016llx%s", static_cast<unsigned long long>(key),
+                                  asset::mobileTextureExtension(format));
+                    if (!added.insert(name).second) continue;
+                    std::error_code e;
+                    const auto size = std::filesystem::file_size(file, e);
+                    if (e) continue;
+                    j->pack.push_back(project::PackInput{file, name});
+                    j->total += size;
+                    bytes += size;
+                    ++converted;
+                    ++images;
+                }
+            }
+            std::cout << "[Exportar] Texturas de movil de imagenes sueltas: " << images;
+            if (blurry > 0) std::cout << " (" << blurry << " se quedan en RGBA8: perdian nitidez)";
+            std::cout << '\n';
             std::cout << "[Exportar] Texturas de movil (" << (formats.front() == asset::MobileFormat::Astc4x4 ? "ASTC 4x4" : "ETC2")
                       << (formats.size() > 1 ? " + ETC2" : "") << "): " << converted << " (" << (bytes >> 20) << " MB)\n";
         }

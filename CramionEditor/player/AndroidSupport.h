@@ -47,7 +47,18 @@ void closeAssetRange(AssetRange& range);
 // Memoria baja: lee (cada 2 s como mucho) el ultimo aviso onTrimMemory del
 // sistema al proceso y, si cambia, lo pasa a memory::notifyTrimMemory.
 // Devuelve el nivel nuevo (0 si nada). `java_vm`: la JavaVM de la actividad.
+// Con installMemoryCallbacks hecho no hace nada (llegan solos).
 int pollMemoryPressure(void* java_vm);
+
+// onTrimMemory / onLowMemory al momento: carga la clase Java
+// org.cramion.MemoryCallbacks (dex incrustado, InMemoryDexClassLoader, API
+// 26) y la registra en la aplicacion (registerComponentCallbacks); sus
+// metodos nativos llaman a memory::notifyTrimMemory / notifyLowMemory. Una
+// vez por proceso; false si no se pudo (se sigue con pollMemoryPressure) o
+// si la CVar memory.TrimCallbacks esta apagada. `activity`: el jobject de la
+// NativeActivity (ANativeActivity::clazz).
+bool installMemoryCallbacks(void* java_vm, void* activity);
+bool memoryCallbacksInstalled();
 
 }  // namespace cramion::android
 

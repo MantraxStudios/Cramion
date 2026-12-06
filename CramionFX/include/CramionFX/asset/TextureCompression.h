@@ -99,8 +99,12 @@ std::vector<std::uint8_t> encodeBc7Level(const std::uint8_t* rgba, std::uint32_t
 // capa da >= kMinUiPsnr dB; si no, la cache lo apunta y se queda en RGBA8.
 using MipLayers = std::vector<std::vector<std::vector<std::uint8_t>>>;
 std::uint64_t hashMipLayers(const MipLayers& layers, std::uint64_t seed);
-// Vacio si no hay carpeta del usuario (o no es Windows).
+// Vacio si no hay carpeta del usuario (o no es Windows y nadie la puso con
+// setUserTextureCacheFolder).
 std::filesystem::path userTextureCachePath(const std::string& stem, std::uint64_t hash);
+// Fuera de Windows (Android: los datos de la app): la carpeta de
+// userTextureCachePath. Vacia = ninguna (como antes). En Windows no hace nada.
+void setUserTextureCacheFolder(const std::filesystem::path& folder);
 struct Bc7ArrayCache {
     std::vector<std::uint8_t> bc7;  // por array: 1 = en BC7, 0 = se queda en RGBA8
     std::vector<MipLayers> blocks;  // por array (vacio si se queda en RGBA8)

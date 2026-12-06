@@ -1053,6 +1053,7 @@ struct AudioSystem::Impl {
         float audible = 0.0f;  // volumen que llega al oyente (este frame)
         bool held = false;     // parada por la pausa del Play (vuelve al quitarla)
         bool stream = false;   // voz de streaming (video): no la calla su propio stream
+        bool decoded = false;  // entero en memoria (MA_SOUND_FLAG_DECODE): releaseIdleVoices
         // Bus del mezclador (cache del nombre de AudioSource::bus).
         int bus = -1;
         std::uint64_t bus_version = 0;
@@ -1523,7 +1524,19 @@ struct AudioSystem::Impl {
             return false;
         }
         voice.loaded = true;
+        voice.decoded = (flags & MA_SOUND_FLAG_DECODE) != 0;
         return true;
+    }
+
+    // Bytes del audio decodificado de una voz (aprox.: frames x canales x muestra).
+    static std::uint64_t decodedBytesOf(Voice& voice) {
+        if (!voice.loaded || !voice.decoded) return 0;
+        ma_format format = ma_format_unknown;
+        ma_uint32 channels = 0;
+        if (ma_sound_get_data_format(&voice.sound, &format, &channels, nullptr, nullptr, 0) != MA_SUCCESS) return 0;
+        ma_uint64 frames = 0;
+        if (ma_sound_get_length_in_pcm_frames(&voice.sound, &frames) != MA_SUCCESS) return 0;
+        return static_cast<std::uint64_t>(frames) * channels * ma_get_bytes_per_sample(format);
     }
 
     void apply(Voice& voice, const AudioSource& source, const Vec3& position, float dt, ecs::Entity entity) {
@@ -1966,6 +1979,30 @@ void AudioSystem::pause(ecs::Entity entity) {
         }
         ma_sound_stop(&it->second->sound);
     }
+}
+
+std::uint64_t AudioSystem::releaseIdleVoices() {
+    Impl& d = *impl_;
+    std::uint64_t bytes = 0;
+    for (auto it = d.voices.begin(); it != d.voices.end();) {
+        Impl::Voice& v = *it->second;
+        const bool idle = v.loaded && !v.virtual_voice && !v.held && !v.stream && !ma_sound_is_playing(&v.sound);
+        if (!idle) {
+            ++it;
+            continue;
+        }
+        bytes += Impl::decodedBytesOf(v);
+        it = d.voices.erase(it);  // ~Voice: ma_sound_uninit (y play() la vuelve a cargar)
+    }
+    return bytes;
+}
+
+std::uint64_t AudioSystem::decodedBytes() const {
+    Impl& d = *impl_;
+    std::uint64_t bytes = 0;
+    for (auto& [handle, v] : d.voices) bytes += Impl::decodedBytesOf(*v);
+    for (auto& shot : d.one_shots) bytes += Impl::decodedBytesOf(*shot);
+    return bytes;
 }
 
 bool AudioSystem::isPlaying(ecs::Entity entity) const {

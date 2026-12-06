@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -120,9 +121,80 @@ const char* platformName() {
 
 std::string editorReportUrl() { return g_editor_url.get(); }
 
+namespace {
+
+// Todas las apariciones de `needle` sin distinguir mayusculas ASCII (las
+// rutas de Windows).
+void replaceAllNoCase(std::string& text, const std::string& needle, const std::string& with) {
+    if (needle.empty() || text.size() < needle.size()) return;
+    const auto lower = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    };
+    const std::string low_text = lower(text);
+    const std::string low_needle = lower(needle);
+    std::string out;
+    out.reserve(text.size());
+    std::size_t from = 0;
+    for (std::size_t at = low_text.find(low_needle); at != std::string::npos; at = low_text.find(low_needle, from)) {
+        out.append(text, from, at - from);
+        out += with;
+        from = at + needle.size();
+    }
+    out.append(text, from, std::string::npos);
+    text = std::move(out);
+}
+
+// La carpeta y el nombre del usuario de este equipo en UTF-8 (en Android
+// las rutas de la app no los llevan: nada).
+std::string environmentUtf8([[maybe_unused]] const char* name, [[maybe_unused]] const wchar_t* wide_name) {
+#if defined(_WIN32)
+    // (_wdupenv_s: _wgetenv esta marcada como insegura, como en Importer.cpp.)
+    wchar_t* value = nullptr;
+    std::size_t size = 0;
+    if (_wdupenv_s(&value, &size, wide_name) != 0 || value == nullptr) return {};
+    const std::u8string text = std::filesystem::path(std::wstring(value)).u8string();
+    std::free(value);
+    return std::string(text.begin(), text.end());
+#elif defined(__ANDROID__)
+    return {};
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+#endif
+}
+
+}  // namespace
+
+std::string anonymizeReport(const std::string& text, const std::string& home, const std::string& user) {
+    std::string out = text;
+    if (home.size() >= 4) {
+        std::string back = home;
+        std::string slash = home;
+        std::replace(back.begin(), back.end(), '/', '\\');
+        std::replace(slash.begin(), slash.end(), '\\', '/');
+        while (back.size() > 1 && back.back() == '\\') back.pop_back();
+        while (slash.size() > 1 && slash.back() == '/') slash.pop_back();
+        replaceAllNoCase(out, back, "~");
+        replaceAllNoCase(out, slash, "~");
+    }
+    if (user.size() >= 3) {
+        for (const std::string separator : {"\\", "/"}) {
+            replaceAllNoCase(out, separator + user + separator, separator + "<usuario>" + separator);
+        }
+    }
+    return out;
+}
+
 std::string buildUploadBody(const UploadConfig& config, const std::string& report_text, const std::string& report_name) {
     std::string text = report_text;
     if (text.size() > config.max_bytes) text = text.substr(text.size() - config.max_bytes);
+    // Sin la carpeta ni el nombre del usuario (rutas de los registros).
+#if defined(_WIN32)
+    text = anonymizeReport(text, environmentUtf8("USERPROFILE", L"USERPROFILE"), environmentUtf8("USERNAME", L"USERNAME"));
+#else
+    text = anonymizeReport(text, environmentUtf8("HOME", L"HOME"), environmentUtf8("USER", L"USER"));
+#endif
     nlohmann::json body = {{"format", "cramion-crash-1"},
                            {"app", validUtf8(config.app)},
                            {"version", validUtf8(config.version)},
@@ -246,6 +318,90 @@ bool uploadQueuedAsync(const UploadConfig& config, const std::filesystem::path& 
         std::cerr << "[Crash] No se pudo lanzar el envio de informes: " << e.what() << "\n";
         return false;
     }
+    return true;
+}
+
+void clearQueue(const std::filesystem::path& crash_folder, const std::string& app) {
+    const std::lock_guard<std::mutex> lock(g_queue_mutex);
+    writeQueue(queueFile(crash_folder, app), {});
+}
+
+// --- Permiso del jugador ---------------------------------------------------------
+
+namespace {
+
+std::filesystem::path consentFile(const std::filesystem::path& folder, const std::string& app) {
+    return folder / (app + ".consent");
+}
+
+std::mutex& g_consent_mutex = *new std::mutex;  // (como g_queue_mutex: nunca se destruye)
+std::filesystem::path g_consent_folder;
+std::string g_consent_app;
+bool g_consent_enabled = false;
+// Lo guardado, en memoria: el reproductor lo mira en cada frame mientras
+// pregunta (un script puede decidirlo desde sus opciones).
+Consent g_consent = Consent::Ask;
+
+}  // namespace
+
+Consent readConsent(const std::filesystem::path& crash_folder, const std::string& app) {
+    std::ifstream in(consentFile(crash_folder, app), std::ios::binary);
+    std::string text;
+    if (!in || !std::getline(in, text)) return Consent::Ask;
+    if (!text.empty() && text.back() == '\r') text.pop_back();
+    if (text == "always") return Consent::Always;
+    if (text == "never") return Consent::Never;
+    return Consent::Ask;
+}
+
+bool writeConsent(const std::filesystem::path& crash_folder, const std::string& app, Consent consent) {
+    std::error_code ec;
+    std::filesystem::create_directories(crash_folder, ec);
+    const std::filesystem::path file = consentFile(crash_folder, app);
+    if (consent == Consent::Ask) {
+        std::filesystem::remove(file, ec);
+        return !std::filesystem::exists(file, ec);
+    }
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << (consent == Consent::Always ? "always" : "never") << '\n';
+    return static_cast<bool>(out);
+}
+
+void setPlayerConsentStore(const std::filesystem::path& crash_folder, const std::string& app, bool reports_enabled) {
+    const Consent stored = crash_folder.empty() ? Consent::Ask : readConsent(crash_folder, app);
+    const std::lock_guard<std::mutex> lock(g_consent_mutex);
+    g_consent_folder = crash_folder;
+    g_consent_app = app;
+    g_consent_enabled = reports_enabled;
+    g_consent = stored;
+}
+
+bool playerCrashReportsEnabled() {
+    const std::lock_guard<std::mutex> lock(g_consent_mutex);
+    return g_consent_enabled && !g_consent_folder.empty();
+}
+
+Consent playerConsent() {
+    const std::lock_guard<std::mutex> lock(g_consent_mutex);
+    return g_consent_folder.empty() ? Consent::Ask : g_consent;
+}
+
+bool setPlayerConsent(Consent consent) {
+    std::filesystem::path folder;
+    std::string app;
+    {
+        const std::lock_guard<std::mutex> lock(g_consent_mutex);
+        folder = g_consent_folder;
+        app = g_consent_app;
+    }
+    if (folder.empty()) return false;
+    if (!writeConsent(folder, app, consent)) return false;
+    {
+        const std::lock_guard<std::mutex> lock(g_consent_mutex);
+        if (g_consent_folder == folder && g_consent_app == app) g_consent = consent;
+    }
+    // "Nunca": lo que esperaba en la cola tampoco sale.
+    if (consent == Consent::Never) clearQueue(folder, app);
     return true;
 }
 

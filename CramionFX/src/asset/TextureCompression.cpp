@@ -498,6 +498,16 @@ std::uint64_t hashMipLayers(const MipLayers& layers, std::uint64_t seed) {
     return h;
 }
 
+namespace {
+std::mutex g_user_cache_mutex;
+std::filesystem::path g_user_cache_folder;
+}  // namespace
+
+void setUserTextureCacheFolder(const std::filesystem::path& folder) {
+    const std::lock_guard<std::mutex> lock(g_user_cache_mutex);
+    g_user_cache_folder = folder;
+}
+
 std::filesystem::path userTextureCachePath(const std::string& stem, std::uint64_t hash) {
 #if defined(_WIN32)
     const char* local = std::getenv("LOCALAPPDATA");
@@ -506,9 +516,15 @@ std::filesystem::path userTextureCachePath(const std::string& stem, std::uint64_
     std::snprintf(name, sizeof(name), "_%016llx.bc7", static_cast<unsigned long long>(hash));
     return std::filesystem::path(local) / "Cramion" / "Cache" / (stem + name);
 #else
-    (void)stem;
-    (void)hash;
-    return {};
+    std::filesystem::path folder;
+    {
+        const std::lock_guard<std::mutex> lock(g_user_cache_mutex);
+        folder = g_user_cache_folder;
+    }
+    if (folder.empty()) return {};
+    char name[32];
+    std::snprintf(name, sizeof(name), "_%016llx.bc7", static_cast<unsigned long long>(hash));
+    return folder / (stem + name);
 #endif
 }
 

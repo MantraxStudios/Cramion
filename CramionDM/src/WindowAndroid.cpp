@@ -31,6 +31,14 @@ namespace {
 
 android_app* g_app = nullptr;
 std::atomic<int> g_low_memory{0};  // APP_CMD_LOW_MEMORY sin recoger
+// Window::setBackgroundHandler (solo lo toca el hilo del juego).
+std::function<void()> g_background_handler;
+std::atomic<bool> g_background_work{false};  // wakeForBackgroundWork sin atender
+
+void runBackgroundWork() {
+    g_background_work = false;
+    if (g_background_handler) g_background_handler();
+}
 
 void onCommand(android_app* app, int32_t command) {
     if (app->userData != nullptr) static_cast<Window*>(app->userData)->handleCommand(command);
@@ -127,6 +135,12 @@ void Window::setApp(android_app* app) {
 }
 android_app* Window::app() { return g_app; }
 int Window::takeLowMemoryEvents() { return g_low_memory.exchange(0); }
+void Window::setBackgroundHandler(std::function<void()> handler) { g_background_handler = std::move(handler); }
+void Window::wakeForBackgroundWork() {
+    g_background_work = true;
+    // ALooper_wake se puede llamar desde cualquier hilo (el de Java).
+    if (g_app != nullptr && g_app->looper != nullptr) ALooper_wake(g_app->looper);
+}
 
 Window::~Window() { destroy(); }
 
@@ -173,8 +187,19 @@ void Window::pumpEvents() {
         int events = 0;
         android_poll_source* source = nullptr;
         const int result = ALooper_pollOnce(idle ? 0 : -1, nullptr, &events, reinterpret_cast<void**>(&source));
+        if (!idle && result == ALOOPER_POLL_WAKE) {
+            // En segundo plano solo despierta wakeForBackgroundWork (un aviso
+            // de memoria): se atiende aqui y se sigue esperando (sin superficie
+            // no se vuelve al bucle del juego, como antes).
+            runBackgroundWork();
+            continue;
+        }
         if (result < 0 && result != ALOOPER_POLL_CALLBACK) break;
         if (source != nullptr) source->process(g_app, source);
+        // Sigue en segundo plano con un aviso sin atender (APP_CMD_LOW_MEMORY,
+        // o el despertar llego junto con otro evento y ya se gasto).
+        const bool background = window_ == nullptr && g_app->destroyRequested == 0 && open_;
+        if (!idle && background && (g_background_work.load() || g_low_memory.load() > 0)) runBackgroundWork();
         if (g_app->destroyRequested != 0 && open_) {
             open_ = false;
             Event e;

@@ -403,7 +403,8 @@ private:
     static std::shared_ptr<GpuTicket> createArrayTexture(const VulkanDevice& device, ArrayTexture& texture,
                                                          const std::vector<std::vector<std::uint8_t>>& layers,
                                                          std::shared_ptr<const void> owner,
-                                                         const std::vector<std::vector<std::vector<std::uint8_t>>>* bc7 = nullptr);
+                                                         const std::vector<std::vector<std::vector<std::uint8_t>>>* bc7 = nullptr,
+                                                         vk::Format compressed_format = vk::Format::eBc7UnormBlock);
     void writeDescriptors(Terrain& terrain);
     void selectChunks(Terrain& terrain, const core::Vec3& camera, const core::Mat4& view_projection);
     // Los parametros del terreno (GpuTerrainParams) en el buffer del hueco `frame`.

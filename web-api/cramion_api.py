@@ -46,6 +46,16 @@ Rutas (JSON salvo las descargas; autenticacion con "Authorization: Bearer <token
   GET    /api/admin/packages?q=&page=
   PATCH  /api/admin/packages/<name>      {hidden, featured}
   GET    /api/admin/log
+  POST   /api/crash-projects             {name}                  -> {project, key, url_path}
+  GET    /api/crash-projects
+  POST   /api/crash-projects/<proyecto>/key                      -> {project, key, url_path} (clave nueva)
+  DELETE /api/crash-projects/<proyecto>                          (con todos sus informes)
+  POST   /api/crash/<proyecto>?key=<clave>   (el juego: JSON cramion-crash-1, cabecera X-Cramion-Crash: 1)
+  GET    /api/crash/<proyecto>/reports
+  GET    /api/crash/<proyecto>/reports/<id>
+  DELETE /api/crash/<proyecto>/reports/<id>
+
+    python3 cramion_api.py selftest      # prueba los informes de cierre en 127.0.0.1 (sin red)
 
 Las subidas van por trozos (8 MiB por defecto) porque Cloudflare corta los
 cuerpos de mas de 100 MB; asi un paquete puede pesar mucho mas.
@@ -1389,6 +1399,352 @@ def r_admin_log(h: Handler):
                          created_at=r["created_at"]) for r in rows]}
 
 
+# =============================================================================
+# Informes de cierre de los juegos (CramionCore/platform/CrashUpload.h)
+# =============================================================================
+#
+# Por proyecto: el autor crea un proyecto con su cuenta y recibe una clave de
+# envio (se guarda solo su hash). El juego la lleva en la direccion de la
+# configuracion de compilacion:
+#
+#   crash_report_url=https://<servidor>/api/crash/<proyecto>?key=<clave>
+#
+# Todo va a disco (sin tocar la base de datos): <data>/crashes/<proyecto>/
+# project.json (dueno, hash de la clave, fecha) y un .json por informe. Limites:
+# el cuerpo (CRASH_MAX_BODY), el informe (CRASH_MAX_REPORT), los campos de
+# texto, cuantos y cuantos bytes se guardan por proyecto (los mas viejos se
+# borran) y cuantos llegan por IP y proyecto en una hora. La IP solo se usa
+# para ese limite (en memoria): no se guarda con el informe (el juego le dice
+# al jugador que no lleva datos personales). La clave va dentro del juego: si
+# se filtra, el autor pide otra (POST .../key) y la vieja deja de valer.
+
+CRASH_PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
+CRASH_FORMAT = "cramion-crash-1"
+CRASH_MAX_BODY = 768 << 10        # el juego manda como mucho 256 KB de informe (en JSON, algo mas)
+CRASH_MAX_REPORT = 512 << 10      # texto del informe ya decodificado
+CRASH_MAX_PER_PROJECT = 500       # los mas viejos se borran
+CRASH_MAX_PROJECT_BYTES = 64 << 20  # y tambien si entre todos pasan de esto
+CRASH_MAX_PROJECTS_PER_USER = 20
+CRASH_RATE = (20, 3600)           # informes por IP y proyecto en una hora
+CRASH_FIELDS = {"app": 128, "version": 64, "platform": 32, "report_name": 128}
+
+
+def crash_root(store: "Store") -> Path:
+    d = store.data_dir / "crashes"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def crash_project_dir(store: "Store", project: str) -> Path:
+    if not CRASH_PROJECT_RE.match(project or ""):
+        raise ApiError(404, "Ese proyecto no existe", "not_found")
+    return crash_root(store) / project
+
+
+def crash_project_info(store: "Store", project: str):
+    f = crash_project_dir(store, project) / "project.json"
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def crash_write_json(path: Path, obj):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def crash_reports(folder: Path) -> list[Path]:
+    return sorted((p for p in folder.glob("r_*.json")), key=lambda p: p.name)
+
+
+def crash_owned(h: "Handler", project: str):
+    u = h.user()
+    info = crash_project_info(h.store, project)
+    if info is None:
+        raise ApiError(404, "Ese proyecto no existe", "not_found")
+    if info.get("owner_id") != u["id"] and u["role"] == "user":
+        raise ApiError(403, "Ese proyecto no es tuyo", "forbidden")
+    return u, info
+
+
+CRASH_LOCK = threading.Lock()
+
+
+@route("POST", "crash-projects")
+def r_crash_project_create(h: Handler):
+    u = h.user()
+    d = h.body_json()
+    name = text_field(d, "name", 64).lower()
+    if not CRASH_PROJECT_RE.match(name):
+        raise ApiError(400, "Nombre de proyecto invalido (3-64: minusculas, numeros, . _ -)", "bad_name")
+    with CRASH_LOCK:
+        mine = 0
+        for f in crash_root(h.store).glob("*/project.json"):
+            try:
+                if json.loads(f.read_text(encoding="utf-8")).get("owner_id") == u["id"]:
+                    mine += 1
+            except (OSError, ValueError):
+                continue
+        if mine >= CRASH_MAX_PROJECTS_PER_USER and u["role"] == "user":
+            raise ApiError(403, "Has llegado al maximo de proyectos de informes", "quota")
+        folder = crash_project_dir(h.store, name)
+        if (folder / "project.json").exists():
+            raise ApiError(409, "Ese proyecto ya existe", "exists")
+        folder.mkdir(parents=True, exist_ok=True)
+        key = secrets.token_urlsafe(24)
+        crash_write_json(folder / "project.json", {"name": name, "owner_id": u["id"], "key_hash": token_hash(key),
+                                                   "created_at": now()})
+    h.store.log(u["id"], "crash.project", name)
+    return 201, {"project": name, "key": key, "url_path": "/api/crash/%s?key=%s" % (name, key)}
+
+
+@route("GET", "crash-projects")
+def r_crash_projects(h: Handler):
+    u = h.user()
+    out = []
+    for f in sorted(crash_root(h.store).glob("*/project.json")):
+        try:
+            info = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if info.get("owner_id") == u["id"] or u["role"] != "user":
+            out.append({"project": info.get("name"), "created_at": info.get("created_at"),
+                        "reports": len(crash_reports(f.parent))})
+    return {"projects": out}
+
+
+@route("POST", "crash/*")
+def r_crash_receive(h: Handler, project: str):
+    # Lo que manda CrashUpload.cpp: la cabecera, la clave y el JSON.
+    if h.headers.get("X-Cramion-Crash") != "1":
+        raise ApiError(400, "Falta la cabecera X-Cramion-Crash", "bad_request")
+    info = crash_project_info(h.store, project)
+    key = h.query.get("key") or h.headers.get("X-Cramion-Crash-Key") or ""
+    if info is None or not key or not hmac.compare_digest(token_hash(key), info.get("key_hash", "")):
+        raise ApiError(404, "Ese proyecto no existe", "not_found")  # lo mismo con clave mala: no se adivinan
+    h.limiter.check(("crash", project, h.client_ip()), *CRASH_RATE)
+    n = h.content_length(CRASH_MAX_BODY)
+    if n == 0:
+        raise ApiError(400, "Informe vacio", "bad_request")
+    try:
+        data = json.loads(h.rfile.read(n).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ApiError(400, "JSON invalido", "bad_json")
+    if not isinstance(data, dict) or data.get("format") != CRASH_FORMAT:
+        raise ApiError(400, "Formato de informe desconocido", "bad_format")
+    report = data.get("report")
+    if not isinstance(report, str) or not report:
+        raise ApiError(400, "El informe no trae texto", "bad_request")
+    if len(report.encode("utf-8")) > CRASH_MAX_REPORT:
+        raise ApiError(413, "El informe es demasiado grande", "too_large")
+    entry = {"received_at": now(), "report": report}
+    for field, limit in CRASH_FIELDS.items():
+        v = data.get(field, "")
+        entry[field] = v[:limit] if isinstance(v, str) else ""
+    folder = crash_project_dir(h.store, project)
+    with CRASH_LOCK:
+        rid = "%d_%s" % (int(time.time() * 1000), secrets.token_hex(4))
+        crash_write_json(folder / ("r_%s.json" % rid), entry)
+        crash_trim(folder)
+    return 201, {"ok": True, "id": rid}
+
+
+def crash_trim(folder: Path):
+    """Los mas viejos fuera: como mucho CRASH_MAX_PER_PROJECT informes y
+    CRASH_MAX_PROJECT_BYTES entre todos (el ultimo siempre se queda)."""
+    reports = crash_reports(folder)
+    sizes = []
+    for p in reports:
+        try:
+            sizes.append(p.stat().st_size)
+        except OSError:
+            sizes.append(0)
+    total = sum(sizes)
+    drop = max(0, len(reports) - CRASH_MAX_PER_PROJECT)
+    while drop < len(reports) - 1 and total - sum(sizes[:drop]) > CRASH_MAX_PROJECT_BYTES:
+        drop += 1
+    for old in reports[:drop]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
+def crash_owned_project(h: Handler, project: str):
+    """El proyecto (su carpeta y su project.json) si es de quien llama (o es admin)."""
+    u, info = crash_owned(h, project)
+    return u, info, crash_project_dir(h.store, project)
+
+
+@route("POST", "crash-projects/*/key")
+def r_crash_project_key(h: Handler, project: str):
+    u, info, folder = crash_owned_project(h, project)
+    key = secrets.token_urlsafe(24)
+    with CRASH_LOCK:
+        info["key_hash"] = token_hash(key)
+        info["key_changed_at"] = now()
+        crash_write_json(folder / "project.json", info)
+    h.store.log(u["id"], "crash.key", project)
+    return {"project": project, "key": key, "url_path": "/api/crash/%s?key=%s" % (project, key)}
+
+
+@route("DELETE", "crash-projects/*")
+def r_crash_project_delete(h: Handler, project: str):
+    u, _, folder = crash_owned_project(h, project)
+    with CRASH_LOCK:
+        shutil.rmtree(folder, ignore_errors=True)
+    h.store.log(u["id"], "crash.project.delete", project)
+    return {"ok": True}
+
+
+@route("GET", "crash/*/reports")
+def r_crash_list(h: Handler, project: str):
+    crash_owned(h, project)
+    out = []
+    for f in reversed(crash_reports(crash_project_dir(h.store, project))):
+        try:
+            e = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        out.append({"id": f.stem[2:], "received_at": e.get("received_at"), "app": e.get("app"),
+                    "version": e.get("version"), "platform": e.get("platform"), "report_name": e.get("report_name"),
+                    "size": len(e.get("report", ""))})
+    return {"project": project, "reports": out}
+
+
+def crash_report_file(h: Handler, project: str, rid: str) -> Path:
+    crash_owned(h, project)
+    if not re.match(r"^[0-9]{1,16}_[0-9a-f]{8}$", rid or ""):
+        raise ApiError(404, "Ese informe no existe", "not_found")
+    f = crash_project_dir(h.store, project) / ("r_%s.json" % rid)
+    if not f.exists():
+        raise ApiError(404, "Ese informe no existe", "not_found")
+    return f
+
+
+@route("GET", "crash/*/reports/*")
+def r_crash_get(h: Handler, project: str, rid: str):
+    f = crash_report_file(h, project, rid)
+    return {"id": rid, **json.loads(f.read_text(encoding="utf-8"))}
+
+
+@route("DELETE", "crash/*/reports/*")
+def r_crash_delete(h: Handler, project: str, rid: str):
+    f = crash_report_file(h, project, rid)
+    f.unlink()
+    return {"ok": True}
+
+
+def crash_selftest() -> bool:
+    """Prueba los informes de cierre con un servidor temporal en 127.0.0.1 (no
+    sale a la red). Devuelve True si todo va bien."""
+    import tempfile
+    import urllib.error
+    import urllib.request
+    tmp = tempfile.mkdtemp(prefix="crw-crash-")
+    cfg = argparse.Namespace(static="", cors="*", superadmin="", max_package_mb=16, quota_mb=16, trust_proxy=False,
+                             quiet=True)
+    store = Store(Path(tmp))
+    srv = Server(("127.0.0.1", 0), make_handler(store, cfg))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d/api" % srv.server_address[1]
+
+    def call(method, path, body=None, token=None, raw=None, headers=None):
+        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+        req = urllib.request.Request(base + path, data=data, method=method, headers=headers or {})
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("Authorization", "Bearer " + token)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    ok = True
+
+    def check(cond, what):
+        nonlocal ok
+        print(("  ok  " if cond else "  MAL ") + what)
+        ok = ok and bool(cond)
+
+    try:
+        st, ana = call("POST", "/auth/register", {"username": "ana", "email": "ana@x.test", "password": "contrasena1"})
+        st2, otro = call("POST", "/auth/register", {"username": "otro", "email": "otro@x.test", "password": "contrasena1"})
+        check(st == 201 and st2 == 201, "dos cuentas")
+        ta, to = ana["token"], otro["token"]
+        st, p = call("POST", "/crash-projects", {"name": "mi-juego"}, token=ta)
+        check(st == 201 and p.get("key"), "crear proyecto con clave")
+        check(call("POST", "/crash-projects", {"name": "mi-juego"}, token=to)[0] == 409, "nombre repetido -> 409")
+        check(call("POST", "/crash-projects", {"name": "X"}, token=ta)[0] == 400, "nombre invalido -> 400")
+        check(call("POST", "/crash-projects", {"name": "sin-cuenta"})[0] == 401, "sin sesion -> 401")
+        key = p["key"]
+        body = {"format": CRASH_FORMAT, "app": "MiJuego", "version": "1.2.3", "platform": "android",
+                "report_name": "Game_20261118_101010.txt", "report": "Motivo: SIGSEGV\nPila: libmain.so + 0x1234\n"}
+        hdr = {"X-Cramion-Crash": "1"}
+        st, r = call("POST", "/crash/mi-juego?key=" + key, body, headers=hdr)
+        check(st == 201 and r.get("id"), "recibir informe")
+        files = list((Path(tmp) / "crashes" / "mi-juego").glob("r_*.json"))
+        check(len(files) == 1 and "SIGSEGV" in files[0].read_text(encoding="utf-8"), "guardado en disco")
+        check(call("POST", "/crash/mi-juego?key=mala", body, headers=hdr)[0] == 404, "clave mala -> 404")
+        check(call("POST", "/crash/no-existe?key=" + key, body, headers=hdr)[0] == 404, "otro proyecto -> 404")
+        check(call("POST", "/crash/mi-juego?key=" + key, body)[0] == 400, "sin cabecera -> 400")
+        check(call("POST", "/crash/mi-juego?key=" + key, dict(body, format="otro"), headers=hdr)[0] == 400,
+              "formato desconocido -> 400")
+        check(call("POST", "/crash/mi-juego?key=" + key, dict(body, report=""), headers=hdr)[0] == 400, "sin texto -> 400")
+        big = dict(body, report="x" * (CRASH_MAX_REPORT + 10))
+        check(call("POST", "/crash/mi-juego?key=" + key, big, headers=hdr)[0] == 413, "cuerpo demasiado grande -> 413")
+        st, lst = call("GET", "/crash/mi-juego/reports", token=ta)
+        check(st == 200 and len(lst["reports"]) == 1 and lst["reports"][0]["version"] == "1.2.3", "listar (dueno)")
+        check(call("GET", "/crash/mi-juego/reports", token=to)[0] == 403, "listar (otro) -> 403")
+        rid = lst["reports"][0]["id"]
+        st, one = call("GET", "/crash/mi-juego/reports/" + rid, token=ta)
+        check(st == 200 and one["report"].startswith("Motivo"), "leer un informe")
+        check(call("GET", "/crash/mi-juego/reports/../../x", token=ta)[0] == 404, "id raro -> 404")
+        check("ip" not in one and "127.0.0.1" not in files[0].read_text(encoding="utf-8"),
+              "la IP no se guarda con el informe")
+        # Limite por IP y proyecto: cuentan los que pasan la clave y la
+        # cabecera (ya van 4: 1 aceptado y 3 rechazados despues).
+        codes = [call("POST", "/crash/mi-juego?key=" + key, body, headers=hdr)[0] for _ in range(CRASH_RATE[0] + 2)]
+        check(codes[-1] == 429, "demasiados por hora -> 429")
+        st, lst = call("GET", "/crash/mi-juego/reports", token=ta)
+        check(len(lst["reports"]) <= CRASH_RATE[0], "lo limitado no se guarda")
+        check(call("DELETE", "/crash/mi-juego/reports/" + rid, token=ta)[0] == 200, "borrar")
+        st, mine = call("GET", "/crash-projects", token=ta)
+        check(st == 200 and [x["project"] for x in mine["projects"]] == ["mi-juego"], "mis proyectos")
+        # Clave nueva (la vieja se filtro): la vieja ya no vale.
+        check(call("POST", "/crash-projects/mi-juego/key", token=to)[0] == 403, "clave nueva (otro) -> 403")
+        st, rot = call("POST", "/crash-projects/mi-juego/key", token=ta)
+        check(st == 200 and rot.get("key") and rot["key"] != key, "clave nueva")
+        check(call("POST", "/crash/mi-juego?key=" + key, body, headers=hdr)[0] == 404, "la vieja -> 404")
+        # Tope de bytes por proyecto: los mas viejos fuera (el ultimo se queda).
+        folder = Path(tmp) / "crashes" / "mi-juego"
+        for i in range(4):
+            crash_write_json(folder / ("r_%d_0000000%d.json" % (1000 + i, i)), {"report": "x" * 1000})
+        global CRASH_MAX_PROJECT_BYTES
+        saved = CRASH_MAX_PROJECT_BYTES
+        CRASH_MAX_PROJECT_BYTES = 2500
+        try:
+            crash_trim(folder)
+        finally:
+            CRASH_MAX_PROJECT_BYTES = saved
+        left = crash_reports(folder)
+        check(sum(p.stat().st_size for p in left) <= 2500 or len(left) == 1, "tope de bytes: los viejos fuera")
+        check(call("DELETE", "/crash-projects/mi-juego", token=to)[0] == 403, "borrar proyecto (otro) -> 403")
+        check(call("DELETE", "/crash-projects/mi-juego", token=ta)[0] == 200 and not folder.exists(),
+              "borrar proyecto con sus informes")
+        check(call("GET", "/crash/mi-juego/reports", token=ta)[0] == 404, "ya no existe")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("selftest de informes de cierre: " + ("OK" if ok else "FALLO"))
+    return ok
+
+
 # Enrutado: cada ruta es un patron como "packages/*/versions/*/download"; gana
 # el que encaja con mas partes literales.
 def match_key(parts: list[str]) -> str:
@@ -1456,6 +1812,7 @@ def main(argv=None):
     r.add_argument("who")
     r.add_argument("role", choices=ROLES)
     sub.add_parser("users", help="lista las cuentas")
+    sub.add_parser("selftest", help="prueba los informes de cierre con un servidor temporal (sin red)")
     pw = sub.add_parser("passwd", help="cambia la contrasena de una cuenta")
     pw.add_argument("who")
     pw.add_argument("password")
@@ -1463,6 +1820,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.cmd is None:
         args = ap.parse_args(["serve"] + (argv if argv is not None else sys.argv[1:]))
+    if args.cmd == "selftest":
+        sys.exit(0 if crash_selftest() else 1)
     args.db_host = os.environ.get("DB_HOST", "localhost")
     args.db_port = int(os.environ.get("DB_PORT", "3306"))
     args.db_user = os.environ.get("DB_USER", "root")

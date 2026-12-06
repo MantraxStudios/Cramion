@@ -564,8 +564,14 @@ void AssetManager::clear() {
 std::uint64_t AssetManager::modelBytes(const ModelAsset& model) {
     std::uint64_t bytes = sizeof(ModelAsset) + model.nodes.capacity() * sizeof(ModelNode);
     for (const std::shared_ptr<asset::ModelData>& part : model.parts) {
-        if (!part) continue;
-        const asset::ModelData& d = *part;
+        if (part) bytes += modelDataBytes(*part);
+    }
+    return bytes;
+}
+
+std::uint64_t AssetManager::modelDataBytes(const asset::ModelData& d) {
+    std::uint64_t bytes = 0;
+    {
         bytes += sizeof(asset::ModelData);
         bytes += d.vertices.capacity() * sizeof(asset::SkinnedVertex);
         bytes += d.indices.capacity() * sizeof(std::uint32_t);
@@ -655,6 +661,13 @@ std::uint64_t AssetManager::release(std::uint64_t target, std::uint64_t min_idle
 std::uint64_t AssetManager::enforceRamBudget(std::uint64_t min_idle_ms) {
     if (ram_budget_ == 0) return 0;
     return release(ram_budget_, min_idle_ms);
+}
+
+std::uint64_t AssetManager::enforceRamBudget(std::uint64_t min_idle_ms, std::uint64_t outside_bytes) {
+    if (ram_budget_ == 0) return 0;
+    // Si lo de fuera ya pasa del presupuesto, todo lo que se pueda (sin
+    // tocar lo usado en `min_idle_ms`).
+    return release(ram_budget_ > outside_bytes ? ram_budget_ - outside_bytes : 0, min_idle_ms);
 }
 
 std::uint64_t AssetManager::trim(TrimLevel level, std::uint64_t idle_ms) {

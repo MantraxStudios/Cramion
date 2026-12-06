@@ -2,6 +2,7 @@
 #include "CramionFX/vk/VfxPass.h"
 
 #include "CramionFX/asset/ImageFile.h"
+#include "CramionFX/asset/MobileTextures.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
 
@@ -1008,8 +1009,11 @@ int VfxPass::loadTexture(const std::filesystem::path& file) {
     if (const auto failed = texture_failed_.find(text); failed != texture_failed_.end() && now - failed->second < 2.0) {
         return -1;
     }
+    // Movil: la version ASTC/ETC2 del paquete (MobileTextures.h), si esta.
+    asset::TextureData mobile;
+    const bool has_mobile = asset::loadMobileImage(file, 2048, mobile);
     asset::ImageRgba8 image;
-    if (!asset::loadImageRgba8(file, image, 2048) || image.width == 0 || image.height == 0) {
+    if (!has_mobile && (!asset::loadImageRgba8(file, image, 2048) || image.width == 0 || image.height == 0)) {
         warnOnce("leer|" + text, "No se pudo leer la textura de efectos " + pathText(file));
         texture_failed_[text] = now;
         return -1;
@@ -1024,7 +1028,15 @@ int VfxPass::loadTexture(const std::filesystem::path& file) {
     }
     // Ranura libre (o soltada: su textura vieja la retiro releaseTexture). El
     // set de descriptores se reescribe en cada prepare: no hace falta esperar.
-    textures_[static_cast<std::size_t>(slot)].create(*device_, image.width, image.height, image.pixels.data());
+    if (!has_mobile || !createMobileTexture(textures_[static_cast<std::size_t>(slot)], *device_, mobile)) {
+        if (image.pixels.empty() &&
+            (!asset::loadImageRgba8(file, image, 2048) || image.width == 0 || image.height == 0)) {
+            warnOnce("leer|" + text, "No se pudo leer la textura de efectos " + pathText(file));
+            texture_failed_[text] = now;
+            return -1;
+        }
+        textures_[static_cast<std::size_t>(slot)].create(*device_, image.width, image.height, image.pixels.data());
+    }
     TextureEntry& entry = texture_entries_[static_cast<std::size_t>(slot)];
     entry.key = key;
     entry.stamp = fileStamp(file);

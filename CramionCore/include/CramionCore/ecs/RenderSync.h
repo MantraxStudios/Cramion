@@ -275,6 +275,26 @@ public:
     // El asset de un modelo ya cargado (nodos, nombres de animaciones; sus
     // piezas dibujadas estan vacias: para las mallas, completeModel).
     std::shared_ptr<const assets::ModelAsset> modelAsset(const Uuid& uuid) const;
+
+    // --- RAM (platform/MemoryPressure.h; hilo principal, fuera de sync) ---
+    // Lo que ocupan en la CPU las mallas y texturas de la escena (las que
+    // RenderSync movio alli). La geometria compartida (las variantes de
+    // material usan la del original) cuenta una vez; las texturas que copian
+    // del original, cada una (son copias).
+    std::uint64_t sceneModelBytes(const scene::Scene& scene) const;
+    // Deja de guardar el asset (loaded_) de los modelos que no dibuja ninguna
+    // instancia en el ultimo sync, para que el AssetManager pueda soltarlos
+    // (presupuesto o memoria baja). Lo que ya esta en la escena se queda y
+    // sus instancias, si vuelven, no necesitan el asset; una pieza nueva se
+    // vuelve a pedir al AssetManager. Devuelve cuantos.
+    std::size_t releaseUnusedModels();
+    // Memoria baja o presupuesto: suelta ya de la RAM las texturas de los
+    // modelos de la escena sin instancias y fuera de la GPU desde hace
+    // `min_unused_seconds` (lo de render.streaming.ReleaseCpuTextures, sin
+    // esperar sus CpuReleaseSeconds ni su tope de modelos por pasada). Se
+    // releen de su archivo al volver a la GPU. Devuelve los bytes soltados.
+    std::uint64_t releaseIdleTextures(scene::Scene& scene, gfx::VulkanRenderer& renderer, float min_unused_seconds);
+
     // Caja en el espacio del modelo de un actor (para seleccionar con rayos).
     bool actorLocalBounds(std::uint32_t actor, core::Vec3& min, core::Vec3& max) const;
 
@@ -797,6 +817,10 @@ private:
 
     std::unordered_map<PartKey, std::uint32_t, PartKeyHash> models_;
     std::unordered_map<Uuid, std::shared_ptr<const assets::ModelAsset>> loaded_;
+    // Los que tienen piezas en la escena (tambien los soltados de loaded_ por
+    // releaseUnusedModels): reset() los descarga del AssetManager y la
+    // recarga en caliente los rehace.
+    std::unordered_set<Uuid> placed_;
     std::unordered_set<Uuid> failed_;
     std::vector<anim::Aabb> model_bounds_;  // por indice de modelo de la escena
 

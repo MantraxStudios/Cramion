@@ -1,0 +1,82 @@
+<p>
+  Si el juego se cierra por un error (en Windows, Linux o Android), guarda un <strong>informe de cierre</strong>: el
+  motivo, la pila de llamadas y las últimas líneas del registro, en la carpeta <code>Crashes</code> de los datos del
+  juego. Al abrirlo otra vez lo dice en el registro (<code>[Crash] La sesion anterior se cerro por un error...</code>).
+  Enviarlo a sus autores es opcional y está <strong>apagado por defecto</strong>: hace falta una dirección en la
+  configuración de compilación y que el jugador diga que sí.
+</p>
+
+<h3 id="enviar">Enviar los informes</h3>
+<p>
+  En <em>Configuraciones de compilación &gt; Informes de cierre</em>, la <strong>Dirección (https)</strong> del servidor
+  que los recibe (vacía = no se envía nada). Al exportar va al <code>game.ini</code> del juego
+  (<code>crash_report_url=</code>). Solo vale <code>https://</code>; <code>http://</code> solo a este PC, para probar. Cada
+  informe sale como un <code>POST</code> con la cabecera <code>X-Cramion-Crash: 1</code> y este JSON:
+</p>
+<pre><code>{"format": "cramion-crash-1", "app": "MiJuego", "version": "1.2.3",
+ "platform": "android", "report_name": "MiJuego_20261118_101010.txt",
+ "report": "Motivo: SIGSEGV ..."}</code></pre>
+<p>
+  El informe lleva como mucho sus últimos 256 KB. Antes de enviarlo se quitan la carpeta del usuario (pasa a
+  <code>~</code>) y su nombre en las rutas (pasa a <code>&lt;usuario&gt;</code>). Lo que no se pudo enviar se reintenta en
+  los arranques siguientes (tres veces como mucho), en segundo plano.
+</p>
+
+<h3 id="permiso">El permiso del jugador</h3>
+<p>
+  Aunque el juego tenga dirección, no se envía nada sin que el jugador diga que sí. Al abrir el juego tras un cierre,
+  cuando termina el banner, sale un aviso con cuatro botones (si el juego tiene el ratón capturado, se suelta mientras
+  el aviso está abierto y se vuelve a capturar al cerrarlo):
+</p>
+<table>
+  <thead><tr><th>Botón</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Enviar</strong></td><td>Envía este informe. La próxima vez vuelve a preguntar.</td></tr>
+    <tr><td><strong>Siempre</strong></td><td>Lo envía y lo guarda: los siguientes se envían sin preguntar.</td></tr>
+    <tr><td><strong>No</strong></td><td>No lo envía (el informe se queda en disco). La próxima vez vuelve a preguntar.</td></tr>
+    <tr><td><strong>Nunca</strong></td><td>No lo envía y lo guarda: no vuelve a preguntar ni a enviar nada.</td></tr>
+  </tbody>
+</table>
+<p>
+  Lo elegido se guarda en <code>Crashes/&lt;juego&gt;.consent</code>. El juego puede ofrecerlo también en su menú de
+  opciones con <a href="cpp-game.html">Game</a> (si un script lo decide mientras el aviso está abierto, el aviso se cierra solo):
+</p>
+<pre><code>// En las opciones del juego
+if (Game::crashReportsEnabled().asBool()) {
+    // 0 = preguntar, 1 = siempre, 2 = nunca
+    const int permiso = Game::crashReportConsent().asInt();
+    Game::setCrashReportConsent(permiso == 1 ? 2 : 1);
+}</code></pre>
+<p>
+  Cuéntalo en la política de privacidad del juego: el informe no lleva datos personales a propósito, pero sí el final
+  del registro (lo que el juego y sus scripts escribieron).
+</p>
+
+<h3 id="servidor">El servidor (web-api)</h3>
+<p>
+  <code>web-api/cramion_api.py</code> (el servidor de los paquetes) también los recibe, por proyecto. Con una cuenta:
+</p>
+<table>
+  <thead><tr><th>Ruta</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>POST /api/crash-projects</code> <code>{name}</code></td><td>Crea un proyecto (nombre de 3 a 64 caracteres: minúsculas, números, <code>.</code>, <code>_</code> o <code>-</code>; hasta 20 por cuenta) y devuelve su clave y la ruta para la dirección: <code>/api/crash/&lt;proyecto&gt;?key=&lt;clave&gt;</code>. Solo se guarda el hash de la clave: apúntala.</td></tr>
+    <tr><td><code>GET /api/crash-projects</code></td><td>Tus proyectos y cuántos informes tiene cada uno.</td></tr>
+    <tr><td><code>POST /api/crash-projects/&lt;proyecto&gt;/key</code></td><td>Clave nueva (la vieja deja de valer): la clave va dentro del juego, así que si alguien la usa para mandar basura, se cambia y se publica una versión con la nueva.</td></tr>
+    <tr><td><code>DELETE /api/crash-projects/&lt;proyecto&gt;</code></td><td>Borra el proyecto con todos sus informes.</td></tr>
+    <tr><td><code>POST /api/crash/&lt;proyecto&gt;?key=&lt;clave&gt;</code></td><td>Lo que llama el juego.</td></tr>
+    <tr><td><code>GET /api/crash/&lt;proyecto&gt;/reports</code></td><td>Los informes (lo más nuevo primero), sin el texto.</td></tr>
+    <tr><td><code>GET</code> / <code>DELETE /api/crash/&lt;proyecto&gt;/reports/&lt;id&gt;</code></td><td>Leer o borrar uno.</td></tr>
+  </tbody>
+</table>
+<p>
+  Todo va a disco (<code>&lt;datos&gt;/crashes/&lt;proyecto&gt;/</code>, un JSON por informe). Límites: 768 KB por petición,
+  512 KB de informe, 20 informes por hora desde cada IP en cada proyecto, y 500 informes o 64 MB por proyecto (los más
+  viejos se borran). La IP solo se usa para ese límite: no se guarda con el informe. Para comprobarlo sin red:
+</p>
+<pre><code>python3 cramion_api.py selftest</code></pre>
+<p>
+  Para probar el envío desde el PC, arranca el servidor en local
+  (<code>python3 cramion_api.py serve --port 8000</code>) y pon la dirección
+  <code>http://127.0.0.1:8000/api/crash/&lt;proyecto&gt;?key=&lt;clave&gt;</code>. En Android hace falta una dirección
+  <code>https://</code>: el sistema no deja enviar sin cifrar.
+</p>

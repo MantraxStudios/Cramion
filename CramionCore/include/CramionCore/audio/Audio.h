@@ -363,6 +363,15 @@ public:
     // Avanza fundidos, ducking e instantaneas sin el resto de update() (pruebas).
     void updateBuses(float delta_seconds);
 
+    // Memoria baja (MemoryPressure.h): suelta los sonidos de las fuentes que
+    // no estan sonando (ni virtuales ni en la pausa del Play): su audio
+    // decodificado sale de la memoria y se vuelve a leer en el siguiente
+    // play(). Devuelve los bytes decodificados que tenian (aprox.; si otra
+    // voz usa el mismo archivo, miniaudio lo guarda hasta que la suelte).
+    std::uint64_t releaseIdleVoices();
+    // Lo que ocupan ahora los sonidos decodificados (aprox.).
+    std::uint64_t decodedBytes() const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

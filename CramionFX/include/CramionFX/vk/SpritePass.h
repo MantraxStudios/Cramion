@@ -40,6 +40,12 @@ public:
     // Vuelve a leer de disco las texturas (el editor, al cambiar una imagen).
     void reloadTextures() { reload_requested_ = true; }
     std::size_t textureCount() const { return textures_.size(); }
+    // Memoria baja (Android): suelta ya las texturas que no salieron en el
+    // ultimo frame (todas si ese frame no tenia sprites: `drawing` false; si
+    // no se dibuja ninguno, prepare no se llama y no podria esperar a otro
+    // frame). Espera a la GPU: nada las esta leyendo. Se vuelven a leer de
+    // disco si reaparecen. Hilo principal, entre frames.
+    void trimTextures(const VulkanDevice& device, bool drawing);
 
     static constexpr std::uint32_t kMaxLights = 64;
     static constexpr std::uint32_t kMaxTextures = 512;
@@ -80,7 +86,9 @@ private:
     TextureEntry* texture(const VulkanDevice& device, const SpriteTexture& desc);
     TextureEntry* createEntry(const VulkanDevice& device, const std::uint8_t* rgba, std::uint32_t width,
                               std::uint32_t height, bool point);
-    void evictUnused();
+    // El set de una entrada con su textura ya creada.
+    TextureEntry* describeEntry(const VulkanDevice& device, std::unique_ptr<TextureEntry> entry, bool point);
+    void evictUnused(std::uint64_t frames = 600);
 
     vk::raii::DescriptorSetLayout texture_layout_{nullptr};
     vk::raii::DescriptorSetLayout light_layout_{nullptr};

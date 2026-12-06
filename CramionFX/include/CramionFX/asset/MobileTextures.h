@@ -27,6 +27,7 @@
 
 #include "CramionFX/asset/Model.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -107,6 +108,50 @@ void mobileTextureCounts(std::uint32_t& loaded, std::uint32_t& looked_up);
 std::uint64_t prepareMobileExportTexture(const TextureData& texture, const std::filesystem::path& assets_root,
                                          MobileFormat format, const std::filesystem::path& cache_folder,
                                          std::filesystem::path& file);
+
+// --- Imagenes sueltas (interfaz, sprites, terreno, VFX) ---
+// Las que no pasan por los modelos: el exportador convierte las que nombran
+// las escenas, los prefabs y los scripts (las mismas que la interfaz en BC7)
+// y las mete como TextureCache/<clave>.astc / .etc2 con esta clave (la ruta
+// dentro de Assets, sin distinguir mayusculas, y una sal propia: nunca
+// coincide con la de una textura de modelo).
+std::uint64_t mobileImageKey(const std::filesystem::path& file, const std::filesystem::path& assets_root);
+// Exportar (editor): la imagen (hasta `max_size`) convertida a `format` con
+// sus mips en `cache_folder` (si no lo estaba ya: la clave de la cache lleva
+// su tamano y su fecha). Devuelve la clave del juego y el archivo en
+// `out_file`; 0 si no se convierte (no se lee, muy pequena, sin compresor,
+// o pierde nitidez). Como la interfaz en BC7: el nivel 0 descomprimido tiene
+// que dar kMinUiPsnr dB (premultiplicado); si no, se queda sin version de
+// movil (RGBA8 en el movil) y la cache lo apunta (<archivo>.rgba) para no
+// repetirlo mientras la imagen no cambie. `psnr` (opcional): lo medido (0 si
+// venia de la cache o no se llego a medir).
+std::uint64_t prepareMobileExportImage(const std::filesystem::path& file, const std::filesystem::path& assets_root,
+                                       MobileFormat format, const std::filesystem::path& cache_folder,
+                                       std::filesystem::path& out_file, std::uint32_t max_size = 4096,
+                                       double* psnr = nullptr);
+// El juego: la version de movil de la imagen `file` (ruta en disco, dentro
+// de la raiz de setMobileTextureCache), solo en un formato que la GPU lee,
+// quitando los mips mayores que `max_size` (0 = sin limite). false si no hay
+// (se sigue como siempre, RGBA8). Cualquier hilo.
+bool loadMobileImage(const std::filesystem::path& file, std::uint32_t max_size, TextureData& out);
+// Que formatos lee la GPU segun setMobileTextureCache (los dos false si esta apagado).
+void mobileTextureFormats(bool& astc, bool& etc2);
+
+// --- Arrays de capas (el terreno) ---
+// Las capas RGBA8 cuadradas de lado `size` con sus mips (MipLayers de
+// TextureCompression.h) a ETC2 RGBA8, mip a mip. Los bloques miden lo mismo
+// que los de BC7 (16 bytes por 4x4): valen readBc7ArrayCache /
+// writeBc7ArrayCache tal cual. false si `stop`, si algo no cuadra o si el
+// nivel 0 de alguna capa da menos de `min_psnr` dB (los cuatro canales tal
+// cual; `worst_psnr` recibe el peor medido). En el movil, en segundo plano
+// (no hay compresor ASTC en el juego).
+// El tope del terreno: mas bajo que el de la interfaz (kMinUiPsnr, 40 dB)
+// porque ETC2 con los modos de ETC1 da 33-38 dB en texturas naturales (como
+// los juegos de movil con ETC1); por debajo de 30 se ve (o algo fue mal).
+constexpr double kMinMobileLayerPsnr = 30.0;
+bool compressEtc2Layers(const std::vector<std::vector<std::vector<std::uint8_t>>>& rgba, std::uint32_t size,
+                        std::vector<std::vector<std::vector<std::uint8_t>>>& blocks, const std::atomic<bool>& stop,
+                        unsigned threads, double min_psnr, double& worst_psnr);
 
 }  // namespace cramion::asset
 

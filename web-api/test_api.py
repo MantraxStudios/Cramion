@@ -119,6 +119,8 @@ def main():
     call("DELETE", "/packages/com.bob.rocas", token=tr)
     call("GET", "/packages/com.bob.rocas", expect=404)
     srv.shutdown()
+    # Informes de cierre de los juegos (su propio servidor temporal).
+    assert api.crash_selftest(), "fallo el selftest de informes de cierre"
     print("OK: todas las pruebas de la API pasaron (%s)" % tmp)
 
 

@@ -1,0 +1,70 @@
+<p>
+  En el móvil la RAM es corta y la comparten la CPU y la GPU: si el juego ocupa demasiado, Android lo cierra sin avisar
+  (sobre todo en segundo plano). Cramion lleva la cuenta de lo que ocupan los modelos, puede soltar lo que no se usa
+  por encima de un <strong>presupuesto</strong> y atiende los <strong>avisos de memoria baja</strong> del sistema. Todo
+  se ajusta con CVars (consola del juego o <a href="cpp-cvars.html">CVars</a> desde un script); con los valores por
+  defecto nada cambia en el PC.
+</p>
+
+<h3 id="cifra">Qué se cuenta</h3>
+<p>
+  La cifra de los modelos suma lo que tiene el gestor de assets (modelos leídos: los de la escena, los de la física o
+  las miniaturas, lo que quedó de escenas anteriores) y las mallas y texturas que la escena tiene en la CPU. La geometría
+  que comparten las variantes de material de un modelo cuenta una vez; sus texturas, cada una. El audio decodificado
+  no entra en esa cifra ni en el presupuesto: se suelta solo con un aviso del sistema. Se ve en la línea <code>[Rendimiento]</code> del registro, en
+  <a href="insights.html">Insights</a> (<em>RAM modelos (MB)</em> y <em>RAM proceso (MB)</em>) y se mide una vez por segundo.
+</p>
+
+<h3 id="presupuesto">Presupuesto de RAM</h3>
+<p>
+  Con un presupuesto, cuando la cifra lo pasa se suelta primero lo barato (los modelos que ya no dibuja ninguna instancia
+  dejan de guardarse, y las texturas en la RAM de los que llevan 5 s sin instancias y fuera de la GPU) y después, del usado
+  hace más tiempo al más reciente, los modelos que nadie usa desde hace 2 s. Lo soltado se vuelve a leer del paquete si
+  se pide otra vez (puede notarse un tirón si se pide a menudo).
+</p>
+<table>
+  <thead><tr><th>CVar</th><th>Por defecto</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>memory.AssetRamBudgetMB</code></td><td>0</td><td>Presupuesto en MB. 0 = sin límite (como antes).</td></tr>
+    <tr><td><code>memory.AssetRamBudgetAuto</code></td><td>0</td><td>Presupuesto según la RAM del aparato: 256 MB con 2-3 GB, 384 MB con 4 GB, 512 MB con 6 GB, 768 MB con 8 GB y 1 GB con más. Manda sobre <code>AssetRamBudgetMB</code>.</td></tr>
+    <tr><td><code>render.streaming.ReleaseCpuTextures</code></td><td>1</td><td>Los modelos sin instancias y fuera de la GPU sueltan las texturas de la RAM (se releen de su archivo al volver).</td></tr>
+    <tr><td><code>render.streaming.CpuReleaseSeconds</code></td><td>30</td><td>Segundos sin instancias antes de soltarlas sin presupuesto ni aviso.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="avisos">Avisos de memoria baja (Android)</h3>
+<p>
+  Android avisa a las apps cuando le falta memoria (<code>onTrimMemory</code> y <code>onLowMemory</code>). El juego los
+  recibe al momento: el reproductor carga una pequeña clase de Java en memoria (sin tocar el APK ni usar GameActivity)
+  que se los pasa al motor. Si la app está en segundo plano, el hilo del juego se despierta, suelta lo que toca y vuelve
+  a esperar sin dibujar: es justo cuando el sistema decide a quién cerrar. Con <code>memory.TrimCallbacks</code> apagada
+  se leen cada 2 s como antes (y solo con el juego delante). Mientras la pantalla de carga lee los modelos de una
+  escena, el aviso espera a que termine esa lectura (el hilo de carga es el único que usa los modelos en ese momento).
+</p>
+<table>
+  <thead><tr><th>Aviso</th><th>Qué se suelta</th></tr></thead>
+  <tbody>
+    <tr><td>Moderado (<code>RUNNING_MODERATE</code>, <code>UI_HIDDEN</code>)</td><td>Los modelos libres sin usar en 30 s, las texturas en la RAM de los modelos sin instancias que no están en la GPU y el audio decodificado de los sonidos parados.</td></tr>
+    <tr><td>Bajo (<code>RUNNING_LOW</code>, <code>BACKGROUND</code>, <code>MODERATE</code>)</td><td>Lo anterior, todos los modelos libres, las texturas de los sprites que no se dibujan y la memoria libre del asignador vuelve al sistema.</td></tr>
+    <tr><td>Crítico (<code>RUNNING_CRITICAL</code>, <code>COMPLETE</code>, <code>onLowMemory</code>)</td><td>Lo anterior y la caché de pipelines de Vulkan (se guarda en disco y se vacía: se rehace sola). Si en ese momento hay subidas en segundo plano en marcha, la caché se deja para el siguiente aviso (no se espera a que acaben).</td></tr>
+  </tbody>
+</table>
+<table>
+  <thead><tr><th>CVar</th><th>Por defecto</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>memory.TrimOnPressure</code></td><td>1</td><td>Atender los avisos. Apagada, no se suelta nada al recibirlos.</td></tr>
+    <tr><td><code>memory.TrimCallbacks</code></td><td>1</td><td>Android: recibirlos al momento (también en segundo plano). Apagada, se leen cada 2 s.</td></tr>
+  </tbody>
+</table>
+<p>
+  Cada aviso queda en el registro (<code>logcat</code>, etiqueta <code>Cramion</code>):
+  <code>[Memoria] Aviso del sistema (nivel 40): soltados 120 MB de modelos sin usar y 35 MB de lo demas...</code>.
+  Para probarlo con el móvil conectado (con el juego delante o tras pulsar Inicio):
+</p>
+<pre><code>adb shell am send-trim-memory com.estudio.juego RUNNING_LOW
+adb shell am send-trim-memory com.estudio.juego BACKGROUND
+adb shell am send-trim-memory com.estudio.juego COMPLETE</code></pre>
+<p>
+  Las texturas de móvil (<a href="exportar.html#android">ASTC/ETC2</a>, en <em>Perfil móvil</em>) ocupan de 4 a 8 veces
+  menos RAM y VRAM que las que se descomprimen al cargar: son lo primero que conviene activar en un juego con muchas.
+</p>

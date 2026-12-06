@@ -192,6 +192,8 @@ private:
         bool failed = false;
         std::uint64_t last_used = 0;
         std::uint32_t max_size = 128;
+        // La version de movil (ASTC/ETC2) no se pudo subir: la imagen.
+        bool no_mobile = false;
     };
     ImTextureID loadTexture(const std::filesystem::path& file, ImVec2* size, std::uint32_t max_size);
     ImTextureID loadTexture(const std::filesystem::path& file, const std::wstring& key, ImVec2* size, std::uint32_t max_size);
