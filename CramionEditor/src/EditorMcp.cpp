@@ -593,7 +593,7 @@ API: Vec3, Quat, Mathf, Entity (position, setPosition, rotate, lookAt, velocity,
 script<T>, destroy...), Scene (find, create, instantiate, load), Input, Time, Physics::raycast,
 Audio, Prefs, Game, Debug::log, Navigation, Mesh, Voxel, Graphics. Mensajes de la UI y de otros
 scripts: on("OnJugar", [](const Value& v) {...}) en awake().
-Manual completo: https://cramion.mantraxtools.store/manual/index.html
+Manual completo: https://cramion.faset.lat/manual/index.html
 
 ## Shaders de superficie (Assets/Shaders/*.crshader, GLSL)
 property color tinte = 1, 0.5, 0.2

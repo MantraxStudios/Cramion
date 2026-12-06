@@ -78,6 +78,28 @@ LoadingScreen::LoadingScreen(HWND window, const std::filesystem::path& image, bo
         image_ = std::make_unique<Gdiplus::Bitmap>(image.wstring().c_str());
         if (image_->GetLastStatus() != Gdiplus::Ok) image_.reset();
     }
+    if (image_ && image_->GetWidth() > 0 && image_->GetHeight() > 0) {
+        // Color del borde de la imagen (el fondo del banner).
+        const UINT iw = image_->GetWidth();
+        const UINT ih = image_->GetHeight();
+        Gdiplus::Rect all(0, 0, static_cast<INT>(iw), static_cast<INT>(ih));
+        Gdiplus::BitmapData data{};
+        if (image_->LockBits(&all, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &data) == Gdiplus::Ok) {
+            std::vector<unsigned char> rgba(static_cast<std::size_t>(iw) * ih * 4);
+            for (UINT y = 0; y < ih; ++y) {
+                const auto* row = static_cast<const unsigned char*>(data.Scan0) + static_cast<std::ptrdiff_t>(y) * data.Stride;
+                unsigned char* out = rgba.data() + static_cast<std::size_t>(y) * iw * 4;
+                for (UINT x = 0; x < iw; ++x) {  // BGRA -> RGBA
+                    out[x * 4 + 0] = row[x * 4 + 2];
+                    out[x * 4 + 1] = row[x * 4 + 1];
+                    out[x * 4 + 2] = row[x * 4 + 0];
+                    out[x * 4 + 3] = row[x * 4 + 3];
+                }
+            }
+            image_->UnlockBits(&data);
+            background_color_ = bannerEdgeColor(rgba.data(), iw, ih);
+        }
+    }
 }
 
 LoadingScreen::~LoadingScreen() {
@@ -136,16 +158,19 @@ void LoadingScreen::paint(float fraction, const std::wstring& text) {
         g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
         if (banner_only_) {
-            // Juego exportado: solo el banner, ajustado a la ventana sobre su
-            // mismo fondo (como lo pinta luego el juego: no se nota el cambio).
-            g.Clear(Gdiplus::Color(255, kBannerBackground[0], kBannerBackground[1], kBannerBackground[2]));
+            // Juego exportado: solo el banner, a pantalla completa sobre el
+            // color de su borde (como lo pinta luego el juego: no se nota el
+            // cambio ni quedan franjas al maximizar).
+            g.Clear(Gdiplus::Color(255, background_color_[0], background_color_[1], background_color_[2]));
             if (image_) {
-                const float iw = static_cast<float>(image_->GetWidth());
-                const float ih = static_cast<float>(image_->GetHeight());
-                const float scale = std::min(w / iw, h / ih);
-                const float dw = iw * scale;
-                const float dh = ih * scale;
-                g.DrawImage(image_.get(), Gdiplus::RectF((w - dw) * 0.5f, (h - dh) * 0.5f, dw, dh));
+                const auto iw = static_cast<Gdiplus::REAL>(image_->GetWidth());
+                const auto ih = static_cast<Gdiplus::REAL>(image_->GetHeight());
+                const BannerRect r = bannerFillRect(static_cast<float>(w), static_cast<float>(h), iw, ih);
+                // Sin el filo medio transparente que deja GDI+ al escalar.
+                Gdiplus::ImageAttributes attributes;
+                attributes.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+                g.DrawImage(image_.get(), Gdiplus::RectF(r.x, r.y, r.w, r.h), 0.0f, 0.0f, iw, ih, Gdiplus::UnitPixel,
+                            &attributes);
             }
         } else {
             g.Clear(Gdiplus::Color(255, 10, 11, 14));
@@ -252,6 +277,7 @@ LoadingScreen::LoadingScreen(HWND window, const std::filesystem::path& image, bo
             image_width_ = decoded.width;
             image_height_ = decoded.height;
             image_rgba_ = std::move(decoded.pixels);
+            background_color_ = bannerEdgeColor(image_rgba_.data(), image_width_, image_height_);
         }
     }
     if (window_ != nullptr && window_->display != nullptr && window_->window != 0) {
@@ -322,18 +348,19 @@ void LoadingScreen::paint(float fraction, const std::wstring& text) {
     if (w != painted_width_ || h != painted_height_ || background_.size() != static_cast<std::size_t>(w) * h) {
         painted_width_ = w;
         painted_height_ = h;
-        const unsigned char* bg = banner_only_ ? kBannerBackground : nullptr;
-        const int bg_r = bg != nullptr ? bg[0] : 10;
-        const int bg_g = bg != nullptr ? bg[1] : 11;
-        const int bg_b = bg != nullptr ? bg[2] : 14;
+        // Juego exportado: el fondo es el color del borde del banner.
+        const int bg_r = banner_only_ ? background_color_[0] : 10;
+        const int bg_g = banner_only_ ? background_color_[1] : 11;
+        const int bg_b = banner_only_ ? background_color_[2] : 14;
         background_.assign(static_cast<std::size_t>(w) * h, format.pack(bg_r, bg_g, bg_b));
         image_bottom_ = h * 0.5f;
         if (!image_rgba_.empty() && image_width_ > 0 && image_height_ > 0) {
             const float iw = static_cast<float>(image_width_);
             const float ih = static_cast<float>(image_height_);
-            // Juego exportado: el banner ajustado a la ventana; editor: hasta
-            // el 60 % del ancho y el 55 % del alto.
-            const float scale = banner_only_ ? std::min(w / iw, h / ih) : std::min({w * 0.6f / iw, h * 0.55f / ih, 1.0f});
+            // Juego exportado: el banner a pantalla completa (bannerFillRect);
+            // editor: hasta el 60 % del ancho y el 55 % del alto.
+            const BannerRect fill = bannerFillRect(static_cast<float>(w), static_cast<float>(h), iw, ih);
+            const float scale = banner_only_ ? fill.w / iw : std::min({w * 0.6f / iw, h * 0.55f / ih, 1.0f});
             const float dw = iw * scale;
             const float dh = ih * scale;
             const float x0 = (w - dw) * 0.5f;

@@ -650,7 +650,7 @@ Efectos nítidos y que no desaparecen en combate: respuesta a la petición de Ke
 - **Vidrio**: los interiores detrás de cristaleras salen más claros, porque el vidrio ya no proyecta sombra en el horneado.
 - **Luz horneada fuera de los volúmenes**: con luces horneadas el `.crbake` lleva más texeles y el horneado tarda algo más.
 - **Navegación en el juego exportado**: los MeshCollider de los objetos del lote estático (Static, activo por defecto al exportar) entran en la malla de navegación que se construye en el juego, como ya pasaba en el editor y en la física.
-- **Cramion Store**: el Package Manager usa por defecto `https://cramion.mantraxtools.store/api`; para probar un servidor propio, «+ …» › «Servidor de paquetes…» (http solo a localhost).
+- **Cramion Store**: el Package Manager usa por defecto `https://cramion.faset.lat/api`; para probar un servidor propio, «+ …» › «Servidor de paquetes…» (http solo a localhost).
 
 ### Pruebas
 - `Features21Tests`: la pieza de una primitiva y la de un `.crdata` real movidas al renderizador entran desde su escena; sin renderizador se regeneran o se releen del disco una vez, sin los bytes de las texturas y solo las piezas pedidas; con el archivo borrado sale «sin geometría» y no pide Static; el cristal no tapa la luz; malla vacía; Static sin nada útil; volumen automático de una ciudad (tope de sondas, empieza en el suelo, con terreno de 100 m y de 2 km); caja enorme rechazada antes de reservar memoria; sol horneado fuera de los volúmenes; texel automático que crece y texel a mano que falla con su nombre.

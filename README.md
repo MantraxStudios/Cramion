@@ -7,7 +7,7 @@ Motor de render en tiempo real para Windows con **renderizador diferido en Vulka
 
 El motor son dos librerías estáticas propias: **CramionFX**, el renderizador Vulkan con todos sus shaders, y **CramionDM**, la capa de plataforma (ventana, entrada y dispositivo DirectX 12). `cramion.exe` es solo una aplicación de ejemplo que las usa. Todo se compila con **CMake + Clang + Ninja**.
 
-**Licencia:** el editor es gratis y los juegos que hagas con él son tuyos: los vendes donde quieras, **sin regalías**. **El motor no se puede vender, revender ni resubir.** El **código fuente** es libre de descargar y modificar a tu gusto, siempre que mantengas el copyright y la licencia. La única descarga oficial es la de la web, <https://cramion.mantraxtools.store>; si ves a alguien vendiéndolo, avisa en el Discord. Detalles en [LICENSE](LICENSE).
+**Licencia:** el editor es gratis y los juegos que hagas con él son tuyos: los vendes donde quieras, **sin regalías**. **El motor no se puede vender, revender ni resubir.** El **código fuente** es libre de descargar y modificar a tu gusto, siempre que mantengas el copyright y la licencia. La única descarga oficial es la de la web, <https://cramion.faset.lat>; si ves a alguien vendiéndolo, avisa en el Discord. Detalles en [LICENSE](LICENSE).
 
 **Comunidad:** dudas, ideas y lo que estés creando con Cramion, en el [Discord](https://discord.gg/zG7rSsUGEz).
 
@@ -17,7 +17,7 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip listo para usar (editor, player y documentación) está en <https://cramion.mantraxtools.store>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip listo para usar (editor, player y documentación) está en <https://cramion.faset.lat>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
 

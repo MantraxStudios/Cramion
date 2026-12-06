@@ -700,6 +700,8 @@ int runPlayer() {
         const auto launch_time = std::chrono::steady_clock::now();
         auto loading = std::make_unique<editor::LoadingScreen>(window.handle(), banner, true);
         loading->show(0.0f, "Cargando");
+        // Fondo del banner (el color de su borde), el mismo despues con Vulkan.
+        const std::array<unsigned char, 3> banner_background = loading->background();
 
         // Assets: Game/<Juego>.crpack se descomprime una vez en
         // %LOCALAPPDATA%/Cramion/Games/<Juego> (se reutiliza si no cambio).
@@ -923,20 +925,21 @@ int runPlayer() {
         imgui.setWindow(&window);  // portapapeles, cursor y tamano (sin backend de plataforma)
 #endif
 
-        // El banner del motor (encima de todo): ajustado a la pantalla sobre
-        // su fondo, como lo pinta LoadingScreen. `progress` >= 0 dibuja una
-        // linea fina abajo (solo si la carga dura mas que el banner).
+        // El banner del motor (encima de todo): a pantalla completa sobre el
+        // color de su borde, como lo pinta LoadingScreen (bannerFillRect: cubre
+        // la ventana, tambien maximizada, sin franjas ni recortar el logo).
+        // `progress` >= 0 dibuja una linea fina abajo (solo si la carga dura
+        // mas que el banner).
         const auto draw_banner = [&](const ImVec2& display, float alpha, float progress) {
             ImDrawList* fg = ImGui::GetForegroundDrawList();
             const int a8 = static_cast<int>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
             fg->AddRectFilled(ImVec2(0, 0), display,
-                              IM_COL32(editor::kBannerBackground[0], editor::kBannerBackground[1], editor::kBannerBackground[2], a8));
+                              IM_COL32(banner_background[0], banner_background[1], banner_background[2], a8));
             ImVec2 image_size{};
             if (const ImTextureID texture = imgui.image(banner, &image_size); texture != 0 && image_size.y > 0.0f) {
-                const float scale = std::min(display.x / image_size.x, display.y / std::max(image_size.y, 1.0f));
-                const ImVec2 fit{image_size.x * scale, image_size.y * scale};
-                const ImVec2 p{(display.x - fit.x) * 0.5f, (display.y - fit.y) * 0.5f};
-                fg->AddImage(texture, p, ImVec2(p.x + fit.x, p.y + fit.y), ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, a8));
+                const editor::BannerRect r = editor::bannerFillRect(display.x, display.y, image_size.x, image_size.y);
+                fg->AddImage(texture, ImVec2(r.x, r.y), ImVec2(r.x + r.w, r.y + r.h), ImVec2(0, 0), ImVec2(1, 1),
+                             IM_COL32(255, 255, 255, a8));
             }
             if (progress >= 0.0f) {
                 const float h = std::max(3.0f, std::round(display.y * 0.003f));

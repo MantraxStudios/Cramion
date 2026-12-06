@@ -1209,7 +1209,7 @@ void EditorApp::drawHubLearn() {
         std::string target;
         ImU32 color;
     };
-    const std::string web = "https://cramion.mantraxtools.store/manual/";
+    const std::string web = "https://cramion.faset.lat/manual/";
     const Item items[] = {
         {"Manual", offline ? "Todo el motor, paso a paso (sin conexión)." : "Todo el motor, paso a paso.",
          offline ? dialogs::utf8(local_manual) : web + "index.html", kAccent},

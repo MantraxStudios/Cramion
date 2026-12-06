@@ -196,6 +196,12 @@ target_link_libraries(CramionTemplateTests PRIVATE Cramion::Core cramion_update)
 target_compile_definitions(CramionTemplateTests PRIVATE
     CRAMION_SDK_DIR="${CMAKE_SOURCE_DIR}/CramionCore/sdk" CRAMION_BIN_DIR="${CMAKE_BINARY_DIR}")
 
+# Prueba del banner del juego a pantalla completa (consola): rectangulo de la
+# imagen en cada proporcion de ventana y color del borde.
+add_executable(CramionBannerTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/BannerTests.cpp")
+target_include_directories(CramionBannerTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(CramionBannerTests PRIVATE Cramion::Core)
+
 # Prueba de las configuraciones de compilacion (consola): perfiles, game.ini
 # y el icono escrito dentro de una copia del reproductor.
 add_executable(CramionBuildConfigTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/BuildConfigTests.cpp"
