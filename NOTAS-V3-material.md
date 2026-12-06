@@ -13,6 +13,21 @@ Compila sin errores ni avisos nuevos (`CramionFX_shaders`, `CramionCore`, `Crami
 `cramion_sdkgen`) y pasan `CramionShaderTests`, `CramionMeshTests`, `CramionFbxTests`, `CramionApiMeshApiTests`,
 `CramionApiEntityApiTests` y `CramionMaterialTests` (detalle en *Pruebas y resultado*).
 
+**Continuacion 06/12.** El 04/12 el bloque quedo hecho (commits `cd6593c` y `54c3fa4`) y solo faltaba el commit de
+estas notas cuando se corto por el limite de uso (no habia cambios de codigo sin commit: el `.patch` del respaldo esta
+vacio y el `.tar` solo traia este archivo, igual al del worktree). Revisado el diff entero contra el encargo y las cuatro
+lineas 🟡 del ROADMAP (voronoi comun, `Mesh.colors` + interfaz del editor, `INSTANCE_DATA` en `vertex()` + su nodo,
+nombres en pipelines y texturas): todo esta y se deja como estaba. Revisados a mano los puntos delicados: el hueco del
+registro que leen `surface.vert` y `surface_shadow.vert` (el mismo `bone_offset` / `gl_InstanceIndex` en que
+`writeLightmapRecords` lo escribe, primero y ultimo de cada dibujo), que el binding 8 del set 0 este escrito en
+`skin_sets_` (el set 0 de la sombra) y que todas las pasadas usen el mismo `frameSetLayout()` (terreno, voxeles,
+follaje, agua: siguen siendo compatibles), los bits de `flags` de la sombra (1, 2 y 8-15, sin pisarse), el hash PCG de
+la CPU frente al de `surface_common.glsl`, el OBJ con color en trozos paralelos (los indices se validan antes de
+`buildMesh`) y que todos los sitios que copian `receive_decals` copien tambien `vertex_color`. Unicos cambios: el
+manual ya no dice que PIX ve los nombres (PIX no captura Vulkan) y dos riesgos mas en *Riesgos*. Recompilado en
+`build-rm` (todo estaba al dia: `CramionEditor`, los shaders y `cramion_sdkgen` sin cambios, 0 avisos) y vueltas a
+pasar las pruebas, mas seis suites vecinas que ejercitan lo compartido (ver *Pruebas y resultado*).
+
 ## Entrada para el CHANGELOG (estilo de CHANGELOG.md)
 
 ### Color de vertice, datos por instancia, voronoi y nombres de depuracion en la GPU
@@ -80,13 +95,13 @@ Tampoco se regeneran `docs/manual`, las paginas `docs-src/pages/cpp-*.html` (las
 ## Pruebas y resultado
 
 Todas con `bajo.sh` (silencio, prioridad baja), sin GPU ni ventanas, en `build-rm` (Release, clang):
-- `CramionShaderTests`: PRUEBA_SHADER. Nuevas: `VERTEX_COLOR` e `INSTANCE_DATA` en `surface()`, `vertex()` y la sombra de `vertex()` (compilan con shaderc y el SPIR-V pide set 0 binding 8 en los vertices y set 1 binding 11 en la sombra); un `vertex()` sin `INSTANCE_DATA` no pide el binding 8; `domain transparent`; **variante del modo compatible** de las tres plantillas (compila y los vertices no piden el binding 8); **empaquetado del registro de la instancia** (en el SPIR-V de los vertices, la sombra, el G-buffer y el transparente: array de 64 B con `info` en 16 y `data[2]` en 32, como `GpuLightmapRecord` en C++; bits 1 y 2 de `info.w`); nodo *Datos de instancia* y *Voronoi* del grafo (generar con la voronoi comun, compilar con sombra, vista previa determinista, rangos, `jitter` 0 = cuadricula, lejos del origen y NaN sin desbordar, salidas del evaluador = `voronoiPreview`, datos de instancia a cero en la vista previa).
-- `CramionMeshTests`: PRUEBA_MESH. Nuevas: `packColor`/`unpackColor` (orden RGBA8, recorte, NaN), `Mesh::colors` -> `ModelData::vertex_colors` (sin colores no lleva nada; tamano distinto: `validate` lo dice y no se sube), `MeshMaterial::vertex_color`, `clear`; **OBJ** con `r g b` (0..1), con `r g b a` en 0..255, con color solo en algunos vertices (blanco los demas), con `w` y sin color; `MeshRenderer.vertex_color` se guarda con la escena y deja el objeto fuera del static batching.
+- `CramionShaderTests`: 42 comprobaciones, 0 fallos. Nuevas: `VERTEX_COLOR` e `INSTANCE_DATA` en `surface()`, `vertex()` y la sombra de `vertex()` (compilan con shaderc y el SPIR-V pide set 0 binding 8 en los vertices y set 1 binding 11 en la sombra); un `vertex()` sin `INSTANCE_DATA` no pide el binding 8; `domain transparent`; **variante del modo compatible** de las tres plantillas (compila y los vertices no piden el binding 8); **empaquetado del registro de la instancia** (en el SPIR-V de los vertices, la sombra, el G-buffer y el transparente: array de 64 B con `info` en 16 y `data[2]` en 32, como `GpuLightmapRecord` en C++; bits 1 y 2 de `info.w`); nodo *Datos de instancia* y *Voronoi* del grafo (generar con la voronoi comun, compilar con sombra, vista previa determinista, rangos, `jitter` 0 = cuadricula, lejos del origen y NaN sin desbordar, salidas del evaluador = `voronoiPreview`, datos de instancia a cero en la vista previa).
+- `CramionMeshTests`: 215 comprobaciones, 0 fallos. Nuevas: `packColor`/`unpackColor` (orden RGBA8, recorte, NaN), `Mesh::colors` -> `ModelData::vertex_colors` (sin colores no lleva nada; tamano distinto: `validate` lo dice y no se sube), `MeshMaterial::vertex_color`, `clear`; **OBJ** con `r g b` (0..1), con `r g b a` en 0..255, con color solo en algunos vertices (blanco los demas), con `w` y sin color; `MeshRenderer.vertex_color` se guarda con la escena y deja el objeto fuera del static batching.
 - `CramionFbxTests`: 70 comprobaciones, 0 fallos. Nuevas: FBX con `LayerElementColor` (ByPolygonVertex + IndexToDirect, un color por cara) con **assimp y con ufbx** (un color por vertice, seis caras de su color, arriba verde y abajo rojo) y sin la capa (sin color); **glTF** con `COLOR_0` VEC4 float (assimp; con su alfa).
 - `CramionApiMeshApiTests`: 60 comprobaciones, 0 fallos (nuevas: `colors` con Vec3 / `{r, g, b}` / `{r, g, b, a}`, errores, lista vacia, `vertexColor` en `setMaterial`/`getMaterial` como factor sin volver a subir la malla).
 - `CramionApiEntityApiTests`: 133 comprobaciones, 0 fallos (nuevas: `setMaterialParam("vertexColor", true/false)`).
 - `CramionMaterialTests`: 45 comprobaciones, 0 fallos (sin cambios; por el `.crmat` con `vertex_color`).
-- El ejemplo `Roca.crshader` del manual compila (`CramionShaderTests <archivo>.crshader`).
+- El ejemplo `Roca.crshader` del manual compila (`CramionShaderTests <archivo>.crshader`; el 06/12, sacado tal cual de `color-vertice.html`, tambien con `domain transparent`).
 - Los 11 shaders tocados o que incluyen lo tocado (`surface.vert`, `surface_shadow.vert/.frag`, `surface.frag`, `surface_forward.frag`, `skinned.frag`, `glass.frag`, `foliage.frag`, `grass.frag`, `terrain.frag`, `voxel.frag`) compilan con `glslc` normal (Vulkan 1.3) y compatible (Vulkan 1.0 + `CRAMION_COMPAT`), ademas de `CramionFX_shaders`.
 - Durante el bloque fallaron dos comprobaciones nuevas por errores de la propia prueba (una constante RGBA8 mal escrita y el alfa que `Evaluator::output` fuerza a 1 para dibujar); corregidas.
 
