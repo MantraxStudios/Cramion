@@ -5937,7 +5937,12 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                                   post_.contact_shadows && !capturing_ ? std::max(post_.contact_shadow_length, 0.0f) : 0.0f,
                                   temporal_filter ? static_cast<float>(noise_frame_ % 64u) : -1.0f};
     if (!isolated()) {
-        cloud_time_ += frame_delta_seconds_;
+        // Vuelve a 0 cada 84000 s, el minimo comun multiplo de los periodos
+        // del ruido que mueve (forma 12000 s, detalle 583.3 s, fino 145.8 s):
+        // sin salto, y el float del shader no pierde precision con el editor
+        // abierto muchas horas.
+        constexpr double kCloudTimePeriod = 84000.0;
+        cloud_time_ = std::fmod(cloud_time_ + static_cast<double>(frame_delta_seconds_), kCloudTimePeriod);
         // El viento se acumula (cambiar su direccion no hace saltar las nubes).
         const float wind_angle = cloud_settings_.wind_direction * (core::kPi / 180.0f);
         constexpr double kWindPeriod = 168000.0;
@@ -5985,13 +5990,20 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     // Color del cielo del componente Sky (degradado o tinte del sol).
     fillSkyColors(sky_push_, sky_colors_, lights.sky.to_sun);
 
-    cloud_push_.to_light_time = toVec4(ibl_to_light_, cloud_time_);
+    cloud_push_.to_light_time = toVec4(ibl_to_light_, static_cast<float>(cloud_time_));
     cloud_push_.light_coverage = toVec4(ibl_light_radiance_, std::clamp(cloud_settings_.coverage, 0.0f, 1.0f));
+    // x = frame del ruido con que empieza cada rayo (0..63), o -1 para que
+    // no cambie. Que cambie solo vale si un filtro temporal lo promedia, y
+    // con menos de 64 pasos (palanca Clouds del presupuesto al minimo) ni el
+    // TAA lo tapa: sin filtro las nubes temblaban (con 32 pasos cambiaba de
+    // un frame a otro el 35 % de sus pixeles; banco --clouds --sky).
+    const bool cloud_noise_moves = temporal_filter && post_.cloud_steps >= 64;
     // zw = origen del mundo (origen flotante) modulo 168 km: el ruido de forma
     // se repite cada 24 km y el de detalle cada 3.5 km, asi que las nubes no
     // saltan al desplazarse el mundo y el numero sigue siendo pequeno.
     constexpr double kCloudPeriod = 168000.0;
-    cloud_push_.params = Vec4{static_cast<float>(noise_frame_ % 64), std::max(cloud_settings_.density, 0.0f),
+    cloud_push_.params = Vec4{cloud_noise_moves ? static_cast<float>(noise_frame_ % 64) : -1.0f,
+                              std::max(cloud_settings_.density, 0.0f),
                               static_cast<float>(std::fmod(world_origin_[0] - cloud_wind_offset_[0], kCloudPeriod)),
                               static_cast<float>(std::fmod(world_origin_[2] - cloud_wind_offset_[1], kCloudPeriod))};
     {
@@ -6014,6 +6026,9 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         cloud_push_.flash = toVec4(precipitation_.flash_position, std::max(precipitation_.flash, 0.0f));
         cloud_shadow_push_ = cloud_push_;
         cloud_shadow_push_.wind.w = 1.0f;
+        // Su ruido no cambia nunca: un texel del mapa cubre 31 m de suelo y
+        // ningun filtro temporal tapa un parpadeo tan grande.
+        cloud_shadow_push_.params.x = -1.0f;
         cloud_shadow_push_.shadow = Vec4{cx, cz, kCloudShadowExtent, std::clamp(cloud_settings_.shadow_strength, 0.0f, 1.0f)};
         cloud_push_.shadow = cloud_shadow_push_.shadow;
         const bool cloud_shadows = cloudsActive() && cloud_settings_.shadows && cloud_settings_.shadow_strength > 0.0f;

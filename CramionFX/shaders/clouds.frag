@@ -205,8 +205,14 @@ float lightOpticalDepth(vec3 planet_position, vec3 to_light) {
     return depth * kExtinction * push.params.y;
 }
 
+// Donde empieza cada rayo dentro de su primer tramo (sin esto, bandas).
+// params.x: numero de frame (0..63) si un filtro temporal (TAA, FSR 3, DLSS)
+// promedia varios frames; negativo sin el (FSR 1, sin escalado, vistas
+// aparte) o con pocos pasos: entonces el patron no cambia de un frame a otro.
+// Cambiandolo cada frame sin nada que lo promedie, las nubes temblaban.
 float interleavedNoise(vec2 pixel) {
-    vec2 p = pixel + 5.588238 * mod(push.params.x, 64.0);
+    float frame = push.params.x < 0.0 ? 0.0 : mod(push.params.x, 64.0);
+    vec2 p = pixel + 5.588238 * frame;
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
@@ -226,7 +232,11 @@ void shadowMap() {
     float t1 = min(cloudTop() / to_light.y, t0 + 12000.0);
     const int kSteps = 16;
     float step_length = (t1 - t0) / float(kSteps);
-    float t = t0 + step_length * interleavedNoise(gl_FragCoord.xy);
+    // El ruido, pegado a la celda del suelo y no al texel del mapa: el mapa
+    // sigue a la camara de celda en celda y la sombra no cambia al moverse.
+    vec2 cell_size = max(abs(vec2(dFdx(xz.x), dFdy(xz.y))), vec2(1.0));
+    vec2 cell = mod(floor(xz / cell_size), 4096.0);
+    float t = t0 + step_length * interleavedNoise(cell);
     float depth = 0.0;
     for (int i = 0; i < kSteps; ++i) {
         depth += cloudDensity(ground + to_light * t, 0) * step_length;

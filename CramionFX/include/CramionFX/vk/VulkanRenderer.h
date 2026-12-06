@@ -3017,8 +3017,8 @@ private:
     core::Vec3 shadow_light_travel_{0.0f, -1.0f, 0.0f};
     bool bloom_ready_ = false;  // nivel 0 del bloom ya como textura (para cuando no se dibuja)
     GpuCloudPush cloud_push_{};
-    // Tiempo que llevan moviendose las nubes con el viento.
-    float cloud_time_ = 0.0f;
+    // Tiempo que llevan moviendose las nubes con el viento (s, modulo 84000).
+    double cloud_time_ = 0.0;
 
     // Tiempo entre frames para la adaptacion de la exposicion.
     std::chrono::steady_clock::time_point last_frame_time_{};

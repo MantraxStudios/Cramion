@@ -17,7 +17,11 @@
 //                        [--assets carpeta] [--clouds] [--volumetric 0|1]
 //                        [--bc-test] [--orbit] [--animated archivo]
 //                        [--shadow-res N] [--tier low|medium|high|ultra]
-//                        [--freeze-budget]
+//                        [--freeze-budget] [--sky] [--cloud-steps N]
+//
+// --sky apunta la camara al cielo (unos 27 grados hacia arriba) y
+// --cloud-steps fija los pasos por rayo de las nubes (8-128): con --clouds,
+// --adaptive 0 y el ruido temporal, para medir si las nubes tiemblan.
 //
 // --freeze-budget deja el presupuesto adaptativo en los niveles con los que
 // arranca el perfil (con --adaptive 1 --tier low: lo que ve un PC de gama
@@ -110,6 +114,8 @@ struct Options {
     float flashlight_range = 25.0f;  // --flashlight-range
     float fog_density = -1.0f;  // --fog-density: polvo de la volumetrica (-1 = el de la escena)
     int volumetric_steps = 0;   // --volumetric-steps: tramos por rayo (8-32; 0 = los del preset)
+    bool sky = false;           // --sky: la camara mira al cielo
+    int cloud_steps = 0;        // --cloud-steps: pasos por rayo de las nubes (0 = los del preset)
 };
 
 Options parse(int argc, char** argv) {
@@ -152,6 +158,8 @@ Options parse(int argc, char** argv) {
         }
         else if (a == "--fog-density") o.fog_density = static_cast<float>(std::atof(next().c_str()));
         else if (a == "--volumetric-steps") o.volumetric_steps = std::atoi(next().c_str());
+        else if (a == "--sky") o.sky = true;
+        else if (a == "--cloud-steps") o.cloud_steps = std::atoi(next().c_str());
         else std::cerr << "Opcion desconocida: " << a << "\n";
     }
     return o;
@@ -663,6 +671,14 @@ int main(int argc, char** argv) {
             gfx::PostProcessSettings post = renderer.postProcess();
             post.volumetric_light = options.volumetric != 0;
             renderer.setPostProcess(post);
+        }
+        if (options.cloud_steps > 0) {
+            gfx::PostProcessSettings post = renderer.postProcess();
+            post.cloud_steps = std::clamp(options.cloud_steps, 8, 128);
+            renderer.setPostProcess(post);
+        }
+        if (options.sky && !options.orbit) {
+            scene.placeCamera(camera_home, camera_home + core::Vec3{0.0f, 0.5f, -1.0f});
         }
 
         const dm::Input input;
