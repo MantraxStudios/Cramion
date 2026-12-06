@@ -88,8 +88,9 @@ function(cramion_register_tests)
     add_custom_target(cramion_tests_rapidos)
     # El build de fuzzing (CRAMION_FUZZ) es solo para los objetivos de
     # libFuzzer: en Windows, con la cobertura de libFuzzer y sin enlazar
-    # libFuzzer, las excepciones de C++ fallan. Las pruebas normales con
-    # sanitizers van en el build de CRAMION_SANITIZE sin CRAMION_FUZZ.
+    # libFuzzer, las excepciones de C++ fallan (y con libFuzzer, algunos
+    # catch: PRUEBAS.md). Las pruebas normales con sanitizers van en el
+    # build de CRAMION_SANITIZE sin CRAMION_FUZZ.
     if(CRAMION_FUZZ)
         if(COMMAND cramion_register_fuzz_tests)
             cramion_register_fuzz_tests()
@@ -99,7 +100,7 @@ function(cramion_register_tests)
     # --- CramionCore/tests (consola, sin GPU) ---
     cramion_test(CramionCoreTests)
     cramion_test(CramionPhysicsTests)
-    cramion_test(CramionFeatures21Tests)
+    cramion_test(CramionFeatures21Tests TIMEOUT 300)  # hornea lightmaps con todos los hilos: con el PC cargado tarda varias veces mas
     cramion_test(CramionOptimizationTests)
     cramion_test(CramionCinematicsTests)
     cramion_test(CramionKeyframeTests)

@@ -168,6 +168,43 @@ void profilerStats(Attempt& t) {
     t.check(s.p50_ms > 1.0 && s.p99_ms >= s.p95_ms && s.p95_ms >= s.p50_ms, "percentiles del frame");
 }
 
+// Tiron: un frame largo guarda solo una captura de los de antes. Un tiron tiene que pasar
+// de prof.HitchRelative (3) veces la mediana de los frames de antes, asi que el escenario
+// hace sus 40 frames normales de 1 ms: con los de profilerStats, si el sistema paraba el
+// hilo en ellos (PC cargado), la mediana subia tanto que el frame de 15 ms ya no era un tiron.
+void profilerHitch(Attempt& t) {
+    prof::reset();
+    prof::setEnabled(true);
+    cvar::Registry::instance().set("prof.HitchMs", "0");  // los frames normales, sin capturas
+    for (int f = 0; f < 40; ++f) {
+        prof::beginFrame();
+        {
+            CR_PROFILE_SCOPE("Juego");
+            busy(1.0);
+        }
+        prof::endFrame();
+    }
+    cvar::Registry::instance().set("prof.HitchMs", "8");
+    cvar::Registry::instance().set("prof.HitchCooldown", "0");
+    std::string aviso;
+    prof::setLog([&](const std::string& line) { aviso = line; });
+    prof::setCaptureFolder(std::filesystem::temp_directory_path() / "cramion_tirones");
+    prof::beginFrame();
+    {
+        CR_PROFILE_SCOPE("Carga");
+        busy(15.0);
+    }
+    prof::endFrame();
+    prof::flushCaptures();  // se escribe en un hilo de disco
+    const std::filesystem::path hitch = prof::lastHitchCapture();
+    std::printf("  (%s)\n", aviso.c_str());
+    t.check(!hitch.empty() && std::filesystem::exists(hitch), "un frame de >8 ms guarda una captura del tiron");
+    t.check(aviso.find("Carga") != std::string::npos, "el aviso dice que zona se comio el frame");
+    prof::setLog({});
+    cvar::Registry::instance().set("prof.HitchMs", "50");
+    cvar::Registry::instance().set("prof.HitchCooldown", "10");
+}
+
 void profiler() {
     std::printf("Insights (perfilador)\n");
     retried(profilerStats);
@@ -188,26 +225,7 @@ void profiler() {
     }
     check(frames == 20 && jolts == 20, "la captura tiene 20 frames con sus zonas (JSON valido)");
 
-    // Tiron: un frame largo guarda solo una captura de los de antes
-    cvar::Registry::instance().set("prof.HitchMs", "8");
-    cvar::Registry::instance().set("prof.HitchCooldown", "0");
-    std::string aviso;
-    prof::setLog([&](const std::string& line) { aviso = line; });
-    prof::setCaptureFolder(std::filesystem::temp_directory_path() / "cramion_tirones");
-    prof::beginFrame();
-    {
-        CR_PROFILE_SCOPE("Carga");
-        busy(15.0);
-    }
-    prof::endFrame();
-    prof::flushCaptures();  // se escribe en un hilo de disco
-    const std::filesystem::path hitch = prof::lastHitchCapture();
-    std::printf("  (%s)\n", aviso.c_str());
-    check(!hitch.empty() && std::filesystem::exists(hitch), "un frame de >8 ms guarda una captura del tiron");
-    check(aviso.find("Carga") != std::string::npos, "el aviso dice que zona se comio el frame");
-    prof::setLog({});
-    cvar::Registry::instance().set("prof.HitchMs", "50");
-    cvar::Registry::instance().set("prof.HitchCooldown", "10");
+    retried(profilerHitch);
 
     // Apagado: no mide nada
     prof::reset();
