@@ -809,8 +809,7 @@ int main(int argc, char** argv) {
             const bool ok = read && shot.width == 640 && shot.height == 360 && shot_spread > 4.0 && screen_diff < 2.0;
             std::cout << "Render Texture: dibujada " << (drawn ? "si" : "no") << ", leida " << (read ? "si" : "no") << " ("
                       << shot.width << "x" << shot.height << "), desviacion " << shot_spread
-                      << ", la pantalla cambia " << screen_diff << " /255 -> " << (ok ? "OK" : "FALLA") << "
-";
+                      << ", la pantalla cambia " << screen_diff << " /255 -> " << (ok ? "OK" : "FALLA") << "\n";
             if (!options.out.empty() && read) {
                 std::filesystem::create_directories(options.out);
                 asset::saveImagePng(options.out / "render_texture.png", shot);
