@@ -191,8 +191,10 @@ jobs:
           key: windows-clang-asan
           max-size: 2G
 
+      # Sin el compilador incluido de los scripts (llvm-mingw, ~190 MB), como
+      # el preset ci-windows: las pruebas rapidas no lo usan.
       - name: Configurar
-        run: cmake --preset clang-asan -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+        run: cmake --preset clang-asan -DCRAMION_BUNDLE_TOOLCHAIN=OFF -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
 
       - name: Compilar las pruebas rapidas (ASan + UBSan)
         run: cmake --build --preset clang-asan
@@ -243,9 +245,13 @@ jobs:
 
       # El NDK de la version fijada (el del runner puede ser otro). Rutas con
       # barras normales: CMake recibe ANDROID_NDK_HOME en el preset.
+      # sdkmanager (cmdline-tools 11 o mas nuevas) necesita Java 17 y el Java
+      # por defecto del runner de Windows puede ser otro (el 8): el 17 del
+      # runner si esta (JAVA_HOME_17_X64).
       - name: Android NDK
         shell: bash
         run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
           sdk="$(cygpath -m "$ANDROID_HOME")"
           echo y | "$sdk/cmdline-tools/latest/bin/sdkmanager.bat" --install "ndk;$ANDROID_NDK_VERSION" > /dev/null
           test -f "$sdk/ndk/$ANDROID_NDK_VERSION/build/cmake/android.toolchain.cmake"
