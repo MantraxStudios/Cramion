@@ -17,9 +17,12 @@
     <tr><td>FBX</td><td>La capa de color del archivo (<em>Color Set</em> de Maya, <em>Color Attribute</em> de Blender), con
       los dos cargadores (assimp y ufbx).</td></tr>
     <tr><td>glTF / GLB</td><td><code>COLOR_0</code> (RGB o RGBA, en float o normalizado).</td></tr>
-    <tr><td>OBJ</td><td><code>v x y z r g b</code> o <code>v x y z r g b a</code> (MeshLab, ZBrush, Blender, Houdini). De 0
-      a 1; si algún canal de un vértice pasa de 1, ese vértice se lee de 0 a 255. Los vértices sin color, en un OBJ que sí
-      lo trae, quedan en blanco. Con <code>v x y z w</code> (un solo número de más) no hay color.</td></tr>
+    <tr><td>OBJ</td><td><code>v x y z r g b</code> o <code>v x y z r g b a</code> (MeshLab, Blender, Houdini). De 0 a
+      1 (lo que pase de 1 se queda en 1); si todos los canales del archivo son enteros y alguno pasa de 1, el archivo
+      entero se lee de 0 a 255. Los vértices sin color, en un OBJ que sí lo trae, quedan en blanco. Con
+      <code>v x y z w</code> (un solo número de más) no hay color. El <em>polypaint</em> de ZBrush (líneas
+      <code>#MRGB</code>) también se lee, y manda sobre el otro si un archivo trae los dos (la máscara de ZBrush no es
+      alfa: se ignora). Un OBJ importado al proyecto con una versión anterior no lo trae hasta volver a importarlo.</td></tr>
     <tr><td>Mallas por código</td><td><code>malla.setColors(lista)</code>: un color por vértice (ver
       <a href="mallas.html">Mallas por código</a>).</td></tr>
   </tbody>

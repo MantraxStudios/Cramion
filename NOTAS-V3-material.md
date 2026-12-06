@@ -32,7 +32,7 @@ pasar las seis suites del bloque, sin fallos (ver *Pruebas y resultado*).
 
 ### Color de vertice, datos por instancia, voronoi y nombres de depuracion en la GPU
 - **Color de vertice de punta a punta** (como el `COLOR_0` de glTF; RGBA8, 4 bytes por vertice y solo en los modelos que lo traen: una malla sin color no ocupa mas ni dibuja mas lento):
-  - **Importar**: FBX (assimp y ufbx) y glTF/GLB ya lo traian a `ModelData::vertex_colors`; ahora con pruebas. **OBJ, nuevo**: `v x y z r g b` y `v x y z r g b a` (MeshLab, ZBrush, Blender, Houdini), de 0 a 1 o de 0 a 255 si algun canal del vertice pasa de 1; en un OBJ con color, los vertices sin el quedan en blanco; `v x y z w` (un numero de mas) sigue sin color. Un OBJ sin color no lleva `vertex_colors` (sin coste).
+  - **Importar**: FBX (assimp y ufbx) y glTF/GLB ya lo traian a `ModelData::vertex_colors`; ahora con pruebas. **OBJ, nuevo**: `v x y z r g b` y `v x y z r g b a` (MeshLab, Blender, Houdini), de 0 a 1 (lo que pasa de 1 se queda en 1) o, si todos los canales del archivo son enteros y alguno pasa de 1, el archivo entero de 0 a 255; y el *polypaint* de ZBrush (lineas `#MRGB`), que manda sobre el otro. En un OBJ con color, los vertices sin el quedan en blanco; `v x y z w` (un numero de mas) sigue sin color. Un OBJ sin color no lleva `vertex_colors` (sin coste). Las caches `.obj.cramcache` de antes (escenas de demo) se rehacen una vez; las de los demas formatos siguen valiendo.
   - **Mallas por codigo**: `Mesh.colors` (`colors()` / `setColors(lista)` en C++ y en el SDK): un `Vec3` (alfa 1) o `{r, g, b, a}` de 0 a 1 por vertice; lista vacia = sin color. `validate()` avisa si no hay tantos como vertices. Material de submalla: campo `vertexColor` en `setMaterial` / `getMaterial` (en vivo, sin volver a subir la malla).
   - **Por objeto**: `MeshRenderer.vertex_color` (Inspector: *Color de vertice*; `entity().setMaterialParam("vertexColor", true)`): el color de vertice multiplica el color base de todos sus materiales solo en ese objeto, sin otro `.crmat`. Va en el registro por instancia (bit 1 de `info.w` de `GpuLightmapRecord`): no rompe el instanciado. Lo aplican `skinned.frag`, `surface.frag` (tras `surface()`, como el tinte), `surface_forward.frag` y `glass.frag`. El static batching deja fuera a esos objetos, como a los que tienen tinte o datos propios.
   - **Material**: la casilla *Color de vertice* en el editor de materiales (el `.crmat` ya guardaba `vertex_color`, pero no se podia marcar); en vivo.
@@ -42,7 +42,7 @@ pasar las seis suites del bloque, sin fallos (ver *Pruebas y resultado*).
 - **Nodo *Datos de instancia*** (Entrada) en el Shader Graph: *Dato 0* y *Dato 1*, en la superficie y en los vertices (en la vista previa, cero).
 - **Una sola voronoi**: `voronoi(p, jitter)` (`vec2` y `vec3`) en los `.crshader`; `voronoi(p)` es `jitter` = 1 (la de siempre, mismo resultado). El nodo *Voronoi* del Shader Graph llama a esa funcion (antes tenia su propia copia con otro hash) y gana la salida *Bordes* (F2 - F1); su vista previa en la CPU replica el hash de la GPU. Un grafo ya guardado conserva su `.crshader`; al volver a guardarlo, las celdas cambian de sitio (otro hash).
 - **Nombres en RenderDoc y Nsight**: con la validacion o con la variable de entorno **`CRAMION_VK_DEBUG_NAMES=1`** (nueva: `VK_EXT_debug_utils` sin la validacion ni su coste; si el driver no la tiene, se dice en la consola y todo sigue igual). Los pipelines sin nombre propio llevan el de sus shaders (`skinned.vert + skinned.frag`), los de los `.crshader` el de su archivo (`crshader Shaders/Agua.crshader (G-buffer)`, `(transparente)`, `(sombra)`, `(sombra local)`) y las texturas de los modelos `Modelo: textura`. Sin la extension ni se calculan.
-- Pruebas: `CramionShaderTests` (color de vertice y datos por instancia en `surface()`, `vertex()` y su sombra, transparente, variante del modo compatible, nodos del grafo y voronoi en la CPU), `CramionMeshTests` (colores de `Mesh`, OBJ con color, static batching), `CramionFbxTests` (FBX con assimp y ufbx, glTF), `CramionApiMeshApiTests` (`colors`, `vertexColor`) y `CramionApiEntityApiTests` (`setMaterialParam("vertexColor")`).
+- Pruebas: `CramionShaderTests` (color de vertice y datos por instancia en `surface()`, `vertex()` y su sombra, transparente, variante del modo compatible, nodos del grafo y voronoi en la CPU), `CramionMeshTests` (colores de `Mesh`, OBJ con color: escala por archivo, ZBrush y su cache; static batching), `CramionFbxTests` (FBX con assimp y ufbx, glTF), `CramionApiMeshApiTests` (`colors`, `vertexColor`) y `CramionApiEntityApiTests` (`setMaterialParam("vertexColor")`).
 
 ## Archivos tocados
 
@@ -57,7 +57,8 @@ Modificados (bloques localizados, lo nuevo al final de cada struct/lista):
 - `CramionFX/src/vk/VulkanRenderer.cpp` (compartido): el bit del color de vertice en la sombra de los `.crshader` y `nameSurfaceShader` (al final del archivo de esas funciones). `VulkanRenderer.h`: `SceneDrawMode::VertexColor = 7` (al final del enum) y `nameSurfaceShader`.
 - `CramionFX/src/vk/VulkanRendererLightmaps.cpp`: bit del color de vertice en el registro; vista de depuracion 4.
 - `CramionFX/include/CramionFX/scene/Scene.h`: `Actor::vertex_color` (al final) y `hasInstanceParams()`.
-- `CramionFX/src/asset/ObjLoader.cpp`: color de vertice de las `v`.
+- `CramionFX/src/asset/ObjLoader.cpp`: color de vertice de las `v` (escala decidida con el archivo entero) y de los `#MRGB` de ZBrush.
+- `CramionFX/src/asset/ModelCache.cpp`, `include/CramionFX/asset/ModelCache.h`: la version de las caches de los OBJ lleva la revision de su lector (`kObjReaderRevision`).
 - `CramionFX/src/vk/SkinnedModel.cpp`: nombre de las texturas.
 - `CramionFX/include/CramionFX/vk/VulkanShader.h`, `src/vk/VulkanShader.cpp`: `nameModule`, `moduleName`.
 - `CramionFX/include/CramionFX/vk/VulkanCompat.h`, `src/vk/VulkanCompat.cpp`: nombre automatico de los pipelines.
@@ -124,9 +125,10 @@ Todas con `bajo.sh` (silencio, prioridad baja), sin GPU ni ventanas, en `build-r
 - `MeshRenderer` gana un campo reflejado: las escenas y prefabs sin el lo leen en `false`; un motor anterior ignora el campo al abrir una escena guardada con este.
 - **`voronoi(p, jitter)` es una sobrecarga nueva en `surface_common.glsl`**: un `.crshader` propio que ya definiera una funcion `voronoi(vec2, float)` o `voronoi(vec3, float)` dejaria de compilar (redefinicion; el error sale en la consola con su linea). Las de siempre (`voronoi(p)`) no cambian ni de resultado. No hay ningun `.crshader` en el repositorio ni en los proyectos revisados el 06/12 (`D:/Trabajo/Horizonz*`, `Survivox` y `NewProyects/Space`, `Crew`, `Grew`, `titan`, `cramion-preR5`); los `.crshader` generados por el Shader Graph llevaban `sg_voronoi`, que no choca.
 - **El color de vertice se toma como lineal** (como el `COLOR_0` de glTF y como ya hacia la casilla del `.crmat` en 2.8): los FBX y OBJ que lo guardan en sRGB (Blender en FBX, MeshLab) se ven algo mas claros que en el programa de origen. No se convierte para no cambiar los modelos que ya lo usaban; si molesta, una opcion de importacion (pendiente) podria pasarlo de sRGB a lineal.
+- **Caches de OBJ** (revision): la primera carga de una escena de demo en OBJ (San Miguel, Bistro, Sponza...) con este motor vuelve a importar el `.obj` (minutos en San Miguel), porque su `.obj.cramcache` es del lector anterior. Un motor anterior, a su vez, rehace la de este (otra version): alternar motores la rehace cada vez. Los `.crdata` de los proyectos no usan esta cache.
 
 ## Que probar a mano (GPU / editor)
-1. Importar un FBX/glTF con color de vertice (p. ej. de Blender, *Color Attribute*) y un OBJ de MeshLab con `v x y z r g b`: vista Escena > **LM** > *Color de vertice*: se ve el color sin luz; un modelo sin color sale magenta oscuro.
+1. Importar un FBX/glTF con color de vertice (p. ej. de Blender, *Color Attribute*), un OBJ de MeshLab con `v x y z r g b` y un OBJ de ZBrush con polypaint (`#MRGB`): vista Escena > **LM** > *Color de vertice*: se ve el color sin luz; un modelo sin color sale magenta oscuro. Un OBJ de 0 a 255 (CloudCompare y similares) no debe salir con manchas de color vivo en las zonas oscuras.
 2. Su material: casilla *Color de vertice* en el editor de materiales: el color base se multiplica al momento. Quitarla y ponerla en el `MeshRenderer` de un solo objeto: solo ese cambia; con 50 copias del modelo, el instanciado sigue (mismas llamadas de dibujo en las estadisticas).
 3. Un `.crshader` con `vertex()` que usa `INSTANCE_DATA(0).w` para inflar y `VERTEX_COLOR`: cambiar *Datos de instancia 0 (w)* en el Inspector mueve los vertices **y su sombra** (sol y luz local). Con varias copias instanciadas, cada una con su valor.
 4. El mismo con `domain transparent` y `VERTEX_COLOR` en `surface()`.
@@ -134,3 +136,80 @@ Todas con `bajo.sh` (silencio, prioridad baja), sin GPU ni ventanas, en `build-r
 6. Script C++: `Mesh::create` + `setColors(...)` + `setMaterial(0, Value{{"vertexColor", true}})` (ejemplo del manual, *Color de vertice*) y `entity().setMaterialParam("vertexColor", true)`.
 7. RenderDoc con `CRAMION_VK_DEBUG_NAMES=1` (sin validacion): pipelines con nombre (`skinned.vert + skinned.frag`, `crshader ... (G-buffer)`), texturas `Modelo: textura`; sin la variable, nada cambia (y la consola no dice nada).
 8. Modo compatible (`CRAMION_VK_COMPAT=1` o un movil): todo se ve como antes; la casilla del `MeshRenderer` tambien funciona alli (`skinned.frag` compatible).
+9. Una escena de demo en OBJ con su `.obj.cramcache` de antes: la primera carga reimporta (sale `Importando ...` en la consola) y las siguientes leen la cache; un OBJ con color sale con color sin borrar la cache a mano.
+
+## Revision (06/12, revisor independiente)
+
+Revisado el diff entero (`git diff main...v3-material`) contra el encargo, buscando errores de logica, compatibilidad
+hacia atras (escenas, prefabs, `.crdata`, mundos, juegos), sincronizacion de Vulkan y de hilos, fugas, coste sin usar
+la funcion, casos limite, pruebas que no prueban nada y cosas que las notas daban por hechas.
+
+**Comprobado y bien (sin cambios):**
+- Hueco del registro por instancia: `writeLightmapRecords` lo escribe en el primero y el ultimo de cada dibujo (y lo
+  copia al hueco del nivel que sale en el fundido de LOD), y lo leen del mismo sitio `surface.vert` (`bone_offset` o
+  `gl_InstanceIndex`), `surface_shadow.vert` (sombra por actor, `bone_offset`), `skinned.frag`, `glass.frag`,
+  `surface.frag` y `surface_forward.frag` (con `v_instance_slot`, tambien en meshlets y teselado). El buffer se rellena
+  entero con el registro por defecto cada frame: un objeto sin parametros no hereda el bit de otro.
+- Binding 8 del set 0 en los vertices solo fuera del modo compatible; en todos los layouts que comparten el set 0 quedan
+  como mucho 5 storage buffers en los vertices (el camino completo exige 8). El modo compatible no cambia.
+- Bits sin pisarse: `GpuSkinnedPush::kFlagVertexColor` (1 << 7) frente al teselado (8-15); en la sombra de los
+  `.crshader`, el color (2) frente al alpha test (1) y la opacidad (8-15), y `surface_shadow.frag` sigue mirando solo 1.
+- Sin doble multiplicacion ni cambio de espacio de color: en los `.crshader` no existe el bit del material (alli
+  `pick_id` es el bloque de propiedades) y en `skinned.frag`/`glass.frag` material y objeto van con un OR; el color se
+  toma lineal en los dos caminos (en `surface.frag` se pasa al sRGB del albedo, como el tinte).
+- Coste sin usar la funcion: el registro ya se leia por fragmento (tinte) y el bit nuevo sale de la misma `info`; un
+  modelo sin color no lleva `vertex_colors` y sus vertices no leen el buffer de relleno (bit del modelo apagado).
+- Vista de depuracion: `SceneDrawMode::VertexColor` -> 4 de punta a punta; nada fuera de ella.
+- Voronoi: el hash PCG de `voronoiPreview` es el de `surface_common.glsl`; `voronoi(p)` da lo mismo que antes. Buscado
+  otra vez en todo `D:/Trabajo` (fuera de los worktrees del motor): ningun `.crshader` ni `.crshadergraph`.
+- Nombres de depuracion: todo `ShaderModule` pasa por `nameModule`; el mapa va con mutex; sin la extension no se
+  calcula nada.
+- Serializacion: `MeshRenderer.vertex_color` reflejado al final y por nombre (lo que falta se lee en `false`); sin
+  cambios de formato en `.crdata`, `.crmat` ni `.crshader`. `docs-src/pages.json` es JSON valido.
+
+**Arreglado en la revision:**
+1. **Escala del color de los OBJ por archivo, no por vertice** (`ObjLoader.cpp`). Con la regla anterior (un vertice con
+   algun canal por encima de 1 se leia de 0 a 255), en un OBJ de 0 a 255 los vertices oscuros (`1 0 0`, `0 1 1`) salian
+   de color vivo, y en uno de 0 a 1 los que se pasaban un poco de 1 (HDR, `1.00001` de un redondeo) salian casi negros:
+   manchas en los dos casos. Ahora el archivo entero es 0..255 solo si todos sus canales son enteros (con margen:
+   `127.999992` cuenta como entero) y alguno pasa de 1; si no, 0..1 recortado. Cada trozo del lector guarda las dos
+   lecturas y se elige al unirlos (`objColorsIn255`): el resultado no depende de los hilos del equipo.
+2. **Caches de OBJ de antes** (`ModelCache.cpp/.h`). `asset::loadModel` (escenas de demo, `cramion.exe <escena>`, bancos
+   de prueba) leia una `.obj.cramcache` escrita por el lector anterior, sin color, porque la identidad de la cache solo
+   mira tamano y fecha del `.obj`. Ahora la version de las caches de OBJ lleva la revision de su lector
+   (`kObjReaderRevision`, bits 16 y siguientes): las de antes se rehacen una vez y las de FBX/glTF siguen valiendo. Sin
+   includes nuevos (el bloque `rm2-morph` tambien toca `ModelCache.cpp`, en otras lineas).
+3. **ZBrush**: el manual y estas notas decian que el OBJ de ZBrush traia color, pero ZBrush guarda el polypaint en
+   lineas `#MRGB` (8 cifras hex por vertice, MMRRGGBB), que no se leian. Ahora se leen, como en ufbx: por orden, el
+   n-esimo color a la n-esima `v` del archivo (aunque vayan en varias lineas o trozos), mandan sobre las `v x y z r g b`,
+   la mascara no es alfa (se ignora) y una cifra mala deja ese vertice en blanco.
+4. Manual (`color-vertice.html`) y comentarios al dia; el manual avisa de que un OBJ importado al proyecto con una
+   version anterior no trae el color hasta volver a importarlo.
+
+**Pruebas nuevas** (`CramionMeshTests`, `testVertexColors`): OBJ 0..1 con canales por encima de 1 (`1.2`, `1.00001`: se
+recortan), OBJ 0..255 con un vertice oscuro (`1 0 0` -> 1/255) y enteros escritos con decimales, ZBrush en dos lineas
+`#MRGB` con una cifra mala, y la cache: `loadModel` guarda el color (la segunda carga sale de la cache) y una cache con
+la cabecera de antes (misma identidad del `.obj`, la version del formato a secas, sin color) se rehace con color. Con
+el codigo de antes fallan la de 0..1, la de 0..255, la de ZBrush y la de la cache rehecha (la de que la cache guarda el
+color ya pasaba). Cada linea de estos archivos suele caer en otro trozo del lector, asi que prueban tambien la decision
+con el archivo entero.
+
+**Resultado** (`build-rm`, compilado con `compila.sh`: `CramionMeshTests`, `CramionFbxTests`, `CramionShaderTests`,
+`CramionMaterialTests`, `CramionApiMeshApiTests`, `CramionApiEntityApiTests` y las seis que faltaban; sin avisos nuevos,
+los tres que salen son de antes: `Keyframes.cpp:1027`, `SceneLoadTests.cpp:219`, `MeshTests.cpp:1297`). Pasadas de una
+en una con `bajo.sh ctest -R`:
+- `CramionMeshTests` 220 (215 + 5 nuevas), `CramionFbxTests` 70, `CramionShaderTests` 42, `CramionMaterialTests` 45,
+  `CramionApiMeshApiTests` 60, `CramionApiEntityApiTests` 133: 0 fallos.
+- Las que el bloque no habia pasado: `CramionCoreTests` 102, `CramionPrefabTests` 73, `CramionSceneLoadTests` 43/43,
+  `CramionRenderLayersTests` 53, `CramionNativeApiTests` 37/37: 0 fallos. `CramionFeatures21Tests` 240 de 242: los
+  dos fallos son del lightmapper (densidad de las cartas 1.27 y 1.34; rebote 0.651 frente a 0.652) y ya los daba la base
+  `dd0e5ca` con los mismos valores (anotado por `rm2-morph`, `rm2-audiofis` y `v3-terreno`; lo lleva `rm2-ci`). Nada
+  de este bloque toca el lightmapper ni xatlas.
+
+**Queda igual (no son fallos; para probar a mano o saberlo):**
+- La casilla *Color de vertice* del material no hace nada en un material con `.crshader` (alli lo usa el propio shader
+  con `VERTEX_COLOR`; el tooltip lo dice); la del `MeshRenderer` si se aplica tambien en los `.crshader`.
+- `lighting_mobile.frag` (gama baja) no tiene vistas de depuracion (ya pasaba con las de los lightmaps) y los
+  transparentes no salen en la vista *Color de vertice*.
+- La primera carga de una escena de demo en OBJ reimporta una vez (ver *Riesgos*).
+- Nada visual se ha visto en GPU ni en el editor (prohibido en la tanda): sigue la lista de *Que probar a mano*.

@@ -119,9 +119,18 @@ struct MaterialSwitch {
 struct Chunk {
     std::vector<Vec3> positions;
     // Color de cada posicion (RGBA8, r en los 8 bits bajos), de "v x y z r g b"
-    // (MeshLab, ZBrush, Blender, Houdini). Vacio mientras ninguna "v" del
-    // trozo lo traiga; desde la primera, uno por posicion (blanco las demas).
+    // (MeshLab, Blender, Houdini). Vacio mientras ninguna "v" del trozo lo
+    // traiga; desde la primera, uno por posicion (blanco las demas). Leido de
+    // 0 a 1 y de 0 a 255 (colors_255): cual vale lo decide el archivo entero
+    // al unir los trozos (objColorsIn255), no cada vertice ni cada trozo.
     std::vector<std::uint32_t> colors;
+    std::vector<std::uint32_t> colors_255;
+    bool colors_fractional = false;  // algun canal con decimales (no es 0..255)
+    bool colors_over_one = false;    // algun canal pasa de 1
+    // Color de ZBrush (polypaint): lineas "#MRGB" con 8 cifras hex por vertice
+    // (MMRRGGBB: mascara y color), en el orden de las "v" del archivo entero.
+    // Manda sobre el de las "v" (como en ufbx).
+    std::vector<std::uint32_t> mrgb;
     std::vector<Vec2> texcoords;
     std::vector<Vec3> normals;
     std::vector<Corner> corners;  // 3 por triangulo
@@ -147,21 +156,28 @@ std::int32_t parseIndex(std::string_view text, std::size_t local_count) {
     return -1;
 }
 
-// Color de una "v" (r g b o r g b a) a RGBA8. Casi siempre 0..1; algunos
-// programas escriben 0..255: si alguno pasa de 1, se toma asi.
-std::uint32_t packObjColor(const float (&value)[4], int count) {
-    float scale = 1.0f;
-    for (int i = 0; i < count; ++i) {
-        if (value[i] > 1.0f) {
-            scale = 1.0f / 255.0f;
-        }
-    }
-    const auto byte = [scale](float c) {
-        const float v = c * scale;
-        return static_cast<std::uint32_t>((v >= 0.0f ? std::min(v, 1.0f) : 0.0f) * 255.0f + 0.5f);
+// Color de una "v" (r g b o r g b a) a RGBA8, con los canales de 0 a `top`
+// (1 o 255); lo que se sale se recorta y NaN vale 0.
+std::uint32_t packObjColor(const float (&value)[4], int count, float top) {
+    const auto byte = [top](float c) {
+        const float v = c >= 0.0f ? std::min(c, top) / top : 0.0f;
+        return static_cast<std::uint32_t>(v * 255.0f + 0.5f);
     };
     const std::uint32_t alpha = count >= 4 ? byte(value[3]) : 255u;
     return byte(value[0]) | (byte(value[1]) << 8) | (byte(value[2]) << 16) | (alpha << 24);
+}
+
+// Escala del color de un OBJ, con el archivo entero: casi siempre 0..1, pero
+// algunos programas escriben 0..255 (enteros). Es 0..255 si todos los canales
+// son enteros y alguno pasa de 1; si no, 0..1 (lo que pase de 1, HDR o un
+// redondeo, se queda en 1). Decidirlo por vertice leia de color vivo los
+// vertices oscuros de un 0..255 ("1 0 0") y casi negros los que se pasaban un
+// poco de 1 en un 0..1; por trozo dependeria de cuantos hilos tiene el equipo.
+bool objColorsIn255(const std::vector<Chunk>& chunks) {
+    const auto fractional = [](const Chunk& chunk) { return chunk.colors_fractional; };
+    const auto over_one = [](const Chunk& chunk) { return chunk.colors_over_one; };
+    return std::none_of(chunks.begin(), chunks.end(), fractional) &&
+           std::any_of(chunks.begin(), chunks.end(), over_one);
 }
 
 Corner parseCorner(std::string_view token, const Chunk& chunk) {
@@ -208,10 +224,19 @@ void parseChunk(const char* begin, const char* end, Chunk& chunk) {
             if (count >= 3) {
                 if (chunk.colors.size() + 1 < chunk.positions.size()) {
                     chunk.colors.resize(chunk.positions.size() - 1, 0xFFFFFFFFu);
+                    chunk.colors_255.resize(chunk.positions.size() - 1, 0xFFFFFFFFu);
                 }
-                chunk.colors.push_back(packObjColor(extra, count));
+                for (int i = 0; i < count; ++i) {
+                    // (Con margen: "127.999992" de un 0..255 escrito con %f es entero.)
+                    chunk.colors_fractional =
+                        chunk.colors_fractional || std::fabs(extra[i] - std::round(extra[i])) > 0.01f;
+                    chunk.colors_over_one = chunk.colors_over_one || extra[i] > 1.5f;
+                }
+                chunk.colors.push_back(packObjColor(extra, count, 1.0f));
+                chunk.colors_255.push_back(packObjColor(extra, count, 255.0f));
             } else if (!chunk.colors.empty()) {
                 chunk.colors.push_back(0xFFFFFFFFu);
+                chunk.colors_255.push_back(0xFFFFFFFFu);
             }
         } else if (keyword == "vt") {
             const float u = reader.number();
@@ -242,6 +267,17 @@ void parseChunk(const char* begin, const char* end, Chunk& chunk) {
         } else if (keyword == "o" || keyword == "g") {
             chunk.groups.push_back(
                 MaterialSwitch{chunk.corners.size() / 3, std::string(reader.rest())});
+        } else if (keyword == "#MRGB") {
+            // (La mascara no es alfa: se ignora. Una cifra mala, blanco.)
+            const std::string_view hex = reader.token();
+            for (std::size_t i = 0; i + 8 <= hex.size(); i += 8) {
+                std::uint32_t value = 0;
+                const auto result = std::from_chars(hex.data() + i, hex.data() + i + 8, value, 16);
+                const bool ok = result.ec == std::errc{} && result.ptr == hex.data() + i + 8;
+                const std::uint32_t rgba =
+                    ((value >> 16) & 0xFFu) | (value & 0xFF00u) | ((value & 0xFFu) << 16) | 0xFF000000u;
+                chunk.mrgb.push_back(ok ? rgba : 0xFFFFFFFFu);
+            }
         }
 
         line = line_end + 1;
@@ -603,11 +639,14 @@ ModelData loadObj(const std::filesystem::path& path, bool by_object) {
     std::vector<Vec3> positions;
     std::vector<Vec2> texcoords;
     std::vector<Vec3> normals;
-    // Color de vertice: solo si alguna "v" lo trae (si no, el modelo no lleva
-    // ninguno y no cuesta nada); entonces uno por posicion.
+    // Color de vertice: solo si alguna "v" (o un "#MRGB") lo trae (si no, el
+    // modelo no lleva ninguno y no cuesta nada); entonces uno por posicion.
     std::vector<std::uint32_t> colors;
-    const bool any_color =
-        std::any_of(chunks.begin(), chunks.end(), [](const Chunk& chunk) { return !chunk.colors.empty(); });
+    std::vector<std::uint32_t> mrgb;
+    const bool any_color = std::any_of(chunks.begin(), chunks.end(), [](const Chunk& chunk) {
+        return !chunk.colors.empty() || !chunk.mrgb.empty();
+    });
+    const bool colors_in_255 = any_color && objColorsIn255(chunks);
     std::size_t corner_total = 0;
     for (const Chunk& chunk : chunks) {
         corner_total += chunk.corners.size();
@@ -727,17 +766,22 @@ ModelData loadObj(const std::filesystem::path& path, bool by_object) {
 
         positions.insert(positions.end(), chunk.positions.begin(), chunk.positions.end());
         if (any_color) {
-            if (chunk.colors.empty()) {
+            std::vector<std::uint32_t>& chunk_colors = colors_in_255 ? chunk.colors_255 : chunk.colors;
+            if (chunk_colors.empty()) {
                 colors.insert(colors.end(), chunk.positions.size(), 0xFFFFFFFFu);
             } else {
-                chunk.colors.resize(chunk.positions.size(), 0xFFFFFFFFu);
-                colors.insert(colors.end(), chunk.colors.begin(), chunk.colors.end());
+                chunk_colors.resize(chunk.positions.size(), 0xFFFFFFFFu);
+                colors.insert(colors.end(), chunk_colors.begin(), chunk_colors.end());
             }
+            mrgb.insert(mrgb.end(), chunk.mrgb.begin(), chunk.mrgb.end());
         }
         texcoords.insert(texcoords.end(), chunk.texcoords.begin(), chunk.texcoords.end());
         normals.insert(normals.end(), chunk.normals.begin(), chunk.normals.end());
         chunk = Chunk{};  // Libera la memoria del trozo cuanto antes.
     }
+    // El de ZBrush, por orden: el n-esimo, a la n-esima "v" (los que sobren no van a ninguna).
+    std::copy_n(mrgb.begin(), std::min(mrgb.size(), colors.size()), colors.begin());
+    mrgb = {};
 
     // Esquinas que apuntan fuera de los arrays (archivo danado): se descarta
     // el triangulo entero.
