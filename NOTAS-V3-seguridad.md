@@ -31,10 +31,11 @@ actualizador (HTTPS, SHA-256, Ed25519, Authenticode, `crfirma`), `c184d22` paque
 
 ### Seguridad: actualizaciones firmadas, codigo de los paquetes, integridad de los assets y copias de Android
 - **Actualizador: solo HTTPS y SHA-256 obligatorio** (`Update.h`): el feed, el zip, su `.sha256` y su `.sig` solo se
-  descargan por `https://` (o de un archivo local: `file:///` o una ruta, sin red); una direccion `http://` se rechaza
-  con un error claro (`secureUrl`, `downloadPackage`, `fetchLatest`, `verifyPackage`). Una release que no publica
-  SHA-256 (ni en el feed, ni el `digest` de GitHub, ni `Cramion-win64.zip.sha256` al lado) **ya no se instala**. Antes
-  se instalaba sin comprobar con el aviso «La version no publica SHA-256».
+  descargan por `https://` (o de un archivo local: `file:///` o una ruta, sin red; una ruta de red `\\servidor\...`
+  solo en el modo de desarrollo); una direccion `http://` se rechaza con un error claro (`secureUrl`,
+  `downloadPackage`, `fetchLatest`, `verifyPackage`). Una release que no publica SHA-256 (ni en el feed, ni el
+  `digest` de GitHub, ni `Cramion-win64.zip.sha256` al lado) **ya no se instala**. Antes se instalaba sin comprobar
+  con el aviso «La version no publica SHA-256».
 - **Firma Ed25519 de las releases** (RFC 8032, `CramionUpdater/Signature.h`, con **Monocypher 4.0.2** fijado por
   SHA-256; licencia en `THIRD_PARTY_NOTICES.md`): la release publica `Cramion-win64.zip.sig` (128 cifras hexadecimales y
   el nombre, como el `.sha256`) o el campo `"signature"` del feed. **Si la release trae firma, tiene que valer** con una
@@ -56,25 +57,31 @@ actualizador (HTTPS, SHA-256, Ed25519, Authenticode, `crfirma`), `c184d22` paque
   antes) y se borra un `.sig` viejo para no subirlo con un zip nuevo (`cmake/FirmaRelease.cmake`). La clave privada
   **nunca** va en el repositorio ni en el zip.
 - **Authenticode**: tras descomprimir, los `.exe` y `.dll` del paquete que vengan firmados tienen que tener la firma
-  intacta (`WinVerifyTrust`, sin red: sin consultar revocaciones, la cadena solo con la cache). Una firma rota impide
-  instalar; una firma intacta cuyo certificado no se puede validar sin red se acepta con aviso; sin firma se acepta (hoy
-  el motor sale sin firmar: hace falta un certificado de firma de codigo, ver Pendiente).
+  intacta (`WinVerifyTrust`, sin red: sin consultar revocaciones, la cadena solo con la cache). Una firma rota (o de un
+  certificado revocado o desautorizado) impide instalar; lo que no se puede validar sin red (la cadena, el sello de
+  tiempo...) se acepta con aviso; sin firma se acepta (hoy el motor sale sin firmar: hace falta un certificado de firma
+  de codigo, ver Pendiente).
 - **Modo de desarrollo** del actualizador, solo explicito (`"dev_allow_unverified": true` en `update.json` o
   `CRAMION_UPDATE_DEV=1`; no se puede activar desde la interfaz): admite `http://` y releases sin SHA-256, para probar un
   feed propio. La pantalla final lo dice («Modo de desarrollo: paquete instalado SIN verificar»).
 - **Paquetes de la Store con codigo C++** (`CramionEditor/src/PackageCode.h`): un paquete con `.cpp`, `.h`, `.hpp`,
   `.inl`... **nunca se compila sin permiso**. Antes de copiar nada a `Assets/Packages`, el Package Manager ensena la
-  lista de sus archivos de codigo y quien lo publico (la cuenta de la Store, no el `author` del manifiesto, que lo
-  escribe cualquiera) y pregunta: *Instalar y permitir el codigo*, *Instalar sin el codigo* (los assets se instalan y el
-  codigo queda bloqueado) o *Cancelar*. La casilla **Confiar en este autor** (solo para paquetes de la Store) no vuelve
-  a preguntar por los paquetes de esa cuenta en ese servidor (`%LOCALAPPDATA%/Cramion/Settings/PackageTrust.json`); un
-  `.crwpack` del disco siempre pregunta. El codigo bloqueado lleva la marca `.cramion-codigo-bloqueado` en la carpeta del
-  paquete y el compilador de scripts se salta esa carpeta (editor, Play y exportar, tambien a Android); la ficha del
-  paquete dice *Codigo C++: N archivo(s), bloqueado* y tiene **Permitir el codigo...** (lo desbloquea, pone la fecha de
-  ahora a sus archivos y compila). Lo instalado guarda `codeFiles` en `ProjectSettings/Packages.json` (solo los que traen
-  codigo; los de antes no cambian).
+  lista de sus archivos de codigo y quien lo publico (la cuenta de la Store, «Nombre (@usuario)», no el `author` del
+  manifiesto, que lo escribe cualquiera) y pregunta: *Instalar y permitir el codigo*, *Instalar sin el codigo* (los
+  assets se instalan y el codigo queda bloqueado) o *Cancelar*. La casilla **Confiar en este autor** (solo para
+  paquetes de la Store) no vuelve a preguntar por los paquetes de esa cuenta en ese servidor
+  (`%LOCALAPPDATA%/Cramion/Settings/PackageTrust.json`; la cuenta va con su numero: un nombre borrado y vuelto a
+  registrar no hereda la confianza); un `.crwpack` del disco siempre pregunta. El codigo bloqueado lleva la marca
+  `.cramion-codigo-bloqueado` en la carpeta del paquete y el compilador de scripts se salta esa carpeta (editor, Play
+  y exportar, tambien a Android); la ficha del paquete dice *Codigo C++: N archivo(s), bloqueado* y tiene **Permitir
+  el codigo...** (lo desbloquea, pone la fecha de ahora a sus archivos y compila). Si el codigo de un paquete ya
+  estaba compilado (permitido, o instalado antes de la 3.0) y se quita el paquete o se reinstala *sin el codigo*, sale
+  tambien de la DLL de los scripts (se borra y se compila el resto; con Play o una compilacion en marcha, la
+  instalacion espera y *Quitar* no se deja). Lo instalado guarda `codeFiles` en `ProjectSettings/Packages.json` (solo
+  los que traen codigo; los de antes no cambian).
 - **MCP**: `package_install` instala con el codigo **bloqueado** salvo con `"allow_cpp": true` explicito (para cuando el
-  usuario lo pide); `package_state` da `code_files` y `code_blocked` de cada paquete con codigo.
+  usuario lo pide); `package_state` da `code_files` y `code_blocked` de cada paquete con codigo, y `package_versions` y
+  el catalogo de `packages`, `has_code`.
 - **Cramion Store** (`web-api`, `docs/store`): cada version lleva `has_code` (la API lo calcula del indice del
   `.crwpack` al subirlo y, al arrancar, para las versiones subidas antes; columna nueva en SQLite y MySQL, se anade sola
   a una base de antes). La web marca esas versiones con **Contiene codigo C++** (lista, ficha y version) y el editor lo
@@ -96,9 +103,9 @@ actualizador (HTTPS, SHA-256, Ed25519, Authenticode, `crfirma`), `c184d22` paque
   los assets** (*No*, *Rapida*, *Completa*), que va a `game.ini` como `verify_assets=none|full` (la rapida no escribe
   linea). El servidor dedicado hace lo mismo con su carpeta.
 - **Android: `allowBackup`** (configuracion de compilacion > Android > Permisos: *Copia de seguridad de los datos*):
-  apagado por defecto (`android:allowBackup="false"`): nadie con el movil y un cable puede sacar o cambiar las partidas
-  y los ajustes con `adb backup`. Encendido, Android tambien los guarda en la cuenta de Google. Antes de la 3.0 iba
-  siempre encendido.
+  apagado por defecto (`android:allowBackup="false"`): nadie con el movil y un cable puede sacar o cambiar las
+  partidas y los ajustes con `adb backup` (hasta Android 11; desde Android 12 ya no los copia). Encendido, Android
+  tambien los guarda en la cuenta de Google. Antes de la 3.0 iba siempre encendido.
 - Pruebas: `CramionUpdateTests` (vectores del RFC 8032, firma y comprobacion por trozos, firma de otra clave, `.sig`
   roto, `require_signature`, modo de desarrollo, http rechazado, Authenticode con el `cmake.exe` firmado de Kitware y
   una copia estropeada, la clave publica de las releases), `CramionPackageCodeTests` (nueva: que es codigo, autores de
@@ -243,8 +250,9 @@ juegan las plantillas; el cambio en la busqueda de fuentes es solo saltarse las 
   zip se probo con `FirmaRelease.cmake` por separado (ver Pruebas). Tampoco se ha compilado en Linux (el `.tar.gz` se
   firma igual; `crfirma` usa `getrandom`).
 - **Quitar autores de confianza desde la interfaz**: hoy se borra su linea de `PackageTrust.json` (el manual lo dice).
-- **Bloquear otra vez el codigo** de un paquete ya permitido desde la ficha: hoy, quitar el paquete y volver a
-  instalarlo sin el codigo.
+- **Bloquear otra vez el codigo** de un paquete ya permitido desde la ficha: hoy, *Reinstalar* y elegir *Instalar sin
+  el codigo* (si su autor es de confianza, antes hay que quitar su linea de `PackageTrust.json`), o quitarlo y volver
+  a instalarlo sin el codigo; en los dos casos su codigo sale tambien de la DLL de los scripts.
 - **Nada probado en el editor ni con GPU** (prohibido abrir ventanas en esta tanda): la ventana del codigo C++, la fila
   *Comprobar los assets*, la casilla de `allowBackup` y la pantalla final del actualizador estan compiladas pero sin
   ver.
@@ -294,6 +302,14 @@ juegan las plantillas; el cambio en la busqueda de fuentes es solo saltarse las 
 6. **Empaquetar**: `cmake -DCRAMION_SIGN_KEY=D:/Trabajo/NewProyects/claves/cramion-release-ed25519.key` y
    `cmake --build build --target cramion_package`: sale `Cramion-win64.zip.sig` y `crfirma verificar
    Cramion-win64.zip` dice que vale. Comprobar que el zip **no** lleva la clave.
+7. **Otro proyecto a media instalacion** (de la revision): con la pregunta del codigo C++ abierta, o con un paquete aun
+   descargandose, abrir otro proyecto (por MCP, `open_project`): la ventana se cierra, no se instala nada en el nuevo
+   (aviso «Se abrio otro proyecto...») y su `ProjectSettings/Packages.json` no cambia.
+8. **Codigo ya compilado que se bloquea o se quita** (de la revision): un paquete con `.cpp` permitido y compilado, con
+   uno de sus scripts en la escena; *Reinstalar* > *Instalar sin el codigo*: se borra la DLL de `Library/CppScripts`,
+   se compilan los scripts del proyecto y en Play el del paquete sale como script que falta. Con Play en marcha, la
+   instalacion espera a que acabe («Esperando a que acaben Play y la compilacion...»). Lo mismo con *Quitar* (en Play
+   no se deja).
 
 ## Clave de las releases (operativa)
 
@@ -311,7 +327,9 @@ juegan las plantillas; el cambio en la busqueda de fuentes es solo saltarse las 
 
 Revision independiente de `git diff main...v3-seguridad` entero (actualizador, `crfirma`, `FirmaRelease.cmake`,
 `.crpack` con `CRPX` y manifiesto, `PlayerMain`/`ServerMain`, `PackageCode` + Package Manager + MCP, `web-api`,
-Android, manual), con los arreglos en un commit aparte.
+Android, manual). La empezo un revisor que se corto por el limite de uso el 04/12 (arreglos 1 a 8, que quedaron sin
+commit) y la termino otro el 06/12: repaso esos arreglos, los compilo y probo, los subio en «Revision v3-seguridad (1)»
+y anadio los arreglos 9 a 16 en «Revision v3-seguridad (2)».
 
 **Comprobado y bien** (sin cambios):
 - Ed25519: la verificacion por partes (SHA-512(R||A||M) + `crypto_eddsa_reduce` + `crypto_eddsa_check_equation`) es
@@ -322,13 +340,21 @@ Android, manual), con los arreglos en un commit aparte.
   el juego no reescribe sus assets (la rapida no entra en bucle); un `update.json`, un `game.ini` o un
   `BuildConfigs.json` de antes quedan con los valores por defecto. Escenas, prefabs, `.crdata`, mundos y juegos como
   Horizonz no se tocan.
-- La marca de bloqueo se escribe antes de copiar los `.cpp`, `importFolder` la conserva y viaja en la exportacion (el
-  servidor de Linux tampoco compila ese codigo). El indice del `.crwpack` que lee `cramion_api.py` coincide con
-  `CrwPack.cpp` (ver Pruebas de la revision).
+- La marca de bloqueo se escribe antes de copiar los `.cpp` e `importFolder` no la pisa (nunca sobrescribe ni borra:
+  un paquete que traiga su propia `.cramion-codigo-bloqueado` no la quita) y viaja en la exportacion (el servidor de
+  Linux tampoco compila ese codigo). El indice del `.crwpack` que lee `cramion_api.py` coincide con `CrwPack.cpp`, y
+  las listas de extensiones de codigo de la API y del editor son las mismas 14.
 - Clave privada: busqueda de la semilla (hex en minusculas y mayusculas y los 32 bytes en binario; sin imprimirla) en
   este worktree, `v3-tanda`, `claves` y la carpeta temporal de los agentes, y en los 13 308 objetos del repositorio
-  (tambien los no alcanzables): **0 coincidencias**. El `.key` tiene permiso solo para su propietario y `build-rm` no
-  tiene `CRAMION_SIGN_KEY` ni zips.
+  (tambien los no alcanzables; 13 873 al repetirla al terminar, ver Pruebas de la revision): **0 coincidencias**. El
+  `.key` tiene permiso solo para su propietario y `build-rm` no tiene `CRAMION_SIGN_KEY` ni zips.
+- El informe del implementador (`v3-seguridad-impl.json`) se cumple en lo que se pudo comprobar: compila, sus pruebas
+  pasan, `crfirma` no va en el zip (`PackageRelease.cmake` copia una lista fija de `.exe`), la firma del zip se
+  comprueba con las claves del actualizador antes de darla por buena, las pruebas solo anaden comprobaciones (la unica
+  quitada, «sin SHA-256 publicado: se instala», es justo lo que cambia) y no se afloja ningun umbral. Lo que no era del
+  todo cierto: «una firma rota impide instalar» tambien bloqueaba lo que solo no se puede validar sin red (1), y «el
+  compilador de scripts se salta esa carpeta» no valia para una marca con forma de carpeta (9) ni para el codigo ya
+  compilado (12).
 
 **Problemas encontrados y arreglados:**
 1. **Authenticode bloqueaba actualizaciones sin motivo**: cualquier codigo de `WinVerifyTrust` no previsto
@@ -352,15 +378,71 @@ Android, manual), con los arreglos en un commit aparte.
 5. **Autores de confianza por nombre**: la clave era `<servidor>#<usuario>`; el superadmin puede borrar cuentas y el
    nombre se puede volver a registrar, heredando la confianza. Ahora `<servidor>#<usuario>#<id>` (la API ya devolvia
    el id del autor); con un servidor que no lo de, como antes.
-6. **Rutas de red en el actualizador**: `\servidor\carpeta` (o `file:///%5C%5Cservidor...`) pasaba por «archivo
+6. **Rutas de red en el actualizador**: `\\servidor\carpeta` (o `file:///%5C%5Cservidor...`) pasaba por «archivo
    local»: iria por SMB, sin HTTPS, y Windows mandaria las credenciales del usuario a ese servidor. Ahora solo en el
    modo de desarrollo.
-7. **Manual y textos**: `allowBackup` (con targetSdk 35, `adb backup` solo importa en Android 10 y 11; en Android 12 o
+7. **Manual y textos**: `allowBackup` (con targetSdk 35, `adb backup` solo importa hasta Android 11; en Android 12 o
    mas nuevo algunos moviles copian los datos en la transferencia directa aunque este apagado), que bloquea Authenticode
    y que no, las rutas de red, `allow_cpp` en `mcp.html` y el aviso de la casilla de Android.
 8. Limpieza: `verified_` del actualizador ya no se leia (lo sustituyo `check_summary_`).
+9. **Marca de bloqueo con forma de carpeta**: `sourcesIn` miraba antes si era una carpeta oculta (nombre con punto)
+   que si era la marca, asi que una `.cramion-codigo-bloqueado` que fuera carpeta no bloqueaba nada mientras
+   `isBlocked` (que solo mira si existe) decia «bloqueado». Ahora la marca se mira primero, sea archivo o carpeta, y
+   solo en los nombres que empiezan por punto (los demas archivos no pagan ninguna copia de mas); prueba nueva en
+   `CramionPackageCodeTests`.
+10. **Nombre y version de la Store en rutas** (de antes de la 3.0; se arregla aqui porque se saltaba la pregunta del
+    codigo): el instalador metia la version que devuelve el servidor (y el nombre elegido en su catalogo) en rutas de
+    `Library/PackageCache` y `Assets/Packages` sin validarlos. Con `../` un servidor malo (otro registro o uno
+    comprometido) podia borrar y escribir fuera de la cache, por ejemplo descomprimir `.cpp` en `Assets/Scripts`, que
+    se compilan solos. Ahora `validName`/`validVersion` (las mismas reglas que la API al subir) antes de usarlos.
+11. **Instalar en otro proyecto** (tambien de antes; el punto 4 solo cubria la pregunta pendiente): una instalacion
+    que se descargaba (o esperaba a las importaciones) al abrir otro proyecto se aplicaba en el nuevo con lo preparado
+    en la cache del anterior y, si su accion corria antes que `syncProject`, guardaba la lista de paquetes del anterior
+    en el `Packages.json` del nuevo. Ahora, si lo preparado no esta en la cache del proyecto abierto (`stagedFor`), no
+    se instala y se avisa.
+12. **Codigo ya compilado que se bloquea o se quita**: reinstalar o actualizar con *Instalar sin el codigo* (o por MCP
+    sin `allow_cpp`) un paquete cuyo codigo estaba permitido, o instalado antes de la 3.0, dejaba ese codigo en la DLL
+    de los scripts; quitarlo, igual. `upToDate()` solo compara fechas y no ve fuentes que desaparecen, asi que seguia
+    ejecutandose en Play y se exportaba. Ahora se borra la DLL de `Library/CppScripts` (`dropCompiledScripts`) y se
+    fuerza la mirada (con mas codigo C++ en el proyecto, se compila ya sin el); con Play o una compilacion en marcha la
+    instalacion espera a que acaben y *Quitar* no se deja (lo dice).
+13. **Quien lo publico, con su usuario**: la ventana del codigo C++ ensenaba solo el nombre visible de la cuenta, que
+    cada uno elige (otro puede llamarse igual que un autor conocido) y con el que se marca *Confiar en...*. Ahora
+    «Nombre (@usuario)».
+14. **Rutas de red con prefijo**: `\\?\GLOBALROOT\Device\Mup\servidor\...` y `\\.\UNC\...` pasaban por locales; con
+    prefijo ahora solo vale una unidad (`\\?\C:\...`). Pruebas nuevas en `CramionUpdateTests`.
+15. **MCP**: `package_versions` y el catalogo de `packages` dan `has_code` (para saber antes de instalar que hara falta
+    `allow_cpp`); la descripcion de la herramienta lo dice.
+16. **Textos**: `adb backup` importa hasta Android 11 (el minimo de los juegos es Android 8), no solo en 10 y 11
+    (casilla, `exportar.html` y aqui); el comentario de `scanFolder` sobre libstdc++; el manual de paquetes explica los
+    paquetes de antes de la 3.0, el codigo ya compilado y el @usuario; la entrada del CHANGELOG de arriba, *Pendiente*
+    y *Que probar a mano* (7 y 8, nuevos), al dia con todo esto.
 
-**Pruebas de la revision:** ver mas abajo (se rellena al terminar).
+**Pruebas de la revision:**
+- Compilado en `build-rm` con `v3-tanda/compila.sh`, sin errores: primero `CramionUpdateTests`, `crfirma`,
+  `CramionUpdater`, `CramionPackageCodeTests` y `CramionPackTests` con los arreglos 1 a 8; al final, con todo,
+  `CramionUpdateTests`, `CramionUpdater`, `crfirma`, `CramionPackageCodeTests`, `CramionPackTests`, `CramionEditor`,
+  `CramionPlayer` y `CramionServer` (el editor entero: no se habia compilado con los cambios de cabeceras de 1 a 8).
+  Ningun aviso nuevo: los que salen (`getenv` en `CppScripts.cpp` y `EditorMcp.cpp`, `localtime`,
+  `missing-field-initializers` en otros archivos del editor) son de antes.
+- Pruebas una a una con `v3-tanda/bajo.sh ctest -R ...`:
+
+| Prueba | Resultado |
+|---|---|
+| `CramionUpdateTests` | OK, 148 comprobaciones, TODO OK (5,1 s): ademas de las de antes, Authenticode codigo a codigo (1), rutas de red (6) y con prefijo (14) |
+| `CramionPackageCodeTests` | OK, 29 comprobaciones, TODO OK (2,1 s): autores por id (5), otro paquete con el mismo principio de nombre (2) y la marca como carpeta (9) |
+| `CramionPackTests` | OK, 0 fallos (2,1 s), con «mismo tamano y otra fecha» (3) |
+| `web-api/test_api.py` | OK, todas las pruebas de la API (servidor local en 127.0.0.1) |
+
+- `crfirma publica` con la clave de verdad sigue dando `8c8adaf3...8ce9484b` (sin imprimir la privada).
+- Clave privada, repetida al terminar (con los commits de la revision): 13 873 objetos de git (tambien los no
+  alcanzables), 1 607 archivos del worktree (sin `build-rm`) y los 81 de `v3-tanda`: **0 coincidencias** de la semilla
+  (hex en minusculas y mayusculas y los 32 bytes). El `.key` sigue solo con permiso para su propietario; `build-rm` no
+  tiene zips ni `CRAMION_SIGN_KEY`.
+- No ejecutadas: `CramionCppScriptTests` y `CramionTemplateTests` (lentas; el cambio de `sourcesIn` solo toca los
+  nombres que empiezan por punto y lo prueba `CramionPackageCodeTests` con el `CppScriptSystem` real),
+  `CramionBuildConfigTests` y `CramionAndroidBuildTests` (la revision no toca su codigo), y nada con ventana ni GPU: lo
+  nuevo del Package Manager (11, 12 y 13) esta compilado pero sin ver (*Que probar a mano*, 7 y 8).
 
 **Riesgos que quedan** (no arreglados, y por que):
 - **Vuelta a una version vieja**: la firma cubre los bytes del zip, no su version. Quien controle la release (o el feed)
@@ -375,5 +457,15 @@ Android, manual), con los arreglos en un commit aparte.
   partidas (no es una via para hacer trampas).
 - `crfirma claves` crea el `.key` con el permiso heredado de la carpeta y lo restringe justo despues (una ventana de
   microsegundos). La clave de verdad ya tiene el permiso bien.
-- Sigue sin probarse con ventana ni GPU (ver *Que probar a mano*); anadir: con la pregunta del codigo C++ abierta,
-  abrir otro proyecto: la ventana se cierra y no se instala nada.
+- **Borrar a mano un `.cpp`** (o la carpeta de un paquete fuera del Package Manager) deja su codigo en la DLL hasta la
+  siguiente compilacion de verdad: `upToDate()` no ve fuentes que desaparecen (de antes de la 3.0; el comentario de
+  `EditorProject.cpp`, «si era un .cpp, se compila sin el», no se cumple). El Package Manager ya lo resuelve para sus
+  paquetes (12); el arreglo general es del nucleo (guardar la lista de fuentes de la ultima compilacion, compararla en
+  `upToDate()` y borrar la DLL cuando no quede ninguna) y no se hizo aqui por tocar `CppScripts.cpp`, que comparten
+  otros bloques.
+- Sin manifiesto (si `writeManifest` falla: disco lleno, permisos) la carpeta se descomprime entera en cada arranque:
+  lento, pero correcto. Un archivo de mas en la carpeta (que el paquete no trae) ni se detecta ni se borra: se
+  comprueba lo que trae el paquete.
+- Authenticode solo mira los `.exe` y `.dll` de la raiz del paquete (los de `toolchain/` y `android/` no los carga el
+  actualizador); el SHA-256 y la firma Ed25519 cubren el zip entero.
+- Sigue sin probarse con ventana ni GPU: ver *Que probar a mano* (7 y 8 son de esta revision).
