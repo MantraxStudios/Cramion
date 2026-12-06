@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -64,6 +65,18 @@ bool samePieces(const std::vector<TransparentPiece>& got,
         ++i;
     }
     return true;
+}
+
+// La clave de un lote de sprites como SpritePass::batchDistances: la de su
+// esquina mas lejana (un quad en z = cz, centrado en cx, cy).
+float spriteBatchKey(const gfx::TransparentSortKey& key, float cx, float cy, float half, float cz = 0.0f) {
+    float farthest = std::numeric_limits<float>::lowest();
+    for (const float sx : {-1.0f, 1.0f}) {
+        for (const float sy : {-1.0f, 1.0f}) {
+            farthest = std::max(farthest, key(core::Vec3{cx + sx * half, cy + sy * half, cz}));
+        }
+    }
+    return farthest;
 }
 
 // El hueco a fuerza bruta: antes de la primera pieza que va por delante.
@@ -256,6 +269,75 @@ int main() {
         check(bounded, "tandas <= 2 x piezas + 1 y cada pieza una vez (200 casos)");
     }
 
+    // Revision: la clave de orden (TransparentSortKey). En perspectiva la
+    // distancia de siempre; con una camara ortografica (2D) la profundidad a lo
+    // largo de la vista, para que lo que esta en el mismo plano empate.
+    std::printf("Clave de orden (perspectiva y ortografica)\n");
+    {
+        const core::Vec3 eye{0.0f, 0.0f, 10.0f};
+        const core::Vec3 up{0.0f, 1.0f, 0.0f};
+        // La camara 2D del editor (Editor2D: mira a -z) y una de juego girada
+        // con senos y cosenos (cos(-90 grados) = -4e-8 en float, no 0).
+        const core::Mat4 view_2d = core::lookAt(eye, eye + core::Vec3{0.0f, 0.0f, -1.0f}, up);
+        const float yaw = -core::kPi * 0.5f;
+        const core::Mat4 view_noisy =
+            core::lookAt(eye, eye + core::normalize(core::Vec3{std::cos(yaw), 0.0f, std::sin(yaw)}), up);
+        const auto ortho = gfx::TransparentSortKey::fromView(eye, view_2d, true);
+        const auto ortho_noisy = gfx::TransparentSortKey::fromView(eye, view_noisy, true);
+        const auto persp = gfx::TransparentSortKey::fromView(eye, view_2d, false);
+        const core::Vec3 plane[] = {{0.0f, 0.0f, 0.0f}, {37.5f, -12.25f, 0.0f}, {-80.0f, 45.0f, 0.0f},
+                                    {123.456f, 0.001f, 0.0f}};
+        bool ties = true;
+        bool ties_noisy = true;
+        for (const core::Vec3& p : plane) {
+            ties = ties && ortho(p) == ortho(plane[0]);
+            ties_noisy = ties_noisy && ortho_noisy(p) == ortho_noisy(plane[0]);
+        }
+        check(ortho.orthographic && ties && ortho(plane[0]) == 10.0f,
+              "ortografica: todo lo del plano z = 0 empata (la profundidad, no la distancia)");
+        check(view_noisy.m[0][2] != 0.0f && ties_noisy, "ortografica girada con senos y cosenos: tambien empata",
+              std::to_string(ortho_noisy(plane[3]) - ortho_noisy(plane[0])));
+        check(ortho(core::Vec3{5.0f, 5.0f, -3.0f}) > ortho(plane[2]) && ortho(core::Vec3{0.0f, 0.0f, 2.0f}) < ortho(plane[0]),
+              "ortografica: lo de mas al fondo va antes");
+        check(!persp.orthographic && persp(plane[1]) == core::length(plane[1] - eye),
+              "perspectiva: la distancia a la camara de siempre");
+        check(!gfx::TransparentSortKey::fromView(eye, core::Mat4{}, true).orthographic,
+              "vista rota (matriz vacia): vuelve a la distancia");
+    }
+    {
+        // Juego 2D con todo en z = 0 repartido por la pantalla: capas de
+        // sprites (fondo, personaje en el centro, primer plano), polvo en un
+        // borde y un VFX en una esquina. Antes del orden comun: los sprites por
+        // capas, despues las particulas y despues el VFX. Con la profundidad,
+        // igual; con la distancia, el polvo y el VFX se colaban entre las capas.
+        const core::Vec3 eye{0.0f, 0.0f, 10.0f};
+        const core::Mat4 view =
+            core::lookAt(eye, eye + core::Vec3{0.0f, 0.0f, -1.0f}, core::Vec3{0.0f, 1.0f, 0.0f});
+        const auto plan2d = [&](const gfx::TransparentSortKey& key) {
+            const std::vector<float> sprites = {spriteBatchKey(key, 0.0f, 0.0f, 20.0f),     // fondo
+                                                spriteBatchKey(key, 2.0f, 1.0f, 0.5f),      // personaje
+                                                spriteBatchKey(key, -15.0f, -10.0f, 1.5f)};  // primer plano
+            const std::vector<float> vfx = {key(core::Vec3{18.0f, 10.0f, 0.0f})};
+            const auto pieces = gfx::mergeTransparentPieces({}, sprites, vfx);
+            const gfx::TransparentGaps gaps(pieces);
+            std::vector<std::uint32_t> per_gap(gaps.count(), 0);
+            for (const core::Vec3& dust : {core::Vec3{15.0f, -8.0f, 0.0f}, core::Vec3{14.0f, -7.5f, 0.0f}}) {
+                ++per_gap[gaps.gap(key(dust))];
+            }
+            return gfx::planTransparentRuns(pieces, per_gap);
+        };
+        const auto as_before = [](const std::vector<TransparentRun>& runs) {
+            return runs.size() == 3 && runs[0].family == F::Sprites && runs[0].first == 0 && runs[0].count == 3 &&
+                   runs[1].family == F::Particles && runs[2].family == F::Vfx && runs[2].count == 1;
+        };
+        const auto runs_ortho = plan2d(gfx::TransparentSortKey::fromView(eye, view, true));
+        const auto runs_distance = plan2d(gfx::TransparentSortKey::fromView(eye, view, false));
+        check(as_before(runs_ortho), "2D ortografica: capas de sprites, particulas y VFX como antes",
+              describe(runs_ortho));
+        check(!as_before(runs_distance), "(la misma escena por distancia si cambiaba el orden: la prueba distingue)",
+              describe(runs_distance));
+    }
+
     std::printf("Niebla de lo transparente\n");
     {
         check(sizeof(gfx::GpuTransparentFog) == 192, "GpuTransparentFog: 192 bytes (std140)");
@@ -328,6 +410,26 @@ int main() {
               "el peso acotado (cerca, lejos y sin opacidad)");
         check(gfx::kOitMaxColor * gfx::kOitMaxWeight * 30.0f < 65504.0f,
               "30 capas al maximo no desbordan el half float del acumulado");
+        // Revision: con muchas mas (200 capas opacas y brillantes, cerca) el
+        // acumulado half float si se desborda a infinito; oit_composite.frag
+        // lo acota a su maximo: el pixel sale saturado, no negro.
+        {
+            const float half_max = 65504.0f;
+            float accum = 0.0f;
+            float weight_sum = 0.0f;
+            float revealage = 1.0f;
+            for (int i = 0; i < 200; ++i) {
+                const float w = gfx::oitWeight(5.0f, 1.0f);
+                accum += std::clamp(20.0f * 1.0f, 0.0f, gfx::kOitMaxColor) * w;
+                if (accum > half_max) accum = std::numeric_limits<float>::infinity();  // RGBA16F
+                weight_sum += 1.0f * w;
+                revealage *= 1.0f - 1.0f;
+            }
+            const float average = std::min(accum, half_max) / std::clamp(weight_sum, 1e-5f, half_max);
+            const float result = average * (1.0f - revealage);
+            check(std::isinf(accum) && std::isfinite(result) && result > 5.0f && result <= 20.0f,
+                  "desbordado (200 capas brillantes): color saturado, no negro", std::to_string(result));
+        }
     }
 
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);

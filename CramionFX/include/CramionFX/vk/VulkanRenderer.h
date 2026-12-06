@@ -3168,7 +3168,7 @@ private:
     bool prepareGlassDraws(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     void drawGlassRange(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, std::uint32_t first,
                         std::uint32_t count);
-    float glassDrawDistance(const GlassDraw& glass) const;
+    float glassDrawDistance(const GlassDraw& glass, const TransparentSortKey& key) const;
     // VFX en dos tiempos (VulkanRendererVfx.cpp): vista, prepare y simulacion.
     bool prepareVfxDraws(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     // Vidrio, sprites, particulas y VFX en un solo renderizado, ordenados

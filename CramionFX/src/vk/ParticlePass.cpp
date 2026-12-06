@@ -161,7 +161,7 @@ vk::raii::Pipeline ParticlePass::createPipeline(const VulkanDevice& device, vk::
 bool ParticlePass::prepare(const VulkanDevice& device, std::uint32_t frame,
                            const ParticleDrawList& particles, const core::Mat4& view,
                            const core::Mat4& view_projection, const TransparentGaps* gaps,
-                           const core::Vec3& eye) {
+                           const TransparentSortKey& key) {
     if (frame >= buffers_.size()) {
         return false;
     }
@@ -208,7 +208,7 @@ bool ParticlePass::prepare(const VulkanDevice& device, std::uint32_t frame,
         for (const ParticleInstance& p : list) {
             if (p.color.w <= 0.0f || p.size <= 0.0f) continue;
             visible.push_back(p);
-            gap_of.push_back(gaps->gap(core::length(p.position - eye)));
+            gap_of.push_back(gaps->gap(key(p.position)));
         }
         std::vector<std::uint32_t> order, first;
         bucketByGap(gap_of, gaps->count(), order, first);

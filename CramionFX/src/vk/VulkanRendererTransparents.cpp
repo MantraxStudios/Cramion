@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace cramion::gfx {
@@ -230,23 +231,26 @@ void VulkanRenderer::bindTransparentFog(const vk::raii::CommandBuffer& cmd, vk::
 
 // --- Orden comun entre familias (render.TransparentSort) ---
 
-float VulkanRenderer::glassDrawDistance(const GlassDraw& glass) const {
+float VulkanRenderer::glassDrawDistance(const GlassDraw& glass, const TransparentSortKey& key) const {
     const ActorDraw& draw = *glass.actor;
-    // El arma en primera persona (RM-capas), delante de todo.
-    if (draw.viewmodel) return 0.0f;
+    // El arma en primera persona (RM-capas), delante de todo (en ortografica
+    // la profundidad puede ser negativa: la menor clave posible).
+    if (draw.viewmodel) return std::numeric_limits<float>::lowest();
     core::Vec3 center = draw.bounds_center;
     if (draw.per_submesh) {
         const core::Aabb& box = lod0Box(draw, glass.submesh);
         center = (box.min + box.max) * 0.5f;
     }
-    return core::length(center - camera_position_);
+    return key(center);
 }
 
 void VulkanRenderer::recordSortedTransparents(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
                                               bool glass_on, bool sprites_on, bool particles_on, bool vfx_on) {
     const vk::Extent2D extent = scene_color_.extent();
     if (extent.width == 0 || extent.height == 0) return;
-    const core::Vec3 eye = camera_position_;
+    // La clave de todas las familias: distancia a la camara, o profundidad
+    // con una camara ortografica (2D: lo coplanar empata, orden de siempre).
+    const TransparentSortKey key = TransparentSortKey::fromView(camera_position_, camera_view_, camera_orthographic_);
 
     // --- Cada familia se prepara antes (fuera de cualquier renderizado: la
     // oclusion del vidrio y la simulacion de los VFX son compute y la copia
@@ -257,19 +261,19 @@ void VulkanRenderer::recordSortedTransparents(const vk::raii::CommandBuffer& cmd
     const bool glass_ready = glass_on && prepareGlassDraws(cmd, frame_index);
     if (glass_ready) {
         glass_keys.reserve(glass_draws_.size());
-        for (const GlassDraw& glass : glass_draws_) glass_keys.push_back(glassDrawDistance(glass));
+        for (const GlassDraw& glass : glass_draws_) glass_keys.push_back(glassDrawDistance(glass, key));
     }
     // Con el jitter del TAA, como lo opaco (como recordSpritePass y recordParticlePass).
     if (sprites_on && sprite_pass_.prepare(device_, frame_index, sprites_, current_jittered_view_projection_)) {
-        sprite_pass_.batchDistances(frame_index, eye, sprite_keys);
+        sprite_pass_.batchDistances(frame_index, key, sprite_keys);
     }
-    if (vfx_on && prepareVfxDraws(cmd, frame_index)) vfx_pass_.drawDistances(frame_index, vfx_keys);
+    if (vfx_on && prepareVfxDraws(cmd, frame_index)) vfx_pass_.drawDistances(frame_index, key, vfx_keys);
 
     const std::vector<TransparentPiece> pieces = mergeTransparentPieces(glass_keys, sprite_keys, vfx_keys);
     const TransparentGaps gaps(pieces);
     std::vector<std::uint32_t> per_gap;
     if (particles_on && particle_pass_.prepare(device_, frame_index, particles_, camera_view_,
-                                               current_jittered_view_projection_, &gaps, eye)) {
+                                               current_jittered_view_projection_, &gaps, key)) {
         particle_pass_.gapCounts(frame_index, per_gap);
     }
     const std::vector<TransparentRun> runs = planTransparentRuns(pieces, per_gap);

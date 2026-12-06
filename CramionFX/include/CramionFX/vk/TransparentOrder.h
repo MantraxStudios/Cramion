@@ -1,7 +1,10 @@
 #ifndef CRAMION_VK_TRANSPARENT_ORDER_H
 #define CRAMION_VK_TRANSPARENT_ORDER_H
 
+#include "CramionFX/core/Math.h"
+
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -12,7 +15,8 @@ namespace cramion::gfx {
 // render.TransparentSort). Antes cada familia iba en su propia pasada y en
 // un orden fijo (vidrio, sprites, particulas, VFX): el humo detras de una
 // ventana se pintaba ENCIMA del vidrio. Ahora se ordenan juntas de atras
-// adelante por su distancia a la camara, a un coste razonable:
+// adelante por su distancia a la camara (con una camara ortografica, por su
+// profundidad: TransparentSortKey), a un coste razonable:
 //
 //   - Piezas "gruesas": cada submalla de vidrio, cada lote de sprites (misma
 //     textura seguida) y cada efecto del VFX Graph. Cada familia ya llega en
@@ -25,8 +29,9 @@ namespace cramion::gfx {
 //     minimos acumulados la busqueda es binaria, y el reparto es estable (las
 //     de mezcla alfa siguen de atras adelante dentro de su hueco).
 //
-// Empates (misma distancia, como en 2D con todo en z = 0): el orden de
-// siempre de las familias (vidrio, sprites, particulas, VFX).
+// Empates (misma clave, como en 2D con todo en z = 0 y la camara
+// ortografica): el orden de siempre de las familias (vidrio, sprites,
+// particulas, VFX).
 //
 // Coste: como mucho 2 x (piezas + 1) tandas de particulas (alfa y aditivas)
 // mas una tanda por cada cambio de familia de las piezas; sin piezas
@@ -52,6 +57,41 @@ struct TransparentRun {
     TransparentFamily family = TransparentFamily::Glass;
     std::uint32_t first = 0;
     std::uint32_t count = 0;
+};
+
+// La clave de orden de un punto (la "distancia" de las piezas y de las
+// particulas). En perspectiva, su distancia a la camara (no cambia al girar
+// la vista). Con una camara ortografica (2D), su profundidad a lo largo de la
+// vista, como el modo por defecto de Unity: con la distancia, un sprite en una
+// esquina de la pantalla quedaba "mas lejos" que una particula del centro
+// aunque los dos estuvieran en z = 0, y la particula acababa detras de las
+// capas de delante. Con la profundidad, lo que esta en un mismo plano frente a
+// la camara empata y manda el orden de siempre de las familias.
+struct TransparentSortKey {
+    core::Vec3 eye{};
+    core::Vec3 forward{0.0f, 0.0f, -1.0f};  // hacia donde mira (solo ortografica)
+    bool orthographic = false;
+
+    // De la matriz de vista (core::lookAt: la camara mira hacia -z). Las
+    // componentes casi nulas de la direccion (el ruido de un seno o un coseno
+    // de 90 grados, ~1e-8) se quitan: asi lo coplanar empata exactamente.
+    static TransparentSortKey fromView(const core::Vec3& eye, const core::Mat4& view, bool orthographic) {
+        TransparentSortKey key;
+        key.eye = eye;
+        if (!orthographic) return key;
+        const auto clean = [](float c) { return std::fabs(c) < 1e-5f ? 0.0f : c; };
+        const core::Vec3 f{clean(-view.m[0][2]), clean(-view.m[1][2]), clean(-view.m[2][2])};
+        const float norm = core::length(f);
+        if (!(norm > 0.5f)) return key;  // vista rota: la distancia
+        key.forward = f * (1.0f / norm);
+        key.orthographic = true;
+        return key;
+    }
+
+    float operator()(const core::Vec3& point) const {
+        const core::Vec3 d = point - eye;
+        return orthographic ? core::dot(forward, d) : core::length(d);
+    }
 };
 
 // a se dibuja antes que b: mas lejos, o a la misma distancia, la familia que

@@ -4,6 +4,7 @@
 #include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/vk/OitPass.h"
 #include "CramionFX/vk/TransparentFog.h"
+#include "CramionFX/vk/TransparentOrder.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
 
@@ -1541,7 +1542,7 @@ bool VfxPass::prepare(std::uint32_t frame, const VfxView& view, bool simulate) {
             const bool mesh_off = mesh_draw && (d.disabled_outputs & kVfxOutMesh) != 0u;
             if ((!mesh_draw || has_mesh) && !mesh_off) {
                 const DrawItem item{slot.index, d.blend, mesh_draw, core::length(position - view.camera_position),
-                                    d.sort_order};
+                                    d.sort_order, position};
                 if (d.blend == VfxBlend::Distortion) {
                     // Al buffer de distorsion, no a la imagen. Apagada por la
                     // calidad (o en este tipo de efecto): no se dibuja nada.
@@ -1945,10 +1946,10 @@ void VfxPass::recordDraw(const vk::raii::CommandBuffer& cmd, std::uint32_t frame
     recordDrawRange(cmd, frame, viewport, 0, static_cast<std::uint32_t>(draws_[frame].size()));
 }
 
-void VfxPass::drawDistances(std::uint32_t frame, std::vector<float>& out) const {
+void VfxPass::drawDistances(std::uint32_t frame, const TransparentSortKey& key, std::vector<float>& out) const {
     out.clear();
     if (frame >= draws_.size()) return;
-    for (const DrawItem& item : draws_[frame]) out.push_back(item.distance);
+    for (const DrawItem& item : draws_[frame]) out.push_back(key(item.position));
 }
 
 void VfxPass::recordDrawRange(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,

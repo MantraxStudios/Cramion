@@ -18,9 +18,12 @@ void main() {
         discard;  // nada transparente en este pixel
     }
     float weight = texelFetch(oit_weight, pixel, 0).r;
-    vec3 average = accum.rgb / max(weight, 1e-5);
-    if (any(isnan(average)) || any(isinf(average))) {
-        average = vec3(0.0);  // desbordado (muchisimas capas muy brillantes)
+    // Con muchisimas capas muy brillantes el half float del acumulado (o del
+    // peso) se desborda a infinito: se acota a su maximo (un color saturado,
+    // del orden del de las capas) en vez de dejar el pixel negro.
+    vec3 average = min(accum.rgb, vec3(65504.0)) / clamp(weight, 1e-5, 65504.0);
+    if (any(isnan(accum.rgb)) || isnan(weight) || any(isnan(average)) || any(isinf(average))) {
+        average = vec3(0.0);  // NaN (algun shader lo escribio): negro, como antes
     }
     out_color = vec4(min(average, vec3(65504.0)), clamp(1.0 - revealage, 0.0, 1.0));
 }

@@ -420,6 +420,7 @@ private:
 };
 
 class TransparentFog;
+struct TransparentSortKey;
 
 // Lo que el renderizador necesita de la vista para simular y dibujar.
 struct VfxView {
@@ -546,10 +547,11 @@ public:
     void recordDraw(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport) const;
     // Cramion 3.0 (orden comun de lo transparente, TransparentOrder.h): los
     // efectos [first, first + count) de este hueco (en su orden de dibujo) y
-    // la distancia de cada uno a la camara. Tras prepare.
+    // la clave de cada uno (TransparentSortKey: distancia a la camara, o
+    // profundidad si es ortografica). Tras prepare.
     void recordDrawRange(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport,
                          std::uint32_t first, std::uint32_t count) const;
-    void drawDistances(std::uint32_t frame, std::vector<float>& out) const;
+    void drawDistances(std::uint32_t frame, const TransparentSortKey& key, std::vector<float>& out) const;
     // Distorsion: los efectos con mezcla Distortion de este hueco de frame
     // (tras prepare). recordDistortion, con el renderizado abierto sobre el
     // buffer de distorsion (RG16F, mezcla aditiva) y el depth en solo
@@ -646,6 +648,7 @@ private:
         bool mesh = false;  // pipeline de mallas (caras traseras fuera)
         float distance = 0.0f;
         int sort_order = 0;  // VfxInstanceDesc::sort_order
+        core::Vec3 position{};  // del efecto (la clave del orden comun, drawDistances)
     };
     // Una ranura aparcada: su indice y su rango del pool (VfxSlotRecycler).
     struct ParkedSlot {

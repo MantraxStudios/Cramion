@@ -3,6 +3,7 @@
 
 #include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/vk/TransparentFog.h"
+#include "CramionFX/vk/TransparentOrder.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
 
@@ -12,6 +13,7 @@
 #include <cstddef>
 #include <cstring>
 #include <iostream>
+#include <limits>
 
 namespace cramion::gfx {
 
@@ -389,18 +391,18 @@ void SpritePass::recordBatches(const vk::raii::CommandBuffer& cmd, std::uint32_t
     }
 }
 
-void SpritePass::batchDistances(std::uint32_t frame, const core::Vec3& eye, std::vector<float>& out) const {
+void SpritePass::batchDistances(std::uint32_t frame, const TransparentSortKey& key, std::vector<float>& out) const {
     out.clear();
     if (frame >= batches_.size()) return;
-    // Los vertices del ultimo prepare (scratch_): la esquina mas lejana.
+    // Los vertices del ultimo prepare (scratch_): la esquina mas lejana (en
+    // ortografica la profundidad puede ser negativa: se empieza en la menor).
     for (const Batch& batch : batches_[frame]) {
-        float farthest = 0.0f;
+        float farthest = std::numeric_limits<float>::lowest();
         for (std::uint32_t v = batch.first; v < batch.first + batch.count && v < scratch_.size(); ++v) {
-            const core::Vec3 d{scratch_[v].position[0] - eye.x, scratch_[v].position[1] - eye.y,
-                               scratch_[v].position[2] - eye.z};
-            farthest = std::max(farthest, d.x * d.x + d.y * d.y + d.z * d.z);
+            farthest = std::max(farthest, key(core::Vec3{scratch_[v].position[0], scratch_[v].position[1],
+                                                         scratch_[v].position[2]}));
         }
-        out.push_back(std::sqrt(farthest));
+        out.push_back(farthest == std::numeric_limits<float>::lowest() ? 0.0f : farthest);
     }
 }
 

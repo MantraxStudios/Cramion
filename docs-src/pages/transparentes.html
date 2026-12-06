@@ -57,7 +57,7 @@
   Cada familia de transparentes se dibujaba en su pasada y en un orden fijo (vidrio, sprites, partículas, VFX): el humo
   que sale de una chimenea <em>detrás</em> de una ventana se pintaba <em>encima</em> del cristal, y una partícula delante
   de un sprite podía quedar detrás de él. Con <code>render.TransparentSort</code> se ordenan juntas de atrás adelante
-  por su distancia a la cámara:
+  por su distancia a la cámara (con una cámara ortográfica, por su profundidad a lo largo de la vista):
 </p>
 <ul>
   <li>Las piezas <strong>grandes</strong> —cada parte de un objeto de vidrio, cada lote de sprites seguidos con la misma
@@ -65,9 +65,13 @@
     familia (el orden de capas de los sprites y el orden manual de los VFX se respetan).</li>
   <li>Las <strong>partículas</strong> (muchas y pequeñas) no se ordenan una a una contra todo: cada una cae en el hueco
     que le toca entre las piezas grandes. Dentro de cada hueco siguen de atrás adelante.</li>
-  <li>A la misma distancia (por ejemplo en 2D, todo a la misma profundidad) se mantiene el orden de antes.</li>
-  <li>El <strong>agua</strong> y los <strong>líquidos</strong> se dibujan antes que todo lo demás (lo que está dentro del
-    agua o detrás de una cascada sigue como antes).</li>
+  <li>En <strong>2D</strong> (cámara ortográfica) cuenta la profundidad, no dónde cae cada cosa en la pantalla: todo lo
+    que está en el mismo plano (por ejemplo en z = 0) empata y se mantiene el orden de antes (las capas de sprites,
+    después las partículas y después los VFX). En perspectiva, a la misma distancia, también.</li>
+  <li>El <strong>agua</strong> y los <strong>líquidos</strong> se dibujan antes que todo lo demás. Las partículas, los
+    sprites y los VFX ya iban después; el <strong>vidrio</strong>, que iba antes que el agua, ahora va detrás: una
+    ventana con un lago al fondo se ve bien, pero un vidrio sumergido visto desde fuera del agua se pinta encima de
+    la superficie.</li>
 </ul>
 <p>
   El coste es pequeño: un ordenamiento en la CPU (las partículas solo se reparten por huecos) y, como mucho, unas

@@ -28,12 +28,13 @@ public:
     // Prepara los vertices del frame. false si no hay nada que dibujar.
     // Cramion 3.0 (orden comun de lo transparente, render.TransparentSort):
     // con `gaps`, cada particula cae en su hueco de la secuencia de vidrio,
-    // sprites y VFX (TransparentGaps, por su distancia a `eye`); en el buffer,
+    // sprites y VFX (TransparentGaps, por su clave `key`: la distancia a la
+    // camara, o la profundidad si es ortografica); en el buffer,
     // las de mezcla alfa y las aditivas siguen cada una en su bloque, ahora
     // agrupadas por hueco (estable: las alfa siguen de atras adelante).
     bool prepare(const VulkanDevice& device, std::uint32_t frame, const ParticleDrawList& particles,
                  const core::Mat4& view, const core::Mat4& view_projection, const TransparentGaps* gaps = nullptr,
-                 const core::Vec3& eye = {});
+                 const TransparentSortKey& key = {});
     // Tras prepare con huecos: cuantas particulas tiene cada hueco y el dibujo
     // de uno (alfa y despues aditivas, con el renderizado abierto).
     void gapCounts(std::uint32_t frame, std::vector<std::uint32_t>& out) const;
