@@ -1,9 +1,11 @@
 # RM2-capas: capas de render en todo, sondas con capas propias, viewmodel completo y sombras por rayos por capas
 
 Rama `rm2-capas` (desde `main` dd0e5ca, 2.8.0 sin publicar). Segunda tanda: termina lo que `NOTAS-RM-capas.md`
-(rama `rm-capas`) dejo pendiente. El trabajo se corto el 18/11 a medias (commit 86cb022, sin compilar); esta sesion lo
-reviso entero, arreglo lo que estaba mal (ver *Revision*), anadio lo que faltaba (luces de Data Layers ocultas,
-caches de sombras al cambiar capas), lo compilo y lo probo.
+(rama `rm-capas`) dejo pendiente. El trabajo se corto el 18/11 a medias (commit 86cb022, sin compilar); la sesion del
+04/12 lo reviso entero, arreglo lo que estaba mal (ver *Revision*), anadio lo que faltaba (luces de Data Layers
+ocultas, caches de sombras al cambiar capas), lo compilo y escribio el manual, y se corto (limite de uso) con las
+ultimas pruebas sin commit. La del 06/12 lo cerro: segunda revision del diff entero, compilacion, todas las pruebas y
+commit (ver *Cierre del 06/12*).
 
 Todo lo nuevo vale lo neutro por defecto: las escenas, prefabs, `.crdata` y juegos de antes se ven igual (todo en la
 capa 0, camaras con "todas", sondas que ven lo de la camara, arma sin sombra ni VR). Sin CVars nuevas: lo que cambia
@@ -42,7 +44,7 @@ una Data Layer oculta en la vista Escena ya no iluminan (en Play y en el juego n
 - Las escenas de antes cargan igual (sin los campos nuevos: capa 0, sondas "como la camara" / todas). Pruebas: las
   nuevas de `CramionRenderLayersTests`.
 
-## Revision de lo que quedo a medias (esta sesion)
+## Revision de lo que quedo a medias (sesion del 04/12)
 
 Bien encaminado y se queda: capas en particulas (listas paralelas solo si algun emisor esta fuera de la capa 0), VFX
 (en `VfxPass::prepare`, solo el dibujo: la simulacion sigue), terreno y hierba (G-buffer, sombras, firma de las
@@ -73,6 +75,35 @@ Arreglado:
   como en `InputTests.cpp`) y una esperaba mal: algo en las capas 9 y 10 a la vez, con el sol sin la 9 y las locales
   sin la 10, si hace sombra de las dos (cada luz ve una de sus capas; es la regla de siempre, la de la camara). El
   caso "fuera de las dos" usa ahora una capa que ninguna ve, y hay una comprobacion de la regla.
+
+## Cierre del 06/12
+
+Lo que quedo sin commit el 04/12 (las pruebas de arriba y estas notas) era igual al respaldo
+`v3-tanda/respaldo-0612/Cramion-rm2-capas.patch` y se queda (commit 2dddf54). Segunda revision del diff entero
+`main...rm2-capas`, sin cambios de codigo: lo que hay esta bien. Comprobado en particular:
+- Mascaras de la TLAS frente a cada rayo: los personajes con sombra llevan tambien el bit del escenario (0x11), asi
+  que fuera solo de las locales (0x80) siguen en los rayos del sol como antes; los arboles, que el sol no traza, van a
+  0x40 si las locales con capas los quitan; los "sin sombra" (0x08) no cambian. La GI, los reflejos, las sondas por
+  rayos y el path tracing trazan con `kMaskAll` (o `kMaskAll & ~kMaskNoShadow`): ven las instancias con los bits
+  nuevos igual que antes.
+- `params.y/w` de las push constants de `rt_shadows.comp` (las puntuales con capas propias): en `rt_common.glsl` solo
+  las lee `hitRadiance` (GI y reflejos, que llevan sus propias push constants) y `rt_shadows.comp` no la llama.
+- Un cambio de mascara de una instancia rehace la TLAS entera (`RayTracing::setInstances` compara todo menos el
+  transform) y los arboles se vuelven a elegir (`rt_tree_layer_key_`). Las mascaras se calculan en `updateActors`
+  antes de `prepareRayTracingScene` (terreno y arboles), en el mismo frame. Los bits de las luces (`rt_layer_*`) los
+  pone el `updateUniforms` de la vista de pantalla, despues del de la captura de la sonda y antes de grabar los rayos.
+- La captura de la sonda (y el horneado) solo graban sombras, cielo, nubes, geometria, SSAO/SSGI/SSR e iluminacion:
+  con otra mascara cuentan el escenario (por `drawCpuActors`, `layer_override_`, sin la Hi-Z ni la fase tardia del
+  culling en GPU), el terreno, los bloques, la vegetacion y los decals; vidrio, agua, particulas, sprites y VFX no
+  salen en las sondas (como antes).
+- La copia de sombra del arma (`per_submesh = false`) no usa las cajas por cluster del viewmodel (`submeshBox`
+  devuelve nada y se prueba con su esfera real) y se dibuja con sus huesos y su transform real.
+- La vista previa de la vista Escena no la pisa `RenderSync` (`apply_main_camera` solo en la vista Juego); las
+  Render Textures parten de una copia de la camara con la culling mask (y la sonda) de su propio componente
+  (`applyCameraLayers`), asi que cada Render Texture tiene su mascara para todo lo que ahora tiene capas.
+- Indices de las luces en los bits de las push constants: solo las principales (`point_count < kMaxPointLights`,
+  `spot_count < kMaxSpotLights`), sin desplazamientos fuera de rango.
+- Corregido en *Pendiente* el motivo de las light layers: `normal.a` no esta libre (ver alli).
 
 ## Archivos tocados
 
@@ -140,15 +171,56 @@ Ninguna nueva.
 
 ## Pruebas
 
-RESULTADO_PRUEBAS
+Nuevas en `CramionRenderLayersTests` (`CramionCore/tests/RenderLayersTests.cpp`, ya registrada en
+`cmake/CramionTests.cmake` con la etiqueta `rapidos`; las `testRm2*`, sin GPU ni ventana):
+- Valores por defecto: `render_layers` = capa 0 en los diez componentes y en las estructuras del render
+  (`TerrainDesc`, `WaterBodyDesc`, `SpriteQuad`, `VfxInstanceDesc`, `Decal`), `VfxView::layer_mask` todas, listas de
+  capas de las particulas vacias, sonda colocada con todas, camara sin sonda propia y arma sin sombra ni VR.
+- Guardar y leer todos los campos nuevos; una escena de antes sin ellos carga con los valores neutros.
+- Mascara de la sonda de la camara (`reflectionMask`: la culling mask sin capas propias, las suyas con ellas) y que
+  las opciones del arma llegan al render (`applyCameraLayers`).
+- `filterByLayers`: sin listas de capas, listas cortas (lo que falta es capa 0), viendo todas o ninguna.
+- Particulas: cada una con las capas de su emisor (tambien las que ya estaban vivas al cambiarlas) y sin listas de
+  capas si todo esta en la capa 0.
+- Mascaras de la TLAS (`rtInstanceMask`) contra los rayos de `rt_shadows.comp` (sol, locales sin y con capas): tabla
+  con escenario, personaje, terreno, arbol y "sin sombra"; sin capas propias, la mascara de siempre.
+- Push constants de `rt_shadows.comp` (`rtShadowLayerPush`): los bits que lee el shader y enteros exactos en un float.
+- Firma de la sonda (`appendLayerSignature`): cualquier capa que entre o salga cuenta como cambio con la tolerancia
+  relativa del 3 % de `signatureChanged`.
+- `hiddenInEditor` (luces de una Data Layer oculta en la vista Escena).
+
+Resultado (06/12, `build-rm`, Release, clang; compilado con `v3-tanda/compila.sh` y ejecutadas una a una con
+`v3-tanda/bajo.sh`, sin ventana ni GPU):
+- `CramionRenderLayersTests`: **121 comprobaciones, 0 fallos** (53 de la primera tanda y 68 de esta).
+- `CramionShaderTests`: 19/19. Los shaders tocados (`rt_shadows.comp`, `rt_common.glsl`) se compilan a SPIR-V al
+  construir CramionFX: la variante normal y las 101 de `compat/` se regeneraron despues del cambio, sin errores
+  (`rt_shadows.comp` no tiene variante compatible: el modo compatible no traza rayos).
+- Sin regresiones: `CramionCoreTests` 102/102, `CramionPrefabTests` 73/73, `CramionSceneLoadTests` 43/43,
+  `CramionMeshTests` 199/199, `CramionTerrainTests` 126/126, `CramionWaterTests` 32/32,
+  `CramionReflectionProbeTests` 68/68, `CramionPhysicsTests` 174/174, `CramionOptimizationTests` 45/45.
+- `CramionFeatures21Tests` 240/242: los dos fallos son del lightmapper (densidad de las cartas 1.27 y 1.34; un rebote
+  mas, 0.651 frente a 0.652) y ya los daba la base con los mismos valores (`NOTAS-RM-ci.md` de la rama `rm-ci`,
+  `NOTAS-V3-terreno.md`); este bloque no toca el lightmapper.
+- `CramionWorldPartitionTests` 95/96: solo falla "con todo cargado, menos de 2 ms", una medida de tiempo de reloj de
+  `WorldPartition::update` con 20000 objetos (7.6 ms y 4.3 ms en dos pasadas) con el PC al 100 % de CPU por las
+  compilaciones de los demas bloques (prioridad baja); `NOTAS-RM-ci.md` ya la cuenta como sensible al tiempo (con
+  ASan tambien falla). Este bloque no toca World Partition ni `EntityInfo` (solo un comentario) y otros bloques la
+  dieron 96/96 en un momento con menos carga; repetirla con el PC libre.
+- Compilados sin errores ni avisos nuevos: CramionCore, CramionFX (con sus shaders), CramionEditor y esas pruebas.
+  CramionPlayer no se compilo en este worktree (no se toco su codigo; incluye cabeceras con campos nuevos al final y
+  parametros nuevos con valor por defecto): compilarlo en la integracion.
 
 ## Pendiente (y por que)
 
 - **Luces que iluminan por capas ("light layers")**: no. Hace falta saber en la pasada de iluminacion las capas de
-  cada pixel: un canal mas del G-buffer (el unico libre, `normal.a`, es RGBA16F: 11 bits enteros, no 32 capas) o un
-  destino R32UI nuevo, escrito por todos los shaders de geometria (skinned, superficie, meshlets, terreno, hierba,
-  bloques, vegetacion...) y leido por `lighting.frag`, los clusteres y los rayos. Es un cambio de formato del G-buffer
-  que no se puede validar sin GPU; queda para una tanda con banco de pruebas en GPU.
+  cada pixel y el G-buffer no tiene sitio: no queda ningun canal libre (`normal.a` lleva la reflectancia,
+  `gbuffer_surface.glsl`; el comentario de `GBuffer.h` que lo da por libre esta viejo) y el modo compatible usa 4
+  destinos de color, el minimo que garantiza Vulkan (`maxColorAttachments`), asi que alli no cabe uno mas. Seria un
+  destino R8/R32UI nuevo solo en el modo normal (y otro camino en el compatible) o empaquetar bits en un canal que hoy
+  se usa, escrito por todos los shaders de geometria (skinned, superficie y `.crshader` del usuario, meshlets,
+  terreno, hierba, bloques, vegetacion) y leido por `lighting.frag`, los clusteres, el vidrio, el agua, las
+  particulas y el VFX iluminados y los rayos. Es un cambio de formato del G-buffer que no se puede validar sin GPU y
+  que, si sale mal, estropea la imagen de todos los juegos; queda para una tanda con banco de pruebas en GPU.
 - **Contornos de juego: mas de 15 estilos por frame**: se queda en 15 (los de mas comparten el ultimo). Subirlo
   necesita mover los estilos de las push constants (128 bytes, el minimo garantizado) a un buffer por frame con su
   descriptor en el pool del post-proceso (contado a mano): un error ahi rompe el arranque de todos los juegos y no se
@@ -171,10 +243,19 @@ RESULTADO_PRUEBAS
 
 ## Para la integracion
 
-- La entrada de arriba en `CHANGELOG.md` (no se toca aqui).
+- La entrada de arriba en `CHANGELOG.md` (no se toca aqui). En la de 2.8.0 del viewmodel, "No proyectan sombra, no
+  estan en la escena de rayos ni en las sondas ... En VR y en camaras ortograficas no se aplica" pasa a ser lo de por
+  defecto: con *El arma proyecta sombra* si proyecta y con *Arma tambien en VR* se aplica en VR (en ortograficas
+  sigue sin aplicarse).
+- `ROADMAP.md` (linea del 🟡 "Outlines de juego, capas de render y arma en primera persona"): de lo que dice que falta
+  quedan solo las capas de luz que controlan la iluminacion (*light layers*, ver *Pendiente*) y probar en GPU.
 - Quitar de `PENDIENTES.md` (*Restos menores*) "las luces de una capa oculta en el editor siguen iluminando": no se
   toca aqui porque esa linea la cambian varias ramas de la tanda (conflicto seguro).
 - `cramion_docgen docs-src/pages` (tablas de los componentes con los campos nuevos) y `docs-src/build_manual.py`.
+- Conflictos de texto esperables (los dos lados se quedan): `TerrainDesc` en `TerrainPass.h` (v3-terreno anade
+  `height_blend`/`blend_contrast` al final, como aqui `render_layers`) y `WaterPass.h` (v3-transparentes anade la
+  niebla al final de la clase; aqui los miembros van tras `bodies_`).
+- Compilar CramionPlayer (aqui no se compilo: no se toco su codigo).
 
 ## Riesgos
 
