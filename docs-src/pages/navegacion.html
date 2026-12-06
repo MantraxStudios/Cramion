@@ -32,7 +32,9 @@
   <li>Cada baldosa lleva la <strong>huella de sus entradas</strong>: los colliders y terrenos que la tocan, los volúmenes,
     modificadores y enlaces de su zona, los ajustes de la malla y los de su tipo de agente. Al cargar, la baldosa cuya huella
     coincide entra tal cual (al momento); la que no, se <strong>genera como siempre</strong>. Así una escena que cambió desde el
-    último horneado nunca se queda con una malla vieja: solo tarda un poco más en lo que cambió.</li>
+    último horneado nunca se queda con una malla vieja: solo tarda un poco más en lo que cambió. En mundos grandes (origen
+    flotante), hornea y guarda con la cámara en el mismo sitio: si al guardar el origen del mundo ya no es el del horneado,
+    se genera todo hasta volver a hornear.</li>
   <li>La generación en tiempo real y los obstáculos dinámicos siguen igual: lo que se mueve en Play o en el juego rehace sus
     baldosas encima de la malla horneada.</li>
   <li><strong>Mundos por teselas</strong> (World Partition): al volver a hornear se conservan las baldosas del
@@ -99,8 +101,8 @@ public:
   <li>Cada <strong>Agente de navegación</strong> tiene, en <em>Tipo y áreas</em>, una lista de áreas con su propio coste o
     desmarcadas en <em>Se puede pisar</em> (como la máscara de áreas de Unity): el gato que odia el agua la rodea aunque el
     perro la cruce.</li>
-  <li>En el juego: <code>Navigation::setAreaCost("Agua", 8)</code> cambia el coste para todos (negativo = el del proyecto);
-    las consultas <code>...For</code> aceptan un filtro <code>{type, avoid = {áreas}, costs = {área = coste}}</code>.</li>
+  <li>En el juego: <code>Navigation::setAreaCost("Agua", 8)</code> cambia el coste para todos (negativo = el del proyecto;
+    al parar el Play del editor todas vuelven al del proyecto); las consultas <code>...For</code> aceptan un filtro <code>{type, avoid = {áreas}, costs = {área = coste}}</code>.</li>
 </ul>
 
 <h3 id="tipos">Tipos de agente</h3>

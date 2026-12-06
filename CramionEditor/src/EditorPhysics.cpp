@@ -320,6 +320,7 @@ void EditorApp::exitPlay() {
     fluid_preview_ = false;
     effectsExitPlay();
     nav_.resetAgents();  // la malla se queda (el mundo vuelve con los mismos UUID)
+    nav_.resetAreaCosts();  // lo que cambio el juego (Navigation.setAreaCost) no se queda en el editor
     stopVoxels();        // guarda el mundo con nombre; editando vuelve la vista previa
     play_state_ = PlayState::Edit;
     xr_rig_.reset();

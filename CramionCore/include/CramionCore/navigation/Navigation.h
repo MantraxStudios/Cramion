@@ -380,6 +380,9 @@ public:
     // Coste de un area en tiempo de ejecucion (no se guarda en los ajustes).
     void setAreaCost(int area, float cost);
     float areaCost(int area) const;
+    // Todas las areas vuelven al coste del proyecto (al salir de Play: lo que
+    // cambio el juego no se queda en el editor ni en el siguiente Play).
+    void resetAreaCosts();
     bool findPath(const core::Vec3& from, const core::Vec3& to, std::vector<core::Vec3>& path, const NavFilter& filter,
                   bool* partial = nullptr) const;
     bool projectPoint(const core::Vec3& point, core::Vec3& result, float extent, const NavFilter& filter) const;

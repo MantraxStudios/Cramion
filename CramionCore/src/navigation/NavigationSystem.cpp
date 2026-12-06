@@ -868,6 +868,18 @@ struct NavigationSystem::Impl {
         m.m[3][2] += nav_offset.z;
         return m;
     }
+    // Nada guardado en espacio nav (recien vaciada con clear): nav_offset se
+    // puede cambiar sin mover nada.
+    bool navSpaceEmpty() const {
+        if (!volumes.empty() || !active_tiles.empty() || !tiles.empty() || !sources.empty() || !modifiers.empty() ||
+            !links.empty() || !agents.empty()) {
+            return false;
+        }
+        for (const auto& layer : layers) {
+            if (!layer->tiles.empty() || !layer->parked.empty()) return false;
+        }
+        return true;
+    }
     MeshProvider mesh_provider;
     TerrainProvider terrain_provider;
     physics::PhysicsSystem* physics = nullptr;
@@ -2575,6 +2587,11 @@ struct NavigationSystem::Impl {
     // de DetourCrowd: asi siempre los coge este y no su animacion).
     void stepLinks(int li, float dt) {
         Layer& L = *layers[static_cast<std::size_t>(li)];
+        // Sin ningun NavMeshLink en la escena no hay enlaces a los que subir:
+        // sin las esquinas de mas por agente y frame (como antes de la 3.0).
+        // Si aun queda una conexion de un enlace recien borrado, la sigue
+        // afterCrowd (la animacion de DetourCrowd).
+        const bool any_links = !links.empty();
         for (auto& [handle, agent] : agents) {
             if (agent.layer != li || agent.index < 0) continue;
             dtCrowdAgent* ag = L.crowd->getEditableAgent(agent.index);
@@ -2589,8 +2606,9 @@ struct NavigationSystem::Impl {
                 }
                 continue;
             }
-            if (ag->state != DT_CROWDAGENT_STATE_WALKING || ag->targetState == DT_CROWDAGENT_TARGET_NONE ||
-                ag->targetState == DT_CROWDAGENT_TARGET_VELOCITY || ag->corridor.getPathCount() == 0) {
+            if (!any_links || ag->state != DT_CROWDAGENT_STATE_WALKING ||
+                ag->targetState == DT_CROWDAGENT_TARGET_NONE || ag->targetState == DT_CROWDAGENT_TARGET_VELOCITY ||
+                ag->corridor.getPathCount() == 0) {
                 continue;
             }
             float verts[DT_CROWDAGENT_MAX_CORNERS * 3];
@@ -3132,6 +3150,21 @@ bool NavigationSystem::loadBaked(const std::filesystem::path& file, std::string*
     forgetBaked();
     NavBakeData data;
     if (!readNavMeshFile(file, data, error)) return false;
+    // Origen flotante: las baldosas estan en el espacio nav del horneado
+    // (nav_offset entra en su hash). Con la navegacion vacia (recien abierta
+    // la escena) ese espacio se puede elegir: se toma el del horneado. Si no,
+    // CramionPlayer (que no desplaza la navegacion al cargar una escena) no
+    // reutilizaba ninguna baldosa despues de moverse el origen en la escena
+    // anterior, ni en una escena guardada lejos del 0.
+    if (d.navSpaceEmpty()) {
+        const nlohmann::json info = nlohmann::json::parse(data.info, nullptr, false);
+        const auto offset = info.is_object() ? info.find("nav_offset") : info.end();
+        if (offset != info.end() && offset->is_array() && offset->size() == 3 && (*offset)[0].is_number() &&
+            (*offset)[1].is_number() && (*offset)[2].is_number()) {
+            const Vec3 o{(*offset)[0].get<float>(), (*offset)[1].get<float>(), (*offset)[2].get<float>()};
+            if (std::isfinite(o.x) && std::isfinite(o.y) && std::isfinite(o.z)) d.nav_offset = o;
+        }
+    }
     d.bake_status.loaded = true;
     d.bake_status.file_tiles = static_cast<int>(data.tiles.size());
     d.bake_status.inputs_hash = data.inputs_hash;
@@ -3222,7 +3255,8 @@ bool NavigationSystem::saveBaked(const std::filesystem::path& file, NavBakeRepor
                                {"conservadas", kept},
                                {"tipos", types},
                                {"tile_size", d.settings.tile_size},
-                               {"cell_size", d.settings.cell_size}}
+                               {"cell_size", d.settings.cell_size},
+                               {"nav_offset", {d.nav_offset.x, d.nav_offset.y, d.nav_offset.z}}}
                     .dump();
     std::size_t bytes = 0;
     if (!writeNavMeshFile(file, data, error, &bytes)) return false;
@@ -3261,6 +3295,11 @@ void NavigationSystem::setAreaCost(int area, float cost) {
 float NavigationSystem::areaCost(int area) const {
     if (area < 0 || area >= kNavAreaCount) return 1.0f;
     return impl_->baseCost(area);
+}
+
+void NavigationSystem::resetAreaCosts() {
+    impl_->runtime_costs.fill(-1.0f);
+    impl_->applyCosts();
 }
 
 int NavigationSystem::agentType(ecs::Entity agent) const {

@@ -482,6 +482,30 @@ void testBake() {
         check(samePath(path, built) && samePath(giant_path, built_giant), "los mismos caminos (los dos tipos)");
     }
     {
+        // CramionPlayer tras moverse el origen flotante en la escena anterior
+        // (la navegacion no se desplaza al cargar otra): vacia, toma el
+        // espacio del horneado y las baldosas encajan.
+        NavigationSystem nav;
+        nav.setSettings(settings);
+        nav.shiftOrigin(Vec3{2048.0f, 0.0f, -1024.0f});
+        nav.waitForBuild(level.world);  // la escena de antes, con el origen movido
+        nav.clear();                    // cambio de escena
+        nav.loadBaked(file);
+        nav.waitForBuild(level.world);
+        const NavBakeStatus status = nav.bakeStatus();
+        std::vector<Vec3> path;
+        nav.findPath(from, to, path);
+        std::printf("  (origen movido: %d del archivo, %d generadas)\n", status.reused, status.rebuilt);
+        check(status.reused == built_stats.tiles + built_giant_stats.tiles && status.rebuilt == 0 && samePath(path, built),
+              "con el origen movido antes de cargar, las baldosas salen del archivo");
+        // Con malla ya hecha no se cambia su espacio (moveria lo que hay).
+        nav.shiftOrigin(Vec3{1024.0f, 0.0f, 0.0f});
+        nav.loadBaked(file);
+        const Vec3 offset = nav.navToLocal();
+        check(offset.x == -1024.0f && offset.y == 0.0f && offset.z == 0.0f,
+              "con malla ya generada, cargar el .crnav no mueve su espacio");
+    }
+    {
         // nav.UseBakedMesh = false: se genera todo aunque haya .crnav.
         cvar::Registry::instance().set("nav.UseBakedMesh", "false");
         NavigationSystem nav;
@@ -764,6 +788,12 @@ void testAreas() {
     level.world.destroy(dog);
     nav.setAreaCost(water_area, -1.0f);
     check(nav.areaCost(water_area) == 20.0f, "un coste negativo vuelve al del proyecto");
+    // Al salir de Play el editor llama a resetAreaCosts: el siguiente Play
+    // (y las consultas del editor) vuelven a los costes del proyecto.
+    nav.setAreaCost(water_area, 1.0f);
+    nav.resetAreaCosts();
+    nav.findPath(Vec3{-8, 0, 0}, Vec3{8, 0, 0}, path);
+    check(nav.areaCost(water_area) == 20.0f && pathLength(path) > 17.0f, "resetAreaCosts vuelve a los costes del proyecto");
 
     // Franja de Agua de lado a lado: sin el bit del area no hay camino.
     water.get<NavModifier>().size = Vec3{2.0f, 4.0f, 50.0f};
