@@ -103,14 +103,25 @@ struct ReflectionBakeReport {
     std::filesystem::path file;  // vacio si no se guardo (save = false)
 };
 // Hornea las sondas de la escena (`only` vacio: todas; si no, esas), guarda
-// el .crrefl junto a `scene_file` (conserva el horneado de las demas y quita
-// el de las que ya no existen) y lo pone en el renderizador. Entre frames:
-// espera a la GPU en cada sonda. Con `save` false no hace falta la escena
-// guardada ni se escribe nada: el horneado se queda en memoria (scripts en el
-// juego exportado, donde la escena va dentro del paquete).
+// el .crrefl junto a `scene_file` (conserva el horneado de las demas; el de
+// las que no estan en el mundo solo se quita al hornear todas y guardar: con
+// World Partition pueden estar en una celda descargada) y lo pone en el
+// renderizador. Entre frames: espera a la GPU en cada sonda. Con `save` false
+// no hace falta la escena guardada ni se escribe nada: el horneado se queda
+// en memoria (scripts en el juego exportado, donde la escena va dentro del
+// paquete).
 ReflectionBakeReport bakeReflectionProbes(ecs::World& world, gfx::VulkanRenderer& renderer, const scene::Scene& scene,
                                           const std::filesystem::path& scene_file,
                                           const std::vector<Uuid>& only = {}, bool save = true);
+// Los cubos que quedan tras hornear (bakeReflectionProbes): los de `previous`
+// de las sondas de `present` (las que estan en el mundo), con los de `baked`
+// encima (por id; los nuevos detras) y, sin `prune`, los de las demas al
+// final mientras quepan (kMaxPlacedProbeCubes). bakeReflectionProbes solo
+// poda al hornear todas y guardar.
+std::vector<gfx::BakedReflectionCube> mergeBakedReflectionCubes(const std::vector<gfx::BakedReflectionCube>& previous,
+                                                                const std::vector<gfx::PlacedProbeId>& present,
+                                                                std::vector<gfx::BakedReflectionCube> baked,
+                                                                bool prune);
 
 // Estado de cada sonda de la escena (MCP reflection_probes, scripts
 // Graphics.reflectionProbes, gizmo del editor): horneada o no, y cuanto se

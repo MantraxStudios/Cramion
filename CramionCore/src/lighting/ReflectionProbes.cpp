@@ -298,6 +298,37 @@ void loadSceneReflectionProbes(const std::filesystem::path& scene_file, gfx::Vul
     renderer.setBakedReflectionCubes(std::move(cubes));
 }
 
+std::vector<gfx::BakedReflectionCube> mergeBakedReflectionCubes(const std::vector<gfx::BakedReflectionCube>& previous,
+                                                                const std::vector<gfx::PlacedProbeId>& present,
+                                                                std::vector<gfx::BakedReflectionCube> baked,
+                                                                bool prune) {
+    const auto same_id = [](std::vector<gfx::BakedReflectionCube>& list, const gfx::PlacedProbeId& id) {
+        return std::find_if(list.begin(), list.end(), [&](const gfx::BakedReflectionCube& c) { return c.id == id; });
+    };
+    std::vector<gfx::BakedReflectionCube> cubes;
+    std::vector<const gfx::BakedReflectionCube*> absent;
+    for (const gfx::BakedReflectionCube& cube : previous) {
+        if (std::find(present.begin(), present.end(), cube.id) != present.end()) {
+            cubes.push_back(cube);
+        } else if (!prune) {
+            absent.push_back(&cube);
+        }
+    }
+    for (gfx::BakedReflectionCube& cube : baked) {
+        const auto same = same_id(cubes, cube.id);
+        if (same != cubes.end()) {
+            *same = std::move(cube);
+        } else {
+            cubes.push_back(std::move(cube));
+        }
+    }
+    for (const gfx::BakedReflectionCube* cube : absent) {
+        if (cubes.size() >= gfx::kMaxPlacedProbeCubes) break;
+        if (same_id(cubes, cube->id) == cubes.end()) cubes.push_back(*cube);
+    }
+    return cubes;
+}
+
 ReflectionBakeReport bakeReflectionProbes(ecs::World& world, gfx::VulkanRenderer& renderer, const scene::Scene& scene,
                                           const std::filesystem::path& scene_file, const std::vector<Uuid>& only,
                                           bool save) {
@@ -324,33 +355,28 @@ ReflectionBakeReport bakeReflectionProbes(ecs::World& world, gfx::VulkanRenderer
         if (!only.empty() && std::find(only.begin(), only.end(), e.uuid()) == only.end()) continue;
         targets.push_back(Target{e.uuid(), e.worldPosition()});
     }
-    std::vector<gfx::BakedReflectionCube> cubes;
-    for (const gfx::BakedReflectionCube& cube : renderer.bakedReflectionCubes()) {
-        if (std::find(existing.begin(), existing.end(), cube.id) != existing.end()) cubes.push_back(cube);
-    }
     if (targets.empty() && only.empty() && report.total == 0) {
         report.error = "no hay ninguna Reflection Probe en la escena";
     }
 
+    std::vector<gfx::BakedReflectionCube> baked;
     for (const Target& target : targets) {
         gfx::BakedReflectionCube cube;
         std::string error;
         if (!renderer.bakeReflectionCube(scene, target.position, cube, &error)) {
             ++report.failed;
             report.error = error;
-            // Lo que impide una impide todas (modo compatible, rayos...).
+            // Lo que impide una impide todas (modo compatible, Unlit, ningun frame dibujado...).
             break;
         }
         cube.id = placedProbeId(target.id);
-        const auto same = std::find_if(cubes.begin(), cubes.end(),
-                                       [&](const gfx::BakedReflectionCube& c) { return c.id == cube.id; });
-        if (same != cubes.end()) {
-            *same = std::move(cube);
-        } else {
-            cubes.push_back(std::move(cube));
-        }
+        baked.push_back(std::move(cube));
         ++report.baked;
     }
+    // Los cubos de las sondas que no estan en el mundo solo se quitan al
+    // hornear todas y guardar (mergeBakedReflectionCubes).
+    std::vector<gfx::BakedReflectionCube> cubes = mergeBakedReflectionCubes(
+        renderer.bakedReflectionCubes(), existing, std::move(baked), /*prune=*/save && only.empty());
     if (cubes.size() > gfx::kMaxPlacedProbeCubes) {
         report.error = "hay mas de " + std::to_string(gfx::kMaxPlacedProbeCubes) +
                        " sondas horneadas: solo se usan las primeras";

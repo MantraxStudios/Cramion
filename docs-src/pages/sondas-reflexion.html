@@ -40,7 +40,8 @@
 <ul>
   <li><strong>Vuelve a hornear</strong> cuando muevas la sonda (más de 5 cm: el Inspector lo avisa y la caja del gizmo se
     pone naranja) o cambie mucho lo que la rodea. Hornear una conserva el horneado de las demás; las sondas borradas se
-    quitan del archivo.</li>
+    quitan del archivo al hornear todas. Con World Partition y regiones cargadas, carga antes todas las celdas: las sondas
+    de una celda descargada no están en la escena y "Hornear todas" quitaría su horneado.</li>
   <li><strong>Con el trazado de rayos encendido</strong> se hornea igual, por rasterización (como se captura la sonda que
     sigue a la cámara: sombras en cascada y, si la escena la tiene, la luz rebotada horneada): durante el horneado el trazado
     se pausa, sin tocar el presupuesto ni las historias, y vuelve como estaba.</li>
@@ -97,6 +98,7 @@
   ejemplo, al cambiar la hora del día o al abrir una puerta. Espera a la GPU (decenas de milisegundos por sonda): úsalo en
   momentos puntuales, no en cada frame. Necesita un frame ya dibujado (en el <code>start()</code> del primer frame de la
   escena devuelve -1). En el Play del editor, al salir de Play vuelven las sondas del <code>.crrefl</code> de la escena.
+  Hornea las que están en la escena en ese momento; las de las celdas descargadas del World Partition conservan su horneado.
 </p>
 <pre><code class="language-cpp">// Todas las sondas de la escena (devuelve cuántas horneó, o -1 si no se pudo):
 int hechas = Graphics::bakeReflectionProbes().asInt();

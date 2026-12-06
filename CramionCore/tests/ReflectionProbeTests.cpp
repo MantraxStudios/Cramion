@@ -6,9 +6,10 @@
 // danados, version futura; v2 comprimido y v1 ya guardados), el componente
 // (registro y escena guardada y vuelta a leer), la unica sonda del modo
 // compatible, GpuLights tal como lo declaran los shaders (sus fuentes, en las
-// dos variantes) con el sampler de las sondas colocadas de cada uno, y la API
-// de los scripts (Graphics.reflectionProbes / bakeReflectionProbes con un host
-// de prueba). Devuelve 0 si todo va.
+// dos variantes) con el sampler de las sondas colocadas de cada uno, los cubos
+// que quedan tras hornear (podar o conservar los de las sondas que no estan en
+// el mundo) y la API de los scripts (Graphics.reflectionProbes /
+// bakeReflectionProbes con un host de prueba). Devuelve 0 si todo va.
 
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
@@ -1004,6 +1005,55 @@ void placedProbeSamplers() {
     }
 }
 
+// Lo que queda tras hornear (mergeBakedReflectionCubes): hornear todas y
+// guardar quita los cubos de las sondas que no estan en el mundo; hornear una,
+// o en memoria (scripts), los conserva (con World Partition pueden estar en
+// una celda descargada), detras de los demas y mientras quepan.
+void mergeCubes() {
+    std::printf("Cubos tras hornear: podar o conservar los de las sondas que no estan\n");
+    const auto ids = [](const std::vector<gfx::BakedReflectionCube>& cubes) {
+        std::vector<std::uint64_t> out;
+        for (const gfx::BakedReflectionCube& c : cubes) out.push_back(c.id.high);
+        return out;
+    };
+    const auto id = [](std::uint64_t n) { return gfx::PlacedProbeId{n, n * 7 + 1}; };  // como cube()
+    const std::vector<gfx::BakedReflectionCube> previous = {cube(1, 8, 2, 10), cube(2, 8, 2, 20), cube(3, 8, 2, 30)};
+    const std::vector<gfx::PlacedProbeId> present = {id(1), id(3), id(4)};  // la 2 no esta en el mundo
+
+    // Hornear todas y guardar (editor): la 2 se va, la 3 se sustituye en su
+    // sitio y la 4 (nueva) va detras.
+    const std::vector<gfx::BakedReflectionCube> baked = {cube(3, 8, 2, 99), cube(4, 8, 2, 40)};
+    std::vector<gfx::BakedReflectionCube> merged = lighting::mergeBakedReflectionCubes(previous, present, baked, true);
+    check(ids(merged) == std::vector<std::uint64_t>{1, 3, 4} && merged[1].texels == baked[0].texels,
+          "podando: sin la que no esta; la horneada sustituye a la suya y la nueva va detras");
+
+    // Sin podar (hornear una, o en memoria): la 2 se conserva, al final.
+    merged = lighting::mergeBakedReflectionCubes(previous, present, {cube(3, 8, 2, 99)}, false);
+    check(ids(merged) == std::vector<std::uint64_t>{1, 3, 2} && merged[2].texels == previous[1].texels,
+          "sin podar: la que no esta en el mundo conserva su cubo, detras");
+    check(ids(lighting::mergeBakedReflectionCubes(previous, present, {}, false)) == std::vector<std::uint64_t>{1, 3, 2},
+          "sin hornear nada ni podar: los mismos cubos");
+
+    // Lleno (kMaxPlacedProbeCubes): las que estan, enteras; la que no, fuera
+    // (aunque este delante en la lista).
+    std::vector<gfx::BakedReflectionCube> full = {cube(7, 4, 1, 1)};  // no esta en el mundo
+    std::vector<gfx::PlacedProbeId> all_present;
+    for (std::uint64_t i = 0; i < gfx::kMaxPlacedProbeCubes; ++i) {
+        full.push_back(cube(100 + i, 4, 1, 1));
+        all_present.push_back(id(100 + i));
+    }
+    merged = lighting::mergeBakedReflectionCubes(full, all_present, {}, false);
+    const std::vector<std::uint64_t> full_ids = ids(merged);
+    check(merged.size() == gfx::kMaxPlacedProbeCubes &&
+              std::find(full_ids.begin(), full_ids.end(), std::uint64_t{7}) == full_ids.end(),
+          "lleno: la que no esta en el mundo deja su sitio a las que estan");
+
+    // Un id horneado que estaba entre los que no estan no sale dos veces.
+    merged = lighting::mergeBakedReflectionCubes(previous, {id(1)}, {cube(2, 8, 2, 77)}, false);
+    check(ids(merged) == std::vector<std::uint64_t>{1, 2, 3} && merged[1].texels == cube(2, 8, 2, 77).texels,
+          "sin duplicados: el horneado nuevo manda");
+}
+
 // Un host de Graphics de prueba (sin GPU): cuenta los horneados y dice donde
 // se horneo una sonda.
 class ProbeHost final : public scripting::GraphicsHost {
@@ -1105,6 +1155,7 @@ int main() {
     compressedFile();
     shaderLightLayout();
     placedProbeSamplers();
+    mergeCubes();
     scriptApi();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
