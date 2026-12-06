@@ -1313,14 +1313,16 @@ bool developerMode() {
 }
 
 #if defined(_WIN32)
-// \\servidor\carpeta (o //servidor/...): una ruta de red. Las locales con
-// prefijo (\\?\C:\..., \\.\C:\...) no lo son; \\?\UNC\servidor\... si.
+// \\servidor\carpeta (o //servidor/...): una ruta de red. Con prefijo (\\?\ o
+// \\.\) solo vale una unidad (\\?\C:\...): \\?\UNC\servidor\..., y tambien
+// \\?\GLOBALROOT\Device\Mup\servidor\... o un dispositivo, cuentan como de red.
 static bool networkPath(const fs::path& path) {
     const std::wstring s = path.wstring();
     const auto sep = [](wchar_t c) { return c == L'\\' || c == L'/'; };
     if (s.size() < 3 || !sep(s[0]) || !sep(s[1])) return false;
     if ((s[2] == L'?' || s[2] == L'.') && (s.size() == 3 || sep(s[3]))) {
-        return s.size() >= 8 && lowerWide(s.substr(4, 3)) == L"unc" && sep(s[7]);
+        const bool drive = s.size() >= 6 && ((s[4] >= L'A' && s[4] <= L'Z') || (s[4] >= L'a' && s[4] <= L'z')) && s[5] == L':';
+        return !drive;
     }
     return true;
 }

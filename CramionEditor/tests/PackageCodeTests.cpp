@@ -136,6 +136,18 @@ int main() {
               "un paquete con un nombre que empieza igual no queda bloqueado");
         fs::remove_all(sibling, ec);
     }
+    {
+        // La marca como carpeta (su nombre empieza por punto, como las ocultas
+        // que se saltan) tambien bloquea: lo mismo que dice isBlocked.
+        const fs::path other = assets / "Packages" / "com.bob.carpeta";
+        write(other / "Scripts" / "Dentro.cpp", "// codigo");
+        fs::create_directories(other / scripting::kCppBlockedMarker, ec);
+        const std::vector<fs::path> with_folder = cpp.sources();
+        check(packagecode::isBlocked(other) && !contains(with_folder, other / "Scripts" / "Dentro.cpp") &&
+                  contains(with_folder, assets / "Scripts" / "Mio.cpp"),
+              "la marca como carpeta tambien bloquea (como la ve el Package Manager)");
+        fs::remove_all(other, ec);
+    }
     check(packagecode::setBlocked(installed, false, {}, &error) && !packagecode::isBlocked(installed) &&
               contains(cpp.sources(), installed / "Scripts" / "Roca.cpp"),
           "al permitirlo se quita la marca y vuelve a compilarse");

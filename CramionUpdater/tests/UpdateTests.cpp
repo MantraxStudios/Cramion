@@ -545,6 +545,10 @@ int main(int argc, char** argv) {
                   !update::secureUrl("\\\\?\\UNC\\servidor\\carpeta\\Cramion-win64.zip"),
               "una ruta de red (\\\\servidor\\carpeta) se rechaza");
         check(update::secureUrl("\\\\?\\C:\\Descargas\\Cramion-win64.zip"), "una ruta local con prefijo \\\\?\\ se acepta");
+        check(!update::secureUrl("\\\\?\\GLOBALROOT\\Device\\Mup\\servidor\\carpeta\\Cramion-win64.zip") &&
+                  !update::secureUrl("\\\\.\\UNC\\servidor\\carpeta\\Cramion-win64.zip") &&
+                  update::secureUrl("\\\\.\\D:\\Descargas\\Cramion-win64.zip"),
+              "con prefijo solo vale una unidad (\\\\?\\GLOBALROOT\\Device\\Mup\\... es de red)");
 #endif
         update::Release insecure = release;
         insecure.zip_url = "http://127.0.0.1:9/Cramion-win64.zip";

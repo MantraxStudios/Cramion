@@ -58,8 +58,8 @@
 <ul>
   <li>En la web y en la ficha del Package Manager, las versiones con código llevan la marca
     <strong>Contiene código C++</strong> (la Store lo calcula con el índice del <code>.crwpack</code> al subirlo).</li>
-  <li>Al instalar o actualizar uno, el editor enseña <strong>la lista de sus archivos de código</strong> y quién lo publicó, y
-    pregunta: <em>Instalar y permitir el código</em>, <em>Instalar sin el código</em> (se instalan los assets y el código queda
+  <li>Al instalar o actualizar uno, el editor enseña <strong>la lista de sus archivos de código</strong> y quién lo publicó
+    (el nombre de la cuenta de la Store y su <em>@usuario</em>, que es único), y pregunta: <em>Instalar y permitir el código</em>, <em>Instalar sin el código</em> (se instalan los assets y el código queda
     bloqueado) o <em>Cancelar</em>.</li>
   <li><strong>Confiar en este autor</strong>: la casilla del aviso (solo para paquetes de la Store, con la cuenta que los
     publicó) no vuelve a preguntar por sus paquetes. Se guarda en
@@ -70,6 +70,12 @@
     scripts se la salta. La ficha del paquete instalado dice <em>Código C++: N archivo(s), bloqueado</em> y tiene
     <em>Permitir el código...</em>, que lo desbloquea y lo compila. Si quitas el código bloqueado, las escenas que usaran sus
     scripts los verán como scripts que faltan.</li>
+  <li><strong>Código que ya se compiló</strong>: si quitas un paquete cuyo código estaba permitido, o lo reinstalas o
+    actualizas con <em>Instalar sin el código</em>, su código sale también de los scripts ya compilados (se borra la DLL de
+    <code>Library/CppScripts</code> y se compila el resto). Con Play en marcha o compilando, la instalación espera a que
+    terminen y <em>Quitar</em> no se deja.</li>
+  <li><strong>Paquetes instalados antes de la 3.0</strong>: no llevan la marca y su código se sigue compilando como antes.
+    Para bloquearlo, reinstálalo (o actualízalo) y elige <em>Instalar sin el código</em>.</li>
 </ul>
 
 <h4 id="carpetas">Dónde va cada cosa</h4>

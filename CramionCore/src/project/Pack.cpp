@@ -880,7 +880,9 @@ std::unordered_map<std::string, DiskFile> scanFolder(const std::filesystem::path
             entry.refresh(fe);
             if (fe) continue;
 #else
-            // Windows: el tamano y la fecha ya vienen de la enumeracion.
+            // Windows (STL de MSVC): el tamano y la fecha ya vienen de la
+            // enumeracion. libstdc++ (Linux) no los guarda: un stat por
+            // llamada, con o sin refresh.
             const std::filesystem::directory_entry& entry = *it;
 #endif
             DiskFile f;

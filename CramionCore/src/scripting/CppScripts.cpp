@@ -387,12 +387,17 @@ std::vector<std::filesystem::path> sourcesIn(const std::filesystem::path& root, 
     for (std::filesystem::recursive_directory_iterator it(root, std::filesystem::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
         const std::string name = utf8(it->path().filename());
-        if (it->is_directory(ec) && !name.empty() && name[0] == '.') {
-            it.disable_recursion_pending();
+        // La marca antes que las carpetas ocultas (su nombre empieza por
+        // punto): archivo o carpeta, bloquea la carpeta que la contiene, lo
+        // mismo que ve el Package Manager (packagecode::isBlocked). Solo los
+        // nombres con punto delante se comparan (sin copias para los demas).
+        if (!name.empty() && name[0] == '.' && lower(name) == kCppBlockedMarker) {
+            blocked.push_back(it->path().parent_path());
+            if (std::error_code marker_ec; it->is_directory(marker_ec)) it.disable_recursion_pending();
             continue;
         }
-        if (lower(name) == kCppBlockedMarker) {
-            blocked.push_back(it->path().parent_path());
+        if (it->is_directory(ec) && !name.empty() && name[0] == '.') {
+            it.disable_recursion_pending();
             continue;
         }
         const std::string ext = lower(utf8(it->path().extension()));

@@ -515,7 +515,7 @@ const std::vector<ToolDef>& toolDefs() {
                       {"sort", prop("string", "downloads (por defecto), recent, name o featured")}, {"limit", prop("integer", "Cuantos (1-100, 50)")},
                       {"show", prop("boolean", "Abrir la ventana del Package Manager (para ensenarla o capturarla con screenshot)")},
                       {"select", prop("string", "Con show: el paquete elegido en la ventana")}}, {}});
-        d.push_back({"package_versions", "Todas las versiones publicadas de un paquete de la Store, de la mas nueva a la mas vieja: tamano, SHA-256, cambios, dependencias, motor y si el autor la retiro; y la version instalada.",
+        d.push_back({"package_versions", "Todas las versiones publicadas de un paquete de la Store, de la mas nueva a la mas vieja: tamano, SHA-256, cambios, dependencias, motor, si trae codigo C++ (has_code: package_install pide allow_cpp) y si el autor la retiro; y la version instalada.",
                      {{"name", prop("string", "Identificador del paquete (com.autor.paquete)")}}, {"name"}});
         d.push_back({"package_install", "Instala, actualiza o baja de version un paquete: 'name' y 'version' (sin version o 'latest': la ultima no retirada) desde la Store, o 'file' con un .crwpack del disco. Descarga (o lo toma de Library/PackageCache), comprueba el SHA-256, instala antes sus dependencias y cambia Assets/Packages/<nombre> por la version pedida. Corre en segundo plano: mira package_state.",
                      {{"name", prop("string", "Identificador del paquete")}, {"version", prop("string", "Version exacta (1.2.0) o latest")},

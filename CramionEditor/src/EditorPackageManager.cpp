@@ -396,6 +396,40 @@ void saveInstalled(const fs::path& project, const std::map<std::string, Installe
 
 fs::path cacheFolder(const fs::path& project) { return project / "Library" / "PackageCache"; }
 
+// Lo preparado esta en Library/PackageCache del proyecto en que se pidio: si
+// entretanto se abrio otro (por ejemplo por MCP), no es para este.
+bool stagedFor(const std::vector<PackageStaged>& staged, const fs::path& project) {
+    for (const PackageStaged& st : staged) {
+        if (st.content.parent_path() != cacheFolder(project)) return false;
+    }
+    return true;
+}
+
+// Las DLL de los scripts de C++ ya compiladas llevan codigo que ya no debe
+// cargarse (un paquete bloqueado o quitado; upToDate() solo mira fechas y no
+// ve fuentes que desaparecen): se borran y se vuelve a mirar la carpeta. false
+// si alguna no se pudo borrar (en uso).
+bool dropCompiledScripts(scripting::CppScriptSystem& cpp, const fs::path& build) {
+#if defined(_WIN32)
+    const fs::path library_ext = ".dll";
+#else
+    const fs::path library_ext = ".so";
+#endif
+    std::vector<fs::path> libraries;
+    std::error_code ec;
+    for (fs::directory_iterator it(build, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() == library_ext) libraries.push_back(it->path());
+    }
+    bool removed = true;
+    for (const fs::path& library : libraries) {
+        std::error_code rm;
+        fs::remove(library, rm);
+        removed &= !rm;
+    }
+    cpp.setBuildFolder(build);
+    return removed;
+}
+
 // Lo instalado del proyecto abierto (se relee al cambiar de proyecto).
 void syncProject(PackageManagerState& s, const fs::path& project) {
     if (s.project_folder == project) return;
@@ -468,6 +502,9 @@ public:
             const RemotePackage remote = parsePackage(reply.value("package", json::object()));
             // La cuenta de la Store que lo publico (no el "author" del manifiesto).
             author = remote.author.empty() ? remote.author_user : remote.author;
+            // Con su usuario: el nombre visible lo elige cada uno (otro puede
+            // llamarse igual) y la ventana pregunta si se confia en esa cuenta.
+            if (!remote.author_user.empty() && author != remote.author_user) author += " (@" + remote.author_user + ")";
             trust_key = packagecode::trustKey(registry_, remote.author_user, remote.author_id);
             const RemoteVersion* chosen = nullptr;
             for (const RemoteVersion& v : remote.versions) {
@@ -491,6 +528,13 @@ public:
                 return false;
             }
             pkg_version = chosen->version;
+            // El nombre y la version acaban en rutas (la cache y Assets/Packages):
+            // solo validos, diga lo que diga el servidor (con "../" se escribiria
+            // fuera, sin pasar por la pregunta del codigo C++).
+            if (!crwpack::validName(pkg_name) || !crwpack::validVersion(pkg_version)) {
+                error = name + ": la Store devolvio un nombre o una version no validos";
+                return false;
+            }
             sha = chosen->sha256;
             archive = cacheFolder(project_) / (name + "@" + pkg_version + ".crwpack");
             fs::create_directories(archive.parent_path(), ec);
@@ -703,6 +747,11 @@ void EditorApp::packageInstall(const std::string& name, const std::string& versi
                 std::cerr << "[Paquetes] " << installer->error << "\n";
                 return;
             }
+            if (!app.has_project_ || !stagedFor(installer->staged, app.project_.folder)) {
+                state->last_error = "Se abrio otro proyecto mientras se preparaba la instalacion: no se instala en este";
+                app.pushToast("Package Manager", state->last_error, 2);
+                return;
+            }
             // Codigo C++ (PackageCode.h): nunca se compila sin permiso. La
             // ventana pregunta antes de copiar nada; el MCP decide con allow_cpp.
             std::vector<PackageStaged> staged = installer->staged;
@@ -730,18 +779,63 @@ void EditorApp::packageInstall(const std::string& name, const std::string& versi
 // principal: toca la base de datos de assets).
 void EditorApp::packageApplyStaged(const std::vector<PackageStaged>& staged) {
     PackageManagerState& s = packageManager();
+    // Se abrio otro proyecto mientras se esperaba (importaciones, la pregunta
+    // del codigo C++): lo preparado era para el anterior.
+    if (!has_project_ || !stagedFor(staged, project_.folder)) {
+        s.busy = false;
+        s.setStatus({});
+        s.last_error = "Se abrio otro proyecto mientras se preparaba la instalacion: no se instala en este";
+        pushToast("Package Manager", s.last_error, 2);
+        return;
+    }
+    // Codigo C++ que se compilo cuando estaba permitido y ahora se instala
+    // bloqueado: hay que sacarlo de la DLL de los scripts (abajo), y en Play
+    // o compilando esa DLL esta en uso (o sale una nueva que aun lo lleva).
+    bool blocks_code = false;
+    for (const PackageStaged& st : staged) {
+        if (st.code_files.empty() || st.allow_code) continue;
+        const fs::path target = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(st.info.name);
+        std::error_code ec;
+        blocks_code |= fs::exists(target, ec) && !packagecode::isBlocked(target);
+    }
     // Los modelos sin importar de un paquete (.fbx, .obj...) se importan en
     // otro hilo y escriben su .crdata al terminar: con uno en marcha, cambiar
     // ya la carpeta dejaria el modelo de la version anterior en la nueva. Se
     // aplica cuando terminen (sigue ocupado hasta entonces).
-    if (!imports_.empty()) {
+    if (!imports_.empty() || (blocks_code && (playing() || cpp_scripts_.compiling()))) {
         s.busy = true;
-        s.setStatus("Esperando a que terminen las importaciones...");
+        s.setStatus(!imports_.empty() ? "Esperando a que terminen las importaciones..."
+                                      : "Esperando a que acaben Play y la compilacion de los scripts de C++...");
         s.post([staged](EditorApp& app) { app.packageApplyStaged(staged); });
         return;
     }
     s.busy = false;
     s.setStatus({});
+    std::string compiled_code;
+    if (blocks_code) {
+        for (const PackageStaged& st : staged) {
+            const fs::path target = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(st.info.name);
+            if (!st.code_files.empty() && !st.allow_code && !packagecode::isBlocked(target) &&
+                !packagecode::codeFilesIn(target).empty()) {
+                compiled_code += (compiled_code.empty() ? "" : ", ") + st.info.display_name;
+            }
+        }
+    }
+    if (!compiled_code.empty()) {
+        // Su codigo sigue dentro de la DLL de los scripts (se compilo cuando
+        // estaba permitido): se borra y, si queda codigo C++ en el proyecto,
+        // la siguiente mirada (ya con la marca puesta) compila sin el. Sin Play
+        // ni compilacion en marcha (se espero arriba) nadie la tiene abierta.
+        waitCppSourceCheck();  // la tarea de disco lee la ruta de la DLL
+        const bool removed = dropCompiledScripts(cpp_scripts_, project_.libraryFolder() / "CppScripts");
+        cpp_last_check_ = -10.0;  // con mas codigo C++, se compila ya
+        std::cout << "[Paquetes] Codigo C++ de " << compiled_code << " quitado de los scripts compilados\n";
+        if (!removed) {
+            s.last_error = "No se pudo borrar la DLL de los scripts (Library/CppScripts), que aun lleva el codigo de " +
+                           compiled_code + ": cierra lo que la use y borrala";
+            pushToast("Package Manager", s.last_error, 3);
+        }
+    }
     std::string summary;
     for (const PackageStaged& st : staged) {
         const fs::path target = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(st.info.name);
@@ -798,6 +892,15 @@ void EditorApp::packageRemove(const std::string& name) {
         return;
     }
     const fs::path target = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(name);
+    // Su codigo C++, si se compilo (permitido), sigue en la DLL de los scripts:
+    // se quita con el paquete. En Play o compilando esa DLL esta en uso.
+    const bool compiled_code = !packagecode::isBlocked(target) && !packagecode::codeFilesIn(target).empty();
+    if (compiled_code && (playing() || cpp_scripts_.compiling())) {
+        s.last_error = "Para Play (o espera a que acabe la compilacion de los scripts) para quitar " + name +
+                       ": su codigo C++ esta compilado en los scripts";
+        pushToast("Package Manager", s.last_error, 2);
+        return;
+    }
     std::error_code ec;
     fs::remove_all(target, ec);
     if (ec) {
@@ -814,6 +917,16 @@ void EditorApp::packageRemove(const std::string& name) {
     s.last_error.clear();
     std::cout << "[Paquetes] " << name << " quitado del proyecto\n";
     pushToast("Paquete quitado", name, 0);
+    if (compiled_code) {
+        waitCppSourceCheck();  // la tarea de disco lee la ruta de la DLL
+        if (!dropCompiledScripts(cpp_scripts_, project_.libraryFolder() / "CppScripts")) {
+            s.last_error = "No se pudo borrar la DLL de los scripts (Library/CppScripts), que aun lleva el codigo de " + name +
+                           ": cierra lo que la use y borrala";
+            pushToast("Package Manager", s.last_error, 3);
+        }
+        cpp_last_check_ = -10.0;  // con mas codigo C++, se compila ya sin el
+        std::cout << "[Paquetes] Codigo C++ de " << name << " quitado de los scripts compilados\n";
+    }
 }
 
 void EditorApp::packageOpenExport() {
@@ -1571,6 +1684,7 @@ std::string EditorApp::packageMcpTool(const std::string& name, const std::string
                             {"featured", p.featured},
                             {"tags", p.tags},
                             {"latest", p.has_latest ? p.latest.version : std::string()},
+                            {"has_code", p.has_latest && p.latest.has_code},  // la ultima trae C++ (allow_cpp)
                             {"installed_version", have},
                             {"update_available",
                              !have.empty() && p.has_latest && crwpack::compareVersions(p.latest.version, have) > 0}});
@@ -1607,6 +1721,7 @@ std::string EditorApp::packageMcpTool(const std::string& name, const std::string
                                 {"engine", v.engine},
                                 {"changelog", v.changelog},
                                 {"dependencies", v.dependencies},
+                                {"has_code", v.has_code},  // trae C++: package_install pide allow_cpp
                                 {"published", dateText(v.created)}});
         }
         return json{{"name", p.name},
