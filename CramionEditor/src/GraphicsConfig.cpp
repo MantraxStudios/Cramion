@@ -215,6 +215,7 @@ int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& rend
         if (key == "hdr_output") g.hdr_output = static_cast<gfx::HdrOutput>(std::clamp(static_cast<int>(value), 0, 3));
         if (key == "hdr_paper_white" && std::isfinite(value)) g.hdr_paper_white = gfx::clampPaperWhite(value);
         if (key == "hdr_max_nits" && std::isfinite(value)) g.hdr_max_nits = std::clamp(value, 80.0f, 10000.0f);
+        if (key == "latency_flash") g.latency_flash = value != 0.0f;  // RM2-SALIDA (indicador de Reflex)
         if (key == "shadows") renderer.setShadowsEnabled(value != 0.0f);
         if (key == "ray_tracing" && renderer.rayTracingSupported()) renderer.setRayTracingEnabled(value != 0.0f);
         if (key == "reflection_probe") renderer.setReflectionProbeEnabled(value != 0.0f);
@@ -260,6 +261,7 @@ bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRendere
     out << "hdr_output=" << static_cast<int>(g.hdr_output) << "\n";
     out << "hdr_paper_white=" << g.hdr_paper_white << "\n";
     out << "hdr_max_nits=" << g.hdr_max_nits << "\n";
+    out << "latency_flash=" << (g.latency_flash ? 1 : 0) << "\n";
     out << "shadows=" << (renderer.shadowsEnabled() ? 1 : 0) << "\n";
     out << "ray_tracing=" << (renderer.rayTracingEnabled() ? 1 : 0) << "\n";
     out << "reflection_probe=" << (renderer.reflectionProbeEnabled() ? 1 : 0) << "\n";
@@ -809,6 +811,10 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
             "Latencia media de los ultimos frames, de la entrada a la pantalla (ms; estimada sin Reflex ni "
             "present_wait) (lectura)",
             {}, false);
+        add("pc_latency_ms", number(out.breakdown.pc_latency_ms),
+            "Con NVIDIA Reflex: latencia del PC (de leer la entrada a que el frame termina en la GPU y se presenta, "
+            "ms; 0 sin Reflex) (lectura)",
+            {}, false);
         add("hdr_output", std::string(kHdrOutputNames[std::min<std::size_t>(static_cast<std::size_t>(g.hdr_output), 3)]),
             "Salida HDR: off (SDR), auto (HDR10 o scRGB, lo que de la pantalla), hdr10 o scrgb. Si la pantalla o el "
             "driver no la ofrecen, SDR. CVar render.output.Hdr",
@@ -819,10 +825,14 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
             "HDR: brillo del blanco de papel en nits (80..500): la UI y el blanco normal de la escena");
         add("hdr_max_nits", number(g.hdr_max_nits),
             "HDR: brillo maximo de la pantalla en nits (hasta 10000): las luces de la escena llegan hasta aqui");
+        add("latency_flash", g.latency_flash,
+            "NVIDIA Reflex: indicador de latencia (cada clic izquierdo dibuja un destello que mide el analizador de "
+            "latencia del monitor). Solo con low_latency y Reflex; apagado por defecto");
     }
     add("fps_limit", number(fps_limit_),
         "Tope de FPS del juego exportado: 0 = sin tope, 15..360 (espera al final de cada frame; con vsync manda "
-        "tambien la pantalla). Se guarda con Graphics.save(). En el editor no se aplica");
+        "tambien la pantalla; con Reflex o Anti-Lag 2 lo aplica el driver antes de leer la entrada). Se guarda con "
+        "Graphics.save(). En el editor no se aplica");
     // Sombras y texturas
     add("shadows", renderer_.shadowsEnabled(), "Sombras");
     add("shadow_resolution", number(g.shadow_resolution),
@@ -1034,6 +1044,11 @@ bool RendererGraphicsHost::set(const std::string& key, const GraphicsValue& valu
     } else if (key == "hdr_max_nits") {
         if (!need_number(80.0, 10000.0)) return false;
         g.hdr_max_nits = static_cast<float>(n);
+        renderer_.setGraphicsSettings(g);
+        return true;
+    } else if (key == "latency_flash") {  // RM2-SALIDA: indicador de latencia de Reflex
+        if (!need_bool()) return false;
+        g.latency_flash = flag;
         renderer_.setGraphicsSettings(g);
         return true;
     } else if (key == "fps_limit") {

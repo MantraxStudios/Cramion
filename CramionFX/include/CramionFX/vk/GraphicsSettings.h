@@ -77,6 +77,10 @@ struct GraphicsSettings {
     float hdr_paper_white = 200.0f;
     // Brillo maximo de la pantalla (las luces de la escena llegan hasta aqui).
     float hdr_max_nits = 1000.0f;
+    // NVIDIA Reflex: indicador de latencia (Reflex Flash Indicator). Con el, cada
+    // clic izquierdo lleva la marca TRIGGER_FLASH y el driver dibuja un destello
+    // que mide el analizador de latencia del monitor. Apagado por defecto.
+    bool latency_flash = false;
 
     friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 };

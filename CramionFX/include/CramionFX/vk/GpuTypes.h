@@ -349,11 +349,17 @@ struct GpuHdrOutputPush {
     float encoding = 1.0f;      // 1 = HDR10 (PQ, BT.2020), 2 = scRGB lineal
     float paper_white = 200.0f; // nits del blanco SDR y de la UI
     float max_nits = 1000.0f;   // brillo maximo de la pantalla
-    float manual_exposure = 1.0f;
-    float auto_exposure = 1.0f;  // 1 = la del histograma (buffer)
-    float exposure_compensation = 0.0f;  // EV
-    float gain_strength = 1.0f;  // 0 = sin luces por encima del papel
-    float tonemapper = 0.0f;     // el de la escena (la curva SDR del mapa de ganancia)
+    float gain_strength = 1.0f;  // 0 = sin luces por encima del papel (sin mapa este frame)
+    float ui_mask = 1.0f;        // 1 = sin ganancia donde la UI en el mundo / video / gizmos cambiaron la escena
+    float pad0 = 0.0f;
+    float pad1 = 0.0f;
+    float pad2 = 0.0f;
+};
+
+// Constante de push de la variante de la composicion que escribe el mapa de
+// ganancia de la salida HDR (composite.frag con CRAMION_HDR_GAIN).
+struct GpuHdrGainPush {
+    core::Vec4 params{1.0f, 0.0f, 0.0f, 0.0f};  // x = pico (max_nits / paper_white)
 };
 
 // Constante de push del motion blur y la profundidad de campo (camera_fx.frag).

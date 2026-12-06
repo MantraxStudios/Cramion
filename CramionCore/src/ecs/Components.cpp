@@ -821,7 +821,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.field({"gamma", "Gamma (medios)"}, s.gamma, Vec3Kind::ColorHdr);
         v.field({"gain", "Gain (luces)"}, s.gain, Vec3Kind::ColorHdr);
         v.field({"color_lut", "LUT (.cube)",
-                 "Archivo .cube (DaVinci Resolve, Photoshop...) relativo al proyecto, aplicado sobre la imagen ya "
+                 "Archivo .cube (DaVinci Resolve, Photoshop...) relativo a Assets, aplicado sobre la imagen ya "
                  "con el tono (en sRGB). Vacio = ninguna"},
                 s.color_lut);
         if (all || !s.color_lut.empty()) {

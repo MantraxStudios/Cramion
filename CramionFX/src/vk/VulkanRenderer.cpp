@@ -7602,6 +7602,9 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     recordCompositePass(cmd, frame_index);
     markPass(cmd, frame_index, "Composicion");
     }
+    // Salida HDR: copia de la escena compuesta (mascara de lo que se dibuja
+    // encima; un pase nuevo de aqui al FXAA va tambien en su lista).
+    recordHdrSceneSnapshot(cmd);
     // Planos de camara del video (lejano: donde no hay geometria; cercano:
     // encima). Solo en la vista de juego, antes de la UI en el mundo.
     if (video_planes_enabled_ && video_textures_.hasPlanes() && !editor_helpers_ && !capturing_ &&
@@ -12469,12 +12472,13 @@ void VulkanRenderer::recordCompositeTo(const vk::raii::CommandBuffer& cmd, std::
     settings.flare = Vec4{sun_screen_weight_,
                           static_cast<float>(screen.width) / static_cast<float>(std::max(screen.height, 1u)),
                           std::clamp(p.night_vision, 0.0f, 1.0f), 0.01f + 0.3f * last_daylight_};
-    fillColorLutSettings(settings);
+    fillColorLutSettings(settings, frame_index);
     composite_buffers_[frame_index].write(&settings, sizeof(settings));
 
     drawFullscreen<GpuBloomPush>(cmd, composite_pass_, &set, target, nullptr);
 
     pipelineBarrier(cmd, writtenToSampled(*target.handle()));
+    recordHdrGain(cmd, set);  // salida HDR: mapa de ganancia (VulkanRendererOutput.cpp)
 
     // Copia de la exposicion para el titulo de la ventana.
     vk::BufferCopy region{};

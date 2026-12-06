@@ -5,37 +5,38 @@
 //
 //   - La escena ya terminada (composicion + FXAA + la UI en el mundo), en
 //     sRGB de 8 bits, al brillo de papel (paper_white nits).
-//   - Las luces de la escena por encima del papel: mapa de ganancia. Se lee
-//     la imagen HDR de antes del tono (la misma que la composicion) y se
-//     compara la curva AgX de SDR con la de HDR (el mismo AgX con el hombro
-//     llevado hasta max_nits): donde la SDR ya se satura, el pixel se
-//     multiplica por lo que de mas daria la pantalla HDR. Los medios tonos no
-//     cambian (siguen al brillo de papel).
+//   - Las luces de la escena por encima del papel: mapa de ganancia por canal
+//     (composite.frag con CRAMION_HDR_GAIN): el tonemapper que eligio la
+//     escena con el hombro llevado hasta max_nits, entre el mismo en SDR (con
+//     la saturacion y la viveza de la escena en los dos). Los medios tonos no
+//     cambian (ganancia 1); sin LUT ni vineta el resultado es el tono HDR
+//     exacto, y con ellas se conserva la gradacion (la ganancia multiplica la
+//     imagen gradada). Por canal de 0 al pico: con la saturacion subida un
+//     canal puede bajar (la luz sale mas saturada, como en el tono HDR).
+//   - Donde lo que hay en la imagen final ya no es la composicion (la UI en
+//     el mundo, los planos de video, los contornos, los gizmos: se dibujan
+//     despues), sin ganancia: se compara con una copia de la escena tomada
+//     justo despues de la composicion.
 //   - La UI de pantalla (ImGui / UiRenderer), dibujada aparte sobre negro
 //     transparente (alfa premultiplicado), encima y siempre al brillo de
 //     papel (sin ganancia: un texto blanco no deslumbra).
 
-layout(set = 0, binding = 0) uniform sampler2D scene_sdr;
+layout(set = 0, binding = 0) uniform sampler2D scene_sdr;       // tras el FXAA
 layout(set = 0, binding = 1) uniform sampler2D ui_layer;
-layout(set = 0, binding = 2) uniform sampler2D scene_hdr;
-
-layout(set = 0, binding = 3) readonly buffer Exposure {
-    float exposure;
-    float log_exposure;
-    float average_luminance;
-    float initialized;
-} auto_exposure;
+layout(set = 0, binding = 2) uniform sampler2D gain_map;        // RGBA16F, 0..pico (1 = sin cambio)
+layout(set = 0, binding = 3) uniform sampler2D scene_final;     // ldr_color_ (antes del FXAA)
+layout(set = 0, binding = 4) uniform sampler2D scene_composed;  // copia tras la composicion
 
 // Debe coincidir con GpuHdrOutputPush (GpuTypes.h).
 layout(push_constant) uniform Push {
     float encoding;         // 1 = HDR10 (PQ), 2 = scRGB
     float paper_white;      // nits
     float max_nits;
-    float manual_exposure;
-    float auto_on;
-    float exposure_compensation;
-    float gain_strength;    // 0..1
-    float tonemapper;
+    float gain_strength;    // 0..1 (0: este frame no hay mapa)
+    float ui_mask;          // 1 = sin ganancia donde se dibujo algo encima de la escena
+    float pad0;
+    float pad1;
+    float pad2;
 } push;
 
 layout(location = 0) in vec2 v_uv;
@@ -44,35 +45,6 @@ layout(location = 0) out vec4 out_color;
 vec3 srgbToLinear(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
-}
-
-float luminance(vec3 c) {
-    return dot(c, vec3(0.2126, 0.7152, 0.0722));
-}
-
-float agxContrast(float x) {
-    float x2 = x * x;
-    float x4 = x2 * x2;
-    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-}
-
-// Curva AgX en luminancia (sin la matriz de primarios): escena -> pantalla
-// lineal 0..1 (la del tono de composite.frag).
-float agxCurve(float l) {
-    const float kMinEv = -12.47393;
-    const float kMaxEv = 4.026069;
-    float x = clamp((log2(max(l, 1e-10)) - kMinEv) / (kMaxEv - kMinEv), 0.0, 1.0);
-    return pow(max(agxContrast(x), 0.0), 2.2);
-}
-
-// AgX adaptado al rango de la pantalla: igual que el SDR en sombras y medios
-// tonos; donde el SDR se acerca a su blanco, el hombro sigue subiendo hasta
-// `peak` (max_nits / paper_white).
-float agxHdrCurve(float l, float peak) {
-    float sdr = agxCurve(l);
-    float extended = peak * agxCurve(l / peak);
-    float w = smoothstep(0.5, 0.95, sdr);
-    return mix(sdr, max(sdr, extended), w);
 }
 
 // PQ (SMPTE ST 2084): nits -> 0..1.
@@ -100,15 +72,18 @@ void main() {
     float ui_alpha = clamp(ui.a, 0.0, 1.0);
 
     // --- Mapa de ganancia (luces por encima del papel) ---
-    float gain = 1.0;
+    vec3 gain = vec3(1.0);
     if (push.gain_strength > 0.0 && peak > 1.001 && ui_alpha < 0.999) {
-        bool auto_on = push.auto_on > 0.5 && auto_exposure.initialized > 0.5;
-        float exposure = (auto_on ? auto_exposure.exposure : push.manual_exposure) * exp2(push.exposure_compensation);
-        float l = luminance(max(texture(scene_hdr, v_uv).rgb, vec3(0.0))) * exposure;
-        float sdr = agxCurve(l);
-        float hdr = agxHdrCurve(l, peak);
-        gain = clamp(hdr / max(sdr, 1e-4), 1.0, peak);
-        gain = mix(1.0, gain, clamp(push.gain_strength, 0.0, 1.0));
+        gain = clamp(texture(gain_map, v_uv).rgb, vec3(0.0), vec3(peak));
+        if (push.ui_mask > 0.5) {
+            // Lo dibujado tras la composicion: la imagen ya no es la compuesta
+            // (con 1/255 de margen; el ruido de la composicion es el mismo en
+            // las dos). Un borde semitransparente cuenta como cubierto.
+            vec3 d = abs(texture(scene_final, v_uv).rgb - texture(scene_composed, v_uv).rgb);
+            float cover = clamp(max(d.r, max(d.g, d.b)) * 255.0 - 1.0, 0.0, 1.0);
+            gain = mix(gain, vec3(1.0), cover);
+        }
+        gain = mix(vec3(1.0), gain, clamp(push.gain_strength, 0.0, 1.0));
     }
     vec3 color = scene * gain;
 

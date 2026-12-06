@@ -2693,6 +2693,12 @@ void EditorApp::drawGraphicsSettings() {
         ImGui::SetItemTooltip("NVIDIA Reflex, AMD Anti-Lag 2 o esperar a la presentación (present_wait), lo que\n"
                               "tenga la GPU. En uso: %s. Latencia: %s%.1f ms.",
                               gfx::latencyBackendName(out.backend), out.latency_measured ? "" : "~", out.latency_ms);
+        // RM2-SALIDA: indicador de latencia de Reflex (apagado por defecto).
+        if (g.low_latency != gfx::LowLatencyMode::Off) {
+            if (ImGui::Checkbox("Indicador de latencia (Reflex)", &g.latency_flash)) changed = true;
+            ImGui::SetItemTooltip("Con NVIDIA Reflex, en el juego cada clic izquierdo dibuja un destello que mide el\n"
+                                  "analizador de latencia del monitor (Reflex Latency Analyzer). En el editor no.");
+        }
         static constexpr const char* kHdr[] = {"SDR", "HDR automática", "HDR10", "scRGB"};
         int hdr = std::clamp(static_cast<int>(g.hdr_output), 0, 3);
         ImGui::SetNextItemWidth(-90.0f);

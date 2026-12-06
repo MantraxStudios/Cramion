@@ -30,6 +30,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 constexpr vk::ImageLayout kRead = vk::ImageLayout::eShaderReadOnlyOptimal;
+// Mapa de ganancia de la salida HDR (>= 1 por canal, hasta el pico).
+constexpr vk::Format kHdrGainFormat = vk::Format::eR16G16B16A16Sfloat;
 // Tope de las esperas de baja latencia: un driver que no avisa no congela el
 // juego (100 ms y se sigue).
 constexpr std::uint64_t kLatencyWaitTimeoutNs = 100'000'000;
@@ -41,6 +43,7 @@ constexpr int kMarkerRenderSubmitStart = 2;
 constexpr int kMarkerRenderSubmitEnd = 3;
 constexpr int kMarkerPresentStart = 4;
 constexpr int kMarkerInputSample = 6;
+constexpr int kMarkerTriggerFlash = 7;
 
 vk::ImageMemoryBarrier2 imageBarrier(vk::Image image, vk::ImageLayout old_layout, vk::ImageLayout new_layout,
                                      vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
@@ -145,6 +148,7 @@ bool VulkanRenderer::prepareSwapchainOutput() {
         latency_mode_ = mode;
         latency_backend_ = backend;
         latency_meter_.reset();
+        latency_breakdown_ = LatencyBreakdown{};
         // (Revision) Los frames ya presentados no llevaban VkPresentIdKHR (o
         // eran de otro metodo): present_wait no espera a ninguno de ellos (si
         // no, el primer frame tras activarla se quedaba los 100 ms del tope).
@@ -178,7 +182,11 @@ VulkanRenderer::OutputStatus VulkanRenderer::outputStatus() const {
     s.latency_last_ms = latency_meter_.lastMs();
     s.latency_samples = latency_meter_.samples();
     s.latency_measured = latency_backend_ == LatencyBackend::Reflex || latency_backend_ == LatencyBackend::PresentWait;
-    s.color_lut_loaded = !post_.color_lut.empty() && post_.color_lut == color_lut_path_ && color_lut_size_ >= 2;
+    s.color_lut_loaded = !post_.color_lut.empty() && color_lut_active_ != nullptr &&
+                         post_.color_lut == color_lut_active_->path && color_lut_active_->size >= 2;
+    // (Revision) Solo con Reflex en uso: si falla y se sigue sin el, la media
+    // de antes ya no vale ([Rendimiento] y pc_latency_ms vuelven a lo de sin Reflex).
+    if (latency_backend_ == LatencyBackend::Reflex) s.breakdown = latency_breakdown_;
     return s;
 }
 
@@ -198,15 +206,27 @@ void VulkanRenderer::applyLatencyMode() {
         latency_semaphore_ = vk::raii::Semaphore(device_.handle(), info);
         latency_sleep_value_ = 0;
     }
+    // (RM2) La cola de transferencia, fuera de banda (una vez por dispositivo).
+    if (!reflex_out_of_band_) {
+        reflex_out_of_band_ = true;
+        if (device_.notifyTransferQueueOutOfBand()) {
+            std::cout << "[Vulkan] Reflex: cola de transferencia fuera de banda\n";
+        }
+    }
     const int want = static_cast<int>(latency_mode_);
-    if (want == reflex_applied_mode_) return;
+    // (RM2) El tope de FPS del juego lo aplica Reflex (minimumIntervalUs): la
+    // espera va antes de leer la entrada en vez de tras el frame.
+    const std::uint32_t interval = reflexMinimumIntervalUs(frame_rate_cap_);
+    if (want == reflex_applied_mode_ && interval == reflex_applied_interval_us_) return;
     vk::LatencySleepModeInfoNV info{};
     info.lowLatencyMode = latency_mode_ != LowLatencyMode::Off ? VK_TRUE : VK_FALSE;
+    // Boost: la GPU a reloj alto aunque la CPU limite (menos latencia, mas consumo).
     info.lowLatencyBoost = latency_mode_ == LowLatencyMode::Boost ? VK_TRUE : VK_FALSE;
-    info.minimumIntervalUs = 0;
+    info.minimumIntervalUs = interval;
     try {
         swapchain_.handle().setLatencySleepModeNV(info);
         reflex_applied_mode_ = want;
+        reflex_applied_interval_us_ = interval;
     } catch (const vk::SystemError& e) {
         std::cerr << "[Vulkan] Reflex: setLatencySleepModeNV fallo (" << e.what() << "); se sigue sin el\n";
         latency_backend_ = LatencyBackend::None;
@@ -229,11 +249,33 @@ void VulkanRenderer::latencyMarker(int marker) const {
 void VulkanRenderer::beginLatencyFrame() {
     if (!initialized_ || !swapchain_.isValid()) return;
     latency_frame_begun_ = false;
-    latencySleep();
+    latencySleep(true);
     latency_frame_begun_ = true;
 }
 
-void VulkanRenderer::latencySleep() {
+void VulkanRenderer::latencyTriggerFlash() {
+    // Marca del frame de ahora (el que lleva la entrada del clic). Solo con el
+    // indicador activado (GraphicsSettings::latency_flash, apagado por
+    // defecto): con la marca el driver dibuja un destello en cada clic, que
+    // es lo que mide el analizador de latencia del monitor.
+    if (!user_graphics_.latency_flash) return;
+    latencyMarker(kMarkerTriggerFlash);
+}
+
+bool VulkanRenderer::frameRateCapByDriver() const {
+    // Sin swapchain (ventana minimizada) no hay espera del driver: el tope lo
+    // pone el bucle, como siempre.
+    if (!initialized_ || !swapchain_.isValid()) return false;
+    if (!latencyBackendCapsFps(latency_backend_, frame_rate_cap_)) return false;
+    // Reflex: solo con ese intervalo ya dado al driver (el primer frame con
+    // un tope nuevo aun no: ese lo espera el bucle, como antes).
+    if (latency_backend_ == LatencyBackend::Reflex) {
+        return reflex_applied_mode_ >= 0 && reflex_applied_interval_us_ == reflexMinimumIntervalUs(frame_rate_cap_);
+    }
+    return true;
+}
+
+void VulkanRenderer::latencySleep(bool from_loop) {
     if (latency_frame_begun_) {
         // Ya se espero al empezar el bucle (beginLatencyFrame): aqui empieza el render.
         latency_frame_begun_ = false;
@@ -245,7 +287,13 @@ void VulkanRenderer::latencySleep() {
     switch (latency_backend_) {
 #if defined(VK_NV_low_latency2)
         case LatencyBackend::Reflex: {
-            if (reflex_applied_mode_ < 0 || !*latency_semaphore_) break;
+            // Otro tope de FPS desde el ultimo frame: se vuelve a aplicar el modo.
+            if (reflex_applied_mode_ >= 0 && reflexMinimumIntervalUs(frame_rate_cap_) != reflex_applied_interval_us_) {
+                applyLatencyMode();
+            }
+            // (Revision) Si al volver a aplicarlo fallo, se sigue sin Reflex
+            // ya en este frame (antes dormia una vez mas con el modo viejo).
+            if (latency_backend_ != LatencyBackend::Reflex || reflex_applied_mode_ < 0 || !*latency_semaphore_) break;
             vk::LatencySleepInfoNV sleep{};
             sleep.signalSemaphore = *latency_semaphore_;
             sleep.value = ++latency_sleep_value_;
@@ -274,7 +322,8 @@ void VulkanRenderer::latencySleep() {
             presentation.frameIndex = next_id;
             vk::AntiLagDataAMD data{};
             data.mode = vk::AntiLagModeAMD::eOn;
-            data.maxFPS = 0;
+            // (RM2) El tope de FPS del juego, del driver (0 = sin tope).
+            data.maxFPS = antiLagMaxFps(frame_rate_cap_);
             data.pPresentationInfo = &presentation;
             device_.handle().antiLagUpdateAMD(data);
             break;
@@ -298,6 +347,13 @@ void VulkanRenderer::latencySleep() {
         default: break;
     }
     latency_meter_.frameStarted(next_id, Clock::now());
+    // (RM2) Sin beginLatencyFrame (el editor, herramientas): la simulacion ya
+    // paso; sus marcas de fin y el inicio del envio van aqui, para que
+    // Reflex tenga el frame completo (antes solo tenia el inicio).
+    if (!from_loop) {
+        latencyMarker(kMarkerSimulationEnd);
+        latencyMarker(kMarkerRenderSubmitStart);
+    }
 }
 
 void VulkanRenderer::latencyFenceDone(std::uint32_t slot) {
@@ -347,6 +403,7 @@ void VulkanRenderer::latencyBeforePresent(vk::PresentInfoKHR& present) {
         presentation.frameIndex = present_id_;
         vk::AntiLagDataAMD data{};
         data.mode = vk::AntiLagModeAMD::eOn;
+        data.maxFPS = antiLagMaxFps(frame_rate_cap_);
         data.pPresentationInfo = &presentation;
         device_.handle().antiLagUpdateAMD(data);
     }
@@ -363,22 +420,42 @@ void VulkanRenderer::latencyAfterPresent() {
         info.marker = vk::LatencyMarkerNV::ePresentEnd;
         swapchain_.handle().setLatencyMarkerNV(info);
     }
-    // Tiempos de Reflex cada 16 frames: de la entrada (inicio de la
-    // simulacion) al final del render en la GPU de cada frame.
+    // Tiempos de Reflex cada 16 frames: la latencia del PC (de la entrada, o
+    // del inicio de la simulacion, a lo ultimo del frame: el render en la GPU
+    // o la presentacion) y por partes (simulacion, envio, presentacion,
+    // driver, cola del sistema y GPU).
     if (present_id_ % 16 != 0) return;
     std::array<vk::LatencyTimingsFrameReportNV, 64> reports{};
     vk::GetLatencyMarkerInfoNV info{};
     info.timingCount = static_cast<std::uint32_t>(reports.size());
     info.pTimings = reports.data();
     swapchain_.handle().getLatencyTimingsNV(&info);
+    // (Revision) Los frames de la lista que aun estan en la GPU (los ultimos)
+    // no cuentan: se miden en la siguiente consulta (accumulateReflexReport).
+    std::vector<ReflexFrameTimes> frames;
+    frames.reserve(reports.size());
     for (std::uint32_t i = 0; i < info.timingCount && i < reports.size(); ++i) {
         const vk::LatencyTimingsFrameReportNV& r = reports[i];
         if (r.presentID <= latency_reported_id_) continue;
-        const std::uint64_t start = r.inputSampleTimeUs != 0 ? r.inputSampleTimeUs : r.simStartTimeUs;
-        if (start == 0 || r.gpuRenderEndTimeUs <= start) continue;
-        latency_meter_.addSample(static_cast<float>(r.gpuRenderEndTimeUs - start) / 1000.0f);
-        latency_reported_id_ = r.presentID;
+        ReflexFrameTimes& t = frames.emplace_back();
+        t.present_id = r.presentID;
+        t.input_sample = r.inputSampleTimeUs;
+        t.sim_start = r.simStartTimeUs;
+        t.sim_end = r.simEndTimeUs;
+        t.render_submit_start = r.renderSubmitStartTimeUs;
+        t.render_submit_end = r.renderSubmitEndTimeUs;
+        t.present_start = r.presentStartTimeUs;
+        t.present_end = r.presentEndTimeUs;
+        t.driver_start = r.driverStartTimeUs;
+        t.driver_end = r.driverEndTimeUs;
+        t.os_queue_start = r.osRenderQueueStartTimeUs;
+        t.os_queue_end = r.osRenderQueueEndTimeUs;
+        t.gpu_render_start = r.gpuRenderStartTimeUs;
+        t.gpu_render_end = r.gpuRenderEndTimeUs;
     }
+    std::vector<float> samples;
+    latency_reported_id_ = accumulateReflexReport(frames, latency_reported_id_, latency_breakdown_, samples);
+    for (const float ms : samples) latency_meter_.addSample(ms);
 #endif
 }
 
@@ -388,7 +465,7 @@ void VulkanRenderer::latencyAfterPresent() {
 
 bool VulkanRenderer::hdrOutputReady() const {
     return swapchain_.hdrActive() && hdr_ui_scene_.isValid() && hdr_ui_layer_.isValid() &&
-           hdr_output_format_ == swapchain_.imageFormat() && !hdr_output_sets_.empty();
+           hdr_output_format_ == swapchain_.imageFormat() && !hdr_output_sets_.empty() && hdr_output_written_;
 }
 
 void VulkanRenderer::createOutputTargets() {
@@ -396,11 +473,17 @@ void VulkanRenderer::createOutputTargets() {
     // espera a los de la anterior) y sin el modo de Reflex aplicado.
     latency_waited_id_ = present_id_;
     reflex_applied_mode_ = -1;
+    reflex_applied_interval_us_ = 0;
     applyLatencyMode();
 
+    // Imagenes nuevas (o ninguna): los sets se vuelven a escribir
+    // (updatePostDescriptors -> writeOutputDescriptors).
+    hdr_output_written_ = false;
     if (!swapchain_.isValid() || !swapchain_.hdrActive()) {
         hdr_ui_scene_.destroy();
         hdr_ui_layer_.destroy();
+        hdr_gain_.destroy();
+        hdr_scene_snapshot_.destroy();
         return;
     }
     const vk::Extent2D extent = swapchain_.extent();
@@ -423,8 +506,10 @@ void VulkanRenderer::createOutputTargets() {
         hdr_output_sets_.clear();
         hdr_output_pool_ = nullptr;
         using Type = vk::DescriptorType;
-        const std::array<Type, 4> bindings = {Type::eCombinedImageSampler, Type::eCombinedImageSampler,
-                                              Type::eCombinedImageSampler, Type::eStorageBuffer};
+        // Escena (FXAA), UI, mapa de ganancia, ldr_color_ y la copia tras la composicion.
+        const std::array<Type, 5> bindings = {Type::eCombinedImageSampler, Type::eCombinedImageSampler,
+                                              Type::eCombinedImageSampler, Type::eCombinedImageSampler,
+                                              Type::eCombinedImageSampler};
         FullscreenPassDesc desc{};
         desc.fragment_shader = "hdr_output.frag.spv";
         desc.bindings = bindings;
@@ -433,9 +518,8 @@ void VulkanRenderer::createOutputTargets() {
         hdr_output_pass_.create(device_, desc);
         hdr_output_format_ = swapchain_.imageFormat();
 
-        const std::array<vk::DescriptorPoolSize, 2> sizes = {
-            vk::DescriptorPoolSize{Type::eCombinedImageSampler, kMaxFramesInFlight * 3},
-            vk::DescriptorPoolSize{Type::eStorageBuffer, kMaxFramesInFlight}};
+        const std::array<vk::DescriptorPoolSize, 1> sizes = {
+            vk::DescriptorPoolSize{Type::eCombinedImageSampler, kMaxFramesInFlight * 5}};
         vk::DescriptorPoolCreateInfo pool_info{};
         pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
         pool_info.maxSets = kMaxFramesInFlight;
@@ -448,6 +532,27 @@ void VulkanRenderer::createOutputTargets() {
         vk::raii::DescriptorSets sets(device_.handle(), alloc);
         for (vk::raii::DescriptorSet& set : sets) hdr_output_sets_.push_back(std::move(set));
     }
+    if (!*hdr_gain_pass_.pipeline()) {
+        // La composicion con CRAMION_HDR_GAIN: los mismos bindings que
+        // composite_pass_ (usa sus sets) y el pico en las push constants.
+        using Type = vk::DescriptorType;
+        const std::array<Type, 8> composite_bindings = {
+            Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
+            Type::eStorageBuffer,        Type::eUniformBuffer,        Type::eCombinedImageSampler,
+            Type::eCombinedImageSampler, Type::eCombinedImageSampler};
+        FullscreenPassDesc gain{};
+        gain.fragment_shader = "composite_hdr_gain.frag.spv";
+        gain.bindings = composite_bindings;
+        gain.push_constant_size = sizeof(GpuHdrGainPush);
+        gain.color_format = kHdrGainFormat;
+        try {
+            hdr_gain_pass_.create(device_, gain);
+        } catch (const std::exception& e) {
+            // Sin el shader (una instalacion vieja): HDR sin luces por encima del papel.
+            std::cerr << "[Vulkan] Salida HDR: sin mapa de ganancia (" << e.what() << ")\n";
+            hdr_gain_pass_.destroy();
+        }
+    }
     swapchain_.setHdrMetadata(user_graphics_.hdr_max_nits, user_graphics_.hdr_paper_white);
     std::cout << "[Vulkan] Salida HDR: " << outputEncodingName(swapchain_.encoding()) << ", papel "
               << clampPaperWhite(user_graphics_.hdr_paper_white) << " nits, maximo "
@@ -456,49 +561,157 @@ void VulkanRenderer::createOutputTargets() {
 }
 
 void VulkanRenderer::destroyOutputResources() {
+    hdr_output_written_ = false;
     hdr_output_sets_.clear();
     hdr_output_pool_ = nullptr;
     hdr_output_pass_.destroy();
+    hdr_gain_pass_.destroy();
     hdr_output_format_ = vk::Format::eUndefined;
     hdr_ui_scene_.destroy();
     hdr_ui_layer_.destroy();
+    hdr_gain_.destroy();
+    hdr_scene_snapshot_.destroy();
     latency_semaphore_ = nullptr;
-    color_lut_view_ = nullptr;
-    color_lut_image_ = nullptr;
-    color_lut_memory_ = nullptr;
-    color_lut_path_.clear();
+    color_lut_active_ = nullptr;
+    color_luts_.clear();
+    color_lut_bound_.fill(vk::ImageView{});
     color_lut_failed_.clear();
-    color_lut_size_ = 0;
+}
+
+void VulkanRenderer::ensureHdrSceneTargets() {
+    // (Bajo waitIdle: lo llama updatePostDescriptors.)
+    if (!swapchain_.isValid() || !swapchain_.hdrActive() || !ldr_color_.isValid()) {
+        hdr_gain_.destroy();
+        hdr_scene_snapshot_.destroy();
+        return;
+    }
+    const vk::Extent2D extent = ldr_color_.extent();
+    const auto same = [&](const VulkanImage& image) {
+        return image.isValid() && image.extent().width == extent.width && image.extent().height == extent.height;
+    };
+    if (same(hdr_gain_) && same(hdr_scene_snapshot_)) return;
+    hdr_gain_.create(device_, extent, kHdrGainFormat,
+                     vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
+                     vk::ImageAspectFlagBits::eColor);
+    hdr_scene_snapshot_.create(device_, extent, kLdrFormat,
+                               vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
+                               vk::ImageAspectFlagBits::eColor);
+    hdr_gain_.setName(device_, "HdrGain");
+    hdr_scene_snapshot_.setName(device_, "HdrSceneSnapshot");
+    device_.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
+        for (const VulkanImage* image : {&hdr_gain_, &hdr_scene_snapshot_}) {
+            barrierOne(cmd, imageBarrier(*image->handle(), vk::ImageLayout::eUndefined, kRead,
+                                         vk::PipelineStageFlagBits2::eTopOfPipe, vk::AccessFlagBits2::eNone,
+                                         vk::PipelineStageFlagBits2::eFragmentShader,
+                                         vk::AccessFlagBits2::eShaderSampledRead));
+        }
+    });
+    hdr_gain_frame_ = false;
+    hdr_snapshot_frame_ = false;
 }
 
 void VulkanRenderer::writeOutputDescriptors() {
+    hdr_output_written_ = false;
     if (hdr_output_sets_.empty() || !hdr_ui_scene_.isValid() || !hdr_ui_layer_.isValid()) return;
-    const VulkanImage& hdr_scene = postSource();
-    if (!hdr_scene.isValid()) return;
+    ensureHdrSceneTargets();
+    if (!hdr_gain_.isValid() || !hdr_scene_snapshot_.isValid() || !ldr_color_.isValid()) return;
+    const std::array<const VulkanImage*, 5> sources = {&hdr_ui_scene_, &hdr_ui_layer_, &hdr_gain_, &ldr_color_,
+                                                       &hdr_scene_snapshot_};
     for (const vk::raii::DescriptorSet& set : hdr_output_sets_) {
-        std::array<vk::DescriptorImageInfo, 3> images{};
-        const std::array<const VulkanImage*, 3> sources = {&hdr_ui_scene_, &hdr_ui_layer_, &hdr_scene};
-        for (std::size_t i = 0; i < images.size(); ++i) {
+        std::array<vk::DescriptorImageInfo, 5> images{};
+        std::array<vk::WriteDescriptorSet, 5> writes{};
+        for (std::uint32_t i = 0; i < images.size(); ++i) {
             images[i].sampler = *hdr_output_pass_.sampler();
             images[i].imageView = *sources[i]->view();
             images[i].imageLayout = kRead;
-        }
-        vk::DescriptorBufferInfo exposure{};
-        exposure.buffer = *exposure_buffer_.handle();
-        exposure.range = VK_WHOLE_SIZE;
-        std::array<vk::WriteDescriptorSet, 4> writes{};
-        for (std::uint32_t i = 0; i < 3; ++i) {
             writes[i].dstSet = *set;
             writes[i].dstBinding = i;
             writes[i].descriptorType = vk::DescriptorType::eCombinedImageSampler;
             writes[i].setImageInfo(images[i]);
         }
-        writes[3].dstSet = *set;
-        writes[3].dstBinding = 3;
-        writes[3].descriptorType = vk::DescriptorType::eStorageBuffer;
-        writes[3].setBufferInfo(exposure);
         device_.handle().updateDescriptorSets(writes, nullptr);
     }
+    hdr_output_written_ = true;
+}
+
+bool VulkanRenderer::hdrGainWanted() const {
+    // Con vistas del editor (imagenes de ImGui) la escena de la swapchain no
+    // se ve (la tapa la UI, que va al papel): sin el pase ni la copia.
+    // (Revision) Sin margen por encima del papel (maximo <= papel) la salida
+    // no aplica la ganancia (hdr_output.frag, peak > 1.001): tampoco el pase.
+    return hdrOutputReady() && presenting_ && !mirror_only_ && xr_eye_target_ < 0 && render_texture_target_ < 0 &&
+           !view_images_used_ && *hdr_gain_pass_.pipeline() && hdr_gain_.isValid() &&
+           hdrPeakRatio(graphics_.hdr_max_nits, graphics_.hdr_paper_white) > 1.001f;
+}
+
+void VulkanRenderer::recordHdrGain(const vk::raii::CommandBuffer& cmd, const vk::raii::DescriptorSet& composite_set) {
+    hdr_gain_frame_ = false;
+    hdr_snapshot_frame_ = false;
+    if (!hdrGainWanted()) return;
+    // El set de la composicion de este frame (con sus ajustes ya escritos):
+    // el pipeline tiene un layout de set identico. A la resolucion de
+    // ldr_color_ aunque la composicion vaya a la interna (cadena corta de
+    // FSR 1): composite.frag lee todo por UV y la variante termina antes del
+    // grano y el ruido (lo unico que mira el pixel).
+    barrierOne(cmd, toAttachment(*hdr_gain_.handle()));
+    beginColor(cmd, *hdr_gain_.view(), hdr_gain_.extent(), false);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *hdr_gain_pass_.pipeline());
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *hdr_gain_pass_.layout(), 0, *composite_set, nullptr);
+    GpuHdrGainPush push{};
+    push.params.x = hdrPeakRatio(graphics_.hdr_max_nits, graphics_.hdr_paper_white);
+    cmd.pushConstants<GpuHdrGainPush>(*hdr_gain_pass_.layout(), vk::ShaderStageFlagBits::eFragment, 0, push);
+    cmd.draw(3, 1, 0, 0);
+    compat::endRendering(cmd);
+    barrierOne(cmd, toSampled(*hdr_gain_.handle()));
+    hdr_gain_frame_ = true;
+}
+
+void VulkanRenderer::recordHdrSceneSnapshot(const vk::raii::CommandBuffer& cmd) {
+    if (!hdr_gain_frame_ || !hdr_scene_snapshot_.isValid() || !ldr_color_.isValid()) return;
+    // (Revision) Sin nada que pueda dibujarse tras la composicion (los pases
+    // de recordCommandBuffer entre esta copia y el FXAA: video, UI en el
+    // mundo, contornos, gizmos y lineas de depuracion) la imagen final es la
+    // compuesta: sin copia (a 4K, ~66 MB de trafico) ni mascara (ui_mask 0).
+    // Un pase nuevo que dibuje ahi en ldr_color_ tiene que contar aqui.
+    const bool drawn_over = video_textures_.hasPlanes() || !world_ui_pass_.empty() || !game_outlines_.empty() ||
+                            !outlined_actors_.empty() || !overlay_geometry_.empty() || !debug_geometry_.empty();
+    if (!drawn_over) return;
+    const vk::Extent2D extent = ldr_color_.extent();
+    if (hdr_scene_snapshot_.extent().width != extent.width || hdr_scene_snapshot_.extent().height != extent.height) {
+        return;
+    }
+    using Stage = vk::PipelineStageFlagBits2;
+    using Access = vk::AccessFlagBits2;
+    // ldr_color_ acaba de quedar como textura (composicion o FSR 1).
+    const std::array<vk::ImageMemoryBarrier2, 2> before = {
+        imageBarrier(*ldr_color_.handle(), kRead, vk::ImageLayout::eTransferSrcOptimal,
+                     Stage::eColorAttachmentOutput | Stage::eFragmentShader,
+                     Access::eColorAttachmentWrite | Access::eShaderSampledRead, Stage::eTransfer,
+                     Access::eTransferRead),
+        imageBarrier(*hdr_scene_snapshot_.handle(), vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+                     Stage::eFragmentShader, Access::eShaderSampledRead, Stage::eTransfer, Access::eTransferWrite)};
+    vk::DependencyInfo dependency{};
+    dependency.setImageMemoryBarriers(before);
+    compat::pipelineBarrier(cmd, dependency);
+
+    vk::ImageCopy region{};
+    region.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+    region.dstSubresource = region.srcSubresource;
+    region.extent = vk::Extent3D{extent.width, extent.height, 1};
+    cmd.copyImage(*ldr_color_.handle(), vk::ImageLayout::eTransferSrcOptimal, *hdr_scene_snapshot_.handle(),
+                  vk::ImageLayout::eTransferDstOptimal, region);
+
+    // De vuelta como textura: lo siguiente (video, UI en el mundo, contornos)
+    // la pasa a destino desde ahi, como sin salida HDR.
+    const std::array<vk::ImageMemoryBarrier2, 2> after = {
+        imageBarrier(*ldr_color_.handle(), vk::ImageLayout::eTransferSrcOptimal, kRead, Stage::eTransfer,
+                     Access::eTransferRead, Stage::eFragmentShader | Stage::eColorAttachmentOutput,
+                     Access::eShaderSampledRead),
+        imageBarrier(*hdr_scene_snapshot_.handle(), vk::ImageLayout::eTransferDstOptimal, kRead, Stage::eTransfer,
+                     Access::eTransferWrite, Stage::eFragmentShader, Access::eShaderSampledRead)};
+    dependency.setImageMemoryBarriers(after);
+    compat::pipelineBarrier(cmd, dependency);
+    hdr_snapshot_frame_ = true;
 }
 
 void VulkanRenderer::recordHdrPostProcess(const vk::raii::CommandBuffer& cmd, std::uint32_t image_index) {
@@ -538,12 +751,11 @@ void VulkanRenderer::recordHdrPostProcess(const vk::raii::CommandBuffer& cmd, st
     push.encoding = swapchain_.encoding() == OutputEncoding::ScRgbLinear ? 2.0f : 1.0f;
     push.paper_white = clampPaperWhite(graphics_.hdr_paper_white);
     push.max_nits = clampMaxNits(graphics_.hdr_max_nits, graphics_.hdr_paper_white);
-    push.manual_exposure = exposure_ * post_.manual_exposure;
-    push.auto_exposure = post_.auto_exposure ? 1.0f : 0.0f;
-    push.exposure_compensation = post_.exposure_compensation;
-    // Sin escena HDR detras (modos de depuracion del editor): sin ganancia.
-    push.gain_strength = mirror_only_ ? 0.0f : 1.0f;
-    push.tonemapper = static_cast<float>(static_cast<std::int32_t>(post_.tonemapper));
+    // Sin mapa este frame (espejo de VR, sin el shader): sin ganancia.
+    push.gain_strength = hdr_gain_frame_ && !mirror_only_ ? 1.0f : 0.0f;
+    push.ui_mask = hdr_snapshot_frame_ ? 1.0f : 0.0f;
+    hdr_gain_frame_ = false;
+    hdr_snapshot_frame_ = false;
     cmd.pushConstants<GpuHdrOutputPush>(*hdr_output_pass_.layout(), vk::ShaderStageFlagBits::eFragment, 0, push);
     cmd.draw(3, 1, 0, 0);
     compat::endRendering(cmd);
@@ -558,8 +770,22 @@ void VulkanRenderer::recordHdrPostProcess(const vk::raii::CommandBuffer& cmd, st
 // LUT 3D (.cube)
 // -----------------------------------------------------------------------------
 
-bool VulkanRenderer::uploadColorLut(const CubeLut& lut) {
-    if (!lut.valid()) return false;
+namespace {
+// LUT guardadas a la vez (ademas de la identidad): las de unos pocos
+// volumenes. Cada una son lado^3 * 8 bytes (33^3: 287 KB; 65^3: 2,2 MB).
+constexpr std::size_t kColorLutCache = 4;
+// Cada cuanto se mira si el .cube en uso cambio en disco.
+constexpr auto kColorLutCheckPeriod = std::chrono::seconds(1);
+
+std::filesystem::file_time_type fileTime(const std::string& path) {
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(pathFromUtf8(path), ec);
+    return ec ? std::filesystem::file_time_type{} : t;
+}
+}  // namespace
+
+VulkanRenderer::ColorLutTexture* VulkanRenderer::uploadColorLut(const CubeLut& lut, const std::string& path) {
+    if (!lut.valid()) return nullptr;
     const std::vector<std::uint16_t> texels = cubeLutToHalfRgba(lut);
     const vk::Format format = vk::Format::eR16G16B16A16Sfloat;
     const vk::DeviceSize bytes = texels.size() * sizeof(std::uint16_t);
@@ -569,12 +795,10 @@ bool VulkanRenderer::uploadColorLut(const CubeLut& lut) {
                    vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
     staging.write(texels.data(), bytes);
 
-    // Los sets de la composicion apuntan a la anterior: nada en vuelo.
-    device_.waitIdle();
-    color_lut_view_ = nullptr;
-    color_lut_image_ = nullptr;
-    color_lut_memory_ = nullptr;
-
+    // (RM2) Una textura nueva (nada en vuelo la usa): sin waitIdle. Los sets
+    // de cada hueco pasan a ella cuando ese hueco ya no esta en vuelo
+    // (bindColorLutSlot).
+    auto texture = std::make_unique<ColorLutTexture>();
     vk::ImageCreateInfo image_info{};
     image_info.imageType = vk::ImageType::e3D;
     image_info.format = format;
@@ -585,22 +809,22 @@ bool VulkanRenderer::uploadColorLut(const CubeLut& lut) {
     image_info.tiling = vk::ImageTiling::eOptimal;
     image_info.usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled;
     image_info.initialLayout = vk::ImageLayout::eUndefined;
-    color_lut_image_ = vk::raii::Image(device_.handle(), image_info);
-    const vk::MemoryRequirements requirements = color_lut_image_.getMemoryRequirements();
+    texture->image = vk::raii::Image(device_.handle(), image_info);
+    const vk::MemoryRequirements requirements = texture->image.getMemoryRequirements();
     vk::MemoryAllocateInfo allocate{};
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = device_.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
-    color_lut_memory_ = vk::raii::DeviceMemory(device_.handle(), allocate);
-    color_lut_image_.bindMemory(*color_lut_memory_, 0);
+    texture->memory = vk::raii::DeviceMemory(device_.handle(), allocate);
+    texture->image.bindMemory(*texture->memory, 0);
 
     vk::ImageViewCreateInfo view_info{};
-    view_info.image = *color_lut_image_;
+    view_info.image = *texture->image;
     view_info.viewType = vk::ImageViewType::e3D;
     view_info.format = format;
     view_info.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-    color_lut_view_ = vk::raii::ImageView(device_.handle(), view_info);
+    texture->view = vk::raii::ImageView(device_.handle(), view_info);
 
-    const vk::Image image = *color_lut_image_;
+    const vk::Image image = *texture->image;
     device_.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
         barrierOne(cmd, imageBarrier(image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
                                      vk::PipelineStageFlagBits2::eTopOfPipe, vk::AccessFlagBits2::eNone,
@@ -614,43 +838,134 @@ bool VulkanRenderer::uploadColorLut(const CubeLut& lut) {
                                      vk::PipelineStageFlagBits2::eFragmentShader,
                                      vk::AccessFlagBits2::eShaderSampledRead));
     });
-    color_lut_size_ = lut.size;
-    color_lut_min_ = lut.domain_min;
-    color_lut_max_ = lut.domain_max;
-    return true;
+    texture->path = path;
+    texture->size = lut.size;
+    texture->domain_min = lut.domain_min;
+    texture->domain_max = lut.domain_max;
+    texture->last_use = ++color_lut_uses_;
+    color_luts_.push_back(std::move(texture));
+    return color_luts_.back().get();
+}
+
+VulkanRenderer::ColorLutTexture* VulkanRenderer::loadColorLut(const std::string& path) {
+    // La fecha antes de leer: si el archivo cambia mientras se lee, la
+    // siguiente mirada lo vuelve a cargar.
+    const std::filesystem::file_time_type time = fileTime(path);
+    CubeLut lut;
+    std::string error;
+    if (!loadCubeLut(pathFromUtf8(path), lut, error)) {
+        std::cerr << "[Vulkan] " << error << "\n";
+        color_lut_failed_ = path;
+        color_lut_failed_time_ = time;
+        return nullptr;
+    }
+    ColorLutTexture* texture = uploadColorLut(lut, path);
+    if (texture == nullptr) return nullptr;
+    texture->file_time = time;
+    if (color_lut_failed_ == path) color_lut_failed_.clear();
+    std::cout << "[Vulkan] LUT de color: " << path << " (" << lut.size << "^3"
+              << (lut.title.empty() ? std::string() : ", " + lut.title) << ")\n";
+    return texture;
+}
+
+VulkanRenderer::ColorLutTexture* VulkanRenderer::colorLutIdentity() {
+    for (const auto& t : color_luts_) {
+        if (t->path.empty()) return t.get();
+    }
+    return uploadColorLut(makeIdentityCubeLut(2), std::string());
+}
+
+void VulkanRenderer::releaseColorLuts() {
+    // (Revision) Lo normal (sin LUT, o pocas y ninguna vieja): nada que
+    // soltar y sin reservar memoria cada frame.
+    const bool any_stale =
+        std::any_of(color_luts_.begin(), color_luts_.end(), [](const auto& t) { return t->stale; });
+    if (!any_stale && color_luts_.size() <= kColorLutCache + 1) return;
+    // Se suelta una por llamada (basta: se llama cada frame).
+    std::vector<LutCacheEntryState> states;
+    states.reserve(color_luts_.size());
+    for (const auto& t : color_luts_) {
+        LutCacheEntryState st{};
+        st.pinned = t->path.empty() || t.get() == color_lut_active_ ||
+                    std::find(color_lut_bound_.begin(), color_lut_bound_.end(), *t->view) != color_lut_bound_.end();
+        st.stale = t->stale;
+        st.last_use = t->last_use;
+        states.push_back(st);
+    }
+    const int victim = lutCacheVictim(states, kColorLutCache + 1);
+    if (victim >= 0) color_luts_.erase(color_luts_.begin() + victim);
 }
 
 void VulkanRenderer::updateColorLut() {
-    // (Revision) `color_lut_path_` es la LUT que hay en la textura; no se
-    // borra al quedarse sin LUT: la intensidad ya va a 0 (fillColorLutSettings
-    // solo la aplica si la ruta pedida es la cargada). Asi, salir y volver a
-    // entrar en un volumen con la misma LUT no la vuelve a leer del disco ni
-    // hace un waitIdle cada vez.
     const std::string& wanted = user_post_.color_lut;
-    if (wanted.empty() || wanted == color_lut_path_) return;
-    if (wanted == color_lut_failed_) return;
-    CubeLut lut;
-    std::string error;
-    if (!loadCubeLut(pathFromUtf8(wanted), lut, error)) {
-        std::cerr << "[Vulkan] " << error << "\n";
-        color_lut_failed_ = wanted;
+    const auto now = std::chrono::steady_clock::now();
+    const bool check_disk = now - color_lut_checked_ >= kColorLutCheckPeriod;
+    if (check_disk) color_lut_checked_ = now;
+
+    if (wanted.empty()) {
+        // Sin LUT: la intensidad va a 0 (fillColorLutSettings) y la textura
+        // enlazada se queda (volver a entrar en el volumen no la relee).
+        color_lut_active_ = nullptr;
+        releaseColorLuts();
         return;
     }
-    if (uploadColorLut(lut)) {
-        color_lut_path_ = wanted;
-        color_lut_failed_.clear();
-        writeColorLutDescriptors();
-        std::cout << "[Vulkan] LUT de color: " << wanted << " (" << lut.size << "^3"
-                  << (lut.title.empty() ? std::string() : ", " + lut.title) << ")\n";
+    if (color_lut_active_ != nullptr && color_lut_active_->path == wanted) {
+        color_lut_active_->last_use = ++color_lut_uses_;
+        // (RM2) El .cube cambio en disco (editado en Resolve, reexportado): se
+        // recarga. Si el nuevo no se puede leer (a medio guardar, roto) se
+        // queda la de antes hasta que el archivo vuelva a cambiar.
+        if (check_disk) {
+            const auto t = fileTime(wanted);
+            const bool failed_before = wanted == color_lut_failed_ && t == color_lut_failed_time_;
+            if (t != std::filesystem::file_time_type{} && t != color_lut_active_->file_time && !failed_before) {
+                std::cout << "[Vulkan] LUT de color: " << wanted << " cambio en disco, se recarga\n";
+                if (ColorLutTexture* fresh = loadColorLut(wanted)) {
+                    color_lut_active_->stale = true;  // se suelta cuando ningun hueco la use
+                    color_lut_active_ = fresh;
+                }
+            }
+        }
+        releaseColorLuts();
+        return;
     }
+    // Ya subida (otra vez el mismo volumen): sin leer el disco.
+    for (const auto& t : color_luts_) {
+        if (t->path == wanted && !t->stale) {
+            color_lut_active_ = t.get();
+            t->last_use = ++color_lut_uses_;
+            releaseColorLuts();
+            return;
+        }
+    }
+    color_lut_active_ = nullptr;
+    // No se reintenta cada frame; si el archivo cambia (se arreglo), si.
+    if (wanted != color_lut_failed_ || (check_disk && fileTime(wanted) != color_lut_failed_time_)) {
+        color_lut_active_ = loadColorLut(wanted);
+    }
+    releaseColorLuts();
 }
 
 void VulkanRenderer::writeColorLutDescriptors() {
-    // La primera vez, la identidad (el binding 7 siempre tiene algo).
-    if (!*color_lut_view_ && !uploadColorLut(makeIdentityCubeLut(2))) return;
+    // Todos los huecos (bajo waitIdle: updatePostDescriptors). La primera
+    // vez, la identidad (el binding 7 siempre tiene algo).
+    ColorLutTexture* texture = color_lut_active_ != nullptr ? color_lut_active_ : colorLutIdentity();
+    if (texture == nullptr) return;
+    color_lut_bound_.fill(vk::ImageView{});
+    for (std::uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+        ColorLutTexture* keep = color_lut_active_;
+        color_lut_active_ = texture;
+        bindColorLutSlot(i);
+        color_lut_active_ = keep;
+    }
+}
+
+void VulkanRenderer::bindColorLutSlot(std::uint32_t frame_index) {
+    if (frame_index >= color_lut_bound_.size() || color_lut_active_ == nullptr) return;
+    const vk::ImageView view = *color_lut_active_->view;
+    if (color_lut_bound_[frame_index] == view) return;
     vk::DescriptorImageInfo info{};
     info.sampler = *composite_pass_.sampler();
-    info.imageView = *color_lut_view_;
+    info.imageView = view;
     info.imageLayout = kRead;
     const auto write = [&](const vk::raii::DescriptorSet& set) {
         vk::WriteDescriptorSet w{};
@@ -660,17 +975,26 @@ void VulkanRenderer::writeColorLutDescriptors() {
         w.setImageInfo(info);
         device_.handle().updateDescriptorSets(w, nullptr);
     };
-    for (const vk::raii::DescriptorSet& set : composite_sets_) write(set);
-    for (const vk::raii::DescriptorSet& set : early_composite_sets_) write(set);
+    if (frame_index < composite_sets_.size()) write(composite_sets_[frame_index]);
+    if (frame_index < early_composite_sets_.size()) write(early_composite_sets_[frame_index]);
+    color_lut_bound_[frame_index] = view;
 }
 
-void VulkanRenderer::fillColorLutSettings(GpuCompositeSettings& settings) const {
+void VulkanRenderer::fillColorLutSettings(GpuCompositeSettings& settings, std::uint32_t frame_index) {
     // Solo la LUT pedida: si la nueva no se pudo leer, no se aplica la anterior.
-    const bool active = !post_.color_lut.empty() && post_.color_lut == color_lut_path_ && color_lut_size_ >= 2;
-    const float intensity = active ? std::clamp(post_.color_lut_intensity, 0.0f, 1.0f) : 0.0f;
-    settings.lut_min = core::Vec4{color_lut_min_.x, color_lut_min_.y, color_lut_min_.z, intensity};
-    settings.lut_max = core::Vec4{color_lut_max_.x, color_lut_max_.y, color_lut_max_.z,
-                                  static_cast<float>(std::max(color_lut_size_, 2u))};
+    const bool active = !post_.color_lut.empty() && color_lut_active_ != nullptr &&
+                        post_.color_lut == color_lut_active_->path && color_lut_active_->size >= 2;
+    // (RM2) El hueco de este frame ya no esta en vuelo (su fence se espero):
+    // su binding 7 pasa a la LUT de ahora antes de grabar la composicion.
+    if (active) bindColorLutSlot(frame_index);
+    const bool bound = active && frame_index < color_lut_bound_.size() &&
+                       color_lut_bound_[frame_index] == *color_lut_active_->view;
+    const float intensity = bound ? std::clamp(post_.color_lut_intensity, 0.0f, 1.0f) : 0.0f;
+    const core::Vec3 lo = bound ? color_lut_active_->domain_min : core::Vec3{0.0f, 0.0f, 0.0f};
+    const core::Vec3 hi = bound ? color_lut_active_->domain_max : core::Vec3{1.0f, 1.0f, 1.0f};
+    const std::uint32_t size = bound ? color_lut_active_->size : 2u;
+    settings.lut_min = core::Vec4{lo.x, lo.y, lo.z, intensity};
+    settings.lut_max = core::Vec4{hi.x, hi.y, hi.z, static_cast<float>(std::max(size, 2u))};
 }
 
 }  // namespace cramion::gfx

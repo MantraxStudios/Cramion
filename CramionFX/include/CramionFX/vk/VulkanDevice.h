@@ -102,6 +102,11 @@ public:
     // present_wait, NVIDIA Reflex, AMD Anti-Lag 2 y metadatos HDR. Todas
     // opcionales; CRAMION_OUTPUT_EXTENSIONS=0 no activa ninguna.
     const OutputExtensions& outputExtensions() const { return output_extensions_; }
+    // NVIDIA Reflex: la cola de transferencia (subidas del streaming) es
+    // trabajo fuera de banda, que no cuente en la latencia del frame
+    // (vkQueueNotifyOutOfBandNV). Sin Reflex o sin esa cola no hace nada.
+    // true si se aviso.
+    bool notifyTransferQueueOutOfBand() const;
     // Nombre de un objeto de Vulkan (buffer, imagen, pipeline, command
     // buffer...) para RenderDoc, Nsight y los mensajes de la validacion
     // (vkSetDebugUtilsObjectNameEXT). No hace nada sin VK_EXT_debug_utils (la

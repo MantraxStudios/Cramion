@@ -2443,6 +2443,10 @@ int runPlayer() {
             }
             renderer.applyPendingResize();
             imgui.beginFrame();
+            // SALIDA: el clic izquierdo marca el frame para el indicador de
+            // latencia de Reflex (sin Reflex, o con el ajuste latency_flash
+            // apagado, que es lo de por defecto, no hace nada).
+            if (!vr && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) renderer.latencyTriggerFlash();
             imgui.updateThumbnails();  // sube las imagenes ya decodificadas (banner, UI)
             const ImVec2 display = ImGui::GetIO().DisplaySize;
 
@@ -2825,6 +2829,18 @@ int runPlayer() {
                                   << (ram.budget > 0 ? std::to_string(ram.budget >> 20) + " MB" : std::string("sin limite"))
                                   << ") | RAM proceso " << (memory::lastProcessResidentBytes() >> 20) << " MB";
                     }
+                    {
+                        // RM2-SALIDA (al final: lo de antes no se mueve): con
+                        // NVIDIA Reflex, la latencia del PC y por donde se va
+                        // (sin Reflex la linea es la de antes).
+                        const gfx::LatencyBreakdown b = renderer.outputStatus().breakdown;
+                        if (b.samples > 0) {
+                            std::cout << " | latencia del PC " << b.pc_latency_ms << " ms (simulacion " << b.simulation_ms
+                                      << ", envio " << b.render_submit_ms << ", presentacion " << b.present_ms
+                                      << ", driver " << b.driver_ms << ", cola del SO " << b.os_queue_ms << ", GPU "
+                                      << b.gpu_ms << ")";
+                        }
+                    }
                     std::cout << std::endl;
 #if defined(__ANDROID__)
                     printRenderTimings(frames);
@@ -2839,8 +2855,9 @@ int runPlayer() {
             prof::endFrame();
             // Tope de FPS (Graphics "fps_limit"): espera fuera del frame medido
             // (el Profiler y la CPU del frame no la cuentan; los FPS del log si).
-            // Sin tope o en VR (manda el casco), nada.
-            if (!vr) frame_limiter.wait(graphics_host.fpsLimit());
+            // Sin tope o en VR (manda el casco), nada. Con Reflex o Anti-Lag 2
+            // lo aplica el driver antes de leer la entrada (RM2-SALIDA).
+            if (!vr && !renderer.frameRateCapByDriver()) frame_limiter.wait(graphics_host.fpsLimit());
         }
         // Cierre: cada paso queda en el log con lo que tardo y, si algo se
         // atasca, un vigilante cierra el proceso (un juego siempre debe cerrarse).
