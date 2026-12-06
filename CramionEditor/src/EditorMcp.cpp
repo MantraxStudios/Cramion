@@ -1657,9 +1657,18 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
     }
     if (name == "delete_file") {
         std::filesystem::path file = assetPath(arg(args, "path"));
-        if (const auto info = findAsset(arg(args, "path")); info && !info->path.empty()) file = info->path;
         std::error_code ec;
+        if (const auto info = findAsset(arg(args, "path")); info && !info->path.empty()) {
+            // La ruta del asset tal como la tiene el proyecto (sus pestanas y lo
+            // cargado se reconocen por ella); por UUID o por nombre solo si la
+            // ruta no existe: una carpeta "Texturas" no se cambia por un
+            // Texturas.png de otro sitio.
+            std::error_code same;
+            if (!std::filesystem::exists(file, ec) || std::filesystem::equivalent(info->path, file, same)) file = info->path;
+        }
         if (!std::filesystem::exists(file, ec)) throw ToolError("no existe " + arg(args, "path"));
+        // La carpeta Assets entera no ("." o "Assets/" la nombraban).
+        if (std::filesystem::equivalent(file, a.project_.assetsFolder(), ec)) throw ToolError("no se borra la carpeta Assets entera");
         if (args.value("ask", false)) {  // la ventana de confirmar del editor (como Supr)
             a.requestDelete({file});
             return json{{"asking", arg(args, "path")}};
@@ -1667,7 +1676,10 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         // Borrado seguro: si algo de fuera lo usa, error con la lista (force: igualmente).
         if (!args.value("force", false)) {
             if (const std::shared_ptr<const assets::AssetDependencyGraph> graph = a.freshAssetGraph(/*rescan=*/true)) {
-                const std::vector<assets::ExternalReference> refs = graph->externalReferences({graph->relative(file)});
+                // (Vacia seria "todo Assets": nada de fuera y se borraba sin mirar.)
+                const std::string relative = graph->relative(file);
+                if (relative.empty()) throw ToolError("no se pudo ver quien usa " + arg(args, "path") + " (force=true para borrarlo igualmente)");
+                const std::vector<assets::ExternalReference> refs = graph->externalReferences({relative});
                 if (!refs.empty()) {
                     std::string list;
                     for (std::size_t i = 0; i < refs.size() && i < 12; ++i) {

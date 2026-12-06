@@ -34,8 +34,9 @@ std::uint64_t nextVersion() {
 
 // Formato de la cache (Library/AssetDependencies.json). Subir la version si
 // cambia lo que se saca de cada archivo: la vieja se ignora y se lee todo.
+// (2: se leen los .crclipmeta y la clave "textures" es una carpeta.)
 constexpr const char* kCacheFormat = "cramion-asset-dependencies";
-constexpr int kCacheVersion = 1;
+constexpr int kCacheVersion = 2;
 
 // Un texto mas grande no se lee entero por sus referencias (una escena de un
 // mundo enorme): se queda como hoja y se avisa.
@@ -110,6 +111,9 @@ bool isJsonText(const std::string& extension) {
         ".crbt",     ".crmmdb",   ".crrt",    ".crgraph",    ".crshadergraph", ".crtileset", ".crui",
         ".crsprite", ".crpreset", ".crcontroller", ".crcell", ".json",   ".crmask",         ".crpaint",
         ".crtimeline", ".crspline", ".crlocale", ".crinput",
+        // Eventos de los clips de un modelo (<modelo>.crdata.crclipmeta): sus
+        // parametros pueden nombrar assets, como la cabecera de un .cranim.
+        ".crclipmeta",
     };
     return kJson.contains(extension);
 }
@@ -178,11 +182,12 @@ bool ignoredKey(const std::string& key) {
     return kIgnored.contains(lower(key));
 }
 
-// Claves cuyo valor es una carpeta de Assets.
+// Claves cuyo valor es una carpeta de Assets ("textures": la carpeta de las
+// texturas de los bloques de un VoxelWorld, que el juego lee entera).
 bool folderKey(const std::string& key) {
     const std::string k = lower(key);
     return k.find("folder") != std::string::npos || k.find("carpeta") != std::string::npos ||
-           k.find("directory") != std::string::npos || k == "dir";
+           k.find("directory") != std::string::npos || k == "dir" || k == "textures";
 }
 
 // Textos entre comillas dobles (de una linea). `json`: lo que va seguido de
@@ -357,7 +362,17 @@ void scanInParallel(std::vector<std::pair<std::filesystem::path, DependencyFileS
     const auto run = [&]() {
         for (std::size_t i = next.fetch_add(1); i < work.size(); i = next.fetch_add(1)) {
             DependencyFileScan& target = *work[i].second;
-            target = scanFile(work[i].first, std::move(target.path), target.size, target.stamp);
+            // Una excepcion en un hilo de estos cerraria el editor
+            // (std::terminate) y en este dejaria los otros sin esperar: el
+            // archivo se queda como hoja sin leer (sin memoria, un nombre que
+            // no se puede convertir...) y se sigue con los demas.
+            try {
+                target = scanFile(work[i].first, target.path, target.size, target.stamp);
+            } catch (...) {
+                target.scanned = false;
+                target.hash = 0;
+                target.refs.clear();
+            }
         }
     };
     // Pocos hilos: es sobre todo disco y el editor sigue trabajando mientras.
@@ -453,47 +468,53 @@ void AssetDependencyGraph::build(const std::filesystem::path& assets_root, const
     clear();
     root_ = assets_root.lexically_normal();
 
-    // Lo que habia la ultima vez (clave -> archivo leido).
+    // Lo que habia la ultima vez (clave -> archivo leido). Una cache rara (un
+    // campo de otro tipo: value() lanza) se ignora entera: se lee todo.
     std::unordered_map<std::string, DependencyFileScan> cached;
     bool have_cache = false;
     if (!cache_file.empty()) {
-        std::string text;
-        if (readFile(cache_file, text, 1ull << 31)) {
-            const nlohmann::json json = nlohmann::json::parse(text, nullptr, false);
-            if (json.is_object() && json.value("format", std::string()) == kCacheFormat &&
-                json.value("version", 0) == kCacheVersion && json.contains("files") && json["files"].is_array()) {
-                have_cache = true;
-                for (const nlohmann::json& f : json["files"]) {
-                    if (!f.is_object() || !f.contains("p") || !f["p"].is_string()) continue;
-                    DependencyFileScan scan;
-                    scan.path = f["p"].get<std::string>();
-                    scan.size = f.value("s", std::uint64_t{0});
-                    scan.stamp = f.value("t", std::int64_t{0});
-                    scan.hash = f.value("h", std::uint64_t{0});
-                    scan.scanned = f.value("r", false);
-                    // Los UUID en un solo texto separados por espacios (una escena
-                    // nombra el de cada entidad: miles; asi la cache pesa poco).
-                    if (f.contains("u") && f["u"].is_string()) {
-                        const std::string& list = f["u"].get_ref<const std::string&>();
-                        for (std::size_t start = 0; start < list.size();) {
-                            std::size_t stop = list.find(' ', start);
-                            if (stop == std::string::npos) stop = list.size();
-                            if (stop > start) scan.refs.push_back(RawReference{DependencyKind::Uuid, list.substr(start, stop - start)});
-                            start = stop + 1;
+        try {
+            std::string text;
+            if (readFile(cache_file, text, 1ull << 31)) {
+                const nlohmann::json json = nlohmann::json::parse(text, nullptr, false);
+                if (json.is_object() && json.value("format", std::string()) == kCacheFormat &&
+                    json.value("version", 0) == kCacheVersion && json.contains("files") && json["files"].is_array()) {
+                    have_cache = true;
+                    for (const nlohmann::json& f : json["files"]) {
+                        if (!f.is_object() || !f.contains("p") || !f["p"].is_string()) continue;
+                        DependencyFileScan scan;
+                        scan.path = f["p"].get<std::string>();
+                        scan.size = f.value("s", std::uint64_t{0});
+                        scan.stamp = f.value("t", std::int64_t{0});
+                        scan.hash = f.value("h", std::uint64_t{0});
+                        scan.scanned = f.value("r", false);
+                        // Los UUID en un solo texto separados por espacios (una escena
+                        // nombra el de cada entidad: miles; asi la cache pesa poco).
+                        if (f.contains("u") && f["u"].is_string()) {
+                            const std::string& list = f["u"].get_ref<const std::string&>();
+                            for (std::size_t start = 0; start < list.size();) {
+                                std::size_t stop = list.find(' ', start);
+                                if (stop == std::string::npos) stop = list.size();
+                                if (stop > start) scan.refs.push_back(RawReference{DependencyKind::Uuid, list.substr(start, stop - start)});
+                                start = stop + 1;
+                            }
                         }
-                    }
-                    if (f.contains("d") && f["d"].is_array()) {
-                        for (const nlohmann::json& d : f["d"]) {
-                            if (!d.is_array() || d.size() != 2 || !d[0].is_number_integer() || !d[1].is_string()) continue;
-                            const int kind = d[0].get<int>();
-                            if (kind < 0 || kind > static_cast<int>(DependencyKind::Source)) continue;
-                            scan.refs.push_back(RawReference{static_cast<DependencyKind>(kind), d[1].get<std::string>()});
+                        if (f.contains("d") && f["d"].is_array()) {
+                            for (const nlohmann::json& d : f["d"]) {
+                                if (!d.is_array() || d.size() != 2 || !d[0].is_number_integer() || !d[1].is_string()) continue;
+                                const int kind = d[0].get<int>();
+                                if (kind < 0 || kind > static_cast<int>(DependencyKind::Source)) continue;
+                                scan.refs.push_back(RawReference{static_cast<DependencyKind>(kind), d[1].get<std::string>()});
+                            }
                         }
+                        std::string key = keyOf(scan.path);
+                        cached.emplace(std::move(key), std::move(scan));
                     }
-                    std::string key = keyOf(scan.path);
-                    cached.emplace(std::move(key), std::move(scan));
                 }
             }
+        } catch (const std::exception&) {
+            cached.clear();
+            have_cache = false;
         }
     }
 
@@ -625,25 +646,30 @@ bool AssetDependencyGraph::resolveCandidate(Edges& edges, std::size_t self, cons
         }
     }
     // Una carpeta: con '/' dentro o al final, o con datos de mundo (TerrainGrid.folder).
+    bool found = false;
     if (folders_.contains(key) && (folder_hint || key.find('/') != std::string::npos || data_folders_.contains(key))) {
         addFolderEdges(edges, self, key, DependencyKind::Folder);
-        return true;
+        found = true;
     }
     if (!folder_hint && extensionOf(key).empty()) {
-        // (Dialogue.start("Dialogos/Mercader") busca el .crdialog asi, sin extension.)
+        // Escena, prefab o dialogo sin extension (Scene.load("Niveles/Bosque"),
+        // Dialogue.start("Dialogos/Mercader")), tambien si al lado hay una
+        // carpeta que se llama igual (Prefabs/Enemigo.crprefab y Prefabs/Enemigo/
+        // con sus texturas: el juego carga el prefab, no la carpeta).
         for (const char* extension : {".crscene", ".crprefab", ".crdialog"}) {
             if (const std::size_t index = find(key + extension); index != kNoNode) {
                 addEdge(edges, self, index, kind);
-                return true;
+                found = true;
             }
         }
+        if (found) return true;
         // Por nombre en todo el proyecto (Scene.load("Nivel2"), Dialogue.start("Mercader")).
         if (const auto it = by_stem_.find(lower(filenameOf(key))); it != by_stem_.end()) {
             for (const std::size_t index : it->second) addEdge(edges, self, index, DependencyKind::Name);
             return true;
         }
     }
-    return false;
+    return found;
 }
 
 void AssetDependencyGraph::resolveReference(Edges& edges, std::size_t self, const std::string& folder,
@@ -852,9 +878,20 @@ DependencyChanges AssetDependencyGraph::apply(const DependencyPathScan& scan, co
 DependencyChanges AssetDependencyGraph::apply(const DependencyPathScan& scan, const AssetUuidList& uuids) {
     DependencyChanges changes;
     if (root_.empty()) return changes;
-    std::vector<std::string> roots;
+    // Las rutas pedidas, para mirar si un archivo esta dentro por sus carpetas
+    // (no comparando cada archivo con cada ruta: tras un "git pull" con el
+    // editor abierto pueden ser miles de archivos y miles de rutas).
+    std::unordered_set<std::string> roots;
     roots.reserve(scan.roots.size());
-    for (const std::string& r : scan.roots) roots.push_back(keyOf(r));
+    for (const std::string& r : scan.roots) roots.insert(keyOf(r));
+    const bool everything = roots.contains(std::string());
+    const auto inside = [&](const std::string& key) {
+        if (everything || roots.contains(key)) return true;
+        for (std::size_t slash = key.rfind('/'); slash != std::string::npos && slash > 0; slash = key.rfind('/', slash - 1)) {
+            if (roots.contains(key.substr(0, slash))) return true;
+        }
+        return false;
+    };
     std::unordered_map<std::string, const DependencyFileScan*> found;
     found.reserve(scan.files.size());
     for (const DependencyFileScan& f : scan.files) found[keyOf(f.path)] = &f;
@@ -864,7 +901,7 @@ DependencyChanges AssetDependencyGraph::apply(const DependencyPathScan& scan, co
     files.reserve(nodes_.size() + scan.files.size());
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
         const std::string& key = keys_[i];
-        const bool requested = std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return insideKey(key, r); });
+        const bool requested = inside(key);
         const auto it = found.find(key);
         if (it == found.end()) {
             if (requested) {
@@ -987,7 +1024,18 @@ std::string AssetDependencyGraph::relative(const std::filesystem::path& path) co
         while (!text.empty() && text.back() == '/') text.pop_back();
         return text == "." ? std::string() : text;
     }
-    return relativeTo(root_, path);
+    std::string text = relativeTo(root_, path);
+    if (text.empty()) {
+        // La misma ruta escrita de otra forma (otras mayusculas en Windows, una
+        // unidad con subst, un enlace): por las canonicas. Sin esto, una ruta
+        // del MCP (weakly_canonical) contra un proyecto abierto como
+        // "d:\juego" se quedaba "fuera de Assets" y el borrado no avisaba.
+        std::error_code a, b;
+        const std::filesystem::path canonical_root = std::filesystem::weakly_canonical(root_, a);
+        const std::filesystem::path canonical_path = std::filesystem::weakly_canonical(path, b);
+        if (!a && !b) text = relativeTo(canonical_root, canonical_path);
+    }
+    return text;
 }
 
 const AssetNode* AssetDependencyGraph::node(const std::string& relative) const {
@@ -1094,6 +1142,40 @@ std::vector<ExternalReference> AssetDependencyGraph::externalReferences(const st
 
 // --- Exportar solo lo que se usa -------------------------------------------------
 
+std::vector<std::filesystem::path> exportSettingsFiles(const std::filesystem::path& settings_folder,
+                                                       const std::filesystem::path& project_file) {
+    static const std::unordered_set<std::string> kEditorOnly = {
+        "buildconfigs.json", "modelmaterials.json", "packages.json", "browserfavorites.txt", "editorviews.ini",
+    };
+    std::vector<std::filesystem::path> out;
+    if (!project_file.empty()) out.push_back(project_file);
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(settings_folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code fe;
+        if (!it->is_regular_file(fe)) continue;
+        // Solo los de la raiz de ProjectSettings son del editor (Localization/ es del juego).
+        const bool top = it.depth() == 0;
+        const std::string name = lower(utf8(it->path().filename()));
+        if (top && kEditorOnly.contains(name)) continue;
+        const std::string extension = extensionOf(name);
+        if (extension == ".json" || extension == ".ini" || extension == ".txt" || extension == ".cfg") out.push_back(it->path());
+    }
+    std::sort(out.begin() + (project_file.empty() ? 0 : 1), out.end());
+    return out;
+}
+
+const std::vector<std::string>& engineConventionFiles() {
+    // CramionEditor/player/PlayerMain.cpp (draw_touch): si faltan, la
+    // interfaz tactil sale con circulos y la fuente de ImGui.
+    static const std::vector<std::string> kFiles = {
+        "UI/Pixel/Fuentes/HorizonzPixel-Bold.ttf",
+        "UI/Pixel/medallon.png",
+        "UI/Pixel/orbe_marco.png",
+    };
+    return kFiles;
+}
+
 bool alwaysExportedFolder(const std::string& relative) {
     const std::string key = lower(keyOf(relative));
     // Resources a cualquier profundidad (como Unity).
@@ -1139,6 +1221,12 @@ ExportSelection selectUsedAssets(const AssetDependencyGraph& graph, const Export
     for (const AssetNode& n : graph.nodes()) {
         const std::string extension = extensionOf(n.path);
         if (alwaysExportedFolder(n.path) || (roots.include_code && isCode(extension))) starts.push_back(n.path);
+    }
+    // Lo que el reproductor carga por su nombre, si el proyecto lo tiene.
+    if (roots.engine_files) {
+        for (const std::string& file : engineConventionFiles()) {
+            if (const AssetNode* n = graph.node(file)) starts.push_back(n->path);
+        }
     }
     // Lo que nombran los scripts de C++ y los Visual Scripts (heuristica).
     if (roots.code_literals) {

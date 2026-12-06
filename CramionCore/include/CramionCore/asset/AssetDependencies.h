@@ -250,10 +250,29 @@ struct ExportRoots {
     // Los scripts de C++ van siempre (se compilan todos juntos; son pequenos).
     bool include_code = true;
     // Archivos de fuera de Assets que nombran assets (ProjectSettings/*.json,
-    // el .crproject): lo que nombran va siempre (iconos de la interfaz tactil,
-    // fuentes, la escena inicial...).
+    // el .crproj): lo que nombran va siempre (iconos de la interfaz tactil,
+    // fuentes, la escena inicial...). Ver exportSettingsFiles().
     std::vector<std::filesystem::path> settings_files;
+    // Lo que el reproductor carga por un nombre fijo (engineConventionFiles):
+    // va si existe; si no, no se avisa (no todos los juegos lo tienen).
+    bool engine_files = true;
 };
+
+// Los ajustes que pueden nombrar assets que usa el juego, para
+// ExportRoots::settings_files: el archivo del proyecto y los textos de
+// ProjectSettings/ (tambien Localization/), menos los del editor que nombran
+// assets de todo el proyecto: BuildConfigs.json (las escenas y la lista
+// Siempre de TODAS las configuraciones; las de la que se exporta van aparte),
+// ModelMaterials.json (los materiales de cada modelo importado: el editor ya
+// los pone en las instancias y el juego no lo lee), Packages.json, los
+// favoritos del Proyecto y las vistas guardadas del editor.
+std::vector<std::filesystem::path> exportSettingsFiles(const std::filesystem::path& settings_folder,
+                                                       const std::filesystem::path& project_file = {});
+
+// Archivos de Assets que el reproductor carga por un nombre fijo, sin que
+// nada los nombre (la interfaz tactil de PlayerMain.cpp: la fuente y las
+// piezas de UI/Pixel). Relativos a Assets.
+const std::vector<std::string>& engineConventionFiles();
 
 struct ExportSelection {
     std::vector<std::string> roots;     // raices usadas (para el informe)

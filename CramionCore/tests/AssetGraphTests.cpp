@@ -10,7 +10,11 @@
 //   - borrado peligroso (alguien de fuera usa lo que se borra);
 //   - actualizacion incremental (archivo cambiado, nuevo, borrado);
 //   - cache: lo que cambio con el editor cerrado (y lo que no);
-//   - que recargar en caliente segun quien usa cada archivo.
+//   - que recargar en caliente segun quien usa cada archivo;
+//   - lo de la revision: carpeta y prefab del mismo nombre, la carpeta
+//     "textures" de un mundo de bloques, los .crclipmeta, los ajustes del
+//     editor fuera de las raices, los archivos del reproductor, rutas con
+//     otras mayusculas y una cache con un campo de otro tipo.
 #include "CramionCore/asset/AssetDatabase.h"
 #include "CramionCore/asset/AssetDependencies.h"
 #include "asset/CrData.h"  // interna de CramionAssets (src/asset)
@@ -18,8 +22,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -430,6 +436,125 @@ int main() {
         AssetDependencyGraph broken;
         broken.build(root, reopened, cache);
         check(broken.stats().read == broken.fileCount() && !broken.changesSinceCache().any(), "cache danada: se lee todo");
+    }
+
+    // Lo que encontro la revision de la rama: otro proyecto pequeno.
+    std::printf("Revision:\n");
+    {
+        const std::filesystem::path other = std::filesystem::temp_directory_path() / "cramion_asset_graph_test_rev";
+        std::filesystem::remove_all(other, ec);
+        const std::filesystem::path a = other / "Assets";
+        constexpr const char* kEnemy = "4b1c2d3e-0000-4000-8000-000000000021";
+        constexpr const char* kWorld = "4b1c2d3e-0000-4000-8000-000000000022";
+        constexpr const char* kExtracted = "4b1c2d3e-0000-4000-8000-000000000023";
+        // Un prefab y, al lado, una carpeta que se llama igual (sus texturas).
+        write(a, "Prefabs/Enemigo.crprefab", std::string("{\"uuid\": \"") + kEnemy + "\", \"entities\": []}\n");
+        write(a, "Prefabs/Enemigo/piel.png", std::string(100, 'e'));
+        write(a, "Scripts/Oleada.cpp", "void Oleada::start() { Prefab::spawn(\"Prefabs/Enemigo\"); }\n");
+        // Un mundo de bloques: "textures" es su carpeta de texturas, sin '/'.
+        write(a, "Escenas/Mundo.crscene",
+              std::string("{\"uuid\": \"") + kWorld + "\", \"entities\": [{\"name\": \"Mundo\", \"components\": "
+              "{\"VoxelWorld\": {\"textures\": \"Bloques\"}}}]}\n");
+        write(a, "Bloques/piedra.png", std::string(100, 'p'));
+        write(a, "Bloques/piedra_n.png", std::string(100, 'n'));
+        // Eventos de los clips de un modelo: sus parametros pueden nombrar assets.
+        write(a, "Modelos/heroe.crdata.crclipmeta",
+              "{\"type\": \"clip_meta\", \"clips\": {\"Andar\": {\"events\": [{\"name\": \"Paso\", \"time\": 0.5, "
+              "\"params\": {\"sonido\": \"Audio/paso.wav\"}}]}}}\n");
+        write(a, "Audio/paso.wav", std::string(100, 'w'));
+        // Lo que el reproductor carga por su nombre (interfaz tactil de PlayerMain.cpp).
+        write(a, "UI/Pixel/medallon.png", std::string(100, 'm'));
+        // Un material extraido de un modelo (solo lo nombra ModelMaterials.json,
+        // del editor) y la imagen de un boton de la interfaz tactil (del juego).
+        write(a, "Materiales/Extraido.crmat", std::string("{\"uuid\": \"") + kExtracted + "\", \"albedo\": \"Texturas/extraida.png\"}\n");
+        write(a, "Texturas/extraida.png", std::string(5000, 'x'));
+        write(a, "Texturas/boton.png", std::string(100, 'b'));
+        write(other, "Juego.crproj", "{\"name\": \"Juego\"}\n");
+        write(other, "ProjectSettings/TouchInterface.json", "{\"boton\": {\"image\": \"Assets/Texturas/boton.png\"}}\n");
+        write(other, "ProjectSettings/Localization/es.json", "{\"hola\": \"Hola\"}\n");
+        write(other, "ProjectSettings/ModelMaterials.json",
+              std::string("{\"4b1c2d3e-0000-4000-8000-0000000000ff\": {\"Piel\": \"") + kExtracted + "\"}}\n");
+        write(other, "ProjectSettings/BuildConfigs.json", "{\"configs\": [{\"always_include\": [\"Texturas/\"]}]}\n");
+        write(other, "ProjectSettings/Packages.json", "{\"x\": {\"source\": \"Materiales/Extraido.crmat\"}}\n");
+        write(other, "ProjectSettings/BrowserFavorites.txt", "\"Texturas/extraida.png\"\n");
+        write(other, "ProjectSettings/EditorViews.ini", "vista=\"Materiales/Extraido.crmat\"\n");
+
+        AssetDatabase db;
+        db.open(a);
+        const std::filesystem::path rev_cache = other / "Library" / "AssetDependencies.json";
+        AssetDependencyGraph g;
+        g.build(a, db, rev_cache);
+        const std::vector<AssetDependency> wave = g.dependencies("Scripts/Oleada.cpp");
+        std::printf("    Oleada.cpp:%s\n", join(wave).c_str());
+        check(hasDependency(wave, "Prefabs/Enemigo.crprefab", DependencyKind::Code) &&
+                  hasDependency(wave, "Prefabs/Enemigo/piel.png", DependencyKind::Folder),
+              "\"Prefabs/Enemigo\" con carpeta y prefab del mismo nombre: los dos");
+        const std::vector<AssetDependency> world = g.dependencies("Escenas/Mundo.crscene");
+        check(hasDependency(world, "Bloques/piedra.png", DependencyKind::Folder) &&
+                  hasDependency(world, "Bloques/piedra_n.png", DependencyKind::Folder),
+              "VoxelWorld.textures: la carpeta de los bloques (sin '/')");
+        check(hasDependency(g.dependencies("Modelos/heroe.crdata.crclipmeta"), "Audio/paso.wav", DependencyKind::Path),
+              ".crclipmeta: los parametros de sus eventos");
+        check(g.node(std::string("Modelos/heroe.crdata.crclipmeta"))->missing.empty(), ".crclipmeta: sin referencias rotas falsas");
+
+        const std::vector<std::filesystem::path> settings = exportSettingsFiles(other / "ProjectSettings", other / "Juego.crproj");
+        std::vector<std::string> names;
+        for (const std::filesystem::path& file : settings) names.push_back(file.filename().string());
+        check(!settings.empty() && settings.front() == other / "Juego.crproj", "ajustes: el proyecto primero");
+        check(contains(names, "TouchInterface.json") && contains(names, "es.json"), "ajustes del juego (tambien Localization/)");
+        check(!contains(names, "ModelMaterials.json") && !contains(names, "BuildConfigs.json") && !contains(names, "Packages.json") &&
+                  !contains(names, "BrowserFavorites.txt") && !contains(names, "EditorViews.ini"),
+              "sin los del editor (ModelMaterials, BuildConfigs, Packages, favoritos, vistas)");
+
+        ExportRoots export_roots;
+        export_roots.scenes = {"Escenas/Mundo.crscene"};
+        export_roots.settings_files = settings;
+        const ExportSelection chosen = selectUsedAssets(g, export_roots);
+        for (const char* path : {"Escenas/Mundo.crscene", "Bloques/piedra.png", "Bloques/piedra_n.png", "Prefabs/Enemigo.crprefab",
+                                 "Prefabs/Enemigo/piel.png", "Texturas/boton.png", "UI/Pixel/medallon.png"}) {
+            check(contains(chosen.included, path), std::string("incluido ") + path);
+        }
+        check(contains(chosen.excluded, "Materiales/Extraido.crmat") && contains(chosen.excluded, "Texturas/extraida.png"),
+              "fuera el material que solo nombra ModelMaterials.json (y su textura)");
+        check(chosen.missing_roots.empty(), "los archivos del reproductor que no hay no se avisan");
+        ExportRoots no_engine = export_roots;
+        no_engine.engine_files = false;
+        check(contains(selectUsedAssets(g, no_engine).excluded, "UI/Pixel/medallon.png"), "engine_files=false: medallon.png fuera");
+
+        // Ruta absoluta escrita con otras mayusculas (Windows): la misma.
+#if defined(_WIN32)
+        std::wstring upper = (a / "Audio" / "paso.wav").wstring();
+        std::transform(upper.begin(), upper.end(), upper.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towupper(c)); });
+        const std::string relative_upper = g.relative(std::filesystem::path(upper));
+        check(!relative_upper.empty() && g.node(relative_upper) != nullptr && g.node(relative_upper)->path == "Audio/paso.wav",
+              "relative(): otras mayusculas -> \"" + relative_upper + "\"");
+#endif
+        // Todo Assets como ruta cambiada: nada distinto.
+        const std::size_t files = g.fileCount();
+        const DependencyChanges all = g.update({a}, db);
+        check(!all.any() && g.fileCount() == files, "poner al dia todo Assets: sin cambios");
+
+        // Cache con un campo de otro tipo (escrita a mano u otra version): se
+        // ignora entera y se lee todo, sin excepcion.
+        check(g.saveCache(rev_cache), "guardar la cache");
+        std::string text;
+        {
+            std::ifstream in(rev_cache, std::ios::binary);
+            text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        const std::size_t at = text.find("\"s\":");
+        check(at != std::string::npos, "la cache tiene tamanos");
+        if (at != std::string::npos) text.replace(at, 4, "\"s\":\"x\",\"s0\":");
+        std::ofstream(rev_cache, std::ios::binary | std::ios::trunc) << text;
+        AssetDependencyGraph odd;
+        bool threw = false;
+        try {
+            odd.build(a, db, rev_cache);
+        } catch (...) {
+            threw = true;
+        }
+        check(!threw && odd.ready() && odd.stats().read == odd.fileCount(), "cache con un campo de otro tipo: se lee todo");
+        std::filesystem::remove_all(other, ec);
     }
 
     std::filesystem::remove_all(project, ec);

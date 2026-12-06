@@ -37,6 +37,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace cramion::editor {
 
@@ -80,24 +81,6 @@ std::string edgeLabel(const assets::AssetDependency& d) {
     return label + ")";
 }
 
-// Los archivos de ajustes del proyecto que pueden nombrar assets (iconos de
-// la interfaz tactil, fuentes, escena inicial...): sus referencias van siempre.
-// BuildConfigs.json no: nombra las escenas y la lista Siempre de TODAS las
-// configuraciones (las de la que se exporta van aparte, en exportRoots).
-std::vector<std::filesystem::path> settingsFiles(const project::ProjectInfo& project) {
-    std::vector<std::filesystem::path> out;
-    if (!project.file.empty()) out.push_back(project.file);
-    std::error_code ec;
-    for (std::filesystem::recursive_directory_iterator it(project.settingsFolder(), ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code fe;
-        if (!it->is_regular_file(fe)) continue;
-        if (lowerText(dialogs::utf8(it->path().filename())) == "buildconfigs.json") continue;
-        const std::string extension = lowerText(dialogs::utf8(it->path().extension()));
-        if (extension == ".json" || extension == ".ini" || extension == ".txt" || extension == ".cfg") out.push_back(it->path());
-    }
-    return out;
-}
-
 // Las raices de "exportar solo lo usado" de una configuracion (la vista previa
 // y la exportacion, iguales): sus escenas y su lista, la escena inicial (la de
 // la configuracion, si no la del proyecto y si no la abierta, como
@@ -116,7 +99,10 @@ assets::ExportRoots exportRoots(const BuildConfig& config, const project::Projec
     }
     // (Absoluta: selectUsedAssets la pasa a relativa.)
     if (!first_scene.empty()) roots.always.push_back(dialogs::utf8(first_scene));
-    roots.settings_files = settingsFiles(project);
+    // Los ajustes que lee el juego (iconos de la interfaz tactil, fuentes,
+    // escena inicial...); no los del editor que nombran todo el proyecto
+    // (BuildConfigs.json, ModelMaterials.json...: exportSettingsFiles).
+    roots.settings_files = assets::exportSettingsFiles(project.settingsFolder(), project.file);
     return roots;
 }
 
@@ -133,7 +119,11 @@ std::vector<AssetGraphState::LfsLock> parseLocks(const std::string& output) {
         lock.path = entry["path"].get<std::string>();
         std::replace(lock.path.begin(), lock.path.end(), '\\', '/');
         if (entry.contains("id") && entry["id"].is_string()) lock.id = entry["id"].get<std::string>();
-        if (entry.contains("owner") && entry["owner"].is_object()) lock.owner = entry["owner"].value("name", std::string());
+        // (value() lanzaria con un "name": null de algun servidor, en el hilo principal.)
+        if (entry.contains("owner") && entry["owner"].is_object()) {
+            const json& owner = entry["owner"];
+            if (owner.contains("name") && owner["name"].is_string()) lock.owner = owner["name"].get<std::string>();
+        }
         locks.push_back(std::move(lock));
     }
     return locks;
@@ -215,7 +205,12 @@ void EditorApp::assetGraphFrame() {
     // cache lee todos los textos del proyecto: no le quita disco a la carga).
     const bool wait_first = !g.graph && (sceneLoading() || projectLoading());
     if (!g.job && !wait_first && !g.hold) {
-        if (g.rebuild_wanted || (!g.graph && !g.pending.empty())) {
+        const bool full = g.rebuild_wanted || (!g.graph && !g.pending.empty());
+        if (full && g.save_job) {
+            // La construccion entera guarda la cache: no mientras la guarda
+            // otro hilo (escribirian los dos el mismo .tmp). Espera su turno:
+            // el guardado se recoge abajo.
+        } else if (full) {
             g.rebuild_wanted = false;
             g.pending.clear();  // la construccion entera ya los ve
             g.job_full = true;
@@ -331,34 +326,41 @@ std::shared_ptr<const assets::AssetDependencyGraph> EditorApp::freshAssetGraph(b
     // Las rutas avisadas que esperaban y, con `rescan`, lo recien guardado (la
     // escena antes de exportar, un write_file del MCP) que el vigilante aun no
     // ha avisado: por fechas y tamanos, sin leer todo.
-    if (g.graph && !g.rebuild_wanted && !g.job) {
-        std::vector<std::filesystem::path> paths = std::move(g.pending);
-        g.pending.clear();
-        if (rescan) {
-            bool ok = false;
-            const std::vector<std::filesystem::path> changed = g.graph->changedOnDisk(&ok);
-            if (!ok) g.rebuild_wanted = true;
-            else paths.insert(paths.end(), changed.begin(), changed.end());
+    // (En el hilo principal: una excepcion -sin memoria- no cierra el editor;
+    // se avisa y se sigue con el grafo que hubiera.)
+    try {
+        if (g.graph && !g.rebuild_wanted && !g.job) {
+            std::vector<std::filesystem::path> paths = std::move(g.pending);
+            g.pending.clear();
+            if (rescan) {
+                bool ok = false;
+                const std::vector<std::filesystem::path> changed = g.graph->changedOnDisk(&ok);
+                if (!ok) g.rebuild_wanted = true;
+                else paths.insert(paths.end(), changed.begin(), changed.end());
+            }
+            if (!g.rebuild_wanted && !paths.empty()) {
+                auto next = std::make_shared<assets::AssetDependencyGraph>(*g.graph);
+                next->apply(assets::AssetDependencyGraph::scanPaths(g.root, paths), *database_);
+                g.graph = std::move(next);
+            }
         }
-        if (!g.rebuild_wanted && !paths.empty()) {
-            auto next = std::make_shared<assets::AssetDependencyGraph>(*g.graph);
-            next->apply(assets::AssetDependencyGraph::scanPaths(g.root, paths), *database_);
+        if (!g.graph || g.rebuild_wanted || g.job) {
+            // Aqui mismo (exportar, MCP): con la cache solo se lee lo que cambio.
+            auto next = std::make_shared<assets::AssetDependencyGraph>();
+            next->build(g.root, *database_, g.cache_file);
+            if (next->dirty() && next->saveCache(g.cache_file)) next->markSaved();
+            if (g.first) {
+                g.first = false;
+                g.opened_changes = next->changesSinceCache();
+            }
+            if (!next->dirty()) g.saved_version = next->version();
+            g.rebuild_wanted = false;
+            g.pending.clear();
             g.graph = std::move(next);
         }
-    }
-    if (!g.graph || g.rebuild_wanted || g.job) {
-        // Aqui mismo (exportar, MCP): con la cache solo se lee lo que cambio.
-        auto next = std::make_shared<assets::AssetDependencyGraph>();
-        next->build(g.root, *database_, g.cache_file);
-        if (next->dirty() && next->saveCache(g.cache_file)) next->markSaved();
-        if (g.first) {
-            g.first = false;
-            g.opened_changes = next->changesSinceCache();
-        }
-        if (!next->dirty()) g.saved_version = next->version();
-        g.rebuild_wanted = false;
-        g.pending.clear();
-        g.graph = std::move(next);
+    } catch (const std::exception& e) {
+        std::cerr << "[Assets] Grafo de dependencias: " << e.what() << "\n";
+        g.rebuild_wanted = true;  // se reintenta en un hilo (assetGraphFrame)
     }
     return g.graph;
 }
@@ -813,6 +815,29 @@ bool EditorApp::exportUsedAssets(const BuildConfig& config, std::vector<std::fil
                    (selection.missing_roots.size() > 1 ? "..." : "");
     }
     return true;
+}
+
+void keepUsedTextures(std::vector<asset::TextureData>& textures, const std::filesystem::path& assets_root,
+                      const std::vector<std::filesystem::path>& used_files) {
+    // Sin esto, las texturas comprimidas de TODOS los materiales del proyecto
+    // iban al paquete aunque su imagen se quedara fuera (y el ahorro del
+    // informe no era el de verdad). Por la ruta relativa a Assets en
+    // minusculas: el .crmat puede escribirla con otras que el disco. Una que
+    // no se reconoce (fuera de Assets, otra forma de la ruta) se queda.
+    const std::filesystem::path root = assets_root.lexically_normal();
+    const auto key = [&](const std::filesystem::path& file) {
+        std::string text = dialogs::utf8(file.lexically_normal().lexically_relative(root));
+        std::replace(text.begin(), text.end(), '\\', '/');
+        return text.empty() || text == "." || text.rfind("..", 0) == 0 ? std::string() : lowerText(text);
+    };
+    std::unordered_set<std::string> used;
+    used.reserve(used_files.size());
+    for (const std::filesystem::path& file : used_files) used.insert(key(file));
+    std::erase_if(textures, [&](const asset::TextureData& t) {
+        if (t.source_path.empty() || t.source_path.rfind("crpack:", 0) == 0) return false;
+        const std::string k = key(dialogs::fromUtf8(t.source_path));
+        return !k.empty() && !used.contains(k);
+    });
 }
 
 // --- MCP --------------------------------------------------------------------------

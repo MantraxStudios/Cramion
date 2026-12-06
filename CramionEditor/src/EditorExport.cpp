@@ -23,6 +23,7 @@
 #include "EditorApp.h"
 
 #include "Dialogs.h"
+#include "EditorAssetGraph.h"
 #include "SystemUtil.h"
 
 #include <CramionCore/ecs/SceneSerializer.h>
@@ -484,6 +485,8 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
     job->mobile_texture_format = android && sync_ && asset::textureCacheWritable() ? config.android.texture_format : 0;
     job->mobile_cache = project_.libraryFolder() / "Cache" / "MobileTextures";
     if (job->compress_textures || job->mobile_texture_format > 0) job->material_textures = sync_->materialTextureSources();
+    // Solo lo usado: sin las de los materiales que no van (EditorAssetGraph.cpp).
+    if (!used_assets.empty()) keepUsedTextures(job->material_textures, project_.assetsFolder(), used_assets);
 
     // --- El hilo que copia ---
     ExportJob* j = job.get();

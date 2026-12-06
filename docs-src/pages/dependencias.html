@@ -15,8 +15,8 @@
   <tbody>
     <tr><td><code>uuid</code></td><td>El UUID de un asset dentro del archivo (escenas, prefabs, materiales, modelos <code>.crdata</code>, cielos, Visual Scripts...).</td></tr>
     <tr><td><code>ruta</code></td><td>Una ruta de <code>Assets</code> entre comillas (<code>"Audio/golpe.wav"</code>), también relativa a la carpeta del archivo (el <code>#include "comun.glsl"</code> de un shader).</td></tr>
-    <tr><td><code>carpeta</code></td><td>Una carpeta que se lee entera: las teselas de un terreno por cuadrícula, una ruta que acaba en <code>/</code> o el valor de un campo cuyo nombre dice carpeta (<code>folder</code>, <code>data_folder</code>, <code>carpeta</code>, <code>directory</code>).</td></tr>
-    <tr><td><code>hermano</code></td><td>Los archivos que van con otro: el <code>.crbake</code>, <code>.crrefl</code>, <code>.crnav</code> y la carpeta <code>.cells</code> de una escena, el <code>.crgraph</code> (Blueprint) de un prefab, el <code>.meta</code> y el <code>.crsprite</code> de una imagen.</td></tr>
+    <tr><td><code>carpeta</code></td><td>Una carpeta que se lee entera: las teselas de un terreno por cuadrícula, una ruta que acaba en <code>/</code> o el valor de un campo cuyo nombre dice carpeta (<code>folder</code>, <code>data_folder</code>, <code>carpeta</code>, <code>directory</code>, las <code>textures</code> de un mundo de bloques). Si junto a la carpeta hay una escena, un prefab o un diálogo que se llama igual (<code>Prefabs/Enemigo/</code> y <code>Prefabs/Enemigo.crprefab</code>), la ruta sin extensión cuenta para los dos.</td></tr>
+    <tr><td><code>hermano</code></td><td>Los archivos que van con otro: el <code>.crbake</code>, <code>.crrefl</code>, <code>.crnav</code> y la carpeta <code>.cells</code> de una escena, el <code>.crgraph</code> (Blueprint) de un prefab, el <code>.meta</code> y el <code>.crsprite</code> de una imagen, el <code>.crclipmeta</code> (eventos de los clips) de un modelo.</td></tr>
     <tr><td><code>original</code></td><td>El archivo del que se importó un <code>.crdata</code> (el FBX o el HDR): no se exporta.</td></tr>
     <tr><td><code>nombre</code>, <code>codigo</code></td><td><strong>Heurísticas</strong>: el nombre suelto de una escena, un prefab o un diálogo (<code>"Nivel2"</code>, <code>Dialogue.start("Mercader")</code>) y los textos de los scripts de C++ que parecen rutas (<code>Audio::play("Audio/disparo.ogg")</code>).</td></tr>
   </tbody>
@@ -49,7 +49,8 @@
 <p>
   Al borrar (<code>Supr</code>), si algo de fuera usa lo que se borra, la ventana de confirmar lo lista y el botón pasa a ser
   <strong>Borrar igualmente</strong> (Intro ya no borra). <em>Cancelar y ver las referencias</em> abre la ventana de arriba.
-  La herramienta MCP <code>delete_file</code> hace lo mismo: no borra y devuelve quién lo usa, salvo con <code>force</code>.
+  La herramienta MCP <code>delete_file</code> hace lo mismo: no borra y devuelve quién lo usa, salvo con <code>force</code>
+  (y nunca borra la carpeta <code>Assets</code> entera).
 </p>
 
 <h3 id="dep-cerrado">Cambios con el editor cerrado</h3>

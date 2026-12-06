@@ -15,6 +15,10 @@
 #include <string>
 #include <vector>
 
+namespace cramion::asset {
+struct TextureData;
+}
+
 namespace cramion::editor {
 
 // Lo que se calcula una vez al pedir borrar (antes la ventana recorria las
@@ -92,6 +96,12 @@ struct AssetGraphState {
     std::future<LfsResult> lfs_job;
     std::string lfs_job_name;
 };
+
+// Exportar solo lo usado: quita de `textures` (las de los materiales, que se
+// comprimen a TextureCache/ del paquete) las de los archivos de Assets que no
+// van en `used_files`. Las recetas (crpack:, varios mapas en una) se quedan.
+void keepUsedTextures(std::vector<asset::TextureData>& textures, const std::filesystem::path& assets_root,
+                      const std::vector<std::filesystem::path>& used_files);
 
 }  // namespace cramion::editor
 
