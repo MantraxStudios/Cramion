@@ -49,6 +49,14 @@ float groundHeightAt(const FoliageGround& g, float x, float z) {
     return terrain::heightAt(*g.data, g.terrain, g.origin, x, z);
 }
 
+// Si (x, z) cae en un agujero del terreno (alli no se planta nada).
+bool groundHoleAt(const FoliageGround& g, float x, float z) {
+    const float size = std::max(g.terrain.size, 1.0f);
+    const float u = (x - g.origin.x) / size;
+    const float v = (z - g.origin.z) / size;
+    return g.snapshot ? g.snapshot->holeAt(u, v) : g.data->holeAt(u, v);
+}
+
 core::Vec3 groundNormalAt(const FoliageGround& g, float x, float z) {
     if (!g.snapshot) return terrain::normalAt(*g.data, g.terrain, g.origin, x, z);
     const float e = g.terrain.size / static_cast<float>(std::max<std::uint32_t>(g.snapshot->resolution - 1, 1));
@@ -212,6 +220,7 @@ FoliageResult generateFoliage(const Foliage& f, const core::Vec3& center, const 
                             z > g.origin.z + size) {
                             continue;
                         }
+                        if (groundHoleAt(g, x, z)) break;  // un agujero (cueva): nada
                         const core::Vec3 n = groundNormalAt(g, x, z);
                         if (n.y < min_normal_y) break;  // demasiado empinado
                         y = groundHeightAt(g, x, z);

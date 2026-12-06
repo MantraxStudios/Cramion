@@ -135,6 +135,14 @@
     <tr><td>&nbsp;&nbsp;&nbsp;Rugosidad<br><code>roughness</code></td><td>numero</td><td>0,9</td><td>0,04 a 1</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Metal<br><code>metallic</code></td><td>numero</td><td>0</td><td>0 a 1</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Fuerza del relieve<br><code>normal_strength</code></td><td>numero</td><td>1</td><td>0 a 4</td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Triplanar<br><code>triplanar</code></td><td>si/no</td><td>no</td><td></td><td>Proyeccion por los tres ejes: taludes y acantilados sin estirarse</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Nitidez del triplanar<br><code>triplanar_sharpness</code></td><td>numero</td><td>4</td><td>1 a 16</td><td>Mas = cambio mas corto entre proyecciones</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Mapa de altura<br><code>height_map</code></td><td>texto</td><td>(vacio)</td><td></td><td>Imagen en gris de Assets para la mezcla por altura</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Altura en el alfa<br><code>height_from_alpha</code></td><td>si/no</td><td>no</td><td></td><td>La altura sale del alfa de la textura</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Escala de la altura<br><code>height_scale</code></td><td>numero</td><td>1</td><td>0 a 4</td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Desplazamiento de la altura<br><code>height_offset</code></td><td>numero</td><td>0</td><td>-1 a 1</td><td>Sube (+) o baja (-) la capa en la mezcla</td></tr>
+    <tr><td>Mezcla por altura<br><code>height_blend</code></td><td>si/no</td><td>no</td><td></td><td>Las capas se mezclan por su altura (mapa de altura o alfa de la textura): la roca asoma entre la hierba</td></tr>
+    <tr><td>Contraste de la mezcla<br><code>blend_contrast</code></td><td>numero</td><td>0,6</td><td>0 a 1</td><td>0 = transicion suave, 1 = corte duro</td></tr>
   </tbody>
 </table>
 <h3 id="TerrainFlatten">Aplanar terreno <code>TerrainFlatten</code></h3>
@@ -172,6 +180,8 @@
     <tr><td>Friccion<br><code>friction</code></td><td>numero</td><td>0,8</td><td>0 a 2</td><td></td></tr>
     <tr><td>Detalle a distancia<br><code>lod_distance</code></td><td>numero</td><td>2</td><td>0,5 a 8</td><td>Mas = mas triangulos lejos</td></tr>
     <tr><td colspan="5"><strong class="text-white">Capas (lista)</strong> <code>layers</code>: las mismas que las del <a href="#Terrain">Terreno</a>, para todas las teselas.</td></tr>
+    <tr><td>Mezcla por altura<br><code>height_blend</code></td><td>si/no</td><td>no</td><td></td><td>Las capas se mezclan por su altura (mapa de altura o alfa de la textura): la roca asoma entre la hierba</td></tr>
+    <tr><td>Contraste de la mezcla<br><code>blend_contrast</code></td><td>numero</td><td>0,6</td><td>0 a 1</td><td>0 = transicion suave, 1 = corte duro</td></tr>
   </tbody>
 </table>
 <h3 id="WaterBody">Agua <code>WaterBody</code></h3>

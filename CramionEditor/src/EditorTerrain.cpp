@@ -166,6 +166,7 @@ void EditorApp::applyTerrainSnapshot(const std::string& path, const terrain::Ter
     const int last = static_cast<int>(data->resolution()) - 1;
     const int last_splat = static_cast<int>(data->splatResolution()) - 1;
     data->markSplat(0, 0, last_splat, last_splat);
+    data->markHoles(0, 0, last, last);  // los agujeros de la copia (o ninguno)
     do {
         data->markHeights(0, 0, last, last);
     } while (data->version() <= previous);
@@ -258,7 +259,8 @@ bool EditorApp::drawTerrainTool(float delta_seconds) {
         float best = 1e30f;
         for (const Piece& p : pieces) {
             Vec3 point{};
-            if (!terrain::raycast(*p.data, *p.comp, p.origin, origin_ray, direction, 5000.0f, point)) continue;
+            // El pincel ve el suelo tambien dentro de los agujeros (para taparlos).
+            if (!terrain::raycast(*p.data, *p.comp, p.origin, origin_ray, direction, 5000.0f, point, true)) continue;
             const float distance = core::length(point - origin_ray);
             if (distance < best) {
                 best = distance;
@@ -288,7 +290,8 @@ bool EditorApp::drawTerrainTool(float delta_seconds) {
         const std::uint32_t color = invert ? IM_COL32(255, 110, 90, 255) : IM_COL32(120, 220, 255, 255);
         const float radius = ramp ? terrain_brush_.ramp_width * 0.5f : terrain_brush_.radius;
         ring(radius, color);
-        if (!ramp && terrain_brush_.falloff > 0.02f) {
+        // (Los agujeros no tienen caida: sin el circulo de dentro.)
+        if (!ramp && terrain_brush_.tool != terrain::TerrainTool::Holes && terrain_brush_.falloff > 0.02f) {
             ring(radius * (1.0f - terrain_brush_.falloff), (color & 0x00FFFFFFu) | 0x80000000u);
         }
         const Piece& under = pieceAt(hit.x, hit.z);
@@ -411,7 +414,7 @@ void EditorApp::drawTerrainInspector(ecs::Entity entity) {
             terrain_ramp_started_ = false;
         }
         if (active) ImGui::PopStyleColor();
-        if (i % 2 == 0) ImGui::SameLine();
+        if (i % 2 == 0 && i + 1 < terrain::kTerrainToolCount) ImGui::SameLine();  // la ultima, sola
     }
 
     ImGui::SeparatorText("Pincel");
@@ -422,8 +425,10 @@ void EditorApp::drawTerrainInspector(ecs::Entity entity) {
         ImGui::TextDisabled(terrain_ramp_started_ ? "Clic en el punto final" : "Clic en el punto inicial (Esc cancela)");
     } else {
         ImGui::DragFloat("Radio", &terrain_brush_.radius, 0.1f, 0.5f, 500.0f, "%.1f m");
-        ImGui::SliderFloat("Fuerza", &terrain_brush_.strength, 0.01f, 1.0f, "%.2f");
-        ImGui::SliderFloat("Caida", &terrain_brush_.falloff, 0.0f, 1.0f, "%.2f");
+        if (tool != terrain::TerrainTool::Holes) {  // los agujeros: todo o nada
+            ImGui::SliderFloat("Fuerza", &terrain_brush_.strength, 0.01f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Caida", &terrain_brush_.falloff, 0.0f, 1.0f, "%.2f");
+        }
     }
     if (tool == terrain::TerrainTool::Flatten) {
         ImGui::DragFloat("Altura", &terrain_brush_.target_height, 0.05f, -10000.0f, 10000.0f, "%.2f m");
@@ -437,6 +442,20 @@ void EditorApp::drawTerrainInspector(ecs::Entity entity) {
     if (tool == terrain::TerrainTool::Terrace) {
         ImGui::DragFloat("Paso", &terrain_brush_.terrace_step, 0.05f, 0.1f, 200.0f, "%.2f m");
         ImGui::SliderFloat("Filo", &terrain_brush_.terrace_sharpness, 0.0f, 1.0f, "%.2f");
+    }
+    if (tool == terrain::TerrainTool::Holes) {
+        // Cuevas y tuneles: sin suelo, sin colision, sin navmesh ni hierba.
+        ImGui::TextDisabled("Clic abre un agujero (todo el radio); Mayus lo tapa.");
+        ImGui::TextDisabled("Sin colision ni navmesh: tapa la boca con una malla (cueva).");
+        if (data && data->hasHoles()) {
+            ImGui::Text("%zu vertices agujero", data->holeCount());
+            if (ImGui::Button("Quitar todos los agujeros", ImVec2(-1.0f, 0.0f))) {
+                auto before = std::make_shared<terrain::TerrainData>(*data);
+                data->clearHoles();
+                data->commitCollision();
+                pushTerrainUndo(comp.data, std::move(before));
+            }
+        }
     }
     if (tool == terrain::TerrainTool::Paint) {
         ImGui::TextUnformatted("Capa que se pinta:");
@@ -462,7 +481,10 @@ void EditorApp::drawTerrainInspector(ecs::Entity entity) {
         ImGui::Text("%zu. %s", i, layer.name.c_str());
         ImGui::SameLine(120.0f);
         const auto slot = [&](const char* label, std::string& path) {
-            const std::string text = path.empty() ? std::string(label) : std::filesystem::path(path).filename().string();
+            // "##" + label: el id del boton no depende del archivo (la misma
+            // imagen como color y como altura no choca).
+            const std::string text = (path.empty() ? std::string(label) : std::filesystem::path(path).filename().string()) +
+                                     "##" + label;
             if (ImGui::Button(text.c_str(), ImVec2(ImGui::GetContentRegionAvail().x * 0.48f, 0.0f))) {
                 const std::string chosen = importDecalImage();  // copia la imagen a Assets/Textures
                 if (!chosen.empty()) {
@@ -489,6 +511,9 @@ void EditorApp::drawTerrainInspector(ecs::Entity entity) {
         slot("Textura...", layer.albedo);
         ImGui::SameLine();
         slot("Normal...", layer.normal);
+        // Altura de la capa (Mezcla por altura del Terreno): en la linea de abajo.
+        ImGui::SetCursorPosX(120.0f);
+        slot("Altura...", layer.height_map);
         ImGui::PopID();
     }
 
@@ -549,6 +574,8 @@ void EditorApp::drawTerrainInspector(ecs::Entity entity) {
             terrain::TerrainGrid& grid = grid_entity.get<terrain::TerrainGrid>();
             grid.height = comp.height;
             grid.layers = comp.layers;
+            grid.height_blend = comp.height_blend;
+            grid.blend_contrast = comp.blend_contrast;
             Vec3 p = grid_entity.worldPosition();
             p.y = entity.worldPosition().y;
             grid_entity.setWorldPosition(p);

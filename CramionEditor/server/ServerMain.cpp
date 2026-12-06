@@ -257,6 +257,7 @@ int main(int argc, char** argv) {
     scripts.setAssetsRoot(project->assetsFolder());
     scripts.setPhysics(&physics);
     scripts.setNavigation(&nav);
+    scripts.setTerrainStore(&terrains);  // Terrain.setHole...
     scripts.setPrefsFile(dataFolder("Servers") / (project->name + ".prefs"));
     scripts.setLog([](int level, const std::string& text) {
         (level >= 2 ? std::cerr : std::cout) << (level >= 2 ? "[Script ERROR] " : level == 1 ? "[Script aviso] " : "[Script] ")

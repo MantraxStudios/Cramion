@@ -11,7 +11,13 @@
 //   TerrainStore  carga, crea y guarda los datos por ruta.
 //
 // Herramientas (TerrainTools): esculpir, suavizar, aplanar, rampa, ruido,
-// erosion termica e hidraulica, terrazas, pintar capas y generar un relieve.
+// erosion termica e hidraulica, terrazas, pintar capas, agujeros y generar un
+// relieve.
+//
+// Agujeros (cuevas, tuneles): una mascara por vertice de las alturas. Un
+// triangulo de la rejilla desaparece si alguno de sus tres vertices es
+// agujero, con la misma diagonal que la colision (HeightFieldShape de Jolt):
+// lo que se ve, lo que se pisa, la navmesh y los rayos coinciden.
 
 #include "CramionCore/ecs/Reflection.h"
 
@@ -46,6 +52,16 @@ struct TerrainLayer {
     float roughness = 0.9f;
     float metallic = 0.0f;
     float normal_strength = 1.0f;
+    // Triplanar (taludes y acantilados sin estirarse): tres proyecciones
+    // mezcladas por la normal. Solo cuesta en las capas que lo usan.
+    bool triplanar = false;
+    float triplanar_sharpness = 4.0f;  // mas = transicion mas corta entre proyecciones
+    // Altura de la capa para la mezcla por altura (Terrain::height_blend): un
+    // mapa en gris (canal R) o el alfa de la textura. Sin ninguno, media altura.
+    std::string height_map;
+    bool height_from_alpha = false;
+    float height_scale = 1.0f;   // amplitud (0..1 * esto)
+    float height_offset = 0.0f;  // sube o baja la capa en la mezcla
 };
 
 struct Terrain {
@@ -59,6 +75,10 @@ struct Terrain {
     bool collision = true;
     float friction = 0.8f;
     float lod_distance = 2.0f;
+    // Mezcla por altura entre capas (la roca asoma entre la hierba por sus
+    // grietas, no en un degradado). Apagada: la mezcla de siempre.
+    bool height_blend = false;
+    float blend_contrast = 0.6f;  // 0 = suave, 1 = corte duro
 
     Terrain();
     void reflect(ecs::PropertyVisitor& v);
@@ -98,10 +118,25 @@ struct TerrainSnapshot {
     std::shared_ptr<const std::vector<float>> heights;               // res*res, normalized 0..1
     std::shared_ptr<const std::vector<std::uint8_t>> splat0, splat1;  // splat_res^2 * 4
     std::uint64_t splat_version = 0;  // sube con cada cambio de pintura
+    // Agujeros: res*res (0 = suelo, kTerrainHole = agujero). nullptr o
+    // hole_count == 0: sin agujeros.
+    std::shared_ptr<const std::vector<std::uint8_t>> holes;
+    std::size_t hole_count = 0;
+    std::uint64_t holes_version = 0;
 
     // Altura 0..1 en uv (0..1), bilineal (igual que TerrainData::sample).
     float sample(float u, float v) const;
+    // Si (u, v) cae en un agujero (igual que TerrainData::holeAt).
+    bool holeAt(float u, float v) const;
 };
+
+// Valor de un vertice agujero en la mascara (lo que sube a la GPU, R8).
+inline constexpr std::uint8_t kTerrainHole = 255;
+
+// Si (u, v) (0..1) cae en un triangulo quitado de una mascara de res*res:
+// alguno de los tres vertices de su triangulo es agujero (la regla y la
+// diagonal de HeightFieldShape de Jolt). Pura: cualquier hilo.
+bool holeAtGrid(const std::vector<std::uint8_t>& holes, std::uint32_t resolution, float u, float v);
 
 // Datos de un terreno. Los buffers se comparten con las TerrainSnapshot
 // (copia al escribir): snapshot() no copia nada; la primera escritura despues
@@ -161,6 +196,32 @@ public:
     bool unsaved() const { return unsaved_.load(std::memory_order_acquire); }
     void setSaved() const { unsaved_.store(false, std::memory_order_release); }
 
+    // --- Agujeros (mascara por vertice de las alturas) ---
+    // Sin agujeros no hay mascara (ni memoria ni coste en el render).
+    bool hasHoles() const { return hole_count_ > 0; }
+    std::size_t holeCount() const { return hole_count_; }
+    // El vertice (x, y) de las alturas.
+    bool isHole(std::uint32_t x, std::uint32_t y) const;
+    // true si cambio. No marca nada: despues markHoles (y commitCollision al
+    // terminar, como con las alturas).
+    bool setHole(std::uint32_t x, std::uint32_t y, bool hole);
+    // Quita todos (y marca el cambio). true si habia alguno.
+    bool clearHoles();
+    // La mascara de `other` (misma resolucion; compartida, sin copiar) y
+    // marca el cambio: devolver los agujeros de antes (scripts al parar).
+    // false si las resoluciones no coinciden.
+    bool copyHolesFrom(const TerrainData& other);
+    // Si (u, v) (0..1) cae en un agujero: alguno de los tres vertices de su
+    // triangulo lo es (la regla de la colision).
+    bool holeAt(float u, float v) const;
+    // res*res (0 = suelo, kTerrainHole = agujero); vacia si nunca hubo agujeros.
+    const std::vector<std::uint8_t>& holes() const { return *holes_; }
+    // Marca un cambio de la mascara (vertices, inclusivo): sube version()
+    // (la colision y la navmesh se rehacen con commitCollision).
+    void markHoles(int x0, int y0, int x1, int y1);
+    DirtyRegion takeDirtyHoles();
+    std::uint64_t holesVersion() const { return holes_version_; }
+
 private:
     template <typename T>
     std::vector<T>& own(std::shared_ptr<std::vector<T>>& buffer) {
@@ -187,6 +248,11 @@ private:
     mutable std::atomic<bool> unsaved_{false};
     // La ultima foto (debil: no retiene memoria si nadie la usa).
     mutable std::weak_ptr<const TerrainSnapshot> snapshot_;
+    // Agujeros: vacia hasta el primero (copia al escribir, como el resto).
+    std::shared_ptr<std::vector<std::uint8_t>> holes_;
+    std::size_t hole_count_ = 0;
+    DirtyRegion dirty_holes_;
+    std::uint64_t holes_version_ = 1;
 };
 
 // Escribe una foto en un .crterrain (temporal + rename, con reintentos).
@@ -197,6 +263,18 @@ bool saveTerrainSnapshot(const TerrainSnapshot& snapshot, const std::filesystem:
 // todo el terreno, en metros (0..1 * height_scale). Pura: cualquier hilo.
 void resampleForCollision(const TerrainSnapshot& snapshot, float height_scale, std::uint32_t samples,
                           std::vector<float>& out);
+
+// Con agujeros, la colision va en la rejilla exacta de las alturas (res x res,
+// sin remuestrear): los vertices agujero llevan `no_collision` (el
+// cNoCollisionValue de Jolt). Pura: cualquier hilo.
+void heightsForCollision(const TerrainSnapshot& snapshot, float height_scale, float no_collision,
+                         std::vector<float>& out);
+
+// Mezcla por altura (como terrain.frag): `weights` (los pesos de las capas,
+// que suman 1) pasan a favorecer la capa mas alta en cada punto. `heights`
+// 0..1 por capa; `contrast` 0..1 (Terrain::blend_contrast). Para las pruebas
+// y para quien quiera saber que capa se ve en un punto.
+void heightBlendWeights(float* weights, const float* heights, int count, float contrast);
 
 class TerrainStore {
 public:

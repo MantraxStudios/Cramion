@@ -473,6 +473,7 @@ void ScriptSystem::setAudio(audio::AudioSystem* audio) { impl_->audio = audio; }
 void ScriptSystem::setVideo(video::VideoSystem* video) { impl_->video = video; }
 void ScriptSystem::setNavigation(navigation::NavigationSystem* navigation) { impl_->navigation = navigation; }
 void ScriptSystem::setVoxels(voxel::VoxelSystem* voxels) { impl_->voxels = voxels; }
+void ScriptSystem::setTerrainStore(terrain::TerrainStore* store) { impl_->terrains = store; }
 void ScriptSystem::setGraphics(GraphicsHost* graphics) { impl_->graphics = graphics; }
 void ScriptSystem::setSkeletonHost(SkeletonHost host) { impl_->skeleton_host = std::move(host); }
 void ScriptSystem::setCursorLock(CursorLockCallback callback) { impl_->cursor_lock = std::move(callback); }

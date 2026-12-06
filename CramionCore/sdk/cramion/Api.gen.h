@@ -3054,6 +3054,30 @@ inline Value workshopUpload(const T0& tabla = {}, const T1& callback = {}) {
 }
 }  // namespace Steam
 
+namespace Terrain {
+/// Terrain.clearHoles(entidad = todas)
+/// tapa todos los agujeros de un terreno (o de todos): devuelve cuantos cambiaron
+/// Devuelve: numero
+template <typename T0 = Value>
+inline Value clearHoles(const T0& entidad = {}) {
+    return detail::api("Terrain.clearHoles", Values{Value(entidad)});
+}
+/// Terrain.isHole(posicion)
+/// hay un agujero del terreno en ese punto (x, z)?
+/// Devuelve: bool
+template <typename T0 = Value>
+inline Value isHole(const T0& posicion = {}) {
+    return detail::api("Terrain.isHole", Values{Value(posicion)});
+}
+/// Terrain.setHole(posicion, radio, agujero = true)
+/// abre (false: tapa) un agujero en el terreno: sin suelo, colision ni navmesh (devuelve los vertices cambiados)
+/// Devuelve: numero
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
+inline Value setHole(const T0& posicion = {}, const T1& radio = {}, const T2& agujero = {}) {
+    return detail::api("Terrain.setHole", Values{Value(posicion), Value(radio), Value(agujero)});
+}
+}  // namespace Terrain
+
 namespace Test {
 /// Test.begin("nombre", archivo)
 /// empieza un caso de prueba (termina el anterior)

@@ -60,7 +60,7 @@ bool sameLayout(const TerrainGrid& a, const TerrainGrid& b) {
 }
 
 std::size_t dataBytes(const TerrainData& d) {
-    return d.heights().size() * sizeof(float) + d.splat0().size() + d.splat1().size();
+    return d.heights().size() * sizeof(float) + d.splat0().size() + d.splat1().size() + d.holes().size();
 }
 
 }  // namespace
@@ -115,6 +115,11 @@ void TerrainGrid::reflect(ecs::PropertyVisitor& v) {
     v.field({"lod_distance", "Detalle a distancia", "Mas = mas triangulos lejos"}, lod_distance,
             FloatRange{0.5f, 8.0f, 0.05f, "%.2f", true});
     reflectTerrainLayers(v, layers);
+    v.field({"height_blend", "Mezcla por altura",
+             "Las capas se mezclan por su altura (mapa de altura o alfa de la textura): la roca asoma entre la hierba"},
+            height_blend);
+    v.field({"blend_contrast", "Contraste de la mezcla", "0 = transicion suave, 1 = corte duro"}, blend_contrast,
+            FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
 }
 
 void registerTerrainGridComponent() {
@@ -139,6 +144,8 @@ void applyGridSettings(const TerrainGrid& grid, Terrain& tile) {
     tile.collision = grid.collision;
     tile.friction = grid.friction;
     tile.lod_distance = grid.lod_distance;
+    tile.height_blend = grid.height_blend;
+    tile.blend_contrast = grid.blend_contrast;
 }
 
 // -----------------------------------------------------------------------------

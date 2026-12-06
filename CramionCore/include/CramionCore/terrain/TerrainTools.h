@@ -25,8 +25,9 @@ enum class TerrainTool : int {
     Hydraulic,   // erosion por agua (cauces, sedimentos)
     Terrace,     // terrazas (escalones)
     Paint,       // pintar una capa (Mayus: borrarla)
+    Holes,       // agujeros (cuevas, tuneles; Mayus: taparlos)
 };
-inline constexpr int kTerrainToolCount = 10;
+inline constexpr int kTerrainToolCount = 11;
 const char* toolName(TerrainTool tool);
 
 struct TerrainBrush {
@@ -47,7 +48,8 @@ struct TerrainBrush {
 float brushWeight(const TerrainBrush& brush, float distance);
 
 // Un toque del pincel en `center` (mundo) durante `dt` segundos. `invert` =
-// la accion contraria (bajar, borrar la capa...). true si cambio algo.
+// la accion contraria (bajar, borrar la capa, tapar agujeros...). true si
+// cambio algo. Agujeros: los vertices dentro del radio (sin caida).
 bool applyBrush(TerrainData& data, const Terrain& terrain, const core::Vec3& origin, const core::Vec3& center,
                 const TerrainBrush& brush, float dt, bool invert = false);
 
@@ -113,11 +115,22 @@ void generateRelief(TerrainData& data, std::uint32_t seed, float frequency, floa
 void paintByRules(TerrainData& data, const Terrain& terrain, int layer, float min_slope_deg, float max_slope_deg,
                   float min_height, float max_height);
 
+// Agujeros en un circulo (mundo): `hole` = true los abre, false los tapa.
+// Devuelve cuantos vertices cambiaron (y los marca; la colision se rehace con
+// commitCollision).
+int paintHoles(TerrainData& data, const Terrain& terrain, const core::Vec3& origin, float x, float z, float radius,
+               bool hole);
+
 // --- Consultas ---
 float heightAt(const TerrainData& data, const Terrain& terrain, const core::Vec3& origin, float x, float z);
 core::Vec3 normalAt(const TerrainData& data, const Terrain& terrain, const core::Vec3& origin, float x, float z);
+// Si (x, z) del mundo cae en un agujero del terreno.
+bool holeAt(const TerrainData& data, const Terrain& terrain, const core::Vec3& origin, float x, float z);
+// El rayo pasa por los agujeros (como la colision) salvo con `ignore_holes`
+// (el pincel del editor: para taparlos hay que poder apuntarlos). Con
+// agujeros, el terreno tambien se toca por debajo (desde una cueva).
 bool raycast(const TerrainData& data, const Terrain& terrain, const core::Vec3& origin, const core::Vec3& ray_origin,
-             const core::Vec3& ray_direction, float max_distance, core::Vec3& hit);
+             const core::Vec3& ray_direction, float max_distance, core::Vec3& hit, bool ignore_holes = false);
 
 }  // namespace cramion::terrain
 

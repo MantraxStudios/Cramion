@@ -66,6 +66,8 @@ struct TerrainGrid {
     bool collision = true;
     float friction = 0.8f;
     float lod_distance = 2.0f;
+    bool height_blend = false;    // como Terrain::height_blend
+    float blend_contrast = 0.6f;
 
     TerrainGrid();
     void reflect(ecs::PropertyVisitor& v);

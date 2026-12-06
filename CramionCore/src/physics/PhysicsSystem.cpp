@@ -435,11 +435,32 @@ cvar::CVar<int> g_defer_mesh_frames("physics.DeferMeshMaxFrames", 120,
 // Campo de alturas de Jolt de un terreno. Puro: solo lee el snapshot
 // (inmutable), asi que vale en un hilo de fondo. Jolt quiere 2^n muestras: se
 // remuestrea (res - 1) cubriendo todo el terreno.
+// Con agujeros, la rejilla exacta de las alturas (res, Jolt la rellena hasta
+// su bloque) y cNoCollisionValue en los vertices agujero: Jolt quita los
+// triangulos que los tocan, los mismos que no dibuja terrain.frag.
 JPH::RefConst<JPH::Shape> makeTerrainShape(const terrain::TerrainSnapshot& snapshot, float height, float size,
                                            const JPH::PhysicsMaterial* material, std::string& error) {
     if (snapshot.resolution < 3 || !snapshot.heights) {
         error = "sin alturas";
         return nullptr;
+    }
+    if (snapshot.hole_count > 0 && snapshot.holes) {
+        const std::uint32_t res = snapshot.resolution;
+        std::vector<float> heights;
+        terrain::heightsForCollision(snapshot, height, JPH::HeightFieldShapeConstants::cNoCollisionValue, heights);
+        if (heights.size() < static_cast<std::size_t>(res) * res) {
+            error = "alturas incompletas";
+            return nullptr;
+        }
+        const float cell = size / static_cast<float>(res - 1);
+        JPH::HeightFieldShapeSettings settings(heights.data(), JPH::Vec3::sZero(), JPH::Vec3(cell, 1.0f, cell), res);
+        settings.mMaterials.push_back(material);
+        const JPH::ShapeSettings::ShapeResult result = settings.Create();
+        if (result.HasError()) {
+            error = result.GetError().c_str();
+            return nullptr;
+        }
+        return result.Get();
     }
     const std::uint32_t samples = std::max<std::uint32_t>(snapshot.resolution - 1, 4);
     std::vector<float> heights;

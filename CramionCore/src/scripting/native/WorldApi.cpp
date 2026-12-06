@@ -1,5 +1,5 @@
-// Fire, Weather / Environment, Sky, Voxel y Fluid: el mundo de la escena (fuego,
-// clima, bloques y liquidos).
+// Fire, Weather / Environment, Sky, Voxel, Fluid y Terrain: el mundo de la
+// escena (fuego, clima, bloques, liquidos y agujeros del terreno).
 
 #include "Modules.h"
 
@@ -7,6 +7,9 @@
 #include "CramionCore/environment/Environment.h"
 #include "CramionCore/fire/Fire.h"
 #include "CramionCore/fluid/Fluid.h"
+#include "CramionCore/terrain/Terrain.h"
+#include "CramionCore/terrain/TerrainGrid.h"
+#include "CramionCore/terrain/TerrainTools.h"
 #include "CramionCore/voxel/Voxel.h"
 
 #include <algorithm>
@@ -14,6 +17,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
 
 namespace cramion::scripting::native {
 namespace {
@@ -1072,6 +1079,92 @@ void registerSky(Runtime& rt) {
     }, {"1", "halo del sol sobre el degradado (0 = sin halo)"});
 }
 
+// --- Terrain ---
+// Agujeros del terreno (cuevas, tuneles, minas) desde el juego, como el pincel
+// Agujeros del editor: sin suelo, sin colision, sin navmesh ni hierba.
+// Posiciones en el mundo; el radio en metros. Solo los terrenos activos con
+// sus datos ya cargados (las teselas de un Terreno grande que no estan, no).
+// Lo que cambian los scripts es del juego: al pararlos (salir de Play) cada
+// terreno vuelve a los agujeros que tenia, como el resto de la escena.
+void registerTerrain(Runtime& rt) {
+    api::NativeApi& n = rt.native;
+    struct State {
+        // Lo que tenia cada terreno (por su .crterrain) antes del primer cambio.
+        std::unordered_map<std::string, std::shared_ptr<terrain::TerrainData>> before;
+    };
+    auto state = std::make_shared<State>();
+    using Visit = std::function<void(ecs::Entity, const terrain::Terrain&, terrain::TerrainData&)>;
+    // Los terrenos que toca el circulo (radio < 0: todos).
+    const auto each = [&rt](const Vec3& center, float radius, const Visit& visit) {
+        if (rt.world == nullptr || rt.terrains == nullptr) return;
+        for (const entt::entity handle : rt.world->registry().view<terrain::Terrain>()) {
+            const ecs::Entity e = rt.world->wrap(handle);
+            if (!e.activeInHierarchy()) continue;
+            const terrain::Terrain& comp = e.get<terrain::Terrain>();
+            const Vec3 origin = e.worldPosition();
+            if (radius >= 0.0f) {
+                const float dx = std::max({origin.x - center.x, 0.0f, center.x - (origin.x + comp.size)});
+                const float dz = std::max({origin.z - center.z, 0.0f, center.z - (origin.z + comp.size)});
+                if (dx * dx + dz * dz > radius * radius) continue;
+            }
+            // Las teselas, solo si ya estan (nunca leer de disco aqui).
+            const std::shared_ptr<terrain::TerrainData> data =
+                e.has<terrain::TerrainTile>() ? rt.terrains->find(comp) : rt.terrains->get(comp);
+            if (data) visit(e, comp, *data);
+        }
+    };
+    const auto remember = [state](const terrain::Terrain& comp, const terrain::TerrainData& data) {
+        // Copia barata: comparte los buffers (se copian al escribir).
+        if (!comp.data.empty()) state->before.try_emplace(comp.data, std::make_shared<terrain::TerrainData>(data));
+    };
+    n.function("Terrain.setHole", [each, remember](api::Call& c) -> api::Value {
+        const Vec3 position = c.vec3(0);
+        const float radius = std::max(static_cast<float>(c.number(1, 1.0)), 0.01f);
+        const bool hole = c.boolean(2, true);
+        int changed = 0;
+        each(position, radius, [&](ecs::Entity e, const terrain::Terrain& comp, terrain::TerrainData& data) {
+            remember(comp, data);
+            const int count = terrain::paintHoles(data, comp, e.worldPosition(), position.x, position.z, radius, hole);
+            if (count > 0) data.commitCollision();  // fisica, navmesh y hierba se rehacen
+            changed += count;
+        });
+        return changed;
+    }, {"posicion, radio, agujero = true",
+        "abre (false: tapa) un agujero en el terreno: sin suelo, colision ni navmesh (devuelve los vertices cambiados)",
+        "numero"});
+    n.function("Terrain.isHole", [each](api::Call& c) -> api::Value {
+        const Vec3 position = c.vec3(0);
+        bool hole = false;
+        each(position, 0.0f, [&](ecs::Entity e, const terrain::Terrain& comp, terrain::TerrainData& data) {
+            hole = hole || terrain::holeAt(data, comp, e.worldPosition(), position.x, position.z);
+        });
+        return hole;
+    }, {"posicion", "hay un agujero del terreno en ese punto (x, z)?", "bool"});
+    n.function("Terrain.clearHoles", [&rt, each, remember](api::Call& c) -> api::Value {
+        const ecs::Entity only = rt.entityArg(c, 0);
+        int cleared = 0;
+        each(Vec3{}, -1.0f, [&](ecs::Entity e, const terrain::Terrain& comp, terrain::TerrainData& data) {
+            if ((only.valid() && e.handle() != only.handle()) || !data.hasHoles()) return;
+            remember(comp, data);
+            data.clearHoles();
+            data.commitCollision();
+            ++cleared;
+        });
+        return cleared;
+    }, {"entidad = todas", "tapa todos los agujeros de un terreno (o de todos): devuelve cuantos cambiaron", "numero"});
+    rt.onStop([&rt, state](bool) {
+        if (rt.terrains != nullptr) {
+            for (const auto& [path, before] : state->before) {
+                const std::shared_ptr<terrain::TerrainData> data = rt.terrains->findPath(path);
+                if (!data) continue;
+                const std::uint64_t version = data->holesVersion();
+                if (data->copyHolesFrom(*before) && data->holesVersion() != version) data->commitCollision();
+            }
+        }
+        state->before.clear();
+    });
+}
+
 }  // namespace
 
 void registerWorldApi(Runtime& rt) {
@@ -1080,6 +1173,7 @@ void registerWorldApi(Runtime& rt) {
     registerSky(rt);
     registerVoxel(rt);
     registerFluid(rt);
+    registerTerrain(rt);
 }
 
 }  // namespace cramion::scripting::native

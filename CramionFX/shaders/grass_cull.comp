@@ -31,9 +31,17 @@ layout(set = 0, binding = 1) uniform TerrainParams {
     vec4 layer_params[8];
     vec4 layer_tint[8];
     vec4 layer_extra[8];
+    vec4 grass_floor;
+    vec4 grass_floor_color;
+    vec4 layer_blend[8];
+    vec4 surface_flags;  // x = tiene agujeros
 } terrain;
 layout(set = 0, binding = 2) uniform sampler2D splat0;
 layout(set = 0, binding = 3) uniform sampler2D splat1;
+// Agujeros del terreno (terrain_holes.glsl): ahi no crece hierba.
+layout(set = 0, binding = 6) uniform sampler2D hole_mask;
+
+#include "terrain_holes.glsl"
 
 layout(std430, set = 1, binding = 1) writeonly buffer Blades {
     GrassBlade blades[];
@@ -87,6 +95,7 @@ void main() {
     // Dentro del terreno y donde crece la hierba (su capa).
     vec2 uv = (xz - terrain.origin_size.xz) / terrain.origin_size.w;
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return;
+    if (terrain.surface_flags.x > 0.5 && terrainHoleAt(hole_mask, uv, terrain.info.y)) return;
     float weight = layerWeight(uv, grass.layers.x);
     float threshold = grass.origin.z;
     float density = clamp((weight - threshold) / max(1.0 - threshold, 1e-3), 0.0, 1.0);
