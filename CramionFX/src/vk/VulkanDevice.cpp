@@ -1793,10 +1793,13 @@ void VulkanDevice::savePipelineCache() const {
 
 std::uint64_t VulkanDevice::trimPipelineCache() {
     if (!*pipeline_cache_) return 0;
+    // Los pipelines se crean en el hilo principal (este), pero por si una
+    // tarea en segundo plano la usara: con tareas en marcha no se toca (sin
+    // esperarlas: drainTasks podia parar el juego hasta 10 s con un aviso
+    // critico, y si no acababan se destruia igual). Ya se vaciara en otro aviso.
+    if (tasksInFlight() > 0) return 0;
     std::uint64_t bytes = 0;
     try {
-        // Nadie mas puede estar creando pipelines con ella.
-        drainTasks();
         bytes = pipeline_cache_.getData().size();
         if (bytes == 0) return 0;
         if (!pipeline_cache_file_.empty()) {

@@ -1777,6 +1777,11 @@ int runPlayer() {
                             asset_manager.loadModel(id);
                             ++load.models_done;
                         }
+#if defined(__ANDROID__)
+                        // Un aviso de memoria que llego en segundo plano mientras
+                        // se leia esperaba a esto (models_loading): se atiende ya.
+                        dm::Window::wakeForBackgroundWork();
+#endif
                     });
                     load.stage = Stage::Models;
                     break;
@@ -2447,12 +2452,20 @@ int runPlayer() {
                 return *level == assets::TrimLevel::Critical ? renderer.trimPipelineCache() : 0;
             },
             false});
+        // Mientras el hilo de carga lee los modelos de la escena nadie mas toca
+        // el AssetManager (medir recorre su tabla y soltar la cambia mientras el
+        // hilo la llena): los avisos esperan a que acabe (se guarda el mayor).
+        // Acabado = leyo el ultimo (models_done es atomico y va despues de cada
+        // loadModel), aunque el bucle aun no haya pasado a la etapa siguiente.
+        const auto models_loading = [&] {
+            return load.stage == SceneLoad::Stage::Models && load.models_done.load() < load.models.size();
+        };
 #if defined(__ANDROID__)
         // En segundo plano (sin superficie) pumpEvents espera dentro sin volver
         // al bucle: los avisos de memoria se atienden alli, al momento.
         dm::Window::setBackgroundHandler([&]() {
             if (dm::Window::takeLowMemoryEvents() > 0) memory::notifyLowMemory();
-            memory::tickAssetRam(asset_manager, true);
+            if (!models_loading()) memory::tickAssetRam(asset_manager, true);
         });
         struct BackgroundHandlerReset {
             ~BackgroundHandlerReset() { dm::Window::setBackgroundHandler({}); }
@@ -2494,7 +2507,7 @@ int runPlayer() {
             }
             android::pollMemoryPressure(dm::Window::app() != nullptr ? dm::Window::app()->activity->vm : nullptr);
 #endif
-            memory::tickAssetRam(asset_manager);
+            if (!models_loading()) memory::tickAssetRam(asset_manager);  // (no con el hilo de carga leyendo)
             // Lo que un script apago con un dedo encima se suelta.
             synthesized.clear();
             touch.update(synthesized);
@@ -2729,9 +2742,14 @@ int runPlayer() {
                 if (const crash::Consent decided = crash::playerConsent(); decided != crash::Consent::Ask) {
                     crash_prompt = false;
                     if (decided == crash::Consent::Always) crash::uploadQueuedAsync(crash_upload, crash_folder, game_name);
+                    if (scripts.cursorLocked()) window.setCursorCaptured(true);  // lo que piden los scripts
                 }
             }
             if (crash_prompt && banner_done) {
+                // Con el raton capturado (un juego en primera persona que lo
+                // bloquea al empezar) el aviso no se podria pulsar: libre
+                // mientras se pregunta; al cerrarlo, lo que pidan los scripts.
+                if (window.cursorCaptured()) window.setCursorCaptured(false);
                 ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, display.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
                 ImGui::SetNextWindowSize(ImVec2(std::min(display.x - 32.0f, 560.0f), 0.0f), ImGuiCond_Always);
                 ImGui::Begin("##crash_consent", nullptr,
@@ -2753,6 +2771,7 @@ int runPlayer() {
                 ImGui::End();
                 if (choice >= 0) {
                     crash_prompt = false;
+                    if (scripts.cursorLocked()) window.setCursorCaptured(true);
                     if (choice == 1) crash::setPlayerConsent(crash::Consent::Always);
                     if (choice == 3) crash::setPlayerConsent(crash::Consent::Never);
                     if (choice <= 1) {

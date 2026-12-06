@@ -10,11 +10,11 @@ jugador, y ASTC/ETC2 para lo que no pasa por los modelos. La tanda anterior a es
 
 ### Android: memoria, informes de cierre y texturas de movil (RM2)
 - **El presupuesto de RAM suelta de verdad** (`platform/MemoryPressure.h`): clientes de RAM (`memory::addRamClient`, `RamClientScope`) que cuentan en la misma cifra y sueltan antes que el AssetManager. RenderSync deja de guardar el asset (`loaded_`) de los modelos sin instancias (`releaseUnusedModels`; antes el AssetManager no podia soltarlos nunca) y la escena cuenta sus mallas y texturas en la cifra y en el presupuesto (`sceneModelBytes`: la geometria que comparten las variantes de material cuenta una vez). `AssetManager::enforceRamBudget(min_idle_ms, outside_bytes)`; `AssetRamStats` con `scene_bytes`/`other_bytes`.
-- **Avisos de memoria baja: mas cosas que soltar**: las texturas en la RAM de los modelos de la escena sin instancias y fuera de la GPU (`RenderSync::releaseIdleTextures`, ya, sin esperar los 30 s de `render.streaming.CpuReleaseSeconds`; 5 s en la pasada del presupuesto), el audio decodificado de los sonidos parados (`AudioSystem::releaseIdleVoices`, `decodedBytes`), las texturas de los sprites sin dibujar (aviso bajo) y la cache de pipelines de Vulkan (aviso critico: a disco y vacia; al guardarla despues se junta con la del disco).
+- **Avisos de memoria baja: mas cosas que soltar**: las texturas en la RAM de los modelos de la escena sin instancias y fuera de la GPU (`RenderSync::releaseIdleTextures`, ya, sin esperar los 30 s de `render.streaming.CpuReleaseSeconds`; 5 s en la pasada del presupuesto), el audio decodificado de los sonidos parados (`AudioSystem::releaseIdleVoices`, `decodedBytes`), las texturas de los sprites sin dibujar (aviso bajo) y la cache de pipelines de Vulkan (aviso critico: a disco y vacia, si no hay subidas en segundo plano en marcha; al guardarla despues se junta con la del disco).
 - **`onTrimMemory` al momento en Android sin GameActivity**: el reproductor carga en memoria una clase de Java (`org.cramion.MemoryCallbacks`, dex de 1 KB incrustado, `InMemoryDexClassLoader` + `RegisterNatives` + `registerComponentCallbacks`) que pasa los avisos al motor; el sondeo cada 2 s queda de respaldo (CVar `memory.TrimCallbacks`). **Tambien en segundo plano**: el aviso despierta al hilo del juego (`ALooper_wake`) y `dm::Window::setBackgroundHandler` lo atiende dentro de `pumpEvents` sin volver al bucle (no se dibuja nada sin superficie); antes se atendian al volver a la app, cuando el sistema ya habia decidido a quien cerrar.
 - **Informes de cierre: servidor y permiso del jugador**: `web-api/cramion_api.py` los recibe por proyecto (`POST /api/crash/<proyecto>?key=`; crear proyecto con clave, listar, leer, borrar, clave nueva y borrar proyecto), a disco, con limites de tamano (768 KB por peticion, 512 KB de informe), 20 por hora por IP y proyecto y 500 informes o 64 MB por proyecto; la IP no se guarda; `python3 cramion_api.py selftest`. En el juego exportado no se envia nada sin permiso: dialogo al arrancar tras un cierre (Enviar, Siempre, No, Nunca; `Crashes/<juego>.consent`) y API de scripts `Game.crashReportsEnabled`, `Game.crashReportConsent`, `Game.setCrashReportConsent`. Antes de enviarlo se quitan la carpeta y el nombre del usuario de las rutas (`crash::anonymizeReport`). Sin direccion (por defecto) no cambia nada.
 - **ASTC/ETC2 tambien fuera de los modelos**: el exportador convierte las imagenes que nombran escenas, prefabs y scripts (interfaz, sprites, efectos) con su propia clave (`asset::mobileImageKey`, `prepareMobileExportImage`) solo si no pierden nitidez (PSNR premultiplicado >= 40 dB, como la interfaz en BC7; si no, RGBA8 y la cache lo apunta); el juego las sube tal cual en la interfaz (`ImGuiLayer`), los sprites (`SpritePass`, salvo los de filtro de punto) y los efectos (`VfxPass`). Las capas del terreno pasan a ETC2 en el propio movil la primera vez (en segundo plano, cache en los datos de la app, solo el color, PSNR >= 30 dB por capa) y se usan desde el arranque siguiente. Los decals siguen en RGBA8 (su atlas lo llena la GPU con blits).
-- Pruebas: `CramionRamCrashTests` (clientes de RAM, cifra de la escena con variantes, texturas soltadas con un aviso, audio decodificado, permiso del jugador, anonimizado), `CramionMobileTextureTests` (imagenes sueltas, control de nitidez, capas del terreno en ETC2 con su tope) y `CramionApiCoreApiTests` (el permiso desde los scripts). `web-api`: `selftest` de informes (29 comprobaciones).
+- Pruebas: `CramionRamCrashTests` (clientes de RAM, cifra de la escena con variantes, texturas soltadas con un aviso, `releaseUnusedModels` con `RenderSync::sync` de verdad sin GPU, audio decodificado, permiso del jugador, anonimizado), `CramionMobileTextureTests` (imagenes sueltas, control de nitidez, capas del terreno en ETC2 con su tope) y `CramionApiCoreApiTests` (el permiso desde los scripts). `web-api`: `selftest` de informes (29 comprobaciones).
 
 ## Archivos tocados
 
@@ -75,7 +75,7 @@ Todas con `bajo.sh` (prioridad baja, en silencio), una detras de otra, sin GPU n
 
 | Prueba | Resultado | Que cubre de este bloque |
 |---|---|---|
-| `CramionRamCrashTests` | TODO OK (79) | Cifra de la escena con variantes (geometria compartida una vez, medir no separa la copia), `releaseIdleTextures` (espera, texturas perezosas con nombre y ruta, las que no tienen archivo y las que se dibujan se quedan, CVar apagada), permiso en memoria (no relee el archivo; "preguntar" borra lo guardado), `anonymizeReport` (carpeta a `~`, nombre a `<usuario>`, mayusculas y barras de los dos tipos) y el envio de verdad sin la carpeta del usuario. Lo de la primera tanda sigue pasando. |
+| `CramionRamCrashTests` | TODO OK (79; 87 tras la revision) | Cifra de la escena con variantes (geometria compartida una vez, medir no separa la copia), `releaseIdleTextures` (espera, texturas perezosas con nombre y ruta, las que no tienen archivo y las que se dibujan se quedan, CVar apagada), permiso en memoria (no relee el archivo; "preguntar" borra lo guardado), `anonymizeReport` (carpeta a `~`, nombre a `<usuario>`, mayusculas y barras de los dos tipos) y el envio de verdad sin la carpeta del usuario. Lo de la primera tanda sigue pasando. |
 | `CramionMobileTextureTests` | TODO OK (65) | Imagenes sueltas: interfaz nitida en ETC2/ASTC (PSNR >= 40 dB), ruido rechazado en los dos formatos (13,6 y 19,4 dB) y apuntado en la cache (la segunda vez ni se mide); capas del terreno: dos capas de 32 con 6 mips, una de ruido rechaza el array (13,8 dB), sin tope se comprime, parar a medias. Informativo: un degradado fuerte en ETC2 da 33,9 dB. |
 | `CramionApiCoreApiTests` | 164 comprobaciones, 0 fallos (5 nuevas) | `Game.crashReportsEnabled/crashReportConsent/setCrashReportConsent` (sin reproductor, con almacen, recorte del valor, preguntar). |
 | `CramionTextureTests` | TODO OK (17) | Sin cambios de comportamiento en las texturas del PC (BC7, cache portable). |
@@ -153,10 +153,12 @@ Mal o a medias, y como quedo:
 - **Soltar con un aviso cuesta despues**: lo soltado (modelos, texturas en la RAM, sprites, audio) se vuelve a leer
   si hace falta: tirones si el sistema avisa a menudo con el juego delante (`RUNNING_LOW` repetido). El aviso moderado
   suelta poco a proposito; `memory.TrimOnPressure=0` lo apaga todo.
-- **Esperas a la GPU con un aviso**: las texturas de los sprites esperan a la GPU (`waitIdle`, un frame) y la cache de
-  pipelines espera a las tareas en segundo plano (`drainTasks`, hasta 10 s si se estaban compilando pipelines). En
-  segundo plano esto corre en el hilo del juego dentro de `pumpEvents`; si Android manda a la vez un cambio de ciclo de
-  vida (onStop/onDestroy), la glue espera a que el hilo del juego lo recoja.
+- **Esperas a la GPU con un aviso**: las texturas de los sprites esperan a la GPU (`waitIdle`, un frame). La cache de
+  pipelines ya no espera a nada (revision): con subidas en segundo plano en marcha no se vacia y queda para el
+  siguiente aviso critico (en un mundo abierto que sube texturas sin parar puede no vaciarse nunca: se pierden unos
+  pocos MB, no se para el juego). En segundo plano esto corre en el hilo del juego dentro de `pumpEvents`; si
+  Android manda a la vez un cambio de ciclo de vida (onStop/onDestroy), la glue espera a que el hilo del juego lo
+  recoja.
 - **La clase Java en memoria** (`InMemoryDexClassLoader`, Android 8+; el minimo del motor es 26 = Android 8): si un
   fabricante lo bloquea o falla `RegisterNatives`, se vuelve al sondeo cada 2 s (se dice en el registro). Sin probar en
   aparatos.
@@ -195,3 +197,115 @@ Mal o a medias, y como quedo:
    paquete no pide `usesCleartextTraffic`), tampoco a 127.0.0.1 con `adb reverse`.
 6. **Editor (Windows)**: nada deberia cambiar: abrir proyectos con interfaz, sprites, terreno y efectos; exportar a
    Windows (BC7 como antes, sin texturas de movil).
+7. **(Revision) Permiso con el raton capturado**: un juego que bloquea el raton al empezar (`Cursor.lockState`,
+   primera persona) y un cierre anterior: el dialogo sale con el cursor visible y libre; al pulsar un boton el raton
+   vuelve a quedar capturado. Lo mismo si lo cierra un script (`Game.setCrashReportConsent`).
+8. **(Revision) Aviso durante la carga**: en el movil, con la pantalla de carga leyendo modelos, `adb shell am
+   send-trim-memory <paquete> COMPLETE` (y lo mismo pulsando Inicio durante la carga): el aviso sale en el registro
+   cuando termina la lectura de los modelos, sin cierres.
+
+## Revision
+
+Revisor independiente (6/12/2026) de todo `git diff main...rm2-android` (52 archivos): errores de logica,
+retrocompatibilidad (escenas, prefabs, `.crdata`, mundos, juegos como Horizonz), sincronizacion (Vulkan, hilos, JNI),
+fugas, coste cuando no se usa, casos limite, pruebas que no prueban nada y lo que el informe dice que hay.
+
+### Lo pedido en el bloque, comprobado en el codigo
+
+| Punto | Estado |
+|---|---|
+| 0. `.logs/` fuera del arbol | Hecho: `git ls-files .logs` vacio y `.logs/` en `.gitignore` (no puede volver a entrar). |
+| 1. El presupuesto suelta de verdad | Hecho: `releaseUnusedModels` suelta `loaded_` de los modelos sin instancias (lo que ya esta en la escena se queda; `placed_` para `reset` y la recarga en caliente); la escena cuenta sus mallas y texturas en la misma cifra (`sceneModelBytes`, cliente "Escena" dentro del presupuesto); los avisos sueltan las texturas de la escena, el audio decodificado (solo voces paradas), los sprites y la cache de pipelines. |
+| 2. Informes de cierre | Hecho: endpoint en `web-api/cramion_api.py` (limites de tamano, por proyecto, a disco, `selftest`); permiso del jugador (dialogo y API de scripts); apagado por defecto (sin direccion ni se pregunta ni se envia); las pruebas usan un servidor falso o local. |
+| 3. ASTC/ETC2 fuera de los modelos | Hecho para interfaz, sprites, efectos y terreno. Decals no, y el motivo se sostiene: su atlas RGBA8 se llena con `blitImage` que escala cada imagen al tamano de capa y genera los mips tambien con blits, y un formato comprimido no puede ser destino de un blit; haria falta otro atlas por formato con capas ya del tamano justo (diseno aparte, sin GPU para probarlo aqui). |
+| 4. `onTrimMemory` al momento sin GameActivity | Hecho: clase Java en memoria + `RegisterNatives`; el aviso despierta al hilo del juego (`ALooper_wake`) y se atiende tambien en segundo plano (`setBackgroundHandler`); sondeo cada 2 s de respaldo. |
+| 5. Android arm64-v8a y armeabi-v7a | Compilan, tambien despues de los cambios de la revision (abajo). |
+
+### Arreglado en la revision
+
+1. **El presupuesto soltaba de mas** (`MemoryPressure.cpp`): en `tickAssetRam`, despues de pedir a los clientes que
+   soltaran (pasada del presupuesto), `enforceRamBudget` recibia la cifra de la escena de *antes* de soltar. Si la
+   escena bajaba (texturas soltadas), el AssetManager soltaba igualmente modelos libres que ya cabian, que despues se
+   volvian a leer del disco. Ahora, si los clientes soltaron algo, se vuelve a medir (`measureClients`). Prueba nueva
+   que falla sin el arreglo (comprobado quitandolo).
+2. **La cache de pipelines podia parar el juego hasta 10 s** (`VulkanDevice::trimPipelineCache`): con un aviso critico
+   llamaba a `drainTasks()` (espera a las subidas en segundo plano, hasta 10 s, tambien en segundo plano dentro de
+   `pumpEvents`) y, si no acababan, la cambiaba igual. Ninguna tarea en segundo plano crea pipelines (todos se crean en
+   el hilo principal pidiendo `device.pipelineCache()` en ese momento; nadie guarda el handle), asi que la espera no
+   protegia nada. Ahora, con tareas en marcha, no se toca y queda para el siguiente aviso critico; nunca espera.
+3. **Carrera con el hilo de carga de la escena** (`PlayerMain.cpp`): mientras el hilo de la pantalla de carga lee los
+   modelos (`SceneLoad::Stage::Models`, `asset_manager.loadModel` en un `std::async`), el bucle seguia llamando a
+   `memory::tickAssetRam` en cada frame: medir recorre la tabla de modelos del AssetManager y soltar (presupuesto o
+   aviso) la cambia mientras el hilo la llena (comportamiento indefinido; posible cierre). Ya pasaba en main con la
+   medida de cada segundo, pero este bloque lo hacia mas probable: los avisos se atienden al momento, tambien en
+   segundo plano (justo cuando el jugador sale de una carga larga). Ahora, mientras ese hilo esta leyendo (etapa
+   `Models` y `models_done` por debajo del total; el contador es atomico y sube despues de cada `loadModel`), no se
+   llama ni desde el bucle ni desde el manejador de segundo plano; el aviso queda pendiente (`notifyTrimMemory`
+   guarda el mayor) y se atiende en cuanto el hilo lee el ultimo modelo. En Android el hilo despierta entonces al
+   del juego (`wakeForBackgroundWork`), asi que en segundo plano tambien se atiende ya, sin esperar a volver.
+4. **El dialogo del permiso no se podia pulsar con el raton capturado** (`PlayerMain.cpp`): un juego en primera persona
+   que bloquea el raton al empezar dejaba el dialogo sin cursor. Ahora el raton queda libre mientras se pregunta y, al
+   cerrarse (boton o script), vuelve a lo que piden los scripts (`scripts.cursorLocked()`).
+5. **`sceneModelBytes`**: reserva la tabla de buffers vistos (se mide una vez por segundo; con miles de modelos la tabla
+   se rehacia varias veces en cada medida).
+6. **Prueba que no probaba**: `releaseUnusedModels` solo se probaba con un `RenderSync` vacio (devuelve 0 sin mirar
+   nada). Prueba nueva con `RenderSync::sync` de verdad (renderizador sin inicializar, sin GPU): un cubo dibujado pasa
+   a la escena y RenderSync guarda su asset; sin instancias deja de guardarlo (una vez), el AssetManager lo suelta con
+   un aviso critico, y al volver a dibujarse sale de la escena sin leer el modelo otra vez.
+
+Manual al dia: `memoria.html` (la cache de pipelines no espera; los avisos durante la lectura de modelos esperan) e
+`informes-de-cierre.html` (el raton se suelta con el dialogo). Arriba, el riesgo de las esperas y la entrada del
+CHANGELOG corregidos, y dos pasos mas en "Probar a mano" (7 y 8).
+
+### Revisado y bien (sin cambios)
+
+- JNI y dex: el dex incrustado coincide con `MemoryCallbacks.java` (cabecera y sumas); `RegisterNatives` va antes de
+  crear el objeto y registrarlo; las referencias locales van en un marco (`PushLocalFrame`) que se suelta en todos
+  los caminos y las globales solo se crean si todo salio bien; un fallo deja el sondeo cada 2 s (una sola vez, sin
+  reintentar cada frame); `ALooper_wake` solo despierta (el aviso se atiende en el hilo del juego), y `_exit(0)` al
+  final de `android_main` evita el aborto de un hilo enganchado a Java sin `DetachCurrentThread`.
+- `loaded_`/`placed_`: lo soltado se vuelve a pedir solo para una pieza nueva; `modelAsset` no lee del disco; `reset` y
+  la recarga en caliente siguen viendo los modelos soltados.
+- Audio: solo se sueltan las voces paradas que no se reproducen; el resource manager de miniaudio comparte los datos.
+- Sprites: `trimTextures` espera a la GPU antes de destruir; texturas de movil con formato UNORM en todos los sitios
+  (el mismo que el PNG en RGBA8) y control de nitidez (PSNR) en la exportacion y en el terreno.
+- Permiso: por defecto (sin direccion) no cambia nada; "nunca" vacia la cola; un script con el dialogo abierto lo
+  cierra; el anonimizado se aplica antes de enviar.
+- web-api: clave con hash y `compare_digest`, la misma respuesta con clave mala o proyecto inexistente, limites de
+  cuerpo e informe, por hora e IP, tope de informes y de bytes por proyecto, la IP no se guarda.
+- Retrocompatibilidad: ningun formato de archivo cambia (escenas, prefabs, `.crdata`, `.crtx`); lo nuevo solo actua en
+  Android, con un aviso del sistema, con presupuesto (apagado por defecto) o con texturas de movil en el paquete.
+  En el PC, con los valores por defecto, el coste es medir la escena una vez por segundo (antes solo el AssetManager).
+
+### Pruebas despues de la revision
+
+Todas con `bajo.sh`, una detras de otra, sin GPU ni ventanas, despues de compilar con los cambios de la revision.
+
+| Prueba | Resultado |
+|---|---|
+| `CramionRamCrashTests` | TODO OK (87; 8 nuevas: lo soltado por un cliente ya no cuenta, y `RenderSync::sync` de verdad con `releaseUnusedModels`). Con el arreglo 1 quitado a proposito, la prueba nueva da FALLO (comprobado y vuelto a poner). |
+| `CramionMobileTextureTests` | TODO OK (65) |
+| `CramionApiCoreApiTests` | 164 comprobaciones, 0 fallos |
+| `CramionTextureTests` | TODO OK (17) |
+| `CramionScriptingTests` | 40 comprobaciones, 0 fallos |
+| `web-api`: `python cramion_api.py selftest` | OK (29) |
+| `web-api`: `python test_api.py` | OK |
+
+Compilacion (`compila.sh build-rm`): `CramionPlayer` y las pruebas, sin avisos nuevos (los de `getenv`, el `switch` de
+`createUiTextureCompressed` y `readBytes` sin usar ya estaban en main). `CramionEditor` no hace falta: la revision no toca
+su codigo (solo `PlayerMain.cpp`, del reproductor).
+
+Android (`cramion_android_arm64-v8a`, `cramion_android_armeabi-v7a`): se recompilan despues de este commit.
+
+### Riesgos (ademas de los de arriba)
+
+- `AudioSystem::decodedBytes` cuenta de mas si varias voces comparten el mismo sonido decodificado (solo la cifra: lo
+  que se suelta no cambia).
+- En Android con texturas de movil, la carpeta de la cache de usuario (`setUserTextureCacheFolder`) queda puesta: en
+  una GPU Android con BC (rara) la vegetacion y el terreno guardan tambien su cache BC7 en los datos de la app.
+- Con la carrera arreglada, un aviso que llega mientras se leen los modelos de una escena espera a que acabe esa
+  lectura (segundos en una escena grande); justo entonces la RAM esta subiendo, y el sistema podria cerrar el juego
+  antes (como pasaba en main con el sondeo cada 2 s).
+- La cache de pipelines puede no vaciarse nunca en un juego que sube texturas sin parar (ver Riesgos).
+- Nada de lo cambiado en la revision se probo en un aparato ni con GPU; la prueba de `RenderSync::sync` sin GPU solo
+  cubre un mundo con un cubo (lo que llama al renderizador sin inicializar son setters sin Vulkan).

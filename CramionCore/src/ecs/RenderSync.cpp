@@ -5246,6 +5246,7 @@ std::uint64_t RenderSync::sceneModelBytes(const scene::Scene& scene) const {
     // del original hasta que la cambian: cada buffer cuenta una vez. Sus
     // texturas son copias: cuentan todas.
     std::unordered_set<const void*> seen;
+    seen.reserve(scene.models().size() * 2);  // (una vez por segundo: sin rehacer la tabla)
     const auto geometry = [&seen](const auto& values, std::uint64_t element) -> std::pair<std::uint64_t, std::uint64_t> {
         const std::uint64_t bytes = static_cast<std::uint64_t>(values.capacity()) * element;
         // (Por la referencia const: data() no separa la copia.)

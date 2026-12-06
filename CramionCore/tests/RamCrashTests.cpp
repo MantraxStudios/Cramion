@@ -20,6 +20,11 @@
 //     vez); texturas de los modelos sin instancias soltadas con un aviso
 //     (RenderSync::releaseIdleTextures, renderizador sin inicializar); el
 //     permiso en memoria (se lee al arrancar).
+//   - (Revision RM2) RenderSync::sync de verdad sin GPU: un modelo sin
+//     instancias deja de guardarse (releaseUnusedModels), el AssetManager lo
+//     suelta y al volver a dibujarse sale de la escena sin leerlo; lo que
+//     suelta un cliente en la pasada del presupuesto ya no cuenta (el
+//     AssetManager no suelta de mas).
 
 #include <CramionCore/asset/AssetManager.h>
 #include <CramionCore/asset/AssetTypes.h>
@@ -350,6 +355,31 @@ int main() {
         memory::notifyTrimMemory(memory::kTrimRunningLow);
         memory::tickAssetRam(manager);
         check(trim_calls == 1 && memory::lastAssetRamStats().scene_bytes == 0, "fuera del ambito el cliente ya no esta");
+        {
+            // Lo que suelta el cliente en la pasada del presupuesto ya no
+            // cuenta: con la cifra de antes de soltar, el AssetManager
+            // soltaba de mas (aqui, el cubo que cabe de sobra).
+            std::uint64_t held = 3ull << 20;
+            int releases = 0;
+            const memory::RamClientScope scene(memory::RamClient{
+                "Escena", [&] { return held; },
+                [&](std::optional<assets::TrimLevel> level) -> std::uint64_t {
+                    if (level) return 0;
+                    ++releases;
+                    const std::uint64_t freed = held;
+                    held = 0;  // como las texturas de la escena que se sueltan
+                    return freed;
+                },
+                true});
+            manager.loadModel(assets::builtin::kCube);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2100));  // libre desde hace mas de 2 s
+            cvar::Registry::instance().set("memory.AssetRamBudgetMB", "2");
+            memory::tickAssetRam(manager, true);
+            const bool kept = manager.isLoaded(assets::builtin::kCube);
+            check(releases == 1 && kept && memory::lastAssetRamStats().scene_bytes == 0,
+                  "lo que suelta el cliente ya no cuenta: el AssetManager no suelta de mas");
+            cvar::Registry::instance().set("memory.AssetRamBudgetMB", "0");
+        }
 
         ecs::RenderSync sync(manager);
         scene::Scene scene;
@@ -408,6 +438,43 @@ int main() {
         check(sync.releaseIdleTextures(scene, *renderer, 0.0f) == 0 && !scene.models()[1]->textures[0].pixels.empty(),
               "render.streaming.ReleaseCpuTextures apagada: nada");
         cvar::Registry::instance().set("render.streaming.ReleaseCpuTextures", "1");
+
+        // RenderSync de verdad (sync con el renderizador sin inicializar): un
+        // cubo dibujado pasa a la escena y RenderSync guarda su asset; sin
+        // instancias, releaseUnusedModels deja de guardarlo y el AssetManager
+        // lo puede soltar; si vuelve a dibujarse sale de la escena, sin leer
+        // el modelo otra vez.
+        {
+            assets::AssetDatabase sync_database;
+            assets::AssetManager sync_manager(sync_database);
+            ecs::RenderSync drawing(sync_manager);
+            scene::Scene drawn_scene;
+            ecs::World world;
+            const Uuid cube = assets::builtin::kCube;
+            const assets::AssetRef cube_ref{cube, assets::AssetType::Model};
+            ecs::Entity first = world.create("Cubo");
+            first.add<ecs::MeshRenderer>().model = cube_ref;
+            drawing.sync(world, drawn_scene, *renderer, 0.016f);
+            check(drawn_scene.models().size() == 1 && drawn_scene.actors().size() == 1 && sync_manager.isLoaded(cube),
+                  "dibujado: la pieza pasa a la escena");
+            check(drawing.releaseUnusedModels() == 0 && sync_manager.trim(assets::TrimLevel::Critical) == 0 &&
+                      sync_manager.isLoaded(cube),
+                  "con instancias: RenderSync lo guarda y el AssetManager no lo suelta");
+            world.destroy(first);
+            drawing.sync(world, drawn_scene, *renderer, 0.016f);
+            check(drawn_scene.actors().empty() && drawing.releaseUnusedModels() == 1, "sin instancias: deja de guardarlo");
+            check(drawing.releaseUnusedModels() == 0, "una vez");
+            check(sync_manager.trim(assets::TrimLevel::Critical) > 0 && !sync_manager.isLoaded(cube),
+                  "y el AssetManager lo suelta (aviso critico)");
+            ecs::Entity second = world.create("Otro cubo");
+            second.add<ecs::MeshRenderer>().model = cube_ref;
+            drawing.sync(world, drawn_scene, *renderer, 0.016f);
+            check(drawn_scene.actors().size() == 1 && drawn_scene.models().size() == 1 && !sync_manager.isLoaded(cube),
+                  "vuelve a dibujarse con la pieza de la escena (sin leer el modelo otra vez)");
+            check(drawing.sceneModelBytes(drawn_scene) > 0 && drawing.releaseUnusedModels() == 0,
+                  "la escena lo cuenta; dibujado no hay nada que soltar");
+            drawing.reset(drawn_scene);
+        }
     }
 
     std::cout << "Audio decodificado (sin altavoces)\n";

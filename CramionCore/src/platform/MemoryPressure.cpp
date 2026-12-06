@@ -78,6 +78,16 @@ std::uint64_t releaseClients(const std::vector<RamClient>& list, std::optional<a
     return freed;
 }
 
+// Lo que ocupan ahora los clientes: los del presupuesto (la escena) y los demas.
+void measureClients(const std::vector<RamClient>& list, std::uint64_t& in_budget, std::uint64_t& others) {
+    in_budget = 0;
+    others = 0;
+    for (const RamClient& client : list) {
+        if (!client.bytes) continue;
+        (client.in_budget ? in_budget : others) += client.bytes();
+    }
+}
+
 }  // namespace
 
 int addRamClient(RamClient client) {
@@ -196,16 +206,17 @@ std::uint64_t tickAssetRam(assets::AssetManager& manager, bool force) {
         // Lo de los clientes: en la cifra y, la escena, en el presupuesto.
         std::uint64_t scene_bytes = 0;
         std::uint64_t other_bytes = 0;
-        for (const RamClient& client : list) {
-            if (!client.bytes) continue;
-            (client.in_budget ? scene_bytes : other_bytes) += client.bytes();
-        }
+        measureClients(list, scene_bytes, other_bytes);
         if (manager.ramBudget() > 0 && !list.empty()) {
             const assets::AssetRamStats before = manager.ramStats();
             if (before.bytes + scene_bytes > manager.ramBudget()) {
                 // Pasa del presupuesto: que los clientes suelten lo barato
                 // (RenderSync, los modelos sin instancias) y despues el LRU.
-                freed += releaseClients(list, std::nullopt);
+                const std::uint64_t released = releaseClients(list, std::nullopt);
+                freed += released;
+                // Lo que soltaron ya no cuenta: con la cifra de antes el
+                // AssetManager soltaria de mas (la escena ya bajo).
+                if (released > 0) measureClients(list, scene_bytes, other_bytes);
             }
         }
         freed += list.empty() ? manager.enforceRamBudget() : manager.enforceRamBudget(2000, scene_bytes);

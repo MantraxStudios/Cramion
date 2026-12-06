@@ -289,10 +289,10 @@ public:
     void savePipelineCache() const;
     const vk::raii::PipelineCache& pipelineCache() const;
     // Memoria baja (Android, aviso critico): guarda la cache en disco y la
-    // cambia por una vacia (el driver suelta lo que guardaba). Espera antes a
-    // las tareas en segundo plano (drainTasks: nadie crea pipelines con la
-    // vieja). Al guardar despues se junta con la del disco (no se pierde lo
-    // de antes). Hilo principal. Devuelve los bytes que tenia (0 si nada).
+    // cambia por una vacia (el driver suelta lo que guardaba). Con tareas en
+    // segundo plano en marcha no hace nada (sin esperarlas). Al guardar
+    // despues se junta con la del disco (no se pierde lo de antes). Hilo
+    // principal (el de los pipelines). Devuelve los bytes que tenia (0 si nada).
     std::uint64_t trimPipelineCache();
     std::uint32_t pipelinesCreated() const { return pipelines_created_; }
     void setPipelineCallback(std::function<void(std::uint32_t)> callback) { pipeline_callback_ = std::move(callback); }

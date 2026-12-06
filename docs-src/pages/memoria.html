@@ -38,14 +38,15 @@
   recibe al momento: el reproductor carga una pequeña clase de Java en memoria (sin tocar el APK ni usar GameActivity)
   que se los pasa al motor. Si la app está en segundo plano, el hilo del juego se despierta, suelta lo que toca y vuelve
   a esperar sin dibujar: es justo cuando el sistema decide a quién cerrar. Con <code>memory.TrimCallbacks</code> apagada
-  se leen cada 2 s como antes (y solo con el juego delante).
+  se leen cada 2 s como antes (y solo con el juego delante). Mientras la pantalla de carga lee los modelos de una
+  escena, el aviso espera a que termine esa lectura (el hilo de carga es el único que usa los modelos en ese momento).
 </p>
 <table>
   <thead><tr><th>Aviso</th><th>Qué se suelta</th></tr></thead>
   <tbody>
     <tr><td>Moderado (<code>RUNNING_MODERATE</code>, <code>UI_HIDDEN</code>)</td><td>Los modelos libres sin usar en 30 s, las texturas en la RAM de los modelos sin instancias que no están en la GPU y el audio decodificado de los sonidos parados.</td></tr>
     <tr><td>Bajo (<code>RUNNING_LOW</code>, <code>BACKGROUND</code>, <code>MODERATE</code>)</td><td>Lo anterior, todos los modelos libres, las texturas de los sprites que no se dibujan y la memoria libre del asignador vuelve al sistema.</td></tr>
-    <tr><td>Crítico (<code>RUNNING_CRITICAL</code>, <code>COMPLETE</code>, <code>onLowMemory</code>)</td><td>Lo anterior y la caché de pipelines de Vulkan (se guarda en disco y se vacía: se rehace sola).</td></tr>
+    <tr><td>Crítico (<code>RUNNING_CRITICAL</code>, <code>COMPLETE</code>, <code>onLowMemory</code>)</td><td>Lo anterior y la caché de pipelines de Vulkan (se guarda en disco y se vacía: se rehace sola). Si en ese momento hay subidas en segundo plano en marcha, la caché se deja para el siguiente aviso (no se espera a que acaben).</td></tr>
   </tbody>
 </table>
 <table>
