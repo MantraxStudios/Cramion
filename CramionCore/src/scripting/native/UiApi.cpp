@@ -174,8 +174,8 @@ void registerUiApi(Runtime& rt) {
     n.function("Tween.alpha",
                [add_tween](api::Call& c) { return add_tween(c, ui::TweenTarget::Alpha, ui::TweenTarget::Alpha); },
                {"entidad, destino, segundos, opciones",
-                "opacidad (0..1): la de su UICanvasGroup (todo lo de dentro) o la de su UIImage/UIText (sin ninguno, le "
-                "pone un grupo)",
+                "opacidad (0..1): la de su UICanvasGroup (todo lo de dentro) o la de su UIImage/UIText (a un elemento "
+                "de la interfaz o un Canvas sin ninguno le pone un grupo)",
                 "id"});
     n.function("Tween.color",
                [add_tween](api::Call& c) { return add_tween(c, ui::TweenTarget::Color, ui::TweenTarget::Color); },
@@ -292,7 +292,10 @@ void registerUiApi(Runtime& rt) {
             const ecs::Entity e = rt.entityArg(c, 0);
             return api::Value(rt.ui->select(*rt.world, e.valid() ? e.handle() : entt::entity{entt::null}));
         },
-        {"control", "selecciona un control para el teclado y el mando (se ve su contorno); nil quita la seleccion", "bool"});
+        {"control",
+         "selecciona un control para el teclado y el mando (se ve su contorno; si su Canvas se acaba de activar, en el "
+         "siguiente frame de la interfaz); nil quita la seleccion",
+         "bool"});
     n.function(
         "UI.selected",
         [&rt](api::Call&) {
@@ -334,8 +337,17 @@ void registerUiApi(Runtime& rt) {
             out.set("other", ev->other.valid() ? rt.entityValue(ev->other) : api::Value{});
             return out;
         },
-        {"", "el ultimo evento de UIEventTrigger: {entity, method, position, button, wheel, other} (Visual Scripts)",
+        {"",
+         "el evento de UIEventTrigger que se esta entregando (fuera de uno, el ultimo): {entity, method, position, button, "
+         "wheel, other} (Visual Scripts)",
          "objeto o nil"});
+    // Mientras se entrega un evento de la interfaz, UI.pointerEvent da ese (en
+    // un frame llegan varios: soltar y clic, salir de uno y entrar en otro).
+    // Delante de todos: el de los Visual Scripts se registra antes.
+    rt.hooks.event.insert(rt.hooks.event.begin(),
+                          [&rt](ecs::Entity target, const std::string& method, const api::Value& arg) {
+                              if (rt.ui != nullptr) rt.ui->markPointerEvent(target.handle(), method, arg.asEntity());
+                          });
     // La navegacion por defecto y la de las acciones, a la interfaz.
     rt.onFrame(Phase::Input, [&rt, state](float) {
         const auto now = std::chrono::steady_clock::now();
@@ -344,6 +356,12 @@ void registerUiApi(Runtime& rt) {
         state->last = now;
         state->has_last = true;
         if (rt.ui == nullptr || rt.input == nullptr || !g_nav_input.get()) return;
+        // Sin Canvas con navegacion no se lee nada (ni acciones ni mando); una
+        // direccion mantenida empieza de cero cuando aparezca uno.
+        if (!rt.ui->hasNavigation()) {
+            state->repeat = ui::UiNavRepeat{};
+            return;
+        }
         ui::UiNavInput extra;
         for (const char* name : {"UINavigate", "Navigate"}) {
             if (const input::ActionState* s = rt.actions.state(name)) {
@@ -419,12 +437,14 @@ void registerUiApi(Runtime& rt) {
             const float a = std::clamp(static_cast<float>(c.number(0)), 0.0f, 1.0f);
             if (auto* g = e.tryGet<ui::CanvasGroup>()) {
                 g->alpha = a;
-            } else if (a < 1.0f) {
-                e.add<ui::CanvasGroup>().alpha = a;
+            } else if (a < 1.0f && (e.has<ui::RectTransform>() || e.has<ui::Canvas>())) {
+                e.add<ui::CanvasGroup>().alpha = a;  // solo a la interfaz (no a un objeto 3D)
             }
             return {};
         },
-        {"", "opacidad de su UICanvasGroup (todo lo de dentro; si no tiene, se le pone)", "numero"}, true);
+        {"", "opacidad de su UICanvasGroup (todo lo de dentro; a un elemento de la interfaz o un Canvas sin grupo se le pone)",
+         "numero"},
+        true);
 }
 
 }  // namespace cramion::scripting::native

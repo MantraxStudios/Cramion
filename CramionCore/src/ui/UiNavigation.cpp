@@ -98,6 +98,9 @@ bool UiSystem::navigationCanvas(entt::entity canvas) const {
 bool UiSystem::selectable(ecs::World& world, const Laid& l) const {
     const entt::registry& r = world.registry();
     if (!l.interactable || l.rect.w <= 0.0f || l.rect.h <= 0.0f || !r.valid(l.entity)) return false;
+    // Escala 0 (suya o de un padre: un menu escondido con un tween): ni se ve
+    // ni recibe el raton, asi que tampoco se selecciona.
+    if (l.shape != nullptr && l.shape->empty()) return false;
     const Navigation* nav = r.try_get<Navigation>(l.entity);
     if (nav != nullptr && nav->mode == NavigationMode::None) return false;
     if (const Button* b = r.try_get<Button>(l.entity)) return b->interactable;
@@ -197,12 +200,30 @@ void UiSystem::setSelected(ecs::World& world, entt::entity entity) {
 
 bool UiSystem::select(ecs::World& world, entt::entity entity) {
     if (entity == entt::null) {
+        pending_select_ = entt::null;
         setSelected(world, entt::null);
         return true;
     }
     if (!world.registry().valid(entity)) return false;
     const Laid* l = laidOf(entity);
-    if (l == nullptr || !selectable(world, *l)) return false;
+    if (l == nullptr) {
+        // Aun sin colocar: su Canvas (o un padre) se acaba de activar, como al
+        // abrir un menu y elegir su boton en el mismo Update. Se elige en el
+        // siguiente update, si entonces se puede.
+        const ecs::Entity e = world.wrap(entity);
+        ecs::Entity root;
+        for (ecs::Entity p = e; p.valid(); p = p.parent()) {
+            if (p.has<Canvas>()) root = p;
+        }
+        if (!e.has<RectTransform>() || !e.activeInHierarchy() || !root.valid() ||
+            root.get<Canvas>().render_mode == RenderMode::WorldSpace) {
+            return false;
+        }
+        pending_select_ = entity;
+        return true;
+    }
+    if (!selectable(world, *l)) return false;
+    pending_select_ = entt::null;
     setSelected(world, entity);
     nav_highlight_ = true;
     scrollIntoView(world, entity);
@@ -254,8 +275,10 @@ void UiSystem::scrollIntoView(ecs::World& world, entt::entity entity) {
 void UiSystem::updateNavigation(ecs::World& world, const UiNavInput& nav, bool was_typing) {
     entt::registry& r = world.registry();
     // Un Canvas con navegacion que aparece: su primer seleccionado.
+    bool appeared = false;
     for (const entt::entity c : frame_nav_canvases_) {
         if (std::find(nav_canvases_.begin(), nav_canvases_.end(), c) != nav_canvases_.end()) continue;
+        appeared = true;
         if (!r.get<Canvas>(c).first_selected.valid()) continue;
         const entt::entity first = firstSelectable(world, c);
         if (first != entt::null) {
@@ -264,6 +287,20 @@ void UiSystem::updateNavigation(ecs::World& world, const UiNavInput& nav, bool w
         }
     }
     nav_canvases_ = frame_nav_canvases_;
+    // UI.select de un control que aun no estaba colocado (gana al primer
+    // seleccionado): ahora, si se puede. Acaba de aparecer, como un Canvas
+    // nuevo: este frame no se navega.
+    if (pending_select_ != entt::null) {
+        const entt::entity p = pending_select_;
+        pending_select_ = entt::null;
+        const Laid* pl = r.valid(p) ? laidOf(p) : nullptr;
+        if (pl != nullptr && selectable(world, *pl)) {
+            setSelected(world, p);
+            nav_highlight_ = true;
+            scrollIntoView(world, p);
+            appeared = true;
+        }
+    }
     // El seleccionado ya no se ve o no responde: el primero del Canvas con
     // navegacion de mas arriba que tenga uno (cerrar un submenu vuelve al menu).
     if (selected_ != entt::null) {
@@ -276,7 +313,11 @@ void UiSystem::updateNavigation(ecs::World& world, const UiNavInput& nav, bool w
             setSelected(world, fallback);
         }
     }
-    if (!nav.any() || frame_nav_canvases_.empty()) return;
+    // En el frame en que aparece un Canvas con navegacion (o el control que
+    // se eligio con UI.select antes de verse) no se navega: la tecla que lo
+    // abrio (el Escape de la pausa, aunque ya hubiera otro Canvas con
+    // navegacion) no le llega como Cancelar.
+    if (!nav.any() || frame_nav_canvases_.empty() || appeared) return;
     UiInput none;
     none.mouse_x = none.mouse_y = -1.0f;
     // Escribiendo: el teclado es del campo (Escape le quita el foco).

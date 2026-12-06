@@ -3177,7 +3177,7 @@ inline Value systemLanguage(Mas&&... mas) {
 
 namespace Tween {
 /// Tween.alpha(entidad, destino, segundos, opciones)
-/// opacidad (0..1): la de su UICanvasGroup (todo lo de dentro) o la de su UIImage/UIText (sin ninguno, le pone un grupo)
+/// opacidad (0..1): la de su UICanvasGroup (todo lo de dentro) o la de su UIImage/UIText (a un elemento de la interfaz o un Canvas sin ninguno le pone un grupo)
 /// Devuelve: id
 template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
 inline Value alpha(const T0& entidad = {}, const T1& destino = {}, const T2& segundos = {}, const T3& opciones = {}) {
@@ -3355,7 +3355,7 @@ inline Value navigate(const T0& direccion = {}) {
     return detail::api("UI.navigate", Values{Value(direccion)});
 }
 /// UI.pointerEvent()
-/// el ultimo evento de UIEventTrigger: {entity, method, position, button, wheel, other} (Visual Scripts)
+/// el evento de UIEventTrigger que se esta entregando (fuera de uno, el ultimo): {entity, method, position, button, wheel, other} (Visual Scripts)
 /// Devuelve: objeto o nil
 template <typename... Mas>
 inline Value pointerEvent(Mas&&... mas) {
@@ -3376,7 +3376,7 @@ inline Value scale(const T0& elemento = {}) {
     return detail::api("UI.scale", Values{Value(elemento)});
 }
 /// UI.select(control)
-/// selecciona un control para el teclado y el mando (se ve su contorno); nil quita la seleccion
+/// selecciona un control para el teclado y el mando (se ve su contorno; si su Canvas se acaba de activar, en el siguiente frame de la interfaz); nil quita la seleccion
 /// Devuelve: bool
 template <typename T0 = Value>
 inline Value select(const T0& control = {}) {

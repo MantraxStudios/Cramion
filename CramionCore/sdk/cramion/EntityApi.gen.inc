@@ -318,7 +318,7 @@ template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
 Value getTile(const T0& x = {}, const T1& y = {}, const T2& capa = {}) const {
     return call("getTile", Values{Value(x), Value(y), Value(capa)});
 }
-/// entity.groupAlpha: opacidad de su UICanvasGroup (todo lo de dentro; si no tiene, se le pone) (numero)
+/// entity.groupAlpha: opacidad de su UICanvasGroup (todo lo de dentro; a un elemento de la interfaz o un Canvas sin grupo se le pone) (numero)
 Value groupAlpha() const { return get("groupAlpha"); }
 void setGroupAlpha(const Value& v) const { set("groupAlpha", v); }
 /// entity().hasComponent("Rigidbody")

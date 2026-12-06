@@ -358,6 +358,10 @@ bool TweenSystem::kill(TweenId id, bool complete, ecs::World* world) {
     if (item == nullptr) return false;
     if (world == nullptr) world = world_;
     if (complete && world != nullptr) {
+        // Ya muerto antes de llevarlo al final: un kill(id, true) desde su
+        // propia funcion (Tween.value) o la de un hijo no vuelve a entrar (era
+        // una recursion sin fin).
+        item->dead = true;
         std::vector<std::function<void()>> calls;
         if (item->is_sequence) {
             const int loops = loopCount(item->options);
@@ -454,10 +458,13 @@ bool TweenSystem::targetAlive(ecs::World& world, const Item& item) const {
 bool TweenSystem::begin(ecs::World& world, Item& item) {
     if (!targetAlive(world, item)) return false;
     if (item.what == TweenTarget::Alpha) {
-        // Sin grupo, imagen ni texto (un panel vacio): un UICanvasGroup, que
-        // desvanece todo lo de dentro.
+        // Sin grupo, imagen ni texto (un panel vacio, un Canvas): un
+        // UICanvasGroup, que desvanece todo lo de dentro. Solo en la interfaz:
+        // a un objeto 3D no se le pone un componente de UI.
         ecs::Entity e = world.wrap(item.target);
-        if (!e.has<CanvasGroup>() && !e.has<Image>() && !e.has<Text>()) e.add<CanvasGroup>();
+        if (!e.has<CanvasGroup>() && !e.has<Image>() && !e.has<Text>() && (e.has<RectTransform>() || e.has<Canvas>())) {
+            e.add<CanvasGroup>();
+        }
     }
     item.from = item.options.has_from ? item.options.from : read(world, item.target, item.what);
     if (item.options.relative && item.what != TweenTarget::Value) {

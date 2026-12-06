@@ -927,6 +927,183 @@ void pruebasApi30() {
     sc.stop();
 }
 
+// Lo que se arreglo al revisar el bloque.
+void pruebasRevision30() {
+    std::printf("3.0 (revision): UI.pointerEvent de cada evento, menus que se abren (Escape, UI.select), alfa en 3D, kill, escala 0\n");
+    ecs::World w;
+    ui::UiSystem sys;
+    float t = 0.0f;
+    ecs::Entity cv = w.create("Pausa");
+    cv.add<ui::Canvas>();  // sin navegacion: se la activa un script al pulsar Escape
+    cv.add<ui::EventTrigger>().on_cancel = "OnReanudar";
+    ecs::Entity za = element30(w, "ZonaA", cv, core::Vec2{100, 100}, core::Vec2{600, 0});  // centro (1560, 540)
+    za.add<ui::EventTrigger>().on_exit = "OnSalirA";
+    ecs::Entity zb = element30(w, "ZonaB", cv, core::Vec2{100, 100}, core::Vec2{750, 0});  // centro (1710, 540)
+    zb.add<ui::EventTrigger>().on_hover = "OnEntrarB";
+    scripting::ScriptSystem sc;
+    sc.start(w);
+    sc.setUi(&sys);
+    sc.setCallMethodToCpp(false);
+    const auto ref = [](ecs::Entity e) {
+        return nlohmann::json{{"$e", static_cast<std::uint64_t>(entt::to_integral(e.handle())) + 1}};
+    };
+    const auto pointer_event = [&]() {
+        nlohmann::json req = nlohmann::json::object();
+        req["op"] = "call";
+        req["fn"] = "UI.pointerEvent";
+        req["args"] = nlohmann::json::array();
+        return nlohmann::json::parse(sc.bridgeCall(req.dump()))["result"];
+    };
+    // Salir de una zona y entrar en otra llegan en el mismo frame: cada
+    // manejador (un Visual Script) tiene que ver el suyo en UI.pointerEvent,
+    // no el ultimo del frame.
+    ui::UiInput over;
+    over.mouse_x = 1560.0f;
+    over.mouse_y = 540.0f;
+    frame30(sys, w, over, t, nullptr);
+    over.mouse_x = 1710.0f;
+    EvList both;
+    frame30(sys, w, over, t, &both);
+    bool exit_ok = false;
+    bool enter_ok = false;
+    for (const ui::UiEvent& e : both) {
+        sc.callMethod(e.target, e.method, e.source);  // como el editor y el juego
+        nlohmann::json pe = pointer_event();  // (no const: [] sobre un nil no falla)
+        if (e.method == "OnSalirA") exit_ok = pe["method"] == "OnSalirA" && pe["entity"] == ref(za);
+        if (e.method == "OnEntrarB") enter_ok = pe["method"] == "OnEntrarB" && pe["entity"] == ref(zb);
+    }
+    check(exit_ok && enter_ok, "UI.pointerEvent mientras se entrega un evento: el suyo (salir de uno y entrar en otro a la vez)");
+
+    // Escape abre el menu (un script le activa la navegacion en su Update):
+    // esa misma pulsacion no le llega como Cancelar.
+    EvList evs;
+    frame30(sys, w, ui::UiInput{}, t, &evs);
+    const bool none_before = !sys.hasNavigation();
+    dm::Input keys;
+    sc.setInput(&keys);
+    dm::Event key;
+    key.type = dm::EventType::KeyPressed;
+    key.key = dm::Key::Escape;
+    keys.onEvent(key);
+    sc.update(w, 0.016f);
+    cv.get<ui::Canvas>().navigation = true;
+    evs.clear();
+    frame30(sys, w, ui::UiInput{}, t, &evs);
+    check(none_before && sys.hasNavigation() && !hasEvent(evs, "OnReanudar"),
+          "Escape que abre un menu con navegacion: esa pulsacion no le llega como Cancelar");
+    keys.newFrame();
+    key.type = dm::EventType::KeyReleased;
+    keys.onEvent(key);
+    keys.newFrame();
+    key.type = dm::EventType::KeyPressed;
+    keys.onEvent(key);
+    sc.update(w, 0.016f);
+    frame30(sys, w, ui::UiInput{}, t, &evs);
+    check(hasEvent(evs, "OnReanudar"), "con el menu ya abierto, Escape si es Cancelar (on_cancel del Canvas)");
+    sc.setInput(nullptr);
+
+    // Alfa: a un objeto 3D no se le pone un UICanvasGroup (no es de la
+    // interfaz); a un Canvas si (desvanece todo lo de dentro).
+    ecs::Entity cube = w.create("Cubo");
+    ui::TweenSystem tw;
+    ui::TweenOptions lin;
+    lin.ease = ui::Ease::Linear;
+    tw.tween(cube.handle(), ui::TweenTarget::Alpha, core::Vec4{0, 0, 0, 0}, 1.0f, lin);
+    tw.tween(cv.handle(), ui::TweenTarget::Alpha, core::Vec4{0, 0, 0, 0}, 1.0f, lin);
+    tw.update(w, 0.5f, 0.5f);
+    sc.nativeApi().set("groupAlpha", Value(0.5), Value::entity(cube.handle()));
+    check(!cube.has<ui::CanvasGroup>() && cv.has<ui::CanvasGroup>() && near(cv.get<ui::CanvasGroup>().alpha, 0.5f),
+          "Tween.alpha y Entity.groupAlpha: a un objeto 3D no le ponen un UICanvasGroup (a un Canvas si)");
+    tw.killAll(entt::null);
+
+    // kill(id, true) desde su propia funcion: llega al final una vez (era una
+    // recursion sin fin).
+    int calls = 0;
+    ui::TweenId self = 0;
+    self = tw.value(0.0f, 10.0f, 1.0f,
+                    [&](float v) {
+                        ++calls;
+                        if (v >= 5.0f && calls < 50) tw.kill(self, true, &w);
+                    },
+                    lin);
+    tw.update(w, 0.6f, 0.6f);
+    check(calls == 2 && !tw.exists(self) && tw.count() == 0,
+          "Tween.kill(id, true) desde su propia funcion: una vez al final, sin recursion");
+    sc.stop();
+
+    // Navegacion: un control con escala 0 (escondido con un tween) no se
+    // selecciona, como tampoco recibe el raton: de arriba se salta al de abajo.
+    ecs::World nw;
+    ui::UiSystem ns;
+    float nt = 0.0f;
+    ecs::Entity menu = nw.create("Menu");
+    menu.add<ui::Canvas>().navigation = true;
+    ecs::Entity top = element30(nw, "Arriba", menu, core::Vec2{300, 80}, core::Vec2{0, -150});
+    top.add<ui::Button>();
+    ecs::Entity hidden = element30(nw, "Escondido", menu, core::Vec2{300, 80}, core::Vec2{0, 0});
+    hidden.add<ui::Button>();
+    hidden.get<ui::RectTransform>().scale = core::Vec2{0, 0};
+    ecs::Entity bottom = element30(nw, "Abajo", menu, core::Vec2{300, 80}, core::Vec2{0, 150});
+    bottom.add<ui::Button>();
+    frame30(ns, nw, ui::UiInput{}, nt, nullptr);
+    const bool picked = ns.select(nw, top.handle());
+    ui::UiInput down;
+    down.nav_down = true;
+    frame30(ns, nw, down, nt, nullptr);
+    check(picked && ns.selected() == bottom.handle() && !ns.select(nw, hidden.handle()),
+          "navegacion: un control con escala 0 no se selecciona (se salta al siguiente)");
+
+    // Abrir la pausa con un HUD con navegacion ya en pantalla: en el mismo
+    // Update el script activa el menu y hace UI.select de su boton (aun sin
+    // colocar), y la tecla que lo abrio (Escape) no le llega como Cancelar.
+    ecs::World hw;
+    ui::UiSystem hs;
+    float ht = 0.0f;
+    ecs::Entity hud = hw.create("HUD");
+    hud.add<ui::Canvas>().navigation = true;
+    element30(hw, "Mapa", hud, core::Vec2{100, 100}, core::Vec2{-700, -400}).add<ui::Button>();
+    ecs::Entity pause = hw.create("Pausa");
+    pause.add<ui::Canvas>().navigation = true;
+    pause.add<ui::EventTrigger>().on_cancel = "OnReanudar";
+    ecs::Entity resume = element30(hw, "Continuar", pause, core::Vec2{300, 80}, core::Vec2{0, -60});
+    resume.add<ui::Button>();
+    element30(hw, "Salir", pause, core::Vec2{300, 80}, core::Vec2{0, 60}).add<ui::Button>();
+    pause.setActive(false);
+    EvList hev;
+    frame30(hs, hw, ui::UiInput{}, ht, &hev);
+    const bool hud_only = hs.hasNavigation() && hs.selected() == entt::entity{entt::null};
+    pause.setActive(true);
+    ui::UiNavInput esc;
+    esc.cancel = true;
+    hs.setNavigationInput(esc);  // el Escape de la fase Input de ese frame
+    const bool deferred = hs.select(hw, resume.handle());
+    frame30(hs, hw, ui::UiInput{}, ht, &hev);
+    check(hud_only && deferred && hs.selected() == resume.handle() && hs.navigationHighlight(),
+          "UI.select de un boton cuyo Canvas se acaba de activar: queda seleccionado en el siguiente update");
+    check(!hasEvent(hev, "OnReanudar"), "con otro Canvas con navegacion en pantalla, la tecla que abre el menu tampoco le llega");
+    hs.setNavigationInput(esc);
+    frame30(hs, hw, ui::UiInput{}, ht, &hev);
+    check(hasEvent(hev, "OnReanudar"), "y en el frame siguiente Escape ya es Cancelar");
+    pause.setActive(false);
+    frame30(hs, hw, ui::UiInput{}, ht, nullptr);
+    check(!hs.select(hw, resume.handle()), "UI.select de un control escondido (su Canvas inactivo): false");
+    // Un panel (no un Canvas) que se abre con Escape dentro del HUD, eligiendo
+    // su boton con UI.select en el mismo Update: esa tecla tampoco lo cierra.
+    ecs::Entity popup = element30(hw, "Popup", hud, core::Vec2{400, 300}, core::Vec2{0, 0});
+    popup.add<ui::EventTrigger>().on_cancel = "OnCerrarPopup";
+    ecs::Entity accept = element30(hw, "Aceptar", popup, core::Vec2{200, 60}, core::Vec2{0, 0});
+    accept.add<ui::Button>();
+    popup.setActive(false);
+    frame30(hs, hw, ui::UiInput{}, ht, nullptr);
+    popup.setActive(true);
+    hs.setNavigationInput(esc);
+    const bool popup_deferred = hs.select(hw, accept.handle());
+    hev.clear();
+    frame30(hs, hw, ui::UiInput{}, ht, &hev);
+    check(popup_deferred && hs.selected() == accept.handle() && !hasEvent(hev, "OnCerrarPopup"),
+          "un panel que se abre con Escape y UI.select de su boton: esa tecla no lo cierra");
+}
+
 int main() {
     std::printf("Anclas\n");
     const ui::UiRect parent{0, 0, 1000, 500};
@@ -1765,6 +1942,7 @@ int main() {
     pruebasPuntero();
     pruebasTweens();
     pruebasApi30();
+    pruebasRevision30();
 
     std::printf("\n%d fallos\n", failures);
     return failures == 0 ? 0 : 1;

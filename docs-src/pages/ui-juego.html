@@ -49,8 +49,9 @@
     on("OnAtras", [this](const Value&amp;) { cerrar(); });           // on_cancel del panel
 }</code></pre>
       <p>
-        Los Visual Scripts reciben el evento con la entidad, y <code>UI.pointerEvent()</code> da el último con todos sus datos
-        (<code>{entity, method, position, button, wheel, other}</code>).
+        Los Visual Scripts reciben el evento con la entidad, y <code>UI.pointerEvent()</code> da ese mismo evento con todos
+        sus datos (<code>{entity, method, position, button, wheel, other}</code>): aunque en un frame lleguen varios (soltar y
+        clic, salir de uno y entrar en otro), cada uno ve el suyo. Fuera de un evento da el último.
       </p>
 
       <h3 id="navegacion">Navegación con teclado y mando</h3>
@@ -58,7 +59,7 @@
         En el <em>Canvas</em>, activa <em>Navegación (teclado y mando)</em> y elige el <em>Primer seleccionado</em>: al
         aparecer el Canvas ese control queda seleccionado, con un contorno (<em>Color</em> y <em>Grosor de la
         selección</em>). Se pueden seleccionar los botones, casillas, sliders, campos de texto, desplegables y lo que tenga
-        un <em>UINavigation</em> (por ejemplo un Scroll View).
+        un <em>UINavigation</em> (por ejemplo un Scroll View); lo escondido con escala 0 no.
       </p>
       <table>
         <thead><tr><th>Entrada</th><th>Qué hace</th></tr></thead>
@@ -73,7 +74,10 @@
         <code>UISubmit</code> y <code>UICancel</code> (o <code>Navigate</code>, <code>Submit</code> y <code>Cancel</code>)
         en sus <a href="input-actions.html">Input Actions</a>, también navegan, con sus propias teclas. Mientras se escribe
         en un campo, las flechas son del campo. El ratón no rompe la selección: un clic selecciona ese control (sin
-        contorno) y el teclado sigue desde ahí. Un Canvas sin navegación funciona como siempre.
+        contorno) y el teclado sigue desde ahí. Un Canvas sin navegación funciona como siempre (y sin ninguno con navegación
+        no se leen ni el teclado ni el mando). En el frame en que aparece un Canvas con navegación (o un panel cuyo
+        botón se elige con <code>UI::select</code> al abrirlo) no se navega: la tecla que lo abrió (el Escape del menú de
+        pausa) no le llega como Cancelar.
       </p>
       <p>
         <strong>Vecinos.</strong> Con el <em>UINavigation</em> de un control: <em>Automática</em> (el más cercano en esa
@@ -83,7 +87,7 @@
       </p>
       <pre><code class="language-cpp">void Pausa::mostrar() {
     entity().setActive(true);
-    UI::select(Scene::find("Continuar"));   // con el teclado o el mando ya se puede mover
+    UI::select(Scene::find("Continuar"));   // recien activado: queda seleccionado en el siguiente frame
 }
 // Un boton de "abajo" hecho a mano (por ejemplo una pantalla tactil):
 UI::navigate("down");      // "up", "down", "left", "right", "submit", "cancel"
@@ -161,7 +165,8 @@ Tween::value(0.0, 1.0, 3.0, [this](const Values&amp; v) { icono.setFillAmount(v[
         Como el CanvasGroup de uGUI: <em>Opacidad</em> multiplica la de todo lo de dentro (para hacer aparecer un panel
         entero); con <em>Interactivo</em> en no, sus controles no responden; con <em>Recibe el ratón</em> en no, el ratón
         lo atraviesa (llega al juego o a lo de debajo), e <em>Ignorar los grupos de arriba</em> corta la herencia. Con opacidad
-        0 no se pinta nada. Desde un script: <code>entity().setGroupAlpha(0.5)</code> (si no tiene grupo, se le pone).
+        0 no se pinta nada. Desde un script: <code>entity().setGroupAlpha(0.5)</code> (a un elemento de la interfaz o un
+        Canvas sin grupo se le pone uno; a un objeto 3D, no).
       </p>
 
       <h3 id="tweens">Tweens</h3>
@@ -177,7 +182,7 @@ Tween::value(0.0, 1.0, 3.0, [this](const Values&amp; v) { icono.setFillAmount(v[
           <tr><td><code>Tween::scale(e, destino, ...)</code></td><td>Escala (un número = uniforme).</td></tr>
           <tr><td><code>Tween::rotate(e, destino, ...)</code></td><td>Giro de la interfaz en grados, o ángulos de un objeto (Vec3; un número = Y).</td></tr>
           <tr><td><code>Tween::size(e, Vec3(ancho, alto, 0), ...)</code></td><td>Tamaño del RectTransform.</td></tr>
-          <tr><td><code>Tween::alpha(e, destino, ...)</code></td><td>Opacidad: la de su UICanvasGroup o la de su UIImage/UIText (sin ninguno, le pone un grupo).</td></tr>
+          <tr><td><code>Tween::alpha(e, destino, ...)</code></td><td>Opacidad: la de su UICanvasGroup o la de su UIImage/UIText (a un elemento de la interfaz o un Canvas sin ninguno le pone un grupo; en un objeto 3D no hace nada).</td></tr>
           <tr><td><code>Tween::color(e, Vec3(r, g, b), ...)</code></td><td>Color de su UIImage o UIText.</td></tr>
           <tr><td><code>Tween::value(desde, hasta, segundos, funcion, opciones)</code></td><td>Un número cualquiera: la función lo recibe cada frame.</td></tr>
         </tbody>

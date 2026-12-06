@@ -614,7 +614,17 @@ public:
     void setNavigationInput(const UiNavInput& nav) { pending_nav_.merge(nav); }
     // El ultimo evento del puntero de UIEventTrigger (position, button,
     // wheel, other) o nullptr: UI.pointerEvent, para los Visual Scripts.
+    // Mientras se entrega uno (markPointerEvent), ese.
     const UiEvent* lastPointerEvent() const { return has_last_pointer_ ? &last_pointer_ : nullptr; }
+    // Se va a entregar `method` a `target` desde `source` (el gancho de
+    // eventos de los scripts, antes que los Visual Scripts): si es uno del
+    // puntero de la ultima tanda de takeEvents(), pasa a ser el de
+    // lastPointerEvent. En un frame puede haber varios (soltar y clic, salir
+    // de uno y entrar en otro) y cada manejador tiene que ver el suyo.
+    void markPointerEvent(entt::entity target, const std::string& method, entt::entity source);
+    // Algun Canvas con navegacion en el ultimo update(): sin ninguno, la
+    // entrada de navegacion no hace falta leerla.
+    bool hasNavigation() const { return !frame_nav_canvases_.empty(); }
 
     // --- Canvas en el mundo (modo Mundo) ---
     static constexpr std::size_t kMaxPointers = 2;
@@ -759,6 +769,10 @@ private:
     bool long_fired_ = false;
     UiEvent last_pointer_;
     bool has_last_pointer_ = false;
+    // Los del puntero de la ultima tanda de takeEvents() y el primero que aun
+    // no se ha entregado (markPointerEvent).
+    std::vector<UiEvent> dispatch_pointer_;
+    std::size_t dispatch_next_ = 0;
     // Enlaces de UIText: el que se pulso.
     entt::entity link_entity_ = entt::null;
     std::string link_id_;
@@ -770,6 +784,9 @@ private:
     UiNavInput pending_nav_;
     std::vector<entt::entity> nav_canvases_;  // los Canvas con navegacion del frame anterior
     int dropdown_nav_ = -1;                   // opcion resaltada con el teclado en la lista abierta
+    // UI.select de un control que aun no estaba colocado (su Canvas se activo
+    // en el mismo frame): se elige en el siguiente update.
+    entt::entity pending_select_ = entt::null;
     void updateNavigation(ecs::World& world, const UiNavInput& nav, bool was_typing);
     bool navigationCanvas(entt::entity canvas) const;
     // Elige la opcion `index` de la lista abierta (con on_change) y la cierra.

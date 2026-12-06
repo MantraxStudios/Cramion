@@ -600,12 +600,15 @@ void UiSystem::reset() {
     long_fired_ = false;
     link_id_.clear();
     has_last_pointer_ = false;
+    dispatch_pointer_.clear();
+    dispatch_next_ = 0;
     selected_ = entt::null;
     nav_highlight_ = false;
     pending_nav_ = UiNavInput{};
     nav_canvases_.clear();
     frame_nav_canvases_.clear();
     dropdown_nav_ = -1;
+    pending_select_ = entt::null;
     shape_cache_.clear();
     sprite_masks_.clear();  // al empezar o parar Play se vuelven a leer (por si cambio la imagen)
 }
@@ -627,7 +630,25 @@ void UiSystem::filterGameInput(dm::Input& input) {
 std::vector<UiEvent> UiSystem::takeEvents() {
     std::vector<UiEvent> out;
     out.swap(events_);
+    // Los del puntero de esta tanda: mientras se entregan, UI.pointerEvent da
+    // el de cada uno (markPointerEvent), no el ultimo del frame.
+    dispatch_pointer_.clear();
+    dispatch_next_ = 0;
+    for (const UiEvent& e : out) {
+        if (e.kind == UiEvent::Kind::Pointer) dispatch_pointer_.push_back(e);
+    }
     return out;
+}
+
+void UiSystem::markPointerEvent(entt::entity target, const std::string& method, entt::entity source) {
+    for (std::size_t i = dispatch_next_; i < dispatch_pointer_.size(); ++i) {
+        const UiEvent& e = dispatch_pointer_[i];
+        if (e.target.handle() != target || e.source.handle() != source || e.method != method) continue;
+        last_pointer_ = e;
+        has_last_pointer_ = true;
+        dispatch_next_ = i + 1;
+        return;
+    }
 }
 
 bool UiSystem::rectOf(entt::entity entity, UiRect& rect) const {
@@ -1057,6 +1078,7 @@ void UiSystem::update(ecs::World& world, float width, float height, const UiInpu
         nav_highlight_ = false;
         nav_canvases_.clear();
         dropdown_nav_ = -1;
+        pending_select_ = entt::null;
     }
     // Inercia de los ScrollView que no se arrastran.
     if (dt > 0.0f) {
