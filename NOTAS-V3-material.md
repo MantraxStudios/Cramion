@@ -26,7 +26,7 @@ la CPU frente al de `surface_common.glsl`, el OBJ con color en trozos paralelos 
 `buildMesh`) y que todos los sitios que copian `receive_decals` copien tambien `vertex_color`. Unicos cambios: el
 manual ya no dice que PIX ve los nombres (PIX no captura Vulkan) y dos riesgos mas en *Riesgos*. Recompilado en
 `build-rm` (todo estaba al dia: `CramionEditor`, los shaders y `cramion_sdkgen` sin cambios, 0 avisos) y vueltas a
-pasar las pruebas, mas seis suites vecinas que ejercitan lo compartido (ver *Pruebas y resultado*).
+pasar las seis suites del bloque, sin fallos (ver *Pruebas y resultado*).
 
 ## Entrada para el CHANGELOG (estilo de CHANGELOG.md)
 
@@ -104,6 +104,8 @@ Todas con `bajo.sh` (silencio, prioridad baja), sin GPU ni ventanas, en `build-r
 - El ejemplo `Roca.crshader` del manual compila (`CramionShaderTests <archivo>.crshader`; el 06/12, sacado tal cual de `color-vertice.html`, tambien con `domain transparent`).
 - Los 11 shaders tocados o que incluyen lo tocado (`surface.vert`, `surface_shadow.vert/.frag`, `surface.frag`, `surface_forward.frag`, `skinned.frag`, `glass.frag`, `foliage.frag`, `grass.frag`, `terrain.frag`, `voxel.frag`) compilan con `glslc` normal (Vulkan 1.3) y compatible (Vulkan 1.0 + `CRAMION_COMPAT`), ademas de `CramionFX_shaders`.
 - Durante el bloque fallaron dos comprobaciones nuevas por errores de la propia prueba (una constante RGBA8 mal escrita y el alfa que `Evaluator::output` fuerza a 1 para dibujar); corregidas.
+- **06/12**: recompilado `build-rm` (`CramionFX_shaders`, las seis pruebas, `cramion_sdkgen` y `CramionEditor`: nada que recompilar, solo se reenlazaron `CramionShaderTests` y `CramionMeshTests`; 0 avisos; el SDK regenerado es identico al del commit) y vueltas a pasar, de una en una con `bajo.sh ctest -R`, las seis suites de arriba con los mismos numeros: 42 + 215 + 70 + 60 + 133 + 45 comprobaciones, 0 fallos.
+- No pasadas aqui: las demas suites rapidas que usan `MeshRenderer` o el Shader Graph (`CramionCoreTests`, `CramionPrefabTests`, `CramionSceneLoadTests`, `CramionRenderLayersTests`, `CramionFeatures21Tests`, `CramionNativeApiTests`). No estaban compiladas en `build-rm` y la cola de compilacion compartida tenia 13 esperando: se cancelo esa compilacion opcional sin llegar a empezar. Leidas sus pruebas, ninguna compara JSON fijo de `MeshRenderer` ni cuenta nodos del grafo: el campo nuevo vale `false` por defecto y el lector JSON deja en su valor por defecto los campos que faltan (lo mismo que ya prueba `CramionRenderLayersTests` quitando de la escena los campos de las capas). Las pasara `ctest -L rapidos` en `v3-integra`.
 
 ## Pendiente y por que
 - **Nada se ha visto en la GPU ni en el editor** (prohibido abrirlos en esta tanda): la vista de depuracion, el color por objeto, `INSTANCE_DATA` en los vertices y la sombra, y los nombres en RenderDoc estan comprobados solo hasta el SPIR-V (compilan, piden los bindings que deben) y por lectura del codigo.
