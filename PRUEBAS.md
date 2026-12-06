@@ -35,7 +35,7 @@ ctest --preset gpu
 
 `cramion_tests_rapidos` compila solo las de la etiqueta `rapidos` (lo que usa el build con sanitizers).
 
-**Límites de tiempo.** Las comprobaciones de rendimiento (ms por frame, por chunk...) usan `CramionCore/tests/TestTiming.h`: las que se pueden repetir toman la mejor de varias tandas (una pausa del sistema no hace fallar la prueba; un código lento de verdad sigue fallando con el mismo límite) y el límite se multiplica por 16 en los builds con sanitizers (ASan llega a ir 14 veces más lento en los frames de World Partition con 20000 objetos) y por `CRAMION_TESTS_TIME_SCALE` si se pone (por ejemplo `2` en un PC con otras compilaciones en marcha). Sin sanitizers ni la variable, los límites son los de siempre; cuando hay factor, la prueba lo escribe.
+**Límites de tiempo.** Las comprobaciones de rendimiento (ms por frame, por chunk...) usan `CramionCore/tests/TestTiming.h`: las que se pueden repetir toman la mejor de varias tandas (una pausa del sistema no hace fallar la prueba; un código lento de verdad sigue fallando con el mismo límite) y el límite se multiplica por 16 en los builds con sanitizers (ASan llega a ir 14 veces más lento en los frames de World Partition con 20000 objetos) y por `CRAMION_TESTS_TIME_SCALE` si se pone (por ejemplo `2` en un PC con otras compilaciones en marcha). Sin sanitizers ni la variable, los límites son los de siempre; cuando hay factor, la prueba lo escribe. Las que comparan dos caminos (la caché de la animación por claves contra la vía lenta) toman la mejor de varias tandas alternadas. Los escenarios del perfilador (`CramionOptimizationTests`, frames simulados con una espera activa) miden cuánto paró el sistema el hilo: un intento con fallos y una parada de 2 ms o más se repite (hasta 12 veces), 3 intentos con fallos sin paradas son un fallo de verdad y, si el sistema paró el hilo en los 12, lo que falla sale como «sin comprobar» (con aviso). Sin carga, el primer intento pasa con las comprobaciones de siempre.
 
 ## CI (GitHub Actions)
 
@@ -113,6 +113,8 @@ ctest --preset fuzz
 ```
 
 Un fallo deja el caso en `fallo_<objetivo>_crash-...`; se reproduce con `cramion_fuzz_<objetivo> <archivo>`. Los objetivos que leen archivos escriben cada entrada en `%TEMP%\cramion_fuzz_<pid>` y no escriben nada fuera de esa carpeta.
+
+**Excepciones en el build de fuzzing (Windows).** Con la cobertura de libFuzzer (`-fsanitize=fuzzer`), Clang en Windows rompe algunos `catch`: en un programa de pocas líneas, `catch (const std::exception& e)` con `e.what()` dentro se cae (`0x80000003`) y, sin la cobertura de las llamadas indirectas (`-fno-sanitize-coverage=indirect-calls`), se sigue cayendo el `catch` de una struct vacía (salta a la dirección `0x9`). No pasa en el build de ASan sin fuzzing (`rapidos-asan`, la prueba `excepciones` de `CramionCoreTests`) ni sin sanitizers: es del compilador, no del motor, y no se ha encontrado una combinación de opciones de cobertura que lo arregle entero. Los lectores que se fuzzean casi no usan excepciones para los errores de formato (JSON con `parse(..., nullptr, false)`, códigos de error; solo `Pack.cpp` y `DataPack.cpp` atrapan la de una ruta con UTF-8 no válido) y en las pasadas de 10 minutos por objetivo no ha salido ningún fallo así. Si un fallo del fuzzing se para justo después de un `throw` (en la pila `__CxxFrameHandler3`/`_CallSettingFrame`, o un salto a una dirección absurda), es esto: se comprueba pasando el caso `fallo_...` a una prueba normal (o al build de `clang-asan`).
 
 ## Dependencias con versión fija
 
