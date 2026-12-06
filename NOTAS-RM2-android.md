@@ -259,11 +259,13 @@ CHANGELOG corregidos, y dos pasos mas en "Probar a mano" (7 y 8).
 
 ### Revisado y bien (sin cambios)
 
-- JNI y dex: el dex incrustado coincide con `MemoryCallbacks.java` (cabecera y sumas); `RegisterNatives` va antes de
-  crear el objeto y registrarlo; las referencias locales van en un marco (`PushLocalFrame`) que se suelta en todos
-  los caminos y las globales solo se crean si todo salio bien; un fallo deja el sondeo cada 2 s (una sola vez, sin
-  reintentar cada frame); `ALooper_wake` solo despierta (el aviso se atiende en el hilo del juego), y `_exit(0)` al
-  final de `android_main` evita el aborto de un hilo enganchado a Java sin `DetachCurrentThread`.
+- JNI y dex: el dex incrustado es valido (formato 038, Android 8+ como `InMemoryDexClassLoader`; adler32, SHA-1 y
+  tamano correctos) y declara `org.cramion.MemoryCallbacks` (`ComponentCallbacks2`, `onTrimMemory`/`onLowMemory` y
+  los dos metodos nativos); `RegisterNatives` va antes de crear el objeto y registrarlo; las referencias locales van
+  en un marco (`PushLocalFrame`) que se suelta en todos los caminos y las globales solo se crean si todo salio bien;
+  un fallo deja el sondeo cada 2 s (se intenta una sola vez, no en cada frame); `ALooper_wake` solo despierta (el
+  aviso se atiende en el hilo del juego), y `_exit(0)` al final de `android_main` evita el aborto de un hilo
+  enganchado a Java sin `DetachCurrentThread`.
 - `loaded_`/`placed_`: lo soltado se vuelve a pedir solo para una pieza nueva; `modelAsset` no lee del disco; `reset` y
   la recarga en caliente siguen viendo los modelos soltados.
 - Audio: solo se sueltan las voces paradas que no se reproducen; el resource manager de miniaudio comparte los datos.
@@ -273,8 +275,10 @@ CHANGELOG corregidos, y dos pasos mas en "Probar a mano" (7 y 8).
   cierra; el anonimizado se aplica antes de enviar.
 - web-api: clave con hash y `compare_digest`, la misma respuesta con clave mala o proyecto inexistente, limites de
   cuerpo e informe, por hora e IP, tope de informes y de bytes por proyecto, la IP no se guarda.
-- Retrocompatibilidad: ningun formato de archivo cambia (escenas, prefabs, `.crdata`, `.crtx`); lo nuevo solo actua en
-  Android, con un aviso del sistema, con presupuesto (apagado por defecto) o con texturas de movil en el paquete.
+- Retrocompatibilidad: no cambia ningun formato de escena, prefab, `.crdata` ni mundo; el `.crtx` de las texturas de
+  movil sigue en la version 1 y solo gana entradas (las imagenes sueltas, con su propia clave): un paquete de antes
+  se lee igual. Lo nuevo solo actua en Android, con un aviso del sistema, con presupuesto (apagado por defecto) o
+  con texturas de movil en el paquete.
   En el PC, con los valores por defecto, el coste es medir la escena una vez por segundo (antes solo el AssetManager).
 
 ### Pruebas despues de la revision
@@ -292,10 +296,16 @@ Todas con `bajo.sh`, una detras de otra, sin GPU ni ventanas, despues de compila
 | `web-api`: `python test_api.py` | OK |
 
 Compilacion (`compila.sh build-rm`): `CramionPlayer` y las pruebas, sin avisos nuevos (los de `getenv`, el `switch` de
-`createUiTextureCompressed` y `readBytes` sin usar ya estaban en main). `CramionEditor` no hace falta: la revision no toca
-su codigo (solo `PlayerMain.cpp`, del reproductor).
+`createUiTextureCompressed` y `readBytes` sin usar ya estaban en main). `CramionEditor` no se pidio aparte (la revision
+no toca su codigo: solo `PlayerMain.cpp`, del reproductor), pero se recompilo y enlazo igual como dependencia del
+objetivo de Android (abajo).
 
-Android (`cramion_android_arm64-v8a`, `cramion_android_armeabi-v7a`): se recompilan despues de este commit.
+Android, uno detras de otro y despues de los cambios de la revision (commit 37dbdbe):
+- `cramion_android_arm64-v8a`: OK (`libmain.so` enlazada; recompila `PlayerMain.cpp`, `MemoryPressure.cpp`,
+  `RenderSync.cpp` y `VulkanDevice.cpp`; antes, como dependencia, recompila y enlaza `CramionEditor.exe`). Sin avisos
+  nuevos.
+- `cramion_android_armeabi-v7a`: OK (`libmain.so` enlazada). Sin avisos nuevos (`compatForced` y `readBytes` sin
+  usar ya salian en main).
 
 ### Riesgos (ademas de los de arriba)
 
