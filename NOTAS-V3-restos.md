@@ -57,8 +57,9 @@ GPU, con ventana ni con mando (reglas de la tanda).
 - **Atlas de lightmaps con VMA y subida sin esperar**: la imagen va por VMA (como las texturas) y se sube con un
   `UploadBatch` (cola de transferencia si hay) sin bloquear el hilo principal; se adopta al empezar el frame en que
   la GPU termino (1-2 frames sin lightmaps mientras tanto) y el atlas anterior se suelta cuando la GPU deja de usarlo.
-  Cada hueco de frame reescribe su set tras su fence (pantalla y sondas). `CRAMION_LIGHTMAP_SYNC=1`: subida con
-  espera, como antes.
+  Cada hueco de frame reescribe su set tras su fence (pantalla y sondas). La sonda de la camara no se captura
+  mientras sube y el horneado de Reflection Probes lo adopta antes (si no, salian sin lightmaps).
+  `CRAMION_LIGHTMAP_SYNC=1`: subida con espera, como antes.
 - **Menos `vkDeviceWaitIdle` en pleno juego**: cambiar las sombras locales, la resolucion de render (el presupuesto
   adaptativo la mueve) y el filtrado de texturas espera solo a los frames en vuelo (`waitFramesInFlight`, con tope)
   en lugar de parar toda la GPU (y la cola de transferencia del streaming). `CRAMION_REPLACE_WAIT_IDLE=1`: como antes.
@@ -244,3 +245,111 @@ Compilado con `v3-tanda/compila.sh` en `build-rm` (clang 23.1, Windows SDK 10.0.
    vibracion (`Input::setGamepadVibration(1, 1, 0.5)`).
 7. Con `CRAMION_WITH_FFMPEG=ON`: que las DLL esten junto al editor y al juego exportado; una camara `rtsp://` de la
    red local (pasa) y una IP publica (no pasa con el nivel 1).
+8. Abrir una escena con lightmaps (y dar Play) sin mover la camara: la sonda de la camara sale con lightmaps. Hornear
+   la luz y justo despues las Reflection Probes (boton o `bake_reflection_probes` por MCP): los cubos con lightmaps.
+
+## Revision (06/12)
+
+Revision independiente de `main...v3-restos`. La primera revision se corto el 04/12 con cambios a medias sin commit:
+se revisaron uno a uno, se terminaron (todos iban bien encaminados), se compilaron y van en el primer commit de la
+revision (a220405).
+
+### Cobertura de lo pedido
+1. Blueprints: estado de macro por llamada (`script.vs.MacroStatePerCall`) y deshacer al renombrar en todas las
+   pestanas: hechos.
+2. World Partition: rejilla por tamano (apagada por defecto) y `UndoHistory::absorb` (`editor.undo.AbsorbCells`):
+   hechos.
+3. FFmpeg: bibliotecas junto al editor, en el zip y en cada juego; ExternalProject de Android y `.so` en el APK;
+   politica de dominio de `rtsp://`/`rtmp://`: hechos (sin un FFmpeg real aqui con que probarlos).
+4. `tiny_actors_` por identidad, `kDefaultCasterMargin` y `LightmapAtlas` con VMA y subida sin esperar: hechos (la
+   subida sin esperar tenia un fallo con las sondas, arreglado abajo).
+5. `waitIdle`: tres sustituidos (con palanca) y los demas justificados en "Casos de waitIdle": hecho.
+6. Mandos: vibracion en Android y HID genericos en Windows, hechos. GameInput no (pendiente, abajo).
+   `WindowX11.cpp` no compila en esta maquina (sin cabeceras de X11), y lo pedido era tocarlo solo si compilaba.
+
+### Arreglado en la revision
+- **Sondas de reflexion sin lightmaps** (fallo real, visto en el codigo). Mientras el atlas sube sin esperar (1-2
+  frames despues de cargar u hornear), `lightmaps_uploaded_` es false. La sonda de la camara podia capturarse en ese
+  rato sin lightmaps (por ejemplo, la primera captura al abrir una escena o al dar Play) y, como la firma de la luz
+  no cambia cuando llega el atlas, se quedaba asi hasta mover la camara o cambiar una luz. Peor aun: hornear las
+  Reflection Probes justo despues de hornear la luz (el boton o `bake_reflection_probes` por MCP) guardaba en el
+  `.crrefl` cubos sin lightmaps. Ahora `probeCaptureDue` no empieza ni sigue una captura con el atlas pendiente, y
+  `bakeReflectionCube` adopta el atlas despues de su `waitIdle` (la subida ya ha terminado). Archivos:
+  `VulkanRenderer.cpp` y `VulkanRendererReflectionProbes.cpp` (commit 12a58eb).
+- Lo que dejo a medias la revision cortada, terminado:
+  - **Vibracion en Android sin pasar por Java en cada frame**: `applyPadRumble` recuerda lo ultimo que mando (mando,
+    fuerza, sin tiempo). Si un juego vuelve a pedir lo mismo (por ejemplo, en cada frame), no llama otra vez a Java
+    ni al servicio de vibracion. Lo repite a los 5 minutos para que la vibracion sin tiempo (10 minutos) no se corte.
+    Si otro mando pasa a ser el ultimo, el de antes se para. Archivos: `Window.h` (miembros al final) y
+    `WindowAndroid.cpp`.
+  - **Mandos de Xbox repetidos**: los mandos HID genericos de Microsoft (045E) y el mando virtual de Steam
+    (28DE:11FF) con uso 5 se dejan a XInput, si esta cargado, aunque su ruta no diga "IG_" (un Xbox por Bluetooth
+    LE). Antes se veian dos veces. Los joysticks (uso 4) se siguen leyendo. Archivo: `Window.cpp`.
+  - **Android sin FFmpeg**: el ExternalProject recibe siempre `-DCRAMION_WITH_FFMPEG` (OFF por defecto). Antes, la
+    cache de `build-android*` se quedaba con ON despues de apagarlo en el padre. Archivo: `CMakeLists.txt` raiz.
+  - **Licencia de FFmpeg (LGPL) junto a sus bibliotecas**: la exportacion de Windows y la de Linux copian
+    `ffmpeg-LICENSE.txt` junto al juego (la de al lado del editor o la de `licencias/` del zip), y el tar de Linux
+    la incluye. Archivos: `EditorExport.cpp` y `PackageReleaseLinux.cmake`.
+  - **Prueba de `extra_libraries`** en `CramionAndroidBuildTests`, con un APK de verdad: la `.so` extra entra en
+    `lib/arm64-v8a/`; la de una ABI que no va y una segunda `libmain.so` se quedan fuera.
+- Manual (`input-actions.html#mandos`): la vibracion en Android necesita el permiso de vibrar (*Vibrar* en
+  Configuraciones de compilacion > Android, marcada por defecto). Sin el, la llamada falla sin cerrar el juego: la
+  excepcion de Java se limpia.
+
+### Revisado y correcto (sin cambios)
+- **Macros**: la clave es la cadena de `macro.call` en marcha, con ids de nodo que no cambian, asi que el estado no
+  crece con el tiempo. Recompilar olvida lo de los nodos y llamadas que cambiaron. Con la CVar a 0, se comporta como
+  antes.
+- **`absorb` y `rewriteRecords`**: dejan al dia las huellas y los registros. Las pruebas miran recuentos, no
+  tiempos: los tiempos solo se imprimen, asi que no fallan con la maquina cargada.
+- **Rejilla por tamano**: apagada, todo funciona como antes. Los campos nuevos van al final, asi que las escenas,
+  los prefabs, los `.crdata` y los mundos de antes se leen igual.
+- **`rtsp://` y `rtmp://`**: la misma politica que `ws://`, con el DNS en el hilo del decodificador. La llamada nueva
+  de `FfmpegDecoder.cpp` se reviso a mano (nombres, espacio de nombres, firma; el contexto sin abrir lo libera
+  `avformat_close_input` en el destructor), pero aqui no se puede compilar.
+- **Render**: todas las grabaciones de dibujo van con las fences de frame, tambien las del hueco de la sonda, asi
+  que `waitFramesInFlight` cubre lo que cubria `waitIdle` para esos recursos. Los envios asincronos son copias y
+  barreras; el acquire de la cola de transferencia va en el mismo lote que su fence. El atlas se mueve sin liberarse
+  dos veces, el viejo va a la cola de retirada y cada hueco reescribe su set despues de su fence. RenderSync asigna
+  los lightmaps por registro y no depende de que el atlas haya llegado.
+- **Mandos HID**: la logica pura esta probada. `hid.dll` se carga al vuelo y sin mandos no cuesta nada.
+
+### Hallazgos menores que se dejan
+- *Medir tamanos ahora* no marca la escena como cambiada. No se pierde nada: se vuelve a medir al guardar y al dar
+  Play.
+- Las `.so` de FFmpeg que queden en `android/<abi>/` de una compilacion anterior con FFmpeg siguen entrando en el APK
+  aunque se apague la opcion. Lo mismo pasa con sus DLL junto al editor, que siguen yendo con cada juego. Solo afecta
+  al tamano; se borran a mano al apagar la opcion.
+- En Linux, `copy_if_different` copia `libav*.so`, `.so.N` y `.so.N.M` como archivos enteros, no como enlaces: el tar
+  ocupa el triple, pero funciona.
+- Con un nombre en `rtsp://`, la politica lo resuelve y FFmpeg lo vuelve a resolver al conectar, asi que un DNS que
+  cambie entre las dos consultas pasaria. Es una politica de uso, como la de `ws://`, no una barrera de seguridad.
+- Una rejilla cuya etiqueta tiene espacios alrededor no la usa nadie, ni por etiqueta ni por tamano.
+- En la ventana de iluminacion, "Los datos no son validos" puede verse un instante mientras sube el atlas (si el
+  horneado solo tiene lightmaps). Es solo cosmetico.
+
+### Pruebas de la revision
+Compilado con `v3-tanda/compila.sh` en `build-rm` y ejecutado con `v3-tanda/bajo.sh` (ctest, una suite cada vez),
+con el codigo final de la revision:
+- `CramionEditor` y `CramionAndroidBuildTests` compilan y enlazan (con `CramionFX`, `CramionDM` y `CramionCore` al
+  dia). No hay avisos nuevos: los que salen son de archivos que el bloque no toca.
+- `CramionAndroidBuildTests`: 57 comprobaciones, 0 fallos (una mas que antes, la de `extra_libraries`), con un APK
+  de verdad.
+- `CramionApiVisualScriptRuntimeTests`: 113 comprobaciones, 0 fallos. `CramionApiBlueprintTests`: 65, 0 fallos.
+- `CramionHistoryTests`: 123 comprobaciones, 0 fallos (absorber 100 entre 10000: 3,42 ms; `sync` con todas las
+  huellas: 5,47 ms; solo se imprimen).
+- `CramionWorldPartitionTests` 113/113, `CramionInputTests` 65/65 y `CramionVideoTests` 81/81.
+- `WindowAndroid.cpp` con el clang del NDK 30 (`-fsyntax-only -Wall -Wextra`, aarch64 y armv7a, API 26): sin errores
+  ni avisos.
+- No se uso nada con GPU, ventana ni mando (reglas de la tanda).
+
+### Lo que sigue pendiente (y por que)
+- **GameInput** (Windows): sin un mando que solo vaya por GameInput ni forma de probarlo aqui. Sus callbacks llegan
+  en otros hilos y los mandos saldrian repetidos con XInput, asi que no conviene escribirlo a ciegas.
+- **`WindowX11.cpp`**: no hay cabeceras de X11 en esta maquina.
+- **`FfmpegDecoder.cpp` y FFmpeg en Android**: no hay un FFmpeg con cabeceras aqui (el de winget solo trae los
+  ejecutables) y descargar uno esta prohibido en la tanda. Hay que compilar con `-DCRAMION_WITH_FFMPEG=ON` al
+  integrar.
+- **GPU y editor** (reglas de la tanda): la lista "Para probar a mano" de arriba, con el punto 8 nuevo (sondas y
+  lightmaps).
+- **Al integrar**: copiar la entrada al CHANGELOG, regenerar `docs/manual` y la referencia de componentes.
