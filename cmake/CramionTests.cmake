@@ -170,6 +170,8 @@ function(cramion_register_tests)
     cramion_test(CramionPackageCodeTests LABELS rapidos editor)  # codigo C++ de los paquetes de la Store
     cramion_test(CramionTemplateTests LABELS lentos editor TIMEOUT 1800)      # juega cada plantilla con sus scripts
     cramion_test(CramionEditorUxTests LABELS rapidos editor)  # recuadro, ajustes, consola, filtro, atajos (3.4)
+    cramion_test(CramionServerCrashTests LABELS rapidos editor)  # RED: informes de cierre del servidor dedicado
+    cramion_test(CramionMultiPlayTests LABELS rapidos editor)    # RED: Jugar en red (mosaico y argumentos)
 
     # --- CramionUpdater ---
     cramion_test(CramionUpdateTests)

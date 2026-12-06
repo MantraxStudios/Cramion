@@ -1849,6 +1849,12 @@ inline Value setAreaCost(const T0& area = {}, const T1& coste = {}) {
 namespace Network {
 /// Network.SERVER: id del servidor (1) (numero)
 inline Value SERVER() { return detail::apiGet("Network.SERVER"); }
+/// Network.configure({ replication = true, positionPrecision = 0.001, bandwidth = 64000 })
+/// ajustes de la red antes de host/connect: replicacion por deltas (cliente y servidor igual), precision, rotationBits, snapshotRate, bandwidth (bytes/s por jugador), interestRadius, priorityDistance, rpcRate, rpcMaxBytes
+template <typename T0 = Value>
+inline Value configure(const T0& tabla = {}) {
+    return detail::api("Network.configure", Values{Value(tabla)});
+}
 /// Network.connect("127.0.0.1", 7777)
 /// se une a una partida (llega onConnected u onDisconnected)
 /// Devuelve: lista {ok, error}
@@ -2019,12 +2025,26 @@ template <typename T0 = Value, typename T1 = Value>
 inline Value positionAt(const T0& netId = {}, const T1& segundos = {}) {
     return detail::api("Network.positionAt", Values{Value(netId), Value(segundos)});
 }
-/// Network.send("chat", datos, destino)
-/// mensaje (destino: nil = todos, "server" o un id)
+/// Network.protocol()
+/// version del protocolo de red: 2 la de siempre, 3 replicacion por deltas
+/// Devuelve: numero
+template <typename... Mas>
+inline Value protocol(Mas&&... mas) {
+    return detail::api("Network.protocol", Values{Value(std::forward<Mas>(mas))...});
+}
+/// Network.rpcPermission("Abrir", "cualquiera")
+/// servidor: quien puede pedir ese RPC: "dueno" del objeto (por defecto), "cualquiera" o solo el "servidor"; sin el segundo, lo dice
+/// Devuelve: texto
+template <typename T0 = Value, typename T1 = Value>
+inline Value rpcPermission(const T0& texto = {}, const T1& texto2 = {}) {
+    return detail::api("Network.rpcPermission", Values{Value(texto), Value(texto2)});
+}
+/// Network.send("chat", datos, destino, modo)
+/// mensaje (destino: nil = todos, "server" o un id; modo: "fiable" (por defecto), "nofiable" o "secuenciado": no fiable y solo el mas nuevo de cada nombre)
 /// Devuelve: bool
-template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
-inline Value send(const T0& texto = {}, const T1& datos = {}, const T2& destino = {}) {
-    return detail::api("Network.send", Values{Value(texto), Value(datos), Value(destino)});
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value send(const T0& texto = {}, const T1& datos = {}, const T2& destino = {}, const T3& modo = {}) {
+    return detail::api("Network.send", Values{Value(texto), Value(datos), Value(destino), Value(modo)});
 }
 /// Network.sendFast("estado", datos, destino)
 /// mensaje no fiable por el canal rapido (destino: nil = todos, "server" o un id)
@@ -2032,6 +2052,13 @@ inline Value send(const T0& texto = {}, const T1& datos = {}, const T2& destino 
 template <typename T0 = Value, typename T1 = Value, typename T2 = Value>
 inline Value sendFast(const T0& texto = {}, const T1& datos = {}, const T2& destino = {}) {
     return detail::api("Network.sendFast", Values{Value(texto), Value(datos), Value(destino)});
+}
+/// Network.settings()
+/// los ajustes de la red (los de la partida abierta o los que usara la siguiente)
+/// Devuelve: objeto
+template <typename... Mas>
+inline Value settings(Mas&&... mas) {
+    return detail::api("Network.settings", Values{Value(std::forward<Mas>(mas))...});
 }
 /// Network.simulate({ latency = 120, jitter = 30, loss = 5 })
 /// simula una red mala (ms de retraso, variacion y % de perdida; 0 = normal)
@@ -2047,7 +2074,7 @@ inline Value spawn(const T0& texto = {}, const T1& posicion = {}, const T2& duen
     return detail::api("Network.spawn", Values{Value(texto), Value(posicion), Value(dueno), Value(giro)});
 }
 /// Network.stats()
-/// {sent, received, objects, sendRate, receiveRate, bytesSent, bytesReceived, ping, packetLoss}
+/// {sent, received, objects, sendRate, receiveRate, bytesSent, bytesReceived, ping, packetLoss, protocol, snapshots, snapshotBytes, entriesDelta, entriesDeferred, rpcSent, rpcRejected...}
 /// Devuelve: objeto
 template <typename... Mas>
 inline Value stats(Mas&&... mas) {

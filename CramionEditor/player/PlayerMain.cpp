@@ -42,6 +42,7 @@
 #include <CramionCore/jobs/JobSystem.h>
 #include <CramionCore/scripting/CppScripts.h>
 #include <CramionCore/scripting/ModEntry.h>
+#include <CramionCore/scripting/NativeApi.h>
 #include <CramionCore/CramionCore.h>
 #include <CramionCore/ecs/FloatingOrigin.h>
 #include <CramionCore/ecs/SceneReset.h>
@@ -98,6 +99,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>  // CommandLineToArgvW: las opciones del editor en UTF-8 (DevCli)
 #endif
 #include <cmath>
 #include <cstdlib>
@@ -115,6 +117,7 @@
 #include <string_view>
 #include <unordered_set>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -124,6 +127,65 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg
 namespace {
 
 using namespace cramion;
+
+// Lanzado por el editor ("Jugar en red", EditorMultiPlay.cpp): el proyecto sin
+// exportar, conectado al servidor dedicado y en su sitio del mosaico.
+//   --project <carpeta>        el proyecto tal cual (sin la opcion: Game/ junto al ejecutable)
+//   --scene <Assets/...>       la escena inicial (en vez de la de game.ini)
+//   --scripts <dll>            los scripts de C++ que compilo el editor
+//   --connect <host:puerto>    Network.connect en cuanto la primera escena esta lista
+//   --window <x,y,ancho,alto>  en ventana, en ese sitio y de ese tamano, sin activarla
+//   --instance <n>             registro, guardados y titulo aparte ("jugador n")
+//   --mute                     sin sonido (bus Master en silencio)
+// Sin ninguna, el juego exportado de siempre.
+struct DevCli {
+    std::filesystem::path project;
+    std::string scene;  // UTF-8, relativa a Assets
+    std::filesystem::path scripts;
+    std::string connect;
+    bool has_window = false;
+    int window[4] = {0, 0, 0, 0};
+    int instance = 0;
+    bool mute = false;
+};
+DevCli g_dev_cli;
+
+#if !defined(__ANDROID__)
+// Las opciones de DevCli de los argumentos (en UTF-8); las demas no las toca.
+void parseDevCli(const std::vector<std::string>& args) {
+    const auto path = [](const std::string& text) { return std::filesystem::path(std::u8string(text.begin(), text.end())); };
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        const bool has_next = i + 1 < args.size();
+        if (a == "--project" && has_next) {
+            g_dev_cli.project = path(args[++i]);
+        } else if (a == "--scene" && has_next) {
+            g_dev_cli.scene = args[++i];
+        } else if (a == "--scripts" && has_next) {
+            g_dev_cli.scripts = path(args[++i]);
+        } else if (a == "--connect" && has_next) {
+            g_dev_cli.connect = args[++i];
+        } else if (a == "--window" && has_next) {
+            int v[4] = {0, 0, 0, 0};
+            if (std::sscanf(args[++i].c_str(), "%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3]) == 4 && v[2] > 0 && v[3] > 0) {
+                g_dev_cli.has_window = true;
+                for (int k = 0; k < 4; ++k) g_dev_cli.window[k] = v[k];
+            }
+        } else if (a == "--instance" && has_next) {
+            g_dev_cli.instance = std::max(0, std::atoi(args[++i].c_str()));
+        } else if (a == "--mute") {
+            g_dev_cli.mute = true;
+        }
+    }
+}
+
+// El nombre del ejecutable con la instancia: registro, guardados e informes de
+// cierre aparte para cada jugador de "Jugar en red".
+std::filesystem::path devStem(std::filesystem::path stem) {
+    if (g_dev_cli.instance > 0) stem += "_" + std::to_string(g_dev_cli.instance);
+    return stem;
+}
+#endif
 
 // Tope de FPS del juego (Graphics "fps_limit"). Cada frame tiene su hora de
 // salida (la anterior + 1/tope): si va por delante, espera; si se retrasa mas
@@ -550,10 +612,10 @@ int runPlayer() {
 #if defined(_WIN32)
         ImGui_ImplWin32_EnableDpiAwareness();
         const std::filesystem::path root = exeFolder();
-        const std::filesystem::path game = root / "Game";
+        const std::filesystem::path game = g_dev_cli.project.empty() ? root / "Game" : g_dev_cli.project;
         wchar_t exe_path[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-        const std::filesystem::path exe_stem = std::filesystem::path(exe_path).stem();
+        const std::filesystem::path exe_stem = devStem(std::filesystem::path(exe_path).stem());
         const std::u8string stem_u8 = exe_stem.u8string();
         const std::string game_name(stem_u8.begin(), stem_u8.end());
 
@@ -569,8 +631,8 @@ int runPlayer() {
         // Linux: como en Windows; la salida va al log de
         // ~/.local/share/Cramion/Logs (la consola, si la hay, sigue en g_console).
         const std::filesystem::path root = exeFolder();
-        const std::filesystem::path game = root / "Game";
-        const std::filesystem::path exe_stem = exePath().stem();
+        const std::filesystem::path game = g_dev_cli.project.empty() ? root / "Game" : g_dev_cli.project;
+        const std::filesystem::path exe_stem = devStem(exePath().stem());
         const std::u8string stem_u8 = exe_stem.u8string();
         const std::string game_name(stem_u8.begin(), stem_u8.end());
 
@@ -585,7 +647,7 @@ int runPlayer() {
 #else
         // Android: todo en los datos internos de la app; los logs a logcat.
         const std::filesystem::path root = android::dataRoot();
-        const std::filesystem::path game = root / "Game";
+        const std::filesystem::path game = g_dev_cli.project.empty() ? root / "Game" : g_dev_cli.project;
         const std::filesystem::path exe_stem = "Game";
         const std::string game_name = "Game";
         android::redirectLogs(editor::localDataFolder("Logs") / "Game.log");
@@ -641,6 +703,12 @@ int runPlayer() {
         }
         std::string title = readIniValue(ini, "title");
         if (title.empty()) title = game_name;
+        // Jugar en red: el nombre del proyecto y que jugador es.
+        if (!g_dev_cli.project.empty() && readIniValue(ini, "title").empty()) {
+            const std::u8string folder_name = g_dev_cli.project.filename().u8string();
+            if (!folder_name.empty()) title.assign(folder_name.begin(), folder_name.end());
+        }
+        if (g_dev_cli.instance > 0) title += " - jugador " + std::to_string(g_dev_cli.instance);
         const std::string window_setting = readIniValue(ini, "window");
         int window_mode =
             window_setting.empty() ? 0 : std::clamp(std::atoi(window_setting.c_str()), 0, editor::kWindowModeCount - 1);
@@ -675,6 +743,12 @@ int runPlayer() {
         // ojos (la mitad de coste, sin profundidad).
         const bool vr_stereo = readIniValue(ini, "vr_mono") != "1";
 
+        // Mosaico de "Jugar en red" (--window): en ventana y de ese tamano.
+        if (g_dev_cli.has_window) {
+            window_mode = static_cast<int>(editor::WindowMode::Windowed);
+            window_width = std::max(g_dev_cli.window[2], 320);
+            window_height = std::max(g_dev_cli.window[3], 240);
+        }
         dm::Window window;
         if (!window.create({.title = widen(title),
                             .width = static_cast<std::uint32_t>(window_width),
@@ -698,12 +772,21 @@ int runPlayer() {
         }
 #endif
 #if !defined(__ANDROID__)
-        if (window_mode != static_cast<int>(editor::WindowMode::Maximized)) {
+        if (window_mode != static_cast<int>(editor::WindowMode::Maximized) && !g_dev_cli.has_window) {
             // Pantalla completa, sin bordes o ventana: lo mismo que al cambiarlo
             // desde el juego (Graphics.set): la ventana centrada en el monitor y
             // con el tamano de dentro pedido (sin marco si con el no cabe).
             editor::applyWindowMode(window.handle(), static_cast<editor::WindowMode>(window_mode), window_width,
                                     window_height);
+            window.pumpEvents();
+        }
+#endif
+#if defined(_WIN32)
+        if (g_dev_cli.has_window) {
+            // En su sitio del mosaico, delante pero sin activarla (applyWindowMode
+            // la activaria): no quita el foco al editor ni a los otros jugadores.
+            SetWindowPos(window.handle(), HWND_TOP, g_dev_cli.window[0], g_dev_cli.window[1], g_dev_cli.window[2],
+                         g_dev_cli.window[3], SWP_NOACTIVATE | SWP_SHOWWINDOW);
             window.pumpEvents();
         }
 #endif
@@ -1239,6 +1322,7 @@ int runPlayer() {
             audio.applyMixerSettings(mixer_settings);
         }
         audio.setOcclusionQuery(audio::physicsOcclusionQuery(physics));
+        if (g_dev_cli.mute) audio.setBusMute(audio::mixer::kMaster, true);  // --mute: Jugar en red, solo suena el jugador 1
         // Video (VideoPlayer): imagen por RenderSync y sonido por el audio.
         // Declarado despues de los dos: se destruye antes. Se para SIEMPRE
         // antes que el audio (suelta sus voces de stream).
@@ -1300,7 +1384,9 @@ int runPlayer() {
         {
             wchar_t exe_buffer[MAX_PATH];
             GetModuleFileNameW(nullptr, exe_buffer, MAX_PATH);
-            const std::filesystem::path game_dll = std::filesystem::path(exe_buffer).parent_path() / "scripts" / "game_scripts.dll";
+            const std::filesystem::path game_dll = !g_dev_cli.scripts.empty()
+                                                       ? g_dev_cli.scripts  // --scripts: los que compilo el editor
+                                                       : std::filesystem::path(exe_buffer).parent_path() / "scripts" / "game_scripts.dll";
             std::error_code dll_error;
             if (std::filesystem::exists(game_dll, dll_error)) cpp_scripts.usePrebuilt(game_dll);
             // La DLL en el propio juego (sin CramionScriptHost.exe ni cambios de
@@ -1311,7 +1397,8 @@ int runPlayer() {
         {
             // Linux: scripts/game_scripts.so junto al ejecutable (y
             // CramionScriptHost, el proceso aislado, al lado), como en Windows.
-            const std::filesystem::path game_dll = exeFolder() / "scripts" / "game_scripts.so";
+            const std::filesystem::path game_dll =
+                !g_dev_cli.scripts.empty() ? g_dev_cli.scripts : exeFolder() / "scripts" / "game_scripts.so";
             std::error_code dll_error;
             if (std::filesystem::exists(game_dll, dll_error)) cpp_scripts.usePrebuilt(game_dll);
             cpp_scripts.setInProcess(true);
@@ -1541,7 +1628,7 @@ int runPlayer() {
 
         // Escena inicial: la de game.ini, o la inicial del proyecto.
         std::filesystem::path scene_file;
-        const std::string scene_setting = readIniValue(game / "game.ini", "scene");
+        const std::string scene_setting = !g_dev_cli.scene.empty() ? g_dev_cli.scene : readIniValue(game / "game.ini", "scene");
         if (!scene_setting.empty()) scene_file = project->assetsFolder() / std::filesystem::path(std::u8string(scene_setting.begin(), scene_setting.end()));
         if (scene_file.empty() && project->startup_scene.valid()) {
             if (const auto info = database.find(project->startup_scene)) scene_file = info->path;
@@ -1850,6 +1937,18 @@ int runPlayer() {
                     start_scene_systems(/*with_scripts=*/true);
                     load.stage = Stage::Done;
                     std::cout << "[Juego] Escena lista\n";
+                    // Lanzado por el editor (--connect): a la partida del servidor dedicado, una vez.
+                    if (!g_dev_cli.connect.empty()) {
+                        const std::string target = std::exchange(g_dev_cli.connect, std::string());
+                        const std::size_t colon = target.rfind(':');
+                        const std::string host = colon == std::string::npos ? target : target.substr(0, colon);
+                        const int port = colon == std::string::npos ? 7777 : std::atoi(target.c_str() + colon + 1);
+                        scripting::api::NativeApi& api = scripts.nativeApi();
+                        if (!api.call("Network.isActive").truthy()) {
+                            std::cout << "[Juego] Conectando a " << host << ":" << port << " (--connect)\n";
+                            api.call("Network.connect", {scripting::api::Value(host), scripting::api::Value(port)});
+                        }
+                    }
                     prof::setLoading(false);  // este frame aun cuenta como de carga
                     break;
                 }
@@ -3126,6 +3225,26 @@ int runPlayer() {
 // pruebas, 3 el juego no llego a ejecutarlas. El juego es de ventana: desde
 // cmd, `start /wait <Juego>.exe --run-tests` para esperar y leer %ERRORLEVEL%.
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    // Las opciones del editor (DevCli) en UTF-8: argv llega en la pagina de
+    // codigos del sistema (una carpeta con acentos o enes se romperia).
+    {
+        std::vector<std::string> args;
+        int count = 0;
+        if (LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
+            for (int i = 0; i < count; ++i) {
+                const int n = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, nullptr, 0, nullptr, nullptr);
+                std::string text(static_cast<std::size_t>(std::max(n - 1, 0)), '\0');
+                if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, text.data(), n, nullptr, nullptr);
+                args.push_back(std::move(text));
+            }
+            LocalFree(wide);
+        }
+        parseDevCli(args);
+    }
+#else
+    parseDevCli(std::vector<std::string>(argv, argv + argc));
+#endif
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--run-tests") {

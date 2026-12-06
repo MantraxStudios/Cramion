@@ -184,6 +184,11 @@ std::vector<NodeInfo> buildCatalog() {
           "navegacion navmesh enlace link offmesh salto escalera agente cruzar",
           {X(""), P("Enlace", kEntity), P("Desde", kVector), P("Hasta", kVector), P("Area", kString)},
           {O(P("Evento", kString, "Start"), {"Start", "End", "Any"})});
+    event("event.net_rpc", "On Net RPC",
+          "RPC de red de este objeto (Entity:rpc(nombre, destino, fiable, ...)) en los jugadores a los que va: Nombre, "
+          "Argumentos (lista) y De (id de quien lo pidio). Nombre vacio = todos",
+          "rpc red network online multijugador remoto llamada servidor cliente dueno",
+          {X(""), P("Nombre", kString), P("Argumentos", kAny), P("De", kInt)}, {P("Nombre", kString, "")});
 
     // --- Flujo ---
     node("Flujo", "flow.branch", "Branch", "Si la condicion es verdadera sigue por Verdadero; si no, por Falso", "if si condicion",
@@ -1008,6 +1013,9 @@ std::string nodeTitle(const Node& node) {
     }
     if (node.kind == "event.nav_link" && !node.inputs.empty() && !node.inputs[0].value.empty()) {
         return "On Nav Link " + node.inputs[0].value;
+    }
+    if (node.kind == "event.net_rpc" && !node.inputs.empty() && !node.inputs[0].value.empty()) {
+        return "On Net RPC " + node.inputs[0].value;
     }
     if (node.kind == "comment") return node.comment.empty() ? std::string("Comentario") : node.comment;
     if (node.kind == "fn.entry" || node.kind == "fn.call" || node.kind == "macro.call") return node.fn.empty() ? std::string("?") : node.fn;

@@ -4,6 +4,7 @@
 <table>
   <tbody>
     <tr><td><code>Value SERVER()</code></td><td>Network.SERVER: id del servidor (1) (numero)</td></tr>
+    <tr><td><code>Value configure(tabla)</code></td><td>ajustes de la red antes de host/connect: replicacion por deltas (cliente y servidor igual), precision, rotationBits, snapshotRate, bandwidth (bytes/s por jugador), interestRadius, priorityDistance, rpcRate, rpcMaxBytes</td></tr>
     <tr><td><code>Value connect(texto, valor)</code></td><td>se une a una partida (llega onConnected u onDisconnected) Devuelve: lista {ok, error}</td></tr>
     <tr><td><code>Value dedicated()</code></td><td>Network.dedicated: true en un servidor dedicado (lo pone CramionServer) (bool)</td></tr>
     <tr><td><code>void setDedicated(const Value&amp; v)</code></td><td>Cambia Network.dedicated</td></tr>
@@ -31,10 +32,13 @@
     <tr><td><code>Value playerCount(...)</code></td><td>cuantos jugadores Devuelve: numero</td></tr>
     <tr><td><code>Value players(...)</code></td><td>lista de ids de jugadores Devuelve: lista de numeros</td></tr>
     <tr><td><code>Value positionAt(netId, segundos)</code></td><td>donde estaba un objeto de red hace unos segundos (historia de 1,5 s) Devuelve: Vec3</td></tr>
-    <tr><td><code>Value send(texto, datos, destino)</code></td><td>mensaje (destino: nil = todos, &quot;server&quot; o un id) Devuelve: bool</td></tr>
+    <tr><td><code>Value protocol(...)</code></td><td>version del protocolo de red: 2 la de siempre, 3 replicacion por deltas Devuelve: numero</td></tr>
+    <tr><td><code>Value rpcPermission(texto, texto2)</code></td><td>servidor: quien puede pedir ese RPC: &quot;dueno&quot; del objeto (por defecto), &quot;cualquiera&quot; o solo el &quot;servidor&quot;; sin el segundo, lo dice Devuelve: texto</td></tr>
+    <tr><td><code>Value send(texto, datos, destino, modo)</code></td><td>mensaje (destino: nil = todos, &quot;server&quot; o un id; modo: &quot;fiable&quot; (por defecto), &quot;nofiable&quot; o &quot;secuenciado&quot;: no fiable y solo el mas nuevo de cada nombre) Devuelve: bool</td></tr>
     <tr><td><code>Value sendFast(texto, datos, destino)</code></td><td>mensaje no fiable por el canal rapido (destino: nil = todos, &quot;server&quot; o un id) Devuelve: bool</td></tr>
+    <tr><td><code>Value settings(...)</code></td><td>los ajustes de la red (los de la partida abierta o los que usara la siguiente) Devuelve: objeto</td></tr>
     <tr><td><code>Value simulate(tabla)</code></td><td>simula una red mala (ms de retraso, variacion y % de perdida; 0 = normal)</td></tr>
     <tr><td><code>Value spawn(texto, posicion, dueno, giro)</code></td><td>crea un objeto de red en todos (solo el servidor) Devuelve: Entity</td></tr>
-    <tr><td><code>Value stats(...)</code></td><td>{sent, received, objects, sendRate, receiveRate, bytesSent, bytesReceived, ping, packetLoss} Devuelve: objeto</td></tr>
+    <tr><td><code>Value stats(...)</code></td><td>{sent, received, objects, sendRate, receiveRate, bytesSent, bytesReceived, ping, packetLoss, protocol, snapshots, snapshotBytes, entriesDelta, entriesDeferred, rpcSent, rpcRejected...} Devuelve: objeto</td></tr>
   </tbody>
 </table>

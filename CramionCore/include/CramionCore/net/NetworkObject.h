@@ -12,6 +12,7 @@
 #include <CramionFX/core/Math.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace cramion::net {
@@ -34,6 +35,12 @@ struct NetworkObject {
     float interpolation_delay = 0.1f;  // s (unos 2 envios a 20 Hz)
     float relevance = 0.0f;            // m: el servidor solo lo manda a quien este cerca (0 = a todos)
     float max_speed = 0.0f;            // m/s: el servidor rechaza movimientos mas rapidos (0 = no mira)
+    // 3.0. Peso en el presupuesto de la replicacion por deltas (net.Replication
+    // 1): mas = se manda antes y mas a menudo cuando no cabe todo.
+    float priority = 1.0f;
+    // RPC que cualquier jugador puede pedir en este objeto (separados por
+    // comas; el resto, solo su dueno o lo que abra Network.rpcPermission).
+    std::string public_rpcs;
 
     // En Play (no se guarda).
     struct Snapshot {

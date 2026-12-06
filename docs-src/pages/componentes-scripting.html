@@ -12,6 +12,8 @@
     <tr><td>Retraso del búfer<br><code>interpolation_delay</code></td><td>numero</td><td>0,1</td><td>0,02 a 1</td><td>Segundos por detrás del dueño (unos 2 envíos)</td></tr>
     <tr><td>Relevancia<br><code>relevance</code></td><td>numero</td><td>0</td><td>0 a 10000</td><td>El servidor solo lo manda a los jugadores a menos de estos metros (0 = a todos)</td></tr>
     <tr><td>Velocidad máxima<br><code>max_speed</code></td><td>numero</td><td>0</td><td>0 a 1000</td><td>El servidor rechaza (y corrige) movimientos más rápidos: anti-trampas (0 = no)</td></tr>
+    <tr><td>Prioridad<br><code>priority</code></td><td>numero</td><td>1</td><td>0 a 100</td><td>Con la replicación por deltas (net.Replication 1): peso en el presupuesto de cada jugador; más = se manda antes y más a menudo cuando no cabe todo (1 = normal)</td></tr>
+    <tr><td>RPC públicos<br><code>public_rpcs</code></td><td>texto</td><td>(vacio)</td><td></td><td>RPC que cualquier jugador puede pedir en este objeto, separados por comas (los demás, solo su dueño o los abiertos con Network.rpcPermission)</td></tr>
   </tbody>
 </table>
 <h3 id="StateMachine">Maquina de estados (IA) <code>StateMachine</code></h3>

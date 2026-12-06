@@ -190,6 +190,11 @@ void EditorApp::enterPlay() {
     // Buscando el casco (Play on VR) en otro hilo: hasta que acabe, nada de
     // Play (los scripts leerian el XrSystem a medio crear).
     if (!has_project_ || playing() || xrConnecting()) return;
+    // Jugar en red con los procesos ya abiertos: Play (o Ctrl+P) los cierra.
+    if (multiplay_.running()) {
+        multiplay_.stop();
+        return;
+    }
     // Como el PIE de Unreal: los Blueprints con cambios se compilan y se
     // guardan antes (si no, el juego correria su version vieja).
     saveBlueprintsBeforePlay();
@@ -202,6 +207,12 @@ void EditorApp::enterPlay() {
     // Scripts de C++ sin compilar: se compilan en segundo plano y Play entra
     // al terminar (updateCppScripts). Antes el editor se quedaba parado.
     if (waitCppCompileBeforePlay()) return;
+    // Jugar en red (desplegable de Play): servidor dedicado y jugadores en
+    // procesos aparte, en vez del Play del editor (EditorMultiPlayUi.cpp).
+    if (multiplay_.options().enabled && !play_vr_) {
+        startMultiPlay();
+        return;
+    }
     if (collider_handle_drag_ != 0 || light_handle_drag_ != 0) commit();
     flushCommit();
     collider_handle_drag_ = 0;
@@ -725,6 +736,7 @@ void EditorApp::onPhysicsEvent(const physics::PhysicsEvent& event) {
 
 void EditorApp::drawPlayControls() {
     if (!has_project_) return;
+    multiplay_.poll();  // Jugar en red: lanza los jugadores cuando toca y quita los cerrados
     namespace bl = blender;
     // Mas bajos que la barra de titulo y centrados en ella: si ocupan toda
     // la altura quedan pegados a los bordes y parecen cortados.
@@ -754,12 +766,14 @@ void EditorApp::drawPlayControls() {
         bl::drawGlyph(draw, glyph, ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f), h * 0.5f, ink);
         return pressed;
     };
-    const bool playing_flat = playing() && !play_vr_;
+    const bool playing_flat = (playing() && !play_vr_) || multiplay_.running();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(1.0f, ImGui::GetStyle().ItemSpacing.y));
     const bool play_pressed = play_button("##play", playing_flat ? bl::Glyph::Stop : bl::Glyph::Play, playing_flat,
                                           theme::kYellow, ImDrawFlags_RoundCornersLeft, !xrConnecting());
     if (play_pressed) {
-        if (playing()) {
+        if (multiplay_.running() && !playing()) {
+            multiplay_.stop();  // Jugar en red: cierra el servidor y los jugadores
+        } else if (playing()) {
             exitPlay();
         } else {
             play_vr_ = false;
@@ -807,6 +821,7 @@ void EditorApp::drawPlayControls() {
             play_focus_game_ = false;
             ImGui::MarkIniSettingsDirty();
         }
+        drawMultiPlayOptions();  // Jugar en red: servidor dedicado + jugadores (EditorMultiPlayUi.cpp)
         ImGui::EndPopup();
     }
 }
@@ -825,10 +840,17 @@ void EditorApp::registerEditorSettings() {
         auto* app = static_cast<EditorApp*>(entry);
         int value = 0;
         if (std::sscanf(line, "PlayFocusGame=%d", &value) == 1) app->play_focus_game_ = value != 0;
+        // Jugar en red: jugadores, puerto y sonido (la opcion en si empieza apagada siempre).
+        if (std::sscanf(line, "MultiPlayClients=%d", &value) == 1) app->multiplay_.options().clients = std::clamp(value, 1, 8);
+        if (std::sscanf(line, "MultiPlayPort=%d", &value) == 1) app->multiplay_.options().port = std::clamp(value, 1, 65535);
+        if (std::sscanf(line, "MultiPlaySoundFirstOnly=%d", &value) == 1) app->multiplay_.options().sound_first_only = value != 0;
     };
     handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
         const auto* app = static_cast<const EditorApp*>(h->UserData);
-        out->appendf("[Cramion][Editor]\nPlayFocusGame=%d\n\n", app->play_focus_game_ ? 1 : 0);
+        out->appendf("[Cramion][Editor]\nPlayFocusGame=%d\n", app->play_focus_game_ ? 1 : 0);
+        const MultiPlayOptions& mp = app->multiplay_.options();
+        out->appendf("MultiPlayClients=%d\nMultiPlayPort=%d\nMultiPlaySoundFirstOnly=%d\n\n", mp.clients, mp.port,
+                     mp.sound_first_only ? 1 : 0);
     };
     ImGui::AddSettingsHandler(&handler);
 }

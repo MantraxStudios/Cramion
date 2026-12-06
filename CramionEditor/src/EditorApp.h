@@ -71,6 +71,7 @@
 #include <CramionUpdater/Update.h>
 #include "PropertyInspector.h"
 #include "ProjectTemplates.h"
+#include "EditorMultiPlay.h"
 
 #include <CramionCore/CramionCore.h>
 #include <CramionDM/CramionDM.h>
@@ -2839,6 +2840,13 @@ private:
     void drawPreferencesWindow();
     void drawLayoutsMenu();
     void applyInterfaceRequests();
+
+    // --- Jugar en red (EditorMultiPlay.h, EditorMultiPlayUi.cpp) ---
+    // Con la opcion del desplegable de Play (apagada por defecto), Play lanza el
+    // servidor dedicado y N jugadores en procesos aparte en vez del Play del editor.
+    MultiPlay multiplay_;
+    void startMultiPlay();
+    void drawMultiPlayOptions();  // en el desplegable de Play
 };
 
 }  // namespace cramion::editor
