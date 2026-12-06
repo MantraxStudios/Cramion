@@ -2379,6 +2379,9 @@ private:
         // Capas de render (ActorDraw::layers, RM2-capas): si cambian, su sombra
         // tambien (Light.shadow_layers), como si se moviera.
         std::uint32_t layers = scene::kDefaultRenderLayers;
+        // Oculto por diminuto (ActorDraw::tiny): la histeresis del frame
+        // siguiente, por identidad (antes, tiny_actors_ por indice).
+        bool tiny = false;
     };
     // Identidad de un actor sin id: su indice con el bit alto (no choca con
     // los id de las entidades, que caben en 32 bits).
@@ -3102,9 +3105,8 @@ private:
     // Nivel de salida de la palanca RenderScale segun el preset (si ya escala,
     // 0), el movil (0) y la VR (el del perfil).
     void updateRenderScaleStart();
-    // Objetos diminutos: el que estaba oculto el frame anterior (histeresis),
-    // por actor de la escena; solo la vista principal lo actualiza.
-    std::vector<std::uint8_t> tiny_actors_;
+    // Objetos diminutos: la histeresis (el que estaba oculto el frame
+    // anterior) va por identidad en ActorMotion::tiny; solo en esta vista.
     bool tiny_hysteresis_view_ = false;
     vk::Extent2D render_extent_{0, 0};
     vk::Extent2D view_extent_request_{0, 0};  // 0 = el de la swapchain
@@ -3405,6 +3407,17 @@ private:
     // el OIT de v3-transparentes), que si no dibujaban todas las capas.
     const SpriteDrawList& visibleSprites(SpriteDrawList& scratch) const;
     const ParticleDrawList& visibleParticles(ParticleDrawList& scratch) const;
+    // Lightmaps subidos sin esperar (LightmapAtlas::upload con un UploadBatch;
+    // VulkanRendererLightmaps.cpp): el atlas nuevo entra al empezar un frame
+    // cuando su fence se cumple (el de antes, a la cola de retirada) y el set
+    // de cada hueco se reescribe cuando ese hueco ya no esta en vuelo (bit
+    // por hueco, como decal_sets_dirty_). CRAMION_LIGHTMAP_SYNC=1: como antes
+    // (se espera a la GPU en setBakedLighting).
+    std::shared_ptr<LightmapAtlas> pending_lightmap_atlas_;
+    std::shared_ptr<UploadFence> pending_lightmap_fence_;
+    std::uint32_t lightmap_sets_dirty_ = 0;
+    void adoptLightmapAtlas();                          // al empezar el frame
+    void refreshLightmapSet(std::uint32_t frame_index);  // tras esperar la fence del hueco
 };
 
 }  // namespace cramion::gfx

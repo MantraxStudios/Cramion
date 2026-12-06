@@ -86,6 +86,14 @@
   <li><strong>Rejillas</strong>: la del componente es la principal; cada rejilla de la lista tiene su tamaño de celda y su
     distancia de carga (los edificios grandes se cargan a 2 km, las piedras a 150 m). Un objeto va a la rejilla que pide su
     <code>PartitionObject</code> (<em>Rejilla</em>); si no pide ninguna, a la de su etiqueta; si no, a la principal.</li>
+  <li><strong>Rejilla por tamaño</strong> (<em>Rejilla por tamaño</em> del <code>WorldPartition</code>, apagada por
+    defecto): los objetos que no piden rejilla ni tienen la etiqueta de una van a la rejilla (de las que no son de una
+    etiqueta, contando la principal) de celda más pequeña en la que caben: un castillo de 150 m a la de celdas de 400 m,
+    una piedra a la de 25 m. Cabe si la celda mide al menos su tamaño por el <em>Margen</em> (1 por defecto); si no cabe
+    en ninguna, a la de celda más grande. El tamaño es el lado mayor en planta (X/Z) de la caja del objeto con sus hijos
+    activos: lo mide el editor al guardar, al dar Play y con <em>Medir tamaños ahora</em>, y se guarda en su
+    <code>PartitionObject</code> (<em>Tamaño medido</em>; se añade solo si no lo tenía), así que el juego exportado y el
+    servidor reparten igual sin medir nada. Un objeto aún sin medir va a la principal.</li>
   <li><strong>Data Layers</strong>: capas con nombre. Un objeto está en las que dice su <code>PartitionObject</code>
     (<code>Noche, Ruinas</code>, o con las casillas del Inspector). <em>Visible en el editor</em> las oculta en la Escena sin
     cambiar la escena; <em>Activa al empezar</em> dice si se cargan en Play y en el juego. Después,
@@ -100,6 +108,10 @@
 <p>Con <em>Celdas en disco</em>, las de la rejilla principal sin capas siguen siendo <code>cell_X_Z.crcell</code>; las demás
   son <code>cell_X_Z_&lt;hash&gt;.crcell</code> con la rejilla y las capas en la cabecera. El HLOD solo junta la rejilla
   principal sin capas.</p>
+<p>Deshacer en el editor: cuando entran y salen celdas (<em>Regiones cargadas</em> o al moverte por el mundo), el historial
+  solo apunta los objetos que llegan y olvida los que se van, sin volver a revisar el mundo entero en cada frame (antes,
+  con miles de objetos, era un tirón por celda). La CVar <code>editor.undo.AbsorbCells</code> (encendida por defecto)
+  lo controla: apagada, se vuelve a la revisión completa de antes.</p>
 
 <h3 id="mmo">Servidor y jugadores</h3>
 <ul>

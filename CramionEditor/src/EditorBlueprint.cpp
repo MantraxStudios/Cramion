@@ -39,6 +39,7 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -1376,10 +1377,21 @@ void EditorApp::blueprintMoved(const Uuid& prefab, const std::filesystem::path& 
         return;
     }
     const std::string stem = dialogs::utf8(to.stem());
+    const bool renamed = moved.old_graph != moved.new_graph;
+    // Los registros de deshacer con la ruta vieja (los de cada pestana y el
+    // mundo congelado de Play): deshacer no vuelve a un grafo que ya no esta.
+    const auto rename_records = [&moved](const std::string& record) -> std::optional<std::string> {
+        if (record.find("\"graph\"") == std::string::npos) return std::nullopt;
+        std::string text = record;
+        if (ecs::replaceGraphReferences(text, moved.old_graph, moved.new_graph) == 0) return std::nullopt;
+        return text;
+    };
     for (Workspace& ws : workspaces_) {
         if (ws.kind == WorkspaceKind::Blueprint && ws.prefab == prefab) ws.name = stem;
         // Mundos de otras pestanas guardados en JSON (la escena no cargada...).
-        if (ws.stashed && moved.old_graph != moved.new_graph) ecs::replaceGraphReferences(ws.world, moved.old_graph, moved.new_graph);
+        if (ws.stashed && renamed) ecs::replaceGraphReferences(ws.world, moved.old_graph, moved.new_graph);
+        // Y su deshacer (la pestana abierta lo tiene en history_).
+        if (renamed) ws.history.rewriteRecords(rename_records);
     }
     for (auto& [id, bp] : blueprint_editors_) {
         (void)id;
@@ -1391,8 +1403,11 @@ void EditorApp::blueprintMoved(const Uuid& prefab, const std::filesystem::path& 
             bp.graph.path = project_.assetsFolder() / dialogs::fromUtf8(moved.new_graph);
         }
     }
-    if (moved.old_graph == moved.new_graph) return;
+    if (!renamed) return;
     graphFileMoved(moved.old_graph, moved.new_graph);
+    // El deshacer de la pestana abierta: el cambio de ruta de abajo ya no es
+    // un paso (sus registros ya la tienen).
+    history_.rewriteRecords(rename_records, playing() ? &play_snapshot_ : nullptr);
     // La escena abierta: sus VisualScript con la ruta vieja (ya cambio en el archivo).
     int changed = 0;
     for (const entt::entity h : world_.registry().view<vscript::VisualScript>()) {

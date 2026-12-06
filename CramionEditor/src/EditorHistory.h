@@ -40,6 +40,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -124,6 +125,24 @@ public:
     };
     const Stats& lastStats() const { return stats_; }
 
+    // Celdas del World Partition que entran o salen en el editor (no son un
+    // paso): como sync(), pero sin las huellas del mundo entero (ROADMAP P1,
+    // punto 4). Solo se registran las entidades nuevas (sin registro), se
+    // olvidan las que ya no estan y se pone al dia el orden de los hijos; lo
+    // demas que haya cambiado sigue pendiente para el siguiente paso. Con el
+    // origen flotante movido desde la instantanea, o con
+    // editor.undo.AbsorbCells = 0, hace sync().
+    void absorb(ecs::World& world);
+    // Reescribe los registros guardados (la instantanea y los pasos de
+    // deshacer y rehacer): `edit` devuelve el texto nuevo de un registro, o
+    // nada si no cambia. Renombrar un Blueprint mueve su Event Graph y
+    // deshacer (en esta pestana o en otra) no debe volver a la ruta vieja.
+    // Los registros compartidos se reescriben una vez; `extra` (el mundo
+    // congelado al dar Play), con los mismos. No es un paso ni cambia
+    // snapshotVersion. Devuelve cuantos registros distintos cambio.
+    using RecordEdit = std::function<std::optional<std::string>(const std::string& record)>;
+    std::size_t rewriteRecords(const RecordEdit& edit, Frozen* extra = nullptr);
+
 private:
     struct Entry {
         RecordPtr record;
@@ -170,6 +189,10 @@ private:
     int slotOf(entt::entity e) const;
     // Compara con la instantanea y la pone al dia; con `step`, apunta el paso.
     bool diff(ecs::World& world, const BeforeStep* before, Step* step);
+    // Partes de diff: olvidar las borradas (destroyed_) y el orden de los
+    // hijos (con la lista recien rehecha). true = algo cambio.
+    bool forgetDestroyed(Step* step);
+    bool diffOrders(ecs::World& world, Step* step);
     void apply(ecs::World& world, const Step& step, bool forward);
     Frozen frozenNow() const;
     void dropText();

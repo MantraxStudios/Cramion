@@ -15,6 +15,9 @@
 
 #include <CramionDM/Input.h>
 
+// Mandos HID genericos de Windows: solo el mapa (sin Windows ni mando).
+#include "../../CramionDM/src/GamepadHid.h"
+
 #include <nlohmann/json.hpp>
 
 #include <cmath>
@@ -297,6 +300,131 @@ void testXr() {
     scripts.stop();
 }
 
+// Mandos HID genericos (Windows, GamepadHid.h): rangos del descriptor, hat,
+// orden de los ejes, mapa por defecto (DirectInput) y mapas de SDL.
+void testGenericHid() {
+    std::printf("Mandos HID genericos\n");
+    namespace hid = dm::gamepad::hid;
+    using dm::GamepadAxis;
+    using dm::GamepadButton;
+    const auto button = [](const dm::gamepad::State& s, GamepadButton b) { return s.buttons[static_cast<size_t>(b)]; };
+    const auto axis = [](const dm::gamepad::State& s, GamepadAxis a) { return s.axes[static_cast<size_t>(a)]; };
+
+    check(hid::signExtend(0xFFu, 8) == -1 && hid::signExtend(0x7Fu, 8) == 127 && hid::signExtend(0x800u, 12) == -2048,
+          "valores con signo del descriptor (8 y 12 bits)");
+    std::int32_t lo = 0, hi = -1;
+    const bool signed16 = hid::fixRange(lo, hi, 16);
+    std::int32_t slo = -32768, shi = 32767;
+    check(!signed16 && hi == 65535 && hid::fixRange(slo, shi, 16) && shi == 32767,
+          "maximo de 16 bits escrito como -1: 65535 sin signo");
+    check(near(hid::normalizeAxis(0, 0, 255), -1.0f) && near(hid::normalizeAxis(255, 0, 255), 1.0f) &&
+              std::fabs(hid::normalizeAxis(128, 0, 255)) < 0.01f && std::fabs(hid::normalizeAxis(0, -32768, 32767)) < 0.01f &&
+              hid::normalizeAxis(5, 3, 3) == 0.0f,
+          "ejes a [-1, 1] (sin y con signo; rango vacio = 0)");
+    check(hid::hatMask(0, 0, 7) == 1 && hid::hatMask(1, 0, 7) == 3 && hid::hatMask(2, 0, 7) == 2 &&
+              hid::hatMask(6, 0, 7) == 8 && hid::hatMask(7, 0, 7) == 9 && hid::hatMask(8, 0, 7) == 0 &&
+              hid::hatMask(-1, 0, 7) == 0,
+          "hat de 8 posiciones (0 arriba, en el sentido del reloj; fuera de rango = suelta)");
+    check(hid::hatMask(1, 1, 8) == 1 && hid::hatMask(9, 1, 8) == 0 && hid::hatMask(1, 0, 3) == 2 &&
+              hid::hatMask(3, 0, 3) == 8 && hid::hatMask(0, 0, 5) == 0,
+          "hat de 1 a 8 y de 4 posiciones; otros tamanos no valen");
+
+    std::vector<hid::AxisInfo> axes = {{hid::kPageSimulation, hid::kUsageAccelerator, 0, 255},
+                                       {hid::kPageDesktop, hid::kUsageRz, 0, 255},
+                                       {hid::kPageDesktop, hid::kUsageX, 0, 255},
+                                       {hid::kPageDesktop, hid::kUsageY, 0, 255},
+                                       {hid::kPageDesktop, hid::kUsageZ, 0, 255}};
+    hid::sortAxes(axes);
+    check(axes.size() == 5 && axes[0].usage == hid::kUsageX && axes[1].usage == hid::kUsageY &&
+              axes[2].usage == hid::kUsageZ && axes[3].usage == hid::kUsageRz && axes[4].page == hid::kPageSimulation,
+          "orden de los ejes como SDL (X, Y, Z, Rz, luego Simulation)");
+
+    // Mando DirectInput tipico: X/Y y Z/Rz, 12 botones y hat.
+    hid::Layout pad;
+    pad.axes = {{hid::kPageDesktop, hid::kUsageX, 0, 255},
+                {hid::kPageDesktop, hid::kUsageY, 0, 255},
+                {hid::kPageDesktop, hid::kUsageZ, 0, 255},
+                {hid::kPageDesktop, hid::kUsageRz, 0, 255}};
+    pad.buttons = 12;
+    pad.hat = true;
+    const hid::Mapping def = hid::defaultMapping(pad);
+    hid::Report r;
+    r.buttons.assign(12, false);
+    r.values = {255, 0, 0, 255};
+    r.hat = 8;  // suelta
+    r.buttons[1] = true;  // 2 = A
+    r.buttons[6] = true;  // 7 = LT digital
+    r.buttons[9] = true;  // 10 = Start
+    dm::gamepad::State s = hid::read(pad, def, r);
+    check(near(axis(s, GamepadAxis::LeftX), 1.0f) && near(axis(s, GamepadAxis::LeftY), 1.0f) &&
+              near(axis(s, GamepadAxis::RightX), -1.0f) && near(axis(s, GamepadAxis::RightY), -1.0f),
+          "por defecto: X/Y stick izquierdo, Z/Rz derecho, Y hacia arriba");
+    check(button(s, GamepadButton::A) && !button(s, GamepadButton::X) && button(s, GamepadButton::Start) &&
+              near(axis(s, GamepadAxis::LeftTrigger), 1.0f) && near(axis(s, GamepadAxis::RightTrigger), 0.0f) &&
+              !button(s, GamepadButton::DpadUp),
+          "por defecto: botones de DirectInput (2 = A, 10 = Start) y gatillos digitales 7/8");
+    r.hat = 2;
+    s = hid::read(pad, def, r);
+    check(button(s, GamepadButton::DpadRight) && !button(s, GamepadButton::DpadUp) && !button(s, GamepadButton::DpadDown),
+          "cruceta por el hat");
+
+    // Rx/Ry de stick derecho y los dos gatillos en Z.
+    hid::Layout xlike;
+    xlike.axes = {{hid::kPageDesktop, hid::kUsageX, -32768, 32767},
+                  {hid::kPageDesktop, hid::kUsageY, -32768, 32767},
+                  {hid::kPageDesktop, hid::kUsageZ, 0, 65535},
+                  {hid::kPageDesktop, hid::kUsageRx, -32768, 32767},
+                  {hid::kPageDesktop, hid::kUsageRy, -32768, 32767}};
+    xlike.buttons = 10;
+    const hid::Mapping xmap = hid::defaultMapping(xlike);
+    hid::Report xr;
+    xr.buttons.assign(10, false);
+    xr.values = {0, 0, 65535, 32767, 0};
+    s = hid::read(xlike, xmap, xr);
+    check(near(axis(s, GamepadAxis::LeftTrigger), 1.0f) && near(axis(s, GamepadAxis::RightTrigger), 0.0f) &&
+              near(axis(s, GamepadAxis::RightX), 1.0f) && std::fabs(axis(s, GamepadAxis::LeftX)) < 0.01f,
+          "Rx/Ry de stick derecho y Z con los dos gatillos (mitad positiva = LT)");
+    xr.values[2] = 0;
+    s = hid::read(xlike, xmap, xr);
+    check(near(axis(s, GamepadAxis::LeftTrigger), 0.0f) && near(axis(s, GamepadAxis::RightTrigger), 1.0f),
+          "Z al minimo = RT");
+
+    // Gatillos por la pagina Simulation (Acelerador/Freno).
+    hid::Layout sim = pad;
+    sim.axes.push_back({hid::kPageSimulation, hid::kUsageAccelerator, 0, 1023});
+    sim.axes.push_back({hid::kPageSimulation, hid::kUsageBrake, 0, 1023});
+    hid::sortAxes(sim.axes);
+    hid::Report sr = r;
+    sr.values = {128, 128, 128, 128, 1023, 0};
+    s = hid::read(sim, hid::defaultMapping(sim), sr);
+    check(near(axis(s, GamepadAxis::RightTrigger), 1.0f) && near(axis(s, GamepadAxis::LeftTrigger), 0.0f),
+          "Acelerador y Freno: gatillos analogicos (sin los digitales)");
+
+    // Mapa del usuario en el formato de SDL (una linea de gamecontrollerdb).
+    hid::Mapping user;
+    const bool parsed = hid::parseMapping(
+        "030000007e0500000920000000000000,Mando de prueba,a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1~,"
+        "rightx:a2,lefttrigger:b6,righttrigger:+a3,dpup:h0.1,misc1:b13,guide:b12,start:z9,platform:Windows,",
+        user);
+    check(parsed && user.buttons[static_cast<size_t>(GamepadButton::A)].kind == hid::Source::Kind::Button &&
+              user.buttons[static_cast<size_t>(GamepadButton::Start)].kind == hid::Source::Kind::None &&
+              user.axes[static_cast<size_t>(GamepadAxis::RightTrigger)].half == 1 &&
+              user.axes[static_cast<size_t>(GamepadAxis::LeftY)].invert &&
+              user.buttons[static_cast<size_t>(GamepadButton::DpadUp)].hat_mask == 1,
+          "mapa de SDL: botones, ejes (~ y +), hat; lo desconocido o mal escrito se ignora");
+    r.values = {128, 0, 128, 255};
+    r.buttons.assign(12, false);
+    r.buttons[0] = true;
+    r.hat = 0;
+    s = hid::read(pad, user, r);
+    check(button(s, GamepadButton::A) && !button(s, GamepadButton::X) && near(axis(s, GamepadAxis::RightTrigger), 1.0f) &&
+              near(axis(s, GamepadAxis::LeftY), -1.0f) && button(s, GamepadButton::DpadUp),
+          "mapa de SDL aplicado (b0 = A, +a3 = RT, a1~ invertido)");
+    hid::Mapping none;
+    check(!hid::parseMapping("", none) && !hid::parseMapping("solo,nombre,platform:Windows", none),
+          "mapa vacio o sin controles: no vale");
+}
+
 }  // namespace
 
 int main() {
@@ -306,6 +434,7 @@ int main() {
     testJson();
     testScriptApi();
     testXr();
+    testGenericHid();
     std::printf("\n%d/%d comprobaciones correctas\n", checks - failures, checks);
     return failures == 0 ? 0 : 1;
 }

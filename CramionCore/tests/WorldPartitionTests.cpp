@@ -327,6 +327,123 @@ int main() {
         check(world.entityCount() == 4 + 2, "al parar, las 4 y el resto");
     }
 
+    std::printf("Rejilla por tamano\n");
+    {
+        using WPS = worldpart::WorldPartitionSystem;
+        ecs::World world;
+        auto& settings = partition(world, 64, 64).get<worldpart::WorldPartition>();  // principal: 100 m
+        worldpart::PartitionGrid big;
+        big.name = "Grandes";
+        big.cell_size = 400.0f;
+        big.load_range = 2000.0f;
+        worldpart::PartitionGrid detail;
+        detail.name = "Detalle";
+        detail.cell_size = 25.0f;
+        detail.load_range = 60.0f;
+        worldpart::PartitionGrid trees;
+        trees.name = "Arboles";
+        trees.cell_size = 50.0f;
+        trees.tag = "Arbol";
+        settings.grids = {big, detail, trees};
+        check(WPS::gridForSize(settings, 10.0f) == 2, "10 m: la de celda mas pequena en la que cabe (Detalle, 25 m)");
+        check(WPS::gridForSize(settings, 30.0f) == 0, "30 m: la principal (100 m); la de etiqueta no cuenta");
+        check(WPS::gridForSize(settings, 150.0f) == 1, "150 m: Grandes (400 m)");
+        check(WPS::gridForSize(settings, 1000.0f) == 1, "no cabe en ninguna: la de celda mas grande");
+        settings.auto_grid_ratio = 2.0f;
+        check(WPS::gridForSize(settings, 60.0f) == 1, "con margen 2, 60 m necesita 120 m: Grandes");
+        settings.auto_grid_ratio = 1.0f;
+
+        // El tamano de una raiz: cajas de 1 m (las mallas de la prueba) en mundo.
+        const WPS::LocalBounds unit = [](const ecs::Entity& e, Vec3& lo, Vec3& hi) {
+            if (!e.has<ecs::MeshRenderer>()) return false;
+            lo = Vec3{-0.5f, -0.5f, -0.5f};
+            hi = Vec3{0.5f, 0.5f, 0.5f};
+            return true;
+        };
+        ecs::Entity castle = prop(world, "Castillo", 1050.0f, 50.0f);
+        castle.setLocalScale(Vec3{150.0f, 20.0f, 80.0f});
+        ecs::Entity wall = world.create("Muralla");
+        wall.setWorldPosition(Vec3{3050.0f, 0.0f, 50.0f});
+        prop(world, "Tramo A", 3000.0f, 50.0f).setParent(wall, true);
+        prop(world, "Tramo B", 3040.0f, 50.0f).setParent(wall, true);
+        ecs::Entity hidden = prop(world, "Tramo oculto", 3500.0f, 50.0f);
+        hidden.setParent(wall, true);
+        hidden.setActive(false);
+        ecs::Entity pebble = prop(world, "Guijarro", 1050.0f, 50.0f);
+        check(std::fabs(WPS::measureRoot(castle, unit) - 150.0f) < 0.01f, "una malla escalada: 150 m (el lado mayor en XZ)");
+        check(std::fabs(WPS::measureRoot(wall, unit) - 41.0f) < 0.01f, "dos hijos a 40 m: 41 m (el inactivo no cuenta)");
+        check(std::fabs(WPS::measureRoot(pebble, unit) - 1.0f) < 0.01f && WPS::measureRoot(world.create("Vacio"), unit) == 0.0f,
+              "un guijarro, 1 m; sin mallas, 0");
+
+        // Sin auto_grid, lo medido no cuenta (como antes).
+        castle.add<worldpart::PartitionObject>().size = WPS::measureRoot(castle, unit);
+        pebble.add<worldpart::PartitionObject>().size = WPS::measureRoot(pebble, unit);
+        check(WPS::gridOf(settings, castle) == 0, "rejilla por tamano apagada: la principal");
+        worldpart::WorldPartition before = settings;
+        settings.auto_grid = true;
+        worldpart::WorldPartitionSystem probe;
+        probe.refreshSettings(before);
+        check(!probe.sameLayout(settings), "encender la rejilla por tamano cambia las celdas (sameLayout)");
+        check(WPS::gridOf(settings, castle) == 1 && WPS::gridOf(settings, pebble) == 2, "encendida: el castillo a Grandes, el guijarro a Detalle");
+        ecs::Entity tree = prop(world, "Roble", 1050.0f, 50.0f);
+        tree.setTag("Arbol");
+        tree.add<worldpart::PartitionObject>().size = 300.0f;
+        ecs::Entity asked = placed(world, "Torre pedida", 1050.0f, 50.0f, "Detalle", "");
+        asked.get<worldpart::PartitionObject>().size = 300.0f;
+        check(WPS::gridOf(settings, tree) == 3 && WPS::gridOf(settings, asked) == 2, "la etiqueta y la rejilla pedida mandan");
+
+        // Se guarda con la escena; una escena de antes, sin los campos, igual que siempre.
+        const std::string text = ecs::serializeWorld(world);
+        ecs::World copy;
+        check(ecs::deserializeWorld(copy, text), "la escena se lee");
+        bool saved = false;
+        for (const entt::entity h : copy.registry().view<worldpart::WorldPartition>()) {
+            const auto& s = copy.registry().get<worldpart::WorldPartition>(h);
+            saved = s.auto_grid && s.auto_grid_ratio == 1.0f;
+        }
+        const ecs::Entity castle_copy = copy.findByName("Castillo");
+        check(saved && castle_copy.valid() && castle_copy.get<worldpart::PartitionObject>().size == 150.0f,
+              "auto_grid y el tamano medido se guardan");
+        // Sin "auto_grid", "auto_grid_ratio" ni "size" (y sin dejar comas sueltas).
+        std::string old_text = text;
+        for (const char* key : {"\"auto_grid\"", "\"auto_grid_ratio\"", "\"size\""}) {
+            for (std::size_t at = old_text.find(key); at != std::string::npos; at = old_text.find(key)) {
+                const std::size_t end = old_text.find_first_of(",}", at);
+                if (end == std::string::npos) break;
+                if (old_text[end] == ',') {
+                    old_text.erase(at, end + 1 - at);
+                    continue;
+                }
+                const std::size_t comma = old_text.find_last_not_of(" \t\r\n", at - 1);
+                if (comma != std::string::npos && old_text[comma] == ',') {
+                    old_text.erase(comma, end - comma);
+                } else {
+                    old_text.erase(at, end - at);
+                }
+            }
+        }
+        ecs::World old_world;
+        bool defaults = ecs::deserializeWorld(old_world, old_text);
+        for (const entt::entity h : old_world.registry().view<worldpart::WorldPartition>()) {
+            defaults = defaults && !old_world.registry().get<worldpart::WorldPartition>(h).auto_grid;
+        }
+        const ecs::Entity old_castle = old_world.findByName("Castillo");
+        check(defaults && old_castle.valid() && old_castle.get<worldpart::PartitionObject>().size == 0.0f,
+              "sin los campos (escena de antes): apagada y sin medir");
+
+        // En el juego: el castillo (Grandes, 2 km) se queda; el guijarro (Detalle, 60 m), fuera.
+        ecs::Entity player = world.create("Jugador");
+        player.add<worldpart::StreamingSource>();
+        player.setWorldPosition(Vec3{50.0f, 0.0f, 50.0f});
+        worldpart::WorldPartitionSystem wp;
+        wp.begin(world, Vec3{});
+        check(world.findByName("Castillo").valid() && !world.findByName("Guijarro").valid(),
+              "lo grande se carga de lejos y lo pequeno solo cerca");
+        player.setWorldPosition(Vec3{1050.0f, 0.0f, 50.0f});
+        check(until(wp, world, [&] { return world.findByName("Guijarro").valid(); }), "y el guijarro vuelve al llegar");
+        wp.end(world, true);
+    }
+
     std::printf("Data Layers\n");
     {
         check(worldpart::WorldPartitionSystem::canonicalLayers(" Ruinas ,Noche,,Ruinas") == "Noche,Ruinas",

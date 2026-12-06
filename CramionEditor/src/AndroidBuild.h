@@ -95,6 +95,11 @@ struct AndroidPackageInput {
     std::string file_stem;       // "MiJuego" -> MiJuego.apk / MiJuego.aab
     std::filesystem::path work_folder;  // temporales (se borran al terminar)
     bool allow_backup = false;   // android:allowBackup (AndroidBuildSettings::allow_backup)
+
+    // (abi, archivo): otras .so que libmain.so necesita (las de FFmpeg con
+    // CRAMION_WITH_FFMPEG), las que hay junto a ella. Van a lib/<abi>/ con su
+    // nombre, solo para las ABI de `libraries`.
+    std::vector<std::pair<std::string, std::filesystem::path>> extra_libraries;
 };
 
 struct AndroidPackageResult {

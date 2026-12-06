@@ -19,6 +19,8 @@
 #include "DecoderInternal.h"
 #include "FramePool.h"
 
+#include "CramionCore/video/VideoFiles.h"
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -158,6 +160,9 @@ public:
         ctx_->interrupt_callback.opaque = this;
 
         const bool remote = isNetworkUri(uri) || isStreamingUri(uri);
+        // rtsp:// y rtmp:// sin cifrar: la politica de video.StreamInsecure
+        // tambien con el DNS (un nombre que da una direccion publica no pasa).
+        if (isStreamingUri(uri) && !checkStreamAddresses(uri, streamInsecureLevel(), &error)) return false;
         AVDictionary* opts = nullptr;
         av_dict_set(&opts, "protocol_whitelist", protocolWhitelist(uri).c_str(), 0);
         if (remote) {

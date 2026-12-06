@@ -359,6 +359,20 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
             if (std::string(abi) == "armeabi-v7a" && !a.armeabi_v7a) continue;
             const std::filesystem::path so = source / "android" / abi / "libmain.so";
             if (std::filesystem::exists(so)) in.libraries.emplace_back(abi, so);
+            // Las otras .so junto a libmain.so: lo que necesita al cargarse
+            // (las de FFmpeg con CRAMION_WITH_FFMPEG). El proceso de los
+            // scripts de C++ va aparte (solo con scripts).
+            std::error_code lib_error;
+            for (std::filesystem::directory_iterator it(source / "android" / abi, lib_error);
+                 !lib_error && it != std::filesystem::directory_iterator(); it.increment(lib_error)) {
+                std::error_code fe;
+                const std::string name = dialogs::utf8(it->path().filename());
+                if (!it->is_regular_file(fe) || it->path().extension() != ".so" || name == "libmain.so" ||
+                    name == "libcramion_scripthost.so") {
+                    continue;
+                }
+                in.extra_libraries.emplace_back(abi, it->path());
+            }
         }
         const bool has_arm = std::any_of(in.libraries.begin(), in.libraries.end(),
                                          [](const auto& l) { return l.first != "x86_64"; });
@@ -438,6 +452,15 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
             std::error_code fe;
             if (it->is_regular_file(fe) && it->path().extension() == ".dll") add_file(it->path(), target / it->path().filename());
         }
+        // FFmpeg (CRAMION_WITH_FFMPEG): su licencia (LGPL) va con sus DLL;
+        // junto al editor al compilarlo, en licencias/ en el zip de la version.
+        for (const std::filesystem::path& license : {source / "ffmpeg-LICENSE.txt", source / "licencias" / "FFmpeg-LICENSE.txt"}) {
+            std::error_code fe;
+            if (std::filesystem::is_regular_file(license, fe)) {
+                add_file(license, target / "ffmpeg-LICENSE.txt");
+                break;
+            }
+        }
         add_file(source / "player_banner.png", game / "banner.png");
         // Servidor dedicado: el mismo juego sin ventana (CramionServer).
         if (config.dedicated_server && std::filesystem::exists(source / "CramionServer.exe")) {
@@ -455,6 +478,10 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
             const std::string name = dialogs::utf8(it->path().filename());
             const bool shared = it->path().extension() == ".so" || name.find(".so.") != std::string::npos;
             if (it->is_regular_file(fe) && shared) add_file(it->path(), target / it->path().filename());
+        }
+        // FFmpeg: su licencia con sus .so (la deja la compilacion junto al editor).
+        if (std::error_code fe; std::filesystem::is_regular_file(source / "ffmpeg-LICENSE.txt", fe)) {
+            add_file(source / "ffmpeg-LICENSE.txt", target / "ffmpeg-LICENSE.txt");
         }
         add_file(source / "player_banner.png", game / "banner.png");
         // Servidor dedicado: el mismo juego sin ventana (CramionServer).

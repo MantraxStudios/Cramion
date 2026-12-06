@@ -77,6 +77,9 @@ public:
     // tapando. GraphicsSettings::shadow_height.
     float casterMargin() const { return caster_margin_; }
     void setCasterMargin(float margin) { caster_margin_ = margin > 1.0f ? margin : 1.0f; }
+    // El de siempre (shadow_height = 0, automatico): precision y sesgo de las
+    // cascadas ajustados a el. El renderizador lo usa en vez de copiarlo.
+    static constexpr float kDefaultCasterMargin = 60.0f;
 
     float distribution() const { return distribution_; }
     void setDistribution(float distribution);
@@ -92,7 +95,7 @@ private:
 
     // Margen que se anade por detras de la cascada para que los objetos altos
     // situados fuera de ella sigan proyectando sombra dentro.
-    float caster_margin_ = 60.0f;
+    float caster_margin_ = kDefaultCasterMargin;
 };
 
 }  // namespace cramion::scene

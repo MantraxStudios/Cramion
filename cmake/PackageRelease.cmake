@@ -78,7 +78,18 @@ foreach(dll amd_fidelityfx_vk.dll nvngx_dlss.dll)
         message(WARNING "Falta ${dll}: ese escalador no estara disponible en el paquete.")
     endif()
 endforeach()
+# Video con FFmpeg (CRAMION_WITH_FFMPEG): sus DLL las copia la compilacion
+# junto al editor (y el editor, en cada juego exportado).
+file(GLOB ffmpeg_dlls "${BIN_DIR}/avformat-*.dll" "${BIN_DIR}/avcodec-*.dll" "${BIN_DIR}/avutil-*.dll"
+                      "${BIN_DIR}/swscale-*.dll" "${BIN_DIR}/swresample-*.dll" "${BIN_DIR}/avfilter-*.dll"
+                      "${BIN_DIR}/avdevice-*.dll" "${BIN_DIR}/postproc-*.dll")
+if(ffmpeg_dlls)
+    file(COPY ${ffmpeg_dlls} DESTINATION "${stage}")
+endif()
 file(MAKE_DIRECTORY "${stage}/licencias")
+if(ffmpeg_dlls AND EXISTS "${BIN_DIR}/ffmpeg-LICENSE.txt")
+    file(COPY_FILE "${BIN_DIR}/ffmpeg-LICENSE.txt" "${stage}/licencias/FFmpeg-LICENSE.txt")
+endif()
 if(EXISTS "${BIN_DIR}/_deps/fidelityfx/LICENSE.txt")
     file(COPY_FILE "${BIN_DIR}/_deps/fidelityfx/LICENSE.txt" "${stage}/licencias/AMD-FidelityFX-LICENSE.txt")
 endif()

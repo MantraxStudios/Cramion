@@ -45,6 +45,13 @@
     <code>rtmp://</code> (cámaras y directos) y DASH <code>.mpd</code>. El botón
     <strong>Probar URL</strong> del Inspector la abre en otro hilo y muestra sus datos o el motivo exacto por el que no se
     puede (política, códec que falta, red...).</li>
+  <li><strong>Directos sin cifrar</strong> (<code>rtsp://</code> y <code>rtmp://</code>): tienen su propia política, como
+    <code>http://</code>. La CVar <code>video.StreamInsecure</code> (se guarda) dice adónde pueden ir:
+    <code>0</code> solo a este PC; <code>1</code> (por defecto) también a la red local (10.x, 172.16-31.x, 192.168.x,
+    fc00::/7: las cámaras IP de casa o de la oficina); <code>2</code> a cualquier sitio, solo con los trucos activados.
+    Con un nombre en vez de una IP (<code>rtsp://camara.local/...</code>) se mira a qué direcciones apunta al conectar
+    y todas tienen que ser locales. <code>rtsps://</code> y <code>rtmps://</code> van cifrados y pueden ir a cualquier
+    servidor.</li>
 </ul>
 <p>
   <strong>Formatos recomendados: H.264 + AAC en MP4.</strong> Windows los decodifica por hardware en cualquier GPU. HEVC
@@ -159,8 +166,17 @@ entity().videoPause();</code></pre>
     lo indica.</li>
   <li>El <strong>servidor dedicado</strong> de Linux carga las escenas con VideoPlayer y lo ignora (no decodifica nada),
     salvo si se compila con FFmpeg.</li>
-  <li><strong>FFmpeg</strong> (opcional, <code>CRAMION_WITH_FFMPEG</code>): sus bibliotecas no van incluidas; hay que
-    repartirlas con el juego y cumplir su licencia (LGPL o GPL según cómo se compilaran).</li>
+  <li><strong>FFmpeg</strong> (opcional, <code>CRAMION_WITH_FFMPEG</code>): sus bibliotecas no van incluidas en el
+    motor y hay que cumplir su licencia (LGPL o GPL según cómo se compilaran). Al compilar con la opción, sus DLL
+    (<code>avformat</code>, <code>avcodec</code>, <code>avutil</code>, <code>swscale</code>, <code>swresample</code>; las
+    de <code>CRAMION_FFMPEG_ROOT/bin</code> o, con pkg-config de MSYS2, las de su prefijo) se copian junto al editor con su licencia
+    (<code>ffmpeg-LICENSE.txt</code>), el zip de la versión las lleva y <strong>Exportar</strong> las copia junto al juego,
+    como las demás DLL del editor. En Linux, las <code>libav*.so</code> del mismo modo.</li>
+  <li><strong>FFmpeg en Android</strong>: la opción <code>CRAMION_FFMPEG_ANDROID_ROOT</code> apunta a una carpeta con una
+    subcarpeta por ABI (<code>arm64-v8a/</code>, <code>armeabi-v7a/</code>), cada una con su <code>include/</code> y
+    <code>lib/</code> compilados para Android. El motor de Android se compila entonces con FFmpeg y sus
+    <code>.so</code> entran en el APK/AAB del juego exportado (en <code>lib/&lt;abi&gt;/</code>). Si falta la de un ABI,
+    ese ABI va sin FFmpeg (con un aviso al configurar).</li>
 </ul>
 
 <h3 id="VideoPlayer">Referencia: Video Player <code>VideoPlayer</code></h3>

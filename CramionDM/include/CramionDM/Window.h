@@ -84,8 +84,11 @@ public:
 
     // Vibracion corta (necesita el permiso VIBRATE en el manifiesto).
     void vibrate(int milliseconds);
-    // Mandos: aun sin vibracion en Android (la misma llamada que en PC).
-    bool setGamepadVibration(int, float, float, float = 0.0f) { return false; }
+    // Vibracion del mando (la misma llamada que en PC; ver
+    // dm::setGamepadVibration): el Vibrator del ultimo mando que mando algo
+    // (InputDevice.getVibrator). Un solo hueco (pad 0 o -1); los dos motores
+    // van juntos con la fuerza del mayor. false si no hay mando o no vibra.
+    bool setGamepadVibration(int pad, float low, float high, float seconds = 0.0f);
     void setGamepadsInBackground(bool) {}
     // Orientacion pedida (Activity.setRequestedOrientation): uno de los
     // ActivityInfo.SCREEN_ORIENTATION_* (0 horizontal, 1 vertical, 6/7 con
@@ -136,6 +139,21 @@ private:
     float axes_[8] = {};
     float hat_x_ = 0.0f;
     float hat_y_ = 0.0f;
+    // Vibracion del mando: el InputDevice del ultimo evento de mando y lo
+    // pedido (until = 0: hasta que la cambien). Sin foco, parada.
+    static bool vibrationThunk(void* user, int pad, float low, float high, float seconds);
+    bool applyPadRumble();
+    int32_t pad_device_ = -1;
+    float rumble_low_ = 0.0f;
+    float rumble_high_ = 0.0f;
+    double rumble_until_ = 0.0;
+    // Lo ultimo que se mando al Vibrator: lo mismo sin tiempo (un juego que
+    // lo pide en cada frame) no vuelve a pasar por Java.
+    int32_t rumble_sent_device_ = -1;
+    int rumble_sent_level_ = 0;  // 0 = parado; 1..255 = fuerza
+    bool rumble_sent_forever_ = true;
+    bool rumble_sent_ok_ = false;
+    double rumble_sent_at_ = 0.0;
 };
 
 }  // namespace cramion::dm

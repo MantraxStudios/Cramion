@@ -2,6 +2,7 @@
 
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/Components.h"
+#include "CramionCore/ecs/MathUtil.h"
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/environment/Environment.h"
@@ -128,6 +129,13 @@ void WorldPartition::reflect(ecs::PropertyVisitor& v) {
                    data_layers, [](DataLayer& l, ecs::PropertyVisitor& item) { l.reflect(item); });
     ecs::listField(v, {"dependencies", "Dependencias entre celdas", "Cuando una celda se carga, tambien la otra"},
                    dependencies, [](CellDependency& d, ecs::PropertyVisitor& item) { d.reflect(item); });
+    v.field({"auto_grid", "Rejilla por tamano",
+             "Los objetos que no piden rejilla ni tienen la etiqueta de una van a la de celda mas pequena en la que "
+             "caben (lo grande se carga de mas lejos). El editor mide su tamano al guardar y al dar Play"},
+            auto_grid);
+    v.field({"auto_grid_ratio", "Margen de la rejilla por tamano",
+             "La celda tiene que medir al menos el tamano del objeto por esto"},
+            auto_grid_ratio, ecs::FloatRange{0.1f, 16.0f, 0.01f, "%.2f"});
 }
 
 void PartitionObject::reflect(ecs::PropertyVisitor& v) {
@@ -136,6 +144,10 @@ void PartitionObject::reflect(ecs::PropertyVisitor& v) {
     v.field({"data_layers", "Data Layers",
              "Capas separadas por comas (\"Noche, Ruinas\"): solo se carga con todas activas. Vacio = ninguna"},
             data_layers);
+    v.field({"size", "Tamano medido",
+             "Lado mayor de su caja en XZ para la rejilla por tamano del World Partition (lo mide el editor; 0 = sin "
+             "medir)"},
+            size, ecs::FloatRange{0.0f, 100000.0f, 0.1f, "%.1f m"});
 }
 
 void StreamingSource::reflect(ecs::PropertyVisitor& v) {
@@ -215,7 +227,66 @@ int WorldPartitionSystem::gridOf(const WorldPartition& settings, const ecs::Enti
         const std::string& tag = settings.grids[i].tag;
         if (!tag.empty() && root.compareTag(tag)) return static_cast<int>(i) + 1;
     }
+    // Rejilla por tamano: con lo que midio el editor.
+    if (settings.auto_grid) {
+        if (const PartitionObject* po = root.tryGet<PartitionObject>(); po != nullptr && po->size > 0.0f) {
+            return gridForSize(settings, po->size);
+        }
+    }
     return 0;
+}
+
+int WorldPartitionSystem::gridForSize(const WorldPartition& settings, float size) {
+    const float need = std::max(size, 0.0f) * std::max(settings.auto_grid_ratio, 0.01f);
+    int best = -1;
+    float best_cell = 0.0f;
+    int largest = 0;
+    float largest_cell = gridCellSize(settings, 0);
+    for (int g = 0; g <= static_cast<int>(settings.grids.size()); ++g) {
+        // Las de una etiqueta son de los objetos con ella.
+        if (g > 0 && !trim(settings.grids[static_cast<std::size_t>(g - 1)].tag).empty()) continue;
+        const float cell = gridCellSize(settings, g);
+        if (cell >= need && (best < 0 || cell < best_cell)) {
+            best = g;
+            best_cell = cell;
+        }
+        if (cell > largest_cell) {
+            largest = g;
+            largest_cell = cell;
+        }
+    }
+    return best >= 0 ? best : largest;
+}
+
+float WorldPartitionSystem::measureRoot(const ecs::Entity& root, const LocalBounds& local_bounds) {
+    if (!root.valid() || !local_bounds) return 0.0f;
+    float min_x = 0.0f, max_x = 0.0f, min_z = 0.0f, max_z = 0.0f;
+    bool any = false;
+    std::vector<entt::entity> stack{root.handle()};
+    while (!stack.empty()) {
+        const ecs::Entity e = root.world()->wrap(stack.back());
+        stack.pop_back();
+        if (!e.valid() || (!(e == root) && !e.activeSelf())) continue;
+        for (const entt::entity c : e.children()) stack.push_back(c);
+        Vec3 lo{};
+        Vec3 hi{};
+        if (!local_bounds(e, lo, hi) || hi.x < lo.x) continue;
+        const core::Mat4 m = e.worldMatrix();
+        for (int i = 0; i < 8; ++i) {
+            const Vec3 corner{(i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z};
+            const Vec3 p = ecs::transformPoint(m, corner);
+            if (!any) {
+                min_x = max_x = p.x;
+                min_z = max_z = p.z;
+                any = true;
+            }
+            min_x = std::min(min_x, p.x);
+            max_x = std::max(max_x, p.x);
+            min_z = std::min(min_z, p.z);
+            max_z = std::max(max_z, p.z);
+        }
+    }
+    return any ? std::max(max_x - min_x, max_z - min_z) : 0.0f;
 }
 
 float WorldPartitionSystem::gridCellSize(const WorldPartition& settings, int grid) {
@@ -1565,6 +1636,11 @@ bool WorldPartitionSystem::sameLayout(const WorldPartition& settings) const {
         if (std::max(a.cell_size, 1.0f) != std::max(b.cell_size, 1.0f) || trim(a.name) != trim(b.name) || a.tag != b.tag) {
             return false;
         }
+    }
+    // La rejilla por tamano cambia la celda de los objetos.
+    if (settings.auto_grid != settings_.auto_grid ||
+        (settings.auto_grid && settings.auto_grid_ratio != settings_.auto_grid_ratio)) {
+        return false;
     }
     return true;
 }

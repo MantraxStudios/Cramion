@@ -49,6 +49,12 @@
     misma (recursión); no puede esperar (Delay, Timeline).</li>
   <li><strong>Macro</strong>: como una función, pero con varios pines de ejecución de entrada y de salida (por ejemplo
     <em>Sí</em> / <em>No</em>) y puede esperar (Delay). No puede usarse a sí misma.</li>
+  <li>Los nodos con memoria dentro de una macro (<strong>Do Once</strong>, <strong>Gate</strong>, <strong>Flip
+    Flop</strong>...) la guardan <strong>por cada llamada</strong> a la macro, como en Unreal: dos llamadas a una macro
+    con un Do Once dentro disparan una vez cada una, y una Gate que empieza cerrada según una entrada de la macro lo hace
+    en cada llamada con su valor. Dentro de una macro llamada desde otra, por la cadena de llamadas. La CVar
+    <code>script.vs.MacroStatePerCall</code> (encendida por defecto; se guarda) vuelve, apagada, a lo de antes: un solo
+    estado por objeto compartido por todas las llamadas.</li>
   <li>Las variables son las del grafo (las mismas en el Event Graph, las funciones y las macros).</li>
 </ul>
 

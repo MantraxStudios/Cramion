@@ -3,10 +3,15 @@
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanDevice.h"
+#include "CramionFX/vk/VulkanDeviceUpload.h"
+
+#include <vk_mem_alloc.h>
 
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace cramion::gfx {
@@ -15,6 +20,7 @@ namespace {
 
 constexpr vk::Format kFormat = vk::Format::eR16G16B16A16Sfloat;
 constexpr std::uint16_t kHalfOne = 0x3C00u;
+constexpr vk::DeviceSize kTexelBytes = 8;  // RGBA16F
 
 vk::ImageMemoryBarrier2 layerBarrier(vk::Image image, std::uint32_t layers, vk::ImageLayout from, vk::ImageLayout to,
                                      vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
@@ -39,11 +45,44 @@ void barrier(const vk::raii::CommandBuffer& cmd, const vk::ImageMemoryBarrier2& 
 
 }  // namespace
 
-bool LightmapAtlas::createImage(const VulkanDevice& device, std::uint32_t width, std::uint32_t height, std::uint32_t layers) {
+LightmapAtlas::LightmapAtlas(LightmapAtlas&& other) noexcept {
+    *this = std::move(other);
+}
+
+LightmapAtlas& LightmapAtlas::operator=(LightmapAtlas&& other) noexcept {
+    if (this != &other) {
+        destroy();
+        memory_ticket_ = std::move(other.memory_ticket_);
+        device_ = std::exchange(other.device_, nullptr);
+        allocation_ = std::exchange(other.allocation_, nullptr);
+        image_ = std::move(other.image_);
+        view_ = std::move(other.view_);
+        sampler_ = std::move(other.sampler_);
+        width_ = std::exchange(other.width_, 0u);
+        height_ = std::exchange(other.height_, 0u);
+        layers_ = std::exchange(other.layers_, 0u);
+        bytes_ = std::exchange(other.bytes_, std::uint64_t{0});
+        dummy_ = std::exchange(other.dummy_, true);
+    }
+    return *this;
+}
+
+void LightmapAtlas::releaseImage() {
     view_ = nullptr;
     image_ = nullptr;
-    memory_ = nullptr;
+    // (Sin asignador: el dispositivo ya se cerro con esto vivo; se deja.)
+    if (allocation_ != nullptr && device_ != nullptr && device_->allocator() != nullptr) {
+        vmaFreeMemory(device_->allocator(), allocation_);
+    }
+    allocation_ = nullptr;
+    device_ = nullptr;
     memory_ticket_.release();
+}
+
+bool LightmapAtlas::createImage(const VulkanDevice& device, std::uint32_t width, std::uint32_t height, std::uint32_t layers) {
+    releaseImage();
+    width_ = height_ = layers_ = 0;
+    bytes_ = 0;
     vk::ImageCreateInfo info{};
     info.imageType = vk::ImageType::e2D;
     info.format = kFormat;
@@ -56,13 +95,27 @@ bool LightmapAtlas::createImage(const VulkanDevice& device, std::uint32_t width,
     info.sharingMode = vk::SharingMode::eExclusive;
     info.initialLayout = vk::ImageLayout::eUndefined;
     image_ = vk::raii::Image(device.handle(), info);
-    const vk::MemoryRequirements requirements = image_.getMemoryRequirements();
-    vk::MemoryAllocateInfo allocate{};
-    allocate.allocationSize = requirements.size;
-    allocate.memoryTypeIndex = device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
-    memory_ = vk::raii::DeviceMemory(device.handle(), allocate);
-    memory_ticket_ = GpuMemoryTicket(GpuMemoryKind::Lightmap, requirements.size);
-    image_.bindMemory(*memory_, 0);
+    // Un hueco en un bloque de VMA, como las texturas (antes una
+    // vkAllocateMemory propia con findMemoryType: MEJORA.md A1).
+    VmaAllocationCreateInfo allocation_info{};
+    allocation_info.usage = VMA_MEMORY_USAGE_UNKNOWN;
+    allocation_info.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    VmaAllocation allocation = nullptr;
+    VmaAllocationInfo result_info{};
+    if (device.allocator() == nullptr ||
+        vmaAllocateMemoryForImage(device.allocator(), static_cast<VkImage>(*image_), &allocation_info, &allocation,
+                                  &result_info) != VK_SUCCESS) {
+        image_ = nullptr;
+        return false;
+    }
+    if (vmaBindImageMemory(device.allocator(), allocation, static_cast<VkImage>(*image_)) != VK_SUCCESS) {
+        image_ = nullptr;
+        vmaFreeMemory(device.allocator(), allocation);
+        return false;
+    }
+    device_ = &device;
+    allocation_ = allocation;
+    memory_ticket_ = GpuMemoryTicket(GpuMemoryKind::Lightmap, result_info.size);
     vk::ImageViewCreateInfo view{};
     view.image = *image_;
     view.viewType = vk::ImageViewType::e2DArray;  // siempre array (sampler2DArray)
@@ -84,12 +137,14 @@ bool LightmapAtlas::createImage(const VulkanDevice& device, std::uint32_t width,
     width_ = width;
     height_ = height;
     layers_ = layers;
-    bytes_ = requirements.size;
+    bytes_ = result_info.size;
     return true;
 }
 
 void LightmapAtlas::createDummy(const VulkanDevice& device) {
-    createImage(device, 1, 1, 1);
+    if (!createImage(device, 1, 1, 1)) {
+        throw std::runtime_error("No hay memoria de la GPU para el lightmap ficticio.");
+    }
     dummy_ = true;
     const std::uint16_t texel[4] = {0, 0, 0, kHalfOne};
     VulkanBuffer staging;
@@ -111,8 +166,9 @@ void LightmapAtlas::createDummy(const VulkanDevice& device) {
     });
 }
 
-bool LightmapAtlas::upload(const VulkanDevice& device, const LightmapSet& set) {
-    std::uint32_t width = 0, height = 0, layers = 0;
+bool LightmapAtlas::measure(const VulkanDevice& device, const LightmapSet& set, std::uint32_t& width,
+                            std::uint32_t& height, std::uint32_t& layers) const {
+    width = height = layers = 0;
     for (const LightmapPage& page : set.pages) {
         if (page.width == 0 || page.height == 0 ||
             page.texels.size() < static_cast<std::size_t>(page.width) * page.height * 4) {
@@ -124,7 +180,6 @@ bool LightmapAtlas::upload(const VulkanDevice& device, const LightmapSet& set) {
     }
     if (layers == 0 || layers != set.pages.size()) {
         if (!set.pages.empty()) std::cerr << "[Lightmap] Paginas del lightmap danadas: no se usan\n";
-        createDummy(device);
         return false;
     }
     width = std::max(width, set.width);
@@ -134,56 +189,76 @@ bool LightmapAtlas::upload(const VulkanDevice& device, const LightmapSet& set) {
     if (width > max_size || height > max_size || layers > max_layers) {
         std::cerr << "[Lightmap] El atlas (" << width << " x " << height << " x " << layers
                   << ") no cabe en esta GPU: sin lightmaps\n";
+        return false;
+    }
+    return true;
+}
+
+bool LightmapAtlas::upload(const VulkanDevice& device, const LightmapSet& set) {
+    UploadBatch batch(device);
+    const bool uploaded = upload(device, set, batch);
+    batch.submitAndWait();
+    return uploaded;
+}
+
+bool LightmapAtlas::upload(const VulkanDevice& device, const LightmapSet& set, UploadBatch& batch) {
+    std::uint32_t width = 0, height = 0, layers = 0;
+    if (!measure(device, set, width, height, layers)) {
         createDummy(device);
         return false;
     }
-    createImage(device, width, height, layers);
+    if (!createImage(device, width, height, layers)) {
+        std::cerr << "[Lightmap] No hay memoria de la GPU para el atlas (" << width << " x " << height << " x "
+                  << layers << "): sin lightmaps\n";
+        createDummy(device);
+        return false;
+    }
     dummy_ = false;
-    // Todo por un staging (las paginas seguidas).
-    vk::DeviceSize total = 0;
-    for (const LightmapPage& page : set.pages) total += static_cast<vk::DeviceSize>(page.width) * page.height * 8;
-    VulkanBuffer staging;
-    staging.create(device, total, vk::BufferUsageFlagBits::eTransferSrc,
-                   vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-    std::vector<vk::BufferImageCopy> regions;
-    vk::DeviceSize offset = 0;
+    const vk::Image image = *image_;
+    // Copias en la cola de transferencia (si la hay; si no, en la de
+    // graficos), como las texturas: UploadBatch.
+    const vk::raii::CommandBuffer& cmd = batch.copyCommands();
+    barrier(cmd, layerBarrier(image, layers, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+                              vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone,
+                              vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite));
+    // Una copia por pagina, cada una con su tramo de staging (del anillo o
+    // propio si no cabe). Lo que no cubre una pagina mas pequena que el array
+    // va sin luz y sin sombra (0, 0, 0, 1): antes con clearColorImage, que una
+    // cola solo de copias no tiene; ahora la pagina se rellena aqui.
+    std::vector<std::uint16_t> padded;
     for (std::uint32_t layer = 0; layer < layers; ++layer) {
         const LightmapPage& page = set.pages[layer];
-        const vk::DeviceSize bytes = static_cast<vk::DeviceSize>(page.width) * page.height * 8;
-        staging.write(page.texels.data(), bytes, offset);
+        const std::uint16_t* texels = page.texels.data();
+        if (page.width != width || page.height != height) {
+            padded.assign(static_cast<std::size_t>(width) * height * 4, 0);
+            for (std::size_t i = 3; i < padded.size(); i += 4) padded[i] = kHalfOne;
+            for (std::uint32_t y = 0; y < page.height; ++y) {
+                std::memcpy(padded.data() + static_cast<std::size_t>(y) * width * 4,
+                            page.texels.data() + static_cast<std::size_t>(y) * page.width * 4,
+                            static_cast<std::size_t>(page.width) * kTexelBytes);
+            }
+            texels = padded.data();
+        }
+        const vk::DeviceSize bytes = static_cast<vk::DeviceSize>(width) * height * kTexelBytes;
+        const UploadBatch::Staging staging = batch.stage(texels, bytes, kTexelBytes);
         vk::BufferImageCopy region{};
-        region.bufferOffset = offset;
+        region.bufferOffset = staging.offset;
         region.imageSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, layer, 1};
-        region.imageExtent = vk::Extent3D{page.width, page.height, 1};
-        regions.push_back(region);
-        offset += bytes;
+        region.imageExtent = vk::Extent3D{width, height, 1};
+        cmd.copyBufferToImage(staging.buffer, image, vk::ImageLayout::eTransferDstOptimal, region);
     }
-    const vk::Image image = *image_;
-    device.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
-        barrier(cmd, layerBarrier(image, layers, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
-                                  vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone,
-                                  vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite));
-        // Lo que no cubre una pagina mas pequena que el array: sin luz y sin sombra.
-        const vk::ClearColorValue clear{0.0f, 0.0f, 0.0f, 1.0f};
-        cmd.clearColorImage(image, vk::ImageLayout::eTransferDstOptimal, clear,
-                            vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, layers});
-        barrier(cmd, layerBarrier(image, layers, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eTransferDstOptimal,
-                                  vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite,
-                                  vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite));
-        cmd.copyBufferToImage(*staging.handle(), image, vk::ImageLayout::eTransferDstOptimal, regions);
-        barrier(cmd, layerBarrier(image, layers, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
-                                  vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite,
-                                  vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead));
-    });
+    // Lista para los shaders (con cola de transferencia, ademas pasa a la de
+    // graficos: release + acquire).
+    batch.handOffImage(layerBarrier(image, layers, vk::ImageLayout::eTransferDstOptimal,
+                                    vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits2::eTransfer,
+                                    vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eFragmentShader,
+                                    vk::AccessFlagBits2::eShaderSampledRead));
     return true;
 }
 
 void LightmapAtlas::destroy() {
-    view_ = nullptr;
-    image_ = nullptr;
-    memory_ = nullptr;
+    releaseImage();
     sampler_ = nullptr;
-    memory_ticket_.release();
     width_ = height_ = layers_ = 0;
     bytes_ = 0;
     dummy_ = true;

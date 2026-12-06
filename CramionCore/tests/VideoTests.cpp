@@ -20,12 +20,14 @@
 //  15 serializacion    ida y vuelta por SceneSerializer (enums por nombre, pistas y destinos)
 
 #include "CramionCore/audio/Audio.h"
+#include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/video/VideoFiles.h"
 #include "CramionCore/video/VideoOutput.h"
 #include "CramionCore/video/VideoPlayer.h"
 #include "CramionCore/video/VideoSystem.h"
+#include "../src/net/NetCommon.h"  // resolvesToPrivate (la politica de rtsp:// al conectar)
 
 #include <chrono>
 #include <cmath>
@@ -590,6 +592,43 @@ void testUrlPolicy() {
     vs.stop();
 }
 
+void testStreamPolicy() {
+    std::printf("16. Politica de rtsp:// y rtmp:// sin cifrar (video.StreamInsecure)\n");
+    std::string why;
+    check(video::streamInsecureLevel() == 1, "por defecto, nivel 1 (red local)");
+    check(video::checkStreamUrl("rtsp://192.168.1.20:554/live", 1, nullptr) &&
+              video::checkStreamUrl("rtsp://usuario:clave@10.0.0.7/canal", 1, nullptr) &&
+              video::checkStreamUrl("rtmp://[fd00::5]:1935/app", 1, nullptr),
+          "nivel 1: IP de la red local (con usuario, puerto e IPv6)");
+    check(!video::checkStreamUrl("rtsp://203.0.113.9/live", 1, &why) && why.find("video.StreamInsecure") != std::string::npos,
+          "nivel 1: una IP publica no (con el motivo)");
+    check(!video::checkStreamUrl("rtmp://[2001:db8::1]/app", 1, nullptr), "nivel 1: IPv6 publica tampoco");
+    check(video::checkStreamUrl("rtsp://camara.local/live", 1, nullptr), "nivel 1: un nombre se mira al conectar");
+    check(video::checkStreamUrl("rtsps://203.0.113.9/live", 0, nullptr) && video::checkStreamUrl("rtmps://example.com/app", 0, nullptr),
+          "rtsps:// y rtmps://, a cualquier sitio");
+    check(!video::checkStreamUrl("rtsp://192.168.1.20/live", 0, nullptr) && video::checkStreamUrl("rtsp://localhost:8554/a", 0, nullptr) &&
+              video::checkStreamUrl("rtsp://127.0.0.1/a", 0, nullptr),
+          "nivel 0: solo este PC");
+    check(video::checkStreamUrl("rtsp://203.0.113.9/live", 2, nullptr), "nivel 2: cualquiera");
+    check(!video::checkStreamUrl("rtsp:///live", 1, nullptr) && !video::checkStreamUrl("https://x/y", 1, nullptr),
+          "sin servidor u otro esquema: no");
+    // Al conectar (DNS): solo direcciones que no salen a la red.
+    bool found = false;
+    check(net::detail::resolvesToPrivate("localhost", &found) && found, "localhost resuelve a este PC");
+    check(!net::detail::resolvesToPrivate("8.8.8.8", &found) && found, "una IP publica escrita: encontrada y publica");
+    check(net::detail::resolvesToPrivate("10.1.2.3") && net::detail::resolvesToPrivate("[::1]"), "IP locales escritas");
+    check(video::checkStreamAddresses("rtsp://10.1.2.3/live", 1, nullptr) &&
+              !video::checkStreamAddresses("rtsp://203.0.113.9/live", 1, nullptr),
+          "checkStreamAddresses con IP escritas");
+    // Nivel 2 solo con trucos (como net.WsInsecure).
+    cvar::Registry& reg = cvar::Registry::instance();
+    check(reg.set("video.StreamInsecure", "2"), "la CVar existe");
+    check(video::streamInsecureLevel() == (reg.cheatsAllowed() ? 2 : 1), "nivel 2 sin trucos: se queda en 1");
+    reg.set("video.StreamInsecure", "0");
+    check(video::streamInsecureLevel() == 0, "nivel 0");
+    reg.set("video.StreamInsecure", "1");
+}
+
 void testSerialization() {
     std::printf("15. Serializacion\n");
     ecs::World world;
@@ -647,6 +686,7 @@ int main(int argc, char** argv) {
         {"sources", testMultiSource}, {"tracks", testMultiTrack}, {"loop", testLoop},         {"seek", testSeek},
         {"drops", testDrops},     {"speed", testSpeed},           {"stop", testStop},         {"scene", testSceneChange},
         {"destroy", testDestroyWhileOpening}, {"url", testUrlPolicy}, {"serialize", testSerialization},
+        {"stream", testStreamPolicy},
     };
     for (const auto& [name, fn] : tests) {
         if (only.empty() || only == name) fn();

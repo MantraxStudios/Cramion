@@ -333,6 +333,48 @@ if(CRAMION_WITH_FFMPEG)
     target_link_libraries(CramionCore PRIVATE ${_cramion_ffmpeg_libs})
     # Lo ven todas las fuentes de CramionCore (VideoFiles.cpp acepta rtsp://).
     target_compile_definitions(CramionCoreObjects PRIVATE CRAMION_HAS_FFMPEG=1)
+    # Sus bibliotecas junto al editor (la exportacion copia los .dll y .so de
+    # la carpeta del editor en cada juego y cramion_package las mete en el
+    # zip): las de CRAMION_FFMPEG_ROOT (bin/*.dll en Windows, lib/*.so* en
+    # Linux) o, con pkg-config en Windows (MSYS2), las de su prefijo. En
+    # Android van junto a libmain.so (CRAMION_FFMPEG_ANDROID_ROOT, CMakeLists raiz).
+    set(_cramion_ffmpeg_runtime "")
+    set(_cramion_ffmpeg_home "${CRAMION_FFMPEG_ROOT}")
+    if(NOT _cramion_ffmpeg_home AND WIN32 AND CRAMION_FFMPEG_FOUND)
+        pkg_get_variable(_cramion_ffmpeg_home libavformat prefix)
+    endif()
+    if(_cramion_ffmpeg_home AND WIN32)
+        file(GLOB _cramion_ffmpeg_runtime
+             "${_cramion_ffmpeg_home}/bin/avformat-*.dll" "${_cramion_ffmpeg_home}/bin/avcodec-*.dll"
+             "${_cramion_ffmpeg_home}/bin/avutil-*.dll" "${_cramion_ffmpeg_home}/bin/swscale-*.dll"
+             "${_cramion_ffmpeg_home}/bin/swresample-*.dll" "${_cramion_ffmpeg_home}/bin/avfilter-*.dll"
+             "${_cramion_ffmpeg_home}/bin/avdevice-*.dll" "${_cramion_ffmpeg_home}/bin/postproc-*.dll")
+    elseif(_cramion_ffmpeg_home AND UNIX AND NOT ANDROID)
+        file(GLOB _cramion_ffmpeg_runtime
+             "${_cramion_ffmpeg_home}/lib/libavformat.so*" "${_cramion_ffmpeg_home}/lib/libavcodec.so*"
+             "${_cramion_ffmpeg_home}/lib/libavutil.so*" "${_cramion_ffmpeg_home}/lib/libswscale.so*"
+             "${_cramion_ffmpeg_home}/lib/libswresample.so*")
+    endif()
+    if(_cramion_ffmpeg_runtime)
+        # Su licencia (LGPL/GPL) va con ellas.
+        file(GLOB _cramion_ffmpeg_license "${_cramion_ffmpeg_home}/LICENSE*" "${_cramion_ffmpeg_home}/COPYING*")
+        set(_cramion_ffmpeg_license_copy "")
+        if(_cramion_ffmpeg_license)
+            list(GET _cramion_ffmpeg_license 0 _cramion_ffmpeg_license)
+            set(_cramion_ffmpeg_license_copy COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${_cramion_ffmpeg_license}" "${CMAKE_BINARY_DIR}/ffmpeg-LICENSE.txt")
+        endif()
+        add_custom_target(cramion_ffmpeg_runtime
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_cramion_ffmpeg_runtime} "${CMAKE_BINARY_DIR}"
+            ${_cramion_ffmpeg_license_copy}
+            COMMENT "FFmpeg: sus bibliotecas junto al editor y al juego")
+        add_dependencies(CramionCore cramion_ffmpeg_runtime)
+    elseif((WIN32 OR CRAMION_FFMPEG_ROOT) AND NOT ANDROID)
+        # (Con pkg-config en Linux son las del sistema: no hace falta copiarlas.)
+        message(WARNING "Cramion: no se encontraron las bibliotecas de FFmpeg para copiarlas junto al editor "
+                        "(bin/*.dll o lib/*.so en CRAMION_FFMPEG_ROOT): copialas a mano, o el editor y los "
+                        "juegos exportados no arrancaran.")
+    endif()
     message(STATUS "Cramion: video con FFmpeg (RTSP/RTMP/DASH). Reparte sus bibliotecas con el juego.")
 endif()
 # Hilos de las conexiones WebSocket (sesion, lector, vigilante).

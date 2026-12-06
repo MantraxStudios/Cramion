@@ -79,6 +79,8 @@
     <tr><td>&nbsp;&nbsp;&nbsp;Carga en la rejilla<br><code>load_grid</code></td><td>texto</td><td>(vacio)</td><td></td><td>Rejilla de la celda que se carga con ella (vacio = la principal)</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Carga la celda X<br><code>load_x</code></td><td>entero</td><td>0</td><td>-100000 a 100000</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Carga la celda Z<br><code>load_z</code></td><td>entero</td><td>0</td><td>-100000 a 100000</td><td></td></tr>
+    <tr><td>Rejilla por tamano<br><code>auto_grid</code></td><td>si/no</td><td>no</td><td></td><td>Los objetos que no piden rejilla ni tienen la etiqueta de una van a la de celda mas pequena en la que caben (lo grande se carga de mas lejos). El editor mide su tamano al guardar y al dar Play</td></tr>
+    <tr><td>Margen de la rejilla por tamano<br><code>auto_grid_ratio</code></td><td>numero</td><td>1</td><td>0,1 a 16</td><td>La celda tiene que medir al menos el tamano del objeto por esto</td></tr>
   </tbody>
 </table>
 <h3 id="StreamingSource">Fuente de carga (World Partition) <code>StreamingSource</code></h3>
@@ -105,6 +107,7 @@
   <tbody>
     <tr><td>Rejilla<br><code>grid</code></td><td>texto</td><td>(vacio)</td><td></td><td>Nombre de una rejilla del World Partition (vacio = la de su etiqueta o la principal)</td></tr>
     <tr><td>Data Layers<br><code>data_layers</code></td><td>texto</td><td>(vacio)</td><td></td><td>Capas separadas por comas (&quot;Noche, Ruinas&quot;): solo se carga con todas activas. Vacio = ninguna</td></tr>
+    <tr><td>Tamano medido<br><code>size</code></td><td>numero</td><td>0</td><td>0 a 100000</td><td>Lado mayor de su caja en XZ para la rejilla por tamano del World Partition (lo mide el editor; 0 = sin medir)</td></tr>
   </tbody>
 </table>
 <h3 id="HlodProxy">HLOD de una celda <code>HlodProxy</code></h3>

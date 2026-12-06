@@ -60,6 +60,25 @@
       </table>
       <p>No distinguen mayúsculas ni espacios (<code>"gamepad left stick"</code> vale).</p>
 
+      <h3 id="mandos">Mandos que se leen</h3>
+      <ul>
+        <li><strong>Windows</strong>: XInput (Xbox y los que lo imitan), DualShock 4 y DualSense por HID (con vibración)
+          y, desde la 3.0, <strong>mandos HID genéricos</strong> (mandos USB baratos, 8BitDo o Logitech en modo D...: los
+          que no son XInput ni de Sony). Estos van con la disposición de DirectInput (1 X, 2 A, 3 B, 4 Y, 5 LB, 6 RB, 7/8
+          LT/RT, 9 Back, 10 Start, 11/12 sticks; X/Y y Z/Rz o Rx/Ry los sticks, la cruceta por el hat), sin vibración y
+          como familia <code>generic</code>. Si tu mando sale con los botones cambiados, la variable de entorno
+          <code>CRAMION_GAMEPAD_HID_MAP</code> acepta un mapa en el formato de SDL (una línea de
+          <code>gamecontrollerdb.txt</code> de Windows vale tal cual: <code>a:b1,b:b2,x:b0,y:b3,...</code>).
+          <code>CRAMION_GAMEPAD_HID_GENERIC=0</code> los apaga; <code>=2</code> también lee los que se presentan como joystick
+          (volantes y palancas de vuelo incluidos: por eso no van por defecto).</li>
+        <li><strong>Linux</strong>: los que el kernel da como mando (evdev), con vibración.</li>
+        <li><strong>Android</strong>: cualquier mando Bluetooth o USB, ahora también con <strong>vibración</strong>
+          (<code>Input::setGamepadVibration</code>): el mando que se usó por última vez, con los dos motores juntos (la
+          fuerza del mayor; variable si el mando lo admite y, si no, encendido o apagado). Sin foco se para y al volver
+          sigue. Necesita el permiso de vibrar: <em>Vibrar</em> en Configuraciones de compilación &gt; Android (marcada
+          por defecto).</li>
+      </ul>
+
       <h3 id="modificadores">Modificadores</h3>
       <p>Se aplican en orden: primero los de la tecla y luego los de la acción.</p>
       <table>

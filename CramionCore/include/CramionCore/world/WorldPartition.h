@@ -85,6 +85,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -146,6 +147,14 @@ struct WorldPartition {
     std::vector<PartitionGrid> grids;          // rejillas ademas de la principal
     std::vector<DataLayer> data_layers;        // capas (sin declarar = activa y visible)
     std::vector<CellDependency> dependencies;  // celdas que cargan otras
+    // Rejilla por tamano (como los niveles de la rejilla de Unreal): un objeto
+    // que no pide rejilla ni tiene la etiqueta de una va a la de celda mas
+    // pequena en la que cabe (su tamano x auto_grid_ratio): lo grande, a las
+    // de celdas grandes (se carga de mas lejos). Entre la principal y las que
+    // no tienen etiqueta. El tamano lo mide el editor (PartitionObject::size)
+    // al guardar y al dar Play. Apagado: como antes de la 3.0.
+    bool auto_grid = false;
+    float auto_grid_ratio = 1.0f;
     void reflect(ecs::PropertyVisitor& v);
 };
 
@@ -155,6 +164,9 @@ struct WorldPartition {
 struct PartitionObject {
     std::string grid;         // nombre de la rejilla ("" = la de su etiqueta o la principal)
     std::string data_layers;  // capas separadas por comas ("Noche, Ruinas"; "" = ninguna)
+    // Lado mayor de su caja en XZ (m) para la rejilla por tamano. Lo mide el
+    // editor (con las mallas); 0 = sin medir (la principal).
+    float size = 0.0f;
     void reflect(ecs::PropertyVisitor& v);
 };
 
@@ -373,6 +385,16 @@ public:
     static std::string layersOf(const ecs::Entity& root);
     static std::string canonicalLayers(const std::string& text);
     static std::vector<std::string> splitLayers(const std::string& canonical);
+    // Rejilla por tamano (WorldPartition::auto_grid): la de celda mas pequena
+    // en la que cabe `size` x auto_grid_ratio (la principal o una sin
+    // etiqueta); si no cabe en ninguna, la de celda mas grande.
+    static int gridForSize(const WorldPartition& settings, float size);
+    // Caja de una entidad en su espacio (el editor: la de su malla).
+    using LocalBounds = std::function<bool(const ecs::Entity& e, core::Vec3& min, core::Vec3& max)>;
+    // Tamano de una raiz para la rejilla por tamano: el lado mayor en XZ de la
+    // caja de mundo de lo que tiene caja en su arbol (los hijos inactivos no
+    // cuentan). 0 = nada con caja.
+    static float measureRoot(const ecs::Entity& root, const LocalBounds& local_bounds);
 
 private:
     // Una celda: rejilla, x, z (en celdas de su rejilla) y capas (indice en
