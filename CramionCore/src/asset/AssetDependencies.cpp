@@ -630,13 +630,14 @@ bool AssetDependencyGraph::resolveCandidate(Edges& edges, std::size_t self, cons
         return true;
     }
     if (!folder_hint && extensionOf(key).empty()) {
-        for (const char* extension : {".crscene", ".crprefab"}) {
+        // (Dialogue.start("Dialogos/Mercader") busca el .crdialog asi, sin extension.)
+        for (const char* extension : {".crscene", ".crprefab", ".crdialog"}) {
             if (const std::size_t index = find(key + extension); index != kNoNode) {
                 addEdge(edges, self, index, kind);
                 return true;
             }
         }
-        // Por nombre en todo el proyecto (Scene.load("Nivel2")).
+        // Por nombre en todo el proyecto (Scene.load("Nivel2"), Dialogue.start("Mercader")).
         if (const auto it = by_stem_.find(lower(filenameOf(key))); it != by_stem_.end()) {
             for (const std::size_t index : it->second) addEdge(edges, self, index, DependencyKind::Name);
             return true;
@@ -700,7 +701,10 @@ void AssetDependencyGraph::resolve(const AssetUuidList& uuids) {
             folders_.insert(keys_[i].substr(0, slash));
         }
         const std::string extension = extensionOf(keys_[i]);
-        if (extension == ".crscene" || extension == ".crprefab") by_stem_[lower(stemOf(keys_[i]))].push_back(i);
+        // Lo que el juego busca por nombre: escenas, prefabs y dialogos (findDialogue).
+        if (extension == ".crscene" || extension == ".crprefab" || extension == ".crdialog") {
+            by_stem_[lower(stemOf(keys_[i]))].push_back(i);
+        }
         // Las carpetas con datos de mundo (teselas de terreno, celdas): un nombre
         // suelto de una carpeta asi tambien es una referencia (TerrainGrid.folder).
         if (extension == ".crterrain" || extension == ".crcell") data_folders_.insert(folderOf(keys_[i]));
@@ -1103,15 +1107,21 @@ bool alwaysExportedFolder(const std::string& relative) {
 ExportSelection selectUsedAssets(const AssetDependencyGraph& graph, const ExportRoots& roots) {
     ExportSelection selection;
     std::vector<std::string> starts;
-    // Una ruta (relativa a Assets o absoluta) o un UUID.
+    // Una ruta (relativa a Assets o absoluta) o un UUID. Si ya no esta
+    // (renombrada, borrada) se apunta para el informe.
     const auto add = [&](const std::string& item) {
         if (item.empty()) return;
         if (const Uuid uuid = Uuid::parse(item); uuid.valid()) {
             if (const AssetNode* n = graph.node(uuid)) starts.push_back(n->path);
+            else selection.missing_roots.push_back(item);
             return;
         }
         const std::string relative = graph.relative(fromUtf8(item));
-        if (!relative.empty()) starts.push_back(relative);
+        if (!relative.empty() && (graph.node(relative) != nullptr || graph.isFolder(relative))) {
+            starts.push_back(relative);
+        } else {
+            selection.missing_roots.push_back(item);
+        }
     };
     // Escenas de la compilacion (o todas).
     if (roots.scenes.empty()) {
@@ -1123,6 +1133,9 @@ ExportSelection selectUsedAssets(const AssetDependencyGraph& graph, const Export
     }
     // Lista explicita y carpetas que siempre van.
     for (const std::string& item : roots.always) add(item);
+    std::sort(selection.missing_roots.begin(), selection.missing_roots.end());
+    selection.missing_roots.erase(std::unique(selection.missing_roots.begin(), selection.missing_roots.end()),
+                                  selection.missing_roots.end());
     for (const AssetNode& n : graph.nodes()) {
         const std::string extension = extensionOf(n.path);
         if (alwaysExportedFolder(n.path) || (roots.include_code && isCode(extension))) starts.push_back(n.path);
@@ -1178,6 +1191,11 @@ std::string exportSelectionReport(const ExportSelection& selection, std::size_t 
         << "); fuera " << selection.excluded.size() << " (" << mb(selection.excluded_bytes) << ", "
         << (total > 0 ? static_cast<int>(100.0 * static_cast<double>(selection.excluded_bytes) / static_cast<double>(total) + 0.5) : 0)
         << " % de Assets). Raices: " << selection.roots.size() << ".\n";
+    if (!selection.missing_roots.empty()) {
+        // Una escena renombrada o borrada que sigue en la lista: no arrastra nada.
+        out << "No existen (escenas de la compilacion o lista Siempre; quitalas o corrige la ruta):\n";
+        for (const std::string& m : selection.missing_roots) out << "  " << m << "\n";
+    }
     if (!selection.excluded.empty()) {
         out << "Excluidos, de mayor a menor (no los usa ninguna escena de la compilacion, Resources, la lista ni el codigo):\n";
         std::vector<std::size_t> order(selection.excluded.size());

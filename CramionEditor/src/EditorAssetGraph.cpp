@@ -82,6 +82,8 @@ std::string edgeLabel(const assets::AssetDependency& d) {
 
 // Los archivos de ajustes del proyecto que pueden nombrar assets (iconos de
 // la interfaz tactil, fuentes, escena inicial...): sus referencias van siempre.
+// BuildConfigs.json no: nombra las escenas y la lista Siempre de TODAS las
+// configuraciones (las de la que se exporta van aparte, en exportRoots).
 std::vector<std::filesystem::path> settingsFiles(const project::ProjectInfo& project) {
     std::vector<std::filesystem::path> out;
     if (!project.file.empty()) out.push_back(project.file);
@@ -89,10 +91,33 @@ std::vector<std::filesystem::path> settingsFiles(const project::ProjectInfo& pro
     for (std::filesystem::recursive_directory_iterator it(project.settingsFolder(), ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code fe;
         if (!it->is_regular_file(fe)) continue;
+        if (lowerText(dialogs::utf8(it->path().filename())) == "buildconfigs.json") continue;
         const std::string extension = lowerText(dialogs::utf8(it->path().extension()));
         if (extension == ".json" || extension == ".ini" || extension == ".txt" || extension == ".cfg") out.push_back(it->path());
     }
     return out;
+}
+
+// Las raices de "exportar solo lo usado" de una configuracion (la vista previa
+// y la exportacion, iguales): sus escenas y su lista, la escena inicial (la de
+// la configuracion, si no la del proyecto y si no la abierta, como
+// startExport) y los ajustes del proyecto.
+assets::ExportRoots exportRoots(const BuildConfig& config, const project::ProjectInfo& project,
+                                const assets::AssetDatabase* database, const std::filesystem::path& open_scene) {
+    assets::ExportRoots roots;
+    roots.scenes = config.build_scenes;
+    roots.always = config.always_include;
+    std::filesystem::path first_scene = open_scene;
+    if (database != nullptr) {
+        for (const Uuid& uuid : {project.startup_scene, Uuid::parse(config.startup_scene)}) {
+            if (!uuid.valid()) continue;
+            if (const auto info = database->find(uuid); info && !info->path.empty()) first_scene = info->path;
+        }
+    }
+    // (Absoluta: selectUsedAssets la pasa a relativa.)
+    if (!first_scene.empty()) roots.always.push_back(dialogs::utf8(first_scene));
+    roots.settings_files = settingsFiles(project);
+    return roots;
 }
 
 // Salida de `git lfs locks --json`.
@@ -680,9 +705,11 @@ void EditorApp::drawExportOnlyUsed(BuildConfig& c, bool& changed) {
     ImGui::TextDisabled("Escenas de la compilacion (ninguna marcada = todas; la inicial va siempre):");
     if (database_) {
         ImGui::BeginChild("##build_scenes", ImVec2(0.0f, 120.0f), ImGuiChildFlags_Borders);
+        std::set<std::string> existing;
         for (const assets::AssetInfo& info : database_->all()) {
             if (info.type != assets::AssetType::Scene || info.path.empty()) continue;
             const std::string relative = assetRelative(info.path);
+            existing.insert(relative);
             const auto it = std::find(c.build_scenes.begin(), c.build_scenes.end(), relative);
             bool on = it != c.build_scenes.end();
             if (ImGui::Checkbox(relative.c_str(), &on)) {
@@ -691,6 +718,23 @@ void EditorApp::drawExportOnlyUsed(BuildConfig& c, bool& changed) {
                 changed = true;
             }
         }
+        // Las de la lista que ya no estan (renombradas o borradas): no
+        // arrastran nada; se ven para quitarlas.
+        ImGui::PushID("stale");
+        for (std::size_t i = 0; i < c.build_scenes.size(); ++i) {
+            if (existing.contains(c.build_scenes[i])) continue;
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::SmallButton("x")) {
+                c.build_scenes.erase(c.build_scenes.begin() + static_cast<std::ptrdiff_t>(i));
+                changed = true;
+                ImGui::PopID();
+                break;
+            }
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "%s (ya no existe)", c.build_scenes[i].c_str());
+            ImGui::PopID();
+        }
+        ImGui::PopID();
         ImGui::EndChild();
     }
     ImGui::TextDisabled("Siempre (archivos o carpetas de Assets, p. ej. Datos o Niveles/):");
@@ -723,10 +767,7 @@ void EditorApp::drawExportOnlyUsed(BuildConfig& c, bool& changed) {
     AssetGraphState& g = assetGraphState();
     if (ImGui::Button("Ver que quedaria fuera")) {
         if (const std::shared_ptr<const assets::AssetDependencyGraph> graph = g.graph) {
-            assets::ExportRoots roots;
-            roots.scenes = c.build_scenes;
-            roots.always = c.always_include;
-            roots.settings_files = settingsFiles(project_);
+            const assets::ExportRoots roots = exportRoots(c, project_, database_.get(), scene_path_);
             g.export_preview = assets::exportSelectionReport(assets::selectUsedAssets(*graph, roots), 200);
         } else {
             g.export_preview = "El grafo de dependencias aun se esta construyendo: prueba en unos segundos.";
@@ -745,18 +786,8 @@ bool EditorApp::exportUsedAssets(const BuildConfig& config, std::vector<std::fil
         std::cerr << "[Exportar] Sin grafo de dependencias: va Assets/ entero\n";
         return false;
     }
-    assets::ExportRoots roots;
-    roots.scenes = config.build_scenes;
-    roots.always = config.always_include;
-    // La escena inicial va siempre (la del proyecto, la de la configuracion o la abierta).
-    if (!scene_path_.empty()) roots.always.push_back(assetRelative(scene_path_));
-    if (database_) {
-        for (const Uuid& uuid : {project_.startup_scene, Uuid::parse(config.startup_scene)}) {
-            if (!uuid.valid()) continue;
-            if (const auto info = database_->find(uuid); info && !info->path.empty()) roots.always.push_back(assetRelative(info->path));
-        }
-    }
-    roots.settings_files = settingsFiles(project_);
+    // La escena inicial va siempre (la misma que elige startExport).
+    const assets::ExportRoots roots = exportRoots(config, project_, database_.get(), scene_path_);
     const assets::ExportSelection selection = assets::selectUsedAssets(*graph, roots);
     files.reserve(selection.included.size());
     for (const std::string& relative : selection.included) files.push_back(project_.assetsFolder() / dialogs::fromUtf8(relative));
@@ -776,6 +807,11 @@ bool EditorApp::exportUsedAssets(const BuildConfig& config, std::vector<std::fil
     summary = "Solo lo usado: " + std::to_string(selection.included.size()) + " de " +
               std::to_string(selection.included.size() + selection.excluded.size()) + " archivos de Assets; fuera " +
               megabytes(selection.excluded_bytes) + " de " + megabytes(total) + " (lista en Library/ExportAssets.txt).";
+    if (!selection.missing_roots.empty()) {
+        summary += "\nOjo: " + std::to_string(selection.missing_roots.size()) +
+                   " escena(s) o entrada(s) de la lista ya no existen (renombradas o borradas): " + selection.missing_roots.front() +
+                   (selection.missing_roots.size() > 1 ? "..." : "");
+    }
     return true;
 }
 

@@ -20,8 +20,9 @@
 //   Path       su ruta dentro de Assets entre comillas ("Audio/golpe.wav",
 //              texturas de los .crmat y del terreno, imagenes de UI, scripts,
 //              Visual Scripts, .crshader, videos, sprites, .crterrain...)
-//   Name       solo el nombre de una escena o prefab ("Nivel2"): heuristica
-//              (Scene.load("Nivel2")); las claves de los JSON no cuentan
+//   Name       solo el nombre de una escena, prefab o dialogo ("Nivel2"):
+//              heuristica (Scene.load("Nivel2"), Dialogue.start("Mercader"));
+//              las claves de los JSON no cuentan
 //   Folder     una carpeta con '/' (o con datos de mundo dentro: teselas de
 //              TerrainGrid, celdas): todo lo de dentro
 //   Companion  hermanos por convencion: <escena>.crbake/.crrefl/.crnav, su
@@ -262,6 +263,9 @@ struct ExportSelection {
     std::uint64_t included_bytes = 0;
     std::uint64_t excluded_bytes = 0;
     std::vector<std::string> missing;   // "usuario: ruta" de referencias rotas en lo incluido
+    // Escenas de la compilacion o entradas de la lista que ya no estan
+    // (renombradas o borradas): no arrastran nada y se avisan en el informe.
+    std::vector<std::string> missing_roots;
 };
 
 ExportSelection selectUsedAssets(const AssetDependencyGraph& graph, const ExportRoots& roots);

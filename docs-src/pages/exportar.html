@@ -61,13 +61,14 @@
   <li>las <strong>escenas de la compilación</strong> que marques (ninguna marcada = todas) y la escena inicial, con todo lo que usan: prefabs, modelos, materiales, texturas, audio, scripts, terrenos, horneados... (el <a href="dependencias.html">grafo de dependencias</a>);</li>
   <li><code>Resources/</code> (a cualquier profundidad), <code>Mods/</code>, <code>TexturePacks/</code> y <code>Presets/</code>, enteras;</li>
   <li>la lista <strong>Siempre</strong> (archivos o carpetas de <code>Assets</code>);</li>
-  <li>lo que nombran los ajustes del proyecto (<code>ProjectSettings/</code>) y las rutas que aparecen como texto en los scripts de C++ y en los Visual Scripts;</li>
+  <li>lo que nombran los ajustes del proyecto (<code>ProjectSettings/</code>, menos las configuraciones de compilación) y las rutas que aparecen como texto en los scripts de C++ y en los Visual Scripts;</li>
   <li>los scripts de C++.</li>
 </ul>
 <p>
   <em>Ver qué quedaría fuera</em> lo enseña antes de exportar. Al exportar, el registro dice cuántos archivos y megas se quedaron
   fuera (los más grandes primero), el mensaje final lo resume y la lista entera queda en <code>Library/ExportAssets.txt</code>.
-  Los originales de los modelos (el FBX de un <code>.crdata</code>) no van.
+  Los originales de los modelos (el FBX de un <code>.crdata</code>) no van. Una escena de la lista que ya no existe (renombrada o
+  borrada) sale en naranja para quitarla y el informe la avisa.
 </p>
 <div class="note">
   Una ruta que un script arma por partes (<code>"Niveles/" + nombre</code>) no se ve: pon esos archivos en <code>Resources/</code>

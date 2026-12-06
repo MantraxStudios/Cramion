@@ -123,8 +123,13 @@ void makeProject(const std::filesystem::path& project) {
           "    Audio::play(\"Audio/disparo.ogg\");\n"
           "    sprite = \"Texturas/hoja.png\";\n"
           "    texto = \"Hola, mundo\";\n"
+          "    Dialogue::start(\"Mercader\");\n"
           "}\n");
     write(a, "Scripts/Comun.h", "#pragma once\n");
+    // Dialogos: el juego los busca por nombre o por ruta sin extension (findDialogue).
+    write(a, "Dialogos/Mercader.crdialog",
+          "{\"nodes\": [{\"text\": \"Hola\", \"next_dialogue\": \"Dialogos/Tienda\"}]}\n");
+    write(a, "Dialogos/Tienda.crdialog", "{\"nodes\": []}\n");
     write(a, "Resources/Icono.png", std::string(500, 'i'));
     write(a, "Personajes/Resources/Cara.png", std::string(500, 'f'));
     write(a, "Viejo/basura.wav", std::string(10000, 'b'));
@@ -161,7 +166,7 @@ int main() {
     std::printf("Grafo:\n");
     AssetDependencyGraph graph;
     graph.build(root, database, cache);
-    check(graph.ready() && graph.fileCount() == 31, "31 archivos en el grafo (" + std::to_string(graph.fileCount()) + ")");
+    check(graph.ready() && graph.fileCount() == 33, "33 archivos en el grafo (" + std::to_string(graph.fileCount()) + ")");
     check(!graph.changesSinceCache().any(), "sin cache: nada que contar como cambiado");
     check(graph.dirty(), "sin cache: hay que guardarla");
 
@@ -209,6 +214,9 @@ int main() {
     check(hasDependency(code, "Audio/disparo.ogg", DependencyKind::Code), "script -> literal de audio");
     check(hasDependency(code, "Texturas/hoja.png", DependencyKind::Code), "script -> literal de textura");
     check(hasDependency(code, "Escenas/Nivel2.crscene", DependencyKind::Name), "script -> escena por nombre (heuristica)");
+    check(hasDependency(code, "Dialogos/Mercader.crdialog", DependencyKind::Name), "script -> dialogo por nombre (heuristica)");
+    check(hasDependency(graph.dependencies("Dialogos/Mercader.crdialog"), "Dialogos/Tienda.crdialog", DependencyKind::Path),
+          "dialogo -> otro dialogo por su ruta sin extension");
     check(graph.node(std::string("Scripts/Jugador.cpp"))->missing.empty(), "las cabeceras del SDK no son referencias rotas");
 
     std::printf("Indice inverso:\n");
@@ -247,7 +255,8 @@ int main() {
               !alwaysExportedFolder("Recursos/x.png") && !alwaysExportedFolder("UI/Resourcesx/a.png"),
           "carpetas que siempre van");
     ExportRoots roots;
-    roots.scenes = {"Escenas/Nivel1.crscene"};
+    // Una escena de la lista que ya no existe (renombrada): se avisa, no rompe nada.
+    roots.scenes = {"Escenas/Nivel1.crscene", "Escenas/Borrada.crscene"};
     roots.settings_files = {project / "ProjectSettings" / "TouchInterface.json"};
     const ExportSelection used = selectUsedAssets(graph, roots);
     for (const char* path : {"Escenas/Nivel1.crscene", "Escenas/Nivel1.crbake", "Escenas/Nivel1.cells/celda_0_0.crcell",
@@ -255,9 +264,11 @@ int main() {
                              "Texturas/piedra.png", "Texturas/piedra.png.meta", "Shaders/comun.glsl", "Cielos/cielo.crdata",
                              "Terreno/Mundo/tile_1_0.crterrain", "Resources/Icono.png", "Personajes/Resources/Cara.png",
                              "Scripts/Jugador.cpp", "Scripts/Comun.h", "Audio/disparo.ogg", "Texturas/hoja.png",
-                             "Texturas/hoja.png.crsprite", "Escenas/Nivel2.crscene", "UI/joystick.png", "Datos/oleadas.csv"}) {
+                             "Texturas/hoja.png.crsprite", "Escenas/Nivel2.crscene", "UI/joystick.png", "Datos/oleadas.csv",
+                             "Dialogos/Mercader.crdialog", "Dialogos/Tienda.crdialog"}) {
         check(contains(used.included, path), std::string("incluido ") + path);
     }
+    check(used.missing_roots == std::vector<std::string>{"Escenas/Borrada.crscene"}, "escena de la lista que ya no existe");
     for (const char* path : {"Viejo/basura.wav", "Texturas/sin_usar.png", "Originales/cielo.hdr", "Escenas/Menu.crscene"}) {
         check(contains(used.excluded, path), std::string("excluido ") + path);
     }
@@ -270,6 +281,7 @@ int main() {
     check(report.find("Viejo/basura.wav") != std::string::npos && report.find("Solo lo usado") != std::string::npos &&
               report.find("Viejo/basura.wav") < report.find("Texturas/sin_usar.png"),
           "informe (de mayor a menor)");
+    check(report.find("Escenas/Borrada.crscene") != std::string::npos, "el informe avisa de la escena que no existe");
     {
         ExportRoots all;  // sin escenas: todas
         const ExportSelection every = selectUsedAssets(graph, all);
@@ -277,14 +289,16 @@ int main() {
               "sin lista de escenas: todas (y sin ajustes, el joystick fuera)");
         ExportRoots by_uuid;
         by_uuid.scenes = {kMenu};
-        by_uuid.always = {"Viejo"};
+        by_uuid.always = {"Viejo", "Datos/", "NoHay/"};
         by_uuid.code_literals = false;
         by_uuid.include_code = false;
         const ExportSelection menu = selectUsedAssets(graph, by_uuid);
         check(contains(menu.included, "Escenas/Menu.crscene") && contains(menu.included, "Viejo/basura.wav") &&
-                  !contains(menu.included, "Escenas/Nivel1.crscene") && !contains(menu.included, "Scripts/Jugador.cpp") &&
-                  !contains(menu.included, "Audio/disparo.ogg"),
-              "escena por UUID, carpeta en la lista, sin codigo");
+                  contains(menu.included, "Datos/oleadas.csv") && !contains(menu.included, "Escenas/Nivel1.crscene") &&
+                  !contains(menu.included, "Scripts/Jugador.cpp") && !contains(menu.included, "Audio/disparo.ogg") &&
+                  !contains(menu.included, "Dialogos/Mercader.crdialog"),
+              "escena por UUID, carpetas en la lista, sin codigo");
+        check(menu.missing_roots == std::vector<std::string>{"NoHay/"}, "carpeta de la lista que no existe");
     }
 
     std::printf("Borrado seguro:\n");
