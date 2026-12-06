@@ -1,6 +1,6 @@
 # Cramion 3.0.0
 
-**Corrutinas y orden de ejecución en los scripts, mezclador de audio, animación de juego completa, red con RPC, interfaz de juego y un render con capas, arma en primera persona, HDR y sondas de reflexión con caja.** La 3.0 junta lo que se preparó para la 2.8, que no salió por separado, con lo nuevo de la 3.0. Lo nuevo viene apagado o con el valor de siempre, así que tus escenas, prefabs y juegos cargan igual; lo poco que cambia por defecto está al final.
+**Corrutinas en los scripts, mezclador de audio, animación de juego completa y red con RPC.** Además llegan una interfaz de juego mucho más completa, la NavMesh horneada, las capas de render, el arma en primera persona, la salida HDR y las sondas de reflexión con caja. La 3.0 junta lo que se preparó para la 2.8, que no salió por separado, con lo nuevo de la 3.0. Lo nuevo viene apagado o con el valor de siempre, así que tus escenas, prefabs y juegos cargan igual; lo que sí cambia está al final, en *Cambios a tener en cuenta*.
 
 ## Descarga
 
