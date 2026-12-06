@@ -132,6 +132,8 @@ void main() {
     // por tramado con opacidad < 1.
     vec4 instance_tint = instanceTint();
     s.albedo *= pow(instance_tint.rgb, vec3(1.0 / 2.2));
+    // Color de vertice pedido por el MeshRenderer (como en skinned.frag).
+    if (instanceVertexColor()) s.albedo *= pow(v_color.rgb, vec3(1.0 / 2.2));
     s.emission *= instanceEmission();
     bool cut_out = s.alpha < 0.5 || instanceDissolve(instance_tint.a, gl_FragCoord.xy, camera.jitter.xy) ||
                    lodFadeDiscard(gl_FragCoord.xy, camera.jitter.xy);  // fundido de LOD
@@ -145,6 +147,9 @@ void main() {
     surface_shading = vec4(8.0 / 255.0, 0.0, 0.0, 0.0);
 #endif
     setupLightmap(v_world_position, camera.position.xyz);
+    // Para la vista de depuracion del color de vertice (si el modelo lo trae:
+    // GpuSkinnedPush::kFlagVertexColor).
+    if ((push.flags & (1u << 7)) != 0u) surface_vertex_color = v_color;
     surface_receive_decals = instanceReceivesDecals();
     writeSurface(vec4(clamp(s.albedo, 0.0, 1.0), s.alpha), n, final_normal, tangent_normal, n,
                  clamp(s.metallic, 0.0, 1.0), clamp(s.roughness, 0.04, 1.0), clamp(s.occlusion, 0.0, 1.0),

@@ -32,6 +32,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace cramion;
@@ -211,6 +212,33 @@ std::string staticLodFbx() {
       << "\t\t}\n\t}\n}\n"
       << "Connections:  {\n\tC: \"OO\",2000,0\n\tC: \"OO\",2001,0\n\tC: \"OO\",1000,2000\n\tC: \"OO\",1001,2001\n"
       << "\tC: \"OO\",4000,2000\n\tC: \"OO\",4000,2001\n}\n";
+    return s.str();
+}
+
+// v3-material: la caja con un color por cara (LayerElementColor, ByPolygonVertex
+// + IndexToDirect, como lo escriben Maya y Blender): 0 abajo rojo, 1 arriba
+// verde, 2 azul, 3 amarillo, 4 magenta y 5 cian.
+std::string coloredCubeFbx() {
+    std::string geometry = cubeGeometry(1000, "Painted");
+    std::ostringstream color;
+    color << "\t\tLayerElementColor: 0 {\n\t\t\tVersion: 101\n\t\t\tName: \"colorSet1\"\n"
+          << "\t\t\tMappingInformationType: \"ByPolygonVertex\"\n\t\t\tReferenceInformationType: \"IndexToDirect\"\n"
+          << "\t\t\tColors: *24 {\n\t\t\t\ta: 1,0,0,1,0,1,0,1,0,0,1,1,1,1,0,1,1,0,1,1,0,1,1,1\n\t\t\t}\n"
+          << "\t\t\tColorIndex: *24 {\n\t\t\t\ta: ";
+    for (int f = 0; f < 6; ++f) {
+        for (int k = 0; k < 4; ++k) color << (f + k > 0 ? "," : "") << f;
+    }
+    color << "\n\t\t\t}\n\t\t}\n";
+    geometry.insert(geometry.find("\t\tLayer: 0 {"), color.str());
+    const std::string uv_entry = "\t\t\t\tType: \"LayerElementUV\"\n\t\t\t\tTypedIndex: 0\n\t\t\t}\n";
+    geometry.insert(geometry.find(uv_entry) + uv_entry.size(),
+                    "\t\t\tLayerElement:  {\n\t\t\t\tType: \"LayerElementColor\"\n\t\t\t\tTypedIndex: 0\n\t\t\t}\n");
+    std::ostringstream s;
+    s << kHeader << "Objects:  {\n" << geometry << model(2000, "Painted", "Mesh", "0,0,0")
+      << "\tMaterial: 4000, \"Material::Paint\", \"\" {\n\t\tVersion: 102\n\t\tShadingModel: \"lambert\"\n"
+      << "\t\tMultiLayer: 0\n\t\tProperties70:  {\n\t\t\tP: \"DiffuseColor\", \"Color\", \"\", \"A\",1,1,1\n"
+      << "\t\t}\n\t}\n}\n"
+      << "Connections:  {\n\tC: \"OO\",2000,0\n\tC: \"OO\",1000,2000\n\tC: \"OO\",4000,2000\n}\n";
     return s.str();
 }
 
@@ -844,6 +872,87 @@ void testMorphMesh() {
     }
 }
 
+// v3-material: color de vertice (COLOR_0) al importar un FBX, con los dos
+// cargadores. RGBA8 con r en los 8 bits bajos (ModelData::vertex_colors).
+void testVertexColors(asset::FbxLoader loader) {
+    const bool ufbx = loader == asset::FbxLoader::Ufbx;
+    std::printf("\n[Color de vertice, %s]\n", ufbx ? "ufbx" : "assimp");
+    const std::filesystem::path file = writeTemp("cube_colors.fbx", coloredCubeFbx());
+    const LoadResult r = load(file, loader, false);
+    check(r.ok, "se lee");
+    if (!r.ok) {
+        std::printf("    %s\n", r.error.c_str());
+        return;
+    }
+    const asset::ModelData& m = r.model;
+    check(!m.vertices.empty() && m.vertex_colors.size() == m.vertices.size(), "un color por vertice");
+    if (m.vertex_colors.size() != m.vertices.size()) return;
+    // Cada cara de un color: los vertices con la misma normal, el mismo.
+    std::map<std::tuple<long, long, long>, std::set<std::uint32_t>> by_normal;
+    std::set<std::uint32_t> colors;
+    for (std::size_t i = 0; i < m.vertices.size(); ++i) {
+        const Vec3 n = m.vertices[i].normal;
+        by_normal[{std::lround(n.x), std::lround(n.y), std::lround(n.z)}].insert(m.vertex_colors[i]);
+        colors.insert(m.vertex_colors[i]);
+    }
+    bool uniform = by_normal.size() == 6;
+    for (const auto& [normal, set] : by_normal) uniform = uniform && set.size() == 1;
+    check(uniform && colors.size() == 6, "seis caras, cada una de su color");
+    const auto face = [&](long x, long y, long z) -> std::uint32_t {
+        const auto it = by_normal.find({x, y, z});
+        return it != by_normal.end() && it->second.size() == 1 ? *it->second.begin() : 0u;
+    };
+    check(face(0, 1, 0) == 0xFF00FF00u && face(0, -1, 0) == 0xFF0000FFu, "arriba verde y abajo rojo");
+    // Sin la capa de color: el modelo no lleva ninguno (nada que pagar).
+    const LoadResult plain = load(writeTemp("rock_plain.fbx", staticLodFbx()), loader, false);
+    check(plain.ok && plain.model.vertex_colors.empty(), "sin LayerElementColor: sin color de vertice");
+}
+
+// Un triangulo con COLOR_0 (VEC4 float): rojo, verde y azul con alfa 0.5.
+std::string coloredGltf() {
+    std::vector<unsigned char> buffer;
+    const auto floats = [&](std::initializer_list<float> values) {
+        for (const float f : values) {
+            unsigned char b[4];
+            std::memcpy(b, &f, 4);
+            buffer.insert(buffer.end(), b, b + 4);
+        }
+    };
+    floats({0, 0, 0, 1, 0, 0, 0, 1, 0});              // 0: posiciones
+    floats({1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0.5f});  // 36: colores
+    std::ostringstream s;
+    s << R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],)"
+      << R"("nodes":[{"name":"Tri","mesh":0}],)"
+      << R"("meshes":[{"name":"TriMesh","primitives":[{"attributes":{"POSITION":0,"COLOR_0":1}}]}],)"
+      << R"("buffers":[{"byteLength":)" << buffer.size() << R"(,"uri":"data:application/octet-stream;base64,)"
+      << base64(buffer) << R"("}],)"
+      << R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":48}],)"
+      << R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},)"
+      << R"({"bufferView":1,"componentType":5126,"count":3,"type":"VEC4"}]})";
+    return s.str();
+}
+
+void testGltfVertexColors() {
+    std::printf("\n[Color de vertice de glTF (COLOR_0), assimp]\n");
+    const LoadResult r = load(writeTemp("colors.gltf", coloredGltf()), asset::FbxLoader::Assimp, false);
+    check(r.ok, "se lee");
+    if (!r.ok) {
+        std::printf("    %s\n", r.error.c_str());
+        return;
+    }
+    const asset::ModelData& m = r.model;
+    const auto at = [&](const Vec3& p) -> std::uint32_t {
+        if (m.vertex_colors.size() != m.vertices.size()) return 0u;
+        for (std::size_t i = 0; i < m.vertices.size(); ++i) {
+            if (approx(m.vertices[i].position, p, 1e-5f)) return m.vertex_colors[i];
+        }
+        return 0u;
+    };
+    check(m.vertices.size() == 3 && at(Vec3{0, 0, 0}) == 0xFF0000FFu && at(Vec3{1, 0, 0}) == 0xFF00FF00u &&
+              at(Vec3{0, 1, 0}) == 0x80FF0000u,
+          "un color por vertice, con su alfa");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -910,6 +1019,9 @@ int main(int argc, char** argv) {
         testBrokenTake();
         testGltfMorph();
         testMorphMesh();
+        testVertexColors(asset::FbxLoader::Assimp);
+        testVertexColors(asset::FbxLoader::Ufbx);
+        testGltfVertexColors();
     }
     std::string env;
 #if defined(_WIN32)

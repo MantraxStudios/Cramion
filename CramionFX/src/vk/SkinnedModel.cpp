@@ -681,6 +681,14 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
                 out.createCompressed(device, w, h, blockFormat(texture.format), block, mips,
                                      texture.pixels.data() + offset, texture.pixels.size() - offset, *batch);
             }
+            // Nombre de depuracion (RenderDoc/Nsight; solo con VK_EXT_debug_utils):
+            // "Modelo: textura". La comparten los modelos con la misma imagen:
+            // lleva el del primero que la subio.
+            if (device.debugLabelsEnabled()) {
+                const std::string texture_name =
+                    stored.name.empty() ? "textura " + std::to_string(t) : stored.name;
+                out.setName((model.name + ": " + texture_name).c_str());
+            }
         }));
         if (lazy) {
             const std::lock_guard<std::mutex> lock(g_lazy_alpha_mutex);

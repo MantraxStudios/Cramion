@@ -28,6 +28,7 @@
           <tr><td><code>normals()</code>, <code>setNormals(lista)</code></td><td>Lista de <code>Vec3</code>. Si falta, se calcula sola al dibujarla.</td></tr>
           <tr><td><code>uv()</code>, <code>setUv(lista)</code></td><td>Coordenadas de textura en <code>Vec3</code> (se usan <code>x</code> e <code>y</code>).</td></tr>
           <tr><td><code>tangents()</code>, <code>setTangents(lista)</code></td><td>Lista de <code>Vec3</code> (para normal maps). Mejor <code>recalculateTangents()</code>.</td></tr>
+          <tr><td><code>colors()</code>, <code>setColors(lista)</code></td><td>Color por vértice: al darlos, un <code>Vec3</code> (alfa 1) o una lista <code>{r, g, b, a}</code> de 0 a 1 por vértice; al leerlos, listas <code>{r, g, b, a}</code>. Lista vacía = sin color. Lo usan el material con <code>vertexColor</code> y <code>VERTEX_COLOR</code> de los shaders (ver <a href="color-vertice.html">Color de vértice</a>).</td></tr>
           <tr><td><code>triangles()</code></td><td>Índices de la submalla 0, tres por triángulo, en sentido <strong class="text-white">antihorario</strong> visto desde fuera. Empiezan en <strong class="text-white">0</strong>: el vértice 0 es <code>vertices()[0]</code>.</td></tr>
           <tr><td><code>setTriangles(lista, submalla)</code>, <code>getTriangles(submalla)</code></td><td>Triángulos de cada submalla. Cada submalla es un hueco de material.</td></tr>
           <tr><td><code>subMeshCount()</code>, <code>setSubMeshCount(n)</code></td><td>Número de submallas.</td></tr>
@@ -43,7 +44,7 @@
           <tr><td><code>recalculateNormals()</code></td><td>Normales suaves por vértice (media de sus caras, por área). Para aristas duras, usa vértices separados en cada cara.</td></tr>
           <tr><td><code>recalculateTangents()</code></td><td>Tangentes a partir de las UV (para que se vean los normal maps).</td></tr>
           <tr><td><code>recalculateBounds()</code></td><td>Recalcula la caja envolvente.</td></tr>
-          <tr><td><code>setMaterial(submalla, campos)</code></td><td>Material de una submalla, con un objeto <code>Value{{"color", ...}, ...}</code>. Campos: <code>color</code> (<code>Vec3</code>), <code>alpha</code>, <code>metallic</code>, <code>roughness</code>, <code>emission</code> (<code>Vec3</code>), <code>emissionIntensity</code>, y las texturas <code>texture</code>, <code>normalMap</code>, <code>emissionMap</code> (rutas en Assets; <code>false</code> la quita), <code>normalStrength</code>, <code>tiling</code> y <code>offset</code> (<code>Vec3</code> x, y). El alfa de <code>texture</code> recorta (hojas, rejas, grietas). Solo se cambian los campos que pases. Un <code>.crmat</code> puesto con <code>entity().setMaterial(hueco, ruta)</code> manda sobre él.</td></tr>
+          <tr><td><code>setMaterial(submalla, campos)</code></td><td>Material de una submalla, con un objeto <code>Value{{"color", ...}, ...}</code>. Campos: <code>color</code> (<code>Vec3</code>), <code>alpha</code>, <code>metallic</code>, <code>roughness</code>, <code>emission</code> (<code>Vec3</code>), <code>emissionIntensity</code>, y las texturas <code>texture</code>, <code>normalMap</code>, <code>emissionMap</code> (rutas en Assets; <code>false</code> la quita), <code>normalStrength</code>, <code>tiling</code> y <code>offset</code> (<code>Vec3</code> x, y), y <code>vertexColor</code> (<code>true</code>: los <code>colors()</code> de la malla multiplican el color). El alfa de <code>texture</code> recorta (hojas, rejas, grietas). Solo se cambian los campos que pases. Un <code>.crmat</code> puesto con <code>entity().setMaterial(hueco, ruta)</code> manda sobre él.</td></tr>
           <tr><td><code>getMaterial(submalla)</code></td><td>Objeto con esos mismos campos.</td></tr>
           <tr><td><code>apply()</code></td><td>Sube los cambios a la GPU en el siguiente frame. Asignar una lista entera (<code>setVertices(...)</code>) ya lo hace.</td></tr>
           <tr><td><code>validate()</code></td><td><code>""</code> si se puede dibujar; si no, qué falla (índice fuera de rango, listas de distinto tamaño…). Una malla no válida no se dibuja y se avisa en la consola.</td></tr>
@@ -54,7 +55,8 @@
         Cambiar una malla sube solo esa malla (no se para la GPU ni se vuelve a subir la escena), así que se puede cambiar
         cada frame. Cambiar solo el color, el metal, la rugosidad o la emisión de un material ni siquiera la vuelve a subir:
         se actualiza al momento (efectos por frame). Cambiar texturas o repetición sí la vuelve a subir. Varias entidades pueden compartir la misma malla. Las mallas por código no se guardan en la escena:
-        se crean al empezar el juego. No tienen color por vértice; usa submallas con materiales distintos.
+        se crean al empezar el juego. Para colorear partes, <code>setColors(...)</code> con <code>vertexColor</code> en su
+        material, o submallas con materiales distintos.
       </div>
       <pre><code class="language-cpp">// Un triángulo a mano (en start() de un script)
 Mesh m = Mesh::create("Triángulo");

@@ -90,6 +90,26 @@ vec3 cramionPreviousPosition() {
     uint i = uint(gl_InstanceIndex) + uint(gl_VertexIndex);
     return bones[i >> 2u][i & 3u].xyz;
 }
+// INSTANCE_DATA tambien en vertex(): el registro del hueco de la instancia
+// (GpuLightmapRecord, set 0, binding 8; el mismo que leen los fragmentos con
+// v_instance_slot, lightmap_common.glsl). En el modo compatible ese binding
+// solo llega a los fragmentos (minimo de 4 storage buffers por etapa) y alli
+// no hay .crshader: vale cero (surface_common.glsl).
+uint cramion_instance_slot = 0u;
+#ifndef CRAMION_COMPAT
+struct CramionInstanceRecord {
+    vec4 scale_offset;
+    uvec4 info;
+    vec4 data[2];
+};
+layout(std430, set = 0, binding = 8) readonly buffer CramionInstanceRecords {
+    CramionInstanceRecord cramion_instance_records[];
+};
+vec4 cramionInstanceData(uint i) {
+    return i < 2u ? cramion_instance_records[cramion_instance_slot].data[i] : vec4(0.0);
+}
+#define INSTANCE_DATA(i) cramionInstanceData(uint(i))
+#endif
 
 #define CRAMION_VERTEX_STAGE 1
 #include "surface_common.glsl"
@@ -102,6 +122,7 @@ void main() {
                 in_weights.z * bones[base + in_joints.z] +
                 in_weights.w * bones[base + in_joints.w];
     v_instance_slot = base;
+    cramion_instance_slot = base;
     if ((push.flags & kFlagVertexColor) != 0u) cramion_vertex_color = unpackUnorm4x8(vertex_colors[gl_VertexIndex]);
     v_color = cramion_vertex_color;
 

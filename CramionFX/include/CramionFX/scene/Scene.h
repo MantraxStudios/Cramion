@@ -79,8 +79,11 @@ struct Actor {
     }
     bool hasInstanceParams() const {
         return tint.x != 1.0f || tint.y != 1.0f || tint.z != 1.0f || tint.w != 1.0f || emission_scale != 1.0f ||
-               !receive_decals || hasInstanceData();
+               !receive_decals || hasInstanceData() || vertex_color;
     }
+    // El color de vertice del modelo por el color base de sus materiales
+    // (MeshRenderer.vertex_color; bit kFlagVertexColor de su registro).
+    bool vertex_color = false;
 };
 
 // Escena: los modelos cargados, la camara y una unica luz direccional (el

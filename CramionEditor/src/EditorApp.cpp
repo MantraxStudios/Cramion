@@ -1721,8 +1721,9 @@ void EditorApp::syncWorld(float delta_seconds, bool secondary) {
     }
     renderer_.setViewSlot(view);
     renderer_.setEditorHelpersEnabled(!game);
-    // Vistas de los lightmaps (SceneDrawMode 4..6) encima del modo de la vista.
-    renderer_.setSceneDrawMode(lightmap_debug_view_ > 0 ? static_cast<gfx::SceneDrawMode>(3 + std::clamp(lightmap_debug_view_, 1, 3))
+    // Vistas de los lightmaps (SceneDrawMode 4..6) y del color de vertice (7)
+    // encima del modo de la vista.
+    renderer_.setSceneDrawMode(lightmap_debug_view_ > 0 ? static_cast<gfx::SceneDrawMode>(3 + std::clamp(lightmap_debug_view_, 1, 4))
                                                         : static_cast<gfx::SceneDrawMode>(scene_draw_mode_));
     if (!secondary && (view != last_render_view_ || (game && cinematics_.cutThisFrame()))) {
         renderer_.invalidateHistory();

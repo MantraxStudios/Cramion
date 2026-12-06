@@ -1,6 +1,7 @@
 #include "CramionFX/vk/VulkanCompat.h"
 
 #include "CramionFX/vk/VulkanDevice.h"
+#include "CramionFX/vk/VulkanShader.h"
 
 #include <algorithm>
 #include <array>
@@ -408,6 +409,20 @@ void pipelineBarrier(const vk::raii::CommandBuffer& cmd, const vk::DependencyInf
 
 vk::raii::Pipeline makeGraphicsPipeline(const VulkanDevice& device, vk::GraphicsPipelineCreateInfo info,
                                         const char* name) {
+    // Sin nombre: el de sus shaders ("skinned.vert + skinned.frag", sin el
+    // .spv), para RenderDoc y Nsight. Solo con VK_EXT_debug_utils (si no, ni
+    // se calcula).
+    std::string automatic;
+    if (name == nullptr && device.debugLabelsEnabled() && info.pStages != nullptr) {
+        for (std::uint32_t i = 0; i < info.stageCount; ++i) {
+            std::string stage = shaders::moduleName(info.pStages[i].module);
+            if (stage.empty()) continue;
+            if (stage.size() > 4 && stage.compare(stage.size() - 4, 4, ".spv") == 0) stage.resize(stage.size() - 4);
+            if (!automatic.empty()) automatic += " + ";
+            automatic += stage;
+        }
+        if (!automatic.empty()) name = automatic.c_str();
+    }
     // (Con nombre: se pone en cuanto existe el pipeline.)
     const auto named = [&](vk::raii::Pipeline pipeline) {
         if (name != nullptr) device.setObjectName(*pipeline, name);

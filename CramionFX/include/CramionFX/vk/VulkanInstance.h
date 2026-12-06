@@ -34,6 +34,9 @@ public:
     const vk::raii::Instance& handle() const { return instance_; }
     std::uint32_t apiVersion() const { return api_version_; }
     bool validationEnabled() const { return validation_enabled_; }
+    // VK_EXT_debug_utils activa (nombres y etiquetas para RenderDoc/Nsight):
+    // con la validacion o con CRAMION_VK_DEBUG_NAMES=1 si el sistema la tiene.
+    bool debugUtilsEnabled() const { return debug_utils_enabled_; }
     const std::vector<std::string>& enabledExtensions() const { return enabled_extensions_; }
     // El sistema la tiene (aunque no se haya activado).
     bool extensionAvailable(const std::string& name) const;
@@ -62,6 +65,7 @@ private:
     std::uint32_t api_version_ = VK_API_VERSION_1_0;
     bool validation_enabled_ = false;
     std::vector<std::string> enabled_extensions_;
+    bool debug_utils_enabled_ = false;
 };
 
 }  // namespace cramion::gfx

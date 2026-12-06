@@ -332,6 +332,12 @@ void EditorApp::drawMaterialEditor(const Uuid& uuid) {
         m.base_color = core::Vec4{toLinear(color[0]), toLinear(color[1]), toLinear(color[2]), color[3]};
         changed = true;
     }
+    // Color de vertice del modelo por el color base: en vivo (va en los bits
+    // del modelo de sombreado, sin volver a subir el modelo).
+    changed |= ImGui::Checkbox("Color de vértice", &m.vertex_color);
+    ImGui::SetItemTooltip("Multiplica el color base por el color de vértice del modelo (COLOR_0 del FBX, glTF u OBJ, "
+                          "o Mesh.colors en los scripts). Si el modelo no lo trae, no cambia nada.\n"
+                          "Los .crshader y el Shader Graph lo leen siempre (VERTEX_COLOR, nodo Color de vértice).");
 
     // --- Normal ---
     if (materialTextureSlot("Normal map", m.normal)) changed = structural = true;

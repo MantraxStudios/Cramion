@@ -76,6 +76,31 @@ std::vector<std::uint32_t> readIndices(const api::Call& c, std::size_t i) {
     return out;
 }
 
+// Colores por vertice (el argumento i; nil = sin color): cada uno un Vec3
+// (rgb, alfa 1), un {r, g, b} o {r, g, b, a} (0..1).
+std::vector<core::Vec4> readColors(const api::Call& c, std::size_t i) {
+    const api::Value::Array& items = c.list(i).items();
+    std::vector<core::Vec4> out;
+    out.reserve(items.size());
+    for (std::size_t k = 0; k < items.size(); ++k) {
+        const api::Value& v = items[k];
+        if (v.isVec3()) {
+            const Vec3 rgb = v.asVec3();
+            out.push_back(core::Vec4{rgb.x, rgb.y, rgb.z, 1.0f});
+            continue;
+        }
+        const std::size_t n = v.isArray() ? v.items().size() : 0;
+        if (n < 3 || n > 4) {
+            throw api::Error("el elemento " + std::to_string(k + 1) + " de la lista no es un color (Vec3 o {r, g, b, a})");
+        }
+        const auto channel = [&v](std::size_t j) {
+            return v[j].isNumber() ? static_cast<float>(v[j].asNumber()) : 0.0f;
+        };
+        out.push_back(core::Vec4{channel(0), channel(1), channel(2), n == 4 ? channel(3) : 1.0f});
+    }
+    return out;
+}
+
 // Mesh.cube(1) o Mesh.cube(Vec3(2, 1, 1)); nil = 1 x 1 x 1.
 Vec3 sizeArg(const api::Call& c, std::size_t i) {
     const api::Value& v = c.arg(i);
@@ -86,7 +111,7 @@ Vec3 sizeArg(const api::Call& c, std::size_t i) {
 
 // Material de una submalla (sin .crmat): {color, alpha, metallic, roughness,
 // emission, emissionIntensity, normalStrength, texture, normalMap,
-// emissionMap, tiling, offset}. Solo cambia lo que venga.
+// emissionMap, tiling, offset, vertexColor}. Solo cambia lo que venga.
 void setMaterial(ecs::Mesh& m, int submesh, const api::Value& t) {
     if (submesh < 0) return;
     bool layout = false;  // texturas o huecos nuevos: hay que volver a subirla
@@ -108,6 +133,8 @@ void setMaterial(ecs::Mesh& m, int submesh, const api::Value& t) {
     if (t["emission"].isVec3()) mat.emission = t["emission"].asVec3();
     number("emissionIntensity", mat.emission_intensity);
     number("normalStrength", mat.normal_strength);
+    // El color de vertice (mesh.colors) multiplica al color: solo factores.
+    if (t["vertexColor"].isBool()) mat.vertex_color = t["vertexColor"].truthy();
     const auto text = [&](const char* key, std::string& field) {
         const api::Value& o = t[key];
         if (o.isString() && o.asString() != field) {
@@ -151,6 +178,7 @@ api::Value getMaterial(const ecs::Mesh& m, int submesh) {
     t.set("emissionMap", mat.emission_map);
     t.set("tiling", Vec3{mat.tiling.x, mat.tiling.y, 0.0f});
     t.set("offset", Vec3{mat.offset.x, mat.offset.y, 0.0f});
+    t.set("vertexColor", mat.vertex_color);
     return t;
 }
 
@@ -267,6 +295,26 @@ void registerMeshApi(Runtime& rt) {
              return api::Value{};
          },
          {"", "lista de Vec3", "lista de Vec3"});
+    // Color por vertice, como mesh.colors de Unity: {r, g, b, a} (0..1) por
+    // vertice; al darlos, Vec3 (alfa 1) o {r, g, b(, a)}. Vacia = sin color.
+    // Lo leen VERTEX_COLOR (.crshader) y el material con vertexColor = true.
+    prop("colors",
+         [](api::Call& c) {
+             const ecs::Mesh& m = selfMesh(c);
+             api::Value::Array out;
+             out.reserve(m.colors.size());
+             for (const core::Vec4& v : m.colors) {
+                 out.emplace_back(api::Value::Array{api::Value(v.x), api::Value(v.y), api::Value(v.z), api::Value(v.w)});
+             }
+             return api::Value(std::move(out));
+         },
+         [](api::Call& c) {
+             ecs::Mesh& m = selfMesh(c);
+             m.colors = readColors(c, 0);
+             m.markModified();
+             return api::Value{};
+         },
+         {"", "colores por vertice {r, g, b, a} (Vec3 = alfa 1; vacia = sin color)", "lista"});
     // Los de la submalla 0 (como mesh.triangles de Unity).
     prop("triangles", [](api::Call& c) { return indexList(selfMesh(c).triangles(0)); },
          [](api::Call& c) {

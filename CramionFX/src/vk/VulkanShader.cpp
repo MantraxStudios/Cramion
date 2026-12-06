@@ -7,8 +7,11 @@
 #include <windows.h>
 #endif
 
+#include <cstdint>
 #include <fstream>
+#include <mutex>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace cramion::gfx::shaders {
@@ -87,8 +90,34 @@ vk::raii::ShaderModule loadModule(const VulkanDevice& device, const std::string&
 
     vk::raii::ShaderModule module(device.handle(), create_info);
     // El nombre del archivo, para RenderDoc/Nsight/validacion (nada sin ella).
-    device.setObjectName(*module, file_name.c_str());
+    nameModule(device, *module, file_name);
     return module;
+}
+
+namespace {
+
+// Modulo -> nombre (solo con VK_EXT_debug_utils). Un handle que se reutiliza
+// tras destruir su modulo se sobrescribe al nombrar el nuevo.
+std::mutex g_module_names_mutex;
+std::unordered_map<std::uint64_t, std::string> g_module_names;
+
+std::uint64_t moduleKey(vk::ShaderModule module) {
+    return (std::uint64_t)(static_cast<VkShaderModule>(module));
+}
+
+}  // namespace
+
+void nameModule(const VulkanDevice& device, vk::ShaderModule module, const std::string& name) {
+    if (!device.debugLabelsEnabled() || !module) return;
+    device.setObjectName(module, name.c_str());
+    const std::lock_guard<std::mutex> lock(g_module_names_mutex);
+    g_module_names[moduleKey(module)] = name;
+}
+
+std::string moduleName(vk::ShaderModule module) {
+    const std::lock_guard<std::mutex> lock(g_module_names_mutex);
+    const auto it = g_module_names.find(moduleKey(module));
+    return it != g_module_names.end() ? it->second : std::string();
 }
 
 }  // namespace cramion::gfx::shaders

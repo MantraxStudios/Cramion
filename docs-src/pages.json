@@ -709,6 +709,11 @@
           "slug": "transparentes",
           "title": "Transparentes: niebla, orden y OIT",
           "desc": "Niebla y luz volumétrica en partículas, VFX, sprites, vidrio y agua; el humo detrás del vidrio en su sitio; OIT."
+        },
+        {
+          "slug": "color-vertice",
+          "title": "Color de vértice y datos por instancia",
+          "desc": "VERTEX_COLOR e INSTANCE_DATA en materiales, shaders y Shader Graph; Voronoi; nombres en RenderDoc."
         }
       ]
     },

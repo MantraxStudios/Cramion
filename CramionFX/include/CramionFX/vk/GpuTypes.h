@@ -495,7 +495,8 @@ inline constexpr std::uint32_t kMaxFireZones = 4;
 // Parametros por instancia (MeshRenderer, lightmap_common.glsl): tint =
 // RGBA8 (rgb = tinte del color base, a = opacidad; 0xFFFFFFFF = sin cambio),
 // emission = escala de la emision en half float (0x3C00 = 1), flags: bit 0 =
-// no recibe decals. data = los vec4 propios de la instancia
+// no recibe decals, bit 1 = color de vertice en el color base. data = los vec4
+// propios de la instancia
 // (MeshRenderer.instance_data, INSTANCE_DATA(i) en los .crshader). Los lee el
 // fragment shader en el hueco que le pasa el de vertices (v_instance_slot):
 // gl_InstanceIndex en los lotes, bone_offset en los demas.
@@ -508,6 +509,8 @@ struct GpuLightmapRecord {
     std::uint32_t flags = 0;
     core::Vec4 data[kInstanceDataCount]{};
     static constexpr std::uint32_t kFlagNoDecals = 1u << 0;
+    // El color de vertice multiplica al color base (MeshRenderer.vertex_color).
+    static constexpr std::uint32_t kFlagVertexColor = 1u << 1;
 };
 static_assert(sizeof(GpuLightmapRecord) == 64, "GpuLightmapRecord debe coincidir con lightmap_common.glsl y glass.frag");
 

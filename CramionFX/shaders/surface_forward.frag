@@ -124,6 +124,10 @@ vec4 instanceData(uint i) {
     return i < 2u ? instance_records[v_instance_slot].data[i] : vec4(0.0);
 }
 #define INSTANCE_DATA(i) instanceData(uint(i))
+// Color de vertice del modelo (surface.vert lo pasa siempre; blanco si no lo
+// trae): VERTEX_COLOR tambien en los .crshader transparentes.
+layout(location = 10) in vec4 v_color;
+#define VERTEX_COLOR v_color
 
 layout(location = 0) out vec4 out_color;
 
@@ -334,6 +338,8 @@ void main() {
     // mezcla) y escala de la emision.
     vec4 instance_tint = unpackUnorm4x8(instance_records[v_instance_slot].info.y);
     s.albedo *= pow(instance_tint.rgb, vec3(1.0 / 2.2));
+    // Color de vertice pedido por el MeshRenderer (info.w bit 1).
+    if ((instance_records[v_instance_slot].info.w & 2u) != 0u) s.albedo *= pow(v_color.rgb, vec3(1.0 / 2.2));
     s.alpha *= instance_tint.a;
     s.emission *= unpackHalf2x16(instance_records[v_instance_slot].info.z).x * instance_tint.a;
 

@@ -34,6 +34,9 @@ struct GpuSurfaceShadowPush {
     // la disuelve con el tramado de skinned_shadow.frag.
     static constexpr std::uint32_t kOpacityShift = 8;
     static constexpr std::uint32_t kOpacityMask = 0xFFu << kOpacityShift;
+    // El modelo trae color de vertice (set 1, binding 11): VERTEX_COLOR en el
+    // vertex() de la sombra, como en surface.vert.
+    static constexpr std::uint32_t kVertexColor = 2u;
 };
 static_assert(sizeof(GpuSurfaceShadowPush) == 128, "GpuSurfaceShadowPush debe coincidir con surface_shadow.vert");
 

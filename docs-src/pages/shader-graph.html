@@ -21,7 +21,7 @@
 <table>
   <thead><tr><th>Grupo</th><th>Nodos</th></tr></thead>
   <tbody>
-    <tr><td>Entrada</td><td>UV, Tiempo, Posición (mundo), Normal, Dirección de vista, Cámara, Objeto, Color de vértice, Material (base)</td></tr>
+    <tr><td>Entrada</td><td>UV, Tiempo, Posición (mundo), Normal, Dirección de vista, Cámara, Objeto, Color de vértice, Datos de instancia, Material (base)</td></tr>
     <tr><td>Propiedades</td><td>Float, Rango, Color, Vector, Textura: salen en el Inspector del material</td></tr>
     <tr><td>Texturas</td><td>Muestrear textura 2D, triplanar</td></tr>
     <tr><td>Matemáticas</td><td>Sumar, restar, multiplicar, dividir, lerp, clamp, saturate, potencia, dot, cross, normalizar, 1 − x, smoothstep, step, seno, coseno, frac, remap...</td></tr>
@@ -33,6 +33,13 @@
 <p>
   Lo que no se conecta a la Salida conserva el valor del material (sus texturas y factores). Los pines de color: azul = float,
   verde = vec2, amarillo = vec3, rosa = vec4, rojo = textura, blanco = dinámico (acepta cualquiera).
+</p>
+<p>
+  <strong>Datos de instancia</strong> da los dos <code>vec4</code> propios de cada objeto (<em>Datos de instancia 0</em> y
+  <em>1</em> de su MeshRenderer): sirve en la superficie y en los vértices, y en la vista previa vale cero.
+  <strong>Voronoi</strong> es el <code>voronoi(p, jitter)</code> de los <code>.crshader</code> (salidas Distancia, Celdas y
+  Bordes); un grafo guardado con una versión anterior cambia de celdas al volver a guardarlo. Ver
+  <a href="color-vertice.html">Color de vértice y datos por instancia</a>.
 </p>
 
 <h3 id="vista-previa">Vista previa, código y errores</h3>

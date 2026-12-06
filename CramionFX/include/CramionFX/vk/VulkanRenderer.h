@@ -145,6 +145,9 @@ enum class SceneDrawMode : int {
     LightmapIrradiance = 4,
     SunVisibility = 5,
     LightmapUv = 6,
+    // El color de vertice de los modelos (sin luz; magenta oscuro = el modelo
+    // no lo trae): la misma tuberia que las vistas de los lightmaps.
+    VertexColor = 7,
 };
 
 // Nubes volumetricas (componente Sky).
@@ -655,6 +658,10 @@ public:
                              const std::vector<std::uint32_t>& fragment_spirv,
                              const std::vector<std::uint32_t>& shadow_vertex_spirv, bool transparent,
                              std::string* error = nullptr);
+    // Nombre de depuracion de sus pipelines (el del .crshader: "crshader
+    // Agua.crshader (G-buffer)"...), para RenderDoc y Nsight. Nada sin
+    // VK_EXT_debug_utils (validacion o CRAMION_VK_DEBUG_NAMES=1).
+    void nameSurfaceShader(std::int32_t id, const std::string& name);
     std::optional<PickResult> takePickResult();
     bool pickPending() const;
 

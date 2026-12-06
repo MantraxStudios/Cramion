@@ -32,6 +32,7 @@
 #include <CramionFX/asset/ImageFile.h>
 #include <CramionFX/asset/Model.h>
 #include <CramionFX/asset/ModelCache.h>
+#include <CramionFX/asset/ObjLoader.h>
 #include <sstream>
 #include <CramionFX/vk/FrameBudget.h>
 #include <CramionFX/vk/GraphicsSettings.h>
@@ -916,6 +917,157 @@ void testBlendShapeGpu() {
     }
 }
 
+// v3-material: color por vertice en las mallas de los scripts (Mesh::colors,
+// MeshMaterial::vertex_color) y en los OBJ ("v x y z r g b").
+void testVertexColors() {
+    std::printf("\n[Color de vertice]\n");
+    using core::Vec4;
+    check(ecs::Mesh::packColor(Vec4{1.0f, 0.0f, 0.0f, 1.0f}) == 0xFF0000FFu &&
+              ecs::Mesh::packColor(Vec4{0.0f, 0.5f, 1.0f, 0.0f}) == 0x00FF8000u,
+          "packColor: RGBA8 con r en los 8 bits bajos (ModelData::vertex_colors)");
+    check(ecs::Mesh::packColor(Vec4{-1.0f, 2.0f, std::nanf(""), 0.25f}) == 0x4000FF00u,
+          "packColor: fuera de 0..1 se recorta y NaN vale 0");
+    const Vec4 back = ecs::Mesh::unpackColor(ecs::Mesh::packColor(Vec4{0.2f, 0.4f, 0.6f, 0.8f}));
+    const float step = 0.5f / 255.0f + 1e-6f;
+    check(std::abs(back.x - 0.2f) < step && std::abs(back.y - 0.4f) < step && std::abs(back.z - 0.6f) < step &&
+              std::abs(back.w - 0.8f) < step,
+          "unpackColor deshace packColor (a 1/255)");
+
+    ecs::Mesh m;
+    m.vertices = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    m.setTriangles({0, 1, 2});
+    check(m.toModelData().vertex_colors.empty(), "sin colors el modelo no lleva color de vertice (nada que pagar)");
+    m.colors = {Vec4{1, 0, 0, 1}, Vec4{0, 1, 0, 1}, Vec4{0, 0, 1, 0.5f}};
+    const asset::ModelData colored = m.toModelData();
+    check(colored.vertex_colors.size() == 3 && colored.vertex_colors[0] == 0xFF0000FFu &&
+              colored.vertex_colors[1] == 0xFF00FF00u && colored.vertex_colors[2] == 0x80FF0000u,
+          "colors -> ModelData::vertex_colors");
+    check(m.validate().empty(), "validate con colors");
+    m.colors.pop_back();
+    check(m.validate().find("colors") != std::string::npos && m.toModelData().vertex_colors.empty(),
+          "colors con otro tamano: validate lo dice y no se sube a medias");
+    m.colors.push_back(Vec4{0, 0, 1, 1});
+    m.materials.resize(1);
+    check(!m.toModelData().materials[0].vertex_color_albedo, "el material no lo multiplica por defecto");
+    m.materials[0].vertex_color = true;
+    check(m.toModelData().materials[0].vertex_color_albedo, "MeshMaterial::vertex_color: el material lo multiplica");
+    m.clear();
+    check(m.colors.empty(), "clear quita los colores");
+
+    // OBJ: "v x y z r g b(a)" (MeshLab, Blender, Houdini), 0..1 o 0..255.
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "CramionObjColorTest";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    const auto load = [&](const char* name, const char* text) {
+        const std::filesystem::path file = dir / name;
+        std::ofstream(file, std::ios::binary) << text;
+        try {
+            return asset::loadObj(file);
+        } catch (const std::exception& e) {
+            std::printf("    %s: %s\n", name, e.what());
+            return asset::ModelData{};
+        }
+    };
+    // El color del vertice en esa posicion (0 si no esta).
+    const auto colorAt = [](const asset::ModelData& model, const Vec3& p) -> std::uint32_t {
+        if (model.vertex_colors.size() != model.vertices.size()) return 0u;
+        for (std::size_t i = 0; i < model.vertices.size(); ++i) {
+            if (core::length(model.vertices[i].position - p) < 1e-5f) return model.vertex_colors[i];
+        }
+        return 0u;
+    };
+    const asset::ModelData rgb = load("rgb.obj", "v 0 0 0 1 0 0\nv 1 0 0 0 1 0\nv 0 1 0 0 0 1 # azul\nf 1 2 3\n");
+    check(rgb.vertices.size() == 3 && rgb.vertex_colors.size() == 3 && colorAt(rgb, Vec3{0, 0, 0}) == 0xFF0000FFu &&
+              colorAt(rgb, Vec3{1, 0, 0}) == 0xFF00FF00u && colorAt(rgb, Vec3{0, 1, 0}) == 0xFFFF0000u,
+          "OBJ con r g b (0..1): un color por vertice");
+    const asset::ModelData bytes = load("bytes.obj", "v 0 0 0 255 128 0 64\nv 1 0 0 0 0 0\nv 0 1 0 0 0 0\nf 1 2 3\n");
+    // (r en los bits 0-7, g en 8-15, b en 16-23 y a en 24-31.)
+    check(colorAt(bytes, Vec3{0, 0, 0}) == 0x400080FFu && colorAt(bytes, Vec3{1, 0, 0}) == 0xFF000000u,
+          "OBJ con colores 0..255 y alfa");
+    const asset::ModelData mixed = load("mixed.obj", "v 0 0 0\nv 1 0 0 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    check(colorAt(mixed, Vec3{1, 0, 0}) == 0xFF0000FFu && colorAt(mixed, Vec3{0, 0, 0}) == 0xFFFFFFFFu &&
+              colorAt(mixed, Vec3{0, 1, 0}) == 0xFFFFFFFFu,
+          "OBJ con color solo en algunos: blanco los demas");
+    const asset::ModelData weighted = load("w.obj", "v 0 0 0 1\nv 1 0 0 1\nv 0 1 0 1\nf 1 2 3\n");
+    const asset::ModelData none = load("none.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    check(weighted.vertices.size() == 3 && weighted.vertex_colors.empty() && none.vertices.size() == 3 &&
+              none.vertex_colors.empty(),
+          "OBJ sin color (o con w): el modelo no lleva color de vertice");
+
+    // La escala (0..1 o 0..255) la decide el archivo entero, no cada vertice
+    // (cada linea de estos archivos suele caer en otro trozo del lector).
+    const asset::ModelData hdr = load("hdr.obj", "v 0 0 0 1.2 0.5 0.25\nv 1 0 0 0.2 0.4 0.6\nv 0 1 0 1.00001 1 1\nf 1 2 3\n");
+    check(colorAt(hdr, Vec3{0, 0, 0}) == 0xFF4080FFu && colorAt(hdr, Vec3{1, 0, 0}) == 0xFF996633u &&
+              colorAt(hdr, Vec3{0, 1, 0}) == 0xFFFFFFFFu,
+          "OBJ 0..1 con canales por encima de 1 (HDR, redondeo): se quedan en 1, no salen casi negros");
+    const asset::ModelData dark =
+        load("dark.obj", "v 0 0 0 200 100 50\nv 1 0 0 1 0 0\nv 0 1 0 0.000000 1.000000 254.999985\nf 1 2 3\n");
+    check(colorAt(dark, Vec3{0, 0, 0}) == 0xFF3264C8u && colorAt(dark, Vec3{1, 0, 0}) == 0xFF000001u &&
+              colorAt(dark, Vec3{0, 1, 0}) == 0xFFFF0100u,
+          "OBJ 0..255: un vertice oscuro (\"1 0 0\") no sale de color vivo; enteros escritos con decimales tambien");
+    // ZBrush (polypaint): "#MRGB" con 8 cifras hex por vertice (mascara y
+    // color), en el orden de las "v" aunque vaya en varias lineas; la mascara
+    // no es alfa y una cifra mala deja ese vertice en blanco.
+    const asset::ModelData zbrush = load("zbrush.obj",
+                                         "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n#MRGB ffff0000ff00ff00\n"
+                                         "#MRGB 00000080zz000000\nf 1 2 3\nf 2 4 3\n");
+    check(zbrush.vertex_colors.size() == zbrush.vertices.size() && colorAt(zbrush, Vec3{0, 0, 0}) == 0xFF0000FFu &&
+              colorAt(zbrush, Vec3{1, 0, 0}) == 0xFF00FF00u && colorAt(zbrush, Vec3{0, 1, 0}) == 0xFF800000u &&
+              colorAt(zbrush, Vec3{1, 1, 0}) == 0xFFFFFFFFu,
+          "OBJ de ZBrush (#MRGB): un color por vertice");
+
+    // Con cache (asset::loadModel): la cache guarda el color, y una de antes
+    // del color de vertice (la version del formato a secas, sin la revision
+    // del lector de OBJ) ya no vale: se rehace y el color sale.
+    {
+        const std::filesystem::path file = dir / "cached.obj";
+        const std::filesystem::path cache = dir / "cached.obj.cramcache";
+        std::ofstream(file, std::ios::binary) << "v 0 0 0 1 0 0\nv 1 0 0 0 1 0\nv 0 1 0 0 0 1\nf 1 2 3\n";
+        // Cabecera de la cache (ModelCache.cpp): magia, version e identidad del .obj.
+        struct CacheHeader {
+            char magic[4];
+            std::uint32_t version;
+            std::uint64_t size;
+            std::int64_t modified;
+        };
+        const auto header = [&] {
+            CacheHeader h{};
+            std::ifstream(cache, std::ios::binary).read(reinterpret_cast<char*>(&h), sizeof(h));
+            return h;
+        };
+        const auto loadCached = [&] {
+            try {
+                return asset::loadModel(file);
+            } catch (const std::exception& e) {
+                std::printf("    cached.obj: %s\n", e.what());
+                return asset::ModelData{};
+            }
+        };
+        const asset::ModelData imported = loadCached();  // importa y escribe la cache
+        const CacheHeader fresh = header();
+        const asset::ModelData cached = loadCached();  // de la cache
+        check(std::string(fresh.magic, 4) == "CRMC" && colorAt(imported, Vec3{0, 0, 0}) == 0xFF0000FFu &&
+                  colorAt(cached, Vec3{0, 0, 0}) == 0xFF0000FFu && colorAt(cached, Vec3{0, 1, 0}) == 0xFFFF0000u,
+              "OBJ con color por loadModel: la cache lo guarda");
+        CacheHeader stale = fresh;
+        stale.version = fresh.version & 0xFFFFu;
+        asset::ModelData colorless = asset::loadObj(file);
+        colorless.vertex_colors = std::vector<std::uint32_t>{};
+        {
+            std::ofstream out(cache, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(&stale), sizeof(stale));
+            asset::writeModelPayload(out, colorless);
+        }
+        const asset::ModelData redone = loadCached();
+        const CacheHeader after = header();
+        check(stale.version != fresh.version && colorAt(redone, Vec3{1, 0, 0}) == 0xFF00FF00u &&
+                  after.version == fresh.version && after.size == fresh.size && after.modified == fresh.modified,
+              "la cache de un OBJ de antes del color de vertice se rehace (antes lo perdia hasta tocar el .obj)");
+    }
+    std::filesystem::remove_all(dir, ec);
+}
+
 // Static batching (exportar): cubos Static en un lote, un espejo sigue con
 // las caras hacia fuera, lo que se mueve o no es Static no entra.
 void testStaticBatching() {
@@ -1034,6 +1186,31 @@ void testStaticBatching() {
               "capas y contornos: fuera del lote (capa 8, Outline, hijo con incluir hijos)");
         check(!child_in.get<ecs::EntityInfo>().static_batched && child_out.get<ecs::EntityInfo>().static_batched,
               "el hijo de un Outline sin incluir hijos si entra");
+    }
+
+    // Color de vertice por objeto (v3-material): va en el registro de su
+    // instancia, como INSTANCE_DATA, asi que se queda fuera del lote. Y se
+    // guarda con la escena.
+    {
+        ecs::World colored;
+        for (int i = 0; i < 4; ++i) {
+            ecs::Entity e = colored.create(("Caja" + std::to_string(i)).c_str());
+            e.setLocalPosition(Vec3{static_cast<float>(i) * 3.0f, 0.0f, 0.0f});
+            e.get<ecs::EntityInfo>().is_static = true;
+            e.add<ecs::MeshRenderer>().model = assets::AssetRef{assets::builtin::kCube, assets::AssetType::Model};
+            if (i == 3) e.get<ecs::MeshRenderer>().vertex_color = true;
+        }
+        ecs::World saved;
+        ecs::deserializeWorld(saved, ecs::serializeWorld(colored));
+        const ecs::Entity on = saved.findByName("Caja3");
+        const ecs::Entity off = saved.findByName("Caja0");
+        check(on.valid() && on.get<ecs::MeshRenderer>().vertex_color && off.valid() &&
+                  !off.get<ecs::MeshRenderer>().vertex_color,
+              "MeshRenderer.vertex_color se guarda en la escena (apagado por defecto)");
+        ecs::StaticBatchReport r;
+        const bool built = ecs::buildStaticBatch(colored, database, root / "Assets" / "color.crdata",
+                                                 ecs::StaticBatchOptions{}, r);
+        check(built && r.combined == 3 && r.kept_movable == 1, "MeshRenderer con color de vertice: fuera del lote");
     }
 
     ecs::StaticBatchReport again;
@@ -2146,6 +2323,7 @@ int main() {
     testImportProgress();
     testBlendShapeStorage();
     testBlendShapeGpu();
+    testVertexColors();
     testStaticBatching();
     testFloatingOrigin();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);

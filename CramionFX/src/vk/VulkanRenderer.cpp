@@ -3467,6 +3467,10 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
             surface_push.flags = (material.alpha_masked ? GpuSurfaceShadowPush::kAlphaTested : 0u) |
                                  (static_cast<std::uint32_t>(std::lround(draw.opacity * 255.0f))
                                   << GpuSurfaceShadowPush::kOpacityShift);
+            // VERTEX_COLOR en el vertex() de la sombra (como en surface.vert).
+            if ((material.shader_flags & GpuSkinnedPush::kFlagVertexColor) != 0u) {
+                surface_push.flags |= GpuSurfaceShadowPush::kVertexColor;
+            }
             surface_push.pick_id = pushSurfaceParams(frame_index, material.surface_params);
             cmd.pushConstants<GpuSurfaceShadowPush>(*skinned_pass_.shadowLayout(), skinned_pass_.shadowPushStages(), 0,
                                                     surface_push);
@@ -11025,6 +11029,17 @@ bool VulkanRenderer::updateSurfaceShader(std::int32_t id, const std::vector<std:
         return false;
     }
     return true;
+}
+
+void VulkanRenderer::nameSurfaceShader(std::int32_t id, const std::string& name) {
+    if (!device_.debugLabelsEnabled() || id < 0 || static_cast<std::size_t>(id) >= surface_pipelines_.size()) return;
+    const auto index = static_cast<std::size_t>(id);
+    const std::string base = "crshader " + name;
+    device_.setObjectName(*surface_pipelines_[index],
+                          (base + (surface_transparent_[index] != 0 ? " (transparente)" : " (G-buffer)")).c_str());
+    // [0] la del sol (cascadas), [1] la de las luces locales.
+    device_.setObjectName(*surface_shadow_pipelines_[index][0], (base + " (sombra)").c_str());
+    device_.setObjectName(*surface_shadow_pipelines_[index][1], (base + " (sombra local)").c_str());
 }
 
 std::uint32_t VulkanRenderer::pushSurfaceParams(std::uint32_t frame_index, const std::array<core::Vec4, asset::kSurfaceParamCount>& params) {

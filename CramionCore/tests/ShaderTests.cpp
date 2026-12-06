@@ -4,15 +4,23 @@
 // shader nuevo por defecto y el .crmat con shader. Y los del terreno (TERRENO
 // 3.0): sus variantes en el SPIR-V de los dos modos (normal y compatible).
 // Devuelve 0 si todo va.
+// v3-material: VERTEX_COLOR e INSTANCE_DATA en vertex() y surface() (y su
+// variante del modo compatible), el empaquetado del registro de la instancia
+// (GpuLightmapRecord en la CPU y en los shaders), el nodo Datos de instancia
+// del Shader Graph y la voronoi comun a los .crshader y al grafo.
 
 #include "CramionCore/asset/MaterialAsset.h"
+#include "CramionCore/asset/ShaderGraph.h"
 #include "CramionCore/asset/SurfaceShader.h"
 
+#include <CramionFX/vk/GpuTypes.h>
 #include <CramionFX/vk/ShaderCompiler.h>
 #include <CramionFX/vk/TransparentFog.h>
 #include <CramionFX/vk/VulkanShader.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -222,6 +230,187 @@ void testTerrainShaders(const std::filesystem::path& shader_dir) {
     }
 }
 
+// v3-material: color de vertice y datos por instancia en las dos funciones, y
+// las voronoi de siempre (sin jitter) junto a las nuevas (con jitter).
+const char* kInstanceShader = R"(// Celdas por instancia
+property float fuerza = 1
+
+void surface(inout Surface s) {
+    s.albedo *= VERTEX_COLOR.rgb;
+    vec3 celdas = voronoi(s.uv * 8.0, INSTANCE_DATA(1).x);
+    s.emission = INSTANCE_DATA(0).rgb * fuerza * celdas.x + vec3(voronoi(s.uv * 4.0).z * 0.0);
+    s.roughness = voronoi(s.worldPosition, 0.5).y * 0.5 + voronoi(s.worldPosition).x * 0.0;
+}
+
+void vertex(inout Vertex v) {
+    v.position += v.normal * INSTANCE_DATA(0).w * VERTEX_COLOR.a;
+}
+)";
+
+// Alguna variable del SPIR-V decorada con ese set y binding (OpDecorate = 71;
+// Binding = 33, DescriptorSet = 34). shaderc optimiza: un recurso que el
+// shader no lee no queda en el modulo.
+bool spirvHasBinding(const std::vector<std::uint32_t>& spirv, std::uint32_t set, std::uint32_t binding) {
+    if (spirv.size() < 5 || spirv[0] != 0x07230203u) return false;
+    std::map<std::uint32_t, std::uint32_t> sets, bindings;
+    for (std::size_t i = 5; i < spirv.size();) {
+        const std::uint32_t count = spirv[i] >> 16;
+        const std::uint32_t op = spirv[i] & 0xFFFFu;
+        if (count == 0 || i + count > spirv.size()) break;
+        if (op == 71 && count >= 4) {
+            if (spirv[i + 2] == 34) sets[spirv[i + 1]] = spirv[i + 3];
+            if (spirv[i + 2] == 33) bindings[spirv[i + 1]] = spirv[i + 3];
+        }
+        i += count;
+    }
+    for (const auto& [id, b] : bindings) {
+        const auto it = sets.find(id);
+        if (b == binding && it != sets.end() && it->second == set) return true;
+    }
+    return false;
+}
+
+// El registro de la instancia tal como lo ve el shader (sin nombres: shaderc
+// optimiza y los quita): un array sin tamano de structs de 3 miembros cuyo
+// paso es el de GpuLightmapRecord, con los miembros donde estan en C++ (vec4
+// scale_offset, uvec4 info = layer/tint/emission/flags, vec4 data[2]) y data
+// con paso de un vec4. OpTypeArray = 28, OpTypeRuntimeArray = 29,
+// OpTypeStruct = 30, OpDecorate = 71 (ArrayStride = 6), OpMemberDecorate = 72
+// (Offset = 35).
+bool spirvHasInstanceRecord(const std::vector<std::uint32_t>& spirv) {
+    if (spirv.size() < 5 || spirv[0] != 0x07230203u) return false;
+    std::map<std::uint32_t, std::uint32_t> strides, runtime_arrays;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> structs;
+    std::map<std::uint32_t, std::map<std::uint32_t, std::uint32_t>> offsets;
+    std::map<std::uint32_t, std::uint32_t> arrays;  // array -> tipo del elemento
+    for (std::size_t i = 5; i < spirv.size();) {
+        const std::uint32_t count = spirv[i] >> 16;
+        const std::uint32_t op = spirv[i] & 0xFFFFu;
+        if (count == 0 || i + count > spirv.size()) break;
+        if (op == 71 && count >= 4 && spirv[i + 2] == 6) strides[spirv[i + 1]] = spirv[i + 3];
+        if (op == 72 && count >= 5 && spirv[i + 3] == 35) offsets[spirv[i + 1]][spirv[i + 2]] = spirv[i + 4];
+        if (op == 28 && count >= 4) arrays[spirv[i + 1]] = spirv[i + 2];
+        if (op == 29 && count >= 3) runtime_arrays[spirv[i + 1]] = spirv[i + 2];
+        if (op == 30 && count >= 2) structs[spirv[i + 1]].assign(spirv.begin() + i + 2, spirv.begin() + i + count);
+        i += count;
+    }
+    using Record = gfx::GpuLightmapRecord;
+    for (const auto& [array, element] : runtime_arrays) {
+        const auto stride = strides.find(array);
+        const auto members = structs.find(element);
+        if (stride == strides.end() || stride->second != sizeof(Record) || members == structs.end() ||
+            members->second.size() != 3) {
+            continue;
+        }
+        const std::map<std::uint32_t, std::uint32_t>& at = offsets[element];
+        const auto data_stride = strides.find(members->second[2]);
+        if (at.size() == 3 && at.at(0) == offsetof(Record, scale_offset) && at.at(1) == offsetof(Record, layer) &&
+            at.at(2) == offsetof(Record, data) && arrays.count(members->second[2]) != 0 &&
+            data_stride != strides.end() && data_stride->second == sizeof(core::Vec4)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// La variante del modo compatible (moviles y GPU antiguas): el mismo GLSL con
+// CRAMION_COMPAT definido tras el #version, como CMake compila shaders/compat.
+std::string compatVariant(const std::string& glsl) {
+    const std::size_t version = glsl.find("#version");
+    const std::size_t eol = version == std::string::npos ? std::string::npos : glsl.find('\n', version);
+    if (eol == std::string::npos) return "#define CRAMION_COMPAT 1\n" + glsl;
+    return glsl.substr(0, eol + 1) + "#define CRAMION_COMPAT 1\n" + glsl.substr(eol + 1);
+}
+
+// Nodo Datos de instancia y Voronoi del Shader Graph (generar, compilar si hay
+// shaderc y la vista previa en la CPU).
+void testGraphNodes(const std::filesystem::path& templates) {
+    std::printf("Shader Graph: Datos de instancia y Voronoi\n");
+    namespace sg = assets::shadergraph;
+    const sg::NodeDef* data_def = sg::findNodeDef("instance_data");
+    check(data_def != nullptr && data_def->outputs.size() == 2 && data_def->category == "Entrada" &&
+              !data_def->fragment_only,
+          "nodo Datos de instancia: dos vec4, tambien en los vertices");
+    const sg::NodeDef* voronoi_def = sg::findNodeDef("voronoi");
+    check(voronoi_def != nullptr && voronoi_def->outputs.size() == 3 && voronoi_def->inputs.size() == 3,
+          "Voronoi: Distancia, Celdas y Bordes");
+
+    sg::Graph graph = sg::makeDefault();
+    const int master = graph.master() != nullptr ? graph.master()->id : 0;
+    const sg::NodeDef* master_def = sg::findNodeDef("master");
+    const int emission = master_def != nullptr ? sg::findPin(*master_def, "emision", false) : -1;
+    const int displacement = master_def != nullptr ? sg::findPin(*master_def, "desplazamiento (vertice)", false) : -1;
+    const int data = graph.add("instance_data", -300.0f, 300.0f);
+    const int cells = graph.add("voronoi", 0.0f, 300.0f);
+    std::string link_error;
+    const bool linked = master != 0 && emission >= 0 && displacement >= 0 && data != 0 && cells != 0 &&
+                        graph.connect(data, 1, cells, 2, &link_error) &&           // Dato 1 -> Aleatorio
+                        graph.connect(cells, 2, master, emission, &link_error) &&   // Bordes -> Emision
+                        graph.connect(data, 0, master, displacement, &link_error);  // Dato 0 -> Desplazamiento
+    check(linked, "Dato 1 -> Aleatorio, Bordes -> Emision, Dato 0 -> Desplazamiento", link_error);
+    sg::GenerateResult generated;
+    const bool generated_ok = linked && sg::generate(graph, "Celdas", generated) && generated.errors.empty();
+    check(generated_ok && generated.has_vertex && generated.code.find("INSTANCE_DATA(0)") != std::string::npos &&
+              generated.code.find("INSTANCE_DATA(1)") != std::string::npos,
+          "genera INSTANCE_DATA en surface() y en vertex()",
+          generated.errors.empty() ? std::string{} : generated.errors.front());
+    check(generated.code.find("voronoi(") != std::string::npos && generated.code.find("sg_voronoi") == std::string::npos,
+          "el Voronoi del grafo es el de los .crshader (sin copia propia)");
+    if (generated_ok && gfx::shaders::compilerAvailable()) {
+        assets::SurfaceShaderSource source;
+        assets::SurfaceShaderPrograms programs;
+        std::string error;
+        const bool compiled = assets::parseSurfaceShader(generated.code, "Celdas.crshader", source, &error) &&
+                              assets::compileSurfaceShader(source, templates, programs, &error);
+        check(compiled && !programs.shadow_vertex.empty() && spirvHasBinding(programs.vertex, 0, 8),
+              "el .crshader del grafo compila (con su sombra)", error);
+    }
+
+    // Vista previa (CPU): la misma voronoi que surface_common.glsl.
+    const core::Vec3 a = sg::voronoiPreview(1.37f, -2.5f, 1.0f);
+    const core::Vec3 b = sg::voronoiPreview(1.37f, -2.5f, 1.0f);
+    check(a.x == b.x && a.y == b.y && a.z == b.z, "voronoiPreview es determinista");
+    bool in_range = true;
+    for (int i = 0; i < 400; ++i) {
+        const float px = -10.0f + 0.137f * static_cast<float>(i);
+        const float py = 7.3f - 0.091f * static_cast<float>(i);
+        const core::Vec3 v = sg::voronoiPreview(px, py, 1.0f);
+        in_range = in_range && v.x >= 0.0f && v.x <= v.y && v.x < 1.5f && v.z >= 0.0f && v.z < 1.0f;
+    }
+    check(in_range, "F1 <= F2, F1 < 1.5 y valor de celda en [0, 1)");
+    const core::Vec3 grid = sg::voronoiPreview(1.5f, 2.0f, 0.0f);
+    check(std::abs(grid.x - 0.5f) < 1e-5f && std::abs(grid.y - 0.5f) < 1e-5f,
+          "jitter 0: centros en la cuadricula (a 0.5 de 1.5, 2)");
+    // (`distant` y no `far`: con TransparentFog.h llega windows.h, que define far.)
+    const core::Vec3 distant = sg::voronoiPreview(3.0e9f, -3.0e9f, 1.0f);
+    check(std::isfinite(distant.x) && std::isfinite(distant.y) && distant.z >= 0.0f && distant.z < 1.0f,
+          "lejos del origen (fuera de un int): sin desbordar");
+    const core::Vec3 nan = sg::voronoiPreview(std::nanf(""), 0.25f, 1.0f);
+    const core::Vec3 origin = sg::voronoiPreview(0.0f, 0.25f, 1.0f);
+    check(nan.x == origin.x && nan.y == origin.y && nan.z == origin.z, "NaN: como 0 (sin pasar NaN a int)");
+
+    sg::Graph lone;
+    const int node = lone.add("voronoi", 0.0f, 0.0f);
+    sg::Evaluator evaluator(lone, [](const std::string&, core::Vec2) { return core::Vec4{1.0f, 1.0f, 1.0f, 1.0f}; });
+    sg::PreviewPoint point;
+    point.uv = core::Vec2{0.31f, 0.77f};
+    const core::Vec3 expected = sg::voronoiPreview(0.31f * 5.0f, 0.77f * 5.0f, 1.0f);
+    const float f1 = evaluator.output(point, node, 0).x;
+    const float id = evaluator.output(point, node, 1).x;
+    const float edge = evaluator.output(point, node, 2).x;
+    check(std::abs(f1 - expected.x) < 1e-6f && std::abs(id - expected.z) < 1e-6f &&
+              std::abs(edge - (expected.y - expected.x)) < 1e-6f,
+          "vista previa del nodo: Distancia, Celdas y Bordes (escala 5, aleatorio 1)");
+    sg::Graph data_only;
+    const int data_node = data_only.add("instance_data", 0.0f, 0.0f);
+    sg::Evaluator data_evaluator(data_only, [](const std::string&, core::Vec2) { return core::Vec4{}; });
+    // (output() da el alfa a 1 para dibujarlo: se miran x, y, z y el ancho.)
+    int width = 0;
+    const core::Vec4 zero = data_evaluator.output(point, data_node, 1, &width);
+    check(width == 4 && zero.x == 0.0f && zero.y == 0.0f && zero.z == 0.0f,
+          "Datos de instancia en la vista previa: cero (como un objeto sin datos)");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -336,7 +525,65 @@ int main(int argc, char** argv) {
         const bool olas_ok = assets::parseSurfaceShader(with_vertex, "Olas.crshader", fresh, &error) &&
                              fresh.has_vertex && assets::compileSurfaceShader(fresh, templates, vertex, fragment, &error);
         check(olas_ok, "y con su vertex() de ejemplo", error);
+
+        // --- v3-material: color de vertice y datos por instancia ---
+        std::printf("Color de vertice y datos por instancia\n");
+        assets::SurfaceShaderSource instanced;
+        assets::SurfaceShaderPrograms programs;
+        const bool instanced_ok = assets::parseSurfaceShader(kInstanceShader, "Instancias.crshader", instanced, &error) &&
+                                  assets::compileSurfaceShader(instanced, templates, programs, &error);
+        check(instanced_ok && !programs.shadow_vertex.empty(),
+              "VERTEX_COLOR e INSTANCE_DATA en surface() y vertex() (y en su sombra); voronoi con y sin jitter", error);
+        check(spirvHasBinding(programs.vertex, 0, 8) && spirvHasBinding(programs.shadow_vertex, 0, 8),
+              "vertex() con INSTANCE_DATA lee el registro de su instancia (set 0, binding 8)");
+        check(spirvHasBinding(programs.shadow_vertex, 1, 11),
+              "la sombra de vertex() lee el color de vertice (set 1, binding 11)");
+        // Empaquetado de los datos por instancia: el registro que escribe la
+        // CPU (GpuLightmapRecord) y el que leen los tres programas, igual.
+        check(spirvHasInstanceRecord(programs.vertex) && spirvHasInstanceRecord(programs.shadow_vertex) &&
+                  spirvHasInstanceRecord(programs.fragment),
+              "registro de la instancia: 64 B, info en 16 y data[2] en 32 (como GpuLightmapRecord)");
+        check(gfx::GpuLightmapRecord::kFlagNoDecals == 1u && gfx::GpuLightmapRecord::kFlagVertexColor == 2u &&
+                  gfx::kInstanceDataCount == 2u,
+              "bits de info.w (1 = sin decals, 2 = color de vertice) y dos vec4 de datos, como en los shaders");
+        std::vector<std::uint32_t> plain_vertex, plain_fragment;
+        const bool plain_ok = assets::compileSurfaceShader(shader, templates, plain_vertex, plain_fragment, &error);
+        check(plain_ok && !spirvHasBinding(plain_vertex, 0, 8),
+              "sin INSTANCE_DATA en vertex(): los vertices no leen el registro (nada que pagar)", error);
+        assets::SurfaceShaderSource glassy;
+        const bool glassy_ok =
+            assets::parseSurfaceShader(std::string("domain transparent\n") + kInstanceShader, "Vidrio.crshader", glassy,
+                                       &error) &&
+            glassy.domain == assets::SurfaceDomain::Transparent &&
+            assets::compileSurfaceShader(glassy, templates, programs, &error);
+        check(glassy_ok, "y con domain transparent (surface_forward.frag tambien da VERTEX_COLOR)", error);
+        check(glassy_ok && spirvHasInstanceRecord(programs.fragment),
+              "surface_forward.frag lee el mismo registro de la instancia");
+
+        // Variante del modo compatible: alli no hay .crshader, pero la
+        // plantilla se compila igual (CMake, shaders/compat). INSTANCE_DATA
+        // vale cero en los vertices: el binding 8 no llega a esa etapa.
+        bool compat_ok = true;
+        std::string compat_error;
+        std::vector<std::uint32_t> compat_vertex;
+        for (const assets::SurfaceStage stage :
+             {assets::SurfaceStage::Vertex, assets::SurfaceStage::Fragment, assets::SurfaceStage::ShadowVertex}) {
+            std::string glsl, message;
+            std::vector<std::uint32_t> spirv;
+            const gfx::shaders::Stage kind =
+                stage == assets::SurfaceStage::Fragment ? gfx::shaders::Stage::Fragment : gfx::shaders::Stage::Vertex;
+            const bool ok = assets::generateSurfaceGlsl(instanced, stage, templates, glsl, &message) &&
+                            gfx::shaders::compile(compatVariant(glsl), kind, "Instancias.crshader", spirv, message);
+            if (!ok) {
+                compat_ok = false;
+                compat_error = message;
+            }
+            if (stage == assets::SurfaceStage::Vertex) compat_vertex = spirv;
+        }
+        check(compat_ok, "variante compatible (CRAMION_COMPAT): compila con VERTEX_COLOR e INSTANCE_DATA", compat_error);
+        check(compat_ok && !spirvHasBinding(compat_vertex, 0, 8), "variante compatible: los vertices no piden el binding 8");
     }
+    testGraphNodes(templates);
 
     std::printf("Material con shader\n");
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "cramion_shader_tests";

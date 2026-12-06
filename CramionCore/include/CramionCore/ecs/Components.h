@@ -153,6 +153,10 @@ struct MeshRenderer {
         mutable int index_hint = -1;
     };
     std::vector<BlendShapeWeight> blend_shapes;
+    // Color de vertice del modelo (COLOR_0) por el color base de todos sus
+    // materiales, solo en este objeto (como la casilla del .crmat, sin crear
+    // uno). Si el modelo no lo trae, nada. Va por instancia: no rompe el lote.
+    bool vertex_color = false;
 
     void reflect(PropertyVisitor& v);
 };

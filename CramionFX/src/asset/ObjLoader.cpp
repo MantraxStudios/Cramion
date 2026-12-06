@@ -80,6 +80,20 @@ struct LineReader {
         p = result.ptr;
         return value;
     }
+
+    // Otro numero si lo hay (false al final de la linea o ante un comentario).
+    bool tryNumber(float& value) {
+        skipSpaces();
+        if (p >= end || *p == '#') {
+            return false;
+        }
+        const auto result = core::parseFloat(p, end, value);
+        if (result.ec != std::errc{}) {
+            return false;
+        }
+        p = result.ptr;
+        return true;
+    }
 };
 
 // --- Parseo en paralelo --------------------------------------------------------
@@ -104,6 +118,19 @@ struct MaterialSwitch {
 
 struct Chunk {
     std::vector<Vec3> positions;
+    // Color de cada posicion (RGBA8, r en los 8 bits bajos), de "v x y z r g b"
+    // (MeshLab, Blender, Houdini). Vacio mientras ninguna "v" del trozo lo
+    // traiga; desde la primera, uno por posicion (blanco las demas). Leido de
+    // 0 a 1 y de 0 a 255 (colors_255): cual vale lo decide el archivo entero
+    // al unir los trozos (objColorsIn255), no cada vertice ni cada trozo.
+    std::vector<std::uint32_t> colors;
+    std::vector<std::uint32_t> colors_255;
+    bool colors_fractional = false;  // algun canal con decimales (no es 0..255)
+    bool colors_over_one = false;    // algun canal pasa de 1
+    // Color de ZBrush (polypaint): lineas "#MRGB" con 8 cifras hex por vertice
+    // (MMRRGGBB: mascara y color), en el orden de las "v" del archivo entero.
+    // Manda sobre el de las "v" (como en ufbx).
+    std::vector<std::uint32_t> mrgb;
     std::vector<Vec2> texcoords;
     std::vector<Vec3> normals;
     std::vector<Corner> corners;  // 3 por triangulo
@@ -127,6 +154,30 @@ std::int32_t parseIndex(std::string_view text, std::size_t local_count) {
         return static_cast<std::int32_t>(static_cast<std::uint32_t>(local) | kLocal);
     }
     return -1;
+}
+
+// Color de una "v" (r g b o r g b a) a RGBA8, con los canales de 0 a `top`
+// (1 o 255); lo que se sale se recorta y NaN vale 0.
+std::uint32_t packObjColor(const float (&value)[4], int count, float top) {
+    const auto byte = [top](float c) {
+        const float v = c >= 0.0f ? std::min(c, top) / top : 0.0f;
+        return static_cast<std::uint32_t>(v * 255.0f + 0.5f);
+    };
+    const std::uint32_t alpha = count >= 4 ? byte(value[3]) : 255u;
+    return byte(value[0]) | (byte(value[1]) << 8) | (byte(value[2]) << 16) | (alpha << 24);
+}
+
+// Escala del color de un OBJ, con el archivo entero: casi siempre 0..1, pero
+// algunos programas escriben 0..255 (enteros). Es 0..255 si todos los canales
+// son enteros y alguno pasa de 1; si no, 0..1 (lo que pase de 1, HDR o un
+// redondeo, se queda en 1). Decidirlo por vertice leia de color vivo los
+// vertices oscuros de un 0..255 ("1 0 0") y casi negros los que se pasaban un
+// poco de 1 en un 0..1; por trozo dependeria de cuantos hilos tiene el equipo.
+bool objColorsIn255(const std::vector<Chunk>& chunks) {
+    const auto fractional = [](const Chunk& chunk) { return chunk.colors_fractional; };
+    const auto over_one = [](const Chunk& chunk) { return chunk.colors_over_one; };
+    return std::none_of(chunks.begin(), chunks.end(), fractional) &&
+           std::any_of(chunks.begin(), chunks.end(), over_one);
 }
 
 Corner parseCorner(std::string_view token, const Chunk& chunk) {
@@ -164,6 +215,29 @@ void parseChunk(const char* begin, const char* end, Chunk& chunk) {
             const float y = reader.number();
             const float z = reader.number();
             chunk.positions.push_back(Vec3{x, y, z});
+            // Detras: nada, w (1 numero: se ignora) o el color (3 o 4).
+            float extra[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            int count = 0;
+            while (count < 4 && reader.tryNumber(extra[count])) {
+                ++count;
+            }
+            if (count >= 3) {
+                if (chunk.colors.size() + 1 < chunk.positions.size()) {
+                    chunk.colors.resize(chunk.positions.size() - 1, 0xFFFFFFFFu);
+                    chunk.colors_255.resize(chunk.positions.size() - 1, 0xFFFFFFFFu);
+                }
+                for (int i = 0; i < count; ++i) {
+                    // (Con margen: "127.999992" de un 0..255 escrito con %f es entero.)
+                    chunk.colors_fractional =
+                        chunk.colors_fractional || std::fabs(extra[i] - std::round(extra[i])) > 0.01f;
+                    chunk.colors_over_one = chunk.colors_over_one || extra[i] > 1.5f;
+                }
+                chunk.colors.push_back(packObjColor(extra, count, 1.0f));
+                chunk.colors_255.push_back(packObjColor(extra, count, 255.0f));
+            } else if (!chunk.colors.empty()) {
+                chunk.colors.push_back(0xFFFFFFFFu);
+                chunk.colors_255.push_back(0xFFFFFFFFu);
+            }
         } else if (keyword == "vt") {
             const float u = reader.number();
             const float v = reader.number();
@@ -193,6 +267,17 @@ void parseChunk(const char* begin, const char* end, Chunk& chunk) {
         } else if (keyword == "o" || keyword == "g") {
             chunk.groups.push_back(
                 MaterialSwitch{chunk.corners.size() / 3, std::string(reader.rest())});
+        } else if (keyword == "#MRGB") {
+            // (La mascara no es alfa: se ignora. Una cifra mala, blanco.)
+            const std::string_view hex = reader.token();
+            for (std::size_t i = 0; i + 8 <= hex.size(); i += 8) {
+                std::uint32_t value = 0;
+                const auto result = std::from_chars(hex.data() + i, hex.data() + i + 8, value, 16);
+                const bool ok = result.ec == std::errc{} && result.ptr == hex.data() + i + 8;
+                const std::uint32_t rgba =
+                    ((value >> 16) & 0xFFu) | (value & 0xFF00u) | ((value & 0xFFu) << 16) | 0xFF000000u;
+                chunk.mrgb.push_back(ok ? rgba : 0xFFFFFFFFu);
+            }
         }
 
         line = line_end + 1;
@@ -323,6 +408,7 @@ struct MaterialMesh {
     std::vector<SkinnedVertex> vertices;
     std::vector<std::uint32_t> indices;  // locales a `vertices`
     std::vector<Cluster> clusters;
+    std::vector<std::uint32_t> colors;  // uno por vertice (vacio si el OBJ no trae color)
 };
 
 // Reordena los triangulos de la malla por celdas del espacio (segun su
@@ -395,7 +481,8 @@ struct CornerEqual {
 };
 
 MaterialMesh buildMesh(const std::vector<Corner>& corners, const std::vector<Vec3>& positions,
-                       const std::vector<Vec2>& texcoords, const std::vector<Vec3>& normals) {
+                       const std::vector<Vec2>& texcoords, const std::vector<Vec3>& normals,
+                       const std::vector<std::uint32_t>& colors) {
     MaterialMesh mesh;
     mesh.indices.reserve(corners.size());
 
@@ -421,6 +508,10 @@ MaterialMesh buildMesh(const std::vector<Corner>& corners, const std::vector<Vec
             vertex.joints[0] = 0;
             vertex.weights[0] = 1.0f;
             mesh.vertices.push_back(vertex);
+            // (Mismo indice que la posicion: el color va con la "v".)
+            if (!colors.empty()) {
+                mesh.colors.push_back(colors[static_cast<std::size_t>(corner.v)]);
+            }
         }
         mesh.indices.push_back(it->second);
     }
@@ -548,6 +639,14 @@ ModelData loadObj(const std::filesystem::path& path, bool by_object) {
     std::vector<Vec3> positions;
     std::vector<Vec2> texcoords;
     std::vector<Vec3> normals;
+    // Color de vertice: solo si alguna "v" (o un "#MRGB") lo trae (si no, el
+    // modelo no lleva ninguno y no cuesta nada); entonces uno por posicion.
+    std::vector<std::uint32_t> colors;
+    std::vector<std::uint32_t> mrgb;
+    const bool any_color = std::any_of(chunks.begin(), chunks.end(), [](const Chunk& chunk) {
+        return !chunk.colors.empty() || !chunk.mrgb.empty();
+    });
+    const bool colors_in_255 = any_color && objColorsIn255(chunks);
     std::size_t corner_total = 0;
     for (const Chunk& chunk : chunks) {
         corner_total += chunk.corners.size();
@@ -666,10 +765,23 @@ ModelData loadObj(const std::filesystem::path& path, bool by_object) {
         }
 
         positions.insert(positions.end(), chunk.positions.begin(), chunk.positions.end());
+        if (any_color) {
+            std::vector<std::uint32_t>& chunk_colors = colors_in_255 ? chunk.colors_255 : chunk.colors;
+            if (chunk_colors.empty()) {
+                colors.insert(colors.end(), chunk.positions.size(), 0xFFFFFFFFu);
+            } else {
+                chunk_colors.resize(chunk.positions.size(), 0xFFFFFFFFu);
+                colors.insert(colors.end(), chunk_colors.begin(), chunk_colors.end());
+            }
+            mrgb.insert(mrgb.end(), chunk.mrgb.begin(), chunk.mrgb.end());
+        }
         texcoords.insert(texcoords.end(), chunk.texcoords.begin(), chunk.texcoords.end());
         normals.insert(normals.end(), chunk.normals.begin(), chunk.normals.end());
         chunk = Chunk{};  // Libera la memoria del trozo cuanto antes.
     }
+    // El de ZBrush, por orden: el n-esimo, a la n-esima "v" (los que sobren no van a ninguna).
+    std::copy_n(mrgb.begin(), std::min(mrgb.size(), colors.size()), colors.begin());
+    mrgb = {};
 
     // Esquinas que apuntan fuera de los arrays (archivo danado): se descarta
     // el triangulo entero.
@@ -696,7 +808,7 @@ ModelData loadObj(const std::filesystem::path& path, bool by_object) {
     std::vector<MaterialMesh> meshes(by_material.size());
     parallelFor(by_material.size(), [&](std::size_t m) {
         if (!by_material[m].empty()) {
-            meshes[m] = buildMesh(by_material[m], positions, texcoords, normals);
+            meshes[m] = buildMesh(by_material[m], positions, texcoords, normals, colors);
             by_material[m] = {};
         }
     });
@@ -721,6 +833,9 @@ ModelData loadObj(const std::filesystem::path& path, bool by_object) {
     }
     model.vertices.reserve(vertex_total);
     model.indices.reserve(index_total);
+    if (any_color) {
+        model.vertex_colors.mut().reserve(vertex_total);
+    }
 
     // Texturas: se leen comprimidas, una vez por archivo.
     std::unordered_map<std::string, std::int32_t> texture_index;
@@ -825,6 +940,10 @@ ModelData loadObj(const std::filesystem::path& path, bool by_object) {
 
         const auto base = static_cast<std::uint32_t>(model.vertices.size());
         model.vertices.insert(model.vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
+        if (any_color) {
+            std::vector<std::uint32_t>& out = model.vertex_colors.mut();
+            out.insert(out.end(), mesh.colors.begin(), mesh.colors.end());
+        }
         for (const std::uint32_t index : mesh.indices) {
             model.indices.push_back(base + index);
         }

@@ -37,7 +37,7 @@ layout(push_constant) uniform PushConstants {
     uint bone_offset;
     float alpha_factor;          // surface_shadow.frag
     uint pick_id;                // bloque de propiedades del material
-    uint flags;                  // 1 = recorte por alfa
+    uint flags;                  // 1 = recorte por alfa; 2 = el modelo trae color de vertice
     vec4 model_rows[3];          // matriz del modelo (filas, afin)
 } push;
 
@@ -55,6 +55,31 @@ layout(location = 4) in vec4 in_weights;
 // Para el recorte por alfa de surface_shadow.frag.
 layout(location = 0) out vec2 v_uv;
 
+// Lo mismo que ve vertex() en surface.vert, para que la sombra se mueva
+// igual: el color de vertice del modelo (set 1, binding 11; con el bit 2 de
+// flags) e INSTANCE_DATA (el registro de su hueco, set 0, binding 8; en el
+// modo compatible no llega a los vertices y no hay .crshader: cero).
+layout(std430, set = 1, binding = 11) readonly buffer VertexColors {
+    uint vertex_colors[];
+};
+vec4 cramion_vertex_color = vec4(1.0);
+#define VERTEX_COLOR cramion_vertex_color
+uint cramion_instance_slot = 0u;
+#ifndef CRAMION_COMPAT
+struct CramionInstanceRecord {
+    vec4 scale_offset;
+    uvec4 info;
+    vec4 data[2];
+};
+layout(std430, set = 0, binding = 8) readonly buffer CramionInstanceRecords {
+    CramionInstanceRecord cramion_instance_records[];
+};
+vec4 cramionInstanceData(uint i) {
+    return i < 2u ? cramion_instance_records[cramion_instance_slot].data[i] : vec4(0.0);
+}
+#define INSTANCE_DATA(i) cramionInstanceData(uint(i))
+#endif
+
 #define CRAMION_VERTEX_STAGE 1
 #define CRAMION_SHADOW_STAGE 1
 #include "surface_common.glsl"
@@ -62,6 +87,8 @@ layout(location = 0) out vec2 v_uv;
 
 void main() {
     uint base = push.bone_offset;
+    cramion_instance_slot = base;
+    if ((push.flags & 2u) != 0u) cramion_vertex_color = unpackUnorm4x8(vertex_colors[gl_VertexIndex]);
     mat4 skin = in_weights.x * bones[base + in_joints.x] +
                 in_weights.y * bones[base + in_joints.y] +
                 in_weights.z * bones[base + in_joints.z] +

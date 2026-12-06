@@ -990,7 +990,11 @@ std::string EditorApp::setLightingModeJson(const std::string& args_json) {
         }
         if (args.contains("debug_view") && args["debug_view"].is_string()) {
             const std::string view = args["debug_view"].get<std::string>();
-            lightmap_debug_view_ = view == "lightmap" ? 1 : (view == "sun_visibility" ? 2 : (view == "uv2" ? 3 : 0));
+            lightmap_debug_view_ = view == "lightmap"         ? 1
+                                   : view == "sun_visibility" ? 2
+                                   : view == "uv2"            ? 3
+                                   : view == "vertex_color"   ? 4
+                                                              : 0;
         }
     }
     return lightingStateJson();
@@ -1020,7 +1024,7 @@ std::string EditorApp::lightingStateJson() {
     const lighting::LightmapBakeStats& s = st.stats;
     const gfx::LightmapAtlas& atlas = renderer_.lightmapAtlas();
     const gfx::SunShadowSource source = renderer_.sunShadowSource(scene_.lights().sun.direction);
-    static const char* kDebugViews[] = {"none", "lightmap", "sun_visibility", "uv2"};
+    static const char* kDebugViews[] = {"none", "lightmap", "sun_visibility", "uv2", "vertex_color"};
     nlohmann::json lightmaps{{"enabled", st.lightmaps.enabled},
                              {"pages", atlas.real() ? atlas.layers() : 0u},
                              {"atlas", {atlas.real() ? atlas.width() : 0u, atlas.real() ? atlas.height() : 0u}},
@@ -1080,7 +1084,7 @@ std::string EditorApp::lightingStateJson() {
                        {"lightmaps", lightmaps},
                        {"sun", sun},
                        {"timings", stats_ready ? timings : nlohmann::json::object()},
-                       {"debug_view", kDebugViews[std::clamp(lightmap_debug_view_, 0, 3)]},
+                       {"debug_view", kDebugViews[std::clamp(lightmap_debug_view_, 0, 4)]},
                        {"exposure_override", renderer_.exposureOverride()},
                        {"uv_generation", uv},
                        {"gather_report", error_ready ? st.report_text : std::string()},

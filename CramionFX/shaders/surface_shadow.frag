@@ -12,7 +12,7 @@ layout(push_constant) uniform PushConstants {
     uint bone_offset;
     float alpha_factor;  // alfa del color base del material
     uint pick_id;
-    uint flags;          // 1 = recorte por alfa; bits 8-15 = opacidad de la instancia (255 = opaco)
+    uint flags;          // 1 = recorte por alfa; 2 = color de vertice (vertices); bits 8-15 = opacidad (255 = opaco)
     vec4 model_rows[3];
 } push;
 

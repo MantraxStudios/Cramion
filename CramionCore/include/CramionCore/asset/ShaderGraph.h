@@ -229,6 +229,11 @@ private:
     std::unordered_map<int, std::vector<Value>> memo_;  // salidas por nodo (en el punto actual)
 };
 
+// voronoi(p, jitter) de surface_common.glsl (la del nodo Voronoi y de los
+// .crshader) en la CPU, para las vistas previas: x = distancia al centro mas
+// cercano, y = al segundo, z = valor de la celda (0..1).
+core::Vec3 voronoiPreview(float px, float py, float jitter);
+
 }  // namespace shadergraph
 }  // namespace cramion::assets
 

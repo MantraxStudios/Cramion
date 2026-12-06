@@ -707,7 +707,7 @@ Value setMaterial(const T0& valor = {}, const T1& texto = {}) const {
     return call("setMaterial", Values{Value(valor), Value(texto)});
 }
 /// entity().setMaterialParam(parametro, valor, y, z, w)
-/// por instancia, sin otro .crmat: "tint" (Vec3), "alpha", "emission", "receiveDecals", "smoothFade" (alpha con fundido suave en vez de tramado) o 0/1 = INSTANCE_DATA(i) de su .crshader (x, y, z, w); tint y alpha tambien en su ParticleSystem
+/// por instancia, sin otro .crmat: "tint" (Vec3), "alpha", "emission", "receiveDecals", "smoothFade" (alpha con fundido suave en vez de tramado), "vertexColor" (bool: el color de vertice del modelo por el color base) o 0/1 = INSTANCE_DATA(i) de su .crshader (x, y, z, w); tint y alpha tambien en su ParticleSystem
 /// Devuelve: bool
 template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value, typename T4 = Value>
 Value setMaterialParam(const T0& parametro = {}, const T1& valor = {}, const T2& y = {}, const T3& z = {}, const T4& w = {}) const {

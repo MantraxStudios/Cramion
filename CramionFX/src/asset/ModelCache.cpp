@@ -46,6 +46,22 @@ SourceStamp stampOf(const std::filesystem::path& source) {
     return stamp;
 }
 
+// Revision del lector propio de OBJ (ObjLoader): va en la version de las
+// caches de los .obj (bits 16 y siguientes). Se sube cuando el lector saca
+// algo nuevo de los mismos archivos: sus caches de antes se rehacen una vez y
+// las de los demas formatos siguen valiendo. 1: color de vertice
+// ("v x y z r g b" y "#MRGB"; una cache de antes lo perdia hasta tocar el .obj).
+constexpr std::uint32_t kObjReaderRevision = 1;
+
+// Version que lleva (y que se pide a) la cache de `source`.
+std::uint32_t cacheVersionOf(const std::filesystem::path& source) {
+    std::string extension = source.extension().string();
+    for (char& c : extension) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return extension == ".obj" ? kModelCacheVersion | (kObjReaderRevision << 16) : kModelCacheVersion;
+}
+
 // --- Escritura ---------------------------------------------------------------
 
 class Writer {
@@ -559,7 +575,7 @@ void writeModelCache(const std::filesystem::path& cache, const std::filesystem::
         }
         Writer out(file);
         out.pod(kMagic);
-        out.pod(kModelCacheVersion);
+        out.pod(cacheVersionOf(source));
         out.pod(stampOf(source));
 
         writePayload(out, model);
@@ -593,7 +609,7 @@ bool readModelCache(const std::filesystem::path& cache, const std::filesystem::p
         in.pod(stamp);
 
         const SourceStamp current = stampOf(source);
-        if (std::memcmp(magic, kMagic, sizeof(kMagic)) != 0 || version != kModelCacheVersion ||
+        if (std::memcmp(magic, kMagic, sizeof(kMagic)) != 0 || version != cacheVersionOf(source) ||
             stamp.size != current.size || stamp.modified != current.modified) {
             return false;  // De otra version del motor o de otro archivo.
         }

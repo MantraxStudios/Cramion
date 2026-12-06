@@ -100,6 +100,9 @@ void vertex(inout Vertex v) {
     <tr><td><code>hash(vec2)</code>, <code>hash(vec3)</code></td><td>Número pseudoaleatorio de 0 a 1 por posición.</td></tr>
     <tr><td><code>fresnel(s, potencia)</code></td><td>0 de frente y 1 en el contorno (bordes brillantes).</td></tr>
     <tr><td><code>remap(v, a, b, c, d)</code></td><td>Pasa <code>v</code> del rango a..b al c..d.</td></tr>
+    <tr><td><code>voronoi(p)</code>, <code>voronoi(p, jitter)</code></td><td>Celdas (<code>vec2</code> o <code>vec3</code>): <code>x</code> = distancia al centro más cercano, <code>y</code> = al segundo (<code>y - x</code> = bordes), <code>z</code> = un valor por celda. <code>jitter</code> 0 = cuadrícula, 1 = al azar. Es la del nodo Voronoi del <a href="shader-graph.html">Shader Graph</a>.</td></tr>
+    <tr><td><code>VERTEX_COLOR</code></td><td>Color de vértice del modelo (<code>vec4</code>; blanco si no lo trae), en <code>surface()</code> y en <code>vertex()</code>. Ver <a href="color-vertice.html">Color de vértice y datos por instancia</a>.</td></tr>
+    <tr><td><code>INSTANCE_DATA(0)</code>, <code>INSTANCE_DATA(1)</code></td><td>Los dos <code>vec4</code> propios del objeto (<em>Datos de instancia 0</em> y <em>1</em> de su MeshRenderer, o <code>setMaterialParam(0/1, ...)</code>), en <code>surface()</code> y en <code>vertex()</code>. Cero si no los da.</td></tr>
   </tbody>
 </table>
 
@@ -193,7 +196,7 @@ void surface(inout Surface s) {
 
 <h3 id="limites">Límites</h3>
 <ul>
-  <li>Las <strong class="text-white">sombras</strong> y la selección con el ratón usan la forma original: lo que muevas en <code>vertex()</code> no cambia la sombra.</li>
+  <li>La selección con el ratón usa la forma original. La <strong class="text-white">sombra</strong> sí sigue a <code>vertex()</code> (con <code>VERTEX_COLOR</code> e <code>INSTANCE_DATA</code> también).</li>
   <li>Materiales opacos (con recortes por <code>s.alpha</code>). El modo <em>Transparente</em> del material no usa el shader propio.</li>
   <li>16 propiedades de números y 4 texturas por shader.</li>
   <li>El shader se compila al usarse la primera vez (unas décimas de segundo). El juego exportado lleva el compilador (<code>shaderc_shared.dll</code>) y los compila igual.</li>

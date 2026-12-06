@@ -1,0 +1,121 @@
+<p>
+  Dos formas de que cada objeto (o cada vértice) se vea distinto <strong>sin crear otro material</strong>: el
+  <strong>color de vértice</strong> que traen los modelos (o las mallas creadas por código) y los
+  <strong>datos por instancia</strong> de cada <code>MeshRenderer</code> (como el <em>Custom Primitive Data</em> de Unreal o
+  un <em>MaterialPropertyBlock</em> de Unity). Los dos van con el instanciado: cien rocas con el mismo material y cada
+  una con sus datos siguen siendo una sola llamada de dibujo.
+</p>
+
+<h3 id="color-vertice">Color de vértice</h3>
+<p>
+  Es un color RGBA por vértice (el <code>COLOR_0</code> de glTF). Se guarda en 4 bytes por vértice y solo en los modelos
+  que lo traen: una malla sin color no ocupa más ni dibuja más lento.
+</p>
+<table>
+  <thead><tr><th>De dónde sale</th><th>Cómo</th></tr></thead>
+  <tbody>
+    <tr><td>FBX</td><td>La capa de color del archivo (<em>Color Set</em> de Maya, <em>Color Attribute</em> de Blender), con
+      los dos cargadores (assimp y ufbx).</td></tr>
+    <tr><td>glTF / GLB</td><td><code>COLOR_0</code> (RGB o RGBA, en float o normalizado).</td></tr>
+    <tr><td>OBJ</td><td><code>v x y z r g b</code> o <code>v x y z r g b a</code> (MeshLab, Blender, Houdini). De 0 a
+      1 (lo que pase de 1 se queda en 1); si todos los canales del archivo son enteros y alguno pasa de 1, el archivo
+      entero se lee de 0 a 255. Los vértices sin color, en un OBJ que sí lo trae, quedan en blanco. Con
+      <code>v x y z w</code> (un solo número de más) no hay color. El <em>polypaint</em> de ZBrush (líneas
+      <code>#MRGB</code>) también se lee, y manda sobre el otro si un archivo trae los dos (la máscara de ZBrush no es
+      alfa: se ignora). Un OBJ importado al proyecto con una versión anterior no lo trae hasta volver a importarlo.</td></tr>
+    <tr><td>Mallas por código</td><td><code>malla.setColors(lista)</code>: un color por vértice (ver
+      <a href="mallas.html">Mallas por código</a>).</td></tr>
+  </tbody>
+</table>
+<p>Y dónde se usa:</p>
+<table>
+  <thead><tr><th>Dónde</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td>Material (<code>.crmat</code>)</td><td>Casilla <strong>Color de vértice</strong>: multiplica el color base de
+      todos los objetos con ese material. Se ve al momento (no vuelve a subir el modelo).</td></tr>
+    <tr><td>MeshRenderer</td><td>Casilla <strong>Color de vértice</strong>: lo mismo, pero solo en ese objeto y sin crear
+      otro material. Desde C++: <code>entity().setMaterialParam("vertexColor", true)</code>.</td></tr>
+    <tr><td>Material de una malla por código</td><td><code>malla.setMaterial(0, Value{{"vertexColor", true}})</code>.</td></tr>
+    <tr><td><a href="shaders.html">Shaders propios</a></td><td><code>VERTEX_COLOR</code> (un <code>vec4</code>) en
+      <code>surface()</code> y en <code>vertex()</code>, también con <code>domain transparent</code> y en la sombra de
+      <code>vertex()</code>. Blanco si el modelo no lo trae.</td></tr>
+    <tr><td><a href="shader-graph.html">Shader Graph</a></td><td>Nodo <strong>Color de vértice</strong> (Entrada).</td></tr>
+  </tbody>
+</table>
+<p>
+  Para ver qué color trae cada modelo: en la vista Escena, botón <strong>LM</strong> &gt; <em>Color de vértice</em>. Se ve
+  el color tal cual, sin luz; lo que no lo trae sale en magenta oscuro (el terreno, la vegetación y los vóxeles, también).
+</p>
+<pre><code class="language-cpp">// Una rampa que pasa de rojo a amarillo (en start() de un script)
+Mesh m = Mesh::create("Rampa");
+m.setVertices(Values{Vec3{0, 0, 0}, Vec3{4, 0, 0}, Vec3{4, 1, 2}, Vec3{0, 1, 2}});
+// Un Vec3 por vertice (alfa 1) o una lista {r, g, b, a}; el alfa solo lo lee VERTEX_COLOR.a.
+m.setColors(Values{Vec3{1, 0, 0}, Vec3{1, 0, 0}, Vec3{1, 1, 0}, Values{1, 1, 0, 1}});
+m.setTriangles(Values{0, 2, 1, 0, 3, 2}, 0);
+m.recalculateNormals();
+m.setMaterial(0, Value{{"vertexColor", true}, {"roughness", 0.6}});
+entity().setMesh(m);</code></pre>
+
+<h3 id="datos-instancia">Datos por instancia</h3>
+<p>
+  Cada <code>MeshRenderer</code> tiene dos <code>vec4</code> propios, <strong>Datos de instancia 0</strong> y
+  <strong>Datos de instancia 1</strong> en el Inspector (<code>xyz</code> y <code>w</code> por separado), que su
+  <a href="shaders.html">.crshader</a> lee con <code>INSTANCE_DATA(0)</code> e
+  <code>INSTANCE_DATA(1)</code>: la variación de cada roca, el nivel de daño de una puerta, el color de un equipo, la
+  fase de una animación... Sin datos valen cero.
+</p>
+<ul>
+  <li>Se leen en <code>surface()</code> y también en <code>vertex()</code> (y la sombra de <code>vertex()</code> se mueve
+    igual).</li>
+  <li>Desde C++: <code>entity().setMaterialParam(0, Vec3{x, y, z}, w)</code> o
+    <code>entity().setMaterialParam(1, x, y, z, w)</code>. Cambiarlos cada frame no cuesta nada: no se vuelve a subir
+    nada a la GPU salvo esos 32 bytes.</li>
+  <li>En el <a href="shader-graph.html">Shader Graph</a>: nodo <strong>Datos de instancia</strong> (Entrada), con sus dos
+    salidas <em>Dato 0</em> y <em>Dato 1</em>.</li>
+  <li>No rompen el instanciado ni los lotes de la GPU. Al exportar con <em>Combinar mallas estáticas</em>, los objetos
+    con datos propios (o con color de vértice por objeto) se quedan fuera del lote combinado, porque allí todos
+    compartirían los mismos.</li>
+  <li>En el modo compatible (móviles antiguos y GPU sin Vulkan 1.3) no hay shaders propios: el material se ve con el
+    estándar.</li>
+</ul>
+<pre><code class="language-glsl">// Roca.crshader: cada roca con su tono (Datos de instancia 0) y musgo en lo alto (Datos de instancia 1, x)
+property color musgo = 0.25, 0.4, 0.1
+
+void surface(inout Surface s) {
+    s.albedo *= mix(vec3(1.0), INSTANCE_DATA(0).rgb, 0.5);
+    float arriba = smoothstep(0.3, 0.8, s.normal.y) * INSTANCE_DATA(1).x;
+    s.albedo = mix(s.albedo, musgo, arriba * VERTEX_COLOR.g);
+}
+
+void vertex(inout Vertex v) {
+    // Datos de instancia 0 (w): cuanto se hincha (la sombra tambien)
+    v.position += v.normal * INSTANCE_DATA(0).w;
+}</code></pre>
+
+<h3 id="voronoi">Voronoi</h3>
+<p>
+  <code>voronoi(p)</code> y <code>voronoi(p, jitter)</code> (con <code>p</code> en <code>vec2</code> o <code>vec3</code>)
+  devuelven un <code>vec3</code>: <code>x</code> = distancia al centro de celda más cercano, <code>y</code> = al segundo
+  (<code>y - x</code> son los bordes entre celdas) y <code>z</code> = un valor de 0 a 1 por celda. <code>jitter</code> dice
+  cuánto se apartan los centros de la cuadrícula: 0 = cuadrícula perfecta, 1 = al azar (lo que hace
+  <code>voronoi(p)</code>).
+</p>
+<p>
+  El nodo <strong>Voronoi</strong> del Shader Graph es esa misma función (salidas <em>Distancia</em>, <em>Celdas</em> y
+  <em>Bordes</em>; entradas UV, Escala y Aleatorio), y su vista previa la calcula igual en la CPU. Un grafo guardado con
+  una versión anterior tenía su propia copia, con otras celdas: el dibujo cambia la próxima vez que se guarde el grafo.
+</p>
+
+<h3 id="nombres-gpu">Nombres en RenderDoc y Nsight</h3>
+<p>
+  Con la validación de Vulkan activa, o con la variable de entorno <code>CRAMION_VK_DEBUG_NAMES=1</code> (sin validación,
+  sin perder rendimiento), los pipelines y las texturas llevan nombre en las capturas de RenderDoc o Nsight Graphics:
+</p>
+<ul>
+  <li>Pipelines del motor: los de sus shaders (<code>skinned.vert + skinned.frag</code>).</li>
+  <li>Shaders propios: <code>crshader Shaders/Agua.crshader (G-buffer)</code>, <code>(transparente)</code>,
+    <code>(sombra)</code> y <code>(sombra local)</code>.</li>
+  <li>Texturas de los modelos: <code>Modelo: textura</code> (una textura compartida por varios modelos lleva el nombre
+    del primero que la subió).</li>
+</ul>
+<p>Solo si el driver tiene <code>VK_EXT_debug_utils</code>; si no, la consola lo dice y todo sigue igual.</p>

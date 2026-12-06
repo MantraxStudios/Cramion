@@ -518,7 +518,7 @@ const std::vector<ToolDef>& toolDefs() {
                      {{"mode", prop("string", "realtime o baked")},
                       {"persist", prop("boolean", "Guardar el modo en el .crbake (por defecto no)")},
                       {"exposure", prop("number", "Exposicion manual fija mientras se compara (0 = la automatica)")},
-                      {"debug_view", prop("string", "Vista de la escena: lightmap, sun_visibility, uv2 o none")}}, {}});
+                      {"debug_view", prop("string", "Vista de la escena: lightmap, sun_visibility, uv2, vertex_color o none")}}, {}});
         d.push_back({"generate_lightmap_uvs", "Genera las UV de lightmap (xatlas) de los objetos Static sin hornear y las aplica (vista uv2). Corre en segundo plano: mira lighting_state.uv_generation (parts, cache_hits, charts, utilization, ignored_triangles_percent, max_layout_size, seconds).",
                      {{"texels_per_meter", prop("number", "Densidad (20)")}}, {}});
         d.push_back({"bake_reflection_probes", "Hornea las Reflection Probe (componente ReflectionProbeBox: caja de influencia con fundido, prioridad y proyeccion de caja) de la escena abierta: un cubo por sonda desde su posicion con la escena como se ve ahora, prefiltrado por rugosidad y guardado en <escena>.crrefl (lo cargan el editor y el juego). Sin entity, todas. Espera a la GPU; con trazado de rayos se hornea por rasterizacion. Devuelve baked, failed, total, file, error y probes (cada una con su caja, si esta horneada y si se movio desde el horneado: stale).",

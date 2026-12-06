@@ -187,6 +187,19 @@ std::vector<const char*> VulkanInstance::selectExtensions(const std::vector<std:
             validation_enabled_ = false;
         }
     }
+    // Sin la validacion: nombres de depuracion (pipelines, texturas, pases)
+    // para las capturas de RenderDoc o Nsight con CRAMION_VK_DEBUG_NAMES=1,
+    // solo si la extension esta (la traen los drivers y esas herramientas).
+    debug_utils_enabled_ = validation_enabled_;
+    if (!validation_enabled_ && envFlag("CRAMION_VK_DEBUG_NAMES")) {
+        if (has(vk::EXTDebugUtilsExtensionName)) {
+            extensions.push_back(vk::EXTDebugUtilsExtensionName);
+            debug_utils_enabled_ = true;
+            std::cout << "[Vulkan] Nombres de depuracion activos (VK_EXT_debug_utils, sin validacion).\n";
+        } else {
+            std::cout << "[Vulkan] CRAMION_VK_DEBUG_NAMES: VK_EXT_debug_utils no disponible; sin nombres.\n";
+        }
+    }
 
     // Opcional: espacios de color de la swapchain ademas de sRGB (salida
     // HDR10 / scRGB, DisplayOutput.h). No cambia nada si no se pide HDR.

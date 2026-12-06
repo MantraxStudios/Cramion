@@ -60,6 +60,7 @@ void Mesh::clear() {
     normals.clear();
     tangents.clear();
     uv.clear();
+    colors.clear();
     submeshes_.assign(1, {});
     bounds_min_ = bounds_max_ = Vec3{};
     ++version_;
@@ -145,6 +146,7 @@ std::string Mesh::validate() const {
     if (!normals.empty() && normals.size() != vertices.size()) return "normals no tiene tantos elementos como vertices";
     if (!tangents.empty() && tangents.size() != vertices.size()) return "tangents no tiene tantos elementos como vertices";
     if (!uv.empty() && uv.size() != vertices.size()) return "uv no tiene tantos elementos como vertices";
+    if (!colors.empty() && colors.size() != vertices.size()) return "colors no tiene tantos elementos como vertices";
     for (std::size_t s = 0; s < submeshes_.size(); ++s) {
         if (submeshes_[s].size() % 3 != 0) return "la submalla " + std::to_string(s) + " no tiene un numero de indices multiplo de 3";
         for (const std::uint32_t i : submeshes_[s]) {
@@ -173,6 +175,20 @@ void Mesh::applyFactors(const MeshMaterial& m, void* material_data) {
     mat.roughness = std::clamp(m.roughness, 0.02f, 1.0f);
     mat.emissive = Vec3{toLinear(m.emission.x), toLinear(m.emission.y), toLinear(m.emission.z)} * std::max(m.emission_intensity, 0.0f);
     mat.normal_scale = m.normal_strength;
+    mat.vertex_color_albedo = m.vertex_color;
+}
+
+std::uint32_t Mesh::packColor(const Vec4& color) {
+    const auto byte = [](float c) {
+        // (NaN -> 0: std::clamp no lo recorta.)
+        return static_cast<std::uint32_t>((c >= 0.0f ? std::min(c, 1.0f) : 0.0f) * 255.0f + 0.5f);
+    };
+    return byte(color.x) | (byte(color.y) << 8) | (byte(color.z) << 16) | (byte(color.w) << 24);
+}
+
+Vec4 Mesh::unpackColor(std::uint32_t packed) {
+    const auto channel = [packed](int shift) { return static_cast<float>((packed >> shift) & 0xFFu) / 255.0f; };
+    return Vec4{channel(0), channel(8), channel(16), channel(24)};
 }
 
 asset::ModelData Mesh::toModelData(const std::filesystem::path& assets_root) const {
@@ -200,6 +216,13 @@ asset::ModelData Mesh::toModelData(const std::filesystem::path& assets_root) con
         v.uv = uv.size() == vertices.size() ? uv[i] : Vec2{0.0f, 0.0f};
         v.tangent = t[i];
         v.weights[0] = 1.0f;  // un hueso: el del modelo (rigido)
+    }
+    // Color por vertice: RGBA8 (r en los 8 bits bajos), como el de los
+    // modelos importados. Sin colors (o con otro tamano) el modelo no lo lleva.
+    if (!colors.empty() && colors.size() == vertices.size()) {
+        std::vector<std::uint32_t> packed(colors.size());
+        for (std::size_t i = 0; i < colors.size(); ++i) packed[i] = packColor(colors[i]);
+        data.vertex_colors = std::move(packed);
     }
     for (std::size_t s = 0; s < submeshes_.size(); ++s) {
         const std::vector<std::uint32_t>& tris = submeshes_[s];

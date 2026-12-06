@@ -108,8 +108,8 @@ void VulkanDevice::initialize(const VulkanInstance& instance, const VulkanSurfac
     optional_extensions_ = optional_extensions;
     g_instance_api = instance.apiVersion();
     // Las etiquetas de debug utils solo existen si la instancia trae la
-    // extension (la pide con la validacion).
-    debug_labels_enabled_ = instance.validationEnabled();
+    // extension (la pide con la validacion o con CRAMION_VK_DEBUG_NAMES=1).
+    debug_labels_enabled_ = instance.validationEnabled() || instance.debugUtilsEnabled();
     pickPhysicalDevice(instance, surface, required);
     queue_families_ = findQueueFamilies(physical_device_, surface.handle());
     createLogicalDevice();

@@ -17,7 +17,8 @@ namespace cramion::asset {
 // y los arranques siguientes lo leen en segundos.
 //
 // La cache se invalida sola si el archivo original cambia de tamano o de
-// fecha, o si cambia kModelCacheVersion (formato de ModelData).
+// fecha, o si cambia kModelCacheVersion (formato de ModelData); la de un OBJ,
+// tambien si cambia kObjReaderRevision (lo que saca su lector).
 
 // Lee la cache si existe y corresponde a `source`. Devuelve false si no.
 bool readModelCache(const std::filesystem::path& cache, const std::filesystem::path& source,

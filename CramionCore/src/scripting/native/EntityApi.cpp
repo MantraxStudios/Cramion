@@ -731,6 +731,8 @@ void registerRendering(Runtime& rt) {
     // Custom Primitive Data de Unreal): sin otro .crmat ni romper el lote.
     //   "tint" (Vec3 o r, g, b), "alpha", "emission", "receiveDecals", "smoothFade": los del
     //     MeshRenderer; "tint" y "alpha" tambien los de su ParticleSystem.
+    //   "vertexColor" (bool): el color de vertice del modelo por el color base
+    //     (MeshRenderer.vertex_color).
     //   0 o 1: INSTANCE_DATA(i) de su .crshader (x, y, z, w; un Vec3 con w
     //     aparte, un Quat o una lista de hasta 4 numeros).
     method(rt, "setMaterialParam",
@@ -779,9 +781,13 @@ void registerRendering(Runtime& rt) {
                        r->smooth_fade = c.boolean(1, true);
                        return true;
                    }
+                   if (name == "vertexColor") {
+                       r->vertex_color = c.boolean(1, true);
+                       return true;
+                   }
                    if (name != "data0" && name != "data1") {
                        rt.write(2, "setMaterialParam: parametro desconocido \"" + name +
-                                       "\" (tint, alpha, emission, receiveDecals, smoothFade, 0 o 1)");
+                                       "\" (tint, alpha, emission, receiveDecals, smoothFade, vertexColor, 0 o 1)");
                        return false;
                    }
                }
@@ -806,7 +812,8 @@ void registerRendering(Runtime& rt) {
            },
            {"parametro, valor, y, z, w",
             "por instancia, sin otro .crmat: \"tint\" (Vec3), \"alpha\", \"emission\", \"receiveDecals\", "
-            "\"smoothFade\" (alpha con fundido suave en vez de tramado) o 0/1 = "
+            "\"smoothFade\" (alpha con fundido suave en vez de tramado), \"vertexColor\" (bool: el color de "
+            "vertice del modelo por el color base) o 0/1 = "
             "INSTANCE_DATA(i) de su .crshader (x, y, z, w); tint y alpha tambien en su ParticleSystem",
             "bool"});
     property(rt, "castShadows",

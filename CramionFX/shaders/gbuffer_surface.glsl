@@ -95,6 +95,10 @@ vec3 surface_lightmap = vec3(0.0, 0.0, -1.0);
 vec3 surface_view = vec3(0.0);             // hacia la camara (0 = sin Fresnel)
 vec2 surface_lightmap_uv2 = vec2(-1.0);     // UV2 del modelo (vista de densidad sin hornear)
 uint surface_lightmap_slot = 0xFFFFFFFFu;   // hueco de la instancia (color de la vista de densidad)
+// Color de vertice del modelo para su vista de depuracion (SceneDrawMode::
+// VertexColor; x < 0 = el modelo no lo trae). Lo rellenan skinned.frag y
+// surface.frag; lo demas (terreno, follaje, voxeles) se queda sin el.
+vec4 surface_vertex_color = vec4(-1.0);
 #ifdef CRAMION_LIGHTMAP
 // Atlas de lightmaps (BakedGi.h, LightmapSet): capa = pagina; rgb = irradiancia
 // (difuso = albedo * rgb), a = visibilidad del sol. Una sola textura: en el modo
@@ -510,6 +514,12 @@ void writeSurface(vec4 albedo, vec3 n, vec3 normal, vec3 tangent_normal, vec3 aa
         lightmapped = true;
     }
 #endif
+    // Vista de depuracion del color de vertice (4): el color tal cual, sin
+    // luz; magenta oscuro (lighting.frag) = el modelo no lo trae.
+    if (lightmap_debug == 4) {
+        lightmapped = surface_vertex_color.x >= 0.0;
+        emissive = max(surface_vertex_color.rgb, vec3(0.0));
+    }
     if (lightmap_debug > 0 && !lightmapped) emissive = vec3(0.0);
 
     // --- Antialiasing especular (Tokuyoshi 2019) ---
