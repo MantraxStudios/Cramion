@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Juntas de física · Documentación de Cramion</title>
+  <meta name="description" content="Bisagras, correderas, cuerdas, muelles y 6DOF: límites, motores, giro libre, drives por eje, rotura, gizmos y red.">
+  <meta name="theme-color" content="#232323">
+  <link rel="icon" href="../img/icon.png">
+  <script>
+    // Tema antes de pintar (sin parpadeo). Oscuro por defecto.
+    try { const t = localStorage.getItem("cramion-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="manual.css?v=ab13539204">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/glsl.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/bash.min.js"></script>
+  <script src="search.js"></script>
+</head>
+<body data-group="El editor">
+
+  <header class="site-header">
+    <div class="header-inner">
+      <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v2.7.1</span></a>
+      <nav class="main-nav" aria-label="Secciones">
+        <a href="index.html" data-nav="index">Documentación</a>
+        <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
+        <a href="componentes.html" data-nav="Componentes">Componentes</a>
+        <a href="cpp-script.html" data-nav="API de C++">API de C++</a>
+        <a href="ejemplo-girar.html" data-nav="Ejemplos">Ejemplos</a>
+      </nav>
+      <div class="header-right">
+        <button id="search-open" class="search-trigger" aria-label="Buscar en la documentación">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>Buscar en la documentación...</span><kbd>Ctrl K</kbd>
+        </button>
+        <a href="https://discord.gg/zG7rSsUGEz" target="_blank" rel="noopener" class="icon-btn hide-mobile" aria-label="Discord" title="Discord"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 16.5c-2 .6-3.6 0-3.6 0C3.7 13 4 9 5.4 6.6 6.8 5.6 8.5 5.3 8.5 5.3l.6 1.2c1.9-.4 3.9-.4 5.8 0l.6-1.2s1.7.3 3.1 1.3C20 9 20.3 13 19.1 16.5c0 0-1.6.6-3.6 0l-.8-1.3"/><circle cx="9.5" cy="12" r="1"/><circle cx="14.5" cy="12" r="1"/></svg></a>
+        <button id="theme" class="icon-btn" aria-label="Cambiar entre tema claro y oscuro" title="Tema">
+          <span class="i-sun"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></span><span class="i-moon"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></span>
+        </button>
+        <a href="https://paypal.me/evan2025" target="_blank" rel="noopener" class="btn btn-donate btn-sm hide-mobile"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg>Donar</a>
+        <a href="https://paypal.me/evan2025" target="_blank" rel="noopener" class="icon-btn only-mobile" aria-label="Donar con PayPal" title="Donar"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg></a>
+      </div>
+    </div>
+    <div class="read-progress" id="read-progress" aria-hidden="true"></div>
+  </header>
+  <div class="overlay" id="overlay"></div>
+
+  <div id="cmd" class="cmd-backdrop" hidden>
+    <div class="cmd" role="dialog" aria-modal="true" aria-label="Buscar">
+      <div class="cmd-input"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="search" type="search" autocomplete="off" spellcheck="false"
+        placeholder="Buscar funciones, componentes, páginas..."><kbd>Esc</kbd></div>
+      <div id="results" class="cmd-list"></div>
+      <div class="cmd-foot"><span><kbd>↑</kbd><kbd>↓</kbd> moverse</span><span><kbd>Enter</kbd> abrir</span><span><kbd>Esc</kbd> cerrar</span></div>
+    </div>
+  </div>
+
+  <div class="layout">
+    <aside id="side" class="sidebar" aria-label="Menú del manual">
+      <nav>
+        <div class="sheet-head"><a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span></a><button id="menu-close" class="icon-btn" aria-label="Cerrar el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Inicio</p><a href="index.html">Introducción</a><a href="../index.html">Web de Cramion</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></svg>Primeros pasos</p><a href="novedades-24.html">Novedades</a><a href="primer-script.html">Tu primer script</a><a href="ciclo-de-vida.html">Ciclo de vida</a><a href="corrutinas.html">Corrutinas, tiempo y orden</a><a href="propiedades.html">Propiedades</a><a href="recarga.html">Recarga en caliente</a><a href="prefabs.html">Prefabs</a><a href="mcp.html">Conectar una IA (MCP)</a><a href="licencia.html">Licencia</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>API de C++</p><a href="scripts-cpp.html">Scripts en C++ y CVars</a><a href="cpp-script.html">Script y propiedades</a><a href="cpp-entity.html">Entity</a><a href="cpp-matematicas.html">Mathf, Vec3, Quat y Color</a><a href="cpp-scene.html">Scene</a><a href="cpp-input.html">Input</a><a href="cpp-physics.html">Physics</a><a href="cpp-time.html">Time</a><a href="cpp-debug.html">Debug</a><a href="cpp-api.html">Api (por nombre)</a><a href="cpp-cvars.html">CVars</a><a href="cpp-mesh.html">Mesh (mallas por código)</a><a href="cpp-statemachine.html">StateMachine</a><a href="cpp-assert.html">Assert</a><a href="cpp-audio.html">Audio</a><a href="cpp-base64.html">Base64</a><a href="cpp-behaviortree.html">BehaviorTree</a><a href="cpp-charactercontroller.html">CharacterController</a><a href="cpp-datapack.html">DataPack</a><a href="cpp-dialogue.html">Dialogue</a><a href="cpp-environment.html">Environment</a><a href="cpp-fire.html">Fire</a><a href="cpp-fluid.html">Fluid</a><a href="cpp-game.html">Game</a><a href="cpp-graphics.html">Graphics</a><a href="cpp-http.html">Http</a><a href="cpp-json.html">Json</a><a href="cpp-navigation.html">Navigation</a><a href="cpp-network.html">Network</a><a href="cpp-physics2d.html">Physics2D</a><a href="cpp-prefs.html">Prefs</a><a href="cpp-random.html">Random</a><a href="cpp-replay.html">Replay</a><a href="cpp-save.html">Save</a><a href="cpp-screen.html">Screen</a><a href="cpp-sky.html">Sky</a><a href="cpp-steam.html">Steam</a><a href="cpp-terrain.html">Terrain</a><a href="cpp-test.html">Test</a><a href="cpp-text.html">Text</a><a href="cpp-tween.html">Tween</a><a href="cpp-ui.html">UI</a><a href="cpp-voxel.html">Voxel</a><a href="cpp-weather.html">Weather</a><a href="cpp-websocket.html">WebSocket</a><a href="cpp-xr.html">XR</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>El editor</p><a href="editor-interfaz.html">Interfaz y pestañas</a><a href="editor-tema.html">Tema e Inspector</a><a href="editor-escena.html">Vista Escena y gizmos</a><a href="editor-jerarquia.html">Jerarquía e Inspector</a><a href="editor-proyecto.html">Proyecto e importación</a><a href="dependencias.html">Dependencias de assets</a><a href="editor-play.html">Play, deshacer y escenas</a><a href="insights.html">Insights y rendimiento</a><a href="editor-herramientas.html">Herramientas de mundo</a><a href="modelado.html">Modelado poligonal</a><a href="2d.html">2D</a><a href="mundo-procedural.html">Mundo procedural</a><a href="mundos-grandes.html">Mundos grandes (MMO)</a><a href="terreno-avanzado.html">Terreno: agujeros y capas</a><a href="ambiente.html">Ambiente y clima</a><a href="agua.html">Agua</a><a href="fuego.html">Fuego</a><a href="vfx-graph.html">VFX Graph</a><a href="liquidos.html">Líquidos</a><a href="destruccion.html">Destrucción</a><a href="vehiculos.html">Vehículos</a><a href="animacion-juego.html">Animación de juego</a><a href="motion-matching.html">Motion Matching</a><a href="replays.html">Repeticiones</a><a href="mezclador-audio.html">Mezclador de audio</a><a href="juntas.html" class="active" aria-current="page">Juntas de física</a><a href="editor-ventanas.html">Ventanas de herramientas</a><a href="navegacion.html">Navegación</a><a href="maquinas-de-estados.html">Máquinas de estados</a><a href="visual-scripting.html">Visual Scripting</a><a href="blueprints.html">Blueprints de actor</a><a href="behavior-trees.html">Behavior Trees</a><a href="dialogos.html">Diálogos</a><a href="localizacion.html">Localización</a><a href="guardado.html">Partidas guardadas</a><a href="materiales.html">Materiales</a><a href="shader-graph.html">Shader Graph</a><a href="render-textures.html">Render Textures</a><a href="capas-render.html">Capas de render</a><a href="video.html">Vídeo</a><a href="render.html">Render y rendimiento</a><a href="iluminacion-horneada.html">Iluminación horneada</a><a href="sondas-reflexion.html">Sondas de reflexión</a><a href="exportar.html">Exportar y compilación</a><a href="memoria.html">Memoria en el móvil</a><a href="informes-de-cierre.html">Informes de cierre</a><a href="steam.html">Steam</a><a href="linux.html">Linux</a><a href="git.html">Control de versiones (Git)</a><a href="pruebas.html">Pruebas automáticas</a><a href="datapacks.html">DataPacks (bundles)</a><a href="paquetes.html">Cramion Store y paquetes</a><a href="plantillas.html">Plantillas</a><a href="mundo-dimensiones.html">Dimensiones del mundo de bloques</a><a href="mundo-estructuras.html">Estructuras del mundo de bloques</a><a href="atajos.html">Atajos de teclado</a><a href="actualizaciones.html">Actualizaciones</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></svg>Componentes</p><a href="componentes.html">Todos los componentes</a><a href="componentes-basicos.html">Transform y renderizado</a><a href="componentes-entorno.html">Entorno</a><a href="componentes-fisica.html">Física</a><a href="componentes-efectos.html">Partículas y depuración</a><a href="componentes-animacion.html">Animación</a><a href="componentes-audio.html">Audio</a><a href="componentes-cinematicas.html">Cámaras y cinemáticas</a><a href="componentes-navegacion.html">Navegación</a><a href="componentes-ui.html">Interfaz (UI)</a><a href="componentes-scripting.html">Scripts y prefabs</a><a href="componentes-2d.html">2D</a><a href="componentes-iluminacion.html">Iluminación horneada</a><a href="componentes-vr.html">Realidad virtual</a><a href="componentes-mundo.html">Splines y mundos grandes</a><a href="componentes-ia.html">Multitudes</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>Guías de scripting</p><a href="input-actions.html">Input Actions</a><a href="red.html">Network (multijugador)</a><a href="http.html">Http y Json</a><a href="websocket.html">WebSocket (servidor propio)</a><a href="realidad-virtual.html">Realidad virtual (XR)</a><a href="esqueletos.html">Esqueletos: IK, ragdoll y phys bones</a><a href="mallas.html">Mallas por código</a><a href="formas-de-mezcla.html">Formas de mezcla (morph targets)</a><a href="ui-juego.html">Interfaz del juego (UI 3.0)</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-.9-.7-1.2-.7-2 0-.8.6-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>Gráficos</p><a href="shaders.html">Shaders propios</a><a href="graphics.html">Graphics (opciones gráficas)</a><a href="salida-imagen.html">Salida de imagen: HDR, baja latencia y LUT</a><a href="transparentes.html">Transparentes: niebla, orden y OIT</a><a href="color-vertice.html">Color de vértice y datos por instancia</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>Ejemplos</p><a href="ejemplo-girar.html">Girar un objeto</a><a href="ejemplo-camara.html">Cámara que sigue al jugador</a><a href="ejemplo-jugador.html">Jugador con física</a><a href="ejemplo-disparo.html">Disparo con raycast</a><a href="ejemplo-monedas.html">Monedas y puntuación</a><a href="ejemplo-spawner.html">Generador de enemigos</a><a href="ejemplo-vehiculo.html">Conducir un vehículo</a><a href="ejemplo-menu.html">Menú, opciones y récord</a><a href="ejemplo-animacion.html">Animación de un personaje</a><a href="ejemplo-comunicacion.html">Scripts que se hablan</a><a href="ejemplo-ia.html">IA: patrullar y perseguir</a><a href="ejemplo-terreno.html">Terreno procedural con colisión</a><a href="ejemplo-efectos.html">Varios materiales y efectos</a><a href="ejemplo-olas.html">Olas: cambiar la malla cada frame</a></div>
+        
+      <div class="donate-card side-donate">
+        <div class="t"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg>Apoya Cramion</div>
+        <p>El motor es gratis y lo seguirá siendo. Una donación ayuda a seguir añadiendo cosas.</p>
+        <a href="https://paypal.me/evan2025" target="_blank" rel="noopener" class="btn btn-donate btn-sm btn-block">Donar con PayPal</a>
+      </div>
+      </nav>
+    </aside>
+
+    <main class="doc">
+      <div class="doc-inner">
+        <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>El editor</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Juntas de física</span></nav>
+        <h1>Juntas de física</h1>
+        <p class="lede">Bisagras, correderas, cuerdas, muelles y 6DOF: límites, motores, giro libre, drives por eje, rotura, gizmos y red.</p>
+        <details class="toc-inline"><summary>En esta página <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><nav class="onpage"></nav></details>
+        <div class="body">
+<p>
+  Las <strong>juntas</strong> (los Joints de Unity, las Physics Constraints de Unreal) unen un cuerpo con otro o con el mundo:
+  puertas con bisagra, cajones, cuerdas, cadenas, muelles, ragdolls y máquinas. Van en la entidad con el
+  <a href="componentes-fisica.html">Rigidbody</a> (normalmente dinámico) y las simula Jolt.
+</p>
+
+<h3 id="tipos">Tipos</h3>
+<table>
+  <thead><tr><th>Componente</th><th>Para qué</th></tr></thead>
+  <tbody>
+    <tr><td><code>FixedJoint</code></td><td>Une dos cuerpos como si fueran uno (se puede romper: puentes, paredes).</td></tr>
+    <tr><td><code>HingeJoint</code></td><td>Bisagra: gira en un eje con límites, muelle hacia un ángulo, motor y <strong>giro libre</strong>.</td></tr>
+    <tr><td><code>SliderJoint</code></td><td>Corredera: se mueve en un eje con límites, muelle y motor (pistón, cajón, ascensor).</td></tr>
+    <tr><td><code>DistanceJoint</code></td><td>Mantiene dos puntos a una distancia (cuerda, cadena), con margen y muelle.</td></tr>
+    <tr><td><code>SpringJoint</code></td><td>Un DistanceJoint con muelle de 2 Hz por defecto.</td></tr>
+    <tr><td><code>ConfigurableJoint</code></td><td>6 grados de libertad: cada eje bloqueado, limitado o libre, límites blandos y empuje (drives).</td></tr>
+  </tbody>
+</table>
+
+<h3 id="comun">Lo común</h3>
+<ul>
+  <li><strong>Cuerpo conectado</strong>: otra entidad con cuerpo; vacío = el mundo (un punto fijo).</li>
+  <li><strong>Anclaje</strong> y <strong>eje</strong> en el espacio local de la entidad. Con <em>Anclaje conectado automático</em>
+    el otro lado es el mismo punto del mundo al empezar.</li>
+  <li>La <strong>pose de partida</strong> es la del primer paso del Play: los ángulos y posiciones de los límites cuentan desde ahí.</li>
+  <li><strong>Fuerza y par de rotura</strong>: si la junta aguanta más en un paso se rompe y los scripts de la entidad reciben
+    <code>OnJointBreak {joint, force, torque, connected}</code>.</li>
+  <li><strong>Chocan entre sí</strong>: por defecto los dos cuerpos unidos no chocan (como Unity).</li>
+  <li><strong>Iteraciones del solver</strong>: pasadas del solver para esa junta (0 = las del proyecto). Más iteraciones hacen
+    las cadenas largas y los ragdolls más rígidos.</li>
+</ul>
+
+<h3 id="hinge">Bisagra: giro libre</h3>
+<p>Con <em>Motor</em> y <em>Giro libre</em> (el <code>freeSpin</code> de Unity), el motor solo empuja hacia su sentido y nunca
+  frena: si algo hace girar la rueda más rápido que el motor, la deja. Sin giro libre, el motor la lleva siempre a su
+  velocidad (también frenando).</p>
+
+<h3 id="configurable">ConfigurableJoint</h3>
+<ul>
+  <li>Cada eje lineal (X, Y, Z de la junta) y de giro (X = twist, Y y Z = swing) es <strong>Bloqueado</strong>,
+    <strong>Limitado</strong> o <strong>Libre</strong>. El eje X es <em>Eje</em> y el Y es <em>Eje secundario</em>.</li>
+  <li><strong>Límite lineal blando</strong> y <strong>límite de giro blando</strong> (Hz, 0 = rígido): al pasarse del límite un
+    muelle lo devuelve, como los <em>Soft Joint Limits</em> de Unity. Jolt no tiene límites de giro blandos: el eje va libre y,
+    si se pasa, el motor de ese eje lo devuelve al límite con ese muelle (así que un empuje a giro en un eje limitado blando
+    deja de empujar mientras se está pasando). Los Hz son los de Jolt: cuentan con la inercia del cuerpo en su centro, no en
+    el anclaje, así que un brazo largo cede más de lo que parece (un cubo de 1 m colgado a 1 m del anclaje se pasa del límite
+    unos 50 grados a 1 Hz y unos 9 a 3 Hz).</li>
+  <li><strong>Empuje a posición / a giro</strong> (drives): lleva los ejes no bloqueados a la pose objetivo con una frecuencia
+    (Hz), amortiguación y fuerza o par máximo comunes; con <strong>Por eje</strong>, cada eje con los suyos (frecuencia 0 = ese
+    eje sin empuje), como <code>xDrive</code>, <code>yDrive</code>, <code>angularXDrive</code>... de Unity.</li>
+  <li><strong>Empuje a velocidad</strong>: los ejes no bloqueados van a esa velocidad (m/s y grados/s) con la fuerza/par
+    máximo. Manda sobre el empuje a posición.</li>
+</ul>
+
+<h3 id="masa">Mass Scale (Unity)</h3>
+<p>Unity deja escalar la masa de cada lado de una junta (<code>massScale</code>, <code>connectedMassScale</code>). Jolt no
+  tiene esa opción en sus constraints (solo en los contactos), así que Cramion no la ofrece: para cadenas o ragdolls con
+  piezas de masas muy distintas sube las <strong>Iteraciones del solver</strong> de esas juntas o acerca las masas.</p>
+
+<h3 id="editor">En el editor</h3>
+<ul>
+  <li><em>Add Component &gt; Física</em>. Con el objeto elegido se dibuja el anclaje, la línea al punto conectado, el eje y
+    los límites: el arco de la bisagra (desde el lado conectado) con el ángulo de ahora, el recorrido de la corredera, la
+    distancia mínima y máxima de la cuerda, y los arcos de giro y los tramos lineales de la ConfigurableJoint.</li>
+  <li><strong>Editar anclaje</strong> (botón en el Inspector de la junta): asas en la vista para arrastrar el anclaje (azul) y,
+    sin anclaje conectado automático, el del otro lado (naranja). Se arrastran en el plano de la vista; un paso de deshacer
+    por arrastre.</li>
+  <li>En modo edición no se crean las juntas (la pose de partida es la del Play).</li>
+</ul>
+
+<h3 id="red">En red</h3>
+<p>En los objetos de red (<a href="red.html">NetworkObject</a>) manda el dueño: publica qué juntas tiene rotas (la variable
+  de red <code>__joints</code>, un bit por tipo) y los demás las rompen o reparan igual (con su <code>OnJointBreak</code>). Si
+  en otro equipo una junta se rompe sola (por ejemplo con <em>Física local</em>, al corregirse la posición), se vuelve a unir
+  en ese mismo frame y sus scripts no reciben <code>OnJointBreak</code>. La CVar <code>net.ReplicateJoints</code> (1 por
+  defecto) lo apaga: con 0 cada equipo rompe las suyas. Sin juntas en el mundo no cuesta nada. Lo demás de la física va por
+  la red como siempre (la posición del dueño; con <em>Física local</em>, predicción).</p>
+
+<h3 id="scripts">Desde los scripts</h3>
+<pre><code class="language-cpp">// Puerta con bisagra: gira en Y de -100 a 0 grados (abre hacia un solo lado) y se rompe con 4000 N.
+Physics::createJoint(entity(), "Hinge", marco, Value{{"anchor", Vec3(0.5f, 0, 0)}, {"axis", Vec3(0, 1, 0)},
+                                                  {"use_limits", true}, {"min_angle", -100}, {"max_angle", 0},
+                                                  {"break_force", 4000}});
+on("OnJointBreak", [](const Value&amp; e) { Debug::log("se rompio la " + e["joint"].asString()); });
+
+// Rueda con motor de giro libre.
+Physics::createJoint(rueda, "Hinge", coche, Value{{"axis", Vec3(1, 0, 0)}, {"use_motor", true},
+                                                 {"motor_speed", 720}, {"motor_force", 200}, {"free_spin", true}});
+
+Physics::breakJoint(puerta, "Hinge");     // rompe ya (llega OnJointBreak)
+Physics::repairJoint(puerta);             // vuelve a unir con su pose de partida
+Value estado = Physics::jointState(puerta, "Hinge");  // {exists, active, broken, force, torque, angle, position}</code></pre>
+<p>Los campos se cambian en marcha con <code>setField</code> (motor, muelle, límites, drives) sin rehacer la junta, salvo los
+  movimientos y límites de la ConfigurableJoint, que la rehacen conservando la pose de partida.</p>
+        </div>
+        <nav class="pager" aria-label="Paginación"><a href="mezclador-audio.html"><span>← Anterior</span><b>Mezclador de audio</b></a><a class="next" href="editor-ventanas.html"><span>Siguiente →</span><b>Ventanas de herramientas</b></a></nav>
+        <div class="help"><span>¿Algo no queda claro o falta algo? Pregunta en el
+          <a href="https://discord.gg/zG7rSsUGEz" target="_blank" rel="noopener">Discord</a>.</span>
+          <a href="https://paypal.me/evan2025" target="_blank" rel="noopener" class="btn btn-outline btn-sm"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg>Apoyar el proyecto</a></div>
+      </div>
+    </main>
+    <aside class="toc-col" aria-label="En esta página">
+      <div>
+        <p class="toc-title">En esta página</p>
+        <nav class="onpage"></nav>
+      </div>
+      
+      <div class="donate-card">
+        <div class="t"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg>Apoya Cramion</div>
+        <p>El motor es gratis y lo seguirá siendo. Una donación ayuda a seguir añadiendo cosas.</p>
+        <a href="https://paypal.me/evan2025" target="_blank" rel="noopener" class="btn btn-donate btn-sm btn-block">Donar con PayPal</a>
+      </div>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 2.7.1. Gratis para hacer y vender tus juegos.</span>
+      <nav>
+        <a href="../index.html">Web</a>
+        <a href="../store/index.html">Assets</a>
+        <a href="licencia.html">Licencia</a>
+        <a href="https://discord.gg/zG7rSsUGEz" target="_blank" rel="noopener">Discord</a>
+        <a href="https://paypal.me/evan2025" target="_blank" rel="noopener">Donar con PayPal</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script>
+    // Solo el codigo con lenguaje (los arboles de carpetas y la salida quedan tal cual).
+    hljs.configure({ cssSelector: 'pre code[class*="language-"]' });
+    hljs.highlightAll();
+    const ICON_COPY = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>', ICON_CHECK = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+
+    // Tema claro / oscuro.
+    const root = document.documentElement;
+    const syncTheme = () => {
+      const dark = root.dataset.theme === "dark";
+      document.querySelector("#theme .i-sun").style.display = dark ? "inline-flex" : "none";
+      document.querySelector("#theme .i-moon").style.display = dark ? "none" : "inline-flex";
+    };
+    syncTheme();
+    document.getElementById("theme").addEventListener("click", () => {
+      root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+      try { localStorage.setItem("cramion-theme", root.dataset.theme); } catch (e) {}
+      syncTheme();
+    });
+
+    // Seccion de la cabecera marcada.
+    const group = document.body.dataset.group;
+    document.querySelectorAll(".main-nav a").forEach(a => a.classList.toggle("on", a.dataset.nav === group));
+
+    // Menu lateral (panel deslizante en el movil).
+    const side = document.getElementById("side");
+    const setMenu = open => document.body.classList.toggle("menu-open", open);
+    document.getElementById("menu-btn").addEventListener("click", () => setMenu(true));
+    document.getElementById("menu-close").addEventListener("click", () => setMenu(false));
+    document.getElementById("overlay").addEventListener("click", () => setMenu(false));
+    const current = side.querySelector("a.active");
+    if (current) side.scrollTop = current.offsetTop - side.clientHeight / 2;
+
+    // Ancla de cada seccion y boton de copiar en el codigo.
+    document.querySelectorAll(".doc h3[id]").forEach(h => {
+      const a = document.createElement("a");
+      a.className = "anchor";
+      a.href = "#" + h.id;
+      a.setAttribute("aria-label", "Enlace a esta sección");
+      a.textContent = "#";
+      h.appendChild(a);
+    });
+    document.querySelectorAll(".doc pre").forEach(pre => {
+      const b = document.createElement("button");
+      b.className = "copy";
+      b.setAttribute("aria-label", "Copiar el código");
+      b.innerHTML = ICON_COPY;
+      b.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(pre.querySelector("code")?.innerText ?? pre.innerText);
+          b.innerHTML = ICON_CHECK;
+        } catch (e) { b.textContent = "!"; }
+        setTimeout(() => (b.innerHTML = ICON_COPY), 1400);
+      });
+      pre.appendChild(b);
+    });
+
+    // Tablas anchas: se desplazan dentro de su marco.
+    document.querySelectorAll(".doc table").forEach(t => {
+      const w = document.createElement("div");
+      w.className = "table-wrap";
+      t.replaceWith(w);
+      w.appendChild(t);
+    });
+
+    // "En esta pagina": los h3, con la seccion visible marcada (columna y desplegable).
+    const heads = [...document.querySelectorAll(".doc h3[id]")];
+    const lists = [...document.querySelectorAll(".onpage")];
+    if (heads.length < 2) {
+      document.querySelectorAll(".toc-col > div, .toc-inline").forEach(el => el.remove());
+    } else {
+      lists.forEach(list => list.innerHTML = heads.map(h => `<a href="#${h.id}">${h.firstChild.textContent}</a>`).join(""));
+      const links = [...document.querySelectorAll(".onpage a")];
+      const obs = new IntersectionObserver(entries => {
+        for (const e of entries) {
+          if (e.isIntersecting) links.forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#" + e.target.id));
+        }
+      }, { rootMargin: "-80px 0px -70% 0px" });
+      heads.forEach(h => obs.observe(h));
+      document.querySelectorAll(".toc-inline a").forEach(a => a.addEventListener("click", () => a.closest("details").open = false));
+    }
+
+    // Barra de lectura bajo la cabecera.
+    const bar = document.getElementById("read-progress");
+    const onScroll = () => {
+      const h = document.documentElement.scrollHeight - innerHeight;
+      bar.style.width = (h > 0 ? Math.min(100, scrollY / h * 100) : 0) + "%";
+    };
+    addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+
+    // Buscador (Command): titulos, secciones y nombres de la API.
+    const cmd = document.getElementById("cmd");
+    const input = document.getElementById("search");
+    const box = document.getElementById("results");
+    const norm = s => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const ICON_PAGE = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>', ICON_HASH = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>', ICON_CODE = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>';
+    let hits = [], sel = 0;
+    const suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8);
+    const render = () => {
+      const q = input.value.trim();
+      const list = q ? hits : suggested;
+      if (!list.length) { box.innerHTML = '<p class="none">Sin resultados para "' + esc(q) + '".</p>'; return; }
+      box.innerHTML = (q ? "" : '<p class="heading">Páginas</p>') + list.map((h, i) => `
+        <a href="${h.u}" class="${i === sel ? "sel" : ""}">
+          ${h.c ? ICON_CODE : h.d ? ICON_PAGE : ICON_HASH}
+          <span><span class="t${h.c ? " code" : ""}">${esc(h.t)}</span>
+          <span class="g">${esc(h.g)}</span></span>
+        </a>`).join("");
+      box.querySelector("a.sel")?.scrollIntoView({ block: "nearest" });
+    };
+    const openSearch = () => { cmd.hidden = false; document.body.style.overflow = "hidden"; sel = 0; render(); setTimeout(() => input.focus(), 0); };
+    const closeSearch = () => { cmd.hidden = true; document.body.style.overflow = ""; input.value = ""; hits = []; };
+    document.getElementById("search-open").addEventListener("click", openSearch);
+    cmd.addEventListener("click", ev => { if (ev.target === cmd) closeSearch(); });
+    input.addEventListener("input", () => {
+      const q = norm(input.value.trim());
+      sel = 0;
+      if (!q) { hits = []; render(); return; }
+      const words = q.split(/\s+/);
+      hits = window.CRAMION_SEARCH
+        .map(e => {
+          const t = norm(e.t), all = t + " " + norm(e.g) + " " + norm(e.d || "");
+          if (!words.every(w => all.includes(w))) return null;
+          const score = (t.startsWith(q) ? 0 : t.includes(q) ? 1 : 2) + (e.c ? 0.5 : 0) - (e.d ? 0.3 : 0);
+          return { e, score };
+        })
+        .filter(Boolean).sort((a, b) => a.score - b.score).slice(0, 20).map(x => x.e);
+      render();
+    });
+    input.addEventListener("keydown", ev => {
+      const list = input.value.trim() ? hits : suggested;
+      if (ev.key === "ArrowDown") { sel = Math.min(sel + 1, list.length - 1); render(); ev.preventDefault(); }
+      if (ev.key === "ArrowUp") { sel = Math.max(sel - 1, 0); render(); ev.preventDefault(); }
+      if (ev.key === "Enter" && list[sel]) { location.href = list[sel].u; closeSearch(); }
+    });
+    document.addEventListener("keydown", ev => {
+      const typing = /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+      if ((ev.key === "k" && (ev.ctrlKey || ev.metaKey)) || (ev.key === "/" && !typing)) { ev.preventDefault(); cmd.hidden ? openSearch() : closeSearch(); }
+      if (ev.key === "Escape") { if (!cmd.hidden) closeSearch(); setMenu(false); }
+    });
+  </script>
+</body>
+</html>

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Network (multijugador) · Documentación de Cramion</title>
-  <meta name="description" content="Partidas por red: crear y unirse, mensajes, objetos y variables sincronizados.">
+  <meta name="description" content="Partidas por red: crear y unirse, mensajes fiables o no, RPC, objetos y variables sincronizados, replicación por deltas y servidor dedicado.">
   <meta name="theme-color" content="#232323">
   <link rel="icon" href="../img/icon.png">
   <script>
@@ -64,12 +64,12 @@
       <nav>
         <div class="sheet-head"><a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span></a><button id="menu-close" class="icon-btn" aria-label="Cerrar el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Inicio</p><a href="index.html">Introducción</a><a href="../index.html">Web de Cramion</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></svg>Primeros pasos</p><a href="novedades-24.html">Novedades</a><a href="primer-script.html">Tu primer script</a><a href="ciclo-de-vida.html">Ciclo de vida</a><a href="propiedades.html">Propiedades</a><a href="recarga.html">Recarga en caliente</a><a href="prefabs.html">Prefabs</a><a href="mcp.html">Conectar una IA (MCP)</a><a href="licencia.html">Licencia</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>API de C++</p><a href="scripts-cpp.html">Scripts en C++ y CVars</a><a href="cpp-script.html">Script y propiedades</a><a href="cpp-entity.html">Entity</a><a href="cpp-matematicas.html">Mathf, Vec3, Quat y Color</a><a href="cpp-scene.html">Scene</a><a href="cpp-input.html">Input</a><a href="cpp-physics.html">Physics</a><a href="cpp-time.html">Time</a><a href="cpp-debug.html">Debug</a><a href="cpp-api.html">Api (por nombre)</a><a href="cpp-cvars.html">CVars</a><a href="cpp-mesh.html">Mesh (mallas por código)</a><a href="cpp-statemachine.html">StateMachine</a><a href="cpp-assert.html">Assert</a><a href="cpp-audio.html">Audio</a><a href="cpp-base64.html">Base64</a><a href="cpp-behaviortree.html">BehaviorTree</a><a href="cpp-charactercontroller.html">CharacterController</a><a href="cpp-datapack.html">DataPack</a><a href="cpp-dialogue.html">Dialogue</a><a href="cpp-environment.html">Environment</a><a href="cpp-fire.html">Fire</a><a href="cpp-fluid.html">Fluid</a><a href="cpp-game.html">Game</a><a href="cpp-graphics.html">Graphics</a><a href="cpp-http.html">Http</a><a href="cpp-json.html">Json</a><a href="cpp-navigation.html">Navigation</a><a href="cpp-network.html">Network</a><a href="cpp-physics2d.html">Physics2D</a><a href="cpp-prefs.html">Prefs</a><a href="cpp-random.html">Random</a><a href="cpp-replay.html">Replay</a><a href="cpp-save.html">Save</a><a href="cpp-screen.html">Screen</a><a href="cpp-sky.html">Sky</a><a href="cpp-steam.html">Steam</a><a href="cpp-test.html">Test</a><a href="cpp-text.html">Text</a><a href="cpp-voxel.html">Voxel</a><a href="cpp-weather.html">Weather</a><a href="cpp-websocket.html">WebSocket</a><a href="cpp-xr.html">XR</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>El editor</p><a href="editor-interfaz.html">Interfaz y pestañas</a><a href="editor-tema.html">Tema e Inspector</a><a href="editor-escena.html">Vista Escena y gizmos</a><a href="editor-jerarquia.html">Jerarquía e Inspector</a><a href="editor-proyecto.html">Proyecto e importación</a><a href="editor-play.html">Play, deshacer y escenas</a><a href="insights.html">Insights y rendimiento</a><a href="editor-herramientas.html">Herramientas de mundo</a><a href="modelado.html">Modelado poligonal</a><a href="2d.html">2D</a><a href="mundo-procedural.html">Mundo procedural</a><a href="mundos-grandes.html">Mundos grandes (MMO)</a><a href="ambiente.html">Ambiente y clima</a><a href="agua.html">Agua</a><a href="fuego.html">Fuego</a><a href="vfx-graph.html">VFX Graph</a><a href="liquidos.html">Líquidos</a><a href="destruccion.html">Destrucción</a><a href="vehiculos.html">Vehículos</a><a href="motion-matching.html">Motion Matching</a><a href="replays.html">Repeticiones</a><a href="editor-ventanas.html">Ventanas de herramientas</a><a href="maquinas-de-estados.html">Máquinas de estados</a><a href="visual-scripting.html">Visual Scripting</a><a href="blueprints.html">Blueprints de actor</a><a href="behavior-trees.html">Behavior Trees</a><a href="dialogos.html">Diálogos</a><a href="localizacion.html">Localización</a><a href="guardado.html">Partidas guardadas</a><a href="materiales.html">Materiales</a><a href="shader-graph.html">Shader Graph</a><a href="render-textures.html">Render Textures</a><a href="video.html">Vídeo</a><a href="render.html">Render y rendimiento</a><a href="iluminacion-horneada.html">Iluminación horneada</a><a href="exportar.html">Exportar y compilación</a><a href="steam.html">Steam</a><a href="linux.html">Linux</a><a href="git.html">Control de versiones (Git)</a><a href="pruebas.html">Pruebas automáticas</a><a href="datapacks.html">DataPacks (bundles)</a><a href="paquetes.html">Cramion Store y paquetes</a><a href="plantillas.html">Plantillas</a><a href="mundo-dimensiones.html">Dimensiones del mundo de bloques</a><a href="mundo-estructuras.html">Estructuras del mundo de bloques</a><a href="atajos.html">Atajos de teclado</a><a href="actualizaciones.html">Actualizaciones</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></svg>Primeros pasos</p><a href="novedades-24.html">Novedades</a><a href="primer-script.html">Tu primer script</a><a href="ciclo-de-vida.html">Ciclo de vida</a><a href="corrutinas.html">Corrutinas, tiempo y orden</a><a href="propiedades.html">Propiedades</a><a href="recarga.html">Recarga en caliente</a><a href="prefabs.html">Prefabs</a><a href="mcp.html">Conectar una IA (MCP)</a><a href="licencia.html">Licencia</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>API de C++</p><a href="scripts-cpp.html">Scripts en C++ y CVars</a><a href="cpp-script.html">Script y propiedades</a><a href="cpp-entity.html">Entity</a><a href="cpp-matematicas.html">Mathf, Vec3, Quat y Color</a><a href="cpp-scene.html">Scene</a><a href="cpp-input.html">Input</a><a href="cpp-physics.html">Physics</a><a href="cpp-time.html">Time</a><a href="cpp-debug.html">Debug</a><a href="cpp-api.html">Api (por nombre)</a><a href="cpp-cvars.html">CVars</a><a href="cpp-mesh.html">Mesh (mallas por código)</a><a href="cpp-statemachine.html">StateMachine</a><a href="cpp-assert.html">Assert</a><a href="cpp-audio.html">Audio</a><a href="cpp-base64.html">Base64</a><a href="cpp-behaviortree.html">BehaviorTree</a><a href="cpp-charactercontroller.html">CharacterController</a><a href="cpp-datapack.html">DataPack</a><a href="cpp-dialogue.html">Dialogue</a><a href="cpp-environment.html">Environment</a><a href="cpp-fire.html">Fire</a><a href="cpp-fluid.html">Fluid</a><a href="cpp-game.html">Game</a><a href="cpp-graphics.html">Graphics</a><a href="cpp-http.html">Http</a><a href="cpp-json.html">Json</a><a href="cpp-navigation.html">Navigation</a><a href="cpp-network.html">Network</a><a href="cpp-physics2d.html">Physics2D</a><a href="cpp-prefs.html">Prefs</a><a href="cpp-random.html">Random</a><a href="cpp-replay.html">Replay</a><a href="cpp-save.html">Save</a><a href="cpp-screen.html">Screen</a><a href="cpp-sky.html">Sky</a><a href="cpp-steam.html">Steam</a><a href="cpp-terrain.html">Terrain</a><a href="cpp-test.html">Test</a><a href="cpp-text.html">Text</a><a href="cpp-tween.html">Tween</a><a href="cpp-ui.html">UI</a><a href="cpp-voxel.html">Voxel</a><a href="cpp-weather.html">Weather</a><a href="cpp-websocket.html">WebSocket</a><a href="cpp-xr.html">XR</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>El editor</p><a href="editor-interfaz.html">Interfaz y pestañas</a><a href="editor-tema.html">Tema e Inspector</a><a href="editor-escena.html">Vista Escena y gizmos</a><a href="editor-jerarquia.html">Jerarquía e Inspector</a><a href="editor-proyecto.html">Proyecto e importación</a><a href="dependencias.html">Dependencias de assets</a><a href="editor-play.html">Play, deshacer y escenas</a><a href="insights.html">Insights y rendimiento</a><a href="editor-herramientas.html">Herramientas de mundo</a><a href="modelado.html">Modelado poligonal</a><a href="2d.html">2D</a><a href="mundo-procedural.html">Mundo procedural</a><a href="mundos-grandes.html">Mundos grandes (MMO)</a><a href="terreno-avanzado.html">Terreno: agujeros y capas</a><a href="ambiente.html">Ambiente y clima</a><a href="agua.html">Agua</a><a href="fuego.html">Fuego</a><a href="vfx-graph.html">VFX Graph</a><a href="liquidos.html">Líquidos</a><a href="destruccion.html">Destrucción</a><a href="vehiculos.html">Vehículos</a><a href="animacion-juego.html">Animación de juego</a><a href="motion-matching.html">Motion Matching</a><a href="replays.html">Repeticiones</a><a href="mezclador-audio.html">Mezclador de audio</a><a href="juntas.html">Juntas de física</a><a href="editor-ventanas.html">Ventanas de herramientas</a><a href="navegacion.html">Navegación</a><a href="maquinas-de-estados.html">Máquinas de estados</a><a href="visual-scripting.html">Visual Scripting</a><a href="blueprints.html">Blueprints de actor</a><a href="behavior-trees.html">Behavior Trees</a><a href="dialogos.html">Diálogos</a><a href="localizacion.html">Localización</a><a href="guardado.html">Partidas guardadas</a><a href="materiales.html">Materiales</a><a href="shader-graph.html">Shader Graph</a><a href="render-textures.html">Render Textures</a><a href="capas-render.html">Capas de render</a><a href="video.html">Vídeo</a><a href="render.html">Render y rendimiento</a><a href="iluminacion-horneada.html">Iluminación horneada</a><a href="sondas-reflexion.html">Sondas de reflexión</a><a href="exportar.html">Exportar y compilación</a><a href="memoria.html">Memoria en el móvil</a><a href="informes-de-cierre.html">Informes de cierre</a><a href="steam.html">Steam</a><a href="linux.html">Linux</a><a href="git.html">Control de versiones (Git)</a><a href="pruebas.html">Pruebas automáticas</a><a href="datapacks.html">DataPacks (bundles)</a><a href="paquetes.html">Cramion Store y paquetes</a><a href="plantillas.html">Plantillas</a><a href="mundo-dimensiones.html">Dimensiones del mundo de bloques</a><a href="mundo-estructuras.html">Estructuras del mundo de bloques</a><a href="atajos.html">Atajos de teclado</a><a href="actualizaciones.html">Actualizaciones</a></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></svg>Componentes</p><a href="componentes.html">Todos los componentes</a><a href="componentes-basicos.html">Transform y renderizado</a><a href="componentes-entorno.html">Entorno</a><a href="componentes-fisica.html">Física</a><a href="componentes-efectos.html">Partículas y depuración</a><a href="componentes-animacion.html">Animación</a><a href="componentes-audio.html">Audio</a><a href="componentes-cinematicas.html">Cámaras y cinemáticas</a><a href="componentes-navegacion.html">Navegación</a><a href="componentes-ui.html">Interfaz (UI)</a><a href="componentes-scripting.html">Scripts y prefabs</a><a href="componentes-2d.html">2D</a><a href="componentes-iluminacion.html">Iluminación horneada</a><a href="componentes-vr.html">Realidad virtual</a><a href="componentes-mundo.html">Splines y mundos grandes</a><a href="componentes-ia.html">Multitudes</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>Guías de scripting</p><a href="input-actions.html">Input Actions</a><a href="red.html" class="active" aria-current="page">Network (multijugador)</a><a href="http.html">Http y Json</a><a href="websocket.html">WebSocket (servidor propio)</a><a href="realidad-virtual.html">Realidad virtual (XR)</a><a href="esqueletos.html">Esqueletos: IK, ragdoll y phys bones</a><a href="mallas.html">Mallas por código</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-.9-.7-1.2-.7-2 0-.8.6-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>Gráficos</p><a href="shaders.html">Shaders propios</a><a href="graphics.html">Graphics (opciones gráficas)</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>Guías de scripting</p><a href="input-actions.html">Input Actions</a><a href="red.html" class="active" aria-current="page">Network (multijugador)</a><a href="http.html">Http y Json</a><a href="websocket.html">WebSocket (servidor propio)</a><a href="realidad-virtual.html">Realidad virtual (XR)</a><a href="esqueletos.html">Esqueletos: IK, ragdoll y phys bones</a><a href="mallas.html">Mallas por código</a><a href="formas-de-mezcla.html">Formas de mezcla (morph targets)</a><a href="ui-juego.html">Interfaz del juego (UI 3.0)</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-.9-.7-1.2-.7-2 0-.8.6-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>Gráficos</p><a href="shaders.html">Shaders propios</a><a href="graphics.html">Graphics (opciones gráficas)</a><a href="salida-imagen.html">Salida de imagen: HDR, baja latencia y LUT</a><a href="transparentes.html">Transparentes: niebla, orden y OIT</a><a href="color-vertice.html">Color de vértice y datos por instancia</a></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>Ejemplos</p><a href="ejemplo-girar.html">Girar un objeto</a><a href="ejemplo-camara.html">Cámara que sigue al jugador</a><a href="ejemplo-jugador.html">Jugador con física</a><a href="ejemplo-disparo.html">Disparo con raycast</a><a href="ejemplo-monedas.html">Monedas y puntuación</a><a href="ejemplo-spawner.html">Generador de enemigos</a><a href="ejemplo-vehiculo.html">Conducir un vehículo</a><a href="ejemplo-menu.html">Menú, opciones y récord</a><a href="ejemplo-animacion.html">Animación de un personaje</a><a href="ejemplo-comunicacion.html">Scripts que se hablan</a><a href="ejemplo-ia.html">IA: patrullar y perseguir</a><a href="ejemplo-terreno.html">Terreno procedural con colisión</a><a href="ejemplo-efectos.html">Varios materiales y efectos</a><a href="ejemplo-olas.html">Olas: cambiar la malla cada frame</a></div>
         
       <div class="donate-card side-donate">
@@ -84,7 +84,7 @@
       <div class="doc-inner">
         <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>Guías de scripting</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Network (multijugador)</span></nav>
         <h1>Network (multijugador)</h1>
-        <p class="lede">Partidas por red: crear y unirse, mensajes, objetos y variables sincronizados.</p>
+        <p class="lede">Partidas por red: crear y unirse, mensajes fiables o no, RPC, objetos y variables sincronizados, replicación por deltas y servidor dedicado.</p>
         <details class="toc-inline"><summary>En esta página <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><nav class="onpage"></nav></details>
         <div class="body">
 <p>
@@ -116,7 +116,8 @@ Network::onDisconnected([](const Values&amp; a) { Debug::log("fuera: " + a[0].as
     <tr><td><code>Network::myId()</code></td><td>Tu id de jugador (<code>.asInt()</code>): el servidor es <code>1</code> (<code>Network::SERVER()</code>) y los clientes 2, 3...</td></tr>
     <tr><td><code>Network::players()</code>, <code>playerCount()</code></td><td>Lista de ids de todos los jugadores (tú incluido; recórrela con <code>.items()</code>) y cuántos son.</td></tr>
     <tr><td><code>Network::ping(id)</code></td><td>Ida y vuelta en milisegundos con ese jugador (un cliente solo conoce la del servidor).</td></tr>
-    <tr><td><code>Network::stats()</code></td><td>Objeto con <code>sent</code>, <code>received</code> y <code>objects</code>: bytes enviados y recibidos y objetos de red (<code>s["sent"].asNumber()</code>).</td></tr>
+    <tr><td><code>Network::stats()</code></td><td>Objeto con <code>sent</code>, <code>received</code> y <code>objects</code>: bytes enviados y recibidos y objetos de red (<code>s["sent"].asNumber()</code>). También el ritmo, el ping, la pérdida, el protocolo y lo de los RPC y la <a href="#deltas">replicación por deltas</a>.</td></tr>
+    <tr><td><code>Network::configure(ajustes)</code>, <code>settings()</code>, <code>protocol()</code></td><td>Ajustes de la red antes de <code>host</code>/<code>connect</code> (<a href="#deltas">replicación por deltas</a>, límites de los RPC), los que hay y la versión del protocolo (2 o 3).</td></tr>
   </tbody>
 </table>
 
@@ -148,7 +149,7 @@ Network::send("privado", Value{{"texto", "psst"}}, 3);        // solo al jugador
 <table>
   <thead><tr><th>Función</th><th>Qué hace</th></tr></thead>
   <tbody>
-    <tr><td><code>Network::send(nombre, datos, destino)</code></td><td>Destino: sin destino = todos menos tú, <code>"server"</code> (o <code>Network::SERVER()</code>) = el servidor, o el id de un jugador. Un cliente lo manda al servidor y este lo reenvía.</td></tr>
+    <tr><td><code>Network::send(nombre, datos, destino, modo)</code></td><td>Destino: sin destino = todos menos tú, <code>"server"</code> (o <code>Network::SERVER()</code>) = el servidor, o el id de un jugador. Un cliente lo manda al servidor y este lo reenvía. Modo: <a href="#modos-envio">fiable (por defecto), no fiable o secuenciado</a>.</td></tr>
     <tr><td><code>Network::on(nombre, [](const Values&amp; a) {})</code></td><td>Recibe los mensajes con ese nombre: <code>a[0]</code> son los datos y <code>a[1]</code> el id de quien lo mandó.</td></tr>
     <tr><td><code>Network::off(nombre)</code></td><td>Deja de recibirlos.</td></tr>
   </tbody>
@@ -156,6 +157,27 @@ Network::send("privado", Value{{"texto", "psst"}}, 3);        // solo al jugador
 <p>
   Patrón habitual: el cliente <strong>pide</strong> al servidor (<code>"decir"</code>, <code>"patear"</code>) y el servidor
   <strong>decide</strong> y reparte el resultado a todos (<code>"chat"</code>, <code>"tabla"</code>).
+</p>
+
+<h4 id="modos-envio">Fiable, no fiable o secuenciado</h4>
+<p>
+  El cuarto argumento de <code>Network::send</code> es el <strong>modo</strong>. Lo de cada frame (la mira, una barra de
+  carga, el estado de un vehículo) no necesita llegar entero: si se pierde uno, el siguiente ya lo sustituye.
+</p>
+<pre><code class="language-cpp">Network::send("chat", Value{{"texto", "hola"}});                       // fiable (como siempre)
+Network::send("mira", Value{{"x", x}, {"y", y}}, Value(), "nofiable");   // se puede perder
+Network::send("estado", estado, Value(), "secuenciado");                // se puede perder y solo vale el más nuevo</code></pre>
+<table>
+  <thead><tr><th>Modo</th><th>Qué pasa</th></tr></thead>
+  <tbody>
+    <tr><td><code>"fiable"</code> (por defecto)</td><td>Llega siempre y en orden (lo de siempre).</td></tr>
+    <tr><td><code>"nofiable"</code></td><td>Canal rápido: se puede perder y no espera a nada (como <code>Network::sendFast</code>, que sigue igual).</td></tr>
+    <tr><td><code>"secuenciado"</code></td><td>Se puede perder y, si llega uno <strong>más viejo</strong> después de uno más nuevo del mismo nombre y remitente, se tira. Para estados que se repiten.</td></tr>
+  </tbody>
+</table>
+<p>
+  Un servidor o jugador de un motor anterior no entiende los modos: le llega como un mensaje rápido normal. Los mensajes no
+  fiables deben ser pequeños (menos de ~1200 bytes).
 </p>
 
 <h3 id="objetos">Objetos de red</h3>
@@ -204,6 +226,121 @@ void Jugador::update(float dt) {
   los personajes déjala apagada.
 </p>
 
+<h3 id="rpc">RPC: llamadas a un objeto de red</h3>
+<p>
+  Un <strong>RPC</strong> es una llamada con nombre a un objeto de red que se ejecuta en los scripts de ese objeto en los
+  jugadores a los que va: abrir una puerta, un golpe, un efecto. Pasa <strong>siempre por el servidor</strong>, que comprueba
+  quién lo pide antes de repartirlo.
+</p>
+<pre><code class="language-cpp">// En el script del prefab (una puerta de red): lo que hace "Abrir" donde llegue.
+class Puerta : public Script {
+public:
+    void awake() override {
+        onRpc("Abrir", [this](const Value&amp; args, std::uint32_t de) {
+            angulo = args[0].asFloat(90.0f);   // args: la lista de argumentos; de: quien lo pidio
+        });
+    }
+};
+
+// Pedirlo (por defecto solo puede su dueño): a todos, fiable, con un argumento.
+entity().rpc("Abrir", "Todos", true, 90.0);</code></pre>
+<table>
+  <thead><tr><th>Función</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>entity().rpc(nombre, destino, fiable, ...)</code></td><td>Pide el RPC en este objeto con los argumentos que sigan (números, textos, <code>Vec3</code>, listas, objetos...). Devuelve <code>.asBool()</code> si salió; el motivo de un error va a la Consola.</td></tr>
+    <tr><td><code>onRpc(nombre, [](const Value&amp; args, std::uint32_t de) {})</code></td><td>En el script del objeto: lo que hace ese RPC. <code>args</code> es la lista de argumentos y <code>de</code> el id de quien lo pidió (<code>1</code> = el servidor).</td></tr>
+    <tr><td><code>void onNetRpc(const std::string&amp; nombre, const Value&amp; args, std::uint32_t de) override</code></td><td>Lo mismo para todos los RPC del objeto en un solo método.</td></tr>
+    <tr><td>Visual Scripting: evento <em>On Net RPC</em></td><td>Con el nombre a filtrar (vacío = todos) y las salidas <em>Nombre</em>, <em>Argumentos</em> y <em>De</em>. El nodo <em>rpc</em> de la entidad lo pide.</td></tr>
+    <tr><td><code>Network::rpcPermission(nombre, permiso)</code></td><td>Solo el servidor: quién puede pedir ese RPC. <code>"dueno"</code> (por defecto: el dueño del objeto), <code>"cualquiera"</code> o <code>"servidor"</code> (solo el servidor). Sin el segundo argumento dice el que tiene.</td></tr>
+  </tbody>
+</table>
+<table>
+  <thead><tr><th>Destino</th><th>Dónde se ejecuta</th></tr></thead>
+  <tbody>
+    <tr><td><code>"Servidor"</code></td><td>Solo en el servidor (una petición: «quiero abrir»).</td></tr>
+    <tr><td><code>"Dueno"</code></td><td>En el dueño del objeto (si eres tú, aquí mismo sin pasar por la red).</td></tr>
+    <tr><td><code>"Todos"</code> (o sin destino)</td><td>En todos, servidor y quien lo pidió incluidos. A quien lo pidió le llega de vuelta del servidor: si el servidor lo rechaza, no se ejecuta en ningún sitio.</td></tr>
+    <tr><td><code>"Otros"</code></td><td>En todos menos en quien lo pidió.</td></tr>
+    <tr><td>un id (<code>3</code>)</td><td>Solo en ese jugador.</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li><strong>Quién puede pedirlo</strong>: el servidor, siempre; un cliente, solo en sus objetos, salvo que el RPC esté en
+    <em>RPC públicos</em> del <a href="componentes-scripting.html#NetworkObject"><code>NetworkObject</code></a> (separados por
+    comas: cualquiera puede pedirlos en ese objeto, como <code>"Usar, Tocar"</code> en una palanca) o lo abra
+    <code>Network::rpcPermission</code>. Los rechazados salen como aviso en la consola del servidor (uno por segundo de cada RPC
+    y jugador) y se cuentan en <code>Network::stats()["rpcRejected"]</code>.</li>
+  <li><strong>Límites por conexión</strong>: <code>net.RpcRateLimit</code> RPC por segundo (60; ráfagas del doble) y
+    <code>net.RpcMaxBytes</code> por RPC (8192). Lo que pasa se tira con un aviso (<code>rpcRateLimited</code>).</li>
+  <li><strong>Fiable</strong> (<code>true</code>, por defecto) llega siempre y en orden; <code>false</code> va por el canal
+    rápido y se puede perder (efectos que se repiten).</li>
+  <li><strong>Sin partida</strong> (un jugador) <code>entity().rpc</code> se ejecuta aquí mismo (salvo <code>"Otros"</code>):
+    el mismo script sirve para jugar solo.</li>
+  <li><strong>Motores anteriores</strong>: un servidor de una versión anterior (o el servidor de Node de Horizonz) no
+    entiende los RPC: <code>rpc</code> devuelve <code>false</code> con «el servidor usa una version anterior del motor y no
+    entiende RPC: actualizalo». A un jugador de una versión anterior no le llegan (el servidor lo avisa una vez).</li>
+</ul>
+
+<h3 id="deltas">Replicación por deltas (protocolo 3)</h3>
+<p>
+  Por defecto los objetos de red se replican como siempre: el dueño manda su posición y el servidor la reenvía a los demás
+  (protocolo 2). Con muchos objetos o muchos jugadores, la <strong>replicación por deltas</strong> gasta mucho menos: el
+  servidor manda <strong>instantáneas</strong> con solo lo que cambió respecto a lo último que <em>cada</em> jugador le
+  confirmó, con posiciones y giros cuantizados, dentro de un <strong>presupuesto de bytes por jugador</strong> y por
+  orden de <strong>prioridad</strong>.
+</p>
+<pre><code class="language-cpp">// Antes de host/connect, en el servidor y en los clientes (o la CVar net.Replication 1 en
+// ProjectSettings/CVars.json, que leen el juego, el editor y CramionServer).
+Network::configure(Value{{"replication", true}, {"bandwidth", 32000}, {"interestRadius", 150}});
+Network::host(7777, 16);
+
+if (Network::protocol().asInt() == 3) Debug::log("replicacion por deltas");
+const Value s = Network::stats();   // s["snapshotBytes"].asNumber(), s["entriesDelta"]...</code></pre>
+<ul>
+  <li><strong>Deltas</strong>: lo que el jugador ya tiene (lo confirmó) no se vuelve a mandar; lo que cambió va como diferencia
+    con esa base (unos pocos bytes). Una instantánea perdida se repite si no se confirma en ~1,5 viajes de ida y vuelta, y si
+    a un jugador le falta una base pide el objeto entero.</li>
+  <li><strong>Cuantización</strong>: posiciones en pasos de <code>net.PositionPrecision</code> (1 mm) y giros con «smallest
+    three» de <code>net.RotationBits</code> bits por componente (10: unas décimas de grado).</li>
+  <li><strong>Presupuesto y prioridad</strong>: cada jugador recibe como mucho <code>net.BandwidthBudget</code> bytes por
+    segundo de instantáneas (64000; 0 = sin límite). Si no cabe todo, primero lo más cercano a su personaje (a
+    <code>net.PriorityDistance</code> metros, la mitad de prioridad), lo de más <em>Prioridad</em> en el
+    <code>NetworkObject</code> y lo que lleva más rato esperando (la prioridad se acumula: todo acaba llegando).</li>
+  <li><strong>Interés</strong>: lo que está más lejos que la <em>Relevancia</em> del objeto o <code>net.InterestRadius</code>
+    no se le manda a ese jugador.</li>
+  <li>Los objetos del propio jugador los sigue moviendo él (no se los devuelve el servidor). Las variables, los mensajes, los
+    RPC y la voz van igual que antes.</li>
+  <li><strong>Cliente y servidor tienen que coincidir</strong>. Si no, la conexión se rechaza y llega
+    <code>onDisconnected</code> con el motivo: «el servidor usa otra version de la red (protocolo 3, replicacion por deltas;
+    este juego 2, la replicacion de siempre): usa la misma CVar net.Replication en el juego y en el servidor (o
+    Network.configure igual en los dos)». Contra un servidor de un motor anterior a la 3.0 sale «actualiza el juego o el
+    servidor». Los juegos que no
+    la activan (Horizonz incluido) no cambian en nada.</li>
+</ul>
+<table>
+  <thead><tr><th>CVar / clave de <code>configure</code></th><th>Por defecto</th><th>Qué es</th></tr></thead>
+  <tbody>
+    <tr><td><code>net.Replication</code> / <code>replication</code></td><td>0</td><td>1 = replicación por deltas (protocolo 3).</td></tr>
+    <tr><td><code>net.PositionPrecision</code> / <code>positionPrecision</code></td><td>0.001</td><td>Metros por paso de las posiciones.</td></tr>
+    <tr><td><code>net.RotationBits</code> / <code>rotationBits</code></td><td>10</td><td>Bits por componente del giro (6 a 15).</td></tr>
+    <tr><td><code>net.SnapshotRate</code> / <code>snapshotRate</code></td><td>20</td><td>Instantáneas por segundo del servidor.</td></tr>
+    <tr><td><code>net.BandwidthBudget</code> / <code>bandwidth</code></td><td>64000</td><td>Bytes por segundo de instantáneas por jugador (0 = sin límite).</td></tr>
+    <tr><td><code>net.InterestRadius</code> / <code>interestRadius</code></td><td>0</td><td>Más lejos del jugador no se manda (0 = todo; la <em>Relevancia</em> del objeto manda sobre esto).</td></tr>
+    <tr><td><code>net.PriorityDistance</code> / <code>priorityDistance</code></td><td>25</td><td>A esta distancia del jugador un objeto tiene la mitad de prioridad.</td></tr>
+    <tr><td><code>net.RpcRateLimit</code> / <code>rpcRate</code></td><td>60</td><td>RPC por segundo que el servidor acepta de cada conexión (0 = sin límite).</td></tr>
+    <tr><td><code>net.RpcMaxBytes</code> / <code>rpcMaxBytes</code></td><td>8192</td><td>Tamaño máximo de un RPC.</td></tr>
+  </tbody>
+</table>
+<p>
+  <code>Network::configure</code> vale para la <strong>siguiente</strong> partida (con una abierta no cambia nada y lo avisa);
+  <code>Network::settings()</code> devuelve los ajustes (los de la partida abierta o los de la siguiente). En
+  <code>Network::stats()</code> hay además <code>protocol</code>, <code>snapshots</code>, <code>snapshotBytes</code>,
+  <code>snapshotsReceived</code>, <code>entriesFull</code>, <code>entriesDelta</code>, <code>entriesUnchanged</code>,
+  <code>entriesDeferred</code> (no cupieron en el presupuesto), <code>entriesOutOfInterest</code>, <code>rpcSent</code>,
+  <code>rpcReceived</code>, <code>rpcRejected</code>, <code>rpcRateLimited</code> y <code>staleDropped</code> (secuenciados
+  viejos tirados).
+</p>
+
 <h3 id="lejos">Lejos del origen (mundos grandes)</h3>
 <p>
   A más de 2 km de la cámara el mundo se desplaza (origen flotante), y cada jugador tiene el suyo. Por eso la red no manda
@@ -222,8 +359,31 @@ void Jugador::update(float dt) {
   actualiza los dos.
 </p>
 
+<h3 id="servidor-dedicado">Servidor dedicado (CramionServer)</h3>
+<p>
+  <code>CramionServer</code> es el juego sin ventana ni GPU (física, navegación y scripts a ritmo fijo) que abre la partida:
+  se exporta junto al juego con <em>Servidor dedicado</em> en la configuración de compilación.
+</p>
+<pre><code>CramionServer [--project &lt;carpeta&gt;] [--scene &lt;Assets/...&gt;] [--port 7777] [--max-players 16] [--tick 30] [--scripts &lt;dll&gt;]</code></pre>
+<ul>
+  <li><code>--scripts</code>: los scripts de C++ compilados (por defecto <code>scripts/game_scripts.dll</code> junto al
+    ejecutable). Lo usa <em>Jugar en red</em> del editor para lanzarlo con el proyecto sin exportar.</li>
+  <li>Las rutas con acentos o eñes valen (los argumentos se leen en UTF-8).</li>
+  <li><strong>Si se cae</strong> escribe un informe en <code>%LOCALAPPDATA%/Cramion/Servers/Crashes</code>
+    (<code>~/.local/share/Cramion/Servers/Crashes</code> en Linux): <code>CramionServer_&lt;fecha&gt;.txt</code> con el
+    motivo, la pila, el contexto (proyecto, escena, puerto, estado de la red), la memoria y las últimas líneas de la consola,
+    y en Windows un minidump (<code>.dmp</code>, se abre con Visual Studio o WinDbg). Termina sin ningún cuadro de error (para
+    que lo reinicie su servicio) y el siguiente arranque avisa en la consola de que la vez anterior se cayó. Para probarlo, <code>--crash-test 0</code> (acceso no válido; 1 <code>abort</code>, 2 excepción sin capturar, 3 <code>std::terminate</code>) lo tira a propósito.</li>
+</ul>
+
 <h3 id="probar">Probar en un solo PC</h3>
 <ul>
+  <li><strong>Jugar en red</strong> (el desplegable junto a Play, apagado por defecto): con <em>Servidor dedicado +
+    jugadores</em>, Play lanza <code>CramionServer</code> y de 1 a 8 jugadores (<code>CramionPlayer</code>) en procesos aparte
+    con el proyecto tal cual y la escena abierta (si tiene cambios se guarda antes: los procesos la leen del disco). Los
+    jugadores entran cuando el servidor tiene la escena lista, se conectan solos y sus ventanas se reparten en mosaico (en
+    otro monitor si lo hay) sin quitarte el foco; solo el primero tiene sonido. Play otra vez (o Ctrl+P) los cierra todos, y
+    también al cerrar el editor. El registro del servidor queda en <code>Library/MultiPlay/servidor.log</code>.</li>
   <li>Dale a Play en el editor y crea la partida; abre el juego exportado (o un segundo editor con el mismo proyecto) y únete a <code>127.0.0.1</code>.</li>
   <li>Durante el Play, la barra de la vista Escena dice <em>Red: servidor</em> o <em>cliente</em> y cuántos jugadores hay.</li>
   <li>Para jugar por Internet, quien crea la partida tiene que abrir el puerto UDP (7777) en su router, o usar una red virtual (Radmin VPN, ZeroTier, Tailscale). En la misma casa basta la IP local (<code>ipconfig</code>).</li>
@@ -245,6 +405,26 @@ void Jugador::update(float dt) {
   Se pueden usar juntos: el lobby y el emparejamiento por <code>WebSocket</code> con tu servidor, que da la IP y el puerto
   de la partida, y la partida por <code>Network</code>.
 </p>
+
+<h3 id="prediccion">Predicción y compensación de lag (diseño)</h3>
+<p>
+  Aún no están en el motor. Encajarían sobre la replicación por deltas con una ampliación pequeña de las instantáneas,
+  con una capacidad nueva que el servidor y el cliente se anuncien (como hoy los RPC con un motor anterior), para que
+  los clientes 3.0 sigan entrando:
+</p>
+<ul>
+  <li><strong>Predicción del cliente y reconciliación</strong>: el cliente mandaría sus entradas numeradas (un mensaje
+    <code>"secuenciado"</code> o un RPC no fiable a <code>"Servidor"</code>) y se movería ya con ellas; el servidor simularía
+    con esas entradas y le mandaría, solo a él, el estado de su personaje con el número de la última entrada aplicada (hoy
+    las instantáneas no llevan los objetos del propio jugador: sería un bit más en las entradas). El cliente volvería a ese
+    estado (las instantáneas ya llevan número y hora del servidor) y repetiría las entradas posteriores. Hoy el dueño manda
+    su posición y el servidor la valida (<em>Velocidad máxima</em> del <code>NetworkObject</code>: si va demasiado rápido, lo
+    devuelve a donde estaba).</li>
+  <li><strong>Compensación de lag por hueso</strong>: el servidor ya guarda el historial de posiciones de cada objeto
+    (1,5 s) para <code>Network::lagCompensatedRaycast</code> (una esfera por objeto). Por hueso habría que guardar también la pose del
+    <code>Animator</code> (o las cajas de impacto de cada hueso) en ese historial y rebobinarlas a la hora que veía el que
+    dispara (su ping más el retraso de interpolación).</li>
+</ul>
         </div>
         <nav class="pager" aria-label="Paginación"><a href="input-actions.html"><span>← Anterior</span><b>Input Actions</b></a><a class="next" href="http.html"><span>Siguiente →</span><b>Http y Json</b></a></nav>
         <div class="help"><span>¿Algo no queda claro o falta algo? Pregunta en el
