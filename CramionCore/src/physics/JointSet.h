@@ -14,6 +14,7 @@
 #include <Jolt/Jolt.h>
 
 #include <Jolt/Physics/Body/BodyID.h>
+#include <Jolt/Physics/Constraints/MotorSettings.h>
 #include <Jolt/Physics/Constraints/TwoBodyConstraint.h>
 
 #include <algorithm>
@@ -37,6 +38,10 @@ public:
 
     // Crea, rehace, actualiza o quita las constraints segun los componentes.
     void sync(ecs::World& world, JPH::PhysicsSystem& system, const BodyOf& body_of);
+    // Antes de cada paso: los limites de giro blandos de las ConfigurableJoint
+    // (Jolt no los tiene: el eje va libre y, si se pasa del limite, su motor
+    // de posicion con el muelle del limite lo devuelve).
+    void beforeStep(JPH::PhysicsSystem& system);
     // Tras un paso: fuerzas de cada junta y roturas (takeBreaks).
     void afterStep(ecs::World* world, JPH::PhysicsSystem& system, float dt);
     // Antes de destruir un cuerpo: sus constraints fuera (se rehacen en el
@@ -95,6 +100,19 @@ private:
         float torque = 0.0f;
         std::uint64_t pair = 0;  // pareja sin colision registrada (0 = ninguna)
         std::uint64_t seen = 0;
+        // Limites de giro blandos (6DOF): ejes de giro (bits 0..2) Limitados con
+        // muelle; en Jolt van libres.
+        int soft_mask = 0;
+        float soft_min[3] = {0.0f, 0.0f, 0.0f};  // rad
+        float soft_max[3] = {0.0f, 0.0f, 0.0f};
+        JPH::SpringSettings soft_spring;
+        bool soft_engaged = false;  // algun eje pasado: el motor del limite manda
+        // Lo que pusieron los drives en los ejes de giro (para volver a ello).
+        JPH::EMotorState drive_state[3] = {JPH::EMotorState::Off, JPH::EMotorState::Off, JPH::EMotorState::Off};
+        JPH::SpringSettings drive_spring[3];
+        float drive_torque[3] = {0.0f, 0.0f, 0.0f};
+        bool rot_target = false;  // hay giro objetivo (empuje a giro)
+        JPH::Quat drive_target = JPH::Quat::sIdentity();
     };
     using Key = std::pair<entt::entity, int>;
 

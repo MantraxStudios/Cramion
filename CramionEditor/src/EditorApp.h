@@ -89,6 +89,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -1757,6 +1758,26 @@ private:
     void drawPostVolumeGizmos();
     // Audio (EditorAudio.cpp): alcance, zonas de reverberacion y oclusion en Play.
     void drawAudioGizmos();
+    // Ventana > Mezclador de audio (EditorAudioMixer.cpp): ProjectSettings/AudioMixer.json.
+    void drawAudioMixerWindow();
+    void loadAudioMixer();
+    void saveAudioMixer();
+    // structural: todo el mezclador (tambien al salir de Play); si no, en Play solo el bus `live_bus`.
+    void applyAudioMixer(bool structural, int live_bus = -1);
+    std::filesystem::path audioMixerFile() const;
+    bool show_audio_mixer_ = false;
+    audio::AudioMixerSettings audio_mixer_;
+    std::set<std::string> audio_mixer_solo_;  // buses en solo (no se guarda)
+    int audio_mixer_selected_ = 0;
+    int audio_mixer_snapshot_ = -1;
+    float audio_mixer_fade_ = 0.5f;
+    char audio_mixer_new_bus_[64] = {};
+    char audio_mixer_new_snapshot_[64] = {};
+    bool audio_mixer_dirty_ = false;  // cambiado y sin guardar (se guarda al soltar el deslizador)
+    // Juntas: asas para mover el anclaje en la vista (EditorPhysics.cpp; ids 20/21 de collider_handle_drag_).
+    bool drawJointHandles();
+    bool edit_joint_ = false;
+    int joint_handle_type_ = 0;  // tipo de junta (JointType) que se edita
     // Esqueletos, IK de animales, ragdoll y phys bones (EditorRigging.cpp).
     bool rigPose(ecs::Entity entity, ecs::RenderSync::SkeletonPose& pose, bool search_up);
     void drawRigInspector(const std::string& type, ecs::Entity entity);

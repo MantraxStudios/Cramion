@@ -662,6 +662,16 @@ void EditorApp::drawInspectorContents() {
                     }
                 }
             }
+            // Juntas: mover el anclaje con asas en la vista (audiofis 2).
+            if (physics::JointType jt{}; type.category == "Fisica" && type.name.ends_with("Joint") &&
+                                         physics::jointTypeFromName(type.name, jt)) {
+                const bool editing = edit_joint_ && joint_handle_type_ == static_cast<int>(jt);
+                if (ImGui::Button(editing ? "Terminar de editar el anclaje" : "Editar anclaje", ImVec2(-1.0f, 0.0f))) {
+                    edit_joint_ = !editing;
+                    joint_handle_type_ = static_cast<int>(jt);
+                }
+                ImGui::SetItemTooltip("Asas en la vista: el anclaje (azul) y, sin anclaje conectado automatico, el del otro lado (naranja)");
+            }
             // Colliders: editar su forma con asas en la vista (como Unity).
             if (type.category == "Fisica" && type.name.find("Collider") != std::string::npos &&
                 type.name != "MeshCollider" && type.name != "PlaneCollider") {

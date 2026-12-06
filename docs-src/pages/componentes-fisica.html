@@ -328,6 +328,7 @@
     <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
     <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
     <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Iteraciones del solver<br><code>solver_iterations</code></td><td>entero</td><td>0</td><td>0 a 64</td><td>Pasadas del solver para esta junta (0 = las del proyecto). Mas = cadenas y ragdolls mas rigidos<br>(lo que en Unity se hace con Mass Scale)</td></tr>
   </tbody>
 </table>
 <h3 id="HingeJoint">Hinge Joint (bisagra) <code>HingeJoint</code></h3>
@@ -342,6 +343,7 @@
     <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
     <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
     <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Iteraciones del solver<br><code>solver_iterations</code></td><td>entero</td><td>0</td><td>0 a 64</td><td>Pasadas del solver para esta junta (0 = las del proyecto). Mas = cadenas y ragdolls mas rigidos<br>(lo que en Unity se hace con Mass Scale)</td></tr>
     <tr><td>Limites<br><code>use_limits</code></td><td>si/no</td><td>no</td><td></td><td>Angulos minimo y maximo desde la pose de partida</td></tr>
     <tr><td>Angulo minimo<br><code>min_angle</code></td><td>numero</td><td>-90</td><td>-180 a 0</td><td></td></tr>
     <tr><td>Angulo maximo<br><code>max_angle</code></td><td>numero</td><td>90</td><td>0 a 180</td><td></td></tr>
@@ -352,6 +354,7 @@
     <tr><td>Motor<br><code>use_motor</code></td><td>si/no</td><td>no</td><td></td><td>Gira a una velocidad con un par maximo (manda sobre el muelle)</td></tr>
     <tr><td>Velocidad<br><code>motor_speed</code></td><td>numero</td><td>90</td><td>-36000 a 36000</td><td></td></tr>
     <tr><td>Par maximo<br><code>motor_force</code></td><td>numero</td><td>100</td><td>0 a 1e+09</td><td></td></tr>
+    <tr><td>Giro libre<br><code>free_spin</code></td><td>si/no</td><td>no</td><td></td><td>El motor solo empuja hacia su sentido: nunca frena (como freeSpin de Unity)</td></tr>
     <tr><td>Friccion<br><code>friction</code></td><td>numero</td><td>0</td><td>0 a 1e+07</td><td>Par que frena el giro sin motor</td></tr>
   </tbody>
 </table>
@@ -367,6 +370,7 @@
     <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
     <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
     <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Iteraciones del solver<br><code>solver_iterations</code></td><td>entero</td><td>0</td><td>0 a 64</td><td>Pasadas del solver para esta junta (0 = las del proyecto). Mas = cadenas y ragdolls mas rigidos<br>(lo que en Unity se hace con Mass Scale)</td></tr>
     <tr><td>Limites<br><code>use_limits</code></td><td>si/no</td><td>no</td><td></td><td>Recorrido minimo y maximo desde la pose de partida</td></tr>
     <tr><td>Minimo<br><code>min_distance</code></td><td>numero</td><td>-1</td><td>-10000 a 0</td><td></td></tr>
     <tr><td>Maximo<br><code>max_distance</code></td><td>numero</td><td>1</td><td>0 a 10000</td><td></td></tr>
@@ -391,6 +395,7 @@
     <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
     <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
     <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Iteraciones del solver<br><code>solver_iterations</code></td><td>entero</td><td>0</td><td>0 a 64</td><td>Pasadas del solver para esta junta (0 = las del proyecto). Mas = cadenas y ragdolls mas rigidos<br>(lo que en Unity se hace con Mass Scale)</td></tr>
     <tr><td>Distancia minima<br><code>min_distance</code></td><td>numero</td><td>-1</td><td>-1 a 10000</td><td>-1 = la de partida</td></tr>
     <tr><td>Distancia maxima<br><code>max_distance</code></td><td>numero</td><td>-1</td><td>-1 a 10000</td><td>-1 = la de partida</td></tr>
     <tr><td>Muelle (Hz)<br><code>spring_frequency</code></td><td>numero</td><td>0</td><td>0 a 100</td><td>0 = rigida; mas = mas dura</td></tr>
@@ -408,6 +413,7 @@
     <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
     <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
     <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Iteraciones del solver<br><code>solver_iterations</code></td><td>entero</td><td>0</td><td>0 a 64</td><td>Pasadas del solver para esta junta (0 = las del proyecto). Mas = cadenas y ragdolls mas rigidos<br>(lo que en Unity se hace con Mass Scale)</td></tr>
     <tr><td>Distancia minima<br><code>min_distance</code></td><td>numero</td><td>-1</td><td>-1 a 10000</td><td>-1 = la de partida</td></tr>
     <tr><td>Distancia maxima<br><code>max_distance</code></td><td>numero</td><td>-1</td><td>-1 a 10000</td><td>-1 = la de partida</td></tr>
     <tr><td>Muelle (Hz)<br><code>spring_frequency</code></td><td>numero</td><td>2</td><td>0 a 100</td><td>0 = rigida; mas = mas dura</td></tr>
@@ -426,6 +432,7 @@
     <tr><td>Fuerza de rotura<br><code>break_force</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>Newtons que aguanta antes de romperse (0 = no se rompe).<br>Al romperse, los scripts reciben OnJointBreak</td></tr>
     <tr><td>Par de rotura<br><code>break_torque</code></td><td>numero</td><td>0</td><td>0 a 1e+09</td><td>N m que aguanta antes de romperse (0 = no se rompe)</td></tr>
     <tr><td>Chocan entre si<br><code>enable_collision</code></td><td>si/no</td><td>no</td><td></td><td>Los dos cuerpos unidos chocan entre ellos (por defecto no)</td></tr>
+    <tr><td>Iteraciones del solver<br><code>solver_iterations</code></td><td>entero</td><td>0</td><td>0 a 64</td><td>Pasadas del solver para esta junta (0 = las del proyecto). Mas = cadenas y ragdolls mas rigidos<br>(lo que en Unity se hace con Mass Scale)</td></tr>
     <tr><td>Eje secundario<br><code>secondary_axis</code></td><td>Vec3 (direccion)</td><td>(0; 1; 0)</td><td></td><td>Y de la junta (se hace perpendicular al eje)</td></tr>
     <tr><td>Movimiento X<br><code>x_motion</code></td><td>opcion</td><td>Bloqueado</td><td>Bloqueado, Limitado, Libre</td><td></td></tr>
     <tr><td>Movimiento Y<br><code>y_motion</code></td><td>opcion</td><td>Bloqueado</td><td>Bloqueado, Limitado, Libre</td><td></td></tr>
@@ -438,13 +445,25 @@
     <tr><td>Limite lineal blando<br><code>linear_limit_spring</code></td><td>numero</td><td>0</td><td>0 a 100</td><td>Hz (0 = rigido)</td></tr>
     <tr><td>Limite de giro minimo<br><code>angular_limit_min</code></td><td>Vec3 (grados)</td><td>(-45; -45; -45)</td><td></td><td>grados (ejes Limitados)</td></tr>
     <tr><td>Limite de giro maximo<br><code>angular_limit_max</code></td><td>Vec3 (grados)</td><td>(45; 45; 45)</td><td></td><td>grados (ejes Limitados)</td></tr>
+    <tr><td>Limite de giro blando<br><code>angular_limit_spring</code></td><td>numero</td><td>0</td><td>0 a 100</td><td>Hz (0 = rigido): al pasarse, un muelle lo devuelve</td></tr>
+    <tr><td>Amortiguacion del limite<br><code>angular_limit_damping</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td></td></tr>
     <tr><td>Empuje a posicion<br><code>position_drive</code></td><td>si/no</td><td>no</td><td></td><td>Lleva los ejes no bloqueados a la posicion objetivo</td></tr>
     <tr><td>Posicion objetivo<br><code>target_position</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td></td></tr>
     <tr><td>Fuerza maxima<br><code>drive_max_force</code></td><td>numero</td><td>1000</td><td>0 a 1e+09</td><td></td></tr>
     <tr><td>Empuje a giro<br><code>rotation_drive</code></td><td>si/no</td><td>no</td><td></td><td>Lleva los giros no bloqueados al giro objetivo</td></tr>
     <tr><td>Giro objetivo<br><code>target_rotation</code></td><td>Vec3 (grados)</td><td>(0; 0; 0)</td><td></td><td></td></tr>
     <tr><td>Par maximo<br><code>drive_max_torque</code></td><td>numero</td><td>1000</td><td>0 a 1e+09</td><td></td></tr>
+    <tr><td>Por eje<br><code>per_axis_drives</code></td><td>si/no</td><td>no</td><td></td><td>Cada eje con su frecuencia (0 = sin empuje), amortiguacion y maximo</td></tr>
     <tr><td>Frecuencia<br><code>drive_frequency</code></td><td>numero</td><td>2</td><td>0 a 100</td><td></td></tr>
     <tr><td>Amortiguacion<br><code>drive_damping</code></td><td>numero</td><td>1</td><td>0 a 1</td><td></td></tr>
+    <tr><td>Frecuencia (X Y Z)<br><code>linear_drive_frequency</code></td><td>Vec3 (escala)</td><td>(2; 2; 2)</td><td></td><td>Hz por eje lineal (0 = sin empuje)</td></tr>
+    <tr><td>Amortiguacion (X Y Z)<br><code>linear_drive_damping</code></td><td>Vec3 (escala)</td><td>(1; 1; 1)</td><td></td><td>0..1</td></tr>
+    <tr><td>Fuerza maxima (X Y Z)<br><code>linear_drive_max_force</code></td><td>Vec3 (escala)</td><td>(1000; 1000; 1000)</td><td></td><td>N</td></tr>
+    <tr><td>Frecuencia de giro (X Y Z)<br><code>angular_drive_frequency</code></td><td>Vec3 (escala)</td><td>(2; 2; 2)</td><td></td><td>Hz por eje de giro (0 = sin empuje)</td></tr>
+    <tr><td>Amortiguacion de giro (X Y Z)<br><code>angular_drive_damping</code></td><td>Vec3 (escala)</td><td>(1; 1; 1)</td><td></td><td>0..1</td></tr>
+    <tr><td>Par maximo (X Y Z)<br><code>angular_drive_max_torque</code></td><td>Vec3 (escala)</td><td>(1000; 1000; 1000)</td><td></td><td>N m</td></tr>
+    <tr><td>Empuje a velocidad<br><code>velocity_drive</code></td><td>si/no</td><td>no</td><td></td><td>Los ejes no bloqueados van a esa velocidad (manda sobre el empuje a posicion)</td></tr>
+    <tr><td>Velocidad objetivo<br><code>target_velocity</code></td><td>Vec3 (direccion)</td><td>(0; 0; 0)</td><td></td><td>m/s en los ejes de la junta</td></tr>
+    <tr><td>Velocidad de giro objetivo<br><code>target_angular_velocity</code></td><td>Vec3 (direccion)</td><td>(0; 0; 0)</td><td></td><td>grados/s en los ejes de la junta</td></tr>
   </tbody>
 </table>

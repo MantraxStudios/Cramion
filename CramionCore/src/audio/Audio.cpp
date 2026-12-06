@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -140,8 +141,8 @@ bool isAudioFile(const std::filesystem::path& file) {
 // Nodos propios del grafo de miniaudio (se procesan en el hilo de audio; los
 // ajustes llegan por atomicos).
 //
-//   sonido -> VoiceFx --(salida 0)--> Master -> altavoces
-//                     \--(salida 1)--> Reverb -> Master
+//   sonido -> VoiceFx --(salida 0)--> bus (BusNode) -> bus padre -> ... -> bus Master -> MasterFx -> altavoces
+//                     \--(salida 1)--> Reverb -> bus Master
 // -----------------------------------------------------------------------------
 
 namespace {
@@ -279,18 +280,9 @@ void voiceProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, f
 ma_node_vtable kVoiceVtable = {voiceProcess, nullptr, 1, 2,
                                MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
 
-// Reverberacion (Freeverb de Jezar: 8 filtros peine y 4 pasa-todo por canal).
-struct ReverbFx {
-    ma_node_base base;
-    ma_uint32 channels = 2;
-    std::atomic<float> room{0.5f};
-    std::atomic<float> damping{0.5f};
-    std::atomic<float> level{0.0f};
-    // Vaciar la cola (fin del Play): lo pide el hilo principal, lo hace el de audio.
-    std::atomic<std::uint32_t> flush{0};
-    std::uint32_t flushed = 0;
-    std::atomic<bool> paused{false};  // pausa del Play: la cola se queda donde iba
-    float level_current = 0.0f;
+// Freeverb de Jezar: 8 filtros peine y 4 pasa-todo por canal (la reverberacion
+// de las AudioReverbZone y la que se inserta en un bus).
+struct FreeverbCore {
     struct Comb {
         std::vector<float> buffer;
         std::size_t index = 0;
@@ -317,6 +309,56 @@ struct ReverbFx {
             }
         }
     }
+    void clear() {
+        for (auto& side : combs) {
+            for (Comb& comb : side) {
+                std::fill(comb.buffer.begin(), comb.buffer.end(), 0.0f);
+                comb.store = 0.0f;
+            }
+        }
+        for (auto& side : allpasses) {
+            for (AllPass& ap : side) std::fill(ap.buffer.begin(), ap.buffer.end(), 0.0f);
+        }
+    }
+    // Una muestra (ya escalada) -> izquierda y derecha.
+    void process(float input, float feedback, float damp, std::array<float, 2>& side_out) {
+        for (int side = 0; side < 2; ++side) {
+            float sum = 0.0f;
+            for (Comb& comb : combs[side]) {
+                float& slot = comb.buffer[comb.index];
+                const float y = slot;
+                comb.store = y * (1.0f - damp) + comb.store * damp;
+                slot = input + comb.store * feedback;
+                if (++comb.index >= comb.buffer.size()) comb.index = 0;
+                sum += y;
+            }
+            for (AllPass& ap : allpasses[side]) {
+                float& slot = ap.buffer[ap.index];
+                const float buffered = slot;
+                slot = sum + buffered * 0.5f;
+                sum = buffered - sum;
+                if (++ap.index >= ap.buffer.size()) ap.index = 0;
+            }
+            side_out[side] = sum;
+        }
+    }
+};
+
+// Reverberacion de las AudioReverbZone (los envios de cada sonido).
+struct ReverbFx {
+    ma_node_base base;
+    ma_uint32 channels = 2;
+    std::atomic<float> room{0.5f};
+    std::atomic<float> damping{0.5f};
+    std::atomic<float> level{0.0f};
+    // Vaciar la cola (fin del Play): lo pide el hilo principal, lo hace el de audio.
+    std::atomic<std::uint32_t> flush{0};
+    std::uint32_t flushed = 0;
+    std::atomic<bool> paused{false};  // pausa del Play: la cola se queda donde iba
+    float level_current = 0.0f;
+    FreeverbCore core;
+
+    void setup(float rate) { core.setup(rate); }
 };
 
 void reverbProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, float** frames_out, ma_uint32* count_out) {
@@ -328,15 +370,7 @@ void reverbProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, 
     if (const std::uint32_t flush = fx.flush.load(std::memory_order_acquire); flush != fx.flushed) {
         // Sin la cola de lo que sonaba (al volver a dar Play no reaparece).
         fx.flushed = flush;
-        for (auto& side : fx.combs) {
-            for (ReverbFx::Comb& comb : side) {
-                std::fill(comb.buffer.begin(), comb.buffer.end(), 0.0f);
-                comb.store = 0.0f;
-            }
-        }
-        for (auto& side : fx.allpasses) {
-            for (ReverbFx::AllPass& ap : side) std::fill(ap.buffer.begin(), ap.buffer.end(), 0.0f);
-        }
+        fx.core.clear();
         fx.level_current = 0.0f;
     }
     if (fx.paused.load(std::memory_order_relaxed)) {
@@ -357,25 +391,9 @@ void reverbProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, 
         }
         input *= 0.015f;
         std::array<float, 2> side_out{};
-        for (int side = 0; side < 2; ++side) {
-            float sum = 0.0f;
-            for (ReverbFx::Comb& comb : fx.combs[side]) {
-                float& slot = comb.buffer[comb.index];
-                const float y = slot;
-                comb.store = y * (1.0f - damp) + comb.store * damp;
-                slot = input + comb.store * feedback;
-                if (++comb.index >= comb.buffer.size()) comb.index = 0;
-                sum += y;
-            }
-            for (ReverbFx::AllPass& ap : fx.allpasses[side]) {
-                float& slot = ap.buffer[ap.index];
-                const float buffered = slot;
-                slot = sum + buffered * 0.5f;
-                sum = buffered - sum;
-                if (++ap.index >= ap.buffer.size()) ap.index = 0;
-            }
-            side_out[side] = sum * fx.level_current;
-        }
+        fx.core.process(input, feedback, damp, side_out);
+        side_out[0] *= fx.level_current;
+        side_out[1] *= fx.level_current;
         for (ma_uint32 c = 0; c < ch; ++c) {
             out[i * ch + c] = ch == 1 ? (side_out[0] + side_out[1]) * 0.5f : (c < 2 ? side_out[c] : 0.0f);
         }
@@ -422,6 +440,231 @@ void masterProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, 
 
 ma_node_vtable kMasterVtable = {masterProcess, nullptr, 1, 1,
                                 MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
+
+// Un bus del mezclador en el grafo: suma lo que le llega (voces, buses hijos,
+// envios), pasa por sus efectos y su fader (el volumen propio con el silencio
+// y el ducking; el de los padres lo ponen ellos) y sale por la salida 0 a su
+// padre (Master: al MasterFx). Las salidas 1..4 son los envios. Mide lo que
+// sale (pico y suma de cuadrados) para los vumetros.
+//
+//   voz -> VoiceFx -> bus -> bus padre -> ... -> Master -> MasterFx -> altavoces
+//                  \-> Reverb (zonas) -> Master
+constexpr ma_uint32 kBusOutputs = 1 + static_cast<ma_uint32>(kMaxBusSends);
+
+struct BusNode {
+    ma_node_base base;  // primero: el grafo lo trata como un ma_node
+    ma_uint32 channels = 2;
+    float rate = 48000.0f;
+    bool ok = false;
+    std::uint64_t serial = 0;  // para saber a que nodo va conectado cada cosa
+    // Ajustes (hilo principal -> hilo de audio).
+    std::atomic<float> gain{1.0f};
+    std::atomic<float> high_pass{0.0f};  // Hz, 0 = apagado
+    std::atomic<float> low_pass{0.0f};
+    std::atomic<bool> comp_on{false};
+    std::atomic<float> comp_threshold{-18.0f};
+    std::atomic<float> comp_ratio{4.0f};
+    std::atomic<float> comp_attack{0.01f};
+    std::atomic<float> comp_release{0.15f};
+    std::atomic<float> comp_makeup{1.0f};  // lineal
+    std::atomic<bool> reverb_on{false};
+    std::atomic<float> reverb_room{0.6f};
+    std::atomic<float> reverb_damping{0.5f};
+    std::atomic<float> reverb_wet{0.3f};
+    std::atomic<float> reverb_dry{1.0f};
+    std::atomic<FreeverbCore*> reverb_core{nullptr};  // se crea en el hilo principal la primera vez
+    std::unique_ptr<FreeverbCore> reverb_storage;
+    std::atomic<bool> limiter_on{false};
+    std::atomic<float> limiter_ceiling{0.89f};  // lineal
+    std::atomic<float> limiter_release{0.05f};
+    std::array<std::atomic<float>, kMaxBusSends> send_level{};
+    std::array<std::atomic<bool>, kMaxBusSends> send_pre{};
+    std::atomic<bool> paused{false};
+    std::atomic<std::uint32_t> flush{0};
+    // Medidor (hilo de audio -> principal; se vacia al leerlo con exchange).
+    // Revision: el hilo de audio suma con compare_exchange (antes load + store:
+    // si el principal lo vaciaba en medio, un bloque se perdia o contaba dos
+    // veces) y la suma de cuadrados va con sus frames en un solo atomico
+    // (frames arriba, bits del float abajo): el RMS nunca mezcla dos lecturas.
+    std::atomic<float> meter_peak{0.0f};
+    std::atomic<std::uint64_t> meter_acc{0};
+    // Estado del hilo de audio.
+    std::uint32_t flushed = 0;
+    Biquad lp;
+    Biquad hp;
+    float lp_current = 0.0f;
+    float hp_current = 0.0f;
+    float gain_current = 1.0f;
+    float comp_env = 0.0f;
+    float limiter_env = 0.0f;
+    float reverb_wet_current = 0.0f;
+    std::array<float, kMaxBusSends> send_current{};
+    // Conexiones de ahora (hilo principal): serial del destino (0 = ninguno).
+    std::uint64_t attached_parent = 0;
+    std::array<std::uint64_t, kMaxBusSends> attached_sends{};
+    // Bus al que sirve ahora (hilo principal; los nodos se reutilizan por indice).
+    std::string key;
+
+    BusNode() {
+        for (auto& s : send_level) s.store(0.0f, std::memory_order_relaxed);
+        for (auto& s : send_pre) s.store(false, std::memory_order_relaxed);
+    }
+};
+
+void busProcess(ma_node* node, const float** frames_in, ma_uint32* count_in, float** frames_out, ma_uint32* count_out) {
+    BusNode& b = *reinterpret_cast<BusNode*>(node);
+    const ma_uint32 frames = *count_out;
+    const ma_uint32 available = (frames_in != nullptr && frames_in[0] != nullptr && count_in != nullptr) ? *count_in : 0;
+    const float* in = available > 0 ? frames_in[0] : nullptr;
+    const ma_uint32 channels = b.channels;
+    const std::size_t total = static_cast<std::size_t>(frames) * channels;
+    FreeverbCore* verb = b.reverb_core.load(std::memory_order_acquire);
+    if (const std::uint32_t flush = b.flush.load(std::memory_order_acquire); flush != b.flushed) {
+        // Fin del Play (o el nodo pasa a otro bus): sin colas (reverberacion, compresor, filtros).
+        b.flushed = flush;
+        if (verb != nullptr) verb->clear();
+        b.lp.reset();
+        b.hp.reset();
+        b.comp_env = b.limiter_env = 0.0f;
+    }
+    if (b.paused.load(std::memory_order_relaxed)) {
+        for (ma_uint32 o = 0; o < kBusOutputs; ++o) std::fill(frames_out[o], frames_out[o] + total, 0.0f);
+        return;
+    }
+    const std::size_t ch = std::min<std::size_t>(channels, 8);
+
+    const float lp_target = b.low_pass.load(std::memory_order_relaxed);
+    const float hp_target = b.high_pass.load(std::memory_order_relaxed);
+    const bool lp_on = lp_target > 0.0f && lp_target < b.rate * 0.45f;
+    const bool hp_on = hp_target > 0.0f;
+    if (lp_on && std::abs(lp_target - b.lp_current) > b.lp_current * 0.005f) {
+        if (b.lp_current <= 0.0f) b.lp.reset();
+        b.lp.set(false, lp_target, b.rate);
+        b.lp_current = lp_target;
+    }
+    if (!lp_on) b.lp_current = 0.0f;
+    if (hp_on && std::abs(hp_target - b.hp_current) > b.hp_current * 0.005f) {
+        if (b.hp_current <= 0.0f) b.hp.reset();
+        b.hp.set(true, hp_target, b.rate);
+        b.hp_current = hp_target;
+    }
+    if (!hp_on) b.hp_current = 0.0f;
+
+    const bool comp_on = b.comp_on.load(std::memory_order_relaxed);
+    const float comp_threshold = b.comp_threshold.load(std::memory_order_relaxed);
+    const float comp_slope = 1.0f - 1.0f / std::clamp(b.comp_ratio.load(std::memory_order_relaxed), 1.0f, 100.0f);
+    const float comp_att = std::exp(-1.0f / (std::max(b.comp_attack.load(std::memory_order_relaxed), 1e-4f) * b.rate));
+    const float comp_rel = std::exp(-1.0f / (std::max(b.comp_release.load(std::memory_order_relaxed), 1e-3f) * b.rate));
+    const float comp_makeup = b.comp_makeup.load(std::memory_order_relaxed);
+    const bool verb_on = verb != nullptr && b.reverb_on.load(std::memory_order_relaxed);
+    const float verb_feedback = std::clamp(b.reverb_room.load(std::memory_order_relaxed), 0.0f, 1.0f) * 0.28f + 0.7f;
+    const float verb_damp = std::clamp(b.reverb_damping.load(std::memory_order_relaxed), 0.0f, 1.0f) * 0.4f;
+    const float verb_dry = verb_on ? std::clamp(b.reverb_dry.load(std::memory_order_relaxed), 0.0f, 1.0f) : 1.0f;
+    const float verb_wet_target = verb_on ? std::clamp(b.reverb_wet.load(std::memory_order_relaxed), 0.0f, 1.0f) * 3.0f : 0.0f;
+    const float verb_wet_step = frames > 0 ? (verb_wet_target - b.reverb_wet_current) / static_cast<float>(frames) : 0.0f;
+    const bool lim_on = b.limiter_on.load(std::memory_order_relaxed);
+    const float lim_ceiling = std::clamp(b.limiter_ceiling.load(std::memory_order_relaxed), 0.01f, 4.0f);
+    const float lim_rel = std::exp(-1.0f / (std::max(b.limiter_release.load(std::memory_order_relaxed), 1e-3f) * b.rate));
+
+    const float gain_target = b.gain.load(std::memory_order_relaxed);
+    const float gain_step = frames > 0 ? (gain_target - b.gain_current) / static_cast<float>(frames) : 0.0f;
+    std::array<float, kMaxBusSends> send_target{};
+    std::array<float, kMaxBusSends> send_step{};
+    std::array<bool, kMaxBusSends> send_pre{};
+    std::array<bool, kMaxBusSends> send_on{};
+    for (std::size_t k = 0; k < kMaxBusSends; ++k) {
+        send_target[k] = b.send_level[k].load(std::memory_order_relaxed);
+        send_pre[k] = b.send_pre[k].load(std::memory_order_relaxed);
+        send_step[k] = frames > 0 ? (send_target[k] - b.send_current[k]) / static_cast<float>(frames) : 0.0f;
+        // Revision: un envio sin nivel (lo normal: ninguno) no se calcula muestra
+        // a muestra; su salida va en silencio de una vez.
+        send_on[k] = send_target[k] > 0.0f || b.send_current[k] > 0.0f;
+        if (!send_on[k]) std::fill(frames_out[1 + k], frames_out[1 + k] + total, 0.0f);
+    }
+
+    float peak = 0.0f;
+    float sum = 0.0f;
+    std::array<float, 8> x{};
+    for (ma_uint32 i = 0; i < frames; ++i) {
+        b.gain_current += gain_step;
+        b.reverb_wet_current += verb_wet_step;
+        for (std::size_t k = 0; k < kMaxBusSends; ++k) {
+            if (send_on[k]) b.send_current[k] += send_step[k];
+        }
+        const float* src = (in != nullptr && i < available) ? in + static_cast<std::size_t>(i) * channels : nullptr;
+        for (std::size_t c = 0; c < ch; ++c) {
+            float v = src != nullptr ? src[c] : 0.0f;
+            if (hp_on) v = b.hp.process(v, c);
+            if (lp_on) v = b.lp.process(v, c);
+            x[c] = v;
+        }
+        if (comp_on) {
+            float level = 0.0f;
+            for (std::size_t c = 0; c < ch; ++c) level = std::max(level, std::abs(x[c]));
+            const float coef = level > b.comp_env ? comp_att : comp_rel;
+            b.comp_env = coef * b.comp_env + (1.0f - coef) * level;
+            const float over = linearToDb(b.comp_env) - comp_threshold;
+            const float g = (over > 0.0f ? dbToLinear(-over * comp_slope) : 1.0f) * comp_makeup;
+            for (std::size_t c = 0; c < ch; ++c) x[c] *= g;
+        }
+        if (verb != nullptr && (verb_on || b.reverb_wet_current > 1e-6f)) {
+            float mono = 0.0f;
+            for (std::size_t c = 0; c < ch; ++c) mono += x[c];
+            mono = mono / static_cast<float>(std::max<std::size_t>(ch, 1)) * 0.015f;
+            std::array<float, 2> side{};
+            verb->process(mono, verb_feedback, verb_damp, side);
+            for (std::size_t c = 0; c < ch; ++c) {
+                const float wet = ch == 1 ? (side[0] + side[1]) * 0.5f : (c < 2 ? side[c] : 0.0f);
+                x[c] = x[c] * verb_dry + wet * b.reverb_wet_current;
+            }
+        }
+        const std::size_t base_index = static_cast<std::size_t>(i) * channels;
+        // Envios antes del fader.
+        for (std::size_t k = 0; k < kMaxBusSends; ++k) {
+            if (!send_on[k] || !send_pre[k]) continue;
+            float* out = frames_out[1 + k] + base_index;
+            for (std::size_t c = 0; c < channels; ++c) out[c] = (c < ch ? x[c] : (src != nullptr ? src[c] : 0.0f)) * b.send_current[k];
+        }
+        float limiter_gain = 1.0f;
+        if (lim_on) {
+            float level = 0.0f;
+            for (std::size_t c = 0; c < ch; ++c) level = std::max(level, std::abs(x[c] * b.gain_current));
+            b.limiter_env = level > b.limiter_env ? level : lim_rel * b.limiter_env + (1.0f - lim_rel) * level;
+            if (b.limiter_env > lim_ceiling) limiter_gain = lim_ceiling / b.limiter_env;
+        }
+        float* out0 = frames_out[0] + base_index;
+        for (std::size_t c = 0; c < channels; ++c) {
+            float v = (c < ch ? x[c] : (src != nullptr ? src[c] : 0.0f)) * b.gain_current;
+            if (lim_on) v = std::clamp(v * limiter_gain, -lim_ceiling, lim_ceiling);
+            out0[c] = v;
+            peak = std::max(peak, std::abs(v));
+            sum += v * v;
+        }
+        // Envios despues del fader (y del limitador).
+        for (std::size_t k = 0; k < kMaxBusSends; ++k) {
+            if (!send_on[k] || send_pre[k]) continue;
+            float* out = frames_out[1 + k] + base_index;
+            for (std::size_t c = 0; c < channels; ++c) out[c] = out0[c] * b.send_current[k];
+        }
+    }
+    b.gain_current = gain_target;
+    b.reverb_wet_current = verb_wet_target;
+    for (std::size_t k = 0; k < kMaxBusSends; ++k) b.send_current[k] = send_on[k] ? send_target[k] : 0.0f;
+    // Medidor: acumula hasta que el hilo principal lo lea (y lo vacie).
+    float held = b.meter_peak.load(std::memory_order_relaxed);
+    while (peak > held && !b.meter_peak.compare_exchange_weak(held, peak, std::memory_order_relaxed)) {}
+    std::uint64_t acc = b.meter_acc.load(std::memory_order_relaxed);
+    for (;;) {
+        const float total_sum = std::bit_cast<float>(static_cast<std::uint32_t>(acc & 0xFFFFFFFFull)) + sum;
+        const std::uint64_t total_frames = (acc >> 32) + frames;
+        const std::uint64_t next = (std::min<std::uint64_t>(total_frames, 0xFFFFFFFFull) << 32) |
+                                   static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(total_sum));
+        if (b.meter_acc.compare_exchange_weak(acc, next, std::memory_order_relaxed)) break;
+    }
+}
+
+ma_node_vtable kBusVtable = {busProcess, nullptr, 1, static_cast<ma_uint8>(kBusOutputs),
+                             MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
 
 // Audio de un video como ma_data_source: un lector de un AudioStream. Declara
 // la frecuencia y los canales nativos de la pista (o 1 si es espacial: se
@@ -491,15 +734,36 @@ ma_result streamLength(ma_data_source*, ma_uint64* length) {
 ma_data_source_vtable kStreamVtable = {streamRead, streamSeek, streamFormat, streamCursor, streamLength, nullptr, 0};
 
 // -----------------------------------------------------------------------------
-// Buses del mezclador. Todo en el hilo principal: el volumen que llega a cada
-// bus (gain) se multiplica en la ganancia de cada voz (VoiceFx::gain, que ya
-// se funde por bloque) y en el volumen del ambiente. Con todo a 1 el
-// producto es 1 y se oye igual que sin buses.
+// Buses del mezclador. El arbol se calcula en el hilo principal; cada bus es
+// un nodo del grafo (BusNode) que aplica su fader (volumen, silencio y
+// ducking, fundido por bloque), sus efectos y sus envios. Si un nodo no se
+// pudo crear, el volumen que llega al bus (gain) va en la ganancia de la voz
+// (VoiceFx::gain), como antes. Con todo a 1 y sin efectos se oye igual que sin
+// buses.
 // -----------------------------------------------------------------------------
 
 std::string lowerAscii(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return text;
+}
+
+// Los nombres de Unity/Unreal en ingles -> el bus de serie (en minusculas); nullptr si no es un alias.
+const char* busAlias(const std::string& key) {
+    static const std::pair<const char*, const char*> kAliases[] = {
+        {"music", "musica"},     {"música", "musica"},  {"sfx", "efectos"},     {"effects", "efectos"},
+        {"fx", "efectos"},       {"ambient", "ambiente"}, {"ambience", "ambiente"}, {"environment", "ambiente"},
+        {"voice", "voces"},      {"voices", "voces"},   {"dialogue", "voces"},  {"dialog", "voces"},
+        {"voz", "voces"},        {"interfaz", "ui"},    {"interface", "ui"},    {"main", "master"}};
+    for (const auto& [from, to] : kAliases) {
+        if (key == from) return to;
+    }
+    return nullptr;
+}
+
+std::string canonicalBus(const std::string& name) {
+    const std::string key = lowerAscii(name);
+    const char* alias = busAlias(key);
+    return alias != nullptr ? std::string(alias) : key;
 }
 
 struct Mixer {
@@ -517,6 +781,23 @@ struct Mixer {
         // Fundido de una instantanea (en dB).
         bool fading = false;
         float fade_from_db = 0.0f, fade_to_db = 0.0f, fade_time = 0.0f, fade_duration = 0.0f;
+        // audiofis 2: solo, efectos y envios (al bus `target`).
+        bool solo = false;
+        bool solo_pass = true;  // lo que va directo a este bus se oye (sin solo, o en un bus en solo o bajo uno)
+        AudioBusEffects effects;
+        struct Send {
+            int target = -1;
+            float level = 1.0f;
+            bool pre_fader = false;
+        };
+        std::vector<Send> sends;
+        float own_gain = 1.0f;     // el de su fader: volumen, silencio y ducking (sin los padres)
+        float below_master = 1.0f; // gain sin el fader de Master (lo que manda a la reverberacion de las zonas)
+        AudioBusMeter meter;       // lo ultimo medido (pollMeters)
+        // Lo que llega a los altavoces desde este bus por el camino mas fuerte
+        // (su padre o un envio): un bus a 0 con un envio antes del fader se
+        // sigue oyendo por el envio. Sin envios es `gain`. Para virtualizar voces.
+        float reach = 1.0f;
     };
     struct Duck {
         int id = 0;
@@ -561,25 +842,14 @@ struct Mixer {
     int find(const std::string& name) const {
         if (name.empty()) return -1;
         std::string key = lowerAscii(name);
-        static const std::pair<const char*, const char*> kAliases[] = {
-            {"music", "musica"},     {"música", "musica"},  {"sfx", "efectos"},     {"effects", "efectos"},
-            {"fx", "efectos"},       {"ambient", "ambiente"}, {"ambience", "ambiente"}, {"environment", "ambiente"},
-            {"voice", "voces"},      {"voices", "voces"},   {"dialogue", "voces"},  {"dialog", "voces"},
-            {"voz", "voces"},        {"interfaz", "ui"},    {"interface", "ui"},    {"main", "master"}};
         for (int pass = 0; pass < 2; ++pass) {
             for (std::size_t i = 0; i < buses.size(); ++i) {
                 if (buses[i].key == key) return static_cast<int>(i);
             }
             if (pass == 1) break;
-            bool aliased = false;
-            for (const auto& [from, to] : kAliases) {
-                if (key == from) {
-                    key = to;
-                    aliased = true;
-                    break;
-                }
-            }
-            if (!aliased) break;
+            const char* alias = busAlias(key);
+            if (alias == nullptr) break;
+            key = alias;
         }
         return -1;
     }
@@ -603,6 +873,32 @@ struct Mixer {
         return false;
     }
 
+    // Se llega de `from` a `to` subiendo por los padres o siguiendo envios.
+    bool reaches(int from, int to) const {
+        std::vector<char> seen(buses.size(), 0);
+        std::vector<int> stack{from};
+        while (!stack.empty()) {
+            const int b = stack.back();
+            stack.pop_back();
+            if (b < 0 || b >= static_cast<int>(buses.size()) || seen[static_cast<std::size_t>(b)]) continue;
+            if (b == to) return true;
+            seen[static_cast<std::size_t>(b)] = 1;
+            const Bus& bus = buses[static_cast<std::size_t>(b)];
+            stack.push_back(bus.parent);
+            for (const Bus::Send& send : bus.sends) stack.push_back(send.target);
+        }
+        return false;
+    }
+
+    // Algun ducking quedaria entre un bus y uno de sus padres (se bajaria a si mismo).
+    bool duckingLoops() const {
+        for (const Duck& d : ducks) {
+            if (d.trigger < 0 || d.target < 0) continue;
+            if (ancestorOf(d.target, d.trigger) || ancestorOf(d.trigger, d.target)) return true;
+        }
+        return false;
+    }
+
     // gain de cada bus: el suyo por el de su padre (los padres van antes en la lista o no).
     void refresh() {
         std::vector<int> state(buses.size(), 0);  // 0 = sin calcular, 1 = calculando, 2 = listo
@@ -612,14 +908,60 @@ struct Mixer {
             state[static_cast<std::size_t>(i)] = 1;
             float parent_gain = 1.0f;
             if (b.parent >= 0 && state[static_cast<std::size_t>(b.parent)] != 1) parent_gain = compute(b.parent);
-            b.gain = (b.mute ? 0.0f : std::max(b.volume, 0.0f)) * std::max(b.duck, 0.0f) * parent_gain;
+            b.own_gain = (b.mute ? 0.0f : std::max(b.volume, 0.0f)) * std::max(b.duck, 0.0f);
+            b.gain = b.own_gain * parent_gain;
             state[static_cast<std::size_t>(i)] = 2;
             return b.gain;
         };
         for (std::size_t i = 0; i < buses.size(); ++i) compute(static_cast<int>(i));
+        // Lo que manda cada bus a la reverberacion de las zonas, que entra
+        // en Master: su gain sin el fader de Master (ese lo pone Master).
+        for (Bus& b : buses) {
+            float g = 1.0f;
+            int guard = 0;
+            for (int x = static_cast<int>(&b - buses.data()); x > 0 && guard < 256; x = buses[static_cast<std::size_t>(x)].parent, ++guard) {
+                g *= buses[static_cast<std::size_t>(x)].own_gain;
+                if (buses[static_cast<std::size_t>(x)].parent < 0) break;
+            }
+            b.below_master = g;
+        }
+        // Lo que llega a los altavoces por el camino mas fuerte (padre o envios; sin ciclos).
+        std::fill(state.begin(), state.end(), 0);
+        const std::function<float(int)> reach_of = [&](int i) -> float {
+            Bus& b = buses[static_cast<std::size_t>(i)];
+            if (state[static_cast<std::size_t>(i)] == 2) return b.reach;
+            if (state[static_cast<std::size_t>(i)] == 1) return 0.0f;  // ciclo (no deberia haberlo)
+            state[static_cast<std::size_t>(i)] = 1;
+            float r = b.own_gain * (b.parent >= 0 ? reach_of(b.parent) : 1.0f);
+            for (const Bus::Send& s : b.sends) {
+                if (s.target < 0 || s.target >= static_cast<int>(buses.size())) continue;
+                r = std::max(r, (s.pre_fader ? 1.0f : b.own_gain) * std::max(s.level, 0.0f) * reach_of(s.target));
+            }
+            b.reach = r;
+            state[static_cast<std::size_t>(i)] = 2;
+            return r;
+        };
+        for (std::size_t i = 0; i < buses.size(); ++i) reach_of(static_cast<int>(i));
+        // Solo: con alguno en solo, solo pasa lo que va por ellos o por debajo.
+        bool any_solo = false;
+        for (const Bus& b : buses) any_solo = any_solo || b.solo;
+        for (Bus& b : buses) {
+            bool pass = !any_solo;
+            int guard = 0;
+            for (int x = static_cast<int>(&b - buses.data()); !pass && x >= 0 && guard < 256; x = buses[static_cast<std::size_t>(x)].parent, ++guard) {
+                pass = buses[static_cast<std::size_t>(x)].solo;
+            }
+            b.solo_pass = pass;
+        }
+    }
+
+    bool soloPass(int bus) const { return bus < 0 || bus >= static_cast<int>(buses.size()) || buses[static_cast<std::size_t>(bus)].solo_pass; }
+    float belowMaster(int bus) const {
+        return bus >= 0 && bus < static_cast<int>(buses.size()) ? buses[static_cast<std::size_t>(bus)].below_master : 1.0f;
     }
 
     float gain(int bus) const { return bus >= 0 && bus < static_cast<int>(buses.size()) ? buses[static_cast<std::size_t>(bus)].gain : 1.0f; }
+    float reach(int bus) const { return bus >= 0 && bus < static_cast<int>(buses.size()) ? buses[static_cast<std::size_t>(bus)].reach : 1.0f; }
 
     // Lo que suena por un bus cuenta tambien para sus padres (ducking por Musica o por Master).
     void report(int bus, float audible) {
@@ -715,6 +1057,7 @@ struct AudioSystem::Impl {
         int bus = -1;
         std::uint64_t bus_version = 0;
         std::string bus_name;
+        std::uint64_t routed = 0;  // serial del nodo del bus al que va conectada (0 = ninguno)
         ~Voice() {
             if (loaded) ma_sound_uninit(&sound);
             if (fx_ok) ma_node_uninit(&fx.base, nullptr);
@@ -920,6 +1263,170 @@ struct AudioSystem::Impl {
 
     ma_node_graph* graph() { return ma_engine_get_node_graph(&engine); }
 
+    // --- Nodos de los buses (BusNode), uno por bus del mezclador, en el mismo orden ---
+    std::vector<std::unique_ptr<BusNode>> bus_nodes;
+    std::uint64_t next_serial = 1;
+    std::uint64_t nodes_version = 0;  // mixer.version con la que se conectaron
+    bool weather_via_bus = false;     // el clima entra en el nodo de Ambiente (su volumen ya lo pone el bus)
+    // Mezclador del proyecto (resetBuses vuelve a el).
+    AudioMixerSettings project_mixer;
+    bool has_project_mixer = false;
+
+    BusNode* busNode(int bus) {
+        if (bus < 0 || bus >= static_cast<int>(bus_nodes.size())) return nullptr;
+        BusNode* node = bus_nodes[static_cast<std::size_t>(bus)].get();
+        return node != nullptr && node->ok ? node : nullptr;
+    }
+
+    // Crea, quita y conecta los nodos segun los buses (padre y envios).
+    void ensureNodes() {
+        if (!master_ok || nodes_version == mixer.version) return;
+        nodes_version = mixer.version;
+        // Los que sobran (buses del juego que ya no estan): ma_node_uninit los
+        // desconecta de todo (lo que entraba en ellos se vuelve a conectar al usarse).
+        while (bus_nodes.size() > mixer.buses.size()) {
+            if (bus_nodes.back() && bus_nodes.back()->ok) ma_node_uninit(&bus_nodes.back()->base, nullptr);
+            bus_nodes.pop_back();
+        }
+        const ma_uint32 io_in[1] = {channels};
+        ma_uint32 io_out[kBusOutputs];
+        for (ma_uint32& c : io_out) c = channels;
+        while (bus_nodes.size() < mixer.buses.size()) {
+            auto node = std::make_unique<BusNode>();
+            node->channels = channels;
+            node->rate = rate;
+            node->serial = next_serial++;
+            ma_node_config config = ma_node_config_init();
+            config.vtable = &kBusVtable;
+            config.pInputChannels = io_in;
+            config.pOutputChannels = io_out;
+            node->ok = ma_node_init(graph(), &config, nullptr, &node->base) == MA_SUCCESS;
+            if (!node->ok) std::cerr << "[Audio] No se pudo crear el nodo de un bus\n";
+            if (node->ok && paused) node->paused.store(true, std::memory_order_relaxed);
+            bus_nodes.push_back(std::move(node));
+        }
+        constexpr std::uint64_t kMasterSerial = ~0ull;
+        for (std::size_t i = 0; i < bus_nodes.size(); ++i) {
+            BusNode* node = busNode(static_cast<int>(i));
+            if (node == nullptr) continue;
+            const Mixer::Bus& bus = mixer.buses[i];
+            if (node->key != bus.key) {
+                // Revision: otro bus en este nodo (al reaplicar el mezclador se
+                // reutilizan por indice): sin la cola de reverberacion, los
+                // filtros ni el compresor del que lo usaba antes.
+                if (!node->key.empty()) node->flush.fetch_add(1, std::memory_order_release);
+                node->key = bus.key;
+            }
+            BusNode* parent = busNode(bus.parent);
+            const std::uint64_t want = parent != nullptr ? parent->serial : kMasterSerial;
+            if (node->attached_parent != want) {
+                ma_node_attach_output_bus(&node->base, 0,
+                                          parent != nullptr ? static_cast<ma_node*>(&parent->base) : static_cast<ma_node*>(&master.base), 0);
+                node->attached_parent = want;
+            }
+            for (std::size_t k = 0; k < static_cast<std::size_t>(kMaxBusSends); ++k) {
+                BusNode* target = k < bus.sends.size() ? busNode(bus.sends[k].target) : nullptr;
+                const std::uint64_t serial = target != nullptr ? target->serial : 0;
+                if (node->attached_sends[k] == serial) continue;
+                if (target != nullptr) {
+                    ma_node_attach_output_bus(&node->base, static_cast<ma_uint32>(1 + k), &target->base, 0);
+                } else {
+                    ma_node_detach_output_bus(&node->base, static_cast<ma_uint32>(1 + k));
+                }
+                node->attached_sends[k] = serial;
+            }
+        }
+    }
+
+    // La salida de una voz al nodo de su bus (si cambio de bus o el nodo es otro).
+    void routeVoice(Voice& v, int bus) {
+        ensureNodes();
+        BusNode* node = busNode(bus);
+        ma_node* out = v.fx_ok ? reinterpret_cast<ma_node*>(&v.fx.base) : (v.loaded ? reinterpret_cast<ma_node*>(&v.sound) : nullptr);
+        if (out == nullptr) return;
+        if (node == nullptr) {
+            // Sin nodo para el bus (fallo de miniaudio): directa al MasterFx y
+            // el volumen de los buses en la voz (applyEffects), como antes.
+            if (v.routed != 0 && master_ok) ma_node_attach_output_bus(out, 0, &master.base, 0);
+            v.routed = 0;
+            return;
+        }
+        if (v.routed == node->serial) return;
+        ma_node_attach_output_bus(out, 0, &node->base, 0);
+        v.routed = node->serial;
+    }
+
+    // Ajustes de cada bus a su nodo (fader, efectos y envios).
+    void pushBusSettings() {
+        ensureNodes();
+        for (std::size_t i = 0; i < mixer.buses.size(); ++i) {
+            BusNode* node = busNode(static_cast<int>(i));
+            if (node == nullptr) continue;
+            const Mixer::Bus& bus = mixer.buses[i];
+            const AudioBusEffects& fx = bus.effects;
+            node->gain.store(bus.own_gain, std::memory_order_relaxed);
+            node->high_pass.store(fx.high_pass ? std::max(fx.high_pass_cutoff, 10.0f) : 0.0f, std::memory_order_relaxed);
+            node->low_pass.store(fx.low_pass ? std::max(fx.low_pass_cutoff, 10.0f) : 0.0f, std::memory_order_relaxed);
+            node->comp_threshold.store(fx.compressor_threshold, std::memory_order_relaxed);
+            node->comp_ratio.store(fx.compressor_ratio, std::memory_order_relaxed);
+            node->comp_attack.store(fx.compressor_attack, std::memory_order_relaxed);
+            node->comp_release.store(fx.compressor_release, std::memory_order_relaxed);
+            node->comp_makeup.store(dbToLinear(std::clamp(fx.compressor_makeup, -40.0f, 40.0f)), std::memory_order_relaxed);
+            node->comp_on.store(fx.compressor, std::memory_order_relaxed);
+            if (fx.reverb && node->reverb_core.load(std::memory_order_relaxed) == nullptr) {
+                // La memoria de la cola se reserva aqui (nunca en el hilo de audio) y se queda hasta quitar el nodo.
+                node->reverb_storage = std::make_unique<FreeverbCore>();
+                node->reverb_storage->setup(rate);
+                node->reverb_core.store(node->reverb_storage.get(), std::memory_order_release);
+            }
+            node->reverb_room.store(fx.reverb_room, std::memory_order_relaxed);
+            node->reverb_damping.store(fx.reverb_damping, std::memory_order_relaxed);
+            node->reverb_wet.store(fx.reverb_wet, std::memory_order_relaxed);
+            node->reverb_dry.store(fx.reverb_dry, std::memory_order_relaxed);
+            node->reverb_on.store(fx.reverb, std::memory_order_relaxed);
+            node->limiter_ceiling.store(dbToLinear(std::clamp(fx.limiter_ceiling, -60.0f, 12.0f)), std::memory_order_relaxed);
+            node->limiter_release.store(fx.limiter_release, std::memory_order_relaxed);
+            node->limiter_on.store(fx.limiter, std::memory_order_relaxed);
+            for (std::size_t k = 0; k < static_cast<std::size_t>(kMaxBusSends); ++k) {
+                const bool on = k < bus.sends.size();
+                node->send_level[k].store(on ? std::clamp(bus.sends[k].level, 0.0f, 4.0f) : 0.0f, std::memory_order_relaxed);
+                node->send_pre[k].store(on && bus.sends[k].pre_fader, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    // Lo medido desde la ultima vez (pico y RMS), con el pico retenido que cae ~20 dB/s.
+    void pollMeters(float dt) {
+        for (std::size_t i = 0; i < mixer.buses.size(); ++i) {
+            AudioBusMeter& m = mixer.buses[i].meter;
+            BusNode* node = busNode(static_cast<int>(i));
+            if (node == nullptr) {
+                m = AudioBusMeter{};
+                continue;
+            }
+            const float peak = node->meter_peak.exchange(0.0f, std::memory_order_relaxed);
+            const std::uint64_t acc = node->meter_acc.exchange(0, std::memory_order_relaxed);
+            const float sum = std::bit_cast<float>(static_cast<std::uint32_t>(acc & 0xFFFFFFFFull));
+            const auto frames = static_cast<std::uint32_t>(acc >> 32);
+            if (frames > 0) {
+                m.rms = std::sqrt(sum / static_cast<float>(static_cast<std::uint64_t>(frames) * std::max(node->channels, 1u)));
+                // El pico va en otro atomico: si la lectura cae entre los dos, el
+                // de un bloque llega en la siguiente (nunca un RMS por encima del pico).
+                m.peak = std::max(peak, m.rms);
+            } else {
+                m.peak = m.rms = 0.0f;  // no se proceso nada (sin dispositivo y sin renderOffline)
+            }
+            const float fall = dbToLinear(-20.0f * std::max(dt, 0.0f));
+            m.peak_hold = std::max(m.peak, m.peak_hold * fall);
+        }
+    }
+
+    // Lo que hay que hacer tras cambiar el mezclador desde la API (los nodos y sus ajustes al momento).
+    void mixerChanged() {
+        mixer.refresh();
+        pushBusSettings();
+    }
+
     void initBuses() {
         channels = ma_engine_get_channels(&engine);
         rate = static_cast<float>(ma_engine_get_sample_rate(&engine));
@@ -937,16 +1444,34 @@ struct AudioSystem::Impl {
         reverb.channels = channels;
         reverb.setup(rate);
         config.vtable = &kReverbVtable;
+        // Los buses del mezclador (Master va al MasterFx).
+        nodes_version = 0;
+        pushBusSettings();
+        BusNode* master_bus = busNode(0);
         if (ma_node_init(graph(), &config, nullptr, &reverb.base) == MA_SUCCESS) {
             reverb_ok = true;
-            ma_node_attach_output_bus(&reverb.base, 0, master_ok ? static_cast<ma_node*>(&master.base) : ma_engine_get_endpoint(&engine), 0);
+            // La reverberacion de las zonas entra en Master (su fader, sus efectos y su medidor).
+            ma_node* to = master_bus != nullptr ? reinterpret_cast<ma_node*>(&master_bus->base)
+                          : master_ok           ? reinterpret_cast<ma_node*>(&master.base)
+                                                : ma_engine_get_endpoint(&engine);
+            ma_node_attach_output_bus(&reverb.base, 0, to, 0);
         }
-        weather_audio.create(graph(), master_ok ? static_cast<void*>(&master.base) : static_cast<void*>(ma_engine_get_endpoint(&engine)),
+        // Lluvia, viento y truenos: por el bus Ambiente.
+        BusNode* ambient = busNode(mixer.find(mixer::kAmbient));
+        weather_audio.create(graph(),
+                             ambient != nullptr ? static_cast<void*>(&ambient->base)
+                             : master_ok        ? static_cast<void*>(&master.base)
+                                                : static_cast<void*>(ma_engine_get_endpoint(&engine)),
                              channels, rate);
+        weather_via_bus = ambient != nullptr;
     }
 
     void uninitBuses() {
         weather_audio.destroy();
+        for (auto it = bus_nodes.rbegin(); it != bus_nodes.rend(); ++it) {
+            if (*it && (*it)->ok) ma_node_uninit(&(*it)->base, nullptr);
+        }
+        bus_nodes.clear();
         if (reverb_ok) ma_node_uninit(&reverb.base, nullptr);
         if (master_ok) ma_node_uninit(&master.base, nullptr);
         reverb_ok = master_ok = false;
@@ -966,7 +1491,11 @@ struct AudioSystem::Impl {
         config.pOutputChannels = out;
         if (ma_node_init(graph(), &config, nullptr, &voice.fx.base) != MA_SUCCESS) return;
         voice.fx_ok = true;
-        ma_node_attach_output_bus(&voice.fx.base, 0, &master.base, 0);
+        // Al bus que toque (applyEffects -> routeVoice); hasta entonces, Efectos.
+        BusNode* effects = busNode(mixer.find(mixer::kEffects));
+        ma_node_attach_output_bus(&voice.fx.base, 0,
+                                  effects != nullptr ? reinterpret_cast<ma_node*>(&effects->base) : reinterpret_cast<ma_node*>(&master.base), 0);
+        voice.routed = effects != nullptr ? effects->serial : 0;
         if (reverb_ok) ma_node_attach_output_bus(&voice.fx.base, 1, &reverb.base, 0);
         ma_node_attach_output_bus(&voice.sound, 0, &voice.fx.base, 0);
     }
@@ -1026,6 +1555,10 @@ struct AudioSystem::Impl {
 
     // Oclusion y efectos del sonido (el nodo los lee en el hilo de audio).
     void applyEffects(Voice& voice, const AudioSource& source, const Vec3& position, float dt, ecs::Entity entity) {
+        // Bus del mezclador: la voz sale por su nodo (tambien sin nodo de
+        // efectos: asi el volumen del bus le llega igual).
+        const int bus = busOf(voice, source);
+        routeVoice(voice, bus);
         if (!voice.fx_ok) return;
         // Sin rayos para los que no se oyen (parados o virtuales): al volver a
         // sonar se mira enseguida (queried = false), sin fundido.
@@ -1062,20 +1595,26 @@ struct AudioSystem::Impl {
             cutoff = cutoff > 0.0f ? std::min(cutoff, occluded) : occluded;
             gain = std::pow(std::clamp(listener.occlusion_volume, 0.0f, 1.0f), voice.walls);
         }
-        // Bus del mezclador: su volumen (con padres, silencio y ducking) y lo
-        // que suena por el (para el ducking). Con todo a 1 no cambia nada.
-        const int bus = busOf(voice, source);
+        // Bus del mezclador: el volumen lo pone su nodo (y los de sus padres);
+        // aqui, lo que suena por el (para el ducking) y el solo. Con todo a 1
+        // no cambia nada.
         const float bus_gain = mixer.gain(bus);
+        const float solo = mixer.soloPass(bus) ? 1.0f : 0.0f;
         if (!voice.virtual_voice && voice.loaded && ma_sound_is_playing(&voice.sound) && !source.mute) {
-            mixer.report(bus, audibility(source, position, listener_position) * gain * bus_gain);
+            mixer.report(bus, audibility(source, position, listener_position) * gain * bus_gain * solo);
         }
+        // Sin nodo para el bus (fallo de miniaudio): el volumen va en la voz, como antes.
+        const bool routed = voice.routed != 0;
         voice.fx.low_pass.store(cutoff, std::memory_order_relaxed);
         voice.fx.high_pass.store(source.high_pass ? source.high_pass_cutoff : 0.0f, std::memory_order_relaxed);
-        voice.fx.gain.store(gain * bus_gain, std::memory_order_relaxed);
+        voice.fx.gain.store(gain * solo * (routed ? 1.0f : bus_gain), std::memory_order_relaxed);
         voice.fx.echo_wet.store(source.echo ? std::clamp(source.echo_wet, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
         voice.fx.echo_delay.store(std::clamp(source.echo_delay, 0.01f, 2.0f), std::memory_order_relaxed);
         voice.fx.echo_decay.store(source.echo_decay, std::memory_order_relaxed);
-        voice.fx.send.store(std::clamp(source.reverb_send, 0.0f, 1.0f), std::memory_order_relaxed);
+        // La reverberacion de las zonas entra en Master: lleva el volumen de
+        // los buses de la voz salvo el de Master (ese lo pone Master).
+        voice.fx.send.store(std::clamp(source.reverb_send, 0.0f, 1.0f) * (routed ? mixer.belowMaster(bus) : 1.0f),
+                            std::memory_order_relaxed);
     }
 };
 
@@ -1176,9 +1715,15 @@ void AudioSystem::update(ecs::World& world, float delta_seconds, const Vec3& cam
     if (d.master_ok) {
         d.master.low_pass.store(d.listener.low_pass ? d.listener.low_pass_cutoff : 0.0f, std::memory_order_relaxed);
     }
-    // Buses: instantaneas, ducking (con lo que sono el frame anterior) y el volumen que llega a cada uno.
+    // Buses: instantaneas, ducking (con lo que sono el frame anterior), el
+    // volumen que llega a cada uno, sus nodos y lo que midieron.
     d.mixer.update(delta_seconds);
-    const float ambient_gain = d.mixer.gain(d.mixer.find(mixer::kAmbient));
+    d.pushBusSettings();
+    d.pollMeters(delta_seconds);
+    const int ambient_bus = d.mixer.find(mixer::kAmbient);
+    const float ambient_gain = d.mixer.gain(ambient_bus);
+    // El clima entra en el nodo de Ambiente (el volumen del bus lo pone el); sin el, como antes.
+    const float weather_gain = (d.weather_via_bus ? 1.0f : ambient_gain) * (d.mixer.soloPass(ambient_bus) ? 1.0f : 0.0f);
 
     // --- Reverberacion: la zona que mas envuelve al oyente ---
     float best = 0.0f;
@@ -1215,7 +1760,7 @@ void AudioSystem::update(ecs::World& world, float delta_seconds, const Vec3& cam
             if (on) {
                 const environment::WeatherState& s = rt.current;
                 d.weather_audio.setLevels(s.rain, std::clamp(rt.wind_speed / 16.0f, 0.0f, 1.5f), s.gusts, s.dust,
-                                          std::max(env->audio_volume, 0.0f) * ambient_gain);
+                                          std::max(env->audio_volume, 0.0f) * weather_gain);
                 // Lo que suena del clima cuenta para el ducking del bus Ambiente.
                 const float weather_level = std::max({s.rain, std::clamp(rt.wind_speed / 16.0f, 0.0f, 1.0f), s.dust});
                 if (weather_level > 0.0f) {
@@ -1232,7 +1777,7 @@ void AudioSystem::update(ecs::World& world, float delta_seconds, const Vec3& cam
                 // Si se paso hace mucho (pausa, editor), no suena tarde.
                 if (on && rt.elapsed - it->time < 2.0) {
                     d.weather_audio.thunder(
-                        std::clamp(it->volume * std::max(env->thunder_volume, 0.0f), 0.0f, 2.0f) * ambient_gain,
+                        std::clamp(it->volume * std::max(env->thunder_volume, 0.0f), 0.0f, 2.0f) * weather_gain,
                         it->distance);
                 }
                 it = rt.thunder.erase(it);
@@ -1268,10 +1813,13 @@ void AudioSystem::update(ecs::World& world, float delta_seconds, const Vec3& cam
         if (it->second->loaded) {
             d.apply(*it->second, *source, e.worldPosition(), delta_seconds, e);
             // Callada por un video: no ocupa una voz real (se virtualiza y vuelve donde toque).
-            // Con su bus callado tampoco ocupa una voz real.
-            it->second->audible = d.ownedByStream(e) ? 0.0f
-                                                     : Impl::audibility(*source, e.worldPosition(), d.listener_position) *
-                                                           d.mixer.gain(d.busOf(*it->second, *source));
+            // Con su bus callado (o fuera del solo del mezclador) tampoco ocupa
+            // una voz real; un envio antes del fader la sigue dejando oir.
+            const int bus = d.busOf(*it->second, *source);
+            it->second->audible = d.ownedByStream(e) || !d.mixer.soloPass(bus)
+                                      ? 0.0f
+                                      : Impl::audibility(*source, e.worldPosition(), d.listener_position) *
+                                            (it->second->routed != 0 ? d.mixer.reach(bus) : d.mixer.gain(bus));
         }
         ++it;
     }
@@ -1336,6 +1884,10 @@ void AudioSystem::setPaused(bool paused) {
     }
     d.weather_audio.setPaused(paused);
     if (d.reverb_ok) d.reverb.paused.store(paused, std::memory_order_relaxed);
+    // Los buses: sus colas (reverberacion insertada) se quedan donde iban.
+    for (auto& node : d.bus_nodes) {
+        if (node && node->ok) node->paused.store(paused, std::memory_order_relaxed);
+    }
 }
 
 bool AudioSystem::paused() const { return impl_->paused; }
@@ -1366,6 +1918,11 @@ void AudioSystem::stop() {
     if (d.reverb_ok) {
         d.reverb.level.store(0.0f, std::memory_order_relaxed);
         d.reverb.flush.fetch_add(1, std::memory_order_release);
+    }
+    for (auto& node : d.bus_nodes) {
+        if (!node || !node->ok) continue;
+        node->paused.store(false, std::memory_order_relaxed);
+        node->flush.fetch_add(1, std::memory_order_release);  // sin colas de sus efectos
     }
     if (d.master_ok) d.master.low_pass.store(0.0f, std::memory_order_relaxed);
     ma_engine_set_volume(&d.engine, 1.0f);
@@ -1418,17 +1975,28 @@ bool AudioSystem::isPlaying(ecs::Entity entity) const {
 }
 
 namespace {
-OneShotListener& oneShotListener() {
-    static OneShotListener listener;
+OneShotBusListener& oneShotListener() {
+    static OneShotBusListener listener;
     return listener;
 }
 }  // namespace
 
-void setOneShotListener(OneShotListener listener) { oneShotListener() = std::move(listener); }
+void setOneShotListener(OneShotListener listener) {
+    if (!listener) {
+        oneShotListener() = {};
+        return;
+    }
+    oneShotListener() = [listener = std::move(listener)](const std::string& clip, const Vec3& position, float volume,
+                                                         bool spatial, const std::string&) {
+        listener(clip, position, volume, spatial);
+    };
+}
+
+void setOneShotBusListener(OneShotBusListener listener) { oneShotListener() = std::move(listener); }
 
 void AudioSystem::playOneShot(const std::string& clip, const Vec3& position, float volume, bool spatial,
                               const std::string& bus) {
-    if (const OneShotListener& listener = oneShotListener()) listener(clip, position, volume, spatial);
+    if (const OneShotBusListener& listener = oneShotListener()) listener(clip, position, volume, spatial, bus);
     Impl& d = *impl_;
     auto voice = std::make_unique<Impl::Voice>();
     if (!d.load(*voice, clip, spatial)) return;
@@ -1519,20 +2087,31 @@ bool AudioSystem::addBus(const std::string& name, const std::string& parent) {
     const int p = m.find(parent.empty() ? std::string(mixer::kMaster) : parent);
     if (p < 0) return false;
     m.add(name, p, false);
-    m.refresh();
+    impl_->mixerChanged();
     return true;
 }
 
 bool AudioSystem::hasBus(const std::string& name) const { return impl_->mixer.find(name) >= 0; }
 
+bool AudioSystem::sameBusName(const std::string& a, const std::string& b) {
+    return !a.empty() && !b.empty() && canonicalBus(a) == canonicalBus(b);
+}
+
 bool AudioSystem::setBusParent(const std::string& name, const std::string& parent) {
     Mixer& m = impl_->mixer;
     const int b = m.find(name);
     const int p = m.find(parent);
-    if (b <= 0 || p < 0 || m.ancestorOf(b, p)) return false;  // Master (0) no tiene padre; sin ciclos
+    // Master (0) no tiene padre; sin ciclos (tampoco por los envios: el padre no puede llegar al bus).
+    if (b <= 0 || p < 0 || m.ancestorOf(b, p) || m.reaches(p, b)) return false;
+    const int before = m.buses[static_cast<std::size_t>(b)].parent;
     m.buses[static_cast<std::size_t>(b)].parent = p;
+    // Revision (audiofis 2): como addDucking, sin dejar un ducking entre un bus y su padre.
+    if (m.duckingLoops()) {
+        m.buses[static_cast<std::size_t>(b)].parent = before;
+        return false;
+    }
     ++m.version;
-    m.refresh();
+    impl_->mixerChanged();
     return true;
 }
 
@@ -1543,7 +2122,7 @@ void AudioSystem::setBusVolume(const std::string& name, float linear) {
     Mixer::Bus& bus = m.buses[static_cast<std::size_t>(b)];
     bus.volume = std::clamp(std::isfinite(linear) ? linear : 1.0f, 0.0f, 4.0f);
     bus.fading = false;  // un valor puesto a mano manda sobre una instantanea a medias
-    m.refresh();
+    impl_->mixerChanged();
 }
 
 float AudioSystem::busVolume(const std::string& name) const {
@@ -1563,7 +2142,7 @@ void AudioSystem::setBusMute(const std::string& name, bool mute) {
     const int b = m.find(name);
     if (b < 0) return;
     m.buses[static_cast<std::size_t>(b)].mute = mute;
-    m.refresh();
+    impl_->mixerChanged();
 }
 
 bool AudioSystem::busMuted(const std::string& name) const {
@@ -1586,15 +2165,213 @@ std::vector<AudioBusInfo> AudioSystem::buses() const {
         info.parent = b.parent >= 0 ? m.buses[static_cast<std::size_t>(b.parent)].name : std::string();
         info.volume = b.volume;
         info.mute = b.mute;
+        info.solo = b.solo;
         info.duck = b.duck;
         info.gain = b.gain;
         info.builtin = b.builtin;
+        info.effects = b.effects;
+        for (const Mixer::Bus::Send& s : b.sends) {
+            if (s.target >= 0 && s.target < static_cast<int>(m.buses.size())) {
+                info.sends.push_back(AudioBusSend{m.buses[static_cast<std::size_t>(s.target)].name, s.level, s.pre_fader});
+            }
+        }
         out.push_back(std::move(info));
     }
     return out;
 }
 
-void AudioSystem::resetBuses() { impl_->mixer.reset(); }
+void AudioSystem::resetBuses() {
+    Impl& d = *impl_;
+    d.mixer.reset();
+    if (d.has_project_mixer) {
+        const AudioMixerSettings settings = d.project_mixer;
+        applyMixerSettings(settings);
+        return;
+    }
+    d.mixerChanged();
+}
+
+void AudioSystem::setBusSolo(const std::string& name, bool solo) {
+    Mixer& m = impl_->mixer;
+    const int b = m.find(name);
+    if (b < 0) return;
+    m.buses[static_cast<std::size_t>(b)].solo = solo;
+    impl_->mixerChanged();
+}
+
+bool AudioSystem::busSoloed(const std::string& name) const {
+    const int b = impl_->mixer.find(name);
+    return b >= 0 && impl_->mixer.buses[static_cast<std::size_t>(b)].solo;
+}
+
+bool AudioSystem::setBusEffects(const std::string& name, const AudioBusEffects& effects) {
+    Mixer& m = impl_->mixer;
+    const int b = m.find(name);
+    if (b < 0) return false;
+    AudioBusEffects e = effects;
+    // Valores con sentido aunque vengan de un script o de un archivo editado a
+    // mano. Revision: NaN tambien en todos (std::clamp deja pasar un NaN, y un
+    // NaN en el compresor o la reverberacion callaba todo lo que pasa por Master).
+    const AudioBusEffects def;
+    const auto fix = [](float value, float fallback, float lo, float hi) {
+        return std::clamp(std::isfinite(value) ? value : fallback, lo, hi);
+    };
+    e.high_pass_cutoff = fix(e.high_pass_cutoff, def.high_pass_cutoff, 10.0f, 20000.0f);
+    e.low_pass_cutoff = fix(e.low_pass_cutoff, def.low_pass_cutoff, 10.0f, 22000.0f);
+    e.compressor_threshold = fix(e.compressor_threshold, def.compressor_threshold, -60.0f, 0.0f);
+    e.compressor_ratio = fix(e.compressor_ratio, def.compressor_ratio, 1.0f, 20.0f);
+    e.compressor_attack = fix(e.compressor_attack, def.compressor_attack, 0.0001f, 1.0f);
+    e.compressor_release = fix(e.compressor_release, def.compressor_release, 0.001f, 5.0f);
+    e.compressor_makeup = fix(e.compressor_makeup, def.compressor_makeup, -24.0f, 24.0f);
+    e.reverb_room = fix(e.reverb_room, def.reverb_room, 0.0f, 1.0f);
+    e.reverb_damping = fix(e.reverb_damping, def.reverb_damping, 0.0f, 1.0f);
+    e.reverb_wet = fix(e.reverb_wet, def.reverb_wet, 0.0f, 1.0f);
+    e.reverb_dry = fix(e.reverb_dry, def.reverb_dry, 0.0f, 1.0f);
+    e.limiter_ceiling = fix(e.limiter_ceiling, def.limiter_ceiling, -40.0f, 0.0f);
+    e.limiter_release = fix(e.limiter_release, def.limiter_release, 0.001f, 2.0f);
+    m.buses[static_cast<std::size_t>(b)].effects = e;
+    impl_->mixerChanged();
+    return true;
+}
+
+AudioBusEffects AudioSystem::busEffects(const std::string& name) const {
+    const int b = impl_->mixer.find(name);
+    return b < 0 ? AudioBusEffects{} : impl_->mixer.buses[static_cast<std::size_t>(b)].effects;
+}
+
+bool AudioSystem::addBusSend(const std::string& from, const std::string& to, float level, bool pre_fader) {
+    Mixer& m = impl_->mixer;
+    const int a = m.find(from);
+    const int b = m.find(to);
+    if (a < 0 || b < 0 || a == b) return false;
+    Mixer::Bus& bus = m.buses[static_cast<std::size_t>(a)];
+    const float lv = std::clamp(std::isfinite(level) ? level : 1.0f, 0.0f, 4.0f);
+    for (Mixer::Bus::Send& s : bus.sends) {
+        if (s.target == b) {
+            s.level = lv;
+            s.pre_fader = pre_fader;
+            impl_->mixerChanged();
+            return true;
+        }
+    }
+    // Sin ciclos: lo que llega a `to` no puede volver a `from`.
+    if (static_cast<int>(bus.sends.size()) >= kMaxBusSends || m.reaches(b, a)) return false;
+    bus.sends.push_back(Mixer::Bus::Send{b, lv, pre_fader});
+    ++m.version;
+    impl_->mixerChanged();
+    return true;
+}
+
+bool AudioSystem::removeBusSend(const std::string& from, const std::string& to) {
+    Mixer& m = impl_->mixer;
+    const int a = m.find(from);
+    const int b = m.find(to);
+    if (a < 0 || b < 0) return false;
+    auto& sends = m.buses[static_cast<std::size_t>(a)].sends;
+    const auto it = std::find_if(sends.begin(), sends.end(), [b](const Mixer::Bus::Send& s) { return s.target == b; });
+    if (it == sends.end()) return false;
+    sends.erase(it);
+    ++m.version;
+    impl_->mixerChanged();
+    return true;
+}
+
+std::vector<AudioBusSend> AudioSystem::busSends(const std::string& name) const {
+    const Mixer& m = impl_->mixer;
+    std::vector<AudioBusSend> out;
+    const int b = m.find(name);
+    if (b < 0) return out;
+    for (const Mixer::Bus::Send& s : m.buses[static_cast<std::size_t>(b)].sends) {
+        if (s.target >= 0 && s.target < static_cast<int>(m.buses.size())) {
+            out.push_back(AudioBusSend{m.buses[static_cast<std::size_t>(s.target)].name, s.level, s.pre_fader});
+        }
+    }
+    return out;
+}
+
+AudioBusMeter AudioSystem::busMeter(const std::string& name) const {
+    const int b = impl_->mixer.find(name);
+    return b < 0 ? AudioBusMeter{} : impl_->mixer.buses[static_cast<std::size_t>(b)].meter;
+}
+
+std::vector<AudioDuckingInfo> AudioSystem::duckings() const {
+    const Mixer& m = impl_->mixer;
+    std::vector<AudioDuckingInfo> out;
+    for (const Mixer::Duck& d : m.ducks) {
+        if (d.trigger < 0 || d.target < 0) continue;
+        AudioDuckingInfo info;
+        info.id = d.id;
+        info.trigger = m.buses[static_cast<std::size_t>(d.trigger)].name;
+        info.target = m.buses[static_cast<std::size_t>(d.target)].name;
+        info.amount_db = d.amount_db;
+        info.attack = d.attack;
+        info.release = d.release;
+        info.threshold = d.threshold;
+        out.push_back(info);
+    }
+    return out;
+}
+
+void AudioSystem::applyMixerSettings(const AudioMixerSettings& settings) {
+    Impl& d = *impl_;
+    d.project_mixer = settings;
+    d.has_project_mixer = true;
+    Mixer& m = d.mixer;
+    m.reset();
+    // Primero todos los buses (bajo Master), luego los padres: el archivo
+    // puede nombrar un hijo antes que su padre.
+    for (const AudioMixerSettings::Bus& b : settings.buses) {
+        if (!b.name.empty() && m.find(b.name) < 0) m.add(b.name, 0, false);
+    }
+    for (const AudioMixerSettings::Bus& b : settings.buses) {
+        const int index = m.find(b.name);
+        if (index < 0) continue;
+        if (index > 0 && !b.parent.empty() && !setBusParent(b.name, b.parent)) {
+            std::cerr << "[Audio] Mezclador: el bus \"" << b.name << "\" no puede colgar de \"" << b.parent << "\"\n";
+        }
+        Mixer::Bus& bus = m.buses[static_cast<std::size_t>(index)];
+        bus.volume = std::clamp(std::isfinite(b.volume) ? b.volume : 1.0f, 0.0f, 4.0f);
+        bus.mute = b.mute;
+        setBusEffects(b.name, b.effects);
+    }
+    for (const AudioMixerSettings::Bus& b : settings.buses) {
+        for (const AudioBusSend& s : b.sends) {
+            if (!addBusSend(b.name, s.target, s.level, s.pre_fader)) {
+                std::cerr << "[Audio] Mezclador: no se puede enviar \"" << b.name << "\" a \"" << s.target << "\"\n";
+            }
+        }
+    }
+    for (const AudioDuckingInfo& k : settings.ducking) {
+        if (addDucking(k.trigger, k.target, k.amount_db, k.attack, k.release, k.threshold) < 0) {
+            std::cerr << "[Audio] Mezclador: ducking de \"" << k.trigger << "\" a \"" << k.target << "\" no valido\n";
+        }
+    }
+    for (const AudioMixerSettings::Snapshot& s : settings.snapshots) setSnapshot(s.name, s.volumes);
+    if (!settings.start_snapshot.empty()) transitionToSnapshot(settings.start_snapshot, 0.0f);
+    ++m.version;
+    d.mixerChanged();
+}
+
+AudioMixerSettings AudioSystem::mixerSettings() const {
+    const Mixer& m = impl_->mixer;
+    AudioMixerSettings out;
+    for (const AudioBusInfo& info : buses()) {
+        AudioMixerSettings::Bus b;
+        b.name = info.name;
+        b.parent = info.parent;
+        b.volume = info.volume;
+        b.mute = info.mute;
+        b.effects = info.effects;
+        b.sends = info.sends;
+        out.buses.push_back(std::move(b));
+    }
+    out.ducking = duckings();
+    for (const auto& [name, volumes] : m.snapshots) out.snapshots.push_back(AudioMixerSettings::Snapshot{name, volumes});
+    std::sort(out.snapshots.begin(), out.snapshots.end(),
+              [](const AudioMixerSettings::Snapshot& a, const AudioMixerSettings::Snapshot& b) { return a.name < b.name; });
+    if (impl_->has_project_mixer) out.start_snapshot = impl_->project_mixer.start_snapshot;
+    return out;
+}
 
 int AudioSystem::addDucking(const std::string& trigger, const std::string& target, float amount_db, float attack,
                             float release, float threshold) {
@@ -1606,10 +2383,13 @@ int AudioSystem::addDucking(const std::string& trigger, const std::string& targe
     // Revision: si uno cuelga del otro, lo que suena por el disparador ya
     // lleva la bajada (o es el mismo sonido): se bajaria a si mismo y oscilaria.
     if (m.ancestorOf(d.target, d.trigger) || m.ancestorOf(d.trigger, d.target)) return -1;
-    d.amount_db = std::clamp(amount_db, -80.0f, 0.0f);
-    d.attack = std::max(attack, 0.0f);
-    d.release = std::max(release, 0.0f);
-    d.threshold = std::max(threshold, 0.0f);
+    // Revision: un NaN (de un script) pasaba std::clamp/std::max y dejaba la
+    // bajada en NaN: el bus de destino y todo lo que cuelga de el, mudos.
+    const Mixer::Duck def;
+    d.amount_db = std::clamp(std::isfinite(amount_db) ? amount_db : def.amount_db, -80.0f, 0.0f);
+    d.attack = std::isnan(attack) ? def.attack : std::max(attack, 0.0f);
+    d.release = std::isnan(release) ? def.release : std::max(release, 0.0f);
+    d.threshold = std::isnan(threshold) ? def.threshold : std::max(threshold, 0.0f);
     d.id = m.next_duck++;
     m.ducks.push_back(d);
     return d.id;
@@ -1621,19 +2401,26 @@ void AudioSystem::removeDucking(int id) {
                   m.ducks.end());
     for (Mixer::Bus& b : m.buses) b.duck = 1.0f;
     for (const Mixer::Duck& d : m.ducks) m.buses[static_cast<std::size_t>(d.target)].duck *= d.current;
-    m.refresh();
+    impl_->mixerChanged();
 }
 
 void AudioSystem::clearDucking() {
     Mixer& m = impl_->mixer;
     m.ducks.clear();
     for (Mixer::Bus& b : m.buses) b.duck = 1.0f;
-    m.refresh();
+    impl_->mixerChanged();
 }
 
 void AudioSystem::setSnapshot(const std::string& name, const std::vector<std::pair<std::string, float>>& volumes) {
     if (name.empty()) return;
-    impl_->mixer.snapshots[name] = volumes;
+    // Revision: sin NaN (al aplicarla dejaba el bus, y lo que cuelga de el, mudo).
+    std::vector<std::pair<std::string, float>> clean;
+    clean.reserve(volumes.size());
+    for (const auto& [bus, volume] : volumes) {
+        if (std::isnan(volume)) continue;
+        clean.emplace_back(bus, std::clamp(volume, 0.0f, 4.0f));
+    }
+    impl_->mixer.snapshots[name] = std::move(clean);
 }
 
 void AudioSystem::saveSnapshot(const std::string& name) {
@@ -1650,9 +2437,10 @@ bool AudioSystem::transitionToSnapshot(const std::string& name, float seconds) {
     for (const auto& [bus_name, volume] : it->second) {
         const int b = m.find(bus_name);
         if (b < 0) continue;
+        if (std::isnan(volume)) continue;  // Revision: ver setSnapshot
         Mixer::Bus& bus = m.buses[static_cast<std::size_t>(b)];
         const float target = std::clamp(volume, 0.0f, 4.0f);
-        if (seconds <= 0.0f) {
+        if (!(seconds > 0.0f)) {  // Revision: NaN = sin transicion
             bus.volume = target;
             bus.fading = false;
             continue;
@@ -1663,7 +2451,7 @@ bool AudioSystem::transitionToSnapshot(const std::string& name, float seconds) {
         bus.fade_time = 0.0f;
         bus.fade_duration = seconds;
     }
-    m.refresh();
+    impl_->mixerChanged();
     return true;
 }
 
@@ -1674,7 +2462,11 @@ std::vector<std::string> AudioSystem::snapshots() const {
     return names;
 }
 
-void AudioSystem::updateBuses(float delta_seconds) { impl_->mixer.update(delta_seconds); }
+void AudioSystem::updateBuses(float delta_seconds) {
+    impl_->mixer.update(delta_seconds);
+    impl_->pushBusSettings();
+    impl_->pollMeters(delta_seconds);
+}
 
 void registerAudioComponents() {
     ecs::ComponentRegistry& registry = ecs::ComponentRegistry::instance();

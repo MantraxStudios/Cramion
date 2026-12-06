@@ -73,6 +73,7 @@ struct ReplayEvent {
     core::Vec3 position{};
     float volume = 1.0f;
     bool spatial = true;
+    std::string bus;    // one-shot: bus del mezclador (vacio = Efectos; las repeticiones viejas no lo tienen)
 };
 
 struct ReplayInfo {
@@ -128,10 +129,11 @@ public:
     void mark(const std::string& name, const std::string& data = {});
     const std::vector<ReplayEvent>& events() const { return events_; }
     // Sonidos: se graban los Audio Source que empiezan/paran y los one-shots
-    // (el juego conecta audio::setOneShotListener con notifyOneShot). En la
-    // repeticion suenan otra vez.
+    // (el juego conecta audio::setOneShotBusListener con notifyOneShot). En la
+    // repeticion suenan otra vez, por el mismo bus del mezclador.
     void setAudio(audio::AudioSystem* audio) { audio_ = audio; }
-    void notifyOneShot(const std::string& clip, const core::Vec3& position, float volume, bool spatial);
+    void notifyOneShot(const std::string& clip, const core::Vec3& position, float volume, bool spatial,
+                       const std::string& bus = {});
 
     // --- Archivos ---
     // Carpeta de Replay.save("nombre") / load("nombre").

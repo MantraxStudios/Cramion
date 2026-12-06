@@ -12,11 +12,13 @@
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/physics/PhysicsComponents.h"
 #include "CramionCore/physics/PhysicsSystem.h"
+#include "CramionCore/replay/Replay.h"
 #include "CramionCore/scripting/Scripting.h"
 
 #include <CramionDM/Input.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -24,6 +26,7 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -512,6 +515,321 @@ void testAudioBuses() {
           "una escena sin el campo bus se abre (Efectos)");
 }
 
+// audiofis 2: los buses como nodos del grafo (medidores, efectos, envios,
+// solo), el mezclador del proyecto (AudioMixer.json), setBusParent contra el
+// ducking y el bus de los sonidos sueltos en el oyente y las repeticiones.
+void testAudioMixer2() {
+    std::printf("Audio: mezclador 2 (medidores, efectos, envios, solo, AudioMixer.json)\n");
+    writeWav(kRoot / "Audio" / "agudo.wav", 4000.0);
+    writeWav(kRoot / "Audio" / "voz.wav", 1000.0);
+    ecs::World world;
+    world.create("Camara").add<audio::AudioListener>();
+    ecs::Entity radio = world.create("Radio");
+    audio::AudioSource& source = radio.add<audio::AudioSource>();
+    source.clip = "Audio/agudo.wav";
+    source.loop = true;
+    source.min_distance = 10.0f;
+    audio::AudioSystem system{audio::AudioSystem::Offline{}};
+    system.setAssetsRoot(kRoot);
+    std::vector<float> block(800 * 2);
+    float last_peak = 0.0f;
+    const auto rms = [&](int warmup) {
+        for (int i = 0; i < warmup; ++i) {
+            system.update(world, 1.0f / 60.0f, Vec3{}, Vec3{0, 0, -1});
+            system.renderOffline(block.data(), 800);
+        }
+        double sum = 0.0;
+        last_peak = 0.0f;
+        for (int i = 0; i < 6; ++i) {
+            system.update(world, 1.0f / 60.0f, Vec3{}, Vec3{0, 0, -1});
+            system.renderOffline(block.data(), 800);
+            for (const float v : block) {
+                sum += static_cast<double>(v) * v;
+                last_peak = std::max(last_peak, std::abs(v));
+            }
+        }
+        system.updateBuses(1.0f / 60.0f);  // medidores de lo ultimo
+        return std::sqrt(sum / (6.0 * block.size()));
+    };
+    system.start(world);
+    const double base = rms(30);
+    // Medidores: lo que sale de cada bus.
+    const audio::AudioBusMeter fx_meter = system.busMeter("Efectos");
+    const audio::AudioBusMeter master_meter = system.busMeter("Master");
+    std::printf("  RMS %.4f; medidor Efectos rms %.4f pico %.4f, Master rms %.4f, Musica %.6f\n", base, fx_meter.rms, fx_meter.peak,
+                master_meter.rms, system.busMeter("Musica").rms);
+    check(base > 0.01 && std::abs(fx_meter.rms / base - 1.0) < 0.15 && fx_meter.peak >= fx_meter.rms &&
+              fx_meter.peak_hold >= fx_meter.peak,
+          "el medidor de Efectos da el RMS y el pico de lo que suena por el");
+    check(std::abs(master_meter.rms / base - 1.0) < 0.15 && system.busMeter("Musica").rms == 0.0f &&
+              system.busMeter("NoExiste").peak == 0.0f,
+          "Master mide todo; un bus sin sonido, 0");
+
+    // Efectos por bus.
+    audio::AudioBusEffects fx;
+    fx.low_pass = true;
+    fx.low_pass_cutoff = 300.0f;
+    check(system.setBusEffects("Efectos", fx) && !system.setBusEffects("NoExiste", fx), "setBusEffects (false si no existe)");
+    const double low = rms(10);
+    fx = {};
+    fx.high_pass = true;
+    fx.high_pass_cutoff = 10000.0f;
+    system.setBusEffects("Efectos", fx);
+    const double high = rms(10);
+    fx = {};
+    fx.compressor = true;
+    fx.compressor_threshold = -30.0f;
+    fx.compressor_ratio = 10.0f;
+    fx.compressor_attack = 0.001f;
+    system.setBusEffects("Efectos", fx);
+    const double compressed = rms(20);
+    system.setBusEffects("Efectos", {});
+    audio::AudioBusEffects lim;
+    lim.limiter = true;
+    lim.limiter_ceiling = -20.0f;
+    system.setBusEffects("Master", lim);
+    rms(10);
+    const float limited_peak = last_peak;
+    system.setBusEffects("Master", {});
+    const double clean = rms(10);
+    std::printf("  paso bajo %.4f, paso alto %.4f, compresor %.4f, pico con limitador %.4f, sin efectos %.4f\n", low, high,
+                compressed, limited_peak, clean);
+    check(low < base * 0.1, "paso bajo del bus a 300 Hz: un tono de 4 kHz casi no pasa");
+    check(high < base * 0.35, "paso alto del bus a 10 kHz: lo baja");
+    check(compressed < base * 0.4 && compressed > base * 0.02, "compresor (-30 dB, 10:1): baja lo fuerte");
+    check(limited_peak <= audio::dbToLinear(-20.0f) * 1.01f && limited_peak > 0.05f, "limitador en Master: nada pasa del techo");
+    check(std::abs(clean / base - 1.0) < 0.05, "sin efectos vuelve igual");
+
+    // Reverberacion insertada: con todo mojado suena, y la cola sigue al callar la fuente.
+    fx = {};
+    fx.reverb = true;
+    fx.reverb_room = 0.9f;
+    fx.reverb_wet = 1.0f;
+    fx.reverb_dry = 0.0f;
+    system.setBusEffects("Efectos", fx);
+    const double wet = rms(20);
+    source.mute = true;
+    rms(0);
+    const double tail = rms(0);
+    std::printf("  reverberacion del bus: %.4f, cola %.5f\n", wet, tail);
+    check(wet > 0.002 && tail > 1e-4, "reverberacion en el bus (y su cola al callar)");
+    system.setBusEffects("Efectos", {});
+    source.mute = false;
+
+    // Envios: Efectos -> Eco. Despues del fader no llega con Efectos a 0; antes si.
+    check(system.addBus("Eco"), "bus Eco");
+    check(system.addBusSend("Efectos", "Eco", 1.0f, false) && system.busSends("Efectos").size() == 1, "addBusSend");
+    system.setBusVolume("Efectos", 0.0f);
+    const double post = rms(10);
+    check(system.addBusSend("Efectos", "Eco", 1.0f, true) && system.busSends("Efectos").size() == 1 &&
+              system.busSends("Efectos")[0].pre_fader,
+          "el mismo destino cambia el envio (antes del fader)");
+    const double pre = rms(10);
+    std::printf("  envio con Efectos a 0: despues del fader %.6f, antes %.4f (Eco mide %.4f)\n", post, pre, system.busMeter("Eco").rms);
+    check(post < base * 0.01 && std::abs(pre / base - 1.0) < 0.1 && system.busMeter("Eco").rms > 0.01f,
+          "envio despues del fader calla con el bus; antes del fader llega a Eco");
+    check(!system.addBusSend("Eco", "Efectos") && !system.addBusSend("Efectos", "Efectos") && !system.setBusParent("Eco", "Efectos"),
+          "sin ciclos (envio de vuelta, a si mismo o un padre que llega por un envio)");
+    system.addBus("A");
+    system.addBus("B");
+    system.addBus("C");
+    system.addBus("D");
+    check(system.addBusSend("Efectos", "A") && system.addBusSend("Efectos", "B") && system.addBusSend("Efectos", "C") &&
+              !system.addBusSend("Efectos", "D"),
+          "hasta 4 envios por bus");
+    check(system.removeBusSend("Efectos", "Eco") && !system.removeBusSend("Efectos", "Eco"), "removeBusSend");
+    system.removeBusSend("Efectos", "A");
+    system.removeBusSend("Efectos", "B");
+    system.removeBusSend("Efectos", "C");
+    system.setBusVolume("Efectos", 1.0f);
+
+    // Solo.
+    system.setBusSolo("Musica", true);
+    const double solo_other = rms(10);
+    system.setBusSolo("Musica", false);
+    system.setBusSolo("Efectos", true);
+    const double solo_mine = rms(10);
+    system.setBusSolo("Efectos", false);
+    check(system.busSoloed("Musica") == false && solo_other < base * 0.01 && std::abs(solo_mine / base - 1.0) < 0.05,
+          "solo: con Musica en solo no suena Efectos; con Efectos en solo, si");
+
+    // Revision 1: setBusParent rechaza dejar un ducking entre un bus y su padre.
+    const int duck = system.addDucking("Voces", "Musica");
+    check(duck > 0 && !system.setBusParent("Voces", "Musica") && !system.setBusParent("Musica", "Voces"),
+          "setBusParent no deja un ducking padre/hijo (como addDucking)");
+    system.removeDucking(duck);
+    check(system.setBusParent("Voces", "Musica"), "sin el ducking si se puede");
+
+    // Revision 3: un NaN (de un script) en los efectos, un ducking o una
+    // instantanea no calla la mezcla (std::clamp y std::max dejan pasar un NaN).
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const audio::AudioBusEffects def;
+    audio::AudioBusEffects broken;
+    broken.high_pass = broken.low_pass = broken.compressor = broken.reverb = broken.limiter = true;
+    for (float* v : {&broken.high_pass_cutoff, &broken.low_pass_cutoff, &broken.compressor_threshold, &broken.compressor_ratio,
+                     &broken.compressor_attack, &broken.compressor_release, &broken.compressor_makeup, &broken.reverb_room,
+                     &broken.reverb_damping, &broken.reverb_wet, &broken.reverb_dry, &broken.limiter_ceiling,
+                     &broken.limiter_release}) {
+        *v = nan;
+    }
+    system.setBusEffects("Efectos", broken);
+    const audio::AudioBusEffects kept = system.busEffects("Efectos");
+    const double with_nan = rms(10);
+    system.setBusEffects("Efectos", {});
+    const double after_nan = rms(10);
+    const int nan_duck = system.addDucking("Efectos", "Musica", nan, nan, nan, nan);
+    const int nan_duck_music = system.addDucking("Voces", "Efectos", nan, nan, nan, nan);
+    const double ducked_nan = rms(10);
+    audio::AudioDuckingInfo duck_kept;
+    for (const audio::AudioDuckingInfo& k : system.duckings()) {
+        if (k.id == nan_duck_music) duck_kept = k;
+    }
+    system.removeDucking(nan_duck);
+    system.removeDucking(nan_duck_music);
+    system.setSnapshot("Rota", {{"Efectos", nan}, {"Musica", 0.5f}});
+    const bool snap_ok = system.transitionToSnapshot("Rota", nan);
+    const float music_now = system.busVolume("Musica");
+    const double snap_rms = rms(10);
+    std::printf("  con NaN: efectos %.4f (sin ellos %.4f), ducking %.4f, instantanea %.4f (Musica %.2f)\n", with_nan, after_nan,
+                ducked_nan, snap_rms, music_now);
+    check(std::isfinite(with_nan) && with_nan > base * 0.05 && std::abs(after_nan / base - 1.0) < 0.05 &&
+              kept.high_pass_cutoff == def.high_pass_cutoff && kept.low_pass_cutoff == def.low_pass_cutoff &&
+              kept.compressor_threshold == def.compressor_threshold && kept.compressor_ratio == def.compressor_ratio &&
+              kept.compressor_attack == def.compressor_attack && kept.compressor_release == def.compressor_release &&
+              kept.compressor_makeup == def.compressor_makeup && kept.reverb_room == def.reverb_room &&
+              kept.reverb_damping == def.reverb_damping && kept.reverb_wet == def.reverb_wet && kept.reverb_dry == def.reverb_dry &&
+              kept.limiter_ceiling == def.limiter_ceiling && kept.limiter_release == def.limiter_release,
+          "setBusEffects con NaN: los valores por defecto y la mezcla sigue sonando");
+    check(nan_duck > 0 && nan_duck_music > 0 && std::isfinite(ducked_nan) && std::abs(ducked_nan / base - 1.0) < 0.05 &&
+              duck_kept.id == nan_duck_music && duck_kept.amount_db == -12.0f && std::isfinite(duck_kept.attack) &&
+              std::isfinite(duck_kept.release) && std::isfinite(duck_kept.threshold),
+          "addDucking con NaN: valores por defecto (sin bajar el bus de destino a NaN)");
+    check(snap_ok && std::abs(music_now - 0.5f) < 1e-5f && system.busVolume("Efectos") == 1.0f &&
+              std::abs(snap_rms / base - 1.0) < 0.05,
+          "instantanea con NaN: ese bus no se toca y un tiempo NaN la aplica ya");
+    system.setBusVolume("Musica", 1.0f);
+
+    // Revision 3: al reaplicar el mezclador los nodos se reutilizan por indice;
+    // el que pasa a otro bus empieza limpio (sin la cola del que estaba antes).
+    audio::AudioMixerSettings hall;
+    audio::AudioMixerSettings::Bus room;
+    room.name = "Sala";
+    room.effects.reverb = true;
+    room.effects.reverb_room = 0.95f;
+    room.effects.reverb_wet = 1.0f;
+    room.effects.reverb_dry = 0.0f;
+    audio::AudioMixerSettings::Bus effects_send;
+    effects_send.name = "Efectos";
+    effects_send.sends.push_back(audio::AudioBusSend{"Sala", 1.0f, false});
+    hall.buses = {room, effects_send};
+    system.applyMixerSettings(hall);
+    rms(20);
+    const float room_wet = system.busMeter("Sala").rms;
+    audio::AudioMixerSettings corridor = hall;
+    corridor.buses[0].name = "Pasillo";
+    corridor.buses[1].sends.clear();
+    system.applyMixerSettings(corridor);
+    rms(0);
+    const float stale = system.busMeter("Pasillo").rms;
+    std::printf("  Sala (reverberacion) %.5f; Pasillo en el mismo nodo, sin nada que le llegue: %.7f\n", room_wet, stale);
+    check(room_wet > 1e-4f && system.hasBus("Pasillo") && !system.hasBus("Sala") && stale < 1e-6f,
+          "un nodo reutilizado por otro bus empieza sin la cola de reverberacion del anterior");
+    system.applyMixerSettings({});
+    system.stop();
+
+    // Mezclador del proyecto: se aplica, resetBuses vuelve a el y se guarda/lee igual.
+    audio::AudioMixerSettings settings;
+    audio::AudioMixerSettings::Bus effects_bus;
+    effects_bus.name = "Efectos";
+    effects_bus.volume = 0.5f;
+    effects_bus.effects.low_pass = true;
+    effects_bus.effects.low_pass_cutoff = 1000.0f;
+    audio::AudioMixerSettings::Bus steps;
+    steps.name = "Pasos";
+    steps.parent = "Efectos";
+    steps.volume = 0.25f;
+    steps.sends.push_back(audio::AudioBusSend{"Voces", 0.3f, false});
+    settings.buses = {steps, effects_bus};  // el hijo antes que su padre
+    audio::AudioDuckingInfo ducking;
+    ducking.trigger = "Voces";
+    ducking.target = "Musica";
+    ducking.amount_db = -6.0f;
+    settings.ducking.push_back(ducking);
+    settings.snapshots.push_back(audio::AudioMixerSettings::Snapshot{"Pausa", {{"Musica", 0.2f}}});
+    settings.start_snapshot = "Pausa";
+    system.applyMixerSettings(settings);
+    bool parent_ok = false;
+    for (const audio::AudioBusInfo& b : system.buses()) parent_ok = parent_ok || (b.name == "Pasos" && b.parent == "Efectos");
+    check(system.busVolume("Efectos") == 0.5f && system.busEffects("Efectos").low_pass && parent_ok &&
+              system.busVolume("Pasos") == 0.25f && system.busSends("Pasos").size() == 1 && system.duckings().size() == 1 &&
+              std::abs(system.busVolume("Musica") - 0.2f) < 1e-5f,
+          "applyMixerSettings: buses, padres (hijo antes que padre), efectos, envios, ducking e instantanea de inicio");
+    system.setBusVolume("Efectos", 1.0f);
+    system.addBus("DelJuego");
+    system.resetBuses();
+    check(system.busVolume("Efectos") == 0.5f && system.hasBus("Pasos") && !system.hasBus("DelJuego"),
+          "resetBuses vuelve al mezclador del proyecto");
+    const std::filesystem::path file = kRoot / "ProjectSettings" / "AudioMixer.json";
+    check(audio::saveAudioMixerSettings(file, system.mixerSettings()), "saveAudioMixerSettings");
+    audio::AudioMixerSettings loaded;
+    check(audio::loadAudioMixerSettings(file, loaded) && loaded.start_snapshot == "Pausa" && loaded.ducking.size() == 1 &&
+              loaded.snapshots.size() == 1 && loaded.snapshots[0].volumes.size() == 1,
+          "loadAudioMixerSettings: ducking, instantaneas y la de inicio");
+    bool steps_ok = false;
+    for (const auto& b : loaded.buses) {
+        if (b.name == "Pasos") steps_ok = b.parent == "Efectos" && b.volume == 0.25f && b.sends.size() == 1 && b.sends[0].target == "Voces";
+    }
+    check(steps_ok, "ida y vuelta de un bus con padre y envio");
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << R"({"buses": [{"name": "Music", "volume": 0.3}, {"name": "Raro", "parent": "NoExiste"}], "otra_cosa": 1})";
+    }
+    audio::AudioMixerSettings minimal;
+    check(audio::loadAudioMixerSettings(file, minimal) && minimal.buses.size() == 2 && !minimal.buses[0].effects.any(),
+          "un archivo escrito a mano (lo que falta, por defecto)");
+    system.applyMixerSettings(minimal);
+    check(std::abs(system.busVolume("Musica") - 0.3f) < 1e-5f && system.hasBus("Raro") && system.buses().size() == 7,
+          "nombres en ingles y un padre que no existe (se queda bajo Master)");
+    check(!audio::loadAudioMixerSettings(kRoot / "NoExiste.json", minimal), "sin archivo: false");
+    system.applyMixerSettings({});
+    check(system.buses().size() == 6 && system.busVolume("Musica") == 1.0f, "un mezclador vacio = los de serie");
+    check(audio::AudioSystem::sameBusName("music", "Musica") && audio::AudioSystem::sameBusName("SFX", "efectos") &&
+              !audio::AudioSystem::sameBusName("Musica", "Voces"),
+          "sameBusName (alias en ingles)");
+
+    // Revision 2: el bus de los sonidos sueltos llega al oyente y a las repeticiones.
+    std::string heard_bus = "?";
+    int old_calls = 0;
+    audio::setOneShotBusListener([&](const std::string&, const Vec3&, float, bool, const std::string& bus) { heard_bus = bus; });
+    system.playOneShot("Audio/voz.wav", Vec3{}, 1.0f, false, "Voces");
+    check(heard_bus == "Voces", "setOneShotBusListener recibe el bus");
+    audio::setOneShotListener([&](const std::string&, const Vec3&, float, bool) { ++old_calls; });
+    system.playOneShot("Audio/voz.wav", Vec3{}, 1.0f, false, "Voces");
+    check(old_calls == 1, "setOneShotListener (sin bus) sigue funcionando");
+    audio::setOneShotListener({});
+    replay::ReplaySystem recorder;
+    ecs::World stage;
+    stage.create("Algo");
+    check(recorder.startRecording(stage), "grabar una repeticion");
+    recorder.update(stage, 1.0f / 30.0f);
+    recorder.notifyOneShot("Audio/voz.wav", Vec3{}, 1.0f, false, "Voces");
+    recorder.notifyOneShot("Audio/agudo.wav", Vec3{1, 2, 3}, 0.5f, true);
+    recorder.update(stage, 1.0f / 30.0f);
+    recorder.stopRecording();
+    const std::filesystem::path replay_file = kRoot / "mezclador.crreplay";
+    std::string error;
+    check(recorder.save(replay_file, &error), "guardar la repeticion");
+    replay::ReplaySystem reader;
+    check(reader.load(replay_file, &error), "leerla");
+    int with_bus = 0, without = 0;
+    for (const replay::ReplayEvent& e : reader.events()) {
+        if (e.kind != replay::ReplayEvent::Kind::OneShot) continue;
+        if (e.bus == "Voces" && e.name == "Audio/voz.wav") ++with_bus;
+        if (e.bus.empty() && e.name == "Audio/agudo.wav") ++without;
+    }
+    check(with_bus == 1 && without == 1, "la repeticion guarda el bus de cada sonido suelto (y sin bus, Efectos)");
+}
+
 }  // namespace
 
 // Graphics: las opciones van al host; Graphics.post al volumen global.
@@ -563,6 +881,7 @@ int main() {
     testAudioRendered();
     testAudioStop();
     testAudioBuses();
+    testAudioMixer2();
     std::filesystem::remove_all(kRoot);
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;

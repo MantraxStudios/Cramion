@@ -303,6 +303,7 @@ bool EditorApp::openProject(const std::filesystem::path& path, bool open_scene) 
     thumbnail_countdown_ = 240;  // ~4 s: la escena ya dibujada para la miniatura del Hub
     // Fisica: ajustes del proyecto y el mundo fisico (en modo edicion).
     loadPhysicsSettings();
+    loadAudioMixer();  // buses del proyecto (ProjectSettings/AudioMixer.json)
     physics_.setAssetManager(asset_manager_.get());
     // La malla que se dibuja o, sin actor (oculta), su pieza en la escena o
     // en el AssetManager: un MeshCollider oculto cuya pieza dibuja otro
@@ -1575,6 +1576,7 @@ void EditorApp::drawUi(float delta_seconds) {
         drawBuildConfigsWindow();
         drawTouchInterfaceWindow();
         drawInputActionsWindow();
+        drawAudioMixerWindow();
         drawExportProgress();
         drawImportProgress();
         if (show_physics_) drawPhysicsWindow();
@@ -1901,6 +1903,7 @@ void EditorApp::drawMenuBar() {
         ImGui::MenuItem("Terminal (IA)", nullptr, &show_terminal_);
         ImGui::MenuItem("MCP (IA)", nullptr, &show_mcp_);
         ImGui::MenuItem("Física", nullptr, &show_physics_);
+        ImGui::MenuItem("Mezclador de audio", nullptr, &show_audio_mixer_);
         ImGui::MenuItem("Navegación", nullptr, &show_navigation_window_);
         ImGui::MenuItem("Regiones cargadas (World Partition)", nullptr, &show_loaded_regions_);
         ImGui::MenuItem("Pintar prefabs", nullptr, &show_paint_window_);

@@ -3535,6 +3535,7 @@ struct PhysicsSystem::Impl {
         preStepSoftBodies(w);
         applyBuoyancy(w, dt);
         applyVehicleInputs(dt);
+        joints.beforeStep(*system);  // limites de giro blandos (audiofis 2)
         system->Update(dt, std::max(settings.collision_steps, 1), temp_allocator.get(), job_system.get());
         // Los impulsos de las constraints son del ultimo subpaso (dt / collision_steps).
         afterStepJoints(dt / static_cast<float>(std::max(settings.collision_steps, 1)));

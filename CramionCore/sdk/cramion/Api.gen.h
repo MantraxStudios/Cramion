@@ -57,6 +57,13 @@ template <typename T0 = Value, typename T1 = Value>
 inline Value addBus(const T0& texto = {}, const T1& texto2 = {}) {
     return detail::api("Audio.addBus", Values{Value(texto), Value(texto2)});
 }
+/// Audio.addBusSend("Voces", "Eco", 0.4, false)
+/// Envia una copia del primer bus al segundo (nivel lineal; true = antes del fader). Hasta 4 por bus, sin ciclos
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value addBusSend(const T0& texto = {}, const T1& texto2 = {}, const T2& valor = {}, const T3& activar = {}) {
+    return detail::api("Audio.addBusSend", Values{Value(texto), Value(texto2), Value(valor), Value(activar)});
+}
 /// Audio.addDucking("Voces", "Musica", -12, 0.08, 0.6, 0.01)
 /// Mientras suena el primero, el segundo baja esos dB (ataque y liberacion en s, umbral); devuelve su id
 /// Devuelve: numero
@@ -64,12 +71,33 @@ template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typenam
 inline Value addDucking(const T0& texto = {}, const T1& texto2 = {}, const T2& valor = {}, const T3& valor2 = {}, const T4& valor3 = {}, const T5& valor4 = {}) {
     return detail::api("Audio.addDucking", Values{Value(texto), Value(texto2), Value(valor), Value(valor2), Value(valor3), Value(valor4)});
 }
+/// Audio.getBusEffects("Musica")
+/// Los efectos del bus (low_pass, low_pass_cutoff, compressor...); nil si no existe
+/// Devuelve: objeto
+template <typename T0 = Value>
+inline Value getBusEffects(const T0& texto = {}) {
+    return detail::api("Audio.getBusEffects", Values{Value(texto)});
+}
 /// Audio.getBusGain("Musica")
 /// Volumen que llega a ese bus ahora (con sus padres, el silencio y el ducking)
 /// Devuelve: numero
 template <typename T0 = Value>
 inline Value getBusGain(const T0& texto = {}) {
     return detail::api("Audio.getBusGain", Values{Value(texto)});
+}
+/// Audio.getBusMeter("Master")
+/// Lo que sale del bus ahora: {peak, rms, peakHold (lineal, 1 = 0 dBFS), peakDb, rmsDb}
+/// Devuelve: objeto
+template <typename T0 = Value>
+inline Value getBusMeter(const T0& texto = {}) {
+    return detail::api("Audio.getBusMeter", Values{Value(texto)});
+}
+/// Audio.getBusSends("Voces")
+/// Los envios del bus: {target, level, preFader}
+/// Devuelve: lista de objetos
+template <typename T0 = Value>
+inline Value getBusSends(const T0& texto = {}) {
+    return detail::api("Audio.getBusSends", Values{Value(texto)});
 }
 /// Audio.getBusVolume("Musica")
 /// Volumen de un bus (lineal; -1 si no existe)
@@ -92,6 +120,13 @@ template <typename... Mas>
 inline Value getBuses(Mas&&... mas) {
     return detail::api("Audio.getBuses", Values{Value(std::forward<Mas>(mas))...});
 }
+/// Audio.getDucking()
+/// Los ducking: {id, trigger, target, amountDb, attack, release, threshold}
+/// Devuelve: lista de objetos
+template <typename... Mas>
+inline Value getDucking(Mas&&... mas) {
+    return detail::api("Audio.getDucking", Values{Value(std::forward<Mas>(mas))...});
+}
 /// Audio.getSnapshots()
 /// Nombres de las instantaneas
 /// Devuelve: lista de texto
@@ -113,6 +148,13 @@ template <typename T0 = Value>
 inline Value isBusMuted(const T0& texto = {}) {
     return detail::api("Audio.isBusMuted", Values{Value(texto)});
 }
+/// Audio.isBusSoloed("Musica")
+/// Esta en solo ese bus?
+/// Devuelve: bool
+template <typename T0 = Value>
+inline Value isBusSoloed(const T0& texto = {}) {
+    return detail::api("Audio.isBusSoloed", Values{Value(texto)});
+}
 /// Audio.occlusion()
 /// Esta la oclusion activa?
 /// Devuelve: bool
@@ -125,6 +167,13 @@ inline Value occlusion(Mas&&... mas) {
 template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
 inline Value playOneShot(const T0& texto = {}, const T1& posicion = {}, const T2& volumen = {}, const T3& bus = {}) {
     return detail::api("Audio.playOneShot", Values{Value(texto), Value(posicion), Value(volumen), Value(bus)});
+}
+/// Audio.removeBusSend("Voces", "Eco")
+/// Quita el envio
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value>
+inline Value removeBusSend(const T0& texto = {}, const T1& texto2 = {}) {
+    return detail::api("Audio.removeBusSend", Values{Value(texto), Value(texto2)});
 }
 /// Audio.removeDucking(id)
 /// Quita un ducking (sin id: todos)
@@ -151,6 +200,13 @@ template <typename T0 = Value>
 inline Value saveSnapshot(const T0& texto = {}) {
     return detail::api("Audio.saveSnapshot", Values{Value(texto)});
 }
+/// Audio.setBusEffect("Musica", "lowpass", true, {cutoff = 800})
+/// Efecto de un bus: lowpass {cutoff}, highpass {cutoff}, compressor {threshold, ratio, attack, release, makeup}, reverb {room, damping, wet, dry} o limiter {ceiling, release}
+/// Devuelve: bool
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value setBusEffect(const T0& texto = {}, const T1& texto2 = {}, const T2& activar = {}, const T3& tabla = {}) {
+    return detail::api("Audio.setBusEffect", Values{Value(texto), Value(texto2), Value(activar), Value(tabla)});
+}
 /// Audio.setBusMute("Musica", true)
 /// Calla (o no) un bus y todo lo que cuelga de el
 template <typename T0 = Value, typename T1 = Value>
@@ -163,6 +219,12 @@ inline Value setBusMute(const T0& texto = {}, const T1& activar = {}) {
 template <typename T0 = Value, typename T1 = Value>
 inline Value setBusParent(const T0& texto = {}, const T1& texto2 = {}) {
     return detail::api("Audio.setBusParent", Values{Value(texto), Value(texto2)});
+}
+/// Audio.setBusSolo("Musica", true)
+/// Solo: con algun bus en solo solo se oye lo que va por ellos (y sus hijos)
+template <typename T0 = Value, typename T1 = Value>
+inline Value setBusSolo(const T0& texto = {}, const T1& activar = {}) {
+    return detail::api("Audio.setBusSolo", Values{Value(texto), Value(activar)});
 }
 /// Audio.setBusVolume("Musica", 0.5)
 /// Volumen de un bus (lineal, 0..4): Master, Musica, Efectos, Ambiente, Voces, UI o uno del juego

@@ -1,0 +1,94 @@
+<p>
+  Las <strong>juntas</strong> (los Joints de Unity, las Physics Constraints de Unreal) unen un cuerpo con otro o con el mundo:
+  puertas con bisagra, cajones, cuerdas, cadenas, muelles, ragdolls y máquinas. Van en la entidad con el
+  <a href="componentes-fisica.html">Rigidbody</a> (normalmente dinámico) y las simula Jolt.
+</p>
+
+<h3 id="tipos">Tipos</h3>
+<table>
+  <thead><tr><th>Componente</th><th>Para qué</th></tr></thead>
+  <tbody>
+    <tr><td><code>FixedJoint</code></td><td>Une dos cuerpos como si fueran uno (se puede romper: puentes, paredes).</td></tr>
+    <tr><td><code>HingeJoint</code></td><td>Bisagra: gira en un eje con límites, muelle hacia un ángulo, motor y <strong>giro libre</strong>.</td></tr>
+    <tr><td><code>SliderJoint</code></td><td>Corredera: se mueve en un eje con límites, muelle y motor (pistón, cajón, ascensor).</td></tr>
+    <tr><td><code>DistanceJoint</code></td><td>Mantiene dos puntos a una distancia (cuerda, cadena), con margen y muelle.</td></tr>
+    <tr><td><code>SpringJoint</code></td><td>Un DistanceJoint con muelle de 2 Hz por defecto.</td></tr>
+    <tr><td><code>ConfigurableJoint</code></td><td>6 grados de libertad: cada eje bloqueado, limitado o libre, límites blandos y empuje (drives).</td></tr>
+  </tbody>
+</table>
+
+<h3 id="comun">Lo común</h3>
+<ul>
+  <li><strong>Cuerpo conectado</strong>: otra entidad con cuerpo; vacío = el mundo (un punto fijo).</li>
+  <li><strong>Anclaje</strong> y <strong>eje</strong> en el espacio local de la entidad. Con <em>Anclaje conectado automático</em>
+    el otro lado es el mismo punto del mundo al empezar.</li>
+  <li>La <strong>pose de partida</strong> es la del primer paso del Play: los ángulos y posiciones de los límites cuentan desde ahí.</li>
+  <li><strong>Fuerza y par de rotura</strong>: si la junta aguanta más en un paso se rompe y los scripts de la entidad reciben
+    <code>OnJointBreak {joint, force, torque, connected}</code>.</li>
+  <li><strong>Chocan entre sí</strong>: por defecto los dos cuerpos unidos no chocan (como Unity).</li>
+  <li><strong>Iteraciones del solver</strong>: pasadas del solver para esa junta (0 = las del proyecto). Más iteraciones hacen
+    las cadenas largas y los ragdolls más rígidos.</li>
+</ul>
+
+<h3 id="hinge">Bisagra: giro libre</h3>
+<p>Con <em>Motor</em> y <em>Giro libre</em> (el <code>freeSpin</code> de Unity), el motor solo empuja hacia su sentido y nunca
+  frena: si algo hace girar la rueda más rápido que el motor, la deja. Sin giro libre, el motor la lleva siempre a su
+  velocidad (también frenando).</p>
+
+<h3 id="configurable">ConfigurableJoint</h3>
+<ul>
+  <li>Cada eje lineal (X, Y, Z de la junta) y de giro (X = twist, Y y Z = swing) es <strong>Bloqueado</strong>,
+    <strong>Limitado</strong> o <strong>Libre</strong>. El eje X es <em>Eje</em> y el Y es <em>Eje secundario</em>.</li>
+  <li><strong>Límite lineal blando</strong> y <strong>límite de giro blando</strong> (Hz, 0 = rígido): al pasarse del límite un
+    muelle lo devuelve, como los <em>Soft Joint Limits</em> de Unity. Jolt no tiene límites de giro blandos: el eje va libre y,
+    si se pasa, el motor de ese eje lo devuelve al límite con ese muelle (así que un empuje a giro en un eje limitado blando
+    deja de empujar mientras se está pasando). Los Hz son los de Jolt: cuentan con la inercia del cuerpo en su centro, no en
+    el anclaje, así que un brazo largo cede más de lo que parece (un cubo de 1 m colgado a 1 m del anclaje se pasa del límite
+    unos 50 grados a 1 Hz y unos 9 a 3 Hz).</li>
+  <li><strong>Empuje a posición / a giro</strong> (drives): lleva los ejes no bloqueados a la pose objetivo con una frecuencia
+    (Hz), amortiguación y fuerza o par máximo comunes; con <strong>Por eje</strong>, cada eje con los suyos (frecuencia 0 = ese
+    eje sin empuje), como <code>xDrive</code>, <code>yDrive</code>, <code>angularXDrive</code>... de Unity.</li>
+  <li><strong>Empuje a velocidad</strong>: los ejes no bloqueados van a esa velocidad (m/s y grados/s) con la fuerza/par
+    máximo. Manda sobre el empuje a posición.</li>
+</ul>
+
+<h3 id="masa">Mass Scale (Unity)</h3>
+<p>Unity deja escalar la masa de cada lado de una junta (<code>massScale</code>, <code>connectedMassScale</code>). Jolt no
+  tiene esa opción en sus constraints (solo en los contactos), así que Cramion no la ofrece: para cadenas o ragdolls con
+  piezas de masas muy distintas sube las <strong>Iteraciones del solver</strong> de esas juntas o acerca las masas.</p>
+
+<h3 id="editor">En el editor</h3>
+<ul>
+  <li><em>Add Component &gt; Física</em>. Con el objeto elegido se dibuja el anclaje, la línea al punto conectado, el eje y
+    los límites: el arco de la bisagra (desde el lado conectado) con el ángulo de ahora, el recorrido de la corredera, la
+    distancia mínima y máxima de la cuerda, y los arcos de giro y los tramos lineales de la ConfigurableJoint.</li>
+  <li><strong>Editar anclaje</strong> (botón en el Inspector de la junta): asas en la vista para arrastrar el anclaje (azul) y,
+    sin anclaje conectado automático, el del otro lado (naranja). Se arrastran en el plano de la vista; un paso de deshacer
+    por arrastre.</li>
+  <li>En modo edición no se crean las juntas (la pose de partida es la del Play).</li>
+</ul>
+
+<h3 id="red">En red</h3>
+<p>En los objetos de red (<a href="red.html">NetworkObject</a>) manda el dueño: publica qué juntas tiene rotas (la variable
+  de red <code>__joints</code>, un bit por tipo) y los demás las rompen o reparan igual (con su <code>OnJointBreak</code>). Si
+  en otro equipo una junta se rompe sola (por ejemplo con <em>Física local</em>, al corregirse la posición), se vuelve a unir
+  en ese mismo frame y sus scripts no reciben <code>OnJointBreak</code>. La CVar <code>net.ReplicateJoints</code> (1 por
+  defecto) lo apaga: con 0 cada equipo rompe las suyas. Sin juntas en el mundo no cuesta nada. Lo demás de la física va por
+  la red como siempre (la posición del dueño; con <em>Física local</em>, predicción).</p>
+
+<h3 id="scripts">Desde los scripts</h3>
+<pre><code class="language-cpp">// Puerta con bisagra: gira en Y de -100 a 0 grados (abre hacia un solo lado) y se rompe con 4000 N.
+Physics::createJoint(entity(), "Hinge", marco, Value{{"anchor", Vec3(0.5f, 0, 0)}, {"axis", Vec3(0, 1, 0)},
+                                                  {"use_limits", true}, {"min_angle", -100}, {"max_angle", 0},
+                                                  {"break_force", 4000}});
+on("OnJointBreak", [](const Value&amp; e) { Debug::log("se rompio la " + e["joint"].asString()); });
+
+// Rueda con motor de giro libre.
+Physics::createJoint(rueda, "Hinge", coche, Value{{"axis", Vec3(1, 0, 0)}, {"use_motor", true},
+                                                 {"motor_speed", 720}, {"motor_force", 200}, {"free_spin", true}});
+
+Physics::breakJoint(puerta, "Hinge");     // rompe ya (llega OnJointBreak)
+Physics::repairJoint(puerta);             // vuelve a unir con su pose de partida
+Value estado = Physics::jointState(puerta, "Hinge");  // {exists, active, broken, force, torque, angle, position}</code></pre>
+<p>Los campos se cambian en marcha con <code>setField</code> (motor, muelle, límites, drives) sin rehacer la junta, salvo los
+  movimientos y límites de la ConfigurableJoint, que la rehacen conservando la pose de partida.</p>

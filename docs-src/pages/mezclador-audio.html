@@ -1,0 +1,111 @@
+<p>
+  El <strong>mezclador de audio</strong> (como el Audio Mixer de Unity o los Submix de Unreal) reparte todo lo que suena en
+  <strong>buses</strong>: cada uno tiene su volumen, silencio, solo, efectos, envíos a otros buses y un vúmetro. Las opciones
+  de sonido del juego (música, efectos, voces) son simplemente el volumen de un bus.
+</p>
+
+<h3 id="buses">Buses</h3>
+<p>Siempre existen estos (los demás los añade el proyecto o el juego):</p>
+<pre><code>Master
+ +- Musica      la música
+ +- Efectos     las Audio Source sin bus y los sonidos sueltos (playOneShot)
+ +- Ambiente    la lluvia, el viento y los truenos del clima
+ +- Voces       las líneas de diálogo
+ +- UI          la interfaz</code></pre>
+<ul>
+  <li>Cada <a href="componentes-audio.html#AudioSource">Audio Source</a> elige su bus en <em>Bus</em> (vacío = Efectos). Un
+    nombre que no existe crea el bus bajo Master.</li>
+  <li>Lo que llega a un bus es su volumen por el de todos sus padres (con el silencio y el ducking). Con todo a 1 se oye
+    exactamente igual que sin buses.</li>
+  <li>Los nombres no distinguen mayúsculas y aceptan los de Unity/Unreal en inglés: <code>Music</code>, <code>SFX</code>,
+    <code>Ambient</code>, <code>Voice</code>, <code>Main</code>...</li>
+  <li>Cada bus es un nodo del grafo de audio: suma lo que le llega, pasa por sus efectos y su fader y sale a su padre (Master
+    sale a los altavoces). La reverberación de las <a href="componentes-audio.html#AudioReverbZone">Audio Reverb Zone</a>
+    entra en Master.</li>
+</ul>
+
+<h3 id="ventana">Ventana Mezclador de audio</h3>
+<p><em>Ventana &gt; Mezclador de audio</em>. Lo que se cambia se guarda en <code>ProjectSettings/AudioMixer.json</code> al
+  soltar el deslizador (no a cada paso del arrastre) y lo carga también el juego exportado. Sin ese archivo los buses son los
+  de serie (se crea la primera vez que se toca algo).</p>
+<ul>
+  <li><strong>Tiras</strong>: una por bus con su <strong>vúmetro</strong> (relleno = RMS, línea blanca = pico, línea naranja =
+    pico retenido; la marca roja es 0 dBFS), el <strong>fader</strong> en dB (doble clic = 0 dB), <strong>M</strong> (silencio,
+    se guarda) y <strong>S</strong> (solo: solo se oye lo que va por los buses en solo y sus hijos; lo que les llega por un
+    envío desde un bus que no está en solo, no; no se guarda).
+    Los vúmetros se mueven en Play.</li>
+  <li><strong>Añadir bus</strong>: cuelga del bus elegido. En <em>Bus elegido</em> se cambia su padre, sus efectos y sus envíos,
+    y se borra (los de serie no se pueden borrar; sus hijos pasan a su padre).</li>
+  <li><strong>Ducking</strong>: mientras suena el disparador, el objetivo baja esos dB con un ataque y una liberación. No se
+    permite entre un bus y uno de sus padres (se bajaría a sí mismo).</li>
+  <li><strong>Instantáneas</strong>: volúmenes de varios buses con un nombre (Snapshots). <em>Nueva con lo de ahora</em> copia
+    los faders; en cada una se elige qué buses toca y a cuánto. <em>Probar</em> la lleva con un fundido; <em>Usar al
+    empezar</em> la aplica al cargar el mezclador.</li>
+</ul>
+<p>Fuera de Play cada cambio se aplica entero. En Play, el volumen, el silencio, los efectos y el nivel de los envíos del bus
+  que se toca cambian al momento sin tocar los demás buses (lo que el juego haya hecho con ellos se queda); el solo, también.
+  Lo de estructura (buses, padres, añadir o quitar envíos, ducking, instantáneas) vuelve a aplicar el mezclador entero, y lo
+  que el juego hubiera cambiado por script se pierde. El Play empieza con el mezclador y su instantánea de inicio (como el
+  juego exportado) y al pararlo vuelve a él: lo cambiado en la ventana durante el Play se queda (ya está guardado); lo que
+  cambió el juego, no.</p>
+
+<h3 id="efectos">Efectos de un bus</h3>
+<p>En este orden: <strong>paso alto</strong>, <strong>paso bajo</strong>, <strong>compresor</strong> (umbral, relación,
+  ataque, liberación y ganancia después), <strong>reverberación</strong> (tamaño, amortiguación, mojado y seco), el fader del
+  bus y el <strong>limitador</strong> (techo en dB: lo que sale del bus nunca pasa de ahí; ponlo en Master para evitar
+  saturaciones). Todo apagado por defecto. Un valor fuera de rango se acota y uno que no es un número (NaN, por ejemplo
+  de un 0/0 en un script) vuelve al de por defecto: no puede dejar el bus, ni Master, sin sonido. Lo mismo en
+  el ducking y las instantáneas (un volumen NaN en una instantánea deja ese bus como está).</p>
+
+<h3 id="envios">Envíos</h3>
+<p>Un envío manda una copia de lo que pasa por un bus a otro bus (hasta 4 por bus), con su nivel. <em>Antes del fader</em>: no
+  le afecta el volumen del bus (por ejemplo, una reverberación compartida que sigue sonando aunque bajes el bus a 0 o lo
+  silencies: sus sonidos no se paran mientras lleguen por algún lado). No se permiten ciclos: un bus no puede acabar
+  enviándose a sí mismo por padres o envíos.</p>
+<pre><code class="language-cpp">// Un bus "Eco" con una reverberación grande y las voces mandándole un poco.
+Audio::addBus("Eco");
+Audio::setBusEffect("Eco", "reverb", true, Value{{"room", 0.9}, {"wet", 1.0}, {"dry", 0.0}});
+Audio::addBusSend("Voces", "Eco", 0.4);</code></pre>
+
+<h3 id="medidores">Medidores</h3>
+<p><code>Audio::getBusMeter("Master")</code> devuelve <code>{peak, rms, peakHold, peakDb, rmsDb}</code> de lo que sale del bus
+  (lineal: 1 = 0 dBFS). Sirve para vúmetros en la interfaz del juego o para reaccionar a la música.</p>
+
+<h3 id="scripts">Desde los scripts</h3>
+<table>
+  <thead><tr><th>Función</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>Audio::setVolume(0.8)</code></td><td>Volumen general (el bus Master)</td></tr>
+    <tr><td><code>Audio::setBusVolume("Musica", 0.5)</code> / <code>setBusVolumeDb("Musica", -6)</code></td><td>Volumen de un bus (lineal 0..4 o en dB)</td></tr>
+    <tr><td><code>Audio::setBusMute("Musica", true)</code> / <code>setBusSolo("Musica", true)</code></td><td>Silencio / solo</td></tr>
+    <tr><td><code>Audio::addBus("Pasos", "Efectos")</code> / <code>setBusParent("Pasos", "Ambiente")</code></td><td>Bus nuevo / otro padre (sin ciclos ni ducking padre/hijo)</td></tr>
+    <tr><td><code>Audio::setBusEffect(bus, efecto, activo, opciones)</code></td><td><code>lowpass {cutoff}</code>, <code>highpass {cutoff}</code>, <code>compressor {threshold, ratio, attack, release, makeup}</code>, <code>reverb {room, damping, wet, dry}</code>, <code>limiter {ceiling, release}</code></td></tr>
+    <tr><td><code>Audio::getBusEffects("Musica")</code></td><td>Los efectos del bus</td></tr>
+    <tr><td><code>Audio::addBusSend(de, a, nivel, antesDelFader)</code> / <code>removeBusSend</code> / <code>getBusSends</code></td><td>Envíos</td></tr>
+    <tr><td><code>Audio::getBusMeter("Master")</code></td><td>Medidor del bus</td></tr>
+    <tr><td><code>Audio::addDucking("Voces", "Musica", -12, 0.08, 0.6)</code> / <code>removeDucking(id)</code> / <code>getDucking()</code></td><td>Ducking</td></tr>
+    <tr><td><code>Audio::setSnapshot("Pausa", Value{{"Musica", 0.3}})</code> / <code>saveSnapshot</code> / <code>transitionToSnapshot("Pausa", 0.5)</code></td><td>Instantáneas</td></tr>
+    <tr><td><code>Audio::playOneShot(clip, posicion, volumen, "Voces")</code></td><td>Sonido suelto por un bus (las repeticiones guardan el bus)</td></tr>
+    <tr><td><code>Audio::resetBuses()</code></td><td>Vuelve al mezclador del proyecto (o a los de serie si no hay)</td></tr>
+  </tbody>
+</table>
+<pre><code class="language-cpp">// Menu de opciones y pausa.
+void Opciones::cambiarMusica(float valor) { Audio::setBusVolume("Musica", valor); }
+void Juego::pausar() {
+    Audio::setBusEffect("Efectos", "lowpass", true, Value{{"cutoff", 600}});
+    Audio::transitionToSnapshot("Pausa", 0.3);
+}</code></pre>
+
+<h3 id="archivo">El archivo AudioMixer.json</h3>
+<pre><code>{
+  "buses": [
+    {"name": "Musica", "parent": "Master", "volume": 0.8, "mute": false,
+     "effects": {"low_pass": false, "compressor": true, "compressor_threshold": -18, ...},
+     "sends": [{"target": "Eco", "level": 0.5, "pre_fader": false}]}
+  ],
+  "ducking": [{"trigger": "Voces", "target": "Musica", "amount_db": -12, "attack": 0.08, "release": 0.6, "threshold": 0.01}],
+  "snapshots": [{"name": "Pausa", "volumes": {"Musica": 0.3, "Efectos": 0}}],
+  "start_snapshot": ""
+}</code></pre>
+<p>Lo que falte se queda por defecto, así que se puede escribir a mano. Un bus cuyo padre no existe se queda bajo Master (lo
+  avisa la consola).</p>

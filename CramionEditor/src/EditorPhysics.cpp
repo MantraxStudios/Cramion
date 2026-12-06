@@ -240,6 +240,9 @@ void EditorApp::enterPlay() {
     video_.stopPreview();
     video_preview_entity_ = {};
     // Audio y scripts (despues de la fisica: los scripts la usan en Awake).
+    // audiofis: el Play empieza con el Mezclador (y su instantanea de inicio),
+    // como el juego exportado, no con lo que dejo un "Probar".
+    applyAudioMixer(true);
     audio_.start(world_);
     // Video despues del audio (sus voces de stream van por el).
     video_.start(world_);
@@ -315,7 +318,9 @@ void EditorApp::exitPlay() {
     scripts_.shutdownNetwork();  // salir de Play cierra la partida en red
     video_.stop();  // ANTES que el audio: suelta sus voces de stream
     audio_.stop();
-    audio_.resetBuses();  // audiofis: los buses que toco el juego (Master a 0...) no se quedan en el editor
+    // audiofis: los buses que toco el juego (Master a 0...) no se quedan en el
+    // editor: vuelven a los del Mezclador (con lo cambiado en Play y su solo).
+    applyAudioMixer(true);
     ui_.reset();
     physics_.stop();
     particles_.clear();
@@ -1511,17 +1516,108 @@ void EditorApp::drawPhysicsGizmos() {
         }
     }
 
-    // --- Juntas (Joints.h) de lo seleccionado: anclaje, punto conectado y eje ---
+    // --- Juntas (Joints.h) de lo seleccionado: anclaje, punto conectado, eje y limites ---
+    // Arco de `from` a `to` grados alrededor de `axis` empezando en `zero` (radio r).
+    const auto arc = [&](const Vec3& c, const Vec3& axis, const Vec3& zero, float r, float from, float to, ImU32 color,
+                         bool spokes) {
+        const Vec3 u = safeNormalize(zero, Vec3{0, 1, 0});
+        const Vec3 v = core::cross(safeNormalize(axis, Vec3{1, 0, 0}), u);
+        const int steps = std::max(4, static_cast<int>(std::abs(to - from) / 6.0f));
+        Vec3 prev{};
+        for (int i = 0; i <= steps; ++i) {
+            const float a = (from + (to - from) * static_cast<float>(i) / static_cast<float>(steps)) * 0.017453292f;
+            const Vec3 p = c + (u * std::cos(a) + v * std::sin(a)) * r;
+            if (i > 0) overlayLine(prev, p, color);
+            if (spokes && (i == 0 || i == steps)) overlayLine(c, p, color);
+            prev = p;
+        }
+    };
+    const auto dirAt = [](const Vec3& axis, const Vec3& zero, float degrees) {
+        const Vec3 u = safeNormalize(zero, Vec3{0, 1, 0});
+        const Vec3 v = core::cross(safeNormalize(axis, Vec3{1, 0, 0}), u);
+        const float a = degrees * 0.017453292f;
+        return u * std::cos(a) + v * std::sin(a);
+    };
     for (const physics::JointDebug& j : physics_.jointDebug(world_)) {
         if (std::find(selected.begin(), selected.end(), j.entity) == selected.end()) continue;
         const ImU32 color = j.broken ? kRayMiss : kCharacterColor;
+        const ImU32 limit_color = j.broken ? fade(kRayMiss, 0.6f) : IM_COL32(255, 190, 70, 220);
+        const float size = gizmoWorldSize(j.anchor) * 0.25f;
         overlayScreenDisc(j.anchor, gizmoWorldSize(j.anchor) * 0.03f, color);
+        overlayScreenDisc(j.connected_anchor, gizmoWorldSize(j.connected_anchor) * 0.02f, fade(color, 0.7f));
         overlayLine(j.anchor, j.connected_anchor, color);
         if (j.type != physics::JointType::Distance && j.type != physics::JointType::Spring &&
             j.type != physics::JointType::Fixed) {
-            const float size = gizmoWorldSize(j.anchor) * 0.25f;
             overlayLine(j.anchor - j.axis * size, j.anchor + j.axis * size, fade(color, 0.8f));
             overlayCone(j.anchor + j.axis * size, j.axis, size * 0.25f, size * 0.08f, color);
+        }
+        switch (j.type) {
+            case physics::JointType::Hinge: {
+                // Arco de los limites (desde el lado conectado) y el angulo de ahora.
+                const float r = size * 0.8f;
+                if (j.use_limits) arc(j.anchor, j.ref_axis, j.ref_normal, r, j.limit_min, j.limit_max, limit_color, true);
+                else overlayCircle(j.anchor, safeNormalize(j.ref_normal, Vec3{0, 1, 0}),
+                                   core::cross(safeNormalize(j.ref_axis, Vec3{1, 0, 0}), safeNormalize(j.ref_normal, Vec3{0, 1, 0})), r,
+                                   fade(limit_color, 0.5f));
+                overlayLine(j.anchor, j.anchor + dirAt(j.ref_axis, j.ref_normal, j.current) * (r * 1.15f), color);
+                break;
+            }
+            case physics::JointType::Slider: {
+                // Recorrido permitido en el eje (tope a tope) y la posicion de ahora.
+                if (j.use_limits) {
+                    const Vec3 a = j.connected_anchor + j.ref_axis * j.limit_min;
+                    const Vec3 b = j.connected_anchor + j.ref_axis * j.limit_max;
+                    overlayLine(a, b, limit_color);
+                    const Vec3 n = safeNormalize(j.ref_normal, Vec3{0, 1, 0}) * (size * 0.15f);
+                    overlayLine(a - n, a + n, limit_color);
+                    overlayLine(b - n, b + n, limit_color);
+                }
+                break;
+            }
+            case physics::JointType::Distance:
+            case physics::JointType::Spring: {
+                // Distancias minima y maxima alrededor del punto conectado (en el plano de la vista).
+                const Vec3 d = safeNormalize(j.anchor - j.connected_anchor, Vec3{0, 1, 0});
+                const Vec3 side = safeNormalize(core::cross(d, std::abs(d.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}), Vec3{1, 0, 0});
+                if (j.limit_max > 1e-4f) arc(j.connected_anchor, side, d, j.limit_max, -25.0f, 25.0f, limit_color, false);
+                if (j.limit_min > 1e-4f && j.limit_min < j.limit_max - 1e-4f) {
+                    arc(j.connected_anchor, side, d, j.limit_min, -25.0f, 25.0f, fade(limit_color, 0.6f), false);
+                }
+                break;
+            }
+            case physics::JointType::Configurable: {
+                // Giro X (twist) alrededor del eje; Y y Z (swing) como abanicos; lo lineal, cajas de segmentos.
+                const Vec3 x = safeNormalize(j.ref_axis, Vec3{1, 0, 0});
+                const Vec3 y = safeNormalize(j.ref_normal, Vec3{0, 1, 0});
+                const Vec3 z = core::cross(x, y);
+                const float r = size * 0.8f;
+                const Vec3 axes[3] = {x, y, z};
+                const Vec3 zeros[3] = {y, z, x};
+                for (int k = 0; k < 3; ++k) {
+                    const physics::JointMotion m = j.motion[3 + k];
+                    if (m == physics::JointMotion::Locked) continue;
+                    if (m == physics::JointMotion::Free) {
+                        overlayCircle(j.anchor, zeros[k], core::cross(axes[k], zeros[k]), r * (1.0f - 0.12f * static_cast<float>(k)),
+                                      fade(limit_color, 0.35f));
+                        continue;
+                    }
+                    const float lo = (&j.angular_min.x)[k];
+                    const float hi = (&j.angular_max.x)[k];
+                    arc(j.anchor, axes[k], zeros[k], r * (1.0f - 0.12f * static_cast<float>(k)), std::min(lo, hi), std::max(lo, hi),
+                        k == 0 ? limit_color : fade(limit_color, 0.75f), true);
+                }
+                for (int k = 0; k < 3; ++k) {
+                    const physics::JointMotion m = j.motion[k];
+                    if (m == physics::JointMotion::Locked) continue;
+                    const float lo = m == physics::JointMotion::Free ? -size : (&j.linear_min.x)[k];
+                    const float hi = m == physics::JointMotion::Free ? size : (&j.linear_max.x)[k];
+                    overlayLine(j.connected_anchor + axes[k] * lo, j.connected_anchor + axes[k] * hi,
+                                m == physics::JointMotion::Free ? fade(limit_color, 0.35f) : limit_color);
+                }
+                break;
+            }
+            case physics::JointType::Fixed:
+            case physics::JointType::Count: break;
         }
     }
 
@@ -1591,19 +1687,103 @@ void EditorApp::drawPhysicsGizmos() {
     }
 }
 
+// Asas para mover el anclaje de la junta elegida en el Inspector ("Editar
+// anclaje"): el anclaje (id 20) y, sin anclaje conectado automatico, el del
+// otro lado (21). Se arrastran en el plano de la vista que pasa por el asa.
+bool EditorApp::drawJointHandles() {
+    ecs::Entity e = world_.find(active_);
+    if (!edit_joint_ || !e.valid() || flying_ || playing()) {
+        if (collider_handle_drag_ >= 20) collider_handle_drag_ = 0;
+        return false;
+    }
+    const ecs::ComponentType* type =
+        ecs::ComponentRegistry::instance().find(physics::jointComponentName(static_cast<physics::JointType>(joint_handle_type_)));
+    if (type == nullptr || !type->has(world_, e.handle())) {
+        if (collider_handle_drag_ >= 20) collider_handle_drag_ = 0;
+        return false;
+    }
+    physics::JointSettings* joint = nullptr;
+    switch (static_cast<physics::JointType>(joint_handle_type_)) {
+        case physics::JointType::Fixed: joint = e.tryGet<physics::FixedJoint>(); break;
+        case physics::JointType::Hinge: joint = e.tryGet<physics::HingeJoint>(); break;
+        case physics::JointType::Slider: joint = e.tryGet<physics::SliderJoint>(); break;
+        case physics::JointType::Distance: joint = e.tryGet<physics::DistanceJoint>(); break;
+        case physics::JointType::Spring: joint = e.tryGet<physics::SpringJoint>(); break;
+        case physics::JointType::Configurable: joint = e.tryGet<physics::ConfigurableJoint>(); break;
+        case physics::JointType::Count: break;
+    }
+    if (joint == nullptr) return false;
+    const Mat4& m = e.worldMatrix();
+    ecs::Entity other = joint->connected_body.valid() ? world_.find(joint->connected_body) : ecs::Entity{};
+    const Vec3 anchor = ecs::transformPoint(m, joint->anchor);
+    const bool has_connected = !joint->auto_connected_anchor;
+    const Vec3 connected = !has_connected ? anchor
+                           : other.valid() ? ecs::transformPoint(other.worldMatrix(), joint->connected_anchor)
+                                           : joint->connected_anchor;
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(ImVec2(view_x_, view_y_), ImVec2(view_x_ + view_w_, view_y_ + view_h_), true);
+    ImGuiIO& io = ImGui::GetIO();
+    bool hovered_any = false;
+    const auto handle = [&](const Vec3& p, int id, ImU32 color) {
+        float x = 0.0f, y = 0.0f;
+        if (!worldToScreen(p, x, y)) return;
+        const bool over = std::abs(io.MousePos.x - x) < 8.0f && std::abs(io.MousePos.y - y) < 8.0f;
+        const bool active = collider_handle_drag_ == id;
+        hovered_any = hovered_any || over || active;
+        draw->AddCircleFilled(ImVec2(x, y), 6.0f, active || over ? IM_COL32(255, 255, 255, 255) : color);
+        draw->AddCircle(ImVec2(x, y), 6.0f, IM_COL32(0, 0, 0, 200), 0, 1.5f);
+        if (over && view_hovered_ && collider_handle_drag_ == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyAlt) {
+            collider_handle_drag_ = id;
+            collider_drag_anchor_ = p;  // el plano de arrastre pasa por aqui
+        }
+    };
+    handle(anchor, 20, IM_COL32(110, 220, 255, 255));
+    if (has_connected) handle(connected, 21, IM_COL32(255, 190, 70, 255));
+
+    if (collider_handle_drag_ == 20 || collider_handle_drag_ == 21) {
+        Vec3 origin{};
+        Vec3 direction{};
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && mouseRay(io.MousePos.x, io.MousePos.y, origin, direction)) {
+            // Plano perpendicular a la vista por el punto donde empezo el arrastre.
+            const Mat4 view = scene_.camera().view();
+            const Vec3 forward = safeNormalize(Vec3{-view.m[0][2], -view.m[1][2], -view.m[2][2]}, Vec3{0, 0, -1});
+            const float denom = core::dot(direction, forward);
+            if (std::abs(denom) > 1e-5f) {
+                const float t = core::dot(collider_drag_anchor_ - origin, forward) / denom;
+                if (t > 0.0f) {
+                    const Vec3 point = origin + direction * t;
+                    collider_drag_anchor_ = point;
+                    if (collider_handle_drag_ == 20) {
+                        joint->anchor = ecs::transformPoint(core::inverse(m), point);
+                    } else {
+                        joint->connected_anchor = other.valid() ? ecs::transformPoint(core::inverse(other.worldMatrix()), point) : point;
+                    }
+                    dirty_ = true;
+                }
+            }
+        } else {
+            collider_handle_drag_ = 0;
+            commit();  // un paso de deshacer por arrastre
+        }
+    }
+    draw->PopClipRect();
+    return hovered_any;
+}
+
 // Asas para editar la forma del collider seleccionado (caja: sus 6 caras;
 // esfera: radio; capsula: radio y altura). true si el raton esta sobre un asa.
 bool EditorApp::drawColliderHandles() {
     ecs::Entity e = world_.find(active_);
     if (!edit_collider_ || !e.valid() || flying_) {
-        collider_handle_drag_ = 0;
+        if (collider_handle_drag_ < 20) collider_handle_drag_ = 0;  // 20/21: asas de las juntas
         return false;
     }
     physics::BoxCollider* box = e.tryGet<physics::BoxCollider>();
     physics::SphereCollider* sphere = e.tryGet<physics::SphereCollider>();
     physics::CapsuleCollider* capsule = e.tryGet<physics::CapsuleCollider>();
     if (box == nullptr && sphere == nullptr && capsule == nullptr) {
-        collider_handle_drag_ = 0;
+        if (collider_handle_drag_ < 20) collider_handle_drag_ = 0;  // 20/21: asas de las juntas
         return false;
     }
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -1659,8 +1839,8 @@ bool EditorApp::drawColliderHandles() {
         handle(c - f.axes[a] * half_total, 9);
     }
 
-    // Arrastre.
-    if (collider_handle_drag_ != 0) {
+    // Arrastre (20/21 son las asas de las juntas: las mueve drawJointHandles).
+    if (collider_handle_drag_ != 0 && collider_handle_drag_ < 20) {
         Vec3 origin{};
         Vec3 direction{};
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && mouseRay(io.MousePos.x, io.MousePos.y, origin, direction)) {

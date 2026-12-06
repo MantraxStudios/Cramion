@@ -238,9 +238,10 @@ void EditorApp::setupEffects() {
     replay_.setFolder(project_.libraryFolder() / "Replays");
     replay_.setAudio(&audio_);
     replay_.setInput(input_);
-    // Los one-shots (Audio.playOneShot) entran en la grabacion.
-    audio::setOneShotListener([this](const std::string& clip, const core::Vec3& position, float volume, bool spatial) {
-        if (replay_.recording()) replay_.notifyOneShot(clip, position, volume, spatial);
+    // Los one-shots (Audio.playOneShot) entran en la grabacion, con su bus del mezclador.
+    audio::setOneShotBusListener([this](const std::string& clip, const core::Vec3& position, float volume, bool spatial,
+                                        const std::string& bus) {
+        if (replay_.recording()) replay_.notifyOneShot(clip, position, volume, spatial, bus);
     });
 }
 

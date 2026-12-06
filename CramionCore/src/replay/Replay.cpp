@@ -244,7 +244,8 @@ void ReplaySystem::stopRecording() {
     audio_playing_.clear();
 }
 
-void ReplaySystem::notifyOneShot(const std::string& clip, const Vec3& position, float volume, bool spatial) {
+void ReplaySystem::notifyOneShot(const std::string& clip, const Vec3& position, float volume, bool spatial,
+                                 const std::string& bus) {
     if (!recording_ || !options_.record_audio) return;
     ReplayEvent ev;
     ev.kind = ReplayEvent::Kind::OneShot;
@@ -253,6 +254,7 @@ void ReplaySystem::notifyOneShot(const std::string& clip, const Vec3& position, 
     ev.position = position;
     ev.volume = volume;
     ev.spatial = spatial;
+    ev.bus = bus;
     events_.push_back(std::move(ev));
 }
 
@@ -781,7 +783,7 @@ void ReplaySystem::fireEvents(float from, float to) {
         const float t = ev.time - base;
         if (t <= from || t > to) continue;
         switch (ev.kind) {
-            case ReplayEvent::Kind::OneShot: audio_->playOneShot(ev.name, ev.position, ev.volume, ev.spatial); break;
+            case ReplayEvent::Kind::OneShot: audio_->playOneShot(ev.name, ev.position, ev.volume, ev.spatial, ev.bus); break;
             default: break;  // las fuentes van en applyAt (necesitan el mundo)
         }
     }
@@ -1002,6 +1004,7 @@ bool ReplaySystem::save(const std::filesystem::path& file, std::string* error) c
                           {"position", json::array({e.position.x, e.position.y, e.position.z})},
                           {"volume", e.volume},
                           {"spatial", e.spatial}});
+        if (!e.bus.empty()) events.back()["bus"] = e.bus;  // solo si va por otro bus (como antes si no)
     }
     const std::string text = header.dump();
     std::vector<std::uint8_t> out;
@@ -1142,6 +1145,7 @@ bool ReplaySystem::load(const std::filesystem::path& file, std::string* error) {
             }
             e.volume = j.value("volume", 1.0f);
             e.spatial = j.value("spatial", true);
+            e.bus = j.value("bus", std::string{});
             events_.push_back(std::move(e));
         }
     }

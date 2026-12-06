@@ -8,7 +8,11 @@
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/Prefab.h"
 #include "CramionCore/net/NetworkObject.h"
+#include "CramionCore/physics/Joints.h"
+#include "CramionCore/physics/PhysicsComponents.h"
+#include "CramionCore/physics/PhysicsSystem.h"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 
@@ -31,6 +35,77 @@ bool throws(ApiFixture& t, const std::string& key, const Value::Array& args, con
 std::string cvarText(const char* name) {
     const cvar::CVarBase* v = cvar::Registry::instance().find(name);
     return v != nullptr ? v->toString() : std::string("?");
+}
+
+// audiofis 2: las juntas de los objetos de red. El dueno manda cuales estan
+// rotas (variable "__joints") y los demas las rompen o reparan igual.
+void testJointReplication(const std::filesystem::path& root) {
+    std::printf("\nJuntas por la red (net.ReplicateJoints)\n");
+    physics::registerPhysicsComponents();
+    {
+        ecs::World maker;
+        ecs::Entity door = maker.create("Puerta");
+        door.add<net::NetworkObject>();
+        door.add<physics::BoxCollider>();
+        door.add<physics::Rigidbody>();
+        door.add<physics::HingeJoint>().axis = core::Vec3{0, 1, 0};
+        std::string error;
+        check(ecs::createPrefab(maker, door, root / "Prefabs" / "Puerta.crprefab", &error), "prefab de red con una bisagra");
+    }
+    ApiFixture t(false);
+    std::vector<std::string> messages;
+    t.scripts.setMessageListener([&](ecs::Entity, const std::string& method, const std::string&) { messages.push_back(method); });
+    t.scripts.setAssetsRoot(root);
+    t.scripts.start(t.world);
+    physics::PhysicsSystem physics;
+    physics.start(t.world);
+    t.scripts.setPhysics(&physics);
+    const json host = t.bridge({{"fn", "Network.host"}, {"args", {27793, 4}}});
+    check(host["ok"] == true && t.call("Network.isServer").truthy(), "servidor");
+    const Value door_v = t.call("Network.spawn", {Value("Prefabs/Puerta"), Value(core::Vec3{0, 5, 0})});
+    const ecs::Entity door = t.world.wrap(door_v.asEntity());
+    physics.update(t.world, 1.0f / 60.0f);
+    t.frame();
+    check(door.valid() && physics.jointState(door, physics::JointType::Hinge).active, "la bisagra une en el servidor");
+    check(t.call("Entity:getNetVar", {Value("__joints")}, door_v).isNil(), "sin nada roto no se manda nada");
+
+    // Dueno: lo que rompe sale a la red.
+    t.call("Physics.breakJoint", {door_v, Value("Hinge")});
+    t.frame();
+    check(t.call("Entity:getNetVar", {Value("__joints")}, door_v).asNumber() == 2.0, "rota: el dueno manda __joints = 2 (bisagra)");
+    t.call("Physics.repairJoint", {door_v});
+    t.frame();
+    check(t.call("Entity:getNetVar", {Value("__joints")}, door_v).asNumber() == 0.0, "reparada: __joints = 0");
+
+    // De otro (el jugador 2): hace lo que diga su dueno.
+    door.get<net::NetworkObject>().owner = 2;
+    messages.clear();
+    t.call("Entity:setNetVar", {Value("__joints"), Value(2)}, door_v);  // lo que llegaria del dueno
+    t.frame();
+    const long breaks = std::count(messages.begin(), messages.end(), std::string("OnJointBreak"));
+    check(physics.jointState(door, physics::JointType::Hinge).broken && breaks == 1,
+          "lo rompe como el dueno (con su OnJointBreak)");
+    t.call("Entity:setNetVar", {Value("__joints"), Value(0)}, door_v);
+    t.frame();
+    check(!physics.jointState(door, physics::JointType::Hinge).broken, "y lo repara como el dueno");
+    // Rota aqui sola (una correccion de la red con local_physics): manda el dueno.
+    messages.clear();
+    physics.breakJoint(door, static_cast<int>(physics::JointType::Hinge));
+    t.frame();
+    check(!physics.jointState(door, physics::JointType::Hinge).broken &&
+              std::count(messages.begin(), messages.end(), std::string("OnJointBreak")) == 0,
+          "una rotura local en un objeto de otro se repara sin OnJointBreak");
+    cvar::Registry::instance().set("net.ReplicateJoints", "0");
+    t.call("Entity:setNetVar", {Value("__joints"), Value(2)}, door_v);
+    t.frame();
+    check(!physics.jointState(door, physics::JointType::Hinge).broken, "con net.ReplicateJoints = 0 cada uno las suyas");
+    cvar::Registry::instance().set("net.ReplicateJoints", "1");
+
+    t.call("Network.disconnect");
+    t.scripts.shutdownNetwork();
+    t.scripts.setPhysics(nullptr);
+    physics.stop();
+    t.scripts.stop();
 }
 
 }  // namespace
@@ -194,6 +269,7 @@ int main() {
     t.scripts.shutdownNetwork();
 
     t.scripts.stop();
+    testJointReplication(root);
     std::filesystem::remove_all(root);
     return finish();
 }
