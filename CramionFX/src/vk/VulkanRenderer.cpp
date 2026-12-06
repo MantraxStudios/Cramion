@@ -2461,7 +2461,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                 // (Las cascadas ya no se redibujan por turno si su encuadre no
                 // cambia: lo que cambie aqui tiene que llegar como movimiento.)
                 if (animated || before->cast_shadows != draw.cast_shadows || before->model != draw.model ||
-                    before->opacity != draw.opacity ||
+                    before->opacity != draw.opacity || before->layers != draw.layers ||
                     std::memcmp(&before->transform, &draw.transform, sizeof(core::Mat4)) != 0) {
                     moved_spheres_.push_back(toVec4(before->center, before->radius));
                     moved_spheres_.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
@@ -2495,6 +2495,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             record.first_lod_bounds = draw.first_lod_bounds;
             record.max_scale = draw.max_scale;
             record.world_box = draw.world_box;
+            record.layers = draw.layers;  // (RM2-capas)
             actor_motion_.push_back(record);
         }
         bone_staging_.insert(bone_staging_.end(), bones.begin(), bones.end());
@@ -7106,8 +7107,10 @@ std::vector<float> VulkanRenderer::lightingSignature(const scene::Scene& scene) 
     signature.push_back(clouds_enabled_ && clouds_allowed_ ? 1.0f : 0.0f);
     // Lo que ve la sonda (RM2-capas): su mascara de capas y las de los bloques y
     // la vegetacion (scene::appendLayerSignature: de 4 en 4 bits, para que
-    // cualquier capa cuente como cambio con la tolerancia relativa).
-    for (const std::uint32_t mask : {scene.camera().reflectionMask(), voxel_layers_, foliage_layers_}) {
+    // cualquier capa cuente como cambio con la tolerancia relativa). Del
+    // terreno, la revision de sus capas (sube cuando alguno cambia de capas).
+    for (const std::uint32_t mask : {scene.camera().reflectionMask(), voxel_layers_, foliage_layers_,
+                                     terrain_pass_.layersRevision()}) {
         scene::appendLayerSignature(signature, mask);
     }
     return signature;

@@ -5,7 +5,8 @@ Rama `rm2-capas` (desde `main` dd0e5ca, 2.8.0 sin publicar). Segunda tanda: term
 04/12 lo reviso entero, arreglo lo que estaba mal (ver *Revision*), anadio lo que faltaba (luces de Data Layers
 ocultas, caches de sombras al cambiar capas), lo compilo y escribio el manual, y se corto (limite de uso) con las
 ultimas pruebas sin commit. La del 06/12 lo cerro: segunda revision del diff entero, compilacion, todas las pruebas y
-commit (ver *Cierre del 06/12*).
+commit (ver *Cierre del 06/12*). Despues, una revision independiente del mismo dia arreglo dos invalidaciones que
+faltaban (ver *Revision*).
 
 Todo lo nuevo vale lo neutro por defecto: las escenas, prefabs, `.crdata` y juegos de antes se ven igual (todo en la
 capa 0, camaras con "todas", sondas que ven lo de la camara, arma sin sombra ni VR). Sin CVars nuevas: lo que cambia
@@ -17,16 +18,17 @@ una Data Layer oculta en la vista Escena ya no iluminan (en Play y en el juego n
 - **Capas de render en todo lo que se dibuja**: ademas del Mesh Renderer, *Capas de render* (`render_layers`, por
   defecto la capa 0) en **Particle System**, **Visual Effect** (VFX Graph, con sus subemisores), **Terreno** y
   **Terreno grande (teselas)** (con su hierba), **Vegetacion** (una para todo el bosque instanciado: la del bosque que
-  manda), **Mundo de bloques** (con su agua), **Agua**, **Sprite Renderer**, **Tilemap** y **Decal**. La *Culling
-  Mask* de cada camara (vista principal, Render Textures, cada ojo de VR) decide que se dibuja; lo que no ve sigue
-  haciendo sombra. Las *Capas con sombra* de cada luz (sol, puntuales y focos) quitan tambien la sombra del terreno,
-  los bloques y la vegetacion. Cambiar en marcha las capas de un terreno o de los bloques vuelve a dibujar las sombras
+  manda), **Mundo de bloques** (con su agua), **Agua**, **Sprite Renderer**, **Tilemap** y **Decal** (el fuego, los
+  fluidos, la lluvia y la nieve y la interfaz en el mundo siguen sin capas). La *Culling Mask* de cada camara (vista
+  principal, Render Textures, cada ojo de VR) decide que se dibuja; lo que no ve sigue haciendo sombra. Las *Capas
+  con sombra* de cada luz (sol, puntuales y focos) quitan tambien la sombra del terreno, los bloques y la vegetacion.
+  Cambiar en marcha las capas de un Mesh Renderer, de un terreno o de los bloques vuelve a dibujar las sombras
   guardadas (cascadas del sol y mapas en cache de las luces locales).
 - **Sondas de reflexion con capas propias**: la **Reflection Probe** colocada tiene su *Culling Mask* (todas por
   defecto, como en Unity) con la que se hornea; la sonda que sigue a la camara usa la de la camara salvo que la
   Camara active *Capas propias de la sonda* (y elija cuales). Con capas distintas de las de la camara, el escenario
   de esa captura se dibuja por la CPU (los lotes de la GPU estan hechos con la de la camara): mas caro, solo si se
-  pide. Cambiar esas capas recaptura la sonda.
+  pide. Cambiar esas capas (o las de un terreno, los bloques o la vegetacion) recaptura la sonda.
 - **Arma en primera persona completa**: *El arma proyecta sombra* (desde donde esta de verdad, en el sol y las luces
   locales; sin ella, como antes, no proyecta), *Arma tambien en VR* (con el casco: sin tocar el campo de vision, solo
   delante de todo, igual en los dos ojos) y el **Outline** del propio arma (con su profundidad comprimida). Lo
@@ -104,6 +106,58 @@ Lo que quedo sin commit el 04/12 (las pruebas de arriba y estas notas) era igual
 - Indices de las luces en los bits de las push constants: solo las principales (`point_count < kMaxPointLights`,
   `spot_count < kMaxSpotLights`), sin desplazamientos fuera de rango.
 - Corregido en *Pendiente* el motivo de las light layers: `normal.a` no esta libre (ver alli).
+
+## Revision
+
+Revision independiente (06/12) del diff entero `main...rm2-capas` (hasta 6005314) frente a lo pedido: logica,
+retrocompatibilidad (escenas, prefabs, `.crdata`, mundos, Horizonz), sincronizacion de Vulkan e hilos, fugas, coste
+sin usar, casos limite, pruebas que no prueban nada, umbrales relajados y lo que afirman estas notas y el manual. Lo
+pedido esta cubierto, salvo las *light layers* y los mas de 15 estilos de contorno (con su motivo en *Pendiente*).
+
+Arreglado:
+- **Cambiar en marcha las capas de un Mesh Renderer no redibujaba las sombras guardadas.** `ActorMotion` (lo que se
+  recuerda de cada actor del frame anterior para saber si se movio) no llevaba las capas: un actor quieto que pasaba a
+  una capa que el sol (o un foco) no proyecta dejaba su sombra en la cache de lo estatico de las cascadas y en los
+  mapas en cache de las luces locales (y uno que entraba no la ponia) hasta que algo se moviera cerca. El manual
+  (*Capas de render*: "Cambiar capas en marcha vuelve a dibujar una vez las sombras guardadas") decia lo contrario.
+  Ahora `ActorMotion::layers` (al final del struct) y un cambio de capas cuenta como movimiento, igual que cambiar
+  *Proyecta sombras* o la opacidad: sus esferas de antes y de ahora van a `moved_spheres_` (las cascadas que tocan,
+  las caras de las luces locales que alcanzan y el reinicio del path tracing). La primera tanda arreglo el cambio de
+  las capas del sol, no el de las del objeto. Coste: comparar un entero por actor.
+- **La sonda de la camara no se recapturaba al cambiar las capas de un terreno** (las de los bloques y la vegetacion
+  si iban en la firma): `lightingSignature` lleva tambien `TerrainPass::layersRevision()`, que solo sube cuando un
+  terreno ya creado cambia de capas (las teselas que entran con el streaming no cuentan: no recaptura de mas).
+- Manual (*Capas de render*): ahora dice que el fuego, los fluidos, la lluvia y la nieve del ambiente y la interfaz
+  en el mundo no tienen capas (la entrada del CHANGELOG habla de "todo lo que se dibuja" y estos no las tienen).
+
+Revisado y correcto, sin cambios (ademas de lo del *Cierre del 06/12*):
+- Retrocompatibilidad: los campos nuevos solo van en el JSON de la reflexion, con el valor neutro si faltan (capa 0,
+  "todas", arma sin sombra ni VR). La culling mask de la camara es de 2.8.0, sin publicar (no esta en v2.7.1): ninguna
+  escena publicada puede tener una mascara que ahora oculte terreno, particulas o bloques. El mundo de bloques de
+  Horizonz queda en la capa 0 y se ve y proyecta igual.
+- La captura de la sonda y el horneado devuelven `view_layers_` y `layer_override_` como estaban. Las copias de sombra
+  del arma se vacian en cada `updateActors` (no crecen) y solo entran en las sombras de luces (no en la lluvia ni en
+  el cielo). Los bits nuevos de la TLAS y de las push constants son los que lee `rt_shadows.comp`.
+- Luces de una Data Layer oculta: `editor_hidden` solo lo pone `updateDataLayerVisibility` fuera de Play.
+- `normal.a` del G-buffer lleva la reflectancia (`gbuffer_surface.glsl`): el motivo de dejar las *light layers* es
+  cierto.
+- Las pruebas nuevas prueban lo que dicen (tabla de la TLAS contra los rayos del shader, bits de las push
+  constants, serializacion, escena antigua, firma de la sonda); no se relajo ningun umbral.
+
+Visto y sin cambiar (no rompe nada):
+- Al apagarse el mundo de bloques, `voxel_layers_` se queda con sus capas (y la vegetacion, con las del ultimo
+  bosque): sin bloques ni bosque no hay nada que dibujar con ellas y el siguiente que se active pone las suyas.
+- `testRm2ProbeLayerSignature` copia la comparacion de `signatureChanged` (local de `VulkanRenderer.cpp`): si esta
+  cambiara, la prueba no se enteraria. Sacarla a una cabecera seria tocar otro archivo compartido sin ganar nada hoy.
+- Los dos arreglos estan dentro de `VulkanRenderer` (necesitan GPU): sin prueba automatica; van en *Que probar a
+  mano* (paso 3).
+
+Pruebas tras la revision (`build-rm`, Release, clang; CramionFX y CramionCore recompilados con `v3-tanda/compila.sh`,
+sin avisos nuevos; ejecutadas una a una con `v3-tanda/bajo.sh`, sin ventana ni GPU): `CramionRenderLayersTests`
+121/121, `CramionCoreTests` 102/102, `CramionSceneLoadTests` 43/43, `CramionReflectionProbeTests` 68/68 y
+`CramionTerrainTests` 126/126. Sin shaders tocados (CramionShaderTests no cambia). CramionEditor y CramionPlayer no se
+recompilaron (no se toco su codigo; incluyen `VulkanRenderer.h`, que solo cambia en un struct privado): en la
+integracion.
 
 ## Archivos tocados
 
@@ -237,6 +291,8 @@ Resultado (06/12, `build-rm`, Release, clang; compilado con `v3-tanda/compila.sh
 - Data Layer oculta en el editor: ahora se ocultan las mallas (ya antes) y las luces; lo demas que se dibuja (decals,
   particulas, VFX, terreno, agua, sprites) sigue viendose en la vista Escena. Lo pedido eran las luces; ocultar el
   resto toca cada sistema (particulas y 2D no pasan por RenderSync) y queda para cuando haga falta.
+- Sin capas (no se pidieron): fuego (`Fire`), fluidos (`FluidWorld`), lluvia y nieve del ambiente (son globales) e
+  interfaz en el mundo. Las ven todas las camaras, como antes (el manual lo dice desde la revision).
 - **Referencia de componentes del manual**: las tablas de `docs-src/pages/componentes-*.html` las genera
   `cramion_docgen` desde la reflexion; no se regeneraron aqui (cambiarian por los campos de otras ramas de la tanda).
   En la integracion: `cramion_docgen docs-src/pages` y luego `docs-src/build_manual.py`.
@@ -274,7 +330,8 @@ Resultado (06/12, `build-rm`, Release, clang; compilado con `v3-tanda/compila.sh
 - Luces ocultas en el editor: `editor_hidden` solo lo pone el editor fuera de Play (`updateDataLayerVisibility`); si
   otra herramienta lo usara para otra cosa, sus luces tambien se apagarian en la vista.
 - Invalidaciones nuevas (cascadas por las capas de bloques/vegetacion, luces locales por las del terreno/bloques):
-  solo cuando esas capas cambian; un script que las cambie cada frame redibujaria todas las sombras cada frame.
+  solo cuando esas capas cambian; un script que las cambie cada frame redibujaria todas las sombras cada frame. Un
+  Mesh Renderer que cambia de capas cuenta como si se moviera: solo se redibuja lo que toca su esfera.
 
 ## Que probar a mano (GPU / editor)
 
@@ -282,8 +339,9 @@ Resultado (06/12, `build-rm`, Release, clang; compilado con `v3-tanda/compila.sh
    un Mundo de bloques, un Agua, un Sprite y un Decal. *Proyecto > Capas*: capa 9 "Oculto".
 2. Poner cada uno en la capa 9 y la Camara sin la 9: desaparecen de la vista Juego; sus sombras (terreno, bloques,
    arboles, cubos) siguen. Un sol sin la 9 en *Capas con sombra*: sin sombra. Igual con un foco.
-3. Con la escena quieta, cambiar en marcha la capa de los bloques y del terreno (con el sol y con un foco cuyas *Capas
-   con sombra* no tengan la 9): la sombra aparece y desaparece al momento (cascadas y mapa del foco).
+3. Con la escena quieta, cambiar en marcha la capa de los bloques, del terreno y de un cubo (con el sol y con un foco
+   cuyas *Capas con sombra* no tengan la 9): la sombra aparece y desaparece al momento (cascadas y mapa del foco). Con
+   la sonda de la camara sin la 9, el reflejo del terreno tambien (se recaptura).
 4. Render Texture con otra camara y otra Culling Mask: la pantalla muestra otra seleccion (tambien particulas/VFX).
 5. Vista Escena > *Capas* > *Culling Mask de la camara principal*: la vista Escena oculta lo mismo; *Elegidas a mano*.
 6. World Partition con una Data Layer y un foco dentro: apagar *Visible en el editor*: el foco deja de iluminar la

@@ -2260,6 +2260,9 @@ private:
         std::uint32_t first_lod_bounds = 0;  // en previous_lod_bounds_
         float max_scale = 1.0f;
         core::Aabb world_box{};  // ActorDraw::world_box (cubre LOD0)
+        // Capas de render (ActorDraw::layers, RM2-capas): si cambian, su sombra
+        // tambien (Light.shadow_layers), como si se moviera.
+        std::uint32_t layers = scene::kDefaultRenderLayers;
     };
     // Identidad de un actor sin id: su indice con el bit alto (no choca con
     // los id de las entidades, que caben en 32 bits).
