@@ -328,6 +328,7 @@ struct WaitingPacket {
     std::uint32_t flags = ENET_PACKET_FLAG_RELIABLE;
     std::string fallback;
     bool fallback_reliable = false;
+    std::uint32_t feature = 0;  // lo que tiene que entender (su Hello lo dice; si no, `fallback`)
 };
 
 // Protocolo 3: un estado cuantizado (posicion en pasos y giro empaquetado).
@@ -652,10 +653,12 @@ struct NetworkSession::Impl {
     struct SnapObject {
         std::vector<std::pair<std::uint32_t, QState>> ring;  // (seq, estado), el ultimo al final
         std::uint32_t applied = 0;                            // seq del ultimo aplicado
+        double newest_time = 0.0;  // hora del servidor del ultimo del anillo (la usa el spawn que llega despues)
     };
     std::unordered_map<std::uint32_t, SnapObject> snap;
     std::uint32_t snap_latest = 0;  // ultima instantanea recibida
     std::uint32_t snap_mask = 0;    // bit i: recibida la (snap_latest - 1 - i)
+    std::uint32_t snap_prune = 0;   // instantaneas desde la ultima limpieza de `snap`
     bool ack_due = false;
     std::vector<std::uint32_t> resync;  // objetos de los que falta la base: que los mande enteros
     double snap_precision = 0.001;      // del Welcome del servidor
@@ -762,7 +765,7 @@ void NetworkSession::close() {
     impl_->players.clear();
     impl_->info.clear();
     impl_->snap.clear();
-    impl_->snap_latest = impl_->snap_mask = 0;
+    impl_->snap_latest = impl_->snap_mask = impl_->snap_prune = 0;
     impl_->ack_due = false;
     impl_->resync.clear();
     impl_->send_seq.clear();
@@ -921,6 +924,7 @@ std::uint32_t NetworkSession::spawn(const std::string& prefab, const NetPosition
 
 void NetworkSession::despawn(std::uint32_t net_id) {
     if (role_ != NetRole::Server || objects_.erase(net_id) == 0) return;
+    history_.erase(net_id);  // su historial (lagCompensatedRaycast) ya no sirve
     for (auto& [id, peer] : impl_->info) {
         peer.rep.acked.erase(net_id);
         peer.rep.sent.erase(net_id);
@@ -1067,6 +1071,7 @@ void NetworkSession::setVar(std::uint32_t net_id, const std::string& key, const 
 void NetworkSession::loadScene(const std::string& scene) {
     if (role_ != NetRole::Server) return;
     objects_.clear();
+    history_.clear();
     // Las secuencias siguen (el cliente compara con la ultima que vio).
     for (auto& [id, peer] : impl_->info) {
         peer.rep.acked.clear();
@@ -1192,6 +1197,7 @@ void NetworkSession::update() {
                     if (id == 0) break;  // rechazado al conectar (otra version): nunca fue jugador
                     impl_->peers.erase(id);
                     impl_->info.erase(id);
+                    focus_.erase(id);
                     std::erase_if(impl_->recv_seq, [id](const auto& entry) { return entry.first.first == id; });
                     despawnOwnedBy(id);
                     std::string leave;
@@ -1252,7 +1258,7 @@ void NetworkSession::update() {
             const bool lost_rpc = std::any_of(peer_info.waiting.begin(), peer_info.waiting.end(),
                                               [](const WaitingPacket& w) { return w.fallback.empty(); });
             peer_info.waiting.clear();
-            if (lost_rpc) {
+            if (lost_rpc && impl_->warned.insert("rpc-legacy-" + std::to_string(id)).second) {
                 warn("el jugador " + std::to_string(id) + " usa una version anterior del motor: no recibe RPC");
             }
         }
@@ -1412,7 +1418,10 @@ void NetworkSession::handlePacket(std::uint32_t from, const std::string& data) {
                 t.position = NetPosition{dequantizeCoord(q.p[0], impl_->snap_precision), dequantizeCoord(q.p[1], impl_->snap_precision),
                                          dequantizeCoord(q.p[2], impl_->snap_precision)};
                 t.rotation = unpackRotation(q.rot, impl_->snap_bits);
-                t.time = time();
+                // La hora del servidor de esa instantanea, como las demas de este
+                // objeto (con la hora local, la interpolacion de NetworkApi
+                // mezclaria dos relojes y se quedaria extrapolando).
+                t.time = s->second.newest_time;
                 o.position = t.position;
                 o.rotation = t.rotation;
                 s->second.applied = s->second.ring.back().first;
@@ -1427,7 +1436,9 @@ void NetworkSession::handlePacket(std::uint32_t from, const std::string& data) {
             e.net_id = r.u32();
             if (!r.ok) return;
             objects_.erase(e.net_id);
+            history_.erase(e.net_id);
             impl_->snap.erase(e.net_id);
+            std::erase(impl_->resync, e.net_id);  // ya no hay que pedirlo entero
             events_.push_back(std::move(e));
             return;
         }
@@ -1523,7 +1534,9 @@ void NetworkSession::handlePacket(std::uint32_t from, const std::string& data) {
             e.text = r.str();
             if (!r.ok) return;
             objects_.clear();
+            history_.clear();
             impl_->snap.clear();
+            impl_->resync.clear();
             events_.push_back(std::move(e));
             return;
         }
@@ -1537,10 +1550,19 @@ void NetworkSession::handlePacket(std::uint32_t from, const std::string& data) {
             Impl::PeerInfo& peer_info = it->second;
             peer_info.features = features & kFeaturesAll;
             peer_info.known = true;
-            // Lo que esperaba su respuesta, en orden.
+            // Lo que esperaba su respuesta, en orden: lo que entiende tal cual y
+            // lo demas como lo de antes (o nada, si es un RPC).
             std::vector<WaitingPacket> waiting;
             waiting.swap(peer_info.waiting);
-            for (const WaitingPacket& w : waiting) sendPacket(from, w.data, w.channel, w.flags);
+            bool lost_rpc = false;
+            for (const WaitingPacket& w : waiting) {
+                if ((peer_info.features & w.feature) == w.feature) sendPacket(from, w.data, w.channel, w.flags);
+                else if (!w.fallback.empty()) sendRaw(from, w.fallback, w.fallback_reliable);
+                else lost_rpc = true;
+            }
+            if (lost_rpc && impl_->warned.insert("rpc-legacy-" + std::to_string(from)).second) {
+                warn("el jugador " + std::to_string(from) + " usa una version anterior del motor: no recibe RPC");
+            }
             return;
         }
         case kUserEx: {
@@ -1688,11 +1710,15 @@ void NetworkSession::applySettings() {
     settings_ = configured_ ? next_settings_ : NetSettings::fromCVars();
     settings_.rotation_bits = std::clamp(settings_.rotation_bits, 6, 15);
     if (!(settings_.position_precision > 0.0) || !std::isfinite(settings_.position_precision)) settings_.position_precision = 0.001;
-    settings_.snapshot_rate = std::clamp(settings_.snapshot_rate, 1.0f, 120.0f);
-    settings_.bandwidth = std::max(settings_.bandwidth, 0.0f);
-    settings_.interest_radius = std::max(settings_.interest_radius, 0.0f);
-    settings_.priority_distance = std::max(settings_.priority_distance, 0.1f);
-    settings_.rpc_rate = std::max(settings_.rpc_rate, 0.0f);
+    // NaN (de C++ o de la consola): el de por defecto. std::clamp/std::max lo dejarian
+    // pasar, y una prioridad NaN rompe el orden de replicate() (std::sort indefinido).
+    const NetSettings defaults;
+    const auto finite = [](float v, float fallback) { return std::isnan(v) ? fallback : v; };
+    settings_.snapshot_rate = std::clamp(finite(settings_.snapshot_rate, defaults.snapshot_rate), 1.0f, 120.0f);
+    settings_.bandwidth = std::max(finite(settings_.bandwidth, defaults.bandwidth), 0.0f);
+    settings_.interest_radius = std::max(finite(settings_.interest_radius, defaults.interest_radius), 0.0f);
+    settings_.priority_distance = std::max(finite(settings_.priority_distance, defaults.priority_distance), 0.1f);
+    settings_.rpc_rate = std::max(finite(settings_.rpc_rate, defaults.rpc_rate), 0.0f);
     protocol_ = protocol_override_ != 0 ? protocol_override_ : settings_.protocol();
     impl_->snap_precision = settings_.position_precision;
     impl_->snap_bits = settings_.rotation_bits;
@@ -1709,6 +1735,10 @@ bool NetworkSession::supports(std::uint32_t player, std::uint32_t feature) const
     }
     return false;
 }
+
+std::size_t NetworkSession::snapshotObjects() const { return impl_->snap.size(); }
+
+std::size_t NetworkSession::pendingResyncs() const { return impl_->resync.size(); }
 
 void NetworkSession::setRpcPermission(const std::string& name, RpcPermission permission) {
     if (permission == RpcPermission::Owner) rpc_rules_.erase(name);
@@ -1776,7 +1806,7 @@ void NetworkSession::sendFeature(std::uint32_t to, std::uint32_t feature, const 
         if ((flags & ENET_PACKET_FLAG_RELIABLE) == 0 && !fallback.empty()) {
             sendRaw(to, fallback, fallback_reliable);
         } else if (peer_info.waiting.size() < 4096) {
-            peer_info.waiting.push_back(WaitingPacket{data, channel, flags, fallback, fallback_reliable});
+            peer_info.waiting.push_back(WaitingPacket{data, channel, flags, fallback, fallback_reliable, feature});
         }
         return;
     }
@@ -1985,7 +2015,8 @@ bool NetworkSession::rpc(std::uint32_t net_id, const std::string& name, RpcTarge
 // --- 3.0: replicacion por deltas (protocolo 3) ---------------------------------------
 //
 // Instantanea (servidor -> cliente, canal 2, no fiable): kSnapshot, seq (u32),
-// hora del servidor (f32) y entradas en orden de prioridad:
+// hora del servidor (f64: en float, con el servidor dias encendido, dos
+// instantaneas seguidas tendrian la misma hora) y entradas en orden de prioridad:
 //   id (varint), flags (u8: 1 delta, 2 posicion, 4 giro), [edad de la base (u8)],
 //   [posicion: 3 varint zigzag, en pasos de la precision; absolutas o diferencia
 //   con la base], [giro empaquetado: smallest three de N bits].
@@ -2045,9 +2076,20 @@ void NetworkSession::replicate() {
     impl_->snapshot_clock += dt;
     if (!first && impl_->snapshot_clock < interval) return;
     impl_->snapshot_clock = std::min(std::max(impl_->snapshot_clock - interval, 0.0), interval);
+    if (impl_->peers.empty() || objects_.empty()) return;
 
     const double precision = settings_.position_precision;
     const int bits = settings_.rotation_bits;
+    // El estado cuantizado de cada objeto, una vez por instantanea (no una
+    // por jugador: con 16 jugadores y miles de objetos se notaba).
+    struct Quantized {
+        std::uint32_t net_id = 0;
+        const NetObject* object = nullptr;
+        QState state;
+    };
+    std::vector<Quantized> quantized;
+    quantized.reserve(objects_.size());
+    for (const auto& [net_id, o] : objects_) quantized.push_back(Quantized{net_id, &o, quantize(o, precision, bits)});
     struct Candidate {
         std::uint32_t net_id = 0;
         QState state;
@@ -2063,17 +2105,23 @@ void NetworkSession::replicate() {
         const double resend = std::clamp(static_cast<double>(peer_it->second->roundTripTime) * 0.0015 + 0.05, 0.1, 1.0);
         const auto focus = focus_.find(peer_id);
         list.clear();
-        for (const auto& [net_id, o] : objects_) {
+        for (const Quantized& entry : quantized) {
+            const std::uint32_t net_id = entry.net_id;
+            const NetObject& o = *entry.object;
             if (o.owner == peer_id) continue;  // lo suyo lo mueve el
             double distance = -1.0;
             if (focus != focus_.end()) distance = distanceBetween(o.position, focus->second);
+            // Una posicion NaN (un cliente puede mandarla de lo suyo): como sin
+            // distancia. Una prioridad NaN haria que std::sort no tenga un orden
+            // valido (comportamiento indefinido: con libstdc++, fuera del vector).
+            if (std::isnan(distance)) distance = -1.0;
             // Interes: el radio del objeto (setRelevance) o el de la partida.
             const float radius = o.relevance > 0.0f ? o.relevance : settings_.interest_radius;
             if (radius > 0.0f && distance > static_cast<double>(radius)) {
                 ++stats_.entries_out_of_interest;
                 continue;
             }
-            const QState state = quantize(o, precision, bits);
+            const QState& state = entry.state;
             const auto acked = rep.acked.find(net_id);
             const Impl::Baseline* base = acked != rep.acked.end() ? &acked->second : nullptr;
             if (base != nullptr && base->state == state) {
@@ -2109,7 +2157,7 @@ void NetworkSession::replicate() {
             std::string data;
             put8(data, kSnapshot);
             put32(data, seq);
-            putF(data, static_cast<float>(now));
+            putD(data, now);
             std::vector<std::pair<std::uint32_t, QState>> written;
             bool out_of_budget = false;
             for (; index < list.size(); ++index) {
@@ -2201,8 +2249,8 @@ void NetworkSession::readSnapshot(const std::string& data) {
     Reader r{data};
     r.u8();
     const std::uint32_t seq = r.u32();
-    const double server_time = static_cast<double>(r.f32());
-    if (!r.ok || seq == 0) return;
+    const double server_time = r.f64();
+    if (!r.ok || seq == 0 || !std::isfinite(server_time)) return;
     ++stats_.snapshots_received;
     // Lo que se confirma en el siguiente ack.
     if (impl_->snap_latest == 0) {
@@ -2217,6 +2265,19 @@ void NetworkSession::readSnapshot(const std::string& data) {
         if (d >= 1 && d <= 32) impl_->snap_mask |= 1u << (d - 1);
     }
     impl_->ack_due = true;
+    // De vez en cuando, fuera lo guardado de objetos que ya no existen (una
+    // instantanea que llego despues de su despawn o del cambio de escena): si
+    // no, `snap` crece sin fin en una partida larga con objetos que van y vienen.
+    if (++impl_->snap_prune >= 256) {
+        impl_->snap_prune = 0;
+        const std::uint32_t latest = impl_->snap_latest;
+        std::erase_if(impl_->snap, [&](const auto& entry) {
+            if (objects_.contains(entry.first)) return false;
+            if (entry.second.ring.empty()) return true;
+            const std::uint32_t age = latest - entry.second.ring.back().first;
+            return age < 0x80000000u && age > 1024u;  // un spawn que aun no llego tiene su instantanea reciente
+        });
+    }
     const double precision = impl_->snap_precision;
     const int bits = impl_->snap_bits;
     std::size_t at = r.at;
@@ -2247,21 +2308,31 @@ void NetworkSession::readSnapshot(const std::string& data) {
         }
         std::uint64_t rot = 0;
         if (has_rotation && !getRotation(data, at, bits, rot)) return;
-        // Demasiados objetos que no existen (un servidor roto): no crecer sin fin.
-        if (!objects_.contains(net_id) && !impl_->snap.contains(net_id) && impl_->snap.size() > objects_.size() + 4096) continue;
-        Impl::SnapObject& so = impl_->snap[net_id];
+        const bool exists = objects_.contains(net_id);
+        auto found = impl_->snap.find(net_id);
         QState state;
         if (delta) {
-            const auto b = std::find_if(so.ring.begin(), so.ring.end(), [&](const auto& e) { return e.first == base_seq; });
-            if (b == so.ring.end()) {
-                // Sin la base (se perdio o es vieja): que lo mande entero.
+            const std::pair<std::uint32_t, QState>* base = nullptr;
+            if (found != impl_->snap.end()) {
+                for (const auto& e : found->second.ring) {
+                    if (e.first == base_seq) {
+                        base = &e;
+                        break;
+                    }
+                }
+            }
+            if (base == nullptr) {
+                // Sin la base (se perdio o es vieja): que lo mande entero. De un
+                // objeto que ya no esta (llega tarde, tras su despawn) no se pide
+                // nada: el servidor nunca lo mandaria y se pediria en cada ack.
                 ++stats_.entries_missing_base;
-                if (std::find(impl_->resync.begin(), impl_->resync.end(), net_id) == impl_->resync.end()) {
+                if (exists && impl_->resync.size() < 4096 &&
+                    std::find(impl_->resync.begin(), impl_->resync.end(), net_id) == impl_->resync.end()) {
                     impl_->resync.push_back(net_id);
                 }
                 continue;
             }
-            state = b->second;
+            state = base->second;
             if (has_position) {
                 for (int i = 0; i < 3; ++i) state.p[i] = addWrap(state.p[i], p[i]);
             }
@@ -2271,11 +2342,18 @@ void NetworkSession::readSnapshot(const std::string& data) {
             state.rot = rot;
             std::erase(impl_->resync, net_id);
         }
+        if (found == impl_->snap.end()) {
+            // Demasiados objetos que no existen (un servidor roto): no crecer sin fin.
+            if (!exists && impl_->snap.size() > objects_.size() + 4096) continue;
+            found = impl_->snap.emplace(net_id, Impl::SnapObject{}).first;
+        }
+        Impl::SnapObject& so = found->second;
         // Guardado por orden de seq (bases de lo que venga).
         auto pos = std::find_if(so.ring.begin(), so.ring.end(), [&](const auto& e) { return e.first >= seq; });
         if (pos != so.ring.end() && pos->first == seq) pos->second = state;
         else so.ring.insert(pos, {seq, state});
         if (so.ring.size() > kSnapshotRing) so.ring.erase(so.ring.begin());
+        if (so.ring.back().first == seq) so.newest_time = server_time;
         // Se ve solo si es mas nuevo que lo que ya se mostro.
         if (so.applied != 0 && (seq == so.applied || seq - so.applied >= 0x80000000u)) continue;
         const auto obj = objects_.find(net_id);

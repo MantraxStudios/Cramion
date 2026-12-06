@@ -319,14 +319,17 @@ const Value s = Network::stats();   // s["snapshotBytes"].asNumber(), s["entries
 
 <h3 id="prediccion">Predicción y compensación de lag (diseño)</h3>
 <p>
-  Aún no están en el motor, pero la replicación por deltas está pensada para que entren sin cambiar el protocolo de nuevo:
+  Aún no están en el motor. Encajarían sobre la replicación por deltas con una ampliación pequeña de las instantáneas,
+  con una capacidad nueva que el servidor y el cliente se anuncien (como hoy los RPC con un motor anterior), para que
+  los clientes 3.0 sigan entrando:
 </p>
 <ul>
   <li><strong>Predicción del cliente y reconciliación</strong>: el cliente mandaría sus entradas numeradas (un mensaje
     <code>"secuenciado"</code> o un RPC no fiable a <code>"Servidor"</code>) y se movería ya con ellas; el servidor simularía
-    con esas entradas y, en la instantánea de su personaje, diría la última entrada aplicada. El cliente volvería a ese estado
-    (las instantáneas ya llevan número y hora del servidor) y repetiría las entradas posteriores. Hoy el dueño manda su
-    posición y el servidor la valida (<em>Velocidad máxima</em> del <code>NetworkObject</code>: si va demasiado rápido, lo
+    con esas entradas y le mandaría, solo a él, el estado de su personaje con el número de la última entrada aplicada (hoy
+    las instantáneas no llevan los objetos del propio jugador: sería un bit más en las entradas). El cliente volvería a ese
+    estado (las instantáneas ya llevan número y hora del servidor) y repetiría las entradas posteriores. Hoy el dueño manda
+    su posición y el servidor la valida (<em>Velocidad máxima</em> del <code>NetworkObject</code>: si va demasiado rápido, lo
     devuelve a donde estaba).</li>
   <li><strong>Compensación de lag por hueso</strong>: el servidor ya guarda el historial de posiciones de cada objeto
     (1,5 s) para <code>Network::lagCompensatedRaycast</code> (una esfera por objeto). Por hueso habría que guardar también la pose del

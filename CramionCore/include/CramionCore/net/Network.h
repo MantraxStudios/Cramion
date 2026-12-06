@@ -388,6 +388,10 @@ public:
     // Pruebas: cuanto espera el servidor el Hello de un cliente antes de
     // tratarlo como de una version anterior (s).
     void setHelloTimeout(double seconds) { hello_timeout_ = seconds; }
+    // Pruebas (cliente, protocolo 3): objetos de los que guarda instantaneas
+    // (las bases de los deltas) y cuantos pide enteros (le falta la base).
+    std::size_t snapshotObjects() const;
+    std::size_t pendingResyncs() const;
 
 private:
     struct Impl;

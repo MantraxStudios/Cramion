@@ -968,10 +968,14 @@ void registerNetworkApi(Runtime& rt) {
         const api::Value& o = c.object(0);
         net::NetworkSession& ns = session(rt);
         net::NetSettings st = ns.settings();
-        const auto number = [&o](const char* key, double current) { return o[key].isNil() ? current : o[key].asNumber(current); };
+        // NaN o infinito: se queda el de antes (y nada de pasar a entero algo fuera de rango).
+        const auto number = [&o](const char* key, double current) {
+            const double v = o[key].isNil() ? current : o[key].asNumber(current);
+            return std::isfinite(v) ? v : current;
+        };
         if (!o["replication"].isNil()) st.delta = o["replication"].truthy();
         st.position_precision = number("positionPrecision", st.position_precision);
-        st.rotation_bits = static_cast<int>(number("rotationBits", st.rotation_bits));
+        st.rotation_bits = static_cast<int>(std::clamp(number("rotationBits", st.rotation_bits), 6.0, 15.0));
         st.snapshot_rate = static_cast<float>(number("snapshotRate", st.snapshot_rate));
         st.bandwidth = static_cast<float>(number("bandwidth", st.bandwidth));
         st.interest_radius = static_cast<float>(number("interestRadius", st.interest_radius));

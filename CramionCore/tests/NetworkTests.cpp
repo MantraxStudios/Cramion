@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <random>
@@ -479,7 +480,8 @@ void testQuantization() {
         fits = fits && p10 < (std::uint64_t{1} << 32);
         same_sign = same_sign && net::packRotation(core::Quat{-q.x, -q.y, -q.z, -q.w}, 10) == p10;
     }
-    check(worst10 > 0.99995f, "giro en smallest three de 10 bits: menos de 1 grado de error");
+    // 10 bits: medio paso de 0,0007 por componente, unos 0,3 grados como mucho (producto > 0,999997).
+    check(worst10 > 0.99999f, "giro en smallest three de 10 bits: menos de medio grado de error");
     check(worst15 > 0.9999995f, "con 15 bits, casi exacto");
     check(fits && same_sign, "cabe en 4 bytes y q y -q (el mismo giro) dan lo mismo");
     const core::Quat id = net::unpackRotation(net::packRotation(core::Quat{}, 10), 10);
@@ -627,6 +629,9 @@ void testBudgetAndInterest() {
         return now_sent > 0 && std::chrono::steady_clock::now() - last_change > std::chrono::milliseconds(500);
     });
     check(settled && server.session.stats().entries_deferred > 0, "lo inicial (30 enteros) no cabe de una vez: llega por partes");
+    // La cubeta del servidor se llena con el tiempo entre sus vueltas: una
+    // justo antes de medir, asi lo que se cuenta empieza en t0.
+    server.pump();
     a.events.clear();
     const std::uint64_t deferred = server.session.stats().entries_deferred;
     const std::uint64_t bytes = server.session.stats().snapshot_bytes;
@@ -652,7 +657,9 @@ void testBudgetAndInterest() {
     const double used = static_cast<double>(server.session.stats().snapshot_bytes - bytes);
     char line[200];
     std::snprintf(line, sizeof(line), "respeta el presupuesto: %.0f bytes en %.2f s (600 B/s + 128 ahorrados)", used, seconds);
-    check(used <= 600.0 * seconds + 128.0 + 70.0, line);
+    // Cubeta: lo ahorrado (como mucho 128) + 600 B/s. Margen: 50 ms (30 bytes) por si el sistema para el
+    // hilo entre la ultima vuelta del servidor y t0 (las pruebas van con prioridad baja).
+    check(used <= 600.0 * seconds + 128.0 + 30.0, line);
     server.session.close();
     spin({&a}, 100);
 
@@ -684,6 +691,24 @@ void testBudgetAndInterest() {
     c.session.sendTransform(me, net::NetPosition{480.0, 0.0, 0.0}, core::Quat{});
     check(untilMs({&server2, &c}, 2000, [&] { return moved(far_box) && std::abs(c.session.object(far_box)->position.x - 501.0) < 0.001; }),
           "al acercarse el jugador, llega su estado");
+
+    // Una posicion NaN (un cliente puede mandarla de lo suyo): sin distancia, no
+    // una prioridad NaN (con ella std::sort no tiene un orden valido).
+    std::vector<std::uint32_t> boxes;
+    for (int i = 0; i < 24; ++i) {
+        boxes.push_back(server2.session.spawn("Prefabs/Caja", net::NetPosition{470.0 + i, 0.0, 0.0}, core::Quat{}, net::kServerId));
+    }
+    const std::uint32_t broken = server2.session.spawn("Prefabs/Caja", net::NetPosition{480.0, 1.0, 0.0}, core::Quat{}, net::kServerId);
+    check(untilMs({&server2, &c}, 3000, [&] { return c.session.objects().size() == 28; }), "25 cajas mas cerca del jugador");
+    spin({&server2, &c}, 200);
+    c.events.clear();
+    server2.session.sendTransform(broken, net::NetPosition{std::nan(""), 1.0, 0.0}, core::Quat{});
+    for (const std::uint32_t id : boxes) server2.session.sendTransform(id, raised(server2.session.object(id)->position, 2.0), core::Quat{});
+    check(untilMs({&server2, &c}, 3000, [&] { return std::all_of(boxes.begin(), boxes.end(), moved) && moved(broken); }),
+          "con una posicion NaN entre ellas, todas siguen llegando");
+    check(c.session.object(broken) != nullptr && c.session.object(broken)->position.x == 0.0 &&
+              std::abs(c.session.object(broken)->position.y - 1.0) < 0.001,
+          "y la rota llega como 0 (la cuantizacion no deja pasar NaN)");
     server2.session.close();
     spin({&c}, 100);
 }
@@ -972,6 +997,13 @@ void testScriptRpc() {
               std::abs(after["positionPrecision"].asNumber() - 0.01) < 1e-9 && after["rotationBits"].asNumber() == 10.0 &&
               offline.call("Network.protocol").asNumber() == 3.0,
           "Network.configure cambia solo lo que se pone");
+    Value odd = Value::object();
+    odd.set("rotationBits", 1.0e30);
+    odd.set("snapshotRate", std::nan(""));
+    offline.call("Network.configure", {odd});
+    const Value fixed = offline.call("Network.settings");
+    check(fixed["rotationBits"].asNumber() == 15.0 && fixed["snapshotRate"].asNumber() == after["snapshotRate"].asNumber(),
+          "Network.configure: rotationBits fuera de rango se queda en 6..15 y un NaN no cambia nada");
 
     // Partida: servidor y cliente con la API.
     server.call("Network.host", {Value(27815), Value(4)});
@@ -1049,6 +1081,119 @@ void testScriptRpc() {
     client.scripts.stop();
     offline.scripts.stop();
     std::filesystem::remove_all(root);
+}
+
+// Cliente con deltas y paquetes hechos a mano (receiveForTest): lo que la red
+// de verdad hace de vez en cuando (una instantanea antes del spawn o despues
+// del despawn, una base perdida) con la hora del servidor de muchos dias.
+void testSnapshotClientEdges() {
+    std::printf("\nCliente con deltas: antes del spawn, despues del despawn\n");
+    const auto put32 = [](std::string& p, std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) p.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
+    };
+    const auto putD = [](std::string& p, double v) {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        for (int i = 0; i < 8; ++i) p.push_back(static_cast<char>((bits >> (8 * i)) & 0xff));
+    };
+    const auto putF = [&put32](std::string& p, float v) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        put32(p, bits);
+    };
+    const std::uint64_t identity = net::packRotation(core::Quat{}, 10);
+    // kSnapshot `seq` a la hora `t`, con una entrada entera (posicion en mm) o vacia.
+    const auto snapshot = [&](std::uint32_t seq, double t, std::uint32_t id, const std::int64_t* mm) {
+        std::string p(1, '\x0f');
+        put32(p, seq);
+        putD(p, t);
+        if (mm != nullptr) {
+            net::putVarint(p, id);
+            p.push_back('\x06');  // entera: posicion y giro
+            for (int i = 0; i < 3; ++i) net::putVarint(p, net::zigzag(mm[i]));
+            for (int i = 0; i < 4; ++i) p.push_back(static_cast<char>((identity >> (8 * i)) & 0xff));
+        }
+        return p;
+    };
+    // kSnapshot con una diferencia de posicion sobre la instantanea `seq - age`.
+    const auto delta = [&](std::uint32_t seq, double t, std::uint32_t id, std::uint8_t age) {
+        std::string p(1, '\x0f');
+        put32(p, seq);
+        putD(p, t);
+        net::putVarint(p, id);
+        p.push_back('\x03');
+        p.push_back(static_cast<char>(age));
+        for (int i = 0; i < 3; ++i) net::putVarint(p, net::zigzag(5));
+        return p;
+    };
+    const auto transformOf = [](const std::vector<NetEvent>& events, std::uint32_t id) -> const NetEvent* {
+        for (const NetEvent& e : events) {
+            if (e.type == NetEvent::Type::Transform && e.net_id == id) return &e;
+        }
+        return nullptr;
+    };
+    net::NetworkSession c;
+    c.overrideProtocol(net::kProtocolDelta);
+    const auto receive = [&c](const std::string& p) { c.receiveForTest(net::NetRole::Client, net::kServerId, p); };
+    {
+        std::string welcome(1, '\x01');
+        put32(welcome, 7);  // mi id
+        put32(welcome, 1);  // jugadores: el servidor
+        put32(welcome, net::kServerId);
+        put32(welcome, net::kProtocolDelta);
+        put32(welcome, net::kFeaturesAll);
+        putD(welcome, 0.001);
+        welcome.push_back('\x0a');
+        putF(welcome, 20.0f);
+        receive(welcome);
+    }
+    check(c.localId() == 7 && c.takeEvents().size() == 1, "dentro de un servidor con deltas (1 mm, 10 bits)");
+
+    // Un servidor con 11 dias encendido: en float, 1000000,05 seria 1000000,0625.
+    const double t1 = 1000000.05;
+    const std::int64_t at1[3] = {1000, 2000, -3000};
+    receive(snapshot(1, t1, 3, at1));
+    check(c.snapshotObjects() == 1 && c.takeEvents().empty(), "una instantanea antes de su spawn se guarda (aun no hay objeto)");
+    {
+        std::string spawn(1, '\x05');
+        put32(spawn, 3);
+        put32(spawn, net::kServerId);
+        put32(spawn, 4);
+        spawn += "Caja";
+        net::encodePosition(spawn, net::NetPosition{0.0, 0.0, 0.0});
+        for (const float f : {0.0f, 0.0f, 0.0f, 1.0f}) putF(spawn, f);
+        receive(spawn);
+    }
+    std::vector<NetEvent> events = c.takeEvents();
+    const NetEvent* moved = transformOf(events, 3);
+    check(moved != nullptr && std::abs(moved->position.x - 1.0) < 1e-9 && std::abs(moved->position.z + 3.0) < 1e-9,
+          "al llegar el spawn se aplica su estado");
+    check(moved != nullptr && moved->time == t1,
+          "con la hora del servidor (como las demas instantaneas del objeto) y en doble precision");
+    const std::int64_t at2[3] = {1500, 2000, -3000};
+    receive(snapshot(4, t1 + 0.15, 3, at2));
+    events = c.takeEvents();
+    moved = transformOf(events, 3);
+    check(moved != nullptr && moved->time == t1 + 0.15 && std::abs(moved->position.x - 1.5) < 1e-9,
+          "las siguientes, igual (la hora exacta de cada una)");
+
+    receive(delta(5, t1 + 0.2, 3, 2));  // sobre la 3, que no llego
+    check(c.pendingResyncs() == 1 && c.stats().entries_missing_base == 1, "un delta sin su base: lo pide entero");
+    {
+        std::string despawn(1, '\x06');
+        put32(despawn, 3);
+        receive(despawn);
+    }
+    check(c.pendingResyncs() == 0 && c.snapshotObjects() == 0, "con su despawn deja de pedirlo y lo olvida");
+    receive(delta(6, t1 + 0.25, 3, 1));
+    check(c.pendingResyncs() == 0 && c.snapshotObjects() == 0,
+          "un delta que llega despues del despawn no se pide (no se pediria sin fin en cada ack)");
+    receive(snapshot(7, t1 + 0.3, 3, at1));
+    check(c.snapshotObjects() == 1 && transformOf(c.takeEvents(), 3) == nullptr,
+          "una entera que llega despues del despawn se guarda un rato (podria ser un spawn que aun no llego)...");
+    for (std::uint32_t seq = 8; seq < 1600; ++seq) receive(snapshot(seq, t1 + seq * 0.05, 0, nullptr));
+    // 5 + 1592 instantaneas; la limpieza (cada 256) quita lo de mas de 1024 instantaneas sin objeto.
+    check(c.snapshotObjects() == 0 && c.stats().snapshots_received == 1597, "...y luego se olvida (en una partida larga no crece)");
 }
 
 }  // namespace
@@ -1231,6 +1376,7 @@ int main() {
     testRpc();
     testLegacyPeers();
     testScriptRpc();
+    testSnapshotClientEdges();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

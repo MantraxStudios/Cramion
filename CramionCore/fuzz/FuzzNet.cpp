@@ -156,9 +156,9 @@ extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
     }
     const std::uint64_t rotation = net::packRotation(core::Quat{}, 10);
     {
-        std::string p(1, '\x0f');  // kSnapshot: seq, hora, entradas
+        std::string p(1, '\x0f');  // kSnapshot: seq, hora (f64), entradas
         put32(p, 1);
-        put32(p, 0x3f800000u);
+        putD(p, 1.0);
         net::putVarint(p, 3);
         p.push_back('\x06');  // posicion y giro, enteros
         for (int i = 0; i < 3; ++i) net::putVarint(p, net::zigzag(1000 * (i + 1)));
@@ -168,7 +168,7 @@ extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
     {
         std::string p(1, '\x0f');
         put32(p, 2);
-        put32(p, 0x3f900000u);
+        putD(p, 1.05);
         net::putVarint(p, 3);
         p.push_back('\x03');  // delta de la posicion sobre la instantanea 1
         p.push_back('\x01');  // edad de la base

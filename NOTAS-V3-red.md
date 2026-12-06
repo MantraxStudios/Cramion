@@ -193,8 +193,9 @@ o el editor abierto (prohibido en esta tanda).
 
 - El Welcome de un servidor 3.0 crece 4 bytes: un cliente que comprobara el tamaño exacto lo rechazaria (los de
   Cramion 2.x no lo hacen). El servidor de Node de Horizonz no es servidor 3.0 (no le afecta).
-- Un cliente 2.8 conectado a un servidor 3.0 no recibe RPC ni mensajes con modo durante los primeros 2 s (espera del
-  Hello): los no fiables se mandan despues como `sendFast`; los RPC a el se pierden con un aviso.
+- Un cliente 2.8 conectado a un servidor 3.0 nunca recibe RPC (esperan 2 s su Hello y luego se pierden con un
+  aviso); los mensajes no fiables y secuenciados le llegan desde el principio como `sendFast` (corregido en la
+  revision: antes decia que no le llegaban los 2 primeros segundos).
 - Protocolo 3: el cliente aplica las instantaneas como eventos Transform con la hora del servidor; el suavizado se
   ha probado en consola (loopback), no a ojo en un juego.
 - Jugar en red: depende de que `CramionServer.exe` y `CramionPlayer.exe` esten junto al editor (si faltan, lo dice);
@@ -220,3 +221,97 @@ o el editor abierto (prohibido en esta tanda).
 6. Horizonz (cliente 3.0 contra su servidor de Node): entra y juega como antes.
 7. Un RPC con *RPC públicos* (una palanca que cualquiera puede usar) y otro sin permiso (rechazado con aviso en la
    consola del servidor). Visual Scripting: evento *On Net RPC*.
+
+## Revision
+
+Revision independiente (06/12) de `git diff main...v3-red` entero: red (`Network.h/.cpp`), `NetworkApi`, Visual
+Scripting, SDK, `NetworkObject`, servidor dedicado (`ServerCrash`, `ServerMain`), Jugar en red (`EditorMultiPlay*`,
+`EditorPhysics`, `PlayerMain`), pruebas, fuzzing y manual. Lo pedido (ROADMAP 3.2: RPC por objeto, no fiables, delta y
+presupuesto, informes del servidor dedicado; 3.4: Play con N clientes y servidor) esta cubierto. Comprobado a mano:
+sin tocar nada el cable es el del protocolo 2 salvo los 4 bytes del Welcome; el servidor de Node de Horizonz
+(`HorizonzServidor/src/red.js`: Welcome sin capacidades, 2 canales, reenvia los `kUser` del canal rapido) sigue
+sirviendo a un cliente 3.0; los prefabs y escenas sin `priority`/`public_rpcs` cargan con los valores de antes; el
+cambio de vtable de `Script` (`onNetRpc`) queda dentro de la DLL de scripts (el motor no llama a esos virtuales).
+
+### Arreglado en la revision
+
+1. **Hora mezclada en el cliente (protocolo 3)**: si una instantanea llegaba antes que el spawn del objeto (canal no
+   fiable aparte; pasa con perdida), el Transform que aplicaba su estado al llegar el spawn llevaba la hora *local*
+   y los siguientes la del servidor. `NetworkApi` calcula por objeto el desfase de relojes (el minimo de ahora - hora,
+   que solo sube 2 ms por posicion): con un servidor cuyo reloj va por detras, ese objeto podia pasarse muchos minutos
+   sin interpolar bien. Ahora lleva la hora del servidor de esa instantanea (`SnapObject::newest_time`).
+2. **Hora de la instantanea en f64** (antes f32): `sessionClock` cuenta desde que arranca el proceso; con un
+   servidor dedicado encendido 1 dia el float va a pasos de 8 ms y a los 11 dias de 62 ms (instantaneas seguidas con
+   la misma hora: la interpolacion a saltos). +4 bytes por instantanea. El protocolo 3 aun no se ha publicado; el 2 no
+   cambia (su `kTransform` sigue en f32: ver Limites).
+3. **`snap` del cliente crecia sin fin**: una instantanea que llegaba despues del despawn o del cambio de escena
+   creaba una entrada que nadie borraba (en una partida larga con objetos que van y vienen, sin limite). Ahora un
+   delta sin base no crea nada, y cada 256 instantaneas se quitan las de objetos que no existen y llevan mas de 1024
+   instantaneas sin noticias (la de un spawn que aun no llego es reciente y se queda).
+4. **Peticiones de reenvio eternas**: un delta sin base de un objeto ya borrado entraba en `resync` y se pedia en
+   cada ack para siempre (el servidor ya no lo tiene). Ahora solo se piden objetos que existen, el despawn y el
+   cambio de escena los quitan, y como mucho 4096.
+5. **Prioridad NaN en `replicate()`**: un cliente puede mandar una posicion NaN de lo suyo (el servidor la acepta);
+   la distancia NaN daba una prioridad NaN y el comparador de `std::sort` dejaba de ser un orden valido
+   (comportamiento indefinido; con libstdc++, el servidor de Linux, puede salirse del vector). Ahora una distancia
+   NaN cuenta como "sin distancia". Y `applySettings` cambia los NaN de los ajustes (de C++ o de la consola) por los
+   de por defecto (`std::clamp`/`std::max` los dejaban pasar).
+6. **`Network.configure`**: `rotationBits` NaN, infinito o enorme se pasaba a `int` sin mas (indefinido); ahora lo
+   no finito se ignora y `rotationBits` se limita a 6..15 como la CVar.
+7. **Hello que llega tarde**: lo que esperaba la respuesta del cliente se mandaba en la forma nueva sin mirar lo que
+   el Hello decia que entiende; ahora cada paquete guarda su capacidad y lo que no entiende va en la forma antigua (o
+   se pierde con el aviso, si es un RPC). El aviso "usa una version anterior del motor" sale una sola vez por jugador
+   (antes podia salir dos).
+8. **`replicate()` cuantizaba cada objeto una vez por jugador** (giros incluidos): ahora una vez por instantanea, y
+   sin jugadores u objetos no hace nada.
+9. **Fugas que ya venian de 2.8** y que un servidor dedicado de dias nota: `history_` (historial de
+   `lagCompensatedRaycast`) no se borraba con el despawn ni con el cambio de escena (servidor y cliente) y `focus_`
+   no se borraba al irse el jugador.
+10. **Manual** (`red.html#prediccion`): decia que la prediccion entraria "sin cambiar el protocolo de nuevo"; no es
+    asi (las instantaneas no llevan los objetos del propio jugador ni la ultima entrada aplicada). Ahora dice que
+    haria falta una ampliacion pequeña con una capacidad nueva.
+11. **Pruebas**: el presupuesto se comprobaba con un margen sin explicar (+70 bytes); ahora una vuelta del servidor
+    justo antes de medir y +30 bytes (50 ms parado entre esa vuelta y el reloj) explicados. El giro de 10 bits
+    pedia > 0,99995 (~1,1 grados, aunque decia "menos de 1 grado"); ahora > 0,99999 (< 0,5 grados; el maximo teorico
+    son ~0,15). Grupo nuevo *Cliente con deltas: antes del spawn, despues del despawn* (paquetes hechos a mano con
+    `receiveForTest`): hora del servidor (11 dias, en doble) en el spawn tardio y en las siguientes, delta sin base
+    pedido y olvidado con el despawn, delta y entera despues del despawn, y `snap` vacio tras 1600 instantaneas.
+    Y en *Presupuesto, prioridad e interes*: con una posicion NaN entre 25 cajas, todas siguen llegando. Accesores
+    de prueba `snapshotObjects()` y `pendingResyncs()` en `NetworkSession`.
+12. **Fuzzing**: la semilla `cliente_v3.bin` lleva la hora en f64. `FuzzNet.cpp` (que nadie habia compilado) pasa
+    `clang++ -fsyntax-only -Wall -Wextra` sin avisos; enlazarlo necesita la configuracion con libFuzzer.
+
+### Pruebas de la revision
+
+Compilado con `compila.sh` (`CramionNetworkTests`, `CramionApiNetworkApiTests`, `CramionApiVisualScriptRuntimeTests`,
+`CramionServer`, `CramionServerCrashTests`, `CramionMultiPlayTests`): sin errores ni avisos nuevos (los que salen en
+`VisualScriptRuntime.cpp`, `AnimApi.cpp`, `Scripting.cpp` y el `getenv` de `NetworkTests.cpp` ya estaban). Antes de
+tocar nada, el binario del implementador daba `CramionNetworkTests` 192/0. Despues, con `bajo.sh` y de una en una:
+
+| Suite | Resultado |
+| --- | --- |
+| `CramionNetworkTests` | 206 comprobaciones, 0 fallos (dos veces; presupuesto: 262 bytes en 0,39 s y 249 en 0,31 s) |
+| `CramionApiNetworkApiTests` | 44, 0 fallos |
+| `CramionApiVisualScriptRuntimeTests` | 109, 0 fallos |
+| `CramionServerCrashTests` | 65, 0 fallos |
+| `CramionMultiPlayTests` | 38, 0 fallos |
+
+`CramionPlayer` y `CramionEditor` no se recompilaron (solo cambian por los dos accesores nuevos de `Network.h`, sin
+cambio de tamaño de la clase); la integracion los compila igual.
+
+### Limites que quedan (sin arreglar)
+
+- Mensajes secuenciados: la secuencia de 16 bits es por nombre en el que manda y la comparte entre destinos. Si
+  alguien manda un nombre a otros mas de 32767 veces entre dos envios a un mismo jugador, ese jugador tira los
+  siguientes como viejos hasta que la secuencia da la vuelta. Raro; arreglarlo es una secuencia por destino.
+- Protocolo 3: el cliente guarda 24 estados por objeto; con muchas instantaneas por segundo y mucho ping, el
+  servidor puede usar una base que el cliente ya tiro (se pide entero: mas bytes, no errores).
+- Protocolo 2 (sin cambios, como en 2.8): la hora de `kTransform` va en f32 desde que arranco el proceso del que la
+  manda; en un servidor dedicado de muchos dias la interpolacion pierde finura. Cambiarla rompe a los clientes 2.8 y
+  a Horizonz.
+- Hasta que llega el Hello de un cliente (una ida y vuelta; 2 s si es un 2.8) los RPC a el esperan en cola: un
+  mensaje fiable de siempre mandado en ese rato le llega antes que un RPC mandado antes.
+- Avisos de RPC rechazados: uno por segundo por nombre, pero la tabla se vacia a los 256 nombres; un cliente que
+  cambia de nombre en cada RPC puede llenar la consola del servidor (el limite por conexion no cuenta lo rechazado
+  por tamaño).
+- Sin compilar ni ver aqui: Linux, el fuzzing enlazado y Jugar en red en pantalla (ver Pendiente).
