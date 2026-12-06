@@ -133,17 +133,27 @@ std::optional<project::ProjectInfo> openGame(std::filesystem::path folder) {
     if (!pack.empty()) {
         const std::filesystem::path out = dataFolder("Servers") / pack.stem();
         const std::string id = project::packId(pack);
-        std::string current;
-        std::ifstream(out / ".crpack_id") >> current;
-        if (id.empty() || id != current) {
+        // Ademas del id, el manifiesto de lo descomprimido (ROADMAP 3.5): lo
+        // que falte o haya cambiado se vuelve a sacar del paquete
+        // (verify_assets= de game.ini: none, quick o full).
+        const project::PackFolderCheck check = project::checkPackFolder(
+            out, id, project::packCheckFromText(readIniValue(folder / "game.ini", "verify_assets")));
+        if (check.full) {
             std::cout << "[Servidor] Descomprimiendo " << pack.filename().string() << "...\n";
-            std::filesystem::remove_all(out, ec);
             std::string error;
-            if (!project::extractPack(pack, out, nullptr, &error)) {
+            if (!project::extractPackFolder(pack, out, id, nullptr, &error)) {
                 std::cerr << "[Servidor] No se pudo descomprimir: " << error << "\n";
                 return std::nullopt;
             }
-            std::ofstream(out / ".crpack_id") << id;
+        } else if (!check.repair.empty()) {
+            std::cout << "[Servidor] Assets que faltan o cambiaron: " << check.repair.size()
+                      << " (se sacan otra vez del paquete)\n";
+            std::string error;
+            // Reparar es un extra: si no se puede, se sigue con lo que hay (como
+            // antes de la 3.0); el manifiesto no cambia y se intenta otra vez.
+            if (!project::repairPackFolder(pack, out, check.repair, nullptr, &error)) {
+                std::cerr << "[Servidor] No se pudieron reparar los assets (se sigue con los que hay): " << error << "\n";
+            }
         }
         folder = out;
     }

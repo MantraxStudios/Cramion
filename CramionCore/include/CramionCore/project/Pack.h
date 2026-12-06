@@ -8,9 +8,18 @@
 //   datos: un frame zstd por archivo
 //   indice: por archivo  u16 largo + ruta UTF-8 (relativa, con '/'),
 //           u64 posicion, u64 comprimido, u64 original
+//   sumas (3.0, justo despues del indice; los lectores de antes no la
+//   leen): "CRPX" u32 version(1) u32 tamano de bloque u32 archivos,
+//           por archivo (en el orden del indice) u64 XXH64 del original y
+//           un u64 XXH64 por cada bloque del original,
+//           u64 XXH64 del indice y de todo lo anterior de la extension
 //
 // El juego lo descomprime una vez (extractPack) en una carpeta local y lo
-// reutiliza mientras el paquete no cambie (packId).
+// reutiliza mientras el paquete no cambie (packId). Al descomprimir se
+// comprueba cada bloque con su suma (ROADMAP 3.5). La carpeta lleva un
+// manifiesto (ruta, tamano, fecha y XXH64 de cada archivo) que el juego
+// mira al arrancar (checkPackFolder, barato: solo recorre la carpeta) para
+// volver a sacar del paquete lo que falte o haya cambiado (repairPackFolder).
 
 #include <cstdint>
 #include <filesystem>
@@ -34,6 +43,12 @@ struct PackEntry {
     std::uint64_t offset = 0;
     std::uint64_t compressed = 0;
     std::uint64_t size = 0;
+    // Sumas (extension CRPX). hash_block = 0: paquete de antes, sin sumas
+    // (solo el checksum de zstd). Si no, el tamano de bloque, el XXH64 del
+    // archivo y el de cada bloque del original.
+    std::uint32_t hash_block = 0;
+    std::uint64_t hash = 0;
+    std::vector<std::uint64_t> block_hashes;
 };
 
 // Progreso: bytes originales procesados y archivo actual. Devolver false cancela.
@@ -65,6 +80,53 @@ bool readPackFile(const std::filesystem::path& file, const std::string& path, st
 // Identificador del contenido (hash del indice y el tamano): cambia si el
 // paquete cambia.
 std::string packId(const std::filesystem::path& file);
+
+// --- Integridad (ROADMAP 3.5) ---------------------------------------------------
+
+// XXH64 (semilla 0 por defecto), de una vez o por trozos.
+std::uint64_t xxh64(const void* data, std::size_t size, std::uint64_t seed = 0);
+class Xxh64 {
+public:
+    explicit Xxh64(std::uint64_t seed = 0) { reset(seed); }
+    void reset(std::uint64_t seed = 0);
+    void update(const void* data, std::size_t size);
+    std::uint64_t digest() const;
+
+private:
+    std::uint64_t v_[4] = {};
+    std::uint64_t seed_ = 0;
+    std::uint64_t total_ = 0;
+    unsigned char buffer_[32] = {};
+    std::size_t buffered_ = 0;
+};
+
+// Carpeta descomprimida de un paquete (la del juego exportado): lleva
+// .crpack_id (el id del paquete, packId) y .crpack_manifest (ruta, tamano,
+// fecha y XXH64 de cada archivo, escrito al descomprimir).
+enum class PackCheck : int {
+    None = 0,   // solo el id (como antes de la 3.0)
+    Quick = 1,  // ademas, tamano y fecha de cada archivo contra el manifiesto (recorre la carpeta, no lee nada)
+    Full = 2,   // ademas, el XXH64 de cada archivo (lee todo)
+};
+// "none", "quick" (o vacio) y "full", como en game.ini (verify_assets=).
+PackCheck packCheckFromText(const std::string& text);
+struct PackFolderCheck {
+    bool full = false;                // descomprimir entera (otro paquete, sin id o sin manifiesto)
+    std::vector<std::string> repair;  // archivos que faltan o cambiaron: sacarlos otra vez del paquete
+    std::uint64_t repair_bytes = 0;   // lo que ocupan (para la barra de progreso)
+};
+PackFolderCheck checkPackFolder(const std::filesystem::path& folder, const std::string& id, PackCheck check);
+// Descomprime el paquete entero en `folder` (borra lo que hubiera) y escribe
+// el manifiesto y, al final, el id.
+bool extractPackFolder(const std::filesystem::path& file, const std::filesystem::path& folder, const std::string& id,
+                       const PackProgress& progress, std::string* error, std::uint64_t base = 0,
+                       std::uint64_t length = 0);
+// Vuelve a sacar del paquete esas rutas (las de checkPackFolder) y
+// actualiza el manifiesto. Si falla a medias, la siguiente comprobacion las
+// vuelve a ver cambiadas.
+bool repairPackFolder(const std::filesystem::path& file, const std::filesystem::path& folder,
+                      const std::vector<std::string>& paths, const PackProgress& progress, std::string* error,
+                      std::uint64_t base = 0, std::uint64_t length = 0);
 
 }  // namespace cramion::project
 

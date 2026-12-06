@@ -690,7 +690,9 @@ std::string androidManifest(const AndroidPackageInput& input) {
       << "        android:extractNativeLibs=\"" << (input.cpp_scripts.sources.empty() ? "false" : "true") << "\"\n"
       << "        android:isGame=\"true\"\n"
       << "        android:appCategory=\"game\"\n"
-      << "        android:allowBackup=\"true\"\n"
+      // Copia de seguridad de los datos (Google y adb backup): solo si la
+      // configuracion lo pide (las partidas se podrian sacar y cambiar).
+      << "        android:allowBackup=\"" << (input.allow_backup ? "true" : "false") << "\"\n"
       << "        android:theme=\"@android:style/Theme.Black.NoTitleBar.Fullscreen\">\n"
       << "        <activity\n"
       << "            android:name=\"android.app.NativeActivity\"\n"

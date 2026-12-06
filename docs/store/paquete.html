@@ -18,9 +18,9 @@
     <div class="page-head"><span class="spinner"></span></div>
   </main>
   <footer id="site-footer"></footer>
-  <script src="store.js?v=2"></script>
+  <script src="store.js?v=3"></script>
   <script>
-    const { api, esc, $, icon, fmtNum, fmtBytes, fmtDate, timeAgo, imageUrl, downloadUrl, param, categoryName } = Store;
+    const { api, esc, $, icon, fmtNum, fmtBytes, fmtDate, timeAgo, imageUrl, downloadUrl, param, categoryName, codeBadge, CODE_NOTE } = Store;
     Store.header("store");
     const name = param("n") || "";
 
@@ -47,6 +47,7 @@
         '<h1 class="title">' + esc(p.display_name) + "</h1>" +
         '<p class="muted mono" style="margin:6px 0 0;font-size:13.5px;overflow-wrap:anywhere">' + esc(p.name) + "</p>" +
         (p.hidden ? '<p style="margin:12px 0 0"><span class="badge err">Oculto por un administrador</span></p>' : "") +
+        (latest && latest.has_code ? '<p style="margin:12px 0 0">' + codeBadge(latest) + "</p>" : "") +
         "</div>" +
         '<div class="detail">' +
         "<div>" +
@@ -59,6 +60,7 @@
         '<ul class="versions">' + versions.map(v =>
           "<li><div><b class='mono'>" + esc(v.version) + "</b> " + (latest && v.version === latest.version ? '<span class="badge ok">última</span>' : "") +
           (v.yanked ? ' <span class="badge warn">retirada</span>' : "") +
+          (v.has_code ? " " + codeBadge(v) : "") +
           '<div class="faint" style="font-size:12.5px">' + fmtDate(v.created_at) + " · " + fmtBytes(v.size) + " · " + fmtNum(v.downloads) + " descargas" + (v.engine ? " · motor " + esc(v.engine) : "") + "</div></div>" +
           '<div><a class="btn btn-outline btn-sm" href="' + downloadUrl(p.name, v.version) + '" aria-label="Descargar ' + esc(v.version) + '">' + icon("download", "ic ic-sm") + '<span class="hide-sm">.crwpack</span></a></div>' +
           (v.changelog ? '<div class="ch">' + esc(v.changelog) + "</div>" : "") + "</li>").join("") + "</ul></div>" +
@@ -67,7 +69,8 @@
         '<div class="card card-pad">' +
         (latest ? '<a class="btn btn-primary btn-block" href="' + downloadUrl(p.name, "latest") + '">' + icon("download", "ic ic-sm") + "Descargar v" + esc(latest.version) + "</a>" +
           '<p class="muted" style="font-size:13px;margin:14px 0 8px">O desde el editor: <b>Ventana › Package Manager › Cramion Store</b> y busca:</p>' +
-          '<div class="install" id="copy-name" title="Copiar">' + esc(p.name) + "</div>"
+          '<div class="install" id="copy-name" title="Copiar">' + esc(p.name) + "</div>" +
+          (latest.has_code ? '<p class="muted" style="font-size:13px;margin:14px 0 0">' + icon("code", "ic ic-sm") + " " + esc(CODE_NOTE) + "</p>" : "")
           : '<p class="muted" style="margin:0">Este paquete todavía no tiene versiones publicadas.</p>') +
         (own ? '<a class="btn btn-outline btn-block" style="margin-top:12px" href="panel.html#' + encodeURIComponent(p.name) + '">' + icon("edit", "ic ic-sm") + "Editar mi paquete</a>" : "") +
         "</div>" +

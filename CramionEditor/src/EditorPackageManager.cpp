@@ -22,6 +22,7 @@
 
 #include "Dialogs.h"
 #include "LoadingScreen.h"
+#include "PackageCode.h"
 #include "Theme.h"
 
 #include "CramionCore/crwpack/CrwPack.h"
@@ -61,10 +62,13 @@ struct RemoteVersion {
     std::int64_t created = 0;
     bool yanked = false;
     std::map<std::string, std::string> dependencies;
+    bool has_code = false;  // trae .cpp/.h (lo calcula la Store al subirlo)
 };
 
 struct RemotePackage {
     std::string name, display_name, description, category, license, author, repo_url;
+    std::string author_user;     // la cuenta de la Store (para "Confiar en este autor")
+    std::uint64_t author_id = 0;  // y su numero (un nombre se puede volver a registrar)
     std::vector<std::string> tags;
     std::uint64_t downloads = 0;
     bool featured = false;
@@ -77,6 +81,7 @@ struct RemotePackage {
 struct InstalledPackage {
     std::string name, version, display_name, sha256, source, installed;
     std::map<std::string, std::string> dependencies;
+    int code_files = 0;  // archivos de codigo C++ (PackageCode.h); bloqueado o no, segun la marca
 };
 
 std::string str(const json& j, const char* key) {
@@ -109,6 +114,7 @@ RemoteVersion parseVersion(const json& j) {
     v.created = static_cast<std::int64_t>(num(j, "created_at"));
     v.yanked = j.value("yanked", false);
     if (j.contains("dependencies")) v.dependencies = deps(j["dependencies"]);
+    if (const auto it = j.find("has_code"); it != j.end() && it->is_boolean()) v.has_code = it->get<bool>();
     return v;
 }
 
@@ -122,7 +128,11 @@ RemotePackage parsePackage(const json& j) {
     p.repo_url = str(j, "repo_url");
     p.downloads = num(j, "downloads");
     p.featured = j.value("featured", false);
-    if (j.contains("author") && j["author"].is_object()) p.author = str(j["author"], "display_name");
+    if (j.contains("author") && j["author"].is_object()) {
+        p.author = str(j["author"], "display_name");
+        p.author_user = str(j["author"], "username");
+        p.author_id = num(j["author"], "id");
+    }
     if (j.contains("tags") && j["tags"].is_array()) {
         for (const json& t : j["tags"]) {
             if (t.is_string()) p.tags.push_back(t.get<std::string>());
@@ -210,6 +220,12 @@ bool apiGet(const std::string& registry, const std::string& path, json& out, std
 struct PackageStaged {
     InstalledPackage info;
     fs::path content;  // Library/PackageCache/<nombre>@<version>/
+    // Codigo C++ (PackageCode.h): sus archivos, quien lo publico y si se
+    // compila (false = la carpeta lleva la marca de bloqueo).
+    std::vector<std::string> code_files;
+    std::string author;     // para mostrarlo
+    std::string trust_key;  // vacio = sin autor verificado (un .crwpack del disco)
+    bool allow_code = false;
 };
 
 struct PackageManagerState {
@@ -247,6 +263,16 @@ struct PackageManagerState {
     std::string selected_version;
     bool settings_open = false;
     std::string registry_edit;
+
+    // Codigo C++ de los paquetes (PackageCode.h, hilo principal): lo que
+    // espera a que el usuario decida (ventana modal) antes de copiar nada, y
+    // "Permitir el codigo" de uno ya instalado.
+    std::vector<PackageStaged> code_prompt;
+    bool code_prompt_open = false;
+    bool code_prompt_trust = false;
+    std::string code_allow_name;
+    std::vector<std::string> code_allow_files;
+    fs::path trustFile() const { return localDataFolder("Settings") / "PackageTrust.json"; }
 
     // Exportar
     bool export_open = false;
@@ -348,6 +374,7 @@ std::map<std::string, InstalledPackage> loadInstalled(const fs::path& project) {
         p.source = str(*it, "source");
         p.installed = str(*it, "installed");
         if (it->contains("dependencies")) p.dependencies = deps((*it)["dependencies"]);
+        p.code_files = static_cast<int>(num(*it, "codeFiles"));
         if (crwpack::validName(p.name)) out[p.name] = p;
     }
     return out;
@@ -359,6 +386,7 @@ void saveInstalled(const fs::path& project, const std::map<std::string, Installe
     for (const auto& [name, p] : installed) {
         packages[name] = {{"version", p.version},     {"displayName", p.display_name}, {"sha256", p.sha256},
                           {"source", p.source},       {"installed", p.installed},      {"dependencies", p.dependencies}};
+        if (p.code_files > 0) packages[name]["codeFiles"] = p.code_files;  // solo los que traen C++
     }
     std::error_code ec;
     fs::create_directories(lockFile(project).parent_path(), ec);
@@ -367,6 +395,40 @@ void saveInstalled(const fs::path& project, const std::map<std::string, Installe
 }
 
 fs::path cacheFolder(const fs::path& project) { return project / "Library" / "PackageCache"; }
+
+// Lo preparado esta en Library/PackageCache del proyecto en que se pidio: si
+// entretanto se abrio otro (por ejemplo por MCP), no es para este.
+bool stagedFor(const std::vector<PackageStaged>& staged, const fs::path& project) {
+    for (const PackageStaged& st : staged) {
+        if (st.content.parent_path() != cacheFolder(project)) return false;
+    }
+    return true;
+}
+
+// Las DLL de los scripts de C++ ya compiladas llevan codigo que ya no debe
+// cargarse (un paquete bloqueado o quitado; upToDate() solo mira fechas y no
+// ve fuentes que desaparecen): se borran y se vuelve a mirar la carpeta. false
+// si alguna no se pudo borrar (en uso).
+bool dropCompiledScripts(scripting::CppScriptSystem& cpp, const fs::path& build) {
+#if defined(_WIN32)
+    const fs::path library_ext = ".dll";
+#else
+    const fs::path library_ext = ".so";
+#endif
+    std::vector<fs::path> libraries;
+    std::error_code ec;
+    for (fs::directory_iterator it(build, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() == library_ext) libraries.push_back(it->path());
+    }
+    bool removed = true;
+    for (const fs::path& library : libraries) {
+        std::error_code rm;
+        fs::remove(library, rm);
+        removed &= !rm;
+    }
+    cpp.setBuildFolder(build);
+    return removed;
+}
 
 // Lo instalado del proyecto abierto (se relee al cambiar de proyecto).
 void syncProject(PackageManagerState& s, const fs::path& project) {
@@ -377,6 +439,16 @@ void syncProject(PackageManagerState& s, const fs::path& project) {
     s.selected.clear();
     s.last_result.clear();
     s.last_error.clear();
+    // Lo que esperaba permiso para su codigo C++ era para el otro proyecto (se
+    // abrio otro, por ejemplo por MCP): no se instala en este.
+    if (!s.code_prompt.empty()) {
+        s.code_prompt.clear();
+        s.busy = false;  // mientras se pregunta no hay ningun hilo en marcha
+        s.setStatus({});
+    }
+    s.code_prompt_open = false;
+    s.code_allow_name.clear();
+    s.code_allow_files.clear();
 }
 
 // Descarga (o toma de la cache), verifica y extrae un paquete y, antes, sus
@@ -396,6 +468,7 @@ public:
         visiting_.insert(name);
 
         std::string pkg_name = name, pkg_version = version, sha;
+        std::string author, trust_key;  // quien lo publico (codigo C++: PackageCode.h)
         fs::path archive;
         std::error_code ec;
         if (!local.empty()) {
@@ -427,6 +500,12 @@ public:
                 return false;
             }
             const RemotePackage remote = parsePackage(reply.value("package", json::object()));
+            // La cuenta de la Store que lo publico (no el "author" del manifiesto).
+            author = remote.author.empty() ? remote.author_user : remote.author;
+            // Con su usuario: el nombre visible lo elige cada uno (otro puede
+            // llamarse igual) y la ventana pregunta si se confia en esa cuenta.
+            if (!remote.author_user.empty() && author != remote.author_user) author += " (@" + remote.author_user + ")";
+            trust_key = packagecode::trustKey(registry_, remote.author_user, remote.author_id);
             const RemoteVersion* chosen = nullptr;
             for (const RemoteVersion& v : remote.versions) {
                 if (pkg_version.empty() ? !v.yanked : v.version == pkg_version) {
@@ -449,6 +528,13 @@ public:
                 return false;
             }
             pkg_version = chosen->version;
+            // El nombre y la version acaban en rutas (la cache y Assets/Packages):
+            // solo validos, diga lo que diga el servidor (con "../" se escribiria
+            // fuera, sin pasar por la pregunta del codigo C++).
+            if (!crwpack::validName(pkg_name) || !crwpack::validVersion(pkg_version)) {
+                error = name + ": la Store devolvio un nombre o una version no validos";
+                return false;
+            }
             sha = chosen->sha256;
             archive = cacheFolder(project_) / (name + "@" + pkg_version + ".crwpack");
             fs::create_directories(archive.parent_path(), ec);
@@ -530,6 +616,17 @@ public:
 
         PackageStaged st;
         st.content = content;
+        // Codigo C++: se decide en el hilo principal antes de copiar nada.
+        st.code_files = packagecode::codeFilesIn(content);
+        if (local.empty()) {
+            st.author = author;
+            st.trust_key = trust_key;
+        } else {
+            // El "author" del manifiesto lo escribe cualquiera: no vale para confiar.
+            const std::string declared = str(manifest, "author");
+            st.author = declared.empty() ? "archivo del disco (autor sin verificar)" : declared + " (archivo del disco, sin verificar)";
+        }
+        st.info.code_files = static_cast<int>(st.code_files.size());
         st.info.name = pkg_name;
         st.info.version = pkg_version;
         st.info.display_name = str(manifest, "displayName").empty() ? pkg_name : str(manifest, "displayName");
@@ -622,7 +719,8 @@ void EditorApp::packageFetchDetail(const std::string& name) {
     });
 }
 
-void EditorApp::packageInstall(const std::string& name, const std::string& version, const fs::path& local_file) {
+void EditorApp::packageInstall(const std::string& name, const std::string& version, const fs::path& local_file,
+                               int code_policy) {
     PackageManagerState& s = packageManager();
     if (s.busy) return;
     s.busy = true;
@@ -636,10 +734,11 @@ void EditorApp::packageInstall(const std::string& name, const std::string& versi
     const fs::path project = project_.folder;
     const std::string registry = s.registry;
     std::map<std::string, InstalledPackage> installed = s.installed;
-    s.run([state, project, registry, installed, name, version, local_file] {
+    const auto policy = static_cast<packagecode::Policy>(code_policy);
+    s.run([state, project, registry, installed, name, version, local_file, policy] {
         auto installer = std::make_shared<Installer>(*state, project, registry, installed);
         const bool ok = installer->install(name, version, local_file, false);
-        state->post([installer, ok, state](EditorApp& app) {
+        state->post([installer, ok, state, policy](EditorApp& app) {
             state->busy = false;
             state->setStatus({});
             if (!ok) {
@@ -648,7 +747,30 @@ void EditorApp::packageInstall(const std::string& name, const std::string& versi
                 std::cerr << "[Paquetes] " << installer->error << "\n";
                 return;
             }
-            app.packageApplyStaged(installer->staged);
+            if (!app.has_project_ || !stagedFor(installer->staged, app.project_.folder)) {
+                state->last_error = "Se abrio otro proyecto mientras se preparaba la instalacion: no se instala en este";
+                app.pushToast("Package Manager", state->last_error, 2);
+                return;
+            }
+            // Codigo C++ (PackageCode.h): nunca se compila sin permiso. La
+            // ventana pregunta antes de copiar nada; el MCP decide con allow_cpp.
+            std::vector<PackageStaged> staged = installer->staged;
+            const packagecode::TrustList trust = packagecode::loadTrust(state->trustFile());
+            bool ask = false;
+            for (PackageStaged& st : staged) {
+                const packagecode::Decision d = packagecode::decide(st.code_files, st.trust_key, trust, policy);
+                st.allow_code = d == packagecode::Decision::NoCode || d == packagecode::Decision::Allow;
+                ask |= d == packagecode::Decision::Ask;
+            }
+            if (ask) {
+                state->busy = true;  // hasta que el usuario decida
+                state->setStatus("Esperando tu permiso para el codigo C++ del paquete...");
+                state->code_prompt = std::move(staged);
+                state->code_prompt_open = true;
+                state->code_prompt_trust = false;
+                return;
+            }
+            app.packageApplyStaged(staged);
         });
     });
 }
@@ -657,18 +779,63 @@ void EditorApp::packageInstall(const std::string& name, const std::string& versi
 // principal: toca la base de datos de assets).
 void EditorApp::packageApplyStaged(const std::vector<PackageStaged>& staged) {
     PackageManagerState& s = packageManager();
+    // Se abrio otro proyecto mientras se esperaba (importaciones, la pregunta
+    // del codigo C++): lo preparado era para el anterior.
+    if (!has_project_ || !stagedFor(staged, project_.folder)) {
+        s.busy = false;
+        s.setStatus({});
+        s.last_error = "Se abrio otro proyecto mientras se preparaba la instalacion: no se instala en este";
+        pushToast("Package Manager", s.last_error, 2);
+        return;
+    }
+    // Codigo C++ que se compilo cuando estaba permitido y ahora se instala
+    // bloqueado: hay que sacarlo de la DLL de los scripts (abajo), y en Play
+    // o compilando esa DLL esta en uso (o sale una nueva que aun lo lleva).
+    bool blocks_code = false;
+    for (const PackageStaged& st : staged) {
+        if (st.code_files.empty() || st.allow_code) continue;
+        const fs::path target = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(st.info.name);
+        std::error_code ec;
+        blocks_code |= fs::exists(target, ec) && !packagecode::isBlocked(target);
+    }
     // Los modelos sin importar de un paquete (.fbx, .obj...) se importan en
     // otro hilo y escriben su .crdata al terminar: con uno en marcha, cambiar
     // ya la carpeta dejaria el modelo de la version anterior en la nueva. Se
     // aplica cuando terminen (sigue ocupado hasta entonces).
-    if (!imports_.empty()) {
+    if (!imports_.empty() || (blocks_code && (playing() || cpp_scripts_.compiling()))) {
         s.busy = true;
-        s.setStatus("Esperando a que terminen las importaciones...");
+        s.setStatus(!imports_.empty() ? "Esperando a que terminen las importaciones..."
+                                      : "Esperando a que acaben Play y la compilacion de los scripts de C++...");
         s.post([staged](EditorApp& app) { app.packageApplyStaged(staged); });
         return;
     }
     s.busy = false;
     s.setStatus({});
+    std::string compiled_code;
+    if (blocks_code) {
+        for (const PackageStaged& st : staged) {
+            const fs::path target = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(st.info.name);
+            if (!st.code_files.empty() && !st.allow_code && !packagecode::isBlocked(target) &&
+                !packagecode::codeFilesIn(target).empty()) {
+                compiled_code += (compiled_code.empty() ? "" : ", ") + st.info.display_name;
+            }
+        }
+    }
+    if (!compiled_code.empty()) {
+        // Su codigo sigue dentro de la DLL de los scripts (se compilo cuando
+        // estaba permitido): se borra y, si queda codigo C++ en el proyecto,
+        // la siguiente mirada (ya con la marca puesta) compila sin el. Sin Play
+        // ni compilacion en marcha (se espero arriba) nadie la tiene abierta.
+        waitCppSourceCheck();  // la tarea de disco lee la ruta de la DLL
+        const bool removed = dropCompiledScripts(cpp_scripts_, project_.libraryFolder() / "CppScripts");
+        cpp_last_check_ = -10.0;  // con mas codigo C++, se compila ya
+        std::cout << "[Paquetes] Codigo C++ de " << compiled_code << " quitado de los scripts compilados\n";
+        if (!removed) {
+            s.last_error = "No se pudo borrar la DLL de los scripts (Library/CppScripts), que aun lleva el codigo de " +
+                           compiled_code + ": cierra lo que la use y borrala";
+            pushToast("Package Manager", s.last_error, 3);
+        }
+    }
     std::string summary;
     for (const PackageStaged& st : staged) {
         const fs::path target = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(st.info.name);
@@ -681,15 +848,35 @@ void EditorApp::packageApplyStaged(const std::vector<PackageStaged>& staged) {
             return;
         }
         fs::create_directories(target, ec);
+        // Codigo C++ sin permiso: la marca va ANTES de copiar los .cpp, asi el
+        // sistema de scripts nunca llega a verlos sin ella (PackageCode.h).
+        const bool code_blocked = !st.code_files.empty() && !st.allow_code;
+        if (code_blocked) {
+            std::string marker_error;
+            if (!packagecode::setBlocked(target, true, st.code_files, &marker_error)) {
+                s.last_error = "No se instala " + st.info.name + ": " + marker_error;
+                pushToast("Package Manager", s.last_error, 3);
+                return;
+            }
+        }
         importFolder(st.content, target);
         fs::remove(target / ".crwpack-ok", ec);
+        // Codigo permitido: con fecha de ahora, para que se compile aunque la
+        // DLL de los scripts sea mas nueva que el paquete.
+        if (!st.code_files.empty() && !code_blocked) packagecode::touch(target, st.code_files);
         const auto previous = s.installed.find(st.info.name);
         const std::string before = previous != s.installed.end() ? previous->second.version : std::string();
         s.installed[st.info.name] = st.info;
         std::cout << "[Paquetes] " << st.info.name << " " << (before.empty() ? "" : before + " -> ") << st.info.version
                   << " instalado en Assets/Packages/" << st.info.name << "\n";
+        if (!st.code_files.empty()) {
+            std::cout << "[Paquetes] " << st.info.name << ": " << st.code_files.size() << " archivo(s) de codigo C++ "
+                      << (code_blocked ? "BLOQUEADOS (no se compilan hasta permitirlo en el Package Manager)" : "permitidos")
+                      << "\n";
+        }
         if (!summary.empty()) summary += ", ";
         summary += st.info.display_name + " " + st.info.version;
+        if (code_blocked) summary += " (codigo C++ bloqueado: " + std::to_string(st.code_files.size()) + " archivos)";
     }
     saveInstalled(project_.folder, s.installed, s.registry);
     s.last_result = summary.empty() ? std::string() : "Instalado: " + summary;
@@ -705,6 +892,15 @@ void EditorApp::packageRemove(const std::string& name) {
         return;
     }
     const fs::path target = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(name);
+    // Su codigo C++, si se compilo (permitido), sigue en la DLL de los scripts:
+    // se quita con el paquete. En Play o compilando esa DLL esta en uso.
+    const bool compiled_code = !packagecode::isBlocked(target) && !packagecode::codeFilesIn(target).empty();
+    if (compiled_code && (playing() || cpp_scripts_.compiling())) {
+        s.last_error = "Para Play (o espera a que acabe la compilacion de los scripts) para quitar " + name +
+                       ": su codigo C++ esta compilado en los scripts";
+        pushToast("Package Manager", s.last_error, 2);
+        return;
+    }
     std::error_code ec;
     fs::remove_all(target, ec);
     if (ec) {
@@ -721,6 +917,16 @@ void EditorApp::packageRemove(const std::string& name) {
     s.last_error.clear();
     std::cout << "[Paquetes] " << name << " quitado del proyecto\n";
     pushToast("Paquete quitado", name, 0);
+    if (compiled_code) {
+        waitCppSourceCheck();  // la tarea de disco lee la ruta de la DLL
+        if (!dropCompiledScripts(cpp_scripts_, project_.libraryFolder() / "CppScripts")) {
+            s.last_error = "No se pudo borrar la DLL de los scripts (Library/CppScripts), que aun lleva el codigo de " + name +
+                           ": cierra lo que la use y borrala";
+            pushToast("Package Manager", s.last_error, 3);
+        }
+        cpp_last_check_ = -10.0;  // con mas codigo C++, se compila ya sin el
+        std::cout << "[Paquetes] Codigo C++ de " << name << " quitado de los scripts compilados\n";
+    }
 }
 
 void EditorApp::packageOpenExport() {
@@ -839,6 +1045,116 @@ void EditorApp::drawPackageManagerWindow() {
 
     if (!has_project_) return;
     syncProject(s, project_.folder);
+
+    // --- Codigo C++ de un paquete (PackageCode.h): se pregunta antes de copiar
+    // nada a Assets, aunque la ventana este cerrada. ---
+    const auto codeList = [](const char* id, const std::vector<std::string>& files) {
+        const float rows = static_cast<float>(std::min<std::size_t>(files.size(), 8));
+        ImGui::BeginChild(id, ImVec2(0.0f, (rows + 0.6f) * ImGui::GetTextLineHeightWithSpacing()), ImGuiChildFlags_Borders);
+        for (const std::string& f : files) ImGui::TextUnformatted(f.c_str());
+        ImGui::EndChild();
+    };
+    constexpr const char* kCodeWarning =
+        "Al compilarse, el código C++ se ejecuta con tus permisos dentro del editor y del juego: puede leer, cambiar o "
+        "borrar tus archivos y conectarse a internet. Permítelo solo si confías en quien lo publicó.";
+    if (s.code_prompt_open) {
+        ImGui::OpenPopup("Código C++ en el paquete##pm_code");
+        s.code_prompt_open = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Código C++ en el paquete##pm_code", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        if (s.code_prompt.empty()) ImGui::CloseCurrentPopup();  // se abrio otro proyecto (syncProject)
+        ImGui::TextWrapped("Este paquete trae código C++. %s", kCodeWarning);
+        std::vector<std::string> trust_keys, trust_names;
+        for (const PackageStaged& st : s.code_prompt) {
+            if (st.code_files.empty() || st.allow_code) continue;
+            ImGui::SeparatorText((st.info.display_name + " " + st.info.version).c_str());
+            ImGui::TextDisabled("Publicado por %s  ·  %zu archivo(s) de código", st.author.empty() ? "(desconocido)" : st.author.c_str(),
+                                st.code_files.size());
+            codeList(("##pm_code_" + st.info.name).c_str(), st.code_files);
+            if (!st.trust_key.empty() && std::find(trust_keys.begin(), trust_keys.end(), st.trust_key) == trust_keys.end()) {
+                trust_keys.push_back(st.trust_key);
+                trust_names.push_back(st.author);
+            }
+        }
+        ImGui::Spacing();
+        if (!trust_keys.empty()) {
+            std::string names;
+            for (const std::string& n : trust_names) names += (names.empty() ? "" : ", ") + n;
+            ImGui::Checkbox(("Confiar en " + names + " (no volver a preguntar por sus paquetes)").c_str(), &s.code_prompt_trust);
+        } else {
+            ImGui::TextDisabled("Un .crwpack del disco no tiene autor verificado: siempre se pregunta.");
+        }
+        ImGui::Spacing();
+        int choice = 0;  // 1 permitir, 2 sin el codigo, 3 cancelar
+        if (ImGui::Button("Instalar y permitir el código")) choice = 1;
+        ImGui::SameLine();
+        if (ImGui::Button("Instalar sin el código")) choice = 2;
+        ImGui::SetItemTooltip("Se instalan los assets; el código queda bloqueado (no se compila) hasta que lo permitas\n"
+                              "en la ficha del paquete.");
+        ImGui::SameLine();
+        if (ImGui::Button("Cancelar") || ImGui::IsKeyPressed(ImGuiKey_Escape)) choice = 3;
+        if (s.code_prompt.empty()) choice = 0;  // ya descartada (syncProject): se esta cerrando
+        if (choice != 0) {
+            std::vector<PackageStaged> staged = std::move(s.code_prompt);
+            s.code_prompt.clear();
+            ImGui::CloseCurrentPopup();
+            if (choice == 3) {
+                s.busy = false;
+                s.setStatus({});
+                s.last_error = "Instalación cancelada: el paquete trae código C++ y no se permitió";
+                std::cout << "[Paquetes] " << s.last_error << "\n";
+            } else {
+                if (choice == 1) {
+                    for (PackageStaged& st : staged) st.allow_code = true;
+                    if (s.code_prompt_trust && !trust_keys.empty()) {
+                        packagecode::TrustList trust = packagecode::loadTrust(s.trustFile());
+                        trust.authors.insert(trust_keys.begin(), trust_keys.end());
+                        packagecode::saveTrust(s.trustFile(), trust);
+                    }
+                }
+                packageApplyStaged(staged);
+            }
+        }
+        ImGui::EndPopup();
+    }
+
+    // "Permitir el código" de un paquete ya instalado con el código bloqueado.
+    if (!s.code_allow_name.empty() && !ImGui::IsPopupOpen("Permitir el código C++##pm_allow")) {
+        ImGui::OpenPopup("Permitir el código C++##pm_allow");
+    }
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Permitir el código C++##pm_allow", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextWrapped("%s trae %zu archivo(s) de código C++ bloqueados. %s", s.code_allow_name.c_str(), s.code_allow_files.size(),
+                           kCodeWarning);
+        codeList("##pm_allow_files", s.code_allow_files);
+        ImGui::Spacing();
+        bool close = s.code_allow_name.empty();  // se abrio otro proyecto (syncProject)
+        if (ImGui::Button("Permitir y compilar") && !close) {
+            std::string error;
+            const fs::path folder = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(s.code_allow_name);
+            if (packagecode::setBlocked(folder, false, {}, &error)) {
+                s.last_result = "Código C++ permitido: " + s.code_allow_name;
+                std::cout << "[Paquetes] " << s.last_result << " (se compila con los scripts del proyecto)\n";
+                packagecode::touch(folder, s.code_allow_files);  // mas nuevos que la DLL: se compilan
+                refreshDatabase();
+                startCppCompile(" (código de " + s.code_allow_name + ")");
+            } else {
+                s.last_error = error;
+                pushToast("Package Manager", error, 3);
+            }
+            close = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancelar") || ImGui::IsKeyPressed(ImGuiKey_Escape)) close = true;
+        if (close) {
+            s.code_allow_name.clear();
+            s.code_allow_files.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
     if (!show_package_manager_) return;
 
     // Al abrir: catalogo y buscar actualizaciones de lo instalado.
@@ -1053,6 +1369,22 @@ void EditorApp::drawPackageManagerWindow() {
                 ImGui::SameLine();
                 ImGui::TextDisabled("(desde archivo)");
             }
+            // Codigo C++ (PackageCode.h): bloqueado hasta que se permita.
+            if (installed->code_files > 0) {
+                const fs::path folder = project_.assetsFolder() / "Packages" / dialogs::fromUtf8(name);
+                const bool blocked = packagecode::isBlocked(folder);
+                ImGui::TextColored(theme::vec(blocked ? theme::kYellow : theme::kTextDim), "Código C++: %d archivo(s), %s",
+                                   installed->code_files, blocked ? "bloqueado (no se compila)" : "permitido");
+                if (blocked) {
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(busy);
+                    if (ImGui::SmallButton("Permitir el código...")) {
+                        s.code_allow_name = name;
+                        s.code_allow_files = packagecode::codeFilesIn(folder);
+                    }
+                    ImGui::EndDisabled();
+                }
+            }
         }
         ImGui::Separator();
 
@@ -1140,6 +1472,10 @@ void EditorApp::drawPackageManagerWindow() {
                                 chosen->engine.empty() ? "" : ("  ·  motor " + chosen->engine).c_str());
             if (chosen->yanked) {
                 ImGui::TextColored(theme::vec(theme::kYellow), "El autor retiró esta versión: solo instálala si la necesitas.");
+            }
+            if (chosen->has_code) {
+                ImGui::TextColored(theme::vec(theme::kYellow),
+                                   "Contiene código C++: antes de instalarla verás sus archivos y decidirás si se compila.");
             }
         }
         ImGui::Spacing();
@@ -1284,6 +1620,11 @@ std::string EditorApp::packageMcpTool(const std::string& name, const std::string
                            {"installed", p.installed},
                            {"dependencies", p.dependencies},
                            {"folder", "Assets/Packages/" + id}});
+            // Codigo C++ (PackageCode.h): cuantos archivos y si esta bloqueado.
+            if (p.code_files > 0) {
+                out.back()["code_files"] = p.code_files;
+                out.back()["code_blocked"] = packagecode::isBlocked(project_.assetsFolder() / "Packages" / dialogs::fromUtf8(id));
+            }
         }
         return out;
     };
@@ -1343,6 +1684,7 @@ std::string EditorApp::packageMcpTool(const std::string& name, const std::string
                             {"featured", p.featured},
                             {"tags", p.tags},
                             {"latest", p.has_latest ? p.latest.version : std::string()},
+                            {"has_code", p.has_latest && p.latest.has_code},  // la ultima trae C++ (allow_cpp)
                             {"installed_version", have},
                             {"update_available",
                              !have.empty() && p.has_latest && crwpack::compareVersions(p.latest.version, have) > 0}});
@@ -1379,6 +1721,7 @@ std::string EditorApp::packageMcpTool(const std::string& name, const std::string
                                 {"engine", v.engine},
                                 {"changelog", v.changelog},
                                 {"dependencies", v.dependencies},
+                                {"has_code", v.has_code},  // trae C++: package_install pide allow_cpp
                                 {"published", dateText(v.created)}});
         }
         return json{{"name", p.name},
@@ -1398,6 +1741,10 @@ std::string EditorApp::packageMcpTool(const std::string& name, const std::string
         const std::string file = text("file");
         const std::string id = text("name");
         std::string version = text("version");
+        // Codigo C++ del paquete (PackageCode.h): por MCP no se pregunta; solo
+        // se compila con allow_cpp=true explicito (sin el, queda bloqueado).
+        const bool allow_cpp = flag("allow_cpp", false);
+        const int code_policy = static_cast<int>(allow_cpp ? packagecode::Policy::Allow : packagecode::Policy::Block);
         if (!file.empty()) {
             fs::path path = dialogs::fromUtf8(file);
             if (path.is_relative()) path = project_.folder / path;
@@ -1406,7 +1753,7 @@ std::string EditorApp::packageMcpTool(const std::string& name, const std::string
                 error = "No existe el archivo " + dialogs::utf8(path);
                 return {};
             }
-            packageInstall({}, {}, path);
+            packageInstall({}, {}, path, code_policy);
         } else {
             if (!crwpack::validName(id)) {
                 error = "Falta 'name' (el identificador del paquete) o 'file' (un .crwpack del disco)";
@@ -1417,12 +1764,16 @@ std::string EditorApp::packageMcpTool(const std::string& name, const std::string
                 error = "Version no valida: " + version + " (MAYOR.MENOR.PARCHE, p. ej. 1.2.0, o latest)";
                 return {};
             }
-            packageInstall(id, version, {});
+            packageInstall(id, version, {}, code_policy);
         }
         return json{{"started", true},
                     {"previous_version", installedVersion(id)},
-                    {"note", "Descarga (o toma de Library/PackageCache), comprueba el SHA-256, instala sus dependencias y "
-                             "copia a Assets/Packages en segundo plano: mira package_state hasta que busy sea false."}}
+                    {"allow_cpp", allow_cpp},
+                    {"note", std::string("Descarga (o toma de Library/PackageCache), comprueba el SHA-256, instala sus dependencias y "
+                                         "copia a Assets/Packages en segundo plano: mira package_state hasta que busy sea false. ") +
+                                 (allow_cpp ? "Su codigo C++ (si trae) se permite y se compila."
+                                            : "Si trae codigo C++ queda BLOQUEADO (no se compila; package_state lo dice en "
+                                              "code_blocked): para permitirlo, package_install con allow_cpp=true.")}}
             .dump();
     }
 

@@ -532,14 +532,17 @@ const std::vector<ToolDef>& toolDefs() {
                       {"sort", prop("string", "downloads (por defecto), recent, name o featured")}, {"limit", prop("integer", "Cuantos (1-100, 50)")},
                       {"show", prop("boolean", "Abrir la ventana del Package Manager (para ensenarla o capturarla con screenshot)")},
                       {"select", prop("string", "Con show: el paquete elegido en la ventana")}}, {}});
-        d.push_back({"package_versions", "Todas las versiones publicadas de un paquete de la Store, de la mas nueva a la mas vieja: tamano, SHA-256, cambios, dependencias, motor y si el autor la retiro; y la version instalada.",
+        d.push_back({"package_versions", "Todas las versiones publicadas de un paquete de la Store, de la mas nueva a la mas vieja: tamano, SHA-256, cambios, dependencias, motor, si trae codigo C++ (has_code: package_install pide allow_cpp) y si el autor la retiro; y la version instalada.",
                      {{"name", prop("string", "Identificador del paquete (com.autor.paquete)")}}, {"name"}});
         d.push_back({"package_install", "Instala, actualiza o baja de version un paquete: 'name' y 'version' (sin version o 'latest': la ultima no retirada) desde la Store, o 'file' con un .crwpack del disco. Descarga (o lo toma de Library/PackageCache), comprueba el SHA-256, instala antes sus dependencias y cambia Assets/Packages/<nombre> por la version pedida. Corre en segundo plano: mira package_state.",
                      {{"name", prop("string", "Identificador del paquete")}, {"version", prop("string", "Version exacta (1.2.0) o latest")},
-                      {"file", prop("string", "Ruta de un .crwpack (en vez de la Store)")}}, {}});
+                      {"file", prop("string", "Ruta de un .crwpack (en vez de la Store)")},
+                      {"allow_cpp", prop("boolean", "Permitir que se compile el codigo C++ (.cpp/.h) que traiga el paquete. Por defecto false: "
+                                                    "el paquete se instala con su codigo bloqueado (no se compila). Ponlo solo si el usuario lo pidio: "
+                                                    "ese codigo se ejecuta con sus permisos")}}, {}});
         d.push_back({"package_remove", "Quita un paquete del proyecto: borra Assets/Packages/<nombre> y lo saca de ProjectSettings/Packages.json.",
                      {{"name", prop("string", "Identificador del paquete")}}, {"name"}});
-        d.push_back({"package_state", "Estado del Package Manager: busy, status y progreso (done/total en bytes) de la tarea en curso, importing (modelos .fbx/.obj de un paquete que aun se importan: quitar espera a 0), last_result, last_error, export_result, el servidor y los paquetes instalados.", json::object(), {}});
+        d.push_back({"package_state", "Estado del Package Manager: busy, status y progreso (done/total en bytes) de la tarea en curso, importing (modelos .fbx/.obj de un paquete que aun se importan: quitar espera a 0), last_result, last_error, export_result, el servidor y los paquetes instalados (con code_files y code_blocked si traen codigo C++).", json::object(), {}});
         d.push_back({"package_registry", "Servidor de paquetes (la API de la Cramion Store). Sin 'url' dice cual se usa; con 'url' lo cambia (save=false: solo hasta cerrar el editor) y reset=true vuelve al de por defecto.",
                      {{"url", prop("string", "https://servidor/api (http solo a localhost, para pruebas)")}, {"save", prop("boolean", "Guardarlo para las proximas veces (por defecto si)")},
                       {"reset", prop("boolean", "Volver al servidor por defecto")}}, {}});

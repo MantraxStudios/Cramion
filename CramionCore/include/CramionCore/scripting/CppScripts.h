@@ -220,6 +220,12 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// Codigo de un paquete sin permiso (ROADMAP 3.5, ver CramionEditor/src/PackageCode.h):
+// una carpeta de Assets con este archivo (Assets/Packages/<paquete>/, lo pone
+// el Package Manager) no se compila: sus .cpp y .h no entran en la DLL de los
+// scripts, ni en el editor ni al exportar, hasta que el usuario lo permita.
+inline constexpr const char* kCppBlockedMarker = ".cramion-codigo-bloqueado";
+
 }  // namespace cramion::scripting
 
 #endif  // CRAMION_CORE_CPP_SCRIPTS_H

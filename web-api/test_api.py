@@ -1,28 +1,44 @@
 #!/usr/bin/env python3
 """Prueba de humo de cramion_api.py: arranca un servidor temporal y recorre
-registro, login, paquete, subida por trozos, descarga (con Range) y admin.
+registro, login, paquete, subida por trozos, descarga (con Range), admin y
+has_code (paquetes con codigo C++, tambien en una base de antes).
 
     python3 test_api.py
 """
 
 import json
+import sqlite3
 import struct
 import sys
 import tempfile
 import threading
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import cramion_api as api  # noqa: E402
 
 
-def fake_crwpack(name: str, version: str, payload: bytes) -> bytes:
+def fake_crwpack(name: str, version: str, payload: bytes, files=None, break_index=False) -> bytes:
+    """Un .crwpack con el indice de verdad (CWIX + CRC32) y el contenido guardado
+    en un bloque. `files`: rutas dentro del paquete (el contenido se reparte)."""
+    files = files or ["Rocas/roca.bin"]
     manifest = json.dumps({"format": 1, "name": name, "version": version, "dependencies": {"com.base": "1.0.0"}}).encode()
-    header = api.CRW_HEADER.pack(api.CRW_MAGIC, 1, 0, 1 << 20, 1, 1, len(payload),
-                                 api.CRW_HEADER.size, len(manifest), 0, api.CRW_HEADER.size + len(manifest) + len(payload))
-    return header + manifest + payload
+    index = b"CWIX" + struct.pack("<I", len(files))
+    offset = 0
+    for i, path in enumerate(files):
+        size = len(payload) - offset if i == len(files) - 1 else 0
+        raw = path.encode("utf-8")
+        index += struct.pack("<H", len(raw)) + raw + struct.pack("<QQ", offset, size)
+        offset += size
+    index += struct.pack("<Q", 1) + struct.pack("<QIIII", api.CRW_HEADER.size + len(manifest), len(payload), len(payload),
+                                                zlib.crc32(payload), 0)
+    index += struct.pack("<I", zlib.crc32(index) ^ (1 if break_index else 0))
+    header = api.CRW_HEADER.pack(api.CRW_MAGIC, 1, 0, 1 << 20, len(files), 1, len(payload),
+                                 api.CRW_HEADER.size, len(manifest), len(index), api.CRW_HEADER.size + len(manifest) + len(payload))
+    return header + manifest + payload + index
 
 
 def main():
@@ -82,6 +98,7 @@ def main():
             off += len(chunk)
         v = call("POST", "/uploads/%s/finish" % up["upload_id"], token=tb, expect=201)["version"]
         assert v["version"] == ver and v["dependencies"] == {"com.base": "1.0.0"}
+        assert v["has_code"] is False, v  # solo assets: sin codigo C++
 
     # Nombre equivocado dentro del .crwpack.
     bad = fake_crwpack("com.otro", "2.0.0", b"x")
@@ -118,9 +135,51 @@ def main():
     assert len(call("GET", "/admin/log", token=tr)["log"]) > 3
     call("DELETE", "/packages/com.bob.rocas", token=tr)
     call("GET", "/packages/com.bob.rocas", expect=404)
+
+    # Codigo C++ (has_code): la web lo marca y el editor pide permiso.
+    tb = call("POST", "/auth/login", {"login": "bob", "password": "contrasena1"})["token"]  # el baneo cerro su sesion
+
+    def publish(name, ver, pack, expect=201):
+        up = call("POST", "/packages/%s/uploads" % name, {"version": ver, "size": len(pack)}, token=tb, expect=201)
+        call("PUT", "/uploads/%s?offset=0" % up["upload_id"], raw=pack, token=tb)
+        return call("POST", "/uploads/%s/finish" % up["upload_id"], token=tb, expect=expect)
+
+    call("POST", "/packages", {"name": "com.bob.scripts", "display_name": "Scripts", "category": "scripts"}, token=tb, expect=201)
+    code_files = ["Scripts/Roca.cpp", "Scripts/Roca.h", "Texturas/roca.png"]
+    v = publish("com.bob.scripts", "1.0.0", fake_crwpack("com.bob.scripts", "1.0.0", b"codigo", code_files))["version"]
+    assert v["has_code"] is True, v
+    assert call("GET", "/packages/com.bob.scripts")["package"]["latest"]["has_code"] is True
+    assert call("GET", "/packages?category=scripts")["packages"][0]["latest"]["has_code"] is True
+    # Un .crwpack con el indice roto no se publica (el editor no lo abriria).
+    bad = publish("com.bob.scripts", "1.0.1", fake_crwpack("com.bob.scripts", "1.0.1", b"x", code_files, True), expect=400)
+    assert bad["code"] == "bad_pack", bad
+    assert api.is_code_file("A/B.HPP") and api.is_code_file("x.inl") and not api.is_code_file("x.png")
+    assert not api.is_code_file(".h") and not api.is_code_file("cpp")
     srv.shutdown()
     # Informes de cierre de los juegos (su propio servidor temporal).
     assert api.crash_selftest(), "fallo el selftest de informes de cierre"
+
+    # Una base de antes (sin la columna has_code): se anade y se rellena con
+    # el indice de los .crwpack ya subidos.
+    old = Path(tempfile.mkdtemp(prefix="crw-api-old-"))
+    con = sqlite3.connect(old / "cramion.db")
+    con.executescript(api.SCHEMA.replace("  has_code INTEGER,\n", ""))
+    assert "has_code" not in [r[1] for r in con.execute("PRAGMA table_info(versions)")]
+    con.execute("INSERT INTO users(id, username, email, pass_hash, created_at) VALUES (1, 'ana', 'ana@x.test', 'x', 0)")
+    con.execute("INSERT INTO packages(id, name, display_name, owner_id, created_at, updated_at) VALUES (1, 'com.ana.cpp', 'C', 1, 0, 0)")
+    con.execute("INSERT INTO packages(id, name, display_name, owner_id, created_at, updated_at) VALUES (2, 'com.ana.arte', 'A', 1, 0, 0)")
+    for pid, ver in ((1, "1.0.0"), (2, "1.0.0"), (2, "2.0.0")):
+        con.execute("INSERT INTO versions(package_id, version, size, sha256, created_at) VALUES (?, ?, 1, 'x', 0)", (pid, ver))
+    con.commit()
+    con.close()
+    (old / "packages" / "com.ana.cpp").mkdir(parents=True)
+    (old / "packages" / "com.ana.arte").mkdir(parents=True)
+    (old / "packages" / "com.ana.cpp" / "1.0.0.crwpack").write_bytes(fake_crwpack("com.ana.cpp", "1.0.0", b"c", ["a.cpp"]))
+    (old / "packages" / "com.ana.arte" / "1.0.0.crwpack").write_bytes(fake_crwpack("com.ana.arte", "1.0.0", b"a", ["a.png"]))
+    migrated = api.Store(old)  # 2.0.0 de com.ana.arte no tiene archivo: se queda en null
+    rows = {(r["package_id"], r["version"]): r["has_code"] for r in migrated.db().execute("SELECT * FROM versions")}
+    assert rows == {(1, "1.0.0"): 1, (2, "1.0.0"): 0, (2, "2.0.0"): None}, rows
+    assert api.version_json(migrated.db().execute("SELECT * FROM versions WHERE package_id = 2 AND version = '2.0.0'").fetchone())["has_code"] is None
     print("OK: todas las pruebas de la API pasaron (%s)" % tmp)
 
 

@@ -27,7 +27,35 @@
 <p>
   La primera vez que se abre, el juego descomprime los assets en <code>%LOCALAPPDATA%/Cramion/Games/&lt;Juego&gt;</code> (y
   solo vuelve a hacerlo si cambian). Los guardados de <code>Prefs</code> van a <code>%LOCALAPPDATA%/Cramion/Saves</code> y el
-  registro y los informes de fallos a <code>%LOCALAPPDATA%/Cramion/Logs</code>.
+  registro y los informes de fallos a <code>%LOCALAPPDATA%/Cramion/Logs</code>. Al arrancar comprueba que lo descomprimido
+  sigue como lo dejó (ver <a href="#integridad">Integridad de los assets</a>).
+</p>
+
+<h3 id="integridad">Integridad de los assets</h3>
+<p>
+  Desde la 3.0 el <code>.crpack</code> lleva detrás del índice una <strong>extensión de sumas</strong> (<code>CRPX</code>): el
+  XXH64 de cada archivo y de cada bloque de 1 MiB, y una suma final que cubre el índice. El formato sigue siendo la versión 1:
+  un juego de antes lee el paquete nuevo sin verla, y un paquete de antes (sin sumas) se sigue leyendo igual.
+</p>
+<ul>
+  <li><strong>Al descomprimir</strong>, cada bloque se compara con su suma en cuanto sale: un byte cambiado para la
+    descompresión en ese bloque (<em>Paquete dañado (Assets/..., bloque 3)</em>), sin esperar al final del archivo. Un índice
+    o unas sumas estropeadas se detectan al abrir el paquete.</li>
+  <li>Junto a lo descomprimido queda un <strong>manifiesto</strong> (<code>.crpack_manifest</code>: ruta, tamaño, fecha y
+    XXH64 de cada archivo) además del <code>.crpack_id</code> de siempre.</li>
+  <li><strong>Al arrancar</strong>, la comprobación <em>rápida</em> recorre la carpeta (sin abrir ningún archivo) y compara el
+    tamaño y la fecha de cada uno con el manifiesto. Lo que falte o haya cambiado (un antivirus que se lo llevó, un disco
+    con errores, alguien que tocó los archivos) se <strong>vuelve a sacar del paquete</strong>, solo eso. La
+    <em>completa</em> además calcula el XXH64 de cada archivo (lee todo: el arranque tarda más). Una carpeta descomprimida
+    por una versión de antes (sin manifiesto) se descomprime entera una vez. Si un archivo no se puede reparar (por
+    ejemplo, lo tiene abierto otro programa), el juego avisa en el registro y arranca con lo que hay, como antes de la 3.0;
+    lo intenta otra vez la próxima vez que se abra.</li>
+</ul>
+<p>
+  Se elige en la configuración de compilación (<em>Comprobar los assets</em>) y va a <code>game.ini</code> como
+  <code>verify_assets=none</code>, <code>quick</code> (por defecto, sin línea) o <code>full</code>. El servidor dedicado hace lo
+  mismo con su carpeta. Si tu juego escribe <em>a propósito</em> sobre archivos que venían en el paquete, usa
+  <code>none</code> (o, mejor, guarda esos datos con <code>Save</code>/<code>Prefs</code>, que van a otra carpeta).
 </p>
 
 <h3 id="configuraciones">Configuraciones de compilación</h3>
@@ -47,6 +75,7 @@
     <tr><td><code>Static batching</code></td><td>Combinar las mallas estáticas al exportar.</td></tr>
     <tr><td><code>Mostrar FPS</code></td><td>Para versiones de desarrollo: FPS, CPU, GPU y memoria en una esquina (como el componente Profiler).</td></tr>
     <tr><td><code>Realidad virtual (OpenXR)</code></td><td>Solo Windows. Si hay un casco conectado (SteamVR, Meta Quest Link, WMR...), el juego se ve en él y la ventana hace de espejo; sin casco se juega normal. Ver <a href="realidad-virtual.html">Realidad virtual</a>.</td></tr>
+    <tr><td><code>Comprobar los assets</code></td><td>Al arrancar: <em>Rápida</em> (por defecto, tamaño y fecha de cada archivo), <em>Completa</em> (su suma: lee todo) o <em>No</em> (solo si cambia el paquete, como antes de la 3.0). Ver <a href="#integridad">Integridad de los assets</a>.</td></tr>
   </tbody>
 </table>
 <div class="note">Por ejemplo, una configuración <em>Desarrollo</em> (ventana, con FPS) y otra <em>Final</em> (pantalla completa, con icono y versión).</div>
@@ -74,6 +103,7 @@
     <tr><td><code>Android mínimo / objetivo</code></td><td>API mínima (26 = Android 8.0 por defecto: el primero con Vulkan en todos los móviles que lo traen) y la de destino (35 = Android 15, la que pide Google Play).</td></tr>
     <tr><td><code>Salida</code></td><td><strong>APK</strong> (instalar directamente), <strong>AAB</strong> (subir a Google Play) o ambos. <strong>Assets aparte en un OBB</strong>: el APK queda pequeño y el <code>.crpack</code> va en <code>main.&lt;versión&gt;.&lt;paquete&gt;.obb</code>, que se copia a <code>/sdcard/Android/obb/&lt;paquete&gt;/</code>. <strong>armeabi-v7a</strong> (activado por defecto) añade los móviles de 32 bits: Android Go y mucha gama baja. <strong>x86_64</strong> añade los emuladores.</td></tr>
     <tr><td><code>Permisos</code></td><td>Internet (multijugador, <code>Http</code> y <a href="websocket.html"><code>WebSocket</code></a>; sin él, conectar da «falta el permiso INTERNET»), vibrar (<code>Input::vibrate</code>) y micrófono.</td></tr>
+    <tr><td><code>Copia de seguridad (allowBackup)</code></td><td>Apagada por defecto (<code>android:allowBackup="false"</code>): Android no guarda las partidas ni los ajustes en la cuenta de Google y nadie con el móvil y un cable puede sacarlos o cambiarlos con <code>adb backup</code> (hasta Android 11; desde Android 12 <code>adb backup</code> ya no copia los datos de los juegos). Encendida, Android guarda esos datos en la cuenta de Google y los recupera al instalar el juego en otro móvil. En Android 12 o más nuevo, algunos móviles copian los datos al pasarlos a un móvil nuevo (transferencia directa) aunque esté apagada. Antes de la 3.0 iba siempre encendida.</td></tr>
     <tr><td><code>Icono</code></td><td>PNG/JPG cuadrado; se generan las cinco densidades (48 a 192 px). Vacío = el icono de la configuración o el del motor.</td></tr>
     <tr><td><code>Firma</code></td><td>Un keystore (<code>.jks</code>) con su alias y contraseñas (las contraseñas no se guardan en el proyecto). Sin keystore se firma con una clave de depuración que se crea sola: sirve para probar, no para Google Play.</td></tr>
     <tr><td><code>Perfil móvil</code></td><td>Calidad inicial (Baja por defecto) y FPS objetivo: el presupuesto adaptativo baja o sube efectos para llegar; sin trazado de rayos. <strong>Resolución</strong>: el lado corto de la imagen del juego (<em>Según la calidad</em>: 720p en Baja, 900p en Media, 1080p en Alta y la nativa en Ultra; o una fija). La pantalla la escala sin coste: un móvil de 2400x1080 tiene 2,25 veces los píxeles de 720p, y dibujarlos todos es lo que más FPS quita.</td></tr>

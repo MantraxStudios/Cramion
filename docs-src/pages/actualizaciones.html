@@ -40,13 +40,63 @@
 <table>
   <thead><tr><th>Paso</th><th>Detalle</th></tr></thead>
   <tbody>
-    <tr><td><code>Descargar</code></td><td>El paquete <code>Cramion-win64.zip</code> de la versión, con progreso y velocidad. Si ya se descargó entero, no se baja otra vez.</td></tr>
-    <tr><td><code>Comprobar</code></td><td>Se comprueba el <strong>SHA-256</strong> del zip con el que publica la release (si no coincide, no se instala: descarga dañada o cambiada) y, al descomprimirlo aparte, cada archivo (CRC). Un paquete dañado no se instala.</td></tr>
+    <tr><td><code>Descargar</code></td><td>El paquete <code>Cramion-win64.zip</code> de la versión, con progreso y velocidad, <strong>solo por HTTPS</strong>. Si ya se descargó entero, no se baja otra vez.</td></tr>
+    <tr><td><code>Comprobar</code></td><td>El <strong>SHA-256</strong> del zip tiene que coincidir con el que publica la release (sin él no se instala) y, si la release trae su <strong>firma Ed25519</strong> (<code>Cramion-win64.zip.sig</code>), la firma tiene que valer con la clave del motor (ver <a href="#firma">Firma de las versiones</a>). Al descomprimirlo aparte se comprueba cada archivo (CRC) y la firma Authenticode de los <code>.exe</code> y <code>.dll</code> que vengan firmados. Un paquete dañado o cambiado no se instala.</td></tr>
     <tr><td><code>Guardar y cerrar Cramion</code></td><td>Espera a que los editores guarden y se cierren.</td></tr>
     <tr><td><code>Instalar</code></td><td>Reemplaza los archivos del motor. Si algo falla, <strong>todo vuelve a como estaba</strong>. Lo que no viene en el paquete (escenas de demostración, etc.) no se borra.</td></tr>
     <tr><td><code>Listo</code></td><td>Vuelve a abrir tus proyectos o el Hub.</td></tr>
   </tbody>
 </table>
+
+<h3 id="firma">Firma de las versiones</h3>
+<p>
+  El SHA-256 dice que la descarga llegó entera, pero lo publica el mismo sitio que el zip: quien pudiera cambiar uno podría
+  cambiar el otro. Por eso cada versión oficial se <strong>firma</strong> con la clave privada de las releases de Cramion
+  (Ed25519, la misma firma que usan SSH y muchos gestores de paquetes) y el actualizador trae dentro la clave pública:
+</p>
+<ul>
+  <li><strong>Release con firma</strong>: la firma tiene que valer con la clave del motor. Si no vale (zip cambiado, firma de
+    otra clave o estropeada), <strong>no se instala</strong>, aunque el SHA-256 coincida. El actualizador lo dice al
+    comprobar: <em>Paquete verificado con SHA-256 y firma Ed25519</em>.</li>
+  <li><strong>Release sin firma</strong> (las publicadas antes de la 3.0): se acepta con el SHA-256 y sale un aviso. Con
+    <code>"require_signature": true</code> en <code>update.json</code> (<code>update.RequireSignature</code>) solo se instalan
+    versiones firmadas.</li>
+  <li><strong>Solo HTTPS</strong>: la consulta, el zip, su <code>.sha256</code> y su <code>.sig</code> se piden por
+    <code>https://</code> y una redirección a <code>http://</code> se rechaza. Un archivo local (<code>file:///</code> o una
+    ruta) también vale; una ruta de red (<code>\\servidor\carpeta</code>), no.</li>
+  <li><strong>Authenticode</strong>: los <code>.exe</code> y <code>.dll</code> del zip que vengan con firma de Windows tienen que
+    tenerla intacta: si uno cambió después de firmarse (o Windows tiene su certificado por no fiable) no se instala. Los
+    que no traen firma se aceptan: hoy el motor sale sin firmar. Sin conexión no se consultan revocaciones ni se
+    descargan certificados: una firma que no se puede validar en ese PC (la raíz, un certificado caducado, el sello de
+    tiempo) se acepta con un aviso.</li>
+</ul>
+<p>
+  <strong>Modo de desarrollo</strong> (solo para quien prueba su propio servidor de versiones): con
+  <code>"dev_allow_unverified": true</code> en <code>update.json</code> o la variable de entorno
+  <code>CRAMION_UPDATE_DEV=1</code> se admiten <code>http://</code>, rutas de red y releases sin SHA-256. No se puede activar desde la
+  interfaz. Una firma que no vale se rechaza también en este modo.
+</p>
+
+<h4 id="publicar">Publicar una versión firmada</h4>
+<p>
+  La herramienta <code>crfirma.exe</code> se compila con el motor (objetivo <code>crfirma</code>):
+</p>
+<pre><code>crfirma claves  D:\claves\cramion-release-ed25519.key    crea el par de claves (no pisa una que exista)
+crfirma publica D:\claves\cramion-release-ed25519.key    la clave pública, lista para kReleaseKeys
+crfirma firmar  D:\claves\cramion-release-ed25519.key Cramion-win64.zip    deja Cramion-win64.zip.sig
+crfirma verificar Cramion-win64.zip                     con las claves del motor (o --clave &lt;hex|archivo&gt;)
+crfirma authenticode CramionEditor.exe                  estado de la firma de Windows</code></pre>
+<p>
+  Al empaquetar (<code>cramion_package</code>), con <code>-DCRAMION_SIGN_KEY=&lt;clave.key&gt;</code> o la variable de entorno
+  <code>CRAMION_SIGN_KEY</code>, el zip se firma solo y la firma se comprueba con la clave pública del actualizador antes de
+  dar el paquete por bueno. Sube a la release el zip, su <code>.sha256</code> y su <code>.sig</code>.
+</p>
+<div class="note">
+  <strong>La clave privada nunca va en el repositorio ni en el zip</strong>: quien la tenga puede publicar actualizaciones
+  que todos los editores instalarían. Guárdala aparte y con copia de seguridad. Para cambiarla: añade la pública nueva a
+  <code>kReleaseKeys</code> (<code>CramionUpdater/src/Signature.cpp</code>) <em>detrás</em> de la actual, publica una versión
+  firmada con la vieja que ya traiga las dos y solo entonces firma con la nueva.
+</div>
 
 <h3 id="reinstalar">Reinstalar</h3>
 <p>
@@ -60,6 +110,8 @@
   <li><strong class="text-white">Buscar actualizaciones al abrir Cramion</strong>: se puede desactivar en el Hub o en el actualizador.</li>
   <li><strong class="text-white">Canal</strong>: <em>Estable</em> (por defecto) o <em>Beta</em>, que avisa también de las versiones previas (<code>0.7.0-beta.1</code>...) para probar lo nuevo antes. Se elige en el Hub (<em>Actualizaciones</em>) o arriba en el actualizador; las betas llevan la marca <em>Beta</em>. Se guarda como <code>"channel": "beta"</code> en <code>update.json</code>.</li>
   <li><strong class="text-white">Omitir esta versión</strong>: no se avisa más de esa versión (sí de las siguientes). <em>Dejar de omitir</em> en el Hub lo deshace.</li>
+  <li><strong class="text-white">Solo versiones firmadas</strong> (<code>"require_signature": true</code>): no instala una
+    release sin firma Ed25519. Apagado por defecto mientras haya releases sin firmar.</li>
   <li>Los ajustes se guardan en <code>%LOCALAPPDATA%\Cramion\update.json</code>.</li>
 </ul>
 <p>

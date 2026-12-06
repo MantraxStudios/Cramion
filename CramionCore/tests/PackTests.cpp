@@ -8,6 +8,8 @@
 #include <CramionFX/asset/ModelCache.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -198,7 +200,18 @@ int main() {
         std::ofstream(dir / "a.txt", std::ios::binary) << "contenido corto";
         const std::filesystem::path big = dir / "Grande.crpack";
         check(project::writePack(big, {{dir / "a.txt", "a.txt"}}, 3, {}, &error), "paquete de un archivo");
-        // El indice va al final: su ultimo campo es el tamano original.
+        // Sin las sumas (CRPX, 3.0), como un paquete de antes, el indice va al
+        // final: su ultimo campo es el tamano original. (Con ellas, la suma
+        // final ya detecta cualquier cambio en el indice.)
+        {
+            std::uint64_t index = 0;
+            {
+                std::ifstream f(big, std::ios::binary);
+                f.seekg(12);
+                f.read(reinterpret_cast<char*>(&index), sizeof(index));
+            }
+            std::filesystem::resize_file(big, index + 2 + 5 + 24);  // u16 + "a.txt" + 3 x u64
+        }
         {
             std::fstream f(big, std::ios::binary | std::ios::in | std::ios::out);
             f.seekp(-8, std::ios::end);
@@ -340,6 +353,192 @@ int main() {
               "DataPack: rutas absolutas del manifiesto se saltan (el resto se monta)");
         check(!std::filesystem::exists(outside), "DataPack: nada fuera de Assets");
         project::unmountDataPack(mount, assets);
+    }
+
+    // --- Integridad (ROADMAP 3.5): XXH64, sumas por bloque (CRPX) y el
+    // manifiesto de la carpeta descomprimida ---
+    {
+        check(project::xxh64("", 0) == 0xEF46DB3751D8E999ull && project::xxh64("abc", 3) == 0x44BC2CF5AD770999ull,
+              "XXH64: valores conocidos");
+        std::string pattern(1000, '\0');
+        for (std::size_t i = 0; i < pattern.size(); ++i) pattern[i] = static_cast<char>((i * 31 + 7) & 0xFF);
+        check(project::xxh64(pattern.data(), pattern.size()) == 0x99594F4828043D35ull &&
+                  project::xxh64(pattern.data(), pattern.size(), 42) == 0xEBBB006470311EBCull,
+              "XXH64: 1000 bytes, con y sin semilla");
+        {
+            project::Xxh64 h;
+            for (std::size_t at = 0, step = 1; at < pattern.size(); at += step, step = step * 3 % 61 + 1)
+                h.update(pattern.data() + at, std::min(step, pattern.size() - at));
+            check(h.digest() == 0x99594F4828043D35ull, "XXH64: por trozos de tamanos distintos da lo mismo");
+        }
+
+        const std::filesystem::path dir = root / "integridad";
+        std::filesystem::create_directories(dir / "src" / "Assets");
+        std::string big((5u << 19) + 123, '\0');  // 2.5 MiB y algo: tres bloques
+        std::mt19937 gen(11);
+        for (char& c : big) c = static_cast<char>(gen() % 7);
+        const std::string small = "config=1\nnivel=3\n";
+        std::ofstream(dir / "src" / "Assets" / "grande.bin", std::ios::binary) << big;
+        std::ofstream(dir / "src" / "Assets" / "config.ini", std::ios::binary) << small;
+        std::ofstream(dir / "src" / "Assets" / "vacio.dat", std::ios::binary);
+        const std::vector<project::PackInput> files = {
+            {dir / "src" / "Assets" / "grande.bin", "Assets/grande.bin"},
+            {dir / "src" / "Assets" / "config.ini", "Assets/config.ini"},
+            {dir / "src" / "Assets" / "vacio.dat", "Assets/vacio.dat"},
+        };
+        const std::filesystem::path sums_pack = dir / "Sumas.crpack";
+        check(project::writePack(sums_pack, files, 3, {}, &error), "sumas: escribe el paquete");
+        std::vector<project::PackEntry> list;
+        check(project::readPackIndex(sums_pack, list, &error) && list.size() == 3, "sumas: lee el indice y la extension");
+        if (list.size() == 3) {
+            check(list[0].hash_block == (1u << 20) && list[0].block_hashes.size() == 3 &&
+                      list[0].hash == project::xxh64(big.data(), big.size()) &&
+                      list[0].block_hashes[2] == project::xxh64(big.data() + (2u << 20), big.size() - (2u << 20)),
+                  "sumas: XXH64 del archivo y de cada bloque de 1 MiB");
+            check(list[1].block_hashes.size() == 1 && list[2].block_hashes.empty() && list[2].hash == project::xxh64("", 0),
+                  "sumas: archivo pequeno (un bloque) y vacio (ninguno)");
+            // El checksum de cada frame de zstd son los 32 bits bajos del
+            // XXH64 del contenido: la implementacion contra la de zstd.
+            const std::string packed = readAll(sums_pack);
+            std::uint32_t big_sum = 0;
+            std::uint32_t small_sum = 0;
+            std::memcpy(&big_sum, packed.data() + list[0].offset + list[0].compressed - 4, 4);
+            std::memcpy(&small_sum, packed.data() + list[1].offset + list[1].compressed - 4, 4);
+            check(big_sum == static_cast<std::uint32_t>(list[0].hash) && small_sum == static_cast<std::uint32_t>(list[1].hash),
+                  "XXH64: coincide con el checksum de zstd");
+        }
+        check(project::extractPack(sums_pack, dir / "out", {}, &error) && readAll(dir / "out" / "Assets" / "grande.bin") == big,
+              "sumas: descomprime comprobando cada bloque");
+
+        // Donde esta cada cosa, para estropearlas a mano.
+        const std::string raw = readAll(sums_pack);
+        std::uint64_t index = 0;
+        std::memcpy(&index, raw.data() + 12, 8);
+        std::size_t index_end = static_cast<std::size_t>(index);
+        for (int i = 0; i < 3; ++i) {
+            std::uint16_t len = 0;
+            std::memcpy(&len, raw.data() + index_end, 2);
+            index_end += 2 + len + 24;
+        }
+        check(raw.compare(index_end, 4, "CRPX") == 0, "sumas: la extension va justo detras del indice");
+        const auto save = [&](const std::string& bytes, const char* name) {
+            std::ofstream(dir / name, std::ios::binary) << bytes;
+            return dir / name;
+        };
+        // Un lector de antes para al final del indice; un paquete sin la
+        // extension (de antes) se sigue leyendo, sin sumas.
+        {
+            const std::filesystem::path old = save(raw.substr(0, index_end), "Antiguo.crpack");
+            std::vector<project::PackEntry> old_list;
+            check(project::readPackIndex(old, old_list, &error) && old_list.size() == 3 && old_list[0].hash_block == 0 &&
+                      project::extractPack(old, dir / "out_old", {}, &error) &&
+                      readAll(dir / "out_old" / "Assets" / "grande.bin") == big,
+                  "sumas: un paquete sin extension (de antes) se lee igual");
+        }
+        // Una suma de bloque cambiada (con la suma final rehecha): la
+        // descompresion para en ese bloque.
+        {
+            std::string bytes = raw;
+            bytes[index_end + 16 + 8 + 3] ^= 0x10;  // primer bloque de Assets/grande.bin
+            const std::uint64_t sum = project::xxh64(bytes.data() + index, bytes.size() - 8 - index);
+            std::memcpy(bytes.data() + bytes.size() - 8, &sum, 8);
+            const std::filesystem::path tampered = save(bytes, "Bloque.crpack");
+            std::vector<project::PackEntry> tampered_list;
+            const bool index_ok = project::readPackIndex(tampered, tampered_list, &error);
+            const bool extracted = project::extractPack(tampered, dir / "out_bloque", {}, &error);
+            check(index_ok && !extracted && error.find("grande.bin, bloque 1") != std::string::npos,
+                  "sumas: un bloque que no coincide para la descompresion");
+            std::printf("    (%s)\n", error.c_str());
+        }
+        // La extension o el indice estropeados (sin rehacer la suma final).
+        {
+            std::string bytes = raw;
+            bytes[index_end + 16 + 2] ^= 0x01;
+            std::vector<project::PackEntry> bad_list;
+            check(!project::readPackIndex(save(bytes, "Extension.crpack"), bad_list, &error) &&
+                      error.find("sumas") != std::string::npos,
+                  "sumas: una extension estropeada se detecta al leer el indice");
+            bytes = raw;
+            bytes[static_cast<std::size_t>(index) + 2 + 17] ^= 0x01;  // posicion de Assets/grande.bin: 20 -> 21
+            check(!project::readPackIndex(save(bytes, "Indice.crpack"), bad_list, &error) &&
+                      error.find("sumas") != std::string::npos,
+                  "sumas: un indice cambiado (que parece valido) se detecta al leerlo");
+        }
+
+        // --- Carpeta descomprimida: manifiesto, comprobacion y reparacion ---
+        const std::filesystem::path game = dir / "Juego";
+        const std::string pack_id = project::packId(sums_pack);
+        check(project::checkPackFolder(game, pack_id, project::PackCheck::Quick).full,
+              "carpeta: sin descomprimir, la pide entera");
+        check(project::extractPackFolder(sums_pack, game, pack_id, {}, &error) &&
+                  std::filesystem::exists(game / ".crpack_manifest") && std::filesystem::exists(game / ".crpack_id"),
+              "carpeta: descomprime con manifiesto e id");
+        {
+            const project::PackFolderCheck c = project::checkPackFolder(game, pack_id, project::PackCheck::Full);
+            check(!c.full && c.repair.empty(), "carpeta: recien descomprimida esta bien (comprobacion completa)");
+        }
+        check(project::checkPackFolder(game, "otro", project::PackCheck::Quick).full, "carpeta: otro paquete, entera otra vez");
+
+        // Un archivo cambiado (otro tamano) y otro borrado: la comprobacion
+        // rapida los ve y se vuelven a sacar del paquete.
+        std::ofstream(game / "Assets" / "config.ini", std::ios::binary) << "config=trampa\n";
+        std::filesystem::remove(game / "Assets" / "vacio.dat");
+        {
+            const project::PackFolderCheck c = project::checkPackFolder(game, pack_id, project::PackCheck::Quick);
+            check(!c.full && c.repair.size() == 2 && c.repair_bytes == small.size(),
+                  "carpeta: detecta un archivo cambiado y uno borrado");
+            check(project::repairPackFolder(sums_pack, game, c.repair, {}, &error) &&
+                      readAll(game / "Assets" / "config.ini") == small && std::filesystem::exists(game / "Assets" / "vacio.dat"),
+                  "carpeta: los vuelve a sacar del paquete");
+            check(project::checkPackFolder(game, pack_id, project::PackCheck::Quick).repair.empty(),
+                  "carpeta: reparada, la comprobacion queda limpia");
+        }
+        // Mismo tamano y otra fecha (lo normal al editar un archivo): la rapida
+        // lo ve (en Android cuenta que file_size y last_write_time salgan del
+        // mismo stat).
+        {
+            const std::filesystem::path f = game / "Assets" / "grande.bin";
+            const auto when = std::filesystem::last_write_time(f);
+            {
+                std::fstream s(f, std::ios::binary | std::ios::in | std::ios::out);
+                s.seekp(2000);
+                s.put(static_cast<char>(big[2000] ^ 0x33));
+            }
+            std::filesystem::last_write_time(f, when + std::chrono::seconds(5));
+            const project::PackFolderCheck c = project::checkPackFolder(game, pack_id, project::PackCheck::Quick);
+            check(!c.full && c.repair.size() == 1 && c.repair[0] == "Assets/grande.bin",
+                  "carpeta: la rapida ve un archivo cambiado con el mismo tamano y otra fecha");
+            check(project::repairPackFolder(sums_pack, game, c.repair, {}, &error) && readAll(f) == big &&
+                      project::checkPackFolder(game, pack_id, project::PackCheck::Quick).repair.empty(),
+                  "carpeta: lo repara y la comprobacion queda limpia");
+        }
+        // Mismo tamano y misma fecha: la rapida (tamano y fecha) no tiene por
+        // que verlo; la completa, si.
+        {
+            const std::filesystem::path f = game / "Assets" / "grande.bin";
+            const auto when = std::filesystem::last_write_time(f);
+            {
+                std::fstream s(f, std::ios::binary | std::ios::in | std::ios::out);
+                s.seekp(1000);
+                s.put(static_cast<char>(big[1000] ^ 0x55));
+            }
+            std::filesystem::last_write_time(f, when);
+            std::printf("    (la rapida ve %zu cambiado(s) con el mismo tamano y la misma fecha)\n",
+                        project::checkPackFolder(game, pack_id, project::PackCheck::Quick).repair.size());
+            const project::PackFolderCheck c = project::checkPackFolder(game, pack_id, project::PackCheck::Full);
+            check(c.repair.size() == 1 && c.repair[0] == "Assets/grande.bin", "carpeta: la completa lo ve por su XXH64");
+            check(project::repairPackFolder(sums_pack, game, c.repair, {}, &error) && readAll(f) == big,
+                  "carpeta: y lo repara");
+        }
+        // Sin manifiesto (descomprimida por una version de antes): entera otra
+        // vez; con verify_assets=none solo cuenta el id, como antes.
+        std::filesystem::remove(game / ".crpack_manifest");
+        check(project::checkPackFolder(game, pack_id, project::PackCheck::Quick).full, "carpeta: sin manifiesto, entera");
+        check(!project::checkPackFolder(game, pack_id, project::PackCheck::None).full, "carpeta: none solo mira el id");
+        check(project::packCheckFromText("none") == project::PackCheck::None &&
+                  project::packCheckFromText("") == project::PackCheck::Quick &&
+                  project::packCheckFromText("full") == project::PackCheck::Full,
+              "verify_assets de game.ini");
     }
 
     std::filesystem::remove_all(root);

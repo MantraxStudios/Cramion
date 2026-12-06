@@ -72,6 +72,7 @@ import hmac
 import http.server
 import json
 import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -83,6 +84,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import zlib
 from pathlib import Path
 
 API_VERSION = "1.0"
@@ -93,6 +95,12 @@ CRW_MAGIC = b"CRWPACK\0"
 # manifestSize, indexSize, indexOffset
 CRW_HEADER = struct.Struct("<8sIIIIQQQIIQ")   # 64 bytes
 CRW_MAX_MANIFEST = 1 << 20
+CRW_INDEX_MAGIC = b"CWIX"
+CRW_MAX_INDEX = 256 << 20
+# Codigo C++ (lo mismo que CramionEditor/src/PackageCode.cpp): un paquete con
+# alguno de estos archivos sale en la web con "Contiene codigo C++" y el
+# editor pide permiso antes de compilarlo.
+CODE_EXTENSIONS = {".cpp", ".cc", ".cxx", ".c++", ".c", ".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tpp", ".ixx"}
 
 CATEGORIES = [
     ("3d", "Modelos 3D"), ("2d", "Sprites y 2D"), ("materiales", "Materiales y texturas"),
@@ -182,6 +190,47 @@ def read_crwpack_manifest(path: Path) -> dict:
         return manifest
 
 
+def read_crwpack_files(path: Path) -> list:
+    """Rutas de los archivos de un .crwpack: su indice va sin comprimir al
+    final (CWIX, CRC32 de todo lo anterior). Lo mismo que comprueba el editor."""
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        raw = f.read(CRW_HEADER.size)
+        if len(raw) < CRW_HEADER.size:
+            raise ValueError("el archivo es demasiado corto para ser un .crwpack")
+        (_magic, _fmt, _flags, _block_size, file_count, _block_count, _raw_size,
+         _manifest_off, _manifest_size, index_size, index_off) = CRW_HEADER.unpack(raw)
+        if index_size < 20 or index_size > CRW_MAX_INDEX or index_off + index_size > size:
+            raise ValueError("indice del .crwpack fuera del archivo")
+        f.seek(index_off)
+        index = f.read(index_size)
+    if (len(index) != index_size or index[:4] != CRW_INDEX_MAGIC
+            or zlib.crc32(index[:-4]) != struct.unpack_from("<I", index, index_size - 4)[0]):
+        raise ValueError("el indice del .crwpack esta danado")
+    end = index_size - 4
+    (count,) = struct.unpack_from("<I", index, 4)
+    if count != file_count:
+        raise ValueError("el indice del .crwpack no coincide con su cabecera")
+    pos, paths = 8, []
+    for _ in range(count):
+        if pos + 2 > end:
+            raise ValueError("el indice del .crwpack esta cortado")
+        (n,) = struct.unpack_from("<H", index, pos)
+        if pos + 2 + n + 16 > end:
+            raise ValueError("el indice del .crwpack esta cortado")
+        paths.append(index[pos + 2:pos + 2 + n].decode("utf-8"))
+        pos += 2 + n + 16
+    return paths
+
+
+def is_code_file(path: str) -> bool:
+    return posixpath.splitext(path.lower())[1] in CODE_EXTENSIONS
+
+
+def crwpack_has_code(path: Path) -> bool:
+    return any(is_code_file(p) for p in read_crwpack_files(path))
+
+
 class ApiError(Exception):
     def __init__(self, status: int, message: str, code: str = "error"):
         super().__init__(message)
@@ -261,6 +310,7 @@ CREATE TABLE IF NOT EXISTS versions (
   yanked INTEGER NOT NULL DEFAULT 0,
   downloads INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
+  has_code INTEGER,
   UNIQUE(package_id, version)
 );
 CREATE TABLE IF NOT EXISTS uploads (
@@ -344,6 +394,7 @@ MYSQL_SCHEMA = [
   yanked TINYINT NOT NULL DEFAULT 0,
   downloads BIGINT NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL,
+  has_code TINYINT NULL,
   UNIQUE KEY uq_versions (package_id, version),
   FOREIGN KEY (package_id) REFERENCES packages(id) ON DELETE CASCADE
 )""",
@@ -436,6 +487,10 @@ def mysql_bootstrap(cfg):
     db = MySqlDb(cfg)
     for stmt in MYSQL_SCHEMA:
         db.execute(stmt + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci")
+    # Bases de antes de has_code (codigo C++ en el paquete).
+    if not db.execute("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
+                      " AND TABLE_NAME = 'versions' AND COLUMN_NAME = 'has_code'").fetchone()[0]:
+        db.execute("ALTER TABLE versions ADD COLUMN has_code TINYINT NULL")
     return db, pymysql.err.IntegrityError
 
 
@@ -479,6 +534,10 @@ class Store:
             self.integrity_error = sqlite3.IntegrityError
             with self.db() as c:
                 c.executescript(SCHEMA)
+                # Bases de antes de has_code (codigo C++ en el paquete).
+                if "has_code" not in [r[1] for r in c.execute("PRAGMA table_info(versions)").fetchall()]:
+                    c.execute("ALTER TABLE versions ADD COLUMN has_code INTEGER")
+        self.fill_has_code()
 
     def db(self):
         c = getattr(self.local, "conn", None)
@@ -511,6 +570,19 @@ class Store:
                 return
         c.conn.close()
 
+    def fill_has_code(self):
+        """has_code de las versiones subidas antes de existir (lee su indice)."""
+        db = self.db()
+        rows = db.execute("SELECT v.id, v.version, p.name FROM versions v JOIN packages p ON p.id = v.package_id"
+                          " WHERE v.has_code IS NULL").fetchall()
+        for r in rows:
+            try:
+                code = crwpack_has_code(self.package_file(r["name"], r["version"]))
+            except (OSError, ValueError, UnicodeDecodeError, struct.error):
+                continue  # sin archivo o roto: se queda sin saber (null)
+            db.execute("UPDATE versions SET has_code = ? WHERE id = ?", (1 if code else 0, r["id"]))
+        self.release()
+
     def log(self, actor_id, action: str, target: str = "", detail: str = ""):
         self.db().execute("INSERT INTO audit_log(actor_id, action, target, detail, created_at) VALUES (?,?,?,?,?)",
                           (actor_id, action, target, detail[:500], now()))
@@ -540,6 +612,9 @@ def version_json(v) -> dict:
         "file_count": v["file_count"], "changelog": v["changelog"], "engine": v["engine"],
         "dependencies": json.loads(v["dependencies"] or "{}"), "yanked": bool(v["yanked"]),
         "downloads": v["downloads"], "created_at": v["created_at"],
+        # Trae codigo C++ (.cpp/.h): la web lo marca y el editor pide permiso.
+        # null = no se sabe (subida de antes cuyo archivo no se pudo leer).
+        "has_code": None if v["has_code"] is None else bool(v["has_code"]),
     }
 
 
@@ -1137,7 +1212,9 @@ def r_upload_finish(h: Handler, uid: str):
         p = db.execute("SELECT * FROM packages WHERE id = ?", (up["package_id"],)).fetchone()
         try:
             manifest = read_crwpack_manifest(part)
-        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as e:
+            # El indice tiene que leerse (el editor lo exige) y dice si trae C++.
+            has_code = crwpack_has_code(part)
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError, struct.error) as e:
             part.unlink(missing_ok=True)
             db.execute("DELETE FROM uploads WHERE id = ?", (uid,))
             raise ApiError(400, "Archivo invalido: %s" % e, "bad_pack")
@@ -1161,11 +1238,11 @@ def r_upload_finish(h: Handler, uid: str):
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(part, dest)
         try:
-            db.execute("INSERT INTO versions(package_id, version, size, sha256, raw_size, file_count, changelog, engine, dependencies, created_at)"
-                       " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO versions(package_id, version, size, sha256, raw_size, file_count, changelog, engine, dependencies, created_at, has_code)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                        (p["id"], up["version"], up["size"], sha.hexdigest(), int(manifest.get("_rawSize") or 0),
                         int(manifest.get("_fileCount") or 0), up["changelog"] or str(manifest.get("changelog") or "")[:5000],
-                        str(manifest.get("engine") or "")[:40], json.dumps(deps), now()))
+                        str(manifest.get("engine") or "")[:40], json.dumps(deps), now(), 1 if has_code else 0))
         except h.store.integrity_error:
             raise ApiError(409, "Esa version ya esta publicada", "version_exists")
         db.execute("DELETE FROM uploads WHERE id = ?", (uid,))

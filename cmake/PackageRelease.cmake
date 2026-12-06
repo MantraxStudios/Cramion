@@ -13,7 +13,9 @@
 #   cmake -DBIN_DIR=... -DSOURCE_DIR=... -DVERSION=... -P PackageRelease.cmake
 #
 # Al lado, Cramion-win64.zip.sha256 (subelo tambien a la release: el
-# actualizador comprueba el zip con el antes de instalar).
+# actualizador comprueba el zip con el antes de instalar) y, con
+# -DCRAMION_SIGN_KEY=<clave.key> o la variable de entorno CRAMION_SIGN_KEY,
+# Cramion-win64.zip.sig: su firma Ed25519 (ver cmake/FirmaRelease.cmake).
 #
 # El zip queda en <BIN_DIR>/Cramion-win64.zip: nombre sin version para que el
 # enlace de descarga de la web (releases/latest/download/...) no cambie.
@@ -175,6 +177,9 @@ endif()
 file(SHA256 "${zip}" zip_hash)
 file(WRITE "${zip}.sha256" "${zip_hash}  Cramion-win64.zip\n")
 message(STATUS "SHA-256: ${zip_hash}")
+# Firma Ed25519 (Cramion-win64.zip.sig) con CRAMION_SIGN_KEY.
+include("${CMAKE_CURRENT_LIST_DIR}/FirmaRelease.cmake")
+cramion_sign_release("${zip}")
 file(SIZE "${zip}" size)
 math(EXPR size_mb "${size} / 1048576")
 message(STATUS "Paquete listo: ${zip} (${size_mb} MB)")

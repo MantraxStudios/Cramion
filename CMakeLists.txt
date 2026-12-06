@@ -127,10 +127,12 @@ if(UNIX AND NOT APPLE)
                 -DBIN_DIR=${CMAKE_BINARY_DIR}
                 -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
                 -DVERSION=${CRAMION_VERSION_FULL}
+                -DCRAMION_SIGN_KEY=${CRAMION_SIGN_KEY}
+                -DCRFIRMA=$<TARGET_FILE:crfirma>
                 -P "${CMAKE_SOURCE_DIR}/cmake/PackageReleaseLinux.cmake"
         COMMENT "Empaquetando Cramion ${CRAMION_VERSION_FULL} (Cramion-linux64.tar.gz)"
         VERBATIM)
-    add_dependencies(cramion_package CramionEditor CramionPlayer CramionServer CramionMcp CramionScriptHost crwpack)
+    add_dependencies(cramion_package CramionEditor CramionPlayer CramionServer CramionMcp CramionScriptHost crwpack crfirma)
     cramion_register_tests()
     return()
 endif()
@@ -331,10 +333,13 @@ add_custom_target(cramion_package
             -DBIN_DIR=${CMAKE_BINARY_DIR}
             -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
             -DVERSION=${CRAMION_VERSION_FULL}
+            -DCRAMION_SIGN_KEY=${CRAMION_SIGN_KEY}
+            -DCRFIRMA=$<TARGET_FILE:crfirma>
             -P "${CMAKE_SOURCE_DIR}/cmake/PackageRelease.cmake"
     COMMENT "Empaquetando Cramion ${CRAMION_VERSION_FULL} (Cramion-win64.zip)"
     VERBATIM)
-add_dependencies(cramion_package cramion CramionEditor CramionPlayer CramionUpdater crwpack)
+# crfirma: firma el zip con CRAMION_SIGN_KEY (-D al configurar o variable de entorno).
+add_dependencies(cramion_package cramion CramionEditor CramionPlayer CramionUpdater crwpack crfirma)
 if(CRAMION_ANDROID)
     foreach(_abi IN LISTS CRAMION_ANDROID_ABIS)
         add_dependencies(cramion_package cramion_android_${_abi})

@@ -48,9 +48,9 @@
   </main>
 
   <footer id="site-footer"></footer>
-  <script src="store.js?v=2"></script>
+  <script src="store.js?v=3"></script>
   <script>
-    const { api, esc, $, icon, fmtNum, imageUrl, timeAgo, param, categoryName } = Store;
+    const { api, esc, $, icon, fmtNum, imageUrl, timeAgo, param, categoryName, codeBadge } = Store;
     Store.header("store");
     Store.refreshUser();
     $("#search-ic").outerHTML = icon("search");
@@ -86,6 +86,7 @@
         '<div class="thumb">' + (p.has_image ? '<img loading="lazy" alt="" src="' + imageUrl(p.name) + '?v=' + p.updated_at + '">' : icon("box")) +
         (p.featured ? '<span class="badge warn">' + icon("star", "ic ic-sm") + "Destacado</span>" : "") + "</div>" +
         '<div class="pkg-body"><h3>' + esc(p.display_name) + "</h3><p>" + esc(p.description || "Sin descripción") + "</p>" +
+        (p.latest && p.latest.has_code ? '<div style="margin:2px 0 8px">' + codeBadge(p.latest) + "</div>" : "") +
         '<div class="pkg-meta"><span>' + esc(p.author ? p.author.display_name : "") + ' · v' + esc(v) + "</span>" +
         '<span title="Descargas">' + icon("download", "ic ic-sm") + " " + fmtNum(p.downloads) + "</span></div></div></a>";
     }

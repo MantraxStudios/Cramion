@@ -145,8 +145,18 @@
     copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
     book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/>',
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 4l-4 16"/>',
   };
   const icon = (name, cls = "ic") => '<svg class="' + cls + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || "") + "</svg>";
+
+  // Codigo C++ en el paquete (has_code de la API, lo calcula el servidor con
+  // el indice del .crwpack): el editor ensena los archivos y pide permiso
+  // antes de compilarlos.
+  const CODE_NOTE = "Trae archivos de código C++ (.cpp, .h...). Compilados, se ejecutan con tus permisos dentro del editor y del juego. " +
+    "Antes de compilarlos, el editor te enseña la lista y te pide permiso.";
+  const codeBadge = v => v && v.has_code
+    ? '<span class="badge warn" title="' + esc(CODE_NOTE) + '">' + icon("code", "ic ic-sm") + "Contiene código C++</span>"
+    : "";
 
   // --- Cabecera y pie ----------------------------------------------------------
   function header(active) {
@@ -308,7 +318,7 @@
   window.Store = {
     API, api, ApiError, esc, $, $$, fmtBytes, fmtNum, fmtDate, timeAgo, initials, param, icon, imageUrl, downloadUrl,
     header, toast, confirmDialog, setSession, refreshUser, requireLogin, isAdmin, logout, uploadVersion, readManifest,
-    categories, categoryName,
+    categories, categoryName, codeBadge, CODE_NOTE,
     get user() { return user; },
   };
 })();

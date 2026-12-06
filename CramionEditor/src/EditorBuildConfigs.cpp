@@ -279,6 +279,15 @@ void EditorApp::drawBuildConfigsWindow() {
         ImGui::SetItemTooltip("El juego se ve en el casco (SteamVR, Meta Quest Link, WMR...) si hay uno conectado;\n"
                               "la ventana hace de espejo. Sin casco se juega normal. Ver Manual > Realidad virtual.");
     }
+    // Integridad de los assets descomprimidos (ROADMAP 3.5).
+    row("Comprobar los assets");
+    static const char* kAssetChecks[] = {"No (solo si cambia el paquete)", "Rapida: tamano y fecha (recomendada)",
+                                         "Completa: lee todo (arranque mas lento)"};
+    changed |= ImGui::Combo("##verify_assets", &c.verify_assets, kAssetChecks, 3);
+    ImGui::SetItemTooltip("Al arrancar, el juego mira la carpeta donde descomprime su .crpack y vuelve a sacar del\n"
+                          "paquete lo que falte o haya cambiado (un antivirus, un disco con errores, alguien que toca\n"
+                          "los archivos). Rapida: solo recorre la carpeta. Completa: calcula la suma de cada archivo.\n"
+                          "No: como antes de la 3.0 (si el juego escribe a proposito sobre sus propios assets).");
     drawPlatformBuildSettings(c, changed);  // Steam y Linux (EditorPlatform.cpp)
     if (ImGui::CollapsingHeader("Informes de cierre")) {
         ImGui::TextWrapped("Si el juego se cierra por un error, guarda un informe (motivo, pila, ultimas lineas del "

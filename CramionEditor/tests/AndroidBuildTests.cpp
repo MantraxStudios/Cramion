@@ -285,6 +285,15 @@ void testManifest() {
               m.find("0x403000") == std::string::npos,
           "orientacion, permisos y Vulkan 1.0");
     check(m.find("extractNativeLibs=\"false\"") != std::string::npos, "sin scripts de C++: las .so sin extraer");
+    // allowBackup (ROADMAP 3.5): apagado salvo que la configuracion lo pida.
+    check(m.find("android:allowBackup=\"false\"") != std::string::npos && m.find("allowBackup=\"true\"") == std::string::npos,
+          "sin copia de seguridad por defecto (allowBackup=false)");
+    {
+        AndroidPackageInput backup = in;
+        backup.allow_backup = true;
+        check(androidManifest(backup).find("android:allowBackup=\"true\"") != std::string::npos,
+              "con la opcion: allowBackup=true");
+    }
 
     // Scripts de C++: el proceso de los scripts se ejecuta desde nativeLibraryDir.
     in.min_sdk = 26;

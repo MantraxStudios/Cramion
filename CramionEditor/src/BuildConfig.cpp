@@ -93,7 +93,9 @@ BuildConfigs loadBuildConfigs(const std::filesystem::path& file) {
                     s.target_fps = std::clamp(a->value("target_fps", s.target_fps), 15, 240);
                     s.resolution = std::clamp(a->value("resolution", s.resolution), -1, 4320);
                     s.texture_format = std::clamp(a->value("texture_format", s.texture_format), 0, 2);
+                    s.allow_backup = a->value("allow_backup", s.allow_backup);
                 }
+                b.verify_assets = std::clamp(c.value("verify_assets", b.verify_assets), 0, 2);
                 out.configs.push_back(std::move(b));
             }
         } catch (const std::exception&) {
@@ -153,7 +155,9 @@ bool saveBuildConfigs(const std::filesystem::path& file, const BuildConfigs& con
                                   {"quality", s.quality},
                                   {"target_fps", s.target_fps},
                                   {"resolution", s.resolution},
-                                  {"texture_format", s.texture_format}};
+                                  {"texture_format", s.texture_format},
+                                  {"allow_backup", s.allow_backup}};
+        list.back()["verify_assets"] = b.verify_assets;
     }
     const json root = {{"format", "CramionBuildConfigs"}, {"version", 1}, {"active", configs.active}, {"configs", list}};
     std::error_code e;
@@ -194,6 +198,9 @@ std::string buildConfigIni(const BuildConfig& config, const std::string& game_na
         ini << "android_fps=" << config.android.target_fps << "\n";
         ini << "android_resolution=" << config.android.resolution << "\n";
     }
+    // Comprobacion de los assets al arrancar: sin la linea, la rapida.
+    if (config.verify_assets == 0) ini << "verify_assets=none\n";
+    if (config.verify_assets == 2) ini << "verify_assets=full\n";
     return ini.str();
 }
 

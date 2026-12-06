@@ -230,6 +230,13 @@ target_include_directories(CramionEditorUxTests PRIVATE "${CMAKE_CURRENT_SOURCE_
 target_link_libraries(CramionEditorUxTests PRIVATE Cramion::Core cramion_imgui)
 target_compile_options(CramionEditorUxTests PRIVATE -Wall -Wextra)
 
+# Prueba del codigo C++ de los paquetes de la Store (consola): que es codigo,
+# autores de confianza, la decision y la carpeta bloqueada sin compilar.
+add_executable(CramionPackageCodeTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/PackageCodeTests.cpp"
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/src/PackageCode.cpp")
+target_include_directories(CramionPackageCodeTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(CramionPackageCodeTests PRIVATE Cramion::Core)
+
 # --- CramionServer: servidor dedicado sin ventana ni GPU (consola) ---
 # Simula la escena (fisica, navegacion, scripts) a un ritmo fijo y abre la
 # partida en red. Se copia junto al juego al exportar con "Servidor dedicado".
