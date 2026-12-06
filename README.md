@@ -53,7 +53,9 @@ La 3.0 junta lo que se preparó para la 2.8, que no salió por separado, con lo 
 
 **Android**: presupuesto de RAM y avisos de memoria baja, informes de cierre con el permiso del jugador, texturas ASTC/ETC2 y vibración del mando. Ver [Memoria en el móvil](docs/manual/memoria.html) e [Informes de cierre](docs/manual/informes-de-cierre.html).
 
-**Arreglos**: el banner del arranque del juego llena la ventana (ya no se ven franjas azuladas al maximizar) y ya no se corta el final de los sonidos (miniaudio 0.11.26). La web, la Store y el actualizador pasan al dominio nuevo, **cramion.faset.lat**.
+**Mundo de bloques** (lo hecho para Horizonz 1.0.31): el generador Aventura con océanos, naturaleza, ciudades grandes y aldeas en ladera, rieles, luces de bloque, terreno lejano y entradas de cueva que se recorren andando, e ids de bloque de 16 bits (más de 255 bloques).
+
+**Arreglos**: el banner del arranque del juego llena la ventana (ya no se ven franjas azuladas al maximizar), el juego ya no se queda congelado si la GPU se atasca y ya no se corta el final de los sonidos (miniaudio 0.11.26). La web, la Store y el actualizador pasan al dominio nuevo, **cramion.faset.lat**.
 
 ## Novedades de la 2.3
 

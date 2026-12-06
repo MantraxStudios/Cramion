@@ -72,8 +72,8 @@ int main() {
     check(packagecode::codeFilesIn(root / "no existe").empty(), "carpeta que no existe: sin codigo");
 
     std::printf("Autores de confianza\n");
-    const std::string bob = packagecode::trustKey("https://cramion.mantraxtools.store/api/", "bob", 7);
-    check(bob == "https://cramion.mantraxtools.store/api#bob#7", "clave servidor#usuario#id (sin la barra final)");
+    const std::string bob = packagecode::trustKey("https://cramion.faset.lat/api/", "bob", 7);
+    check(bob == "https://cramion.faset.lat/api#bob#7", "clave servidor#usuario#id (sin la barra final)");
     check(packagecode::trustKey("https://x/api", "bob") == "https://x/api#bob", "sin id (un servidor que no lo da): servidor#usuario");
     check(packagecode::trustKey("https://x/api", "").empty() && packagecode::trustKey("", "bob").empty(),
           "sin usuario de la Store (un .crwpack del disco): sin clave");
@@ -89,11 +89,11 @@ int main() {
     std::printf("Decision\n");
     using packagecode::Decision;
     using packagecode::Policy;
-    const std::string alice = packagecode::trustKey("https://cramion.mantraxtools.store/api", "alice", 8);
+    const std::string alice = packagecode::trustKey("https://cramion.faset.lat/api", "alice", 8);
     check(packagecode::decide({}, alice, trust, Policy::Ask) == Decision::NoCode, "sin codigo: se instala sin preguntar");
     check(packagecode::decide(files, alice, trust, Policy::Ask) == Decision::Ask, "con codigo de alguien desconocido: pregunta");
     check(packagecode::decide(files, bob, trust, Policy::Ask) == Decision::Allow, "autor de confianza: no pregunta");
-    check(packagecode::decide(files, packagecode::trustKey("https://cramion.mantraxtools.store/api", "bob", 31), trust,
+    check(packagecode::decide(files, packagecode::trustKey("https://cramion.faset.lat/api", "bob", 31), trust,
                               Policy::Ask) == Decision::Ask,
           "otra cuenta con el nombre de uno de confianza (borrada y vuelta a registrar): pregunta");
     check(packagecode::decide(files, "", trust, Policy::Ask) == Decision::Ask, "un .crwpack del disco (sin autor verificado): pregunta");

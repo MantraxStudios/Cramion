@@ -6,6 +6,7 @@
 
 - `Cramion-win64.zip`: descomprime y abre `CramionEditor.exe`. Si ya tienes Cramion, el actualizador te avisa solo.
 - SHA-256 de `Cramion-win64.zip`: `1c88f90a8c59b452f7e12751c59a98636af8d3650bac59937b7e8db3e3c81d25`
+- `Cramion-win64.zip.sig`: la firma Ed25519 del zip, que comprueba el actualizador.
 
 ## Lo nuevo
 
@@ -79,8 +80,14 @@
 - **Informes de cierre** completos, que se envían solo con el permiso del jugador.
 - **Texturas ASTC/ETC2** (opcionales) y **vibración del mando**.
 
+### Mundo de bloques (lo hecho para Horizonz 1.0.31)
+- **Generador Aventura** con océanos, naturaleza, ciudades grandes y aldeas en ladera, lianas y ramas, terreno lejano, rieles y luces de bloque.
+- **Entradas de cueva** que se recorren andando (`cave_entrances`) e **ids de bloque de 16 bits** (más de 255 bloques).
+
 ## Arreglos
 - **El banner del arranque del juego llena la ventana**: ya no se ven franjas azuladas al maximizar ni en pantallas que no son 16:9.
+- **El juego ya no se queda congelado si la GPU se atasca**: avisa y se puede volver a abrir.
+- **Los destellos del sol ya no se encienden encima de los bloques** que lo tapan.
 - **Ya no se corta el final de los sonidos** (miniaudio 0.11.26).
 - **Paquetes de la Store**: un servidor malo ya no puede escribir fuera de la caché con un nombre o una versión con `../`.
 - **Instalar un paquete y abrir otro proyecto** ya no lo instala en el proyecto equivocado.
@@ -102,6 +109,9 @@
 - **Red**: un cliente 2.7 sigue entrando en un servidor 3.0, pero no recibe RPC.
 - **Shader Graph**: un grafo con el nodo *Voronoi* cambia de dibujo (otras celdas) la próxima vez que se guarda.
 - **Terreno con agujeros**: se guarda en un formato que las versiones anteriores no abren (sin agujeros, el de siempre).
+- **Banner del arranque**: los juegos exportados abren con el nuevo «Game powered by Cramion», que llena la ventana (fuera de 16:9 se recorta un poco por los bordes).
+- **Mundos de bloques** (generador Aventura): con la misma semilla, lo que se genera ahora cambia (océanos, ciudades, entradas de cueva...); lo ya guardado no. Lo que se guarda con la 3.0 no lo lee bien una versión anterior.
+- **Android**: con los avisos de memoria baja se sueltan modelos, texturas y sonidos sin usar (`memory.TrimOnPressure 0` lo apaga).
 - **SDK de C++**: `cramion::Terrain` y `cramion::Tween` son nuevos; un tipo tuyo con ese nombre y `using namespace cramion;` choca al compilar.
 - **Dominio nuevo**: la web, la Store y los enlaces del motor pasan a **cramion.faset.lat**.
 - **Linux**: esta versión sale solo para Windows. El paquete de Linux llegará aparte.
