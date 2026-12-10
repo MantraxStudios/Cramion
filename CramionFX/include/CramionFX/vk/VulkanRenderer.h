@@ -576,6 +576,14 @@ public:
         budget_suspended_ = suspended;
         if (suspended) budget_.reset();
     }
+    // Pruebas (cramion_render_bench --budget-level): el nivel de salida de una
+    // palanca del presupuesto adaptativo; con setBudgetSuspended(true) se
+    // queda ahi (el gobernador no la mueve). Con RenderScale: la resolucion
+    // interna que bajaria el presupuesto encima de la del usuario.
+    void setBudgetStartLevel(Lever lever, std::uint8_t level) {
+        budget_.setStartLevel(lever, level);
+        if (initialized_) applyEffectiveGraphics();
+    }
 
     // --- Picking por ID en la GPU (el clic del editor) ---
     // Pide que objeto se ve en el pixel (x, y) de la imagen de la escena: en

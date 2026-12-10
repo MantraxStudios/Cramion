@@ -9,7 +9,9 @@
 //     imagen quieta no cambia.
 //
 //   cramion_render_bench [--width W] [--height H] [--frames N] [--warmup N]
-//                        [--rt 0|1] [--upscaler off|taa|fsr1] [--scale S]
+//                        [--rt 0|1] [--upscaler off|taa|fsr1|fsr3|dlss] [--scale S]
+//                        [--quality native|quality|balanced|performance|ultra]
+//                        [--budget-level N]
 //                        [--adaptive 0|1] [--preset low|medium|high|ultra]
 //                        [--noise-frames K] [--model archivo] [--out carpeta]
 //                        [--compat] [--no-validation] [--move] [--lite]
@@ -27,6 +29,15 @@
 // --sky apunta la camara al cielo (unos 27 grados hacia arriba) y
 // --cloud-steps fija los pasos por rayo de las nubes (8-128): con --clouds,
 // --adaptive 0 y el ruido temporal, para medir si las nubes tiemblan.
+//
+// --upscaler fsr3|dlss usa el escalador del fabricante (si la GPU no lo
+// tiene, el motor escala con TAA y lo dice "Escalador:"); --quality elige su
+// modo (native = DLAA / FSR Native AA; sin --quality ni --scale, native).
+// --budget-level N fija la palanca de resolucion del presupuesto adaptativo
+// (0 = 100 %, 1 = 87 %, 2 = 77 %, 3 = 67 %, 4 = 58 %, 5 = 50 % de la del
+// modo), congelada: lo que pasa cuando el presupuesto baja la resolucion
+// interna con un escalador puesto. Al final se mide la imagen final
+// ("Imagen final: luminancia media"); codigo 4 si sale negra.
 //
 // --freeze-budget deja el presupuesto adaptativo en los niveles con los que
 // arranca el perfil (con --adaptive 1 --tier low: lo que ve un PC de gama
@@ -88,6 +99,8 @@ struct Options {
     int rt = -1;  // -1 = el de la GPU
     std::string upscaler = "off";
     float scale = 1.0f;
+    std::string quality;    // --quality: modo del escalador (vacio = --scale)
+    int budget_level = -1;  // --budget-level: palanca RenderScale fija (-1 = la del presupuesto)
     bool adaptive = false;
     std::string preset;
     std::filesystem::path model = "assets/DamagedHelmet.glb";
@@ -137,6 +150,8 @@ Options parse(int argc, char** argv) {
         else if (a == "--rt") o.rt = std::atoi(next().c_str());
         else if (a == "--upscaler") o.upscaler = next();
         else if (a == "--scale") o.scale = static_cast<float>(std::atof(next().c_str()));
+        else if (a == "--quality") o.quality = next();
+        else if (a == "--budget-level") o.budget_level = std::clamp(std::atoi(next().c_str()), 0, 5);
         else if (a == "--adaptive") o.adaptive = std::atoi(next().c_str()) != 0;
         else if (a == "--preset") o.preset = next();
         else if (a == "--model") o.model = next();
@@ -529,17 +544,27 @@ int main(int argc, char** argv) {
 
         gfx::GraphicsSettings graphics = renderer.graphicsSettings();
         graphics.vsync = false;
-        graphics.adaptive = options.adaptive;
+        graphics.adaptive = options.adaptive || options.budget_level >= 0;
         if (options.shadow_res > 0) graphics.shadow_resolution = options.shadow_res;
         if (options.upscaler == "taa") graphics.upscaler = gfx::Upscaler::Taa;
         else if (options.upscaler == "fsr1") graphics.upscaler = gfx::Upscaler::Fsr1;
+        else if (options.upscaler == "fsr3") graphics.upscaler = gfx::Upscaler::Fsr3;
+        else if (options.upscaler == "dlss") graphics.upscaler = gfx::Upscaler::Dlss;
         else graphics.upscaler = gfx::Upscaler::Off;
-        if (options.scale < 0.999f && graphics.upscaler != gfx::Upscaler::Off) {
+        graphics.quality = gfx::UpscaleQuality::Native;
+        if (options.quality == "quality") graphics.quality = gfx::UpscaleQuality::Quality;
+        else if (options.quality == "balanced") graphics.quality = gfx::UpscaleQuality::Balanced;
+        else if (options.quality == "performance") graphics.quality = gfx::UpscaleQuality::Performance;
+        else if (options.quality == "ultra") graphics.quality = gfx::UpscaleQuality::UltraPerformance;
+        else if (options.quality.empty() && options.scale < 0.999f && graphics.upscaler != gfx::Upscaler::Off) {
             graphics.quality = gfx::UpscaleQuality::Custom;
             graphics.custom_scale = options.scale;
         }
         renderer.setGraphicsSettings(graphics);
-        if (options.freeze_budget) renderer.setBudgetSuspended(true);
+        if (options.freeze_budget || options.budget_level >= 0) renderer.setBudgetSuspended(true);
+        if (options.budget_level >= 0) {
+            renderer.setBudgetStartLevel(gfx::Lever::RenderScale, static_cast<std::uint8_t>(options.budget_level));
+        }
         if (options.rt >= 0) renderer.setRayTracingEnabled(options.rt != 0 && renderer.rayTracingSupported());
         // Nada que se mueva solo: sin nubes (el viento las mueve), salvo que
         // se pidan para medir su coste.
@@ -738,6 +763,13 @@ int main(int argc, char** argv) {
                   << ", RT " << (renderer.rayTracingActive() ? "si" : "no") << "\n";
         std::cout << "Frame (pared): " << cpu_ms << " ms, GPU media " << (gpu_samples ? gpu_total / gpu_samples : 0.0)
                   << " ms\n";
+        {
+            static constexpr const char* kUpscalerNames[] = {"ninguno", "TAA", "FSR 1", "FSR 3", "DLSS"};
+            const auto active = static_cast<std::size_t>(renderer.activeUpscaler());
+            std::cout << "Escalador: " << (active < 5 ? kUpscalerNames[active] : "?");
+            if (!renderer.upscalerStatus().empty()) std::cout << " (" << renderer.upscalerStatus() << ")";
+            std::cout << "\n";
+        }
         for (const std::string& name : order) {
             std::cout << "  " << std::setw(34) << std::left << name << std::right << std::setw(8)
                       << (gpu_samples ? pass_ms[name] / gpu_samples : 0.0) << " ms\n";
@@ -841,9 +873,36 @@ int main(int argc, char** argv) {
                 std::cout << "Capturas en " << options.out.string() << "\n";
             }
         }
+        // --- La imagen final no es negra (DLSS/FSR 3 que no escriben la salida) ---
+        bool black = false;
+        {
+            frame();
+            asset::ImageRgba8 image;
+            if (renderer.readSceneImage(image)) {
+                double sum = 0.0;
+                std::size_t lit = 0;
+                const std::size_t count = image.pixels.size() / 4;
+                for (std::size_t i = 0; i < count; ++i) {
+                    const double y = 0.2126 * image.pixels[i * 4] + 0.7152 * image.pixels[i * 4 + 1] +
+                                     0.0722 * image.pixels[i * 4 + 2];
+                    sum += y;
+                    if (y > 8.0) ++lit;
+                }
+                const double mean = count > 0 ? sum / static_cast<double>(count) : 0.0;
+                const double lit_percent = count > 0 ? 100.0 * static_cast<double>(lit) / static_cast<double>(count) : 0.0;
+                black = mean < 2.0 || lit_percent < 1.0;
+                std::cout << "Imagen final: luminancia media " << mean << " /255, " << lit_percent
+                          << " % de pixeles con luz" << (black ? " -> NEGRA" : "") << "\n";
+                if (!options.out.empty()) {
+                    std::filesystem::create_directories(options.out);
+                    asset::saveImagePng(options.out / "final.png", image);
+                }
+            }
+        }
         renderer.waitIdle();
         renderer.shutdown();
         window.destroy();
+        if (black) return 4;
     } catch (const std::exception& error) {
         std::cerr << "Error: " << error.what() << "\n";
         return 1;
