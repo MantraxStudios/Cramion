@@ -2,10 +2,11 @@
 //
 //   cramion_cppbuild_bench <Assets> <sdk> <trabajo> [--jobs N] [--niveles 0,1,2]
 //       [--antes] [--sin-pch] [--fuente Scripts/X.cpp] [--cabecera Scripts/Y.h] [--json salida.json]
+//       [--compilador <clang++.exe, cl.exe, vcvars64.bat o g++>]
 //
 // Copia <Assets> y <sdk> a <trabajo> (las fuentes originales no se tocan: los
 // escenarios cambian la copia) y, con el compilador de los scripts (el
-// incluido, toolchain/ junto a este ejecutable, o script.cpp.Compiler), mide
+// incluido, toolchain/ junto a este ejecutable, o --compilador), mide
 // por cada nivel -O:
 //   frio          sin objetos (la primera vez, o tras cambiar el compilador o los flags)
 //   sin cambios   otra vez igual (reutiliza la DLL)
@@ -62,7 +63,8 @@ void touchAll(const fs::path& root) {
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::cerr << "uso: cramion_cppbuild_bench <Assets> <sdk> <trabajo> [--jobs N] [--niveles 0,1,2] [--antes] [--sin-pch]\n"
-                     "       [--fuente Scripts/X.cpp] [--cabecera Scripts/Y.h] [--json salida.json]\n";
+                     "       [--fuente Scripts/X.cpp] [--cabecera Scripts/Y.h] [--json salida.json]\n"
+                     "       [--compilador <clang++.exe, cl.exe, vcvars64.bat o g++>]\n";
         return 2;
     }
     const fs::path assets_src = argv[1];
@@ -75,6 +77,7 @@ int main(int argc, char** argv) {
     std::string source_rel = "Scripts/Crafteo.cpp";
     std::string header_rel = "Scripts/Inventario.h";
     fs::path json_out;
+    std::string compiler_arg;
     for (int i = 4; i < argc; ++i) {
         const std::string a = argv[i];
         const auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -89,6 +92,7 @@ int main(int argc, char** argv) {
         else if (a == "--fuente") source_rel = next();
         else if (a == "--cabecera") header_rel = next();
         else if (a == "--json") json_out = next();
+        else if (a == "--compilador") compiler_arg = next();
     }
 
     // Copia de trabajo.
@@ -109,7 +113,16 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::string kind;
-    const std::string compiler = CppScriptSystem::findCompiler(&kind);
+    std::string compiler = CppScriptSystem::findCompiler(&kind);
+    if (!compiler_arg.empty()) {
+        // Otro compilador (para probar MSVC, el clang del sistema o g++), como lo elige el editor.
+        std::string l = compiler_arg;
+        std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool bat = l.size() > 4 && l.substr(l.size() - 4) == ".bat";
+        const bool clang = l.find("clang") != std::string::npos;
+        kind = bat || (l.find("cl.exe") != std::string::npos && !clang) ? "MSVC" : l.find("g++") != std::string::npos && !clang ? "g++" : "clang++";
+        compiler = compiler_arg;
+    }
     if (compiler.empty()) {
         std::cerr << "no hay compilador de C++ (toolchain/ junto al ejecutable o script.cpp.Compiler)\n";
         return 1;

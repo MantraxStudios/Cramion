@@ -3363,7 +3363,9 @@ std::string CppScriptSystem::findCompiler(std::string* kind) {
 #else
     const std::string chosen = g_compiler.get();
     if (!chosen.empty()) {
-        if (kind != nullptr) *kind = lower(chosen).find("g++") != std::string::npos ? "g++" : "clang++";
+        // ("clang++" tambien contiene "g++": sin esto, un clang elegido a mano iba como g++, sin PCH.)
+        const std::string l = lower(chosen);
+        if (kind != nullptr) *kind = l.find("g++") != std::string::npos && l.find("clang") == std::string::npos ? "g++" : "clang++";
         return chosen;
     }
     std::error_code ec;
@@ -3373,7 +3375,8 @@ std::string CppScriptSystem::findCompiler(std::string* kind) {
         return utf8(bundled);
     }
     if (const char* env = std::getenv("CRAMION_CXX"); env != nullptr && *env != '\0') {
-        if (kind != nullptr) *kind = std::string(env).find("g++") != std::string::npos ? "g++" : "clang++";
+        const std::string l = lower(env);
+        if (kind != nullptr) *kind = l.find("g++") != std::string::npos && l.find("clang") == std::string::npos ? "g++" : "clang++";
         return env;
     }
     const std::filesystem::path clang = searchLlvmTool("clang++");

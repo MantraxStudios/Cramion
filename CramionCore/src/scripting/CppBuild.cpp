@@ -307,6 +307,11 @@ struct ProcessGroup {
 
 struct Child {
     HANDLE process = nullptr;
+    // Su propio Job Object (anidado en el del grupo): el proceso y lo que lance.
+    // El clang++.exe de llvm-mingw es un envoltorio que lanza el clang de
+    // verdad: asi la CPU y la memoria son las del compilador, y cancelar lo
+    // mata entero (no solo el envoltorio).
+    HANDLE job = nullptr;
     HANDLE pipe = nullptr;  // lectura (este lado; no se hereda)
     std::string output;
     Clock::time_point started;
@@ -373,6 +378,11 @@ struct Child {
             return false;
         }
         if (group.job != nullptr) AssignProcessToJobObject(group.job, pi.hProcess);
+        job = CreateJobObjectW(nullptr, nullptr);
+        if (job != nullptr && !AssignProcessToJobObject(job, pi.hProcess)) {
+            CloseHandle(job);
+            job = nullptr;
+        }
         ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
         process = pi.hProcess;
@@ -412,22 +422,40 @@ struct Child {
         if (GetProcessMemoryInfo(process, &counters, sizeof(counters))) {
             peak_mb = static_cast<double>(counters.PeakWorkingSetSize) / (1024.0 * 1024.0);
         }
+        if (job != nullptr) {
+            // Todo el arbol (tambien los procesos que ya terminaron).
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
+            if (QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr)) {
+                cpu = std::max(cpu, static_cast<double>(accounting.TotalUserTime.QuadPart + accounting.TotalKernelTime.QuadPart) / 1e7);
+            }
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+            if (QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr)) {
+                peak_mb = std::max(peak_mb, static_cast<double>(limits.PeakProcessMemoryUsed) / (1024.0 * 1024.0));
+            }
+        }
         exited = true;
         return true;
     }
 
     void kill() {
-        if (process != nullptr && !exited) TerminateProcess(process, 1);
+        if (process == nullptr || exited) return;
+        if (job != nullptr) TerminateJobObject(job, 1);
+        TerminateProcess(process, 1);
     }
 
     void close() {
         if (process != nullptr) {
             if (!exited) {
+                if (job != nullptr) TerminateJobObject(job, 1);
                 TerminateProcess(process, 1);
                 WaitForSingleObject(process, 5000);
             }
             CloseHandle(process);
             process = nullptr;
+        }
+        if (job != nullptr) {
+            CloseHandle(job);
+            job = nullptr;
         }
         if (pipe != nullptr) {
             CloseHandle(pipe);
