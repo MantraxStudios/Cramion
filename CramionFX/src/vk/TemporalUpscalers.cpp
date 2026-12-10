@@ -1,9 +1,11 @@
 #include "CramionFX/vk/TemporalUpscalers.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <string>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -238,9 +240,70 @@ bool Fsr3Upscaler::dispatch(const UpscaleDispatch&) { return false; }
 // NVIDIA DLSS 4 (NGX)
 // =============================================================================
 
+UpscaleQuality DlssUpscaler::modeFor(UpscaleQuality quality, float ratio) {
+    if (quality != UpscaleQuality::Custom) return quality;
+    return ratio >= 0.99f   ? UpscaleQuality::Native
+           : ratio >= 0.62f ? UpscaleQuality::Quality
+           : ratio >= 0.55f ? UpscaleQuality::Balanced
+           : ratio >= 0.45f ? UpscaleQuality::Performance
+                            : UpscaleQuality::UltraPerformance;
+}
+
+const char* DlssUpscaler::modeName(UpscaleQuality mode) {
+    switch (mode) {
+        case UpscaleQuality::Native: return "DLAA";
+        case UpscaleQuality::Quality: return "Calidad";
+        case UpscaleQuality::Balanced: return "Equilibrado";
+        case UpscaleQuality::Performance: return "Rendimiento";
+        case UpscaleQuality::UltraPerformance: return "Ultra rendimiento";
+        case UpscaleQuality::Custom: break;
+    }
+    return "?";
+}
+
 #if defined(CRAMION_DLSS)
 
 namespace {
+
+NVSDK_NGX_PerfQuality_Value ngxMode(UpscaleQuality mode) {
+    switch (mode) {
+        case UpscaleQuality::Native: return NVSDK_NGX_PerfQuality_Value_DLAA;
+        case UpscaleQuality::Quality: return NVSDK_NGX_PerfQuality_Value_MaxQuality;
+        case UpscaleQuality::Balanced: return NVSDK_NGX_PerfQuality_Value_Balanced;
+        case UpscaleQuality::Performance: return NVSDK_NGX_PerfQuality_Value_MaxPerf;
+        case UpscaleQuality::UltraPerformance: return NVSDK_NGX_PerfQuality_Value_UltraPerformance;
+        case UpscaleQuality::Custom: break;
+    }
+    return NVSDK_NGX_PerfQuality_Value_MaxQuality;
+}
+
+// NGX_DLSS_GET_OPTIMAL_SETTINGS de nvsdk_ngx_helpers.h (esa cabecera incluye
+// las de D3D y CUDA, que no se descargan): la resolucion optima del modo y el
+// rango de la dinamica, del callback que NGX deja en los parametros de
+// capacidades.
+NVSDK_NGX_Result dlssOptimalSettings(NVSDK_NGX_Parameter* parameters, unsigned int output_width,
+                                     unsigned int output_height, NVSDK_NGX_PerfQuality_Value mode,
+                                     DlssRenderRange& range) {
+    void* callback = nullptr;
+    NVSDK_NGX_Parameter_GetVoidPointer(parameters, NVSDK_NGX_Parameter_DLSSOptimalSettingsCallback, &callback);
+    if (callback == nullptr) return NVSDK_NGX_Result_FAIL_OutOfDate;
+    NVSDK_NGX_Parameter_SetUI(parameters, NVSDK_NGX_Parameter_Width, output_width);
+    NVSDK_NGX_Parameter_SetUI(parameters, NVSDK_NGX_Parameter_Height, output_height);
+    NVSDK_NGX_Parameter_SetI(parameters, NVSDK_NGX_Parameter_PerfQualityValue, mode);
+    NVSDK_NGX_Parameter_SetI(parameters, NVSDK_NGX_Parameter_RTXValue, 0);
+    const NVSDK_NGX_Result result =
+        reinterpret_cast<PFN_NVSDK_NGX_DLSS_GetOptimalSettingsCallback>(callback)(parameters);
+    if (NVSDK_NGX_FAILED(result)) return result;
+    NVSDK_NGX_Parameter_GetUI(parameters, NVSDK_NGX_Parameter_OutWidth, &range.optimal_width);
+    NVSDK_NGX_Parameter_GetUI(parameters, NVSDK_NGX_Parameter_OutHeight, &range.optimal_height);
+    range.max_width = range.min_width = range.optimal_width;
+    range.max_height = range.min_height = range.optimal_height;
+    NVSDK_NGX_Parameter_GetUI(parameters, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Max_Render_Width, &range.max_width);
+    NVSDK_NGX_Parameter_GetUI(parameters, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Max_Render_Height, &range.max_height);
+    NVSDK_NGX_Parameter_GetUI(parameters, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Min_Render_Width, &range.min_width);
+    NVSDK_NGX_Parameter_GetUI(parameters, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Min_Render_Height, &range.min_height);
+    return result;
+}
 
 // Identificador del proyecto para NGX (motor propio: ENGINE_TYPE_CUSTOM).
 constexpr const char* kProjectId = "6c1b8f2e-3d4a-4e8b-9a61-c7a3910e0001";
@@ -287,6 +350,14 @@ struct DlssUpscaler::Impl {
     NVSDK_NGX_Parameter* parameters = nullptr;
     NVSDK_NGX_Handle* feature = nullptr;
     std::wstring logs;
+    // La feature creada: su resolucion interna maxima, su modo y el rango
+    // dinamico de ese modo (fits).
+    std::uint32_t max_width = 0;
+    std::uint32_t max_height = 0;
+    UpscaleQuality mode = UpscaleQuality::Native;
+    DlssRenderRange range{};
+    std::string last_error;
+    std::uint32_t failures = 0;
 };
 
 DlssUpscaler::DlssUpscaler() : impl_(std::make_unique<Impl>()) {}
@@ -371,31 +442,79 @@ bool DlssUpscaler::initialize(VkInstance instance, VkPhysicalDevice physical_dev
 
 bool DlssUpscaler::available() const { return impl_->available; }
 
+bool DlssUpscaler::renderRange(UpscaleQuality quality, float ratio, std::uint32_t output_width,
+                               std::uint32_t output_height, DlssRenderRange& range) const {
+    const Impl& d = *impl_;
+    range = DlssRenderRange{};
+    if (!d.available || d.parameters == nullptr || output_width == 0 || output_height == 0) return false;
+    // (Escribe Width/Height/PerfQualityValue en los parametros: se pregunta
+    // justo antes de crear la feature, que los vuelve a poner.)
+    DlssRenderRange r{};
+    const NVSDK_NGX_Result result =
+        dlssOptimalSettings(d.parameters, output_width, output_height, ngxMode(modeFor(quality, ratio)), r);
+    if (NVSDK_NGX_FAILED(result) || r.optimal_width == 0 || r.optimal_height == 0) return false;
+    // Un DLL antiguo sin rango dinamico: solo la optima.
+    if (r.max_width == 0 || r.max_height == 0) {
+        r.max_width = r.optimal_width;
+        r.max_height = r.optimal_height;
+    }
+    if (r.min_width == 0 || r.min_height == 0) {
+        r.min_width = r.optimal_width;
+        r.min_height = r.optimal_height;
+    }
+    range = r;
+    return true;
+}
+
+bool DlssUpscaler::chooseMode(UpscaleQuality quality, float ratio, std::uint32_t output_width, std::uint32_t output_height,
+                              std::uint32_t render_width, std::uint32_t render_height, UpscaleQuality& mode) const {
+    mode = modeFor(quality, ratio);
+    DlssRenderRange range{};
+    // Sin rango de NGX (DLL antiguo): a la medida.
+    if (!renderRange(mode, 1.0f, output_width, output_height, range)) return false;
+    if (range.contains(render_width, render_height)) return true;
+    const float current = static_cast<float>(render_width) / static_cast<float>(std::max(output_width, 1u));
+    bool found = false;
+    float best = 0.0f;
+    for (const UpscaleQuality m : {UpscaleQuality::Native, UpscaleQuality::Quality, UpscaleQuality::Balanced,
+                                   UpscaleQuality::Performance, UpscaleQuality::UltraPerformance}) {
+        DlssRenderRange r{};
+        if (!renderRange(m, 1.0f, output_width, output_height, r) || !r.contains(render_width, render_height)) continue;
+        const float distance =
+            std::abs(static_cast<float>(r.optimal_width) / static_cast<float>(output_width) - current);
+        if (!found || distance < best) {
+            found = true;
+            best = distance;
+            mode = m;
+        }
+    }
+    return found;
+}
+
 bool DlssUpscaler::createFeature(VkCommandBuffer command_buffer, std::uint32_t render_width, std::uint32_t render_height,
                                  std::uint32_t output_width, std::uint32_t output_height, UpscaleQuality quality,
-                                 std::string& error) {
+                                 float ratio, bool exact, std::string& error) {
     Impl& d = *impl_;
     releaseFeature();
     if (!d.available) {
         error = "DLSS no esta disponible";
         return false;
     }
-    NVSDK_NGX_PerfQuality_Value mode = NVSDK_NGX_PerfQuality_Value_MaxQuality;
-    switch (quality) {
-        case UpscaleQuality::Native: mode = NVSDK_NGX_PerfQuality_Value_DLAA; break;
-        case UpscaleQuality::Quality: mode = NVSDK_NGX_PerfQuality_Value_MaxQuality; break;
-        case UpscaleQuality::Balanced: mode = NVSDK_NGX_PerfQuality_Value_Balanced; break;
-        case UpscaleQuality::Performance: mode = NVSDK_NGX_PerfQuality_Value_MaxPerf; break;
-        case UpscaleQuality::UltraPerformance: mode = NVSDK_NGX_PerfQuality_Value_UltraPerformance; break;
-        case UpscaleQuality::Custom: {
-            const float ratio = static_cast<float>(render_width) / static_cast<float>(std::max(output_width, 1u));
-            mode = ratio >= 0.99f   ? NVSDK_NGX_PerfQuality_Value_DLAA
-                   : ratio >= 0.62f ? NVSDK_NGX_PerfQuality_Value_MaxQuality
-                   : ratio >= 0.55f ? NVSDK_NGX_PerfQuality_Value_Balanced
-                   : ratio >= 0.45f ? NVSDK_NGX_PerfQuality_Value_MaxPerf
-                                    : NVSDK_NGX_PerfQuality_Value_UltraPerformance;
-            break;
-        }
+    const UpscaleQuality chosen = modeFor(quality, ratio);
+    const NVSDK_NGX_PerfQuality_Value mode = ngxMode(chosen);
+    // Rango dinamico del modo: la feature se crea con la maxima que se va a
+    // usar (la de las imagenes) sin pasarse de la del modo; cada frame va un
+    // subrectangulo dentro del rango (fits). Antes se creaba DLAA a la
+    // resolucion de pantalla y, cuando el presupuesto adaptativo bajaba la
+    // interna (87 %), NGX no evaluaba ningun frame (0xBAD00005): pantalla negra.
+    // A la medida (exact): sin rango, solo se evalua a esa interna.
+    DlssRenderRange range{};
+    if (!exact) renderRange(chosen, 1.0f, output_width, output_height, range);
+    std::uint32_t width = render_width;
+    std::uint32_t height = render_height;
+    if (range.known()) {
+        width = std::min(std::max(width, range.min_width), range.max_width);
+        height = std::min(std::max(height, range.min_height), range.max_height);
     }
     // DLSS 4: el modelo transformer K en todos los modos. M y L (DLSS 4.5)
     // cuestan bastante mas en las RTX 20/30: con ellos DLSS daba menos FPS.
@@ -406,8 +525,8 @@ bool DlssUpscaler::createFeature(VkCommandBuffer command_buffer, std::uint32_t r
         NVSDK_NGX_Parameter_SetUI(d.parameters, preset, NVSDK_NGX_DLSS_Hint_Render_Preset_K);
     }
     NVSDK_NGX_DLSS_Create_Params create{};
-    create.Feature.InWidth = render_width;
-    create.Feature.InHeight = render_height;
+    create.Feature.InWidth = width;
+    create.Feature.InHeight = height;
     create.Feature.InTargetWidth = output_width;
     create.Feature.InTargetHeight = output_height;
     create.Feature.InPerfQualityValue = mode;
@@ -420,22 +539,56 @@ bool DlssUpscaler::createFeature(VkCommandBuffer command_buffer, std::uint32_t r
         error = "no se pudo crear DLSS (" + ngxError(result) + ")";
         return false;
     }
-    std::cout << "[DLSS] " << (mode == NVSDK_NGX_PerfQuality_Value_DLAA ? "DLAA" : "Super Resolution") << " " << render_width
-              << "x" << render_height << " -> " << output_width << "x" << output_height << " (modelo transformer)\n";
+    d.max_width = width;
+    d.max_height = height;
+    d.mode = chosen;
+    d.range = range;
+    d.failures = 0;
+    d.last_error.clear();
+    std::cout << "[DLSS] " << modeName(chosen) << " " << width << "x" << height << " -> " << output_width << "x"
+              << output_height;
+    if (exact) {
+        std::cout << " (a medida: solo esa interna)";
+    } else if (range.known()) {
+        std::cout << " (interna admitida " << range.min_width << "x" << range.min_height << " - " << range.max_width
+                  << "x" << range.max_height << ", optima " << range.optimal_width << "x" << range.optimal_height << ")";
+    }
+    std::cout << ", modelo transformer\n";
     return true;
 }
 
 bool DlssUpscaler::featureReady() const { return impl_->feature != nullptr; }
 
+bool DlssUpscaler::fits(std::uint32_t render_width, std::uint32_t render_height) const {
+    const Impl& d = *impl_;
+    if (d.feature == nullptr || render_width > d.max_width || render_height > d.max_height) return false;
+    // A la medida de creacion NGX evalua siempre; por debajo, solo dentro del
+    // rango del modo (sin rango, a la medida, nada mas).
+    if (render_width == d.max_width && render_height == d.max_height) return true;
+    return d.range.known() && d.range.contains(render_width, render_height);
+}
+
+UpscaleQuality DlssUpscaler::featureMode() const { return impl_->mode; }
+const DlssRenderRange& DlssUpscaler::featureRange() const { return impl_->range; }
+const std::string& DlssUpscaler::lastError() const { return impl_->last_error; }
+
 void DlssUpscaler::releaseFeature() {
     Impl& d = *impl_;
     if (d.feature != nullptr) NVSDK_NGX_VULKAN_ReleaseFeature(d.feature);
     d.feature = nullptr;
+    d.max_width = d.max_height = 0;
+    d.range = DlssRenderRange{};
 }
 
 bool DlssUpscaler::evaluate(const UpscaleDispatch& in) {
     Impl& d = *impl_;
     if (d.feature == nullptr) return false;
+    // Fuera del rango de la feature NGX no evalua (ni escribe la salida).
+    if (!fits(in.render_width, in.render_height)) {
+        d.last_error = "resolucion interna " + std::to_string(in.render_width) + "x" + std::to_string(in.render_height) +
+                       " fuera de la feature";
+        return false;
+    }
     const auto resource = [](const UpscaleImage& image, bool read_write) {
         VkImageSubresourceRange range{};
         range.aspectMask = image.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -477,9 +630,15 @@ bool DlssUpscaler::evaluate(const UpscaleDispatch& in) {
     eval.InFrameTimeDeltaInMsec = in.frame_ms;
     const NVSDK_NGX_Result result = NGX_VULKAN_EVALUATE_DLSS_EXT(in.command_buffer, d.feature, d.parameters, &eval);
     if (NVSDK_NGX_FAILED(result)) {
-        std::cerr << "[DLSS] Fallo al evaluar (" << ngxError(result) << ")\n";
+        d.last_error = ngxError(result);
+        // (Una vez por feature y luego cada 600: antes, una linea por frame.)
+        if (d.failures++ % 600 == 0) {
+            std::cerr << "[DLSS] Fallo al evaluar (" << d.last_error << ") con " << in.render_width << "x"
+                      << in.render_height << " -> " << in.output.width << "x" << in.output.height << "\n";
+        }
         return false;
     }
+    d.failures = 0;
     return true;
 }
 
@@ -507,14 +666,33 @@ bool DlssUpscaler::initialize(VkInstance, VkPhysicalDevice, VkDevice, const std:
     return false;
 }
 bool DlssUpscaler::available() const { return false; }
+bool DlssUpscaler::renderRange(UpscaleQuality, float, std::uint32_t, std::uint32_t, DlssRenderRange& range) const {
+    range = DlssRenderRange{};
+    return false;
+}
+bool DlssUpscaler::chooseMode(UpscaleQuality quality, float ratio, std::uint32_t, std::uint32_t, std::uint32_t,
+                              std::uint32_t, UpscaleQuality& mode) const {
+    mode = modeFor(quality, ratio);
+    return false;
+}
 bool DlssUpscaler::createFeature(VkCommandBuffer, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, UpscaleQuality,
-                                 std::string& error) {
+                                 float, bool, std::string& error) {
     error = "el motor se compilo sin DLSS";
     return false;
 }
 bool DlssUpscaler::featureReady() const { return false; }
+bool DlssUpscaler::fits(std::uint32_t, std::uint32_t) const { return false; }
+UpscaleQuality DlssUpscaler::featureMode() const { return UpscaleQuality::Native; }
+const DlssRenderRange& DlssUpscaler::featureRange() const {
+    static const DlssRenderRange empty{};
+    return empty;
+}
 void DlssUpscaler::releaseFeature() {}
 bool DlssUpscaler::evaluate(const UpscaleDispatch&) { return false; }
+const std::string& DlssUpscaler::lastError() const {
+    static const std::string empty;
+    return empty;
+}
 void DlssUpscaler::shutdown() {}
 
 #endif

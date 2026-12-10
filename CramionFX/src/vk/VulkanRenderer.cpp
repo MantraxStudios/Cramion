@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <cstdlib>
@@ -4952,8 +4953,11 @@ void VulkanRenderer::createRenderTargets() {
     gpu_culling_.resize(device_, gbuffer_.depth());
 
     // --- Escalado (a la resolucion de pantalla) ---
+    // Destino de copia: NGX (DLSS) hace vkCmdClearColorImage sobre ella al
+    // evaluar; sin ese uso, la capa de validacion lo marca en cada frame.
     upscale_target_.create(device_, output, kHdrFormat,
-                           target_usage | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eStorage,
+                           target_usage | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst |
+                               vk::ImageUsageFlagBits::eStorage,
                            vk::ImageAspectFlagBits::eColor);
     upscaler_motion_.create(device_, render_extent_, GBuffer::kVelocityFormat,
                             vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
@@ -11827,6 +11831,8 @@ void VulkanRenderer::configureVendorUpscaler() {
     if (graphics_.upscaler != Upscaler::Dlss) dlss_.releaseFeature();
     if (graphics_.upscaler != Upscaler::Fsr3) fsr3_.destroy();
     vendor_upscaler_ = false;
+    vendor_failed_frames_ = 0;
+    vendor_reset_pending_ = false;  // (la historia se tira igual: taa_history_valid_ al final)
     if (device_.compatMode() && (graphics_.upscaler == Upscaler::Fsr3 || graphics_.upscaler == Upscaler::Dlss)) {
         // Modo compatible (moviles, GPU antiguas): ni FSR 3 ni DLSS.
         upscaler_status_ = "FSR 3 y DLSS no estan en el modo compatible: se usa TAA";
@@ -11851,23 +11857,52 @@ void VulkanRenderer::configureVendorUpscaler() {
             upscaler_status_ = "DLSS no disponible en esta GPU: se usa TAA";
         } else {
             // El modo y la resolucion maxima salen de lo que eligio el usuario;
-            // lo que baje el presupuesto va como subrectangulo.
+            // lo que baje el presupuesto va como subrectangulo si el modo lo
+            // admite (su rango dinamico en NGX). Antes no se miraba: con DLAA
+            // (Nativa, la del juego con Render Resolution 100 %) el presupuesto
+            // bajaba la interna al 87 % y NGX rechazaba cada frame
+            // (0xBAD00005): no se escribia la salida y la pantalla iba a negro.
             const float scale = renderScale(user_graphics_);
             const vk::Extent2D base{
                 std::max(render_extent_.width,
                          static_cast<std::uint32_t>(std::lround(static_cast<float>(output.width) * scale))),
                 std::max(render_extent_.height,
                          static_cast<std::uint32_t>(std::lround(static_cast<float>(output.height) * scale)))};
-            const bool fits = dlss_render_.width >= render_extent_.width && dlss_render_.height >= render_extent_.height;
+            const bool fits = dlss_.fits(render_extent_.width, render_extent_.height);
             const bool same_mode = dlss_quality_ == user_graphics_.quality &&
                                    (user_graphics_.quality != UpscaleQuality::Custom ||
                                     (dlss_render_.width == base.width && dlss_render_.height == base.height));
             if (!dlss_.featureReady() || !same_output || !fits || !same_mode) {
+                // El modo del usuario si admite la interna de ahora; si no (el
+                // presupuesto la bajo), el que la admita (p. ej. Calidad en vez
+                // de DLAA al 87 %). Se rehace solo cuando sale del rango.
+                const float ratio = static_cast<float>(base.width) / static_cast<float>(std::max(output.width, 1u));
+                UpscaleQuality mode = UpscaleQuality::Native;
+                vk::Extent2D size = base;
+                const bool exact = !dlss_.chooseMode(user_graphics_.quality, ratio, output.width, output.height,
+                                                     render_extent_.width, render_extent_.height, mode);
+                if (exact) {
+                    // Ningun modo la admite como subrectangulo (Personalizada
+                    // entre el 34 y el 49 %, o NGX sin rangos): la feature va a
+                    // su medida, que NGX evalua siempre, y se rehace si cambia.
+                    size = render_extent_;
+                    if (size.width != base.width || size.height != base.height) {
+                        mode = DlssUpscaler::modeFor(UpscaleQuality::Custom,
+                                                     static_cast<float>(size.width) /
+                                                         static_cast<float>(std::max(output.width, 1u)));
+                    }
+                }
                 bool created = false;
+                const auto start = std::chrono::steady_clock::now();
                 device_.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
-                    created = dlss_.createFeature(static_cast<VkCommandBuffer>(*cmd), base.width, base.height,
-                                                  output.width, output.height, user_graphics_.quality, error);
+                    created = dlss_.createFeature(static_cast<VkCommandBuffer>(*cmd), size.width, size.height,
+                                                  output.width, output.height, mode, 1.0f, exact, error);
                 });
+                if (created) {
+                    std::cout << "[DLSS] Feature creada en "
+                              << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()
+                              << " ms\n";
+                }
                 dlss_render_ = created ? base : vk::Extent2D{};
                 dlss_quality_ = user_graphics_.quality;
                 if (!created) {
@@ -11875,10 +11910,15 @@ void VulkanRenderer::configureVendorUpscaler() {
                     std::cerr << "[DLSS] " << upscaler_status_ << "\n";
                 }
             }
-            vendor_upscaler_ = dlss_.featureReady();
+            vendor_upscaler_ = dlss_.featureReady() && dlss_.fits(render_extent_.width, render_extent_.height);
             if (vendor_upscaler_) {
-                upscaler_status_ =
-                    user_graphics_.quality == UpscaleQuality::Native ? "NVIDIA DLAA (DLSS 4, INESTABLE)" : "NVIDIA DLSS 4 (INESTABLE)";
+                upscaler_status_ = dlss_.featureMode() == UpscaleQuality::Native
+                                       ? "NVIDIA DLAA (DLSS 4, INESTABLE)"
+                                       : std::string("NVIDIA DLSS 4 ") + DlssUpscaler::modeName(dlss_.featureMode()) +
+                                             " (INESTABLE)";
+            } else if (dlss_.featureReady()) {
+                upscaler_status_ = "DLSS no admite la resolucion interna " + std::to_string(render_extent_.width) + "x" +
+                                   std::to_string(render_extent_.height) + ": se usa TAA";
             }
         }
     } else {
@@ -11889,11 +11929,19 @@ void VulkanRenderer::configureVendorUpscaler() {
     xr_eye1_.taa_valid = false;
 }
 
-void VulkanRenderer::recordVendorUpscale(const vk::raii::CommandBuffer& cmd) {
+bool VulkanRenderer::recordVendorUpscale(const vk::raii::CommandBuffer& cmd) {
     using Stage = vk::PipelineStageFlagBits2;
     using Access = vk::AccessFlagBits2;
     const vk::Extent2D render = render_extent_;
-    const vk::Extent2D output = upscale_target_.extent();
+    const bool dlss = graphics_.upscaler == Upscaler::Dlss;
+
+    // DLSS solo evalua si la resolucion interna cabe en su feature (la rehace
+    // configureVendorUpscaler con los destinos): si no, el TAA este frame.
+    if (dlss && !dlss_.fits(render.width, render.height)) {
+        vendorUpscaleFailed("resolucion interna " + std::to_string(render.width) + "x" + std::to_string(render.height) +
+                            " fuera de la feature");
+        return false;
+    }
 
     // 1) Vectores de movimiento completos (el cielo con la camara).
     pipelineBarrier(cmd, discardToAttachment(*upscaler_motion_.handle()));
@@ -11952,27 +12000,54 @@ void VulkanRenderer::recordVendorUpscale(const vk::raii::CommandBuffer& cmd) {
     // La imagen se desplazo jitter_ndc * tamano / 2 pixeles (+x derecha, +y abajo).
     d.jitter_x = jitter_ndc_.x * 0.5f * static_cast<float>(render.width);
     d.jitter_y = jitter_ndc_.y * 0.5f * static_cast<float>(render.height);
-    d.reset = !taa_history_valid_;
+    // (Tras frames con el TAA de respaldo, la historia del SDK es vieja.)
+    d.reset = !taa_history_valid_ || vendor_reset_pending_;
     // La vista secundaria y el segundo ojo no avanzan el reloj (delta 0): un
     // frame normal para el escalador en vez de 0.1 ms.
     d.frame_ms = frame_delta_seconds_ > 0.0f ? std::max(frame_delta_seconds_, 0.0001f) * 1000.0f : 16.7f;
     d.near_plane = camera_near_;
     d.far_plane = camera_far_;
     d.fov_y = camera_fov_;
-    const bool ok = graphics_.upscaler == Upscaler::Dlss ? dlss_.evaluate(d) : fsr3_.dispatch(d);
-    (void)output;
-    taa_history_valid_ = ok;
+    const bool ok = dlss ? dlss_.evaluate(d) : fsr3_.dispatch(d);
 
     // 3) La profundidad vuelve a como la leen los demas; la salida, a textura.
     vk::ImageMemoryBarrier2 depth_back = depth_in;
     depth_back.oldLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
     depth_back.newLayout = compat::depthReadOnlyLayout();
     depth_back.srcAccessMask = Access::eMemoryRead | Access::eMemoryWrite;
-    vk::ImageMemoryBarrier2 out_back = colorBarrier(*upscale_target_.handle(), vk::ImageLayout::eGeneral,
-                                                    vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eAllCommands,
-                                                    Access::eMemoryWrite, Stage::eFragmentShader | Stage::eComputeShader,
-                                                    Access::eShaderSampledRead);
-    pipelineBarrier(cmd, {depth_back, out_back});
+    if (ok) {
+        taa_history_valid_ = true;
+        vendor_reset_pending_ = false;
+        vendor_failed_frames_ = 0;
+        vk::ImageMemoryBarrier2 out_back = colorBarrier(*upscale_target_.handle(), vk::ImageLayout::eGeneral,
+                                                        vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eAllCommands,
+                                                        Access::eMemoryWrite, Stage::eFragmentShader | Stage::eComputeShader,
+                                                        Access::eShaderSampledRead);
+        pipelineBarrier(cmd, {depth_back, out_back});
+        return true;
+    }
+    // El SDK no escribio la salida (antes quedaba sin escribir: negra o
+    // basura): vuelve a destino de color y la escribe el TAA del motor.
+    vk::ImageMemoryBarrier2 out_retry = discardToAttachment(*upscale_target_.handle());
+    out_retry.srcStageMask = Stage::eAllCommands;
+    out_retry.srcAccessMask = Access::eMemoryRead | Access::eMemoryWrite;
+    pipelineBarrier(cmd, {depth_back, out_retry});
+    vendorUpscaleFailed(dlss ? "NGX " + dlss_.lastError() : std::string("ffxDispatch"));
+    return false;
+}
+
+// El escalador del fabricante no escribio este frame: lo hace el TAA del
+// motor (sin la historia del SDK). Si falla varios frames seguidos se deja el
+// TAA hasta que se rehagan los destinos (otro tamano, otro paso del
+// presupuesto, otros ajustes), con el motivo en upscalerStatus().
+void VulkanRenderer::vendorUpscaleFailed(const std::string& reason) {
+    taa_history_valid_ = false;
+    vendor_reset_pending_ = true;
+    if (++vendor_failed_frames_ < 3) return;
+    vendor_upscaler_ = false;
+    upscaler_status_ = std::string(graphics_.upscaler == Upscaler::Dlss ? "DLSS" : "FSR 3") + " no escalo (" + reason +
+                       "): se usa TAA";
+    std::cerr << "[Vulkan] " << upscaler_status_ << "\n";
 }
 
 bool VulkanRenderer::earlyPostChain() const {
@@ -12090,8 +12165,8 @@ void VulkanRenderer::recordUpscalePass(const vk::raii::CommandBuffer& cmd) {
     scene_read.dstStageMask |= vk::PipelineStageFlagBits2::eComputeShader;
     pipelineBarrier(cmd, {scene_read, discardToAttachment(*upscale_target_.handle())});
 
-    if (vendor_upscaler_ && !isolated()) {
-        recordVendorUpscale(cmd);
+    // FSR 3 / DLSS; si no escribieron la salida (recordVendorUpscale), el TAA.
+    if (vendor_upscaler_ && !isolated() && recordVendorUpscale(cmd)) {
     } else if (graphics_.upscaler == Upscaler::Fsr1) {
         // Constantes de FsrEasuCon (ffx_fsr1.h).
         const float in_w = static_cast<float>(render.width);

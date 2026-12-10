@@ -79,6 +79,25 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// Resoluciones internas que NGX admite con un modo y una salida
+// (NGX_DLSS_GET_OPTIMAL_SETTINGS): la optima del modo y el rango de la
+// resolucion dinamica. Un subrectangulo menor que la feature tiene que caer
+// dentro: fuera, NGX no evalua (0xBAD00005, parametro no valido) y no escribe
+// la salida (la imagen salia negra). DLAA casi no tiene rango (99-100 %). A la
+// medida exacta de creacion evalua siempre, este o no en el rango.
+struct DlssRenderRange {
+    std::uint32_t optimal_width = 0;
+    std::uint32_t optimal_height = 0;
+    std::uint32_t min_width = 0;
+    std::uint32_t min_height = 0;
+    std::uint32_t max_width = 0;
+    std::uint32_t max_height = 0;
+    bool known() const { return max_width > 0 && max_height > 0; }
+    bool contains(std::uint32_t width, std::uint32_t height) const {
+        return width >= min_width && height >= min_height && width <= max_width && height <= max_height;
+    }
+};
+
 class DlssUpscaler {
 public:
     DlssUpscaler();
@@ -90,18 +109,46 @@ public:
     // Lo que NGX necesita en la instancia y en el dispositivo (se anaden si existen).
     static std::vector<std::string> instanceExtensions();
     static std::vector<std::string> deviceExtensions(VkInstance instance);
+    // El modo de NGX de una calidad (Native = DLAA). Con Custom, el de la
+    // proporcion interna / salida `ratio`. Nunca devuelve Custom.
+    static UpscaleQuality modeFor(UpscaleQuality quality, float ratio);
+    static const char* modeName(UpscaleQuality mode);
 
     // Tras crear el dispositivo. false si la GPU o el controlador no tienen DLSS.
     bool initialize(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
                     const std::filesystem::path& logs_folder, std::string& error);
     bool available() const;
-    // Resolucion interna y de salida, y el modo (Native = DLAA).
+    // Lo que NGX admite con el modo de esa calidad (modeFor) y esa salida.
+    // false (y el rango vacio) si no lo sabe.
+    bool renderRange(UpscaleQuality quality, float ratio, std::uint32_t output_width, std::uint32_t output_height,
+                     DlssRenderRange& range) const;
+    // El modo con el que una interna va como subrectangulo de una feature
+    // creada a la maxima: el de la calidad (modeFor) si su rango la admite;
+    // si no (el presupuesto adaptativo la bajo: DLAA no tiene rango y cada
+    // modo tiene un minimo), el que la admita con la optima mas cerca. false
+    // (y `mode` el de la calidad) si ninguno la admite o NGX no da rangos:
+    // entonces la feature se crea a la medida (exact).
+    bool chooseMode(UpscaleQuality quality, float ratio, std::uint32_t output_width, std::uint32_t output_height,
+                    std::uint32_t render_width, std::uint32_t render_height, UpscaleQuality& mode) const;
+    // Resolucion interna maxima (la de las imagenes; cada frame puede ir un
+    // subrectangulo menor dentro del rango del modo) y de salida, y el modo
+    // (modeFor(quality, ratio)). `exact`: la feature va justo a esa interna,
+    // sin ajustarla al rango del modo y sin subrectangulos (NGX evalua
+    // siempre a la medida de creacion: UltraRendimiento da 640x354 - 640x354
+    // a 1920x1061 y evalua 634x350 y 768x424 creado a esa medida).
     bool createFeature(VkCommandBuffer command_buffer, std::uint32_t render_width, std::uint32_t render_height,
-                       std::uint32_t output_width, std::uint32_t output_height, UpscaleQuality quality,
-                       std::string& error);
+                       std::uint32_t output_width, std::uint32_t output_height, UpscaleQuality quality, float ratio,
+                       bool exact, std::string& error);
     bool featureReady() const;
+    // La resolucion interna de este frame cabe en la feature creada: es la
+    // de creacion, o una menor dentro del rango de su modo.
+    bool fits(std::uint32_t render_width, std::uint32_t render_height) const;
+    UpscaleQuality featureMode() const;
+    const DlssRenderRange& featureRange() const;
     void releaseFeature();
     bool evaluate(const UpscaleDispatch& d);
+    // El codigo de NGX del ultimo evaluate que fallo ("0xBAD00005").
+    const std::string& lastError() const;
     // Antes de destruir el dispositivo.
     void shutdown();
 

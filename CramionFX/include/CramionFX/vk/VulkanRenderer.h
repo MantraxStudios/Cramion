@@ -2547,7 +2547,11 @@ private:
     bool vendor_upscaler_ = false;
     vk::Extent2D vendor_output_{};  // pantalla con la que se creo el contexto
     vk::Extent2D dlss_render_{};    // resolucion interna maxima de la feature de DLSS
-    UpscaleQuality dlss_quality_ = UpscaleQuality::Native;
+    UpscaleQuality dlss_quality_ = UpscaleQuality::Native;  // la calidad del usuario al crearla
+    // Frames seguidos en que el SDK no escribio la salida (los hace el TAA):
+    // a los 3 se deja el TAA hasta rehacer los destinos.
+    std::uint32_t vendor_failed_frames_ = 0;
+    bool vendor_reset_pending_ = false;  // el siguiente frame del SDK, sin su historia
     VulkanImage upscaler_motion_{};
     FullscreenPass upscaler_motion_pass_{};
     std::vector<vk::raii::DescriptorSet> upscaler_motion_sets_;
@@ -2563,7 +2567,10 @@ private:
     float camera_far_ = 1000.0f;
     float camera_fov_ = 1.2f;
     void configureVendorUpscaler();
-    void recordVendorUpscale(const vk::raii::CommandBuffer& cmd);
+    // false si el SDK no escribio la salida: la deja como destino de color
+    // para el TAA del motor (recordUpscalePass).
+    bool recordVendorUpscale(const vk::raii::CommandBuffer& cmd);
+    void vendorUpscaleFailed(const std::string& reason);
     int xr_eye_target_ = -1;
     VkImage xr_target_image_ = VK_NULL_HANDLE;
     // Una camara: la misma imagen tambien al otro ojo.
