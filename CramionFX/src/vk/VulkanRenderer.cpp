@@ -3,6 +3,7 @@
 
 #include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/core/CpuZones.h"
+#include "CramionFX/core/Parallel.h"
 #include "CramionFX/scene/Scene.h"
 #include "CramionFX/vk/GpuTypes.h"
 
@@ -2127,6 +2128,21 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     actor_view_layers_ = culling_mask;
     layer_override_ = false;
 
+    // v31-hilos: la caja de cada lote crece con la de sus clusteres
+    // (drawGpuClusters no graba los que caen enteros fuera de la vista).
+    const auto grow_batch_bounds = [](DrawBatch& batch, const GpuCluster& cluster) {
+        const Vec3 low{cluster.bounds_min.x, cluster.bounds_min.y, cluster.bounds_min.z};
+        const Vec3 high{cluster.bounds_max.x, cluster.bounds_max.y, cluster.bounds_max.z};
+        if (!batch.bounded) {
+            batch.bounds = core::Aabb{low, high};
+            batch.bounded = true;
+            return;
+        }
+        batch.bounds.min = Vec3{std::min(batch.bounds.min.x, low.x), std::min(batch.bounds.min.y, low.y),
+                                std::min(batch.bounds.min.z, low.z)};
+        batch.bounds.max = Vec3{std::max(batch.bounds.max.x, high.x), std::max(batch.bounds.max.y, high.y),
+                                std::max(batch.bounds.max.z, high.z)};
+    };
     std::optional<core::CpuZone> list_zone;
     list_zone.emplace("Lista de actores");
     for (const scene::Actor& actor : scene.actors()) {
@@ -2432,6 +2448,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                     cluster.meshlet_count = range.count;
                     cluster.mesh = 1;
                 }
+                grow_batch_bounds(cluster_batch, cluster);
                 gpu_clusters_.push_back(cluster);
             }
             // --- Fundido de LOD: el nivel que sale, en los mismos lotes ---
@@ -2477,6 +2494,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                     cluster_batch.dissolve = true;
                     cluster.group = batch_index;
                     cluster.instance = instance + 1;
+                    grow_batch_bounds(cluster_batch, cluster);
                     gpu_clusters_.push_back(cluster);
                 }
                 // Los lotes del nivel que entra, tambien con recorte.
@@ -2623,17 +2641,20 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         std::vector<BoneRange>& ranges_now = bone_ranges_now_;
         world_now.resize(count);  // todo se escribe abajo: no hace falta ponerlo a cero
         ranges_now.resize(actor_draws_.size());
-        for (std::size_t i = 0; i < actor_draws_.size(); ++i) {
-            const ActorDraw& draw = actor_draws_[i];
-            const std::uint32_t bones_only = draw.bone_entries - (draw.per_submesh ? 1u : 0u);
-            for (std::uint32_t k = 0; k < bones_only; ++k) {
-                world_now[draw.bone_offset + k] = draw.transform * bone_staging_[draw.bone_offset + k];
+        // Cada dibujo escribe solo sus huecos: en paralelo (v31-hilos).
+        core::parallelFor(actor_draws_.size(), 512, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                const ActorDraw& draw = actor_draws_[i];
+                const std::uint32_t bones_only = draw.bone_entries - (draw.per_submesh ? 1u : 0u);
+                for (std::uint32_t k = 0; k < bones_only; ++k) {
+                    world_now[draw.bone_offset + k] = draw.transform * bone_staging_[draw.bone_offset + k];
+                }
+                if (draw.per_submesh) {
+                    world_now[draw.bone_offset + bones_only] = bone_staging_[draw.bone_offset + bones_only];
+                }
+                ranges_now[i] = BoneRange{draw.model, draw.bone_offset, draw.bone_entries, draw.id};
             }
-            if (draw.per_submesh) {
-                world_now[draw.bone_offset + bones_only] = bone_staging_[draw.bone_offset + bones_only];
-            }
-            ranges_now[i] = BoneRange{draw.model, draw.bone_offset, draw.bone_entries, draw.id};
-        }
+        });
         bone_staging_.resize(count * 2);
         // El mismo actor el frame anterior, por identidad (no por su posicion
         // en la lista: si entraba o salia uno, los de detras leian las
@@ -2641,6 +2662,10 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         // siempre en el siguiente hueco; si el orden cambio, por la tabla.
         std::uint32_t bone_cursor = 0;
         bool bone_lookup_ready = false;
+        // Primero, en serie, de donde sale cada uno (el cursor sigue el orden);
+        // las copias, despues y en paralelo (v31-hilos).
+        std::vector<std::uint32_t>& sources = bone_sources_scratch_;
+        sources.assign(actor_draws_.size(), UINT32_MAX);
         for (std::size_t i = 0; i < actor_draws_.size(); ++i) {
             const BoneRange& now = ranges_now[i];
             std::uint32_t p = UINT32_MAX;
@@ -2661,11 +2686,18 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             const bool same = p != UINT32_MAX && last_bone_ranges_[p].model == now.model &&
                               last_bone_ranges_[p].count == now.count &&
                               last_bone_ranges_[p].start + now.count <= last_world_bones_.size();
-            for (std::uint32_t k = 0; k < now.count; ++k) {
-                bone_staging_[count + now.start + k] =
-                    same ? last_world_bones_[last_bone_ranges_[p].start + k] : world_now[now.start + k];
-            }
+            if (same) sources[i] = p;
         }
+        core::parallelFor(actor_draws_.size(), 512, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                const BoneRange& now = ranges_now[i];
+                const std::uint32_t p = sources[i];
+                for (std::uint32_t k = 0; k < now.count; ++k) {
+                    bone_staging_[count + now.start + k] =
+                        p != UINT32_MAX ? last_world_bones_[last_bone_ranges_[p].start + k] : world_now[now.start + k];
+                }
+            }
+        });
         // Fundido de LOD: el hueco del nivel que sale, con la matriz de ahora y
         // la del frame anterior de su instancia (mismos vectores de movimiento).
         for (const ActorDraw& draw : actor_draws_) {
@@ -2899,8 +2931,20 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
 
     CR_FX_ZONE("Huesos a la GPU");
     ensureBoneCapacity(frame_index, bone_staging_.size());
-    bone_buffers_[frame_index].write(bone_staging_.data(),
-                                     sizeof(core::Mat4) * bone_staging_.size());
+    {
+        // En trozos de 256 KB repartidos entre los hilos (v31-hilos): con
+        // miles de objetos son megas por frame a la memoria de la GPU.
+        constexpr std::size_t kChunkBytes = 256 * 1024;
+        const std::size_t bytes = sizeof(core::Mat4) * bone_staging_.size();
+        const auto* source = reinterpret_cast<const std::byte*>(bone_staging_.data());
+        const VulkanBuffer& target = bone_buffers_[frame_index];
+        core::parallelFor((bytes + kChunkBytes - 1) / kChunkBytes, 1, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t chunk = begin; chunk < end; ++chunk) {
+                const std::size_t offset = chunk * kChunkBytes;
+                target.write(source + offset, std::min(kChunkBytes, bytes - offset), offset);
+            }
+        });
+    }
     // Lightmap de cada instancia, en el hueco de su matriz (binding 8).
     writeLightmapRecords(scene, frame_index);
     writeMorphFrame(frame_index);
@@ -8729,6 +8773,47 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
     const vk::Buffer commands = *gpu_culling_.commands(phase).handle();
     const vk::Buffer counts = *gpu_culling_.counts(phase).handle();
 
+    // v31-hilos: un lote cuya caja (la de todos sus clusteres) cae entera
+    // fuera de la vista no se graba: cull.comp prueba cada cluster contra
+    // los mismos planos (inFrustum, con la matriz de la camara que lleva el
+    // uniform: current_jittered_view_projection_) y en las dos fases no
+    // emitiria ninguno. Misma imagen, miles de llamadas menos en una ciudad.
+    // Planos normalizados y 1 cm de margen: nunca descarta algo que la GPU
+    // dibujaria. CRAMION_BATCH_FRUSTUM=0 lo apaga (para comparar).
+    static const bool batch_frustum = [] {
+        const char* value = std::getenv("CRAMION_BATCH_FRUSTUM");
+        return value == nullptr || value[0] != '0';
+    }();
+    std::array<core::Vec4, 6> batch_planes{};
+    {
+        const core::Mat4& m = current_jittered_view_projection_;
+        const auto row = [&](int r) { return core::Vec4{m.m[0][r], m.m[1][r], m.m[2][r], m.m[3][r]}; };
+        const core::Vec4 r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
+        const auto plane = [](float x, float y, float z, float w) {
+            const float length = std::sqrt(x * x + y * y + z * z);
+            const float inv = length > 1e-12f ? 1.0f / length : 0.0f;
+            return core::Vec4{x * inv, y * inv, z * inv, w * inv};
+        };
+        batch_planes = {plane(r3.x + r0.x, r3.y + r0.y, r3.z + r0.z, r3.w + r0.w),
+                        plane(r3.x - r0.x, r3.y - r0.y, r3.z - r0.z, r3.w - r0.w),
+                        plane(r3.x + r1.x, r3.y + r1.y, r3.z + r1.z, r3.w + r1.w),
+                        plane(r3.x - r1.x, r3.y - r1.y, r3.z - r1.z, r3.w - r1.w),
+                        plane(r2.x, r2.y, r2.z, r2.w),
+                        plane(r3.x - r2.x, r3.y - r2.y, r3.z - r2.z, r3.w - r2.w)};
+    }
+    const auto batch_in_view = [&](const DrawBatch& batch) {
+        if (!batch_frustum || !batch.bounded) return true;
+        constexpr float kMargin = 0.01f;
+        for (const core::Vec4& p : batch_planes) {
+            // La esquina de la caja mas adentro del plano (como inFrustum).
+            const float x = p.x >= 0.0f ? batch.bounds.max.x : batch.bounds.min.x;
+            const float y = p.y >= 0.0f ? batch.bounds.max.y : batch.bounds.min.y;
+            const float z = p.z >= 0.0f ? batch.bounds.max.z : batch.bounds.min.z;
+            if (p.x * x + p.y * y + p.z * z + p.w < -kMargin) return false;
+        }
+        return true;
+    };
+
     // --- Lotes por mesh shaders (gbuffer_meshlet.task/.mesh + skinned.frag) ---
     // Un grupo de task shader por hueco del lote: los que tienen un cluster
     // visible (cull.comp) lo parten en meshlets y descartan los que sobran.
@@ -8774,7 +8859,7 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
         std::uint32_t mesh_model = UINT32_MAX;
         for (std::uint32_t b = 0; b < draw_batches_.size(); ++b) {
             const DrawBatch& batch = draw_batches_[b];
-            if (!batch.mesh || batch.capacity == 0) continue;
+            if (!batch.mesh || batch.capacity == 0 || !batch_in_view(batch)) continue;
             const SkinnedModel& model = skinned_models_[batch.model];
             if (batch.model != mesh_model) {
                 cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2, *model.meshletSet(), nullptr);
@@ -8816,6 +8901,7 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
     for (std::uint32_t b = 0; b < draw_batches_.size(); ++b) {
         const DrawBatch& batch = draw_batches_[b];
         if (batch.mesh) continue;  // ya dibujado por meshlets (sus comandos son de otro formato)
+        if (!batch_in_view(batch)) continue;  // fuera de la vista: cull.comp no emitiria nada
         const SkinnedModel& model = skinned_models_[batch.model];
         if (batch.model != bound_model) {
             cmd.bindVertexBuffers(0, *model.vertices().handle(), {0});

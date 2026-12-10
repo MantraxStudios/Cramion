@@ -13,6 +13,7 @@
 #include "CramionFX/scene/Scene.h"
 #include "CramionFX/scene/Scene.h"
 #include "CramionFX/vk/VulkanDeviceUpload.h"
+#include "CramionFX/core/Parallel.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -218,27 +219,32 @@ void VulkanRenderer::writeLightmapRecords(const scene::Scene& scene, std::uint32
     // primer hueco de cada dibujo (lo que lee la GPU con bone_offset) y en el
     // de su matriz (gl_InstanceIndex en los lotes). Solo los que no son los
     // de por defecto: casi ninguno.
-    for (const ActorDraw& draw : actor_draws_) {
-        if (draw.bone_entries == 0 || draw.scene_actor >= actors.size()) continue;
-        const scene::Actor& actor = actors[draw.scene_actor];
-        if (!actor.hasInstanceParams()) continue;
-        const std::uint32_t tint = packUnorm8(actor.tint);
-        const std::uint32_t emission = packPositiveHalf(actor.emission_scale);
-        const std::size_t first = draw.bone_offset;
-        const std::size_t last = static_cast<std::size_t>(draw.bone_offset) + draw.bone_entries - 1;
-        for (const std::size_t slot : {first, last}) {
-            if (slot >= count) continue;
-            lightmap_record_staging_[slot].tint = tint;
-            lightmap_record_staging_[slot].emission = emission;
-            lightmap_record_staging_[slot].flags = (actor.receive_decals ? 0u : GpuLightmapRecord::kFlagNoDecals) |
-                                                   (actor.vertex_color ? GpuLightmapRecord::kFlagVertexColor : 0u);
-            // INSTANCE_DATA(i) de los .crshader.
-            static_assert(sizeof(scene::Actor::instance_data) == sizeof(core::Vec4) * kInstanceDataCount);
-            for (std::uint32_t k = 0; k < kInstanceDataCount; ++k) {
-                lightmap_record_staging_[slot].data[k] = actor.instance_data[k];
+    // Cada dibujo escribe solo los huecos de su tramo: en paralelo (v31-hilos;
+    // mirar los miles de actores de una ciudad era la mitad de esta zona).
+    core::parallelFor(actor_draws_.size(), 1024, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t d = begin; d < end; ++d) {
+            const ActorDraw& draw = actor_draws_[d];
+            if (draw.bone_entries == 0 || draw.scene_actor >= actors.size()) continue;
+            const scene::Actor& actor = actors[draw.scene_actor];
+            if (!actor.hasInstanceParams()) continue;
+            const std::uint32_t tint = packUnorm8(actor.tint);
+            const std::uint32_t emission = packPositiveHalf(actor.emission_scale);
+            const std::size_t first = draw.bone_offset;
+            const std::size_t last = static_cast<std::size_t>(draw.bone_offset) + draw.bone_entries - 1;
+            for (const std::size_t slot : {first, last}) {
+                if (slot >= count) continue;
+                lightmap_record_staging_[slot].tint = tint;
+                lightmap_record_staging_[slot].emission = emission;
+                lightmap_record_staging_[slot].flags = (actor.receive_decals ? 0u : GpuLightmapRecord::kFlagNoDecals) |
+                                                       (actor.vertex_color ? GpuLightmapRecord::kFlagVertexColor : 0u);
+                // INSTANCE_DATA(i) de los .crshader.
+                static_assert(sizeof(scene::Actor::instance_data) == sizeof(core::Vec4) * kInstanceDataCount);
+                for (std::uint32_t k = 0; k < kInstanceDataCount; ++k) {
+                    lightmap_record_staging_[slot].data[k] = actor.instance_data[k];
+                }
             }
         }
-    }
+    });
     const bool active = lightmapsActive() || (lightmaps_uploaded_ && lightmapDebugView() > 0);
     if (active) {
         for (const ActorDraw& draw : actor_draws_) {
