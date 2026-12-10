@@ -28,12 +28,14 @@
 #include <CramionCore/profiling/Profiler.h>
 #include <CramionFX/asset/TextureCompression.h>
 #include <CramionFX/asset/MobileTextures.h>
+#include <CramionFX/asset/ImageFile.h>
 #include <CramionCore/platform/CrashUpload.h>
 #include <CramionCore/platform/MemoryPressure.h>
 #include "GraphicsConfig.h"
 #include "ImGuiLayer.h"
 #include "LoadingScreen.h"
 #include "ProfilerOverlay.h"
+#include "SplashWindow.h"
 #include "UiRenderer.h"
 
 #include <CramionCore/cvar/CVar.h>
@@ -662,6 +664,16 @@ int runPlayer() {
         }
         gfx::shaders::setDirectory(root / "shaders");
 #endif
+        // Desde aqui cuenta el arranque: el banner (al menos kBannerMinSeconds)
+        // y las marcas "[Arranque] <fase>: X s" del log, con std::endl (el log
+        // va con buffer: sin vaciarlo, las lineas llegaban todas al final).
+        const auto launch_time = std::chrono::steady_clock::now();
+        const auto startup_mark = [launch_time](const std::string& what) {
+            char line[256];
+            std::snprintf(line, sizeof(line), "[Arranque] %s: %.2f s", what.c_str(),
+                          std::chrono::duration<double>(std::chrono::steady_clock::now() - launch_time).count());
+            std::cout << line << std::endl;
+        };
 
         // Configuracion de compilacion (game.ini): titulo, ventana y FPS.
         const std::filesystem::path ini = game / "game.ini";
@@ -749,11 +761,86 @@ int runPlayer() {
             window_width = std::max(g_dev_cli.window[2], 320);
             window_height = std::max(g_dev_cli.window[3], 240);
         }
+        // El banner del juego (la exportacion deja el del motor en
+        // Game/banner.png); sin el (--project desde el editor), el del motor
+        // que esta junto al ejecutable.
+        std::filesystem::path banner = game / "banner.png";
+#if !defined(__ANDROID__)
+        {
+            std::error_code banner_error;
+            const std::filesystem::path engine_banner = root / "player_banner.png";
+            if (!std::filesystem::is_regular_file(banner, banner_error) &&
+                std::filesystem::is_regular_file(engine_banner, banner_error)) {
+                banner = engine_banner;
+            }
+        }
+#endif
+        // Ventana de arranque (Windows, SplashWindow.h), como la de Unreal: el
+        // banner, el nombre del juego y una barra de progreso en una ventana
+        // pequena con SU hilo, que se pinta y responde aunque el juego este
+        // ocupado (Vulkan, shaders, la escena, los primeros frames). La del
+        // juego nace oculta y aparece cuando ya corre fluido (abajo, "reveal").
+        // Sin ella (--window del mosaico de Jugar en red o
+        // CRAMION_NO_SPLASH=1): el banner dentro de la ventana, como antes.
+        editor::SplashWindow splash;
+        bool use_splash = false;
+#if defined(_WIN32)
+        {
+            const char* no_splash = std::getenv("CRAMION_NO_SPLASH");
+            const char* no_activate = std::getenv("CRAMION_NO_ACTIVATE");
+            if (!g_dev_cli.has_window && (no_splash == nullptr || no_splash[0] == '\0' || no_splash[0] == '0')) {
+                editor::SplashWindow::Config splash_config;
+                splash_config.image = banner;
+                splash_config.title = widen(title);
+                if (const std::string version = readIniValue(ini, "version"); !version.empty()) {
+                    splash_config.detail = widen(version);
+                }
+                // CRAMION_NO_ACTIVATE=1 (pruebas): sin quitar el foco a nadie.
+                splash_config.activate = no_activate == nullptr || no_activate[0] != '1';
+                use_splash = splash.open(splash_config);
+                startup_mark(use_splash ? "Ventana de arranque" : "Ventana de arranque (no se pudo abrir)");
+            }
+        }
+#endif
+        // Progreso del arranque entero (0..1, nunca hacia atras) y lo que se
+        // esta haciendo: la ventana de arranque y el banner del juego (Android,
+        // Linux). Con mutex: el aviso del renderizador podria llegar de otro hilo.
+        std::mutex startup_mutex;
+        float startup_fraction = 0.0f;
+        std::string startup_text = "Cargando";
+        const auto startup_progress = [&](float fraction, const std::string& text) {
+            std::lock_guard lock(startup_mutex);
+            startup_fraction = std::max(startup_fraction, std::clamp(fraction, 0.0f, 1.0f));
+            if (!text.empty()) startup_text = text;
+            if (use_splash) splash.setProgress(startup_fraction, startup_text);
+        };
+        const auto startup_state = [&](float& fraction, std::string& text) {
+            std::lock_guard lock(startup_mutex);
+            fraction = startup_fraction;
+            text = startup_text;
+        };
+        // Tramos de la barra: assets, renderizador (shaders) y la escena; el
+        // resto, los primeros frames del juego. En Android los assets se
+        // preparan despues del renderizador.
+#if defined(__ANDROID__)
+        constexpr float kRendererStart = 0.02f, kRendererSpan = 0.23f;
+        constexpr float kUnpackStart = 0.25f, kUnpackSpan = 0.11f;
+#else
+        constexpr float kUnpackStart = 0.02f, kUnpackSpan = 0.10f;
+        constexpr float kRendererStart = 0.12f, kRendererSpan = 0.24f;
+#endif
+        constexpr float kSceneStart = 0.38f, kSceneSpan = 0.56f;
+
         dm::Window window;
-        if (!window.create({.title = widen(title),
-                            .width = static_cast<std::uint32_t>(window_width),
-                            .height = static_cast<std::uint32_t>(window_height),
-                            .maximized = window_mode == 0})) {
+        dm::WindowConfig window_config{.title = widen(title),
+                                       .width = static_cast<std::uint32_t>(window_width),
+                                       .height = static_cast<std::uint32_t>(window_height),
+                                       .maximized = window_mode == 0};
+#if defined(_WIN32)
+        window_config.visible = !use_splash;
+#endif
+        if (!window.create(window_config)) {
+            splash.close();
             showError("No se pudo crear la ventana.");
             return EXIT_FAILURE;
         }
@@ -771,8 +858,18 @@ int runPlayer() {
                                                     : kAutomatic[level]);
         }
 #endif
+#if defined(_WIN32)
+        if (use_splash) {
+            // Oculta, pero ya del tamano con el que va a aparecer: la swapchain
+            // y el G-buffer nacen asi y no se rehacen al mostrarla. El modo
+            // (maximizada, pantalla completa...) se aplica al mostrarla.
+            editor::sizeHiddenWindow(window.handle(), static_cast<editor::WindowMode>(window_mode), window_width,
+                                     window_height);
+            window.pumpEvents();
+        }
+#endif
 #if !defined(__ANDROID__)
-        if (window_mode != static_cast<int>(editor::WindowMode::Maximized) && !g_dev_cli.has_window) {
+        if (window_mode != static_cast<int>(editor::WindowMode::Maximized) && !g_dev_cli.has_window && !use_splash) {
             // Pantalla completa, sin bordes o ventana: lo mismo que al cambiarlo
             // desde el juego (Graphics.set): la ventana centrada en el monitor y
             // con el tamano de dentro pedido (sin marco si con el no cabe).
@@ -794,12 +891,22 @@ int runPlayer() {
         // assets, compilar los shaders y cargar la escena inicial): es la
         // unica intro del juego. Primero lo pinta GDI+ (Vulkan aun no existe)
         // y despues el bucle del juego, igual, hasta que se funde con el juego.
-        const std::filesystem::path banner = game / "banner.png";
-        const auto launch_time = std::chrono::steady_clock::now();
-        auto loading = std::make_unique<editor::LoadingScreen>(window.handle(), banner, true);
-        loading->show(0.0f, "Cargando");
+        // Con la ventana de arranque no hace falta: la del juego esta oculta.
+        std::unique_ptr<editor::LoadingScreen> loading;
+        if (!use_splash) {
+            loading = std::make_unique<editor::LoadingScreen>(window.handle(), banner, true);
+            loading->show(0.0f, "Cargando");
+        }
         // Fondo del banner (el color de su borde), el mismo despues con Vulkan.
-        const std::array<unsigned char, 3> banner_background = loading->background();
+        std::array<unsigned char, 3> banner_background =
+            loading ? loading->background()
+                    : std::array<unsigned char, 3>{editor::kBannerBackground[0], editor::kBannerBackground[1],
+                                                   editor::kBannerBackground[2]};
+        // Progreso de descomprimir los assets: la pantalla de antes y la barra.
+        const auto unpack_report = [&](float fraction, const char* text) {
+            startup_progress(kUnpackStart + kUnpackSpan * std::clamp(fraction, 0.0f, 1.0f), text);
+            if (loading) loading->show(fraction, text);
+        };
 
         // Assets: Game/<Juego>.crpack se descomprime una vez en
         // %LOCALAPPDATA%/Cramion/Games/<Juego> (se reutiliza si no cambio).
@@ -864,7 +971,7 @@ int runPlayer() {
                             pack = root / "pack.crpack";
                             std::string copy_error;
                             const bool copied = android::extractAsset(apk_pack, pack, [&](std::uint64_t done, std::uint64_t total) {
-                                loading->show(total > 0 ? static_cast<float>(static_cast<double>(done) / static_cast<double>(total)) : 1.0f,
+                                unpack_report(total > 0 ? static_cast<float>(static_cast<double>(done) / static_cast<double>(total)) : 1.0f,
                                               "Preparando los assets");
                             }, &copy_error);
                             if (!copied) throw std::runtime_error("No se pudieron copiar los assets del APK: " + copy_error);
@@ -884,7 +991,7 @@ int runPlayer() {
                     }
                     const auto unpack_start = std::chrono::steady_clock::now();
                     const auto unpack_progress = [&](std::uint64_t done, const std::string&) {
-                        loading->show(total > 0 ? static_cast<float>(static_cast<double>(done) / static_cast<double>(total)) : 1.0f,
+                        unpack_report(total > 0 ? static_cast<float>(static_cast<double>(done) / static_cast<double>(total)) : 1.0f,
                                       "Descomprimiendo assets");
                         return true;
                     };
@@ -915,19 +1022,24 @@ int runPlayer() {
         };
         std::optional<project::ProjectInfo> project;
 #if defined(_WIN32)
+        startup_progress(kUnpackStart, "Preparando los assets");
         project = prepare_project();
         if (!project) {
+            splash.close();
             showError("No se encontro el juego (carpeta Game).");
             return EXIT_FAILURE;
         }
         SetWindowTextW(window.handle(), widen(title).c_str());
+        startup_mark("Assets listos");
 #elif !defined(__ANDROID__)
+        startup_progress(kUnpackStart, "Preparando los assets");
         project = prepare_project();
         if (!project) {
             showError("No se encontro el juego (carpeta Game).");
             return EXIT_FAILURE;
         }
         window.setTitle(widen(title));
+        startup_mark("Assets listos");
 #endif
 
         dm::Input input;
@@ -942,8 +1054,27 @@ int runPlayer() {
                                           .enable_validation = false,
                                           .enable_xr = vr_requested,
                                           .xr_runtime = static_cast<int>(vr_runtime)};
-        renderer.setLoadingCallback([&](float fraction, const char* what) { loading->show(fraction, what); });
+        renderer.setLoadingCallback([&](float fraction, const char* what) {
+            startup_progress(kRendererStart + kRendererSpan * fraction, what != nullptr ? what : "");
+            if (loading) loading->show(fraction, what);
+        });
+#if defined(__ANDROID__)
+        // Android: hasta ahora la pantalla se quedaba negra mientras se
+        // compilaban los shaders (la primera vez, o tras actualizar el driver,
+        // lo que mas tarda). El renderizador pinta el banner y la barra en
+        // cuanto tiene la swapchain (setSplashImage: solo copias, sin shaders).
+        {
+            asset::ImageRgba8 image;
+            if (asset::loadImageRgba8(banner, image, 1920)) {
+                banner_background = editor::bannerEdgeColor(image.pixels.data(), image.width, image.height);
+                renderer.setSplashImage(std::move(image.pixels), image.width, image.height,
+                                        {banner_background[0], banner_background[1], banner_background[2]});
+            }
+        }
+#endif
+        startup_progress(kRendererStart, "Iniciando Vulkan");
         renderer.initialize(engine_info, editor::renderWindow(window.handle()), window.width(), window.height());
+        startup_mark("Renderizador listo (" + std::to_string(window.width()) + "x" + std::to_string(window.height()) + ")");
 #if !defined(__ANDROID__)
         loading.reset();
         editor::loadGraphicsIni(project->settingsFolder() / "Graphics.ini", renderer);
@@ -1045,9 +1176,9 @@ int runPlayer() {
         // El banner del motor (encima de todo): a pantalla completa sobre el
         // color de su borde, como lo pinta LoadingScreen (bannerFillRect: cubre
         // la ventana, tambien maximizada, sin franjas ni recortar el logo).
-        // `progress` >= 0 dibuja una linea fina abajo (solo si la carga dura
-        // mas que el banner).
-        const auto draw_banner = [&](const ImVec2& display, float alpha, float progress) {
+        // `progress` >= 0: la barra del arranque abajo, de lado a lado, y
+        // encima `status` y el porcentaje (como la ventana de arranque).
+        const auto draw_banner = [&](const ImVec2& display, float alpha, float progress, const std::string& status) {
             ImDrawList* fg = ImGui::GetForegroundDrawList();
             const int a8 = static_cast<int>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
             fg->AddRectFilled(ImVec2(0, 0), display,
@@ -1059,16 +1190,26 @@ int runPlayer() {
                              IM_COL32(255, 255, 255, a8));
             }
             if (progress >= 0.0f) {
-                const float h = std::max(3.0f, std::round(display.y * 0.003f));
+                const float h = std::max(3.0f, std::round(display.y * 0.005f));
+                fg->AddRectFilled(ImVec2(0.0f, display.y - h), display, IM_COL32(34, 37, 46, a8));
                 fg->AddRectFilled(ImVec2(0.0f, display.y - h), ImVec2(display.x * std::clamp(progress, 0.0f, 1.0f), display.y),
-                                  IM_COL32(90, 150, 255, a8 * 3 / 4));
+                                  IM_COL32(58, 150, 255, a8));
+                if (!status.empty()) {
+                    const float margin = std::round(ImGui::GetFontSize() * 1.2f);
+                    const float y = display.y - h - std::round(ImGui::GetFontSize() * 0.7f) - ImGui::GetFontSize();
+                    fg->AddText(ImVec2(margin, y), IM_COL32(214, 219, 228, a8 * 9 / 10), status.c_str());
+                    char percent[16];
+                    std::snprintf(percent, sizeof(percent), "%d %%", static_cast<int>(std::clamp(progress, 0.0f, 1.0f) * 100.0f + 0.5f));
+                    const float percent_w = ImGui::CalcTextSize(percent).x;
+                    fg->AddText(ImVec2(display.x - margin - percent_w, y), IM_COL32(168, 176, 192, a8 * 9 / 10), percent);
+                }
             }
         };
         // El banner ya en la GPU antes del primer frame: la ventana pasa del
         // que pinto GDI+ al de Vulkan sin un frame vacio en medio.
         {
             std::error_code banner_error;
-            const bool has_banner = std::filesystem::is_regular_file(banner, banner_error);
+            const bool has_banner = !use_splash && std::filesystem::is_regular_file(banner, banner_error);
             const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while (has_banner && imgui.image(banner) == 0 && std::chrono::steady_clock::now() < until) {
                 imgui.updateThumbnails();
@@ -1203,14 +1344,18 @@ int runPlayer() {
             renderer.applyPendingResize();
             imgui.beginFrame();
             imgui.updateThumbnails();
-            draw_banner(ImGui::GetIO().DisplaySize, 1.0f, -1.0f);
+            float fraction = 0.0f;
+            std::string text;
+            startup_state(fraction, text);
+            draw_banner(ImGui::GetIO().DisplaySize, 1.0f, fraction, text);
             imgui.endFrame();
             renderer.drawFrame(scene);
         });
-        loading->show(0.0f, "Cargando");
+        unpack_report(0.0f, "Preparando los assets");
         project = prepare_project();
         loading.reset();
         editor::setLoadingPainter(nullptr);
+        startup_mark("Assets listos");
         if (!project) {
             showError("No se encontro el juego en el APK.");
             return EXIT_FAILURE;
@@ -1677,26 +1822,49 @@ int runPlayer() {
         OrbitView orbit;
         editor::ProfilerOverlay profiler_overlay;
 
+        startup_mark("Sistemas del juego creados");
+
         // --- Carga de escenas por etapas ---
         // La ventana sigue viva (cada frame se dibuja la pantalla de carga con
-        // la etapa y el porcentaje) y lo pesado, leer los modelos y
-        // descomprimir sus texturas, va en otro hilo. Etapas:
-        //   Scene    leer el .crscene (rapido) y lanzar el hilo de los modelos
-        //   Models   el hilo lee cada modelo que se va a dibujar
-        //   Upload   subirlos a la GPU (un frame con el texto antes: bloquea)
-        //   Systems  fisica, navegacion, bloques, audio y scripts
+        // la etapa y el porcentaje) y ningun frame espera mucho: leer los
+        // modelos y descomprimir sus texturas va en los hilos del AssetManager
+        // (mas de los de siempre mientras dura la carga) y las esperas de la
+        // navegacion y de los bloques, unos ms en cada frame. Etapas:
+        //   Scene       leer el .crscene (rapido) y pedir sus modelos
+        //   Models      los hilos leen cada modelo que se va a dibujar
+        //   Upload      subirlos a la GPU (un frame con el texto antes; en tandas)
+        //   Systems     World Partition, terreno, fisica y 2D
+        //   Navigation  la malla de navegacion (como mucho 20 s)
+        //   Voxels      los bloques de alrededor (como mucho 20 s)
+        //   Scripts     audio, video y los scripts (un frame con el texto antes)
         struct SceneLoad {
-            enum class Stage { Idle, Scene, Models, Upload, Systems, Done };
+            enum class Stage { Idle, Scene, Models, Upload, Systems, Navigation, Voxels, Scripts, Done };
             Stage stage = Stage::Idle;
             std::filesystem::path file;
             std::vector<Uuid> models;
-            std::future<void> worker;
-            std::atomic<std::size_t> models_done{0};
-            std::mutex mutex;
-            std::string current;  // modelo que se esta leyendo
-            int frames = 0;       // frames en la etapa (para dibujar su texto antes de bloquear)
+            std::size_t models_done = 0;
+            int frames = 0;  // frames en la etapa (para dibujar su texto antes de bloquear)
+            std::chrono::steady_clock::time_point stage_start{};
         };
         SceneLoad load;
+        // Hasta que el juego aparece, las etapas dejan su marca de tiempo en el log.
+        bool startup_phase = true;
+        const auto load_mark = [&](const std::string& what) {
+            if (startup_phase) startup_mark(what);
+        };
+        // Hilos que leen los modelos durante una pantalla de carga (no corre
+        // nada mas): la mitad de los nucleos, como mucho 8 (4 en Android, por
+        // la memoria). Despues, los de siempre (pocos: el juego corre).
+        const unsigned scene_load_threads = [] {
+            const unsigned cores = std::max(2u, std::thread::hardware_concurrency());
+            const unsigned normal = assets::AssetManager::defaultLoadThreads();
+#if defined(__ANDROID__)
+            const unsigned cap = std::max(4u, normal);
+#else
+            const unsigned cap = std::max(8u, normal);
+#endif
+            return std::clamp(cores / 2u, normal, cap);
+        }();
         const auto begin_load = [&](const std::filesystem::path& file) {
             load.stage = SceneLoad::Stage::Scene;
             load.file = file;
@@ -1752,8 +1920,10 @@ int runPlayer() {
             if (!navigation::loadSceneNavMesh(nav, file, &nav_error)) std::cerr << "[Juego] " << nav_error << std::endl;
         };
         // Fisica, navegacion, bloques, audio, video (y los scripts si
-        // with_scripts) con la escena ya en el mundo y en la GPU.
-        const auto start_scene_systems = [&](bool with_scripts) {
+        // with_scripts) con la escena ya en el mundo y en la GPU. En tres
+        // partes: la carga por etapas espera la navegacion y los bloques frame
+        // a frame (la pantalla sigue viva); Scene.loadAsync, todo seguido.
+        const auto start_systems_begin = [&] {
             {
                 // World Partition: lo lejano sale del mundo antes de la fisica.
                 core::Vec3 position, forward;
@@ -1770,16 +1940,14 @@ int runPlayer() {
             // antes del primer paso (si no, el jugador cae al vacio).
             physics.flushPendingTerrain();
             twod_system.start(world);  // fisica 2D del nivel
-            // La malla lista antes de que empiecen los scripts.
-            nav.waitForBuild(world, 20.0f);
+        };
+        // Con la malla de navegacion lista (antes de que empiecen los scripts).
+        const auto start_systems_middle = [&] {
             crowds.begin(world);  // las multitudes, con la malla ya lista
-            // Los bloques de alrededor listos antes de empezar (no se cae del mundo).
             voxels.start(world);
-            if (voxels.active()) {
-                core::Vec3 position, forward;
-                main_camera(position, forward);
-                voxels.waitUntilReady(position, 2, 20.0f);
-            }
+        };
+        // Con los bloques de alrededor listos (no se cae del mundo).
+        const auto start_systems_end = [&](bool with_scripts) {
             audio.start(world);
             video.start(world);  // despues del audio (Play On Awake)
             if (with_scripts) {
@@ -1795,6 +1963,17 @@ int runPlayer() {
             // Todo esta en la GPU: la escena de rayos, en el primer frame
             // de juego (no un segundo despues, ya jugando).
             renderer.flushPendingRayTracingScene();
+        };
+        const auto start_scene_systems = [&](bool with_scripts) {
+            start_systems_begin();
+            nav.waitForBuild(world, 20.0f);
+            start_systems_middle();
+            if (voxels.active()) {
+                core::Vec3 position, forward;
+                main_camera(position, forward);
+                voxels.waitUntilReady(position, 2, 20.0f);
+            }
+            start_systems_end(with_scripts);
         };
 
         // Un paso por frame. Devuelve la fraccion y el texto para la pantalla.
@@ -1886,35 +2065,44 @@ int runPlayer() {
                         if (seen.insert(r->model.uuid).second) load.models.push_back(r->model.uuid);
                     });
                     std::cout << "[Juego] Cargando " << std::string(stem.begin(), stem.end()) << ": " << load.models.size()
-                              << " modelos\n";
-                    // Mientras el hilo lee, nadie mas toca el AssetManager: la
-                    // fisica y los scripts estan parados y no se sincroniza el render.
-                    load.worker = std::async(std::launch::async, [&] {
-                        for (const Uuid& id : load.models) {
-                            {
-                                const auto info = database.find(id);
-                                std::lock_guard lock(load.mutex);
-                                load.current = info ? info->name : std::string{};
-                            }
-                            asset_manager.loadModel(id);
-                            ++load.models_done;
-                        }
-#if defined(__ANDROID__)
-                        // Un aviso de memoria que llego en segundo plano mientras
-                        // se leia esperaba a esto (models_loading): se atiende ya.
-                        dm::Window::wakeForBackgroundWork();
-#endif
-                    });
+                              << " modelos" << std::endl;
+                    load_mark("Escena leida (" + std::to_string(load.models.size()) + " modelos)");
+                    // Los leen los hilos del AssetManager (antes, uno solo y de
+                    // uno en uno: 993 modelos eran mas de un minuto), con mas
+                    // hilos mientras dura la carga. Lo que ya estaba en memoria
+                    // (de otra escena) no se vuelve a leer.
+                    asset_manager.setLoadThreads(scene_load_threads);
+                    for (const Uuid& id : load.models) asset_manager.requestModel(id);
                     load.stage = Stage::Models;
+                    load.stage_start = std::chrono::steady_clock::now();
                     break;
                 }
-                case Stage::Models:
-                    if (load.worker.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-                        load.worker.get();  // relanza si el hilo fallo
+                case Stage::Models: {
+                    asset_manager.pollLoads();
+                    std::size_t done = 0;
+                    for (const Uuid& id : load.models) {
+                        if (asset_manager.isLoaded(id) || asset_manager.loadFailed(id)) ++done;
+                    }
+                    // Nada en camino y aun faltan (los tiro un unload/clear): otra vez.
+                    if (done < load.models.size() && asset_manager.loadsInFlight() == 0) {
+                        for (const Uuid& id : load.models) {
+                            if (!asset_manager.isLoaded(id) && !asset_manager.loadFailed(id)) asset_manager.requestModel(id);
+                        }
+                    }
+                    load.models_done = done;
+                    if (done >= load.models.size()) {
+                        asset_manager.setLoadThreads(0);
+                        std::cout << "[Juego] Modelos leidos en "
+                                  << std::chrono::duration<double>(std::chrono::steady_clock::now() - load.stage_start).count()
+                                  << " s (" << scene_load_threads << " hilos)" << std::endl;
+                        load_mark("Modelos leidos");
+                        // Subir a la GPU tambien con mas hilos (sin nada mas corriendo).
+                        renderer.setLoadingBoost(true);
                         load.stage = Stage::Upload;
                         load.frames = 0;
                     }
                     break;
+                }
                 case Stage::Upload: {
                     // Primero un frame con "Subiendo a la GPU" en pantalla.
                     if (load.frames++ == 0) break;
@@ -1928,15 +2116,56 @@ int runPlayer() {
                     } while (renderer.uploadedModelCount() < scene.models().size() &&
                              std::chrono::steady_clock::now() - upload_start < std::chrono::milliseconds(250));
                     if (renderer.uploadedModelCount() < scene.models().size()) break;
+                    renderer.setLoadingBoost(false);
+                    load_mark("Modelos en la GPU");
                     load.stage = Stage::Systems;
                     load.frames = 0;
                     break;
                 }
                 case Stage::Systems: {
-                    if (load.frames++ == 0) break;
-                    start_scene_systems(/*with_scripts=*/true);
+                    if (load.frames++ == 0) break;  // primero un frame con el texto
+                    start_systems_begin();
+                    load_mark("Fisica");
+                    load.stage = Stage::Navigation;
+                    load.stage_start = std::chrono::steady_clock::now();
+                    break;
+                }
+                case Stage::Navigation: {
+                    // Unos ms por frame hasta que la malla este lista (antes,
+                    // hasta 20 s seguidos con la ventana congelada).
+                    nav.waitForBuild(world, 0.03f);
+                    const bool late = std::chrono::steady_clock::now() - load.stage_start > std::chrono::seconds(20);
+                    if (!nav.building() || late) {
+                        if (late) std::cerr << "[Juego] La malla de navegacion no termino en 20 s: se sigue" << std::endl;
+                        start_systems_middle();
+                        load_mark("Navegacion");
+                        load.stage = Stage::Voxels;
+                        load.stage_start = std::chrono::steady_clock::now();
+                    }
+                    break;
+                }
+                case Stage::Voxels: {
+                    bool ready = true;
+                    if (voxels.active()) {
+                        core::Vec3 position, forward;
+                        main_camera(position, forward);
+                        ready = voxels.waitUntilReady(position, 2, 0.03f);
+                    }
+                    const bool late = std::chrono::steady_clock::now() - load.stage_start > std::chrono::seconds(20);
+                    if (ready || late) {
+                        if (!ready) std::cerr << "[Juego] Los bloques de alrededor no terminaron en 20 s: se sigue" << std::endl;
+                        if (voxels.active()) load_mark("Bloques");
+                        load.stage = Stage::Scripts;
+                        load.frames = 0;
+                    }
+                    break;
+                }
+                case Stage::Scripts: {
+                    if (load.frames++ == 0) break;  // primero un frame con el texto
+                    start_systems_end(/*with_scripts=*/true);
                     load.stage = Stage::Done;
-                    std::cout << "[Juego] Escena lista\n";
+                    std::cout << "[Juego] Escena lista" << std::endl;
+                    load_mark("Escena lista");
                     // Lanzado por el editor (--connect): a la partida del servidor dedicado, una vez.
                     if (!g_dev_cli.connect.empty()) {
                         const std::string target = std::exchange(g_dev_cli.connect, std::string());
@@ -1957,15 +2186,22 @@ int runPlayer() {
                 case Stage::Scene: fraction = 0.02f; text = "Leyendo la escena"; break;
                 case Stage::Models: {
                     const std::size_t total = std::max<std::size_t>(load.models.size(), 1);
-                    const std::size_t done = std::min(load.models_done.load(), total);
-                    fraction = 0.05f + 0.7f * static_cast<float>(done) / static_cast<float>(total);
-                    std::lock_guard lock(load.mutex);
-                    text = "Cargando modelos (" + std::to_string(std::min(done + 1, total)) + "/" + std::to_string(total) + ")";
-                    if (!load.current.empty()) text += ": " + load.current;
+                    const std::size_t done = std::min(load.models_done, total);
+                    fraction = 0.05f + 0.75f * static_cast<float>(done) / static_cast<float>(total);
+                    text = "Cargando modelos (" + std::to_string(done) + "/" + std::to_string(load.models.size()) + ")";
                     break;
                 }
-                case Stage::Upload: fraction = 0.8f; text = "Subiendo modelos y texturas a la GPU"; break;
-                case Stage::Systems: fraction = 0.9f; text = "Preparando fisica, navegacion y scripts"; break;
+                case Stage::Upload: {
+                    const std::size_t total = std::max<std::size_t>(scene.models().size(), 1);
+                    const std::size_t uploaded = std::min<std::size_t>(renderer.uploadedModelCount(), total);
+                    fraction = 0.80f + 0.06f * static_cast<float>(uploaded) / static_cast<float>(total);
+                    text = "Subiendo modelos y texturas a la GPU";
+                    break;
+                }
+                case Stage::Systems: fraction = 0.87f; text = "Preparando la fisica"; break;
+                case Stage::Navigation: fraction = 0.90f; text = "Preparando la navegacion"; break;
+                case Stage::Voxels: fraction = 0.93f; text = "Generando los bloques"; break;
+                case Stage::Scripts: fraction = 0.96f; text = "Iniciando los scripts"; break;
                 default: fraction = 1.0f; text.clear(); break;
             }
         };
@@ -2340,10 +2576,44 @@ int runPlayer() {
         // con el juego, que ya corre debajo.
         constexpr float kBannerMinSeconds = 2.5f;
         constexpr float kBannerFadeSeconds = 0.6f;
+        // Calentamiento: con la escena lista el juego empieza a correr, todavia
+        // tapado (ventana oculta o banner opaco). Los primeros frames son los
+        // pesados (el primer Update de los scripts, pipelines y texturas que se
+        // crean al verlos por primera vez: 3 s solo el primero en
+        // PuertoEsmeralda). Se muestra cuando ya va fluido: kWarmupSmoothFrames
+        // seguidos de menos de kWarmupSmoothSeconds, o kWarmupMaxSeconds
+        // despues del primero como mucho.
+        constexpr int kWarmupMinFrames = 3;
+        constexpr int kWarmupSmoothFrames = 2;
+        constexpr float kWarmupSmoothSeconds = 0.1f;
+        constexpr float kWarmupMaxSeconds = 3.0f;
         float banner_fade = 0.0f;
         bool banner_done = false;
         int banner_frames = 0;
         bool loaded = false;
+        bool game_started = false;      // el juego corre (aunque aun no se vea)
+        bool startup_revealed = false;  // ya se ve: la ventana aparecio o el banner se funde
+        int warm_frames = 0;
+        int warm_smooth = 0;
+        float warm_seconds = 0.0f;
+        int reveal_frames = 0;
+        // Windows: la ventana del juego aparece (debajo de la de arranque, que
+        // queda encima hasta que la del juego ya pinto un par de frames).
+        const auto reveal_game_window = [&] {
+#if defined(_WIN32)
+            splash.keepOnTop();
+            // El modo de ahora (un script pudo cambiarlo con Graphics).
+            const editor::WindowMode mode = graphics_host.windowMode();
+            if (mode == editor::WindowMode::Maximized) {
+                window.show(true);
+                editor::setRestoreSize(window.handle(), graphics_host.windowWidth(), graphics_host.windowHeight());
+            } else {
+                editor::applyWindowMode(window.handle(), mode, graphics_host.windowWidth(), graphics_host.windowHeight());
+                window.show(false);
+            }
+            window.pumpEvents();
+#endif
+        };
         const dm::Input idle_input;
         core::Clock clock;
         float perf_seconds = 0.0f;
@@ -2587,14 +2857,10 @@ int runPlayer() {
                 return *level == assets::TrimLevel::Critical ? renderer.trimPipelineCache() : 0;
             },
             false});
-        // Mientras el hilo de carga lee los modelos de la escena nadie mas toca
-        // el AssetManager (medir recorre su tabla y soltar la cambia mientras el
-        // hilo la llena): los avisos esperan a que acabe (se guarda el mayor).
-        // Acabado = leyo el ultimo (models_done es atomico y va despues de cada
-        // loadModel), aunque el bucle aun no haya pasado a la etapa siguiente.
-        const auto models_loading = [&] {
-            return load.stage == SceneLoad::Stage::Models && load.models_done.load() < load.models.size();
-        };
+        // Mientras se leen los modelos de la escena no se suelta nada del
+        // AssetManager (lo soltado se tendria que volver a leer para subirlo):
+        // los avisos de memoria esperan a que acabe (se guarda el mayor).
+        const auto models_loading = [&] { return load.stage == SceneLoad::Stage::Models; };
 #if defined(__ANDROID__)
         // En segundo plano (sin superficie) pumpEvents espera dentro sin volver
         // al bucle: los avisos de memoria se atienden alli, al momento.
@@ -2608,8 +2874,17 @@ int runPlayer() {
 #endif
         // Hasta la escena inicial todo es carga (banner, descomprimir, subir).
         prof::setLoading(true);
+        // Hasta que el juego aparece, el presupuesto adaptativo no mide: los
+        // frames de la carga (tandas de 250 ms subiendo modelos) y los primeros
+        // del juego no son los de verdad, y bajaba la resolucion antes de
+        // empezar (1920 -> 1670 -> 1478 en PuertoEsmeralda).
+        renderer.setBudgetSuspended(true);
+        auto previous_frame_start = std::chrono::steady_clock::now();
         while (!quit) {
             const auto frame_start = std::chrono::steady_clock::now();
+            // Lo que tardo de verdad el frame anterior (clock.tick lo recorta a 0,25 s).
+            const float real_dt = std::chrono::duration<float>(frame_start - previous_frame_start).count();
+            previous_frame_start = frame_start;
             float physics_ms = 0.0f, streaming_ms = 0.0f, sync_ms = 0.0f, render_ms = 0.0f;
             const auto ms_since = [](std::chrono::steady_clock::time_point t) {
                 return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -2672,23 +2947,67 @@ int runPlayer() {
                 loaded = true;
                 begin_load(scene_file);
             }
+            // Windows: cerrar la ventana de arranque (Alt+F4, la barra de tareas) cierra el juego.
+            if (use_splash && !banner_done && splash.closeRequested()) quit = true;
             float load_fraction = 1.0f;
             std::string load_text;
             if (scene_loading()) step_load(load_fraction, load_text);
+            const bool scene_ready = loaded && !scene_loading();
             // El banner se dibuja al final del frame (encima de la interfaz
             // del juego y de los controles mientras se funde).
             float banner_alpha = 0.0f;
             float banner_progress = -1.0f;
+            std::string banner_status;
             if (!banner_done) {
                 const float since_launch =
                     std::chrono::duration<float>(std::chrono::steady_clock::now() - launch_time).count();
-                if (loaded && !scene_loading() && since_launch >= kBannerMinSeconds) banner_fade += dt;
-                if (banner_fade >= kBannerFadeSeconds) {
-                    banner_done = true;
+                if (!scene_ready) {
+                    if (loaded) startup_progress(kSceneStart + kSceneSpan * std::clamp(load_fraction, 0.0f, 1.0f), load_text);
+                } else if (!game_started) {
+                    // Al menos kBannerMinSeconds de banner (la intro del motor).
+                    startup_progress(kSceneStart + kSceneSpan, "Iniciando el juego");
+                    if (since_launch >= kBannerMinSeconds) {
+                        game_started = true;
+                        startup_mark("Empieza el juego (aun tapado)");
+                    }
+                } else if (!startup_revealed) {
+                    // real_dt: lo que tardo el frame anterior, que ya fue de juego.
+                    ++warm_frames;
+                    if (warm_frames > 1) warm_seconds += real_dt;  // el primero (el mas pesado) no cuenta para el tope
+                    warm_smooth = real_dt < kWarmupSmoothSeconds ? warm_smooth + 1 : 0;
+                    if (warm_frames <= 8) {
+                        startup_mark("Frame " + std::to_string(warm_frames) + " del juego, " +
+                                     std::to_string(static_cast<int>(real_dt * 1000.0f)) + " ms");
+                    }
+                    startup_progress(kSceneStart + kSceneSpan + 0.05f * std::min(1.0f, static_cast<float>(warm_frames) / 4.0f),
+                                     "Iniciando el juego");
+                    if (warm_frames >= kWarmupMinFrames &&
+                        (warm_smooth >= kWarmupSmoothFrames || warm_seconds >= kWarmupMaxSeconds)) {
+                        startup_revealed = true;
+                        renderer.setBudgetSuspended(false);  // desde aqui mide el juego de verdad
+                        startup_progress(1.0f, "Listo");
+                        startup_mark(warm_smooth >= kWarmupSmoothFrames ? "El juego ya va fluido: aparece"
+                                                                        : "El juego aparece (sin llegar a ir fluido)");
+                        if (use_splash) reveal_game_window();
+                    }
+                }
+                if (use_splash) {
+                    // La ventana de arranque se va cuando la del juego ya pinto unos frames.
+                    if (startup_revealed && ++reveal_frames > 2) {
+                        splash.close();
+                        banner_done = true;
+                        startup_phase = false;
+                        startup_mark("Ventana del juego en pantalla");
+                    }
                 } else {
-                    banner_alpha = 1.0f - banner_fade / kBannerFadeSeconds;
-                    if (show_engine_loading && scene_loading() && since_launch >= kBannerMinSeconds) {
-                        banner_progress = load_fraction;
+                    if (startup_revealed) banner_fade += dt;
+                    if (banner_fade >= kBannerFadeSeconds) {
+                        banner_done = true;
+                        startup_phase = false;
+                        startup_mark("Banner fundido: el juego en pantalla");
+                    } else {
+                        banner_alpha = 1.0f - banner_fade / kBannerFadeSeconds;
+                        if (!startup_revealed) startup_state(banner_progress, banner_status);
                     }
                 }
             } else if (scene_loading() && show_engine_loading) {
@@ -2699,8 +3018,9 @@ int runPlayer() {
                 // Scene.loadAsync).
                 draw_loading(display, load_fraction, load_text);
             }
-            // El juego corre en cuanto el banner empieza a fundirse.
-            const bool running = loaded && !scene_loading() && (banner_done || banner_fade > 0.0f);
+            // El juego corre con la escena lista y el banner minimo cumplido,
+            // tambien mientras se calienta tapado (sin la entrada del jugador).
+            const bool running = scene_ready && game_started;
             // --run-tests: con los segundos reales (clock_dt; dt va recortado a 0.1).
             test_step(clock_dt, running);
             if (running && vr) {
@@ -2741,7 +3061,7 @@ int runPlayer() {
                 // Un clic sobre la interfaz no llega al juego.
                 script_input = input;
                 game_ui.filterGameInput(script_input);
-                scripts.setInput(game_ui.typing() ? nullptr : &script_input);
+                scripts.setInput(game_ui.typing() || !startup_revealed ? nullptr : &script_input);
                 if (!game_ui.typing()) {
                     const auto down = [&](dm::Key a, dm::Key b) { return input.isKeyDown(a) || input.isKeyDown(b); };
                     physics.driveVehiclesWithKeyboard(world, down(dm::Key::W, dm::Key::Up), down(dm::Key::S, dm::Key::Down),
@@ -2762,7 +3082,7 @@ int runPlayer() {
                     scripts.fixedUpdate(world, physics_settings.fixed_step, steps);
                     scripts.update(world, game_dt);
                 }
-                cpp_scripts.setInput(game_ui.typing() ? nullptr : &script_input);
+                cpp_scripts.setInput(game_ui.typing() || !startup_revealed ? nullptr : &script_input);
                 {
                     CR_PROFILE_SCOPE("Scripts C++");
                     cpp_scripts.fixedUpdate(world, physics_settings.fixed_step, steps);
@@ -2875,7 +3195,7 @@ int runPlayer() {
                 }
                 if (scripts.takeQuitRequest()) quit = true;
             }
-            if (banner_alpha > 0.0f) draw_banner(display, banner_alpha, banner_progress);
+            if (banner_alpha > 0.0f) draw_banner(display, banner_alpha, banner_progress, banner_status);
             // Permiso para enviar el informe del cierre anterior (solo si el
             // juego tiene direccion y el jugador no lo decidio ya), cuando el
             // banner termino.
@@ -2967,6 +3287,10 @@ int runPlayer() {
 #endif
             }
             if (vr) renderer.xr().endFrame();
+            // Con la ventana del juego oculta (la de arranque delante) nada
+            // limita los frames: sin esto el bucle daba vueltas sin parar
+            // mientras carga, quitandole un nucleo a los hilos de la carga.
+            if (use_splash && !startup_revealed) std::this_thread::sleep_until(frame_start + std::chrono::milliseconds(15));
             run_seconds += clock_dt;
             if (perf_log && running) {
                 const float total_ms = ms_since(frame_start);
@@ -3155,8 +3479,9 @@ int runPlayer() {
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             if (ms > 50.0) std::cout << "[Juego] Cierre: " << nombre << " " << static_cast<int>(ms) << " ms" << std::endl;
         };
-        // Cerrado a media carga: el hilo de los modelos termina antes de nada.
-        paso("carga", [&] { if (load.worker.valid()) load.worker.wait(); });
+        // Cerrado a media carga: lo que leen los hilos del AssetManager se
+        // tira al destruirlo. La ventana de arranque, fuera ya.
+        paso("ventana de arranque", [&] { splash.close(); });
         paso("scripts", [&] { scripts.stop(); });
         paso("C++", [&] { cpp_scripts.stop(); });
         paso("datapacks", [&] { scripts.unmountDataPacks(); });  // lo montado con DataPack.load sale de los assets del juego

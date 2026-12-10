@@ -148,6 +148,11 @@ public:
     bool loadFailed(const Uuid& uuid) const { return failed_loads_.contains(uuid); }
     // Modelos pedidos que aun no han llegado.
     std::size_t loadsInFlight() const;
+    // Hilos que leen en segundo plano. 0 = los de siempre (defaultLoadThreads:
+    // pocos, porque el juego sigue corriendo). Una pantalla de carga, donde no
+    // corre nada mas, pide mas y al acabar vuelve a 0. Hilo principal.
+    void setLoadThreads(unsigned count);
+    static unsigned defaultLoadThreads();
     // Ya en memoria (sin pedirlo ni esperar): el progreso de una carga.
     bool isLoaded(const Uuid& uuid) const { return models_.contains(uuid); }
 
@@ -205,6 +210,7 @@ private:
     std::uint64_t trims_ = 0;
     std::unordered_set<Uuid> failed_loads_;
     std::unique_ptr<Loader> loader_;
+    unsigned load_threads_ = 0;  // setLoadThreads (0 = los de siempre)
     std::shared_ptr<const lighting::LightmapUvSet> lightmap_uvs_;
 };
 

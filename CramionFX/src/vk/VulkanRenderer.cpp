@@ -21,6 +21,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -487,6 +488,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
 
     const auto report = [&](float fraction, const char* what) {
         if (loading_callback_) loading_callback_(fraction, what);
+        if (splash_) presentSplash(fraction);  // setSplashImage (Android, Linux)
     };
     report(0.0f, "Iniciando Vulkan");
     // VR: el runtime de OpenXR dice que extensiones y que GPU (la del casco).
@@ -627,7 +629,11 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
                   << ")\n";
     }
     prepareSwapchainOutput();  // HDR y Reflex pedidos antes de crearla
+    // Pantalla de arranque: las imagenes, tambien destino de copias (solo
+    // hasta finishSplash, que la rehace sin ese uso).
+    if (splash_) swapchain_.setExtraUsage(vk::ImageUsageFlagBits::eTransferDst);
     swapchain_.initialize(device_, surface_, width, height);
+    if (splash_) presentSplash(0.05f);  // ya en pantalla mientras se compilan los shaders
     // Arranco minimizado: el primer frame con area rehace swapchain y destinos.
     if (!swapchain_.isValid()) framebuffer_resized_ = true;
     // El tope de VRAM (applyEffectiveGraphics) antes del primer G-buffer: a
@@ -1102,6 +1108,10 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
         gfx::applyTextureFiltering(sampler_info, device_.physicalDevice(), applied_texture_filtering_);
         decal_sampler_ = vk::raii::Sampler(device_.handle(), sampler_info);
     }
+
+    // Los shaders ya estan: fuera la pantalla de arranque (antes de los
+    // objetos de cada frame, que cuentan las imagenes de la swapchain).
+    finishSplash();
 
     createUniformBuffers();
     createDescriptors();
@@ -5160,6 +5170,24 @@ void VulkanRenderer::uploadModels(const scene::Scene& scene) {
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - upload_start).count();
 }
 
+void VulkanRenderer::setLoadingBoost(bool on) {
+    if (on) {
+        // La mitad de los nucleos, entre 3 y 8 (4 en un movil: la memoria).
+        const unsigned cores = std::max(2u, std::thread::hardware_concurrency());
+#if defined(__ANDROID__)
+        constexpr unsigned kCap = 4;
+#else
+        constexpr unsigned kCap = 8;
+#endif
+        const unsigned jobs = std::clamp(cores / 2u, 3u, kCap);
+        max_append_jobs_ = jobs;
+        device_.setStreamingThreads(static_cast<int>(jobs));
+    } else {
+        max_append_jobs_ = 3;
+        device_.setStreamingThreads(0);
+    }
+}
+
 void VulkanRenderer::uploadNewModels(const scene::Scene& scene) {
     if (!initialized_) return;
     // Menos modelos que los subidos: se vacio la escena (se abrio otra). Se
@@ -5194,7 +5222,7 @@ void VulkanRenderer::uploadNewModels(const scene::Scene& scene) {
     // lado (lod 2) y el streaming sube el detalle de lo que se ve grande
     // mientras quede VRAM: subirlo todo a tope llenaba la GPU (una casa con
     // 240 texturas de 4K son 21 GB sin comprimir) y fallaban las subidas.
-    constexpr std::size_t kMaxAppendJobs = 3;
+    const std::size_t kMaxAppendJobs = max_append_jobs_;  // 3 (mas con setLoadingBoost)
     const int first_lod = texture_streaming_ ? 2 : 0;
     std::size_t in_flight = static_cast<std::size_t>(
         std::count_if(model_jobs_.begin(), model_jobs_.end(), [](const ModelJob& job) { return job.append; }));

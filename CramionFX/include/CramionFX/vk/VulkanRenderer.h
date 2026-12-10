@@ -220,6 +220,19 @@ public:
     // Progreso de initialize() (0..1 y que se esta haciendo): para la pantalla
     // de carga mientras se compilan los shaders. Se llama desde initialize().
     void setLoadingCallback(std::function<void(float, const char*)> callback) { loading_callback_ = std::move(callback); }
+    // Pantalla de arranque mientras se crea el renderizador (Android y Linux;
+    // en Windows la pinta la ventana de arranque del juego, SplashWindow).
+    // Con una imagen puesta ANTES de initialize(), cada aviso de progreso
+    // (el de setLoadingCallback) tambien la presenta en la ventana en cuanto
+    // existe la swapchain: la imagen como el banner del juego (cubriendo la
+    // ventana sobre `background`) y una barra de progreso abajo. Solo copias
+    // (vkCmdBlitImage), sin pipelines: se ve mientras se compilan los
+    // shaders, que en un movil y la primera vez es lo que mas tarda (antes,
+    // pantalla negra). Mientras dura, las imagenes de la swapchain llevan
+    // tambien el uso de destino de copias; initialize() la suelta al acabar y
+    // rehace la swapchain sin el (VulkanRendererSplash.cpp).
+    void setSplashImage(std::vector<std::uint8_t> rgba, std::uint32_t width, std::uint32_t height,
+                        std::array<std::uint8_t, 3> background);
 
     // Sube a la GPU los modelos con esqueleto de la escena (mallas, texturas y
     // materiales). Sus instancias (Scene::actors) se dibujan cada frame.
@@ -228,6 +241,10 @@ public:
     // parar la GPU ni resubir lo demas. Para las mallas creadas por codigo
     // (el trazado de rayos no las ve hasta la siguiente uploadModels).
     void uploadModel(const scene::Scene& scene, std::uint32_t index);
+    // Pantalla de carga (no corre nada mas): uploadNewModels sube mas
+    // modelos a la vez, con mas hilos de streaming. false: los de siempre
+    // (3: el juego corre y cada uno es un modelo entero en memoria).
+    void setLoadingBoost(bool on);
     // Igual, pero en los hilos de streaming (recarga en caliente de assets):
     // mientras se hace se sigue viendo el de antes y entra al terminar, sin
     // esperar a la GPU, con el detalle de texturas que ya tenia. Fuera de la
@@ -3440,6 +3457,15 @@ private:
     std::uint32_t lightmap_sets_dirty_ = 0;
     void adoptLightmapAtlas();                          // al empezar el frame
     void refreshLightmapSet(std::uint32_t frame_index);  // tras esperar la fence del hueco
+
+    // Pantalla de arranque (setSplashImage, VulkanRendererSplash.cpp). Al
+    // final de la clase: se destruye antes que el dispositivo.
+    struct SplashScreen;
+    static void destroySplashScreen(SplashScreen* splash);
+    void presentSplash(float fraction);
+    void finishSplash();  // al final de initialize(): fuera y swapchain sin el uso de copias
+    std::unique_ptr<SplashScreen, void (*)(SplashScreen*)> splash_{nullptr, &VulkanRenderer::destroySplashScreen};
+    std::size_t max_append_jobs_ = 3;  // modelos subiendose a la vez (setLoadingBoost)
 };
 
 }  // namespace cramion::gfx

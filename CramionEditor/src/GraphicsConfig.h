@@ -70,6 +70,16 @@ inline constexpr int kWindowModeCount = 4;
 // Cambia el modo y el tamano (el de dentro, en pixeles) de una ventana
 // Win32 ya creada.
 void applyWindowMode(HWND hwnd, WindowMode mode, int width, int height);
+// Ventana Win32 OCULTA (el juego mientras esta la ventana de arranque): le da
+// el tamano de dentro que tendra al mostrarla con ese modo (maximizada, el
+// area de trabajo sin la barra de titulo; pantalla completa, el monitor...),
+// sin mostrarla ni activarla. Asi la swapchain y el G-buffer nacen con su
+// tamano final y al aparecer no se rehacen. Linux y Android: nada.
+void sizeHiddenWindow(HWND hwnd, WindowMode mode, int width, int height);
+// Ventana Win32 maximizada que nacio oculta con el tamano maximizado
+// (sizeHiddenWindow): al restaurarla vuelve a width x height de dentro,
+// centrada en el area de trabajo, como si se hubiera creado asi.
+void setRestoreSize(HWND hwnd, int width, int height);
 
 // El monitor de la ventana (o el principal si no hay ventana), en pixeles:
 // su tamano y el mayor tamano de dentro que cabe con el marco de Windows en

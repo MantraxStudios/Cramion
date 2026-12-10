@@ -552,8 +552,10 @@ public:
     // fundido al entrar y salir. CVars voxel.lights.* (BlockLights.cpp).
     void appendBlockLights(const core::Vec3& eye, std::vector<scene::PointLight>& out);
     // Espera a que esten listos los chunks a `radius` de `center` (pruebas,
-    // aparecer en el mundo).
-    void waitUntilReady(const core::Vec3& center, int radius_chunks, float timeout_seconds = 30.0f);
+    // aparecer en el mundo). true si lo estan; false si se acabo el tiempo
+    // (con un tiempo corto se puede preguntar cada frame sin bloquear: el
+    // arranque del juego lo hace asi, con su ventana de carga viva).
+    bool waitUntilReady(const core::Vec3& center, int radius_chunks, float timeout_seconds = 30.0f);
 
     // --- Mundos con nombre ---
     bool newWorld(const std::string& name, int seed);

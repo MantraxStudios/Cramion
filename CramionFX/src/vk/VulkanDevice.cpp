@@ -1633,6 +1633,22 @@ void VulkanDevice::drainTasks() const {
     }
 }
 
+namespace {
+
+// Pocos hilos: cada tarea es un modelo entero en memoria.
+int defaultStreamingThreads() {
+    int count = 3;
+    if (const char* value = std::getenv("CRAMION_STREAM_THREADS")) {
+        const int wanted = std::atoi(value);
+        if (wanted > 0) count = std::min(wanted, 16);
+    }
+    const unsigned hardware = std::thread::hardware_concurrency();
+    if (hardware > 1) count = std::min(count, static_cast<int>(hardware - 1));
+    return std::max(count, 1);
+}
+
+}  // namespace
+
 void VulkanDevice::runStreamingTask(std::function<void()> task) const {
     if (!task) return;
     tasks_in_flight_.fetch_add(1);
@@ -1653,38 +1669,54 @@ void VulkanDevice::runStreamingTask(std::function<void()> task) const {
         tasks_in_flight_.fetch_sub(1);
         task_done_cv_.notify_all();
     };
+    bool parked = false;
     {
         const std::lock_guard lock(stream_mutex_);
         if (stream_threads_.empty()) {
-            // Pocos hilos: cada tarea es un modelo entero en memoria.
-            int count = 3;
-            if (const char* value = std::getenv("CRAMION_STREAM_THREADS")) {
-                const int wanted = std::atoi(value);
-                if (wanted > 0) count = std::min(wanted, 16);
-            }
-            const unsigned hardware = std::thread::hardware_concurrency();
-            if (hardware > 1) count = std::min(count, static_cast<int>(hardware - 1));
-            count = std::max(count, 1);
-            stream_stop_ = false;
-            for (int i = 0; i < count; ++i) {
-                stream_threads_.emplace_back([this]() {
-                    for (;;) {
-                        std::function<void()> next;
-                        {
-                            std::unique_lock wait_lock(stream_mutex_);
-                            stream_cv_.wait(wait_lock, [this]() { return stream_stop_ || !stream_tasks_.empty(); });
-                            if (stream_tasks_.empty()) return;  // stream_stop_
-                            next = std::move(stream_tasks_.front());
-                            stream_tasks_.pop_front();
-                        }
-                        next();
-                    }
-                });
-            }
+            stream_active_ = defaultStreamingThreads();
+            growStreamingThreads(stream_active_);
         }
         stream_tasks_.push_back(std::move(wrapped));
+        parked = static_cast<int>(stream_threads_.size()) > stream_active_;
     }
-    stream_cv_.notify_one();
+    // Con hilos parados, a todos: uno solo podria despertar a uno parado.
+    if (parked) {
+        stream_cv_.notify_all();
+    } else {
+        stream_cv_.notify_one();
+    }
+}
+
+void VulkanDevice::growStreamingThreads(int count) const {
+    if (static_cast<int>(stream_threads_.size()) >= count) return;
+    stream_stop_ = false;
+    while (static_cast<int>(stream_threads_.size()) < count) {
+        const int index = static_cast<int>(stream_threads_.size());
+        stream_threads_.emplace_back([this, index]() {
+            for (;;) {
+                std::function<void()> next;
+                {
+                    std::unique_lock wait_lock(stream_mutex_);
+                    stream_cv_.wait(wait_lock, [this, index]() {
+                        return stream_stop_ || (!stream_tasks_.empty() && index < stream_active_);
+                    });
+                    if (stream_tasks_.empty()) return;  // stream_stop_
+                    next = std::move(stream_tasks_.front());
+                    stream_tasks_.pop_front();
+                }
+                next();
+            }
+        });
+    }
+}
+
+void VulkanDevice::setStreamingThreads(int count) const {
+    {
+        const std::lock_guard lock(stream_mutex_);
+        stream_active_ = count > 0 ? std::min(count, 16) : defaultStreamingThreads();
+        growStreamingThreads(stream_active_);
+    }
+    stream_cv_.notify_all();
 }
 
 void VulkanDevice::stopStreamingThreads() {

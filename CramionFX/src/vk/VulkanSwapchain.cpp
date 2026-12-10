@@ -125,7 +125,8 @@ bool VulkanSwapchain::create(std::uint32_t width, std::uint32_t height) {
     create_info.imageColorSpace = surface_format.colorSpace;
     create_info.imageExtent = extent;
     create_info.imageArrayLayers = 1;
-    create_info.imageUsage = vk::ImageUsageFlagBits::eColorAttachment;
+    usage_ = vk::ImageUsageFlagBits::eColorAttachment | (extra_usage_ & capabilities.supportedUsageFlags);
+    create_info.imageUsage = usage_;
     create_info.preTransform = transform;
     create_info.compositeAlpha = alpha;
     create_info.presentMode = present_mode;

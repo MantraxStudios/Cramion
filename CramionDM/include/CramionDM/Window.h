@@ -387,6 +387,12 @@ public:
     // Crea la ventana. Devuelve false si falla el registro o la creación.
     bool create(const WindowConfig& config = {});
 
+    // Muestra la ventana creada con visible = false (el juego exportado la
+    // tiene oculta mientras carga, tras su ventana de arranque) y la deja
+    // como si se hubiera creado visible: mandos, foco y cursor. Si ya se ve
+    // (applyWindowMode la mostro), solo eso ultimo.
+    void show(bool maximized);
+
     // Cierra y destruye la ventana.
     void destroy();
 

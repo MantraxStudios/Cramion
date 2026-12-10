@@ -33,6 +33,12 @@ public:
     bool recreate(std::uint32_t width, std::uint32_t height);
     // Sincronia vertical (FIFO) o mailbox; se aplica al recrearla.
     void setVsync(bool vsync) { vsync_ = vsync; }
+    // Usos de las imagenes ademas de destino de color (p. ej. eTransferDst:
+    // la pantalla de arranque del renderizador las rellena con copias). Solo
+    // los que admite la superficie; se aplica al crearla o recrearla.
+    void setExtraUsage(vk::ImageUsageFlags usage) { extra_usage_ = usage; }
+    // Los usos con los que se creo la actual.
+    vk::ImageUsageFlags usage() const { return usage_; }
     // Salida HDR que se pide (DisplayOutput.h); se aplica al recrearla.
     // `colorspace_extension`: VK_EXT_swapchain_colorspace en la instancia.
     void setOutputRequest(HdrOutput wanted, bool colorspace_extension) {
@@ -85,6 +91,8 @@ private:
     bool hdr_fell_back_ = false;
     bool hdr_fallback_logged_ = false;
     bool zero_area_logged_ = false;  // aviso de "minimizada": una vez por episodio
+    vk::ImageUsageFlags extra_usage_{};
+    vk::ImageUsageFlags usage_ = vk::ImageUsageFlagBits::eColorAttachment;
     static vk::Extent2D chooseExtent(const vk::SurfaceCapabilitiesKHR& capabilities,
                                      std::uint32_t width, std::uint32_t height);
 

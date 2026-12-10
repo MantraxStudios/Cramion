@@ -157,6 +157,33 @@ bool Window::create(const WindowConfig& config) {
     return true;
 }
 
+void Window::show(bool maximized) {
+    if (!hwnd_) return;
+    if (!IsWindowVisible(hwnd_)) {
+        if (noActivar()) {
+            RECT r{};
+            GetWindowRect(hwnd_, &r);
+            if (maximized) {
+                MONITORINFO mi{};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTOPRIMARY), &mi)) r = mi.rcWork;
+            }
+            SetWindowPos(hwnd_, HWND_BOTTOM, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            ShowWindow(hwnd_, maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+        }
+        UpdateWindow(hwnd_);
+    }
+    // La ventana de arranque (del mismo proceso) tenia el foco: pasa al juego.
+    if (!noActivar()) SetForegroundWindow(hwnd_);
+    has_focus_ = GetFocus() == hwnd_;
+    if (!gamepads_) createGamepads();  // create() no los crea si la ventana nace oculta
+    // Lo que pidio el juego mientras estaba oculta (applyCursorClip no encierra
+    // el cursor en una ventana que no se ve).
+    if (cursor_captured_ || cursor_confined_) applyCursorClip();
+    updateCursorShown();
+}
+
 void Window::destroy() {
     destroyGamepads();
     if (hwnd_) {
@@ -312,7 +339,8 @@ void Window::setCursorVisible(bool visible) {
 void Window::updateCursorShown() {
     // Capturado: siempre oculto. Invisible (Cursor.visible = false): solo con
     // el foco (en otra ventana el raton es del sistema).
-    const bool hide = cursor_captured_ || (!cursor_visible_ && has_focus_);
+    // (Oculta, cargando tras la ventana de arranque: el cursor sigue a la vista.)
+    const bool hide = IsWindowVisible(hwnd_) != FALSE && (cursor_captured_ || (!cursor_visible_ && has_focus_));
     if (hide && !cursor_hidden_) {
         while (ShowCursor(FALSE) >= 0) {
         }
@@ -339,6 +367,12 @@ bool Window::confineScreenRect(RECT& out) const {
 
 void Window::applyCursorClip() {
     if (hwnd_ == nullptr) return;
+    // Oculta (el juego cargando detras de su ventana de arranque): el cursor
+    // no se encierra en un rectangulo que no se ve. show() lo aplica despues.
+    if (!IsWindowVisible(hwnd_)) {
+        ClipCursor(nullptr);
+        return;
+    }
     if (!cursor_captured_) {
         // Confinado: el cursor visible no sale del rectangulo. Sin foco, nada
         // (WM_SETFOCUS lo vuelve a poner).

@@ -1666,9 +1666,9 @@ void VoxelSystem::appendBlockLights(const Vec3& eye, std::vector<scene::PointLig
                            d.time, out);
 }
 
-void VoxelSystem::waitUntilReady(const Vec3& center, int radius_chunks, float timeout_seconds) {
+bool VoxelSystem::waitUntilReady(const Vec3& center, int radius_chunks, float timeout_seconds) {
     Impl& d = *impl_;
-    if (!d.active) return;
+    if (!d.active) return true;
     const auto start = Clock::now();
     const int cx = floorDiv(static_cast<int>(std::floor(center.x)) + d.ox, kChunkSize);
     const int cz = floorDiv(static_cast<int>(std::floor(center.z)) + d.oz, kChunkSize);
@@ -1690,8 +1690,8 @@ void VoxelSystem::waitUntilReady(const Vec3& center, int radius_chunks, float ti
                 }
             }
         }
-        if (ready) return;
-        if (std::chrono::duration<float>(Clock::now() - start).count() > timeout_seconds) return;
+        if (ready) return true;
+        if (std::chrono::duration<float>(Clock::now() - start).count() > timeout_seconds) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 }

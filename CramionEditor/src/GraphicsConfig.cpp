@@ -618,6 +618,104 @@ bool monitorSize(HWND hwnd, MonitorSize& out) {
 #endif
 }
 
+void sizeHiddenWindow(HWND hwnd, WindowMode mode, int width, int height) {
+#if defined(_WIN32)
+    if (hwnd == nullptr || IsWindowVisible(hwnd)) return;
+    MONITORINFOEXW monitor{};
+    if (!monitorInfo(hwnd, monitor)) return;
+    const RECT& screen = monitor.rcMonitor;
+    const RECT& work = monitor.rcWork;
+    const int screen_w = screen.right - screen.left;
+    const int screen_h = screen.bottom - screen.top;
+    const int work_w = work.right - work.left;
+    const int work_h = work.bottom - work.top;
+    // El marco de WS_OVERLAPPEDWINDOW (bordes y barra de titulo) a estos PPP.
+    RECT frame{0, 0, 0, 0};
+    const UINT dpi = GetDpiForWindow(hwnd);
+    if (dpi > 0) {
+        AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+    } else {
+        AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    }
+    const int frame_w = frame.right - frame.left;
+    const int frame_h = frame.bottom - frame.top;
+    width = std::max(width, 320);
+    height = std::max(height, 240);
+    int client_w = width;
+    int client_h = height;
+    switch (mode) {
+        case WindowMode::Maximized:
+            // Maximizada, los bordes quedan fuera de la pantalla: de dentro, el
+            // area de trabajo menos la barra de titulo.
+            client_w = work_w;
+            client_h = work_h - (-frame.top - frame.bottom);
+            break;
+        case WindowMode::Fullscreen:
+            client_w = screen_w;
+            client_h = screen_h;
+            break;
+        case WindowMode::Borderless:
+            client_w = std::min(width, screen_w);
+            client_h = std::min(height, screen_h);
+            break;
+        case WindowMode::Windowed: {
+            const bool fits_framed = width + frame_w <= work_w && height + frame_h <= work_h;
+            const bool fits_monitor = width <= screen_w && height <= screen_h;
+            if (!fits_framed && !fits_monitor) {
+                client_w = std::min(width + frame_w, work_w) - frame_w;
+                client_h = std::min(height + frame_h, work_h) - frame_h;
+            }
+            break;
+        }
+    }
+    if (client_w <= 0 || client_h <= 0) return;
+    // La ventana sigue con su estilo con marco mientras esta oculta.
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    RECT outer{0, 0, client_w, client_h};
+    if (dpi > 0) {
+        AdjustWindowRectExForDpi(&outer, static_cast<DWORD>(style), FALSE, 0, dpi);
+    } else {
+        AdjustWindowRectEx(&outer, static_cast<DWORD>(style), FALSE, 0);
+    }
+    SetWindowPos(hwnd, nullptr, work.left, work.top, outer.right - outer.left, outer.bottom - outer.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+#else
+    (void)hwnd;
+    (void)mode;
+    (void)width;
+    (void)height;
+#endif
+}
+
+void setRestoreSize(HWND hwnd, int width, int height) {
+#if defined(_WIN32)
+    if (hwnd == nullptr || !IsZoomed(hwnd)) return;
+    WINDOWPLACEMENT placement{};
+    placement.length = sizeof(placement);
+    MONITORINFOEXW monitor{};
+    if (!GetWindowPlacement(hwnd, &placement) || !monitorInfo(hwnd, monitor)) return;
+    const RECT& work = monitor.rcWork;
+    // rcNormalPosition va en coordenadas del area de trabajo, no de la
+    // pantalla. sizeHiddenWindow dejo la ventana normal en la esquina del
+    // area de trabajo: de ahi sale la diferencia entre unas y otras.
+    const LONG offset_x = placement.rcNormalPosition.left - work.left;
+    const LONG offset_y = placement.rcNormalPosition.top - work.top;
+    const SIZE frame = windowFrameExtra(hwnd);
+    const int w = std::min<int>(std::max(width, 320) + frame.cx, work.right - work.left);
+    const int h = std::min<int>(std::max(height, 240) + frame.cy, work.bottom - work.top);
+    const LONG x = work.left + (work.right - work.left - w) / 2;
+    const LONG y = work.top + (work.bottom - work.top - h) / 2;
+    placement.rcNormalPosition = RECT{x + offset_x, y + offset_y, x + offset_x + w, y + offset_y + h};
+    placement.showCmd = SW_SHOWMAXIMIZED;  // sigue maximizada: solo cambia a donde se restaura
+    placement.flags = 0;
+    SetWindowPlacement(hwnd, &placement);
+#else
+    (void)hwnd;
+    (void)width;
+    (void)height;
+#endif
+}
+
 void applyWindowMode(HWND hwnd, WindowMode mode, int width, int height) {
 #if defined(__linux__) && !defined(__ANDROID__)
     // Linux: lo mismo con las peticiones de EWMH al gestor de ventanas

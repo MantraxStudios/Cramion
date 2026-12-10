@@ -44,14 +44,38 @@ struct AssetManager::Loader {
     std::unordered_set<Uuid> in_flight;  // en la cola o leyendose
     std::vector<Done> done;
     std::vector<std::thread> threads;
+    // Los hilos con indice >= active no cogen trabajo (setLoadThreads: mas
+    // durante una pantalla de carga y despues otra vez los de siempre).
+    unsigned active = 0;
     std::uint64_t generation = 0;  // clear()/unload(): lo que llegue de antes se tira
     bool stop = false;
 
-    Loader() {
-        // Pocos hilos: el disco y la memoria mandan, y el juego sigue corriendo.
+    // Pocos hilos: el disco y la memoria mandan, y el juego sigue corriendo.
+    static unsigned defaultCount() {
         const unsigned cores = std::max(2u, std::thread::hardware_concurrency());
-        const unsigned count = std::clamp(cores / 3u, 1u, 4u);
-        for (unsigned i = 0; i < count; ++i) threads.emplace_back([this] { run(); });
+        return std::clamp(cores / 3u, 1u, 4u);
+    }
+    explicit Loader(unsigned count) { setActive(count); }
+    // Hilo principal. Los que sobran terminan su modelo y se quedan esperando.
+    void setActive(unsigned count) {
+        count = std::clamp(count == 0 ? defaultCount() : count, 1u, 32u);
+        {
+            std::lock_guard lock(mutex);
+            active = count;
+        }
+        while (threads.size() < count) {
+            const unsigned index = static_cast<unsigned>(threads.size());
+            threads.emplace_back([this, index] { run(index); });
+        }
+        work.notify_all();
+    }
+    // Hay trabajo: si hay hilos parados, a todos (uno solo podria ser uno parado).
+    void wake() {
+        if (threads.size() > active) {
+            work.notify_all();
+        } else {
+            work.notify_one();
+        }
     }
     ~Loader() {
         {
@@ -62,12 +86,12 @@ struct AssetManager::Loader {
         work.notify_all();
         for (std::thread& t : threads) t.join();
     }
-    void run() {
+    void run(unsigned index) {
         for (;;) {
             Job job;
             {
                 std::unique_lock lock(mutex);
-                work.wait(lock, [&] { return stop || !queue.empty(); });
+                work.wait(lock, [&] { return stop || (!queue.empty() && index < active); });
                 if (stop) return;
                 job = std::move(queue.front());
                 queue.pop_front();
@@ -99,7 +123,7 @@ std::shared_ptr<const ModelAsset> AssetManager::requestModel(const Uuid& uuid) {
     }
     if (primitives::isBuiltin(uuid)) return loadModel(uuid);  // se generan al momento
     if (failed_loads_.contains(uuid)) return nullptr;
-    if (!loader_) loader_ = std::make_unique<Loader>();
+    if (!loader_) loader_ = std::make_unique<Loader>(load_threads_);
     {
         std::lock_guard lock(loader_->mutex);
         if (loader_->in_flight.contains(uuid)) return nullptr;
@@ -115,7 +139,7 @@ std::shared_ptr<const ModelAsset> AssetManager::requestModel(const Uuid& uuid) {
         loader_->queue.push_back(Loader::Job{uuid, info->path, info->name, loader_->generation, lightmap_uvs_});
         loader_->in_flight.insert(uuid);
     }
-    loader_->work.notify_one();
+    loader_->wake();
     return nullptr;
 }
 
@@ -155,6 +179,13 @@ std::size_t AssetManager::pollLoads() {
     takeFinished(nullptr);
     return models_.size() >= before ? models_.size() - before : 0;
 }
+
+void AssetManager::setLoadThreads(unsigned count) {
+    load_threads_ = count;
+    if (loader_) loader_->setActive(count);
+}
+
+unsigned AssetManager::defaultLoadThreads() { return Loader::defaultCount(); }
 
 std::size_t AssetManager::loadsInFlight() const {
     if (!loader_) return 0;

@@ -243,6 +243,11 @@ public:
     // terreno ni a la vegetacion. Antes, un std::async (un hilo del sistema
     // creado y destruido) por modelo. drainTasks tambien las espera.
     void runStreamingTask(std::function<void()> task) const;
+    // Cuantos hilos de streaming trabajan a la vez (0 = los de siempre,
+    // CRAMION_STREAM_THREADS o 3). Una pantalla de carga pide mas (no corre
+    // nada mas) y al acabar vuelve a 0: los que sobran terminan lo suyo y
+    // se quedan esperando. Cualquier hilo.
+    void setStreamingThreads(int count) const;
 
     // Formato de profundidad soportado por la GPU, elegido al inicializar.
     vk::Format depthFormat() const { return depth_format_; }
@@ -409,6 +414,8 @@ private:
     mutable std::deque<std::function<void()>> stream_tasks_;
     mutable std::vector<std::thread> stream_threads_;
     mutable bool stream_stop_ = false;
+    mutable int stream_active_ = 0;  // los de indice >= este no cogen tareas
+    void growStreamingThreads(int count) const;  // con stream_mutex_
 };
 
 }  // namespace cramion::gfx
