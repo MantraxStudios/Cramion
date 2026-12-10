@@ -3100,8 +3100,11 @@ struct CppScriptSystem::Impl {
         // La DLL cargada (en Play o en el proceso de describir) no se borra al limpiar.
         const std::filesystem::path current = dll_path;
         if (editor && !current.empty()) request.keep.push_back(current);
-        request.cancel = &cancel_compile;
-        request.progress = &progress;
+        // Exportar no se cancela (ni pisa lo que ensena el editor de la suya).
+        std::atomic<bool> no_cancel{false};
+        cppbuild::Progress export_progress;
+        request.cancel = editor ? &cancel_compile : &no_cancel;
+        request.progress = editor ? &progress : &export_progress;
         const cppbuild::Result built = cppbuild::build(request);
         result.log = built.log;
         result.compiled = built.compiled;
@@ -3540,6 +3543,9 @@ bool CppScriptSystem::upToDate() const {
 }
 
 CppCompileResult CppScriptSystem::compile() {
+    // Llamada directa (MCP, exportar, pruebas): una cancelacion de antes no
+    // cuenta. Desde compileAsync (compiling) la pone a cero compileAsync.
+    if (!impl_->compiling) impl_->cancel_compile = false;
     writeCompileCommands();
     return impl_->buildScripts(impl_->build_folder, editorOptimization(), true);
 }

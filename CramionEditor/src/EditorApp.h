@@ -1870,6 +1870,22 @@ private:
     // Un script (.cpp o .h) arrastrado o asignado a un objeto.
     void attachScriptFile(ecs::Entity e, const std::string& relative);
     void drawCVarsWindow();
+    // --- Recarga rapida, depurar e Inspector en vivo (3.1, EditorCppScripts.cpp) ---
+    bool cpp_debug_popup_ = false;   // la ventana "Adjuntar depurador"
+    std::string cpp_debug_message_;  // el launch.json escrito o el error
+    std::uint32_t cpp_debug_pid_ = 0;
+    int cpp_optimization_seen_ = -1;  // el nivel -O del editor (al cambiarlo se recompila)
+    void attachCppDebugger();        // escribe .vscode/launch.json y abre la ayuda
+    void drawCppDebugPopup();
+    // Inspector en vivo: mientras se pinta el C++ Script de un objeto en Play,
+    // el componente lleva los valores del script (los suyos vuelven al acabar).
+    struct CppLiveView {
+        Uuid entity{};
+        std::vector<scripting::CppScriptValue> authored;  // los del componente
+        std::vector<scripting::CppScriptValue> shown;     // los del script, tal como se ensenan
+        bool active = false;
+    } cpp_live_;
+    void restoreCppLiveValues();
     // --- Modelado poligonal (EditorModeling.cpp), como ProBuilder ---
     // Con una entidad con EditableMesh activa: modo Objeto (el gizmo de
     // siempre) o Vertices / Aristas / Caras (seleccion de elementos con

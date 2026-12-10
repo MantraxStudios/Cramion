@@ -33,6 +33,43 @@ void Torreta::onAfterReload(const Value&amp; estado) {
         como antes.
       </p>
 
+      <h3 id="incremental">Solo se compila lo que cambió</h3>
+      <p>
+        Desde la 3.1 cada <code>.cpp</code> se compila aparte y su resultado (un objeto) se guarda en
+        <code>Library/CppScripts/obj</code>. Al guardar, solo se vuelven a compilar los <code>.cpp</code> que cambiaron y los que
+        incluyen una cabecera que cambió (directamente o a través de otras); el resto sale de la caché y se enlaza la DLL. Varios
+        archivos se compilan a la vez (uno por núcleo menos uno, con prioridad baja: el editor sigue fluido) y
+        <code>cramion/Script.h</code> se precompila una vez para todos. En un proyecto grande (Horizonz: 54 <code>.cpp</code>,
+        75.000 líneas) cambiar un archivo pasa de varios minutos a unos segundos.
+      </p>
+      <ul>
+        <li>Cuenta el <strong>contenido</strong>, no la fecha: guardar sin cambios no recompila nada (la barra de estado dice
+          <em>Sin cambios</em> y en Play no se recarga).</li>
+        <li>Un <code>.cpp</code> borrado sale de la DLL; un archivo que cambia mientras se compila se vuelve a compilar la
+          siguiente vez; una compilación cortada no deja nada a medias que se reutilice.</li>
+        <li>Mientras compila, el estado dice por dónde va (<em>12/55 archivos</em>) y <strong>Cancelar compilación</strong> (en la
+          barra del editor de código) la corta: los procesos del compilador mueren y sigue la DLL anterior.</li>
+        <li>Cambiar el compilador, el SDK o el nivel de optimización usa otra caché (se guardan las tres últimas): volver atrás es
+          rápido.</li>
+      </ul>
+      <p>
+        El editor compila con <code>-O1</code> (<code>script.cpp.EditorOptimization</code>: 0, 1 o 2), que compila bastante más
+        rápido que <code>-O2</code> y corre casi igual; el <strong>juego exportado siempre se compila con <code>-O2</code></strong>,
+        en su propia carpeta (<code>Library/CppScripts/export</code>) y también con caché. Para depurar paso a paso, el
+        <a href="depurar-cpp.html#modo-depurar">modo Depurar</a> (<code>-O0 -g</code>).
+      </p>
+      <table>
+        <thead><tr><th>CVar</th><th>Qué hace</th></tr></thead>
+        <tbody>
+          <tr><td><code>script.cpp.EditorOptimization</code></td><td>Nivel del editor: 0 (<code>-O0</code>), 1 (<code>-O1</code>, por defecto) o 2 (<code>-O2</code>, como el juego exportado).</td></tr>
+          <tr><td><code>script.cpp.Optimize</code></td><td>Apagada, el editor compila sin optimizar (<code>-O0</code>). No cambia el juego exportado.</td></tr>
+          <tr><td><code>script.cpp.Debug</code></td><td>Modo Depurar: <code>-O0 -g</code> y sin tiempo máximo con un depurador conectado.</td></tr>
+          <tr><td><code>script.cpp.Jobs</code></td><td>Procesos del compilador a la vez (0: los núcleos menos uno, sin pasar de uno por cada 1,5 GB de memoria).</td></tr>
+          <tr><td><code>script.cpp.Incremental</code></td><td>Apagada, todo en un proceso y sin caché, como antes de la 3.1.</td></tr>
+          <tr><td><code>script.cpp.PrecompiledHeader</code></td><td>Precompilar <code>cramion/Script.h</code> (con clang). La usan los <code>.cpp</code> cuya primera línea de código la incluye, directamente o por su propia cabecera (la plantilla de un script nuevo lo hace).</td></tr>
+        </tbody>
+      </table>
+
       <h3 id="recarga-assets">Assets</h3>
       <p>
         Los assets también se recargan al cambiarlos fuera del editor (modelos, materiales, texturas, sprites, tilesets,

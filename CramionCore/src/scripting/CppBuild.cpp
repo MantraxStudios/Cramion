@@ -452,6 +452,7 @@ void waitAny(const std::vector<Child*>& running, int ms) {
 #else
 struct ProcessGroup {};
 
+#if !(defined(__ANDROID__) && __ANDROID_API__ < 28)
 // Un descriptor por encima de 10 y que no pasa a otros programas (como en CppScripts.cpp).
 int highFd(int fd) {
     if (fd < 0) return fd;
@@ -459,6 +460,7 @@ int highFd(int fd) {
     ::close(fd);
     return moved;
 }
+#endif
 
 struct Child {
     pid_t pid = -1;
@@ -786,6 +788,7 @@ bool resolveToolchain(const Request& r, Toolchain& tc, std::string& error) {
         tc.pch = true;
     }
 #else
+    (void)error;  // (los errores de Windows: vcvars)
     if (r.kind == "g++") {
         tc.family = Family::Gcc;
         tc.short_name = "gcc";

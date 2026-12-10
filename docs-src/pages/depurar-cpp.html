@@ -1,0 +1,66 @@
+<p>
+  Los scripts de C++ corren en su propio proceso (<code>CramionScriptHost</code>), así que un depurador de verdad (VS Code,
+  Visual Studio, lldb, gdb) se conecta a ese proceso sin tocar el editor: puntos de ruptura en tus <code>.cpp</code>, paso a
+  paso, variables y pila de llamadas mientras el juego está en Play.
+</p>
+
+<h3 id="adjuntar">Adjuntar el depurador</h3>
+<ol>
+  <li>Dale a <strong>Play</strong>.</li>
+  <li>Pulsa <strong>Adjuntar depurador</strong> (en la barra del editor de código C++ o en <em>Editar &gt; Configuración del
+    motor &gt; Compilación</em>). Escribe <code>.vscode/launch.json</code> en la carpeta del proyecto con el PID del proceso
+    de los scripts y la carpeta de los símbolos (<code>Library/CppScripts</code>, con los <code>.pdb</code>), y abre una
+    ventana con estos pasos y el PID.</li>
+  <li>En <strong>VS Code</strong>: abre la carpeta del proyecto, instala la extensión <em>CodeLLDB</em> (o <em>C/C++</em> de
+    Microsoft, solo Windows), y en <em>Ejecutar y depurar</em> elige <code>Cramion: scripts de C++ (lldb, ...)</code> o
+    <code>Cramion: scripts de C++ (Visual Studio, ...)</code> y pulsa F5.</li>
+  <li>Pon puntos de ruptura en tus <code>.cpp</code>. Cuando uno se para, el juego espera.</li>
+</ol>
+<p>
+  El PID cambia en cada Play (y si el proceso se reinicia tras un fallo): vuelve a pulsar el botón, o usa la configuración
+  <code>Cramion: elegir el proceso (lldb)</code>, que pregunta cuál de la lista. Las configuraciones que ya tuvieras en
+  <code>launch.json</code> se quedan como estaban (si el archivo no se puede leer, se guarda antes como
+  <code>launch.json.bak</code>).
+</p>
+<p>
+  <strong>Visual Studio</strong>: <em>Depurar &gt; Asociar al proceso</em>, elige <code>CramionScriptHost.exe</code> (código
+  nativo). En Linux, <code>gdb -p PID</code> o <code>lldb -p PID</code>.
+</p>
+
+<h3 id="sin-tiempo">Sin tiempo máximo mientras depuras</h3>
+<p>
+  Cada llamada a un script tiene un tiempo máximo (<code>script.cpp.TimeoutMs</code>, 2 s): si se pasa, se da por bucle
+  infinito y se corta. Parado en un punto de ruptura se pasaría enseguida, así que <strong>mientras haya un depurador
+  conectado al proceso de los scripts no hay tiempo máximo</strong>: el motor espera lo que haga falta. Al desconectarlo,
+  vuelve el límite. (Solo se mira al pasarse del tiempo: sin depurador no cuesta nada.)
+</p>
+
+<h3 id="modo-depurar">Modo Depurar (-O0 -g)</h3>
+<p>
+  Optimizado, el compilador quita variables y reordena código: en el depurador salen como <em>&lt;optimized out&gt;</em> y el
+  paso a paso salta. Con <strong>Modo Depurar</strong> (<em>Configuración del motor &gt; Compilación</em>, o la CVar
+  <code>script.cpp.Debug</code>) los scripts del editor se compilan sin optimizar (<code>-O0 -g</code>): variables y líneas
+  exactas. Al cambiarlo se vuelve a compilar solo (tiene su propia caché, así que volver atrás es rápido). Los scripts van
+  más lentos: apágalo al terminar. El juego exportado siempre se compila con <code>-O2</code>.
+</p>
+<p>
+  En Linux, con el modo Depurar el proceso de los scripts deja que un depurador se le conecte aunque el sistema solo lo
+  permita al proceso padre (Yama, <code>ptrace_scope</code> 1).
+</p>
+
+<h3 id="inspector-vivo">Inspector en vivo</h3>
+<p>
+  En Play, el Inspector del componente <em>C++ Script</em> del objeto seleccionado enseña los
+  <code>Property&lt;T&gt;</code> <strong>tal como están en el script ahora</strong> (lo que el propio script les haya
+  cambiado), unas veces por segundo (<code>script.cpp.LiveInspectorHz</code>, 5; 0 lo apaga y se ven los del componente). Lo
+  que cambies ahí <strong>le llega al script en marcha</strong> al momento: arrastrar la velocidad mientras juegas, apuntar
+  a otro objetivo...
+</p>
+<ul>
+  <li>Solo se leen los del objeto seleccionado (con uno seleccionado): sin nada seleccionado no cuesta nada.</li>
+  <li>Leerlos no llama a nada del script (ni a <code>onBeforeReload</code>).</li>
+  <li>Como cualquier cambio en Play, al parar vuelve todo a como estaba.</li>
+  <li>Dejar un campo vacío (una entidad o un asset) le da al script su valor por defecto.</li>
+  <li>Los scripts compilados con un SDK anterior a la 3.1 no lo tienen: el Inspector enseña lo de siempre hasta que se
+    vuelvan a compilar.</li>
+</ul>

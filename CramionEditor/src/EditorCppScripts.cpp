@@ -116,6 +116,8 @@ void EditorApp::setupCppScripts() {
 }
 
 void EditorApp::updateCppScripts() {
+    // Inspector en vivo: el componente vuelve a sus valores (si el Inspector no llego a devolverlos).
+    restoreCppLiveValues();
     clangd_.poll();
     if (!mcp_type_queue_.empty()) {
         ImGui::GetIO().AddInputCharacter(static_cast<unsigned char>(mcp_type_queue_.front()));
@@ -123,9 +125,22 @@ void EditorApp::updateCppScripts() {
     }
     if (!has_project_) return;
     const double now = ImGui::GetTime();
-    // Compilando: el estado dice cuanto lleva (el editor no se para).
+    // Otro nivel -O (script.cpp.Debug, EditorOptimization u Optimize, desde
+    // donde sea): se mira ya (upToDate ve que la DLL es de otro nivel).
+    if (const int level = scripting::CppScriptSystem::editorOptimization(); level != cpp_optimization_seen_) {
+        if (cpp_optimization_seen_ >= 0) cpp_last_check_ = -10.0;
+        cpp_optimization_seen_ = level;
+    }
+    // Compilando: el estado dice cuanto lleva (el editor no se para) y por donde va.
     if (cpp_scripts_.compiling() && cpp_compile_started_ >= 0.0) {
-        cpp_status_ = "Compilando" + cpp_compile_reason_ + "... " +
+        const scripting::CppScriptSystem::CompileProgress progress = cpp_scripts_.compileProgress();
+        std::string detail;
+        if (progress.linking) {
+            detail = " (enlazando)";
+        } else if (progress.total > 0) {
+            detail = " (" + std::to_string(progress.done) + "/" + std::to_string(progress.total) + " archivos)";
+        }
+        cpp_status_ = "Compilando" + cpp_compile_reason_ + detail + "... " +
                       std::to_string(static_cast<int>(now - cpp_compile_started_)) + " s";
     }
     // Compilacion terminada.
@@ -134,13 +149,26 @@ void EditorApp::updateCppScripts() {
         cpp_compile_done_job_ = cpp_compile_job_;
         cpp_compile_started_ = -1.0;
         cpp_compile_errors_ = r->errors;
+        // Cuantos .cpp se compilaron y cuantos salieron de la cache (3.1).
+        const std::string cache = r->compiled + r->reused > 0 ? ", " + std::to_string(r->compiled) + " compilados y " +
+                                                                    std::to_string(r->reused) + " de la cache, -O" +
+                                                                    std::to_string(r->optimization)
+                                                              : std::string();
         if (r->nothing_to_compile) {
             cpp_status_.clear();
+        } else if (r->cancelled && !r->ok) {
+            cpp_status_ = "Compilacion cancelada: sigue la DLL anterior";
+            std::cout << "[C++] Compilacion cancelada (sigue la DLL anterior)" << std::endl;
+            for (const scripting::ScriptError& e : r->errors) std::cerr << "[C++] " << e.message << std::endl;
+        } else if (r->ok && r->unchanged) {
+            // Archivos guardados sin cambios (o solo la fecha): la DLL de antes vale.
+            cpp_status_ = "Sin cambios: sigue la DLL (" + std::to_string(r->seconds).substr(0, 4) + " s)";
+            std::cout << "[C++] Scripts sin cambios (" << std::to_string(r->seconds).substr(0, 4) << " s" << cache << ")" << std::endl;
         } else if (r->ok) {
             cpp_status_ = "Compilado con " + r->compiler + " en " + std::to_string(r->seconds).substr(0, 4) + " s (" +
-                          std::to_string(cpp_scripts_.classes().size()) + " clases cargadas la ultima vez)";
-            std::cout << "[C++] Scripts compilados (" << r->compiler << ", " << std::to_string(r->seconds).substr(0, 4) << " s)"
-                      << std::endl;
+                          std::to_string(cpp_scripts_.classes().size()) + " clases cargadas la ultima vez" + cache + ")";
+            std::cout << "[C++] Scripts compilados (" << r->compiler << ", " << std::to_string(r->seconds).substr(0, 4) << " s" << cache
+                      << ")" << std::endl;
             if (playing()) {
                 // En Play: recarga en caliente con la DLL nueva (sin parar el juego).
                 cpp_scripts_.reload();
@@ -524,6 +552,20 @@ void EditorApp::drawCppScriptInspector(ecs::Entity entity, bool header) {
                 ImGui::PopStyleColor();
             }
         }
+        // Inspector en vivo (3.1): en Play, sus Property<T> tal como estan en el
+        // script (unas veces por segundo); lo que se cambie aqui le llega (abajo).
+        // Solo con un objeto seleccionado: nada que leer si no se ve.
+        if (playing() && selectedEntities().size() <= 1) {
+            if (std::optional<std::vector<scripting::CppScriptValue>> live = cpp_scripts_.liveValues(entity)) {
+                restoreCppLiveValues();
+                cpp_live_.entity = entity.uuid();
+                cpp_live_.authored = script->values;
+                cpp_live_.shown = *live;
+                cpp_live_.active = true;
+                script->values = std::move(*live);
+                ImGui::TextDisabled("En vivo: los valores del script ahora (lo que cambies le llega)");
+            }
+        }
         ImGui::PopID();
         return;
     }
@@ -597,7 +639,106 @@ void EditorApp::drawCppScriptInspector(ecs::Entity entity, bool header) {
         ImGui::TextWrapped("%s", e.message.c_str());
         ImGui::PopStyleColor();
     }
+    // Inspector en vivo: lo editado (lo distinto de lo que se enseno) va al
+    // script y el componente recupera sus valores, con lo editado encima (en
+    // Play: al parar vuelve todo a como estaba, como cualquier cambio en Play).
+    if (cpp_live_.active && cpp_live_.entity == entity.uuid()) {
+        std::vector<scripting::CppScriptValue> edits;
+        for (const std::string& name : scripting::cppChangedValues(cpp_live_.shown, script->values)) {
+            if (const scripting::CppScriptValue* v = script->value(name)) edits.push_back(*v);
+        }
+        script->values = std::move(cpp_live_.authored);
+        cpp_live_.authored.clear();
+        cpp_live_.shown.clear();
+        cpp_live_.active = false;
+        for (const scripting::CppScriptValue& v : edits) script->setValue(v.name, v.json);
+        if (!edits.empty()) cpp_scripts_.setLiveValues(entity, edits);
+    }
     ImGui::PopID();
+}
+
+void EditorApp::restoreCppLiveValues() {
+    if (!cpp_live_.active) return;
+    cpp_live_.active = false;
+    const ecs::Entity e = world_.find(cpp_live_.entity);
+    if (scripting::CppScript* s = e.valid() ? e.tryGet<scripting::CppScript>() : nullptr) s->values = std::move(cpp_live_.authored);
+    cpp_live_.authored.clear();
+    cpp_live_.shown.clear();
+}
+
+// --- Depurar (3.1): conectar VS Code o Visual Studio al proceso de los scripts ---
+
+void EditorApp::attachCppDebugger() {
+    cpp_debug_popup_ = true;
+    cpp_debug_pid_ = cpp_scripts_.scriptProcessId();
+    if (cpp_debug_pid_ == 0) {
+        cpp_debug_message_ = "No hay proceso de scripts: dale a Play primero.";
+        return;
+    }
+    scripting::CppDebugTarget target;
+    target.pid = cpp_debug_pid_;
+#if defined(_WIN32)
+    target.process_name = cpp_scripts_.inProcess() ? "CramionEditor.exe" : "CramionScriptHost.exe";
+#else
+    target.process_name = cpp_scripts_.inProcess() ? "CramionEditor" : "CramionScriptHost";
+#endif
+    target.symbols = cpp_scripts_.dll().parent_path();
+    std::string message;
+    if (scripting::writeCppDebugLaunch(project_.assetsFolder().parent_path(), target, message)) {
+        cpp_debug_message_ = "Escrito " + message;
+        std::cout << "[C++] Depurador: " << message << " (" << target.process_name << ", PID " << target.pid << ")" << std::endl;
+    } else {
+        cpp_debug_message_ = message;
+        std::cerr << "[C++] Depurador: " << message << std::endl;
+    }
+}
+
+void EditorApp::drawCppDebugPopup() {
+    if (!cpp_debug_popup_) return;
+    ImGui::SetNextWindowSize(ImVec2(600.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::Begin("Adjuntar depurador (C++)", &cpp_debug_popup_, ImGuiWindowFlags_NoCollapse)) {
+        const std::uint32_t pid = cpp_scripts_.scriptProcessId();
+        if (pid != 0) {
+            ImGui::Text("Proceso de los scripts: %s, PID %u", cpp_scripts_.inProcess() ? "el editor" : "CramionScriptHost", pid);
+        } else {
+            ImGui::TextDisabled("Sin proceso de scripts (fuera de Play).");
+        }
+        if (pid != 0 && pid != cpp_debug_pid_ && cpp_debug_pid_ != 0) {
+            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.35f, 1.0f), "El proceso cambió (nuevo Play o se reinició): vuelve a escribir launch.json.");
+        }
+        ImGui::TextWrapped("%s", cpp_debug_message_.c_str());
+        ImGui::Spacing();
+        ImGui::SeparatorText("VS Code");
+        ImGui::TextWrapped(
+            "1. Abre la carpeta del proyecto (Archivo > Abrir carpeta).\n"
+            "2. Instala la extensión CodeLLDB (o C/C++ de Microsoft, solo Windows).\n"
+            "3. En Ejecutar y depurar elige \"Cramion: scripts de C++ (lldb, ...)\" (o la de Visual Studio) y pulsa F5. "
+            "\"Cramion: elegir el proceso\" pregunta cuál, sin volver a pulsar este botón.\n"
+            "4. Pon puntos de ruptura en tus .cpp. Mientras el depurador tenga el proceso parado, el juego espera: sin "
+            "tiempo máximo (script.cpp.TimeoutMs) mientras siga conectado.");
+        ImGui::SeparatorText("Visual Studio");
+        ImGui::TextWrapped("Depurar > Asociar al proceso > CramionScriptHost.exe (PID de arriba), código nativo. Los símbolos (.pdb) "
+                           "están junto a la DLL en Library/CppScripts.");
+        ImGui::Spacing();
+        bool debug = false;
+        if (cvar::CVarBase* v = cvar::Registry::instance().find("script.cpp.Debug")) {
+            debug = v->toString() == "true" || v->toString() == "1";
+            if (ImGui::Checkbox("Modo Depurar (-O0 -g)", &debug)) {
+                v->fromString(debug ? "true" : "false");  // (otro nivel -O: se vuelve a compilar solo)
+            }
+            ImGui::SetItemTooltip("%s", v->description().c_str());
+        }
+        ImGui::TextDisabled("%s", debug ? "Variables y pasos exactos (sin optimizar). Al terminar, apágalo: los scripts van más lentos."
+                                        : "Optimizado, algunas variables salen como <optimized out>: activa el modo Depurar.");
+        ImGui::BeginDisabled(pid == 0);
+        if (ImGui::Button("Volver a escribir launch.json")) attachCppDebugger();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Copiar el PID") && pid != 0) ImGui::SetClipboardText(std::to_string(pid).c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled(cpp_scripts_.debuggerAttached() ? "Depurador conectado" : "Sin depurador conectado");
+    }
+    ImGui::End();
 }
 
 // --- IntelliSense de C++ (clangd) ---
@@ -954,13 +1095,24 @@ void EditorApp::drawCppToolbar(ScriptTab& tab) {
                           g_format_on_save.get() ? " (también al guardar)" : "");
     }
     ImGui::SameLine();
-    ImGui::BeginDisabled(cpp_scripts_.compiling());
-    if (ImGui::Button(cpp_scripts_.compiling() ? "Compilando..." : "Compilar  F7")) {
+    if (cpp_scripts_.compiling()) {
+        // Cortar la compilacion (3.1): sus procesos mueren y sigue la DLL anterior.
+        if (ImGui::Button("Cancelar compilación")) cpp_scripts_.cancelCompile();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", cpp_status_.c_str());
+    } else if (ImGui::Button("Compilar  F7")) {
         if (tab.text != tab.saved) saveScript(tab);
         cpp_last_check_ = -10.0;
         cpp_console_scroll_ = true;
     }
+    ImGui::SameLine();
+    // Depurar (3.1): VS Code o Visual Studio conectados al proceso de los scripts.
+    ImGui::BeginDisabled(!playing() || cpp_scripts_.scriptProcessId() == 0);
+    if (ImGui::Button("Adjuntar depurador")) attachCppDebugger();
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", playing() ? "Prepara .vscode/launch.json para conectar VS Code (o Visual Studio) al proceso de los scripts"
+                                          : "En Play: los scripts corren en su propio proceso y ahi se conecta el depurador");
+    }
     ImGui::SameLine();
     if (ImGui::SmallButton("Configuración")) show_engine_settings_ = true;
 }
@@ -1178,6 +1330,7 @@ static void drawExecutionOrderSection(const scripting::CppScriptSystem& cpp, boo
 }
 
 void EditorApp::drawEngineSettingsWindow() {
+    drawCppDebugPopup();  // (cada frame, abierta o no la configuracion)
     if (!show_engine_settings_) return;
     ImGui::SetNextWindowSize(ImVec2(620.0f, 520.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Configuración del motor", &show_engine_settings_)) {
@@ -1261,8 +1414,41 @@ void EditorApp::drawEngineSettingsWindow() {
                 ImGui::SetItemTooltip("%s", v->description().c_str());
             }
         };
-        cvar_bool("script.cpp.Optimize", "Compilar optimizado (-O2)");
         cvar_bool("script.cpp.Enabled", "Ejecutar los scripts de C++ en Play");
+
+        // Recarga rapida (3.1): cache por archivo, en paralelo, nivel -O del editor.
+        ImGui::Spacing();
+        ImGui::SeparatorText("Compilación (recarga rápida)");
+        const auto cvar_int = [](const char* name, const char* label, int lo, int hi) {
+            if (cvar::CVarBase* v = cvar::Registry::instance().find(name)) {
+                int i = std::atoi(v->toString().c_str());
+                ImGui::SetNextItemWidth(220.0f);
+                if (ImGui::SliderInt(label, &i, lo, hi)) v->fromString(std::to_string(i));
+                ImGui::SetItemTooltip("%s", v->description().c_str());
+            }
+        };
+        cvar_bool("script.cpp.Optimize", "Optimizar en el editor");
+        const cvar::CVarBase* optimize = cvar::Registry::instance().find("script.cpp.Optimize");
+        ImGui::BeginDisabled(optimize != nullptr && optimize->toString() != "true" && optimize->toString() != "1");
+        if (cvar::CVarBase* v = cvar::Registry::instance().find("script.cpp.EditorOptimization")) {
+            static const char* kLevels[] = {"-O0 (sin optimizar)", "-O1 (rápido de compilar)", "-O2 (como el juego exportado)"};
+            int level = std::clamp(std::atoi(v->toString().c_str()), 0, 2);
+            ImGui::SetNextItemWidth(220.0f);
+            if (ImGui::Combo("Nivel en el editor", &level, kLevels, 3)) v->fromString(std::to_string(level));
+            ImGui::SetItemTooltip("%s", v->description().c_str());
+        }
+        ImGui::EndDisabled();
+        cvar_bool("script.cpp.Debug", "Modo Depurar (-O0 -g, sin tiempo máximo con un depurador)");
+        cvar_int("script.cpp.Jobs", "Procesos a la vez (0 = auto)", 0, 32);
+        cvar_bool("script.cpp.Incremental", "Compilar solo lo que cambió (caché por archivo)");
+        cvar_bool("script.cpp.PrecompiledHeader", "Cabecera precompilada (cramion/Script.h)");
+        cvar_int("script.cpp.LiveInspectorHz", "Inspector en vivo (veces por segundo)", 0, 30);
+        ImGui::TextDisabled("Nivel ahora: -O%d. Exportar compila siempre con -O2.", scripting::CppScriptSystem::editorOptimization());
+        ImGui::BeginDisabled(!playing() || cpp_scripts_.scriptProcessId() == 0);
+        if (ImGui::Button("Adjuntar depurador")) attachCppDebugger();
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", playing() ? "Prepara .vscode/launch.json para conectar VS Code (o Visual Studio) al proceso de los scripts"
+                                              : "En Play: los scripts corren en su propio proceso y ahí se conecta el depurador");
         if (ImGui::Button("Abrir todas las variables (CVars)")) show_cvars_window_ = true;
     }
     if (ImGui::CollapsingHeader("Orden de ejecución de los scripts")) {
