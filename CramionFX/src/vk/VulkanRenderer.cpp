@@ -2,6 +2,7 @@
 #include "CramionFX/vk/VulkanRenderer.h"
 
 #include "CramionFX/asset/ImageFile.h"
+#include "CramionFX/core/CpuZones.h"
 #include "CramionFX/scene/Scene.h"
 #include "CramionFX/vk/GpuTypes.h"
 
@@ -2126,6 +2127,8 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     actor_view_layers_ = culling_mask;
     layer_override_ = false;
 
+    std::optional<core::CpuZone> list_zone;
+    list_zone.emplace("Lista de actores");
     for (const scene::Actor& actor : scene.actors()) {
         if (actor.model >= skinned_models_.size()) {
             continue;  // Modelo sin subir a la GPU.
@@ -2584,6 +2587,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         }
     }
 
+    list_zone.reset();
     // Los que salieron (ya no estan, o no estan en la GPU): solo su esfera.
     if (main_view) {
         for (std::size_t k = 0; k < previous_actor_motion_.size(); ++k) {
@@ -2613,6 +2617,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     // Van detras de las de este frame (el shader suma motion_offset_). Un
     // actor nuevo (o con otro modelo) no se movio: usa las de ahora.
     {
+        CR_FX_ZONE("Huesos del frame anterior");
         const std::size_t count = bone_staging_.size();
         std::vector<core::Mat4>& world_now = world_bones_now_;
         std::vector<BoneRange>& ranges_now = bone_ranges_now_;
@@ -2679,6 +2684,8 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
 
     // Lotes ordenados por modelo (y material): menos cambios de buffers de
     // vertices al dibujarlos. Luego sus huecos de comando, seguidos.
+    std::optional<core::CpuZone> batch_zone;
+    batch_zone.emplace("Lotes y clusteres");
     std::vector<std::uint32_t> order(draw_batches_.size());
     for (std::uint32_t i = 0; i < order.size(); ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
@@ -2730,6 +2737,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         foliage_lod_scale_ = std::clamp(pixels_per_unit / kReferencePixelsPerUnit / error, 0.25f, 2.0f);
         foliage_pass_.setLodScale(foliage_lod_scale_);
     }
+    batch_zone.reset();
 
     // La escena de rayos: los escenarios (rigidos) que conoce, el terreno y
     // los arboles cercanos. Solo si se usa el trazado; si lleva un rato sin
@@ -2889,6 +2897,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         return;
     }
 
+    CR_FX_ZONE("Huesos a la GPU");
     ensureBoneCapacity(frame_index, bone_staging_.size());
     bone_buffers_[frame_index].write(bone_staging_.data(),
                                      sizeof(core::Mat4) * bone_staging_.size());
@@ -6543,7 +6552,10 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     TimingClock::time_point stage = TimingClock::now();
     // Con tope (VulkanDevice::waitFence): un cuelgue de la GPU se trata como
     // dispositivo perdido, con su informe, en vez de colgar el programa.
-    device_.waitFence(*fence, "fence del frame");
+    {
+        CR_FX_ZONE("Esperar a la GPU (fence)");
+        device_.waitFence(*fence, "fence del frame");
+    }
     latencyFenceDone(current_frame_);  // medida de la latencia sin present_wait
     const float fence_wait = since(stage);
     frame_timings_.fence_wait_ms += fence_wait;
@@ -6749,6 +6761,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     // la vista de juego). ANTES de la lista de dibujo de este frame: si sale
     // algo despues, este frame intentaria dibujar un modelo ya vaciado.
     if (render_texture_target_ < 0 && xr_eye_target_ < 0 && present) {
+        CR_FX_ZONE("Streaming de modelos (GPU)");
         streamModels(scene);
         std::fill(model_pixels_.begin(), model_pixels_.end(), 0.0f);
         frame_timings_.stream_ms += since(stage);
@@ -6772,6 +6785,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
         // El registro de movimiento de los actores (por identidad) es de la
         // vista principal: la contraria de secondary_view_ (mas abajo).
         actor_motion_view_ = xr_view_frame_ || (present && !xr_views_active_);
+        CR_FX_ZONE("Actores (render)");
         updateActors(scene, current_frame_);
     }
     frame_timings_.actors_ms += since(stage);
@@ -6793,6 +6807,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
         // cabeza, que dejaba sin sombras las caras de detras).
         const scene::Camera* shadow_override = shadow_camera_override_;
         shadow_camera_override_ = nullptr;
+        CR_FX_ZONE("Sonda de reflexion");
         captureProbeFace(scene);
         shadow_camera_override_ = shadow_override;
         frame_timings_.probe_ms += since(stage);
@@ -6862,7 +6877,10 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     // ventana (el espejo) va como secundaria y no toca historias ni exposicion.
     secondary_view_ = xr_view_frame_ ? false : (!present || xr_views_active_);
     stage = TimingClock::now();
-    if (!mirror_only_) updateUniforms(scene, camera_override_ != nullptr ? *camera_override_ : scene.camera(), current_frame_);
+    if (!mirror_only_) {
+        CR_FX_ZONE("Uniforms y cascadas");
+        updateUniforms(scene, camera_override_ != nullptr ? *camera_override_ : scene.camera(), current_frame_);
+    }
     if (!mirror_only_) slot_xr_eye_[current_frame_] = xr_view_frame_ ? xr_view_eye_ : -1;
     // Una vista extra (Render Texture, segunda vista del editor): su tiempo de
     // GPU se suma al de la principal cuando se recoja (presupuesto).
@@ -6876,7 +6894,10 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     cmd.reset();
     presenting_ = present;
     stage = TimingClock::now();
-    recordCommandBuffer(cmd, image_index, current_frame_);
+    {
+        CR_FX_ZONE("Grabar comandos");
+        recordCommandBuffer(cmd, image_index, current_frame_);
+    }
     frame_timings_.record_ms += since(stage);
     stage = TimingClock::now();
     presenting_ = true;
@@ -6939,6 +6960,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
 
     const auto present_start = TimingClock::now();
     const vk::Result present_result = [&] {
+        CR_FX_ZONE("Presentar (presentKHR)");
         const std::lock_guard queue_lock(device_.queueMutex());
         return device_.presentQueue().presentKHR(present_info);
     }();
@@ -7442,6 +7464,7 @@ void VulkanRenderer::finishProbeCapture() {
 void VulkanRenderer::markPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, const char* name) {
     const auto now = std::chrono::steady_clock::now();
     const float ms = std::chrono::duration<float, std::milli>(now - pass_start_).count();
+    core::cpuZoneRecord(name, pass_start_, now);  // el pase en el perfilador de CPU (Insights)
     pass_start_ = now;
     bool found = false;
     for (auto& [pass, total] : frame_timings_.passes) {

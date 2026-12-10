@@ -28,6 +28,7 @@
 #include "CramionCore/physics/Particles.h"
 #include "CramionCore/physics/Ragdoll.h"
 #include "CramionCore/physics/SoftBody.h"
+#include "CramionCore/profiling/Profiler.h"
 #include "JointSet.h"
 #include "CramionCore/terrain/Terrain.h"
 #include "CramionCore/water/Water.h"
@@ -3529,14 +3530,24 @@ struct PhysicsSystem::Impl {
 
     void stepOnce(ecs::World& w) {
         const float dt = settings.fixed_step;
-        moveKinematics(dt);
-        stepCharacters(w, dt);
-        preStepCloths(w, dt);
-        preStepSoftBodies(w);
-        applyBuoyancy(w, dt);
-        applyVehicleInputs(dt);
-        joints.beforeStep(*system);  // limites de giro blandos (audiofis 2)
-        system->Update(dt, std::max(settings.collision_steps, 1), temp_allocator.get(), job_system.get());
+        {
+            CR_PROFILE_SCOPE("Antes del paso");
+            moveKinematics(dt);
+            {
+                CR_PROFILE_SCOPE("Personajes (paso)");
+                stepCharacters(w, dt);
+            }
+            preStepCloths(w, dt);
+            preStepSoftBodies(w);
+            applyBuoyancy(w, dt);
+            applyVehicleInputs(dt);
+            joints.beforeStep(*system);  // limites de giro blandos (audiofis 2)
+        }
+        {
+            CR_PROFILE_SCOPE("Jolt (Update)");
+            system->Update(dt, std::max(settings.collision_steps, 1), temp_allocator.get(), job_system.get());
+        }
+        CR_PROFILE_SCOPE("Despues del paso");
         // Los impulsos de las constraints son del ultimo subpaso (dt / collision_steps).
         afterStepJoints(dt / static_cast<float>(std::max(settings.collision_steps, 1)));
         ++steps;
@@ -4411,12 +4422,18 @@ int PhysicsSystem::update(ecs::World& world, float delta_seconds, bool simulate)
     d.events.clear();
     const auto begin = std::chrono::steady_clock::now();
     modeling::updateEditableMeshes(world);  // su MeshCollider usa la malla generada
-    d.sync(world, simulate);
-    d.syncCharacters(world, simulate);
-    d.syncRagdolls(world, simulate);
-    d.syncCloths(world, simulate);
-    d.syncSoftBodies(world, simulate);
-    if (simulate) d.syncJoints(world);  // en edicion no hay juntas (la pose de partida es la del Play)
+    {
+        CR_PROFILE_SCOPE("Colliders (sync)");
+        d.sync(world, simulate);
+    }
+    {
+        CR_PROFILE_SCOPE("Personajes, ragdolls y telas (sync)");
+        d.syncCharacters(world, simulate);
+        d.syncRagdolls(world, simulate);
+        d.syncCloths(world, simulate);
+        d.syncSoftBodies(world, simulate);
+        if (simulate) d.syncJoints(world);  // en edicion no hay juntas (la pose de partida es la del Play)
+    }
     int steps = 0;
     if (simulate) {
         const float step = d.settings.fixed_step;
@@ -4424,6 +4441,7 @@ int PhysicsSystem::update(ecs::World& world, float delta_seconds, bool simulate)
         d.dropped_time += std::max(delta_seconds - clamped, 0.0f);
         d.accumulator += clamped;
         while (d.accumulator >= step && steps < d.settings.max_substeps) {
+            CR_PROFILE_SCOPE("Paso de fisica");
             d.stepOnce(world);
             d.accumulator -= step;
             ++steps;
@@ -4433,6 +4451,7 @@ int PhysicsSystem::update(ecs::World& world, float delta_seconds, bool simulate)
         // que el editor avise en la consola.
         if (d.accumulator > step) d.dropped_time += d.accumulator - step;
         d.accumulator = std::min(d.accumulator, step);
+        CR_PROFILE_SCOPE("Escribir transforms (fisica)");
         d.writeBack(world, d.accumulator / step);
         d.writeCharacters(world, d.accumulator / step);
         d.writeRagdolls(world, d.accumulator / step);

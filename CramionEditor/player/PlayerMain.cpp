@@ -139,6 +139,13 @@ using namespace cramion;
 //   --window <x,y,ancho,alto>  en ventana, en ese sitio y de ese tamano, sin activarla
 //   --instance <n>             registro, guardados y titulo aparte ("jugador n")
 //   --mute                     sin sonido (bus Master en silencio)
+//   --cvar <nombre>=<valor>    una CVar (se puede repetir), despues de las del
+//                              proyecto (ProjectSettings/CVars.json); sin trucos
+//   --profile <archivo>        captura del perfilador (.crtrace, Chrome Trace:
+//                              ui.perfetto.dev) de los ultimos frames, una vez,
+//   --profile-frames <n>       con n frames (120 por defecto)
+//   --profile-at <segundos>    a los segundos de juego (30 por defecto, desde que
+//                              aparece el juego)
 // Sin ninguna, el juego exportado de siempre.
 struct DevCli {
     std::filesystem::path project;
@@ -149,6 +156,10 @@ struct DevCli {
     int window[4] = {0, 0, 0, 0};
     int instance = 0;
     bool mute = false;
+    std::vector<std::string> cvars;  // "nombre=valor"
+    std::filesystem::path profile;
+    int profile_frames = 120;
+    float profile_at = 30.0f;
 };
 DevCli g_dev_cli;
 
@@ -177,6 +188,14 @@ void parseDevCli(const std::vector<std::string>& args) {
             g_dev_cli.instance = std::max(0, std::atoi(args[++i].c_str()));
         } else if (a == "--mute") {
             g_dev_cli.mute = true;
+        } else if (a == "--cvar" && has_next) {
+            g_dev_cli.cvars.push_back(args[++i]);
+        } else if (a == "--profile" && has_next) {
+            g_dev_cli.profile = path(args[++i]);
+        } else if (a == "--profile-frames" && has_next) {
+            g_dev_cli.profile_frames = std::clamp(std::atoi(args[++i].c_str()), 1, 600);
+        } else if (a == "--profile-at" && has_next) {
+            g_dev_cli.profile_at = std::max(0.0f, static_cast<float>(std::atof(args[++i].c_str())));
         }
     }
 }
@@ -1509,6 +1528,19 @@ int runPlayer() {
         cvar::Registry::instance().load(project->settingsFolder() / "CVars.json");
 #if defined(__ANDROID__)
         pollAndroidCVars(true);
+#else
+        // --cvar nombre=valor: encima de las del proyecto (pruebas, medidas).
+        for (const std::string& assignment : g_dev_cli.cvars) {
+            const std::size_t eq = assignment.find('=');
+            std::string error;
+            if (eq == std::string::npos || eq == 0) {
+                std::cout << "[CVars] --cvar sin nombre=valor: " << assignment << std::endl;
+            } else if (cvar::Registry::instance().set(assignment.substr(0, eq), assignment.substr(eq + 1), &error)) {
+                std::cout << "[CVars] --cvar " << assignment << std::endl;
+            } else {
+                std::cout << "[CVars] --cvar " << assignment << ": " << error << std::endl;
+            }
+        }
 #endif
         scripting::CppScriptSystem cpp_scripts;
         cpp_scripts.setAssetsRoot(project->assetsFolder());
@@ -2626,6 +2658,7 @@ int runPlayer() {
         }();
         double last_slow_log = -10.0;
         double run_seconds = 0.0;
+        double profile_seconds = 0.0;  // --profile: segundos de juego en pantalla
         // Linea de rendimiento: CPU del hilo principal (el frame menos la
         // espera a la GPU, como el componente Profiler) y GPU de todas las
         // vistas del frame (Render Textures incluidas).
@@ -2906,8 +2939,14 @@ int runPlayer() {
             touch_time += clock_dt;
             // SALIDA: con baja latencia, la espera (Reflex / Anti-Lag 2 /
             // present_wait) va antes de leer la entrada. Apagada no hace nada.
-            if (!vr) renderer.beginLatencyFrame();
-            window.pumpEvents();
+            if (!vr) {
+                CR_PROFILE_SCOPE("Baja latencia (espera)");
+                renderer.beginLatencyFrame();
+            }
+            {
+                CR_PROFILE_SCOPE("Eventos de la ventana");
+                window.pumpEvents();
+            }
             // RAM de los modelos (presupuesto, MemoryPressure.h) y avisos de
             // memoria baja del sistema.
 #if defined(__ANDROID__)
@@ -3037,19 +3076,29 @@ int runPlayer() {
                     steps = physics.update(world, game_dt, true);
                     physics_ms = ms_since(t);
                 }
-                particles.setViewer(scene.camera().position(), scene.camera().forward());
-                particles.update(world, game_dt, &physics);
-                fluids.update(world, game_dt, true, &physics, renderer);
-                twod_system.update(world, game_dt, twod::System2D::Mode::Play);
-                fire::updateFires(world, game_dt, fire::FireMode::Play, &terrains);
-                spline::updateSplineFollowers(world, game_dt);
                 {
+                    CR_PROFILE_SCOPE("Particulas y liquidos");
+                    particles.setViewer(scene.camera().position(), scene.camera().forward());
+                    particles.update(world, game_dt, &physics);
+                    fluids.update(world, game_dt, true, &physics, renderer);
+                }
+                {
+                    CR_PROFILE_SCOPE("2D, fuego y splines");
+                    twod_system.update(world, game_dt, twod::System2D::Mode::Play);
+                    fire::updateFires(world, game_dt, fire::FireMode::Play, &terrains);
+                    spline::updateSplineFollowers(world, game_dt);
+                }
+                {
+                    CR_PROFILE_SCOPE("Streaming (World Partition y teselas)");
                     const auto t = std::chrono::steady_clock::now();
                     partition.update(world, scene.camera().position());
                     terrain_streamer.update(world, terrains, scene.camera().position(), true, false);
                     streaming_ms = ms_since(t);
                 }
-                crowds.update(world, game_dt, scene.camera().position());
+                {
+                    CR_PROFILE_SCOPE("Multitudes");
+                    crowds.update(world, game_dt, scene.camera().position());
+                }
                 {
                     const gameplay::AccessibilitySettings& a = gameplay::accessibility();
                     renderer.setAccessibility({a.colorblind_mode, a.colorblind_strength, a.colorblind_correct, a.reduce_motion});
@@ -3088,9 +3137,12 @@ int runPlayer() {
                     cpp_scripts.fixedUpdate(world, physics_settings.fixed_step, steps);
                     cpp_scripts.update(world, game_dt);
                 }
-                keyframes.update(world, game_dt);  // antes de las camaras: pueden seguir a lo animado
-                cinematics.update(world, game_dt, true);
-                replays.update(world, game_dt);  // despues de los scripts
+                {
+                    CR_PROFILE_SCOPE("Claves, cinematicas y repeticiones");
+                    keyframes.update(world, game_dt);  // antes de las camaras: pueden seguir a lo animado
+                    cinematics.update(world, game_dt, true);
+                    replays.update(world, game_dt);  // despues de los scripts
+                }
                 if (platform::Steam::instance().available()) platform::Steam::instance().update();
                 // Origen flotante: si la camara se alejo mucho del (0,0,0), todo
                 // se desplaza para que vuelva cerca (nada tiembla a 100 km).
@@ -3118,10 +3170,16 @@ int runPlayer() {
                 // Oyente: AudioListener o la camara principal.
                 core::Vec3 position, forward;
                 main_camera(position, forward);
-                audio.update(world, dt, position, forward);
-                // Video: reloj, frame a la GPU y audio a sus voces (antes de sync.sync).
-                video.update(world, game_dt, dt);
-                voxels.update(game_dt, position);  // agua y senales de los bloques: con Time.timeScale
+                {
+                    CR_PROFILE_SCOPE("Audio");
+                    audio.update(world, dt, position, forward);
+                }
+                {
+                    CR_PROFILE_SCOPE("Video y voxeles");
+                    // Video: reloj, frame a la GPU y audio a sus voces (antes de sync.sync).
+                    video.update(world, game_dt, dt);
+                    voxels.update(game_dt, position);  // agua y senales de los bloques: con Time.timeScale
+                }
 #if defined(__ANDROID__)
                 pollAndroidCVars(false);
 #endif
@@ -3138,6 +3196,8 @@ int runPlayer() {
 #endif
                 // UI en el mundo (Canvas en modo Mundo): con los rayos de las
                 // manos en VR; sus paneles los dibuja el render.
+                std::optional<prof::Scope> ui_events_zone;
+                ui_events_zone.emplace("Interfaz (mundo y eventos)");
                 game_ui.updateWorld(world, xr_rig.uiPointers(), true, static_cast<float>(ImGui::GetTime()));
                 xr_rig.setUiHits(game_ui.pointerHits());
                 for (const ui::UiEvent& e : game_ui.takeEvents()) {
@@ -3168,6 +3228,7 @@ int runPlayer() {
                     }
                 }
                 renderer.setWorldUi(editor::buildWorldUi(game_ui.worldCanvases(), imgui, project->assetsFolder()));
+                ui_events_zone.reset();
                 {
                     prof::Scope ui_zone("Interfaz (dibujo)");
                     editor::drawUiList(ImGui::GetBackgroundDrawList(), ImVec2(0, 0), game_ui.drawList(), imgui,
@@ -3247,9 +3308,15 @@ int runPlayer() {
                               << (choice == 1 ? " (siempre)" : choice == 3 ? " (nunca)" : "") << "\n";
                 }
             }
-            imgui.endFrame();
+            {
+                CR_PROFILE_SCOPE("ImGui (fin del frame)");
+                imgui.endFrame();
+            }
 
-            scene.update(idle_input, dt);
+            {
+                CR_PROFILE_SCOPE("Escena (sol y camara)");
+                scene.update(idle_input, dt);
+            }
             // Mientras carga no se sincroniza (el hilo usa el AssetManager):
             // se sigue viendo lo anterior, tapado por la pantalla de carga.
             if (loaded && !scene_loading()) {
@@ -3258,6 +3325,7 @@ int runPlayer() {
                 // Luces reales de antorchas, farolas... (despues de sync, que rehace la lista).
                 voxels.appendBlockLights(scene.camera().position(), scene.lights().points);
                 sync_ms = ms_since(t);
+                CR_PROFILE_SCOPE("Particulas, VFX y sprites (listas)");
                 renderer.setParticles(particles.drawList(scene.camera().position()));
                 // Debug.draw* de los scripts: solo con la CVar debug.draw.InGame (si no, ni se recoge).
                 if (debugdraw::DebugDraw& debug_draw = debugdraw::shared(); !debug_draw.empty()) {
@@ -3448,6 +3516,22 @@ int runPlayer() {
                 }
             }
             prof::endFrame();
+#if !defined(__ANDROID__)
+            // --profile: los ultimos frames a un .crtrace a los N s de juego (una vez).
+            if (!g_dev_cli.profile.empty() && startup_revealed) {
+                profile_seconds += clock_dt;
+                if (profile_seconds >= g_dev_cli.profile_at) {
+                    const std::filesystem::path file = std::exchange(g_dev_cli.profile, std::filesystem::path());
+                    std::string error;
+                    if (prof::saveTrace(file, g_dev_cli.profile_frames, &error)) {
+                        std::cout << "[Insights] Captura de " << g_dev_cli.profile_frames << " frames: " << file.string()
+                                  << std::endl;
+                    } else {
+                        std::cout << "[Insights] No se pudo guardar la captura: " << error << std::endl;
+                    }
+                }
+            }
+#endif
             // Tope de FPS (Graphics "fps_limit"): espera fuera del frame medido
             // (el Profiler y la CPU del frame no la cuentan; los FPS del log si).
             // Sin tope o en VR (manda el casco), nada. Con Reflex o Anti-Lag 2

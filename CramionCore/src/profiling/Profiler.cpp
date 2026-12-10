@@ -2,6 +2,7 @@
 
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/jobs/JobSystem.h"
+#include "CramionFX/core/CpuZones.h"
 
 #include <algorithm>
 #include <atomic>
@@ -287,6 +288,25 @@ void end() {
     const std::uint32_t i = t.stack.back();
     t.stack.pop_back();
     if (i < s.current.events.size()) s.current.events[i].end_ns = now;
+}
+
+void record(const char* name, std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point end) {
+    if (!g_enabled.get()) return;
+    State& s = S();
+    ThreadState& t = thread_state();
+    const auto to_ns = [](Clock::time_point p) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(p - kEpoch).count();
+    };
+    std::lock_guard lock(s.mutex);
+    if (!s.in_frame || s.current.events.size() >= 0xFFFE) return;
+    Event e;
+    e.name = name;
+    e.start_ns = to_ns(start);
+    e.end_ns = std::max(to_ns(end), e.start_ns);
+    e.thread = t.id;
+    e.depth = static_cast<std::uint16_t>(t.stack.size());
+    e.parent = t.stack.empty() ? 0xFFFF : static_cast<std::uint16_t>(std::min<std::uint32_t>(t.stack.back(), 0xFFFE));
+    s.current.events.push_back(e);
 }
 
 void counter(const char* name, double value) {
@@ -628,5 +648,18 @@ void reset() {
     s.last_capture_time = -1e9;
     thread_state().stack.clear();
 }
+
+namespace {
+// Las zonas de CramionFX (el render) entran en este perfilador.
+struct FxZoneHooks {
+    FxZoneHooks() {
+        core::CpuZoneHooks hooks;
+        hooks.begin = &begin;
+        hooks.end = &end;
+        hooks.record = &record;
+        core::setCpuZoneHooks(hooks);
+    }
+} g_fx_zone_hooks;
+}  // namespace
 
 }  // namespace cramion::prof

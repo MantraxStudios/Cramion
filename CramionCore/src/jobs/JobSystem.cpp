@@ -1,6 +1,7 @@
 #include "CramionCore/jobs/JobSystem.h"
 
 #include "CramionCore/cvar/CVar.h"
+#include "CramionFX/core/Parallel.h"
 
 #include <algorithm>
 #include <array>
@@ -485,5 +486,16 @@ bool FrameBudget::spend() {
     ++spent_;
     return true;
 }
+
+namespace {
+
+// CramionFX reparte su trabajo (listas de sombras, actores del render) entre
+// los hilos de este mismo JobSystem (CramionFX/core/Parallel.h): FX no enlaza
+// CramionCore, asi que se le da al arrancar.
+struct FxParallelHook {
+    FxParallelHook() { core::setParallelForHook(&parallelFor); }
+} g_fx_parallel_hook;
+
+}  // namespace
 
 }  // namespace cramion::jobs

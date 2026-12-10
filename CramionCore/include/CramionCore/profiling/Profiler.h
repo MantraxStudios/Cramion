@@ -21,6 +21,7 @@
 // Coste: unas decenas de nanosegundos por zona; con prof.Enabled = false
 // las zonas no hacen nada.
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -45,6 +46,11 @@ public:
 };
 
 void counter(const char* name, double value);
+
+// Una zona ya medida (principio y fin con steady_clock), hija de la zona
+// abierta en este hilo: la marca de cada pase al grabar los comandos del
+// render (VulkanRenderer::markPass, por CramionFX/core/CpuZones.h).
+void record(const char* name, std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point end);
 
 // Frame (hilo principal).
 void beginFrame();
