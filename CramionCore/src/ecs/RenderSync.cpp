@@ -5095,6 +5095,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
 
     // El indice entidad -> actor solo se rehace si la lista cambio.
     if (actor_entities_ != previous_entities_) {
+        CR_PROFILE_SCOPE("Indice de actores");
         entity_actor_.clear();
         entity_actor_.reserve(actor_entities_.size());  // sin rehash a mitad (celdas de miles)
         for (std::size_t i = 0; i < actor_entities_.size(); ++i) {
@@ -5107,6 +5108,8 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     releaseClothModels();
 
     // Olvida los animadores de lo que ya no se dibuja (solo si sobra alguno).
+    std::optional<prof::Scope> forget_scope;
+    if (animations_.size() != states_seen) forget_scope.emplace("Olvidar animadores");
     for (auto it = animations_.size() == states_seen ? animations_.end() : animations_.begin(); it != animations_.end();) {
         if (it->second.seen == frame_) {
             ++it;
@@ -5121,6 +5124,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     for (auto it = shared_poses_.begin(); it != shared_poses_.end();) {
         it = it->second.frame + 2 < frame_ ? shared_poses_.erase(it) : std::next(it);
     }
+    forget_scope.reset();
 
     // Piezas nuevas a la GPU, en orden y poco a poco: como mucho unos
     // milisegundos por frame (render.streaming.UploadMs), y al menos una. Antes

@@ -2223,6 +2223,8 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     };
     std::optional<core::CpuZone> list_zone;
     list_zone.emplace("Lista de actores");
+    std::optional<core::CpuZone> list_step;  // (cada paso, su zona en Insights)
+    list_step.emplace("Lista: en orden");
     // v31-hilos: la lista en tres pasos, con el mismo resultado que el bucle
     // de antes (actor a actor, en orden):
     //  1) En serie, lo que depende de los actores de antes: quien entra
@@ -2304,6 +2306,8 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
 
     // --- 2) Cada tramo en paralelo (solo lee lo comun; escribe su hueco de
     // actor_draws_ y actor_motion_ y sus listas) ---
+    list_step.reset();
+    list_step.emplace("Lista: tramos (hilos)");
     const std::size_t prepared = list.prep.size();
     actor_draws_.resize(prepared);
     if (main_view) actor_motion_.resize(prepared);
@@ -2705,6 +2709,8 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     });
 
     // --- 3) Los tramos, en orden, a las listas del frame ---
+    list_step.reset();
+    list_step.emplace("Lista: juntar");
     // Donde empieza cada tramo en los huesos y en las cajas.
     std::size_t bone_total = 0;
     std::size_t box_total = 0;
@@ -2838,6 +2844,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         }
     }
 
+    list_step.reset();
     list_zone.reset();
     // Los que salieron (ya no estan, o no estan en la GPU): solo su esfera.
     if (main_view) {
