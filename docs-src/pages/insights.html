@@ -85,7 +85,10 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
   <code>Huesos a la GPU</code>, <code>Lotes y clusteres</code>, <code>Esperar a la GPU (fence)</code>,
   <code>Grabar comandos</code> (con una zona por pase: geometría, sombras, vidrio...) y <code>Presentar (presentKHR)</code>;
   y la física, las suyas (<code>Colliders (sync)</code>, <code>Paso de fisica</code> con <code>Antes del paso</code>,
-  <code>Jolt (Update)</code> y <code>Despues del paso</code>, y <code>Escribir transforms (fisica)</code>).
+  <code>Jolt (Update)</code> y <code>Despues del paso</code>, y <code>Escribir transforms (fisica)</code>). En RenderSync,
+  las ondas del agua se parten en <code>Ondas: lejos (hilos)</code>, <code>Ondas: cerca</code> y
+  <code>Ondas: simulacion</code>, y los contadores <code>Actores en paralelo</code> y <code>Actores movidos (en serie)</code>
+  dicen cuántos actores se terminaron en los hilos y cuántos, por haberse movido en ese frame, en el principal.
 </p>
 
 <h3 id="escenas-grandes">Escenas con miles de objetos</h3>
@@ -100,15 +103,19 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
     sincronizar el resto en el orden de siempre. La lista de colliders se guarda mientras no cambie la estructura del
     mundo.</li>
   <li><strong>RenderSync:</strong> los componentes de cada actor se leen de sus pools (sin buscar el pool en cada consulta)
-    y el estado de animación de cada entidad va por un índice en vez de una tabla hash. Las ondas del agua guardan su
-    lista de candidatos y descartan en paralelo lo que está lejos de la cámara.</li>
-  <li><strong>Render:</strong> un lote del culling en GPU cuya caja cae entera fuera de la vista ni se graba (la GPU no
-    dibujaría ninguno de sus clusters); los huesos del frame anterior, la subida de los huesos y los registros por
-    dibujo se reparten entre los hilos.</li>
+    y el estado de animación de cada entidad va por un índice en vez de una tabla hash. Los actores sin esqueleto
+    (props, edificios) pasan a la lista del render en varios hilos; los que tienen esqueleto, tela o root motion siguen
+    en serie y en su orden. Las ondas del agua guardan su lista de candidatos y descartan en paralelo lo que está lejos
+    de la cámara.</li>
+  <li><strong>Render:</strong> la lista de actores se hace por tramos en varios hilos (los lotes salen en el mismo orden);
+    un lote del culling en GPU cuya caja cae entera fuera de la vista ni se graba (la GPU no dibujaría ninguno de sus
+    clusters); los huesos del frame anterior, la subida de los huesos y los registros por dibujo se reparten entre los
+    hilos.</li>
 </ul>
 <p>
-  Cada cosa se puede apagar para comparar: <code>physics.ParallelSync</code> y <code>jobs.RenderParallel</code> (abajo) y,
-  para el descarte de lotes, la variable de entorno <code>CRAMION_BATCH_FRUSTUM=0</code>. Con el PC muy cargado (por
+  Cada cosa se puede apagar para comparar: <code>physics.ParallelSync</code>, <code>anim.ParallelActors</code> y
+  <code>jobs.RenderParallel</code> (abajo) y, para el descarte de lotes, la variable de entorno
+  <code>CRAMION_BATCH_FRUSTUM=0</code>. Con el PC muy cargado (por
   ejemplo, compilando a la vez) el reparto entre hilos puede salir peor que en serie: los hilos esperan a que el sistema
   les dé tiempo. Mide siempre con el PC tranquilo.
 </p>
@@ -130,7 +137,8 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
     <tr><td><code>scripts.BudgetMs</code></td><td>2 ms</td><td>Aviso cuando los scripts se comen el frame (0 = sin aviso).</td></tr>
     <tr><td><code>prof.HitchMs</code></td><td>50 ms</td><td>Umbral de las capturas automáticas de tirones (0 = sin capturas).</td></tr>
     <tr><td><code>physics.ParallelSync</code></td><td>sí</td><td>En Play, comprobar en varios hilos qué colliders cambiaron antes de sincronizarlos (con 512 o más). El resultado es el mismo que en serie.</td></tr>
-    <tr><td><code>jobs.RenderParallel</code></td><td>sí</td><td>Repartir entre los hilos el trabajo del render que lo permite (huesos y registros por dibujo). Apagado, todo en el hilo principal, como antes.</td></tr>
+    <tr><td><code>jobs.RenderParallel</code></td><td>sí</td><td>Repartir entre los hilos el trabajo del render que lo permite (lista de actores, huesos y registros por dibujo). Apagado, todo en el hilo principal, como antes.</td></tr>
+    <tr><td><code>anim.ParallelActors</code></td><td>sí</td><td>Pasar a la lista del render en varios hilos los actores sin esqueleto, tela ni root motion (con 512 o más). El resultado es el mismo que en serie.</td></tr>
   </tbody>
 </table>
 <div class="note">
