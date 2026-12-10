@@ -2982,21 +2982,65 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
     };
     // Cada entidad una vez, tenga los componentes que tenga (vector ordenado:
     // un conjunto hash de miles de entidades cada frame costaba mas que el
-    // resto).
+    // resto). v31-hilos: solo se rehace si cambia la estructura del mundo
+    // (crear, borrar, poner o quitar componentes) o cuantos hay; antes se
+    // juntaba y ordenaba en cada frame.
     std::vector<entt::entity>& candidates = ripple_candidates_;
-    candidates.clear();
-    const auto gather = [&](auto view) { candidates.insert(candidates.end(), view.begin(), view.end()); };
     entt::registry& registry = world.registry();
-    gather(registry.view<physics::Rigidbody>());
-    gather(registry.view<physics::BoxCollider>());
-    gather(registry.view<physics::SphereCollider>());
-    gather(registry.view<physics::CapsuleCollider>());
-    gather(registry.view<physics::MeshCollider>());
-    gather(registry.view<physics::WheelCollider>());
-    gather(registry.view<navigation::NavAgent>());
-    std::sort(candidates.begin(), candidates.end());
-    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
-    for (const entt::entity h : candidates) consider(world.wrap(h));
+    const RippleListKey list_key{&world, world.structureVersion(), world.sceneGeneration(),
+                                 registry.storage<physics::Rigidbody>().size() + box_pool.size() + sphere_pool.size() +
+                                     capsule_pool.size() + registry.storage<physics::MeshCollider>().size() +
+                                     wheel_pool.size() + agent_pool.size()};
+    if (!ripple_list_valid_ || !(ripple_list_key_ == list_key)) {
+        candidates.clear();
+        const auto gather = [&](auto view) { candidates.insert(candidates.end(), view.begin(), view.end()); };
+        gather(registry.view<physics::Rigidbody>());
+        gather(registry.view<physics::BoxCollider>());
+        gather(registry.view<physics::SphereCollider>());
+        gather(registry.view<physics::CapsuleCollider>());
+        gather(registry.view<physics::MeshCollider>());
+        gather(registry.view<physics::WheelCollider>());
+        gather(registry.view<navigation::NavAgent>());
+        std::sort(candidates.begin(), candidates.end());
+        candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+        ripple_list_key_ = list_key;
+        ripple_list_valid_ = true;
+    }
+    // Cuales caen lejos de la camara (en una ciudad, casi todos: consider()
+    // los descarta sin tocar nada), en paralelo y solo leyendo: la misma
+    // cuenta que consider() con la matriz ya calculada. Las que la tienen sin
+    // calcular (dirty) las mira consider(), en serie.
+    auto& transform_pool = registry.storage<Transform>();
+    std::vector<std::uint8_t>& nearby = ripple_near_;  // ("near" es una macro de Windows)
+    nearby.assign(candidates.size(), 1);
+    const auto mark_far = [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) {
+            const entt::entity h = candidates[i];
+            if (!registry.valid(h)) {
+                nearby[i] = 0;
+                continue;
+            }
+            const Transform* transform = pool_find(transform_pool, h);
+            if (transform == nullptr || transform->dirty) continue;
+            Vec3 mn{};
+            Vec3 mx{};
+            bool round = false;
+            local_shape(world.wrap(h), mn, mx, round);
+            const Vec3 center = transformPoint(transform->world_matrix, (mn + mx) * 0.5f);
+            if (std::abs(center.x - camera_position.x) > half_extent + kMaxObstacle ||
+                std::abs(center.z - camera_position.z) > half_extent + kMaxObstacle) {
+                nearby[i] = 0;
+            }
+        }
+    };
+    if (candidates.size() >= 1024) {
+        jobs::parallelFor(candidates.size(), 256, mark_far);
+    } else {
+        mark_far(0, candidates.size());
+    }
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (nearby[i] != 0) consider(world.wrap(candidates[i]));
+    }
     // Las de este frame pasan a ser las anteriores; las viejas se vacian el
     // proximo frame (sin soltar su memoria).
     std::swap(ripple_previous_, positions);

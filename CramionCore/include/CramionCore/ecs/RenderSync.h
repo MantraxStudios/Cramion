@@ -976,6 +976,19 @@ private:
     std::uint64_t animation_slot_epoch_ = 1;
     AnimationState& animationState(entt::entity handle);
     void forgetAnimationSlot(entt::entity handle);
+    // v31-hilos: la lista de candidatos de las ondas (ripple_candidates_) se
+    // guarda mientras no cambie la estructura del mundo ni cuantos colliders
+    // hay, y cuales caen lejos de la camara se mira en paralelo (ripple_near_).
+    struct RippleListKey {
+        const World* world = nullptr;
+        std::uint64_t structure = 0;
+        std::uint64_t scene = 0;
+        std::size_t components = 0;
+        bool operator==(const RippleListKey&) const = default;
+    };
+    RippleListKey ripple_list_key_{};
+    bool ripple_list_valid_ = false;
+    std::vector<std::uint8_t> ripple_near_;
 };
 
 }  // namespace cramion::ecs

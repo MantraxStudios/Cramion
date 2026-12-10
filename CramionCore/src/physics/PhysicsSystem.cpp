@@ -1674,6 +1674,10 @@ struct PhysicsSystem::Impl {
     };
     CandidateKey candidates_key{};
     bool candidates_valid = false;
+    // v31-hilos: simulando, la lista (sin filtrar lo desactivado) tambien se
+    // guarda mientras la clave no cambie: antes se juntaba y ordenaba en cada
+    // frame (miles de colliders en una ciudad).
+    bool play_candidates_valid = false;
     std::size_t edit_check_cursor = 0;
     bool edit_full_pass = true;
     std::unordered_set<entt::entity> edit_touched;
@@ -3200,7 +3204,8 @@ struct PhysicsSystem::Impl {
         const std::size_t pool_total = pools.box.size() + pools.sphere.size() + pools.capsule.size() +
                                        pools.mesh.size() + pools.plane.size() + pools.terrain.size();
         const CandidateKey key{&w, w.structureVersion(), currentSceneGeneration(), pool_total};
-        if (full_pass || !candidates_valid || !(candidates_key == key)) {
+        const bool play_reuse = !incremental && play_candidates_valid && candidates_key == key;
+        if (!play_reuse && (full_pass || !candidates_valid || !(candidates_key == key))) {
             full_pass = true;
             candidates.clear();
             const auto gather = [&](auto view) {
@@ -3218,6 +3223,7 @@ struct PhysicsSystem::Impl {
             // estructura y la rehace); simulando se filtra en syncCandidate.
             if (incremental) std::erase_if(candidates, [&](entt::entity e) { return !pools.active(e); });
             candidates_valid = incremental;
+            play_candidates_valid = !incremental;
             candidates_key = key;
         }
 
@@ -3295,6 +3301,7 @@ struct PhysicsSystem::Impl {
         for (std::size_t index = 0; index < count; ++index) {
             const entt::entity handle = candidates[index];
             if (parallel_check && sync_unchanged[index] != 0) continue;
+            if (!registry.valid(handle)) continue;  // (lista guardada: nunca deberia pasar)
             if (!full_pass) {
                 // Lo normal en edicion: con cuerpo, sin moverse y sin aviso.
                 // Sin firma, sin matriz y sin subir por los padres.
@@ -4370,6 +4377,7 @@ void PhysicsSystem::stop() {
     d.runtime_shapes.clear();
     d.unused_shapes.clear();
     d.candidates_valid = false;
+    d.play_candidates_valid = false;
     d.edit_full_pass = true;
     d.edit_touched.clear();
     d.contact_points.clear();

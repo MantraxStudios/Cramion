@@ -50,6 +50,69 @@ for (const Value&amp; z : Profiler::zones(5).items()) {
   (<code>action: "stats"</code>) o guarda una captura (<code>action: "capture"</code>).
 </p>
 
+<h3 id="medir-player">Medir el juego desde la línea de comandos</h3>
+<p>
+  El player (<code>CramionPlayer.exe</code>, el mismo que usa <em>Jugar en red</em>) guarda una captura sin abrir ninguna
+  ventana del editor. Sirve para comparar dos versiones del motor o dos ajustes con la misma escena:
+</p>
+<pre><code>CramionPlayer.exe --project "D:\MiJuego" --scripts "D:\MiJuego\Library\CppScripts\scripts_XXXX.dll" --mute ^
+  --profile "D:\medidas\antes.crtrace" --profile-frames 120 --profile-at 25 ^
+  --cvar physics.ParallelSync=false</code></pre>
+<table>
+  <thead><tr><th>Opción</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>--profile &lt;archivo&gt;</code></td><td>Guarda una vez una captura <code>.crtrace</code> de los últimos frames. En la consola sale <code>[Insights] Captura de N frames: archivo</code>.</td></tr>
+    <tr><td><code>--profile-frames &lt;n&gt;</code></td><td>Frames de la captura (120 por defecto, de 1 a 600).</td></tr>
+    <tr><td><code>--profile-at &lt;segundos&gt;</code></td><td>Cuándo se guarda: a los segundos de juego desde que aparece la escena (30 por defecto), para que la carga no entre en la medida.</td></tr>
+    <tr><td><code>--cvar &lt;nombre&gt;=&lt;valor&gt;</code></td><td>Una CVar por encima de las del proyecto (<code>ProjectSettings/CVars.json</code>, que no se toca). Se puede repetir. Las de trucos no se pueden poner así.</td></tr>
+  </tbody>
+</table>
+<p>
+  Para leer una captura sin abrir Perfetto, <code>CramionCore/tools/crtrace_arbol.py</code> (en el código del motor)
+  escribe el árbol de zonas del hilo principal con la media por frame, el tiempo propio, el máximo y las llamadas por
+  frame; con <code>--hilos</code>, también lo que hizo cada hilo trabajador, y <code>--min 0.1</code> esconde las zonas de
+  menos de 0,1 ms:
+</p>
+<pre><code>python crtrace_arbol.py antes.crtrace --hilos --min 0.1
+120 frames: media 59.43 ms, p50 59.87, max 112.84
+== principal ==
+Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
+  Actores (render)           17.169 ms  propio    0.798  max   27.238  x1.0
+    Lista de actores         10.052 ms  propio   10.052  max   17.164  x1.0
+...</code></pre>
+<p>
+  El render también tiene zonas por dentro: <code>Lista de actores</code>, <code>Huesos del frame anterior</code>,
+  <code>Huesos a la GPU</code>, <code>Lotes y clusteres</code>, <code>Esperar a la GPU (fence)</code>,
+  <code>Grabar comandos</code> (con una zona por pase: geometría, sombras, vidrio...) y <code>Presentar (presentKHR)</code>;
+  y la física, las suyas (<code>Colliders (sync)</code>, <code>Paso de fisica</code> con <code>Antes del paso</code>,
+  <code>Jolt (Update)</code> y <code>Despues del paso</code>, y <code>Escribir transforms (fisica)</code>).
+</p>
+
+<h3 id="escenas-grandes">Escenas con miles de objetos</h3>
+<p>
+  En una ciudad con decenas de miles de objetos, lo que cuesta es lo que se hace por objeto y por frame en el hilo
+  principal. Desde la 3.1, lo que no cambia se descarta sin tocarlo y lo que se puede repartir va a los hilos del job
+  system, con el mismo resultado que en serie:
+</p>
+<ul>
+  <li><strong>Física:</strong> los pasos solo recorren los cuerpos que se mueven (dinámicos y cinemáticos), no los miles de
+    estáticos; y en Play los colliders que no cambiaron (misma forma, capa y matriz) se descartan en paralelo antes de
+    sincronizar el resto en el orden de siempre. La lista de colliders se guarda mientras no cambie la estructura del
+    mundo.</li>
+  <li><strong>RenderSync:</strong> los componentes de cada actor se leen de sus pools (sin buscar el pool en cada consulta)
+    y el estado de animación de cada entidad va por un índice en vez de una tabla hash. Las ondas del agua guardan su
+    lista de candidatos y descartan en paralelo lo que está lejos de la cámara.</li>
+  <li><strong>Render:</strong> un lote del culling en GPU cuya caja cae entera fuera de la vista ni se graba (la GPU no
+    dibujaría ninguno de sus clusters); los huesos del frame anterior, la subida de los huesos y los registros por
+    dibujo se reparten entre los hilos.</li>
+</ul>
+<p>
+  Cada cosa se puede apagar para comparar: <code>physics.ParallelSync</code> y <code>jobs.RenderParallel</code> (abajo) y,
+  para el descarte de lotes, la variable de entorno <code>CRAMION_BATCH_FRUSTUM=0</code>. Con el PC muy cargado (por
+  ejemplo, compilando a la vez) el reparto entre hilos puede salir peor que en serie: los hilos esperan a que el sistema
+  les dé tiempo. Mide siempre con el PC tranquilo.
+</p>
+
 <h3 id="optimizaciones">Optimizaciones automáticas</h3>
 <p>Los ajustes también están abajo en la ventana Insights y en <em>Variables (CVars)</em>.</p>
 <table>
@@ -66,6 +129,8 @@ for (const Value&amp; z : Profiler::zones(5).items()) {
     <tr><td><code>audio.MaxVoices</code></td><td>32</td><td>Sonidos que se mezclan de verdad. Los que menos se oyen pasan a <em>virtuales</em>: siguen "sonando" para el juego (<code>isPlaying</code>) y vuelven por donde tocarían.</td></tr>
     <tr><td><code>scripts.BudgetMs</code></td><td>2 ms</td><td>Aviso cuando los scripts se comen el frame (0 = sin aviso).</td></tr>
     <tr><td><code>prof.HitchMs</code></td><td>50 ms</td><td>Umbral de las capturas automáticas de tirones (0 = sin capturas).</td></tr>
+    <tr><td><code>physics.ParallelSync</code></td><td>sí</td><td>En Play, comprobar en varios hilos qué colliders cambiaron antes de sincronizarlos (con 512 o más). El resultado es el mismo que en serie.</td></tr>
+    <tr><td><code>jobs.RenderParallel</code></td><td>sí</td><td>Repartir entre los hilos el trabajo del render que lo permite (huesos y registros por dibujo). Apagado, todo en el hilo principal, como antes.</td></tr>
   </tbody>
 </table>
 <div class="note">

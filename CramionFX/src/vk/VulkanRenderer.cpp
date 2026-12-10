@@ -8778,40 +8778,20 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
     // los mismos planos (inFrustum, con la matriz de la camara que lleva el
     // uniform: current_jittered_view_projection_) y en las dos fases no
     // emitiria ninguno. Misma imagen, miles de llamadas menos en una ciudad.
-    // Planos normalizados y 1 cm de margen: nunca descarta algo que la GPU
-    // dibujaria. CRAMION_BATCH_FRUSTUM=0 lo apaga (para comparar).
+    // core::Frustum (los mismos seis planos, normalizados) con la caja
+    // crecida 1 cm por lado: nunca descarta algo que la GPU dibujaria
+    // (CramionHilosTests lo compara con inFrustum). CRAMION_BATCH_FRUSTUM=0
+    // lo apaga (para comparar).
     static const bool batch_frustum = [] {
         const char* value = std::getenv("CRAMION_BATCH_FRUSTUM");
         return value == nullptr || value[0] != '0';
     }();
-    std::array<core::Vec4, 6> batch_planes{};
-    {
-        const core::Mat4& m = current_jittered_view_projection_;
-        const auto row = [&](int r) { return core::Vec4{m.m[0][r], m.m[1][r], m.m[2][r], m.m[3][r]}; };
-        const core::Vec4 r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
-        const auto plane = [](float x, float y, float z, float w) {
-            const float length = std::sqrt(x * x + y * y + z * z);
-            const float inv = length > 1e-12f ? 1.0f / length : 0.0f;
-            return core::Vec4{x * inv, y * inv, z * inv, w * inv};
-        };
-        batch_planes = {plane(r3.x + r0.x, r3.y + r0.y, r3.z + r0.z, r3.w + r0.w),
-                        plane(r3.x - r0.x, r3.y - r0.y, r3.z - r0.z, r3.w - r0.w),
-                        plane(r3.x + r1.x, r3.y + r1.y, r3.z + r1.z, r3.w + r1.w),
-                        plane(r3.x - r1.x, r3.y - r1.y, r3.z - r1.z, r3.w - r1.w),
-                        plane(r2.x, r2.y, r2.z, r2.w),
-                        plane(r3.x - r2.x, r3.y - r2.y, r3.z - r2.z, r3.w - r2.w)};
-    }
+    const core::Frustum batch_view(current_jittered_view_projection_);
     const auto batch_in_view = [&](const DrawBatch& batch) {
         if (!batch_frustum || !batch.bounded) return true;
         constexpr float kMargin = 0.01f;
-        for (const core::Vec4& p : batch_planes) {
-            // La esquina de la caja mas adentro del plano (como inFrustum).
-            const float x = p.x >= 0.0f ? batch.bounds.max.x : batch.bounds.min.x;
-            const float y = p.y >= 0.0f ? batch.bounds.max.y : batch.bounds.min.y;
-            const float z = p.z >= 0.0f ? batch.bounds.max.z : batch.bounds.min.z;
-            if (p.x * x + p.y * y + p.z * z + p.w < -kMargin) return false;
-        }
-        return true;
+        const Vec3 margin{kMargin, kMargin, kMargin};
+        return batch_view.intersects(core::Aabb{batch.bounds.min - margin, batch.bounds.max + margin});
     };
 
     // --- Lotes por mesh shaders (gbuffer_meshlet.task/.mesh + skinned.frag) ---
