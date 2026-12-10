@@ -76,6 +76,10 @@ struct Request {
     std::filesystem::path obj_root;  // <Library/CppScripts>/obj
     std::filesystem::path output;    // la DLL (o .so) nueva
     int optimization = 2;            // 0 (-O0), 1 (-O1) o 2 (-O2)
+    // Depuracion solo con lineas (clang -gline-tables-only, g++ -g1): pilas y
+    // puntos de ruptura por linea, sin variables. En Horizonz, con -O1/-O2,
+    // ~30% menos de CPU y ~40% menos de memoria que -g. MSVC sigue con /Z7.
+    bool line_tables_only = false;
     bool incremental = true;         // false: todo en un solo proceso, como antes de la 3.1 (sin cache)
     bool pch = true;                 // cramion/Script.h precompilada (solo clang)
     int jobs = 0;                    // procesos a la vez (0: defaultJobs())
@@ -105,7 +109,7 @@ struct Result {
     bool linked = false;  // false con ok: nada cambio y se reutiliza la DLL anterior (output)
     std::string log;      // la salida del compilador de cada archivo, en orden, y la del enlace
     std::filesystem::path output;  // la DLL (la nueva o la reutilizada)
-    std::string config;   // "clang-mingw -O1 -g", ... (la carpeta de los objetos)
+    std::string config;   // "clang-mingw -O1 1a2b3c4d", "clang-mingw -O1 -gl 5e6f7a8b"... (la carpeta de los objetos)
     int compiled = 0;
     int reused = 0;
     int failed = 0;

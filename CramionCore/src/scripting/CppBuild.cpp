@@ -868,23 +868,27 @@ std::vector<std::string> compileFlags(const Toolchain& tc, const Request& r) {
     const std::string opt = optFlag(tc, r.optimization);
     const std::string sdk = generic(r.sdk_folder);
     const std::string assets = generic(r.assets_root);
+    // CodeView (el .pdb): "-gcodeview" despues de "-gline-tables-only" volveria a la depuracion completa.
+    const std::string g = r.line_tables_only ? "-gcodeview" : "-g";
+    const std::string g2 = r.line_tables_only ? "-gline-tables-only" : "-gcodeview";
+    const std::string g_posix = r.line_tables_only ? (tc.family == Family::Gcc ? "-g1" : "-gline-tables-only") : "-g";
     switch (tc.family) {
         case Family::MingwClang:
             // llvm-mingw: libc++ y el runtime dentro de la DLL (-static al enlazar).
-            return {"--target=x86_64-w64-mingw32", "-std=c++20", opt, "-g", "-gcodeview", "-DCRAMION_CPP_SCRIPT", "-Wall",
+            return {"--target=x86_64-w64-mingw32", "-std=c++20", opt, g, g2, "-DCRAMION_CPP_SCRIPT", "-Wall",
                     "-Wno-unused-parameter", "-Wno-unused-private-field", "-I" + sdk, "-I" + assets};
         case Family::MsvcClang:
-            return {"-std=c++20", opt, "-fms-runtime-lib=dll", "-g", "-gcodeview", "-D_CRT_SECURE_NO_WARNINGS", "-DCRAMION_CPP_SCRIPT",
+            return {"-std=c++20", opt, "-fms-runtime-lib=dll", g, g2, "-D_CRT_SECURE_NO_WARNINGS", "-DCRAMION_CPP_SCRIPT",
                     "-Wall", "-Wno-unused-parameter", "-Wno-unused-private-field", "-I" + sdk, "-I" + assets};
         case Family::Msvc:
             // /Z7: la depuracion en cada .obj (varios cl.exe a la vez sin pelear por un vc.pdb); el .pdb lo hace el enlace.
             return {"/nologo", "/std:c++20", "/EHsc", "/MD", "/Z7", "/utf-8", "/W3", "/Zc:__cplusplus", opt,
                     "/D_CRT_SECURE_NO_WARNINGS", "/DCRAMION_CPP_SCRIPT", "/I" + sdk, "/I" + assets};
         case Family::PosixClang:
-            return {"-std=c++20", opt, "-g", "-fPIC", "-pthread", "-DCRAMION_CPP_SCRIPT", "-Wall", "-Wno-unused-parameter",
+            return {"-std=c++20", opt, g_posix, "-fPIC", "-pthread", "-DCRAMION_CPP_SCRIPT", "-Wall", "-Wno-unused-parameter",
                     "-Wno-unused-private-field", "-I" + sdk, "-I" + assets};
         case Family::Gcc:
-            return {"-std=c++20", opt, "-g", "-fPIC", "-pthread", "-DCRAMION_CPP_SCRIPT", "-Wall", "-Wno-unused-parameter",
+            return {"-std=c++20", opt, g_posix, "-fPIC", "-pthread", "-DCRAMION_CPP_SCRIPT", "-Wall", "-Wno-unused-parameter",
                     "-I" + sdk, "-I" + assets};
     }
     return {};
@@ -1571,14 +1575,21 @@ int defaultJobs() {
     return std::clamp(jobs, 1, 60);
 }
 
+// La carpeta de los objetos de una configuracion: "clang-mingw -O1 1a2b3c4d"
+// (con "-gl": solo lineas de depuracion) y el hash del compilador y los flags.
+static std::string configFolder(const Toolchain& tc, const Request& r, const std::string& flags_text) {
+    KeyBuilder k;
+    k.add(tc.identity);
+    k.add(flags_text);
+    const bool lines = r.line_tables_only && tc.family != Family::Msvc;
+    return tc.short_name + " -O" + std::to_string(std::clamp(r.optimization, 0, 2)) + (lines ? " -gl " : " ") + k.hex().substr(0, 8);
+}
+
 std::string configName(const Request& r) {
     Toolchain tc;
     std::string error;
     if (!resolveToolchain(r, tc, error)) return {};
-    KeyBuilder k;
-    k.add(tc.identity);
-    k.add(joinFlags(compileFlags(tc, r)));
-    return tc.short_name + " -O" + std::to_string(std::clamp(r.optimization, 0, 2)) + " " + k.hex().substr(0, 8);
+    return configFolder(tc, r, joinFlags(compileFlags(tc, r)));
 }
 
 Result build(const Request& r) {
@@ -1599,13 +1610,7 @@ Result build(const Request& r) {
     const Toolchain& tc = b.tc;
     b.flags = compileFlags(tc, r);
     const std::string flags_text = joinFlags(b.flags);
-    {
-        KeyBuilder k;
-        k.add(tc.identity);
-        k.add(flags_text);
-        const std::string flags_hash = k.hex().substr(0, 8);
-        result.config = tc.short_name + " -O" + std::to_string(std::clamp(r.optimization, 0, 2)) + " " + flags_hash;
-    }
+    result.config = configFolder(tc, r, flags_text);
     b.dir = r.obj_root / fromUtf8(result.config);
     std::error_code ec;
     fs::create_directories(b.dir / "tmp", ec);
@@ -1857,6 +1862,17 @@ Result build(const Request& r) {
             if (t.use_pch && !t.retried &&
                 (t.output.find("precompiled header") != std::string::npos || t.output.find(".pch") != std::string::npos)) {
                 t.retried = true;
+                // Queda en el registro por que (sin "error:": no es un error del script y la compilacion sigue).
+                std::string why;
+                std::istringstream lines(t.output);
+                for (std::string line; std::getline(lines, line);) {
+                    if (line.find("precompiled header") == std::string::npos && line.find(".pch") == std::string::npos) continue;
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    const std::size_t at = line.rfind("error: ");
+                    why = at == std::string::npos ? line : line.substr(at + 7);
+                    break;
+                }
+                result.log += "[C++] " + generic(t.source.filename()) + ": otra vez sin la cabecera precompilada (" + why + ")\n";
                 t.output.clear();
                 if (r.progress != nullptr) --r.progress->done;
                 removeQuiet(t.tmp_obj);

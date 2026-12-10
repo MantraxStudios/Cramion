@@ -14,7 +14,8 @@
   <li>En <strong>VS Code</strong>: abre la carpeta del proyecto, instala la extensión <em>CodeLLDB</em> (o <em>C/C++</em> de
     Microsoft, solo Windows), y en <em>Ejecutar y depurar</em> elige <code>Cramion: scripts de C++ (lldb, ...)</code> o
     <code>Cramion: scripts de C++ (Visual Studio, ...)</code> y pulsa F5.</li>
-  <li>Pon puntos de ruptura en tus <code>.cpp</code>. Cuando uno se para, el juego espera.</li>
+  <li>Pon puntos de ruptura en tus <code>.cpp</code>. Cuando uno se para, el juego espera. Para ver las variables, activa
+    antes el <a href="#modo-depurar">modo Depurar</a>.</li>
 </ol>
 <p>
   El PID cambia en cada Play (y si el proceso se reinicia tras un fallo): vuelve a pulsar el botón, o usa la configuración
@@ -37,8 +38,9 @@
 
 <h3 id="modo-depurar">Modo Depurar (-O0 -g)</h3>
 <p>
-  Optimizado, el compilador quita variables y reordena código: en el depurador salen como <em>&lt;optimized out&gt;</em> y el
-  paso a paso salta. Con <strong>Modo Depurar</strong> (<em>Configuración del motor &gt; Compilación</em>, o la CVar
+  Optimizados (<code>-O1</code> o <code>-O2</code>), los scripts del editor llevan solo las <strong>líneas</strong> para el
+  depurador (es bastante más rápido de compilar): la pila de llamadas y los puntos de ruptura funcionan, pero no se ven las
+  variables, y el paso a paso salta porque el compilador reordena el código. Con <strong>Modo Depurar</strong> (<em>Configuración del motor &gt; Compilación</em>, o la CVar
   <code>script.cpp.Debug</code>) los scripts del editor se compilan sin optimizar (<code>-O0 -g</code>): variables y líneas
   exactas. Al cambiarlo se vuelve a compilar solo (tiene su propia caché, así que volver atrás es rápido). Los scripts van
   más lentos: apágalo al terminar. El juego exportado siempre se compila con <code>-O2</code>.

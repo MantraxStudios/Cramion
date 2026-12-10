@@ -729,7 +729,7 @@ void EditorApp::drawCppDebugPopup() {
             ImGui::SetItemTooltip("%s", v->description().c_str());
         }
         ImGui::TextDisabled("%s", debug ? "Variables y pasos exactos (sin optimizar). Al terminar, apágalo: los scripts van más lentos."
-                                        : "Optimizado, algunas variables salen como <optimized out>: activa el modo Depurar.");
+                                        : "Optimizado: pila y puntos de ruptura, pero sin variables. Para verlas, activa el modo Depurar.");
         ImGui::BeginDisabled(pid == 0);
         if (ImGui::Button("Volver a escribir launch.json")) attachCppDebugger();
         ImGui::EndDisabled();
@@ -1431,7 +1431,7 @@ void EditorApp::drawEngineSettingsWindow() {
         const cvar::CVarBase* optimize = cvar::Registry::instance().find("script.cpp.Optimize");
         ImGui::BeginDisabled(optimize != nullptr && optimize->toString() != "true" && optimize->toString() != "1");
         if (cvar::CVarBase* v = cvar::Registry::instance().find("script.cpp.EditorOptimization")) {
-            static const char* kLevels[] = {"-O0 (sin optimizar)", "-O1 (rápido de compilar)", "-O2 (como el juego exportado)"};
+            static const char* kLevels[] = {"-O0 (compila más rápido, corre más lento)", "-O1 (por defecto)", "-O2 (como el juego exportado)"};
             int level = std::clamp(std::atoi(v->toString().c_str()), 0, 2);
             ImGui::SetNextItemWidth(220.0f);
             if (ImGui::Combo("Nivel en el editor", &level, kLevels, 3)) v->fromString(std::to_string(level));

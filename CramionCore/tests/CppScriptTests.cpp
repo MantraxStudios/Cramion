@@ -1299,6 +1299,12 @@ void testCppBuild() {
     o2.optimization = 2;
     const cppbuild::Result other = build(o2);
     check(other.ok && other.compiled == 3 && other.config != cold.config, "otro nivel -O: otra carpeta, se compila todo (" + other.config + ")");
+    // Solo lineas de depuracion (el editor con -O1/-O2): otros flags, otra carpeta.
+    cppbuild::Request lines = base;
+    lines.line_tables_only = true;
+    const cppbuild::Result lined = build(lines);
+    check(lined.ok && lined.compiled == 3 && lined.config != cold.config && lined.config.find(" -gl ") != std::string::npos,
+          "solo lineas de depuracion: otra carpeta (" + lined.config + ")");
     const cppbuild::Result back = build(base);
     check(back.ok && back.compiled == 0, "y al volver a -O1 sigue su cache");
     // Errores en dos archivos: los dos salen (archivo:linea), sin enlazar.
@@ -1375,6 +1381,7 @@ void testCppBuild() {
     const CppCompileResult first = cpp.takeCompileResult().value_or(CppCompileResult{});
     check(first.ok && !first.unchanged && first.optimization == 1 && first.classes.size() == 2,
           "CppScriptSystem compila con la cache (A y B, -O1)");
+    check(first.config.find(" -gl ") != std::string::npos, "el editor con -O1: la depuracion solo con lineas (" + first.config + ")");
     check(cpp.upToDate(), "y queda al dia");
     for (const auto& it : std::filesystem::recursive_directory_iterator(assets)) {
         std::filesystem::last_write_time(it.path(), std::filesystem::file_time_type::clock::now(), ec);
@@ -1391,8 +1398,14 @@ void testCppBuild() {
     while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     const CppCompileResult loose = cpp.takeCompileResult().value_or(CppCompileResult{});
     check(loose.ok && loose.unchanged && cpp.upToDate(), "una cabecera nueva que nadie incluye: sin cambios");
+    // (Con fecha vieja: borrarla no cambia la fecha mas nueva.)
+    std::filesystem::last_write_time(assets / "Scripts" / "Suelta.h",
+                                     std::filesystem::last_write_time(assets / "Scripts" / "B.cpp") - std::chrono::hours(1), ec);
+    check(cpp.upToDate(), "con fecha vieja, igual");
+    const std::filesystem::file_time_type signature = cpp.newestSourceTime();
     std::filesystem::remove(assets / "Scripts" / "Suelta.h");
     check(!cpp.upToDate(), "borrar un .cpp o un .h: ya no esta al dia (se vuelve a compilar)");
+    check(cpp.newestSourceTime() != signature, "y cuenta como cambio para el editor (no repite lo que fallo igual)");
     cpp.compileAsync();
     while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     (void)cpp.takeCompileResult();
@@ -1404,6 +1417,7 @@ void testCppBuild() {
     const CppCompileResult exported = cpp.compileForExport();
     check(exported.ok && exported.optimization == 2 && exported.dll.parent_path().filename() == "export" && cpp.dll() == first.dll,
           "exportar: -O2 en Library/CppScripts/export sin tocar la DLL del editor");
+    check(exported.config.find(" -gl ") == std::string::npos, "y con la depuracion completa (" + exported.config + ")");
     const std::string build_info = readText(root / "Proyecto" / "CppScripts" / "build.json");
     check(build_info.find("\"optimization\": 1") != std::string::npos, "build.json guarda el nivel de la DLL del editor");
     // Cancelar desde el editor.

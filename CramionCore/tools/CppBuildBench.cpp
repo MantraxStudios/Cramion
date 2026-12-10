@@ -1,7 +1,7 @@
 // Medidas de la compilacion de los scripts de C++ (Cramion 3.1, CppBuild.h).
 //
 //   cramion_cppbuild_bench <Assets> <sdk> <trabajo> [--jobs N] [--niveles 0,1,2]
-//       [--antes] [--sin-pch] [--fuente Scripts/X.cpp] [--cabecera Scripts/Y.h] [--json salida.json]
+//       [--antes] [--sin-pch] [--lineas] [--fuente Scripts/X.cpp] [--cabecera Scripts/Y.h] [--json salida.json]
 //       [--compilador <clang++.exe, cl.exe, vcvars64.bat o g++>]
 //
 // Copia <Assets> y <sdk> a <trabajo> (las fuentes originales no se tocan: los
@@ -14,6 +14,8 @@
 //   un .cpp       un comentario al final de --fuente
 //   una cabecera  un comentario al final de --cabecera (recompila los .cpp que la incluyen)
 // Con --antes, tambien la compilacion de antes de la 3.1 (todo en un proceso, -O2).
+// Con --lineas, -O1 y -O2 con la depuracion solo de lineas, como el editor (sin
+// --lineas, completa: como el juego exportado y el modo Depurar).
 // Las DLL quedan en <trabajo>/out/<nivel>/ para comparar sus exportaciones.
 
 #include "CramionCore/scripting/CppBuild.h"
@@ -62,7 +64,7 @@ void touchAll(const fs::path& root) {
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::cerr << "uso: cramion_cppbuild_bench <Assets> <sdk> <trabajo> [--jobs N] [--niveles 0,1,2] [--antes] [--sin-pch]\n"
+        std::cerr << "uso: cramion_cppbuild_bench <Assets> <sdk> <trabajo> [--jobs N] [--niveles 0,1,2] [--antes] [--sin-pch] [--lineas]\n"
                      "       [--fuente Scripts/X.cpp] [--cabecera Scripts/Y.h] [--json salida.json]\n"
                      "       [--compilador <clang++.exe, cl.exe, vcvars64.bat o g++>]\n";
         return 2;
@@ -74,6 +76,7 @@ int main(int argc, char** argv) {
     std::vector<int> levels{0, 1, 2};
     bool before = false;
     bool pch = true;
+    bool lines = false;
     std::string source_rel = "Scripts/Crafteo.cpp";
     std::string header_rel = "Scripts/Inventario.h";
     fs::path json_out;
@@ -89,6 +92,7 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--antes") before = true;
         else if (a == "--sin-pch") pch = false;
+        else if (a == "--lineas") lines = true;
         else if (a == "--fuente") source_rel = next();
         else if (a == "--cabecera") header_rel = next();
         else if (a == "--json") json_out = next();
@@ -150,7 +154,8 @@ int main(int argc, char** argv) {
     const auto run = [&](const std::string& label, int level, cppbuild::Request r) {
         refresh(r);
         r.optimization = level;
-        const fs::path folder = work / "out" / (r.incremental ? "O" + std::to_string(level) : std::string("antes"));
+        r.line_tables_only = lines && level > 0 && r.incremental;
+        const fs::path folder = work / "out" / (r.incremental ? "O" + std::to_string(level) + (r.line_tables_only ? "gl" : "") : std::string("antes"));
         fs::create_directories(folder, ec);
         r.output = folder / ("scripts_" + std::to_string(++stamp) + ".dll");
         const cppbuild::Result res = cppbuild::build(r);
@@ -158,7 +163,7 @@ int main(int argc, char** argv) {
         for (const cppbuild::FileReport& f : res.files) peak = std::max(peak, f.peak_mb);
         std::printf("%-6s %-14s %8.1f s  compilados %3d  reutilizados %3d  compilar %7.1f s  enlazar %5.1f s  cpu %7.1f s  pch %s  "
                     "procesos %d  memoria max %5.0f MB  %s\n",
-                    r.incremental ? ("-O" + std::to_string(level)).c_str() : "antes", label.c_str(), res.total_seconds, res.compiled,
+                    r.incremental ? ("-O" + std::to_string(level) + (r.line_tables_only ? "gl" : "")).c_str() : "antes", label.c_str(), res.total_seconds, res.compiled,
                     res.reused, res.compile_seconds, res.link_seconds, res.cpu_seconds, res.pch_built ? "creada" : (res.pch_used > 0 ? "usada" : "no"),
                     res.jobs, peak, res.ok ? (res.linked ? "enlazada" : "DLL reutilizada") : "FALLO");
         std::fflush(stdout);
@@ -169,7 +174,7 @@ int main(int argc, char** argv) {
             files.push_back(json{{"source", fs::path(f.source).filename().string()}, {"seconds", f.seconds}, {"cpu", f.cpu_seconds},
                                  {"peak_mb", f.peak_mb}, {"pch", f.pch}, {"ok", f.ok}});
         }
-        results.push_back(json{{"scenario", label}, {"level", level}, {"incremental", r.incremental}, {"ok", res.ok},
+        results.push_back(json{{"scenario", label}, {"level", level}, {"incremental", r.incremental}, {"lines", r.line_tables_only}, {"ok", res.ok},
                                {"linked", res.linked}, {"total", res.total_seconds}, {"prepare", res.prepare_seconds},
                                {"compile", res.compile_seconds}, {"link", res.link_seconds}, {"cpu", res.cpu_seconds},
                                {"compiled", res.compiled}, {"reused", res.reused}, {"jobs", res.jobs}, {"pch_built", res.pch_built},
