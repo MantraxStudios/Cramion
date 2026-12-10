@@ -45,8 +45,8 @@ void Torreta::onAfterReload(const Value&amp; estado) {
       <ul>
         <li>Cuenta el <strong>contenido</strong>, no la fecha: guardar sin cambios no recompila nada (la barra de estado dice
           <em>Sin cambios</em> y en Play no se recarga).</li>
-        <li>Un <code>.cpp</code> borrado sale de la DLL; un archivo que cambia mientras se compila se vuelve a compilar la
-          siguiente vez; una compilación cortada no deja nada a medias que se reutilice.</li>
+        <li>Borrar un <code>.cpp</code> también compila, y sale de la DLL; un archivo que cambia mientras se compila se vuelve a
+          compilar la siguiente vez; una compilación cortada no deja nada a medias que se reutilice.</li>
         <li>Mientras compila, el estado dice por dónde va (<em>12/55 archivos</em>) y <strong>Cancelar compilación</strong> (en la
           barra del editor de código) la corta: los procesos del compilador mueren y sigue la DLL anterior.</li>
         <li>Cambiar el compilador, el SDK o el nivel de optimización usa otra caché (se guardan las tres últimas): volver atrás es

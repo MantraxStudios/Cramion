@@ -1073,6 +1073,22 @@ struct HostProcess {
         return false;
 #endif
     }
+    // El propio motor (el editor o el juego) en un depurador: parado en un
+    // punto de ruptura, el tiempo que pasa no es un script colgado.
+    static bool engineDebugged() {
+#if defined(_WIN32)
+        return IsDebuggerPresent() != FALSE;
+#elif defined(__linux__)
+        std::ifstream in("/proc/self/status");
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.rfind("TracerPid:", 0) == 0) return std::atoi(line.c_str() + 10) != 0;
+        }
+        return false;
+#else
+        return false;
+#endif
+    }
 
     std::uint64_t memory() const {
         if (local) return 0;  // la de los scripts es la del juego
@@ -1179,7 +1195,7 @@ struct HostProcess {
             }
             if (std::chrono::steady_clock::now() - start > limit) {
                 // Parado en el depurador (punto de ruptura, paso a paso): se sigue esperando.
-                if (debuggerAttached()) {
+                if (debuggerAttached() || engineDebugged()) {
                     start = std::chrono::steady_clock::now();
                     continue;
                 }
@@ -1262,7 +1278,7 @@ struct HostProcess {
             }
             if (std::chrono::steady_clock::now() - start > limit) {
                 // Parado en el depurador (punto de ruptura, paso a paso): se sigue esperando.
-                if (debuggerAttached()) {
+                if (debuggerAttached() || engineDebugged()) {
                     start = std::chrono::steady_clock::now();
                     continue;
                 }
@@ -1739,6 +1755,7 @@ struct CppScriptSystem::Impl {
     std::mutex verified_mutex;
     std::filesystem::path verified_dll;
     std::filesystem::file_time_type verified_time{};
+    std::vector<std::filesystem::path> verified_files;  // los .cpp y .h que vio (uno borrado: ya no esta al dia)
     // El nivel -O de la DLL del editor (build.json; -1 si no se sabe): con otro
     // nivel (modo Depurar, script.cpp.EditorOptimization) no esta al dia.
     std::atomic<int> dll_optimization{-1};
@@ -3086,7 +3103,8 @@ struct CppScriptSystem::Impl {
         request.assets_root = assets_root;
         request.sdk_folder = sdk_folder;
         request.sources = sources;
-        for (const std::filesystem::path& f : sourcesIn(assets_root, true)) {
+        const std::vector<std::filesystem::path> all_files = sourcesIn(assets_root, true);
+        for (const std::filesystem::path& f : all_files) {
             const std::string ext = lower(utf8(f.extension()));
             if (ext == ".h" || ext == ".hpp") request.headers.push_back(f);
         }
@@ -3137,6 +3155,7 @@ struct CppScriptSystem::Impl {
                     std::lock_guard lock(verified_mutex);
                     verified_dll = result.dll;
                     verified_time = started;
+                    verified_files = all_files;
                 }
                 // Con que nivel se hizo (setBuildFolder lo lee al abrir el proyecto).
                 std::ofstream(build_folder / "build.json", std::ios::binary | std::ios::trunc)
@@ -3523,15 +3542,20 @@ bool CppScriptSystem::upToDate() const {
     // De otro nivel -O (se activo el modo Depurar, otro script.cpp.EditorOptimization...).
     if (const int level = impl_->dll_optimization; level >= 0 && level != editorOptimization()) return false;
     auto built = std::filesystem::last_write_time(impl_->dll_path, ec);
+    const std::vector<std::filesystem::path> files = sourcesIn(impl_->assets_root, true);
     {
         // La ultima compilacion de esta DLL miro las fuentes al empezar: vale
         // para lo guardado hasta entonces. Sin cambios (archivos guardados
         // igual), la DLL es mas vieja que esa fecha; y lo guardado mientras
-        // compilaba, aunque sea anterior a la DLL, no entro en ella.
+        // compilaba, aunque sea anterior a la DLL, no entro en ella. Un .cpp
+        // o .h borrado (o uno nuevo con fecha vieja, copiado) tampoco esta.
         std::lock_guard lock(impl_->verified_mutex);
-        if (impl_->verified_dll == impl_->dll_path) built = impl_->verified_time;
+        if (impl_->verified_dll == impl_->dll_path) {
+            built = impl_->verified_time;
+            if (files != impl_->verified_files) return false;
+        }
     }
-    for (const auto& p : sourcesIn(impl_->assets_root, true)) {
+    for (const auto& p : files) {
         if (std::filesystem::last_write_time(p, ec) > built) return false;
     }
     for (const char* f : {"cramion/Script.h", "cramion/Value.h", "cramion/Types.h", "cramion/Api.gen.h", "cramion/CppProtocol.h",

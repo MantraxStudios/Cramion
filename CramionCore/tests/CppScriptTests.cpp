@@ -1385,6 +1385,18 @@ void testCppBuild() {
     const CppCompileResult again = cpp.takeCompileResult().value_or(CppCompileResult{});
     check(again.ok && again.unchanged && again.dll == first.dll, "sin cambios: la misma DLL, sin describir ni recargar");
     check(cpp.upToDate(), "y despues de comprobarlo, al dia");
+    // Un archivo borrado (aqui una cabecera que no incluye nadie): ya no esta al dia.
+    write(assets / "Scripts" / "Suelta.h", "#pragma once\n");
+    cpp.compileAsync();
+    while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const CppCompileResult loose = cpp.takeCompileResult().value_or(CppCompileResult{});
+    check(loose.ok && loose.unchanged && cpp.upToDate(), "una cabecera nueva que nadie incluye: sin cambios");
+    std::filesystem::remove(assets / "Scripts" / "Suelta.h");
+    check(!cpp.upToDate(), "borrar un .cpp o un .h: ya no esta al dia (se vuelve a compilar)");
+    cpp.compileAsync();
+    while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    (void)cpp.takeCompileResult();
+    check(cpp.upToDate(), "y tras compilar, si");
     cvar::Registry::instance().set("script.cpp.Debug", "true");
     check(!cpp.upToDate(), "otro nivel -O (modo Depurar): ya no esta al dia");
     cvar::Registry::instance().set("script.cpp.Debug", "false");

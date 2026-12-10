@@ -31,8 +31,8 @@
 <p>
   Cada llamada a un script tiene un tiempo máximo (<code>script.cpp.TimeoutMs</code>, 2 s): si se pasa, se da por bucle
   infinito y se corta. Parado en un punto de ruptura se pasaría enseguida, así que <strong>mientras haya un depurador
-  conectado al proceso de los scripts no hay tiempo máximo</strong>: el motor espera lo que haga falta. Al desconectarlo,
-  vuelve el límite. (Solo se mira al pasarse del tiempo: sin depurador no cuesta nada.)
+  conectado al proceso de los scripts (o al propio editor) no hay tiempo máximo</strong>: el motor espera lo que haga falta.
+  Al desconectarlo, vuelve el límite. (Solo se mira al pasarse del tiempo: sin depurador no cuesta nada.)
 </p>
 
 <h3 id="modo-depurar">Modo Depurar (-O0 -g)</h3>
