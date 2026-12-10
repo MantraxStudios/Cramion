@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Novedades · Documentación de Cramion</title>
-  <meta name="description" content="La 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...">
+  <meta name="description" content="La 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...">
   <meta name="theme-color" content="#232323">
   <link rel="icon" href="../img/icon.png">
   <script>
@@ -84,14 +84,28 @@
       <div class="doc-inner">
         <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>Primeros pasos</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Novedades</span></nav>
         <h1>Novedades</h1>
-        <p class="lede">La 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...</p>
+        <p class="lede">La 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...</p>
         <details class="toc-inline"><summary>En esta página <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><nav class="onpage"></nav></details>
         <div class="body">
 <p>
-  Lo nuevo de cada versión, de la 3.0.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 3.0.2 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v302">3.0.2: el juego ya no se traba al abrir y DLSS sin pantalla negra</h3>
+<ul>
+  <li><strong>Ventana de arranque</strong> (<a href="exportar.html#arranque">Exportar</a>): en Windows, el juego abre con
+    una ventana como la de Unreal, con el banner, el nombre y la versión del juego, lo que se está cargando y una barra de
+    progreso. Va en su propio hilo y nunca se congela, y la ventana del juego aparece cuando ya va fluido. En Android, el
+    banner y la barra salen en cuanto hay pantalla, también mientras se compilan los shaders.</li>
+  <li><strong>La escena carga en la mitad de tiempo</strong>: los modelos se leen y se suben a la GPU con varios hilos, y la
+    navegación y los bloques ya no congelan la ventana mientras se preparan. En un proyecto de 993 modelos, la escena está
+    lista a los 14 s (27 s con la 3.0.1).</li>
+  <li><strong>DLSS ya no deja la pantalla en negro</strong> cuando el presupuesto adaptativo baja la resolución: el motor
+    cambia al modo de DLSS que la admite y, si FSR 3 o DLSS fallan, ese frame lo hace el TAA. Elegir DLSS desde el juego
+    con la resolución en Nativa pasa a Calidad (antes dejaba DLAA, que iba más lento que sin DLSS).</li>
+</ul>
 
 <h3 id="v301">3.0.1: nubes sin temblor y la cámara de la IA</h3>
 <ul>

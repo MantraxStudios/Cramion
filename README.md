@@ -17,9 +17,13 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **3.0.1** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **3.0.2** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 3.0.2
+
+Arreglos de la 3.0. **El juego ya no se traba al abrir**: en Windows abre con una ventana de arranque, como la de Unreal, con el banner, el nombre del juego y una barra de progreso que nunca se congela, y la ventana del juego aparece cuando ya va fluido. En Android, el banner y la barra salen en cuanto hay pantalla, también mientras se compilan los shaders. **La escena carga en la mitad de tiempo**: los modelos se leen y se suben a la GPU con varios hilos. Y **DLSS ya no deja la pantalla en negro** cuando el presupuesto adaptativo baja la resolución, ni va más lento que sin él al elegirlo desde el juego.
 
 ## Novedades de la 3.0.1
 

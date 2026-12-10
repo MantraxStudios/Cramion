@@ -1,5 +1,34 @@
 # Cambios
 
+## 3.0.2
+
+Arreglos de la 3.0: el juego exportado ya no se traba al abrir (una ventana de arranque con el banner y una barra de progreso, y la escena carga en la mitad de tiempo) y DLSS ya no deja la pantalla en negro ni va más lento que sin él.
+
+### El juego ya no se traba al abrir
+- **Ventana de arranque en Windows** (`SplashWindow.h`, como la de Unreal): en cuanto se abre el juego sale una ventana pequeña con el banner, el nombre del juego y su versión, lo que se está haciendo («Iniciando Vulkan», «Cargando modelos (412/993)», «Subiendo modelos y texturas a la GPU»...) y una barra de progreso. Va en su propio hilo (GDI+): se pinta y responde aunque el juego esté ocupado. Antes, la ventana del juego aparecía en seguida y se quedaba congelada mientras arrancaba Vulkan, se compilaban los shaders y se cargaba la escena.
+- **La ventana del juego aparece cuando ya va fluido**: nace oculta y ya del tamaño con el que se va a ver (`sizeHiddenWindow`: la swapchain y el G-buffer no se rehacen al mostrarla). El juego empieza a correr tapado y la ventana se muestra cuando dos frames seguidos tardan menos de 100 ms, o 3 s después del primero, que es el más pesado (el primer `update` de los scripts, los pipelines y las texturas que se crean al verlos). Hasta entonces los scripts no reciben la entrada del jugador. Antes, el banner se fundía con la escena lista y el primer frame del juego se quedaba congelado a la vista (3 s en PuertoEsmeralda).
+- Cerrar la ventana de arranque (Alt+F4, la barra de tareas) cierra el juego. Con `--window` (el mosaico de *Jugar en red*) o la variable de entorno `CRAMION_NO_SPLASH=1` no hay ventana de arranque: el banner sale dentro de la ventana del juego, como antes, ahora con el texto, el porcentaje y la barra de lado a lado. Linux usa siempre ese banner.
+- **Android**: el renderizador pinta el banner y la barra en cuanto tiene la swapchain (`VulkanRendererSplash.cpp`: solo copias de imagen, sin shaders), también mientras compila los shaders (la primera vez o tras actualizar el driver, que es lo que más tarda). Antes, la pantalla se quedaba negra. Al terminar, la swapchain se rehace sin el uso de copia, que en algunas GPU de móvil quita la compresión del framebuffer.
+- **La escena carga en la mitad de tiempo y sin bloquear**: los modelos los leen los hilos del `AssetManager` (`setLoadThreads`: la mitad de los núcleos, hasta 8, y 4 en Android; antes, un solo hilo de uno en uno). Se suben a la GPU con más hilos de streaming mientras dura la carga (`VulkanRenderer::setLoadingBoost`, `VulkanDevice::setStreamingThreads`; antes, 3). La navegación y los bloques se esperan unos milisegundos por frame en vez de hasta 20 s seguidos (`VoxelSystem::waitUntilReady` devuelve si están listos). Con la ventana de arranque, el bucle de la carga duerme lo que le sobre de 15 ms por vuelta y deja los núcleos a la carga.
+- **El presupuesto adaptativo no mide hasta que el juego aparece**: los frames de la carga (tandas de 250 ms subiendo modelos) y los primeros del juego le hacían bajar la resolución antes de empezar a jugar.
+- El registro del juego (`%LOCALAPPDATA%/Cramion/Logs`) deja una marca por fase: `[Arranque] Renderizador listo (1920x1009): 3.34 s`, `Modelos leidos`, `Modelos en la GPU`, `Escena lista`, los primeros frames y `Ventana del juego en pantalla`.
+- Medido con PuertoEsmeralda (993 modelos) en una RTX 4060 Ti, con el disco en caché: la ventana de arranque sale a los 0,11 s; los modelos se leen en 2,5 s con 8 hilos y se suben a la GPU en 4,6 s (9 s con 3 hilos); la escena está lista a los 14 s (27 s con la 3.0.1 en el mismo PC) y el juego se ve, ya fluido, a los 18 s.
+
+### DLSS: sin pantalla negra y sin ir más lento
+- **Pantalla negra con DLSS**: con la resolución al 100 % (DLAA), cuando el presupuesto adaptativo bajaba la resolución interna (al 87 %), la feature de NGX se conservaba y NGX rechazaba cada frame (`0xBAD00005`: el subrectángulo se sale del rango del modo, y DLAA solo admite del 99 al 100 %). La salida no se escribía y la pantalla quedaba negra. Ahora el motor pregunta a NGX el rango de cada modo (`DlssUpscaler::renderRange`, `chooseMode`). La feature se crea con el modo del usuario si admite la resolución interna; si no, con el que la admita y tenga la óptima más cerca (Calidad en vez de DLAA al 87 %), y si ninguno la admite, a la medida exacta. Rehacerla cuesta de 70 a 100 ms y solo pasa cuando la resolución sale de su rango.
+- **Si FSR 3 o DLSS no escriben la salida, ese frame lo hace el TAA del motor** (antes quedaba negra o con basura). Si fallan 3 frames seguidos, se queda el TAA hasta que se rehagan los destinos, con el motivo en el estado del escalador. El fallo de NGX se escribe una vez y después cada 600 frames (antes, una línea por frame). El estado dice el modo real («NVIDIA DLSS 4 Calidad»).
+- **DLSS más lento que sin él**: a resolución nativa, DLSS es DLAA, que solo hace antialiasing a resolución completa y cuesta más que el TAA (8,1 frente a 7,1 ms en la prueba). Elegir FSR 3 o DLSS desde el juego (`Graphics.set` / `Api::set("Graphics.upscaler", "dlss")`) con la resolución en Nativa pasa ahora a Calidad, como ya hacía el editor.
+- La imagen de salida del escalado se crea con uso de destino de copia: NGX la limpia con `vkCmdClearColorImage` y la capa de validación lo marcaba en cada frame.
+- Medido con `cramion_render_bench` a 1920 × 1061 en una RTX 4060 Ti: DLAA con el presupuesto al 87 % y al 67 % pasa de imagen negra a verse bien, con 6,50 y 4,48 ms por frame (8,20 ms al 100 %). Los modos fijos y la resolución personalizada del 33, 40 y 47 % siguen igual.
+- `cramion_render_bench` gana `--upscaler fsr3|dlss`, `--quality <modo>`, `--budget-level N` (el presupuesto adaptativo fijo en ese nivel) y la comprobación de imagen negra (sale con el código 4).
+
+### Cambios a tener en cuenta
+- **El juego empieza a correr unos frames antes de verse** (como mucho unos 3 s después del primero): `start` y los primeros `update` de los scripts pasan con la ventana de arranque delante, y la entrada del jugador no les llega hasta que el juego se ve.
+- **`Graphics.set("upscaler", "fsr3")` o `"dlss"`** con la resolución en Nativa la pasa a Calidad. Para DLAA o FSR 3 nativo, `resolution` = `native` después.
+- **C++ del motor**: `VoxelSystem::waitUntilReady` devuelve `bool` (si los bloques están listos) en vez de `void`.
+- **Falta probar**: el banner de Android se probó en Windows (con la swapchain del PC y las capas de validación, sin errores), no en un móvil. DLSS se probó con `cramion_render_bench` en una RTX 4060 Ti, no en las RTX 20 o 30 ni a 1440p o 4K.
+- **Linux**: esta versión sale solo para Windows.
+
 ## 3.0.1
 
 Arreglos de la 3.0: las nubes que temblaban, una cámara propia para la IA (MCP) que deja libre la vista del editor y el dominio nuevo del motor.

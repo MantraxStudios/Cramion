@@ -112,12 +112,28 @@
   Game/
     MiJuego.crpack   todos los assets comprimidos en un archivo
     game.ini         escena inicial, título, ventana...
-    banner.png       el banner del motor al abrir</code></pre>
+    banner.png       el banner de la ventana de arranque</code></pre>
 <p>
   La primera vez que se abre, el juego descomprime los assets en <code>%LOCALAPPDATA%/Cramion/Games/&lt;Juego&gt;</code> (y
   solo vuelve a hacerlo si cambian). Los guardados de <code>Prefs</code> van a <code>%LOCALAPPDATA%/Cramion/Saves</code> y el
   registro y los informes de fallos a <code>%LOCALAPPDATA%/Cramion/Logs</code>. Al arrancar comprueba que lo descomprimido
   sigue como lo dejó (ver <a href="#integridad">Integridad de los assets</a>).
+</p>
+
+<h3 id="arranque">Al abrir el juego</h3>
+<p>
+  En Windows, el juego abre con una <strong>ventana de arranque</strong>, como la de Unreal: el banner, el nombre y la
+  versión del juego, lo que se está haciendo y una barra de progreso. Va en su propio hilo, así que se pinta y responde
+  aunque el juego esté ocupado arrancando Vulkan, compilando los shaders o cargando la escena. La ventana del juego
+  aparece cuando ya va fluido: el juego empieza a correr tapado y se muestra cuando pasan los primeros frames, que son los
+  más pesados (como mucho unos 3 s después del primero). Hasta entonces los scripts corren, pero no reciben la entrada del
+  jugador. Cerrar la ventana de arranque cierra el juego.
+</p>
+<p>
+  Con la variable de entorno <code>CRAMION_NO_SPLASH=1</code>, y en el mosaico de <em>Jugar en red</em>, no hay ventana de
+  arranque: el banner sale dentro de la ventana del juego, con la misma barra. En Android, el banner y la barra salen en
+  cuanto hay pantalla, también mientras se compilan los shaders. El registro del juego apunta cuánto tardó cada fase en las
+  líneas <code>[Arranque]</code>.
 </p>
 
 <h3 id="integridad">Integridad de los assets</h3>
