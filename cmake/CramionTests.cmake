@@ -142,6 +142,8 @@ function(cramion_register_tests)
     # Cramion 3.0 (v3-*): las pruebas nuevas de cada bloque.
     cramion_test(CramionTransparentTests)         # v3-transparentes: orden entre familias, niebla en froxels, OIT
     cramion_test(CramionAssetGraphTests)          # ASSETS: grafo de dependencias, exportar lo usado, borrado seguro
+    # Cramion 3.1 (v31-*).
+    cramion_test(CramionHilosTests)               # v31-hilos: lo repartido entre hilos da lo mismo que en serie
 
     # --- CramionCore/tests/native: una por modulo de la API de scripting ---
     file(GLOB api_tests "${CMAKE_SOURCE_DIR}/CramionCore/tests/native/*Tests.cpp")
