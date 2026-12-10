@@ -961,6 +961,21 @@ private:
     std::uint64_t lightmap_frame_ = ~0ull;
     std::size_t stale_lightmaps_ = 0, stale_counting_ = 0;
     std::size_t lightmapped_actors_ = 0, lightmapped_counting_ = 0;
+
+    // v31-hilos: el estado de animacion de cada entidad sin buscarlo en
+    // animations_ (un mapa de miles de nodos) en cada frame: por indice de
+    // entidad (entt::to_entity), el handle (con su version) y la direccion de
+    // su nodo, estable hasta que se borra. Borrar uno quita su hueco
+    // (forgetAnimationSlot); borrar muchos sube la epoca y valen todos de nuevo.
+    struct AnimationSlot {
+        entt::entity handle = entt::null;
+        std::uint64_t epoch = 0;
+        AnimationState* state = nullptr;
+    };
+    std::vector<AnimationSlot> animation_slots_;
+    std::uint64_t animation_slot_epoch_ = 1;
+    AnimationState& animationState(entt::entity handle);
+    void forgetAnimationSlot(entt::entity handle);
 };
 
 }  // namespace cramion::ecs

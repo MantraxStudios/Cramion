@@ -432,6 +432,12 @@ cvar::CVar<int> g_edit_checks_per_frame("physics.EditSyncChecksPerFrame", 256,
 cvar::CVar<int> g_defer_mesh_frames("physics.DeferMeshMaxFrames", 120,
                                     "Frames que un MeshCollider espera a su modelo antes de leerlo del disco",
                                     cvar::Saved, 0, 100000);
+cvar::CVar<bool> g_parallel_sync("physics.ParallelSync", true,
+                                 "Simulando, comprobar en varios hilos que colliders cambiaron antes de "
+                                 "sincronizarlos (el resultado es el mismo que en serie)",
+                                 cvar::Saved);
+// Por debajo de esto la comprobacion va en serie (repartirla cuesta mas).
+constexpr std::size_t kParallelSyncMin = 512;
 
 // Campo de alturas de Jolt de un terreno. Puro: solo lee el snapshot
 // (inmutable), asi que vale en un hilo de fondo. Jolt quiere 2^n muestras: se
@@ -831,6 +837,23 @@ struct PhysicsSystem::Impl {
 
     std::unordered_map<entt::entity, BodyEntry> entries;
     std::unordered_map<std::uint32_t, entt::entity> body_entities;
+    // Lo que se mueve en los pasos (dinamicos y cinematicos), en el orden de
+    // `entries`: moveKinematics, capturePoses, writeBack y la flotacion
+    // recorrian el mapa entero (miles de estaticos en una ciudad) en cada
+    // paso, y a pocos FPS son varios pasos por frame. Se rehace cuando
+    // `entries` gana o pierde algo o un cuerpo cambia de tipo (buildEntry).
+    std::vector<std::pair<entt::entity, BodyEntry*>> moving_entries;
+    bool moving_dirty = true;
+    const std::vector<std::pair<entt::entity, BodyEntry*>>& movingEntries() {
+        if (moving_dirty) {
+            moving_entries.clear();
+            for (auto& [handle, entry] : entries) {
+                if (entry.type != BodyType::Static) moving_entries.emplace_back(handle, &entry);
+            }
+            moving_dirty = false;
+        }
+        return moving_entries;
+    }
 
     // --- Ragdolls (ecs::Ragdoll): una capsula por hueso y sus articulaciones ---
     struct RagdollEntry {
@@ -1637,6 +1660,7 @@ struct PhysicsSystem::Impl {
 
     ecs::World* world = nullptr;
     std::vector<entt::entity> sync_candidates;
+    std::vector<std::uint8_t> sync_unchanged;  // por candidato: 1 = ya mirado en paralelo, nada que hacer
     std::uint64_t sync_generation = 0;
     // Sincronizacion incremental en edicion (ver sync): de que mundo y
     // estructura es la lista de candidatos, por donde va la tanda rotatoria y
@@ -2781,6 +2805,7 @@ struct PhysicsSystem::Impl {
         const std::string& name = entity.name();
         const Rigidbody* rb = entity.tryGet<Rigidbody>();
         entry.type = rb != nullptr ? rb->type : BodyType::Static;
+        moving_dirty = true;  // puede cambiar de tipo (movingEntries)
         entry.interpolate = rb == nullptr || rb->interpolate;
         entry.previous_position = entry.current_position = entry.position;
         entry.previous_rotation = entry.current_rotation = entry.rotation;
@@ -3012,6 +3037,7 @@ struct PhysicsSystem::Impl {
             destroyEntry(it->second);
         } else {
             it = entries.emplace(handle, BodyEntry{}).first;
+            moving_dirty = true;
         }
         BodyEntry& entry = it->second;
         entry.seen = sync_generation;
@@ -3023,6 +3049,30 @@ struct PhysicsSystem::Impl {
         entry.rotation = Quat{};  // el terreno no gira ni escala: solo su esquina cuenta
         entry.scale = Vec3{1.0f, 1.0f, 1.0f};
         buildEntry(entity, entry, simulate, nullptr, &shape);
+    }
+
+    // Lo que syncCandidate decide sin hacer nada (lo normal en un frame de
+    // juego: ni forma ni matriz cambiaron), solo leyendo: va en paralelo
+    // (sync con physics.ParallelSync). Escribe solo `seen` de su propia
+    // entrada. Devuelve false si hay que llamar a syncCandidate: algo cambio
+    // o no se puede decidir fuera del hilo principal (matriz sin calcular,
+    // Mesh Collider, terreno, entidad aun sin cuerpo).
+    bool quickUnchanged(Pools& pools, entt::storage_for_t<ecs::Transform>& transforms, entt::entity handle) {
+        if (!pools.active(handle)) return true;  // syncCandidate tampoco hace nada
+        const ecs::Transform* transform = Pools::find(transforms, handle);
+        if (transform == nullptr || transform->dirty) return false;  // computeWorld escribe: en serie
+        if (ragdolls.contains(handle) || pools.character.contains(handle)) return true;
+        if (pools.mesh.contains(handle) || pools.terrain.contains(handle)) return false;
+        const auto it = entries.find(handle);
+        if (it == entries.end()) return false;
+        const ecs::EntityInfo* info = Pools::find(pools.info, handle);
+        BodyEntry& entry = it->second;
+        if (entry.terrain_key != 0 || entry.signature != signatureOf(pools, handle, info != nullptr ? info->layer : 0) ||
+            std::memcmp(&entry.matrix, &transform->world_matrix, sizeof(core::Mat4)) != 0) {
+            return false;
+        }
+        entry.seen = sync_generation;
+        return true;
     }
 
     // Un candidato de sync(): crea, rehace o recoloca su cuerpo (o nada si no
@@ -3093,6 +3143,7 @@ struct PhysicsSystem::Impl {
                 destroyEntry(it->second);
             } else {
                 it = entries.emplace(handle, BodyEntry{}).first;
+                moving_dirty = true;
             }
             BodyEntry& entry = it->second;
             entry.seen = sync_generation;
@@ -3225,9 +3276,25 @@ struct PhysicsSystem::Impl {
         const std::size_t count = candidates.size();
         const std::size_t slice = static_cast<std::size_t>(std::max(0, g_edit_checks_per_frame.get()));
         const std::size_t cursor = edit_check_cursor < count ? edit_check_cursor : 0;
-        const auto& transforms = registry.storage<ecs::Transform>();
+        auto& transforms = registry.storage<ecs::Transform>();
+        // Simulando se mira todo en cada frame (un script puede cambiar un
+        // tamano o un trigger sin avisar), pero casi nada cambia: lo que sigue
+        // igual se descarta en paralelo (quickUnchanged) y el resto pasa por
+        // syncCandidate en el orden de siempre. Antes, en una ciudad, eran
+        // miles de firmas y subidas por la jerarquia en el hilo principal.
+        const bool parallel_check = !incremental && count >= kParallelSyncMin && g_parallel_sync.get();
+        if (parallel_check) {
+            CR_PROFILE_SCOPE("Comprobar colliders (hilos)");
+            sync_unchanged.assign(count, 0);
+            jobs::parallelFor(count, 64, [&](std::size_t begin, std::size_t end) {
+                for (std::size_t i = begin; i < end; ++i) {
+                    sync_unchanged[i] = quickUnchanged(pools, transforms, candidates[i]) ? 1 : 0;
+                }
+            });
+        }
         for (std::size_t index = 0; index < count; ++index) {
             const entt::entity handle = candidates[index];
+            if (parallel_check && sync_unchanged[index] != 0) continue;
             if (!full_pass) {
                 // Lo normal en edicion: con cuerpo, sin moverse y sin aviso.
                 // Sin firma, sin matriz y sin subir por los padres.
@@ -3273,6 +3340,7 @@ struct PhysicsSystem::Impl {
             if (it->second.seen != sync_generation) {
                 destroyEntry(it->second);
                 it = entries.erase(it);
+                moving_dirty = true;
             } else {
                 ++it;
             }
@@ -3295,7 +3363,8 @@ struct PhysicsSystem::Impl {
     // Antes de cada paso: los cinematicos van hacia su Transform y los
     // sensores de lo dinamico, hacia su cuerpo.
     void moveKinematics(float dt) {
-        for (auto& [handle, entry] : entries) {
+        for (const auto& [handle, entry_ptr] : movingEntries()) {
+            BodyEntry& entry = *entry_ptr;
             if (entry.type == BodyType::Kinematic) {
                 for (const JPH::BodyID& id : {entry.solid, entry.sensor}) {
                     if (!id.IsInvalid()) {
@@ -3316,7 +3385,8 @@ struct PhysicsSystem::Impl {
     // Tras cada paso: la pose fisica de los dinamicos (la anterior se guarda
     // para interpolar).
     void capturePoses() {
-        for (auto& [handle, entry] : entries) {
+        for (const auto& [handle, entry_ptr] : movingEntries()) {
+            BodyEntry& entry = *entry_ptr;
             if (entry.type != BodyType::Dynamic || entry.solid.IsInvalid()) continue;
             entry.previous_position = entry.current_position;
             entry.previous_rotation = entry.current_rotation;
@@ -3332,7 +3402,8 @@ struct PhysicsSystem::Impl {
     // actual segun lo que falta para el siguiente paso (`alpha`, 0..1). Asi
     // se mueven suaves aunque se dibuje a mas FPS que la fisica.
     void writeBack(ecs::World& w, float alpha) {
-        for (auto& [handle, entry] : entries) {
+        for (const auto& [handle, entry_ptr] : movingEntries()) {
+            BodyEntry& entry = *entry_ptr;
             if (entry.type != BodyType::Dynamic || entry.solid.IsInvalid() || !w.valid(handle)) continue;
             const float t = entry.interpolate ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f;
             const Vec3 position = core::lerp(entry.previous_position, entry.current_position, t);
@@ -3470,8 +3541,9 @@ struct PhysicsSystem::Impl {
             return;
         }
         // Sin cuerpos dinamicos no hay nada que empujar: ni se mira el agua.
-        const bool any_dynamic = std::any_of(entries.begin(), entries.end(), [](const auto& item) {
-            return item.second.type == BodyType::Dynamic && !item.second.solid.IsInvalid();
+        const auto& moving = movingEntries();
+        const bool any_dynamic = std::any_of(moving.begin(), moving.end(), [](const auto& item) {
+            return item.second->type == BodyType::Dynamic && !item.second->solid.IsInvalid();
         });
         if (!any_dynamic) return;
         std::vector<BuoyancyWater>& waters = buoyancy_waters;
@@ -3502,7 +3574,8 @@ struct PhysicsSystem::Impl {
         if (waters.empty()) return;
         const float time = water::waterTime();
         JPH::BodyInterface& bodies = system->GetBodyInterface();
-        for (const auto& [handle, entry] : entries) {
+        for (const auto& [handle, entry_ptr] : moving) {
+            const BodyEntry& entry = *entry_ptr;
             if (entry.type != BodyType::Dynamic || entry.solid.IsInvalid()) continue;
             JPH::AABox box;
             {
@@ -4269,6 +4342,7 @@ void PhysicsSystem::stop() {
         }
     }
     d.entries.clear();
+    d.moving_dirty = true;
     // Los colliders de terreno a medias se cancelan (sus jobs terminan solos).
     for (auto& [handle, pending] : d.pending_terrain) {
         pending.build->cancel->cancelled.store(true, std::memory_order_release);

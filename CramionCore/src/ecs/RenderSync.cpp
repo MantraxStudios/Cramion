@@ -511,6 +511,7 @@ void RenderSync::forgetModelState(std::uint32_t index) {
     std::erase_if(clip_reloads_, [&](const ClipReload& reload) { return reload.key.model == index; });
     // Sus objetos vuelven a crear su Animator con la jerarquia nueva.
     std::erase_if(animations_, [&](const auto& entry) { return entry.second.model == index; });
+    ++animation_slot_epoch_;  // (animationState: los huecos de lo borrado ya no valen)
     // Los datos nuevos no traen los eventos de su archivo lateral: se releen.
     clip_meta_done_.erase(index);
     clip_meta_applied_.erase(index);
@@ -1856,6 +1857,7 @@ void RenderSync::reset(scene::Scene& scene) {
     model_bounds_.clear();
     marca("animations_");
     animations_.clear();
+    ++animation_slot_epoch_;
     rest_poses_.clear();
     actor_rest_.clear();
     model_direct_use_.clear();
@@ -2837,22 +2839,44 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
     obstacles.clear();
     positions.clear();
 
+    // Los pools que se miran por candidato, tomados una vez (try_get busca el
+    // pool en un mapa en cada llamada: eran unas diez por collider y frame).
+    entt::registry& ripple_registry = world.registry();
+    auto& info_pool = ripple_registry.storage<EntityInfo>();
+    auto& hierarchy_pool = ripple_registry.storage<Hierarchy>();
+    auto& box_pool = ripple_registry.storage<physics::BoxCollider>();
+    auto& sphere_pool = ripple_registry.storage<physics::SphereCollider>();
+    auto& capsule_pool = ripple_registry.storage<physics::CapsuleCollider>();
+    auto& wheel_pool = ripple_registry.storage<physics::WheelCollider>();
+    auto& agent_pool = ripple_registry.storage<navigation::NavAgent>();
+    const auto pool_find = [](auto& pool, entt::entity h) { return pool.contains(h) ? &pool.get(h) : nullptr; };
+    // Entity::activeInHierarchy, con los pools.
+    const auto active_in_hierarchy = [&](entt::entity h) {
+        while (h != entt::null && ripple_registry.valid(h)) {
+            if (const EntityInfo* info = pool_find(info_pool, h); info != nullptr && !info->active) return false;
+            const Hierarchy* node = pool_find(hierarchy_pool, h);
+            h = node != nullptr ? node->parent : entt::null;
+        }
+        return true;
+    };
+
     // Caja local (en el espacio de la entidad) de su forma de colision.
     const auto local_shape = [&](Entity e, Vec3& mn, Vec3& mx, bool& round) {
         round = false;
-        if (const auto* box = e.tryGet<physics::BoxCollider>()) {
+        const entt::entity h = e.handle();
+        if (const auto* box = pool_find(box_pool, h)) {
             mn = box->center - box->size * 0.5f;
             mx = box->center + box->size * 0.5f;
             return;
         }
-        if (const auto* sphere = e.tryGet<physics::SphereCollider>()) {
+        if (const auto* sphere = pool_find(sphere_pool, h)) {
             const Vec3 r{sphere->radius, sphere->radius, sphere->radius};
             mn = sphere->center - r;
             mx = sphere->center + r;
             round = true;
             return;
         }
-        if (const auto* capsule = e.tryGet<physics::CapsuleCollider>()) {
+        if (const auto* capsule = pool_find(capsule_pool, h)) {
             Vec3 half{capsule->radius, capsule->radius, capsule->radius};
             (&half.x)[static_cast<int>(capsule->axis)] = std::max(capsule->height * 0.5f, capsule->radius);
             mn = capsule->center - half;
@@ -2860,13 +2884,13 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
             round = capsule->axis == physics::CapsuleAxis::Y;
             return;
         }
-        if (const auto* wheel = e.tryGet<physics::WheelCollider>()) {
+        if (const auto* wheel = pool_find(wheel_pool, h)) {
             const Vec3 half{wheel->width * 0.5f, wheel->radius, wheel->radius};
             mn = half * -1.0f;
             mx = half;
             return;
         }
-        if (const auto* agent = e.tryGet<navigation::NavAgent>()) {
+        if (const auto* agent = pool_find(agent_pool, h)) {
             mn = Vec3{-agent->radius, 0.0f, -agent->radius};
             mx = Vec3{agent->radius, agent->height, agent->radius};
             round = true;
@@ -2880,7 +2904,7 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
     };
 
     const auto consider = [&](Entity e) {
-        if (!e.activeInHierarchy()) return;
+        if (!active_in_hierarchy(e.handle())) return;
         const Mat4& m = e.worldMatrix();
         Vec3 mn{};
         Vec3 mx{};
@@ -4104,11 +4128,24 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     pending_actors.clear();
     pending_samples.clear();
     pending_poses.clear();
+    // Los pools de EnTT que miran las pasadas, tomados una vez (como en la
+    // fisica): try_get busca el pool en un mapa en cada llamada, y eran una
+    // docena por objeto y frame (en una ciudad, miles de props quietos).
+    entt::registry& actor_registry = world.registry();
+    auto& renderer_pool = actor_registry.storage<MeshRenderer>();
+    auto& info_pool = actor_registry.storage<EntityInfo>();
+    auto& cloth_pool = actor_registry.storage<physics::Cloth>();
+    auto& soft_pool = actor_registry.storage<physics::SoftBody>();
+    auto& animator_pool = actor_registry.storage<Animator>();
+    auto& motion_pool = actor_registry.storage<anim::MotionMatching>();
+    auto& transform_pool = actor_registry.storage<Transform>();
+    const auto pool_find = [](auto& pool, entt::entity h) { return pool.contains(h) ? &pool.get(h) : nullptr; };
     const auto visit_actor = [&](Entity e) {
-        const MeshRenderer* renderer_component = e.tryGet<MeshRenderer>();
+        const entt::entity handle = e.handle();
+        const MeshRenderer* renderer_component = pool_find(renderer_pool, handle);
         // Una tela se dibuja aunque no tenga Mesh Renderer (con su color).
         static const MeshRenderer kClothRenderer{};
-        if (renderer_component == nullptr && (e.has<physics::Cloth>() || e.has<physics::SoftBody>())) {
+        if (renderer_component == nullptr && (cloth_pool.contains(handle) || soft_pool.contains(handle))) {
             renderer_component = &kClothRenderer;
         }
         if (renderer_component == nullptr || !renderer_component->visible) {
@@ -4116,12 +4153,13 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         }
         // Ya va dentro del lote estatico de la escena (juego exportado), o es
         // de una Data Layer oculta en el editor.
-        if (const EntityInfo* info = e.tryGet<EntityInfo>(); info != nullptr && (info->static_batched || info->editor_hidden)) {
+        if (const EntityInfo* info = pool_find(info_pool, handle);
+            info != nullptr && (info->static_batched || info->editor_hidden)) {
             return;
         }
         // Una tela o una malla creada por codigo mandan sobre el modelo del asset.
-        const physics::Cloth* cloth = e.tryGet<physics::Cloth>();
-        const physics::SoftBody* soft = cloth == nullptr ? e.tryGet<physics::SoftBody>() : nullptr;
+        const physics::Cloth* cloth = pool_find(cloth_pool, handle);
+        const physics::SoftBody* soft = cloth == nullptr ? pool_find(soft_pool, handle) : nullptr;
         // Video en sus materiales (VideoPlayer en Material Override): variante
         // aunque no tenga .crmat propio.
         const VideoOverride* video = nullptr;
@@ -4133,7 +4171,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         // Estado persistente por entidad (animador, caches; su tiempo
         // sobrevive entre frames). Lo que no llega a dibujarse este frame se
         // olvida al final (seen).
-        AnimationState& state = animations_[e.handle()];
+        AnimationState& state = animationState(handle);
 
         // Modelo resuelto: de la cache de la entidad si nada cambio (A4). Solo
         // los modelos de assets sin video (las telas y las mallas de codigo
@@ -4197,11 +4235,12 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
 
         // Sin nada que lo anime: sin Animator propio (pose de reposo
         // compartida, ver AnimationState::rest_only).
-        const Animator* animator_component = e.tryGet<Animator>();
+        Animator* const animator_component = pool_find(animator_pool, handle);
+        anim::MotionMatching* const motion_component = pool_find(motion_pool, handle);
         const bool rest_only = cacheable && !(data.nodes.size() > 1 && data.bones.size() > 1) &&
                                data.animations.empty() &&
                                (animator_component == nullptr || !animator_component->controller.valid()) &&
-                               !e.has<anim::MotionMatching>();
+                               motion_component == nullptr;
         if (rest_only) {
             if (state.clip == -2 || state.model != *model || !state.rest_only) {
                 state = AnimationState{};
@@ -4236,7 +4275,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         float anim_dt = delta_seconds;
         bool lod_skip = false;
         if (g_anim_lod.get() && delta_seconds > 0.0f && data.nodes.size() > 1 && data.bones.size() > 1 &&
-            !e.has<anim::MotionMatching>() && cloth == nullptr && soft == nullptr) {
+            motion_component == nullptr && cloth == nullptr && soft == nullptr) {
             const RigComponents lod_rig = cachedRig(e, state);
             if (lod_rig.physbones == nullptr && lod_rig.ragdoll == nullptr) {
                 const int interval = animationLodInterval(e, scene);
@@ -4260,7 +4299,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         std::uint32_t deferred_begin = 0, deferred_count = 0;  // en pending_samples
         // Motion Matching (RenderSyncMotion.cpp): si esta activo y tiene base,
         // manda sobre el Animator.
-        if (anim::MotionMatching* mm = e.tryGet<anim::MotionMatching>();
+        if (anim::MotionMatching* mm = pool_find(motion_pool, handle);
             mm != nullptr && mm->enabled && mm->database.valid()) {
             // El MM lleva su propio root motion (strip_root_motion): el del
             // Animator no se mezcla (con los dos, el nodo raiz que dejo puesto
@@ -4276,7 +4315,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         }
         // Un modelo sin clips propios tambien anima con un controlador (sus
         // clips son .cranim sueltos: el personaje de Mixamo y su pack).
-        if (Animator* animator = (posed || lod_skip) ? nullptr : e.tryGet<Animator>();
+        if (Animator* animator = (posed || lod_skip) ? nullptr : pool_find(animator_pool, handle);
             animator != nullptr && (!data.animations.empty() || animator->controller.valid())) {
             animating = true;
             int clip = animator->clip;
@@ -4782,7 +4821,10 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
             }
         }
 
-        const Mat4& world_matrix = e.worldMatrix();
+        // (Del pool: sin calcular, World::computeWorld como Entity::worldMatrix.)
+        const Transform* own_transform = pool_find(transform_pool, e.handle());
+        const Mat4& world_matrix =
+            own_transform != nullptr && !own_transform->dirty ? own_transform->world_matrix : e.worldMatrix();
         if (count >= actors.size()) actors.emplace_back();
         if (actor_rest_.size() < actors.size()) actor_rest_.resize(actors.size(), 0);
         scene::Actor& actor = actors[count];
@@ -4813,7 +4855,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         // La esfera en el mundo solo se recalcula si su Transform cambio (la
         // version sube con cualquier cambio suyo o de sus padres). Las mallas
         // de codigo y las telas cambian de caja sin moverse: siempre.
-        const Transform* transform = cacheable ? e.tryGet<Transform>() : nullptr;
+        const Transform* transform = cacheable ? own_transform : nullptr;
         const std::uint64_t transform_version = transform != nullptr ? transform->version : ~0ull;
         if (transform == nullptr || state.bounds_version != transform_version) {
             const anim::Aabb& box = model_bounds_[*model];
@@ -4921,6 +4963,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         physbones_.erase(it->first);
         ragdoll_tips_.erase(it->first);
         drive_sockets_.erase(it->first);
+        forgetAnimationSlot(it->first);
         it = animations_.erase(it);
     }
     for (auto it = shared_poses_.begin(); it != shared_poses_.end();) {
@@ -5445,6 +5488,24 @@ bool RenderSync::actorLocalBounds(std::uint32_t actor, Vec3& min, Vec3& max) con
     min = model_bounds_[actor_models_[actor]].min;
     max = model_bounds_[actor_models_[actor]].max;
     return true;
+}
+
+RenderSync::AnimationState& RenderSync::animationState(entt::entity handle) {
+    const std::size_t index = static_cast<std::size_t>(entt::to_entity(handle));
+    if (index < animation_slots_.size()) {
+        const AnimationSlot& slot = animation_slots_[index];
+        if (slot.handle == handle && slot.epoch == animation_slot_epoch_) return *slot.state;
+    }
+    // Insertar no mueve los nodos de los demas (unordered_map): sus huecos siguen.
+    AnimationState& state = animations_[handle];
+    if (index >= animation_slots_.size()) animation_slots_.resize(index + 1);
+    animation_slots_[index] = AnimationSlot{handle, animation_slot_epoch_, &state};
+    return state;
+}
+
+void RenderSync::forgetAnimationSlot(entt::entity handle) {
+    const std::size_t index = static_cast<std::size_t>(entt::to_entity(handle));
+    if (index < animation_slots_.size() && animation_slots_[index].handle == handle) animation_slots_[index] = {};
 }
 
 }  // namespace cramion::ecs
