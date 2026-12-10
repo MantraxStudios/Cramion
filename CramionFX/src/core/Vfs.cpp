@@ -399,7 +399,13 @@ bool readFile(const std::filesystem::path& path, std::vector<char>& out, std::st
 
 std::filesystem::path localPath(const std::filesystem::path& path, std::string* error) {
     Hit hit;
-    if (!packedHitNoThrow(path, hit) || hit.info.kind != Provider::Kind::File) return path;
+    if (!packedHitNoThrow(path, hit) || hit.info.kind != Provider::Kind::File) {
+        // Del disco: el mismo archivo (vacio si no existe, como dice Vfs.h).
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(path, ec)) return path;
+        if (error != nullptr) *error = "No existe " + utf8(path);
+        return {};
+    }
     try {
         return hit.provider->localFile(hit.relative, error);
     } catch (const std::exception& e) {

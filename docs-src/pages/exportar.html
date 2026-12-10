@@ -98,12 +98,16 @@
     plano.</li>
 </ul>
 <p>
-  El modo se elige con la CVar <code>pack.Mode</code> (<code>directo</code> o <code>extraer</code>) en
-  <code>ProjectSettings/CVars.json</code>, con <code>pack_mode=extraer</code> en <code>game.ini</code> o, para probar, con la
-  variable de entorno <code>CRAMION_PACK_MODE</code>. En modo directo <code>verify_assets</code> no hace falta (no hay copia
+  El modo se elige en la configuración de compilación (<em>Leer el paquete</em>, que escribe <code>pack_mode=extraer</code>
+  en <code>game.ini</code>), con la CVar <code>pack.Mode</code> (<code>directo</code> o <code>extraer</code>) en
+  <code>ProjectSettings/CVars.json</code> o, para probar, con la variable de entorno <code>CRAMION_PACK_MODE</code>. En modo directo <code>verify_assets</code> no hace falta (no hay copia
   que se pueda estropear y cada lectura se comprueba). Lo que tu juego escriba en esa carpeta no tapa a lo del paquete: los
   datos del jugador, con <code>Save</code>/<code>Prefs</code>.
 </p>
+<div class="note">Los scripts de C++ que abren por su cuenta archivos de esa carpeta (con <code>std::ifstream</code>,
+  <code>fopen</code> o <code>std::filesystem</code>) no los encuentran en modo directo: todo lo que el motor carga (escenas,
+  prefabs, modelos, texturas, sonidos, vídeos, terrenos, mundos...) sí sale del paquete. Si tu juego lo hace, elige
+  <em>Extraer</em>.</div>
 
 <h3 id="consola">Exportar desde la consola</h3>
 <p>
@@ -134,7 +138,8 @@
     <tr><td><code>Static batching</code></td><td>Combinar las mallas estáticas al exportar.</td></tr>
     <tr><td><code>Mostrar FPS</code></td><td>Para versiones de desarrollo: FPS, CPU, GPU y memoria en una esquina (como el componente Profiler).</td></tr>
     <tr><td><code>Realidad virtual (OpenXR)</code></td><td>Solo Windows. Si hay un casco conectado (SteamVR, Meta Quest Link, WMR...), el juego se ve en él y la ventana hace de espejo; sin casco se juega normal. Ver <a href="realidad-virtual.html">Realidad virtual</a>.</td></tr>
-    <tr><td><code>Comprobar los assets</code></td><td>Al arrancar: <em>Rápida</em> (por defecto, tamaño y fecha de cada archivo), <em>Completa</em> (su suma: lee todo) o <em>No</em> (solo si cambia el paquete, como antes de la 3.0). Ver <a href="#integridad">Integridad de los assets</a>.</td></tr>
+    <tr><td><code>Comprobar los assets</code></td><td>Al arrancar: <em>Rápida</em> (por defecto, tamaño y fecha de cada archivo), <em>Completa</em> (su suma: lee todo) o <em>No</em> (solo si cambia el paquete, como antes de la 3.0). Ver <a href="#integridad">Integridad de los assets</a>. Solo con <em>Leer el paquete: Extraer</em>.</td></tr>
+    <tr><td><code>Leer el paquete</code></td><td><em>Directo</em> (por defecto desde la 3.1): los assets se leen del <code>.crpack</code> en su sitio. <em>Extraer</em>: se descomprimen al primer arranque, como hasta la 3.0 (<code>pack_mode=extraer</code> en <code>game.ini</code>); para los juegos cuyos scripts de C++ leen por su cuenta la carpeta descomprimida. Ver <a href="#modo-directo">Paquete sin descomprimir</a>.</td></tr>
     <tr><td><code>Exportar solo lo usado</code></td><td>Apagado por defecto. El paquete lleva solo lo que usan las escenas de la compilación (y lo que se pide): ver <a href="#solo-lo-usado">abajo</a>.</td></tr>
   </tbody>
 </table>

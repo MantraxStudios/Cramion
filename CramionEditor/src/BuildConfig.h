@@ -125,6 +125,11 @@ struct BuildConfig {
     bool export_only_used = false;
     std::vector<std::string> build_scenes;    // relativas a Assets; vacia = todas las escenas
     std::vector<std::string> always_include;  // archivos o carpetas (relativas a Assets) que van siempre
+    // Como lee el juego su .crpack (3.1, PackMount.h): 0 en su sitio, sin
+    // descomprimir (por defecto); 1 descomprimirlo al primer arranque, como
+    // antes (pack_mode=extraer en game.ini), para los juegos cuyos scripts leen
+    // por su cuenta la carpeta descomprimida.
+    int pack_mode = 0;
 };
 
 struct BuildConfigs {
