@@ -7,8 +7,10 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <iostream>
+#include <thread>
 
 namespace cramion::assets {
 
@@ -76,6 +78,16 @@ constexpr JsonKind kJsonKinds[] = {
     {".crmat", AssetType::Material, false, "Material sin UUID o danado"},
     {".crmask", AssetType::BoneMask, false, "Mascara de huesos sin UUID o danada"},
 };
+
+// La extension es la de un asset (lo que readAsset puede leer).
+bool assetExtension(const std::filesystem::path& file) {
+    const std::string extension = lower(file.extension().string());
+    if (extension == crdata::kExtension) return true;
+    for (const JsonKind& kind : kJsonKinds) {
+        if (extension == kind.extension) return true;
+    }
+    return false;
+}
 
 // El asset de un archivo (sin tamano) o nada si no es un asset; avisa de los
 // danados. Lo usan el recorrido completo y el incremental.
@@ -157,32 +169,71 @@ void AssetDatabase::refresh() {
         return;
     }
 
+    // Primero la lista de archivos (barato) y despues sus cabeceras en varios
+    // hilos (3.1): con el paquete montado (modo directo, PackMount.h) cada
+    // cabecera descomprime el principio de su archivo, y en disco se abren
+    // miles de archivos. El resultado no depende de los hilos: los repetidos
+    // se resuelven en el orden del recorrido, como antes.
+    struct Found {
+        std::filesystem::path file;
+        std::uintmax_t size = 0;
+        std::filesystem::file_time_type time{};
+        std::optional<AssetInfo> info;
+    };
+    std::vector<Found> found;
     std::error_code error;
     vfs::recursive_directory_iterator it(
         root_, std::filesystem::directory_options::skip_permission_denied, error);
-    std::size_t duplicates = 0;
     for (; !error && it != vfs::recursive_directory_iterator(); it.increment(error)) {
         if (!it->is_regular_file(error)) {
             continue;
         }
-        const std::filesystem::path& file = it->path();
-        std::optional<AssetInfo> info = readAsset(file);
-        if (!info) {
+        if (!assetExtension(it->path())) {
             continue;
         }
-        info->size_bytes = it->file_size(error);
+        Found f;
+        f.file = it->path();
+        std::error_code fe;
+        f.size = it->file_size(fe);
+        f.time = it->last_write_time(fe);
+        found.push_back(std::move(f));
+    }
+    std::atomic<std::size_t> next{0};
+    const auto read_headers = [&]() {
+        for (std::size_t i = next++; i < found.size(); i = next++) {
+            try {
+                found[i].info = readAsset(found[i].file);
+            } catch (const std::exception& e) {
+                std::cerr << "[Assets] " << crdata::utf8(found[i].file.filename()) << ": " << e.what() << "\n";
+            }
+        }
+    };
+    const std::size_t workers =
+        found.size() < 64 ? 1 : std::min<std::size_t>(std::clamp(std::thread::hardware_concurrency(), 1u, 8u), found.size() / 32);
+    std::vector<std::thread> threads;
+    for (std::size_t w = 1; w < workers; ++w) threads.emplace_back(read_headers);
+    read_headers();
+    for (std::thread& t : threads) t.join();
+
+    std::size_t duplicates = 0;
+    for (Found& f : found) {
+        if (!f.info) {
+            continue;
+        }
+        std::optional<AssetInfo>& info = f.info;
+        info->size_bytes = f.size;
 
         // Dos archivos con el mismo UUID (una copia hecha a mano en el
         // explorador): el segundo no entra, las referencias seguirian yendo
         // al primero sin avisar.
         if (by_uuid_.contains(info->uuid)) {
             ++duplicates;
-            std::cerr << "[Assets] AVISO: " << crdata::utf8(file) << " tiene el mismo UUID que "
+            std::cerr << "[Assets] AVISO: " << crdata::utf8(f.file) << " tiene el mismo UUID que "
                       << crdata::utf8(assets_[by_uuid_[info->uuid]].path)
                       << " (copia manual?). Se ignora; reimportalo para darle uno nuevo.\n";
             continue;
         }
-        stamps_[info->uuid] = it->last_write_time(error);
+        stamps_[info->uuid] = f.time;
         by_uuid_.emplace(info->uuid, assets_.size());
         assets_.push_back(std::move(*info));
     }

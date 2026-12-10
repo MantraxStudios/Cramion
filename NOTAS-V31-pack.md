@@ -27,8 +27,11 @@ Rama `v31-pack` (desde `main` = bb15735, 3.0.2). ROADMAP 3.5, P1: el juego expor
   Si una lectura falla (paquete dañado, error de disco) se apunta y el siguiente arranque descomprime ese paquete; con un
   paquete nuevo vuelve a probar el modo directo.
 - Al pasar de un modo a otro, lo descomprimido antes se aparta y se borra en segundo plano.
-- Los paquetes de antes de la 3.0 (sin sumas) y los juegos ya exportados se siguen leyendo (en su sitio, con el checksum
-  de zstd de cada archivo).
+- Los paquetes de antes de la 3.0 (sin sumas) se leen en su sitio con el checksum de zstd de cada archivo. Un juego ya
+  exportado sigue con su reproductor de siempre; si se actualiza al de la 3.1, su carpeta descomprimida se aparta y se
+  borra sola.
+- La base de assets lee las cabeceras de los assets en varios hilos al abrir el proyecto o el juego (también en el
+  editor).
 
 ## Archivos tocados
 
@@ -65,6 +68,9 @@ memoria, MeshLod, MobileTextures, ModelCache, ModelLoader con un `Assimp::IOSyst
 TextureCompression, TextureStats, UfbxLoader) y vk (CubeLut, EnvironmentMap, VfxPass, VulkanRendererOutput,
 VulkanShader); CramionEditor (ImGuiLayer: la fuente del juego; GraphicsConfig).
 
+`CramionCore/src/asset/AssetDatabase.cpp`: además, `refresh` hace la lista de archivos y lee las cabeceras en hasta 8
+hilos (los repetidos se resuelven en el orden del recorrido, como antes).
+
 Editor: `EditorExport.cpp` usa `ExportPack` (sin cambio de comportamiento), `BuildConfig.h/.cpp` y
 `EditorBuildConfigs.cpp` (Leer el paquete, `pack_mode` al final del struct y del JSON).
 
@@ -96,7 +102,62 @@ packModeFromText, packModeSetting, choosePackMode, packFallbackFile, packFallbac
 
 ## Medidas
 
-MEDIDAS_PENDIENTES
+PuertoEsmeralda (copia de `v31-tanda/PuertoEsmeralda`) exportado con `cramion_pack_tool` (el mismo código que
+*Exportar juego*) en `v31-tanda/PuertoEsmeralda-export/` (cómo rehacerlo: `COMO-REHACER.txt` allí). Paquete: 3816
+archivos, **115,8 MB** (1449,7 MB sin comprimir: 2027 modelos `.crdata` 790,9 MB, 1338 texturas `.dds` 617,4 MB, la
+escena 32,5 MB). Exportar con la herramienta: 200 s.
+
+Cada medida: el juego en el escritorio oculto (`oculto.ps1`, `--mute --instance 8`), el modo con `CRAMION_PACK_MODE`,
+hasta *Ventana del juego en pantalla*. Tiempos de las marcas `[Arranque]` (segundos desde que arranca el proceso).
+"Primero" = sin la carpeta `%LOCALAPPDATA%/Cramion/Games/PuertoEsmeralda_8`; "siguiente" = con lo que dejó el anterior.
+Logs: `v31-tanda/informes/pack-*.txt`; tabla: `python -I v31-tanda/PuertoEsmeralda-export/tabla.py`.
+
+### Con el PC tranquilo (0-1 procesos de compilación de otros agentes)
+
+| | Extraer, primero (= 3.0.2) | Directo, primero | Extraer, siguiente | Directo, siguiente |
+|---|---|---|---|---|
+| Assets listos | 4,83 / 4,85 / 4,74 s | **0,15 / 0,15 s** | 0,17 / 0,17 s | 0,16 / 0,15 s |
+| Renderizador listo | 8,54 / 8,09 / 8,02 | 3,65 / 3,30 | 3,48 / 3,54 | 3,54 / 3,46 |
+| Sistemas del juego creados | 9,81 / 9,32 / 9,32 | 5,85 / 5,42 | 4,74 / 4,80 | 5,62 / 5,53 |
+| Escena leída | 11,51 / 11,08 / 10,85 | 7,56 / 7,09 | 6,28 / 6,34 | 7,20 / 7,00 |
+| Modelos (fase, 8 hilos) | 2,54 / 2,48 / 2,75 | 2,70 / 2,86 | 2,46 / 2,43 | 2,70 / 2,65 |
+| **Escena lista** | 19,31 / 18,35 / 18,81 | **14,74 / 14,37** | 13,95 / 13,77 | 14,04 / 14,08 |
+| **Ventana del juego en pantalla** | 23,50 / 22,47 / 25,15 | **19,52 / 18,84** | 18,21 / 18,00 | 17,91 / 19,23 |
+| Disco en `Games/PuertoEsmeralda_8` | 1449,9 MB (3818 archivos) | **0,0 MB** (`.crpack_direct`) | 1449,9 MB | 0,0 MB |
+
+- Primer arranque: **−4,3 s hasta la escena lista** (18,81 → 14,56 de mediana, −23 %) y unos −4 s hasta la ventana del
+  juego: es lo que tardaba en descomprimir (`Assets descomprimidos: 1449 MB en 4,68 s`). Montar el paquete: 0,02-0,06 s.
+- Disco: **−1,45 GB** (el juego ocupa solo su `.crpack`, 116 MB, en vez de 116 MB + 1450 MB).
+- Arranques siguientes: iguales dentro del ruido (directo 14,04 / 14,08 frente a 13,95 / 13,77). Medido antes del
+  recorrido en paralelo de la base de assets: la fase *Sistemas del juego creados* tardaba 0,8 s más en directo (las
+  2027 cabeceras de modelos descomprimen el principio de cada archivo en un hilo); los modelos, la escena y lo demás,
+  igual. Ver abajo la medida con el recorrido en paralelo.
+- Juega igual: en los dos modos el mismo estado tras cargar (993 modelos; VRAM: imágenes 542 MB, buffers 656 MB,
+  texturas 22-30 MB), las 36 misiones de los scripts de C++, el HUD y la misión 1; ningún error ni aviso nuevo en el
+  registro. La ventana de arranque enseña el progreso igual (capturas con `captura.ps1`: "Iniciando Vulkan 12 %",
+  "Cargando modelos (876/993) 76 %"); en directo la fase "Abriendo el paquete" dura 0,02-0,06 s y no se llega a ver. La
+  ventana del juego no se puede capturar con PrintWindow (sale en blanco): comparar a la vista queda en las pruebas a
+  mano.
+
+### Con el PC cargado (11-15 procesos de compilación de otros agentes y la mía)
+
+| | Extraer, primero | Directo, primero | Extraer, siguiente | Directo, siguiente |
+|---|---|---|---|---|
+| Assets listos | 7,04 / 5,57 s | 0,19 / 0,17 s | 0,30 / 0,28 s | 0,17 / 0,21 s |
+| Escena lista | 36,86 / 34,94 | 29,60 / 33,79 | 30,42 / 24,75 | 28,76 / 26,32 |
+| Ventana del juego en pantalla | 65,82 / 43,41 | 38,30 / 44,31 | 39,27 / 33,36 | 41,84 / 34,72 |
+
+Con carga hay mucho más ruido (la ventana tarda de 33 a 66 s), pero la diferencia del primer arranque es la misma: lo
+que tarda en descomprimir (5,6-7,0 s con carga). Quitando eso, las fases que siguen tardan lo mismo en los dos modos.
+
+Pasar de extraer a directo con la carpeta descomprimida de antes (`d-tras-extraer`): montado en 0,058 s; la carpeta de
+1,45 GB se apartó y se borró en segundo plano durante esa partida.
+
+Base de la 3.0.2 (`informes/base-302-puerto.txt`, el proyecto abierto con `--project`, sin paquete ni caché de texturas
+del juego exportado): escena lista 35,89 s, ventana 40,06 s. No es comparable con el juego exportado (allí los modelos
+tardan 25 s porque no hay `TextureCache/`).
+
+MEDIDAS_PARALELO
 
 ## Pruebas
 
@@ -104,12 +165,74 @@ PRUEBAS_PENDIENTES
 
 ## Pendiente y por qué
 
-PENDIENTE_PENDIENTES
+- **Android en un móvil**: no hay ningún móvil conectado a este PC, así que el modo directo en Android solo está
+  compilado (ver *Pruebas*), sin probar. El código lee el paquete dentro del APK con `AAsset_openFileDescriptor64`
+  (`/proc/self/fd/N` + desplazamiento; `assets/` va sin comprimir en el APK y en el AAB) o el `.obb`; si el paquete
+  estuviera comprimido dentro del APK, vuelve solo al modo extraer. Ver *Pruebas a mano*.
+- **Vídeo sin `AVIOContext` / `IMFByteStream`**: los vídeos se sacan a disco la primera vez que se reproducen
+  (verificados, una sola vez por paquete) y FFmpeg o Media Foundation los abren por su ruta. Leerlos del paquete en su
+  sitio pide dos implementaciones (FFmpeg y el `IMFByteStream` de Media Foundation, con búsqueda y lecturas
+  asíncronas) para pocos archivos que además ya están comprimidos: no compensaba en este bloque.
+- **Scripts de C++ que leen la carpeta por su cuenta**: los scripts corren en otro proceso (`CramionScriptHost`) y
+  usan `std::ifstream`/`std::filesystem` directamente; en modo directo no ven lo que está en el paquete. El motor no
+  puede interceptarlo. Solución: *Leer el paquete: Extraer* en la configuración (o `pack_mode=extraer`); a futuro, una
+  API de scripts para leer assets (`Assets.read`...).
+- **CppScripts.cpp sin pasar a `vfs::`**: solo busca la DLL y sus informes (junto al .exe, fuera del paquete) y lo
+  está cambiando v31-cpp; tocarlo aquí solo traería conflictos.
+- **Servidor dedicado**: sigue descomprimiendo su `.crpack` en `%LOCALAPPDATA%/Cramion/Servers` (no cambia
+  `ServerMain.cpp`): arranca una vez y no es donde molestaba el primer arranque. Usa el mismo código de lectura, así
+  que pasarlo al modo directo es llamar a `PackMount` como el reproductor.
+- **Linux**: no se compila en esta máquina. La parte POSIX (`pread`, sin distinguir mayúsculas solo en Windows) se
+  compila en Android.
+- La escena de PuertoEsmeralda (32,5 MB de JSON) se lee entera al recorrer la base de assets solo para sacar su
+  `uuid` (también en modo extraer). No es de este bloque; leer solo el principio ahorraría ~0,5 s en cada arranque.
 
 ## Riesgos
 
-RIESGOS_PENDIENTES
+- **Horizonz**: `Scripts/EditorTexturas.cpp` busca las texturas base en
+  `%LOCALAPPDATA%/Cramion/Games/<juego>/Assets/Textures/Bloques` (y `UISonidos.h` mira `Assets/Audio/UI` en disco,
+  aunque tiene lista de respaldo). En modo directo esa carpeta está vacía: el editor de texturas del Market no
+  encontraría las texturas del juego. **Antes de exportar Horizonz con la 3.1: elegir *Leer el paquete: Extraer* en su
+  configuración de compilación**, o cambiar ese script. PuertoEsmeralda no tiene este problema (sus scripts leen la
+  carpeta del proyecto por `__FILE__`, igual en los dos modos).
+- Lo que el juego escribe en su carpeta de datos no tapa a lo que viene en el paquete (las lecturas miran primero el
+  paquete). Un juego que reescribe a propósito archivos de su paquete en marcha necesita *Extraer* (ya lo decía
+  `verify_assets=none`).
+- Un fallo de lectura en mitad de la partida (paquete dañado) deja ese asset sin cargar en esa partida (sale en el
+  registro) y el siguiente arranque descomprime; en la 3.0 se detectaba al arrancar. Con un paquete dañado de verdad,
+  el modo extraer también falla, como antes.
+- La capa virtual cambia ~90 archivos de lectura de forma mecánica (mismas llamadas, otro espacio de nombres). Sin
+  nada montado (editor, `--project`, servidor, modo extraer) son las funciones de `std::filesystem` de siempre, con el
+  coste de mirar una lista vacía de montajes. Con montaje: claves sin distinguir mayúsculas en Windows (ASCII y
+  Latin-1); un nombre con mayúsculas fuera de ese rango que solo difiera en eso no se encontraría (en disco sí).
+- `AssetDatabase::refresh` lee ahora las cabeceras en varios hilos (hasta 8) también en el editor; el resultado no
+  depende de los hilos (repetidos en el orden del recorrido), pero los avisos de archivos dañados pueden salir en otro
+  orden.
+- `std::filesystem::equivalent` pasa a `vfs::equivalent` en Scripting/DataPackApi/PrefabNesting/Blueprint: con algo
+  montado compara por ruta dentro del paquete.
 
 ## Pruebas a mano
 
-MANO_PENDIENTES
+GPU (escritorio oculto, `oculto.ps1`/`captura.ps1`, `--mute`):
+1. PuertoEsmeralda exportado (`v31-tanda/PuertoEsmeralda-export`): jugar unos minutos en modo directo y en modo
+   extraer (`CRAMION_PACK_MODE`) y comparar a la vista (la ventana del juego no se puede capturar con PrintWindow).
+2. Un juego con vídeo (`VideoPlayer`) y otro con música larga en streaming: que suenen/se vean en directo y que el
+   vídeo quede una sola vez en `Games/<juego>/Assets/...`.
+3. Un juego con un `.datapack` dentro de `Assets` y `DataPack.load`: se saca a disco una vez y carga.
+4. Un juego con mods (`mods=1`): los archivos del mod van a `Assets/Mods/<id>` en disco y no tapan los del paquete.
+5. Paquete dañado: cambiar un byte del `.crpack` en una copia; la partida avisa en el registro, el arranque siguiente
+   usa el modo extraer y este a su vez avisa de que el paquete está dañado (como en la 3.0).
+6. Un juego exportado con la 3.0.2 (con su carpeta ya descomprimida) y el reproductor nuevo: arranca en directo, la
+   carpeta vieja se aparta y se borra sola.
+
+Editor:
+7. *Archivo > Exportar juego* de un proyecto: el resultado debe ser igual que antes (el código está en
+   `ExportPack.cpp`); *Configuraciones de compilación > Leer el paquete* en *Extraer* escribe `pack_mode=extraer`.
+8. Abrir un proyecto grande: la base de assets se recorre en varios hilos (debe abrir igual o más rápido).
+
+Android (no hay móvil conectado en este PC):
+9. Exportar un APK (salida APK, sin OBB) y abrirlo: el registro debe decir `[Paquete] Modo directo` y no debe haber
+   copia en los datos de la app. Probar también con *Assets aparte en un OBB* y con un AAB instalado desde Play
+   (interno). Si sale `No se pudo abrir el paquete en su sitio (comprimido dentro del APK)`, el empaquetado comprimió
+   `assets/`: se descomprime como antes.
+10. armeabi-v7a (32 bits): el mismo APK en un móvil de 32 bits (pread de 64 bits con archivos de más de 2 GB).

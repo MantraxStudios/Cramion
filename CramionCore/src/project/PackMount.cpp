@@ -393,7 +393,11 @@ std::shared_ptr<PackArchive> PackArchive::open(const std::filesystem::path& file
         return nullptr;
     }
     archive->fd_ = fd;
+#if defined(__ANDROID__)
+    const off64_t end = ::lseek64(fd, 0, SEEK_END);  // 64 bits tambien en armeabi-v7a
+#else
     const off_t end = ::lseek(fd, 0, SEEK_END);
+#endif
     if (end < 0 || static_cast<std::uint64_t>(end) < base) {
         setError(error, "No se pudo leer " + utf8(file));
         return nullptr;
@@ -459,7 +463,12 @@ bool PackArchive::readAt(std::uint64_t offset, void* data, std::size_t size) con
         }
         if (!GetOverlappedResult(static_cast<HANDLE>(handle_), &overlapped, &got, TRUE) || got == 0) return false;
 #else
+#if defined(__ANDROID__)
+        // pread64: en armeabi-v7a off_t es de 32 bits (un .obb o un APK de mas de 2 GB).
+        const ssize_t got = ::pread64(fd_, out, std::min<std::size_t>(size, 1u << 30), static_cast<off64_t>(at));
+#else
         const ssize_t got = ::pread(fd_, out, std::min<std::size_t>(size, 1u << 30), static_cast<off_t>(at));
+#endif
         if (got < 0 && errno == EINTR) continue;
         if (got <= 0) return false;
 #endif
