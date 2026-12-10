@@ -11,6 +11,7 @@
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/physics/PhysicsSystem.h"
+#include "CramionCore/scripting/CppBuild.h"
 #include "CramionCore/scripting/CppScriptIpc.h"
 #include "CramionCore/scripting/GameTime.h"
 #include "CramionCore/scripting/NativeApi.h"
@@ -76,7 +77,10 @@ cvar::CVar<int> g_timeout_ms("script.cpp.TimeoutMs", 2000,
 cvar::CVar<int> g_memory_mb("script.cpp.MemoryLimitMB", 1024,
                             "Memoria maxima del proceso de los scripts de C++ (MB). Al pasarse, las reservas fallan",
                             cvar::Saved, 32, 65536);
-cvar::CVar<bool> g_optimize("script.cpp.Optimize", true, "Compilar los scripts de C++ optimizados (-O2)", cvar::Saved);
+cvar::CVar<bool> g_optimize("script.cpp.Optimize", true,
+                             "Compilar optimizados los scripts de C++ del editor (con el nivel de script.cpp.EditorOptimization; "
+                             "false: -O0). Exportar siempre compila con -O2",
+                             cvar::Saved);
 cvar::CVar<std::string> g_compiler("script.cpp.Compiler", "",
                                    "Ruta de clang++.exe o cl.exe (vacio = el incluido con el motor, o clang/Visual Studio del sistema)",
                                    cvar::Saved);
@@ -121,6 +125,33 @@ cvar::CVar<std::string> g_execution_order("script.ExecutionOrder", "",
                                           "menor = antes, 0 por defecto): \"Jugador=-100; Camara=50\". Pisa kExecutionOrder "
                                           "de la clase",
                                           cvar::Saved);
+
+// Recarga rapida (3.1, CppBuild.h): un objeto por .cpp con cache, en paralelo,
+// con la cabecera del SDK precompilada; el editor con menos optimizacion que
+// el juego exportado (siempre -O2).
+cvar::CVar<int> g_jobs("script.cpp.Jobs", 0,
+                       "Procesos del compilador a la vez al compilar los scripts de C++ (0 = los nucleos menos uno, "
+                       "sin pasar de uno por cada 1,5 GB de memoria)",
+                       cvar::Saved, 0, 64);
+cvar::CVar<bool> g_incremental("script.cpp.Incremental", true,
+                               "Compilar cada .cpp en su propio proceso y reutilizar los que no cambiaron (false: todos en un "
+                               "proceso y sin cache, como antes de la 3.1)",
+                               cvar::Saved);
+cvar::CVar<bool> g_pch("script.cpp.PrecompiledHeader", true,
+                       "Precompilar cramion/Script.h una vez (con clang) para los .cpp que empiezan por ella",
+                       cvar::Saved);
+cvar::CVar<int> g_editor_optimization("script.cpp.EditorOptimization", 1,
+                                      "Optimizacion de los scripts de C++ en el editor: 0 = -O0, 1 = -O1, 2 = -O2 (exportar "
+                                      "siempre usa -O2)",
+                                      cvar::Saved, 0, 2);
+cvar::CVar<bool> g_debug_mode("script.cpp.Debug", false,
+                              "Modo Depurar: los scripts de C++ del editor con -O0 -g (variables y pasos exactos en el "
+                              "depurador). Mientras haya un depurador conectado no hay tiempo maximo (script.cpp.TimeoutMs)",
+                              cvar::Saved);
+cvar::CVar<int> g_live_hz("script.cpp.LiveInspectorHz", 5,
+                          "Veces por segundo que el Inspector lee en Play los Property<T> del script seleccionado (0 = no "
+                          "los lee: ensena los del Inspector)",
+                          cvar::Saved, 0, 30);
 
 // El script del SDK que corre las pruebas (cramion/Test.h): sus pruebas con co_await
 // son corrutinas cuyas tramas y codigo viven en la DLL del proceso de scripts.
@@ -979,6 +1010,42 @@ struct HostProcess {
 #endif
     }
 
+    // El proceso donde corren los scripts: CramionScriptHost o, con la DLL
+    // dentro (setInProcess), este mismo. 0 si no hay.
+    std::uint32_t processId() const {
+#if defined(_WIN32)
+        if (local) return localScripts().library != nullptr ? static_cast<std::uint32_t>(GetCurrentProcessId()) : 0;
+        return running() ? static_cast<std::uint32_t>(GetProcessId(process)) : 0;
+#else
+        if (local) return localScripts().library != nullptr ? static_cast<std::uint32_t>(getpid()) : 0;
+        return running() ? static_cast<std::uint32_t>(pid) : 0;
+#endif
+    }
+
+    // Un depurador conectado a ese proceso (Visual Studio, VS Code, lldb,
+    // gdb...): mientras siga, una llamada no tiene tiempo maximo (un punto de
+    // ruptura para el script lo que haga falta). Solo se mira al pasarse del
+    // tiempo: no cuesta nada en el camino normal.
+    bool debuggerAttached() const {
+#if defined(_WIN32)
+        if (local) return IsDebuggerPresent() != FALSE;
+        BOOL present = FALSE;
+        return process != nullptr && CheckRemoteDebuggerPresent(process, &present) && present != FALSE;
+#elif defined(__linux__)
+        const std::uint32_t id = processId();
+        if (id == 0) return false;
+        // TracerPid de /proc/<pid>/status: quien lo depura (0 = nadie).
+        std::ifstream in("/proc/" + std::to_string(id) + "/status");
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.rfind("TracerPid:", 0) == 0) return std::atoi(line.c_str() + 10) != 0;
+        }
+        return false;
+#else
+        return false;
+#endif
+    }
+
     std::uint64_t memory() const {
         if (local) return 0;  // la de los scripts es la del juego
 #if defined(_WIN32)
@@ -1083,6 +1150,11 @@ struct HostProcess {
                 start = std::chrono::steady_clock::now();
             }
             if (std::chrono::steady_clock::now() - start > limit) {
+                // Parado en el depurador (punto de ruptura, paso a paso): se sigue esperando.
+                if (debuggerAttached()) {
+                    start = std::chrono::steady_clock::now();
+                    continue;
+                }
                 TerminateProcess(process, 1);
                 message = "tardo mas de " + std::to_string(budget) + " ms (bucle infinito?): se corto (script.cpp.TimeoutMs)";
                 return Outcome::Timeout;
@@ -1161,6 +1233,11 @@ struct HostProcess {
                 start = std::chrono::steady_clock::now();
             }
             if (std::chrono::steady_clock::now() - start > limit) {
+                // Parado en el depurador (punto de ruptura, paso a paso): se sigue esperando.
+                if (debuggerAttached()) {
+                    start = std::chrono::steady_clock::now();
+                    continue;
+                }
                 kill(pid, SIGKILL);
                 message = "tardo mas de " + std::to_string(budget) + " ms (bucle infinito?): se corto (script.cpp.TimeoutMs)";
                 return Outcome::Timeout;
@@ -1201,6 +1278,7 @@ struct HostProcess {
         job = CreateJobObjectW(nullptr, nullptr);
         applyMemoryLimit();
         std::wstring cmd = L"\"" + host_exe.wstring() + L"\" " + wide(name) + L" " + std::to_wstring(GetCurrentProcessId());
+        if (g_debug_mode.get()) cmd += L" --depurable";  // modo Depurar (un proceso anterior lo ignora)
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
@@ -1279,7 +1357,10 @@ struct HostProcess {
         std::string arg_name = ipc::blockName(static_cast<std::uint32_t>(getpid()), serial);
         std::string arg_pid = std::to_string(getpid());
         std::string arg_exe = exe;
-        char* argv[] = {arg_exe.data(), arg_name.data(), arg_pid.data(), nullptr};
+        // Modo Depurar: el proceso deja que un depurador del usuario se le conecte
+        // (Linux con Yama ptrace_scope 1 solo deja al padre). Uno anterior lo ignora.
+        std::string arg_debug = "--depurable";
+        char* argv[] = {arg_exe.data(), arg_name.data(), arg_pid.data(), g_debug_mode.get() ? arg_debug.data() : nullptr, nullptr};
         const rlimit limit = memoryLimit();
         const pid_t child = fork();
         if (child == 0) {
