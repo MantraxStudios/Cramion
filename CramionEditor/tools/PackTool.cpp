@@ -240,11 +240,17 @@ int main(int argc, char** argv) {
     job.cancel = &cancel;
     std::string last;
     job.status = [&](const std::string& what) {
-        // Una linea por fase (no por archivo): "Comprimiendo texturas: X" -> "Comprimiendo texturas".
-        const std::string phase = what.substr(0, what.find_first_of(":("));
+        // Una linea por fase (no por archivo): "Comprimiendo texturas: X" ->
+        // "Comprimiendo texturas", "Comprimiendo Assets/..." -> "Comprimiendo".
+        std::string phase = what.substr(0, what.find_first_of(":("));
+        if (const std::size_t slash = phase.find_first_of("/\\"); slash != std::string::npos) {
+            const std::size_t space = phase.rfind(' ', slash);
+            phase.resize(space == std::string::npos ? slash : space);
+        }
+        while (!phase.empty() && phase.back() == ' ') phase.pop_back();
         if (phase != last) {
             last = phase;
-            std::cout << "[Paquete] " << phase << '\n';
+            std::cout << "[Paquete] " << phase << std::endl;
         }
     };
     total += editor::collectProjectPack(info->file, info->assetsFolder(), info->settingsFolder(), nullptr, job.pack);
