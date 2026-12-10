@@ -3033,18 +3033,29 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
             }
         }
     };
-    if (candidates.size() >= 1024) {
-        jobs::parallelFor(candidates.size(), 256, mark_far);
-    } else {
-        mark_far(0, candidates.size());
+    {
+        CR_PROFILE_SCOPE("Ondas: lejos (hilos)");
+        if (candidates.size() >= 1024) {
+            jobs::parallelFor(candidates.size(), 256, mark_far);
+        } else {
+            mark_far(0, candidates.size());
+        }
     }
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (nearby[i] != 0) consider(world.wrap(candidates[i]));
+    {
+        CR_PROFILE_SCOPE("Ondas: cerca");
+        std::size_t near_count = 0;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            if (nearby[i] == 0) continue;
+            ++near_count;
+            consider(world.wrap(candidates[i]));
+        }
+        prof::counter("Ondas: objetos cerca", static_cast<double>(near_count));
     }
     // Las de este frame pasan a ser las anteriores; las viejas se vacian el
     // proximo frame (sin soltar su memoria).
     std::swap(ripple_previous_, positions);
 
+    CR_PROFILE_SCOPE("Ondas: simulacion");
     ripples_.update(camera_position, delta_seconds, sources, obstacles);
     if (ripples_.active()) {
         renderer.setWaterRipples(ripples_.heights(), water::RippleSimulation::kSize, ripples_.originX(), ripples_.originZ(),

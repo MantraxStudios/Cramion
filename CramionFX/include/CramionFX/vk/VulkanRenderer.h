@@ -3473,6 +3473,14 @@ private:
     // v31-hilos: de que hueco del frame anterior salen los huesos previos de
     // cada dibujo (UINT32_MAX: los de ahora), para copiarlos en paralelo.
     std::vector<std::uint32_t> bone_sources_scratch_;
+    // v31-hilos: la lista de actores de updateActors por tramos en paralelo
+    // (VulkanRenderer.cpp): lo del primer paso (en serie) y las listas de
+    // cada tramo, que se reutilizan de un frame a otro.
+    struct ActorListScratch;
+    static void destroyActorListScratch(ActorListScratch* scratch);
+    std::unique_ptr<ActorListScratch, void (*)(ActorListScratch*)> actor_list_{nullptr,
+                                                                              &VulkanRenderer::destroyActorListScratch};
+    ActorListScratch& actorListScratch();
 };
 
 }  // namespace cramion::gfx
