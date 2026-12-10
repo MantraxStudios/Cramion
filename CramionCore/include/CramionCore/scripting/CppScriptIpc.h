@@ -45,6 +45,10 @@ enum class Op : std::uint32_t {
     // [, u32 id de la duena si Status = CrashOwner]) x fallos.
     // Tras fallar, las demas llamadas de esa instancia en el lote se saltan; un id que ya no existe, tambien.
     CallMany = 11,
+    // Inspector en vivo (3.1): u32 id, str JSON {"nombre": valor} con lo que se cambia ("" = nada) -> Done:
+    // str JSON con todos sus Property<T> como estan ahora (sin llamar a onBeforeReload ni a nada del script).
+    // Una DLL sin cramion_properties (SDK anterior) o un proceso anterior contestan Missing.
+    Properties = 12,
     Rpc = 100,       // proceso -> motor: u32 rpc, datos
     RpcReply = 101,  // motor -> proceso: la respuesta
     Done = 200,      // proceso -> motor: u32 estado, str error

@@ -447,6 +447,31 @@ std::vector<std::filesystem::path> sourcesIn(const std::filesystem::path& root, 
     return out;
 }
 
+// Los errores de la salida del compilador (clang, g++ o MSVC) y del enlazador,
+// con el archivo relativo a Assets (como los ensena la Consola y el Inspector).
+void collectCompileErrors(const std::string& log, const std::filesystem::path& assets_root, std::vector<ScriptError>& errors) {
+    static const std::regex clang_error(R"(^(.*?):(\d+):\d+: (?:fatal )?error: (.*)$)");
+    static const std::regex msvc_error(R"(^(.*?)\((\d+)(?:,\d+)?\)\s*: (?:fatal )?error \w+: (.*)$)");
+    std::istringstream lines(log);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::smatch m;
+        if (std::regex_match(line, m, clang_error) || std::regex_match(line, m, msvc_error)) {
+            std::filesystem::path file = fromUtf8(m[1]);
+            std::error_code rel;
+            const std::filesystem::path relative = std::filesystem::relative(file, assets_root, rel);
+            const bool inside = !rel && !relative.empty() && utf8(relative).rfind("..", 0) != 0;
+            errors.push_back({generic(inside ? relative : file.filename()), lineNumber(m[2]), m[3]});
+        } else if (line.find("lld-link: error") != std::string::npos || line.find("ld.lld: error") != std::string::npos ||
+                   line.find("LINK : fatal error") != std::string::npos || line.find("error LNK") != std::string::npos ||
+                   line.find("ld: error") != std::string::npos || line.find("undefined reference") != std::string::npos ||
+                   line.find("collect2: error") != std::string::npos) {
+            errors.push_back({{}, 0, line});
+        }
+    }
+}
+
 // --- Registro de clases (Inspector) ---
 std::vector<CppClassInfo>& classStore() {
     static std::vector<CppClassInfo> store;
@@ -743,6 +768,7 @@ struct LocalScripts {
     using MessageFn = int (*)(void*, const char*, const char*, char*, int);
     using SnapshotFn = int (*)(void*, char*, int, char*, int);
     using RestoreFn = int (*)(void*, const char*, char*, int);
+    using PropertiesFn = int (*)(void*, const char*, char*, int, char*, int);
 
     void* library = nullptr;
     std::string path;
@@ -758,6 +784,7 @@ struct LocalScripts {
     MessageFn message = nullptr;    // opcional
     SnapshotFn snapshot = nullptr;  // opcional
     RestoreFn restore = nullptr;    // opcional
+    PropertiesFn properties = nullptr;  // opcional (Inspector en vivo, 3.1)
     std::unordered_map<std::uint32_t, void*> instances;
     // La peticion en curso: las RPC de la DLL van a su handler. Sin peticion
     // (destructores al cerrar) se contestan vacias.
@@ -809,6 +836,7 @@ struct LocalScripts {
         message = reinterpret_cast<MessageFn>(symbol("cramion_message"));
         snapshot = reinterpret_cast<SnapshotFn>(symbol("cramion_snapshot"));
         restore = reinterpret_cast<RestoreFn>(symbol("cramion_restore"));
+        properties = reinterpret_cast<PropertiesFn>(symbol("cramion_properties"));
         if (abi == nullptr || init == nullptr || count == nullptr || name == nullptr || create == nullptr || call == nullptr ||
             destroy == nullptr || callback == nullptr) {
             error = "la DLL no es de scripts de Cramion (faltan exportaciones del SDK)";
@@ -1633,6 +1661,37 @@ struct HostProcess {
                 }
                 return Outcome::Ok;
             }
+            case ipc::Op::Properties: {
+                const std::uint32_t id = r.u32();
+                const std::string set = r.str();
+                void* instance = find(id);
+                if (instance == nullptr || l.properties == nullptr) {
+                    message = instance == nullptr ? "no existe la instancia" : "la DLL no tiene cramion_properties";
+                    return Outcome::Missing;
+                }
+                std::string text = "{}";
+                std::vector<char> out(1 << 14);
+                const char* apply = set.empty() ? nullptr : set.c_str();
+                for (int attempt = 0; attempt < 2; ++attempt) {
+                    const int needed = l.properties(instance, apply, out.data(), static_cast<int>(out.size()), error, sizeof(error));
+                    if (needed <= static_cast<int>(out.size())) {
+                        if (needed > 0) text = out.data();
+                        break;
+                    }
+                    apply = nullptr;
+                    out.resize(static_cast<std::size_t>(needed) + 16);
+                }
+                if (payload != nullptr) {
+                    proto::Writer reply_text;
+                    reply_text.str(text);
+                    *payload = std::move(reply_text.bytes);
+                }
+                if (error[0] != 0) {
+                    message = error;
+                    return Outcome::ScriptError;
+                }
+                return Outcome::Ok;
+            }
             case ipc::Op::Quit:
                 // Las instancias que queden se destruyen ya (aun con la API).
                 l.destroyAll();
@@ -1673,6 +1732,24 @@ struct CppScriptSystem::Impl {
     std::atomic<bool> compiling{false};
     std::mutex result_mutex;
     std::optional<CppCompileResult> pending_result;
+    // Recarga rapida (3.1): cortar la compilacion, lo que lleva y la DLL que
+    // una compilacion sin cambios dio por buena (y desde cuando: upToDate).
+    std::atomic<bool> cancel_compile{false};
+    cppbuild::Progress progress;
+    std::mutex verified_mutex;
+    std::filesystem::path verified_dll;
+    std::filesystem::file_time_type verified_time{};
+    // El nivel -O de la DLL del editor (build.json; -1 si no se sabe): con otro
+    // nivel (modo Depurar, script.cpp.EditorOptimization) no esta al dia.
+    std::atomic<int> dll_optimization{-1};
+    // Inspector en vivo (3.1): lo ultimo leido de cada entidad y cuando.
+    struct LiveRead {
+        std::chrono::steady_clock::time_point time{};
+        std::vector<CppScriptValue> values;
+        bool valid = false;
+    };
+    std::unordered_map<entt::entity, LiveRead> live_reads;
+    bool live_unsupported = false;  // la DLL cargada no tiene cramion_properties (SDK anterior)
 
     // Play.
     struct Instance {
@@ -1794,6 +1871,8 @@ struct CppScriptSystem::Impl {
 
     bool launch() {
         std::string message;
+        live_reads.clear();
+        live_unsupported = false;
         // Juego exportado: la DLL en el mismo proceso; si no carga, el proceso aparte.
         if (in_process && g_in_process.get()) {
             if (host.launchLocal(dll_path, g_next_serial++, message, classes, handler())) {
@@ -1958,6 +2037,47 @@ struct CppScriptSystem::Impl {
             if (file.empty()) file = name;
         }
         error(file, line, what + ": " + message);
+    }
+
+    // Inspector en vivo: los Property<T> de una instancia como estan ahora
+    // (antes se pone `set`, si no esta vacio), en el formato del Inspector.
+    bool readLive(entt::entity h, Instance& inst, const std::string& set, LiveRead& out) {
+        proto::Writer w;
+        w.u32(inst.id).str(set);
+        std::string message;
+        std::vector<std::uint8_t> payload;
+        const Outcome o = request(ipc::Op::Properties, w, message, &payload);
+        if (o == Outcome::Missing) {
+            live_unsupported = true;  // DLL de un SDK anterior: no se pide mas hasta otra DLL
+            return false;
+        }
+        if (o == Outcome::ScriptError) {
+            // (Solo al cambiar algo: leer cada 200 ms no llena la consola.)
+            if (!set.empty() && !message.empty()) std::cerr << "[C++] Inspector en vivo: " << message << std::endl;
+            return false;
+        }
+        if (o != Outcome::Ok) {
+            fault(h, inst, "leer sus propiedades (Inspector en vivo)", o, message);
+            return false;
+        }
+        std::string text;
+        if (!payload.empty()) {
+            proto::Reader r(payload.data(), payload.size());
+            text = r.str();
+        }
+        const json props = json::parse(text, nullptr, false);
+        if (!props.is_object()) return false;
+        const auto uuid_of = [this](std::uint64_t id) {
+            const ecs::Entity e = entity(id);
+            return e.valid() ? e.uuid().toString() : std::string();
+        };
+        out.values.clear();
+        for (auto it = props.begin(); it != props.end(); ++it) {
+            out.values.push_back(CppScriptValue{it.key(), cppLiveValueToInspector(it.value().dump(), uuid_of)});
+        }
+        out.time = std::chrono::steady_clock::now();
+        out.valid = true;
+        return true;
     }
 
     void fault(entt::entity h, Instance& inst, const char* during, Outcome o, const std::string& message) {
@@ -2930,6 +3050,100 @@ struct CppScriptSystem::Impl {
         }
     }
 
+    // Compila los scripts con CppBuild (un objeto por .cpp, cache, en paralelo):
+    // la DLL del editor (editor = true: en build_folder, con su nivel -O, y la
+    // cargada no se borra) o la del juego exportado (-O2 en su carpeta, sin
+    // tocar nada del editor). Lo llama el hilo de compilacion (o exportar).
+    CppCompileResult buildScripts(const std::filesystem::path& out_folder, int optimization, bool editor) {
+        CppCompileResult result;
+        result.optimization = optimization;
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto started = std::filesystem::file_time_type::clock::now();
+        const std::vector<std::filesystem::path> sources = sourcesIn(assets_root, false);
+        if (sources.empty()) {
+            result.ok = true;
+            result.nothing_to_compile = true;
+            return result;
+        }
+        std::string kind;
+        const std::string compiler = CppScriptSystem::findCompiler(&kind);
+        result.compiler = kind;
+        if (compiler.empty()) {
+#if defined(_WIN32)
+            result.errors.push_back({{}, 0,
+                                     "no hay compilador de C++: falta toolchain/ junto al editor (o instala LLVM o Visual Studio "
+                                     "con C++, o pon la ruta en la CVar script.cpp.Compiler)"});
+#else
+            result.errors.push_back({{}, 0,
+                                     "no hay compilador de C++: falta toolchain/ junto al editor (o instala clang++ o g++, "
+                                     "o pon la ruta en la CVar script.cpp.Compiler)"});
+#endif
+            return result;
+        }
+        cppbuild::Request request;
+        request.compiler = compiler;
+        request.kind = kind;
+        request.assets_root = assets_root;
+        request.sdk_folder = sdk_folder;
+        request.sources = sources;
+        for (const std::filesystem::path& f : sourcesIn(assets_root, true)) {
+            const std::string ext = lower(utf8(f.extension()));
+            if (ext == ".h" || ext == ".hpp") request.headers.push_back(f);
+        }
+        request.obj_root = build_folder / "obj";
+        const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        request.output = out_folder / ("scripts_" + std::to_string(stamp) + kLibraryExt);
+        request.optimization = optimization;
+        request.incremental = g_incremental.get();
+        request.pch = g_pch.get();
+        request.jobs = g_jobs.get();
+        // La DLL cargada (en Play o en el proceso de describir) no se borra al limpiar.
+        const std::filesystem::path current = dll_path;
+        if (editor && !current.empty()) request.keep.push_back(current);
+        request.cancel = &cancel_compile;
+        request.progress = &progress;
+        const cppbuild::Result built = cppbuild::build(request);
+        result.log = built.log;
+        result.compiled = built.compiled;
+        result.reused = built.reused;
+        result.jobs = built.jobs;
+        result.config = built.config;
+        result.cancelled = built.cancelled || built.timed_out;
+        collectCompileErrors(built.log, assets_root, result.errors);
+        result.ok = built.ok;
+        if (!result.ok && !result.cancelled && result.errors.empty()) {
+            const std::string why = built.log.empty() ? std::string("sin salida") : built.log.substr(0, 600);
+            result.errors.push_back({{}, 0, "el compilador fallo: " + why});
+        }
+        if (built.timed_out) result.errors.push_back({{}, 0, "la compilacion tardo demasiado y se corto"});
+        if (result.ok) {
+            result.dll = built.output;
+            std::error_code ec;
+            // Nada cambio y es la DLL que ya tiene el editor: ni describir ni recargar.
+            result.unchanged = editor && !built.linked && !current.empty() && std::filesystem::equivalent(built.output, current, ec);
+            if (!result.unchanged) {
+                // Las clases y sus propiedades (para el Inspector).
+                std::string message;
+                if (!describe(result.dll, result.classes, message) && !message.empty()) {
+                    result.errors.push_back({{}, 0, "describir los scripts: " + message});
+                }
+                if (editor) saveSchema(result.classes);
+            }
+            if (editor) {
+                {
+                    std::lock_guard lock(verified_mutex);
+                    verified_dll = result.dll;
+                    verified_time = started;
+                }
+                // Con que nivel se hizo (setBuildFolder lo lee al abrir el proyecto).
+                std::ofstream(build_folder / "build.json", std::ios::binary | std::ios::trunc)
+                    << json{{"dll", utf8(result.dll.filename())}, {"optimization", optimization}, {"config", result.config}}.dump(1);
+            }
+        }
+        result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        return result;
+    }
+
     // Las clases y propiedades de una DLL, en un proceso aparte (los
     // constructores son codigo del usuario: si fallan, no pasa nada aqui).
     bool describe(const std::filesystem::path& dll, std::vector<CppClassInfo>& out, std::string& message) const {
@@ -3004,6 +3218,8 @@ CppScriptSystem::CppScriptSystem() : impl_(std::make_unique<Impl>()) {
 
 CppScriptSystem::~CppScriptSystem() {
     stop();
+    // Una compilacion en marcha se corta (antes se esperaba a que acabara: minutos al cerrar el editor).
+    impl_->cancel_compile = true;
     if (impl_->compile_thread.joinable()) impl_->compile_thread.join();
     g_memory_mb.removeCallback(impl_->memory_listener);
     setPhysics(nullptr);
@@ -3024,6 +3240,17 @@ void CppScriptSystem::setBuildFolder(const std::filesystem::path& folder) {
         if (impl_->dll_path.empty() || t > newest) {
             newest = t;
             impl_->dll_path = it->path();
+        }
+    }
+    // El nivel -O de esa DLL (build.json, desde la 3.1): con otro, upToDate pide compilar.
+    impl_->dll_optimization = -1;
+    {
+        std::ifstream build(folder / "build.json", std::ios::binary);
+        std::stringstream text;
+        text << build.rdbuf();
+        const json info = json::parse(text.str(), nullptr, false);
+        if (info.is_object() && !impl_->dll_path.empty() && info.value("dll", std::string()) == utf8(impl_->dll_path.filename())) {
+            impl_->dll_optimization = info.value("optimization", -1);
         }
     }
     // Las clases de la ultima compilacion (sin tener que describir otra vez).
@@ -3290,7 +3517,17 @@ bool CppScriptSystem::upToDate() const {
     if (impl_->prebuilt) return true;
     std::error_code ec;
     if (impl_->dll_path.empty() || !std::filesystem::exists(impl_->dll_path, ec)) return !hasSources();
-    const auto built = std::filesystem::last_write_time(impl_->dll_path, ec);
+    // De otro nivel -O (se activo el modo Depurar, otro script.cpp.EditorOptimization...).
+    if (const int level = impl_->dll_optimization; level >= 0 && level != editorOptimization()) return false;
+    auto built = std::filesystem::last_write_time(impl_->dll_path, ec);
+    {
+        // La ultima compilacion de esta DLL miro las fuentes al empezar: vale
+        // para lo guardado hasta entonces. Sin cambios (archivos guardados
+        // igual), la DLL es mas vieja que esa fecha; y lo guardado mientras
+        // compilaba, aunque sea anterior a la DLL, no entro en ella.
+        std::lock_guard lock(impl_->verified_mutex);
+        if (impl_->verified_dll == impl_->dll_path) built = impl_->verified_time;
+    }
     for (const auto& p : sourcesIn(impl_->assets_root, true)) {
         if (std::filesystem::last_write_time(p, ec) > built) return false;
     }
@@ -3303,170 +3540,38 @@ bool CppScriptSystem::upToDate() const {
 }
 
 CppCompileResult CppScriptSystem::compile() {
-    CppCompileResult result;
-    Impl& d = *impl_;
-    const auto t0 = std::chrono::steady_clock::now();
-    const std::vector<std::filesystem::path> sources = sourcesIn(d.assets_root, false);
     writeCompileCommands();
-    if (sources.empty()) {
-        result.ok = true;
-        result.nothing_to_compile = true;
-        return result;
-    }
-#if defined(_WIN32)
-    std::string kind;
-    const std::string compiler = findCompiler(&kind);
-    result.compiler = kind;
-    if (compiler.empty()) {
-        result.errors.push_back({{}, 0,
-                                 "no hay compilador de C++: falta toolchain/ junto al editor (o instala LLVM o Visual Studio "
-                                 "con C++, o pon la ruta en la CVar script.cpp.Compiler)"});
-        return result;
-    }
-    std::error_code ec;
-    std::filesystem::create_directories(d.build_folder, ec);
-    for (std::filesystem::directory_iterator it(d.build_folder, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string ext = utf8(it->path().extension());
-        if ((ext == ".dll" || ext == ".pdb" || ext == ".lib" || ext == ".exp" || ext == ".ilk" || ext == ".a") && it->path() != d.dll_path) {
-            std::error_code rm;
-            std::filesystem::remove(it->path(), rm);
-        }
-    }
-    const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    const std::filesystem::path out = d.build_folder / ("scripts_" + std::to_string(stamp) + ".dll");
-    const std::filesystem::path pdb = out.parent_path() / (out.stem().wstring() + L".pdb");
-    const std::filesystem::path rsp = d.build_folder / "build.rsp";
-    {
-        std::ofstream f(rsp, std::ios::binary);
-        const auto q = [](const std::filesystem::path& p) { return "\"" + generic(p) + "\""; };
-        const bool opt = g_optimize.get();
-        if (kind == "clang (incluido)") {
-            // llvm-mingw: libc++ y el runtime dentro de la DLL (-static); solo
-            // depende del UCRT de Windows.
-            f << "--target=x86_64-w64-mingw32 -std=c++20 " << (opt ? "-O2 " : "-O0 ") << "-g -gcodeview -shared -static -Wl,--pdb="
-              << q(pdb) << " -DCRAMION_CPP_SCRIPT -Wall -Wno-unused-parameter -Wno-unused-private-field\n";
-        } else if (kind == "clang++") {
-            f << "-std=c++20 " << (opt ? "-O2 " : "-O0 ") << "-fms-runtime-lib=dll -g -gcodeview -shared -fuse-ld=lld -Wl,/debug -Wl,/pdb:"
-              << q(pdb) << " -D_CRT_SECURE_NO_WARNINGS -DCRAMION_CPP_SCRIPT -Wall -Wno-unused-parameter -Wno-unused-private-field\n";
-        } else {
-            f << "/nologo /std:c++20 /EHsc /MD /Zi /utf-8 /W3 /Zc:__cplusplus " << (opt ? "/O2 " : "/Od ")
-              << "/D_CRT_SECURE_NO_WARNINGS /DCRAMION_CPP_SCRIPT\n";
-        }
-        const char* inc = kind == "MSVC" ? "/I" : "-I";
-        f << inc << q(d.sdk_folder) << " " << inc << q(d.assets_root) << "\n";
-        for (const auto& s : sources) f << q(s) << "\n";
-        f << q(d.sdk_folder / "cramion" / "ScriptMain.cpp") << "\n";
-        if (kind == "MSVC") {
-            f << "/LD /Fe:" << q(out) << " /Fo:" << q(d.build_folder / "") << " /Fd:" << q(d.build_folder / "vc.pdb") << "\n/link /DEBUG /PDB:"
-              << q(pdb) << "\n";
-        } else {
-            f << "-o " << q(out) << "\n";
-        }
-    }
-    std::wstring command;
-    if (kind == "MSVC") {
-        command = L"cmd.exe /d /s /c \"\"" + fromUtf8(compiler).wstring() + L"\" >nul && cl.exe @\"" + rsp.wstring() + L"\"\"";
-    } else {
-        command = L"\"" + fromUtf8(compiler).wstring() + L"\" @\"" + rsp.wstring() + L"\"";
-    }
-    const int code = runProcess(command, result.log);
-    static const std::regex clang_error(R"(^(.*?):(\d+):\d+: (?:fatal )?error: (.*)$)");
-    static const std::regex msvc_error(R"(^(.*?)\((\d+)(?:,\d+)?\)\s*: (?:fatal )?error \w+: (.*)$)");
-    std::istringstream lines(result.log);
-    std::string line;
-    while (std::getline(lines, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        std::smatch m;
-        if (std::regex_match(line, m, clang_error) || std::regex_match(line, m, msvc_error)) {
-            std::filesystem::path file = fromUtf8(m[1]);
-            std::error_code rel;
-            const std::filesystem::path relative = std::filesystem::relative(file, d.assets_root, rel);
-            const bool inside = !rel && !relative.empty() && utf8(relative).rfind("..", 0) != 0;
-            result.errors.push_back({generic(inside ? relative : file.filename()), lineNumber(m[2]), m[3]});
-        } else if (line.find("lld-link: error") != std::string::npos || line.find("ld.lld: error") != std::string::npos ||
-                   line.find("LINK : fatal error") != std::string::npos || line.find("error LNK") != std::string::npos) {
-            result.errors.push_back({{}, 0, line});
-        }
-    }
-    result.ok = code == 0 && std::filesystem::exists(out, ec);
-    if (!result.ok && result.errors.empty()) {
-        result.errors.push_back({{}, 0, "el compilador fallo (codigo " + std::to_string(code) + "): " + result.log.substr(0, 600)});
-    }
-    if (result.ok) {
-        result.dll = out;
-        // Las clases y sus propiedades (para el Inspector).
-        std::string message;
-        if (!d.describe(out, result.classes, message) && !message.empty()) {
-            result.errors.push_back({{}, 0, "describir los scripts: " + message});
-        }
-        d.saveSchema(result.classes);
-    }
-#else
-    std::string kind;
-    const std::string compiler = findCompiler(&kind);
-    result.compiler = kind;
-    if (compiler.empty()) {
-        result.errors.push_back({{}, 0,
-                                 "no hay compilador de C++: falta toolchain/ junto al editor (o instala clang++ o g++, "
-                                 "o pon la ruta en la CVar script.cpp.Compiler)"});
-        return result;
-    }
-    std::error_code ec;
-    std::filesystem::create_directories(d.build_folder, ec);
-    for (std::filesystem::directory_iterator it(d.build_folder, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().extension() == kLibraryExt && it->path() != d.dll_path) {
-            std::error_code rm;
-            std::filesystem::remove(it->path(), rm);
-        }
-    }
-    const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    const std::filesystem::path out = d.build_folder / ("scripts_" + std::to_string(stamp) + kLibraryExt);
-    std::vector<std::string> command{compiler, "-std=c++20", g_optimize.get() ? "-O2" : "-O0", "-g", "-fPIC", "-shared", "-pthread",
-                                     "-DCRAMION_CPP_SCRIPT", "-Wall", "-Wno-unused-parameter"};
-    if (kind != "g++") command.push_back("-Wno-unused-private-field");
-    command.push_back("-I" + utf8(d.sdk_folder));
-    command.push_back("-I" + utf8(d.assets_root));
-    for (const auto& s : sources) command.push_back(utf8(s));
-    command.push_back(utf8(d.sdk_folder / "cramion" / "ScriptMain.cpp"));
-    command.insert(command.end(), {"-o", utf8(out)});
-    const int code = runProcess(command, result.log);
-    static const std::regex clang_error(R"(^(.*?):(\d+):\d+: (?:fatal )?error: (.*)$)");
-    std::istringstream lines(result.log);
-    std::string line;
-    while (std::getline(lines, line)) {
-        std::smatch m;
-        if (std::regex_match(line, m, clang_error)) {
-            std::filesystem::path file = fromUtf8(m[1]);
-            std::error_code rel;
-            const std::filesystem::path relative = std::filesystem::relative(file, d.assets_root, rel);
-            const bool inside = !rel && !relative.empty() && utf8(relative).rfind("..", 0) != 0;
-            result.errors.push_back({generic(inside ? relative : file.filename()), lineNumber(m[2]), m[3]});
-        } else if (line.find("ld: error") != std::string::npos || line.find("ld.lld: error") != std::string::npos ||
-                   line.find("undefined reference") != std::string::npos || line.find("collect2: error") != std::string::npos) {
-            result.errors.push_back({{}, 0, line});
-        }
-    }
-    result.ok = code == 0 && std::filesystem::exists(out, ec);
-    if (!result.ok && result.errors.empty()) {
-        result.errors.push_back({{}, 0, "el compilador fallo (codigo " + std::to_string(code) + "): " + result.log.substr(0, 600)});
-    }
-    if (result.ok) {
-        result.dll = out;
-        // Las clases y sus propiedades (para el Inspector).
-        std::string message;
-        if (!d.describe(out, result.classes, message) && !message.empty()) {
-            result.errors.push_back({{}, 0, "describir los scripts: " + message});
-        }
-        d.saveSchema(result.classes);
-    }
-#endif
-    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    return result;
+    return impl_->buildScripts(impl_->build_folder, editorOptimization(), true);
+}
+
+CppCompileResult CppScriptSystem::compileForExport(const std::filesystem::path& folder) {
+    return impl_->buildScripts(folder.empty() ? impl_->build_folder / "export" : folder, 2, false);
+}
+
+int CppScriptSystem::editorOptimization() {
+    if (g_debug_mode.get() || !g_optimize.get()) return 0;
+    return std::clamp(g_editor_optimization.get(), 0, 2);
+}
+
+void CppScriptSystem::cancelCompile() {
+    if (impl_->compiling) impl_->cancel_compile = true;
+}
+
+CppScriptSystem::CompileProgress CppScriptSystem::compileProgress() const {
+    const cppbuild::Progress& p = impl_->progress;
+    CompileProgress out;
+    out.total = p.total;
+    out.done = p.done;
+    out.running = p.running;
+    out.reused = p.reused;
+    out.linking = p.linking;
+    return out;
 }
 
 void CppScriptSystem::compileAsync() {
     if (impl_->compiling.exchange(true)) return;
     if (impl_->compile_thread.joinable()) impl_->compile_thread.join();
+    impl_->cancel_compile = false;
     impl_->compile_thread = std::thread([this] {
         CppCompileResult r;
         // COMPILA-SEGURO: una excepcion dentro del hilo mataba el editor (c0000409); ahora sale como error.
@@ -3495,7 +3600,9 @@ std::optional<CppCompileResult> CppScriptSystem::takeCompileResult() {
         std::lock_guard lock(impl_->result_mutex);
         out.swap(impl_->pending_result);
     }
-    if (out && out->ok && !out->dll.empty()) {
+    if (out && out->ok && !out->dll.empty()) impl_->dll_optimization = out->optimization;
+    // Sin cambios (3.1): la DLL y sus clases ya son las de ahora.
+    if (out && out->ok && !out->dll.empty() && !out->unchanged) {
         impl_->dll_path = out->dll;
         impl_->load_failed = false;
         classStore() = out->classes;
@@ -3508,6 +3615,7 @@ std::optional<CppCompileResult> CppScriptSystem::takeCompileResult() {
 void CppScriptSystem::usePrebuilt(const std::filesystem::path& dll) {
     impl_->dll_path = dll;
     impl_->prebuilt = true;
+    impl_->dll_optimization = -1;
 }
 
 void CppScriptSystem::setInProcess(bool in_process) { impl_->in_process = in_process; }
@@ -3811,6 +3919,174 @@ std::string CppScriptSystem::entityJson(ecs::Entity e) const {
 }
 
 void CppScriptSystem::clearErrors() { impl_->errors.clear(); }
+
+// --- Depurar (3.1) ---
+
+std::uint32_t CppScriptSystem::scriptProcessId() const { return impl_->host.processId(); }
+bool CppScriptSystem::debuggerAttached() const { return impl_->host.debuggerAttached(); }
+
+// --- Inspector en vivo (3.1) ---
+
+std::optional<std::vector<CppScriptValue>> CppScriptSystem::liveValues(ecs::Entity entity) {
+    Impl& d = *impl_;
+    const int hz = g_live_hz.get();
+    if (hz <= 0 || !d.playing || d.world == nullptr || !entity.valid() || d.live_unsupported || !d.host.running()) return std::nullopt;
+    const auto it = d.instances.find(entity.handle());
+    if (it == d.instances.end() || !it->second.created) return std::nullopt;
+    const auto now = std::chrono::steady_clock::now();
+    // Solo las leidas hace poco (el Inspector ensena una a la vez).
+    if (d.live_reads.size() > 32) {
+        std::erase_if(d.live_reads, [&](const auto& entry) { return now - entry.second.time > std::chrono::seconds(2); });
+    }
+    Impl::LiveRead& cached = d.live_reads[entity.handle()];
+    if (cached.valid && now - cached.time < std::chrono::microseconds(1000000 / hz)) return cached.values;
+    if (!d.readLive(entity.handle(), it->second, std::string(), cached)) {
+        d.live_reads.erase(entity.handle());
+        return std::nullopt;
+    }
+    return cached.values;
+}
+
+bool CppScriptSystem::setLiveValues(ecs::Entity entity, const std::vector<CppScriptValue>& values) {
+    Impl& d = *impl_;
+    if (values.empty() || !d.playing || d.world == nullptr || !entity.valid() || d.live_unsupported || !d.host.running()) return false;
+    const auto it = d.instances.find(entity.handle());
+    if (it == d.instances.end() || !it->second.created) return false;
+    // Lo que entiende el script (entidades por id, assets con su ruta), como al crearlo.
+    json set = json::object();
+    for (const CppScriptValue& v : values) {
+        const json parsed = json::parse(v.json, nullptr, false);
+        set[v.name] = parsed.is_discarded() ? json(v.json) : d.resolveValue(parsed);
+    }
+    // Se pone y se vuelve a leer en el mismo viaje: el Inspector ve ya lo nuevo.
+    Impl::LiveRead& cached = d.live_reads[entity.handle()];
+    if (d.readLive(entity.handle(), it->second, set.dump(), cached)) return true;
+    d.live_reads.erase(entity.handle());
+    return false;
+}
+
+std::string cppLiveValueToInspector(const std::string& script_json, const std::function<std::string(std::uint64_t)>& entity_uuid) {
+    const json parsed = json::parse(script_json, nullptr, false);
+    if (parsed.is_discarded()) return script_json;
+    const std::function<json(const json&)> convert = [&](const json& v) -> json {
+        if (v.is_array()) {
+            json out = json::array();
+            for (const json& item : v) out.push_back(convert(item));
+            return out;
+        }
+        if (!v.is_object()) return v;
+        // Entidad: {"$e": id} -> {"$uuid": "..."} (sin entidad: null, como el Inspector).
+        if (v.size() == 1 && v.contains("$e")) {
+            const json& id = v["$e"];
+            const std::uint64_t n = id.is_number_unsigned() ? id.get<std::uint64_t>()
+                                    : id.is_number()        ? static_cast<std::uint64_t>(std::max(0.0, id.get<double>()))
+                                                            : 0;
+            const std::string uuid = n != 0 && entity_uuid ? entity_uuid(n) : std::string();
+            return uuid.empty() ? json(nullptr) : json{{"$uuid", uuid}};
+        }
+        // Asset: {"uuid", "path"} -> {"uuid"} (la ruta la pone el motor al crearlo).
+        if (v.contains("uuid") && v["uuid"].is_string() && (v.size() == 1 || (v.size() == 2 && v.contains("path")))) {
+            const std::string uuid = v["uuid"].get<std::string>();
+            return uuid.empty() ? json(nullptr) : json{{"uuid", uuid}};
+        }
+        return v;
+    };
+    return convert(parsed).dump();
+}
+
+std::vector<std::string> cppChangedValues(const std::vector<CppScriptValue>& before, const std::vector<CppScriptValue>& after) {
+    const auto read = [](const std::string& text) {
+        json v = json::parse(text, nullptr, false);
+        return v.is_discarded() ? json(text) : v;
+    };
+    std::vector<std::string> changed;
+    for (const CppScriptValue& a : after) {
+        const auto it = std::find_if(before.begin(), before.end(), [&](const CppScriptValue& b) { return b.name == a.name; });
+        if (it == before.end() || read(it->json) != read(a.json)) changed.push_back(a.name);
+    }
+    return changed;
+}
+
+// --- .vscode/launch.json (Depurar, 3.1) ---
+
+std::string cppDebugLaunchJson(const std::string& existing, const CppDebugTarget& target, std::string* warning) {
+    json doc = json::object();
+    if (!existing.empty()) {
+        // VS Code acepta comentarios (// y /* */) y comas finales: se quitan los comentarios al leer.
+        const json parsed = json::parse(existing, nullptr, false, true);
+        if (parsed.is_object()) {
+            doc = parsed;
+        } else if (warning != nullptr) {
+            *warning = "el launch.json que habia no se pudo leer (se guarda como launch.json.bak)";
+        }
+    }
+    if (!doc.contains("version") || !doc["version"].is_string()) doc["version"] = "0.2.0";
+    if (!doc.contains("configurations") || !doc["configurations"].is_array()) doc["configurations"] = json::array();
+    // Las de Cramion se rehacen (otro PID cada Play); las demas, como estaban.
+    json kept = json::array();
+    for (const json& c : doc["configurations"]) {
+        const bool ours = c.is_object() && c.contains("name") && c["name"].is_string() && c["name"].get<std::string>().rfind("Cramion: ", 0) == 0;
+        if (!ours) kept.push_back(c);
+    }
+    const std::string symbols = generic(target.symbols);
+    const std::string process = target.process_name.empty() ? std::string(kHostName) : target.process_name;
+    // CodeLLDB (extension vadimcn.vscode-lldb): lee los .pdb de clang (-gcodeview) y los simbolos DWARF de Linux.
+    json lldb{{"name", "Cramion: scripts de C++ (lldb, " + process + " " + std::to_string(target.pid) + ")"},
+              {"type", "lldb"},
+              {"request", "attach"},
+              {"pid", target.pid},
+              {"initCommands", json::array({"settings append target.debug-file-search-paths \"" + symbols + "\""})}};
+    // C/C++ de Microsoft (ms-vscode.cpptools, solo Windows): el depurador de Visual Studio.
+    json vs{{"name", "Cramion: scripts de C++ (Visual Studio, " + process + " " + std::to_string(target.pid) + ")"},
+            {"type", "cppvsdbg"},
+            {"request", "attach"},
+            {"processId", std::to_string(target.pid)},
+            {"symbolSearchPath", symbols},
+            {"requireExactSource", false}};
+    // El PID cambia en cada Play (y al reiniciar el proceso tras un fallo): esta
+    // pregunta cual de la lista, sin volver a pulsar el boton del editor.
+    json pick{{"name", "Cramion: elegir el proceso (lldb)"},
+              {"type", "lldb"},
+              {"request", "attach"},
+              {"pid", "${command:pickMyProcess}"},
+              {"initCommands", json::array({"settings append target.debug-file-search-paths \"" + symbols + "\""})}};
+    kept.push_back(std::move(lldb));
+    kept.push_back(std::move(vs));
+    kept.push_back(std::move(pick));
+    doc["configurations"] = std::move(kept);
+    return doc.dump(4) + "\n";
+}
+
+bool writeCppDebugLaunch(const std::filesystem::path& project_root, const CppDebugTarget& target, std::string& message) {
+    const std::filesystem::path folder = project_root / ".vscode";
+    const std::filesystem::path file = folder / "launch.json";
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    std::string existing;
+    {
+        std::ifstream in(file, std::ios::binary);
+        if (in) {
+            std::stringstream text;
+            text << in.rdbuf();
+            existing = text.str();
+        }
+    }
+    std::string warning;
+    const std::string text = cppDebugLaunchJson(existing, target, &warning);
+    if (!warning.empty()) {
+        std::filesystem::copy_file(file, folder / "launch.json.bak", std::filesystem::copy_options::overwrite_existing, ec);
+    }
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << text;
+        if (!out) {
+            message = "no se pudo escribir " + generic(file);
+            return false;
+        }
+    }
+    message = generic(file) + (warning.empty() ? std::string() : " (" + warning + ")");
+    return true;
+}
 
 CppScriptSystem::Stats CppScriptSystem::stats() const {
     const Impl& d = *impl_;
