@@ -11,11 +11,19 @@
 //     desactivan o se borran, cinematicos y dinamicos.
 //   - Lotes enteros fuera de la vista (drawGpuClusters: core::Frustum de la
 //     camara con 1 cm de margen): nunca descartan algo que cull.comp dibujaria.
+//   - RenderSync: los actores sin esqueleto en paralelo (anim.ParallelActors)
+//     dan la misma lista de actores que en serie, frame a frame, con props
+//     que se mueven, se esconden, se borran, cambian de modelo y de padre
+//     (con un VulkanRenderer sin inicializar, como CramionRamCrashTests).
 //
 // Devuelve 0 si todo va.
 
+#include "CramionCore/asset/AssetManager.h"
+#include "CramionCore/asset/AssetTypes.h"
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/Components.h"
+#include "CramionCore/ecs/MathUtil.h"
+#include "CramionCore/ecs/RenderSync.h"
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/physics/PhysicsComponents.h"
@@ -25,6 +33,8 @@
 #include <CramionFX/core/CpuZones.h>
 #include <CramionFX/core/Frustum.h>
 #include <CramionFX/core/Parallel.h>
+#include <CramionFX/scene/Scene.h>
+#include <CramionFX/vk/VulkanRenderer.h>
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +42,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -371,6 +382,179 @@ void testFrustumPlanes() {
     check(wrong == 0, "ninguno con un cluster que cull.comp dibujaria (" + std::to_string(wrong) + ")");
 }
 
+// --- RenderSync: actores sin esqueleto en paralelo (anim.ParallelActors) -----
+
+// Un mundo de props con los modelos integrados, igual en las dos pasadas: las
+// mismas entidades en el mismo orden (los mismos handles) y los mismos cambios.
+struct PropWorld {
+    assets::AssetDatabase database;
+    assets::AssetManager manager{database};
+    ecs::RenderSync sync{manager};
+    scene::Scene scene;
+    ecs::World world;
+    ecs::Entity group;
+    std::vector<ecs::Entity> props;
+    int created = 0;
+};
+
+void addProp(PropWorld& w) {
+    static const Uuid kModels[] = {assets::builtin::kCube, assets::builtin::kSphere, assets::builtin::kPlane,
+                                   assets::builtin::kCylinder};
+    const int i = w.created++;
+    // Valores de la cuenta (sin aleatorios: las dos pasadas, iguales).
+    const auto wave = [i](int salt) { return 0.5f + 0.5f * std::sin(static_cast<float>(i * 7 + salt * 13) * 0.37f); };
+    const ecs::Entity parent = i % 5 == 0 ? w.group : ecs::Entity{};
+    ecs::Entity e = w.world.create("Prop " + std::to_string(i), parent,
+                                   Uuid{0x5150000000000000ull, static_cast<std::uint64_t>(i) + 1u});
+    e.setLocalPosition(Vec3{(wave(1) - 0.5f) * 200.0f, wave(2) * 10.0f, (wave(3) - 0.5f) * 200.0f});
+    e.setLocalRotation(ecs::quatFromEulerDegrees(Vec3{wave(4) * 40.0f, wave(5) * 360.0f, 0.0f}));
+    e.setLocalScale(Vec3{0.5f + wave(6) * 2.0f, 0.5f + wave(7), 0.5f + wave(8) * 2.0f});
+    ecs::MeshRenderer& r = e.add<ecs::MeshRenderer>();
+    r.model = assets::AssetRef{kModels[i % 4], assets::AssetType::Model};
+    r.tint = Vec3{wave(9), wave(10), wave(11)};
+    r.alpha = i % 7 == 0 ? 0.5f : 1.0f;
+    r.emission_scale = i % 3 == 0 ? 2.0f : 1.0f;
+    r.cast_shadows = static_cast<ecs::ShadowCasting>(i % 3);
+    r.render_layers = 1u << (i % 4);
+    r.receive_decals = i % 11 != 0;
+    r.smooth_fade = i % 19 == 0;
+    r.vertex_color = i % 13 == 0;
+    r.instance_data[0] = core::Vec4{wave(12), wave(13), 0.0f, 1.0f};
+    r.visible = i % 97 != 0;
+    w.props.push_back(e);
+}
+
+void buildPropWorld(PropWorld& w, int count) {
+    w.group = w.world.create("Grupo", {}, Uuid{0x5150000000000000ull, 0x8000000000000000ull});
+    for (int i = 0; i < count; ++i) addProp(w);
+}
+
+// Los cambios del frame (iguales en los dos mundos).
+void changePropWorld(PropWorld& w, int frame) {
+    const int n = static_cast<int>(w.props.size());
+    switch (frame) {
+    case 2:  // el padre se mueve: sus hijos, con la matriz por calcular
+        w.group.setLocalPosition(Vec3{3.0f, 0.0f, -2.0f});
+        break;
+    case 4:  // tintes y algunos se esconden (los huecos de detras cambian de modelo)
+        for (int i = 0; i < n; i += 9) w.props[static_cast<std::size_t>(i)].get<ecs::MeshRenderer>().tint = Vec3{1, 0, 0};
+        for (int i = 3; i < n; i += 17) w.props[static_cast<std::size_t>(i)].get<ecs::MeshRenderer>().visible = false;
+        break;
+    case 6:  // se borran unos y entran otros
+        for (int i = 10; i < 20 && i < n; ++i) w.world.destroy(w.props[static_cast<std::size_t>(i)]);
+        w.props.erase(w.props.begin() + 10, w.props.begin() + std::min(20, n));
+        for (int k = 0; k < 10; ++k) addProp(w);
+        break;
+    case 8:  // otro modelo
+        for (int i = 1; i < n; i += 23) {
+            w.props[static_cast<std::size_t>(i)].get<ecs::MeshRenderer>().model =
+                assets::AssetRef{assets::builtin::kSphere, assets::AssetType::Model};
+        }
+        break;
+    case 10:  // otra escala (otra esfera)
+        for (int i = 0; i < n; i += 4) w.props[static_cast<std::size_t>(i)].setLocalScale(Vec3{3.0f, 0.25f, 1.5f});
+        break;
+    case 12:  // el padre gira
+        w.group.setLocalRotation(ecs::quatFromEulerDegrees(Vec3{0.0f, 30.0f, 0.0f}));
+        break;
+    case 14:  // vuelven los escondidos; otros cambian de padre
+        for (ecs::Entity e : w.props) e.get<ecs::MeshRenderer>().visible = true;
+        for (int i = 2; i < n; i += 31) w.props[static_cast<std::size_t>(i)].setParent(w.group);
+        break;
+    default:
+        break;
+    }
+}
+
+bool sameActors(PropWorld& a, PropWorld& b, std::string& where) {
+    const std::vector<scene::Actor>& x = a.scene.actors();
+    const std::vector<scene::Actor>& y = b.scene.actors();
+    if (x.size() != y.size()) {
+        where = "numero de actores " + std::to_string(x.size()) + " / " + std::to_string(y.size());
+        return false;
+    }
+    const auto same_bytes = [](const auto& p, const auto& q) { return std::memcmp(&p, &q, sizeof(p)) == 0; };
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        const scene::Actor& p = x[i];
+        const scene::Actor& q = y[i];
+        const std::vector<core::Mat4>& pb = p.animator.boneMatrices();
+        const std::vector<core::Mat4>& qb = q.animator.boneMatrices();
+        const bool ok =
+            p.model == q.model && p.id == q.id && same_bytes(p.transform, q.transform) &&
+            same_bytes(p.bounds_center, q.bounds_center) && same_bytes(p.bounds_radius, q.bounds_radius) &&
+            p.cast_shadows == q.cast_shadows && p.shadows_only == q.shadows_only && p.layers == q.layers &&
+            p.lightmap_layer == q.lightmap_layer && same_bytes(p.lightmap_scale_offset, q.lightmap_scale_offset) &&
+            same_bytes(p.tint, q.tint) && same_bytes(p.emission_scale, q.emission_scale) &&
+            p.receive_decals == q.receive_decals && p.smooth_fade == q.smooth_fade && p.vertex_color == q.vertex_color &&
+            same_bytes(p.instance_data, q.instance_data) && p.blend_weights == q.blend_weights &&
+            pb.size() == qb.size() && (pb.empty() || std::memcmp(pb.data(), qb.data(), pb.size() * sizeof(core::Mat4)) == 0) &&
+            a.sync.entityForActor(a.world, static_cast<std::uint32_t>(i)).handle() ==
+                b.sync.entityForActor(b.world, static_cast<std::uint32_t>(i)).handle();
+        if (!ok) {
+            where = "actor " + std::to_string(i);
+            return false;
+        }
+    }
+    return true;
+}
+
+void testRenderSyncActors() {
+    std::printf("RenderSync: actores sin esqueleto en paralelo (anim.ParallelActors) frente a en serie\n");
+    // Sin GPU: el renderizador sin inicializar (no se destruye: sin
+    // inicializar no hace falta; como en CramionRamCrashTests).
+    static gfx::VulkanRenderer* renderer = new gfx::VulkanRenderer();
+    constexpr int kProps = 1500;
+    constexpr int kFrames = 18;
+    prof::setEnabled(true);
+    const auto counter_max = [](const char* name) {
+        for (const prof::CounterStats& c : prof::counters(kFrames)) {
+            if (c.name == name) return c.max;
+        }
+        return -1.0;
+    };
+    for (const int workers : kWorkerCounts) {
+        jobs::setWorkerCount(workers);
+        auto serial = std::make_unique<PropWorld>();
+        auto parallel = std::make_unique<PropWorld>();
+        buildPropWorld(*serial, kProps);
+        buildPropWorld(*parallel, kProps);
+        bool same = true;
+        std::string where;
+        std::size_t most = 0;
+        prof::reset();
+        for (int frame = 0; frame < kFrames && same; ++frame) {
+            changePropWorld(*serial, frame);
+            changePropWorld(*parallel, frame);
+            setCVar("anim.ParallelActors", "0");
+            serial->sync.sync(serial->world, serial->scene, *renderer, 0.016f);
+            setCVar("anim.ParallelActors", "1");
+            prof::beginFrame();  // (los contadores, solo los de esta)
+            parallel->sync.sync(parallel->world, parallel->scene, *renderer, 0.016f);
+            prof::endFrame();
+            most = std::max(most, parallel->scene.actors().size());
+            if (!sameActors(*serial, *parallel, where)) {
+                same = false;
+                where = "frame " + std::to_string(frame) + ": " + where;
+            }
+        }
+        check(most >= 1000, std::to_string(workers) + " hilos: hay actores de sobra para repartir (" +
+                                std::to_string(most) + ")");
+        check(same, std::to_string(workers) + " hilos: la lista de actores, igual que en serie" +
+                        (same ? std::string() : " (distinto: " + where + ")"));
+        if (workers > 0) {
+            // Que la prueba pase por los dos caminos: en paralelo, y los
+            // movidos este frame (matriz por calcular), en serie al final.
+            const double spread = counter_max("Actores en paralelo");
+            const double moved = counter_max("Actores movidos (en serie)");
+            check(spread > 1000.0 && moved > 0.0, std::to_string(workers) + " hilos: en paralelo " +
+                                                      std::to_string(static_cast<int>(spread)) + ", movidos en serie " +
+                                                      std::to_string(static_cast<int>(moved)));
+        }
+    }
+    setCVar("anim.ParallelActors", "1");
+    jobs::setWorkerCount(-1);
+}
+
 }  // namespace
 
 int main() {
@@ -379,6 +563,7 @@ int main() {
     testFxZones();
     testFrustumPlanes();
     testPhysicsParallelSync();
+    testRenderSyncActors();
     jobs::shutdown();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;

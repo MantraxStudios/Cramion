@@ -247,6 +247,12 @@ cvar::CVar<bool> g_anim_lod("anim.lod.Enabled", true,
 cvar::CVar<bool> g_anim_parallel("anim.ParallelPoses", true,
                                  "Evaluar las poses de los personajes en varios hilos (el resultado es el mismo)",
                                  cvar::Saved);
+// v31-hilos: los actores sin esqueleto (props, edificios) a la lista del
+// render en varios hilos.
+cvar::CVar<bool> g_finish_parallel("anim.ParallelActors", true,
+                                   "Pasar a la lista del render en varios hilos los actores que solo tocan lo suyo "
+                                   "(sin esqueleto, tela ni root motion; el resultado es el mismo)",
+                                   cvar::Saved);
 cvar::CVar<float> g_anim_lod_near("anim.lod.Near", 15.0f, "Hasta esta distancia (m) se anima cada frame",
                                   cvar::Saved, 1.0f, 1000.0f);
 cvar::CVar<float> g_anim_lod_mid("anim.lod.Mid", 30.0f, "Hasta esta distancia, uno de cada 2 frames", cvar::Saved,
@@ -4175,6 +4181,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         bool cacheable = false;
         int deferred_pose = 0;
         std::uint32_t deferred_begin = 0, deferred_count = 0;
+        const anim::Animator* rest_pose = nullptr;  // v31-hilos: la de su modelo, si se busco antes
     };
     // Se vacian y se reutilizan entre frames (sin reservas de memoria).
     static thread_local std::vector<PendingActor> pending_actors;
@@ -4751,7 +4758,11 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     };
 
     // Pasada 3 (despues de las poses): lo que toca el mundo y la fisica, en orden.
-    const auto finish_actor = [&](const PendingActor& pending) {
+    // `actor_slot`: su hueco en scene.actors() (el orden de pending_actors).
+    // `in_parallel`: en un hilo trabajador (v31-hilos, ver abajo): lo
+    // compartido (procedural_, physbones_, lightmaps) lo hace despues el hilo
+    // principal.
+    const auto finish_actor = [&](const PendingActor& pending, std::size_t actor_slot, bool in_parallel) {
         const Entity e = pending.e;
         AnimationState& state = *pending.state;
         const asset::ModelData& data = *pending.data;
@@ -4849,8 +4860,8 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                 animating = true;
             }
         }
-        if (proc == nullptr && !procedural_.empty()) procedural_.erase(e.handle());
-        if (rig.physbones == nullptr && !physbones_.empty()) physbones_.erase(e.handle());
+        if (!in_parallel && proc == nullptr && !procedural_.empty()) procedural_.erase(e.handle());
+        if (!in_parallel && rig.physbones == nullptr && !physbones_.empty()) physbones_.erase(e.handle());
         // Tela simulada: cada hueso es una particula (en la pose de reposo si
         // no hay simulacion, fuera de Play).
         const std::vector<Vec3>* cloth_positions = nullptr;
@@ -4880,9 +4891,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         const Transform* own_transform = pool_find(transform_pool, e.handle());
         const Mat4& world_matrix =
             own_transform != nullptr && !own_transform->dirty ? own_transform->world_matrix : e.worldMatrix();
-        if (count >= actors.size()) actors.emplace_back();
-        if (actor_rest_.size() < actors.size()) actor_rest_.resize(actors.size(), 0);
-        scene::Actor& actor = actors[count];
+        scene::Actor& actor = actors[actor_slot];  // (actors y actor_rest_ ya tienen sitio)
         // El render solo lee boneMatrices() de cada actor (la animacion propia
         // de la escena esta apagada): se copian solo los huesos, y solo si
         // cambian. Copiar el animador entero eran decenas de KB por personaje.
@@ -4892,16 +4901,17 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
             // si es del mismo modelo y estaba en reposo, aunque fuera de otra
             // entidad (antes, por posicion: un objeto que entraba al principio
             // hacia copiar a todos los de detras).
-            if (!same_model || actor_rest_[count] == 0) {
-                actor.animator.copyBonesFrom(restPose(*model, data));
-                actor_rest_[count] = 1;
+            if (!same_model || actor_rest_[actor_slot] == 0) {
+                // (En paralelo, la buscada antes en serie: restPose() puede crearla.)
+                actor.animator.copyBonesFrom(pending.rest_pose != nullptr ? *pending.rest_pose : restPose(*model, data));
+                actor_rest_[actor_slot] = 1;
             }
         } else {
             // El mismo objeto en el mismo hueco y sin animar: sus huesos ya estan.
-            const bool same_slot = same_model && count < previous_entities_.size() &&
-                                   previous_entities_[count] == e.handle();
+            const bool same_slot = same_model && actor_slot < previous_entities_.size() &&
+                                   previous_entities_[actor_slot] == e.handle();
             if (!same_slot || animating || state.animated) actor.animator.copyBonesFrom(state.animator);
-            actor_rest_[count] = 0;
+            actor_rest_[actor_slot] = 0;
         }
         actor.model = *model;
         actor.id = static_cast<std::uint64_t>(entt::to_integral(e.handle())) + 1u;
@@ -4935,7 +4945,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         actor.shadows_only = renderer_component->cast_shadows == ShadowCasting::ShadowsOnly;
         actor.layers = renderer_component->render_layers;  // capas de render (RM-capas)
         // Su lightmap horneado, si lo tiene (RenderSyncLightmaps.cpp).
-        assignLightmap(actor, e, *renderer_component, data, renderer);
+        if (!in_parallel) assignLightmap(actor, e, *renderer_component, data, renderer);
         // Parametros por instancia (tinte, opacidad, escala de la emision).
         actor.tint = core::Vec4{std::clamp(renderer_component->tint.x, 0.0f, 1.0f),
                           std::clamp(renderer_component->tint.y, 0.0f, 1.0f),
@@ -4952,9 +4962,8 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         // Formas de mezcla: animacion (Animator), script e Inspector.
         fillBlendWeights(actor, *renderer_component, data, state.rest_only ? nullptr : &state.animator);
 
-        actor_entities_.push_back(e.handle());
-        actor_models_.push_back(*model);
-        ++count;
+        actor_entities_[actor_slot] = e.handle();
+        actor_models_[actor_slot] = *model;
     };
     for (const entt::entity handle : active_walk) {
         if (world.valid(handle)) visit_actor(world.wrap(handle));
@@ -4963,10 +4972,16 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     {
         // Pasada 2: las poses de los personajes, repartidas entre los hilos.
         CR_PROFILE_SCOPE("Poses de animacion");
+        // Las listas son thread_local: un trabajador que las nombrara veria las
+        // suyas, vacias (con dos poses o mas, leia fuera de ellas). Las lambdas
+        // usan estas referencias, a las de este hilo.
+        const std::vector<PendingActor>& pose_actors = pending_actors;
+        const std::vector<anim::ClipSample>& pose_samples = pending_samples;
+        const std::vector<std::uint32_t>& pose_list = pending_poses;
         const auto evaluate_pose = [&](const PendingActor& p) {
             anim::Animator& animator = p.state->animator;
             if (p.deferred_pose == 1) {
-                animator.evaluateBlend(pending_samples.data() + p.deferred_begin, p.deferred_count);
+                animator.evaluateBlend(pose_samples.data() + p.deferred_begin, p.deferred_count);
             } else if (p.deferred_pose == 2) {
                 animator.evaluate();
             } else if (p.deferred_pose == 3) {
@@ -4975,7 +4990,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         };
         if (pending_poses.size() >= 2 && g_anim_parallel.get() && jobs::workerCount() > 0) {
             jobs::parallelFor(pending_poses.size(), 1, [&](std::size_t begin, std::size_t end) {
-                for (std::size_t i = begin; i < end; ++i) evaluate_pose(pending_actors[pending_poses[i]]);
+                for (std::size_t i = begin; i < end; ++i) evaluate_pose(pose_actors[pose_list[i]]);
             });
         } else {
             for (const std::uint32_t i : pending_poses) evaluate_pose(pending_actors[i]);
@@ -4984,7 +4999,89 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     }
     {
         CR_PROFILE_SCOPE("Esqueletos y actores");
-        for (const PendingActor& pending : pending_actors) finish_actor(pending);
+        // v31-hilos: cada actor escribe su hueco (el de su orden). Los que
+        // solo tocan lo suyo (sin esqueleto, tela, inercializacion ni root
+        // motion: props y edificios) van en paralelo despues de los demas,
+        // que van en serie y en su orden. Lo compartido de los primeros (la
+        // pose de reposo de su modelo, su matriz de mundo si estaba sin
+        // calcular, procedural_, physbones_ y lightmaps) lo hace el hilo
+        // principal, antes o despues. El resultado es el mismo que en serie.
+        const std::size_t total = pending_actors.size();
+        if (actors.size() < total) actors.resize(total);
+        if (actor_rest_.size() < actors.size()) actor_rest_.resize(actors.size(), 0);
+        // Los huecos aun sin rellenar, sin entidad (applyDriveSockets los salta).
+        actor_entities_.assign(total, static_cast<entt::entity>(entt::null));
+        actor_models_.assign(total, 0u);
+        // 0: en serie y en su orden; 1: en paralelo; 2: en paralelo con la pose
+        // de reposo buscada antes; 3: en serie al final (su matriz de mundo
+        // estaba sin calcular).
+        static thread_local std::vector<std::uint8_t> finish_mode;
+        finish_mode.assign(total, 0);
+        // (thread_local: en las lambdas, estas referencias a las de este hilo.)
+        std::vector<PendingActor>& pending = pending_actors;
+        std::vector<std::uint8_t>& mode = finish_mode;
+        const bool use_parallel = total >= 512 && g_finish_parallel.get() && jobs::workerCount() > 0;
+        if (use_parallel) {
+            // Solo lee: quien va en paralelo.
+            jobs::parallelFor(total, 512, [&](std::size_t begin, std::size_t end) {
+                for (std::size_t i = begin; i < end; ++i) {
+                    const PendingActor& p = pending[i];
+                    const asset::ModelData& data = *p.data;
+                    if (p.cloth != nullptr || p.soft != nullptr || p.inertial_tracked ||
+                        (data.nodes.size() > 1 && data.bones.size() > 1) || p.state->animator.rootMotionNode() >= 0 ||
+                        !transform_pool.contains(p.e.handle())) {
+                        continue;
+                    }
+                    // Pose de reposo sin estrenar en este hueco: restPose() puede
+                    // crear la compartida (un mapa): se busca antes, en serie.
+                    const scene::Actor& slot_actor = actors[i];
+                    const bool same_model = slot_actor.model == *p.model && !slot_actor.animator.boneMatrices().empty();
+                    mode[i] = p.state->rest_only && (!same_model || actor_rest_[i] == 0) ? 2 : 1;
+                }
+            });
+        }
+        for (std::size_t i = 0; i < total; ++i) {
+            if (mode[i] == 0) {
+                finish_actor(pending[i], i, false);
+            } else if (mode[i] == 2) {
+                PendingActor& p = pending[i];
+                p.rest_pose = &restPose(*p.model, *p.data);  // (en un unordered_map: no se mueve)
+            }
+        }
+        std::size_t parallel_count = 0, moved_count = 0;  // (para Insights)
+        if (use_parallel) {
+            jobs::parallelFor(total, 128, [&](std::size_t begin, std::size_t end) {
+                for (std::size_t i = begin; i < end; ++i) {
+                    if (mode[i] == 0) continue;
+                    // Matriz de mundo sin calcular (se movio este frame, o lo
+                    // movio algo de lo de arriba, como un socket): computeWorld
+                    // escribe en la cache del Transform y en la de sus padres:
+                    // al final, en serie.
+                    if (transform_pool.get(pending[i].e.handle()).dirty) {
+                        mode[i] = 3;
+                        continue;
+                    }
+                    finish_actor(pending[i], i, true);
+                }
+            });
+            for (std::size_t i = 0; i < total; ++i) {
+                if (mode[i] == 0) continue;
+                const PendingActor& p = pending[i];
+                if (mode[i] == 3) {
+                    finish_actor(p, i, false);
+                    ++moved_count;
+                    continue;
+                }
+                const entt::entity h = p.e.handle();
+                if (!procedural_.empty()) procedural_.erase(h);
+                if (!physbones_.empty()) physbones_.erase(h);
+                assignLightmap(actors[i], p.e, *p.renderer_component, *p.data, renderer);
+                ++parallel_count;
+            }
+        }
+        prof::counter("Actores en paralelo", static_cast<double>(parallel_count));
+        prof::counter("Actores movidos (en serie)", static_cast<double>(moved_count));
+        count = total;
     }
     actors.resize(count);
     prof::counter("Animaciones evaluadas", static_cast<double>(anim_lod_evaluated_));
