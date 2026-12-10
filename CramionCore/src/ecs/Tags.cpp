@@ -1,4 +1,5 @@
 #include "CramionCore/ecs/Tags.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -52,7 +53,7 @@ bool addProjectTag(const std::string& tag) {
 }
 
 bool loadTags(const std::filesystem::path& file, std::vector<std::string>& tags) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     try {
         const nlohmann::json json = nlohmann::json::parse(in);

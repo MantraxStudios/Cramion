@@ -1,4 +1,5 @@
 #include "CramionCore/asset/ModelMaterials.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/asset/AssetManager.h"
 #include "CramionCore/asset/MaterialAsset.h"
@@ -242,8 +243,8 @@ bool colorCandidate(const std::filesystem::path& file, std::string& base, std::v
 void collectImages(const std::filesystem::path& folder, int depth, bool external,
                    const std::filesystem::path& model_folder, std::vector<Candidate>& out) {
     std::error_code ec;
-    if (!std::filesystem::is_directory(folder, ec)) return;
-    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+    if (!vfs::is_directory(folder, ec)) return;
+    for (vfs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code ec2;
         if (it->is_directory(ec2)) {
             if (depth > 0) collectImages(it->path(), depth - 1, external, model_folder, out);
@@ -425,7 +426,7 @@ private:
 
     std::filesystem::path freeFile(const std::string& name, const std::string& ext) {
         std::filesystem::path file = folder_ / crdata::fromUtf8(safeFileName(name) + ext);
-        for (int i = 2; std::filesystem::exists(file) || used_.count(file.wstring()) != 0; ++i) {
+        for (int i = 2; vfs::exists(file) || used_.count(file.wstring()) != 0; ++i) {
             file = folder_ / crdata::fromUtf8(safeFileName(name) + " " + std::to_string(i) + ext);
         }
         used_.insert(file.wstring());
@@ -445,7 +446,7 @@ private:
 int addCompanionMaps(MaterialAsset& m, const std::filesystem::path& image, const std::filesystem::path& assets_root,
                      const std::filesystem::path& texture_folder) {
     std::error_code ec;
-    if (image.empty() || !std::filesystem::is_regular_file(image, ec)) return 0;
+    if (image.empty() || !vfs::is_regular_file(image, ec)) return 0;
     const CompanionMaps maps = findCompanionMaps(image);
     const auto inside_assets = [&](const std::filesystem::path& p) {
         const std::string rel = crdata::utf8(p.lexically_relative(assets_root));
@@ -460,7 +461,7 @@ int addCompanionMaps(MaterialAsset& m, const std::filesystem::path& image, const
             std::filesystem::create_directories(texture_folder, ec2);
             file = texture_folder / found.filename();
             std::filesystem::copy_file(found, file, std::filesystem::copy_options::skip_existing, ec2);
-            if (!std::filesystem::exists(file, ec2)) return false;
+            if (!vfs::exists(file, ec2)) return false;
         }
         target = relativeToAssets(file, assets_root);
         ++added;
@@ -495,7 +496,7 @@ int addCompanionMaps(MaterialAsset& m, const std::filesystem::path& image, const
             if (!target->empty()) continue;
             const std::filesystem::path out = texture_folder / crdata::fromUtf8(stem + "_" + kChannel[c] + ".png");
             std::error_code ec2;
-            if (!std::filesystem::exists(out, ec2)) {
+            if (!vfs::exists(out, ec2)) {
                 if (!loaded && !(loaded = asset::loadImageRgba8(packed, image))) return;
                 asset::ImageRgba8 gray = image;
                 const std::size_t count = static_cast<std::size_t>(gray.width) * gray.height;
@@ -595,7 +596,7 @@ ExtractMaterialsResult extractModelMaterials(const AssetInfo& info, const std::f
                     for (const char* name : {"Textures", "textures", "Texture", "Tex"}) {
                         const std::filesystem::path sub = folder / name;
                         std::error_code ec2;
-                        if (!std::filesystem::is_directory(sub, ec2)) continue;
+                        if (!vfs::is_directory(sub, ec2)) continue;
                         if (!visited.insert(lower(crdata::utf8(std::filesystem::weakly_canonical(sub, ec2)))).second) continue;
                         collectImages(sub, 1, false, model_folder, candidates);
                     }
@@ -609,7 +610,7 @@ ExtractMaterialsResult extractModelMaterials(const AssetInfo& info, const std::f
             if (!info.source.empty()) {
                 const std::filesystem::path source_folder = info.source.parent_path();
                 std::error_code ec;
-                if (std::filesystem::is_directory(source_folder, ec) &&
+                if (vfs::is_directory(source_folder, ec) &&
                     source_folder.lexically_relative(assets_root).string().rfind("..", 0) == 0) {
                     collectImages(source_folder, 2, true, model_folder, candidates);
                     // Packs con las texturas en una carpeta hermana ("../Textures").
@@ -631,7 +632,7 @@ ExtractMaterialsResult extractModelMaterials(const AssetInfo& info, const std::f
         std::error_code ec;
         if (!t.source_path.empty()) {
             const std::filesystem::path source = crdata::fromUtf8(t.source_path);
-            if (std::filesystem::is_regular_file(source, ec)) return source;
+            if (vfs::is_regular_file(source, ec)) return source;
         }
         const std::string wanted = lower(crdata::utf8(crdata::fromUtf8(t.source_path.empty() ? t.name : t.source_path).filename()));
         if (wanted.empty()) return {};
@@ -700,7 +701,7 @@ ExtractMaterialsResult extractModelMaterials(const AssetInfo& info, const std::f
             std::error_code ec;
             std::filesystem::create_directories(texture_folder, ec);
             const std::string prefix = lower(splitSuffix(crdata::utf8(image.stem())).first);
-            for (std::filesystem::directory_iterator it(image.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+            for (vfs::directory_iterator it(image.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
                 if (!isImageExtension(it->path().extension().string())) continue;
                 const std::string s = lower(crdata::utf8(it->path().stem()));
                 if (s.rfind(prefix, 0) != 0) continue;
@@ -739,7 +740,7 @@ ExtractMaterialsResult extractModelMaterials(const AssetInfo& info, const std::f
 
             const std::filesystem::path file = material_folder / crdata::fromUtf8(safeFileName(key) + ".crmat");
             MaterialAsset existing;
-            if (std::filesystem::exists(file) && loadMaterial(file, existing) && existing.uuid.valid()) {
+            if (vfs::exists(file) && loadMaterial(file, existing) && existing.uuid.valid()) {
                 by_name[key] = existing.uuid;
                 ++result.reused;
                 // Un color que en realidad era otro mapa (AO, un canal de
@@ -815,7 +816,7 @@ std::filesystem::path mapFile(const std::filesystem::path& settings_folder) {
 }
 
 nlohmann::json readMaps(const std::filesystem::path& settings_folder) {
-    std::ifstream in(mapFile(settings_folder), std::ios::binary);
+    vfs::ifstream in(mapFile(settings_folder), std::ios::binary);
     if (!in) return nlohmann::json::object();
     nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
     return j.is_object() ? j : nlohmann::json::object();

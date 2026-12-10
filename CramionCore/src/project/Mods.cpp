@@ -1,4 +1,5 @@
 #include "CramionCore/project/Mods.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/Uuid.h"
 #include "CramionCore/project/DataPack.h"
@@ -149,7 +150,7 @@ int ModManager::mountEnabled(const std::filesystem::path& assets_root, const std
                 if (!it->is_regular_file(ec)) continue;
                 const std::filesystem::path rel = it->path().lexically_relative(source);
                 const std::filesystem::path dst = target / rel;
-                if (std::filesystem::exists(dst, ec)) continue;
+                if (vfs::exists(dst, ec)) continue;  // vfs: tambien lo del .crpack del juego
                 std::filesystem::create_directories(dst.parent_path(), ec);
                 if (std::filesystem::copy_file(it->path(), dst, ec)) {
                     mount.written.push_back(dst);
@@ -166,7 +167,7 @@ int ModManager::mountEnabled(const std::filesystem::path& assets_root, const std
             const std::filesystem::path dst = target / path8(m.entry);
             if (std::filesystem::exists(src, ec)) {
                 std::filesystem::create_directories(dst.parent_path(), ec);
-                if (!std::filesystem::exists(dst, ec) && std::filesystem::copy_file(src, dst, ec)) {
+                if (!vfs::exists(dst, ec) && std::filesystem::copy_file(src, dst, ec)) {
                     mount.written.push_back(dst);
                     appendJournal(journal, dst);
                 }

@@ -1,4 +1,5 @@
 #include "CramionCore/asset/LightmapUv.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <zstd.h>
 
@@ -64,7 +65,7 @@ struct Reader {
 };
 
 bool readBytes(const std::filesystem::path& file, std::uint64_t offset, std::uint64_t size, std::vector<std::uint8_t>& out) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     in.seekg(static_cast<std::streamoff>(offset));
     out.resize(static_cast<std::size_t>(size));
@@ -271,7 +272,7 @@ bool saveLightmapUvLayout(const std::filesystem::path& file, const LightmapUvLay
 
 bool loadLightmapUvLayout(const std::filesystem::path& file, LightmapUvLayout& out) {
     std::error_code error;
-    const std::uintmax_t size = std::filesystem::file_size(file, error);
+    const std::uintmax_t size = vfs::file_size(file, error);
     if (error || size < 16) return false;
     std::vector<std::uint8_t> bytes;
     if (!readBytes(file, 0, size, bytes)) return false;

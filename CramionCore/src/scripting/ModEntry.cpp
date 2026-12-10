@@ -1,4 +1,5 @@
 #include "CramionCore/scripting/ModEntry.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/ecs/Prefab.h"
 #include "CramionCore/scripting/VisualScript.h"
@@ -9,7 +10,7 @@ ecs::Entity startModEntry(ecs::World& world, const std::filesystem::path& assets
     if (mount.entry_asset.empty()) return {};
     const std::filesystem::path file = assets_root / std::filesystem::path(std::u8string(mount.entry_asset.begin(), mount.entry_asset.end()));
     std::error_code ec;
-    if (!std::filesystem::exists(file, ec)) {
+    if (!vfs::exists(file, ec)) {
         if (error != nullptr) *error = "no existe " + mount.entry_asset;
         return {};
     }

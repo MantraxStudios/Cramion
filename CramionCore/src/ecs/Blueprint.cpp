@@ -3,6 +3,7 @@
 // un prefab o vacio, y renombrarlo o moverlo (su .crgraph va con el).
 
 #include "CramionCore/ecs/Blueprint.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/ecs/MathUtil.h"
@@ -106,8 +107,8 @@ std::string uniqueStem(const std::filesystem::path& folder, const std::string& s
     std::error_code ec;
     for (int n = 0; n < 10000; ++n) {
         const std::string candidate = n == 0 ? stem : stem + " " + std::to_string(n);
-        if (!std::filesystem::exists(folder / fromUtf8(candidate + kPrefabExtension), ec) &&
-            !std::filesystem::exists(folder / fromUtf8(candidate + ".crgraph"), ec)) {
+        if (!vfs::exists(folder / fromUtf8(candidate + kPrefabExtension), ec) &&
+            !vfs::exists(folder / fromUtf8(candidate + ".crgraph"), ec)) {
             return candidate;
         }
     }
@@ -148,7 +149,7 @@ bool prepare(const BlueprintCreateOptions& options, Prepared& p, std::string* er
     p.folder = options.folder.is_absolute() ? options.folder : options.assets_root / options.folder;
     std::error_code ec;
     std::filesystem::create_directories(p.folder, ec);
-    if (!std::filesystem::is_directory(p.folder, ec)) {
+    if (!vfs::is_directory(p.folder, ec)) {
         if (error) *error = "no se pudo crear la carpeta " + utf8(p.folder);
         return false;
     }
@@ -288,7 +289,7 @@ std::filesystem::path uniqueAssetPath(const std::filesystem::path& folder, const
     for (int n = 0; n < 10000; ++n) {
         const std::filesystem::path candidate =
             folder / fromUtf8((n == 0 ? stem : stem + " " + std::to_string(n)) + extension);
-        if (!std::filesystem::exists(candidate, ec)) return candidate;
+        if (!vfs::exists(candidate, ec)) return candidate;
     }
     return folder / fromUtf8(stem + " " + Uuid::generate().toString().substr(0, 8) + extension);
 }
@@ -437,7 +438,7 @@ bool convertPrefabToBlueprint(const std::filesystem::path& prefab_file, const st
     bool add_component = true;
     vscript::Graph graph;
     if (const vscript::VisualScript* vs = root.tryGet<vscript::VisualScript>(); vs != nullptr && !vs->graph.empty() &&
-                                                                               std::filesystem::exists(assets_root / fromUtf8(vs->graph), ec)) {
+                                                                               vfs::exists(assets_root / fromUtf8(vs->graph), ec)) {
         // Reutiliza el grafo de la raiz (puede que lo usen otras entidades).
         out.graph_rel = vs->graph;
         out.graph_file = assets_root / fromUtf8(vs->graph);
@@ -511,16 +512,16 @@ bool relocateBlueprintGraph(const std::filesystem::path& old_prefab, const std::
     if (info.graph_path.empty()) return true;
     std::error_code ec;
     const std::filesystem::path old_graph = assets_root / fromUtf8(info.graph_path);
-    if (!std::filesystem::exists(old_graph, ec)) return true;  // ya no esta: nada que mover
+    if (!vfs::exists(old_graph, ec)) return true;  // ya no esta: nada que mover
     // Solo su propio grafo: el que estaba al lado del prefab viejo con su nombre.
     std::filesystem::path expected = old_prefab;
     expected.replace_extension(".crgraph");
-    if (!std::filesystem::exists(expected, ec) || !std::filesystem::equivalent(expected, old_graph, ec) || ec) return true;
+    if (!vfs::exists(expected, ec) || !vfs::equivalent(expected, old_graph, ec) || ec) return true;
 
     std::filesystem::path target = new_prefab;
     target.replace_extension(".crgraph");
-    const bool same_file = std::filesystem::exists(target, ec) && std::filesystem::equivalent(target, old_graph, ec) && !ec;
-    if (!same_file && std::filesystem::exists(target, ec)) {
+    const bool same_file = vfs::exists(target, ec) && vfs::equivalent(target, old_graph, ec) && !ec;
+    if (!same_file && vfs::exists(target, ec)) {
         target = uniqueAssetPath(target.parent_path(), utf8(new_prefab.stem()), ".crgraph");
     }
     // Mismo archivo y mismo nombre: no hay nada que hacer (solo cambio el caso en otro sitio).
@@ -538,7 +539,7 @@ bool relocateBlueprintGraph(const std::filesystem::path& old_prefab, const std::
 
     // Escenas y prefabs (este tambien: el VisualScript de su raiz) que lo usan.
     std::vector<std::filesystem::path> files;
-    for (std::filesystem::recursive_directory_iterator it(assets_root, std::filesystem::directory_options::skip_permission_denied, ec), end;
+    for (vfs::recursive_directory_iterator it(assets_root, std::filesystem::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
         std::string ext = utf8(it->path().extension());
@@ -546,7 +547,7 @@ bool relocateBlueprintGraph(const std::filesystem::path& old_prefab, const std::
         if (ext == ".crscene" || ext == kPrefabExtension) files.push_back(it->path());
     }
     for (const std::filesystem::path& file : files) {
-        std::ifstream in(file, std::ios::binary);
+        vfs::ifstream in(file, std::ios::binary);
         if (!in) continue;
         std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         in.close();

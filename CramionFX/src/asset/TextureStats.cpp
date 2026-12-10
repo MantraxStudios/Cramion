@@ -1,4 +1,5 @@
 #include "CramionFX/asset/TextureStats.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionFX/asset/Dds.h"
 #include "CramionFX/asset/ImageFile.h"
@@ -84,7 +85,7 @@ bool averageStoredTextureLinear(const TextureData& t, core::Vec3& rgb, float* op
 bool averageImageFileLinear(const std::filesystem::path& file, core::Vec3& rgb, float* opaque_fraction) {
     if (file.empty()) return false;
     std::error_code error;
-    if (!std::filesystem::is_regular_file(file, error)) return false;
+    if (!vfs::is_regular_file(file, error)) return false;
     ImageRgba8 image;
     if (!loadImageRgba8(file, image, 256)) return false;
     TextureData t;

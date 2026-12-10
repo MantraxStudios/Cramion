@@ -1,4 +1,5 @@
 #include "CramionCore/terrain/HeightmapImport.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/terrain/TerrainTools.h"
@@ -23,7 +24,7 @@ std::string lowerExtension(const std::filesystem::path& file) {
 }
 
 bool readAll(const std::filesystem::path& file, std::vector<char>& bytes) {
-    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    vfs::ifstream in(file, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const std::streamsize size = in.tellg();
     if (size <= 0) return false;
@@ -182,7 +183,7 @@ bool writeTerrainGrid(const Heightmap& map, const TerrainGrid& grid, const std::
             }
             const std::filesystem::path file = assets_root / std::filesystem::path(tilePath(grid, x, z));
             std::error_code ec;
-            if (!options.overwrite && std::filesystem::exists(file, ec)) {
+            if (!options.overwrite && vfs::exists(file, ec)) {
                 if (progress != nullptr) ++progress->done;
                 continue;
             }

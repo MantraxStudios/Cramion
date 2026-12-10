@@ -9,6 +9,7 @@
 // Los paquetes montados sobreviven a los cambios de escena (rt.data_packs).
 
 #include "Modules.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/ecs/Prefab.h"
 
@@ -119,7 +120,7 @@ void registerDataPackApi(Runtime& rt) {
             const std::filesystem::path file = rt.findDataPack(name);
             for (auto it = rt.data_packs.begin(); it != rt.data_packs.end(); ++it) {
                 std::error_code e;
-                if (it->name == name || (!file.empty() && std::filesystem::equivalent(it->file, file, e))) {
+                if (it->name == name || (!file.empty() && vfs::equivalent(it->file, file, e))) {
                     project::unmountDataPack(*it, rt.root, rt.data_pack_journal);
                     rt.data_packs.erase(it);
                     if (rt.assets_changed) rt.assets_changed();

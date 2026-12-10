@@ -1,4 +1,5 @@
 #include "CramionCore/physics/PhysicsSettings.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -65,7 +66,7 @@ std::string PhysicsSettings::layerLabel(int layer) const {
 }
 
 bool loadPhysicsSettings(const std::filesystem::path& file, PhysicsSettings& settings) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         return false;
     }

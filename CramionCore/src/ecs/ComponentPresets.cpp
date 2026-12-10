@@ -1,4 +1,5 @@
 #include "CramionCore/ecs/ComponentPresets.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/ecs/Reflection.h"
 #include "CramionCore/ecs/SceneSerializer.h"
@@ -139,7 +140,7 @@ std::vector<ComponentPreset> builtinPresets(const std::string& component) {
 }
 
 bool readPreset(const std::filesystem::path& file, ComponentPreset& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         if (error) *error = "no se pudo abrir " + file.string();
         return false;
@@ -162,8 +163,8 @@ std::vector<ComponentPreset> projectPresets(const std::filesystem::path& assets,
     std::vector<ComponentPreset> out;
     std::error_code ec;
     const std::filesystem::path folder = presetFolder(assets, component);
-    if (!std::filesystem::is_directory(folder, ec)) return out;
-    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+    if (!vfs::is_directory(folder, ec)) return out;
+    for (const auto& entry : vfs::directory_iterator(folder, ec)) {
         if (!entry.is_regular_file() || entry.path().extension() != kPresetExtension) continue;
         ComponentPreset p;
         if (readPreset(entry.path(), p) && (p.component.empty() || p.component == component)) {

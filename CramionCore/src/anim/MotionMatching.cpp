@@ -1,4 +1,5 @@
 #include "CramionCore/anim/MotionMatching.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/anim/Humanoid.h"
 #include "CramionCore/ecs/MathUtil.h"
@@ -244,7 +245,7 @@ std::vector<std::string> splitMotionTags(const std::string& text) {
 // --- Archivo .crmmdb -------------------------------------------------------------------
 
 bool loadMotionDatabase(const std::filesystem::path& path, MotionDatabaseAsset& out, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;

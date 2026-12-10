@@ -5,6 +5,7 @@
 #include "CramionCore/asset/AssetManager.h"
 #include "CramionCore/lighting/BakeLights.h"
 #include "LightmapperInternal.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <algorithm>
 #include <chrono>
@@ -503,7 +504,7 @@ bool prepareMeshes(Context& ctx, std::vector<std::pair<LightmapUvPartKey, std::s
             in.uv_cache.empty() ? std::filesystem::path{} : lightmapUvCacheFile(in.uv_cache, source_hash, s.hash());
         if (!cache_file.empty()) {
             std::error_code ec;
-            hit = std::filesystem::exists(cache_file, ec) && loadLightmapUvLayout(cache_file, *layout) &&
+            hit = vfs::exists(cache_file, ec) && loadLightmapUvLayout(cache_file, *layout) &&
                   layout->source_hash == source_hash && layout->settings_hash == s.hash();
         }
         bool ok = hit;

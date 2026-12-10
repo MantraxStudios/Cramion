@@ -3,6 +3,7 @@
 // vistas previas del editor.
 
 #include "CramionCore/asset/ShaderGraph.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/asset/SurfaceShader.h"
 #include "CrData.h"
@@ -1579,7 +1580,7 @@ bool parse(const std::string& text, Graph& out, std::string* error) {
 }
 
 bool load(const std::filesystem::path& file, Graph& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         if (error) *error = "no se pudo abrir " + crdata::utf8(file);
         return false;
@@ -1734,7 +1735,7 @@ std::filesystem::path graphForShader(const std::filesystem::path& shader_file) {
     std::filesystem::path p = shader_file;
     p.replace_extension(kShaderGraphExtension);
     std::error_code e;
-    return std::filesystem::exists(p, e) ? p : std::filesystem::path{};
+    return vfs::exists(p, e) ? p : std::filesystem::path{};
 }
 
 bool isGeneratedShader(const std::string& text) {
@@ -1746,7 +1747,7 @@ bool writeGeneratedShader(const Graph& graph, const std::filesystem::path& graph
     const std::filesystem::path target = generatedShaderPath(graph_file);
     std::string existing;
     {
-        std::ifstream in(target, std::ios::binary);
+        vfs::ifstream in(target, std::ios::binary);
         if (in) {
             std::stringstream s;
             s << in.rdbuf();

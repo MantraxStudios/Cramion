@@ -1,4 +1,5 @@
 #include "CramionCore/asset/AssetDependencies.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/asset/AssetDatabase.h"
 
@@ -263,7 +264,7 @@ std::uint64_t fnv1a(const std::string& text) {
 }
 
 bool readFile(const std::filesystem::path& file, std::string& out, std::uint64_t limit) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     in.seekg(0, std::ios::end);
     const std::streamoff size = in.tellg();
@@ -326,7 +327,7 @@ DependencyFileScan scanFile(const std::filesystem::path& file, std::string relat
         scan.hash = fnv1a(text);
         textReferences(text, json, code, scan.refs);
     } else if (isFirstLineJson(extension)) {
-        std::ifstream in(file, std::ios::binary);
+        vfs::ifstream in(file, std::ios::binary);
         std::string line;
         if (in && std::getline(in, line) && line.size() < (16u << 20)) {
             scan.scanned = true;
@@ -523,7 +524,7 @@ void AssetDependencyGraph::build(const std::filesystem::path& assets_root, const
     std::vector<std::pair<std::filesystem::path, DependencyFileScan*>> work;
     std::vector<std::filesystem::path> absolute;
     std::error_code error;
-    for (std::filesystem::recursive_directory_iterator it(root_, std::filesystem::directory_options::skip_permission_denied, error), end;
+    for (vfs::recursive_directory_iterator it(root_, std::filesystem::directory_options::skip_permission_denied, error), end;
          !error && it != end; it.increment(error)) {
         std::error_code fe;
         if (!it->is_regular_file(fe)) continue;
@@ -843,21 +844,21 @@ DependencyPathScan AssetDependencyGraph::scanPaths(const std::filesystem::path& 
         scan.roots.push_back(relative);
         const std::filesystem::path path = relative.empty() ? root : root / fromUtf8(relative);
         std::error_code error;
-        const std::filesystem::file_status status = std::filesystem::status(path, error);
+        const std::filesystem::file_status status = vfs::status(path, error);
         const auto add = [&](const std::filesystem::path& file, std::string rel) {
             if (rel.empty() || skippedFile(rel)) return;
             std::error_code fe;
             DependencyFileScan f;
             f.path = std::move(rel);
-            f.size = std::filesystem::file_size(file, fe);
-            f.stamp = static_cast<std::int64_t>(std::filesystem::last_write_time(file, fe).time_since_epoch().count());
+            f.size = vfs::file_size(file, fe);
+            f.stamp = static_cast<std::int64_t>(vfs::last_write_time(file, fe).time_since_epoch().count());
             scan.files.push_back(std::move(f));
             absolute.push_back(file);
         };
-        if (std::filesystem::is_regular_file(status)) {
+        if (vfs::is_regular_file(status)) {
             add(path, relative);
-        } else if (std::filesystem::is_directory(status)) {
-            for (std::filesystem::recursive_directory_iterator it(path, std::filesystem::directory_options::skip_permission_denied, error), end;
+        } else if (vfs::is_directory(status)) {
+            for (vfs::recursive_directory_iterator it(path, std::filesystem::directory_options::skip_permission_denied, error), end;
                  !error && it != end; it.increment(error)) {
                 std::error_code fe;
                 if (it->is_regular_file(fe)) add(it->path(), relativeTo(root, it->path()));
@@ -945,7 +946,7 @@ std::vector<std::filesystem::path> AssetDependencyGraph::changedOnDisk(bool* ok)
     if (root_.empty()) return changed;
     std::vector<std::uint8_t> seen(nodes_.size(), 0);
     std::error_code error;
-    for (std::filesystem::recursive_directory_iterator it(root_, std::filesystem::directory_options::skip_permission_denied, error), end;
+    for (vfs::recursive_directory_iterator it(root_, std::filesystem::directory_options::skip_permission_denied, error), end;
          !error && it != end; it.increment(error)) {
         std::error_code fe;
         if (!it->is_regular_file(fe)) continue;
@@ -1150,7 +1151,7 @@ std::vector<std::filesystem::path> exportSettingsFiles(const std::filesystem::pa
     std::vector<std::filesystem::path> out;
     if (!project_file.empty()) out.push_back(project_file);
     std::error_code ec;
-    for (std::filesystem::recursive_directory_iterator it(settings_folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+    for (vfs::recursive_directory_iterator it(settings_folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
         std::error_code fe;
         if (!it->is_regular_file(fe)) continue;

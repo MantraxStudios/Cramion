@@ -1,4 +1,5 @@
 #include "CramionCore/ecs/AnimatorController.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/anim/Humanoid.h"
 
@@ -247,7 +248,7 @@ bool saveAnimatorController(const AnimatorController& c, const std::filesystem::
 
 bool loadAnimatorController(const std::filesystem::path& path, AnimatorController& out,
                             std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;
@@ -517,7 +518,7 @@ void readChannelKeys(const json& j, asset::AnimationChannel& channel) {
 
 bool loadAnimationClip(const std::filesystem::path& path, const asset::ModelData& model,
                        asset::AnimationClip& out, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;
@@ -655,7 +656,7 @@ std::vector<BoneMaskEntry> maskEntriesFromJson(const json& j) {
 }  // namespace
 
 bool loadBoneMask(const std::filesystem::path& path, BoneMask& out, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;
@@ -1172,7 +1173,7 @@ ClipMeta clipMetaFromJson(const json& j) {
 }  // namespace
 
 bool loadClipMetaFromCranim(const std::filesystem::path& path, ClipMeta& out, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;
@@ -1190,7 +1191,7 @@ bool loadClipMetaFromCranim(const std::filesystem::path& path, ClipMeta& out, st
 }
 
 bool saveClipMetaToCranim(const std::filesystem::path& path, const ClipMeta& meta, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;
@@ -1221,7 +1222,7 @@ std::filesystem::path clipMetaSidecarPath(const std::filesystem::path& model_pat
 
 bool loadModelClipMeta(const std::filesystem::path& sidecar, std::map<std::string, ClipMeta>& out, std::string* error) {
     out.clear();
-    std::ifstream file(sidecar, std::ios::binary);
+    vfs::ifstream file(sidecar, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + sidecar.string();
         return false;
@@ -1550,7 +1551,7 @@ std::filesystem::path createBoneMaskAsset(const std::vector<BoneMaskEntry>& bone
     if (path.extension() != ".crmask") path += ".crmask";
     std::error_code ec;
     const std::u8string stem = path.stem().u8string();
-    for (int i = 2; std::filesystem::exists(path, ec); ++i) {
+    for (int i = 2; vfs::exists(path, ec); ++i) {
         path = path.parent_path() / std::filesystem::path(stem + u8" " +
                                                           std::filesystem::path(std::to_string(i)).u8string() + u8".crmask");
     }

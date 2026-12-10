@@ -1,4 +1,5 @@
 #include "CramionCore/scripting/VisualScript.h"
+#include <CramionFX/core/Vfs.h>
 
 // La definicion de ComponentRegistry::registerComponent<T>.
 #include "CramionCore/ecs/World.h"
@@ -1894,7 +1895,7 @@ std::string graphToJson(const Graph& g) {
 }
 
 bool loadGraph(const std::filesystem::path& path, Graph& out, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;

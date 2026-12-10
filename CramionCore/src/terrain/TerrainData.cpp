@@ -1,4 +1,5 @@
 #include "CramionCore/terrain/Terrain.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/terrain/TerrainGrid.h"
@@ -238,7 +239,7 @@ constexpr std::uint32_t kSectionHoles = 1u;
 }  // namespace
 
 bool TerrainData::load(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     char magic[4] = {};
     std::uint32_t version = 0;

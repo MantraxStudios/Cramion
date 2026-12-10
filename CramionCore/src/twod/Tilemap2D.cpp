@@ -1,4 +1,5 @@
 #include "CramionCore/twod/Tilemap2D.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionFX/asset/ImageFile.h>
 
@@ -124,7 +125,7 @@ bool tilesetFromJson(const std::string& text, Tileset& t) {
 }
 
 bool loadTileset(const std::filesystem::path& file, Tileset& tileset) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     std::stringstream text;
     text << in.rdbuf();

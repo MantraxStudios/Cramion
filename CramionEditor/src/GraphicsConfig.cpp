@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "GraphicsConfig.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionCore/cvar/CVar.h>
 #include <CramionCore/lighting/ReflectionProbes.h>
@@ -173,7 +174,7 @@ bool asText(const GraphicsValue& v, std::string& out) {
 // -----------------------------------------------------------------------------
 
 int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& renderer, GraphicsIniSource source) {
-    std::ifstream in(file);
+    vfs::ifstream in(file);
     if (!in) return 0;
     // Primero todo (la version puede ir en cualquier linea) y despues se aplica.
     std::vector<std::pair<std::string, std::string>> entries;
@@ -274,7 +275,7 @@ bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRendere
 }
 
 bool readWindowSettings(const std::filesystem::path& file, WindowMode& mode, int& width, int& height) {
-    std::ifstream in(file);
+    vfs::ifstream in(file);
     if (!in) return false;
     bool found = false;
     std::string line;
@@ -300,7 +301,7 @@ int clampFpsLimit(double fps) {
 }
 
 int readFpsLimit(const std::filesystem::path& file) {
-    std::ifstream in(file);
+    vfs::ifstream in(file);
     if (!in) return 0;
     int limit = 0;
     std::string line;

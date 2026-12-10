@@ -4,6 +4,7 @@
 // se deja todo en state.plan para evaluarlo en paralelo (evaluateLayered).
 
 #include "CramionCore/ecs/RenderSync.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <algorithm>
 #include <iostream>
@@ -23,7 +24,7 @@ void RenderSync::ensureClipMeta(std::uint32_t model, const Uuid& model_uuid, sce
     const std::filesystem::path sidecar = clipMetaSidecarPath(info->path);
     std::map<std::string, ClipMeta> metas;
     std::error_code ec;
-    if (std::filesystem::exists(sidecar, ec)) {  // lo normal: no hay (un stat por modelo y escena)
+    if (vfs::exists(sidecar, ec)) {  // lo normal: no hay (un stat por modelo y escena)
         std::string error;
         if (!loadModelClipMeta(sidecar, metas, &error)) {
             std::cerr << "[RenderSync] " << error << "\n";

@@ -11,6 +11,7 @@
 // Lo que falte se queda por defecto (un archivo viejo o escrito a mano se lee igual).
 
 #include "CramionCore/audio/Audio.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -70,7 +71,7 @@ AudioBusEffects effectsFromJson(const json& j) {
 }  // namespace
 
 bool loadAudioMixerSettings(const std::filesystem::path& file, AudioMixerSettings& settings) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     try {
         const json j = json::parse(in);

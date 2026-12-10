@@ -12,6 +12,7 @@
 
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanRenderer.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionFX/vk/CubeLut.h"
 #include "CramionFX/vk/DisplayOutputVk.h"
@@ -779,7 +780,7 @@ constexpr auto kColorLutCheckPeriod = std::chrono::seconds(1);
 
 std::filesystem::file_time_type fileTime(const std::string& path) {
     std::error_code ec;
-    const auto t = std::filesystem::last_write_time(pathFromUtf8(path), ec);
+    const auto t = vfs::last_write_time(pathFromUtf8(path), ec);
     return ec ? std::filesystem::file_time_type{} : t;
 }
 }  // namespace

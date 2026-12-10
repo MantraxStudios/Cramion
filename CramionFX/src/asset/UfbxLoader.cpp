@@ -1,4 +1,5 @@
 #include "UfbxLoader.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <ufbx.h>
 
@@ -81,7 +82,7 @@ Quat toQuat(const ufbx_quat& q) {
 }
 
 bool readFile(const std::filesystem::path& path, std::vector<std::uint8_t>& bytes) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    vfs::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) return false;
     const std::streamsize size = file.tellg();
     if (size <= 0) return false;
@@ -996,7 +997,7 @@ private:
             candidates.push_back(directory_ / "textures" / name);
             for (const std::filesystem::path& candidate : candidates) {
                 std::error_code error;
-                if (std::filesystem::is_regular_file(candidate, error)) {
+                if (vfs::is_regular_file(candidate, error)) {
                     data.source_path = candidate.string();
                     loaded = true;
                     break;

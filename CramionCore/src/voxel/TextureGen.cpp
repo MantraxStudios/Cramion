@@ -9,6 +9,7 @@
 // por fotos o por un pack de texturas.
 
 #include "CramionCore/voxel/Voxel.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionFX/asset/ImageFile.h>
 #include <CramionFX/vk/VoxelPass.h>
@@ -2651,7 +2652,7 @@ std::uint8_t byte(float v) { return static_cast<std::uint8_t>(std::clamp(v * 255
 // Imagen de `folder` reescalada a size x size (bilineal). false si no existe.
 bool loadResized(const std::filesystem::path& file, std::uint32_t size, std::vector<std::uint8_t>& out) {
     std::error_code error;
-    if (file.empty() || !std::filesystem::exists(file, error)) return false;
+    if (file.empty() || !vfs::exists(file, error)) return false;
     asset::ImageRgba8 image;
     if (!asset::loadImageRgba8(file, image, 4096) || image.width == 0 || image.height == 0) return false;
     out.assign(static_cast<std::size_t>(size) * size * 4, 0);
@@ -2814,7 +2815,7 @@ namespace {
 // (16, 32, 64... -> 256), se amplia por vecino mas cercano: el pixel art sigue nitido. Si no, como loadResized.
 bool loadPackImage(const std::filesystem::path& file, std::uint32_t size, std::vector<std::uint8_t>& out) {
     std::error_code error;
-    if (file.empty() || !std::filesystem::exists(file, error)) return false;
+    if (file.empty() || !vfs::exists(file, error)) return false;
     asset::ImageRgba8 image;
     if (!asset::loadImageRgba8(file, image, 4096) || image.width == 0 || image.height == 0) return false;
     if (image.width == image.height && image.width <= size && size % image.width == 0) {

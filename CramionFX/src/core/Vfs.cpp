@@ -325,6 +325,16 @@ bool is_empty(const std::filesystem::path& path, std::error_code& ec) noexcept {
     return std::filesystem::is_empty(path, ec);
 }
 
+bool equivalent(const std::filesystem::path& a, const std::filesystem::path& b, std::error_code& ec) noexcept {
+    ec.clear();
+    Hit ha;
+    Hit hb;
+    const bool pa = packedHitNoThrow(a, ha);
+    const bool pb = packedHitNoThrow(b, hb);
+    if (pa || pb) return pa && pb && ha.provider == hb.provider && ha.relative == hb.relative;
+    return std::filesystem::equivalent(a, b, ec);
+}
+
 std::uintmax_t file_size(const std::filesystem::path& path) {
     Hit hit;
     if (packedHitNoThrow(path, hit)) {

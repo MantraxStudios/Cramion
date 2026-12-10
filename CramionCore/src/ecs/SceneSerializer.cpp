@@ -1,4 +1,5 @@
 #include "CramionCore/ecs/SceneSerializer.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "SerializerInternal.h"
 
@@ -268,7 +269,7 @@ bool saveScene(const World& world, const std::filesystem::path& path, std::strin
 }
 
 bool loadScene(World& world, const std::filesystem::path& path, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;
@@ -375,7 +376,7 @@ Uuid parsedRootUuid(const ParsedEntities& parsed) {
 }
 
 Uuid readSceneUuid(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         return {};
     }

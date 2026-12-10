@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanShader.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -63,10 +64,10 @@ vk::raii::ShaderModule loadModule(const VulkanDevice& device, const std::string&
     if (compat::lite()) {
         const std::filesystem::path lite = directory() / "compat" / file_name;
         std::error_code error;
-        if (std::filesystem::exists(lite, error)) path = lite;
+        if (vfs::exists(lite, error)) path = lite;
     }
 
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    vfs::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
         throw std::runtime_error("No se pudo abrir el shader: " + path.string() +
                                  "\nCompila el objetivo 'shaders' o reconfigura CMake.");

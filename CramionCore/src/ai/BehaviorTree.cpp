@@ -1,4 +1,5 @@
 #include "CramionCore/ai/BehaviorTree.h"
+#include <CramionFX/core/Vfs.h>
 
 // La definicion de ComponentRegistry::registerComponent<T>.
 #include "CramionCore/ecs/Components.h"
@@ -894,7 +895,7 @@ bool behaviorTreeFromJson(const std::string& text, BehaviorTreeAsset& out, std::
 }
 
 bool loadBehaviorTree(const std::filesystem::path& path, BehaviorTreeAsset& out, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;

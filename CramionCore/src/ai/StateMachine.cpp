@@ -1,4 +1,5 @@
 #include "CramionCore/ai/StateMachine.h"
+#include <CramionFX/core/Vfs.h>
 
 // La definicion de ComponentRegistry::registerComponent<T>.
 #include "CramionCore/ecs/World.h"
@@ -435,7 +436,7 @@ bool stateMachineFromJson(const std::string& text, StateMachineAsset& out, std::
 }
 
 bool loadStateMachine(const std::filesystem::path& path, StateMachineAsset& out, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;

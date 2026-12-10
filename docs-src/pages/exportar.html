@@ -25,10 +25,12 @@
     game.ini         escena inicial, título, ventana...
     banner.png       el banner de la ventana de arranque</code></pre>
 <p>
-  La primera vez que se abre, el juego descomprime los assets en <code>%LOCALAPPDATA%/Cramion/Games/&lt;Juego&gt;</code> (y
-  solo vuelve a hacerlo si cambian). Los guardados de <code>Prefs</code> van a <code>%LOCALAPPDATA%/Cramion/Saves</code> y el
-  registro y los informes de fallos a <code>%LOCALAPPDATA%/Cramion/Logs</code>. Al arrancar comprueba que lo descomprimido
-  sigue como lo dejó (ver <a href="#integridad">Integridad de los assets</a>).
+  El juego lee los assets directamente del <code>.crpack</code>, sin descomprimirlo (ver
+  <a href="#modo-directo">Paquete sin descomprimir</a>). Con <code>pack.Mode=extraer</code>, como hasta la 3.0, la primera
+  vez que se abre los descomprime en <code>%LOCALAPPDATA%/Cramion/Games/&lt;Juego&gt;</code> (y solo vuelve a hacerlo si
+  cambian) y al arrancar comprueba que lo descomprimido sigue como lo dejó (ver <a href="#integridad">Integridad de los
+  assets</a>). Los guardados de <code>Prefs</code> van a <code>%LOCALAPPDATA%/Cramion/Saves</code> y el registro y los
+  informes de fallos a <code>%LOCALAPPDATA%/Cramion/Logs</code>.
 </p>
 
 <h3 id="arranque">Al abrir el juego</h3>
@@ -72,6 +74,47 @@
   <code>verify_assets=none</code>, <code>quick</code> (por defecto, sin línea) o <code>full</code>. El servidor dedicado hace lo
   mismo con su carpeta. Si tu juego escribe <em>a propósito</em> sobre archivos que venían en el paquete, usa
   <code>none</code> (o, mejor, guarda esos datos con <code>Save</code>/<code>Prefs</code>, que van a otra carpeta).
+</p>
+
+<h3 id="modo-directo">Paquete sin descomprimir (modo directo)</h3>
+<p>
+  Desde la 3.1 el juego lee los assets <strong>directamente del <code>.crpack</code></strong>: no lo descomprime al primer
+  arranque ni deja una copia en el disco. El motor sigue viendo los mismos archivos en
+  <code>%LOCALAPPDATA%/Cramion/Games/&lt;Juego&gt;</code>, pero la carpeta está casi vacía: cada archivo sale del paquete cuando
+  se lee, verificado con su XXH64 (los grandes que se leen por trozos, como la música, bloque a bloque con las sumas de la
+  3.0). Se puede leer desde varios hilos a la vez.
+</p>
+<ul>
+  <li>El primer arranque no espera a descomprimir y el disco no guarda el paquete dos veces. En Android el paquete se lee
+    dentro del APK (va sin comprimir en el zip) o del OBB: tampoco ocupa el doble en el móvil.</li>
+  <li>Lo que necesita un archivo de verdad (los vídeos, que abre el decodificador del sistema, o un <code>.datapack</code>
+    que viene dentro del paquete) se saca a esa carpeta la primera vez que se usa, verificado, y se reutiliza mientras el
+    paquete no cambie. Los sonidos se leen del paquete (también la música, por trozos).</li>
+  <li>Si el paquete no se puede abrir o montar, el juego vuelve solo al <strong>modo extraer</strong> (lo de antes) y lo dice
+    en el registro (líneas <code>[Paquete]</code>). Si una lectura falla (un paquete dañado, un error de disco) se apunta en
+    el registro y el siguiente arranque descomprime ese paquete; con un paquete nuevo vuelve a probar el modo directo.</li>
+  <li>Los paquetes de antes de la 3.0 (sin sumas) y los juegos ya exportados funcionan igual: el reproductor nuevo los lee en
+    su sitio con el checksum de zstd de cada archivo. Al pasar de un modo a otro, lo descomprimido antes se borra en segundo
+    plano.</li>
+</ul>
+<p>
+  El modo se elige con la CVar <code>pack.Mode</code> (<code>directo</code> o <code>extraer</code>) en
+  <code>ProjectSettings/CVars.json</code>, con <code>pack_mode=extraer</code> en <code>game.ini</code> o, para probar, con la
+  variable de entorno <code>CRAMION_PACK_MODE</code>. En modo directo <code>verify_assets</code> no hace falta (no hay copia
+  que se pueda estropear y cada lectura se comprueba). Lo que tu juego escriba en esa carpeta no tapa a lo del paquete: los
+  datos del jugador, con <code>Save</code>/<code>Prefs</code>.
+</p>
+
+<h3 id="consola">Exportar desde la consola</h3>
+<p>
+  <code>cramion_pack_tool &lt;proyecto&gt; &lt;carpeta&gt;</code> (junto al editor) exporta para Windows sin abrir el editor,
+  con el mismo paquete que <em>Exportar juego</em> (lotes estáticos y las texturas ya comprimidas de la caché del proyecto):
+  sale <code>&lt;carpeta&gt;/&lt;Juego&gt;/&lt;Juego&gt;.exe</code> con su <code>Game/</code>. Opciones: <code>--name</code>,
+  <code>--scene</code> (escena inicial dentro de <code>Assets</code>), <code>--scripts</code> (la DLL de los scripts de C++,
+  por ejemplo <code>Library/CppScripts/scripts_*.dll</code>), <code>--player</code> (la carpeta con
+  <code>CramionPlayer.exe</code>, <code>shaders/</code> y las DLL), <code>--level</code> (zstd, 6), <code>--no-batching</code>,
+  <code>--no-textures</code>, <code>--pack-only</code> (solo <code>Game/</code>) e <code>--ini</code> (una línea más para
+  <code>game.ini</code>, como <code>pack_mode=extraer</code>). Sirve para integración continua y para medir el arranque.
 </p>
 
 <h3 id="configuraciones">Configuraciones de compilación</h3>

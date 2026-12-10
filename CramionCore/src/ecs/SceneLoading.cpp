@@ -1,4 +1,5 @@
 #include "CramionCore/ecs/SceneLoading.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/Components.h"
@@ -245,7 +246,7 @@ int AsyncSceneLoader::load(const std::filesystem::path& file, SceneLoadMode mode
     op.job = job;
     jobs::scheduleIo(
         [job]() {
-            std::ifstream in(job->file, std::ios::binary);
+            vfs::ifstream in(job->file, std::ios::binary);
             if (!in) {
                 job->error = "no se pudo abrir " + job->file.string();
                 job->state.store(2, std::memory_order_release);

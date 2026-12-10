@@ -115,6 +115,9 @@ std::filesystem::file_time_type last_write_time(const std::filesystem::path& pat
 std::filesystem::file_time_type last_write_time(const std::filesystem::path& path, std::error_code& ec) noexcept;
 std::filesystem::file_status status(const std::filesystem::path& path);
 std::filesystem::file_status status(const std::filesystem::path& path, std::error_code& ec) noexcept;
+// Como std::filesystem::equivalent (que pide que los dos existan en disco):
+// lo del paquete es lo mismo si es la misma ruta dentro del mismo montaje.
+bool equivalent(const std::filesystem::path& a, const std::filesystem::path& b, std::error_code& ec) noexcept;
 // Con un file_status ya leido (vfs::status): las de siempre.
 inline bool exists(std::filesystem::file_status s) noexcept { return std::filesystem::exists(s); }
 inline bool is_regular_file(std::filesystem::file_status s) noexcept { return std::filesystem::is_regular_file(s); }

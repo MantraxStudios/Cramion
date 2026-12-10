@@ -1,4 +1,5 @@
 #include "CramionCore/asset/MaterialAsset.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CrData.h"
 
@@ -65,7 +66,7 @@ std::uint64_t mixFloat(std::uint64_t h, float f) {
 }  // namespace
 
 bool loadMaterial(const std::filesystem::path& path, MaterialAsset& out, std::string* error) {
-    std::ifstream in(path, std::ios::binary);
+    vfs::ifstream in(path, std::ios::binary);
     if (!in) {
         if (error) *error = "no se pudo abrir " + crdata::utf8(path);
         return false;
@@ -407,7 +408,7 @@ CompanionMaps findCompanionMaps(const std::filesystem::path& color_image) {
     };
     std::vector<std::pair<std::filesystem::path, std::string>> files;  // ruta, nombre en minusculas
     std::error_code ec;
-    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+    for (vfs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code ec2;
         if (!it->is_regular_file(ec2)) continue;
         const std::string ext = lower(it->path().extension().string());

@@ -407,3 +407,13 @@ target_include_directories(CramionMultiPlayTests PRIVATE "${CMAKE_CURRENT_SOURCE
 if(WIN32)
     target_link_libraries(CramionMultiPlayTests PRIVATE shell32)  # CommandLineToArgvW (ida y vuelta)
 endif()
+
+# cramion_pack_tool (consola, 3.1): exporta un proyecto para Windows sin abrir
+# el editor, con el mismo paquete que Archivo > Exportar juego (ExportPack.cpp).
+# Para medir y probar el juego exportado (paquete sin descomprimir).
+add_executable(cramion_pack_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/PackTool.cpp"
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/src/ExportPack.cpp"
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/src/BuildConfig.cpp")
+target_include_directories(cramion_pack_tool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(cramion_pack_tool PRIVATE Cramion::Core ${CRAMION_SHELL_LIBS})
+set_target_properties(cramion_pack_tool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

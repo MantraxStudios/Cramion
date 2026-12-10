@@ -17,6 +17,7 @@
 // Las condiciones "Expresion" y Script Condition las evalua ai/Expression.
 
 #include "Modules.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/ai/BehaviorTree.h"
 #include "CramionCore/ai/StateMachine.h"
@@ -80,11 +81,11 @@ struct AssetIndex {
         indexed_frame = rt.frame;
         files.clear();
         std::error_code e;
-        if (rt.root.empty() || !std::filesystem::is_directory(rt.root, e)) return;
-        for (std::filesystem::recursive_directory_iterator it(rt.root, std::filesystem::directory_options::skip_permission_denied, e);
-             !e && it != std::filesystem::recursive_directory_iterator(); it.increment(e)) {
+        if (rt.root.empty() || !vfs::is_directory(rt.root, e)) return;
+        for (vfs::recursive_directory_iterator it(rt.root, std::filesystem::directory_options::skip_permission_denied, e);
+             !e && it != vfs::recursive_directory_iterator(); it.increment(e)) {
             if (it->path().extension() != extension) continue;
-            std::ifstream in(it->path(), std::ios::binary);
+            vfs::ifstream in(it->path(), std::ios::binary);
             const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
             if (j.is_object() && j.contains("uuid") && j["uuid"].is_string()) {
                 const Uuid uuid = Uuid::parse(j["uuid"].get<std::string>());

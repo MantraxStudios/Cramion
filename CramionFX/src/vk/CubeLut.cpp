@@ -1,4 +1,5 @@
 #include "CramionFX/vk/CubeLut.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <algorithm>
 #include <charconv>
@@ -232,7 +233,7 @@ bool parseCubeLut(std::string_view text, CubeLut& out, std::string& error) {
 }
 
 bool loadCubeLut(const std::filesystem::path& file, CubeLut& out, std::string& error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         error = "LUT .cube: no se pudo abrir " + file.string();
         return false;

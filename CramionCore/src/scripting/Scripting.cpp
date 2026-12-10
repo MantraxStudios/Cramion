@@ -3,6 +3,7 @@
 // modulos de native/ (Modules.h).
 
 #include "CramionCore/scripting/Scripting.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "ScriptRuntime.h"
 #include "native/Modules.h"
@@ -89,7 +90,7 @@ std::filesystem::path pathFromUtf8(const std::string& text) {
 }
 
 bool readTextFile(const std::filesystem::path& file, std::string& out) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     std::ostringstream ss;
     ss << in.rdbuf();
@@ -207,9 +208,9 @@ std::filesystem::path ScriptSystem::Impl::findDataPack(const std::string& name) 
     std::error_code e;
     for (const fs::path& base : bases) {
         fs::path candidate = wanted.is_absolute() || base.empty() ? wanted : base / wanted;
-        if (fs::is_regular_file(candidate, e)) return candidate;
+        if (vfs::is_regular_file(candidate, e)) return candidate;
         candidate += project::kDataPackExtension;
-        if (fs::is_regular_file(candidate, e)) return candidate;
+        if (vfs::is_regular_file(candidate, e)) return candidate;
     }
     return {};
 }
@@ -217,7 +218,7 @@ std::filesystem::path ScriptSystem::Impl::findDataPack(const std::string& name) 
 const project::DataPackMount* ScriptSystem::Impl::mountedPack(const std::filesystem::path& file) const {
     std::error_code e;
     for (const project::DataPackMount& m : data_packs) {
-        if (std::filesystem::equivalent(m.file, file, e)) return &m;
+        if (vfs::equivalent(m.file, file, e)) return &m;
     }
     return nullptr;
 }
@@ -265,10 +266,10 @@ std::filesystem::path ScriptSystem::Impl::findScene(const std::string& name) con
     std::filesystem::path direct = root / pathFromUtf8(name);
     if (direct.extension() != ".crscene") direct += ".crscene";
     std::error_code e;
-    if (std::filesystem::is_regular_file(direct, e)) return direct;
+    if (vfs::is_regular_file(direct, e)) return direct;
     const std::string wanted = lowerText(pathFromUtf8(name).stem().string());
-    for (std::filesystem::recursive_directory_iterator it(root, std::filesystem::directory_options::skip_permission_denied, e);
-         !e && it != std::filesystem::recursive_directory_iterator(); it.increment(e)) {
+    for (vfs::recursive_directory_iterator it(root, std::filesystem::directory_options::skip_permission_denied, e);
+         !e && it != vfs::recursive_directory_iterator(); it.increment(e)) {
         if (it->path().extension() != ".crscene") continue;
         if (lowerText(it->path().stem().string()) == wanted) return it->path();
     }
@@ -277,7 +278,7 @@ std::filesystem::path ScriptSystem::Impl::findScene(const std::string& name) con
 
 std::string ScriptSystem::Impl::prefabText(const std::filesystem::path& file) {
     std::error_code ec;
-    const auto stamp = std::filesystem::last_write_time(file, ec);
+    const auto stamp = vfs::last_write_time(file, ec);
     if (ec) return {};
     // Tope de la cache de texto de prefabs (LRU por bytes).
     constexpr std::size_t kPrefabCacheBytes = 48u << 20;
@@ -539,7 +540,7 @@ void ScriptSystem::setPrefsFile(const std::filesystem::path& file) {
     Impl& d = *impl_;
     d.prefs_file = file;
     d.prefs.clear();
-    std::ifstream in(file);
+    vfs::ifstream in(file);
     std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();  // escrito en Windows (CRLF), leido en Android

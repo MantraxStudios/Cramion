@@ -5,6 +5,7 @@
 // VulkanRenderer::chooseLod), asi que no hay distancias que ajustar.
 
 #include "CramionFX/asset/Model.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <meshoptimizer.h>
 
@@ -145,7 +146,7 @@ bool alphaCutout(const ModelData& model, const MaterialData& material) {
             alpha = headerAlpha(t.encoded.data(), std::min<std::size_t>(t.encoded.size(), 4096));
         } else if (!t.source_path.empty()) {
             // Perezosa: solo la cabecera del archivo.
-            std::ifstream in(std::filesystem::path(reinterpret_cast<const char8_t*>(t.source_path.c_str())), std::ios::binary);
+            vfs::ifstream in(std::filesystem::path(reinterpret_cast<const char8_t*>(t.source_path.c_str())), std::ios::binary);
             std::uint8_t head[4096];
             in.read(reinterpret_cast<char*>(head), sizeof(head));
             const std::size_t got = in ? sizeof(head) : static_cast<std::size_t>(std::max<std::streamsize>(in.gcount(), 0));

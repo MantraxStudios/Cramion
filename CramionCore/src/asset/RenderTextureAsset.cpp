@@ -1,4 +1,5 @@
 #include "CramionCore/asset/RenderTextureAsset.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -8,7 +9,7 @@
 namespace cramion::assets {
 
 bool loadRenderTexture(const std::filesystem::path& path, RenderTextureAsset& out, std::string* error) {
-    std::ifstream in(path, std::ios::binary);
+    vfs::ifstream in(path, std::ios::binary);
     if (!in) {
         if (error != nullptr) *error = "no se puede abrir";
         return false;

@@ -15,6 +15,7 @@
 // el hijo); la raiz del anidado tiene el id de su registro.
 
 #include "PrefabNesting.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/asset/AssetDatabase.h"
 #include "CramionCore/cvar/CVar.h"
@@ -56,7 +57,7 @@ std::string toUtf8(const std::filesystem::path& path) {
 
 std::string readText(const std::filesystem::path& file) {
     if (file.empty()) return {};
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return {};
     std::stringstream text;
     text << in.rdbuf();
@@ -178,7 +179,7 @@ bool loadLink(const json& link, const std::filesystem::path& from, Loaded& out) 
     const auto attempt = [&](const std::filesystem::path& candidate) {
         if (candidate.empty()) return false;
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(candidate, ec)) return false;
+        if (!vfs::is_regular_file(candidate, ec)) return false;
         json raw = parseObject(readText(candidate));
         if (raw.empty()) return false;
         const Uuid found = Uuid::parse(raw.value("uuid", std::string{}));
@@ -1061,7 +1062,7 @@ std::vector<Uuid> prefabDependencies(const std::filesystem::path& file) {
 
 bool createPrefabVariant(const std::filesystem::path& base_file, const std::filesystem::path& variant_file, std::string* error) {
     std::error_code ec;
-    if (std::filesystem::exists(variant_file, ec) && std::filesystem::equivalent(base_file, variant_file, ec)) {
+    if (vfs::exists(variant_file, ec) && vfs::equivalent(base_file, variant_file, ec)) {
         if (error) *error = "una variante no puede ser su propia base";
         return false;
     }
@@ -1423,7 +1424,7 @@ std::uint64_t prefabFilesStamp(const std::vector<std::filesystem::path>& files) 
     std::uint64_t h = 0;
     for (const std::filesystem::path& f : files) {
         std::error_code ec;
-        const auto stamp = std::filesystem::last_write_time(f, ec);
+        const auto stamp = vfs::last_write_time(f, ec);
         const std::uint64_t t = ec ? 0x5A5A5A5Aull : static_cast<std::uint64_t>(stamp.time_since_epoch().count());
         h = mix64(h ^ (t + 0x9E3779B97F4A7C15ull)) + 1;
     }

@@ -37,6 +37,7 @@
 //     leido tiene una con el mismo hash, se carga sin generar.
 
 #include "CramionCore/navigation/Navigation.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/Components.h"
@@ -3342,7 +3343,7 @@ std::vector<NavLinkEvent> NavigationSystem::takeLinkEvents() {
 bool loadSceneNavMesh(NavigationSystem& nav, const std::filesystem::path& scene_file, std::string* error) {
     std::error_code ec;
     const std::filesystem::path file = scene_file.empty() ? std::filesystem::path() : navMeshFile(scene_file);
-    if (file.empty() || !std::filesystem::exists(file, ec)) {
+    if (file.empty() || !vfs::exists(file, ec)) {
         nav.forgetBaked();
         return true;
     }

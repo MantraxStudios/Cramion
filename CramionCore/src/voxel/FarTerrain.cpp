@@ -3,6 +3,7 @@
 // en los hilos de jobs, cache en disco y cambio sin agujeros.
 
 #include "FarTerrain.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/jobs/JobSystem.h"
@@ -98,7 +99,7 @@ std::filesystem::path cacheFile(const std::filesystem::path& folder, int level, 
 }
 
 bool readCache(const std::filesystem::path& file, int level, int tx, int tz, std::vector<Generator::FarColumn>& out) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     std::uint32_t header[5]{};
     if (!in.read(reinterpret_cast<char*>(header), sizeof(header))) return false;

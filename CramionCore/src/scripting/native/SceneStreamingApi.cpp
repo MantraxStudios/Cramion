@@ -37,6 +37,7 @@
 //   Scene::release(bala);                                  // al chocar (en vez de destroy)
 
 #include "Modules.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/Prefab.h"
@@ -236,7 +237,7 @@ std::shared_ptr<ParseJob> launchParse(State& s, const std::filesystem::path& fil
     }
     jobs::scheduleIo([job]() {
         std::error_code ec;
-        const auto stamp = std::filesystem::last_write_time(job->file, ec);
+        const auto stamp = vfs::last_write_time(job->file, ec);
         if (ec) {
             job->state.store(2, std::memory_order_release);
             return;
@@ -293,7 +294,7 @@ Template templateNow(State& s, const std::filesystem::path& file, const std::str
         return it->second.prefab;
     }
     std::error_code ec;
-    const auto stamp = std::filesystem::last_write_time(file, ec);
+    const auto stamp = vfs::last_write_time(file, ec);
     if (ec) return nullptr;
     if (it != s.cache.end() && it->second.stamp == stamp && depsFresh(it->second.deps, it->second.deps_stamp)) {
         it->second.checked = now;

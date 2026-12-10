@@ -1,5 +1,6 @@
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/EnvironmentMap.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -61,7 +62,7 @@ bool EnvironmentMap::load(const VulkanDevice& device, const std::filesystem::pat
     destroy();
 
     // --- Lectura (a memoria: asi valen rutas con cualquier caracter) ---
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         std::cerr << "[Entorno] No se pudo abrir " << path.string() << "\n";
         return false;

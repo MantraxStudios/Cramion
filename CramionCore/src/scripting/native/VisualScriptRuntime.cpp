@@ -46,6 +46,7 @@
 //     (flowed) y lo ultimo que leyo cada entrada (read).
 
 #include "Modules.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/MathUtil.h"
@@ -2347,7 +2348,7 @@ struct Host final : VisualScriptDebugHost {
         if (file.empty()) return false;
         std::error_code ec;
         const std::filesystem::path path = rt.root / pathFromUtf8(file);
-        const std::filesystem::file_time_type stamp = std::filesystem::last_write_time(path, ec);
+        const std::filesystem::file_time_type stamp = vfs::last_write_time(path, ec);
         if (ec) return false;
         const auto it = construction_cache.find(file);
         if (it != construction_cache.end() && it->second.stamp == stamp) return it->second.has;

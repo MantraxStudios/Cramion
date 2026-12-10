@@ -2,6 +2,7 @@
 // sistema (Recast/Detour) esta en NavigationSystem.cpp.
 
 #include "CramionCore/navigation/Navigation.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -211,7 +212,7 @@ float number(const nlohmann::json& j, const char* key, float fallback) {
 }  // namespace
 
 bool loadNavigationSettings(const std::filesystem::path& file, NavigationSettings& settings) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     nlohmann::json json = nlohmann::json::parse(in, nullptr, false);
     if (json.is_discarded() || !json.is_object()) return false;

@@ -2,6 +2,7 @@
 // a la navegacion porque necesita zstd.
 
 #include "CramionCore/navigation/NavMeshFile.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <zstd.h>
 
@@ -261,7 +262,7 @@ bool writeNavMeshFile(const std::filesystem::path& file, const NavBakeData& data
 
 bool readNavMeshFile(const std::filesystem::path& file, NavBakeData& data, std::string* error) {
     data = NavBakeData{};
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         setError(error, "no existe " + pathText(file));
         return false;

@@ -1,4 +1,5 @@
 #include "CramionCore/replay/Replay.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/anim/MotionMatching.h"
 #include "CramionCore/audio/Audio.h"
@@ -965,8 +966,8 @@ std::filesystem::path ReplaySystem::fileFor(const std::string& name) const {
 std::vector<std::string> ReplaySystem::list() const {
     std::vector<std::string> names;
     std::error_code ec;
-    if (folder_.empty() || !std::filesystem::is_directory(folder_, ec)) return names;
-    for (const auto& entry : std::filesystem::directory_iterator(folder_, ec)) {
+    if (folder_.empty() || !vfs::is_directory(folder_, ec)) return names;
+    for (const auto& entry : vfs::directory_iterator(folder_, ec)) {
         if (entry.path().extension() != ".crreplay") continue;
         const std::u8string stem = entry.path().stem().u8string();
         names.emplace_back(stem.begin(), stem.end());
@@ -1048,7 +1049,7 @@ bool ReplaySystem::save(const std::filesystem::path& file, std::string* error) c
 }
 
 bool ReplaySystem::load(const std::filesystem::path& file, std::string* error) {
-    std::ifstream stream(file, std::ios::binary);
+    vfs::ifstream stream(file, std::ios::binary);
     if (!stream) {
         if (error) *error = "no se pudo abrir " + file.string();
         return false;

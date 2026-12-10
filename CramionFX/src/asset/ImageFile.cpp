@@ -1,9 +1,12 @@
 #include "CramionFX/asset/ImageFile.h"
 
+#include "CramionFX/core/Vfs.h"
+
 #include <stb_image.h>
 #include <stb_image_write.h>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -12,14 +15,10 @@ namespace cramion::asset {
 
 namespace {
 
-FILE* openFile(const std::filesystem::path& file) {
-    FILE* handle = nullptr;
-#ifdef _WIN32
-    if (_wfopen_s(&handle, file.wstring().c_str(), L"rb") != 0) handle = nullptr;
-#else
-    handle = std::fopen(file.string().c_str(), "rb");
-#endif
-    return handle;
+// El archivo entero, del paquete del juego o del disco (vfs: el juego
+// exportado lee sus imagenes del .crpack sin sacarlas a disco).
+bool readImageFile(const std::filesystem::path& file, std::vector<std::uint8_t>& bytes) {
+    return vfs::readFile(file, bytes) && !bytes.empty() && bytes.size() <= static_cast<std::size_t>(INT_MAX);
 }
 
 // Reduccion por media de areas (cada pixel de destino promedia su caja).
@@ -59,17 +58,17 @@ void downscale(ImageRgba8& image, std::uint32_t max_size) {
 }  // namespace
 
 bool loadImageRgba8(const std::filesystem::path& file, ImageRgba8& image, std::uint32_t max_size) {
-    FILE* handle = openFile(file);
-    if (handle == nullptr) return false;
+    std::vector<std::uint8_t> bytes;
+    if (!readImageFile(file, bytes)) return false;
+    const int size = static_cast<int>(bytes.size());
     int width = 0;
     int height = 0;
     int channels = 0;
-    const bool hdr = stbi_is_hdr_from_file(handle) != 0;
+    const bool hdr = stbi_is_hdr_from_memory(bytes.data(), size) != 0;
     image = ImageRgba8{};
     if (hdr) {
         // Cielos HDR: Reinhard y gamma 2.2 para que la miniatura se parezca.
-        float* data = stbi_loadf_from_file(handle, &width, &height, &channels, 4);
-        std::fclose(handle);
+        float* data = stbi_loadf_from_memory(bytes.data(), size, &width, &height, &channels, 4);
         if (data == nullptr) return false;
         image.width = static_cast<std::uint32_t>(width);
         image.height = static_cast<std::uint32_t>(height);
@@ -84,8 +83,7 @@ bool loadImageRgba8(const std::filesystem::path& file, ImageRgba8& image, std::u
         }
         stbi_image_free(data);
     } else {
-        stbi_uc* data = stbi_load_from_file(handle, &width, &height, &channels, 4);
-        std::fclose(handle);
+        stbi_uc* data = stbi_load_from_memory(bytes.data(), size, &width, &height, &channels, 4);
         if (data == nullptr) return false;
         image.width = static_cast<std::uint32_t>(width);
         image.height = static_cast<std::uint32_t>(height);
@@ -140,14 +138,13 @@ bool saveImagePng(const std::filesystem::path& file, const ImageRgba8& image) {
 }
 
 bool loadImageGray16(const std::filesystem::path& file, ImageGray16& image) {
-    FILE* handle = openFile(file);
-    if (handle == nullptr) return false;
+    std::vector<std::uint8_t> bytes;
+    if (!readImageFile(file, bytes)) return false;
     int width = 0;
     int height = 0;
     int channels = 0;
     // stb pasa las de 8 bits a 16 (x257) y las de color a gris.
-    stbi_us* data = stbi_load_from_file_16(handle, &width, &height, &channels, 1);
-    std::fclose(handle);
+    stbi_us* data = stbi_load_16_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 1);
     image = ImageGray16{};
     if (data == nullptr) return false;
     image.width = static_cast<std::uint32_t>(width);

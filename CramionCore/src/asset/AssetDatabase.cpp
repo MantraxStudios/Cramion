@@ -1,4 +1,5 @@
 #include "CramionCore/asset/AssetDatabase.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CrData.h"
 #include "Primitives.h"
@@ -24,7 +25,7 @@ std::string lower(std::string text) {
 // .cranimator igual; de los .cranim solo la primera linea (la cabecera).
 std::optional<AssetInfo> sceneInfo(const std::filesystem::path& file,
                                    AssetType type = AssetType::Scene, bool first_line_only = false) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         return std::nullopt;
     }
@@ -157,10 +158,10 @@ void AssetDatabase::refresh() {
     }
 
     std::error_code error;
-    std::filesystem::recursive_directory_iterator it(
+    vfs::recursive_directory_iterator it(
         root_, std::filesystem::directory_options::skip_permission_denied, error);
     std::size_t duplicates = 0;
-    for (; !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
+    for (; !error && it != vfs::recursive_directory_iterator(); it.increment(error)) {
         if (!it->is_regular_file(error)) {
             continue;
         }
@@ -218,11 +219,11 @@ AssetScan AssetDatabase::scanPaths(const std::filesystem::path& root, std::vecto
     };
     for (const std::filesystem::path& path : scan.roots) {
         std::error_code error;
-        const std::filesystem::file_status status = std::filesystem::status(path, error);
-        if (std::filesystem::is_regular_file(status)) {
-            add(path, std::filesystem::file_size(path, error), std::filesystem::last_write_time(path, error));
-        } else if (std::filesystem::is_directory(status)) {
-            for (std::filesystem::recursive_directory_iterator it(
+        const std::filesystem::file_status status = vfs::status(path, error);
+        if (vfs::is_regular_file(status)) {
+            add(path, vfs::file_size(path, error), vfs::last_write_time(path, error));
+        } else if (vfs::is_directory(status)) {
+            for (vfs::recursive_directory_iterator it(
                      path, std::filesystem::directory_options::skip_permission_denied, error), end;
                  !error && it != end; it.increment(error)) {
                 if (it->is_regular_file(error)) add(it->path(), it->file_size(error), it->last_write_time(error));
@@ -273,7 +274,7 @@ AssetChanges AssetDatabase::applyScan(const AssetScan& scan) {
             // Otro archivo con su UUID: es el mismo movido si en la ruta vieja ya
             // no esta (o se pidio y no aparecio); si sigue alli, es una copia.
             std::error_code error;
-            if (!stale[index] && std::filesystem::exists(known.path, error)) {
+            if (!stale[index] && vfs::exists(known.path, error)) {
                 std::cerr << "[Assets] AVISO: " << crdata::utf8(info.path) << " tiene el mismo UUID que "
                           << crdata::utf8(known.path) << " (copia manual?). Se ignora; reimportalo para darle uno nuevo.\n";
                 continue;
@@ -343,7 +344,7 @@ bool AssetDatabase::move(const Uuid& uuid, const std::filesystem::path& new_path
     }
     AssetInfo& info = assets_[it->second];
     std::error_code error;
-    if (std::filesystem::exists(new_path, error)) {
+    if (vfs::exists(new_path, error)) {
         std::cerr << "[Assets] Ya existe " << crdata::utf8(new_path) << "\n";
         return false;
     }

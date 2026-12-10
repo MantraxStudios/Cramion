@@ -9,6 +9,7 @@
 // plano tambien), como la GPU.
 
 #include "CramionFX/asset/MobileTextures.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionFX/asset/Dds.h"
 #include "CramionFX/asset/ImageFile.h"
@@ -450,7 +451,7 @@ std::string keyName(std::uint64_t key, MobileFormat format) {
 }
 
 bool readWholeFile(const std::filesystem::path& file, std::vector<std::uint8_t>& out) {
-    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    vfs::ifstream in(file, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const std::streamsize size = in.tellg();
     if (size <= 0) return false;
@@ -825,7 +826,7 @@ bool loadMobileTexture(const TextureData& stored, TextureData& out) {
         if ((format == MobileFormat::Astc4x4 && !astc) || (format == MobileFormat::Etc2Rgba8 && !etc2)) continue;
         const std::filesystem::path file = folder / keyName(key, format);
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(file, ec)) continue;
+        if (!vfs::is_regular_file(file, ec)) continue;
         TextureData texture;
         texture.name = stored.name;
         if (!readMobileTextureFile(file, texture)) {
@@ -872,8 +873,8 @@ std::uint64_t prepareMobileExportTexture(const TextureData& texture, const std::
         std::error_code ec;
         const std::u8string name = dds.filename().u8string();
         cache_id = textureCacheKey(reinterpret_cast<const std::uint8_t*>(name.data()), name.size(), false);
-        cache_id = mixKey(cache_id ^ static_cast<std::uint64_t>(std::filesystem::file_size(dds, ec)));
-        cache_id = mixKey(cache_id ^ static_cast<std::uint64_t>(std::filesystem::last_write_time(dds, ec).time_since_epoch().count()));
+        cache_id = mixKey(cache_id ^ static_cast<std::uint64_t>(vfs::file_size(dds, ec)));
+        cache_id = mixKey(cache_id ^ static_cast<std::uint64_t>(vfs::last_write_time(dds, ec).time_since_epoch().count()));
         std::vector<std::uint8_t> bytes;
         if (!readWholeFile(dds, bytes) || !parseDds(bytes.data(), bytes.size(), source)) return 0;
         if (bytes.size() > 4 + 124 + 20) {
@@ -889,7 +890,7 @@ std::uint64_t prepareMobileExportTexture(const TextureData& texture, const std::
     std::error_code ec;
     std::filesystem::create_directories(cache_folder, ec);
     const std::filesystem::path cached = cache_folder / keyName(cache_id, format);
-    if (std::filesystem::is_regular_file(cached, ec)) {
+    if (vfs::is_regular_file(cached, ec)) {
         file = cached;
         return key;
     }
@@ -970,9 +971,9 @@ std::uint64_t prepareMobileExportImage(const std::filesystem::path& file, const 
     const std::uint64_t key = mobileImageKey(file, assets_root);
     if (key == 0) return 0;
     std::error_code ec;
-    const auto size = std::filesystem::file_size(file, ec);
+    const auto size = vfs::file_size(file, ec);
     if (ec) return 0;
-    const auto stamp = std::filesystem::last_write_time(file, ec);
+    const auto stamp = vfs::last_write_time(file, ec);
     if (ec) return 0;
     // La cache del editor: por la clave, el tamano y la fecha del archivo, el
     // tope y la version de la conversion.
@@ -982,14 +983,14 @@ std::uint64_t prepareMobileExportImage(const std::filesystem::path& file, const 
                       (static_cast<std::uint64_t>(kMobileVersion) << 48) ^ static_cast<std::uint64_t>(format)) | 1u;
     std::filesystem::create_directories(cache_folder, ec);
     const std::filesystem::path cached = cache_folder / ("img_" + keyName(cache_id, format));
-    if (std::filesystem::is_regular_file(cached, ec)) {
+    if (vfs::is_regular_file(cached, ec)) {
         out_file = cached;
         return key;
     }
     // Ya se probo y perdia nitidez (mientras la imagen no cambie).
     std::filesystem::path rejected = cached;
     rejected += ".rgba";
-    if (std::filesystem::exists(rejected, ec)) return 0;
+    if (vfs::exists(rejected, ec)) return 0;
     ImageRgba8 image;
     if (!loadImageRgba8(file, image, max_size) || std::max(image.width, image.height) < 16) return 0;
     TextureData source;
@@ -1050,7 +1051,7 @@ bool loadMobileImage(const std::filesystem::path& file, std::uint32_t max_size, 
         if ((format == MobileFormat::Astc4x4 && !astc) || (format == MobileFormat::Etc2Rgba8 && !etc2)) continue;
         const std::filesystem::path path = folder / keyName(key, format);
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(path, ec)) continue;
+        if (!vfs::is_regular_file(path, ec)) continue;
         TextureData texture;
         texture.name = utf8Name(file);
         if (!readMobileTextureFile(path, texture)) {
