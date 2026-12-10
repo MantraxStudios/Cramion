@@ -1078,7 +1078,16 @@ bool RendererGraphicsHost::set(const std::string& key, const GraphicsValue& valu
         if (!need_choice(names(kUpscalerNames))) return false;
         const int i = indexOf(kUpscalerNames, text);
         if (i < 0) return bad_choice(names(kUpscalerNames));
+        const gfx::Upscaler previous = g.upscaler;
         g.upscaler = static_cast<gfx::Upscaler>(i);
+        // FSR 3 / DLSS a resolucion nativa solo hacen antialiasing (DLAA cuesta
+        // mas que el TAA: con DLSS el juego iba mas lento): al pasar a ellos se
+        // escala (Calidad), como en el editor. "resolution" = "native" despues
+        // los deja en nativa.
+        const bool vendor = g.upscaler == gfx::Upscaler::Fsr3 || g.upscaler == gfx::Upscaler::Dlss;
+        if (vendor && g.upscaler != previous && g.quality == gfx::UpscaleQuality::Native) {
+            g.quality = gfx::UpscaleQuality::Quality;
+        }
         settings_changed = true;
     } else if (key == "resolution") {
         if (!need_choice(names(kResolutionNames))) return false;
