@@ -19,11 +19,13 @@ Rama `v31-pack` (desde `main` = bb15735, 3.0.2). ROADMAP 3.5, P1: el juego expor
 - Lo que necesita un archivo de verdad (vídeos para FFmpeg/Media Foundation, un `.datapack` que viene dentro del juego) se
   saca a disco la primera vez que se usa, verificado, y se reutiliza mientras el paquete no cambie.
 - CVar `pack.Mode` (`directo` por defecto / `extraer`), `pack_mode=` en `game.ini`, variable de entorno
-  `CRAMION_PACK_MODE` y, en *Configuraciones de compilación*, **Leer el paquete** (*Directo* / *Extraer*).
+  `CRAMION_PACK_MODE` y, en *Configuraciones de compilación*, **Leer el paquete** (*Directo* / *Extraer* / *Directo
+  siempre*).
 - `cramion_pack_tool <proyecto> <carpeta>`: exporta para Windows sin abrir el editor, con el mismo paquete que *Exportar
   juego* (el código de la exportación está ahora en `CramionEditor/src/ExportPack.cpp` y lo usan los dos).
-- Al exportar en modo directo, un aviso si algún script de C++ del proyecto parece leer por su cuenta la carpeta de
-  datos del juego (`Games/<juego>`), que en ese modo no tiene los assets.
+- Al exportar con *Directo*, si algún script de C++ del proyecto parece leer por su cuenta la carpeta de datos del juego
+  (`Games/<juego>`), que en ese modo no tiene los assets, el juego se exporta con *Extraer* (como hasta la 3.0) y el
+  resumen lo dice; *Directo siempre* no mira los scripts (solo avisa).
 
 ### Cambiado
 - Si el paquete no se puede abrir o montar, el juego vuelve solo al modo extraer (lo de la 3.0) y lo dice en el registro.
@@ -92,11 +94,11 @@ junto al .exe; además lo toca v31-cpp).
 | Dónde | Nombre | Valores | Qué |
 |---|---|---|---|
 | CVar | `pack.Mode` | `directo` (por defecto), `extraer` | Leer el `.crpack` en su sitio o descomprimirlo como hasta la 3.0. Se lee del `ProjectSettings/CVars.json` del paquete. |
-| game.ini | `pack_mode=` | `directo`, `extraer` | Lo escribe *Leer el paquete* (solo `extraer`). Manda sobre la CVar. |
+| game.ini | `pack_mode=` | `directo`, `extraer` | Lo escribe *Leer el paquete* (solo `extraer`: con *Extraer*, o con *Directo* si un script lee `Games/<juego>`). Manda sobre la CVar. |
 | Entorno | `CRAMION_PACK_MODE` | `directo`, `extraer` | Para probar. Manda sobre game.ini. |
 | Carpeta | `.crpack_direct` | id del paquete | La carpeta de datos está en modo directo. |
 | Junto a la carpeta | `<carpeta>.crpack_fallback` | id del paquete | Ese paquete falló en directo: el siguiente arranque extrae. |
-| Configuración de compilación | `pack_mode` (JSON) | 0 directo, 1 extraer | *Leer el paquete*. |
+| Configuración de compilación | `pack_mode` (JSON) | 0 directo, 1 extraer, 2 directo siempre | *Leer el paquete* (`exportPackMode`, `ExportPack.h`). |
 
 Precedencia: CVar por defecto → `CVars.json` del paquete → `game.ini` → `CRAMION_PACK_MODE` → aviso de fallo.
 
@@ -104,7 +106,8 @@ API C++ del motor (no de los scripts: Api.gen.h no cambia): `cramion::vfs::{moun
 localPath, readFile, ifstream, exists, is_regular_file, is_directory, file_size, last_write_time, status, is_empty,
 equivalent, directory_iterator, recursive_directory_iterator}`; `cramion::project::{PackArchive, PackMount, PackMode,
 packModeFromText, packModeSetting, choosePackMode, packFallbackFile, packFallbackActive, writePackFallback}`;
-`cramion::editor::{collectProjectPack, referencedImages, ExportPackJob, buildExportPack, scriptsReadingGameFolder}`.
+`cramion::editor::{collectProjectPack, referencedImages, ExportPackJob, buildExportPack, scriptsReadingGameFolder,
+ExportPackMode, exportPackMode}`; `lighting::LightmapUvSet::Source::bytes` (al final del struct).
 
 ## Medidas
 
@@ -281,10 +284,10 @@ hay ningún móvil conectado a este PC**: en Android no se ha ejecutado nada (ve
 
 - **Horizonz**: `Scripts/EditorTexturas.cpp` busca las texturas base en
   `%LOCALAPPDATA%/Cramion/Games/<juego>/Assets/Textures/Bloques`. En modo directo esa carpeta no tiene los assets: el
-  editor de texturas del Market no encontraría las texturas del juego. **Antes de exportar Horizonz con la 3.1: elegir
-  *Leer el paquete: Extraer* en su configuración de compilación**, o cambiar ese script. La exportación (y
-  `cramion_pack_tool`) lo avisa: busca en los scripts de C++ del proyecto los que nombran `"Games"` y abren o miran
-  archivos con la biblioteca estándar (en la copia de Horizonz sale justo `Scripts/EditorTexturas.cpp`). `UISonidos.h`
+  editor de texturas del Market no encontraría las texturas del juego. Desde la revisión, con *Leer el paquete: Directo*
+  (lo de por defecto) la exportación (y `cramion_pack_tool`) **lo exporta con *Extraer*** y lo dice en el resumen: busca
+  en los scripts de C++ del proyecto los que nombran `"Games"` y abren o miran archivos con la biblioteca estándar (en la
+  copia de Horizonz sale justo `Scripts/EditorTexturas.cpp`). Solo *Directo siempre* lo deja en directo. `UISonidos.h`
   no está afectado: mira la carpeta del proyecto por `__FILE__` (con lista de respaldo), igual en los dos modos, como
   los scripts de PuertoEsmeralda. El aviso es una heurística: un script que arme la ruta de otra forma no sale.
 - Lo que el juego escribe en su carpeta de datos no tapa a lo que viene en el paquete (las lecturas miran primero el
@@ -337,5 +340,58 @@ Android (no hay móvil conectado en este PC):
 10. armeabi-v7a (32 bits): el mismo APK en un móvil de 32 bits.
 
 Horizonz:
-11. Exportarlo con *Leer el paquete: Directo*: el resumen avisa de `Scripts/EditorTexturas.cpp`. Con *Extraer*, sin
-    aviso, y el editor de texturas del Market encuentra las texturas base como en la 3.0.
+11. Exportarlo con *Leer el paquete: Directo*: el resumen dice que `Scripts/EditorTexturas.cpp` lee la carpeta del
+    juego y que se exporta con *Extraer*; `Game/game.ini` lleva `pack_mode=extraer` y el editor de texturas del Market
+    encuentra las texturas base como en la 3.0. Con *Directo siempre*: sin `pack_mode` y el aviso.
+
+## Revisión
+
+Revisor independiente (10/12), sobre `git diff bb15735...v31-pack` (el `main` local de este clon sigue en la 2.8.0:
+la base de verdad es `bb15735`, 3.0.2): 103 archivos, +4736/−735. Volví a buscar a mano todas las lecturas del runtime
+que no pasan por `vfs::` (`CramionCore/src`, `CramionFX/src`, `CramionEditor/player` y lo del editor que entra en el
+reproductor: `std::ifstream`, `fopen`/`_wfopen`, `std::filesystem::*` y alias `fs::`, `CreateFileW`, `mmap`, stb,
+miniaudio, assimp/ufbx, decodificadores de vídeo) y repasé seguridad, hilos, modos, Android y la exportación.
+
+### Encontrado y arreglado
+1. **Decals con textura del paquete (modo directo)**. `VulkanRenderer::loadDecalTexture` comprobaba la textura con
+   `std::filesystem::is_regular_file` antes de leerla (ya por `vfs::readFile`): en modo directo la textura de un decal
+   nunca existía, RenderSync apuntaba la ranura -1 y el decal no salía (era la única comprobación así que quedaba en
+   `CramionFX`/`CramionCore`). Ahora `vfs::is_regular_file` (una línea; archivo compartido). Sin prueba automática: hace
+   falta la GPU y PuertoEsmeralda no tiene decals (va a *Pruebas a mano*).
+2. **Scripts que leen `Games/<juego>` (Horizonz)**. Con el valor por defecto (*Directo*) solo había un aviso en el
+   resumen de la exportación: reexportar Horizonz sin mirarlo dejaba el editor de texturas del Market sin sus texturas
+   base. Ahora `exportPackMode` (`ExportPack.h/.cpp`): con *Directo* y algún script de `scriptsReadingGameFolder`, el
+   juego se exporta con *Extraer* (`pack_mode=extraer` en `game.ini`, como hasta la 3.0) y el resumen lo dice; la opción
+   nueva *Directo siempre* (`pack_mode` 2, al final del combo y del rango del JSON) lo deja en directo y solo avisa. Lo
+   usan *Exportar juego* (`EditorExport.cpp`) y `cramion_pack_tool`. Manual (`exportar.html`) y pruebas actualizados.
+3. **UV de lightmap de un `.crbake` dentro del paquete**. Los trozos UVLY van detrás de las páginas y
+   `LightmapUvSet::load` reabría el archivo en cada pieza e iba a su posición: en modo directo (un `.crbake` de más de
+   1 MiB va por trozos) cada pieza descomprimía y verificaba el `.crbake` desde el principio. Medido (bloque temporal en
+   CramionPackTests, no subido): `.crbake` de 19,3 MB con 200 piezas, **las 200 cargas: 3222 ms → 0,8 ms** (abrirlo,
+   con la lectura de los trozos: 127 ms). Ahora, si el `.crbake` está en el paquete, `loadBakedLighting` se queda los
+   bytes de cada trozo UVLY al leerlo (van en orden: sin volver atrás) en `LightmapUvSet::Source::bytes` (campo nuevo, al
+   final del struct); del disco (modo extraer, editor) sigue como antes. Prueba nueva en CramionPackTests.
+
+### Revisado y correcto (sin cambios)
+- **Lecturas que se saltan la capa**: fuera de lo de arriba, solo quedan las que no son assets del juego (guardados,
+  Prefs, mods y DataPacks del jugador, diario de DataPacks, cachés de vídeo y de terreno lejano, informes de cierre,
+  `game.ini`/banner/DLL junto al .exe, shaders del motor y caché de pipelines, `/proc`, Steam, XR) y código solo del
+  editor (Importer, FileWatcher, `extractModelMaterials`, `collectDependencies`, `generatorTexturesCurrent`/
+  `writeGeneratorTextures`, CrwPack). Ningún ajuste que el juego guarde en marcha va a su carpeta de datos (lo taparía
+  el paquete): accesibilidad y gráficos van a `Saves`, las CVars y las acciones de entrada solo las guarda el editor.
+- **Seguridad**: rutas del índice con `..`, absolutas o con unidad (`safeRelative`), desplazamientos y tamaños fuera
+  del paquete (`readPackIndex` y `readAt` con límites), tamaños descomprimidos enormes (reserva dentro de `try` en
+  `readInto`/`PackArchive::read`; de una vez solo hasta 64 MiB comprimidos y el frame tiene que dar justo el tamaño;
+  por trozos, bloque de 4 KiB a 1 GiB de las sumas), rutas pedidas con `..` (se normalizan; fuera de la carpeta no ven
+  el paquete).
+- **Hilos**: lecturas posicionales (`OVERLAPPED` con un evento por hilo; `pread64`), descompresor y memoria por hilo,
+  montajes con `shared_mutex`, aviso de fallo con su candado; `local()` saca de uno en uno (con su candado).
+- **Modos y vuelta atrás**: no abre / no monta / el proyecto montado no abre → extraer, dicho en el registro; lectura
+  fallida → `.crpack_fallback` → el siguiente arranque extrae; paquete nuevo → directo otra vez; directo↔extraer apartan
+  y borran en segundo plano (también restos `.old-*` de otros arranques). Paquetes sin CRPX: checksum de zstd.
+- **Android**: el `.crpack` va guardado sin comprimir en el APK (`ZipWriter::addFile` lo almacena tal cual) y en el AAB
+  (`uncompressedGlob: assets/**`), así que `AAsset_openFileDescriptor64` vale; en armeabi-v7a `pread64`/`lseek64`.
+- **Pruebas**: no se relajó ningún umbral ni se tocó ninguna prueba que ya hubiera (solo se añaden). Las del modo
+  directo comprueban de verdad lo que dicen (contenido byte a byte, fallos esperados, el manifiesto en disco); las de
+  la revisión fallan sin su arreglo (la del `.crbake` mira `Source::bytes`; las de `exportPackMode`, la línea de
+  `game.ini`).
