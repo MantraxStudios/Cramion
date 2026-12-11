@@ -1030,13 +1030,20 @@ std::optional<Record> readRecord(const fs::path& file) {
     std::string text;
     if (!readFile(file, text)) return std::nullopt;
     const json j = json::parse(text, nullptr, false);
-    if (!j.is_object() || j.value("v", 0) != kRecordVersion) return std::nullopt;
+    if (!j.is_object()) return std::nullopt;
     Record r;
-    r.key = j.value("key", std::string());
-    r.size = j.value("size", static_cast<std::uintmax_t>(0));
-    r.time = j.value("time", static_cast<std::int64_t>(0));
-    r.output = j.value("output", std::string());
-    r.seconds = j.value("seconds", 0.0);
+    // value() lanza con otro tipo: un registro asi (tocado a mano) no vale y el
+    // objeto se recompila (antes la compilacion fallaba hasta borrar obj/).
+    try {
+        if (j.value("v", 0) != kRecordVersion) return std::nullopt;
+        r.key = j.value("key", std::string());
+        r.size = j.value("size", static_cast<std::uintmax_t>(0));
+        r.time = j.value("time", static_cast<std::int64_t>(0));
+        r.output = j.value("output", std::string());
+        r.seconds = j.value("seconds", 0.0);
+    } catch (const json::exception&) {
+        return std::nullopt;
+    }
     if (const auto it = j.find("deps"); it != j.end() && it->is_array()) {
         for (const json& d : *it) {
             if (d.is_string()) r.deps.push_back(d.get<std::string>());
@@ -1044,6 +1051,13 @@ std::optional<Record> readRecord(const fs::path& file) {
     }
     if (r.key.empty()) return std::nullopt;
     return r;
+}
+
+// Un texto de un JSON nuestro (vacio si falta o es de otro tipo: value() lanzaria).
+std::string jsonText(const json& j, const char* name) {
+    if (!j.is_object()) return {};
+    const auto it = j.find(name);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
 bool writeRecord(const fs::path& file, const Record& r, const std::string& source, bool pch) {
@@ -1785,8 +1799,8 @@ Result build(const Request& r) {
         std::string text;
         if (readFile(link_rec, text)) {
             const json j = json::parse(text, nullptr, false);
-            if (j.is_object() && j.value("key", std::string()) == link_key) {
-                const fs::path previous = fromUtf8(j.value("output", std::string()));
+            if (jsonText(j, "key") == link_key) {
+                const fs::path previous = fromUtf8(jsonText(j, "output"));
                 std::error_code pe;
                 // Solo una de la misma carpeta (la del editor no sirve para exportar ni al reves).
                 if (!previous.empty() && lower(generic(previous.parent_path())) == lower(generic(r.output.parent_path())) &&

@@ -28,7 +28,7 @@ recargada en segundos, no en los 7-9 min de antes.
 - **El editor compila con `-O1` y la depuracion solo de lineas**: los scripts corren algo mas lentos en el Play del editor que en el juego exportado (`-O2`), y un depurador conectado sin el modo Depurar ve la pila y las lineas pero no las variables (antes, con `-O2 -g`, algunas). `script.cpp.EditorOptimization = 2` compila como el juego (la depuracion sigue siendo de lineas); el modo Depurar, con todas las variables.
 - **Exportar compila los scripts aparte** (`-O2`): la primera exportacion tras pasar a la 3.1 compila todo una vez (despues solo lo que cambio).
 - **`Library/CppScripts/obj`** guarda los objetos (de 1 a 3 juegos de flags; en Horizonz, 119 MB con el nivel del editor, 244 MB con `-O2 -g` y 363 MB con `-O0 -g`). Se puede borrar sin perder nada (se recompila).
-- **El nivel de la DLL se guarda** en `Library/CppScripts/build.json`: al abrir el proyecto, una DLL de otro nivel se vuelve a compilar.
+- **`Library/CppScripts/build.json`** guarda la DLL de la ultima compilacion del editor, su nivel, cuando empezo y que archivos vio: al abrir el proyecto se carga esa DLL (no la mas nueva de la carpeta), y una de otro nivel, un `.cpp` guardado mientras compilaba o un archivo borrado con el editor cerrado la vuelven a compilar. Sin `build.json` (proyectos de antes), como siempre.
 - **C++ del motor**: `CppCompileResult` gana `compiled`, `reused`, `jobs`, `optimization`, `config`, `unchanged` y `cancelled`; `CppScriptSystem` gana `cancelCompile`, `compileProgress`, `editorOptimization`, `compileForExport`, `scriptProcessId`, `debuggerAttached`, `liveValues` y `setLiveValues`.
 
 ## Archivos tocados
@@ -138,3 +138,62 @@ CPU de un archivo (el `cc1` de clang, con la PCH; `-gl` = `-gline-tables-only`):
 8. Exportar Windows: el registro dice *Compilando los scripts para el juego exportado (-O2)* y el juego corre; la DLL del editor sigue cargada.
 9. Android: sin cambios en su camino (`AndroidBuild.cpp` compila con el NDK a `-O2` como antes); exportar un APK con scripts y probarlo.
 10. Linux: compilar el editor y repetir 1-3 y 6 con gdb/lldb.
+
+## Revision (revisor independiente, 10/12 noche)
+
+Revisado todo `git diff bb15735..v31-cpp` (el `main` local es el dd0e5ca viejo: la base de verdad es bb15735, la 3.0.2), 20 archivos y ~4000 lineas, buscando sobre todo que algo viejo se cuele en la DLL. Arreglos en 5f330d5 y en el commit de esta seccion. Archivos que toca la revision: `CppScripts.cpp`, `CppScripts.h` (un comentario), `CppBuild.cpp`, `CppScriptTests.cpp`, `CramionEditor/server/ServerMain.cpp` y estas notas.
+
+### Arreglado
+1. **Al abrir el proyecto se podia cargar una DLL que no era la de la ultima compilacion.** `setBuildFolder` cogia la `.dll` mas nueva de la carpeta, pero con la cache del enlace, volver de otro nivel (`-O1` -> modo Depurar -> `-O1`) reutiliza la DLL de `-O1` de antes sin enlazar, y la mas nueva sigue siendo la de `-O0`. Al reabrir el proyecto (y tras `cpp_compile` sincrono del MCP, que llama a `setBuildFolder` despues de compilar) se cargaba la de `-O0`; como `build.json` nombraba otra, su nivel quedaba sin saber y `upToDate` la daba por buena (el Play del editor a `-O0` sin decirlo). Ahora manda la DLL de `build.json` si sigue ahi (sin `build.json`, la mas nueva, como antes). Ademas `build.json` se lee sin `json::value()`, que lanza con un tipo distinto: un `build.json` tocado a mano tiraba la apertura del proyecto.
+2. **En otra sesion, `upToDate` solo miraba la fecha de la DLL**: la hora de inicio y la lista de archivos de la ultima compilacion solo estaban en memoria, asi que un `.cpp` guardado mientras compilaba (anterior a la DLL, posterior al inicio) o un `.cpp`/`.h` borrado con el editor cerrado no se veian al reabrir hasta el siguiente cambio (la entrada del CHANGELOG lo daba por hecho). `build.json` guarda ahora `started` (cuando empezo la compilacion) y `files` (firma de la lista de `.cpp` y `.h`, con las rutas relativas a Assets: mover el proyecto no la cambia) y `setBuildFolder` los recupera. Compatible: sin esos campos, como antes.
+3. **`upToDate` miraba una lista fija del SDK**, sin `EntityApi.gen.inc` ni `Test.h` (de antes de la 3.1; la clave de los objetos ya miraba todo `cramion/`): ahora mira toda la carpeta.
+4. **MSVC: otro SDK de Windows no invalidaba los objetos.** Las cabeceras de `INCLUDE` (SDK de Windows, STL) se quitan de las dependencias de `/sourceDependencies` y sus carpetas no entraban en la identidad del compilador; ahora si (llevan la version en la ruta).
+5. **Servidor dedicado de Linux** (`ServerMain.cpp`): llamaba a `compile()`, que en la 3.1 compila con el nivel del editor (`-O1 -gline-tables-only`): el servidor habria corrido los scripts menos optimizados que con la 3.0.2 (`-O2 -g`). Ahora `compileForExport(carpeta)`, como el juego exportado. Es la rama POSIX: comprobada con el clang del NDK 30 (`-fsyntax-only`, aarch64), no ejecutada en Linux.
+6. **Inspector en vivo**: un `Missing` por "no existe la instancia" (objeto recien creado o destruido) ponia `live_unsupported` y apagaba el Inspector en vivo de todos los objetos hasta otra DLL; ahora solo lo apaga una DLL sin `cramion_properties`. Y una lectura que falla ya no se repite cada frame (espera al siguiente turno de `LiveInspectorHz`).
+7. **Registros (`.rec`, `link.rec`) con otros tipos**, tocados a mano: `json::value()` lanzaba y la compilacion fallaba hasta borrar `obj/`; ahora ese registro no vale y el objeto se recompila.
+8. El comentario de `newestSourceTime` en `CppScripts.h` (ya no es una fecha sino una firma).
+
+### Revisado y correcto (sin cambios)
+- La clave de cada objeto: el contenido del `.cpp` y de cada cabecera del `.d` (tambien las del SDK que llegan por la PCH: comprobado que `-MMD` con `-include-pch` las lista), los flags, el compilador (ruta, tamano, fecha y `--version`), todo el SDK y las cabeceras de Assets con el mismo nombre que una dependencia (una nueva que la tape). Probado (prueba nueva): include con `../`, cabecera nueva con el mismo nombre mas cerca, cabecera borrada (error, no el objeto viejo), SDK cambiado (todo y la PCH), `.cpp` guardado mientras se compila.
+- Objeto a medias: se compila a `tmp/` y se renombra; el registro se borra antes de compilar y se escribe despues, y no si algo cambio durante la compilacion. Cancelar y el tiempo maximo matan el arbol de procesos y limpian `tmp/`. Nombres `<nombre>-<hash de la ruta>` (dos `Foo.cpp` en carpetas distintas no chocan; renombrar solo mayusculas en Windows tambien va bien); cada tarea con su `.d` y su temporal; la PCH va la primera de la cola y los que la usan la esperan.
+- Errores: la salida de cada proceso se guarda aparte y se junta por archivo (no se mezcla); los de varios archivos salen todos con `archivo:linea`.
+- Exportar: `-O2 -g` completo, en su carpeta, sin cancelar; el enlace con el mismo orden y flags que la 3.0.2 (abajo: el mismo codigo maquina).
+- Modo Depurar: sin depurador conectado el tiempo maximo sigue (`debuggerAttached`/`engineDebugged` solo se miran al pasarse del tiempo).
+- Inspector en vivo: sin objeto seleccionado no hace nada; con uno, como mucho `LiveInspectorHz` (5) viajes por segundo, con el limite de 4 MB del bloque de datos (como el snapshot).
+
+### Medidas propias
+Horizonz (la copia de `v31-tanda/bench-cpp`: 54 `.cpp` + `ScriptMain.cpp`, su SDK), `cramion_cppbuild_bench` con el clang incluido (23.1.2), `--jobs 5`, prioridad baja, el PC compartido con la tanda. Segundos de reloj (CPU):
+
+| Escenario | Antes (1 proceso, `-O2 -g`) | `-O0 -g` | **`-O1 -gl` (editor)** | `-O2 -g` (exportar) |
+|---|---|---|---|---|
+| En frio (55) | 744,6 (689,7) | 66,0 (266,2) | **130,3 (481,4)** | 175,0 (664,2) |
+| Sin cambios | todo otra vez | 0,2 | **0,2** | 0,2 |
+| Tocar | todo otra vez | 0,1 | **0,1** | 0,2 |
+| Un `.cpp` (`Crafteo.cpp`) | todo otra vez | 6,4 (6,8) | **10,6 (10,5)** | 15,8 (15,6) |
+| Una cabecera (`Inventario.h`, 29 `.cpp`) | todo otra vez | 48,4 (204,0) | **99,1 (377,8)** | 129,7 (521,6) |
+| Memoria maxima de un proceso | 1116 MB | 482 MB | **622 MB** | 1094 MB |
+
+Cuadran con las del bloque (la CPU dentro de un 5-10%; el reloj algo mejor: el PC iba menos cargado).
+
+PuertoEsmeralda (copia de solo sus `.cpp` y `.h` de `v31-tanda`: 8 `.cpp`, 33 `.h`, 29 500 lineas; con el SDK de la 3.1, `--fuente Scripts/HUD.cpp --cabecera Scripts/MapaDatos.h`):
+
+| Escenario | Antes (1 proceso, `-O2 -g`) | **`-O1 -gl` (editor)** | `-O2 -g` (exportar) |
+|---|---|---|---|
+| En frio (9) | 94,1 (90,6) | **21,4 (58,7)** | 28,4 (80,7) |
+| Sin cambios / tocar | todo otra vez | **0,0** | 0,0 |
+| Un `.cpp` (`HUD.cpp`, el mas largo) | todo otra vez | **10,2 (9,9)** | 15,4 (15,0) |
+| Una cabecera (`MapaDatos.h`, los 8 `.cpp`) | todo otra vez | **13,3 (50,2)** | 18,1 (71,2) |
+| Memoria maxima | 340 MB | **182 MB** | 318 MB |
+
+- **La misma DLL que antes, instruccion a instruccion**: en los dos proyectos, la DLL de `-O2 -g` incremental y la de antes (`--antes`, la compilacion de la 3.0.2) miden lo mismo (Horizonz 16 995 328 bytes, PuertoEsmeralda 3 595 776), tienen las mismas exportaciones (13 con el SDK de Horizonz, 16 con el de la 3.1) y las mismas DLL importadas (14 y 13), y su desensamblado es identico (`llvm-objdump -d` quitando direcciones: 2 170 914 y 507 960 lineas). Solo cambia `.rdata` en Horizonz, en 40 bytes: las rutas de los `.cpp`, que en el bench estan en otra carpeta. Las de `-O0` y `-O1 -gl`, las mismas exportaciones.
+- Frente a la DLL que tenia PuertoEsmeralda (3.0.2, SDK de entonces), la de la 3.1 exporta una mas: `cramion_properties` (Inspector en vivo, opcional).
+
+### Pruebas tras la revision
+{{PRUEBAS}}
+
+### Lo que queda (riesgos)
+- Una cabecera nueva en Assets que tape una del sistema (`Assets/time.h` frente a `<time.h>`, por `-I Assets`) no recompila nada: las del sistema no estan en el `.d` (`-MMD`). Remedio: borrar `Library/CppScripts/obj`.
+- Las cabeceras de llvm-mingw y libc++ tampoco estan en el `.d`: un toolchain cambiado sin que cambien `clang++.exe` (tamano y fecha) ni su `--version` no se notaria. El toolchain va con el editor y cambia de version con el: improbable.
+- El `.vscode/launch.json` del usuario pierde sus comentarios al reescribirse (se quitan al leerlo); uno con comas finales no se puede leer y se guarda como `.bak` antes (lo dice la ventana).
+- `cpp_compile` sincrono del MCP llama a `setBuildFolder` sin esperar a la tarea de disco que mira las fuentes (ya en la 3.0.2; esa tarea dura milisegundos y la compilacion segundos).
+- Como el bloque: sin probar con el editor de verdad, en GPU ni en Linux.

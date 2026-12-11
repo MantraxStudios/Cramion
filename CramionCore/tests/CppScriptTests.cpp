@@ -1522,6 +1522,47 @@ void testCppBuildRevision() {
     const cppbuild::Result sdk_changed = build(base);
     check(sdk_changed.ok && sdk_changed.compiled == 4 && sdk_changed.reused == 0 && sdk_changed.pch_built,
           "el SDK cambiado: se recompila todo (y la cabecera precompilada)");
+    // Registros con otros tipos (tocados a mano): ese objeto se recompila y se
+    // vuelve a enlazar, sin romper la compilacion (antes, una excepcion de JSON).
+    int touched = 0;
+    for (const auto& it : std::filesystem::recursive_directory_iterator(base.obj_root, ec)) {
+        const std::string name = it.path().filename().string();
+        if (name.rfind("H-", 0) == 0 && it.path().extension() == ".rec") {
+            write(it.path(), R"({"v": "x", "key": 1, "size": "y"})");
+            ++touched;
+        }
+        if (name == "link.rec") write(it.path(), R"({"key": 1, "output": 2})");
+    }
+    const cppbuild::Result bad_records = build(base);
+    check(touched == 1 && bad_records.ok && only(bad_records, "H.cpp") && bad_records.linked,
+          "un registro con otros tipos: se recompila ese objeto (no falla)");
+    // Un .cpp guardado mientras se compila: el objeto vale para esta DLL pero no
+    // se registra (el compilador pudo leer la version anterior; la clave se
+    // calcula al terminar, con la nueva). Solo se compila H (la PCH ya esta).
+    appendText(assets / "Scripts" / "H.cpp", "int h2() { return 4; }\n");
+    cppbuild::Progress progress;
+    cppbuild::Request watched = base;
+    watched.progress = &progress;
+    cppbuild::Result during;
+    std::thread compiling([&] { during = build(watched); });
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (progress.running.load() == 0 && progress.done.load() < 4 && std::chrono::steady_clock::now() < give_up) std::this_thread::yield();
+    const bool seen_running = progress.running.load() > 0;
+    appendText(assets / "Scripts" / "H.cpp", "int h3() { return 5; }\n");
+    compiling.join();
+    if (!seen_running) std::printf("  (no se vio el compilador en marcha: el cambio llego despues)\n");
+    const cppbuild::Result after_during = build(base);
+    check(during.ok && during.compiled == 1 && after_during.ok && only(after_during, "H.cpp"),
+          "un .cpp guardado mientras se compila: la vez siguiente se vuelve a compilar");
+    // Renombrar solo las mayusculas (H.cpp -> h.cpp; en Windows es el mismo
+    // objeto en disco): se compila una vez (la ruta entra en la clave) y la
+    // siguiente sale de la cache (limpiar no borra el objeto nuevo).
+    std::filesystem::rename(assets / "Scripts" / "H.cpp", assets / "Scripts" / "h.cpp", ec);
+    const cppbuild::Result renamed = build(base);
+    const cppbuild::Result renamed_again = build(base);
+    check(!ec && renamed.ok && only(renamed, "h.cpp") && renamed_again.ok && renamed_again.compiled == 0,
+          "renombrar solo las mayusculas de un .cpp: se compila una vez y despues sale de la cache");
+    std::filesystem::rename(assets / "Scripts" / "h.cpp", assets / "Scripts" / "H.cpp", ec);
 
     // CppScriptSystem y build.json.
     const std::filesystem::path build_folder = root / "Proyecto" / "CppScripts";
