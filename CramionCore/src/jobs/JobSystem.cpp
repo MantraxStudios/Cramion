@@ -1,6 +1,7 @@
 #include "CramionCore/jobs/JobSystem.h"
 
 #include "CramionCore/cvar/CVar.h"
+#include "CramionFX/core/Parallel.h"
 
 #include <algorithm>
 #include <array>
@@ -485,5 +486,30 @@ bool FrameBudget::spend() {
     ++spent_;
     return true;
 }
+
+namespace {
+
+// CramionFX reparte su trabajo (listas de sombras, actores del render) entre
+// los hilos de este mismo JobSystem (CramionFX/core/Parallel.h): FX no enlaza
+// CramionCore, asi que se le da al arrancar. jobs.RenderParallel = false: todo
+// en el hilo que llama, como antes (para comparar).
+cvar::CVar<bool> g_render_parallel("jobs.RenderParallel", true,
+                                   "Repartir entre los hilos el trabajo del render que lo permite (huesos, registros "
+                                   "por dibujo...). false: en el hilo principal, como antes",
+                                   cvar::Saved);
+
+void fxParallelFor(std::size_t count, std::size_t grain, const std::function<void(std::size_t, std::size_t)>& body) {
+    if (!g_render_parallel.get()) {
+        body(0, count);
+        return;
+    }
+    parallelFor(count, grain, body);
+}
+
+struct FxParallelHook {
+    FxParallelHook() { core::setParallelForHook(&fxParallelFor); }
+} g_fx_parallel_hook;
+
+}  // namespace
 
 }  // namespace cramion::jobs

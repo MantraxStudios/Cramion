@@ -2,6 +2,8 @@
 #include "CramionFX/vk/VulkanRenderer.h"
 
 #include "CramionFX/asset/ImageFile.h"
+#include "CramionFX/core/CpuZones.h"
+#include "CramionFX/core/Parallel.h"
 #include "CramionFX/scene/Scene.h"
 #include "CramionFX/vk/GpuTypes.h"
 
@@ -1993,6 +1995,84 @@ void VulkanRenderer::ensureBoneCapacity(std::uint32_t frame_index, std::size_t b
               << new_capacity << " matrices\n";
 }
 
+// v31-hilos: la lista de actores por tramos (updateActors). Lo de cada tramo
+// se reutiliza de un frame a otro (sin reservar memoria en cada uno).
+struct VulkanRenderer::ActorListScratch {
+    static constexpr std::size_t kChunk = 256;  // actores por tramo
+    // Primer paso (en serie): quien entra y lo que depende de los de antes.
+    struct Prep {
+        std::uint32_t actor = 0;            // en scene.actors()
+        std::uint32_t before = UINT32_MAX;  // su registro del frame anterior
+        std::uint64_t identity = 0;
+        std::uint32_t morph = UINT32_MAX;   // addMorphInstance (en orden)
+    };
+    // Un cambio de lod_fades_ (se aplica al juntar, en orden).
+    struct Fade {
+        std::uint64_t identity = 0;
+        bool erase = false;
+        LodFade value{};
+    };
+    // Un cluster (o la marca de "con recorte" del nivel que entra de un
+    // fundido): su lote se busca o se crea al juntar.
+    struct Cluster {
+        enum Kind : std::uint8_t { kDraw, kFadeOut, kFadeInMark };
+        GpuCluster cluster{};  // instance: del tramo
+        std::uint32_t model = 0;
+        std::uint32_t group = 0;
+        std::uint32_t lod = 0;      // kDraw: para sus meshlets
+        std::uint32_t submesh = 0;  // kDraw: en lodSubmeshes(lod)
+        Kind kind = kDraw;
+        bool closed = false;          // kDraw: model.closed(lod)
+        bool tint_dissolve = false;   // kDraw: tinte con alfa < 1
+        bool mesh_candidate = false;  // kDraw: si crea el lote, por mesh shaders
+    };
+    struct Chunk {
+        std::vector<core::Mat4> bones;
+        std::vector<core::Aabb> submesh_bounds;
+        std::vector<core::Aabb> lod_bounds;
+        std::vector<Cluster> clusters;
+        std::vector<Fade> fades;
+        std::vector<core::Vec4> moved_spheres;
+        std::vector<bool> moved_animated;
+        std::vector<std::uint32_t> viewmodel_shadows;  // dibujos con sombra del arma
+        std::size_t set_changes = 0;
+        std::uint32_t viewmodel_draws = 0;
+        std::uint32_t culled_small = 0;
+        std::uint32_t culled_detail_shadows = 0;
+        std::uint32_t lod_actors = 0;
+        std::uint64_t lod_triangles = 0;
+        // Donde empiezan sus huesos y sus cajas en las listas del frame.
+        std::size_t bone_base = 0;
+        std::size_t box_base = 0;
+        std::size_t lod_box_base = 0;
+        void clear() {
+            bones.clear();
+            submesh_bounds.clear();
+            lod_bounds.clear();
+            clusters.clear();
+            fades.clear();
+            moved_spheres.clear();
+            moved_animated.clear();
+            viewmodel_shadows.clear();
+            set_changes = 0;
+            viewmodel_draws = 0;
+            culled_small = 0;
+            culled_detail_shadows = 0;
+            lod_actors = 0;
+            lod_triangles = 0;
+        }
+    };
+    std::vector<Prep> prep;
+    std::vector<Chunk> chunks;
+};
+
+void VulkanRenderer::destroyActorListScratch(ActorListScratch* scratch) { delete scratch; }
+
+VulkanRenderer::ActorListScratch& VulkanRenderer::actorListScratch() {
+    if (!actor_list_) actor_list_.reset(new ActorListScratch());
+    return *actor_list_;
+}
+
 void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame_index) {
     // Lo del frame anterior, para saber que se movio: por identidad (ver
     // ActorMotion). Solo la vista principal lleva el registro; las otras
@@ -2126,6 +2206,43 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     actor_view_layers_ = culling_mask;
     layer_override_ = false;
 
+    // v31-hilos: la caja de cada lote crece con la de sus clusteres
+    // (drawGpuClusters no graba los que caen enteros fuera de la vista).
+    const auto grow_batch_bounds = [](DrawBatch& batch, const GpuCluster& cluster) {
+        const Vec3 low{cluster.bounds_min.x, cluster.bounds_min.y, cluster.bounds_min.z};
+        const Vec3 high{cluster.bounds_max.x, cluster.bounds_max.y, cluster.bounds_max.z};
+        if (!batch.bounded) {
+            batch.bounds = core::Aabb{low, high};
+            batch.bounded = true;
+            return;
+        }
+        batch.bounds.min = Vec3{std::min(batch.bounds.min.x, low.x), std::min(batch.bounds.min.y, low.y),
+                                std::min(batch.bounds.min.z, low.z)};
+        batch.bounds.max = Vec3{std::max(batch.bounds.max.x, high.x), std::max(batch.bounds.max.y, high.y),
+                                std::max(batch.bounds.max.z, high.z)};
+    };
+    std::optional<core::CpuZone> list_zone;
+    list_zone.emplace("Lista de actores");
+    std::optional<core::CpuZone> list_step;  // (cada paso, su zona en Insights)
+    list_step.emplace("Lista: en orden");
+    // v31-hilos: la lista en tres pasos, con el mismo resultado que el bucle
+    // de antes (actor a actor, en orden):
+    //  1) En serie, lo que depende de los actores de antes: quien entra
+    //     (modelo en la GPU, distancia), su registro del frame anterior
+    //     (cursor y tabla), sus formas de mezcla y los pixeles de cada modelo.
+    //  2) En paralelo, por tramos (build_chunk): el dibujo de cada uno
+    //     (LOD, cajas, diminuto, fundido, registro de movimiento) en su hueco,
+    //     y sus huesos, cajas y clusteres en las listas de su tramo.
+    //  3) Los tramos, en orden, a las listas del frame: huesos y cajas en
+    //     paralelo (con los indices corregidos) y los clusteres a sus lotes
+    //     en serie (los lotes salen en el orden de siempre, el de la primera
+    //     vez que aparece cada uno).
+    using ActorListPrep = ActorListScratch::Prep;
+    using ActorListFade = ActorListScratch::Fade;
+    using ActorListCluster = ActorListScratch::Cluster;
+    using ActorListChunk = ActorListScratch::Chunk;
+    ActorListScratch& list = actorListScratch();
+    list.prep.clear();
     for (const scene::Actor& actor : scene.actors()) {
         if (actor.model >= skinned_models_.size()) {
             continue;  // Modelo sin subir a la GPU.
@@ -2157,7 +2274,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         // El mismo actor en el frame anterior (vista principal): casi siempre
         // en el siguiente hueco; si el orden cambio, por la tabla.
         const std::uint64_t identity = actor.id != 0 ? actor.id : (kIndexIdentity | actor_index);
-        const ActorMotion* before = nullptr;
+        std::uint32_t before_index = UINT32_MAX;
         if (main_view) {
             std::uint32_t found = UINT32_MAX;
             if (motion_cursor < previous_actor_motion_.size() && previous_actor_motion_[motion_cursor].id == identity) {
@@ -2176,278 +2293,252 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             }
             if (found != UINT32_MAX && previous_motion_matched_[found] == 0) {
                 previous_motion_matched_[found] = 1;
-                before = &previous_actor_motion_[found];
+                before_index = found;
                 motion_cursor = found + 1;
             }
         }
+        // Formas de mezcla: tambien en orden (sus instancias van en el orden
+        // de los actores).
+        const std::uint32_t morph =
+            actor.blend_weights.empty() ? UINT32_MAX : addMorphInstance(scene, actor, identity, main_view);
+        list.prep.push_back(ActorListPrep{actor_index, before_index, identity, morph});
+    }
 
-        const std::vector<core::Mat4>& bones = actor.animator.boneMatrices();
-        ActorDraw draw{};
-        draw.scene_actor = actor_index;
-        draw.id = identity;
-        draw.model = actor.model;
-        // Capas (RM-capas): fuera de la culling mask, la camara no lo ve (su
-        // sombra si, como "solo sombras"). En las capas del viewmodel, con el
-        // campo de vision de la viewmodel y sin sombra propia.
-        draw.layers = actor.layers;
-        const bool layer_visible = scene::layersVisible(actor.layers, culling_mask);
-        draw.viewmodel = viewmodel_on && layer_visible && !actor.shadows_only &&
-                         scene::layersVisible(actor.layers, viewmodel.layers);
-        const core::Mat4 actor_transform = draw.viewmodel ? viewmodel_matrix * actor.transform : actor.transform;
-        draw.transform = actor_transform;
-        draw.bone_offset = static_cast<std::uint32_t>(bone_staging_.size());
-        draw.bounds_center = actor.bounds_center;
-        draw.bounds_radius = actor.bounds_radius;
-        if (draw.viewmodel) {
-            const core::Vec4 c = viewmodel_matrix * core::Vec4{actor.bounds_center.x, actor.bounds_center.y,
-                                                               actor.bounds_center.z, 1.0f};
-            draw.bounds_center = Vec3{c.x, c.y, c.z};
-            draw.bounds_radius = actor.bounds_radius * viewmodel_radius_scale;
-            ++viewmodel_draws_;
-        }
-        draw.cast_shadows = actor.cast_shadows && !draw.viewmodel;
-        draw.shadows_only = actor.shadows_only || !layer_visible;
-        draw.actor_shadows_only = actor.shadows_only;
-        draw.dissolve = actor.tint.w < 0.999f;
-        draw.smooth_fade = draw.dissolve && actor.smooth_fade;
-        draw.opacity = std::clamp(actor.tint.w, 0.0f, 1.0f);
-        // Formas de mezcla con algun peso: sus vertices deformados (y nunca en
-        // los lotes de lo rigido, que comparten los del modelo).
-        if (!actor.blend_weights.empty()) draw.morph = addMorphInstance(scene, actor, identity, main_view);
-        if (draw.morph != UINT32_MAX) {
-            // Lo que las formas sacan de la malla base: la esfera crece (con
-            // el peso mayor y la escala mayor del objeto).
-            float weight = 1.0f;
-            for (const float w : actor.blend_weights) weight = std::max(weight, std::abs(w));
-            const core::Mat4& t = draw.transform;
-            const float scale = std::max({core::length(Vec3{t.m[0][0], t.m[0][1], t.m[0][2]}),
-                                          core::length(Vec3{t.m[1][0], t.m[1][1], t.m[1][2]}),
-                                          core::length(Vec3{t.m[2][0], t.m[2][1], t.m[2][2]})});
-            draw.bounds_radius += skinned_models_[actor.model].morphReach() * weight * scale;
-        }
-        // Dibujando una Render Texture: lo que la muestra (la pantalla) no lo
-        // ve su camara; si no, sale dentro de si misma una y otra vez (tunel).
-        // Su sombra sigue.
-        if (render_texture_target_ >= 0) {
-            for (const SkinnedModel::RenderTextureRef& ref : skinned_models_[actor.model].renderTextureRefs()) {
-                if (ref.texture == render_texture_target_) {
-                    draw.shadows_only = true;
-                    break;
+    // --- 2) Cada tramo en paralelo (solo lee lo comun; escribe su hueco de
+    // actor_draws_ y actor_motion_ y sus listas) ---
+    list_step.reset();
+    list_step.emplace("Lista: tramos (hilos)");
+    const std::size_t prepared = list.prep.size();
+    actor_draws_.resize(prepared);
+    if (main_view) actor_motion_.resize(prepared);
+    const std::size_t chunk_count = (prepared + ActorListScratch::kChunk - 1) / ActorListScratch::kChunk;
+    if (list.chunks.size() < chunk_count) list.chunks.resize(chunk_count);
+    const auto build_chunk = [&](std::size_t c) {
+        ActorListChunk& out = list.chunks[c];
+        out.clear();
+        const std::size_t first = c * ActorListScratch::kChunk;
+        const std::size_t last = std::min(prepared, first + ActorListScratch::kChunk);
+        for (std::size_t k = first; k < last; ++k) {
+            const ActorListPrep& prep = list.prep[k];
+            const scene::Actor& actor = scene.actors()[prep.actor];
+            const std::uint32_t actor_index = prep.actor;
+            const std::uint64_t identity = prep.identity;
+            const ActorMotion* before = prep.before != UINT32_MAX ? &previous_actor_motion_[prep.before] : nullptr;
+            const std::vector<core::Mat4>& bones = actor.animator.boneMatrices();
+            ActorDraw& draw = actor_draws_[k];
+            draw = ActorDraw{};
+            draw.scene_actor = actor_index;
+            draw.id = identity;
+            draw.model = actor.model;
+            // Capas (RM-capas): fuera de la culling mask, la camara no lo ve (su
+            // sombra si, como "solo sombras"). En las capas del viewmodel, con el
+            // campo de vision de la viewmodel y sin sombra propia.
+            draw.layers = actor.layers;
+            const bool layer_visible = scene::layersVisible(actor.layers, culling_mask);
+            draw.viewmodel = viewmodel_on && layer_visible && !actor.shadows_only &&
+                             scene::layersVisible(actor.layers, viewmodel.layers);
+            const core::Mat4 actor_transform = draw.viewmodel ? viewmodel_matrix * actor.transform : actor.transform;
+            draw.transform = actor_transform;
+            draw.bone_offset = static_cast<std::uint32_t>(out.bones.size());  // del tramo (se corrige al juntar)
+            draw.bounds_center = actor.bounds_center;
+            draw.bounds_radius = actor.bounds_radius;
+            if (draw.viewmodel) {
+                const core::Vec4 c = viewmodel_matrix * core::Vec4{actor.bounds_center.x, actor.bounds_center.y,
+                                                                   actor.bounds_center.z, 1.0f};
+                draw.bounds_center = Vec3{c.x, c.y, c.z};
+                draw.bounds_radius = actor.bounds_radius * viewmodel_radius_scale;
+                ++out.viewmodel_draws;
+            }
+            draw.cast_shadows = actor.cast_shadows && !draw.viewmodel;
+            draw.shadows_only = actor.shadows_only || !layer_visible;
+            draw.actor_shadows_only = actor.shadows_only;
+            draw.dissolve = actor.tint.w < 0.999f;
+            draw.smooth_fade = draw.dissolve && actor.smooth_fade;
+            draw.opacity = std::clamp(actor.tint.w, 0.0f, 1.0f);
+            // Formas de mezcla con algun peso: sus vertices deformados (y nunca en
+            // los lotes de lo rigido, que comparten los del modelo).
+            draw.morph = prep.morph;  // (primer paso)
+            if (draw.morph != UINT32_MAX) {
+                // Lo que las formas sacan de la malla base: la esfera crece (con
+                // el peso mayor y la escala mayor del objeto).
+                float weight = 1.0f;
+                for (const float w : actor.blend_weights) weight = std::max(weight, std::abs(w));
+                const core::Mat4& t = draw.transform;
+                const float scale = std::max({core::length(Vec3{t.m[0][0], t.m[0][1], t.m[0][2]}),
+                                              core::length(Vec3{t.m[1][0], t.m[1][1], t.m[1][2]}),
+                                              core::length(Vec3{t.m[2][0], t.m[2][1], t.m[2][2]})});
+                draw.bounds_radius += skinned_models_[actor.model].morphReach() * weight * scale;
+            }
+            // Dibujando una Render Texture: lo que la muestra (la pantalla) no lo
+            // ve su camara; si no, sale dentro de si misma una y otra vez (tunel).
+            // Su sombra sigue.
+            if (render_texture_target_ >= 0) {
+                for (const SkinnedModel::RenderTextureRef& ref : skinned_models_[actor.model].renderTextureRefs()) {
+                    if (ref.texture == render_texture_target_) {
+                        draw.shadows_only = true;
+                        break;
+                    }
                 }
             }
-        }
 
-        // Con un solo hueso todo el modelo se mueve con el: la caja de cada
-        // submalla en el mundo es la de reposo por (actor x hueso).
-        const SkinnedModel& model = skinned_models_[actor.model];
-        const std::uint32_t model_revision = modelRevision(actor.model);
-        core::Mat4 rigid_to_world = core::Mat4::identity();
-        if (model.rigid() && bones.size() == 1 && draw.morph == UINT32_MAX) {
-            draw.per_submesh = true;
-            const core::Mat4 to_world = actor_transform * bones[0];
-            rigid_to_world = to_world;
-            // Quieto desde el frame anterior (mismo modelo, misma version y
-            // misma matriz): sus cajas son las mismas y se copian.
-            const bool same_place = before != nullptr && before->per_submesh && before->model == actor.model &&
-                                    before->model_revision == model_revision &&
-                                    std::memcmp(&before->to_world, &to_world, sizeof(core::Mat4)) == 0;
-            bool first_box = true;
-            const auto grow_world_box = [&](const core::Aabb& box) {
-                if (first_box) {
-                    draw.world_box = box;
-                    first_box = false;
-                } else {
-                    draw.world_box.min = Vec3{std::min(draw.world_box.min.x, box.min.x), std::min(draw.world_box.min.y, box.min.y),
-                                              std::min(draw.world_box.min.z, box.min.z)};
-                    draw.world_box.max = Vec3{std::max(draw.world_box.max.x, box.max.x), std::max(draw.world_box.max.y, box.max.y),
-                                              std::max(draw.world_box.max.z, box.max.z)};
-                }
-            };
-
-            draw.max_scale = same_place
-                                 ? before->max_scale
-                                 : std::max({core::length(Vec3{to_world.m[0][0], to_world.m[0][1], to_world.m[0][2]}),
-                                             core::length(Vec3{to_world.m[1][0], to_world.m[1][1], to_world.m[1][2]}),
-                                             core::length(Vec3{to_world.m[2][0], to_world.m[2][1], to_world.m[2][2]})});
-            // LOD de la camara (las cascadas eligen el suyo por texel).
-            draw.lod = chooseLod(model, to_world, draw.bounds_center, draw.bounds_radius, camera_position,
-                                 pixels_per_unit);
-            // --- Fundido de LOD: el nivel cambio desde el frame anterior ---
-            if (lod_fades && !draw.shadows_only) {
-                auto fade = lod_fades_.find(identity);
-                if (before != nullptr && before->per_submesh && before->model == actor.model &&
-                    before->model_revision == model_revision && before->lod != draw.lod &&
-                    before->lod <= model.lods().size()) {
-                    // (Si ya se fundia, empieza otro desde el que entraba.)
-                    fade = lod_fades_.insert_or_assign(identity, LodFade{before->lod, draw.lod, 0.0f, 0}).first;
-                }
-                if (fade != lod_fades_.end()) {
-                    LodFade& f = fade->second;
-                    f.progress += lod_fade_dt_ / kLodFadeSeconds;
-                    f.frame = lod_fade_frame_;
-                    if (f.to != draw.lod || f.progress >= 1.0f || f.from > model.lods().size()) {
-                        lod_fades_.erase(fade);
+            // Con un solo hueso todo el modelo se mueve con el: la caja de cada
+            // submalla en el mundo es la de reposo por (actor x hueso).
+            const SkinnedModel& model = skinned_models_[actor.model];
+            const std::uint32_t model_revision = modelRevision(actor.model);
+            core::Mat4 rigid_to_world = core::Mat4::identity();
+            if (model.rigid() && bones.size() == 1 && draw.morph == UINT32_MAX) {
+                draw.per_submesh = true;
+                const core::Mat4 to_world = actor_transform * bones[0];
+                rigid_to_world = to_world;
+                // Quieto desde el frame anterior (mismo modelo, misma version y
+                // misma matriz): sus cajas son las mismas y se copian.
+                const bool same_place = before != nullptr && before->per_submesh && before->model == actor.model &&
+                                        before->model_revision == model_revision &&
+                                        std::memcmp(&before->to_world, &to_world, sizeof(core::Mat4)) == 0;
+                bool first_box = true;
+                const auto grow_world_box = [&](const core::Aabb& box) {
+                    if (first_box) {
+                        draw.world_box = box;
+                        first_box = false;
                     } else {
-                        draw.lod_fade_from = f.from;
-                        draw.lod_fade = std::max(f.progress, 0.0f);
+                        draw.world_box.min = Vec3{std::min(draw.world_box.min.x, box.min.x), std::min(draw.world_box.min.y, box.min.y),
+                                                  std::min(draw.world_box.min.z, box.min.z)};
+                        draw.world_box.max = Vec3{std::max(draw.world_box.max.x, box.max.x), std::max(draw.world_box.max.y, box.max.y),
+                                                  std::max(draw.world_box.max.z, box.max.z)};
                     }
-                }
-            }
-            // Cajas en el mundo de las submallas que se dibujan: las de LOD0
-            // solo con LOD0 (con otro LOD no hacian falta y eran la mitad del
-            // trabajo con objetos lejanos); quien las pida usa world_box.
-            if (draw.lod == 0) {
-                const std::vector<asset::SubMesh>& submeshes = model.submeshes();
-                draw.lod0_bounds = true;
-                draw.first_bounds = static_cast<std::uint32_t>(submesh_bounds_.size());
-                if (same_place && before->lod0_bounds &&
-                    before->first_bounds + submeshes.size() <= previous_submesh_bounds_.size()) {
-                    for (std::size_t i = 0; i < submeshes.size(); ++i) {
-                        submesh_bounds_.push_back(previous_submesh_bounds_[before->first_bounds + i]);
-                        grow_world_box(submesh_bounds_.back());
+                };
+
+                draw.max_scale = same_place
+                                     ? before->max_scale
+                                     : std::max({core::length(Vec3{to_world.m[0][0], to_world.m[0][1], to_world.m[0][2]}),
+                                                 core::length(Vec3{to_world.m[1][0], to_world.m[1][1], to_world.m[1][2]}),
+                                                 core::length(Vec3{to_world.m[2][0], to_world.m[2][1], to_world.m[2][2]})});
+                // LOD de la camara (las cascadas eligen el suyo por texel).
+                draw.lod = chooseLod(model, to_world, draw.bounds_center, draw.bounds_radius, camera_position,
+                                     pixels_per_unit);
+                // --- Fundido de LOD: el nivel cambio desde el frame anterior ---
+                // (El mapa no se toca aqui, otros tramos lo leen: el cambio se
+                // apunta y se aplica al juntar, en orden.)
+                if (lod_fades && !draw.shadows_only) {
+                    const auto fade = lod_fades_.find(identity);
+                    bool tracked = fade != lod_fades_.end();
+                    LodFade f = tracked ? fade->second : LodFade{};
+                    if (before != nullptr && before->per_submesh && before->model == actor.model &&
+                        before->model_revision == model_revision && before->lod != draw.lod &&
+                        before->lod <= model.lods().size()) {
+                        // (Si ya se fundia, empieza otro desde el que entraba.)
+                        f = LodFade{before->lod, draw.lod, 0.0f, 0};
+                        tracked = true;
                     }
-                } else {
-                    for (const asset::SubMesh& submesh : submeshes) {
-                        submesh_bounds_.push_back(core::transformAabb(
-                            to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max}));
-                        grow_world_box(submesh_bounds_.back());
-                    }
-                }
-            }
-            // Mas pequeno que un pixel (o lo que diga el presupuesto): la
-            // camara no lo dibuja; su sombra sigue.
-            const float camera_distance = core::length(draw.bounds_center - camera_position);
-            const bool far_enough = camera_distance > draw.bounds_radius;
-            const float screen_pixels = far_enough ? draw.bounds_radius * pixels_per_unit / camera_distance : 0.0f;
-            bool tiny = false;
-            if (tiny_hysteresis_view_) {
-                const bool was_tiny = before != nullptr && before->tiny;
-                tiny = far_enough && tinyObject(screen_pixels, cull_pixels, was_tiny);
-            } else {
-                tiny = far_enough && screen_pixels < cull_pixels;
-            }
-            if (tiny) ++culled_small_;
-            draw.tiny = tiny;
-            // MALLAS-DETALLE: en Bajo la pieza diminuta tampoco da sombra (en el mapa de sombras del movil es
-            // menos de un texel y era un draw mas por pieza de cada personaje lejano).
-            if (tiny && actor_detail_ == 0 && draw.cast_shadows && !draw.shadows_only) {
-                draw.cast_shadows = false;
-                ++culled_detail_shadows_;
-            }
-            const std::vector<asset::SubMesh>& lod_submeshes = model.lodSubmeshes(draw.lod);
-            if (draw.lod > 0) {
-                ++lod_actors_;
-                draw.first_lod_bounds = static_cast<std::uint32_t>(lod_bounds_.size());
-                if (same_place && before->lod == draw.lod &&
-                    before->first_lod_bounds + lod_submeshes.size() <= previous_lod_bounds_.size()) {
-                    for (std::size_t i = 0; i < lod_submeshes.size(); ++i) {
-                        lod_bounds_.push_back(previous_lod_bounds_[before->first_lod_bounds + i]);
-                        grow_world_box(lod_bounds_.back());
-                    }
-                } else {
-                    for (const asset::SubMesh& submesh : lod_submeshes) {
-                        lod_bounds_.push_back(core::transformAabb(
-                            to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max}));
-                        grow_world_box(lod_bounds_.back());
-                    }
-                }
-                // world_box sigue cubriendo LOD0 (las sombras, el vidrio y el
-                // picking pueden dibujarlo sin sus cajas): la caja de todo el
-                // modelo, con UNA transformacion (o la del frame anterior).
-                if (!model.submeshes().empty()) {
-                    if (same_place) {
-                        grow_world_box(before->world_box);
-                    } else {
-                        core::Aabb whole{model.submeshes().front().bounds_min, model.submeshes().front().bounds_max};
-                        for (const asset::SubMesh& submesh : model.submeshes()) {
-                            whole.min = Vec3{std::min(whole.min.x, submesh.bounds_min.x),
-                                             std::min(whole.min.y, submesh.bounds_min.y),
-                                             std::min(whole.min.z, submesh.bounds_min.z)};
-                            whole.max = Vec3{std::max(whole.max.x, submesh.bounds_max.x),
-                                             std::max(whole.max.y, submesh.bounds_max.y),
-                                             std::max(whole.max.z, submesh.bounds_max.z)};
+                    if (tracked) {
+                        f.progress += lod_fade_dt_ / kLodFadeSeconds;
+                        f.frame = lod_fade_frame_;
+                        if (f.to != draw.lod || f.progress >= 1.0f || f.from > model.lods().size()) {
+                            out.fades.push_back(ActorListFade{identity, true, f});
+                        } else {
+                            out.fades.push_back(ActorListFade{identity, false, f});
+                            draw.lod_fade_from = f.from;
+                            draw.lod_fade = std::max(f.progress, 0.0f);
                         }
-                        grow_world_box(core::transformAabb(to_world, whole));
                     }
                 }
-            }
-            for (const asset::SubMesh& submesh : lod_submeshes) lod_triangles_ += submesh.index_count / 3;
+                // Cajas en el mundo de las submallas que se dibujan: las de LOD0
+                // solo con LOD0 (con otro LOD no hacian falta y eran la mitad del
+                // trabajo con objetos lejanos); quien las pida usa world_box.
+                if (draw.lod == 0) {
+                    const std::vector<asset::SubMesh>& submeshes = model.submeshes();
+                    draw.lod0_bounds = true;
+                    draw.first_bounds = static_cast<std::uint32_t>(out.submesh_bounds.size());
+                    if (same_place && before->lod0_bounds &&
+                        before->first_bounds + submeshes.size() <= previous_submesh_bounds_.size()) {
+                        for (std::size_t i = 0; i < submeshes.size(); ++i) {
+                            out.submesh_bounds.push_back(previous_submesh_bounds_[before->first_bounds + i]);
+                            grow_world_box(out.submesh_bounds.back());
+                        }
+                    } else {
+                        for (const asset::SubMesh& submesh : submeshes) {
+                            out.submesh_bounds.push_back(core::transformAabb(
+                                to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max}));
+                            grow_world_box(out.submesh_bounds.back());
+                        }
+                    }
+                }
+                // Mas pequeno que un pixel (o lo que diga el presupuesto): la
+                // camara no lo dibuja; su sombra sigue.
+                const float camera_distance = core::length(draw.bounds_center - camera_position);
+                const bool far_enough = camera_distance > draw.bounds_radius;
+                const float screen_pixels = far_enough ? draw.bounds_radius * pixels_per_unit / camera_distance : 0.0f;
+                bool tiny = false;
+                if (tiny_hysteresis_view_) {
+                    const bool was_tiny = before != nullptr && before->tiny;
+                    tiny = far_enough && tinyObject(screen_pixels, cull_pixels, was_tiny);
+                } else {
+                    tiny = far_enough && screen_pixels < cull_pixels;
+                }
+                if (tiny) ++out.culled_small;
+                draw.tiny = tiny;
+                // MALLAS-DETALLE: en Bajo la pieza diminuta tampoco da sombra (en el mapa de sombras del movil es
+                // menos de un texel y era un draw mas por pieza de cada personaje lejano).
+                if (tiny && actor_detail_ == 0 && draw.cast_shadows && !draw.shadows_only) {
+                    draw.cast_shadows = false;
+                    ++out.culled_detail_shadows;
+                }
+                const std::vector<asset::SubMesh>& lod_submeshes = model.lodSubmeshes(draw.lod);
+                if (draw.lod > 0) {
+                    ++out.lod_actors;
+                    draw.first_lod_bounds = static_cast<std::uint32_t>(out.lod_bounds.size());
+                    if (same_place && before->lod == draw.lod &&
+                        before->first_lod_bounds + lod_submeshes.size() <= previous_lod_bounds_.size()) {
+                        for (std::size_t i = 0; i < lod_submeshes.size(); ++i) {
+                            out.lod_bounds.push_back(previous_lod_bounds_[before->first_lod_bounds + i]);
+                            grow_world_box(out.lod_bounds.back());
+                        }
+                    } else {
+                        for (const asset::SubMesh& submesh : lod_submeshes) {
+                            out.lod_bounds.push_back(core::transformAabb(
+                                to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max}));
+                            grow_world_box(out.lod_bounds.back());
+                        }
+                    }
+                    // world_box sigue cubriendo LOD0 (las sombras, el vidrio y el
+                    // picking pueden dibujarlo sin sus cajas): la caja de todo el
+                    // modelo, con UNA transformacion (o la del frame anterior).
+                    if (!model.submeshes().empty()) {
+                        if (same_place) {
+                            grow_world_box(before->world_box);
+                        } else {
+                            core::Aabb whole{model.submeshes().front().bounds_min, model.submeshes().front().bounds_max};
+                            for (const asset::SubMesh& submesh : model.submeshes()) {
+                                whole.min = Vec3{std::min(whole.min.x, submesh.bounds_min.x),
+                                                 std::min(whole.min.y, submesh.bounds_min.y),
+                                                 std::min(whole.min.z, submesh.bounds_min.z)};
+                                whole.max = Vec3{std::max(whole.max.x, submesh.bounds_max.x),
+                                                 std::max(whole.max.y, submesh.bounds_max.y),
+                                                 std::max(whole.max.z, submesh.bounds_max.z)};
+                            }
+                            grow_world_box(core::transformAabb(to_world, whole));
+                        }
+                    }
+                }
+                for (const asset::SubMesh& submesh : lod_submeshes) out.lod_triangles += submesh.index_count / 3;
 
-            // Sus clusteres los descarta la GPU: caja en el mundo y lote
-            // (modelo x material, compartido con los demas actores). La
-            // matriz de mundo va detras de sus huesos.
-            const std::uint32_t instance = draw.bone_offset + static_cast<std::uint32_t>(bones.size());
-            for (std::uint32_t i = 0; i < lod_submeshes.size(); ++i) {
-                const std::uint32_t group = model.lodSubmeshGroup(draw.lod, i);
-                if (group == SkinnedModel::kNoGroup || draw.shadows_only || tiny || draw.smooth_fade || draw.viewmodel) {
-                    // Transparente, solo sombras o diminuto: la camara no lo ve
-                    // (fundido suave: lo dibuja recordGlassPass mezclado).
-                    continue;
-                }
-                const asset::SubMesh& submesh = lod_submeshes[i];
-                const core::Aabb& box = *submeshBox(draw, i);  // del LOD elegido: siempre estan
-                GpuCluster cluster{};
-                // El relieve teselado sube la superficie: la caja crece lo que
-                // sube, para que el culling no la descarte asomando.
-                const SkinnedModel::Material& cluster_material = model.materials()[model.drawGroups()[group].material];
-                const float relief = tessellatedMaterial(cluster_material) ? cluster_material.emissive.w : 0.0f;
-                const Vec3 grow{relief, relief, relief};
-                cluster.bounds_min = toVec4(box.min - grow, 0.0f);
-                cluster.bounds_max = toVec4(box.max + grow, 0.0f);
-                cluster.first_index = submesh.first_index;
-                cluster.index_count = submesh.index_count;
-                // Lote del (modelo, grupo): por indice, sin tabla hash.
-                if (batch_first_[actor.model] == UINT32_MAX) {
-                    batch_first_[actor.model] = static_cast<std::uint32_t>(batch_of_group_.size());
-                    batch_of_group_.resize(batch_of_group_.size() + model.drawGroups().size(), UINT32_MAX);
-                }
-                std::uint32_t& batch_index = batch_of_group_[batch_first_[actor.model] + group];
-                if (batch_index == UINT32_MAX) {
-                    batch_index = static_cast<std::uint32_t>(draw_batches_.size());
-                    // Por mesh shaders si el modelo tiene meshlets, es una malla
-                    // cerrada y el material usa el shader estandar (los del
-                    // usuario son vertex shaders). Solo cerradas: lo que ganan
-                    // los meshlets en la camara es descartar los que miran hacia
-                    // atras; en mallas abiertas (hierba, follaje) el culling de
-                    // clusters ya hace el resto y el task shader solo sumaba
-                    // (medido: 1.94 ms frente a 1.71 en la hierba de minecraft).
-                    const SkinnedModel::Material& batch_material = model.materials()[model.drawGroups()[group].material];
-                    const bool mesh = meshGeometryAllowed() && model.hasMeshlets() && model.closed(draw.lod) &&
-                                      batch_material.surface_shader < 0 && model.maxClusterMeshlets() <= 256 &&
-                                      !tessellatedMaterial(batch_material);
-                    draw_batches_.push_back(DrawBatch{actor.model, group, 0, 0, mesh, mesh && model.closed(draw.lod)});
-                }
-                DrawBatch& cluster_batch = draw_batches_[batch_index];
-                ++cluster_batch.capacity;
-                cluster_batch.closed = cluster_batch.closed && model.closed(draw.lod);
-                cluster_batch.dissolve = cluster_batch.dissolve || actor.tint.w < 0.999f;
-                cluster.group = batch_index;
-                cluster.instance = instance;
-                if (cluster_batch.mesh) {
-                    const SkinnedModel::MeshletRange range = model.meshletRanges(draw.lod)[i];
-                    cluster.first_meshlet = range.first;
-                    cluster.meshlet_count = range.count;
-                    cluster.mesh = 1;
-                }
-                gpu_clusters_.push_back(cluster);
-            }
-            // --- Fundido de LOD: el nivel que sale, en los mismos lotes ---
-            // Con el hueco siguiente al de la instancia (lod_fade_slot, su
-            // matriz se copia abajo): su registro lleva la trama inversa. Los
-            // lotes que lo reciben (y los del que entra) van con la pipeline
-            // con recorte, como la disolucion.
-            if (draw.lod_fade < 1.0f && !draw.shadows_only && !tiny && !draw.smooth_fade && !draw.viewmodel) {
-                const std::uint32_t from = draw.lod_fade_from;
-                const std::vector<asset::SubMesh>& from_submeshes = model.lodSubmeshes(from);
-                for (std::uint32_t i = 0; i < from_submeshes.size(); ++i) {
-                    const std::uint32_t group = model.lodSubmeshGroup(from, i);
-                    if (group == SkinnedModel::kNoGroup) continue;
-                    const asset::SubMesh& submesh = from_submeshes[i];
-                    const core::Aabb box =
-                        core::transformAabb(rigid_to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max});
-                    grow_world_box(box);
-                    lod_triangles_ += submesh.index_count / 3;
+                // Sus clusteres los descarta la GPU: caja en el mundo y lote
+                // (modelo x material, compartido con los demas actores). La
+                // matriz de mundo va detras de sus huesos.
+                const std::uint32_t instance = draw.bone_offset + static_cast<std::uint32_t>(bones.size());
+                for (std::uint32_t i = 0; i < lod_submeshes.size(); ++i) {
+                    const std::uint32_t group = model.lodSubmeshGroup(draw.lod, i);
+                    if (group == SkinnedModel::kNoGroup || draw.shadows_only || tiny || draw.smooth_fade || draw.viewmodel) {
+                        // Transparente, solo sombras o diminuto: la camara no lo ve
+                        // (fundido suave: lo dibuja recordGlassPass mezclado).
+                        continue;
+                    }
+                    const asset::SubMesh& submesh = lod_submeshes[i];
+                    const core::Aabb& box = draw.lod > 0 ? out.lod_bounds[draw.first_lod_bounds + i]
+                                                         : out.submesh_bounds[draw.first_bounds + i];  // del LOD elegido
                     GpuCluster cluster{};
+                    // El relieve teselado sube la superficie: la caja crece lo que
+                    // sube, para que el culling no la descarte asomando.
                     const SkinnedModel::Material& cluster_material = model.materials()[model.drawGroups()[group].material];
                     const float relief = tessellatedMaterial(cluster_material) ? cluster_material.emissive.w : 0.0f;
                     const Vec3 grow{relief, relief, relief};
@@ -2455,122 +2546,291 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                     cluster.bounds_max = toVec4(box.max + grow, 0.0f);
                     cluster.first_index = submesh.first_index;
                     cluster.index_count = submesh.index_count;
-                    if (batch_first_[actor.model] == UINT32_MAX) {
-                        batch_first_[actor.model] = static_cast<std::uint32_t>(batch_of_group_.size());
-                        batch_of_group_.resize(batch_of_group_.size() + model.drawGroups().size(), UINT32_MAX);
-                    }
-                    std::uint32_t& batch_index = batch_of_group_[batch_first_[actor.model] + group];
-                    if (batch_index == UINT32_MAX) {
-                        // Sin meshlets: su pipeline no recorta (alpha_cutout = false).
-                        batch_index = static_cast<std::uint32_t>(draw_batches_.size());
-                        draw_batches_.push_back(DrawBatch{actor.model, group, 0, 0, false, false});
-                    }
-                    DrawBatch& cluster_batch = draw_batches_[batch_index];
-                    // Lote por mesh shaders (el del nivel que entra): no puede
-                    // recortar, asi que ahi no hay fundido (salto seco; el que
-                    // entra se dibuja entero).
-                    if (cluster_batch.mesh) continue;
-                    ++cluster_batch.capacity;
-                    cluster_batch.dissolve = true;
-                    cluster.group = batch_index;
-                    cluster.instance = instance + 1;
-                    gpu_clusters_.push_back(cluster);
+                    // Su lote (modelo, grupo) se busca o se crea al juntar (en orden).
+                    ActorListCluster& item = out.clusters.emplace_back();
+                    item.kind = ActorListCluster::kDraw;
+                    item.model = actor.model;
+                    item.group = group;
+                    item.lod = draw.lod;
+                    item.submesh = i;
+                    item.closed = model.closed(draw.lod);
+                    item.tint_dissolve = actor.tint.w < 0.999f;
+                    // Por mesh shaders si el modelo tiene meshlets, es una malla
+                    // cerrada y el material usa el shader estandar (los del
+                    // usuario son vertex shaders). Solo cerradas: lo que ganan
+                    // los meshlets en la camara es descartar los que miran hacia
+                    // atras; en mallas abiertas (hierba, follaje) el culling de
+                    // clusters ya hace el resto y el task shader solo sumaba
+                    // (medido: 1.94 ms frente a 1.71 en la hierba de minecraft).
+                    // (Solo cuenta si este cluster crea el lote.)
+                    const SkinnedModel::Material& batch_material = model.materials()[model.drawGroups()[group].material];
+                    item.mesh_candidate = meshGeometryAllowed() && model.hasMeshlets() && model.closed(draw.lod) &&
+                                          batch_material.surface_shader < 0 && model.maxClusterMeshlets() <= 256 &&
+                                          !tessellatedMaterial(batch_material);
+                    cluster.instance = instance;  // del tramo (se corrige al juntar)
+                    item.cluster = cluster;
                 }
-                // Los lotes del nivel que entra, tambien con recorte.
-                const std::vector<asset::SubMesh>& to_submeshes = model.lodSubmeshes(draw.lod);
-                for (std::uint32_t i = 0; i < to_submeshes.size(); ++i) {
-                    const std::uint32_t group = model.lodSubmeshGroup(draw.lod, i);
-                    if (group == SkinnedModel::kNoGroup || batch_first_[actor.model] == UINT32_MAX) continue;
-                    const std::uint32_t batch_index = batch_of_group_[batch_first_[actor.model] + group];
-                    if (batch_index != UINT32_MAX) draw_batches_[batch_index].dissolve = true;
+                // --- Fundido de LOD: el nivel que sale, en los mismos lotes ---
+                // Con el hueco siguiente al de la instancia (lod_fade_slot, su
+                // matriz se copia abajo): su registro lleva la trama inversa. Los
+                // lotes que lo reciben (y los del que entra) van con la pipeline
+                // con recorte, como la disolucion.
+                if (draw.lod_fade < 1.0f && !draw.shadows_only && !tiny && !draw.smooth_fade && !draw.viewmodel) {
+                    const std::uint32_t from = draw.lod_fade_from;
+                    const std::vector<asset::SubMesh>& from_submeshes = model.lodSubmeshes(from);
+                    for (std::uint32_t i = 0; i < from_submeshes.size(); ++i) {
+                        const std::uint32_t group = model.lodSubmeshGroup(from, i);
+                        if (group == SkinnedModel::kNoGroup) continue;
+                        const asset::SubMesh& submesh = from_submeshes[i];
+                        const core::Aabb box =
+                            core::transformAabb(rigid_to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max});
+                        grow_world_box(box);
+                        out.lod_triangles += submesh.index_count / 3;
+                        GpuCluster cluster{};
+                        const SkinnedModel::Material& cluster_material = model.materials()[model.drawGroups()[group].material];
+                        const float relief = tessellatedMaterial(cluster_material) ? cluster_material.emissive.w : 0.0f;
+                        const Vec3 grow{relief, relief, relief};
+                        cluster.bounds_min = toVec4(box.min - grow, 0.0f);
+                        cluster.bounds_max = toVec4(box.max + grow, 0.0f);
+                        cluster.first_index = submesh.first_index;
+                        cluster.index_count = submesh.index_count;
+                        // Al juntar: si su lote va por mesh shaders, no entra (no
+                        // puede recortar: salto seco, el nivel que entra se dibuja
+                        // entero); si no existe, se crea sin meshlets.
+                        cluster.instance = instance + 1;  // del tramo
+                        ActorListCluster& item = out.clusters.emplace_back();
+                        item.kind = ActorListCluster::kFadeOut;
+                        item.model = actor.model;
+                        item.group = group;
+                        item.cluster = cluster;
+                    }
+                    // Los lotes del nivel que entra, tambien con recorte.
+                    const std::vector<asset::SubMesh>& to_submeshes = model.lodSubmeshes(draw.lod);
+                    // (Al juntar, y solo si su lote ya existe en ese punto.)
+                    for (std::uint32_t i = 0; i < to_submeshes.size(); ++i) {
+                        const std::uint32_t group = model.lodSubmeshGroup(draw.lod, i);
+                        if (group == SkinnedModel::kNoGroup) continue;
+                        ActorListCluster& item = out.clusters.emplace_back();
+                        item.kind = ActorListCluster::kFadeInMark;
+                        item.model = actor.model;
+                        item.group = group;
+                    }
+                }
+            } else if (bones.size() > 1) {
+                // Animado con esqueleto: sus LODs comparten los vertices (y los
+                // pesos de los huesos), solo cambian los triangulos. Se elige con
+                // su esfera, como un rigido, pero con menos error en pantalla: un
+                // personaje es lo que se mira (con 4 px a 10-15 m la cara, las
+                // manos y las armas ya se deformaban): animated_lod_pixels, con
+                // el escalado de la gama. Sus sombras del sol siguen con el error
+                // de siempre (shadow_lod).
+                draw.lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius, camera_position,
+                                     pixels_per_unit, oldAnimatedLods() ? 0.0f : animated_lod_pixels);
+                draw.shadow_lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius,
+                                            camera_position, pixels_per_unit);
+                if (draw.lod > 0) ++out.lod_actors;
+            }
+
+
+            // Movimiento: transform distinto del frame anterior, o animado con
+            // esqueleto (se deforma cada frame). Un actor que entra solo marca su
+            // esfera (si proyecta sombra).
+            const bool animated = !draw.per_submesh;
+            if (main_view) {
+                if (before != nullptr) {
+                    // (Las cascadas ya no se redibujan por turno si su encuadre no
+                    // cambia: lo que cambie aqui tiene que llegar como movimiento.)
+                    // (Un rigido con formas de mezcla pasa a animado y vuelve cuando
+                    // sus pesos vuelven a 0: before->animated != animated.)
+                    if (animated || before->animated != animated || before->cast_shadows != draw.cast_shadows ||
+                        before->model != draw.model || before->opacity != draw.opacity || before->layers != draw.layers ||
+                        std::memcmp(&before->transform, &draw.transform, sizeof(core::Mat4)) != 0) {
+                        out.moved_spheres.push_back(toVec4(before->center, before->radius));
+                        out.moved_spheres.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
+                        // Los animados no van en la cache de las cascadas (se dibujan
+                        // encima cada frame): moverlos no la invalida.
+                        out.moved_animated.push_back(before->animated);
+                        out.moved_animated.push_back(animated);
+                    }
+                } else {
+                    ++out.set_changes;
+                    if (draw.cast_shadows) {
+                        out.moved_spheres.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
+                        out.moved_animated.push_back(animated);
+                    }
+                }
+                ActorMotion& record = actor_motion_[k];
+                record = ActorMotion{};
+                record.id = identity;
+                record.transform = draw.transform;
+                record.to_world = rigid_to_world;
+                record.center = draw.bounds_center;
+                record.radius = draw.bounds_radius;
+                record.cast_shadows = draw.cast_shadows;
+                record.opacity = draw.opacity;
+                record.animated = animated;
+                record.per_submesh = draw.per_submesh;
+                record.lod0_bounds = draw.lod0_bounds;
+                record.lod = draw.lod;
+                record.model = draw.model;
+                record.model_revision = model_revision;
+                record.first_bounds = draw.first_bounds;
+                record.first_lod_bounds = draw.first_lod_bounds;
+                record.max_scale = draw.max_scale;
+                record.world_box = draw.world_box;
+                record.layers = draw.layers;  // (RM2-capas)
+                record.tiny = draw.tiny;
+            }
+            out.bones.insert(out.bones.end(), bones.begin(), bones.end());
+            if (draw.per_submesh) {
+                out.bones.push_back(rigid_to_world);  // la instancia (actor x hueso)
+                // Fundido de LOD: el hueco del nivel que sale (instance + 1 en
+                // sus clusteres), fuera de bone_entries: su matriz del frame
+                // anterior se copia de la de la instancia (ver abajo).
+                if (draw.lod_fade < 1.0f) {
+                    draw.lod_fade_slot = static_cast<std::uint32_t>(out.bones.size());  // del tramo
+                    out.bones.push_back(rigid_to_world);
                 }
             }
-        } else if (bones.size() > 1) {
-            // Animado con esqueleto: sus LODs comparten los vertices (y los
-            // pesos de los huesos), solo cambian los triangulos. Se elige con
-            // su esfera, como un rigido, pero con menos error en pantalla: un
-            // personaje es lo que se mira (con 4 px a 10-15 m la cara, las
-            // manos y las armas ya se deformaban): animated_lod_pixels, con
-            // el escalado de la gama. Sus sombras del sol siguen con el error
-            // de siempre (shadow_lod).
-            draw.lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius, camera_position,
-                                 pixels_per_unit, oldAnimatedLods() ? 0.0f : animated_lod_pixels);
-            draw.shadow_lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius,
-                                        camera_position, pixels_per_unit);
-            if (draw.lod > 0) ++lod_actors_;
+            draw.bone_entries =
+                static_cast<std::uint32_t>(bones.size()) + (draw.per_submesh ? 1u : 0u);
+            // Sombra del arma en primera persona (RM2-capas): una copia con el
+            // transform real (sus huesos son los mismos, en el espacio del
+            // modelo) que solo dibujan los mapas de sombras. Como un animado: va
+            // en las cascadas cada frame y sin las cajas por cluster (las del
+            // actor estan en el sitio del viewmodel).
+            if (viewmodel_shadows && draw.viewmodel && actor.cast_shadows) {
+                out.viewmodel_shadows.push_back(static_cast<std::uint32_t>(k));  // la copia, al juntar
+            }
         }
+    };
+    core::parallelFor(chunk_count, 1, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t c = begin; c < end; ++c) build_chunk(c);
+    });
 
-        actor_draws_.push_back(draw);
-
-        // Movimiento: transform distinto del frame anterior, o animado con
-        // esqueleto (se deforma cada frame). Un actor que entra solo marca su
-        // esfera (si proyecta sombra).
-        const bool animated = !draw.per_submesh;
-        if (main_view) {
-            if (before != nullptr) {
-                // (Las cascadas ya no se redibujan por turno si su encuadre no
-                // cambia: lo que cambie aqui tiene que llegar como movimiento.)
-                // (Un rigido con formas de mezcla pasa a animado y vuelve cuando
-                // sus pesos vuelven a 0: before->animated != animated.)
-                if (animated || before->animated != animated || before->cast_shadows != draw.cast_shadows ||
-                    before->model != draw.model || before->opacity != draw.opacity || before->layers != draw.layers ||
-                    std::memcmp(&before->transform, &draw.transform, sizeof(core::Mat4)) != 0) {
-                    moved_spheres_.push_back(toVec4(before->center, before->radius));
-                    moved_spheres_.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
-                    // Los animados no van en la cache de las cascadas (se dibujan
-                    // encima cada frame): moverlos no la invalida.
-                    moved_sphere_animated_.push_back(before->animated);
-                    moved_sphere_animated_.push_back(animated);
+    // --- 3) Los tramos, en orden, a las listas del frame ---
+    list_step.reset();
+    list_step.emplace("Lista: juntar");
+    // Donde empieza cada tramo en los huesos y en las cajas.
+    std::size_t bone_total = 0;
+    std::size_t box_total = 0;
+    std::size_t lod_box_total = 0;
+    for (std::size_t c = 0; c < chunk_count; ++c) {
+        ActorListChunk& out = list.chunks[c];
+        out.bone_base = bone_total;
+        out.box_base = box_total;
+        out.lod_box_base = lod_box_total;
+        bone_total += out.bones.size();
+        box_total += out.submesh_bounds.size();
+        lod_box_total += out.lod_bounds.size();
+    }
+    bone_staging_.resize(bone_total);
+    submesh_bounds_.resize(box_total);
+    lod_bounds_.resize(lod_box_total);
+    // Huesos y cajas a su sitio y los indices de cada dibujo (y de su
+    // registro) corregidos: cada tramo en lo suyo, en paralelo.
+    core::parallelFor(chunk_count, 1, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t c = begin; c < end; ++c) {
+            const ActorListChunk& out = list.chunks[c];
+            std::copy(out.bones.begin(), out.bones.end(), bone_staging_.begin() + static_cast<std::ptrdiff_t>(out.bone_base));
+            std::copy(out.submesh_bounds.begin(), out.submesh_bounds.end(),
+                      submesh_bounds_.begin() + static_cast<std::ptrdiff_t>(out.box_base));
+            std::copy(out.lod_bounds.begin(), out.lod_bounds.end(),
+                      lod_bounds_.begin() + static_cast<std::ptrdiff_t>(out.lod_box_base));
+            const auto bone_base = static_cast<std::uint32_t>(out.bone_base);
+            const auto box_base = static_cast<std::uint32_t>(out.box_base);
+            const auto lod_box_base = static_cast<std::uint32_t>(out.lod_box_base);
+            const std::size_t first = c * ActorListScratch::kChunk;
+            const std::size_t last = std::min(prepared, first + ActorListScratch::kChunk);
+            for (std::size_t k = first; k < last; ++k) {
+                ActorDraw& draw = actor_draws_[k];
+                draw.bone_offset += bone_base;
+                if (draw.lod_fade_slot != UINT32_MAX) draw.lod_fade_slot += bone_base;
+                if (draw.lod0_bounds) draw.first_bounds += box_base;
+                if (draw.per_submesh && draw.lod > 0) draw.first_lod_bounds += lod_box_base;
+                if (main_view) {
+                    actor_motion_[k].first_bounds = draw.first_bounds;
+                    actor_motion_[k].first_lod_bounds = draw.first_lod_bounds;
                 }
+            }
+        }
+    });
+    // Lo demas en serie y en orden: los fundidos de LOD, los clusteres a sus
+    // lotes (buscados o creados como antes, actor a actor), las esferas que
+    // se movieron, las cuentas y las sombras del arma en primera persona.
+    for (std::size_t c = 0; c < chunk_count; ++c) {
+        const ActorListChunk& out = list.chunks[c];
+        const auto bone_base = static_cast<std::uint32_t>(out.bone_base);
+        for (const ActorListFade& fade : out.fades) {
+            if (fade.erase) {
+                lod_fades_.erase(fade.identity);
             } else {
-                ++set_changes;
-                if (draw.cast_shadows) {
-                    moved_spheres_.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
-                    moved_sphere_animated_.push_back(animated);
+                lod_fades_.insert_or_assign(fade.identity, fade.value);
+            }
+        }
+        for (const ActorListCluster& item : out.clusters) {
+            const SkinnedModel& model = skinned_models_[item.model];
+            if (item.kind == ActorListCluster::kFadeInMark) {
+                // Los lotes del nivel que entra de un fundido: con recorte (si ya hay).
+                if (batch_first_[item.model] == UINT32_MAX) continue;
+                const std::uint32_t batch_index = batch_of_group_[batch_first_[item.model] + item.group];
+                if (batch_index != UINT32_MAX) draw_batches_[batch_index].dissolve = true;
+                continue;
+            }
+            // Lote del (modelo, grupo): por indice, sin tabla hash.
+            if (batch_first_[item.model] == UINT32_MAX) {
+                batch_first_[item.model] = static_cast<std::uint32_t>(batch_of_group_.size());
+                batch_of_group_.resize(batch_of_group_.size() + model.drawGroups().size(), UINT32_MAX);
+            }
+            std::uint32_t& batch_index = batch_of_group_[batch_first_[item.model] + item.group];
+            if (batch_index == UINT32_MAX) {
+                batch_index = static_cast<std::uint32_t>(draw_batches_.size());
+                // El nivel que sale de un fundido lo crea sin meshlets (su
+                // pipeline no recorta: alpha_cutout = false).
+                const bool mesh = item.kind == ActorListCluster::kDraw && item.mesh_candidate;
+                draw_batches_.push_back(DrawBatch{item.model, item.group, 0, 0, mesh, mesh && item.closed});
+            }
+            DrawBatch& cluster_batch = draw_batches_[batch_index];
+            GpuCluster cluster = item.cluster;
+            cluster.instance += bone_base;
+            if (item.kind == ActorListCluster::kFadeOut) {
+                // Lote por mesh shaders (el del nivel que entra): no puede
+                // recortar, asi que ahi no hay fundido.
+                if (cluster_batch.mesh) continue;
+                ++cluster_batch.capacity;
+                cluster_batch.dissolve = true;
+            } else {
+                ++cluster_batch.capacity;
+                cluster_batch.closed = cluster_batch.closed && item.closed;
+                cluster_batch.dissolve = cluster_batch.dissolve || item.tint_dissolve;
+                if (cluster_batch.mesh) {
+                    const SkinnedModel::MeshletRange range = model.meshletRanges(item.lod)[item.submesh];
+                    cluster.first_meshlet = range.first;
+                    cluster.meshlet_count = range.count;
+                    cluster.mesh = 1;
                 }
             }
-            ActorMotion record{};
-            record.id = identity;
-            record.transform = draw.transform;
-            record.to_world = rigid_to_world;
-            record.center = draw.bounds_center;
-            record.radius = draw.bounds_radius;
-            record.cast_shadows = draw.cast_shadows;
-            record.opacity = draw.opacity;
-            record.animated = animated;
-            record.per_submesh = draw.per_submesh;
-            record.lod0_bounds = draw.lod0_bounds;
-            record.lod = draw.lod;
-            record.model = draw.model;
-            record.model_revision = model_revision;
-            record.first_bounds = draw.first_bounds;
-            record.first_lod_bounds = draw.first_lod_bounds;
-            record.max_scale = draw.max_scale;
-            record.world_box = draw.world_box;
-            record.layers = draw.layers;  // (RM2-capas)
-            record.tiny = draw.tiny;
-            actor_motion_.push_back(record);
+            cluster.group = batch_index;
+            grow_batch_bounds(cluster_batch, cluster);
+            gpu_clusters_.push_back(cluster);
         }
-        bone_staging_.insert(bone_staging_.end(), bones.begin(), bones.end());
-        if (draw.per_submesh) {
-            bone_staging_.push_back(rigid_to_world);  // la instancia (actor x hueso)
-            // Fundido de LOD: el hueco del nivel que sale (instance + 1 en
-            // sus clusteres), fuera de bone_entries: su matriz del frame
-            // anterior se copia de la de la instancia (ver abajo).
-            if (draw.lod_fade < 1.0f) {
-                actor_draws_.back().lod_fade_slot = static_cast<std::uint32_t>(bone_staging_.size());
-                bone_staging_.push_back(rigid_to_world);
-            }
-        }
-        actor_draws_.back().bone_entries =
-            static_cast<std::uint32_t>(bones.size()) + (draw.per_submesh ? 1u : 0u);
+        moved_spheres_.insert(moved_spheres_.end(), out.moved_spheres.begin(), out.moved_spheres.end());
+        moved_sphere_animated_.insert(moved_sphere_animated_.end(), out.moved_animated.begin(), out.moved_animated.end());
+        set_changes += out.set_changes;
+        viewmodel_draws_ += out.viewmodel_draws;
+        culled_small_ += out.culled_small;
+        culled_detail_shadows_ += out.culled_detail_shadows;
+        lod_actors_ += out.lod_actors;
+        lod_triangles_ += out.lod_triangles;
         // Sombra del arma en primera persona (RM2-capas): una copia con el
         // transform real (sus huesos son los mismos, en el espacio del
         // modelo) que solo dibujan los mapas de sombras. Como un animado: va
         // en las cascadas cada frame y sin las cajas por cluster (las del
         // actor estan en el sitio del viewmodel).
-        if (viewmodel_shadows && actor_draws_.back().viewmodel && actor.cast_shadows) {
-            ActorDraw shadow = actor_draws_.back();
+        for (const std::uint32_t k : out.viewmodel_shadows) {
+            const ActorDraw& source = actor_draws_[k];
+            const scene::Actor& actor = scene.actors()[source.scene_actor];
+            ActorDraw shadow = source;
             shadow.transform = actor.transform;
             shadow.bounds_center = actor.bounds_center;
             shadow.bounds_radius = actor.bounds_radius;
@@ -2584,6 +2844,8 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         }
     }
 
+    list_step.reset();
+    list_zone.reset();
     // Los que salieron (ya no estan, o no estan en la GPU): solo su esfera.
     if (main_view) {
         for (std::size_t k = 0; k < previous_actor_motion_.size(); ++k) {
@@ -2613,22 +2875,26 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     // Van detras de las de este frame (el shader suma motion_offset_). Un
     // actor nuevo (o con otro modelo) no se movio: usa las de ahora.
     {
+        CR_FX_ZONE("Huesos del frame anterior");
         const std::size_t count = bone_staging_.size();
         std::vector<core::Mat4>& world_now = world_bones_now_;
         std::vector<BoneRange>& ranges_now = bone_ranges_now_;
         world_now.resize(count);  // todo se escribe abajo: no hace falta ponerlo a cero
         ranges_now.resize(actor_draws_.size());
-        for (std::size_t i = 0; i < actor_draws_.size(); ++i) {
-            const ActorDraw& draw = actor_draws_[i];
-            const std::uint32_t bones_only = draw.bone_entries - (draw.per_submesh ? 1u : 0u);
-            for (std::uint32_t k = 0; k < bones_only; ++k) {
-                world_now[draw.bone_offset + k] = draw.transform * bone_staging_[draw.bone_offset + k];
+        // Cada dibujo escribe solo sus huecos: en paralelo (v31-hilos).
+        core::parallelFor(actor_draws_.size(), 512, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                const ActorDraw& draw = actor_draws_[i];
+                const std::uint32_t bones_only = draw.bone_entries - (draw.per_submesh ? 1u : 0u);
+                for (std::uint32_t k = 0; k < bones_only; ++k) {
+                    world_now[draw.bone_offset + k] = draw.transform * bone_staging_[draw.bone_offset + k];
+                }
+                if (draw.per_submesh) {
+                    world_now[draw.bone_offset + bones_only] = bone_staging_[draw.bone_offset + bones_only];
+                }
+                ranges_now[i] = BoneRange{draw.model, draw.bone_offset, draw.bone_entries, draw.id};
             }
-            if (draw.per_submesh) {
-                world_now[draw.bone_offset + bones_only] = bone_staging_[draw.bone_offset + bones_only];
-            }
-            ranges_now[i] = BoneRange{draw.model, draw.bone_offset, draw.bone_entries, draw.id};
-        }
+        });
         bone_staging_.resize(count * 2);
         // El mismo actor el frame anterior, por identidad (no por su posicion
         // en la lista: si entraba o salia uno, los de detras leian las
@@ -2636,6 +2902,10 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         // siempre en el siguiente hueco; si el orden cambio, por la tabla.
         std::uint32_t bone_cursor = 0;
         bool bone_lookup_ready = false;
+        // Primero, en serie, de donde sale cada uno (el cursor sigue el orden);
+        // las copias, despues y en paralelo (v31-hilos).
+        std::vector<std::uint32_t>& sources = bone_sources_scratch_;
+        sources.assign(actor_draws_.size(), UINT32_MAX);
         for (std::size_t i = 0; i < actor_draws_.size(); ++i) {
             const BoneRange& now = ranges_now[i];
             std::uint32_t p = UINT32_MAX;
@@ -2656,11 +2926,18 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             const bool same = p != UINT32_MAX && last_bone_ranges_[p].model == now.model &&
                               last_bone_ranges_[p].count == now.count &&
                               last_bone_ranges_[p].start + now.count <= last_world_bones_.size();
-            for (std::uint32_t k = 0; k < now.count; ++k) {
-                bone_staging_[count + now.start + k] =
-                    same ? last_world_bones_[last_bone_ranges_[p].start + k] : world_now[now.start + k];
-            }
+            if (same) sources[i] = p;
         }
+        core::parallelFor(actor_draws_.size(), 512, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                const BoneRange& now = ranges_now[i];
+                const std::uint32_t p = sources[i];
+                for (std::uint32_t k = 0; k < now.count; ++k) {
+                    bone_staging_[count + now.start + k] =
+                        p != UINT32_MAX ? last_world_bones_[last_bone_ranges_[p].start + k] : world_now[now.start + k];
+                }
+            }
+        });
         // Fundido de LOD: el hueco del nivel que sale, con la matriz de ahora y
         // la del frame anterior de su instancia (mismos vectores de movimiento).
         for (const ActorDraw& draw : actor_draws_) {
@@ -2679,6 +2956,8 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
 
     // Lotes ordenados por modelo (y material): menos cambios de buffers de
     // vertices al dibujarlos. Luego sus huecos de comando, seguidos.
+    std::optional<core::CpuZone> batch_zone;
+    batch_zone.emplace("Lotes y clusteres");
     std::vector<std::uint32_t> order(draw_batches_.size());
     for (std::uint32_t i = 0; i < order.size(); ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
@@ -2730,6 +3009,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         foliage_lod_scale_ = std::clamp(pixels_per_unit / kReferencePixelsPerUnit / error, 0.25f, 2.0f);
         foliage_pass_.setLodScale(foliage_lod_scale_);
     }
+    batch_zone.reset();
 
     // La escena de rayos: los escenarios (rigidos) que conoce, el terreno y
     // los arboles cercanos. Solo si se usa el trazado; si lleva un rato sin
@@ -2889,10 +3169,25 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         return;
     }
 
-    ensureBoneCapacity(frame_index, bone_staging_.size());
-    bone_buffers_[frame_index].write(bone_staging_.data(),
-                                     sizeof(core::Mat4) * bone_staging_.size());
-    // Lightmap de cada instancia, en el hueco de su matriz (binding 8).
+    {
+        CR_FX_ZONE("Huesos a la GPU");
+        ensureBoneCapacity(frame_index, bone_staging_.size());
+        // En trozos de 256 KB repartidos entre los hilos (v31-hilos): con
+        // miles de objetos son megas por frame a la memoria de la GPU.
+        constexpr std::size_t kChunkBytes = 256 * 1024;
+        const std::size_t bytes = sizeof(core::Mat4) * bone_staging_.size();
+        const auto* source = reinterpret_cast<const std::byte*>(bone_staging_.data());
+        const VulkanBuffer& target = bone_buffers_[frame_index];
+        core::parallelFor((bytes + kChunkBytes - 1) / kChunkBytes, 1, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t chunk = begin; chunk < end; ++chunk) {
+                const std::size_t offset = chunk * kChunkBytes;
+                target.write(source + offset, std::min(kChunkBytes, bytes - offset), offset);
+            }
+        });
+    }
+    // Lightmap de cada instancia, en el hueco de su matriz (binding 8), y las
+    // formas de mezcla del frame: su zona aparte (antes contaban como huesos).
+    CR_FX_ZONE("Registros por dibujo");
     writeLightmapRecords(scene, frame_index);
     writeMorphFrame(frame_index);
 }
@@ -6543,7 +6838,10 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     TimingClock::time_point stage = TimingClock::now();
     // Con tope (VulkanDevice::waitFence): un cuelgue de la GPU se trata como
     // dispositivo perdido, con su informe, en vez de colgar el programa.
-    device_.waitFence(*fence, "fence del frame");
+    {
+        CR_FX_ZONE("Esperar a la GPU (fence)");
+        device_.waitFence(*fence, "fence del frame");
+    }
     latencyFenceDone(current_frame_);  // medida de la latencia sin present_wait
     const float fence_wait = since(stage);
     frame_timings_.fence_wait_ms += fence_wait;
@@ -6749,6 +7047,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     // la vista de juego). ANTES de la lista de dibujo de este frame: si sale
     // algo despues, este frame intentaria dibujar un modelo ya vaciado.
     if (render_texture_target_ < 0 && xr_eye_target_ < 0 && present) {
+        CR_FX_ZONE("Streaming de modelos (GPU)");
         streamModels(scene);
         std::fill(model_pixels_.begin(), model_pixels_.end(), 0.0f);
         frame_timings_.stream_ms += since(stage);
@@ -6772,6 +7071,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
         // El registro de movimiento de los actores (por identidad) es de la
         // vista principal: la contraria de secondary_view_ (mas abajo).
         actor_motion_view_ = xr_view_frame_ || (present && !xr_views_active_);
+        CR_FX_ZONE("Actores (render)");
         updateActors(scene, current_frame_);
     }
     frame_timings_.actors_ms += since(stage);
@@ -6793,6 +7093,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
         // cabeza, que dejaba sin sombras las caras de detras).
         const scene::Camera* shadow_override = shadow_camera_override_;
         shadow_camera_override_ = nullptr;
+        CR_FX_ZONE("Sonda de reflexion");
         captureProbeFace(scene);
         shadow_camera_override_ = shadow_override;
         frame_timings_.probe_ms += since(stage);
@@ -6862,7 +7163,10 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     // ventana (el espejo) va como secundaria y no toca historias ni exposicion.
     secondary_view_ = xr_view_frame_ ? false : (!present || xr_views_active_);
     stage = TimingClock::now();
-    if (!mirror_only_) updateUniforms(scene, camera_override_ != nullptr ? *camera_override_ : scene.camera(), current_frame_);
+    if (!mirror_only_) {
+        CR_FX_ZONE("Uniforms y cascadas");
+        updateUniforms(scene, camera_override_ != nullptr ? *camera_override_ : scene.camera(), current_frame_);
+    }
     if (!mirror_only_) slot_xr_eye_[current_frame_] = xr_view_frame_ ? xr_view_eye_ : -1;
     // Una vista extra (Render Texture, segunda vista del editor): su tiempo de
     // GPU se suma al de la principal cuando se recoja (presupuesto).
@@ -6876,7 +7180,10 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     cmd.reset();
     presenting_ = present;
     stage = TimingClock::now();
-    recordCommandBuffer(cmd, image_index, current_frame_);
+    {
+        CR_FX_ZONE("Grabar comandos");
+        recordCommandBuffer(cmd, image_index, current_frame_);
+    }
     frame_timings_.record_ms += since(stage);
     stage = TimingClock::now();
     presenting_ = true;
@@ -6939,6 +7246,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
 
     const auto present_start = TimingClock::now();
     const vk::Result present_result = [&] {
+        CR_FX_ZONE("Presentar (presentKHR)");
         const std::lock_guard queue_lock(device_.queueMutex());
         return device_.presentQueue().presentKHR(present_info);
     }();
@@ -7442,6 +7750,7 @@ void VulkanRenderer::finishProbeCapture() {
 void VulkanRenderer::markPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, const char* name) {
     const auto now = std::chrono::steady_clock::now();
     const float ms = std::chrono::duration<float, std::milli>(now - pass_start_).count();
+    core::cpuZoneRecord(name, pass_start_, now);  // el pase en el perfilador de CPU (Insights)
     pass_start_ = now;
     bool found = false;
     for (auto& [pass, total] : frame_timings_.passes) {
@@ -8706,6 +9015,27 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
     const vk::Buffer commands = *gpu_culling_.commands(phase).handle();
     const vk::Buffer counts = *gpu_culling_.counts(phase).handle();
 
+    // v31-hilos: un lote cuya caja (la de todos sus clusteres) cae entera
+    // fuera de la vista no se graba: cull.comp prueba cada cluster contra
+    // los mismos planos (inFrustum, con la matriz de la camara que lleva el
+    // uniform: current_jittered_view_projection_) y en las dos fases no
+    // emitiria ninguno. Misma imagen, miles de llamadas menos en una ciudad.
+    // core::Frustum (los mismos seis planos, normalizados) con la caja
+    // crecida 1 cm por lado: nunca descarta algo que la GPU dibujaria
+    // (CramionHilosTests lo compara con inFrustum). CRAMION_BATCH_FRUSTUM=0
+    // lo apaga (para comparar).
+    static const bool batch_frustum = [] {
+        const char* value = std::getenv("CRAMION_BATCH_FRUSTUM");
+        return value == nullptr || value[0] != '0';
+    }();
+    const core::Frustum batch_view(current_jittered_view_projection_);
+    const auto batch_in_view = [&](const DrawBatch& batch) {
+        if (!batch_frustum || !batch.bounded) return true;
+        constexpr float kMargin = 0.01f;
+        const Vec3 margin{kMargin, kMargin, kMargin};
+        return batch_view.intersects(core::Aabb{batch.bounds.min - margin, batch.bounds.max + margin});
+    };
+
     // --- Lotes por mesh shaders (gbuffer_meshlet.task/.mesh + skinned.frag) ---
     // Un grupo de task shader por hueco del lote: los que tienen un cluster
     // visible (cull.comp) lo parten en meshlets y descartan los que sobran.
@@ -8751,7 +9081,7 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
         std::uint32_t mesh_model = UINT32_MAX;
         for (std::uint32_t b = 0; b < draw_batches_.size(); ++b) {
             const DrawBatch& batch = draw_batches_[b];
-            if (!batch.mesh || batch.capacity == 0) continue;
+            if (!batch.mesh || batch.capacity == 0 || !batch_in_view(batch)) continue;
             const SkinnedModel& model = skinned_models_[batch.model];
             if (batch.model != mesh_model) {
                 cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2, *model.meshletSet(), nullptr);
@@ -8793,6 +9123,7 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
     for (std::uint32_t b = 0; b < draw_batches_.size(); ++b) {
         const DrawBatch& batch = draw_batches_[b];
         if (batch.mesh) continue;  // ya dibujado por meshlets (sus comandos son de otro formato)
+        if (!batch_in_view(batch)) continue;  // fuera de la vista: cull.comp no emitiria nada
         const SkinnedModel& model = skinned_models_[batch.model];
         if (batch.model != bound_model) {
             cmd.bindVertexBuffers(0, *model.vertices().handle(), {0});

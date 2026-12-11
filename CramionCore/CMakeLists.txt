@@ -700,6 +700,12 @@ target_link_libraries(CramionAssetGraphTests PRIVATE Cramion::Core)
 target_include_directories(CramionAssetGraphTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")  # asset/CrData.h
 target_compile_options(CramionAssetGraphTests PRIVATE -Wall -Wextra)
 
+# v31-hilos: lo que el frame reparte entre los hilos da lo mismo que en serie
+# (fisica, core::parallelFor de FX, lotes fuera de la vista).
+add_executable(CramionHilosTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/HilosTests.cpp")
+target_link_libraries(CramionHilosTests PRIVATE Cramion::Core)
+target_compile_options(CramionHilosTests PRIVATE -Wall -Wextra)
+
 # Herramienta: banco de pruebas del render (ventana invisible): tiempos de GPU
 # por pasada y ruido temporal con la camara quieta (el "hormigueo" del
 # trazado de rayos). En su propia carpeta (bench/) con sus shaders: compilarla

@@ -2341,6 +2341,10 @@ private:
         bool mesh = false;    // por mesh shaders (gbuffer_meshlet.*): comandos en formato meshlet
         bool closed = false;  // malla cerrada: el task shader descarta por cono
         bool dissolve = false;  // algun actor del lote con opacidad por instancia < 1
+        // v31-hilos: la caja en el mundo de todos sus clusteres. Entera fuera
+        // de la vista, cull.comp no emite ninguno: drawGpuClusters ni lo graba.
+        core::Aabb bounds{};
+        bool bounded = false;
     };
     std::vector<DrawBatch> draw_batches_;
     // Caja en el mundo de la submalla `i` del LOD que dibuja el actor (nullptr:
@@ -3466,6 +3470,17 @@ private:
     void finishSplash();  // al final de initialize(): fuera y swapchain sin el uso de copias
     std::unique_ptr<SplashScreen, void (*)(SplashScreen*)> splash_{nullptr, &VulkanRenderer::destroySplashScreen};
     std::size_t max_append_jobs_ = 3;  // modelos subiendose a la vez (setLoadingBoost)
+    // v31-hilos: de que hueco del frame anterior salen los huesos previos de
+    // cada dibujo (UINT32_MAX: los de ahora), para copiarlos en paralelo.
+    std::vector<std::uint32_t> bone_sources_scratch_;
+    // v31-hilos: la lista de actores de updateActors por tramos en paralelo
+    // (VulkanRenderer.cpp): lo del primer paso (en serie) y las listas de
+    // cada tramo, que se reutilizan de un frame a otro.
+    struct ActorListScratch;
+    static void destroyActorListScratch(ActorListScratch* scratch);
+    std::unique_ptr<ActorListScratch, void (*)(ActorListScratch*)> actor_list_{nullptr,
+                                                                              &VulkanRenderer::destroyActorListScratch};
+    ActorListScratch& actorListScratch();
 };
 
 }  // namespace cramion::gfx
