@@ -300,9 +300,14 @@ std::shared_ptr<const LightmapUvLayout> LightmapUvSet::load(const Uuid& model, i
         if (!loadLightmapUvLayout(source.file, *layout)) return nullptr;
         return layout;
     }
-    // Un trozo UVLY de un .crbake: [offset, offset + stored).
-    std::vector<std::uint8_t> stored;
-    if (!readBytes(source.file, source.offset, source.stored, stored)) return nullptr;
+    // Un trozo UVLY de un .crbake: [offset, offset + stored) (o ya leido).
+    std::vector<std::uint8_t> read;
+    const std::vector<std::uint8_t>* chunk = source.bytes.get();
+    if (chunk == nullptr) {
+        if (!readBytes(source.file, source.offset, source.stored, read)) return nullptr;
+        chunk = &read;
+    }
+    const std::vector<std::uint8_t>& stored = *chunk;
     if (!source.zstd) {
         if (!decodeLightmapUvLayout(stored.data(), stored.size(), *layout)) return nullptr;
         return layout;

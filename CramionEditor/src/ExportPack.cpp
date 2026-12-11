@@ -78,6 +78,27 @@ std::vector<std::string> scriptsReadingGameFolder(const std::filesystem::path& a
     return found;
 }
 
+ExportPackMode exportPackMode(int pack_mode, const std::filesystem::path& assets_root) {
+    ExportPackMode result;
+    if (pack_mode == 1) return result;  // Extraer: la linea la pone buildConfigIni
+    const std::vector<std::string> readers = scriptsReadingGameFolder(assets_root);
+    if (readers.empty()) return result;
+    std::string list;
+    for (const std::string& name : readers) list += (list.empty() ? "" : ", ") + name;
+    if (pack_mode == 0) {
+        result.ini = "pack_mode=extraer\n";
+        result.warning = "Aviso: " + list +
+                         " parece leer por su cuenta la carpeta de datos del juego (Games/<juego>): se exporta con Leer "
+                         "el paquete: Extraer (los assets descomprimidos en esa carpeta, como hasta la 3.0). Si ese "
+                         "script no los necesita, elige Directo siempre en la configuracion de compilacion.";
+    } else {
+        result.warning = "Aviso: " + list +
+                         " parece leer por su cuenta la carpeta de datos del juego (Games/<juego>). Con Leer el "
+                         "paquete: Directo siempre los assets no estan alli; elige Extraer si ese script los necesita.";
+    }
+    return result;
+}
+
 std::uint64_t collectProjectPack(const std::filesystem::path& project_file, const std::filesystem::path& assets_root,
                                  const std::filesystem::path& settings_folder,
                                  const std::vector<std::filesystem::path>* used_assets,

@@ -1557,7 +1557,7 @@ int VulkanRenderer::loadDecalTexture(const std::filesystem::path& file) {
         std::cerr << "[Vulkan] Sin ranuras para mas texturas de decal (maximo " << slots << ")\n";
         return -1;
     }
-    if (!std::filesystem::is_regular_file(file, error)) {
+    if (!vfs::is_regular_file(file, error)) {  // vfs: tambien la del paquete (modo directo)
         std::cerr << "[Vulkan] No se pudo leer la textura de decal " << file.string() << "\n";
         return -1;
     }

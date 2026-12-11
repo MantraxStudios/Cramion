@@ -70,9 +70,21 @@ bool buildExportPack(ExportPackJob& job);
 // Los scripts de C++ del proyecto que parecen leer por su cuenta la carpeta
 // de datos del juego exportado (%LOCALAPPDATA%/Cramion/Games/<juego>): nombran
 // "Games" y abren o miran archivos con la biblioteca estandar. En modo directo
-// (3.1, Leer el paquete: Directo) esa carpeta no tiene los assets: la
-// exportacion lo avisa. Rutas relativas a Assets, como mucho `limit`.
+// (3.1, Leer el paquete: Directo) esa carpeta no tiene los assets. Rutas
+// relativas a Assets, como mucho `limit`.
 std::vector<std::string> scriptsReadingGameFolder(const std::filesystem::path& assets_root, std::size_t limit = 3);
+
+// Leer el paquete al exportar (BuildConfig::pack_mode). Con Directo (0) y
+// algun script de scriptsReadingGameFolder, el juego se exporta con Extraer
+// (como hasta la 3.0): un juego ya publicado cuyos scripts leen esa carpeta
+// (Horizonz: el editor de texturas) sigue igual al volver a exportarlo.
+// Directo siempre (2) no cambia nada (solo avisa); Extraer (1) ya escribe su
+// linea en buildConfigIni.
+struct ExportPackMode {
+    std::string ini;      // linea mas para game.ini ("pack_mode=extraer\n") o vacia
+    std::string warning;  // aviso para el resumen de la exportacion (vacio: nada que decir)
+};
+ExportPackMode exportPackMode(int pack_mode, const std::filesystem::path& assets_root);
 
 }  // namespace cramion::editor
 

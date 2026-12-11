@@ -291,12 +291,15 @@ void EditorApp::drawBuildConfigsWindow() {
                           "Solo con Leer el paquete: Extraer (en modo directo no hay copia que comprobar).");
     // El paquete en su sitio o descomprimido (3.1, PackMount.h).
     row("Leer el paquete");
-    static const char* kPackModes[] = {"Directo: sin descomprimir (recomendado)", "Extraer: descomprimir al primer arranque"};
-    changed |= ImGui::Combo("##pack_mode", &c.pack_mode, kPackModes, 2);
+    static const char* kPackModes[] = {"Directo: sin descomprimir (recomendado)", "Extraer: descomprimir al primer arranque",
+                                       "Directo siempre (sin mirar los scripts)"};
+    changed |= ImGui::Combo("##pack_mode", &c.pack_mode, kPackModes, 3);
     ImGui::SetItemTooltip("Directo: el juego lee los assets del .crpack en su sitio (verificados): el primer arranque no\n"
-                          "espera a descomprimir y el disco no guarda el paquete dos veces.\n"
-                          "Extraer: como hasta la 3.0, lo descomprime en %%LOCALAPPDATA%%/Cramion/Games/<juego>. Usalo si\n"
-                          "tus scripts de C++ leen por su cuenta (std::ifstream, std::filesystem) esa carpeta.");
+                          "espera a descomprimir y el disco no guarda el paquete dos veces. Si un script de C++ parece\n"
+                          "leer por su cuenta (std::ifstream, std::filesystem) la carpeta del juego, se exporta con\n"
+                          "Extraer y el resumen lo dice.\n"
+                          "Extraer: como hasta la 3.0, lo descomprime en %%LOCALAPPDATA%%/Cramion/Games/<juego>.\n"
+                          "Directo siempre: en su sitio aunque un script nombre esa carpeta (si no la necesita).");
     drawPlatformBuildSettings(c, changed);  // Steam y Linux (EditorPlatform.cpp)
     if (ImGui::CollapsingHeader("Informes de cierre")) {
         ImGui::TextWrapped("Si el juego se cierra por un error, guarda un informe (motivo, pila, ultimas lineas del "

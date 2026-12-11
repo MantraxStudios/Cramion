@@ -464,20 +464,13 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
     job->total += collectProjectPack(project_.file, project_.assetsFolder(), project_.settingsFolder(),
                                      only_used ? &used_assets : nullptr, job->pack);
     // 3.1: en modo directo la carpeta de datos del juego no tiene los assets;
-    // los scripts que la leen por su cuenta no los encontrarian (solo un aviso).
-    if (config.pack_mode == 0) {
-        const std::vector<std::string> readers = scriptsReadingGameFolder(project_.assetsFolder());
-        if (!readers.empty()) {
-            std::string list;
-            for (const std::string& name : readers) list += (list.empty() ? "" : ", ") + name;
-            const std::string warning = "Aviso: " + list +
-                                        " parece leer por su cuenta la carpeta de datos del juego (Games/<juego>). Con Leer "
-                                        "el paquete: Directo los assets no estan alli; elige Extraer en la configuracion "
-                                        "de compilacion si ese script los necesita.";
-            if (!job->assets_summary.empty()) job->assets_summary += "\n\n";
-            job->assets_summary += warning;
-            std::cout << "[Exportar] " << warning << '\n';
-        }
+    // con Directo, si un script la lee por su cuenta, se exporta con Extraer
+    // (exportPackMode, ExportPack.h). Directo siempre: solo el aviso.
+    const ExportPackMode pack_read = exportPackMode(config.pack_mode, project_.assetsFolder());
+    if (!pack_read.warning.empty()) {
+        if (!job->assets_summary.empty()) job->assets_summary += "\n\n";
+        job->assets_summary += pack_read.warning;
+        std::cout << "[Exportar] " << pack_read.warning << '\n';
     }
 
     // Escena inicial: la del proyecto o la que esta abierta.
@@ -489,7 +482,7 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
     if (const Uuid chosen = Uuid::parse(config.startup_scene); chosen.valid()) {
         if (const auto info = database_->find(chosen)) first_scene = info->path;
     }
-    job->game_ini = "scene=" + assetRelative(first_scene) + "\n" + buildConfigIni(config, buildGameName());
+    job->game_ini = "scene=" + assetRelative(first_scene) + "\n" + buildConfigIni(config, buildGameName()) + pack_read.ini;
     // Identificador de esta compilacion: el juego de Android recopia sus
     // archivos del APK cuando cambia.
     job->game_ini += "build=" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + "\n";

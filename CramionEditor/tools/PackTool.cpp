@@ -254,15 +254,10 @@ int main(int argc, char** argv) {
         }
     };
     total += editor::collectProjectPack(info->file, info->assetsFolder(), info->settingsFolder(), nullptr, job.pack);
-    // Como el editor: los scripts que leen por su cuenta la carpeta de datos
-    // del juego no ven el paquete en modo directo (solo un aviso).
-    if (config.pack_mode == 0) {
-        for (const std::string& script : editor::scriptsReadingGameFolder(info->assetsFolder())) {
-            std::cout << "[Paquete] Aviso: " << script
-                      << " parece leer por su cuenta la carpeta de datos del juego (Games/<juego>): en modo directo "
-                         "no tiene los assets (pack_mode=extraer si los necesita)" << std::endl;
-        }
-    }
+    // Como el editor: con Directo, si un script lee por su cuenta la carpeta de
+    // datos del juego, se exporta con Extraer (exportPackMode).
+    const editor::ExportPackMode pack_read = editor::exportPackMode(config.pack_mode, info->assetsFolder());
+    if (!pack_read.warning.empty()) std::cout << "[Paquete] " << pack_read.warning << std::endl;
     if (job.compress_textures) {
         ecs::RenderSync sync(manager);
         job.material_textures = sync.materialTextureSources();
@@ -273,7 +268,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     // game.ini como el editor (la linea build= cambia en cada exportacion).
-    std::string ini = "scene=" + scene_relative + "\n" + editor::buildConfigIni(config, name);
+    std::string ini = "scene=" + scene_relative + "\n" + editor::buildConfigIni(config, name) + pack_read.ini;
     ini += "build=" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + "\n";
     for (const std::string& line : extra_ini) ini += line + "\n";
     std::ofstream(game / "game.ini") << ini;  // en modo texto, como el editor

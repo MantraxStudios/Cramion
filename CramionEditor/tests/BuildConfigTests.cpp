@@ -147,6 +147,32 @@ int main(int argc, char** argv) {
         std::ofstream(assets / "Scripts" / "Guarda.h", std::ios::binary) << "std::ifstream f(ruta);\n";
         const std::vector<std::string> readers = scriptsReadingGameFolder(assets);
         check(readers == std::vector<std::string>{"Scripts/Lee.cpp"}, "aviso: el script que lee Games/<juego> (y solo ese)");
+        // Revision: con Directo ese juego se exporta con Extraer (un juego ya
+        // publicado sigue igual); Directo siempre solo avisa; Extraer ya lleva
+        // su linea; sin scripts asi, nada.
+        const ExportPackMode direct = exportPackMode(0, assets);
+        check(direct.ini == "pack_mode=extraer\n" && direct.warning.find("Scripts/Lee.cpp") != std::string::npos,
+              "Directo con un script que lee Games/<juego>: se exporta con Extraer y se dice");
+        const ExportPackMode always = exportPackMode(2, assets);
+        check(always.ini.empty() && always.warning.find("Scripts/Lee.cpp") != std::string::npos,
+              "Directo siempre: sin pack_mode=extraer, con el aviso");
+        const ExportPackMode extract = exportPackMode(1, assets);
+        check(extract.ini.empty() && extract.warning.empty(), "Extraer: la linea es la de buildConfigIni");
+        std::filesystem::remove(assets / "Scripts" / "Lee.cpp", e);
+        const ExportPackMode clean = exportPackMode(0, assets);
+        check(clean.ini.empty() && clean.warning.empty(), "sin scripts que lean la carpeta: Directo tal cual");
+        // Directo siempre sobrevive y no escribe linea; un valor de mas se recorta.
+        BuildConfigs modes;
+        modes.configs.resize(2);
+        modes.configs[0].pack_mode = 2;
+        modes.configs[1].pack_mode = 7;
+        const std::filesystem::path modes_file = folder / "ProjectSettings" / "Modos.json";
+        check(saveBuildConfigs(modes_file, modes), "se guardan los modos");
+        const BuildConfigs modes_loaded = loadBuildConfigs(modes_file);
+        check(modes_loaded.configs.size() == 2 && modes_loaded.configs[0].pack_mode == 2 &&
+                  modes_loaded.configs[1].pack_mode == 2 &&
+                  buildConfigIni(modes_loaded.configs[0], "Mi Juego").find("pack_mode") == std::string::npos,
+              "Directo siempre sobrevive (sin linea en game.ini) y un valor fuera de rango se recorta");
     }
 
 #if defined(_WIN32)

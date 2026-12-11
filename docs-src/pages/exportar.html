@@ -107,8 +107,9 @@
 <div class="note">Los scripts de C++ que abren por su cuenta archivos de esa carpeta (con <code>std::ifstream</code>,
   <code>fopen</code> o <code>std::filesystem</code>) no los encuentran en modo directo: todo lo que el motor carga (escenas,
   prefabs, modelos, texturas, sonidos, vídeos, terrenos, mundos...) sí sale del paquete. Si tu juego lo hace, elige
-  <em>Extraer</em>. Al exportar en modo directo, el resumen avisa de los scripts que nombran la carpeta <code>"Games"</code>
-  y abren o miran archivos (es una pista: un script que arme la ruta de otra forma no sale).</div>
+  <em>Extraer</em>. Con <em>Directo</em>, si algún script nombra la carpeta <code>"Games"</code> y abre o mira archivos, el
+  juego se exporta con <em>Extraer</em> (como hasta la 3.0) y el resumen lo dice; <em>Directo siempre</em> no mira los
+  scripts (solo avisa). Es una pista: un script que arme la ruta de otra forma no sale.</div>
 
 <h3 id="consola">Exportar desde la consola</h3>
 <p>
@@ -140,7 +141,7 @@
     <tr><td><code>Mostrar FPS</code></td><td>Para versiones de desarrollo: FPS, CPU, GPU y memoria en una esquina (como el componente Profiler).</td></tr>
     <tr><td><code>Realidad virtual (OpenXR)</code></td><td>Solo Windows. Si hay un casco conectado (SteamVR, Meta Quest Link, WMR...), el juego se ve en él y la ventana hace de espejo; sin casco se juega normal. Ver <a href="realidad-virtual.html">Realidad virtual</a>.</td></tr>
     <tr><td><code>Comprobar los assets</code></td><td>Al arrancar: <em>Rápida</em> (por defecto, tamaño y fecha de cada archivo), <em>Completa</em> (su suma: lee todo) o <em>No</em> (solo si cambia el paquete, como antes de la 3.0). Ver <a href="#integridad">Integridad de los assets</a>. Solo con <em>Leer el paquete: Extraer</em>.</td></tr>
-    <tr><td><code>Leer el paquete</code></td><td><em>Directo</em> (por defecto desde la 3.1): los assets se leen del <code>.crpack</code> en su sitio. <em>Extraer</em>: se descomprimen al primer arranque, como hasta la 3.0 (<code>pack_mode=extraer</code> en <code>game.ini</code>); para los juegos cuyos scripts de C++ leen por su cuenta la carpeta descomprimida. Ver <a href="#modo-directo">Paquete sin descomprimir</a>.</td></tr>
+    <tr><td><code>Leer el paquete</code></td><td><em>Directo</em> (por defecto desde la 3.1): los assets se leen del <code>.crpack</code> en su sitio, salvo que un script de C++ parezca leer por su cuenta la carpeta descomprimida (entonces se exporta con <em>Extraer</em> y el resumen lo dice). <em>Extraer</em>: se descomprimen al primer arranque, como hasta la 3.0 (<code>pack_mode=extraer</code> en <code>game.ini</code>). <em>Directo siempre</em>: en su sitio aunque un script nombre esa carpeta. Ver <a href="#modo-directo">Paquete sin descomprimir</a>.</td></tr>
     <tr><td><code>Exportar solo lo usado</code></td><td>Apagado por defecto. El paquete lleva solo lo que usan las escenas de la compilación (y lo que se pide): ver <a href="#solo-lo-usado">abajo</a>.</td></tr>
   </tbody>
 </table>

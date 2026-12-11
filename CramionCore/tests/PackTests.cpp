@@ -1,6 +1,7 @@
 // Pruebas de los paquetes .crpack (escribir, leer el indice, descomprimir,
 // detectar danos), en consola.
 #include "CramionCore/asset/AssetDatabase.h"
+#include "CramionCore/asset/BakedLightingFile.h"
 #include "CramionCore/project/DataPack.h"
 #include "CramionCore/project/Pack.h"
 #include "CramionCore/project/PackMount.h"
@@ -887,6 +888,79 @@ int main() {
                   "modo: pack_mode=extraer");
         }
         vfs::unmountAll();
+    }
+
+    // --- Revision 3.1: un .crbake dentro del paquete en modo directo. Las UV
+    // de lightmap (trozos UVLY, detras de las paginas) se leen al abrirlo:
+    // leidas luego por su posicion, cada pieza descomprimiria el archivo desde
+    // el principio (va por trozos: mas que kWholeReadLimit) ---
+    {
+        const std::filesystem::path dir = root / "horneado";
+        std::filesystem::create_directories(dir / "src");
+        gfx::BakedLighting data;
+        data.version = 4;
+        gfx::LightmapSet& lm = data.lightmaps;
+        lm.width = 512;
+        lm.height = 512;
+        lm.texels_per_meter = 10.0f;
+        gfx::LightmapPage page;
+        page.width = 512;
+        page.height = 512;
+        page.texels.resize(512 * 512 * 4);  // 2 MiB que no comprimen
+        std::mt19937 baked_gen(11);
+        for (std::uint16_t& t : page.texels) t = static_cast<std::uint16_t>(baked_gen());
+        lm.pages.push_back(page);
+        lighting::BakedLightingExtras extras;
+        std::vector<std::shared_ptr<lighting::LightmapUvLayout>> layouts;
+        for (int part = 0; part < 6; ++part) {
+            auto layout = std::make_shared<lighting::LightmapUvLayout>();
+            layout->source_vertices = 4;
+            layout->source_indices = 6;
+            layout->uv = {0x00010002u + static_cast<std::uint32_t>(part), 0x00030004u, lighting::kLightmapUvNone, 0x7fff7fffu};
+            layout->layout_hash = 0x100u + static_cast<std::uint64_t>(part);
+            layouts.push_back(layout);
+            extras.layouts.push_back(lighting::BakedLightingExtras::Layout{Uuid{7, 8}, part, layout});
+        }
+        const std::filesystem::path baked_src = dir / "src" / "Escena.crbake";
+        check(lighting::saveBakedLighting(baked_src, data, gfx::LightingMode::Baked, &error, &extras),
+              "horneado: se guarda un .crbake con 6 disposiciones");
+        const std::filesystem::path baked_pack = dir / "Horneado.crpack";
+        check(project::writePack(baked_pack, {{baked_src, "Assets/Escena.crbake"}}, 3, {}, &error), "horneado: paquete");
+        std::shared_ptr<project::PackArchive> baked_archive = project::PackArchive::open(baked_pack, 0, 0, &error);
+        const std::filesystem::path baked_game = dir / "Juego";
+        std::shared_ptr<project::PackMount> baked_mount =
+            baked_archive ? project::PackMount::create(baked_archive, baked_game, project::packId(baked_pack), &error) : nullptr;
+        check(baked_mount && vfs::mount(baked_game, baked_mount), "horneado: montado en modo directo");
+        if (baked_mount) {
+            gfx::BakedLighting back;
+            gfx::LightingMode mode = gfx::LightingMode::Realtime;
+            lighting::LightmapUvSet uvs;
+            const std::filesystem::path baked = baked_game / "Assets" / "Escena.crbake";
+            check(vfs::packed(baked) && vfs::file_size(baked) > project::PackMount::kWholeReadLimit &&
+                      lighting::loadBakedLighting(baked, back, mode, &error, &uvs) && back.lightmaps.pages.size() == 1 &&
+                      back.lightmaps.pages[0].texels == page.texels && uvs.parts.size() == 6,
+                  "horneado: se lee del paquete (por trozos)");
+            bool read_at_open = true;
+            bool same = true;
+            for (int part = 0; part < 6; ++part) {
+                const auto it = uvs.parts.find(lighting::LightmapUvPartKey{Uuid{7, 8}, part});
+                if (it == uvs.parts.end() || !it->second.bytes) read_at_open = false;
+                const auto got = uvs.load(Uuid{7, 8}, part);
+                if (!got || lighting::encodeLightmapUvLayout(*got) !=
+                                lighting::encodeLightmapUvLayout(*layouts[static_cast<std::size_t>(part)])) {
+                    same = false;
+                }
+            }
+            check(read_at_open && same,
+                  "horneado: las UV de lightmap se leen al abrirlo (no una vez por pieza) y son las guardadas");
+            vfs::unmount(baked_game);
+            // Del disco (modo extraer, el editor): por su posicion, como antes.
+            lighting::LightmapUvSet disk;
+            const auto from_disk = lighting::loadBakedLighting(baked_src, back, mode, &error, &disk) && disk.parts.size() == 6 &&
+                                   !disk.parts.begin()->second.bytes ? disk.load(Uuid{7, 8}, 3) : nullptr;
+            check(from_disk && lighting::encodeLightmapUvLayout(*from_disk) == lighting::encodeLightmapUvLayout(*layouts[3]),
+                  "horneado: del disco se siguen leyendo al cargar el modelo");
+        }
     }
 
     std::filesystem::remove_all(root);

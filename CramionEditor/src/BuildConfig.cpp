@@ -97,7 +97,7 @@ BuildConfigs loadBuildConfigs(const std::filesystem::path& file) {
                 }
                 b.verify_assets = std::clamp(c.value("verify_assets", b.verify_assets), 0, 2);
                 b.export_only_used = c.value("export_only_used", b.export_only_used);
-                b.pack_mode = std::clamp(c.value("pack_mode", b.pack_mode), 0, 1);
+                b.pack_mode = std::clamp(c.value("pack_mode", b.pack_mode), 0, 2);
                 const auto strings = [&](const char* key, std::vector<std::string>& list) {
                     if (const auto it = c.find(key); it != c.end() && it->is_array()) {
                         for (const json& v : *it) {

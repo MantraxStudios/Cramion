@@ -464,6 +464,7 @@ bool loadV4(vfs::ifstream& in, std::uint64_t file_size, const V4Header& header, 
     gfx::LightmapSet& lm = result.lightmaps;
     std::uint32_t page_count = 0;
     std::vector<std::uint8_t> raw;
+    const bool packed = uvs != nullptr && vfs::packed(file);
     for (const TocEntry& e : toc) {
         if (sameId(e.id, "UVLY")) {
             // Solo la cabecera (modelo, pieza): la disposicion se lee al cargar el modelo.
@@ -489,6 +490,16 @@ bool loadV4(vfs::ifstream& in, std::uint64_t file_size, const V4Header& header, 
                 source.stored = e.stored - 28;
                 source.raw = raw_size;
                 source.zstd = true;
+                // 3.1: del .crpack en modo directo, el trozo se lee ya (los
+                // trozos van en orden: sin volver atras). Leido luego por su
+                // posicion, cada pieza descomprimiria el archivo desde el
+                // principio (los UVLY van detras de las paginas).
+                if (packed) {
+                    auto bytes = std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(source.stored));
+                    if (!bytes->empty()) in.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+                    if (!in) return damaged();
+                    source.bytes = std::move(bytes);
+                }
                 uvs->parts[LightmapUvPartKey{model, part}] = source;
             }
             if (extras != nullptr) extras->layouts.push_back(BakedLightingExtras::Layout{model, part, nullptr});
