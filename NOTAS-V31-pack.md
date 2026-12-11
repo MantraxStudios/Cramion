@@ -395,3 +395,45 @@ miniaudio, assimp/ufbx, decodificadores de vídeo) y repasé seguridad, hilos, m
   directo comprueban de verdad lo que dicen (contenido byte a byte, fallos esperados, el manifiesto en disco); las de
   la revisión fallan sin su arreglo (la del `.crbake` mira `Source::bytes`; las de `exportPackMode`, la línea de
   `game.ini`).
+
+### Riesgos que añade la revisión (además de los de arriba)
+- **Vídeos y `.datapack` dentro del paquete**: se sacan a disco la primera vez que se usan, en el hilo que los pide
+  (`VideoSystem::open` en el hilo del juego; `DataPack.load`). Con un vídeo grande, la primera reproducción tiene un tirón
+  (leer, verificar y escribir el archivo); en modo extraer eso se pagaba al arrancar, con todo lo demás. Después se
+  reutiliza mientras el paquete no cambie. Si molesta: sacarlos en segundo plano al montar (no hecho: cambia
+  `PlayerMain.cpp` y saca vídeos que quizá no se vean).
+- **El `.crpack` queda abierto mientras corre el juego** (Windows: sin compartir escritura; sí borrar/renombrar). Un
+  actualizador que lo reescriba en su sitio con el juego abierto falla; renombrar y reemplazar funciona (el juego sigue
+  con el viejo hasta cerrarse). En modo extraer el paquete solo se abría al arrancar.
+- *Directo* deja de ser "siempre directo": un proyecto con un script que nombre `"Games"` y use `exists(`,
+  `ifstream`... sale con *Extraer* (lo de la 3.0, sin regresión) aunque no lo necesite; para eso está *Directo siempre*.
+  En los proyectos del usuario solo sale Horizonz (`Scripts/EditorTexturas.cpp`); Last Mision, LastRide y
+  PuertoEsmeralda quedan en directo.
+
+### Medidas propias
+PuertoEsmeralda exportado (`v31-tanda/PuertoEsmeralda-export`, mismo paquete) con el reproductor de esta revisión
+copiado encima de `PuertoEsmeralda.exe`; `medir.ps1` (escritorio oculto, `--mute --instance 8`, modo con
+`CRAMION_PACK_MODE`), una tras otra y con el PC tranquilo (0 procesos de compilación durante todas). Segundos desde que
+arranca el proceso; logs en `v31-tanda/informes/pack-rev-*.txt`.
+
+| | Extraer, primero | Extraer, siguiente | Directo, primero | Directo, siguiente | Directo justo tras extraer |
+|---|---|---|---|---|---|
+| Assets listos | 9,68 (en frío) / 4,86 | 0,16 / 0,16 | **0,15** | 0,14 / 0,15 | 0,16 (montado en 0,025 s) |
+| Renderizador listo | 13,59 / 7,98 | 3,33 / 3,37 | 3,24 | 3,26 / 3,27 | 3,28 |
+| Sistemas − renderizador | 1,09 / 1,04 | 1,07 / 1,06 | 1,15 | 1,15 / 1,15 | 1,14 |
+| **Escena lista** | 23,55 / 17,70 | 12,97 / 13,13 | **12,42** | 12,56 / 12,47 | 12,53 |
+| **Ventana del juego en pantalla** | 27,92 / 21,54 | 16,99 / 17,13 | **16,08** | 16,20 / 16,17 | 16,17 |
+| Disco en `Games/PuertoEsmeralda_8` | 1449,9 MB (3818 archivos) | 1449,9 MB | **0,0 MB** (1 archivo) | 0,0 MB | 0,0 MB |
+
+- Primer arranque: **−5,3 s hasta la escena lista** frente al extraer con el paquete en la caché del sistema (17,70 →
+  12,42; descomprimir: 4,72 s) y −11,1 s frente al primero en frío tras una hora de compilaciones (23,55; descomprimir:
+  9,52 s). Disco: −1,45 GB. Arranques siguientes: directo 12,47-12,56 frente a extraer 12,97-13,13 (−0,5 s); la fase de
+  la base de assets, +0,07-0,1 s en directo. Pasar de extraer a directo no cuesta nada visible (12,53).
+- Mismo estado en los ocho arranques: 993 modelos, VRAM con imágenes 542 MB, buffers 656 MB, texturas 21-22 MB; ningún
+  error ni aviso en el registro (solo la línea de siempre de `VK_EXT_device_fault`).
+- Ventana de arranque en directo (`captura.ps1`, cada 0,4 s): "Compilando shaders 13 %" (1,4 s), "Listo 36 %" (fin
+  del renderizador, 4,0 s), "Cargando modelos (964/993) 80 %" (7,0 s), "Subiendo modelos y texturas a la GPU 85 %"
+  (9,6 s): avanza siempre; la fase de los assets (2-12 %) dura 0,15 s.
+- `.crbake` en el paquete (arreglo 3): ver arriba (3222 ms → 0,8 ms con 200 piezas).
+- Limpieza: borrada `%LOCALAPPDATA%/Cramion/Games/PuertoEsmeralda_8` (y no quedó ninguna `PuertoEsmeralda_8.*`).
+  `PuertoEsmeralda/PuertoEsmeralda.exe` de la copia exportada es ahora el reproductor de la revisión.
