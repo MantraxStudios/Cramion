@@ -294,7 +294,9 @@ void record(const char* name, std::chrono::steady_clock::time_point start, std::
     if (!g_enabled.get()) return;
     State& s = S();
     ThreadState& t = thread_state();
-    const auto to_ns = [](Clock::time_point p) {
+    // std::int64_t como now_ns(): en Android (LP64) int64_t es long y el rep
+    // de nanoseconds, long long, y std::max no deduce con los dos.
+    const auto to_ns = [](Clock::time_point p) -> std::int64_t {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(p - kEpoch).count();
     };
     std::lock_guard lock(s.mutex);
