@@ -363,14 +363,18 @@ miniaudio, assimp/ufbx, decodificadores de vídeo) y repasé seguridad, hilos, m
    base. Ahora `exportPackMode` (`ExportPack.h/.cpp`): con *Directo* y algún script de `scriptsReadingGameFolder`, el
    juego se exporta con *Extraer* (`pack_mode=extraer` en `game.ini`, como hasta la 3.0) y el resumen lo dice; la opción
    nueva *Directo siempre* (`pack_mode` 2, al final del combo y del rango del JSON) lo deja en directo y solo avisa. Lo
-   usan *Exportar juego* (`EditorExport.cpp`) y `cramion_pack_tool`. Manual (`exportar.html`) y pruebas actualizados.
+   usan *Exportar juego* (`EditorExport.cpp`) y `cramion_pack_tool`. Manual (`exportar.html`) y pruebas actualizados;
+   probado también de punta a punta con `cramion_pack_tool` (ver *Pruebas de la revisión*).
 3. **UV de lightmap de un `.crbake` dentro del paquete**. Los trozos UVLY van detrás de las páginas y
    `LightmapUvSet::load` reabría el archivo en cada pieza e iba a su posición: en modo directo (un `.crbake` de más de
    1 MiB va por trozos) cada pieza descomprimía y verificaba el `.crbake` desde el principio. Medido (bloque temporal en
    CramionPackTests, no subido): `.crbake` de 19,3 MB con 200 piezas, **las 200 cargas: 3222 ms → 0,8 ms** (abrirlo,
    con la lectura de los trozos: 127 ms). Ahora, si el `.crbake` está en el paquete, `loadBakedLighting` se queda los
    bytes de cada trozo UVLY al leerlo (van en orden: sin volver atrás) en `LightmapUvSet::Source::bytes` (campo nuevo, al
-   final del struct); del disco (modo extraer, editor) sigue como antes. Prueba nueva en CramionPackTests.
+   final del struct); del disco (modo extraer, editor) sigue como antes. Prueba nueva en CramionPackTests. A cambio,
+   en directo esos trozos (comprimidos) quedan en memoria mientras la iluminación esté cargada: lo que ocupan los UVLY
+   en el `.crbake`, sin las páginas. Un `stored` mayor que el archivo (la suma de la tabla dio la vuelta) cuenta como
+   `.crbake` dañado en vez de pedir una reserva enorme.
 
 ### Revisado y correcto (sin cambios)
 - **Lecturas que se saltan la capa**: fuera de lo de arriba, solo quedan las que no son assets del juego (guardados,
@@ -408,17 +412,22 @@ miniaudio, assimp/ufbx, decodificadores de vídeo) y repasé seguridad, hilos, m
 - *Directo* deja de ser "siempre directo": un proyecto con un script que nombre `"Games"` y use `exists(`,
   `ifstream`... sale con *Extraer* (lo de la 3.0, sin regresión) aunque no lo necesite; para eso está *Directo siempre*.
   En los proyectos del usuario solo sale Horizonz (`Scripts/EditorTexturas.cpp`); Last Mision, LastRide y
-  PuertoEsmeralda quedan en directo.
+  PuertoEsmeralda quedan en directo. (Búsqueda en solo lectura sobre `Cramion Projects`: en `v31-tanda` no hay copia
+  de Horizonz.)
+- **Paquetes de antes de la 3.0 (sin CRPX) con el reproductor nuevo**: un archivo de más de 1 MiB leído solo en parte
+  no se verifica (sin sumas por bloque, zstd solo comprueba al cerrar el frame); en extraer se verificaba entero al
+  arrancar. Solo pasa si se mezcla un reproductor 3.1 con un paquete viejo (la exportación saca siempre los dos
+  juntos).
 
 ### Medidas propias
 PuertoEsmeralda exportado (`v31-tanda/PuertoEsmeralda-export`, mismo paquete) con el reproductor de esta revisión
-copiado encima de `PuertoEsmeralda.exe`; `medir.ps1` (escritorio oculto, `--mute --instance 8`, modo con
+(`8d07786`; lo que cambió después no toca este juego) copiado encima de `PuertoEsmeralda.exe`; `medir.ps1` (escritorio oculto, `--mute --instance 8`, modo con
 `CRAMION_PACK_MODE`), una tras otra y con el PC tranquilo (0 procesos de compilación durante todas). Segundos desde que
 arranca el proceso; logs en `v31-tanda/informes/pack-rev-*.txt`.
 
 | | Extraer, primero | Extraer, siguiente | Directo, primero | Directo, siguiente | Directo justo tras extraer |
 |---|---|---|---|---|---|
-| Assets listos | 9,68 (en frío) / 4,86 | 0,16 / 0,16 | **0,15** | 0,14 / 0,15 | 0,16 (montado en 0,025 s) |
+| Assets listos | 9,68 (1.º de la tanda) / 4,86 | 0,16 / 0,16 | **0,15** | 0,14 / 0,15 | 0,16 (montado en 0,025 s) |
 | Renderizador listo | 13,59 / 7,98 | 3,33 / 3,37 | 3,24 | 3,26 / 3,27 | 3,28 |
 | Sistemas − renderizador | 1,09 / 1,04 | 1,07 / 1,06 | 1,15 | 1,15 / 1,15 | 1,14 |
 | **Escena lista** | 23,55 / 17,70 | 12,97 / 13,13 | **12,42** | 12,56 / 12,47 | 12,53 |
@@ -426,14 +435,58 @@ arranca el proceso; logs en `v31-tanda/informes/pack-rev-*.txt`.
 | Disco en `Games/PuertoEsmeralda_8` | 1449,9 MB (3818 archivos) | 1449,9 MB | **0,0 MB** (1 archivo) | 0,0 MB | 0,0 MB |
 
 - Primer arranque: **−5,3 s hasta la escena lista** frente al extraer con el paquete en la caché del sistema (17,70 →
-  12,42; descomprimir: 4,72 s) y −11,1 s frente al primero en frío tras una hora de compilaciones (23,55; descomprimir:
-  9,52 s). Disco: −1,45 GB. Arranques siguientes: directo 12,47-12,56 frente a extraer 12,97-13,13 (−0,5 s); la fase de
-  la base de assets, +0,07-0,1 s en directo. Pasar de extraer a directo no cuesta nada visible (12,53).
+  12,42; descomprimir: 4,72 s) y −11,1 s frente al primer extraer de la tanda (23,55; descomprimir: 9,52 s,
+  probablemente con el paquete aún fuera de la caché del sistema). Disco: −1,45 GB. Arranques siguientes: directo
+  12,47-12,56 frente a extraer 12,97-13,13 (−0,5 s); la fase que abre la base de assets (renderizador → sistemas),
+  +0,07-0,1 s en directo. Pasar de extraer a directo no cuesta nada visible (12,53).
 - Mismo estado en los ocho arranques: 993 modelos, VRAM con imágenes 542 MB, buffers 656 MB, texturas 21-22 MB; ningún
   error ni aviso en el registro (solo la línea de siempre de `VK_EXT_device_fault`).
-- Ventana de arranque en directo (`captura.ps1`, cada 0,4 s): "Compilando shaders 13 %" (1,4 s), "Listo 36 %" (fin
-  del renderizador, 4,0 s), "Cargando modelos (964/993) 80 %" (7,0 s), "Subiendo modelos y texturas a la GPU 85 %"
-  (9,6 s): avanza siempre; la fase de los assets (2-12 %) dura 0,15 s.
+- Ventana de arranque en directo (`captura.ps1`, una captura cada 0,4 s, 35 capturas; tiempos de la captura):
+  "Iniciando Vulkan 12 %" (0,1 s: la fase de los assets, 2-12 %, ya pasó: dura 0,15 s), "Compilando shaders 13 %"
+  (1,4 s), "Listo 36 %" (fin del renderizador, 4,0 s), "Cargando modelos (314/993) 50 %" (4,8 s), "Cargando modelos
+  (964/993) 80 %" (7,0 s), "Subiendo modelos y texturas a la GPU 85 %" (9,6 s): la barra avanza siempre y el texto
+  sigue a cada fase. (El "Listo" del final del renderizador ya estaba en la 3.0.2: `VulkanRenderer.cpp`,
+  `report(1.0f, "Listo")`.)
 - `.crbake` en el paquete (arreglo 3): ver arriba (3222 ms → 0,8 ms con 200 piezas).
 - Limpieza: borrada `%LOCALAPPDATA%/Cramion/Games/PuertoEsmeralda_8` (y no quedó ninguna `PuertoEsmeralda_8.*`).
   `PuertoEsmeralda/PuertoEsmeralda.exe` de la copia exportada es ahora el reproductor de la revisión.
+
+### Pruebas de la revisión
+- **CramionPackTests**: 113 comprobaciones, 0 fallos (las 107 de antes y 6 nuevas: un `.crbake` v4 de 2 MiB con 6
+  disposiciones dentro de un paquete montado; se lee por trozos, cada pieza tiene ya sus bytes al abrirlo y sus UV son
+  las guardadas; leído del disco sigue perezoso).
+- **CramionBuildConfigTests**: todo OK con 6 comprobaciones nuevas (`exportPackMode`: *Directo* con un script que lee
+  `Games/<juego>` da `pack_mode=extraer` y el aviso; *Directo siempre*, solo el aviso; *Extraer*, nada extra; sin
+  scripts así, nada; `pack_mode` 2 sobrevive y un 7 se recorta a 2).
+- **ctest -L rapidos -LE gpu**: **74 de 74** a la primera, dos veces (54-55 s, `bajo.sh`, -j 3, con todo recompilado:
+  `cramion_tests_rapidos`; la segunda con el código final de la revisión).
+- **`cramion_pack_tool` de punta a punta** (proyecto mínimo en el scratchpad con `Scripts/Lee.cpp` y `Scripts/Lee2.cpp`
+  que nombran `"Games"` y usan `exists(`; `--pack-only --no-textures --no-batching`): sin `BuildConfigs.json`
+  (*Directo*) sale el aviso con los dos scripts y `game.ini` lleva `pack_mode=extraer`; con `pack_mode` 2 (*Directo
+  siempre*), el aviso y ninguna línea `pack_mode`; con `pack_mode` 1 (*Extraer*), sin aviso y una sola
+  `pack_mode=extraer`. El aviso decía "parece" con dos scripts: ahora concuerda (parece/parecen, necesita/necesitan).
+- **Compilado** con el código final (build-rm, Windows): CramionPlayer, CramionEditor, cramion_pack_tool y las 74
+  pruebas rápidas. **Android**: `cramion_android_arm64-v8a` y después `cramion_android_armeabi-v7a` con `compila.sh`,
+  dos veces (la última tras el límite del `.crbake`): los dos compilan (`libmain.so` de 32,4 MB y 24,9 MB); en lo
+  tocado, ningún aviso nuevo (los dos que salen, `-Wswitch` en `VulkanRenderer.cpp:10209` y `registry` sin usar en
+  `Scripting.cpp`, no son de líneas de este bloque).
+- **GPU** (escritorio oculto): 8 arranques de PuertoEsmeralda en los dos modos y una captura de la ventana de arranque
+  (ver *Medidas propias*); y dos de humo con el reproductor final (`pack-rev-final-*.txt`, con mi compilación de
+  Android en marcha: no son medidas; el primero tras cambiar el `.exe` rehace la caché de shaders del driver,
+  renderizador en 8,8 s): los dos modos llegan a *Ventana del juego en pantalla* sin errores ni avisos.
+
+### Pruebas a mano que añade la revisión
+12. Un juego con decals (textura en `Assets`) exportado en directo: los decals se ven (antes de la revisión no salían
+    en directo; en extraer, sí).
+13. Un juego con iluminación horneada (`.crbake` con UV de lightmap generadas) exportado en directo: los modelos con
+    lightmap cargan igual de rápido que en extraer y se ven igual.
+14. Exportar Horizonz con *Directo* (ver 11) y con *Directo siempre*: con el primero `game.ini` lleva
+    `pack_mode=extraer`; con el segundo, no.
+
+### Pendiente tras la revisión
+- Las pruebas a mano 12-14: en `v31-tanda` no hay copia de un proyecto con decals, con horneado ni de Horizonz, y los
+  proyectos del usuario son de solo lectura (exportar escribe cachés en su `Library`). La regla de los scripts está
+  probada en CramionBuildConfigTests y con `cramion_pack_tool`; la búsqueda, sobre los proyectos del usuario (solo sale
+  Horizonz).
+- Lo de *Pendiente y por qué* de arriba sigue igual (Android en un móvil, vídeo sin `AVIOContext`, servidor dedicado,
+  Linux).

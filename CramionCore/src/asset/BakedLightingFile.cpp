@@ -495,6 +495,7 @@ bool loadV4(vfs::ifstream& in, std::uint64_t file_size, const V4Header& header, 
                 // posicion, cada pieza descomprimiria el archivo desde el
                 // principio (los UVLY van detras de las paginas).
                 if (packed) {
+                    if (source.stored > file_size) return damaged();  // offset + stored dio la vuelta
                     auto bytes = std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(source.stored));
                     if (!bytes->empty()) in.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
                     if (!in) return damaged();

@@ -85,16 +85,20 @@ ExportPackMode exportPackMode(int pack_mode, const std::filesystem::path& assets
     if (readers.empty()) return result;
     std::string list;
     for (const std::string& name : readers) list += (list.empty() ? "" : ", ") + name;
+    const bool one = readers.size() == 1;
+    const std::string seems = one ? " parece" : " parecen";
+    const std::string those = one ? "ese script" : "esos scripts";
+    const std::string need = one ? " los necesita" : " los necesitan";
     if (pack_mode == 0) {
         result.ini = "pack_mode=extraer\n";
-        result.warning = "Aviso: " + list +
-                         " parece leer por su cuenta la carpeta de datos del juego (Games/<juego>): se exporta con Leer "
-                         "el paquete: Extraer (los assets descomprimidos en esa carpeta, como hasta la 3.0). Si ese "
-                         "script no los necesita, elige Directo siempre en la configuracion de compilacion.";
+        result.warning = "Aviso: " + list + seems +
+                         " leer por su cuenta la carpeta de datos del juego (Games/<juego>): se exporta con Leer "
+                         "el paquete: Extraer (los assets descomprimidos en esa carpeta, como hasta la 3.0). Si " +
+                         those + " no" + need + ", elige Directo siempre en la configuracion de compilacion.";
     } else {
-        result.warning = "Aviso: " + list +
-                         " parece leer por su cuenta la carpeta de datos del juego (Games/<juego>). Con Leer el "
-                         "paquete: Directo siempre los assets no estan alli; elige Extraer si ese script los necesita.";
+        result.warning = "Aviso: " + list + seems +
+                         " leer por su cuenta la carpeta de datos del juego (Games/<juego>). Con Leer el "
+                         "paquete: Directo siempre los assets no estan alli; elige Extraer si " + those + need + ".";
     }
     return result;
 }
