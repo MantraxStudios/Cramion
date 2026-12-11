@@ -463,6 +463,22 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
     const bool only_used = config.export_only_used && exportUsedAssets(config, used_assets, job->assets_summary);
     job->total += collectProjectPack(project_.file, project_.assetsFolder(), project_.settingsFolder(),
                                      only_used ? &used_assets : nullptr, job->pack);
+    // 3.1: en modo directo la carpeta de datos del juego no tiene los assets;
+    // los scripts que la leen por su cuenta no los encontrarian (solo un aviso).
+    if (config.pack_mode == 0) {
+        const std::vector<std::string> readers = scriptsReadingGameFolder(project_.assetsFolder());
+        if (!readers.empty()) {
+            std::string list;
+            for (const std::string& name : readers) list += (list.empty() ? "" : ", ") + name;
+            const std::string warning = "Aviso: " + list +
+                                        " parece leer por su cuenta la carpeta de datos del juego (Games/<juego>). Con Leer "
+                                        "el paquete: Directo los assets no estan alli; elige Extraer en la configuracion "
+                                        "de compilacion si ese script los necesita.";
+            if (!job->assets_summary.empty()) job->assets_summary += "\n\n";
+            job->assets_summary += warning;
+            std::cout << "[Exportar] " << warning << '\n';
+        }
+    }
 
     // Escena inicial: la del proyecto o la que esta abierta.
     std::filesystem::path first_scene = scene_path_;

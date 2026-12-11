@@ -254,6 +254,15 @@ int main(int argc, char** argv) {
         }
     };
     total += editor::collectProjectPack(info->file, info->assetsFolder(), info->settingsFolder(), nullptr, job.pack);
+    // Como el editor: los scripts que leen por su cuenta la carpeta de datos
+    // del juego no ven el paquete en modo directo (solo un aviso).
+    if (config.pack_mode == 0) {
+        for (const std::string& script : editor::scriptsReadingGameFolder(info->assetsFolder())) {
+            std::cout << "[Paquete] Aviso: " << script
+                      << " parece leer por su cuenta la carpeta de datos del juego (Games/<juego>): en modo directo "
+                         "no tiene los assets (pack_mode=extraer si los necesita)" << std::endl;
+        }
+    }
     if (job.compress_textures) {
         ecs::RenderSync sync(manager);
         job.material_textures = sync.materialTextureSources();

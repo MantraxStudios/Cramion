@@ -21,6 +21,8 @@ Rama `v31-pack` (desde `main` = bb15735, 3.0.2). ROADMAP 3.5, P1: el juego expor
   `CRAMION_PACK_MODE` y, en *Configuraciones de compilación*, **Leer el paquete** (*Directo* / *Extraer*).
 - `cramion_pack_tool <proyecto> <carpeta>`: exporta para Windows sin abrir el editor, con el mismo paquete que *Exportar
   juego* (el código de la exportación está ahora en `CramionEditor/src/ExportPack.cpp` y lo usan los dos).
+- Al exportar en modo directo, un aviso si algún script de C++ del proyecto parece leer por su cuenta la carpeta de
+  datos del juego (`Games/<juego>`), que en ese modo no tiene los assets.
 
 ### Cambiado
 - Si el paquete no se puede abrir o montar, el juego vuelve solo al modo extraer (lo de la 3.0) y lo dice en el registro.
@@ -44,7 +46,8 @@ Nuevos:
   fallo (`<carpeta>.crpack_fallback`) y `choosePackMode`.
 - `CramionCore/src/project/PackInternal.h`: lo que comparten `Pack.cpp` y `PackMount.cpp` (rutas seguras, manifiesto).
 - `CramionEditor/src/ExportPack.h/.cpp`: la parte de la exportación que arma el `.crpack` (lista de archivos, static
-  batching, texturas BC, texturas de móvil, shaders de Android, vídeos), sacada de `EditorExport.cpp`.
+  batching, texturas BC, texturas de móvil, shaders de Android, vídeos), sacada de `EditorExport.cpp`, y
+  `scriptsReadingGameFolder` (el aviso de los scripts que leen `Games/<juego>`).
 - `CramionEditor/tools/PackTool.cpp`: `cramion_pack_tool`.
 
 Modificados (compartidos, cambios mínimos y localizados):
@@ -71,8 +74,10 @@ VulkanShader); CramionEditor (ImGuiLayer: la fuente del juego; GraphicsConfig).
 `CramionCore/src/asset/AssetDatabase.cpp`: además, `refresh` hace la lista de archivos y lee las cabeceras en hasta 8
 hilos (los repetidos se resuelven en el orden del recorrido, como antes).
 
-Editor: `EditorExport.cpp` usa `ExportPack` (sin cambio de comportamiento), `BuildConfig.h/.cpp` y
-`EditorBuildConfigs.cpp` (Leer el paquete, `pack_mode` al final del struct y del JSON).
+Editor: `EditorExport.cpp` usa `ExportPack` (sin cambio de comportamiento; solo añade el aviso al resumen),
+`BuildConfig.h/.cpp` y `EditorBuildConfigs.cpp` (Leer el paquete, `pack_mode` al final del struct y del JSON).
+Pruebas: `CramionEditor/tests/BuildConfigTests.cpp` (`pack_mode` y el aviso; `CramionBuildConfigTests` compila además
+`ExportPack.cpp`, una línea en `CramionEditor/CMakeLists.txt`).
 
 Sin pasar a `vfs::` a propósito (no son assets del juego o van fuera de su carpeta): guardados (SaveGame, SaveFile),
 Mods y DataPacks del jugador (`<juego>/Mods`, `%LOCALAPPDATA%/Cramion/Mods`), diario de DataPacks, informes de cierre,
@@ -111,6 +116,13 @@ Cada medida: el juego en el escritorio oculto (`oculto.ps1`, `--mute --instance 
 hasta *Ventana del juego en pantalla*. Tiempos de las marcas `[Arranque]` (segundos desde que arranca el proceso).
 "Primero" = sin la carpeta `%LOCALAPPDATA%/Cramion/Games/PuertoEsmeralda_8`; "siguiente" = con lo que dejó el anterior.
 Logs: `v31-tanda/informes/pack-*.txt`; tabla: `python -I v31-tanda/PuertoEsmeralda-export/tabla.py`.
+
+Ojo con este PC: el juego exportado (con su `.crpack`) está en D:, un **disco duro** (HDD de 5400 rpm que comparten las
+compilaciones de los tres bloques), y la carpeta de datos en C:, un SSD NVMe. En modo directo las lecturas van al
+paquete del HDD (casi siempre ya en la caché del sistema: son 116 MB); en modo extraer, a la copia del SSD. Además,
+durante todas las medidas otro proceso ajeno a las pruebas ocupaba ~9 de los 16 hilos de la CPU, y el recuento de
+"procesos de compilación" de las tablas solo veía `clang`/`clang++`/`lld`/`ninja` (no el `clang-23` de v31-cpp): desde
+la medida con el recorrido en paralelo, `medir.ps1` apunta los núcleos que usaron de verdad los compiladores.
 
 ### Con el PC tranquilo (0-1 procesos de compilación de otros agentes)
 
@@ -161,7 +173,39 @@ MEDIDAS_PARALELO
 
 ## Pruebas
 
-PRUEBAS_PENDIENTES
+**CramionPackTests** (`CramionCore/tests/PackTests.cpp`, etiqueta `rapidos`): 107 comprobaciones, 0 fallos. Las nuevas
+del modo directo (bloque "Modo directo (3.1)"):
+- montar y leer: existe, tamaños y carpetas del paquete; nada descomprimido (solo `.crpack_direct`); un archivo entero
+  (`readFile`), uno vacío, uno grande por trozos (`vfs::ifstream`, 2,5 MiB, más que `kWholeReadLimit`), buscar hacia
+  delante y hacia atrás, modo texto como `std::ifstream` (`\r\n`), sin distinguir mayúsculas en Windows;
+- paquete y disco juntos: lo que no está en el paquete sale del disco; `directory_iterator` y
+  `recursive_directory_iterator` juntan los dos (cada archivo una vez);
+- **archivo que falta**: no existe, no se abre, `file_size` da error, `localPath` vacío;
+- **rutas con `..`**: dentro de la carpeta se normalizan y fuera no ven el paquete; **rutas con `..` o absolutas en el
+  índice** (`../../../vac.dat`, `C:/Assets/va.dat`, `/Assets/vaci.dat`, con la suma final rehecha): el paquete no se
+  abre;
+- `localPath` saca el archivo verificado y lo apunta en el manifiesto; el siguiente arranque lo reutiliza; un paquete
+  nuevo empieza de cero; del modo directo al extraer y del extraer al directo;
+- **8 hilos a la vez** (60 lecturas cada uno: enteros, trozos con saltos, enteros grandes y `localPath`): sin errores
+  ni fallos apuntados;
+- **paquete de antes de la 3.0 sin CRPX** (recortado tras el índice): se monta y se lee igual, entero y por trozos;
+- **archivo dañado** (un byte cambiado en dos archivos): las lecturas fallan (no dan basura) entero y por trozos,
+  tampoco se saca a disco, el siguiente arranque usa el modo extraer (`.crpack_fallback`), un paquete nuevo vuelve a
+  probar el directo, el modo extraer también lo detecta y el aviso propio recibe la ruta;
+- el modo: `directo`/`extraer` como texto, `pack.Mode` del `CVars.json` del paquete y `pack_mode=` de `game.ini`.
+
+**ctest -L rapidos -LE gpu** (74 pruebas, `bajo.sh`, -j 3): 72 pasan a la primera con la máquina
+cargada; `CramionNetworkTests` (1 de 206: "secuenciado y no fiable", tiempos de red) y `CramionWorldPartitionTests`
+("frame con las 20000 cargadas": 2,67 ms con un límite de 2 ms) fallaron por tiempo y **pasan solos** (`bajo.sh ctest
+-R`, 93 s y 67 s). Este bloque no toca la red; en WorldPartition solo pasa a `vfs::` la lectura de las celdas en disco,
+que no está en ese frame.
+
+**Juego exportado real** (PuertoEsmeralda en el escritorio oculto, `--mute --instance 8`): más de 20 arranques entre los
+dos modos (ver *Medidas*): arranca, carga los 993 modelos, corre los scripts de C++ y llega a *Ventana del juego en
+pantalla* en los dos; mismo estado de VRAM y ningún error ni aviso en el registro.
+
+**Compilado**: CramionEditor, CramionPlayer, CramionScriptHost, cramion_pack_tool y las 74 pruebas rápidas (Windows,
+build-rm). Android: ANDROID_PENDIENTE
 
 ## Pendiente y por qué
 
@@ -190,11 +234,13 @@ PRUEBAS_PENDIENTES
 ## Riesgos
 
 - **Horizonz**: `Scripts/EditorTexturas.cpp` busca las texturas base en
-  `%LOCALAPPDATA%/Cramion/Games/<juego>/Assets/Textures/Bloques` (y `UISonidos.h` mira `Assets/Audio/UI` en disco,
-  aunque tiene lista de respaldo). En modo directo esa carpeta está vacía: el editor de texturas del Market no
-  encontraría las texturas del juego. **Antes de exportar Horizonz con la 3.1: elegir *Leer el paquete: Extraer* en su
-  configuración de compilación**, o cambiar ese script. PuertoEsmeralda no tiene este problema (sus scripts leen la
-  carpeta del proyecto por `__FILE__`, igual en los dos modos).
+  `%LOCALAPPDATA%/Cramion/Games/<juego>/Assets/Textures/Bloques`. En modo directo esa carpeta no tiene los assets: el
+  editor de texturas del Market no encontraría las texturas del juego. **Antes de exportar Horizonz con la 3.1: elegir
+  *Leer el paquete: Extraer* en su configuración de compilación**, o cambiar ese script. La exportación (y
+  `cramion_pack_tool`) lo avisa: busca en los scripts de C++ del proyecto los que nombran `"Games"` y abren o miran
+  archivos con la biblioteca estándar (en la copia de Horizonz sale justo `Scripts/EditorTexturas.cpp`). `UISonidos.h`
+  no está afectado: mira la carpeta del proyecto por `__FILE__` (con lista de respaldo), igual en los dos modos, como
+  los scripts de PuertoEsmeralda. El aviso es una heurística: un script que arme la ruta de otra forma no sale.
 - Lo que el juego escribe en su carpeta de datos no tapa a lo que viene en el paquete (las lecturas miran primero el
   paquete). Un juego que reescribe a propósito archivos de su paquete en marcha necesita *Extraer* (ya lo decía
   `verify_assets=none`).

@@ -53,6 +53,31 @@ std::string lowerExtension(const std::filesystem::path& file) {
 
 }  // namespace
 
+std::vector<std::string> scriptsReadingGameFolder(const std::filesystem::path& assets_root, std::size_t limit) {
+    std::vector<std::string> found;
+    std::error_code e;
+    for (std::filesystem::recursive_directory_iterator it(assets_root, std::filesystem::directory_options::skip_permission_denied, e);
+         !e && it != std::filesystem::recursive_directory_iterator() && found.size() < limit; it.increment(e)) {
+        std::error_code fe;
+        if (!it->is_regular_file(fe)) continue;
+        const std::string extension = lowerExtension(it->path());
+        if (extension != ".cpp" && extension != ".h" && extension != ".hpp" && extension != ".cc") continue;
+        if (it->file_size(fe) > (4u << 20)) continue;
+        std::ifstream in(it->path(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (text.find("\"Games\"") == std::string::npos) continue;
+        bool reads = false;
+        for (const char* api : {"ifstream", "fopen", "directory_iterator", "exists(", "file_size(", "is_directory("}) {
+            if (text.find(api) != std::string::npos) reads = true;
+        }
+        if (!reads) continue;
+        std::string name = utf8(it->path().lexically_relative(assets_root));
+        std::replace(name.begin(), name.end(), '\\', '/');
+        found.push_back(name);
+    }
+    return found;
+}
+
 std::uint64_t collectProjectPack(const std::filesystem::path& project_file, const std::filesystem::path& assets_root,
                                  const std::filesystem::path& settings_folder,
                                  const std::vector<std::filesystem::path>* used_assets,

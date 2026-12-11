@@ -107,7 +107,8 @@
 <div class="note">Los scripts de C++ que abren por su cuenta archivos de esa carpeta (con <code>std::ifstream</code>,
   <code>fopen</code> o <code>std::filesystem</code>) no los encuentran en modo directo: todo lo que el motor carga (escenas,
   prefabs, modelos, texturas, sonidos, vídeos, terrenos, mundos...) sí sale del paquete. Si tu juego lo hace, elige
-  <em>Extraer</em>.</div>
+  <em>Extraer</em>. Al exportar en modo directo, el resumen avisa de los scripts que nombran la carpeta <code>"Games"</code>
+  y abren o miran archivos (es una pista: un script que arme la ruta de otra forma no sale).</div>
 
 <h3 id="consola">Exportar desde la consola</h3>
 <p>

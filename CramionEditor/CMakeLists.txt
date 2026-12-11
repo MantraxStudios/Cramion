@@ -206,7 +206,8 @@ target_link_libraries(CramionBannerTests PRIVATE Cramion::Core)
 # Prueba de las configuraciones de compilacion (consola): perfiles, game.ini
 # y el icono escrito dentro de una copia del reproductor.
 add_executable(CramionBuildConfigTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/BuildConfigTests.cpp"
-                                       "${CMAKE_CURRENT_SOURCE_DIR}/src/BuildConfig.cpp")
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/src/BuildConfig.cpp"
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/src/ExportPack.cpp")  # 3.1: aviso del modo directo
 target_include_directories(CramionBuildConfigTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(CramionBuildConfigTests PRIVATE Cramion::Core ${CRAMION_SHELL_LIBS})
 

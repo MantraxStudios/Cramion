@@ -67,6 +67,13 @@ struct ExportPackJob {
 // false si se cancelo o fallo (`job.error`).
 bool buildExportPack(ExportPackJob& job);
 
+// Los scripts de C++ del proyecto que parecen leer por su cuenta la carpeta
+// de datos del juego exportado (%LOCALAPPDATA%/Cramion/Games/<juego>): nombran
+// "Games" y abren o miran archivos con la biblioteca estandar. En modo directo
+// (3.1, Leer el paquete: Directo) esa carpeta no tiene los assets: la
+// exportacion lo avisa. Rutas relativas a Assets, como mucho `limit`.
+std::vector<std::string> scriptsReadingGameFolder(const std::filesystem::path& assets_root, std::size_t limit = 3);
+
 }  // namespace cramion::editor
 
 #endif  // CRAMION_EDITOR_EXPORT_PACK_H

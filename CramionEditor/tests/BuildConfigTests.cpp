@@ -6,6 +6,7 @@
 // En Linux el ejecutable no lleva icono: se prueba el PNG del .desktop.
 
 #include "BuildConfig.h"
+#include "ExportPack.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -76,6 +77,7 @@ int main(int argc, char** argv) {
     configs.configs[1].export_only_used = true;
     configs.configs[1].build_scenes = {"Escenas/Nivel1.crscene", "Escenas/Menu.crscene"};
     configs.configs[1].always_include = {"Datos"};
+    configs.configs[1].pack_mode = 1;
     configs.active = 1;
     const std::filesystem::path file = folder / "ProjectSettings" / "BuildConfigs.json";
     check(saveBuildConfigs(file, configs), "se guardan las configuraciones");
@@ -128,6 +130,23 @@ int main(int argc, char** argv) {
                   buildConfigIni(loaded.configs[0], "Mi Juego").find("verify_assets") == std::string::npos &&
                   buildConfigIni(none, "Mi Juego").find("verify_assets=none\n") != std::string::npos,
               "game.ini lleva verify_assets solo si no es la rapida");
+    }
+    {
+        // Leer el paquete (3.1): directo por defecto, sin linea en game.ini;
+        // Extraer escribe pack_mode=extraer.
+        check(shipping.pack_mode == 1 && loaded.configs[0].pack_mode == 0, "Leer el paquete sobrevive (y por defecto es directo)");
+        check(ini.find("pack_mode=extraer\n") != std::string::npos &&
+                  buildConfigIni(loaded.configs[0], "Mi Juego").find("pack_mode") == std::string::npos,
+              "game.ini lleva pack_mode=extraer solo con Extraer");
+        // El aviso de la exportacion: scripts que leen la carpeta de datos del juego.
+        const std::filesystem::path assets = folder / "Assets";
+        std::filesystem::create_directories(assets / "Scripts", e);
+        std::ofstream(assets / "Scripts" / "Lee.cpp", std::ios::binary)
+            << "auto dir = datos / \"Games\" / juego / \"Assets\";\nif (std::filesystem::exists(dir / \"stone.png\")) {}\n";
+        std::ofstream(assets / "Scripts" / "Texto.cpp", std::ios::binary) << "const char* t = \"Games\";\n";
+        std::ofstream(assets / "Scripts" / "Guarda.h", std::ios::binary) << "std::ifstream f(ruta);\n";
+        const std::vector<std::string> readers = scriptsReadingGameFolder(assets);
+        check(readers == std::vector<std::string>{"Scripts/Lee.cpp"}, "aviso: el script que lee Games/<juego> (y solo ese)");
     }
 
 #if defined(_WIN32)
