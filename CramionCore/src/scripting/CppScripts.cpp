@@ -3540,14 +3540,19 @@ std::filesystem::file_time_type CppScriptSystem::newestSourceTime() const {
     std::error_code ec;
     // Es la firma de "algo cambio" (el editor no repite una compilacion que
     // fallo igual): la fecha mas nueva y, en ticks de mas, cuantos archivos
-    // hay, para que borrar uno (no cambia ninguna fecha) o anadir uno con
-    // fecha vieja tambien cuente.
+    // hay y un hash de sus rutas, para que borrar uno, anadir uno con fecha
+    // vieja o renombrar uno (no cambia ninguna fecha) tambien cuente. (Solo
+    // se compara con la anterior: los ticks de mas no importan.)
     long long files = 0;
+    std::uint64_t names = 1469598103934665603ull;  // FNV-1a
     for (const auto& p : sourcesIn(impl_->assets_root, true)) {
         newest = std::max(newest, std::filesystem::last_write_time(p, ec));
         ++files;
+        for (const char c : generic(p)) names = (names ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+        names = (names ^ 0xffu) * 1099511628211ull;  // separador
     }
-    return newest + std::filesystem::file_time_type::duration(files);
+    // (El numero de archivos va en los 16 bits bajos: anadir o borrar uno siempre cambia la firma.)
+    return newest + std::filesystem::file_time_type::duration(files + static_cast<long long>(names % 1024) * 65536);
 }
 
 bool CppScriptSystem::upToDate() const {

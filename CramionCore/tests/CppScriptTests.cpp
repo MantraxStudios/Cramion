@@ -1406,6 +1406,12 @@ void testCppBuild() {
     std::filesystem::remove(assets / "Scripts" / "Suelta.h");
     check(!cpp.upToDate(), "borrar un .cpp o un .h: ya no esta al dia (se vuelve a compilar)");
     check(cpp.newestSourceTime() != signature, "y cuenta como cambio para el editor (no repite lo que fallo igual)");
+    // Renombrar (la fecha no cambia): tambien.
+    const std::filesystem::file_time_type before_rename = cpp.newestSourceTime();
+    std::filesystem::rename(assets / "Scripts" / "Comun.h", assets / "Scripts" / "Comun2.h", ec);
+    const std::filesystem::file_time_type renamed = cpp.newestSourceTime();
+    std::filesystem::rename(assets / "Scripts" / "Comun2.h", assets / "Scripts" / "Comun.h", ec);
+    check(renamed != before_rename && cpp.newestSourceTime() == before_rename, "renombrar un archivo tambien cuenta como cambio");
     cpp.compileAsync();
     while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     (void)cpp.takeCompileResult();
