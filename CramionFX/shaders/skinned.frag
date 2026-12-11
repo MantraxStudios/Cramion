@@ -51,6 +51,9 @@ layout(push_constant) uniform PushConstants {
     uint pick_id;
     uint flags;      // bit 2: mapa specular, bit 3: mapa de alturas
 } push;
+// Fundido de LOD de un personaje: este dibujo es el nivel que sale
+// (GpuSkinnedPush::kFlagLodFadeOut; lodFadeDiscard en lightmap_common.glsl).
+const uint kFlagLodFadeOut = 1u << 17;
 
 layout(location = 0) in vec3 v_normal;
 layout(location = 1) in vec2 v_uv;
@@ -136,7 +139,7 @@ void main() {
     // opacidad por instancia < 1, ademas, la disolucion por tramado (solo en
     // la pipeline con recorte: VulkanRenderer la elige para esos objetos).
     bool cut_out = albedo.a < 0.5 || instanceDissolve(instance_tint.a, gl_FragCoord.xy, camera.jitter.xy) ||
-                   lodFadeDiscard(gl_FragCoord.xy, camera.jitter.xy);  // fundido de LOD
+                   lodFadeDiscard(gl_FragCoord.xy, camera.jitter.xy, (push.flags & kFlagLodFadeOut) != 0u);  // fundido de LOD
 
     // Todas las texturas con las derivadas de la UV original (textureGrad):
     // con parallax la UV desplazada salta entre pixeles y texture() elegia un

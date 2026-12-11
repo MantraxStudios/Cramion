@@ -57,19 +57,24 @@ bool instanceDissolve(float opacity, vec2 frag_coord, vec2 jitter) {
 }
 
 // --- Fundido de LOD (dither crossfade) ---
-// Mientras un rigido cambia de LOD se dibujan los dos niveles, cada uno con
-// su hueco (VulkanRenderer: ActorDraw::lod_fade_slot). 16 bits altos de
-// info.z: 0 = sin fundido; bits 0..14 = avance t (0..1); bit 15 = nivel que
-// sale. El que entra se queda con los pixeles de ruido < t y el que sale con
-// el resto (la misma trama que instanceDissolve): entre los dos cubren cada
-// pixel una vez. true = este pixel no se dibuja.
-bool lodFadeDiscard(vec2 frag_coord, vec2 jitter) {
+// Mientras un objeto cambia de LOD se dibujan los dos niveles. Los rigidos,
+// cada uno con su hueco (VulkanRenderer: ActorDraw::lod_fade_slot); los
+// personajes comparten el de sus huesos y el dibujo del nivel que sale lo
+// dice con `outgoing_draw` (GpuSkinnedPush::kFlagLodFadeOut). 16 bits altos
+// de info.z: 0 = sin fundido; bits 0..13 = avance t (0..1); bit 14 = trama
+// invertida (un fundido que volvio atras: cada nivel conserva sus pixeles);
+// bit 15 = nivel que sale. El que entra se queda con los pixeles de ruido < t
+// y el que sale con el resto (la misma trama que instanceDissolve): entre los
+// dos cubren cada pixel una vez. true = este pixel no se dibuja.
+bool lodFadeDiscard(vec2 frag_coord, vec2 jitter, bool outgoing_draw) {
     uint raw = lightmap_records[v_instance_slot].info.z >> 16u;
     if (raw == 0u) return false;
-    float t = float(raw & 0x7FFFu) / 32767.0;
+    float t = float(raw & 0x3FFFu) / 16383.0;
     vec2 p = frag_coord + jitter * 1013.0;
     float noise = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-    return (raw & 0x8000u) != 0u ? noise < t : noise >= t;
+    if ((raw & 0x4000u) != 0u) noise = 1.0 - noise;
+    bool outgoing = ((raw & 0x8000u) != 0u) != outgoing_draw;
+    return outgoing ? noise < t : noise >= t;
 }
 // --- Fin del fundido de LOD ---
 

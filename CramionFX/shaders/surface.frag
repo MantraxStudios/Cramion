@@ -136,7 +136,7 @@ void main() {
     if (instanceVertexColor()) s.albedo *= pow(v_color.rgb, vec3(1.0 / 2.2));
     s.emission *= instanceEmission();
     bool cut_out = s.alpha < 0.5 || instanceDissolve(instance_tint.a, gl_FragCoord.xy, camera.jitter.xy) ||
-                   lodFadeDiscard(gl_FragCoord.xy, camera.jitter.xy);  // fundido de LOD
+                   lodFadeDiscard(gl_FragCoord.xy, camera.jitter.xy, (push.flags & (1u << 17)) != 0u);  // fundido de LOD (kFlagLodFadeOut)
     vec3 final_normal = normalize(s.normal);
     // Normal en espacio tangente (para el agua de la lluvia).
     vec3 tangent_normal = has_tangent ? normalize(transpose(tbn) * final_normal) : vec3(0.0, 0.0, 1.0);

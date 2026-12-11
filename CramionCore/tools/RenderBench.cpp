@@ -20,6 +20,17 @@
 //                        [--bc-test] [--orbit] [--animated archivo]
 //                        [--shadow-res N] [--tier low|medium|high|ultra]
 //                        [--freeze-budget] [--sky] [--cloud-steps N] [--rt-check]
+//                        [--lod-zoom [--skinned]]
+//
+// --lod-zoom prueba los cambios de LOD al alejarse y acercarse a un modelo:
+// la camara se aleja de una esfera densa (LODs automaticos) y vuelve, y
+// despues va y viene deprisa alrededor de la distancia de un cambio de nivel
+// (los fundidos vuelven atras a medias), a 60 FPS, sin LODs y con ellos, y
+// cuenta en cada frame los huecos (pixeles del interior de la silueta sin LODs
+// que con LODs no son del modelo). Codigo 5 si algun frame tiene mas del 2 %
+// (el modelo parpadea al cambiar de nivel).
+// Con --skinned la esfera es un personaje (dos huesos): el camino de los
+// animados (drawCpuActors) en vez de los lotes de la GPU.
 //
 // --rt-check prueba lo que usa la camara propia del MCP en el editor
 // (screenshot): dibuja la escena desde otra camara en una Render Texture,
@@ -82,6 +93,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace cramion;
@@ -135,6 +147,8 @@ struct Options {
     bool sky = false;           // --sky: la camara mira al cielo
     bool rt_check = false;      // --rt-check: Render Texture leida a la CPU (camara del MCP)
     int cloud_steps = 0;        // --cloud-steps: pasos por rayo de las nubes (0 = los del preset)
+    bool lod_zoom = false;      // --lod-zoom: alejarse y acercarse a un modelo sin huecos al cambiar de LOD
+    bool skinned = false;       // --skinned: con --lod-zoom, la esfera es un personaje (dos huesos)
 };
 
 Options parse(int argc, char** argv) {
@@ -182,6 +196,8 @@ Options parse(int argc, char** argv) {
         else if (a == "--sky") o.sky = true;
         else if (a == "--rt-check") o.rt_check = true;
         else if (a == "--cloud-steps") o.cloud_steps = std::atoi(next().c_str());
+        else if (a == "--lod-zoom") o.lod_zoom = true;
+        else if (a == "--skinned") o.skinned = true;
         else std::cerr << "Opcion desconocida: " << a << "\n";
     }
     return o;
@@ -502,6 +518,325 @@ int runBcTest(const gfx::VulkanDevice& device) {
     return failed == 0 ? 0 : 1;
 }
 
+// --- --lod-zoom: los cambios de LOD no dejan huecos ---
+
+// Esfera densa con relieve suave (192 x 96: ~36 000 triangulos, con LODs
+// automaticos). Mismos vertices y orden que sphere(): soldada por posicion es
+// cerrada, asi que va por mesh shaders si la GPU los tiene (como un modelo
+// importado cerrado).
+asset::ModelData bumpySphere(float radius, int segments, int rings, const core::Vec4& color) {
+    MeshBuilder b;
+    const auto surface = [&](float theta, float phi) {
+        const core::Vec3 dir{std::sin(theta) * std::cos(phi), std::cos(theta), -std::sin(theta) * std::sin(phi)};
+        return dir * (radius * (1.0f + 0.035f * std::sin(7.0f * phi) * std::sin(6.0f * theta)));
+    };
+    for (int r = 0; r <= rings; ++r) {
+        const float v = static_cast<float>(r) / static_cast<float>(rings);
+        const float theta = v * kPi;
+        for (int s = 0; s <= segments; ++s) {
+            const float u = static_cast<float>(s) / static_cast<float>(segments);
+            const float phi = u * 2.0f * kPi;
+            const core::Vec3 p = surface(theta, phi);
+            // Normal: producto de las tangentes (diferencias centrales); en los
+            // polos, la radial. Hacia fuera.
+            constexpr float e = 1e-3f;
+            const core::Vec3 n = core::cross(surface(theta, phi + e) - surface(theta, phi - e),
+                                             surface(theta + e, phi) - surface(theta - e, phi));
+            const float length = core::length(n);
+            core::Vec3 normal = length > 1e-9f ? n * (1.0f / length) : core::normalize(p);
+            if (core::dot(normal, p) < 0.0f) normal = normal * -1.0f;
+            b.vertex(p, normal, {u, v});
+        }
+    }
+    const int stride = segments + 1;
+    for (int r = 0; r < rings; ++r) {
+        for (int s = 0; s < segments; ++s) {
+            const auto i0 = static_cast<std::uint32_t>(r * stride + s);
+            const auto i1 = static_cast<std::uint32_t>((r + 1) * stride + s);
+            b.quad(i0, i1, i1 + 1, i0 + 1);
+        }
+    }
+    return b.finish("Esfera LOD", color, 0.5f, 0.0f);
+}
+
+// La camara se aleja de la esfera (de 2,5 a 30 m, exponencial, como el zoom
+// del editor) y vuelve, 4 s cada tramo a 60 FPS (el fundido de LOD va por
+// tiempo de reloj), dos veces: sin LODs (referencia) y con ellos. En cada
+// frame, los pixeles del interior de la silueta de la referencia (erosionada
+// 2 px) que con LODs no son de la esfera son huecos: un cambio de LOD no
+// debe dejarlos. Antes, por mesh shaders, el nivel que entraba se recortaba
+// con la trama del fundido y el que salia no se dibujaba: la esfera se
+// vaciaba y se rellenaba en 0,35 s en cada cambio (parpadeo). Devuelve el
+// codigo de salida (0 = sin huecos, 5 = algun frame con mas del 2 %).
+int runLodZoom(dm::Window& window, gfx::VulkanRenderer& renderer, const Options& options) {
+    scene::Scene scene;
+    scene.initialize();
+    scene.setDayCycleEnabled(false);
+    scene.setTimeOfDayHours(options.hour);
+    scene.spawnStatic(scene.addModel(box({150.0f, 0.05f, 150.0f}, {0.45f, 0.45f, 0.45f, 1.0f}, 0.7f, 0.0f, "Suelo")),
+                      core::translate(core::Vec3{0.0f, -0.05f, 0.0f}));
+    // Verde y con algo de emision: se distingue del cielo y del suelo tambien
+    // en la cara a la sombra.
+    asset::ModelData ball = bumpySphere(1.0f, 192, 96, {0.05f, 0.85f, 0.08f, 1.0f});
+    ball.materials[0].emissive = core::Vec3{0.0f, 0.35f, 0.0f};
+    if (options.skinned) {
+        // Personaje: un segundo hueso (los vertices siguen en el primero). Sin
+        // clusteres, como los animados importados.
+        ball.nodes.push_back(asset::Node{"Hueso", 0, core::Mat4::identity()});
+        ball.bones.push_back(asset::Bone{"Hueso", 1, core::Mat4::identity()});
+    } else {
+        // Como al importarlo: en clusteres de ~1024 triangulos (con pocos
+        // meshlets cada uno, asi que sus lotes van por mesh shaders si la GPU
+        // los tiene).
+        asset::clusterSubmeshes(ball);
+    }
+    const std::size_t lod_count = asset::generateLods(ball);
+    std::cout << "Esfera: " << ball.indices.size() / 3 << " triangulos en " << ball.submeshes.size() << " clusteres, "
+              << lod_count << " LODs (error:";
+    for (const asset::MeshLod& lod : ball.lods) std::cout << " " << lod.error;
+    std::cout << ")\n";
+    if (lod_count == 0) {
+        std::cerr << "La esfera no tiene LODs\n";
+        return 1;
+    }
+    const std::uint32_t ball_index = scene.addModel(std::move(ball));
+    core::Vec3 center{0.0f, 1.2f, 0.0f};
+    if (options.skinned) {
+        // De pie en el origen, 2 m de alto: el centro de su esfera, a 1 m.
+        scene.spawnActor(ball_index, 0.0f, 0.0f, 2.0f, 0.0f);
+        center = scene.actors().back().bounds_center;
+    } else {
+        scene.spawnStatic(ball_index, core::translate(center));
+    }
+    scene.camera().setAspectRatio(static_cast<float>(options.width) / static_cast<float>(options.height));
+    renderer.uploadModels(scene);
+
+    const core::Vec3 direction = core::normalize(core::Vec3{0.3f, 0.25f, 1.0f});
+    constexpr int kSteps = 240;  // por tramo: 4 s a 60 FPS
+    constexpr int kFrames = kSteps * 2;
+    constexpr float kNear = 2.5f;
+    // Los personajes cambian de nivel mas lejos (menos error: kAnimatedLodPixels).
+    const float kFar = options.skinned ? 45.0f : 30.0f;
+    // Despues, la camara va y viene deprisa alrededor de la distancia del
+    // primer cambio de nivel (el zoom con la rueda): +-25 % cada 6 frames.
+    // El cambio contrario llega 2 o 3 frames despues del anterior, antes de
+    // que acabe el fundido (0,35 s de tiempo real) entre 9 y 60 FPS: los
+    // fundidos vuelven atras a medias.
+    constexpr int kOscillation = 150;
+    constexpr int kOscillationPeriod = 6;
+    float switch_distance = 0.0f;  // la de la pasada de prueba (0: sin cambios)
+    const auto distance_at = [&](int i) {
+        if (i >= kFrames) {
+            const float phase = 6.2831853f * static_cast<float>(i - kFrames) / static_cast<float>(kOscillationPeriod);
+            return switch_distance * std::exp(0.25f * std::sin(phase));
+        }
+        const float t = i < kSteps ? static_cast<float>(i) / static_cast<float>(kSteps - 1)
+                                   : 1.0f - static_cast<float>(i - kSteps) / static_cast<float>(kSteps - 1);
+        return kNear * std::pow(kFar / kNear, t);
+    };
+    const dm::Input input;
+    auto next_frame = std::chrono::steady_clock::now();
+    const auto frame = [&](float distance) {
+        window.pumpEvents();
+        renderer.applyPendingResize();
+        scene.placeCamera(center + direction * distance, center);
+        scene.update(input, 1.0f / 60.0f);
+        renderer.drawFrame(scene);
+        // A 60 FPS (si el frame tarda mas, sin esperar).
+        next_frame += std::chrono::microseconds(16667);
+        const auto now = std::chrono::steady_clock::now();
+        if (next_frame > now) {
+            std::this_thread::sleep_until(next_frame);
+        } else {
+            next_frame = now;
+        }
+    };
+    // Pixeles de la esfera (verde dominante) y su interior (toda la vecindad
+    // de 5x5 dentro: erosion separable). La referencia, solo verde fuerte (la
+    // esfera es verde puro): el suelo que su emision tine de verde cerca de
+    // la camara roza el umbral normal, y la exposicion automatica (por tiempo
+    // real) no queda igual entre pasadas cuando la camara va y viene deprisa.
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    const auto model_mask = [&](const asset::ImageRgba8& image, bool strict) {
+        width = image.width;
+        height = image.height;
+        std::vector<std::uint8_t> mask(static_cast<std::size_t>(width) * height);
+        for (std::size_t i = 0; i < mask.size(); ++i) {
+            const int r = image.pixels[i * 4];
+            const int g = image.pixels[i * 4 + 1];
+            const int b = image.pixels[i * 4 + 2];
+            mask[i] = g > 30 && g * 100 > std::max(r, b) * (strict ? 400 : 135) ? 1 : 0;
+        }
+        return mask;
+    };
+    const auto erode = [&](const std::vector<std::uint8_t>& mask) {
+        constexpr int kRadius = 2;
+        const int w = static_cast<int>(width);
+        const int h = static_cast<int>(height);
+        std::vector<std::uint8_t> rows(mask.size(), 0);
+        std::vector<std::uint8_t> out(mask.size(), 0);
+        for (int y = 0; y < h; ++y) {
+            for (int x = kRadius; x < w - kRadius; ++x) {
+                bool all = true;
+                for (int d = -kRadius; d <= kRadius && all; ++d) all = mask[static_cast<std::size_t>(y * w + x + d)] != 0;
+                rows[static_cast<std::size_t>(y * w + x)] = all ? 1 : 0;
+            }
+        }
+        for (int y = kRadius; y < h - kRadius; ++y) {
+            for (int x = 0; x < w; ++x) {
+                bool all = true;
+                for (int d = -kRadius; d <= kRadius && all; ++d) all = rows[static_cast<std::size_t>((y + d) * w + x)] != 0;
+                out[static_cast<std::size_t>(y * w + x)] = all ? 1 : 0;
+            }
+        }
+        return out;
+    };
+
+    const gfx::PostProcessSettings base = renderer.postProcess();
+    const auto set_lods = [&](bool on) {
+        gfx::PostProcessSettings post = base;
+        post.lods = on;
+        renderer.setPostProcess(post);
+    };
+
+    // --- Prueba: la distancia del primer cambio de nivel, alejandose ---
+    set_lods(true);
+    for (int i = 0; i < 60; ++i) frame(distance_at(0));
+    for (int i = 0; i < kSteps && switch_distance == 0.0f; ++i) {
+        frame(distance_at(i));
+        if (renderer.lodFadeCount() > 0) switch_distance = distance_at(i);
+    }
+    const int total_frames = switch_distance > 0.0f ? kFrames + kOscillation : kFrames;
+    if (switch_distance > 0.0f) {
+        std::cout << "Primer cambio de nivel a " << std::setprecision(3) << switch_distance
+                  << " m: despues del recorrido, " << kOscillation << " frames entre "
+                  << switch_distance * std::exp(-0.25f) << " y " << switch_distance * std::exp(0.25f) << " m\n";
+    }
+
+    // --- Referencia: sin LODs ---
+    set_lods(false);
+    for (int i = 0; i < 60; ++i) frame(distance_at(0));
+    std::vector<std::vector<bool>> interior(static_cast<std::size_t>(total_frames));
+    std::vector<std::size_t> interior_count(static_cast<std::size_t>(total_frames), 0);
+    for (int i = 0; i < total_frames; ++i) {
+        frame(distance_at(i));
+        asset::ImageRgba8 image;
+        if (!renderer.readSceneImage(image)) {
+            std::cerr << "No se pudo leer la imagen\n";
+            return 1;
+        }
+        const std::vector<std::uint8_t> inside = erode(model_mask(image, true));
+        interior[static_cast<std::size_t>(i)].assign(inside.size(), false);
+        for (std::size_t p = 0; p < inside.size(); ++p) {
+            if (inside[p] == 0) continue;
+            interior[static_cast<std::size_t>(i)][p] = true;
+            ++interior_count[static_cast<std::size_t>(i)];
+        }
+    }
+
+    // --- Con LODs (los fundidos de la entrada terminan antes de medir) ---
+    set_lods(true);
+    for (int i = 0; i < 60; ++i) frame(distance_at(0));
+    double worst = 0.0;
+    int worst_frame = -1;
+    int bad_frames = 0;
+    int changes = 0;
+    int fades = 0;
+    // El tramo que oscila, aparte (sus cambios no se escriben uno a uno).
+    double oscillation_worst = 0.0;
+    int oscillation_bad = 0;
+    int oscillation_fades = 0;
+    std::uint64_t last_triangles = renderer.lodTriangles();
+    std::size_t last_fading = renderer.lodFadeCount();
+    asset::ImageRgba8 worst_image;
+    std::vector<std::uint8_t> worst_holes;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < total_frames; ++i) {
+        frame(distance_at(i));
+        asset::ImageRgba8 image;
+        if (!renderer.readSceneImage(image)) {
+            std::cerr << "No se pudo leer la imagen\n";
+            return 1;
+        }
+        const std::vector<std::uint8_t> mask = model_mask(image, false);
+        const std::vector<bool>& inside = interior[static_cast<std::size_t>(i)];
+        std::size_t holes = 0;
+        for (std::size_t p = 0; p < mask.size() && p < inside.size(); ++p) {
+            if (inside[p] && mask[p] == 0) ++holes;
+        }
+        const std::size_t count = interior_count[static_cast<std::size_t>(i)];
+        const double ratio = count > 0 ? static_cast<double>(holes) / static_cast<double>(count) : 0.0;
+        // Un cambio de los triangulos dibujados (escenario): empieza o termina
+        // un fundido. Los personajes no cuentan ahi: para ellos, los fundidos.
+        const bool oscillating = i >= kFrames;
+        const std::uint64_t triangles = renderer.lodTriangles();
+        if (triangles != last_triangles) {
+            ++changes;
+            if (changes <= 24 && !oscillating) {
+                std::cout << "  frame " << std::setw(3) << i << "  " << std::setw(6) << std::setprecision(2)
+                          << distance_at(i) << " m  triangulos " << std::setw(6) << last_triangles << " -> "
+                          << std::setw(6) << triangles << "  huecos " << std::setprecision(2) << ratio * 100.0
+                          << " %\n";
+            }
+            last_triangles = triangles;
+        }
+        const std::size_t fading = renderer.lodFadeCount();
+        if (fading > 0 && last_fading == 0) {
+            ++fades;
+            if (oscillating) ++oscillation_fades;
+            if (options.skinned && fades <= 24 && !oscillating) {
+                std::cout << "  frame " << std::setw(3) << i << "  " << std::setw(6) << std::setprecision(2)
+                          << distance_at(i) << " m  empieza un fundido de LOD  huecos " << std::setprecision(2)
+                          << ratio * 100.0 << " %\n";
+            }
+        }
+        last_fading = fading;
+        if (ratio > 0.02) ++bad_frames;
+        if (oscillating) {
+            oscillation_worst = std::max(oscillation_worst, ratio);
+            if (ratio > 0.02) ++oscillation_bad;
+        }
+        if (ratio > worst) {
+            worst = ratio;
+            worst_frame = i;
+            if (!options.out.empty()) {
+                worst_image = image;
+                worst_holes.assign(mask.size(), 0);
+                for (std::size_t p = 0; p < mask.size() && p < inside.size(); ++p) {
+                    worst_holes[p] = inside[p] && mask[p] == 0 ? 1 : 0;
+                }
+            }
+        }
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (total_frames > kFrames) {
+        std::cout << std::setprecision(2) << "  oscilando: " << kOscillation << " frames, " << oscillation_fades
+                  << " fundidos empezados (y los que vuelven atras); huecos: peor " << oscillation_worst * 100.0
+                  << " %, frames con mas del 2 %: " << oscillation_bad << "\n";
+    }
+    std::cout << std::setprecision(2) << "LOD zoom: " << total_frames << " frames (" << total_frames / seconds
+              << " FPS), " << changes << " cambios de triangulos, " << fades << " fundidos; huecos: peor "
+              << worst * 100.0 << " %";
+    if (worst_frame >= 0) std::cout << " (frame " << worst_frame << ", " << distance_at(worst_frame) << " m)";
+    std::cout << ", frames con mas del 2 %: " << bad_frames << " -> " << (bad_frames == 0 ? "OK" : "FALLA") << "\n";
+    if (!options.out.empty() && !worst_image.pixels.empty()) {
+        std::filesystem::create_directories(options.out);
+        asset::saveImagePng(options.out / "lod_peor.png", worst_image);
+        // Los huecos en rojo encima.
+        asset::ImageRgba8 marked = worst_image;
+        for (std::size_t p = 0; p < worst_holes.size(); ++p) {
+            if (worst_holes[p] == 0) continue;
+            marked.pixels[p * 4] = 255;
+            marked.pixels[p * 4 + 1] = 0;
+            marked.pixels[p * 4 + 2] = 0;
+        }
+        asset::saveImagePng(options.out / "lod_huecos.png", marked);
+        std::cout << "Capturas en " << options.out.string() << "\n";
+    }
+    return bad_frames == 0 ? 0 : 5;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -570,6 +905,14 @@ int main(int argc, char** argv) {
         // se pidan para medir su coste.
         renderer.setCloudsEnabled(options.clouds);
         if (options.lite >= 0) renderer.setLiteLightingForced(options.lite != 0);
+        if (options.lod_zoom) {
+            const int code = runLodZoom(window, renderer, options);
+            renderer.waitIdle();
+            renderer.shutdown();
+            window.destroy();
+            if (code == 0) std::cout << "OK\n";
+            return code;
+        }
 
         scene::Scene scene;
         scene.initialize();

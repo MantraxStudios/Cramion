@@ -2245,13 +2245,18 @@ private:
         // modelo).
         float max_scale = 1.0f;
         // --- Fundido de LOD (dither crossfade) ---
-        // lod_fade < 1: viene de lod_fade_from y entra `lod` (0..1). El nivel
-        // que sale va en los lotes de la GPU con su propio hueco
-        // (lod_fade_slot, una copia de la matriz de la instancia detras de
-        // ella), y el registro de cada hueco lleva la trama (VulkanRendererLightmaps).
+        // lod_fade < 1: viene de lod_fade_from y entra `lod` (0..1). En los
+        // rigidos el nivel que sale va en los lotes de la GPU (tambien los de
+        // mesh shaders) con su propio hueco (lod_fade_slot, una copia de la
+        // matriz de la instancia detras de ella), y el registro de cada hueco
+        // lleva la trama (VulkanRendererLightmaps). Los personajes comparten el
+        // hueco de sus huesos: drawCpuActors dibuja el que sale con
+        // GpuSkinnedPush::kFlagLodFadeOut. lod_fade_flip: trama invertida (un
+        // fundido que volvio atras; cada nivel conserva sus pixeles).
         std::uint32_t lod_fade_from = 0;
         float lod_fade = 1.0f;
         std::uint32_t lod_fade_slot = UINT32_MAX;
+        bool lod_fade_flip = false;
         // Rigido mas pequeno que el umbral en pantalla (culled_small_): la
         // camara no lo dibuja (los lotes de la GPU ya lo saltaban; esto es
         // para drawCpuActors en el modo compatible). Su sombra sigue.
@@ -2326,6 +2331,7 @@ private:
         std::uint32_t to = 0;
         float progress = 0.0f;
         std::uint64_t frame = 0;  // ultimo frame en que se vio (los demas se borran)
+        bool flip = false;        // trama invertida (ActorDraw::lod_fade_flip)
     };
     std::unordered_map<std::uint64_t, LodFade> lod_fades_;
     std::chrono::steady_clock::time_point lod_fade_clock_{};
@@ -2378,6 +2384,8 @@ public:
     // LODs: triangulos de los escenarios con el LOD de cada uno (antes del
     // culling) y cuantos actores se dibujan con un LOD simplificado.
     std::uint64_t lodTriangles() const { return lod_triangles_; }
+    // Fundidos de LOD en curso (escenario y personajes de la vista principal).
+    std::size_t lodFadeCount() const { return lod_fades_.size(); }
     std::uint32_t lodActors() const { return lod_actors_; }
 private:
     // Deteccion de movimiento (updateActors): transform y esfera de cada
@@ -2455,9 +2463,11 @@ private:
     std::uint32_t lod_actors_ = 0;
     // Nivel para un actor rigido: el mas simple cuyo error proyectado no pasa
     // de post_.lod_pixel_error pixeles (pixel_limit > 0: ese error en su lugar).
+    // current: el nivel que llevaba el frame anterior (vista principal; mas
+    // que los LODs del modelo = ninguno): con histeresis (kLodHysteresis).
     std::uint32_t chooseLod(const SkinnedModel& model, const core::Mat4& to_world, const core::Vec3& center,
                             float radius, const core::Vec3& camera_position, float pixels_per_unit,
-                            float pixel_limit = 0.0f) const;
+                            float pixel_limit = 0.0f, std::uint32_t current = UINT32_MAX) const;
     // Si la sombra de un animado puede caer en el tramo de profundidad que
     // cubre la cascada `cascade` (ver shadow_view_*).
     bool animatedShadowInCascade(const ActorDraw& draw, std::uint32_t cascade) const;

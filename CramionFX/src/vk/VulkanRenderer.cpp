@@ -54,11 +54,17 @@ bool oldAnimatedLods() {
 }
 
 // --- Fundido de LOD (dither crossfade) ---
-// Al cambiar de LOD un rigido, durante kLodFadeSeconds se dibujan los dos
-// niveles con tramas complementarias (lodFadeDiscard en lightmap_common.glsl):
-// el TAA/FSR/DLSS lo promedia en un fundido en vez de un salto.
-// CRAMION_LOD_FADE=0: sin fundido (salto seco, como antes).
+// Al cambiar de LOD un rigido o un personaje, durante kLodFadeSeconds se
+// dibujan los dos niveles con tramas complementarias (lodFadeDiscard en
+// lightmap_common.glsl): el TAA/FSR/DLSS lo promedia en un fundido en vez de
+// un salto. CRAMION_LOD_FADE=0: sin fundido (salto seco, como antes).
 constexpr float kLodFadeSeconds = 0.35f;
+// Histeresis de los LODs (vista principal): un nivel mas simple solo entra
+// cuando su error en pantalla baja de este factor del permitido; uno con mas
+// detalle, en cuanto el actual se pasa. Asi un objeto a la distancia de un
+// cambio (la camara que se para ahi, el zoom que va y viene un poco) no salta
+// de nivel en nivel: con 0.85 el margen es ~18 % de la distancia.
+constexpr float kLodHysteresis = 0.85f;
 bool lodFadeEnabled() {
     static const bool enabled = [] {
         const char* v = std::getenv("CRAMION_LOD_FADE");
@@ -2018,10 +2024,10 @@ struct VulkanRenderer::ActorListScratch {
         GpuCluster cluster{};  // instance: del tramo
         std::uint32_t model = 0;
         std::uint32_t group = 0;
-        std::uint32_t lod = 0;      // kDraw: para sus meshlets
-        std::uint32_t submesh = 0;  // kDraw: en lodSubmeshes(lod)
+        std::uint32_t lod = 0;      // kDraw y kFadeOut: para sus meshlets
+        std::uint32_t submesh = 0;  // kDraw y kFadeOut: en lodSubmeshes(lod)
         Kind kind = kDraw;
-        bool closed = false;          // kDraw: model.closed(lod)
+        bool closed = false;          // kDraw y kFadeOut: model.closed(lod)
         bool tint_dissolve = false;   // kDraw: tinte con alfa < 1
         bool mesh_candidate = false;  // kDraw: si crea el lote, por mesh shaders
     };
@@ -2312,6 +2318,45 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     if (main_view) actor_motion_.resize(prepared);
     const std::size_t chunk_count = (prepared + ActorListScratch::kChunk - 1) / ActorListScratch::kChunk;
     if (list.chunks.size() < chunk_count) list.chunks.resize(chunk_count);
+    // --- Fundido de LOD de un actor (vista principal, con lod_fades) ---
+    // Sigue el que lleva o empieza uno si su nivel cambio desde el frame
+    // anterior (same_model: el mismo modelo y la misma clase de dibujo; otra
+    // version del mismo modelo, p. ej. el streaming de texturas, tambien vale:
+    // sus niveles son los mismos). El mapa no se toca aqui (otros tramos lo
+    // leen): el cambio se apunta en `fades` y se aplica al juntar, en orden.
+    const auto update_lod_fade = [&](ActorDraw& draw, std::uint64_t identity, const ActorMotion* before,
+                                     bool same_model, std::uint32_t level_count,
+                                     std::vector<ActorListFade>& fades) {
+        const auto found = lod_fades_.find(identity);
+        bool tracked = found != lod_fades_.end();
+        LodFade f = tracked ? found->second : LodFade{};
+        if (before != nullptr && same_model && before->lod != draw.lod && before->lod <= level_count) {
+            if (tracked && f.to == before->lod && f.from == draw.lod) {
+                // Vuelve al nivel que salia antes de acabar: el mismo fundido
+                // al reves, sin salto (lo que se veia de cada nivel sigue) y con
+                // la trama invertida (cada nivel conserva sus pixeles).
+                f = LodFade{before->lod, draw.lod, 1.0f - std::clamp(f.progress, 0.0f, 1.0f), 0, !f.flip};
+            } else if (tracked && f.to == before->lod && f.progress < 0.5f && f.from <= level_count) {
+                // Otro cambio a menos de la mitad del fundido: sale el nivel que
+                // mas se veia (el de antes del fundido).
+                f = LodFade{f.from, draw.lod, 0.0f, 0, false};
+            } else {
+                f = LodFade{before->lod, draw.lod, 0.0f, 0, false};
+            }
+            tracked = true;
+        }
+        if (!tracked) return;
+        f.progress += lod_fade_dt_ / kLodFadeSeconds;
+        f.frame = lod_fade_frame_;
+        if (f.to != draw.lod || f.progress >= 1.0f || f.from > level_count || f.from == f.to) {
+            fades.push_back(ActorListFade{identity, true, f});
+            return;
+        }
+        fades.push_back(ActorListFade{identity, false, f});
+        draw.lod_fade_from = f.from;
+        draw.lod_fade = std::max(f.progress, 0.0f);
+        draw.lod_fade_flip = f.flip;
+    };
     const auto build_chunk = [&](std::size_t c) {
         ActorListChunk& out = list.chunks[c];
         out.clear();
@@ -2412,34 +2457,15 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                                      : std::max({core::length(Vec3{to_world.m[0][0], to_world.m[0][1], to_world.m[0][2]}),
                                                  core::length(Vec3{to_world.m[1][0], to_world.m[1][1], to_world.m[1][2]}),
                                                  core::length(Vec3{to_world.m[2][0], to_world.m[2][1], to_world.m[2][2]})});
-                // LOD de la camara (las cascadas eligen el suyo por texel).
+                // LOD de la camara (las cascadas eligen el suyo por texel), con
+                // histeresis desde el del frame anterior (vista principal).
+                const bool same_model = before != nullptr && before->per_submesh && before->model == actor.model;
                 draw.lod = chooseLod(model, to_world, draw.bounds_center, draw.bounds_radius, camera_position,
-                                     pixels_per_unit);
+                                     pixels_per_unit, 0.0f, main_view && same_model ? before->lod : UINT32_MAX);
                 // --- Fundido de LOD: el nivel cambio desde el frame anterior ---
-                // (El mapa no se toca aqui, otros tramos lo leen: el cambio se
-                // apunta y se aplica al juntar, en orden.)
                 if (lod_fades && !draw.shadows_only) {
-                    const auto fade = lod_fades_.find(identity);
-                    bool tracked = fade != lod_fades_.end();
-                    LodFade f = tracked ? fade->second : LodFade{};
-                    if (before != nullptr && before->per_submesh && before->model == actor.model &&
-                        before->model_revision == model_revision && before->lod != draw.lod &&
-                        before->lod <= model.lods().size()) {
-                        // (Si ya se fundia, empieza otro desde el que entraba.)
-                        f = LodFade{before->lod, draw.lod, 0.0f, 0};
-                        tracked = true;
-                    }
-                    if (tracked) {
-                        f.progress += lod_fade_dt_ / kLodFadeSeconds;
-                        f.frame = lod_fade_frame_;
-                        if (f.to != draw.lod || f.progress >= 1.0f || f.from > model.lods().size()) {
-                            out.fades.push_back(ActorListFade{identity, true, f});
-                        } else {
-                            out.fades.push_back(ActorListFade{identity, false, f});
-                            draw.lod_fade_from = f.from;
-                            draw.lod_fade = std::max(f.progress, 0.0f);
-                        }
-                    }
+                    update_lod_fade(draw, identity, before, same_model, static_cast<std::uint32_t>(model.lods().size()),
+                                    out.fades);
                 }
                 // Cajas en el mundo de las submallas que se dibujan: las de LOD0
                 // solo con LOD0 (con otro LOD no hacian falta y eran la mitad del
@@ -2593,14 +2619,17 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                         cluster.bounds_max = toVec4(box.max + grow, 0.0f);
                         cluster.first_index = submesh.first_index;
                         cluster.index_count = submesh.index_count;
-                        // Al juntar: si su lote va por mesh shaders, no entra (no
-                        // puede recortar: salto seco, el nivel que entra se dibuja
-                        // entero); si no existe, se crea sin meshlets.
+                        // Al juntar: si su lote va por mesh shaders, con los
+                        // meshlets de este nivel (lod, submesh); si no existe, se
+                        // crea sin meshlets.
                         cluster.instance = instance + 1;  // del tramo
                         ActorListCluster& item = out.clusters.emplace_back();
                         item.kind = ActorListCluster::kFadeOut;
                         item.model = actor.model;
                         item.group = group;
+                        item.lod = from;
+                        item.submesh = i;
+                        item.closed = model.closed(from);
                         item.cluster = cluster;
                     }
                     // Los lotes del nivel que entra, tambien con recorte.
@@ -2623,11 +2652,19 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                 // manos y las armas ya se deformaban): animated_lod_pixels, con
                 // el escalado de la gama. Sus sombras del sol siguen con el error
                 // de siempre (shadow_lod).
+                // Con histeresis desde el nivel del frame anterior y fundido,
+                // como los rigidos (drawCpuActors dibuja los dos niveles).
+                const bool same_model = before != nullptr && !before->per_submesh && before->model == actor.model;
                 draw.lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius, camera_position,
-                                     pixels_per_unit, oldAnimatedLods() ? 0.0f : animated_lod_pixels);
+                                     pixels_per_unit, oldAnimatedLods() ? 0.0f : animated_lod_pixels,
+                                     main_view && same_model ? before->lod : UINT32_MAX);
                 draw.shadow_lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius,
                                             camera_position, pixels_per_unit);
                 if (draw.lod > 0) ++out.lod_actors;
+                if (lod_fades && !draw.shadows_only && !draw.viewmodel && !draw.smooth_fade) {
+                    update_lod_fade(draw, identity, before, same_model, static_cast<std::uint32_t>(model.lods().size()),
+                                    out.fades);
+                }
             }
 
 
@@ -2784,8 +2821,8 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             std::uint32_t& batch_index = batch_of_group_[batch_first_[item.model] + item.group];
             if (batch_index == UINT32_MAX) {
                 batch_index = static_cast<std::uint32_t>(draw_batches_.size());
-                // El nivel que sale de un fundido lo crea sin meshlets (su
-                // pipeline no recorta: alpha_cutout = false).
+                // El nivel que sale de un fundido, si el que entra no usa su
+                // grupo, lo crea sin meshlets (por vertices: tambien recorta).
                 const bool mesh = item.kind == ActorListCluster::kDraw && item.mesh_candidate;
                 draw_batches_.push_back(DrawBatch{item.model, item.group, 0, 0, mesh, mesh && item.closed});
             }
@@ -2793,9 +2830,19 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             GpuCluster cluster = item.cluster;
             cluster.instance += bone_base;
             if (item.kind == ActorListCluster::kFadeOut) {
-                // Lote por mesh shaders (el del nivel que entra): no puede
-                // recortar, asi que ahi no hay fundido.
-                if (cluster_batch.mesh) continue;
+                // Lote por mesh shaders (el del nivel que entra): el que sale
+                // va con sus meshlets. Su pipeline usa skinned.frag con el
+                // recorte puesto (kAlphaCutout), asi que la trama vale igual.
+                // Antes no entraba y el que entra se recortaba solo: el modelo
+                // se vaciaba y se rellenaba en cada cambio de LOD (parpadeo).
+                if (cluster_batch.mesh) {
+                    const SkinnedModel::MeshletRange range = model.meshletRanges(item.lod)[item.submesh];
+                    if (range.count == 0) continue;
+                    cluster.first_meshlet = range.first;
+                    cluster.meshlet_count = range.count;
+                    cluster.mesh = 1;
+                    cluster_batch.closed = cluster_batch.closed && item.closed;
+                }
                 ++cluster_batch.capacity;
                 cluster_batch.dissolve = true;
             } else {
@@ -3307,7 +3354,7 @@ bool VulkanRenderer::animatedShadowInCascade(const ActorDraw& draw, std::uint32_
 std::uint32_t VulkanRenderer::chooseLod(const SkinnedModel& model, const core::Mat4& to_world,
                                         const core::Vec3& center, float radius,
                                         const core::Vec3& camera_position, float pixels_per_unit,
-                                        float pixel_limit) const {
+                                        float pixel_limit, std::uint32_t current) const {
     if (!post_.lods || model.lods().empty()) {
         return 0;
     }
@@ -3325,12 +3372,21 @@ std::uint32_t VulkanRenderer::chooseLod(const SkinnedModel& model, const core::M
     const float pixels = scale * pixels_per_unit / distance;
     const float limit = std::max(pixel_limit > 0.0f ? pixel_limit : post_.lod_pixel_error, 0.05f);
     const auto& lods = model.lods();
-    for (std::size_t level = lods.size(); level > 0; --level) {
-        if (lods[level - 1].error * pixels <= limit) {
-            return static_cast<std::uint32_t>(level);
+    // El mas simple cuyo error proyectado no pasa de `allowed` pixeles.
+    const auto simplest = [&](float allowed) -> std::uint32_t {
+        for (std::size_t level = lods.size(); level > 0; --level) {
+            if (lods[level - 1].error * pixels <= allowed) {
+                return static_cast<std::uint32_t>(level);
+            }
         }
-    }
-    return 0;
+        return 0;
+    };
+    const std::uint32_t wanted = simplest(limit);
+    // Histeresis (kLodHysteresis): con mas detalle del que hace falta se
+    // sigue en el nivel actual hasta que el siguiente entra con margen; con
+    // menos (su error ya pasa del permitido), al nivel que toca ya mismo.
+    if (current > lods.size() || current >= wanted) return wanted;
+    return std::max(current, simplest(limit * kLodHysteresis));
 }
 
 template <typename Draw>
@@ -8856,35 +8912,38 @@ void VulkanRenderer::drawCpuActors(const vk::raii::CommandBuffer& cmd,
             cmd.drawIndexed(run_count, 1, run_first, 0, first_instance);
             run_count = 0;
         };
-        // `i` es del LOD elegido (forEachVisibleSubmesh): leer las de LOD0
-        // dibujaba otros tramos (o fuera del buffer) en modo compatible.
-        const std::vector<asset::SubMesh>& lod_submeshes = model.lodSubmeshes(draw.lod);
-        visible_submeshes_ += forEachVisibleSubmesh(draw, frustum, [&](std::uint32_t i) {
-            const asset::SubMesh& submesh = lod_submeshes[i];
-            if (submesh.material != bound_material) {
-                flush();
-                const SkinnedModel::Material& material = model.materials()[submesh.material];
-                cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
-                                       *skinned_pass_.geometryLayout(), 1,
-                                       *model.materialSet(submesh.material), nullptr);
+        // Fundido de LOD de un personaje (ActorDraw::lod_fade): los dos
+        // niveles con la pipeline con recorte y tramas complementarias. Leen el
+        // mismo registro (el del hueco de sus huesos): el del nivel que sale va
+        // despues, con GpuSkinnedPush::kFlagLodFadeOut.
+        const bool lod_fading =
+            !draw.per_submesh && draw.lod_fade < 1.0f && draw.lod_fade_from <= model.lods().size();
+        const bool cut_out = draw.dissolve || lod_fading;
+        const auto use_material = [&](std::uint32_t material_index, std::uint32_t extra_flags) {
+            flush();
+            const SkinnedModel::Material& material = model.materials()[material_index];
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
+                                   *skinned_pass_.geometryLayout(), 1,
+                                   *model.materialSet(material_index), nullptr);
 
-                GpuSkinnedPush push{};
-                push.model = draw.transform;
-                push.base_color = material.base_color;
-                push.emissive = material.emissive;
-                push.material = material.params;
-                push.bone_offset = draw.bone_offset;
-                push.reflectance = material.reflectance;
-                // Con lightmap solo lo rigido de un hueso (per_submesh): el
-                // hueco de su instancia es bone_offset + 1 (skinned.vert).
-                push.flags = (material.shader_flags & (draw.per_submesh ? ~0u : ~GpuSkinnedPush::kFlagLightmap)) |
-                             morphMotionFlag(frame_index, draw);
-                push.pick_id = material.shading;  // modelo de Disney (skinned.frag)
-                bindMaterialPipeline(cmd, frame_index, material, bound_shader, push, draw.dissolve);
-                cmd.pushConstants<GpuSkinnedPush>(*skinned_pass_.geometryLayout(),
-                                                  skinned_pass_.geometryPushStages(), 0, push);
-                bound_material = submesh.material;
-            }
+            GpuSkinnedPush push{};
+            push.model = draw.transform;
+            push.base_color = material.base_color;
+            push.emissive = material.emissive;
+            push.material = material.params;
+            push.bone_offset = draw.bone_offset;
+            push.reflectance = material.reflectance;
+            // Con lightmap solo lo rigido de un hueso (per_submesh): el
+            // hueco de su instancia es bone_offset + 1 (skinned.vert).
+            push.flags = (material.shader_flags & (draw.per_submesh ? ~0u : ~GpuSkinnedPush::kFlagLightmap)) |
+                         morphMotionFlag(frame_index, draw) | extra_flags;
+            push.pick_id = material.shading;  // modelo de Disney (skinned.frag)
+            bindMaterialPipeline(cmd, frame_index, material, bound_shader, push, cut_out);
+            cmd.pushConstants<GpuSkinnedPush>(*skinned_pass_.geometryLayout(),
+                                              skinned_pass_.geometryPushStages(), 0, push);
+            bound_material = material_index;
+        };
+        const auto add_run = [&](const asset::SubMesh& submesh) {
             if (run_count > 0 && run_first + run_count == submesh.first_index) {
                 run_count += submesh.index_count;
             } else {
@@ -8892,8 +8951,28 @@ void VulkanRenderer::drawCpuActors(const vk::raii::CommandBuffer& cmd,
                 run_first = submesh.first_index;
                 run_count = submesh.index_count;
             }
+        };
+        // `i` es del LOD elegido (forEachVisibleSubmesh): leer las de LOD0
+        // dibujaba otros tramos (o fuera del buffer) en modo compatible.
+        const std::vector<asset::SubMesh>& lod_submeshes = model.lodSubmeshes(draw.lod);
+        const std::uint32_t drawn = forEachVisibleSubmesh(draw, frustum, [&](std::uint32_t i) {
+            const asset::SubMesh& submesh = lod_submeshes[i];
+            if (submesh.material != bound_material) use_material(submesh.material, 0u);
+            add_run(submesh);
         });
+        visible_submeshes_ += drawn;
         flush();
+        // El nivel que sale (si se ve: forEachVisibleSubmesh ya probo su esfera).
+        if (lod_fading && drawn > 0) {
+            bound_material = UINT32_MAX;
+            for (const asset::SubMesh& submesh : model.lodSubmeshes(draw.lod_fade_from)) {
+                if (model.materials()[submesh.material].transparent) continue;
+                if (submesh.material != bound_material) use_material(submesh.material, GpuSkinnedPush::kFlagLodFadeOut);
+                add_run(submesh);
+                ++visible_submeshes_;
+            }
+            flush();
+        }
     }
 
     // --- Rigidos del modo compatible, agrupados ---

@@ -493,6 +493,11 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
         int best_lod = 0;
         for (std::uint32_t i = 0; i < count; ++i) {
             if (model_evicted_[i] || skinned_models_[i].submeshes().empty() || modelJobPending(i)) continue;
+            // Sin texturas propias el detalle de texturas no cambia nada:
+            // rehacer el modelo entero (mallas, meshlets) en cada umbral de
+            // tamano al acercarse o alejarse solo costaba y cambiaba su
+            // version (los fundidos de LOD y las cajas guardadas la miran).
+            if (scene.models()[i]->textures.empty()) continue;
             const float pixels = i < model_pixels_.size() ? model_pixels_[i] : 0.0f;
             const int current = skinned_models_[i].textureLod();
             const int want = wanted_lod(pixels);

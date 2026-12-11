@@ -262,16 +262,27 @@ void VulkanRenderer::writeLightmapRecords(const scene::Scene& scene, std::uint32
     }
     // --- Fundido de LOD (dither crossfade) ---
     // 16 bits altos de `emission` (los bajos son la escala de la emision):
-    // 0 = sin fundido; bits 0..14 = avance (0..1) y bit 15 = este hueco es el
-    // nivel que sale (lodFadeDiscard en lightmap_common.glsl). El hueco del
-    // que sale es una copia del de la instancia (tinte, lightmap...).
+    // 0 = sin fundido; bits 0..13 = avance (0..1), bit 14 = trama invertida y
+    // bit 15 = este hueco es el nivel que sale (lodFadeDiscard en
+    // lightmap_common.glsl). Rigidos: el hueco del que sale es una copia del
+    // de la instancia (tinte, lightmap...). Personajes: los dos niveles leen
+    // el registro del hueco de sus huesos (skinned.vert, bone_offset); el
+    // dibujo del que sale lleva GpuSkinnedPush::kFlagLodFadeOut.
     for (const ActorDraw& draw : actor_draws_) {
-        if (draw.lod_fade_slot == UINT32_MAX || draw.bone_entries == 0) continue;
+        if (draw.lod_fade >= 1.0f || draw.bone_entries == 0) continue;
+        const auto progress = static_cast<std::uint32_t>(std::clamp(draw.lod_fade, 0.0f, 1.0f) * 16383.0f + 0.5f);
+        const std::uint32_t fade = std::clamp(progress, 1u, 16383u) | (draw.lod_fade_flip ? 0x4000u : 0u);
+        if (!draw.per_submesh) {
+            const std::size_t shared = draw.bone_offset;
+            if (shared >= count) continue;
+            GpuLightmapRecord& record = lightmap_record_staging_[shared];
+            record.emission = (record.emission & 0xFFFFu) | (fade << 16);
+            continue;
+        }
+        if (draw.lod_fade_slot == UINT32_MAX) continue;
         const std::size_t incoming = static_cast<std::size_t>(draw.bone_offset) + draw.bone_entries - 1;
         const std::size_t outgoing = draw.lod_fade_slot;
         if (incoming >= count || outgoing >= count) continue;
-        const auto progress = static_cast<std::uint32_t>(std::clamp(draw.lod_fade, 0.0f, 1.0f) * 32767.0f + 0.5f);
-        const std::uint32_t fade = std::clamp(progress, 1u, 32767u);
         lightmap_record_staging_[outgoing] = lightmap_record_staging_[incoming];
         GpuLightmapRecord& in = lightmap_record_staging_[incoming];
         GpuLightmapRecord& out = lightmap_record_staging_[outgoing];

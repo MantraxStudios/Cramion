@@ -218,6 +218,11 @@ struct GpuSkinnedPush {
     // vertice desde gl_InstanceIndex (firstInstance del dibujo). Solo en los
     // dibujos sin instanciar (bit 0 apagado) del G-buffer.
     static constexpr std::uint32_t kFlagMorphMotion = 1u << 16;
+    // Fundido de LOD de un personaje (VulkanRenderer::drawCpuActors): este
+    // dibujo es el nivel que sale. Los dos niveles comparten el registro del
+    // hueco de sus huesos; lodFadeDiscard (lightmap_common.glsl) le da la
+    // parte complementaria de la trama.
+    static constexpr std::uint32_t kFlagLodFadeOut = 1u << 17;
 };
 
 // Escalado temporal / TAA (taa.frag).
