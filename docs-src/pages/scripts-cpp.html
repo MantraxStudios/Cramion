@@ -144,7 +144,9 @@ CRAMION_SCRIPT(Jugador)</code></pre>
     <tr><td><code>script.cpp.TimeoutMs</code></td><td>Tiempo máximo de una llamada (2000 ms). Si se pasa (bucle infinito), se corta.</td></tr>
     <tr><td><code>script.cpp.MemoryLimitMB</code></td><td>Memoria máxima del proceso de los scripts (1024 MB, con un Job Object de Windows). Al pasarse, las reservas fallan (<code>std::bad_alloc</code>).</td></tr>
     <tr><td><code>script.cpp.MaxRestarts</code></td><td>Veces que se rearranca el proceso en una sesión antes de rendirse.</td></tr>
-    <tr><td><code>script.cpp.Optimize</code>, <code>script.cpp.Compiler</code>, <code>script.cpp.Enabled</code></td><td>Compilar optimizado, qué compilador usar, y apagar los scripts de C++.</td></tr>
+    <tr><td><code>script.cpp.Optimize</code>, <code>script.cpp.Compiler</code>, <code>script.cpp.Enabled</code></td><td>Compilar optimizado en el editor, qué compilador usar, y apagar los scripts de C++.</td></tr>
+    <tr><td><code>script.cpp.EditorOptimization</code>, <code>script.cpp.Jobs</code>, <code>script.cpp.Incremental</code>, <code>script.cpp.PrecompiledHeader</code></td><td>La compilación por archivo con caché (3.1): nivel <code>-O</code> del editor, procesos a la vez, caché y cabecera precompilada. Ver <a href="recarga.html#incremental">Recarga en caliente</a>.</td></tr>
+    <tr><td><code>script.cpp.Debug</code>, <code>script.cpp.LiveInspectorHz</code></td><td>Modo Depurar (<code>-O0 -g</code>, sin tiempo máximo con un depurador conectado) y las veces por segundo que el Inspector lee los <code>Property&lt;T&gt;</code> en Play. Ver <a href="depurar-cpp.html">Depurar scripts de C++</a>.</td></tr>
   </tbody>
 </table>
 <p>

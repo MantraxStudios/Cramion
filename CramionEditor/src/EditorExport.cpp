@@ -417,39 +417,46 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
 #endif
         // Steam: steam_api64.dll y steam_appid.txt (EditorPlatform.cpp).
         for (const auto& [from, to] : platformExportFiles(config, target)) add_file(from, to);
-        // Scripts de C++: el proceso aislado y la DLL (al dia) con sus simbolos.
+        // Scripts de C++: el proceso aislado y la DLL con sus simbolos. Siempre
+        // -O2 y en su carpeta (Library/CppScripts/export): el editor compila
+        // con menos optimizacion (script.cpp.EditorOptimization, modo Depurar)
+        // y esa DLL no va al juego. Los objetos -O2 de la vez anterior se
+        // reutilizan (CppBuild.h): solo se compila lo que cambio.
         if (cpp_scripts_.hasSources()) {
-            if (!cpp_scripts_.upToDate()) {
 #if defined(_WIN32)
-                while (cpp_scripts_.compiling()) Sleep(20);
+            while (cpp_scripts_.compiling()) Sleep(20);
 #else
-                while (cpp_scripts_.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            while (cpp_scripts_.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
 #endif
-                // (La que estaba en marcha cuenta como terminada para cpp_compile_status.)
-                if (std::optional<scripting::CppCompileResult> taken = cpp_scripts_.takeCompileResult()) {
-                    cpp_last_result_ = std::move(*taken);
-                    cpp_compile_done_job_ = cpp_compile_job_;
-                }
-                const scripting::CppCompileResult built = cpp_scripts_.compile();
-                cpp_compile_errors_ = built.errors;
-                if (!built.ok) {
-                    export_message_ = "Los scripts de C++ no compilan (" + std::to_string(built.errors.size()) +
-                                      " errores): mira la Consola o Ventana > Variables.";
-                    return;
-                }
-                cpp_scripts_.setBuildFolder(project_.libraryFolder() / "CppScripts");
+            // (La que estaba en marcha cuenta como terminada para cpp_compile_status.)
+            if (std::optional<scripting::CppCompileResult> taken = cpp_scripts_.takeCompileResult()) {
+                cpp_last_result_ = std::move(*taken);
+                cpp_compile_done_job_ = cpp_compile_job_;
             }
+            std::cout << "[C++] Compilando los scripts para el juego exportado (-O2)" << std::endl;
+            const scripting::CppCompileResult built = cpp_scripts_.compileForExport();
+            if (!built.ok) {
+                cpp_compile_errors_ = built.errors;
+                for (const scripting::ScriptError& e : built.errors) {
+                    std::cerr << "[C++] " << (e.file.empty() ? "" : e.file + ":" + std::to_string(e.line) + ": ") << e.message << std::endl;
+                }
+                export_message_ = "Los scripts de C++ no compilan (" + std::to_string(built.errors.size()) +
+                                  " errores): mira la Consola o Ventana > Variables.";
+                return;
+            }
+            std::cout << "[C++] Scripts del juego exportado: " << built.compiled << " compilados y " << built.reused
+                      << " de la cache (-O2, " << std::to_string(built.seconds).substr(0, 4) << " s)" << std::endl;
 #if defined(_WIN32)
             add_file(source / "CramionScriptHost.exe", target / "CramionScriptHost.exe");
-            add_file(cpp_scripts_.dll(), target / "scripts" / "game_scripts.dll");
-            std::filesystem::path pdb = cpp_scripts_.dll();
+            add_file(built.dll, target / "scripts" / "game_scripts.dll");
+            std::filesystem::path pdb = built.dll;
             pdb.replace_extension(".pdb");
             std::error_code pe;
             if (std::filesystem::exists(pdb, pe)) add_file(pdb, target / "scripts" / pdb.filename());
 #else
             // Linux: la .so de los scripts (los simbolos van dentro).
             add_file(source / "CramionScriptHost", target / "CramionScriptHost");
-            add_file(cpp_scripts_.dll(), target / "scripts" / "game_scripts.so");
+            add_file(built.dll, target / "scripts" / "game_scripts.so");
 #endif
         }
     }

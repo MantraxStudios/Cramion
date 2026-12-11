@@ -1088,6 +1088,41 @@ CRAMION_EXPORT int cramion_restore(void* instance, const char* snapshot_json, ch
     return 1;
 }
 
+// Inspector en vivo (3.1): los Property<T> de la instancia tal como estan
+// ahora ({"nombre": valor}), sin llamar a nada del script (ni a
+// onBeforeReload). set_json (opcional, un objeto): lo que se cambio en el
+// Inspector durante Play; se pone antes de leer (null: su valor por defecto,
+// como al crearlo sin valor). Devuelve el tamano que hace falta (con el 0
+// final); si no llega, el proceso lo vuelve a pedir sin set_json.
+CRAMION_EXPORT int cramion_properties(void* instance, const char* set_json, char* out, int size, char* error, int error_size) {
+    auto* s = static_cast<Script*>(instance);
+    const detail::CurrentScript scope(s);
+    std::string text = "{}";
+    try {
+        if (set_json != nullptr && set_json[0] != 0) {
+            const Value set = Value::parse(set_json);
+            for (const auto& [name, value] : set.fields()) {
+                for (detail::PropertyBase* p : ScriptAccess::properties(*s)) {
+                    if (p->name() == name) p->load(value);
+                }
+            }
+        }
+        Value props = Value::object();
+        for (const detail::PropertyBase* p : ScriptAccess::properties(*s)) props.set(p->name(), p->current());
+        text = props.toJson();
+    } catch (const std::exception& e) {
+        detail::copyError(error, error_size, std::string("excepcion al leer las propiedades: ") + e.what());
+    } catch (...) {
+        detail::copyError(error, error_size, "excepcion desconocida al leer las propiedades");
+    }
+    const int needed = static_cast<int>(text.size() + 1);
+    if (out != nullptr && size >= needed) {
+        std::memcpy(out, text.data(), text.size());
+        out[text.size()] = 0;
+    }
+    return needed;
+}
+
 CRAMION_EXPORT void cramion_destroy(void* instance) {
     auto& live = detail::liveScripts();
     auto* s = static_cast<Script*>(instance);

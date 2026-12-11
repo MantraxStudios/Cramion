@@ -32,6 +32,13 @@
   assets</a>). Los guardados de <code>Prefs</code> van a <code>%LOCALAPPDATA%/Cramion/Saves</code> y el registro y los
   informes de fallos a <code>%LOCALAPPDATA%/Cramion/Logs</code>.
 </p>
+<p>
+  Con scripts de C++, el juego lleva también <code>CramionScriptHost.exe</code> y <code>scripts/game_scripts.dll</code> con sus
+  símbolos (<code>.pdb</code>). Esa DLL se compila al exportar <strong>siempre con <code>-O2</code></strong> (el editor usa
+  menos optimización para compilar antes, ver <a href="recarga.html#incremental">Recarga en caliente</a>) en
+  <code>Library/CppScripts/export</code>, sin tocar la del editor; los objetos de la exportación anterior se reutilizan, así que
+  solo se compila lo que cambió desde entonces.
+</p>
 
 <h3 id="arranque">Al abrir el juego</h3>
 <p>

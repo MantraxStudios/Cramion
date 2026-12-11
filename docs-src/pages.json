@@ -33,7 +33,12 @@
         {
           "slug": "recarga",
           "title": "Recarga en caliente",
-          "desc": "Guarda en Play y se recompila; los errores, en la Consola C++."
+          "desc": "Guarda en Play y se recompila (solo lo que cambió, en paralelo); los errores, en la Consola C++."
+        },
+        {
+          "slug": "depurar-cpp",
+          "title": "Depurar scripts de C++",
+          "desc": "Adjuntar VS Code o Visual Studio al proceso de los scripts, el modo Depurar (-O0) y el Inspector en vivo en Play."
         },
         {
           "slug": "prefabs",

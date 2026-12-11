@@ -725,6 +725,13 @@ target_link_libraries(cramion_stream_bench PRIVATE Cramion::Core $<$<PLATFORM_ID
 set_target_properties(cramion_stream_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/streambench")
 cramionfx_deploy(cramion_stream_bench)
 
+# Herramienta (3.1): medidas de la compilacion de los scripts de C++ (CppBuild.h):
+# frio, sin cambios, un .cpp y una cabecera por nivel -O, y la de antes (un
+# proceso). Junto a toolchain/ (el compilador incluido).
+add_executable(cramion_cppbuild_bench "${CMAKE_CURRENT_SOURCE_DIR}/tools/CppBuildBench.cpp")
+target_link_libraries(cramion_cppbuild_bench PRIVATE Cramion::Core)
+set_target_properties(cramion_cppbuild_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 # --- Fuzzing (CRAMION_FUZZ, cmake/CramionSanitize.cmake): objetivos de libFuzzer
 # para los formatos que llegan de fuera (ver PRUEBAS.md) ---
 if(CRAMION_FUZZ)

@@ -9,6 +9,7 @@
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/gameplay/Localization.h"
+#include "CramionCore/scripting/CppBuild.h"
 #include "CramionCore/scripting/CppScripts.h"
 #include "CramionCore/scripting/DebugDraw.h"
 #include "CramionCore/scripting/GameTime.h"
@@ -16,6 +17,10 @@
 #include "CramionCore/scripting/ScriptOrder.h"
 #include "CramionCore/scripting/Scripting.h"
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -698,9 +703,43 @@ CRAMION_TEST(Rapida) {
     const float before = mover.worldPosition().x;
     cpp.update(world, 1.0f / 60.0f);
     check(mover.worldPosition().x - before > 9.0f, "la CVar se cambia desde el motor y el script la ve");
+    // Inspector en vivo (3.1): los Property<T> del script ahora, y cambiarlos en Play.
+    {
+        const std::optional<std::vector<scripting::CppScriptValue>> live = cpp.liveValues(mover);
+        std::map<std::string, nlohmann::json> v;
+        if (live) {
+            for (const scripting::CppScriptValue& p : *live) v[p.name] = nlohmann::json::parse(p.json, nullptr, false);
+        }
+        check(live.has_value() && v.size() == 7, "Inspector en vivo: los 7 Property<T> del script en Play");
+        check(v["extra"].is_number() && std::abs(v["extra"].get<double>() - 0.5) < 1e-6 && v["modo"] == 1 &&
+                  v["pesos"] == nlohmann::json::array({1, 2, 3}),
+              "con sus valores de ahora (numero, enum, lista)");
+        check(v["objetivo"].is_object() && v["objetivo"].value("$uuid", std::string()) == lampara.uuid().toString(),
+              "una entidad sale como en el Inspector ({\"$uuid\"})");
+        check(v["bala"].is_null() && v["tinte"].is_object() && v["tinte"].contains("$v"), "un asset vacio es null y un color {\"$v\"}");
+        check(cpp.setLiveValues(mover, {{"extra", "2.5"}}), "cambiar un Property<T> del script en Play");
+        const std::optional<std::vector<scripting::CppScriptValue>> after = cpp.liveValues(mover);
+        bool seen = false;
+        for (const auto& p : after.value_or(std::vector<scripting::CppScriptValue>{})) {
+            seen = seen || (p.name == "extra" && std::abs(std::atof(p.json.c_str()) - 2.5) < 1e-6);
+        }
+        check(seen, "y se lee el valor nuevo enseguida");
+        const float from = mover.worldPosition().x;
+        cpp.update(world, 1.0f / 60.0f);
+        check(std::abs(mover.worldPosition().x - from - 12.5f) < 0.01f, "el script usa el valor cambiado (10 + 2.5 por frame)");
+        check(cpp.setLiveValues(mover, {{"extra", "null"}}), "null: su valor por defecto");
+        const float from_default = mover.worldPosition().x;
+        cpp.update(world, 1.0f / 60.0f);
+        check(std::abs(mover.worldPosition().x - from_default - 10.0f) < 0.01f, "el script vuelve a su valor por defecto (0)");
+        cvar::Registry::instance().set("script.cpp.LiveInspectorHz", "0");
+        check(!cpp.liveValues(mover).has_value(), "con script.cpp.LiveInspectorHz 0 no se lee nada");
+        cvar::Registry::instance().find("script.cpp.LiveInspectorHz")->reset();
+        check(cpp.scriptProcessId() != 0 && !cpp.debuggerAttached(), "el PID del proceso de los scripts (sin depurador)");
+    }
     cpp.stop();
     scripts.stop();
     check(!cpp.running(), "parar cierra el proceso");
+    check(!cpp.liveValues(mover).has_value() && cpp.scriptProcessId() == 0, "fuera de Play: ni valores en vivo ni proceso");
 
     // Desactivar el objeto o el script no destruye la instancia (pool de objetos).
     {
@@ -1067,10 +1106,552 @@ CRAMION_TEST(Rapida) {
     if (std::getenv("CRAMION_KEEP_TEST") == nullptr) std::filesystem::remove_all(root, ec);
 }
 
+// --- Recarga rapida (3.1): compilacion incremental (CppBuild.h) ---
+
+std::string readText(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+void appendText(const std::filesystem::path& file, const std::string& text) {
+    std::ofstream(file, std::ios::binary | std::ios::app) << text;
+}
+
+// Piezas sin compilador: dependencias, PCH, Inspector en vivo, launch.json.
+void testCppBuildPieces() {
+    std::printf("Recarga rapida: piezas\n");
+    using namespace scripting;
+    const std::vector<std::string> deps =
+        cppbuild::parseDepfile("obj/A.o: C:/x/A.cpp C:/x/Comun.h \\\n  C:/Program\\ Files/sdk/Script.h \\\n  C:/x/$$raro.h\n");
+    check(deps.size() == 4 && deps[1] == "C:/x/Comun.h" && deps[2] == "C:/Program Files/sdk/Script.h" && deps[3] == "C:/x/$raro.h",
+          "archivo .d de clang: lineas partidas, espacios escapados y $$");
+    const std::vector<std::string> msvc = cppbuild::parseMsvcDependencies(
+        R"({"Version":"1.1","Data":{"Source":"c:\\x\\a.cpp","Includes":["c:\\x\\comun.h","c:\\sdk\\cramion\\script.h"]}})");
+    check(msvc.size() == 2 && msvc[0].find("comun.h") != std::string::npos, "JSON de /sourceDependencies (MSVC)");
+
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "cramion_cppbuild_piezas";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const std::filesystem::path assets = root / "Assets";
+    const std::filesystem::path sdk = CRAMION_SDK_DIR;
+    write(assets / "Directo.cpp", "// comentario\n#include <cramion/Script.h>\nint a;\n");
+    write(assets / "Juego.h", "#ifndef JUEGO_H\n#define JUEGO_H\n#include <cramion/Script.h>\n#endif\n");
+    write(assets / "Cadena.h", "#pragma once\n#include \"Juego.h\"\n");
+    write(assets / "PorCabecera.cpp", "/* bloque */\n#include \"Cadena.h\"\n");
+    write(assets / "Define.cpp", "#define NOMINMAX\n#include <cramion/Script.h>\n");
+    write(assets / "Estandar.cpp", "#include <cstdint>\n#include <cramion/Script.h>\n");
+    check(cppbuild::startsWithSdkHeader(assets / "Directo.cpp", sdk, assets), "PCH: empieza por <cramion/Script.h>");
+    check(cppbuild::startsWithSdkHeader(assets / "PorCabecera.cpp", sdk, assets), "PCH: por una cadena de cabeceras propias (guardas y #pragma once)");
+    check(!cppbuild::startsWithSdkHeader(assets / "Define.cpp", sdk, assets), "sin PCH: un #define antes");
+    check(!cppbuild::startsWithSdkHeader(assets / "Estandar.cpp", sdk, assets), "sin PCH: otra cabecera antes");
+    check(cppbuild::defaultJobs() >= 1, "procesos a la vez por defecto: " + std::to_string(cppbuild::defaultJobs()));
+
+    // Inspector en vivo: del formato del script al del Inspector.
+    const auto uuid_of = [](std::uint64_t id) { return id == 7 ? std::string("1234-uuid") : std::string(); };
+    check(cppLiveValueToInspector(R"({"$e":7})", uuid_of) == R"({"$uuid":"1234-uuid"})", "entidad {\"$e\"} -> {\"$uuid\"}");
+    check(cppLiveValueToInspector(R"({"$e":9})", uuid_of) == "null", "entidad que ya no existe: null");
+    check(cppLiveValueToInspector(R"({"uuid":"ab","path":"Prefabs/X.prefab"})", uuid_of) == R"({"uuid":"ab"})", "asset sin su ruta");
+    check(cppLiveValueToInspector(R"([{"$e":7},{"$e":0}])", uuid_of) == R"([{"$uuid":"1234-uuid"},null])", "listas de entidades");
+    check(cppLiveValueToInspector(R"({"$v":[1,2,3]})", uuid_of) == R"({"$v":[1,2,3]})", "vectores y colores igual");
+    const std::vector<std::string> changed =
+        cppChangedValues({{"a", "1"}, {"b", "[1, 2]"}, {"c", "\"x\""}}, {{"a", "1.0"}, {"b", "[1,3]"}, {"c", "\"x\""}, {"d", "true"}});
+    check(changed == std::vector<std::string>({"b", "d"}), "lo editado: por valor (1 y 1.0 son lo mismo) y lo nuevo");
+
+    // launch.json: las de Cramion al dia y las del usuario como estaban.
+    CppDebugTarget target;
+    target.pid = 4321;
+    target.process_name = "CramionScriptHost.exe";
+    target.symbols = "C:/Proyecto/Library/CppScripts";
+    const std::string existing = "// mi configuracion\n{\"version\": \"0.2.0\", \"configurations\": [\n"
+                                 "  {\"name\": \"Mi juego\", \"type\": \"lldb\", \"request\": \"launch\"},\n"
+                                 "  {\"name\": \"Cramion: scripts de C++ (lldb, viejo 1)\", \"type\": \"lldb\", \"pid\": 1}\n]}\n";
+    std::string warning;
+    const nlohmann::json launch = nlohmann::json::parse(cppDebugLaunchJson(existing, target, &warning), nullptr, false);
+    int mine = 0, ours = 0;
+    bool pid_ok = false, vs_ok = false, symbols_ok = false;
+    if (launch.is_object() && launch.contains("configurations")) {
+        for (const nlohmann::json& c : launch["configurations"]) {
+            const std::string name = c.value("name", std::string());
+            if (name == "Mi juego") ++mine;
+            if (name.rfind("Cramion: ", 0) == 0) ++ours;
+            if (c.value("type", std::string()) == "lldb" && c.contains("pid") && c["pid"] == 4321) pid_ok = true;
+            if (c.value("type", std::string()) == "cppvsdbg" && c.value("processId", std::string()) == "4321") {
+                vs_ok = c.value("symbolSearchPath", std::string()) == "C:/Proyecto/Library/CppScripts";
+            }
+            if (c.contains("initCommands") && c["initCommands"].dump().find("C:/Proyecto/Library/CppScripts") != std::string::npos) symbols_ok = true;
+        }
+    }
+    check(warning.empty() && mine == 1 && ours == 3, "launch.json: conserva las del usuario (con comentarios) y rehace las de Cramion");
+    check(pid_ok && vs_ok && symbols_ok, "lldb (pid) y cppvsdbg (processId, symbolSearchPath) con el PID y los .pdb");
+    cppDebugLaunchJson("{ esto no es json", target, &warning);
+    check(!warning.empty(), "un launch.json roto: se avisa (y se guarda como .bak)");
+    std::string message;
+    write(root / ".vscode" / "launch.json", "{ roto");
+    check(writeCppDebugLaunch(root, target, message) && std::filesystem::exists(root / ".vscode" / "launch.json.bak") &&
+              readText(root / ".vscode" / "launch.json").find("4321") != std::string::npos,
+          "writeCppDebugLaunch escribe .vscode/launch.json (y guarda el roto)");
+    std::filesystem::remove_all(root, ec);
+}
+
+// La compilacion de verdad: cache, cabeceras, borrar, flags, errores por
+// archivo, cortar a medias y el tiempo maximo.
+void testCppBuild() {
+    std::printf("Recarga rapida: compilacion incremental\n");
+    using namespace scripting;
+    CppScriptSystem::setToolchainRoot(std::filesystem::path(CRAMION_BIN_DIR) / "toolchain");
+    std::string kind;
+    const std::string compiler = CppScriptSystem::findCompiler(&kind);
+    if (compiler.empty()) {
+        std::printf("  (sin compilador de C++: se salta)\n");
+        return;
+    }
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "cramion_cppbuild_test";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const std::filesystem::path assets = root / "Assets";
+    write(assets / "Scripts" / "Comun.h", "#pragma once\n#include <cramion/Script.h>\ninline int comun() { return 1; }\n");
+    write(assets / "Scripts" / "A.cpp",
+          "#include \"Comun.h\"\nusing namespace cramion;\nclass A : public Script {\npublic:\n"
+          "    Property<int> valor{this, \"valor\", 3};\n    void start() override { Debug::log(\"A \" + std::to_string(comun())); }\n};\n"
+          "CRAMION_SCRIPT(A)\n");
+    write(assets / "Scripts" / "B.cpp",
+          "#include <cramion/Script.h>\nusing namespace cramion;\nclass B : public Script {\npublic:\n    void update(float) override {}\n};\n"
+          "CRAMION_SCRIPT(B)\n");
+    write(assets / "Scripts" / "C.cpp",
+          "#include <cstdint>\n#include <cramion/Script.h>\nusing namespace cramion;\nclass C : public Script {};\nCRAMION_SCRIPT(C)\n");
+
+    cppbuild::Request base;
+    base.compiler = compiler;
+    base.kind = kind;
+    base.assets_root = assets;
+    base.sdk_folder = CRAMION_SDK_DIR;
+    base.obj_root = root / "Library" / "obj";
+    base.optimization = 1;
+    const auto sources = [&](cppbuild::Request& r) {
+        r.sources.clear();
+        r.headers.clear();
+        for (const auto& it : std::filesystem::recursive_directory_iterator(assets)) {
+            if (it.path().extension() == ".cpp") r.sources.push_back(it.path());
+            if (it.path().extension() == ".h") r.headers.push_back(it.path());
+        }
+        std::sort(r.sources.begin(), r.sources.end());
+    };
+    int stamp = 0;
+    const auto build = [&](cppbuild::Request r) {
+        sources(r);
+        r.output = root / "Library" / ("scripts_" + std::to_string(++stamp) + ".dll");
+        return cppbuild::build(r);
+    };
+    const auto print = [](const cppbuild::Result& r) {
+        if (!r.ok) std::printf("%s\n", r.log.substr(0, 2000).c_str());
+    };
+
+    // En frio: todos (3 .cpp + ScriptMain.cpp), con la cabecera precompilada.
+    const cppbuild::Result cold = build(base);
+    print(cold);
+    check(cold.ok && cold.linked && cold.compiled == 4 && cold.reused == 0 && std::filesystem::exists(cold.output),
+          "en frio compila los 4 objetos y enlaza (" + std::to_string(cold.total_seconds).substr(0, 4) + " s, " +
+              std::to_string(cold.jobs) + " procesos)");
+    check(cold.pch_built && cold.pch_used == 2, "la PCH de Script.h la usan A y B (C empieza por <cstdint>): " +
+                                                      std::to_string(cold.pch_used));
+    // Sin cambios: nada que compilar ni enlazar.
+    const cppbuild::Result same = build(base);
+    check(same.ok && !same.linked && same.compiled == 0 && same.reused == 4 && same.output == cold.output,
+          "sin cambios: todo de la cache y la misma DLL (" + std::to_string(same.total_seconds).substr(0, 4) + " s)");
+    // Solo la fecha (guardar sin cambios): la clave es el contenido.
+    for (const auto& it : std::filesystem::recursive_directory_iterator(assets)) {
+        std::filesystem::last_write_time(it.path(), std::filesystem::file_time_type::clock::now(), ec);
+    }
+    const cppbuild::Result touched = build(base);
+    check(touched.ok && touched.compiled == 0 && !touched.linked, "otra fecha con el mismo contenido: no recompila");
+    // Un .cpp cambiado: solo ese.
+    appendText(assets / "Scripts" / "B.cpp", "// cambio\n");
+    const cppbuild::Result one = build(base);
+    check(one.ok && one.linked && one.compiled == 1 && one.reused == 3, "un .cpp cambiado: solo ese y se enlaza");
+    check(!std::filesystem::exists(same.output) && std::filesystem::exists(one.output), "la DLL anterior se borra al enlazar la nueva");
+    // Una cabecera: solo los .cpp que la incluyen (A).
+    appendText(assets / "Scripts" / "Comun.h", "inline int otra() { return 2; }\n");
+    const cppbuild::Result header = build(base);
+    bool only_a = header.ok && header.compiled == 1;
+    for (const cppbuild::FileReport& f : header.files) only_a = only_a && (f.reused != (f.source.find("/A.cpp") != std::string::npos));
+    check(only_a, "una cabecera cambiada: solo el .cpp que la incluye (A)");
+    // Un objeto a medias o tocado (tamano distinto): no vale.
+    std::filesystem::path obj_a;
+    const std::filesystem::path config = base.obj_root / cold.config;
+    for (const auto& it : std::filesystem::directory_iterator(config)) {
+        const std::filesystem::path ext = it.path().extension();
+        if (it.path().filename().string().rfind("A-", 0) == 0 && (ext == ".o" || ext == ".obj")) obj_a = it.path();
+    }
+    std::ofstream(obj_a, std::ios::binary | std::ios::trunc) << "a medias";
+    const cppbuild::Result broken_obj = build(base);
+    check(broken_obj.ok && broken_obj.compiled == 1, "un objeto a medias (otro tamano) se recompila");
+    // Borrar un .cpp: sale del enlace y su objeto se borra.
+    std::filesystem::remove(assets / "Scripts" / "C.cpp");
+    const cppbuild::Result removed = build(base);
+    bool c_obj = false;
+    for (const auto& it : std::filesystem::directory_iterator(config)) c_obj = c_obj || it.path().filename().string().rfind("C-", 0) == 0;
+    check(removed.ok && removed.linked && removed.compiled == 0 && removed.files.size() == 3 && !c_obj,
+          "un .cpp borrado: fuera del enlace y sin su objeto");
+    // Otros flags (-O2): su propia carpeta; volver a -O1 reutiliza la suya.
+    cppbuild::Request o2 = base;
+    o2.optimization = 2;
+    const cppbuild::Result other = build(o2);
+    check(other.ok && other.compiled == 3 && other.config != cold.config, "otro nivel -O: otra carpeta, se compila todo (" + other.config + ")");
+    // Solo lineas de depuracion (el editor con -O1/-O2): otros flags, otra carpeta.
+    cppbuild::Request lines = base;
+    lines.line_tables_only = true;
+    const cppbuild::Result lined = build(lines);
+    check(lined.ok && lined.compiled == 3 && lined.config != cold.config && lined.config.find(" -gl ") != std::string::npos,
+          "solo lineas de depuracion: otra carpeta (" + lined.config + ")");
+    const cppbuild::Result back = build(base);
+    check(back.ok && back.compiled == 0, "y al volver a -O1 sigue su cache");
+    // Errores en dos archivos: los dos salen (archivo:linea), sin enlazar.
+    write(assets / "Scripts" / "D.cpp", "#include <cramion/Script.h>\nint d = ;\n");
+    write(assets / "Scripts" / "E.cpp", "#include <cramion/Script.h>\n\nint e = \"texto\" * 2;\n");
+    const cppbuild::Result errors = build(base);
+    check(!errors.ok && errors.failed == 2 && errors.log.find("D.cpp:2") != std::string::npos && errors.log.find("E.cpp:3") != std::string::npos,
+          "errores en dos .cpp: los dos en el registro (D.cpp:2 y E.cpp:3)");
+    write(assets / "Scripts" / "D.cpp", "#include <cramion/Script.h>\nint d = 1;\n");
+    const cppbuild::Result half = build(base);
+    check(!half.ok && half.failed == 1 && half.compiled == 1, "arreglado uno: compila ese y el otro sigue fallando");
+    std::filesystem::remove(assets / "Scripts" / "E.cpp");
+    std::filesystem::remove(assets / "Scripts" / "D.cpp");
+
+    // Cortar a medias: los procesos mueren, nada a medias se reutiliza.
+    cppbuild::Request fresh = base;
+    fresh.obj_root = root / "Library" / "obj-cortar";
+    std::atomic<bool> cancel{false};
+    cppbuild::Progress progress;
+    fresh.cancel = &cancel;
+    fresh.progress = &progress;
+    cppbuild::Result cut;
+    std::thread worker([&] { cut = build(fresh); });
+    const auto wait_start = std::chrono::steady_clock::now();
+    while (progress.running.load() == 0 && std::chrono::steady_clock::now() - wait_start < std::chrono::seconds(20)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const auto cancel_time = std::chrono::steady_clock::now();
+    cancel = true;
+    worker.join();
+    const double cancel_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - cancel_time).count();
+    check(cut.cancelled && !cut.ok && cancel_seconds < 5.0, "cancelar: se corta enseguida (" + std::to_string(cancel_seconds).substr(0, 4) + " s)");
+    bool tmp_empty = true;
+    for (const auto& it : std::filesystem::recursive_directory_iterator(fresh.obj_root)) {
+        tmp_empty = tmp_empty && it.path().parent_path().filename() != "tmp";
+    }
+    check(tmp_empty, "sin temporales a medias");
+    fresh.cancel = nullptr;
+    fresh.progress = nullptr;
+    const cppbuild::Result resumed = build(fresh);
+    check(resumed.ok && resumed.compiled + resumed.reused == 3 && resumed.compiled >= 1,
+          "despues compila lo que quedo a medias (" + std::to_string(resumed.compiled) + " compilados, " + std::to_string(resumed.reused) +
+              " de antes)");
+    // Tiempo maximo: igual que cancelar.
+    cppbuild::Request slow = base;
+    slow.obj_root = root / "Library" / "obj-tiempo";
+    slow.timeout_ms = 1000;
+    const cppbuild::Result timed = build(slow);
+    check(!timed.ok && timed.timed_out, "el tiempo maximo de la compilacion corta (1 s)");
+    // Como antes de la 3.1: un proceso, sin cache.
+    cppbuild::Request legacy = base;
+    legacy.incremental = false;
+    const cppbuild::Result single = build(legacy);
+    check(single.ok && std::filesystem::exists(single.output), "script.cpp.Incremental false: todo en un proceso, como antes");
+
+    // CppScriptSystem: sin cambios, exportar a -O2, cancelar, otro nivel.
+    CppScriptSystem cpp;
+    cpp.setAssetsRoot(assets);
+    cpp.setBuildFolder(root / "Proyecto" / "CppScripts");
+    cpp.setSdkFolder(CRAMION_SDK_DIR);
+#if defined(_WIN32)
+    cpp.setHostExecutable(std::filesystem::path(CRAMION_BIN_DIR) / "CramionScriptHost.exe");
+#else
+    cpp.setHostExecutable(std::filesystem::path(CRAMION_BIN_DIR) / "CramionScriptHost");
+#endif
+    cvar::Registry::instance().set("script.cpp.EditorOptimization", "1");
+    check(CppScriptSystem::editorOptimization() == 1, "el editor compila con script.cpp.EditorOptimization (-O1)");
+    cvar::Registry::instance().set("script.cpp.Debug", "true");
+    check(CppScriptSystem::editorOptimization() == 0, "modo Depurar: -O0");
+    cvar::Registry::instance().set("script.cpp.Debug", "false");
+    cpp.compileAsync();
+    while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const CppCompileResult first = cpp.takeCompileResult().value_or(CppCompileResult{});
+    check(first.ok && !first.unchanged && first.optimization == 1 && first.classes.size() == 2,
+          "CppScriptSystem compila con la cache (A y B, -O1)");
+    check(first.config.find(" -gl ") != std::string::npos, "el editor con -O1: la depuracion solo con lineas (" + first.config + ")");
+    check(cpp.upToDate(), "y queda al dia");
+    for (const auto& it : std::filesystem::recursive_directory_iterator(assets)) {
+        std::filesystem::last_write_time(it.path(), std::filesystem::file_time_type::clock::now(), ec);
+    }
+    check(!cpp.upToDate(), "guardar sin cambios: upToDate mira la fecha");
+    cpp.compileAsync();
+    while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const CppCompileResult again = cpp.takeCompileResult().value_or(CppCompileResult{});
+    check(again.ok && again.unchanged && again.dll == first.dll, "sin cambios: la misma DLL, sin describir ni recargar");
+    check(cpp.upToDate(), "y despues de comprobarlo, al dia");
+    // Un archivo borrado (aqui una cabecera que no incluye nadie): ya no esta al dia.
+    write(assets / "Scripts" / "Suelta.h", "#pragma once\n");
+    cpp.compileAsync();
+    while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const CppCompileResult loose = cpp.takeCompileResult().value_or(CppCompileResult{});
+    check(loose.ok && loose.unchanged && cpp.upToDate(), "una cabecera nueva que nadie incluye: sin cambios");
+    // (Con fecha vieja: borrarla no cambia la fecha mas nueva.)
+    std::filesystem::last_write_time(assets / "Scripts" / "Suelta.h",
+                                     std::filesystem::last_write_time(assets / "Scripts" / "B.cpp") - std::chrono::hours(1), ec);
+    check(cpp.upToDate(), "con fecha vieja, igual");
+    const std::filesystem::file_time_type signature = cpp.newestSourceTime();
+    std::filesystem::remove(assets / "Scripts" / "Suelta.h");
+    check(!cpp.upToDate(), "borrar un .cpp o un .h: ya no esta al dia (se vuelve a compilar)");
+    check(cpp.newestSourceTime() != signature, "y cuenta como cambio para el editor (no repite lo que fallo igual)");
+    // Renombrar (la fecha no cambia): tambien.
+    const std::filesystem::file_time_type before_rename = cpp.newestSourceTime();
+    std::filesystem::rename(assets / "Scripts" / "Comun.h", assets / "Scripts" / "Comun2.h", ec);
+    const std::filesystem::file_time_type renamed = cpp.newestSourceTime();
+    std::filesystem::rename(assets / "Scripts" / "Comun2.h", assets / "Scripts" / "Comun.h", ec);
+    check(renamed != before_rename && cpp.newestSourceTime() == before_rename, "renombrar un archivo tambien cuenta como cambio");
+    cpp.compileAsync();
+    while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    (void)cpp.takeCompileResult();
+    check(cpp.upToDate(), "y tras compilar, si");
+    cvar::Registry::instance().set("script.cpp.Debug", "true");
+    check(!cpp.upToDate(), "otro nivel -O (modo Depurar): ya no esta al dia");
+    cvar::Registry::instance().set("script.cpp.Debug", "false");
+    check(cpp.upToDate(), "y al volver, si");
+    const CppCompileResult exported = cpp.compileForExport();
+    check(exported.ok && exported.optimization == 2 && exported.dll.parent_path().filename() == "export" && cpp.dll() == first.dll,
+          "exportar: -O2 en Library/CppScripts/export sin tocar la DLL del editor");
+    check(exported.config.find(" -gl ") == std::string::npos, "y con la depuracion completa (" + exported.config + ")");
+    const std::string build_info = readText(root / "Proyecto" / "CppScripts" / "build.json");
+    check(build_info.find("\"optimization\": 1") != std::string::npos, "build.json guarda el nivel de la DLL del editor");
+    // Cancelar desde el editor.
+    appendText(assets / "Scripts" / "A.cpp", "// otro cambio\n");
+    cvar::Registry::instance().set("script.cpp.EditorOptimization", "0");
+    cpp.compileAsync();
+    const auto started = std::chrono::steady_clock::now();
+    while (cpp.compileProgress().running == 0 && cpp.compiling() && std::chrono::steady_clock::now() - started < std::chrono::seconds(20)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    cpp.cancelCompile();
+    while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const CppCompileResult cancelled = cpp.takeCompileResult().value_or(CppCompileResult{});
+    check(cancelled.cancelled && !cancelled.ok && cpp.dll() == first.dll, "cancelCompile: se corta y sigue la DLL anterior");
+    cvar::Registry::instance().find("script.cpp.EditorOptimization")->reset();
+    cvar::Registry::instance().find("script.cpp.Debug")->reset();
+    if (std::getenv("CRAMION_KEEP_TEST") == nullptr) std::filesystem::remove_all(root, ec);
+}
+
+// Revision del bloque (3.1): includes relativos, cabeceras tapadas por otra
+// con el mismo nombre, una cabecera borrada, el SDK cambiado, y build.json
+// (la DLL de la ultima compilacion y desde cuando vale, tambien en otra sesion).
+void testCppBuildRevision() {
+    std::printf("Recarga rapida: revision\n");
+    using namespace scripting;
+    CppScriptSystem::setToolchainRoot(std::filesystem::path(CRAMION_BIN_DIR) / "toolchain");
+    std::string kind;
+    const std::string compiler = CppScriptSystem::findCompiler(&kind);
+    if (compiler.empty()) {
+        std::printf("  (sin compilador de C++: se salta)\n");
+        return;
+    }
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "cramion_cppbuild_revision";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const std::filesystem::path assets = root / "Assets";
+    // Una copia del SDK: aqui se cambia.
+    const std::filesystem::path sdk = root / "sdk";
+    std::filesystem::create_directories(sdk, ec);
+    std::filesystem::copy(CRAMION_SDK_DIR, sdk, std::filesystem::copy_options::recursive, ec);
+    check(!ec && std::filesystem::exists(sdk / "cramion" / "Script.h"), "una copia del SDK para cambiarlo");
+    write(assets / "Otro.h", "#pragma once\ninline int otro() { return 1; }\n");
+    write(assets / "Scripts" / "Util.h", "#pragma once\ninline int util() { return 1; }\n");
+    write(assets / "Scripts" / "Sub" / "F.cpp", "#include <cramion/Script.h>\n#include \"../Util.h\"\nint f() { return util(); }\n");
+    write(assets / "Scripts" / "G.cpp", "#include <cramion/Script.h>\n#include \"Otro.h\"\nint g() { return otro(); }\n");
+    write(assets / "Scripts" / "H.cpp", "#include <cramion/Script.h>\nint h() { return 3; }\n");
+
+    cppbuild::Request base;
+    base.compiler = compiler;
+    base.kind = kind;
+    base.assets_root = assets;
+    base.sdk_folder = sdk;
+    base.obj_root = root / "Library" / "obj";
+    base.optimization = 0;
+    int stamp = 0;
+    const auto build = [&](cppbuild::Request r) {
+        r.sources.clear();
+        r.headers.clear();
+        for (const auto& it : std::filesystem::recursive_directory_iterator(assets)) {
+            if (it.path().extension() == ".cpp") r.sources.push_back(it.path());
+            if (it.path().extension() == ".h") r.headers.push_back(it.path());
+        }
+        std::sort(r.sources.begin(), r.sources.end());
+        r.output = root / "Library" / ("scripts_" + std::to_string(++stamp) + ".dll");
+        const cppbuild::Result res = cppbuild::build(r);
+        if (!res.ok && res.failed == 0) std::printf("%s\n", res.log.substr(0, 2000).c_str());
+        return res;
+    };
+    // Solo `name` se compilo (los demas, de la cache).
+    const auto only = [](const cppbuild::Result& r, const std::string& name) {
+        bool ok = r.compiled == 1;
+        for (const cppbuild::FileReport& f : r.files) ok = ok && (f.reused != (f.source.find("/" + name) != std::string::npos));
+        return ok;
+    };
+
+    const cppbuild::Result cold = build(base);
+    check(cold.ok && cold.compiled == 4, "en frio: F, G, H y ScriptMain.cpp");
+    // #include "../Util.h": la ruta con .. tambien entra en la clave.
+    appendText(assets / "Scripts" / "Util.h", "inline int util2() { return 2; }\n");
+    const cppbuild::Result relative = build(base);
+    check(relative.ok && only(relative, "F.cpp"), "una cabecera incluida con \"../\": solo el .cpp que la incluye");
+    // Otra Otro.h junto a G.cpp tapa la de Assets/ (#include "Otro.h" busca antes en su carpeta).
+    write(assets / "Scripts" / "Otro.h", "#pragma once\ninline int otro() { return 2; }\n");
+    const cppbuild::Result shadowed = build(base);
+    check(shadowed.ok && only(shadowed, "G.cpp"), "una cabecera nueva con el mismo nombre mas cerca: el .cpp se recompila");
+    // Una cabecera borrada: error de compilacion, no el objeto de antes.
+    std::filesystem::remove(assets / "Scripts" / "Util.h");
+    const cppbuild::Result missing = build(base);
+    check(!missing.ok && missing.failed == 1 && missing.log.find("Util.h") != std::string::npos,
+          "una cabecera borrada: su .cpp no compila (no sale el objeto viejo)");
+    write(assets / "Scripts" / "Util.h", "#pragma once\ninline int util() { return 1; }\n");
+    const cppbuild::Result restored = build(base);
+    check(restored.ok && only(restored, "F.cpp"), "y al volver a ponerla, compila");
+    // Otro SDK (Api.gen.h regenerado): todos, ScriptMain.cpp y la PCH tambien.
+    appendText(sdk / "cramion" / "Api.gen.h", "\n// otro SDK\n");
+    const cppbuild::Result sdk_changed = build(base);
+    check(sdk_changed.ok && sdk_changed.compiled == 4 && sdk_changed.reused == 0 && sdk_changed.pch_built,
+          "el SDK cambiado: se recompila todo (y la cabecera precompilada)");
+    // Registros con otros tipos (tocados a mano): ese objeto se recompila y se
+    // vuelve a enlazar, sin romper la compilacion (antes, una excepcion de JSON).
+    int touched = 0;
+    for (const auto& it : std::filesystem::recursive_directory_iterator(base.obj_root, ec)) {
+        const std::string name = it.path().filename().string();
+        if (name.rfind("H-", 0) == 0 && it.path().extension() == ".rec") {
+            write(it.path(), R"({"v": "x", "key": 1, "size": "y"})");
+            ++touched;
+        }
+        if (name == "link.rec") write(it.path(), R"({"key": 1, "output": 2})");
+    }
+    const cppbuild::Result bad_records = build(base);
+    check(touched == 1 && bad_records.ok && only(bad_records, "H.cpp") && bad_records.linked,
+          "un registro con otros tipos: se recompila ese objeto (no falla)");
+    // Un .cpp guardado mientras se compila: el objeto vale para esta DLL pero no
+    // se registra (el compilador pudo leer la version anterior; la clave se
+    // calcula al terminar, con la nueva). Solo se compila H (la PCH ya esta).
+    appendText(assets / "Scripts" / "H.cpp", "int h2() { return 4; }\n");
+    cppbuild::Progress progress;
+    cppbuild::Request watched = base;
+    watched.progress = &progress;
+    cppbuild::Result during;
+    std::thread compiling([&] { during = build(watched); });
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (progress.running.load() == 0 && progress.done.load() < 4 && std::chrono::steady_clock::now() < give_up) std::this_thread::yield();
+    const bool seen_running = progress.running.load() > 0;
+    appendText(assets / "Scripts" / "H.cpp", "int h3() { return 5; }\n");
+    compiling.join();
+    if (!seen_running) std::printf("  (no se vio el compilador en marcha: el cambio llego despues)\n");
+    const cppbuild::Result after_during = build(base);
+    check(during.ok && during.compiled == 1 && after_during.ok && only(after_during, "H.cpp"),
+          "un .cpp guardado mientras se compila: la vez siguiente se vuelve a compilar");
+    // Renombrar solo las mayusculas (H.cpp -> h.cpp; en Windows es el mismo
+    // objeto en disco): se compila una vez (la ruta entra en la clave) y la
+    // siguiente sale de la cache (limpiar no borra el objeto nuevo).
+    std::filesystem::rename(assets / "Scripts" / "H.cpp", assets / "Scripts" / "h.cpp", ec);
+    const cppbuild::Result renamed = build(base);
+    const cppbuild::Result renamed_again = build(base);
+    check(!ec && renamed.ok && only(renamed, "h.cpp") && renamed_again.ok && renamed_again.compiled == 0,
+          "renombrar solo las mayusculas de un .cpp: se compila una vez y despues sale de la cache");
+    std::filesystem::rename(assets / "Scripts" / "h.cpp", assets / "Scripts" / "H.cpp", ec);
+
+    // CppScriptSystem y build.json.
+    const std::filesystem::path build_folder = root / "Proyecto" / "CppScripts";
+    const auto setup = [&](CppScriptSystem& s) {
+        s.setAssetsRoot(assets);
+        s.setBuildFolder(build_folder);
+        s.setSdkFolder(sdk);
+#if defined(_WIN32)
+        s.setHostExecutable(std::filesystem::path(CRAMION_BIN_DIR) / "CramionScriptHost.exe");
+#else
+        s.setHostExecutable(std::filesystem::path(CRAMION_BIN_DIR) / "CramionScriptHost");
+#endif
+    };
+    CppScriptSystem cpp;
+    setup(cpp);
+    const auto compileNow = [&cpp] {
+        cpp.compileAsync();
+        while (cpp.compiling()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return cpp.takeCompileResult().value_or(CppCompileResult{});
+    };
+    cvar::Registry::instance().set("script.cpp.EditorOptimization", "1");
+    const CppCompileResult o1 = compileNow();
+    cvar::Registry::instance().set("script.cpp.Debug", "true");
+    const CppCompileResult debug = compileNow();
+    check(o1.ok && debug.ok && debug.dll != o1.dll && cpp.dll() == debug.dll &&
+              std::filesystem::last_write_time(debug.dll, ec) > std::filesystem::last_write_time(o1.dll, ec),
+          "modo Depurar: otra DLL (-O0), mas nueva");
+    cvar::Registry::instance().set("script.cpp.Debug", "false");
+    const CppCompileResult back = compileNow();
+    check(back.ok && !back.unchanged && back.compiled == 0 && back.dll == o1.dll && cpp.dll() == o1.dll,
+          "al volver a -O1: la DLL de -O1 de antes, sin compilar ni enlazar");
+    {
+        // Otra sesion (abrir el proyecto): la DLL de build.json, no la mas nueva de la carpeta (la de -O0).
+        CppScriptSystem reopened;
+        setup(reopened);
+        check(reopened.dll() == o1.dll && reopened.upToDate(), "al abrir el proyecto: la DLL de build.json (no la mas nueva) y al dia");
+    }
+    // Un .cpp guardado mientras se compilaba (fecha entre el principio y la DLL): no entro en ella.
+    appendText(assets / "Scripts" / "H.cpp", "// cambio\n");
+    const CppCompileResult changed = compileNow();
+    const nlohmann::json info = nlohmann::json::parse(readText(build_folder / "build.json"), nullptr, false);
+    const bool has_started = info.is_object() && info.contains("started") && info["started"].is_number_integer();
+    const auto started = std::filesystem::file_time_type(
+        std::filesystem::file_time_type::duration(has_started ? info["started"].get<std::int64_t>() : 0));
+    const auto linked = std::filesystem::last_write_time(changed.dll, ec);
+    check(changed.ok && changed.compiled == 1 && has_started && linked > started, "build.json guarda cuando empezo la compilacion");
+    std::filesystem::last_write_time(assets / "Scripts" / "G.cpp", started + (linked - started) / 2, ec);
+    check(!cpp.upToDate(), "guardado mientras compilaba: no esta al dia");
+    {
+        CppScriptSystem reopened;
+        setup(reopened);
+        check(reopened.dll() == changed.dll && !reopened.upToDate(), "y en otra sesion tampoco (antes miraba solo la fecha de la DLL)");
+    }
+    // Un .h borrado con el editor cerrado (con fecha vieja: ninguna fecha cambia).
+    write(assets / "Scripts" / "Vieja.h", "#pragma once\n");
+    std::filesystem::last_write_time(assets / "Scripts" / "Vieja.h", started - std::chrono::hours(1), ec);
+    const CppCompileResult with_old = compileNow();
+    check(with_old.ok && cpp.upToDate(), "con un .h nuevo que nadie incluye: al dia");
+    std::filesystem::remove(assets / "Scripts" / "Vieja.h");
+    {
+        CppScriptSystem reopened;
+        setup(reopened);
+        check(!reopened.upToDate(), "un .h borrado con el editor cerrado: al abrir no esta al dia");
+    }
+    // Un build.json raro no rompe al abrir el proyecto: la DLL mas nueva, como antes de la 3.1.
+    write(build_folder / "build.json", R"({"dll": 5, "optimization": "x", "started": "y", "files": 1})");
+    {
+        CppScriptSystem reopened;
+        setup(reopened);
+        check(!reopened.dll().empty(), "un build.json con otros tipos: no rompe y carga la DLL mas nueva");
+    }
+    cvar::Registry::instance().find("script.cpp.EditorOptimization")->reset();
+    cvar::Registry::instance().find("script.cpp.Debug")->reset();
+    if (std::getenv("CRAMION_KEEP_TEST") == nullptr) std::filesystem::remove_all(root, ec);
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // si algo cae, que se vea hasta donde llego
+    // --compilacion: solo lo de la recarga rapida (3.1).
+    const bool only_build = argc > 1 && std::string(argv[1]) == "--compilacion";
+    testCppBuildPieces();
+    testCppBuild();
+    testCppBuildRevision();
+    if (only_build) {
+        std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
+        return failures == 0 ? 0 : 1;
+    }
     testCVars();
     testCppScripts();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);

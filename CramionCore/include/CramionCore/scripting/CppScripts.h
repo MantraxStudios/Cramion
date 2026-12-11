@@ -111,6 +111,16 @@ struct CppCompileResult {
     std::string compiler;
     double seconds = 0.0;
     std::vector<CppClassInfo> classes;  // descritas tras compilar
+    // Recarga rapida (3.1, CppBuild.h): los .cpp compilados ahora y los que
+    // salieron de la cache (Library/CppScripts/obj), los procesos a la vez,
+    // el nivel -O y la carpeta de los objetos.
+    int compiled = 0;
+    int reused = 0;
+    int jobs = 0;
+    int optimization = 2;
+    std::string config;
+    bool unchanged = false;  // nada cambio: sigue la DLL de antes (sin recargar ni describir)
+    bool cancelled = false;  // cancelCompile() (o el tiempo maximo de la compilacion)
 };
 
 class CppScriptSystem {
@@ -155,7 +165,10 @@ public:
     std::vector<std::filesystem::path> sources() const;
     const std::filesystem::path& sdkFolder() const;
     bool upToDate() const;  // la DLL es mas nueva que todas las fuentes
-    // La fecha del .cpp/.h cambiado mas tarde (para no recompilar lo que ya fallo igual).
+    // La firma de "algo cambio" (para no recompilar lo que ya fallo igual): la
+    // fecha del .cpp/.h cambiado mas tarde mas unos ticks que dependen de
+    // cuantos archivos hay y de sus rutas (3.1: borrar o renombrar uno tambien
+    // cuenta). Solo para comparar con la anterior, no es una fecha de verdad.
     std::filesystem::file_time_type newestSourceTime() const;
     CppCompileResult compile();
     void compileAsync();
@@ -176,6 +189,48 @@ public:
     // en la ultima carga de la DLL; sin cargar aun (antes de Play), la de la
     // ultima compilacion; nullopt si no se conoce.
     std::optional<int> classExecutionOrder(const std::string& cls) const;
+
+    // --- Recarga rapida (3.1, CppBuild.h) ---
+    // Corta la compilacion en marcha: sus procesos mueren y sigue la DLL de
+    // antes (el resultado llega con cancelled). No espera.
+    void cancelCompile();
+    // Lo que lleva la compilacion en marcha (el editor pinta "Compilando 12/54").
+    struct CompileProgress {
+        int total = 0;    // objetos (los .cpp y ScriptMain.cpp del SDK)
+        int done = 0;     // terminados (compilados o de la cache)
+        int running = 0;  // procesos del compilador en marcha
+        int reused = 0;   // de la cache
+        bool linking = false;
+    };
+    CompileProgress compileProgress() const;
+    // El nivel -O de las compilaciones del editor: 0 con script.cpp.Debug o con
+    // script.cpp.Optimize apagada; si no, script.cpp.EditorOptimization.
+    static int editorOptimization();
+    // La DLL del juego exportado: siempre -O2 (sin modo Depurar) en su propia
+    // carpeta (vacia: Library/CppScripts/export), sin tocar la DLL ni las
+    // clases del editor. Los objetos -O2 se reutilizan de una vez a otra.
+    // Bloquea hasta terminar (como compile()).
+    CppCompileResult compileForExport(const std::filesystem::path& folder = {});
+
+    // --- Depurar (3.1) ---
+    // El proceso donde corren los scripts: CramionScriptHost o, con la DLL
+    // dentro (setInProcess), este mismo. 0 si no hay (fuera de Play).
+    std::uint32_t scriptProcessId() const;
+    // Hay un depurador conectado a ese proceso. Mientras lo este, una llamada
+    // a un script no tiene tiempo maximo (script.cpp.TimeoutMs).
+    bool debuggerAttached() const;
+
+    // --- Inspector en vivo (3.1) ---
+    // Los Property<T> del script de `entity` tal como estan ahora en Play, en
+    // el formato del Inspector ({"$uuid"} para entidades, {"uuid"} para
+    // assets). Lee del proceso como mucho script.cpp.LiveInspectorHz veces por
+    // segundo (si no, lo ultimo leido): solo cuesta algo si el editor lo pide
+    // (el objeto seleccionado). nullopt fuera de Play, sin instancia, con la
+    // CVar a 0 o con una DLL anterior a la 3.1 (sin cramion_properties).
+    std::optional<std::vector<CppScriptValue>> liveValues(ecs::Entity entity);
+    // Cambia propiedades del script en marcha (lo editado en el Inspector en
+    // Play; json en el formato del Inspector, null = su valor por defecto).
+    bool setLiveValues(ecs::Entity entity, const std::vector<CppScriptValue>& values);
 
     // --- Play ---
     void start(ecs::World& world);
@@ -225,6 +280,32 @@ private:
 // el Package Manager) no se compila: sus .cpp y .h no entran en la DLL de los
 // scripts, ni en el editor ni al exportar, hasta que el usuario lo permita.
 inline constexpr const char* kCppBlockedMarker = ".cramion-codigo-bloqueado";
+
+// --- Inspector en vivo (3.1): piezas sin ventana (las usan las pruebas) ---
+// Un valor que da un script (Property<T>::current(): {"$e": id} para
+// entidades, {"uuid", "path"} para assets, listas...) en el formato que
+// guarda el Inspector: {"$uuid": "..."} (o null si no hay entidad) y
+// {"uuid": "..."}. entity_uuid: el UUID de una entidad por su id (vacio si no existe).
+std::string cppLiveValueToInspector(const std::string& script_json,
+                                    const std::function<std::string(std::uint64_t)>& entity_uuid);
+// Los nombres de los valores distintos de `before` a `after` (lo que se
+// edito en el Inspector), comparando el JSON ya leido (no el texto).
+std::vector<std::string> cppChangedValues(const std::vector<CppScriptValue>& before, const std::vector<CppScriptValue>& after);
+
+// --- Depurar (3.1): .vscode/launch.json para conectar un depurador ---
+struct CppDebugTarget {
+    std::uint32_t pid = 0;          // el proceso de los scripts (scriptProcessId)
+    std::string process_name;       // CramionScriptHost.exe, o el editor/juego con la DLL dentro
+    std::filesystem::path symbols;  // la carpeta de la DLL y sus .pdb (Library/CppScripts)
+};
+// El launch.json con las configuraciones de Cramion ("Cramion: ...", lldb de
+// CodeLLDB y cppvsdbg de Microsoft) puestas al dia y las demas como estaban.
+// existing: el texto que habia (vacio si no habia; con comentarios // vale).
+// Si no se puede leer, devuelve uno nuevo y avisa en `warning`.
+std::string cppDebugLaunchJson(const std::string& existing, const CppDebugTarget& target, std::string* warning = nullptr);
+// Lo escribe en <project_root>/.vscode/launch.json (si el que habia no se podia
+// leer, se guarda antes como launch.json.bak). message: que se hizo o el error.
+bool writeCppDebugLaunch(const std::filesystem::path& project_root, const CppDebugTarget& target, std::string& message);
 
 }  // namespace cramion::scripting
 

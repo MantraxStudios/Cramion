@@ -353,7 +353,9 @@ int main(int argc, char** argv) {
         cpp_scripts.setBuildFolder(so_folder);
         if (cpp_scripts.hasSources() && (cpp_scripts.dll().empty() || !cpp_scripts.upToDate())) {
             std::cout << "[Servidor] Compilando los scripts de C++ del juego..." << std::endl;
-            const scripting::CppCompileResult r = cpp_scripts.compile();
+            // Como el juego exportado (-O2, depuracion completa), no con el nivel
+            // del editor (3.1: script.cpp.EditorOptimization, -O1 por defecto).
+            const scripting::CppCompileResult r = cpp_scripts.compileForExport(so_folder);
             if (r.ok) {
                 std::cout << "[Servidor] Scripts compilados en " << r.seconds << " s" << std::endl;
                 cpp_scripts.setBuildFolder(so_folder);  // carga la .so mas nueva

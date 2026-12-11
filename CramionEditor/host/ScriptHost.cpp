@@ -123,6 +123,8 @@ SnapshotFn g_snapshot = nullptr;  // opcional (recarga en caliente)
 RestoreFn g_restore = nullptr;    // opcional
 using CoFaultFn = void* (*)();
 CoFaultFn g_co_fault = nullptr;   // opcional (cramion_co_fault: corrutinas)
+using PropertiesFn = int (*)(void*, const char*, char*, int, char*, int);
+PropertiesFn g_properties = nullptr;  // opcional (cramion_properties: Inspector en vivo, 3.1)
 
 std::unordered_map<std::uint32_t, void*> g_instances;
 
@@ -715,7 +717,7 @@ std::string describeFault() {
 // con su limpieza).
 struct Job {
     int kind;  // 0 crear, 1 evento, 2 destruir, 3 describir, 4 callback, 5 mensaje (cls = metodo), 6 snapshot, 7 restaurar,
-               // 8 duena de la corrutina que fallo (created = cramion_co_fault())
+               // 8 duena de la corrutina que fallo (created = cramion_co_fault()), 9 propiedades (json = lo que se cambia)
     const char* cls;
     std::uint64_t entity;
     const char* json;
@@ -747,6 +749,8 @@ void runJob(Job* j) {
         j->result = g_restore != nullptr ? g_restore(j->instance, j->json, j->error, j->error_size) : 0;
     } else if (j->kind == 8) {
         j->created = g_co_fault != nullptr ? g_co_fault() : nullptr;
+    } else if (j->kind == 9) {
+        j->result = g_properties != nullptr ? g_properties(j->instance, j->json, j->out, j->out_size, j->error, j->error_size) : 0;
     } else {
         j->result = g_callback(j->entity, j->json, j->error, j->error_size);
     }
@@ -839,6 +843,7 @@ void load(proto::Reader& r) {
     g_snapshot = reinterpret_cast<SnapshotFn>(GetProcAddress(g_dll, "cramion_snapshot"));
     g_restore = reinterpret_cast<RestoreFn>(GetProcAddress(g_dll, "cramion_restore"));
     g_co_fault = reinterpret_cast<CoFaultFn>(GetProcAddress(g_dll, "cramion_co_fault"));
+    g_properties = reinterpret_cast<PropertiesFn>(GetProcAddress(g_dll, "cramion_properties"));
     if (abi == nullptr || init == nullptr || count == nullptr || name == nullptr || g_create == nullptr || g_call == nullptr ||
         g_destroy == nullptr || g_describe == nullptr || g_callback == nullptr) {
         sendDone(ipc::Status::Missing, "la DLL no es de scripts de Cramion (faltan exportaciones del SDK)");
@@ -903,6 +908,7 @@ void load(proto::Reader& r) {
     g_snapshot = reinterpret_cast<SnapshotFn>(get("cramion_snapshot"));
     g_restore = reinterpret_cast<RestoreFn>(get("cramion_restore"));
     g_co_fault = reinterpret_cast<CoFaultFn>(get("cramion_co_fault"));
+    g_properties = reinterpret_cast<PropertiesFn>(get("cramion_properties"));
     if (abi == nullptr || init == nullptr || count == nullptr || name == nullptr || g_create == nullptr || g_call == nullptr ||
         g_destroy == nullptr || g_describe == nullptr || g_callback == nullptr) {
         sendDone(ipc::Status::Missing, "la DLL no es de scripts de Cramion (faltan exportaciones del SDK)");
@@ -1069,6 +1075,43 @@ void restore(proto::Reader& r) {
     }
 }
 
+// Inspector en vivo (3.1): los Property<T> de una instancia tal como estan (y
+// antes, lo que se cambio en el Inspector). Sin cramion_properties (DLL de un
+// SDK anterior): Missing, y el motor deja de pedirlo.
+void properties(proto::Reader& r) {
+    const std::uint32_t id = r.u32();
+    const std::string set = r.str();
+    const auto it = g_instances.find(id);
+    if (it == g_instances.end()) {
+        sendDone(ipc::Status::Missing, "no existe la instancia");
+        return;
+    }
+    if (g_properties == nullptr) {
+        sendDone(ipc::Status::Missing, "la DLL no tiene cramion_properties (SDK anterior a la 3.1: vuelve a compilar)");
+        return;
+    }
+    char error[2048] = {};
+    g_current = "leer sus propiedades (Inspector en vivo)";
+    std::vector<char> out(1 << 14);
+    const char* apply = set.empty() ? nullptr : set.c_str();
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        Job job{9, nullptr, 0, apply, out.data(), static_cast<int>(out.size()), it->second, 0, nullptr, error, sizeof(error), nullptr, 0};
+        if (!guarded(&job)) {
+            sendDone(ipc::Status::Crash, describeFault());
+            return;
+        }
+        if (job.result <= static_cast<int>(out.size())) {
+            proto::Writer extra;
+            extra.str(job.result > 0 ? out.data() : "{}");
+            sendDone(error[0] != 0 ? ipc::Status::Exception : ipc::Status::Ok, error, &extra);
+            return;
+        }
+        apply = nullptr;  // ya se pusieron: la segunda vez solo se lee (con sitio)
+        out.resize(static_cast<std::size_t>(job.result) + 16);
+    }
+    sendDone(ipc::Status::Exception, "propiedades demasiado grandes para el Inspector");
+}
+
 // Los eventos de una fase en un mensaje (Op::CallMany). Cada llamada va
 // protegida por separado, como un Call: si una falla, las demas siguen y esa
 // instancia se salta en el resto del lote (el motor la desactiva al leer la
@@ -1198,6 +1241,11 @@ int main(int argc, char** argv) {
     // Muere con el motor (aunque este en un bucle infinito); si ya no esta, nada.
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     if (engine_pid > 0 && getppid() != engine_pid) return 2;
+#if defined(PR_SET_PTRACER)
+    // Modo Depurar (script.cpp.Debug): gdb, lldb o VS Code se pueden conectar
+    // aunque Yama (ptrace_scope 1) solo deje depurar al proceso padre.
+    if (argc > 3 && std::strcmp(argv[3], "--depurable") == 0) prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+#endif
 #else
     (void)engine_pid;
 #endif
@@ -1264,6 +1312,7 @@ int main(int argc, char** argv) {
             case ipc::Op::Describe: describe(); break;
             case ipc::Op::Snapshot: snapshot(r); break;
             case ipc::Op::Restore: restore(r); break;
+            case ipc::Op::Properties: properties(r); break;
             case ipc::Op::Callback: callback(r); break;
             case ipc::Op::Message: {
                 const std::uint32_t id = r.u32();

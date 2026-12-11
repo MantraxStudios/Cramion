@@ -67,7 +67,10 @@ nlohmann::json cppCompileJson(const scripting::CppCompileResult& r, const script
     for (const scripting::ScriptError& e : scripts.errors()) runtime.push_back(json{{"file", e.file}, {"line", e.line}, {"message", e.message}});
     return json{{"ok", r.ok}, {"nothing_to_compile", r.nothing_to_compile}, {"compiler", r.compiler}, {"seconds", r.seconds},
                 {"errors", errors}, {"runtime_errors", runtime}, {"classes", scripts.classes()},
-                {"log", r.ok ? std::string() : r.log.substr(0, 4000)}};
+                {"log", r.ok ? std::string() : r.log.substr(0, 4000)},
+                // 3.1 (recarga rapida): compilados ahora, de la cache, sin cambios, cancelada y el nivel -O.
+                {"compiled", r.compiled}, {"reused", r.reused}, {"unchanged", r.unchanged}, {"cancelled", r.cancelled},
+                {"optimization", r.optimization}};
 }
 
 std::string base64(const std::vector<std::uint8_t>& data) {
@@ -1196,7 +1199,7 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         if (r.ok && !r.dll.empty()) {
             a.cpp_scripts_.usePrebuilt(r.dll);
             a.cpp_scripts_.setBuildFolder(a.project_.libraryFolder() / "CppScripts");
-            if (a.playing()) a.cpp_scripts_.reload();
+            if (a.playing() && !r.unchanged) a.cpp_scripts_.reload();
         }
         if (play_after) {  // Play esperaba a la compilacion que se acaba de recoger
             a.cpp_play_wait_ = EditorApp::CppPlayWait::Compiled;
