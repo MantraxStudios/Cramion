@@ -5,7 +5,7 @@
 ## Descarga
 
 - `Cramion-win64.zip`: descomprime y abre `CramionEditor.exe`. Si ya tienes Cramion, el actualizador te avisa solo.
-- SHA-256 de `Cramion-win64.zip`: `SHA_PENDIENTE`
+- SHA-256 de `Cramion-win64.zip`: `6543b188738893920adbb3769ee4f5de66a2d9a7d9dca72556cde5cfc3fe21cb`
 - `Cramion-win64.zip.sha256` y `Cramion-win64.zip.sig`: el SHA-256 y la firma Ed25519 del zip, que comprueba el actualizador.
 
 ## Lo nuevo
