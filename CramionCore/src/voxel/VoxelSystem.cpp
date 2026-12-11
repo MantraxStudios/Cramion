@@ -9,6 +9,7 @@
 // propaga la luz, se lanzan las secciones sucias y se piden las cercanas.
 
 #include "CramionCore/voxel/Voxel.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/physics/PhysicsSystem.h"
@@ -117,7 +118,7 @@ bool writeChunkFile(const std::filesystem::path& file, const ChunkData& chunk) {
 }
 
 bool readChunkFile(const std::filesystem::path& file, ChunkData& chunk) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (bytes.size() < 5 || bytes[0] != 'C' || bytes[1] != 'R' || bytes[2] != 'V' || bytes[3] != 'X') return false;
@@ -920,7 +921,7 @@ struct VoxelSystem::Impl {
             job.priority = static_cast<float>(d2);
             if (const std::filesystem::path file = chunkFile(pos.first, pos.second); !file.empty()) {
                 std::error_code error;
-                if (std::filesystem::exists(file, error)) job.saved = file;
+                if (vfs::exists(file, error)) job.saved = file;
             } else if (const auto dim = memory_chunks.find(dimension); dim != memory_chunks.end()) {
                 if (const auto it = dim->second.find(chunkKey(pos.first, pos.second)); it != dim->second.end()) job.saved_bytes = it->second;
             }
@@ -1722,7 +1723,7 @@ bool VoxelSystem::loadWorld(const std::string& name) {
     Impl& d = *impl_;
     if (!d.active) return false;
     const std::filesystem::path folder = d.save_root / fromUtf8(safeName(name));
-    std::ifstream in(folder / "world.json", std::ios::binary);
+    vfs::ifstream in(folder / "world.json", std::ios::binary);
     if (!in) return false;
     const nlohmann::json json = nlohmann::json::parse(in, nullptr, false);
     if (json.is_discarded()) return false;
@@ -1763,9 +1764,9 @@ bool VoxelSystem::saveWorld() {
 std::vector<WorldInfo> VoxelSystem::listWorlds() const {
     std::vector<WorldInfo> out;
     std::error_code error;
-    for (std::filesystem::directory_iterator it(impl_->save_root, error); !error && it != std::filesystem::directory_iterator();
+    for (vfs::directory_iterator it(impl_->save_root, error); !error && it != vfs::directory_iterator();
          it.increment(error)) {
-        std::ifstream in(it->path() / "world.json", std::ios::binary);
+        vfs::ifstream in(it->path() / "world.json", std::ios::binary);
         if (!in) continue;
         const nlohmann::json json = nlohmann::json::parse(in, nullptr, false);
         if (json.is_discarded()) continue;
@@ -2301,7 +2302,7 @@ Vec3 VoxelSystem::spawnPoint(const Vec3& around) const {
                     d.generator->generate(temp);
                     if (const std::filesystem::path file = d.chunkFile(cx, cz); !file.empty()) {
                         std::error_code error;
-                        if (std::filesystem::exists(file, error)) readChunkFile(file, temp);
+                        if (vfs::exists(file, error)) readChunkFile(file, temp);
                     } else if (mem != d.memory_chunks.end()) {
                         if (const auto it = mem->second.find(chunkKey(cx, cz)); it != mem->second.end()) decodeChunk(*it->second, temp);
                     }

@@ -5,7 +5,10 @@
 #include "CramionFX/asset/ObjLoader.h"
 #include "CramionFX/asset/TextureCompression.h"
 #include "UfbxLoader.h"
+#include <CramionFX/core/Vfs.h>
 
+#include <assimp/IOStream.hpp>
+#include <assimp/IOSystem.hpp>
 #include <assimp/Importer.hpp>
 #include <assimp/ProgressHandler.hpp>
 #include <assimp/config.h>
@@ -20,6 +23,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
@@ -46,6 +50,60 @@ bool isFbx(const std::filesystem::path& path) {
 
 bool useUfbx(const std::filesystem::path& path) {
     return g_fbx_loader.load() == FbxLoader::Ufbx && isFbx(path);
+}
+
+// Un modelo de origen (FBX, glTF, OBJ...) dentro del paquete del juego
+// exportado (3.1, modo directo): assimp lo lee, con sus .bin y texturas de al
+// lado, por la capa virtual (vfs) en vez de abrir archivos del disco.
+class VfsIoStream final : public Assimp::IOStream {
+public:
+    explicit VfsIoStream(std::vector<char> data) : data_(std::move(data)) {}
+    size_t Read(void* buffer, size_t size, size_t count) override {
+        if (size == 0 || count == 0) return 0;
+        const size_t items = std::min(count, (data_.size() - at_) / size);
+        std::memcpy(buffer, data_.data() + at_, items * size);
+        at_ += items * size;
+        return items;
+    }
+    size_t Write(const void*, size_t, size_t) override { return 0; }
+    aiReturn Seek(size_t offset, aiOrigin origin) override {
+        const size_t base = origin == aiOrigin_SET ? 0 : origin == aiOrigin_CUR ? at_ : data_.size();
+        if (offset > data_.size() - std::min(base, data_.size())) return aiReturn_FAILURE;
+        at_ = base + offset;
+        return aiReturn_SUCCESS;
+    }
+    size_t Tell() const override { return at_; }
+    size_t FileSize() const override { return data_.size(); }
+    void Flush() override {}
+
+private:
+    std::vector<char> data_;
+    size_t at_ = 0;
+};
+
+class VfsIoSystem final : public Assimp::IOSystem {
+public:
+    bool Exists(const char* file) const override { return vfs::is_regular_file(fromAssimp(file)); }
+    char getOsSeparator() const override { return '/'; }
+    Assimp::IOStream* Open(const char* file, const char* mode) override {
+        if (mode != nullptr && (std::strchr(mode, 'w') != nullptr || std::strchr(mode, 'a') != nullptr)) return nullptr;
+        std::vector<char> data;
+        if (!vfs::readFile(fromAssimp(file), data)) return nullptr;
+        return new VfsIoStream(std::move(data));
+    }
+    void Close(Assimp::IOStream* stream) override { delete stream; }
+
+private:
+    static std::filesystem::path fromAssimp(const char* file) {
+        const std::string text = file != nullptr ? file : "";
+        return std::filesystem::path(std::u8string(text.begin(), text.end()));
+    }
+};
+
+// Antes de importer.ReadFile: solo lo que sale del paquete cambia de lector
+// (el editor y lo que esta en disco siguen con el de assimp).
+void readThroughVfs(Assimp::Importer& importer, const std::filesystem::path& path) {
+    if (vfs::packed(path)) importer.SetIOHandler(new VfsIoSystem());
 }
 
 using core::Mat4;
@@ -102,7 +160,7 @@ bool decodeImage(const std::uint8_t* data, std::size_t size, TextureData& out) {
 // istreambuf_iterator era casi dos ordenes de magnitud mas lento: con las
 // ~1 GB de texturas de Bistro, la carga pasaba de minutos.
 bool readFile(const std::filesystem::path& path, std::vector<std::uint8_t>& bytes) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    vfs::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
         return false;
     }
@@ -600,7 +658,7 @@ private:
                  {directory_ / relative, directory_ / relative.filename(),
                   directory_ / "textures" / relative.filename()}) {
                 std::error_code error;
-                if (std::filesystem::is_regular_file(candidate, error)) {
+                if (vfs::is_regular_file(candidate, error)) {
                     // Se lee despues, en paralelo con las demas (decodeTextures).
                     texture.source_path = candidate.string();
                     loaded = true;
@@ -962,7 +1020,7 @@ bool limitTextureSize(TextureData& texture, std::uint32_t max_size) {
 std::filesystem::path sourceFilePath(const std::string& source) {
     std::filesystem::path path(std::u8string(source.begin(), source.end()));
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) path = std::filesystem::path(source);
+    if (!vfs::exists(path, ec)) path = std::filesystem::path(source);
     return path;
 }
 
@@ -1233,6 +1291,7 @@ std::vector<std::string> repairAnimations(aiScene& scene) {
 // la malla, sigue fallando como antes).
 const aiScene* readSceneRepairingTakes(Assimp::Importer& importer, const std::filesystem::path& path,
                                        unsigned int flags) {
+    readThroughVfs(importer, path);
     const aiScene* scene = importer.ReadFile(utf8(path), flags);
     if (scene != nullptr || (flags & aiProcess_ValidateDataStructure) == 0) return scene;
     const std::string first_error = importer.GetErrorString();
@@ -1605,7 +1664,7 @@ bool resolveLazyTexture(const TextureData& lazy, TextureData& out) {
     // Un archivo: decodeTexture mira la cache por su ruta y fecha (sin leerlo)
     // y si no esta lo lee, lo comprime y lo guarda.
     out.source_path = lazy.source_path;
-    if (!std::filesystem::exists(sourceFilePath(lazy.source_path))) return false;
+    if (!vfs::exists(sourceFilePath(lazy.source_path))) return false;
     const bool ok = decodeTexture(out, log_mutex);
     out.source_path.clear();
     return ok;
@@ -1618,6 +1677,7 @@ float fileUnitScale(const std::filesystem::path& path) {
     if (extension != ".fbx") return 1.0f;  // glTF en metros; OBJ sin unidades
     if (useUfbx(path)) return detail::ufbxFileUnitScale(path);
     Assimp::Importer importer;
+    readThroughVfs(importer, path);
     // Sin postproceso: solo la cabecera y los metadatos.
     const aiScene* scene = importer.ReadFile(utf8(path), 0);
     return scene != nullptr ? sceneUnitScale(*scene) : 1.0f;
@@ -1664,6 +1724,7 @@ std::vector<AnimationClip> loadAnimationClips(const std::filesystem::path& path,
     importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);
     // Sin postproceso de mallas: solo hacen falta los nodos y las pistas. Un
     // archivo sin malla sale "incompleto" para assimp: vale si trae animaciones.
+    readThroughVfs(importer, path);
     const aiScene* scene = importer.ReadFile(utf8(path), 0);
     // Sin validacion: las pistas nulas o sin claves de una toma rota se quitan
     // aqui (con aviso) en vez de romper la conversion.

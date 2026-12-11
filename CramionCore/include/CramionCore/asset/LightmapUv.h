@@ -85,6 +85,10 @@ struct LightmapUvSet {
         // Ya en memoria (el boton "Generar UV de lightmap" o el horneado):
         // no se lee nada.
         std::shared_ptr<const LightmapUvLayout> layout;
+        // 3.1: los `stored` bytes del trozo ya leidos (un .crbake dentro del
+        // .crpack en modo directo: releerlo por su posicion descomprimiria el
+        // archivo desde el principio en cada pieza).
+        std::shared_ptr<const std::vector<std::uint8_t>> bytes;
     };
     std::unordered_map<LightmapUvPartKey, Source, LightmapUvPartKeyHash> parts;
     std::shared_ptr<const LightmapUvLayout> load(const Uuid& model, int part) const;  // nullptr si no hay o esta danada

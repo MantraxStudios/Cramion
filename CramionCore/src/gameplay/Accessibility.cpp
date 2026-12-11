@@ -1,4 +1,5 @@
 #include "CramionCore/gameplay/Accessibility.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -60,7 +61,7 @@ bool accessibilityFromJson(const std::string& text, AccessibilitySettings& s) {
 
 bool loadAccessibility() {
     if (g_file.empty()) return false;
-    std::ifstream in(g_file, std::ios::binary);
+    vfs::ifstream in(g_file, std::ios::binary);
     if (!in) return false;
     std::stringstream ss;
     ss << in.rdbuf();

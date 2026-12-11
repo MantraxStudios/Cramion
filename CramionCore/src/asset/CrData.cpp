@@ -1,4 +1,5 @@
 #include "CrData.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionFX/asset/ModelCache.h>
 
@@ -132,7 +133,7 @@ std::string utf8(const std::filesystem::path& path) {
 }
 
 std::optional<Header> readHeader(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         return std::nullopt;
     }
@@ -184,7 +185,7 @@ namespace {
 // solo las piezas de `wanted` (vacio = todas).
 bool readModelFrom(const std::filesystem::path& file, Header& header, ModelContent& content, bool geometry,
                    const std::vector<bool>& wanted) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in || !readHeaderFrom(in, header) || header.type != AssetType::Model) {
         return false;
     }
@@ -269,7 +270,7 @@ void writeEnvironment(const std::filesystem::path& file, const Header& header,
 
 bool readEnvironment(const std::filesystem::path& file, Header& header, std::string& extension,
                      std::vector<std::uint8_t>& bytes) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in || !readHeaderFrom(in, header) || header.type != AssetType::Environment) {
         return false;
     }
@@ -292,7 +293,7 @@ std::filesystem::path fromUtf8(const std::string& text) {
 std::filesystem::path uniquePath(const std::filesystem::path& folder, const std::string& stem,
                                  const std::string& extension) {
     std::filesystem::path candidate = folder / fromUtf8(stem + extension);
-    for (int i = 1; std::filesystem::exists(candidate); ++i) {
+    for (int i = 1; vfs::exists(candidate); ++i) {
         candidate = folder / fromUtf8(stem + " " + std::to_string(i) + extension);
     }
     return candidate;

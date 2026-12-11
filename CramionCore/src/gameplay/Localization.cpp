@@ -1,4 +1,5 @@
 #include "CramionCore/gameplay/Localization.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -29,7 +30,7 @@ namespace {
 constexpr const char* kSettingsFile = "settings.json";
 
 bool readText(const std::filesystem::path& file, std::string& out) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     std::ostringstream ss;
     ss << in.rdbuf();

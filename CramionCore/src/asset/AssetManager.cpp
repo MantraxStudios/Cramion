@@ -1,4 +1,5 @@
 #include "CramionCore/asset/AssetManager.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/asset/Importer.h"
 
@@ -530,9 +531,9 @@ std::filesystem::path AssetManager::environmentFile(const Uuid& uuid) {
 
     // Ya extraido y mas nuevo que el .crdata: no se repite (el HDR de Bistro
     // son 24 MB).
-    if (std::filesystem::exists(extracted, error) &&
-        std::filesystem::last_write_time(extracted, error) >=
-            std::filesystem::last_write_time(info->path, error)) {
+    if (vfs::exists(extracted, error) &&
+        vfs::last_write_time(extracted, error) >=
+            vfs::last_write_time(info->path, error)) {
         return extracted;
     }
 

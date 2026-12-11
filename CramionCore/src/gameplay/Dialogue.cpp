@@ -1,5 +1,6 @@
 #include "CramionCore/gameplay/Dialogue.h"
 #include "CramionCore/ecs/World.h"  // la definicion de ComponentRegistry::registerComponent<T>
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/gameplay/Localization.h"
 
@@ -296,7 +297,7 @@ std::string serializeDialogue(const DialogueAsset& asset) {
 }
 
 bool loadDialogue(const std::filesystem::path& file, DialogueAsset& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         if (error) *error = "no se pudo abrir " + file.filename().string();
         return false;

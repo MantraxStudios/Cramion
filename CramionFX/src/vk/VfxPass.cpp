@@ -1,5 +1,6 @@
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VfxPass.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/asset/MobileTextures.h"
@@ -828,7 +829,7 @@ double cpuSeconds() {
 
 std::filesystem::file_time_type fileStamp(const std::filesystem::path& file) {
     std::error_code error;
-    const std::filesystem::file_time_type stamp = std::filesystem::last_write_time(file, error);
+    const std::filesystem::file_time_type stamp = vfs::last_write_time(file, error);
     return error ? std::filesystem::file_time_type{} : stamp;
 }
 

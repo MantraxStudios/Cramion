@@ -1,4 +1,5 @@
 #include "CramionCore/vfx/VisualEffect.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/asset/AssetManager.h"
 #include "CramionCore/asset/MaterialAsset.h"
@@ -796,7 +797,7 @@ bool vfxGraphFromText(const std::string& text, VfxGraph& out, std::string* error
 }
 
 bool loadVfxGraph(const std::filesystem::path& path, VfxGraph& out, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
+    vfs::ifstream file(path, std::ios::binary);
     if (!file) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;
@@ -2383,7 +2384,7 @@ VfxSystem::ModelLook& VfxSystem::modelLook(const Uuid& model) {
             // (source_path sale de path::string() al importar: se vuelve igual.)
             const std::filesystem::path file = t.source_path.empty() ? std::filesystem::path{} : std::filesystem::path(t.source_path);
             std::error_code ec;
-            if (!file.empty() && std::filesystem::is_regular_file(file, ec)) {
+            if (!file.empty() && vfs::is_regular_file(file, ec)) {
                 look.file = file;
             } else {
                 look.embedded = true;

@@ -24,6 +24,7 @@
 
 #include "Dialogs.h"
 #include "EditorAssetGraph.h"
+#include "ExportPack.h"
 #include "SystemUtil.h"
 
 #include <CramionCore/ecs/SceneSerializer.h>
@@ -119,82 +120,6 @@ bool isInside(const std::filesystem::path& child, const std::filesystem::path& p
         if (ci == c.end() || *ci != *pi) return false;
     }
     return true;
-}
-
-// Las imagenes que nombran los scripts, las escenas y los prefabs del
-// proyecto ("UI/....png"): las de la interfaz en BC7 y, en Android, las
-// imagenes sueltas en ASTC/ETC2 (sprites, terreno, VFX, interfaz).
-std::set<std::filesystem::path> referencedImages(const std::filesystem::path& assets_root,
-                                                 const std::atomic<bool>& cancel) {
-    std::set<std::filesystem::path> ui_images;
-    // Textos entre comillas (en una linea) que acaban en una
-    // extension de imagen. A mano y no con std::regex: la
-    // implementacion recursiva de MSVC puede reventar la pila
-    // con textos entre comillas muy largos.
-    const std::filesystem::path root_normal = assets_root.lexically_normal();
-    const auto scanQuoted = [&](const std::string& text) {
-        static constexpr const char* kExtensions[] = {".png", ".jpg", ".jpeg", ".tga"};
-        std::size_t open = text.find('"');
-        while (open != std::string::npos) {
-            std::size_t close = open + 1;
-            while (close < text.size() && text[close] != '"' && text[close] != '\r' && text[close] != '\n') {
-                ++close;
-            }
-            if (close >= text.size()) break;
-            if (text[close] != '"') {  // fin de linea sin cerrar: la siguiente comilla
-                open = text.find('"', close);
-                continue;
-            }
-            std::string candidate = text.substr(open + 1, close - open - 1);
-            std::string lower = candidate;
-            std::transform(lower.begin(), lower.end(), lower.begin(),
-                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-            bool image = false;
-            for (const char* extension : kExtensions) {
-                const std::size_t n = std::strlen(extension);
-                if (lower.size() > n && lower.compare(lower.size() - n, n, extension) == 0) image = true;
-            }
-            if (!image) {
-                // Como la regex: la comilla de cierre puede abrir el siguiente texto.
-                open = close;
-                continue;
-            }
-            // "UI\\icono.png" en un .cpp: la barra escapada.
-            for (std::size_t p = candidate.find("\\\\"); p != std::string::npos;
-                 p = candidate.find("\\\\", p + 1)) {
-                candidate.replace(p, 2, "/");
-            }
-            const std::filesystem::path relative(std::u8string(candidate.begin(), candidate.end()));
-            if (relative.is_relative() && !relative.has_root_name()) {
-                const std::filesystem::path file = (assets_root / relative).lexically_normal();
-                // Solo lo que queda dentro de los assets del proyecto.
-                const std::filesystem::path inside = file.lexically_relative(root_normal);
-                std::error_code fe;
-                if (!inside.empty() && *inside.begin() != ".." && std::filesystem::is_regular_file(file, fe)) {
-                    ui_images.insert(file);
-                }
-            }
-            open = text.find('"', close + 1);
-        }
-    };
-    std::error_code e;
-    for (auto it = std::filesystem::recursive_directory_iterator(
-             assets_root, std::filesystem::directory_options::skip_permission_denied, e);
-         it != std::filesystem::recursive_directory_iterator() && !cancel; it.increment(e)) {
-        if (e || !it->is_regular_file(e)) continue;
-        std::string ext = dialogs::utf8(it->path().extension());
-        std::transform(ext.begin(), ext.end(), ext.begin(),
-                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        if (ext != ".cpp" && ext != ".h" && ext != ".hpp" && ext != ".crscene" && ext != ".crprefab") continue;
-        // (Una escena enorme no se lee entera por unas rutas.)
-        std::error_code se;
-        const auto file_bytes = it->file_size(se);
-        if (se || file_bytes > 64ull * 1024 * 1024) continue;
-        std::ifstream in(it->path(), std::ios::binary);
-        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        scanQuoted(text);
-    }
-    return ui_images;
 }
 
 std::filesystem::path exportFolderMemory(const project::ProjectInfo& project) {
@@ -531,36 +456,22 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
 
     // Los assets del juego, comprimidos en un solo archivo .crpack.
     job->pack_file = game / dialogs::fromUtf8(game_name + ".crpack");
-    const auto pack_file = [&](const std::filesystem::path& from, const std::filesystem::path& inside) {
-        std::error_code e;
-        const auto size = std::filesystem::file_size(from, e);
-        if (e) return;
-        const std::u8string generic = inside.generic_u8string();  // con '/'
-        job->pack.push_back(project::PackInput{from, std::string(generic.begin(), generic.end())});
-        job->total += size;
-    };
-    const auto pack_folder = [&](const std::filesystem::path& from, const std::filesystem::path& inside) {
-        std::error_code e;
-        std::filesystem::recursive_directory_iterator it(from, std::filesystem::directory_options::skip_permission_denied, e);
-        for (; !e && it != std::filesystem::recursive_directory_iterator(); it.increment(e)) {
-            std::error_code fe;
-            if (it->is_regular_file(fe)) pack_file(it->path(), inside / std::filesystem::relative(it->path(), from, fe));
-        }
-    };
-    pack_file(project_.file, project_.file.filename());
     // Exportar solo lo usado (Configuraciones de compilacion, apagado por
     // defecto): lo que arrastran las escenas de la compilacion, Resources/ y
     // lo demas que se pide (EditorAssetGraph.cpp). Sin grafo: Assets/ entero.
     std::vector<std::filesystem::path> used_assets;
-    if (config.export_only_used && exportUsedAssets(config, used_assets, job->assets_summary)) {
-        for (const std::filesystem::path& file : used_assets) {
-            std::error_code fe;
-            pack_file(file, std::filesystem::path("Assets") / std::filesystem::relative(file, project_.assetsFolder(), fe));
-        }
-    } else {
-        pack_folder(project_.assetsFolder(), "Assets");
+    const bool only_used = config.export_only_used && exportUsedAssets(config, used_assets, job->assets_summary);
+    job->total += collectProjectPack(project_.file, project_.assetsFolder(), project_.settingsFolder(),
+                                     only_used ? &used_assets : nullptr, job->pack);
+    // 3.1: en modo directo la carpeta de datos del juego no tiene los assets;
+    // con Directo, si un script la lee por su cuenta, se exporta con Extraer
+    // (exportPackMode, ExportPack.h). Directo siempre: solo el aviso.
+    const ExportPackMode pack_read = exportPackMode(config.pack_mode, project_.assetsFolder());
+    if (!pack_read.warning.empty()) {
+        if (!job->assets_summary.empty()) job->assets_summary += "\n\n";
+        job->assets_summary += pack_read.warning;
+        std::cout << "[Exportar] " << pack_read.warning << '\n';
     }
-    pack_folder(project_.settingsFolder(), "ProjectSettings");
 
     // Escena inicial: la del proyecto o la que esta abierta.
     std::filesystem::path first_scene = scene_path_;
@@ -571,7 +482,7 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
     if (const Uuid chosen = Uuid::parse(config.startup_scene); chosen.valid()) {
         if (const auto info = database_->find(chosen)) first_scene = info->path;
     }
-    job->game_ini = "scene=" + assetRelative(first_scene) + "\n" + buildConfigIni(config, buildGameName());
+    job->game_ini = "scene=" + assetRelative(first_scene) + "\n" + buildConfigIni(config, buildGameName()) + pack_read.ini;
     // Identificador de esta compilacion: el juego de Android recopia sus
     // archivos del APK cuando cambia.
     job->game_ini += "build=" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + "\n";
@@ -660,290 +571,33 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
                 j->batch_summary += "\nIcono: " + icon_error;
             }
         }
-        // Static batching: cada escena con objetos Static va al paquete como
-        // una copia con sus mallas combinadas (el proyecto no se toca).
-        if (j->static_batching && !j->cancel && j->error.empty()) {
-            assets::AssetDatabase database;
-            database.open(j->assets_root);
-            std::error_code e;
-            std::filesystem::remove_all(j->batch_cache, e);
-            std::filesystem::create_directories(j->batch_cache, e);
-            const std::size_t count = j->pack.size();
-            for (std::size_t i = 0; i < count && !j->cancel; ++i) {
-                std::string extension = dialogs::utf8(j->pack[i].source.extension());
-                std::transform(extension.begin(), extension.end(), extension.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (extension != ".crscene") continue;
-                const std::string scene_name = dialogs::utf8(j->pack[i].source.stem());
-                {
-                    std::lock_guard lock(j->mutex);
-                    j->current = "Combinando mallas estaticas: " + scene_name;
-                }
-                ecs::World world;
-                std::string error;
-                if (!ecs::loadScene(world, j->pack[i].source, &error)) {
-                    std::cerr << "[Exportar] No se pudo abrir " << scene_name << " para combinar: " << error << '\n';
-                    continue;
-                }
-                const std::string id = std::to_string(i) + "_" + safeFolderName(scene_name);
-                const std::filesystem::path model = j->batch_cache / dialogs::fromUtf8(id + ".crdata");
-                ecs::StaticBatchReport report;
-                // Lo que lleva lightmap se queda fuera del lote: el lote pierde su
-                // UV2 y crea UUID nuevos (PLAN-LIGHTMAPS 1.2). Solo los registros
-                // del .crbake de la escena (LMRC), sin las paginas.
-                ecs::StaticBatchOptions options;
-                std::vector<gfx::LightmapRecord> lightmap_records;
-                lighting::loadLightmapRecords(lighting::bakedLightingFile(j->pack[i].source), lightmap_records);
-                if (!lightmap_records.empty()) {
-                    auto lightmapped = std::make_shared<std::unordered_set<Uuid>>();
-                    for (const gfx::LightmapRecord& r : lightmap_records) {
-                        if (r.page != gfx::kLightmapNone) lightmapped->insert(Uuid{r.entity[0], r.entity[1]});
-                    }
-                    options.keep_out = [lightmapped](const Uuid& entity) { return lightmapped->contains(entity); };
-                }
-                if (!ecs::buildStaticBatch(world, database, model, options, report)) {
-                    std::cout << "[Exportar] " << scene_name << ": " << report.message << '\n';
-                    continue;
-                }
-                const std::filesystem::path scene = j->batch_cache / dialogs::fromUtf8(id + ".crscene");
-                if (!ecs::saveScene(world, scene, &error)) {
-                    std::cerr << "[Exportar] No se pudo guardar la escena combinada " << scene_name << ": " << error
-                              << '\n';
-                    std::filesystem::remove(model, e);
-                    continue;
-                }
-                j->total += std::filesystem::file_size(model, e);
-                j->pack[i].source = scene;
-                j->pack.push_back(project::PackInput{model, "Assets/_StaticBatches/" + id + ".crdata"});
-                std::cout << "[Exportar] Static batching en " << scene_name << ": " << report.message << '\n';
-                j->batch_summary += "\n" + scene_name + ": " + report.message;
-            }
-        }
-        // Texturas comprimidas (BC1/BC7, las de la cache del editor) en
-        // TextureCache/ con la clave que buscara el juego: sus rutas dentro de
-        // Assets (las de los materiales) o sus bytes (las de los modelos).
-        if (j->compress_textures && !j->cancel && j->error.empty()) {
-            std::unordered_set<std::uint64_t> added;
-            std::uint64_t bytes = 0;
-            const auto add = [&](const asset::TextureData& texture) {
-                std::filesystem::path dds;
-                const std::uint64_t key = asset::prepareExportTexture(texture, j->assets_root, dds);
-                if (key == 0 || !added.insert(key).second) return;
-                std::error_code e;
-                const auto size = std::filesystem::file_size(dds, e);
-                if (e) return;
-                char name[48];
-                std::snprintf(name, sizeof(name), "TextureCache/%016llx.dds", static_cast<unsigned long long>(key));
-                j->pack.push_back(project::PackInput{dds, name});
-                j->total += size;
-                bytes += size;
-            };
-            for (std::size_t i = 0; i < j->material_textures.size() && !j->cancel; ++i) {
-                {
-                    std::lock_guard lock(j->mutex);
-                    j->current = "Comprimiendo texturas (" + std::to_string(i + 1) + "/" +
-                                 std::to_string(j->material_textures.size()) + "): " + j->material_textures[i].name;
-                }
-                add(j->material_textures[i]);
-            }
-            // Imagenes de la interfaz (ImGuiLayer::uiImage): las que nombran
-            // los scripts, las escenas y los prefabs del proyecto ("UI/....png"),
-            // en BC7 si no pierden nitidez (loadUiTexture mide el PSNR).
-            {
-                const std::set<std::filesystem::path> ui_images = referencedImages(j->assets_root, j->cancel);
-                std::error_code e;
-                std::size_t ui_count = 0;
-                for (const std::filesystem::path& file : ui_images) {
-                    if (j->cancel) break;
-                    {
-                        std::lock_guard lock(j->mutex);
-                        j->current = "Comprimiendo la interfaz: " + dialogs::utf8(file.filename());
-                    }
-                    std::filesystem::path dds;
-                    const std::uint64_t key = asset::prepareExportUiTexture(file, 2048, j->assets_root, dds);
-                    if (key == 0 || !added.insert(key).second) continue;
-                    const auto size = std::filesystem::file_size(dds, e);
-                    if (e) continue;
-                    char name[48];
-                    std::snprintf(name, sizeof(name), "TextureCache/%016llx.dds", static_cast<unsigned long long>(key));
-                    j->pack.push_back(project::PackInput{dds, name});
-                    j->total += size;
-                    bytes += size;
-                    ++ui_count;
-                }
-                std::cout << "[Exportar] Imagenes de interfaz en BC7: " << ui_count << " de " << ui_images.size() << '\n';
-            }
-            const std::size_t count = j->pack.size();
-            for (std::size_t i = 0; i < count && !j->cancel; ++i) {
-                std::string extension = dialogs::utf8(j->pack[i].source.extension());
-                std::transform(extension.begin(), extension.end(), extension.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (extension != ".crdata") continue;
-                {
-                    std::lock_guard lock(j->mutex);
-                    j->current = "Comprimiendo texturas: " + dialogs::utf8(j->pack[i].source.stem());
-                }
-                for (const asset::TextureData& texture : assets::AssetManager::readModelTextures(j->pack[i].source)) {
-                    add(texture);
-                }
-            }
-            std::cout << "[Exportar] Texturas comprimidas: " << added.size() << " (" << (bytes >> 20) << " MB)\n";
-        }
-        // Android: las texturas en ASTC 4x4 (y ETC2 de respaldo) en TextureCache/
-        // con la clave que buscara el juego (MobileTextures.h). Lo convertido
-        // queda en Library/Cache/MobileTextures para la proxima vez.
-        if (j->android && j->mobile_texture_format > 0 && !j->cancel && j->error.empty()) {
-            std::vector<asset::MobileFormat> formats;
-            if (asset::astcEncoderAvailable()) formats.push_back(asset::MobileFormat::Astc4x4);
-            if (j->mobile_texture_format >= 2 || formats.empty()) formats.push_back(asset::MobileFormat::Etc2Rgba8);
-            std::unordered_set<std::string> added;
-            std::uint64_t bytes = 0;
-            std::size_t converted = 0;
-            const auto add = [&](const asset::TextureData& texture) {
-                for (const asset::MobileFormat format : formats) {
-                    if (j->cancel) return;
-                    std::filesystem::path file;
-                    const std::uint64_t key =
-                        asset::prepareMobileExportTexture(texture, j->assets_root, format, j->mobile_cache, file);
-                    if (key == 0) continue;
-                    char name[48];
-                    std::snprintf(name, sizeof(name), "TextureCache/%016llx%s", static_cast<unsigned long long>(key),
-                                  asset::mobileTextureExtension(format));
-                    if (!added.insert(name).second) continue;
-                    std::error_code e;
-                    const auto size = std::filesystem::file_size(file, e);
-                    if (e) continue;
-                    j->pack.push_back(project::PackInput{file, name});
-                    j->total += size;
-                    bytes += size;
-                    ++converted;
-                }
-            };
-            for (std::size_t i = 0; i < j->material_textures.size() && !j->cancel; ++i) {
-                {
-                    std::lock_guard lock(j->mutex);
-                    j->current = "Texturas de movil (" + std::to_string(i + 1) + "/" +
-                                 std::to_string(j->material_textures.size()) + "): " + j->material_textures[i].name;
-                }
-                add(j->material_textures[i]);
-            }
-            const std::size_t count = j->pack.size();
-            for (std::size_t i = 0; i < count && !j->cancel; ++i) {
-                std::string extension = dialogs::utf8(j->pack[i].source.extension());
-                std::transform(extension.begin(), extension.end(), extension.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (extension != ".crdata") continue;
-                {
-                    std::lock_guard lock(j->mutex);
-                    j->current = "Texturas de movil: " + dialogs::utf8(j->pack[i].source.stem());
-                }
-                for (const asset::TextureData& texture : assets::AssetManager::readModelTextures(j->pack[i].source)) {
-                    add(texture);
-                }
-            }
-            // Las imagenes que no pasan por los modelos (interfaz, sprites,
-            // terreno, VFX): las que nombran las escenas, los prefabs y los
-            // scripts, con su propia clave (asset::mobileImageKey). Solo si no
-            // pierden nitidez (como la interfaz en BC7): si no, RGBA8.
-            std::size_t images = 0;
-            std::size_t blurry = 0;
-            for (const std::filesystem::path& image : referencedImages(j->assets_root, j->cancel)) {
-                if (j->cancel) break;
-                {
-                    std::lock_guard lock(j->mutex);
-                    j->current = "Texturas de movil (imagenes): " + dialogs::utf8(image.filename());
-                }
-                for (const asset::MobileFormat format : formats) {
-                    std::filesystem::path file;
-                    double psnr = 0.0;
-                    const std::uint64_t key = asset::prepareMobileExportImage(image, j->assets_root, format,
-                                                                              j->mobile_cache, file, 4096, &psnr);
-                    if (key == 0) {
-                        if (psnr > 0.0) {
-                            ++blurry;
-                            std::cout << "[Exportar] " << dialogs::utf8(image.filename()) << " sin "
-                                      << (format == asset::MobileFormat::Astc4x4 ? "ASTC" : "ETC2") << " (PSNR "
-                                      << psnr << " dB < " << asset::kMinUiPsnr << "): RGBA8\n";
-                        }
-                        continue;
-                    }
-                    char name[48];
-                    std::snprintf(name, sizeof(name), "TextureCache/%016llx%s", static_cast<unsigned long long>(key),
-                                  asset::mobileTextureExtension(format));
-                    if (!added.insert(name).second) continue;
-                    std::error_code e;
-                    const auto size = std::filesystem::file_size(file, e);
-                    if (e) continue;
-                    j->pack.push_back(project::PackInput{file, name});
-                    j->total += size;
-                    bytes += size;
-                    ++converted;
-                    ++images;
-                }
-            }
-            std::cout << "[Exportar] Texturas de movil de imagenes sueltas: " << images;
-            if (blurry > 0) std::cout << " (" << blurry << " se quedan en RGBA8: perdian nitidez)";
-            std::cout << '\n';
-            std::cout << "[Exportar] Texturas de movil (" << (formats.front() == asset::MobileFormat::Astc4x4 ? "ASTC 4x4" : "ETC2")
-                      << (formats.size() > 1 ? " + ETC2" : "") << "): " << converted << " (" << (bytes >> 20) << " MB)\n";
-        }
-        // Android no tiene compilador de shaders: cada .crshader va al paquete
-        // tambien compilado (<archivo>.vert.spv / .frag.spv al lado).
-        if (j->android && !j->cancel && j->error.empty()) {
-            const std::filesystem::path spv_cache = j->batch_cache.parent_path() / "AndroidShaders";
-            std::error_code e;
-            std::filesystem::remove_all(spv_cache, e);
-            const std::size_t count = j->pack.size();
-            for (std::size_t i = 0; i < count; ++i) {
-                std::string extension = dialogs::utf8(j->pack[i].source.extension());
-                std::transform(extension.begin(), extension.end(), extension.begin(),
-                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-                if (extension != ".crshader") continue;
-                // Con el mismo montaje que en el editor (RenderSync): domain
-                // transparent sale con surface_forward.frag y, con vertex() en
-                // lo opaco, tambien su sombra (<archivo>.shadow.vert.spv).
-                assets::SurfaceShaderSource shader;
-                assets::SurfaceShaderPrograms programs;
-                std::string error;
-                if (!assets::loadSurfaceShader(j->pack[i].source, shader, &error) ||
-                    !assets::compileSurfaceShader(shader, assets::surfaceTemplateDirectory(), programs, &error)) {
-                    std::cerr << "[Exportar] El shader " << j->pack[i].path << " no compila (en el movil se vera sin el): " << error
-                              << '\n';
-                    continue;
-                }
-                const std::filesystem::path base = spv_cache / std::to_string(i);
-                const std::filesystem::path vfile = std::filesystem::path(base).concat(".vert.spv");
-                const std::filesystem::path ffile = std::filesystem::path(base).concat(".frag.spv");
-                const std::filesystem::path sfile = std::filesystem::path(base).concat(".shadow.vert.spv");
-                if (assets::writePrecompiledSurfaceShader(vfile, ffile, programs.vertex, programs.fragment)) {
-                    j->pack.push_back(project::PackInput{vfile, j->pack[i].path + ".vert.spv"});
-                    j->pack.push_back(project::PackInput{ffile, j->pack[i].path + ".frag.spv"});
-                    if (assets::writePrecompiledSurfaceShadow(sfile, programs.shadow_vertex)) {
-                        j->pack.push_back(project::PackInput{sfile, j->pack[i].path + ".shadow.vert.spv"});
-                    }
-                }
-            }
-        }
-        // Los assets al paquete (siempre se rehace: es rapido y asi nunca queda viejo).
+        // El paquete (ExportPack.cpp): static batching, texturas comprimidas,
+        // las de movil y los shaders de Android, y escribirlo.
         if (!j->cancel && j->error.empty()) {
-            // Videos a nivel 1: ya vienen comprimidos (H.264...); a 6 solo
-            // gastarian CPU sin ganar nada.
-            for (project::PackInput& input : j->pack) {
-                if (video::isVideoFile(input.source)) input.level = 1;
-            }
-            const std::uint64_t base = j->done;
-            std::string error;
-            const bool ok = project::writePack(j->pack_file, j->pack, 6, [j, base](std::uint64_t done, const std::string& current) {
-                j->done = base + done;
-                if (!current.empty()) {
-                    std::lock_guard lock(j->mutex);
-                    j->current = "Comprimiendo " + current;
-                }
-                return !j->cancel.load();
-            }, &error);
+            ExportPackJob pack;
+            pack.pack = std::move(j->pack);
+            pack.pack_file = j->pack_file;
+            pack.assets_root = j->assets_root;
+            pack.static_batching = j->static_batching;
+            pack.batch_cache = j->batch_cache;
+            pack.compress_textures = j->compress_textures;
+            pack.material_textures = std::move(j->material_textures);
+            pack.android = j->android;
+            pack.mobile_texture_format = j->mobile_texture_format;
+            pack.mobile_cache = j->mobile_cache;
+            pack.done = &j->done;
+            pack.total = &j->total;
+            pack.cancel = &j->cancel;
+            pack.status = [j](const std::string& what) {
+                std::lock_guard lock(j->mutex);
+                j->current = what;
+            };
+            const bool ok = buildExportPack(pack);
+            j->batch_summary += pack.batch_summary;
+            j->pack = std::move(pack.pack);
             if (!ok && !j->cancel) {
                 std::lock_guard lock(j->mutex);
-                j->error = error;
+                j->error = pack.error;
             }
         }
         if (!j->cancel && j->error.empty()) {

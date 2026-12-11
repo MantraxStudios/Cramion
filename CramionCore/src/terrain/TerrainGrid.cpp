@@ -1,4 +1,5 @@
 #include "CramionCore/terrain/TerrainGrid.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/ecs/World.h"
@@ -388,7 +389,7 @@ void TerrainStreamer::startLoad(TerrainStore& store, const GridState& state, int
             }
             auto data = std::make_shared<TerrainData>();
             std::error_code ec;
-            if (!std::filesystem::exists(file, ec) || !data->load(file)) {
+            if (!vfs::exists(file, ec) || !data->load(file)) {
                 data->create(res, splat);  // tesela nueva: plana (se guarda al editarla)
                 data->setSaved();
             }
@@ -750,7 +751,7 @@ void TerrainStreamer::loadNow(ecs::World& world, TerrainStore& store, const Vec3
                         auto data = std::make_shared<TerrainData>();
                         std::error_code ec;
                         const std::filesystem::path file = store.absolute(path);
-                        if (!std::filesystem::exists(file, ec) || !data->load(file)) {
+                        if (!vfs::exists(file, ec) || !data->load(file)) {
                             data->create(g.tileResolution(),
                                          static_cast<std::uint32_t>(std::clamp(g.splat_resolution, 16, 4096)));
                             data->setSaved();

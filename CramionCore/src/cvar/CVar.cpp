@@ -1,4 +1,5 @@
 #include "CramionCore/cvar/CVar.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -315,7 +316,7 @@ std::string Registry::saveJson() const {
 }
 
 bool Registry::load(const std::filesystem::path& file, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         if (error != nullptr) *error = "no se pudo abrir";
         return false;

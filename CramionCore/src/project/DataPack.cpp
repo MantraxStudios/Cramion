@@ -3,6 +3,8 @@
 #include "CramionCore/Uuid.h"
 #include "CramionCore/asset/AssetDatabase.h"
 
+#include <CramionFX/core/Vfs.h>
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -133,6 +135,14 @@ std::string isoNow() {
     char buffer[32];
     std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &utc);
     return buffer;
+}
+
+// Un .datapack dentro del paquete del juego exportado (modo directo): se lee
+// como archivo de verdad, sacado a disco (verificado) la primera vez.
+std::filesystem::path realFile(const std::filesystem::path& file) {
+    if (!vfs::packed(file)) return file;
+    const std::filesystem::path local = vfs::localPath(file);
+    return local.empty() ? file : local;
 }
 
 }  // namespace
@@ -280,7 +290,7 @@ bool writeDataPack(const std::filesystem::path& file, const std::string& name,
 
 bool readDataPackManifest(const std::filesystem::path& file, DataPackManifest& manifest, std::string* error) {
     std::string data;
-    if (!readPackFile(file, kDataPackManifest, data, error)) return false;
+    if (!readPackFile(realFile(file), kDataPackManifest, data, error)) return false;
     const nlohmann::json json = nlohmann::json::parse(data, nullptr, false);
     // Un manifiesto que no es un objeto o con un campo de otro tipo ("files": 5)
     // hace que nlohmann lance type_error: no es un DataPack, no un cierre
@@ -344,7 +354,7 @@ bool mountDataPack(const std::filesystem::path& file, const std::filesystem::pat
     const std::filesystem::path staging =
         std::filesystem::temp_directory_path(e) /
         fromUtf8("cramion_datapack_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    if (!extractPack(file, staging, {}, error)) {
+    if (!extractPack(realFile(file), staging, {}, error)) {
         std::filesystem::remove_all(staging, e);
         return false;
     }
@@ -375,7 +385,8 @@ bool mountDataPack(const std::filesystem::path& file, const std::filesystem::pat
         const std::filesystem::path from = staging / "Assets" / fromUtf8(relative);
         const std::filesystem::path to = assets_root / fromUtf8(relative);
         std::error_code fe;
-        if (std::filesystem::exists(to, fe)) {
+        // vfs: lo del .crpack del juego (modo directo) tambien es del juego.
+        if (vfs::exists(to, fe)) {
             mount.kept.push_back(relative);  // del juego (o de otro paquete): no se toca
             continue;
         }

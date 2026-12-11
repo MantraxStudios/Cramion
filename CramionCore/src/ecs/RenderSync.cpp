@@ -2,6 +2,7 @@
 #include "CramionCore/ecs/RenderSync.h"
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/modeling/EditableMesh.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/physics/Cloth.h"
 #include "CramionCore/physics/SoftBody.h"
@@ -353,7 +354,7 @@ std::filesystem::path fromUtf8(const std::string& text) {
 }
 
 bool readBytes(const std::filesystem::path& file, std::vector<std::uint8_t>& out) {
-    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    vfs::ifstream in(file, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const std::streamsize size = in.tellg();
     in.seekg(0);
@@ -676,7 +677,7 @@ void RenderSync::updateMaterial(const Uuid& uuid, const assets::MaterialAsset& d
 void RenderSync::compileSurfaceShader(const std::string& path, SurfaceShaderEntry& entry) {
     const std::filesystem::path file = assets_.database().root() / fromUtf8(path);
     std::error_code ec;
-    entry.time = std::filesystem::last_write_time(file, ec);
+    entry.time = vfs::last_write_time(file, ec);
     std::string error;
     entry.parsed = assets::loadSurfaceShader(file, entry.source, &error);
     assets::SurfaceShaderPrograms programs;
@@ -759,7 +760,7 @@ std::int32_t RenderSync::surfaceShaderAsync(const std::string& path) {
             pending->job = jobs::schedule(
                 [pending, file, templates]() {
                     std::error_code ec;
-                    pending->time = std::filesystem::last_write_time(file, ec);
+                    pending->time = vfs::last_write_time(file, ec);
                     pending->parsed = assets::loadSurfaceShader(file, pending->source, &pending->error);
                     pending->compiled = pending->parsed && assets::compileSurfaceShader(pending->source, templates,
                                                                                          pending->programs, &pending->error);
@@ -871,7 +872,7 @@ int RenderSync::reloadSurfaceShaders() {
     int changed = 0;
     for (auto& [path, entry] : surface_shaders_) {
         std::error_code ec;
-        const auto time = std::filesystem::last_write_time(assets_.database().root() / fromUtf8(path), ec);
+        const auto time = vfs::last_write_time(assets_.database().root() / fromUtf8(path), ec);
         if (ec || time == entry.time || entry.pending) continue;  // (aun compilandose la primera vez)
         compileSurfaceShader(path, entry);
         ++changed;
@@ -1113,7 +1114,7 @@ asset::ModelData RenderSync::buildVariant(const asset::ModelData& base, const st
     std::unordered_map<std::string, std::int32_t> files;
     const auto exists = [&](const std::string& relative) {
         std::error_code ec;
-        return !relative.empty() && std::filesystem::exists(root / fromUtf8(relative), ec);
+        return !relative.empty() && vfs::exists(root / fromUtf8(relative), ec);
     };
     // Las texturas de los materiales van "perezosas" (asset::isLazyTexture):
     // solo la ruta o la receta. Se leen y decodifican al subirlas a la GPU, en
@@ -1925,7 +1926,7 @@ std::uint64_t releaseModelTextures(scene::Scene& scene, gfx::VulkanRenderer& ren
     };
     const auto source_exists = [](const std::string& source) {
         std::error_code ec;
-        return std::filesystem::exists(fromUtf8(source), ec) || std::filesystem::exists(std::filesystem::path(source), ec);
+        return vfs::exists(fromUtf8(source), ec) || vfs::exists(std::filesystem::path(source), ec);
     };
     std::uint64_t released_bytes = 0;
     released_models = 0;
@@ -3168,7 +3169,7 @@ std::int32_t RenderSync::renderTextureForPath(const std::filesystem::path& file)
         gpu.id = renderer_->createRenderTexture(static_cast<std::uint32_t>(asset.width),
                                                 static_cast<std::uint32_t>(asset.height));
         std::error_code ec;
-        gpu.stamp = std::filesystem::last_write_time(file, ec);
+        gpu.stamp = vfs::last_write_time(file, ec);
     }
     render_textures_[key] = gpu;  // tambien los que fallan: no se reintenta cada frame
     return gpu.id;
@@ -3227,7 +3228,7 @@ void RenderSync::refreshRenderTextures() {
     for (auto& [key, gpu] : render_textures_) {
         std::error_code ec;
         const std::filesystem::path file(key);
-        const auto stamp = std::filesystem::last_write_time(file, ec);
+        const auto stamp = vfs::last_write_time(file, ec);
         if (ec || stamp == gpu.stamp) continue;
         gpu.stamp = stamp;
         assets::RenderTextureAsset asset;

@@ -1,5 +1,7 @@
 #include "CramionCore/project/Pack.h"
 
+#include "PackInternal.h"
+
 #include <zstd.h>
 
 #include <cstring>
@@ -268,58 +270,9 @@ struct EntrySums {
     }
 };
 
-// Al descomprimir: el XXH64 de lo que sale (para el manifiesto) y, si el
-// paquete trae sumas, la comprobacion de cada bloque en cuanto se completa
-// (un bloque danado para la extraccion ahi, sin esperar al final).
-class EntryCheck {
-public:
-    explicit EntryCheck(const PackEntry& entry) : entry_(entry) {}
-
-    bool add(const char* data, std::size_t n, std::string& error) {
-        file_.update(data, n);
-        if (entry_.hash_block == 0) return true;
-        while (n > 0) {
-            const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(n, entry_.hash_block - in_block_));
-            block_.update(data, take);
-            in_block_ += take;
-            data += take;
-            n -= take;
-            if (in_block_ == entry_.hash_block && !closeBlock(error)) return false;
-        }
-        return true;
-    }
-
-    // Al acabar la entrada: el ultimo bloque y la suma del archivo entero.
-    bool finish(std::string& error) {
-        if (entry_.hash_block == 0) return true;
-        if (in_block_ > 0 && !closeBlock(error)) return false;
-        if (next_ != entry_.block_hashes.size() || file_.digest() != entry_.hash) {
-            error = "Paquete danado (" + entry_.path + ", suma)";
-            return false;
-        }
-        return true;
-    }
-
-    std::uint64_t hash() const { return file_.digest(); }
-
-private:
-    bool closeBlock(std::string& error) {
-        if (next_ >= entry_.block_hashes.size() || block_.digest() != entry_.block_hashes[next_]) {
-            error = "Paquete danado (" + entry_.path + ", bloque " + std::to_string(next_ + 1) + ")";
-            return false;
-        }
-        ++next_;
-        block_.reset();
-        in_block_ = 0;
-        return true;
-    }
-
-    const PackEntry& entry_;
-    Xxh64 file_;
-    Xxh64 block_;
-    std::uint64_t in_block_ = 0;
-    std::size_t next_ = 0;
-};
+// Al descomprimir: la comprobacion de cada bloque (PackInternal.h, tambien
+// la usa el paquete montado).
+using detail::EntryCheck;
 
 }  // namespace
 
@@ -813,6 +766,12 @@ bool extractPack(const std::filesystem::path& file, const std::filesystem::path&
 std::string packId(const std::filesystem::path& file) {
     std::vector<PackEntry> entries;
     if (!readPackIndex(file, entries, nullptr)) return {};
+    std::error_code ec;
+    const std::uint64_t size = std::filesystem::file_size(file, ec);
+    return detail::packIdOf(entries, size);
+}
+
+std::string detail::packIdOf(const std::vector<PackEntry>& entries, std::uint64_t size) {
     // FNV-1a de las rutas, tamanos y posiciones, mas el tamano del archivo.
     std::uint64_t hash = 1469598103934665603ull;
     const auto mix = [&](const void* data, std::size_t n) {
@@ -822,8 +781,6 @@ std::string packId(const std::filesystem::path& file) {
             hash *= 1099511628211ull;
         }
     };
-    std::error_code ec;
-    const std::uint64_t size = std::filesystem::file_size(file, ec);
     mix(&size, sizeof(size));
     for (const PackEntry& e : entries) {
         mix(e.path.data(), e.path.size());
@@ -842,12 +799,9 @@ std::string packId(const std::filesystem::path& file) {
 
 namespace {
 
-struct ManifestFile {
-    std::string path;  // la del paquete
-    std::uint64_t size = 0;
-    std::int64_t time = 0;  // fecha de escritura (reloj del sistema de archivos)
-    std::uint64_t hash = 0;
-};
+// (ruta, tamano, fecha de escritura con el reloj del sistema de archivos y
+// XXH64; PackInternal.h: tambien la usa el paquete montado)
+using ManifestFile = detail::ManifestFile;
 
 struct DiskFile {
     std::uint64_t size = 0;
@@ -1100,6 +1054,22 @@ bool repairPackFolder(const std::filesystem::path& file, const std::filesystem::
     recordFiles(folder, entries, hashes, files);
     writeManifest(folder, files);
     return true;
+}
+
+// --- Para PackMount.cpp (PackInternal.h) ---------------------------------------
+
+std::string detail::utf8(const std::filesystem::path& path) { return project::utf8(path); }
+
+std::filesystem::path detail::fromUtf8(const std::string& text) { return project::fromUtf8(text); }
+
+bool detail::safeRelative(const std::string& path) { return project::safeRelative(path); }
+
+bool detail::readFolderManifest(const std::filesystem::path& folder, std::vector<ManifestFile>& files) {
+    return project::readManifest(folder, files);
+}
+
+bool detail::writeFolderManifest(const std::filesystem::path& folder, const std::vector<ManifestFile>& files) {
+    return project::writeManifest(folder, files);
 }
 
 }  // namespace cramion::project

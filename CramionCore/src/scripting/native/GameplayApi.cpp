@@ -20,6 +20,7 @@
 // al script un poco despues (no devuelven nada).
 
 #include "Modules.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/audio/Audio.h"
 #include "CramionCore/gameplay/Localization.h"
@@ -129,10 +130,10 @@ std::filesystem::path findDialogue(const Runtime& rt, const std::string& name) {
     fs::path direct = rt.root / pathFromUtf8(name);
     if (direct.extension() != gameplay::kDialogueExtension) direct += gameplay::kDialogueExtension;
     std::error_code e;
-    if (fs::is_regular_file(direct, e)) return direct;
+    if (vfs::is_regular_file(direct, e)) return direct;
     const std::string wanted = lowerText(pathFromUtf8(name).stem().string());
-    for (fs::recursive_directory_iterator it(rt.root, fs::directory_options::skip_permission_denied, e);
-         !e && it != fs::recursive_directory_iterator(); it.increment(e)) {
+    for (vfs::recursive_directory_iterator it(rt.root, fs::directory_options::skip_permission_denied, e);
+         !e && it != vfs::recursive_directory_iterator(); it.increment(e)) {
         if (it->path().extension() != gameplay::kDialogueExtension) continue;
         if (lowerText(it->path().stem().string()) == wanted) return it->path();
     }

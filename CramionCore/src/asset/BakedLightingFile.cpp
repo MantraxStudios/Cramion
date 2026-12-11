@@ -1,4 +1,5 @@
 #include "CramionCore/asset/BakedLightingFile.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <zstd.h>
 
@@ -118,7 +119,7 @@ bool saveLegacy(const std::filesystem::path& temporary, const gfx::BakedLighting
     return static_cast<bool>(out);
 }
 
-bool loadLegacy(std::ifstream& in, std::uint32_t version, std::uint32_t volume_count, gfx::BakedLighting& result,
+bool loadLegacy(vfs::ifstream& in, std::uint32_t version, std::uint32_t volume_count, gfx::BakedLighting& result,
                 const std::filesystem::path& file, std::string* error) {
     for (std::uint32_t i = 0; i < volume_count; ++i) {
         float f[7] = {};
@@ -399,7 +400,7 @@ bool saveV4(std::ofstream& out, const gfx::BakedLighting& data, gfx::LightingMod
 }
 
 // Lee un trozo entero (descomprimido si hace falta) y comprueba su huella.
-bool readChunk(std::ifstream& in, const TocEntry& e, std::vector<std::uint8_t>& raw) {
+bool readChunk(vfs::ifstream& in, const TocEntry& e, std::vector<std::uint8_t>& raw) {
     if (e.stored > (1ull << 34) || e.raw > (1ull << 34)) return false;
     std::vector<std::uint8_t> stored(static_cast<std::size_t>(e.stored));
     in.clear();
@@ -415,7 +416,7 @@ bool readChunk(std::ifstream& in, const TocEntry& e, std::vector<std::uint8_t>& 
     return !ZSTD_isError(got) && got == raw.size();
 }
 
-bool readToc(std::ifstream& in, std::uint64_t offset, std::uint32_t count, std::uint64_t file_size, std::vector<TocEntry>& toc) {
+bool readToc(vfs::ifstream& in, std::uint64_t offset, std::uint32_t count, std::uint64_t file_size, std::vector<TocEntry>& toc) {
     if (count > (1u << 20) || offset + static_cast<std::uint64_t>(count) * kTocEntryBytes > file_size) return false;
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(count) * kTocEntryBytes);
     in.clear();
@@ -439,7 +440,7 @@ struct V4Header {
     std::uint32_t toc_count = 0;
 };
 
-bool readV4Header(std::ifstream& in, V4Header& h) {
+bool readV4Header(vfs::ifstream& in, V4Header& h) {
     std::uint8_t bytes[kHeaderBytes] = {};
     in.clear();
     in.seekg(0);
@@ -450,7 +451,7 @@ bool readV4Header(std::ifstream& in, V4Header& h) {
     return c.get(h.version) && c.get(h.mode) && c.get(h.flags) && c.get(h.toc_offset) && c.get(h.toc_count) && c.get(zero);
 }
 
-bool loadV4(std::ifstream& in, std::uint64_t file_size, const V4Header& header, gfx::BakedLighting& result,
+bool loadV4(vfs::ifstream& in, std::uint64_t file_size, const V4Header& header, gfx::BakedLighting& result,
             const std::filesystem::path& file, LightmapUvSet* uvs, BakedLightingExtras* extras, std::string* error) {
     const auto damaged = [&]() {
         if (error) *error = "archivo de iluminacion danado: " + file.string();
@@ -463,6 +464,7 @@ bool loadV4(std::ifstream& in, std::uint64_t file_size, const V4Header& header, 
     gfx::LightmapSet& lm = result.lightmaps;
     std::uint32_t page_count = 0;
     std::vector<std::uint8_t> raw;
+    const bool packed = uvs != nullptr && vfs::packed(file);
     for (const TocEntry& e : toc) {
         if (sameId(e.id, "UVLY")) {
             // Solo la cabecera (modelo, pieza): la disposicion se lee al cargar el modelo.
@@ -488,6 +490,17 @@ bool loadV4(std::ifstream& in, std::uint64_t file_size, const V4Header& header, 
                 source.stored = e.stored - 28;
                 source.raw = raw_size;
                 source.zstd = true;
+                // 3.1: del .crpack en modo directo, el trozo se lee ya (los
+                // trozos van en orden: sin volver atras). Leido luego por su
+                // posicion, cada pieza descomprimiria el archivo desde el
+                // principio (los UVLY van detras de las paginas).
+                if (packed) {
+                    if (source.stored > file_size) return damaged();  // offset + stored dio la vuelta
+                    auto bytes = std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(source.stored));
+                    if (!bytes->empty()) in.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+                    if (!in) return damaged();
+                    source.bytes = std::move(bytes);
+                }
                 uvs->parts[LightmapUvPartKey{model, part}] = source;
             }
             if (extras != nullptr) extras->layouts.push_back(BakedLightingExtras::Layout{model, part, nullptr});
@@ -613,7 +626,7 @@ bool saveBakedLighting(const std::filesystem::path& file, const gfx::BakedLighti
 
 bool loadBakedLighting(const std::filesystem::path& file, gfx::BakedLighting& data, gfx::LightingMode& mode,
                        std::string* error, LightmapUvSet* uvs, BakedLightingExtras* extras) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         if (error) *error = "no existe " + file.string();
         return false;
@@ -636,7 +649,7 @@ bool loadBakedLighting(const std::filesystem::path& file, gfx::BakedLighting& da
         if (!loadLegacy(in, header[0], header[2], result, file, error)) return false;
     } else {
         std::error_code ec;
-        const std::uint64_t size = std::filesystem::file_size(file, ec);
+        const std::uint64_t size = vfs::file_size(file, ec);
         V4Header h;
         if (ec || !readV4Header(in, h) || h.version != kBakedLightingVersion) {
             if (error) *error = "archivo de iluminacion danado: " + file.string();
@@ -651,14 +664,14 @@ bool loadBakedLighting(const std::filesystem::path& file, gfx::BakedLighting& da
 
 bool loadLightmapRecords(const std::filesystem::path& file, std::vector<gfx::LightmapRecord>& records) {
     records.clear();
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     V4Header h;
     if (!readV4Header(in, h)) return false;
     if (h.version < kBakedLightingVersion) return true;  // v1-v3: sin lightmaps
     if (h.version != kBakedLightingVersion) return false;
     std::error_code ec;
-    const std::uint64_t size = std::filesystem::file_size(file, ec);
+    const std::uint64_t size = vfs::file_size(file, ec);
     std::vector<TocEntry> toc;
     if (ec || !readToc(in, h.toc_offset, h.toc_count, size, toc)) return false;
     for (const TocEntry& e : toc) {

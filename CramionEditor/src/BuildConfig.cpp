@@ -97,6 +97,7 @@ BuildConfigs loadBuildConfigs(const std::filesystem::path& file) {
                 }
                 b.verify_assets = std::clamp(c.value("verify_assets", b.verify_assets), 0, 2);
                 b.export_only_used = c.value("export_only_used", b.export_only_used);
+                b.pack_mode = std::clamp(c.value("pack_mode", b.pack_mode), 0, 2);
                 const auto strings = [&](const char* key, std::vector<std::string>& list) {
                     if (const auto it = c.find(key); it != c.end() && it->is_array()) {
                         for (const json& v : *it) {
@@ -172,6 +173,7 @@ bool saveBuildConfigs(const std::filesystem::path& file, const BuildConfigs& con
         list.back()["export_only_used"] = b.export_only_used;
         list.back()["build_scenes"] = b.build_scenes;
         list.back()["always_include"] = b.always_include;
+        list.back()["pack_mode"] = b.pack_mode;
     }
     const json root = {{"format", "CramionBuildConfigs"}, {"version", 1}, {"active", configs.active}, {"configs", list}};
     std::error_code e;
@@ -215,6 +217,8 @@ std::string buildConfigIni(const BuildConfig& config, const std::string& game_na
     // Comprobacion de los assets al arrancar: sin la linea, la rapida.
     if (config.verify_assets == 0) ini << "verify_assets=none\n";
     if (config.verify_assets == 2) ini << "verify_assets=full\n";
+    // El paquete en su sitio (3.1) salvo que se pida descomprimirlo.
+    if (config.pack_mode == 1) ini << "pack_mode=extraer\n";
     return ini.str();
 }
 

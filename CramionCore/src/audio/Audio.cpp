@@ -7,6 +7,7 @@
 #include "CramionCore/scripting/GameTime.h"
 #include "WeatherAudio.h"
 
+#include <CramionFX/core/Vfs.h>
 #include <miniaudio.h>
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -26,6 +28,132 @@ cvar::CVar<int> g_max_voices("audio.MaxVoices", 32,
                              "Fuentes que se mezclan de verdad a la vez: las demas (las que menos se oyen y las que "
                              "estan fuera de su alcance) siguen 'sonando' para el juego pero no gastan CPU",
                              cvar::Saved, 1, 512);
+
+// Sonidos dentro del paquete del juego exportado (3.1, modo directo): miniaudio
+// abre los archivos por este ma_vfs, que lee lo del .crpack montado con
+// vfs::ifstream (por trozos: la musica en streaming no se descomprime entera)
+// y lo demas del disco, como siempre (ma_default_vfs).
+struct PackAudioVfs {
+    ma_vfs_callbacks cb;  // lo primero: miniaudio usa su direccion como ma_vfs*
+    ma_default_vfs disk;
+};
+
+struct PackAudioFile {
+    std::unique_ptr<vfs::ifstream> stream;  // del paquete
+    std::uint64_t size = 0;
+    ma_vfs_file disk = nullptr;  // del disco
+};
+
+PackAudioVfs* packAudioVfsOf(ma_vfs* v) { return static_cast<PackAudioVfs*>(v); }
+
+ma_result packAudioOpen(ma_vfs* v, const std::filesystem::path& path, const char* narrow, const wchar_t* wide,
+                        ma_uint32 mode, ma_vfs_file* out) {
+    if (out == nullptr) return MA_INVALID_ARGS;
+    *out = nullptr;
+    auto file = std::make_unique<PackAudioFile>();
+    if ((mode & MA_OPEN_MODE_WRITE) == 0 && vfs::packed(path)) {
+        file->stream = std::make_unique<vfs::ifstream>(path, std::ios::binary);
+        if (!file->stream->is_open() || !*file->stream) return MA_DOES_NOT_EXIST;
+        std::error_code ec;
+        file->size = vfs::file_size(path, ec);
+        if (ec) return MA_ERROR;
+    } else {
+        ma_default_vfs* disk = &packAudioVfsOf(v)->disk;
+        const ma_result result =
+            wide != nullptr ? ma_vfs_open_w(disk, wide, mode, &file->disk) : ma_vfs_open(disk, narrow, mode, &file->disk);
+        if (result != MA_SUCCESS) return result;
+    }
+    *out = file.release();
+    return MA_SUCCESS;
+}
+
+ma_result packAudioOpenNarrow(ma_vfs* v, const char* path, ma_uint32 mode, ma_vfs_file* out) {
+    if (path == nullptr) return MA_INVALID_ARGS;
+    const std::string text(path);
+    return packAudioOpen(v, std::filesystem::path(std::u8string(text.begin(), text.end())), path, nullptr, mode, out);
+}
+
+ma_result packAudioOpenWide(ma_vfs* v, const wchar_t* path, ma_uint32 mode, ma_vfs_file* out) {
+    if (path == nullptr) return MA_INVALID_ARGS;
+    return packAudioOpen(v, std::filesystem::path(path), nullptr, path, mode, out);
+}
+
+ma_result packAudioClose(ma_vfs* v, ma_vfs_file handle) {
+    std::unique_ptr<PackAudioFile> file(static_cast<PackAudioFile*>(handle));
+    if (!file) return MA_INVALID_ARGS;
+    return file->stream ? MA_SUCCESS : ma_vfs_close(&packAudioVfsOf(v)->disk, file->disk);
+}
+
+ma_result packAudioRead(ma_vfs* v, ma_vfs_file handle, void* dst, size_t size, size_t* read) {
+    auto* file = static_cast<PackAudioFile*>(handle);
+    if (read != nullptr) *read = 0;
+    if (file == nullptr) return MA_INVALID_ARGS;
+    if (!file->stream) return ma_vfs_read(&packAudioVfsOf(v)->disk, file->disk, dst, size, read);
+    file->stream->read(static_cast<char*>(dst), static_cast<std::streamsize>(size));
+    const auto got = static_cast<size_t>(std::max<std::streamsize>(file->stream->gcount(), 0));
+    if (read != nullptr) *read = got;
+    if (got < size) {
+        const bool at_end = file->stream->eof() && !file->stream->bad();
+        file->stream->clear();  // para poder buscar despues
+        if (got == 0) return at_end ? MA_AT_END : MA_IO_ERROR;
+    }
+    return MA_SUCCESS;
+}
+
+ma_result packAudioWrite(ma_vfs* v, ma_vfs_file handle, const void* src, size_t size, size_t* written) {
+    auto* file = static_cast<PackAudioFile*>(handle);
+    if (file == nullptr) return MA_INVALID_ARGS;
+    if (file->stream) return MA_ACCESS_DENIED;
+    return ma_vfs_write(&packAudioVfsOf(v)->disk, file->disk, src, size, written);
+}
+
+ma_result packAudioSeek(ma_vfs* v, ma_vfs_file handle, ma_int64 offset, ma_seek_origin origin) {
+    auto* file = static_cast<PackAudioFile*>(handle);
+    if (file == nullptr) return MA_INVALID_ARGS;
+    if (!file->stream) return ma_vfs_seek(&packAudioVfsOf(v)->disk, file->disk, offset, origin);
+    file->stream->clear();
+    const std::ios_base::seekdir dir = origin == ma_seek_origin_start     ? std::ios_base::beg
+                                       : origin == ma_seek_origin_current ? std::ios_base::cur
+                                                                          : std::ios_base::end;
+    file->stream->seekg(static_cast<std::streamoff>(offset), dir);
+    return *file->stream ? MA_SUCCESS : MA_BAD_SEEK;
+}
+
+ma_result packAudioTell(ma_vfs* v, ma_vfs_file handle, ma_int64* cursor) {
+    auto* file = static_cast<PackAudioFile*>(handle);
+    if (file == nullptr || cursor == nullptr) return MA_INVALID_ARGS;
+    if (!file->stream) return ma_vfs_tell(&packAudioVfsOf(v)->disk, file->disk, cursor);
+    const std::streamoff at = file->stream->tellg();
+    if (at < 0) return MA_ERROR;
+    *cursor = static_cast<ma_int64>(at);
+    return MA_SUCCESS;
+}
+
+ma_result packAudioInfo(ma_vfs* v, ma_vfs_file handle, ma_file_info* info) {
+    auto* file = static_cast<PackAudioFile*>(handle);
+    if (file == nullptr || info == nullptr) return MA_INVALID_ARGS;
+    if (!file->stream) return ma_vfs_info(&packAudioVfsOf(v)->disk, file->disk, info);
+    info->sizeInBytes = file->size;
+    return MA_SUCCESS;
+}
+
+// Uno para todos los motores (no se libera: lo usan hasta cerrar el juego).
+ma_vfs* packAudioVfs() {
+    static PackAudioVfs* instance = [] {
+        auto* v = new PackAudioVfs();
+        ma_default_vfs_init(&v->disk, nullptr);
+        v->cb.onOpen = packAudioOpenNarrow;
+        v->cb.onOpenW = packAudioOpenWide;
+        v->cb.onClose = packAudioClose;
+        v->cb.onRead = packAudioRead;
+        v->cb.onWrite = packAudioWrite;
+        v->cb.onSeek = packAudioSeek;
+        v->cb.onTell = packAudioTell;
+        v->cb.onInfo = packAudioInfo;
+        return v;
+    }();
+    return instance;
+}
 }  // namespace
 
 using core::Vec3;
@@ -1513,7 +1641,7 @@ struct AudioSystem::Impl {
     bool loadFile(Voice& voice, const std::filesystem::path& file, bool spatial) {
         if (!ok) return false;
         std::error_code error;
-        const auto size = std::filesystem::file_size(file, error);
+        const auto size = vfs::file_size(file, error);
         // Largos (musica): se leen mientras suenan; cortos, enteros en memoria.
         ma_uint32 flags = (!error && size > 2u * 1024u * 1024u) ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE;
         if (!spatial) flags |= MA_SOUND_FLAG_NO_SPATIALIZATION;
@@ -1634,6 +1762,7 @@ struct AudioSystem::Impl {
 AudioSystem::AudioSystem() : impl_(std::make_unique<Impl>()) {
     ma_engine_config config = ma_engine_config_init();
     config.listenerCount = 1;
+    config.pResourceManagerVFS = packAudioVfs();  // tambien del .crpack (modo directo)
     if (ma_engine_init(&config, &impl_->engine) == MA_SUCCESS) {
         impl_->ok = true;
         impl_->initBuses();
@@ -1645,6 +1774,7 @@ AudioSystem::AudioSystem() : impl_(std::make_unique<Impl>()) {
 AudioSystem::AudioSystem(Offline) : impl_(std::make_unique<Impl>()) {
     ma_engine_config config = ma_engine_config_init();
     config.listenerCount = 1;
+    config.pResourceManagerVFS = packAudioVfs();
     config.noDevice = MA_TRUE;
     config.channels = 2;
     config.sampleRate = 48000;

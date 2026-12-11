@@ -1,4 +1,5 @@
 #include "CramionFX/asset/ObjLoader.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionFX/core/Chars.h"
 
@@ -29,7 +30,7 @@ using core::Vec4;
 // --- Utilidades de texto -------------------------------------------------------
 
 std::vector<char> readWholeFile(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    vfs::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
         throw std::runtime_error("No se pudo abrir " + path.string());
     }
@@ -313,7 +314,7 @@ std::string lastToken(LineReader reader) {
 
 std::vector<ObjMaterial> parseMtl(const std::filesystem::path& path) {
     std::vector<ObjMaterial> materials;
-    std::ifstream file(path);
+    vfs::ifstream file(path);
     if (!file) {
         std::cerr << "[OBJ] No se encontro la biblioteca de materiales " << path.string() << "\n";
         return materials;
@@ -855,7 +856,7 @@ ModelData loadObj(const std::filesystem::path& path, bool by_object) {
         texture.height_map = height_map;
         // Solo la ruta: se lee despues, en paralelo con las demas.
         std::error_code error;
-        if (std::filesystem::is_regular_file(directory / file, error)) {
+        if (vfs::is_regular_file(directory / file, error)) {
             texture.source_path = (directory / file).string();
         }
         if (texture.source_path.empty()) {

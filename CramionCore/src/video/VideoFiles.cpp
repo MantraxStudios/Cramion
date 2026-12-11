@@ -7,6 +7,8 @@
 #include "CramionCore/net/Http.h"
 #include "../net/NetCommon.h"
 
+#include <CramionFX/core/Vfs.h>
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -43,9 +45,9 @@ std::filesystem::path pathFromUtf8(const std::string& text) {
 
 bool fileStamp(const std::filesystem::path& file, std::uint64_t& size, std::int64_t& time) {
     std::error_code e;
-    size = static_cast<std::uint64_t>(std::filesystem::file_size(file, e));
+    size = static_cast<std::uint64_t>(vfs::file_size(file, e));
     if (e) return false;
-    const auto stamp = std::filesystem::last_write_time(file, e);
+    const auto stamp = vfs::last_write_time(file, e);
     if (e) return false;
     time = static_cast<std::int64_t>(stamp.time_since_epoch().count());
     return true;
@@ -312,9 +314,21 @@ std::string resolveClip(const std::string& clip, const std::filesystem::path& as
         file = assets_root / file;
     }
     std::error_code e;
-    if (!std::filesystem::is_regular_file(file, e)) {
+    if (!vfs::is_regular_file(file, e)) {
         if (error != nullptr) *error = "Video: no existe el archivo " + clip;
         return {};
+    }
+    // Los decodificadores (Media Foundation, FFmpeg, MediaCodec) abren el
+    // archivo ellos mismos: dentro del paquete del juego (modo directo) se
+    // saca a disco la primera vez, verificado, y despues se reutiliza.
+    if (vfs::packed(file)) {
+        std::string why;
+        const std::filesystem::path local = vfs::localPath(file, &why);
+        if (local.empty()) {
+            if (error != nullptr) *error = "Video: no se pudo leer " + clip + " del paquete (" + why + ")";
+            return {};
+        }
+        file = local;
     }
     const std::filesystem::path absolute = std::filesystem::absolute(file, e);
     return pathUtf8((e ? file : absolute).lexically_normal());

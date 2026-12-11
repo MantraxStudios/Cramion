@@ -4,6 +4,7 @@
 #include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/core/CpuZones.h"
 #include "CramionFX/core/Parallel.h"
+#include "CramionFX/core/Vfs.h"
 #include "CramionFX/scene/Scene.h"
 #include "CramionFX/vk/GpuTypes.h"
 
@@ -1544,7 +1545,7 @@ int VulkanRenderer::loadDecalTexture(const std::filesystem::path& file) {
         // La misma ruta con otra imagen (se guardo encima, o se reabrio el
         // proyecto): se relee en su capa. Quien pide la ranura la guarda
         // (RenderSync), asi que esto solo se mira al volver a pedirla.
-        const std::filesystem::file_time_type stamp = std::filesystem::last_write_time(file, error);
+        const std::filesystem::file_time_type stamp = vfs::last_write_time(file, error);
         if (!error && stamp != decal_texture_stamps_[slot] && !decal_loads_[slot]) {
             std::cout << "[Vulkan] Textura de decal cambiada en disco: " << file.filename().string() << "\n";
             startDecalTextureLoad(slot, file, /*reload=*/true);
@@ -1558,7 +1559,7 @@ int VulkanRenderer::loadDecalTexture(const std::filesystem::path& file) {
         std::cerr << "[Vulkan] Sin ranuras para mas texturas de decal (maximo " << slots << ")\n";
         return -1;
     }
-    if (!std::filesystem::is_regular_file(file, error)) {
+    if (!vfs::is_regular_file(file, error)) {  // vfs: tambien la del paquete (modo directo)
         std::cerr << "[Vulkan] No se pudo leer la textura de decal " << file.string() << "\n";
         return -1;
     }
@@ -1577,7 +1578,7 @@ int VulkanRenderer::loadDecalTexture(const std::filesystem::path& file) {
 
 void VulkanRenderer::startDecalTextureLoad(std::uint32_t slot, const std::filesystem::path& file, bool reload) {
     std::error_code error;
-    decal_texture_stamps_[slot] = std::filesystem::last_write_time(file, error);
+    decal_texture_stamps_[slot] = vfs::last_write_time(file, error);
     auto load = std::make_shared<DecalTextureLoad>();
     load->reload = reload;
     decal_loads_[slot] = load;
@@ -1586,14 +1587,12 @@ void VulkanRenderer::startDecalTextureLoad(std::uint32_t slot, const std::filesy
             int width = 0;
             int height = 0;
             int channels = 0;
-            FILE* handle = nullptr;
-#if defined(_WIN32)
-            if (_wfopen_s(&handle, file.wstring().c_str(), L"rb") != 0) handle = nullptr;
-#else
-            handle = std::fopen(file.c_str(), "rb");
-#endif
-            stbi_uc* pixels = handle ? stbi_load_from_file(handle, &width, &height, &channels, 4) : nullptr;
-            if (handle) fclose(handle);
+            // Del paquete del juego o del disco (vfs).
+            std::vector<std::uint8_t> bytes;
+            stbi_uc* pixels = vfs::readFile(file, bytes) && !bytes.empty() && bytes.size() <= 0x7FFFFFFFu
+                                  ? stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height,
+                                                          &channels, 4)
+                                  : nullptr;
             if (pixels == nullptr) {
                 load->state.store(2, std::memory_order_release);
                 return;

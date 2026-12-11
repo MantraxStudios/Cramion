@@ -1,4 +1,5 @@
 #include "CramionCore/asset/PathReferences.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CrData.h"
 
@@ -44,7 +45,7 @@ std::string pathKey(const std::filesystem::path& path) {
 }
 
 bool readFile(const std::filesystem::path& file, std::string& out) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     return true;
@@ -153,7 +154,7 @@ PathRewriteReport rewriteProjectReferences(const std::filesystem::path& assets_r
 
     std::vector<std::filesystem::path> files;
     std::error_code error;
-    for (std::filesystem::recursive_directory_iterator it(
+    for (vfs::recursive_directory_iterator it(
              assets_root, std::filesystem::directory_options::skip_permission_denied, error), end;
          !error && it != end; it.increment(error)) {
         if (!it->is_regular_file(error)) continue;

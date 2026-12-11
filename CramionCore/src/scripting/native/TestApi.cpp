@@ -18,6 +18,7 @@
 // (TestHost): avanza los frames de Play hasta que done sea true.
 
 #include "Modules.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -169,7 +170,7 @@ public:
         if (!file.empty()) {
             std::error_code e;
             const std::filesystem::path full = path.is_absolute() ? path : rt.root / path;
-            if (!std::filesystem::exists(full, e)) {
+            if (!vfs::exists(full, e)) {
                 if (error != nullptr) *error = "no existe " + file;
                 return false;
             }

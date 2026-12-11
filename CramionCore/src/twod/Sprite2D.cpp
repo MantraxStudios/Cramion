@@ -1,4 +1,5 @@
 #include "CramionCore/twod/Sprite2D.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionFX/asset/ImageFile.h>
 
@@ -95,7 +96,7 @@ bool spriteSheetFromJson(const std::string& text, SpriteSheet& sheet) {
 
 bool loadSpriteSheet(const std::filesystem::path& image, SpriteSheet& sheet) {
     sheet = SpriteSheet{};
-    std::ifstream in(spriteSettingsFile(image), std::ios::binary);
+    vfs::ifstream in(spriteSettingsFile(image), std::ios::binary);
     if (in) {
         std::stringstream text;
         text << in.rdbuf();
@@ -324,7 +325,7 @@ void setSortingLayers(std::vector<std::string> layers) {
 }
 
 bool loadSortingLayers(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         setSortingLayers(defaultSortingLayers());
         return false;

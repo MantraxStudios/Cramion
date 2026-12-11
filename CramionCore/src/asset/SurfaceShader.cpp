@@ -2,6 +2,7 @@
 // .crshader, propiedades como #define y montaje con las plantillas del motor.
 
 #include "CramionCore/asset/SurfaceShader.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CrData.h"
 
@@ -58,7 +59,7 @@ bool readNumbers(const std::string& text, std::vector<float>& out) {
 }
 
 std::string readFile(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return {};
     std::stringstream s;
     s << in.rdbuf();
@@ -301,7 +302,7 @@ bool parseSurfaceShader(const std::string& text, const std::string& name, Surfac
 }
 
 bool loadSurfaceShader(const std::filesystem::path& file, SurfaceShaderSource& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         if (error) *error = "no se pudo abrir " + crdata::utf8(file);
         return false;
@@ -397,7 +398,7 @@ bool compileSurfaceShader(const SurfaceShaderSource& shader, const std::filesyst
 namespace {
 
 bool readWords(const std::filesystem::path& file, std::vector<std::uint32_t>& words) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     in.seekg(0, std::ios::end);
     const std::streamoff size = in.tellg();

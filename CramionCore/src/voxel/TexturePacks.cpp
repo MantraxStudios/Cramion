@@ -8,6 +8,7 @@
 // el array de texturas en segundo plano (buildTexture con la carpeta del paquete encima de la del juego).
 
 #include "CramionCore/voxel/Voxel.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -55,8 +56,8 @@ TexturePackInfo readPack(const std::filesystem::path& folder) {
     info.folder = folder;
     std::error_code error;
     const std::filesystem::path json_file = folder / "pack.json";
-    if (std::filesystem::exists(json_file, error)) {
-        std::ifstream in(json_file, std::ios::binary);
+    if (vfs::exists(json_file, error)) {
+        vfs::ifstream in(json_file, std::ios::binary);
         std::stringstream text;
         text << in.rdbuf();
         const nlohmann::json j = nlohmann::json::parse(text.str(), nullptr, false);
@@ -75,14 +76,14 @@ TexturePackInfo readPack(const std::filesystem::path& folder) {
             str("icon", icon);
             if (!icon.empty() && icon.find("..") == std::string::npos) {
                 const std::filesystem::path p = folder / std::filesystem::path(std::u8string(icon.begin(), icon.end()));
-                if (std::filesystem::exists(p, error)) info.icon = p;
+                if (vfs::exists(p, error)) info.icon = p;
             }
         }
     }
-    if (info.icon.empty() && std::filesystem::exists(folder / "pack.png", error)) info.icon = folder / "pack.png";
+    if (info.icon.empty() && vfs::exists(folder / "pack.png", error)) info.icon = folder / "pack.png";
     std::set<std::string> names;
     for (const std::string& n : textureNames()) names.insert(n);
-    for (const auto& entry : std::filesystem::directory_iterator(folder, error)) {
+    for (const auto& entry : vfs::directory_iterator(folder, error)) {
         if (!entry.is_regular_file(error)) continue;
         const std::filesystem::path& p = entry.path();
         if (lowerAscii(utf8(p.extension())) != ".png") continue;
@@ -113,9 +114,9 @@ std::vector<TexturePackInfo> listTexturePacks() {
     // La del jugador se crea, para que sepa donde dejar los suyos.
     if (!roots.empty() && !roots.front().empty()) std::filesystem::create_directories(roots.front(), error);
     for (const std::filesystem::path& root : roots) {
-        if (root.empty() || !std::filesystem::is_directory(root, error)) continue;
+        if (root.empty() || !vfs::is_directory(root, error)) continue;
         std::vector<std::filesystem::path> folders;
-        for (const auto& entry : std::filesystem::directory_iterator(root, error)) {
+        for (const auto& entry : vfs::directory_iterator(root, error)) {
             if (entry.is_directory(error)) folders.push_back(entry.path());
         }
         std::sort(folders.begin(), folders.end());

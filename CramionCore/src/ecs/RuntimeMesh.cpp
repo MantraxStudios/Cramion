@@ -1,4 +1,5 @@
 #include "CramionCore/ecs/RuntimeMesh.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionFX/asset/Model.h>
 
@@ -249,7 +250,7 @@ asset::ModelData Mesh::toModelData(const std::filesystem::path& assets_root) con
         if (relative.empty() || assets_root.empty()) return -1;
         const std::filesystem::path file = assets_root / std::filesystem::path(std::u8string(relative.begin(), relative.end()));
         std::error_code error;
-        if (!std::filesystem::is_regular_file(file, error)) return -1;
+        if (!vfs::is_regular_file(file, error)) return -1;
         const std::u8string u8 = file.u8string();
         const std::string path(u8.begin(), u8.end());
         for (std::size_t i = 0; i < texture_paths.size(); ++i) {

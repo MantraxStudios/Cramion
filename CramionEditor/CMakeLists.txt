@@ -206,7 +206,8 @@ target_link_libraries(CramionBannerTests PRIVATE Cramion::Core)
 # Prueba de las configuraciones de compilacion (consola): perfiles, game.ini
 # y el icono escrito dentro de una copia del reproductor.
 add_executable(CramionBuildConfigTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/BuildConfigTests.cpp"
-                                       "${CMAKE_CURRENT_SOURCE_DIR}/src/BuildConfig.cpp")
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/src/BuildConfig.cpp"
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/src/ExportPack.cpp")  # 3.1: aviso del modo directo
 target_include_directories(CramionBuildConfigTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(CramionBuildConfigTests PRIVATE Cramion::Core ${CRAMION_SHELL_LIBS})
 
@@ -407,3 +408,13 @@ target_include_directories(CramionMultiPlayTests PRIVATE "${CMAKE_CURRENT_SOURCE
 if(WIN32)
     target_link_libraries(CramionMultiPlayTests PRIVATE shell32)  # CommandLineToArgvW (ida y vuelta)
 endif()
+
+# cramion_pack_tool (consola, 3.1): exporta un proyecto para Windows sin abrir
+# el editor, con el mismo paquete que Archivo > Exportar juego (ExportPack.cpp).
+# Para medir y probar el juego exportado (paquete sin descomprimir).
+add_executable(cramion_pack_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/PackTool.cpp"
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/src/ExportPack.cpp"
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/src/BuildConfig.cpp")
+target_include_directories(cramion_pack_tool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(cramion_pack_tool PRIVATE Cramion::Core ${CRAMION_SHELL_LIBS})
+set_target_properties(cramion_pack_tool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

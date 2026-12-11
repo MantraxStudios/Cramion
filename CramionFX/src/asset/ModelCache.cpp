@@ -1,4 +1,5 @@
 #include "CramionFX/asset/ModelCache.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -40,9 +41,9 @@ struct SourceStamp {
 
 SourceStamp stampOf(const std::filesystem::path& source) {
     SourceStamp stamp{};
-    stamp.size = static_cast<std::uint64_t>(std::filesystem::file_size(source));
+    stamp.size = static_cast<std::uint64_t>(vfs::file_size(source));
     stamp.modified = static_cast<std::int64_t>(
-        std::filesystem::last_write_time(source).time_since_epoch().count());
+        vfs::last_write_time(source).time_since_epoch().count());
     return stamp;
 }
 
@@ -590,11 +591,11 @@ void writeModelCache(const std::filesystem::path& cache, const std::filesystem::
 bool readModelCache(const std::filesystem::path& cache, const std::filesystem::path& source,
                     ModelData& out) {
     std::error_code error;
-    if (!std::filesystem::exists(cache, error)) {
+    if (!vfs::exists(cache, error)) {
         return false;
     }
 
-    std::ifstream file(cache, std::ios::binary);
+    vfs::ifstream file(cache, std::ios::binary);
     if (!file) {
         return false;
     }

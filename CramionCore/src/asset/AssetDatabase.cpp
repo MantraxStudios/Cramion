@@ -1,4 +1,5 @@
 #include "CramionCore/asset/AssetDatabase.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CrData.h"
 #include "Primitives.h"
@@ -6,8 +7,10 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <iostream>
+#include <thread>
 
 namespace cramion::assets {
 
@@ -24,7 +27,7 @@ std::string lower(std::string text) {
 // .cranimator igual; de los .cranim solo la primera linea (la cabecera).
 std::optional<AssetInfo> sceneInfo(const std::filesystem::path& file,
                                    AssetType type = AssetType::Scene, bool first_line_only = false) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         return std::nullopt;
     }
@@ -75,6 +78,16 @@ constexpr JsonKind kJsonKinds[] = {
     {".crmat", AssetType::Material, false, "Material sin UUID o danado"},
     {".crmask", AssetType::BoneMask, false, "Mascara de huesos sin UUID o danada"},
 };
+
+// La extension es la de un asset (lo que readAsset puede leer).
+bool assetExtension(const std::filesystem::path& file) {
+    const std::string extension = lower(file.extension().string());
+    if (extension == crdata::kExtension) return true;
+    for (const JsonKind& kind : kJsonKinds) {
+        if (extension == kind.extension) return true;
+    }
+    return false;
+}
 
 // El asset de un archivo (sin tamano) o nada si no es un asset; avisa de los
 // danados. Lo usan el recorrido completo y el incremental.
@@ -156,32 +169,71 @@ void AssetDatabase::refresh() {
         return;
     }
 
+    // Primero la lista de archivos (barato) y despues sus cabeceras en varios
+    // hilos (3.1): con el paquete montado (modo directo, PackMount.h) cada
+    // cabecera descomprime el principio de su archivo, y en disco se abren
+    // miles de archivos. El resultado no depende de los hilos: los repetidos
+    // se resuelven en el orden del recorrido, como antes.
+    struct Found {
+        std::filesystem::path file;
+        std::uintmax_t size = 0;
+        std::filesystem::file_time_type time{};
+        std::optional<AssetInfo> info;
+    };
+    std::vector<Found> found;
     std::error_code error;
-    std::filesystem::recursive_directory_iterator it(
+    vfs::recursive_directory_iterator it(
         root_, std::filesystem::directory_options::skip_permission_denied, error);
-    std::size_t duplicates = 0;
-    for (; !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
+    for (; !error && it != vfs::recursive_directory_iterator(); it.increment(error)) {
         if (!it->is_regular_file(error)) {
             continue;
         }
-        const std::filesystem::path& file = it->path();
-        std::optional<AssetInfo> info = readAsset(file);
-        if (!info) {
+        if (!assetExtension(it->path())) {
             continue;
         }
-        info->size_bytes = it->file_size(error);
+        Found f;
+        f.file = it->path();
+        std::error_code fe;
+        f.size = it->file_size(fe);
+        f.time = it->last_write_time(fe);
+        found.push_back(std::move(f));
+    }
+    std::atomic<std::size_t> next{0};
+    const auto read_headers = [&]() {
+        for (std::size_t i = next++; i < found.size(); i = next++) {
+            try {
+                found[i].info = readAsset(found[i].file);
+            } catch (const std::exception& e) {
+                std::cerr << "[Assets] " << crdata::utf8(found[i].file.filename()) << ": " << e.what() << "\n";
+            }
+        }
+    };
+    const std::size_t workers =
+        found.size() < 64 ? 1 : std::min<std::size_t>(std::clamp(std::thread::hardware_concurrency(), 1u, 8u), found.size() / 32);
+    std::vector<std::thread> threads;
+    for (std::size_t w = 1; w < workers; ++w) threads.emplace_back(read_headers);
+    read_headers();
+    for (std::thread& t : threads) t.join();
+
+    std::size_t duplicates = 0;
+    for (Found& f : found) {
+        if (!f.info) {
+            continue;
+        }
+        std::optional<AssetInfo>& info = f.info;
+        info->size_bytes = f.size;
 
         // Dos archivos con el mismo UUID (una copia hecha a mano en el
         // explorador): el segundo no entra, las referencias seguirian yendo
         // al primero sin avisar.
         if (by_uuid_.contains(info->uuid)) {
             ++duplicates;
-            std::cerr << "[Assets] AVISO: " << crdata::utf8(file) << " tiene el mismo UUID que "
+            std::cerr << "[Assets] AVISO: " << crdata::utf8(f.file) << " tiene el mismo UUID que "
                       << crdata::utf8(assets_[by_uuid_[info->uuid]].path)
                       << " (copia manual?). Se ignora; reimportalo para darle uno nuevo.\n";
             continue;
         }
-        stamps_[info->uuid] = it->last_write_time(error);
+        stamps_[info->uuid] = f.time;
         by_uuid_.emplace(info->uuid, assets_.size());
         assets_.push_back(std::move(*info));
     }
@@ -218,11 +270,11 @@ AssetScan AssetDatabase::scanPaths(const std::filesystem::path& root, std::vecto
     };
     for (const std::filesystem::path& path : scan.roots) {
         std::error_code error;
-        const std::filesystem::file_status status = std::filesystem::status(path, error);
-        if (std::filesystem::is_regular_file(status)) {
-            add(path, std::filesystem::file_size(path, error), std::filesystem::last_write_time(path, error));
-        } else if (std::filesystem::is_directory(status)) {
-            for (std::filesystem::recursive_directory_iterator it(
+        const std::filesystem::file_status status = vfs::status(path, error);
+        if (vfs::is_regular_file(status)) {
+            add(path, vfs::file_size(path, error), vfs::last_write_time(path, error));
+        } else if (vfs::is_directory(status)) {
+            for (vfs::recursive_directory_iterator it(
                      path, std::filesystem::directory_options::skip_permission_denied, error), end;
                  !error && it != end; it.increment(error)) {
                 if (it->is_regular_file(error)) add(it->path(), it->file_size(error), it->last_write_time(error));
@@ -273,7 +325,7 @@ AssetChanges AssetDatabase::applyScan(const AssetScan& scan) {
             // Otro archivo con su UUID: es el mismo movido si en la ruta vieja ya
             // no esta (o se pidio y no aparecio); si sigue alli, es una copia.
             std::error_code error;
-            if (!stale[index] && std::filesystem::exists(known.path, error)) {
+            if (!stale[index] && vfs::exists(known.path, error)) {
                 std::cerr << "[Assets] AVISO: " << crdata::utf8(info.path) << " tiene el mismo UUID que "
                           << crdata::utf8(known.path) << " (copia manual?). Se ignora; reimportalo para darle uno nuevo.\n";
                 continue;
@@ -343,7 +395,7 @@ bool AssetDatabase::move(const Uuid& uuid, const std::filesystem::path& new_path
     }
     AssetInfo& info = assets_[it->second];
     std::error_code error;
-    if (std::filesystem::exists(new_path, error)) {
+    if (vfs::exists(new_path, error)) {
         std::cerr << "[Assets] Ya existe " << crdata::utf8(new_path) << "\n";
         return false;
     }

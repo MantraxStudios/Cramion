@@ -1,4 +1,5 @@
 #include "CramionCore/lighting/ReflectionProbes.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionFX/scene/Scene.h>
 #include <CramionFX/vk/VulkanRenderer.h>
@@ -79,7 +80,7 @@ void put(std::ofstream& out, const T& value) {
 }
 
 template <typename T>
-bool get(std::ifstream& in, T& value) {
+bool get(vfs::ifstream& in, T& value) {
     in.read(reinterpret_cast<char*>(&value), sizeof(T));
     return static_cast<bool>(in);
 }
@@ -217,7 +218,7 @@ bool loadReflectionProbes(const std::filesystem::path& file, std::vector<gfx::Ba
         cubes.clear();
         return false;
     };
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         if (error) *error = "no existe " + file.string();
         return false;
@@ -232,7 +233,7 @@ bool loadReflectionProbes(const std::filesystem::path& file, std::vector<gfx::Ba
     }
     if (version < 1 || version > kReflectionProbesVersion || count > kMaxCubesInFile) return damaged();
     std::error_code ec;
-    const std::uint64_t file_size = std::filesystem::file_size(file, ec);
+    const std::uint64_t file_size = vfs::file_size(file, ec);
     if (ec) return damaged();
     cubes.reserve(count);
     std::vector<char> packed;
@@ -292,7 +293,7 @@ void loadSceneReflectionProbes(const std::filesystem::path& scene_file, gfx::Vul
         const std::filesystem::path file = reflectionProbesFile(scene_file);
         std::error_code ec;
         std::string error;
-        if (std::filesystem::exists(file, ec) && !loadReflectionProbes(file, cubes, &error)) {
+        if (vfs::exists(file, ec) && !loadReflectionProbes(file, cubes, &error)) {
             std::cerr << "[Iluminacion] " << error << "\n";
             cubes.clear();
         }

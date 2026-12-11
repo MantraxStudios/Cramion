@@ -1,4 +1,5 @@
 #include "CramionCore/world/WorldPartition.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/Components.h"
@@ -607,13 +608,13 @@ bool writeCellFile(const std::filesystem::path& file, const std::vector<std::str
         std::filesystem::rename(temp, file, ec);
     }
     if (ec) return false;
-    if (bytes != nullptr) *bytes = static_cast<std::size_t>(std::filesystem::file_size(file, ec));
+    if (bytes != nullptr) *bytes = static_cast<std::size_t>(vfs::file_size(file, ec));
     return true;
 }
 
 std::vector<std::string> readCellFile(const std::filesystem::path& file) {
     std::vector<std::string> roots;
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -635,7 +636,7 @@ struct CellMeta {
 
 CellMeta readCellMeta(const std::filesystem::path& file) {
     CellMeta meta;
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     std::string line;
     if (!std::getline(in, line) || line.rfind(kCellMagic, 0) != 0) return meta;
     int version = 0;
@@ -749,7 +750,7 @@ std::filesystem::path WorldPartitionSystem::cellsFolder(const std::filesystem::p
 bool WorldPartitionSystem::hasExternalCells(const std::filesystem::path& scene) {
     if (scene.empty()) return false;
     std::error_code ec;
-    return std::filesystem::is_directory(cellsFolder(scene), ec);
+    return vfs::is_directory(cellsFolder(scene), ec);
 }
 
 int WorldPartitionSystem::writeExternalCells(ecs::World& world, float cell_size, const std::filesystem::path& scene,
@@ -799,9 +800,9 @@ int writeCellSet(const std::filesystem::path& folder, const std::map<std::string
         }
     }
     // Las celdas que se quedaron vacias.
-    if (std::filesystem::is_directory(folder, ec)) {
+    if (vfs::is_directory(folder, ec)) {
         std::vector<std::filesystem::path> stale;
-        for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+        for (const auto& entry : vfs::directory_iterator(folder, ec)) {
             CellCoord c;
             const std::string name = entry.path().filename().string();
             if (parseCellName(entry.path(), c) && cells.count(name) == 0 && keep.count(name) == 0) {
@@ -832,7 +833,7 @@ int WorldPartitionSystem::loadExternalCells(ecs::World& world, const std::filesy
     if (!hasExternalCells(scene)) return 0;
     int count = 0;
     std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(cellsFolder(scene), ec)) {
+    for (const auto& entry : vfs::directory_iterator(cellsFolder(scene), ec)) {
         CellCoord c;
         if (!parseCellName(entry.path(), c)) continue;
         const CellMeta meta = readCellMeta(entry.path());
@@ -919,7 +920,7 @@ void WorldPartitionSystem::restoreTracked(ecs::World& world, const std::string& 
 void WorldPartitionSystem::registerExternalCells(ecs::World& world) {
     if (cells_in_world_ || !hasExternalCells(scene_file_)) return;
     std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(cellsFolder(scene_file_), ec)) {
+    for (const auto& entry : vfs::directory_iterator(cellsFolder(scene_file_), ec)) {
         CellCoord c;
         if (!parseCellName(entry.path(), c)) continue;
         const CellMeta meta = readCellMeta(entry.path());
@@ -1881,7 +1882,7 @@ int WorldPartitionSystem::saveCells(ecs::World& world, const WorldPartition& set
         cell->file = dest;
         cell->stored.reset();
         cell->bytes = 0;
-        cell->disk_bytes = static_cast<std::size_t>(std::filesystem::file_size(dest, ec));
+        cell->disk_bytes = static_cast<std::size_t>(vfs::file_size(dest, ec));
     }
     scene_file_ = scene;
     refreshStats();

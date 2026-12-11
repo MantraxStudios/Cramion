@@ -3,6 +3,7 @@
 #include <mutex>
 #include <cstring>
 #include <fstream>
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionFX/vk/VulkanCompat.h>
 
@@ -641,9 +642,10 @@ ImFont* ImGuiLayer::uiFont(const std::filesystem::path& file) {
     if (const auto it = ui_fonts_.find(key); it != ui_fonts_.end()) return it->second;
     ImFont* font = nullptr;
     std::error_code ec;
-    if (std::filesystem::is_regular_file(file, ec)) {
-        std::ifstream in(file, std::ios::binary);
-        std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    // vfs: las fuentes del juego exportado salen del .crpack (modo directo).
+    if (vfs::is_regular_file(file, ec)) {
+        std::vector<char> bytes;
+        vfs::readFile(file, bytes);
         if (bytes.size() > 16) {
             // ImGui se queda con la memoria (FontDataOwnedByAtlas).
             void* data = IM_ALLOC(bytes.size());
@@ -717,7 +719,7 @@ ImTextureID ImGuiLayer::loadTexture(const std::filesystem::path& file, const std
     std::error_code error;
     std::filesystem::file_time_type stamp = thumb.stamp;
     if (fresh || now - thumb.stamp_checked >= kStampInterval) {
-        stamp = std::filesystem::last_write_time(file, error);
+        stamp = vfs::last_write_time(file, error);  // la del .crpack si sale de el
         thumb.stamp_checked = now;
     }
     // Nuevo o cambiado en disco: decodificar en otro hilo.

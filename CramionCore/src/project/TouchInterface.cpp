@@ -1,4 +1,5 @@
 #include "CramionCore/project/TouchInterface.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -11,7 +12,7 @@ using json = nlohmann::json;
 
 dm::TouchLayout loadTouchInterface(const std::filesystem::path& file) {
     dm::TouchLayout l = dm::defaultTouchLayout();
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return l;
     try {
         const json t = json::parse(in);

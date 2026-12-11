@@ -4,6 +4,7 @@
 // Ver Fracture.h.
 
 #include "CramionCore/physics/Fracture.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionCore/ecs/RuntimeMesh.h"
 
@@ -717,7 +718,7 @@ bool saveFracture(const std::filesystem::path& file, const FractureData& data, s
 }
 
 bool loadFracture(const std::filesystem::path& file, FractureData& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         if (error) *error = "no se pudo abrir " + file.string();
         return false;

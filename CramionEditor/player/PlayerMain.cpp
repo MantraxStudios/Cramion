@@ -51,6 +51,7 @@
 #include <CramionCore/video/VideoSystem.h>
 #include <CramionCore/project/DataPack.h>
 #include <CramionCore/project/Pack.h>
+#include <CramionCore/project/PackMount.h>
 #include <CramionCore/project/TouchInterface.h>
 #include <CramionCore/input/InputActions.h>
 #include <CramionCore/gameplay/Localization.h>
@@ -938,6 +939,66 @@ int runPlayer() {
             if (loading) loading->show(fraction, text);
         };
 
+        // 3.1 (ROADMAP 3.5): el paquete se lee en su sitio (modo directo,
+        // PackMount.h), montado en la misma carpeta de siempre y sin
+        // descomprimir nada. nullopt: lo de siempre, descomprimirlo (pack.Mode
+        // o pack_mode= de game.ini en "extraer", CRAMION_PACK_MODE, un paquete
+        // que ya fallo asi, o no se pudo abrir o montar).
+        const auto open_direct = [&](const std::filesystem::path& pack, const std::string& apk_pack, const std::string& id,
+                                     const std::filesystem::path& data) -> std::optional<project::ProjectInfo> {
+            std::filesystem::path file = pack;
+            std::uint64_t base = 0;
+            std::uint64_t length = 0;
+#if defined(__ANDROID__)
+            // Dentro del APK va sin comprimir: un trozo del archivo del APK.
+            android::AssetRange range;
+            const bool in_apk = !apk_pack.empty() && android::openAssetRange(apk_pack, range);
+            if (in_apk) {
+                file = range.path;
+                base = range.offset;
+                length = range.length;
+            }
+#else
+            (void)apk_pack;
+#endif
+            std::string why;
+            std::shared_ptr<project::PackArchive> archive =
+                file.empty() ? nullptr : project::PackArchive::open(file, base, length, &why);
+#if defined(__ANDROID__)
+            if (in_apk) android::closeAssetRange(range);  // el paquete abrio su propio descriptor
+#endif
+            std::string reason;
+            if (project::choosePackMode(archive.get(), readIniValue(ini, "pack_mode"), data, id, &reason) ==
+                project::PackMode::Extract) {
+                std::cout << "[Paquete] Modo extraer (" << reason << ")\n";
+                return std::nullopt;
+            }
+            if (!archive) {
+                std::cerr << "[Paquete] No se pudo abrir el paquete en su sitio ("
+                          << (why.empty() ? std::string("comprimido dentro del APK") : why) << "): se descomprime\n";
+                return std::nullopt;
+            }
+            unpack_report(0.0f, "Abriendo el paquete");
+            const auto mount_start = std::chrono::steady_clock::now();
+            std::shared_ptr<project::PackMount> mount = project::PackMount::create(archive, data, id, &why);
+            if (!mount || !vfs::mount(data, mount)) {
+                std::cerr << "[Paquete] No se pudo montar el paquete (" << why << "): se descomprime\n";
+                return std::nullopt;
+            }
+            std::optional<project::ProjectInfo> info = project::openProject(data);
+            if (!info) {
+                vfs::unmount(data);
+                std::cerr << "[Paquete] El paquete montado no tiene el proyecto: se descomprime\n";
+                return std::nullopt;
+            }
+            unpack_report(1.0f, "Abriendo el paquete");
+            std::cout << "[Paquete] Modo directo (" << reason << "): " << archive->entries().size() << " archivos, "
+                      << (archive->originalBytes() >> 20) << " MB leidos del paquete en su sitio (montado en "
+                      << std::chrono::duration<double>(std::chrono::steady_clock::now() - mount_start).count()
+                      << " s, " << (archive->hasSums() ? "con" : "sin") << " sumas por bloque)\n";
+            return info;
+        };
+
         // Assets: Game/<Juego>.crpack se descomprime una vez en
         // %LOCALAPPDATA%/Cramion/Games/<Juego> (se reutiliza si no cambio).
         // Sin paquete (exportaciones antiguas), la carpeta Game tal cual.
@@ -978,6 +1039,7 @@ int runPlayer() {
                                                               std::to_string(android::assetSize(apk_pack));
 #endif
                 const std::filesystem::path data = editor::localDataFolder("Games") / exe_stem;
+                if (std::optional<project::ProjectInfo> direct = open_direct(pack, apk_pack, id, data)) return direct;
                 // Ademas del id, el manifiesto de lo descomprimido (ROADMAP 3.5):
                 // lo que falte o haya cambiado se vuelve a sacar del paquete
                 // (verify_assets= de game.ini: none, quick por defecto o full).
@@ -1152,7 +1214,7 @@ int runPlayer() {
         {
             const std::filesystem::path textures = project->folder / "TextureCache";
             std::error_code e;
-            if (std::filesystem::is_directory(textures, e)) {
+            if (vfs::is_directory(textures, e)) {  // vfs: tambien dentro del .crpack (modo directo)
                 asset::setTextureCacheFolder(textures);
                 asset::setTexturePortableKeys(project->assetsFolder());
             }
@@ -1166,7 +1228,7 @@ int runPlayer() {
             std::error_code e;
             const bool astc = renderer.device().textureCompressionAstcSupported();
             const bool etc2 = renderer.device().textureCompressionEtc2Supported();
-            if (g_mobile_textures.get() && std::filesystem::is_directory(textures, e) && (astc || etc2)) {
+            if (g_mobile_textures.get() && vfs::is_directory(textures, e) && (astc || etc2)) {
                 asset::setMobileTextureCache(textures, project->assetsFolder(), astc, etc2);
                 // Lo que el juego comprime en el movil (las capas del terreno en
                 // ETC2, en segundo plano) para el arranque siguiente.
@@ -1931,7 +1993,7 @@ int runPlayer() {
                 gfx::LightingMode mode = gfx::LightingMode::Realtime;
                 const std::filesystem::path bake_file = lighting::bakedLightingFile(file);
                 auto uvs = std::make_shared<lighting::LightmapUvSet>();
-                if (!file.empty() && std::filesystem::exists(bake_file)) {
+                if (!file.empty() && vfs::exists(bake_file)) {
                     std::string bake_error;
                     if (!lighting::loadBakedLighting(bake_file, baked, mode, &bake_error, uvs.get())) {
                         std::cerr << "[Juego] " << bake_error << "\n";

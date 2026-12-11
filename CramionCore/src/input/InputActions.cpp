@@ -1,4 +1,5 @@
 #include "CramionCore/input/InputActions.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionDM/TouchControls.h>
 
@@ -663,7 +664,7 @@ bool inputActionsFromJson(const std::string& text, InputActionSettings& out) {
 }
 
 InputActionSettings loadInputActions(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return defaultInputActions();
     std::stringstream text;
     text << in.rdbuf();

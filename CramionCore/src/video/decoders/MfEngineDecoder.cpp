@@ -19,6 +19,7 @@
 #if defined(_WIN32)
 
 #include "MfCommon.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "DecoderInternal.h"
 
@@ -145,7 +146,7 @@ bool fetch(const std::string& uri, std::size_t max_bytes, std::atomic<bool>* can
                               : (r.error.empty() ? "No se pudo leer " + uri : r.error);
         return false;
     }
-    std::ifstream file(std::filesystem::path(widen(uri)), std::ios::binary);
+    vfs::ifstream file(std::filesystem::path(widen(uri)), std::ios::binary);
     if (!file) {
         error = "No existe el archivo: " + uri;
         return false;

@@ -1,22 +1,28 @@
 // Pruebas de los paquetes .crpack (escribir, leer el indice, descomprimir,
 // detectar danos), en consola.
 #include "CramionCore/asset/AssetDatabase.h"
+#include "CramionCore/asset/BakedLightingFile.h"
 #include "CramionCore/project/DataPack.h"
 #include "CramionCore/project/Pack.h"
+#include "CramionCore/project/PackMount.h"
 #include "asset/CrData.h"  // interna de CramionAssets (src/asset)
 
 #include <CramionFX/asset/ModelCache.h>
+#include <CramionFX/core/Vfs.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 
 using namespace cramion;
 
@@ -539,6 +545,422 @@ int main() {
                   project::packCheckFromText("") == project::PackCheck::Quick &&
                   project::packCheckFromText("full") == project::PackCheck::Full,
               "verify_assets de game.ini");
+    }
+
+    // --- Modo directo (3.1): el paquete montado en la carpeta del juego y
+    // leido en su sitio con la capa virtual (vfs), sin descomprimirlo ---
+    {
+        const std::filesystem::path dir = root / "directo";
+        const std::filesystem::path in = dir / "src";
+        std::filesystem::create_directories(in / "Assets" / "Sub");
+        std::string big((5u << 19) + 321, '\0');  // 2.5 MiB y algo: por trozos (mas que kWholeReadLimit)
+        std::mt19937 gen(5);
+        for (char& c : big) c = static_cast<char>(gen() % 11);
+        std::string lines;
+        for (int i = 0; i < 400; ++i) lines += "linea " + std::to_string(i) + "\r\n";
+        std::ofstream(in / "Assets" / "Sub" / "grande.bin", std::ios::binary) << big;
+        std::ofstream(in / "Assets" / "Texto.TXT", std::ios::binary) << lines;
+        std::ofstream(in / "Assets" / "vacio.dat", std::ios::binary);
+        std::ofstream(in / "Juego.crproj", std::ios::binary) << "{\"name\": \"Juego\"}";
+        const std::vector<project::PackInput> files = {
+            {in / "Assets" / "Sub" / "grande.bin", "Assets/Sub/grande.bin"},
+            {in / "Assets" / "Texto.TXT", "Assets/Texto.TXT"},
+            {in / "Assets" / "vacio.dat", "Assets/vacio.dat"},
+            {in / "Juego.crproj", "Juego.crproj"},
+        };
+        const std::filesystem::path pack = dir / "Juego.crpack";
+        check(project::writePack(pack, files, 3, {}, &error), "directo: escribe el paquete");
+        const std::string id = project::packId(pack);
+        const std::filesystem::path game = dir / "Juego";  // la carpeta del juego (aun no existe)
+        std::shared_ptr<project::PackArchive> archive = project::PackArchive::open(pack, 0, 0, &error);
+        std::shared_ptr<project::PackMount> mount = archive ? project::PackMount::create(archive, game, id, &error) : nullptr;
+        check(archive && archive->hasSums() && mount && vfs::mount(game, mount), "directo: abre y monta el paquete");
+        if (mount) {
+            const std::filesystem::path text_file = game / "Assets" / "Texto.TXT";
+            const std::filesystem::path big_file = game / "Assets" / "Sub" / "grande.bin";
+            check(vfs::exists(text_file) && vfs::is_regular_file(big_file) && vfs::is_directory(game / "Assets" / "Sub") &&
+                      vfs::is_directory(game) && vfs::file_size(big_file) == big.size() &&
+                      vfs::file_size(game / "Assets" / "vacio.dat") == 0 && vfs::packed(text_file) &&
+                      vfs::is_empty(game / "Assets" / "vacio.dat") && !vfs::is_empty(game / "Assets"),
+                  "directo: existe, tamanos y carpetas salen del paquete");
+            check(!std::filesystem::exists(game / "Assets") && std::filesystem::exists(game / ".crpack_direct") &&
+                      !std::filesystem::exists(game / ".crpack_id"),
+                  "directo: no descomprime nada (solo .crpack_direct)");
+            std::string text;
+            std::vector<char> empty_bytes;
+            check(vfs::readFile(text_file, text) && text == lines && vfs::readFile(game / "Assets" / "vacio.dat", empty_bytes) &&
+                      empty_bytes.empty(),
+                  "directo: un archivo entero (readFile) y uno vacio");
+            {
+                vfs::ifstream file(big_file, std::ios::binary);
+                const std::string got((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+                check(file.is_open() && got == big, "directo: uno grande por trozos (vfs::ifstream)");
+            }
+            {
+                // Una cabecera, el final y otra vez atras (como un cargador que salta).
+                vfs::ifstream file(big_file, std::ios::binary);
+                file.seekg(0, std::ios::end);
+                const auto size = static_cast<std::size_t>(file.tellg());
+                char probe[64];
+                file.seekg(static_cast<std::streamoff>(big.size() - 100));
+                file.read(probe, 64);
+                const bool tail_ok = file && std::memcmp(probe, big.data() + big.size() - 100, 64) == 0;
+                file.seekg(1000);
+                file.read(probe, 64);
+                const bool back_ok = file && std::memcmp(probe, big.data() + 1000, 64) == 0;
+                file.seekg(static_cast<std::streamoff>(big.size() - 10));
+                file.read(probe, 64);
+                const bool short_ok = file.gcount() == 10 && file.eof();
+                check(size == big.size() && tail_ok && back_ok && short_ok, "directo: buscar hacia delante y hacia atras");
+            }
+            {
+                // Sin std::ios::binary: como std::ifstream (en Windows, \r\n -> \n).
+                vfs::ifstream file(text_file);
+                std::string line;
+                int count = 0;
+                bool clean = true;
+                while (std::getline(file, line)) {
+                    ++count;
+                    if (!line.empty() && line.back() == '\r') clean = false;
+                }
+#if defined(_WIN32)
+                check(count == 400 && clean, "directo: modo texto como std::ifstream");
+#else
+                check(count == 400 && !clean, "directo: modo texto como std::ifstream");
+#endif
+            }
+#if defined(_WIN32)
+            check(vfs::exists(game / "assets" / "texto.txt") && vfs::is_directory(game / "ASSETS" / "sub"),
+                  "directo: sin distinguir mayusculas, como el disco de Windows");
+#endif
+            // Lo del disco en la misma carpeta (lo que el juego escribe en marcha).
+            std::filesystem::create_directories(game / "Assets");
+            std::ofstream(game / "Assets" / "suelto.txt", std::ios::binary) << "del disco";
+            std::string loose;
+            check(vfs::readFile(game / "Assets" / "suelto.txt", loose) && loose == "del disco" &&
+                      !vfs::packed(game / "Assets" / "suelto.txt"),
+                  "directo: lo que no esta en el paquete sale del disco");
+            std::set<std::string> names;
+            for (const vfs::directory_entry& e : vfs::directory_iterator(game / "Assets")) {
+                const std::u8string name = e.path().filename().u8string();
+                names.insert(std::string(name.begin(), name.end()));
+            }
+            check(names == std::set<std::string>{"Sub", "Texto.TXT", "vacio.dat", "suelto.txt"},
+                  "directo: directory_iterator junta paquete y disco");
+            std::multiset<std::string> walked;
+            for (const vfs::directory_entry& e : vfs::recursive_directory_iterator(game)) {
+                if (!e.is_regular_file()) continue;
+                const std::u8string rel = e.path().lexically_relative(game).generic_u8string();
+                walked.insert(std::string(rel.begin(), rel.end()));
+            }
+            check(walked.count("Juego.crproj") == 1 && walked.count("Assets/Sub/grande.bin") == 1 &&
+                      walked.count("Assets/Texto.TXT") == 1 && walked.count("Assets/vacio.dat") == 1 &&
+                      walked.count("Assets/suelto.txt") == 1,
+                  "directo: recursive_directory_iterator, cada archivo una vez");
+            // Un archivo que falta: como std::ifstream / std::filesystem.
+            {
+                const std::filesystem::path missing = game / "Assets" / "falta.png";
+                vfs::ifstream file(missing, std::ios::binary);
+                std::error_code ec;
+                const auto size = vfs::file_size(missing, ec);
+                std::string none;
+                std::string why;
+                check(!file.is_open() && !file && !vfs::exists(missing) && !vfs::readFile(missing, none, &why) && ec &&
+                          size == static_cast<std::uintmax_t>(-1) && vfs::localPath(missing).empty(),
+                      "directo: un archivo que falta no existe ni se abre");
+            }
+            // Rutas con "..": se normalizan; las que salen de la carpeta no
+            // ven el paquete (y nunca salen de el).
+            check(vfs::exists(game / "Assets" / "Sub" / ".." / "Texto.TXT") &&
+                      !vfs::exists(game / ".." / "Assets" / "Texto.TXT") &&
+                      !vfs::packed(game / "Assets" / ".." / ".." / "Juego.crpack") &&
+                      vfs::exists(game / "Assets" / ".." / ".." / "Juego.crpack"),
+                  "directo: rutas con .. dentro y fuera de la carpeta");
+            // localPath: un archivo de verdad (para lo que solo acepta rutas),
+            // sacado verificado y apuntado en el manifiesto.
+            const std::filesystem::path real = vfs::localPath(big_file, &error);
+            check(!real.empty() && readAll(real) == big && mount->localFiles() == 1 &&
+                      std::filesystem::exists(game / ".crpack_manifest") &&
+                      vfs::localPath(game / "Assets" / "suelto.txt") == game / "Assets" / "suelto.txt",
+                  "directo: localPath saca el archivo verificado (y deja los del disco)");
+            // Muchos hilos a la vez: enteros, por trozos, saltando y sacando a disco.
+            {
+                std::atomic<int> wrong{0};
+                std::vector<std::thread> threads;
+                for (int t = 0; t < 8; ++t) {
+                    threads.emplace_back([&, t] {
+                        std::mt19937 local_gen(100 + t);
+                        for (int i = 0; i < 60; ++i) {
+                            switch (local_gen() % 4) {
+                            case 0: {
+                                std::string got;
+                                if (!vfs::readFile(text_file, got) || got != lines) ++wrong;
+                                break;
+                            }
+                            case 1: {
+                                vfs::ifstream file(big_file, std::ios::binary);
+                                const std::size_t at = local_gen() % (big.size() - 4096);
+                                file.seekg(static_cast<std::streamoff>(at));
+                                char chunk[4096];
+                                file.read(chunk, sizeof(chunk));
+                                if (!file || std::memcmp(chunk, big.data() + at, sizeof(chunk)) != 0) ++wrong;
+                                break;
+                            }
+                            case 2: {
+                                std::vector<std::uint8_t> got;
+                                if (!vfs::readFile(big_file, got) || got.size() != big.size() ||
+                                    std::memcmp(got.data(), big.data(), big.size()) != 0)
+                                    ++wrong;
+                                break;
+                            }
+                            default: {
+                                const std::filesystem::path p = vfs::localPath(text_file);
+                                if (p.empty() || readAll(p) != lines || vfs::file_size(text_file) != lines.size()) ++wrong;
+                                break;
+                            }
+                            }
+                        }
+                    });
+                }
+                for (std::thread& th : threads) th.join();
+                check(wrong == 0 && mount->failures() == 0, "directo: lecturas desde 8 hilos a la vez");
+            }
+            // Desmontado: la carpeta es solo lo que hay en disco.
+            check(vfs::unmount(game) && vfs::mountCount() == 0 && !vfs::exists(game / "Juego.crproj") &&
+                      vfs::exists(game / "Assets" / "suelto.txt"),
+                  "directo: desmontar");
+            // Otro arranque con el mismo paquete: lo sacado se reutiliza.
+            mount.reset();
+            std::shared_ptr<project::PackMount> again = project::PackMount::create(archive, game, id, &error);
+            check(again && again->localFiles() == 2 && std::filesystem::exists(game / "Assets" / "suelto.txt"),
+                  "directo: el siguiente arranque reutiliza lo sacado a disco");
+            // Un paquete nuevo: la carpeta se aparta entera (y se borra en segundo plano).
+            again = project::PackMount::create(archive, game, id + "-otro", &error);
+            check(again && again->localFiles() == 0 && !std::filesystem::exists(game / "Assets") &&
+                      readAll(game / ".crpack_direct").rfind(id + "-otro", 0) == 0,
+                  "directo: un paquete nuevo empieza de cero");
+            // Del modo directo al extraer: sin .crpack_id, la descomprime entera.
+            check(project::checkPackFolder(game, id, project::PackCheck::Quick).full, "directo: el modo extraer la rehace entera");
+            // Del modo extraer al directo: lo descomprimido se aparta.
+            std::filesystem::path extracted = dir / "Extraido";
+            check(project::extractPackFolder(pack, extracted, id, {}, &error), "directo: descomprimido (modo extraer)");
+            std::shared_ptr<project::PackMount> from_extract = project::PackMount::create(archive, extracted, id, &error);
+            check(from_extract && !std::filesystem::exists(extracted / ".crpack_id") &&
+                      !std::filesystem::exists(extracted / "Assets"),
+                  "directo: lo del modo extraer se aparta");
+        }
+
+        // Un paquete de antes de la 3.0 (sin sumas CRPX): se lee igual.
+        {
+            const std::string raw = readAll(pack);
+            std::uint32_t count = 0;
+            std::uint64_t index = 0;
+            std::memcpy(&count, raw.data() + 8, 4);
+            std::memcpy(&index, raw.data() + 12, 8);
+            std::size_t index_end = static_cast<std::size_t>(index);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                std::uint16_t len = 0;
+                std::memcpy(&len, raw.data() + index_end, 2);
+                index_end += 2 + len + 24;
+            }
+            const std::filesystem::path old = dir / "Antiguo.crpack";
+            std::ofstream(old, std::ios::binary) << raw.substr(0, index_end);
+            const std::filesystem::path old_game = dir / "JuegoAntiguo";
+            std::shared_ptr<project::PackArchive> old_archive = project::PackArchive::open(old, 0, 0, &error);
+            std::shared_ptr<project::PackMount> old_mount =
+                old_archive ? project::PackMount::create(old_archive, old_game, project::packId(old), &error) : nullptr;
+            std::string text;
+            std::vector<char> bytes;
+            check(old_archive && !old_archive->hasSums() && old_mount && vfs::mount(old_game, old_mount) &&
+                      vfs::readFile(old_game / "Assets" / "Texto.TXT", text) && text == lines &&
+                      vfs::readFile(old_game / "Assets" / "Sub" / "grande.bin", bytes) &&
+                      std::string(bytes.begin(), bytes.end()) == big,
+                  "directo: un paquete sin sumas (de antes) se lee igual");
+            {
+                vfs::ifstream file(old_game / "Assets" / "Sub" / "grande.bin", std::ios::binary);
+                const std::string got((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+                check(got == big, "directo: y por trozos");
+            }
+            vfs::unmount(old_game);
+
+            // Rutas con ".." o absolutas en el indice (con la suma final
+            // rehecha, como lo haria alguien a proposito): no se monta.
+#if defined(_WIN32)
+            for (const char* evil : {"../../../vac.dat", "C:/Assets/va.dat", "/Assets/vaci.dat"}) {
+#else
+            for (const char* evil : {"../../../vac.dat", "/Assets/vaci.dat"}) {
+#endif
+                std::string bytes_evil = raw;
+                const std::size_t at = bytes_evil.find("Assets/vacio.dat", static_cast<std::size_t>(index));
+                bytes_evil.replace(at, 16, evil);
+                const std::uint64_t sum = project::xxh64(bytes_evil.data() + index, bytes_evil.size() - 8 - index);
+                std::memcpy(bytes_evil.data() + bytes_evil.size() - 8, &sum, 8);
+                const std::filesystem::path evil_pack = dir / "Malo.crpack";
+                std::ofstream(evil_pack, std::ios::binary | std::ios::trunc) << bytes_evil;
+                std::string why;
+                check(!project::PackArchive::open(evil_pack, 0, 0, &why) && !why.empty(),
+                      (std::string("directo: no monta un paquete con la ruta ") + evil).c_str());
+            }
+        }
+
+        // Un archivo danado: la lectura falla (no da basura), se apunta y el
+        // siguiente arranque usa el modo extraer.
+        {
+            std::string raw = readAll(pack);
+            std::vector<project::PackEntry> list;
+            project::readPackIndex(pack, list, &error);
+            for (const project::PackEntry& e : list) {
+                if (e.path == "Assets/Sub/grande.bin" || e.path == "Assets/Texto.TXT") {
+                    raw[static_cast<std::size_t>(e.offset + e.compressed / 2)] ^= 0x5A;
+                }
+            }
+            const std::filesystem::path bad = dir / "Danado.crpack";
+            std::ofstream(bad, std::ios::binary) << raw;
+            const std::string bad_id = project::packId(bad);
+            const std::filesystem::path bad_game = dir / "JuegoDanado";
+            std::shared_ptr<project::PackArchive> bad_archive = project::PackArchive::open(bad, 0, 0, &error);
+            std::shared_ptr<project::PackMount> bad_mount =
+                bad_archive ? project::PackMount::create(bad_archive, bad_game, bad_id, &error) : nullptr;
+            check(bad_mount && vfs::mount(bad_game, bad_mount), "danado: el indice esta bien, se monta");
+            if (bad_mount) {
+                check(project::choosePackMode(bad_archive.get(), "", bad_game, bad_id, nullptr) == project::PackMode::Direct,
+                      "danado: antes de leer, modo directo");
+                std::string text;
+                const bool read_text = vfs::readFile(bad_game / "Assets" / "Texto.TXT", text);
+                std::string got;
+                {
+                    vfs::ifstream file(bad_game / "Assets" / "Sub" / "grande.bin", std::ios::binary);
+                    got.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+                }
+                check(!read_text && got.size() < big.size() && bad_mount->failures() >= 2,
+                      "danado: las lecturas fallan (entero y por trozos)");
+                check(vfs::localPath(bad_game / "Assets" / "Texto.TXT").empty() &&
+                          !std::filesystem::exists(bad_game / "Assets" / "Texto.TXT"),
+                      "danado: tampoco se saca a disco");
+                std::string reason;
+                check(project::packFallbackActive(bad_game, bad_id) &&
+                          project::choosePackMode(bad_archive.get(), "", bad_game, bad_id, &reason) == project::PackMode::Extract &&
+                          !reason.empty(),
+                      "danado: el siguiente arranque usa el modo extraer");
+                std::printf("    (%s)\n", reason.c_str());
+                check(project::choosePackMode(bad_archive.get(), "", bad_game, bad_id + "-nuevo", nullptr) ==
+                          project::PackMode::Direct,
+                      "danado: un paquete nuevo vuelve a probar el directo");
+                // El modo extraer tambien lo ve (no deja archivos malos).
+                check(!project::extractPackFolder(bad, dir / "JuegoDanadoExtraido", bad_id, {}, &error),
+                      "danado: el modo extraer tambien lo detecta");
+                // Con un aviso propio (el del juego): se llama con la ruta.
+                std::atomic<int> calls{0};
+                std::string first_path;
+                bad_mount->setFailureHandler([&](const std::string& path, const std::string&) {
+                    if (calls++ == 0) first_path = path;
+                });
+                std::string again;
+                vfs::readFile(bad_game / "Assets" / "Texto.TXT", again);
+                check(calls == 1 && first_path == "Assets/Texto.TXT", "danado: el aviso recibe la ruta del paquete");
+                vfs::unmount(bad_game);
+            }
+        }
+
+        // El modo: texto, game.ini y el ProjectSettings/CVars.json del paquete.
+        {
+            check(project::packModeFromText("Directo", project::PackMode::Extract) == project::PackMode::Direct &&
+                      project::packModeFromText(" extract ", project::PackMode::Direct) == project::PackMode::Extract &&
+                      project::packModeFromText("otro", project::PackMode::Extract) == project::PackMode::Extract,
+                  "modo: directo/extraer como texto");
+            std::filesystem::create_directories(in / "ProjectSettings");
+            std::ofstream(in / "ProjectSettings" / "CVars.json", std::ios::binary) << "{\"pack.Mode\": \"extraer\"}";
+            const std::filesystem::path settings_pack = dir / "Ajustes.crpack";
+            check(project::writePack(settings_pack,
+                                     {{in / "ProjectSettings" / "CVars.json", "ProjectSettings/CVars.json"},
+                                      {in / "Juego.crproj", "Juego.crproj"}},
+                                     3, {}, &error),
+                  "modo: paquete con CVars.json");
+            std::shared_ptr<project::PackArchive> settings = project::PackArchive::open(settings_pack, 0, 0, &error);
+            std::string reason;
+            const project::PackMode by_project =
+                settings ? project::choosePackMode(settings.get(), "", dir / "JuegoAjustes", "x", &reason) : project::PackMode::Direct;
+            check(by_project == project::PackMode::Extract, "modo: pack.Mode del proyecto (dentro del paquete)");
+            check(settings && project::choosePackMode(settings.get(), "directo", dir / "JuegoAjustes", "x", &reason) ==
+                                  project::PackMode::Direct,
+                  "modo: pack_mode de game.ini manda sobre el proyecto");
+            check(project::choosePackMode(nullptr, "extraer", dir / "JuegoAjustes", "x", nullptr) == project::PackMode::Extract,
+                  "modo: pack_mode=extraer");
+        }
+        vfs::unmountAll();
+    }
+
+    // --- Revision 3.1: un .crbake dentro del paquete en modo directo. Las UV
+    // de lightmap (trozos UVLY, detras de las paginas) se leen al abrirlo:
+    // leidas luego por su posicion, cada pieza descomprimiria el archivo desde
+    // el principio (va por trozos: mas que kWholeReadLimit) ---
+    {
+        const std::filesystem::path dir = root / "horneado";
+        std::filesystem::create_directories(dir / "src");
+        gfx::BakedLighting data;
+        data.version = 4;
+        gfx::LightmapSet& lm = data.lightmaps;
+        lm.width = 512;
+        lm.height = 512;
+        lm.texels_per_meter = 10.0f;
+        gfx::LightmapPage page;
+        page.width = 512;
+        page.height = 512;
+        page.texels.resize(512 * 512 * 4);  // 2 MiB que no comprimen
+        std::mt19937 baked_gen(11);
+        for (std::uint16_t& t : page.texels) t = static_cast<std::uint16_t>(baked_gen());
+        lm.pages.push_back(page);
+        lighting::BakedLightingExtras extras;
+        std::vector<std::shared_ptr<lighting::LightmapUvLayout>> layouts;
+        for (int part = 0; part < 6; ++part) {
+            auto layout = std::make_shared<lighting::LightmapUvLayout>();
+            layout->source_vertices = 4;
+            layout->source_indices = 6;
+            layout->uv = {0x00010002u + static_cast<std::uint32_t>(part), 0x00030004u, lighting::kLightmapUvNone, 0x7fff7fffu};
+            layout->layout_hash = 0x100u + static_cast<std::uint64_t>(part);
+            layouts.push_back(layout);
+            extras.layouts.push_back(lighting::BakedLightingExtras::Layout{Uuid{7, 8}, part, layout});
+        }
+        const std::filesystem::path baked_src = dir / "src" / "Escena.crbake";
+        check(lighting::saveBakedLighting(baked_src, data, gfx::LightingMode::Baked, &error, &extras),
+              "horneado: se guarda un .crbake con 6 disposiciones");
+        const std::filesystem::path baked_pack = dir / "Horneado.crpack";
+        check(project::writePack(baked_pack, {{baked_src, "Assets/Escena.crbake"}}, 3, {}, &error), "horneado: paquete");
+        std::shared_ptr<project::PackArchive> baked_archive = project::PackArchive::open(baked_pack, 0, 0, &error);
+        const std::filesystem::path baked_game = dir / "Juego";
+        std::shared_ptr<project::PackMount> baked_mount =
+            baked_archive ? project::PackMount::create(baked_archive, baked_game, project::packId(baked_pack), &error) : nullptr;
+        check(baked_mount && vfs::mount(baked_game, baked_mount), "horneado: montado en modo directo");
+        if (baked_mount) {
+            gfx::BakedLighting back;
+            gfx::LightingMode mode = gfx::LightingMode::Realtime;
+            lighting::LightmapUvSet uvs;
+            const std::filesystem::path baked = baked_game / "Assets" / "Escena.crbake";
+            check(vfs::packed(baked) && vfs::file_size(baked) > project::PackMount::kWholeReadLimit &&
+                      lighting::loadBakedLighting(baked, back, mode, &error, &uvs) && back.lightmaps.pages.size() == 1 &&
+                      back.lightmaps.pages[0].texels == page.texels && uvs.parts.size() == 6,
+                  "horneado: se lee del paquete (por trozos)");
+            bool read_at_open = true;
+            bool same = true;
+            for (int part = 0; part < 6; ++part) {
+                const auto it = uvs.parts.find(lighting::LightmapUvPartKey{Uuid{7, 8}, part});
+                if (it == uvs.parts.end() || !it->second.bytes) read_at_open = false;
+                const auto got = uvs.load(Uuid{7, 8}, part);
+                if (!got || lighting::encodeLightmapUvLayout(*got) !=
+                                lighting::encodeLightmapUvLayout(*layouts[static_cast<std::size_t>(part)])) {
+                    same = false;
+                }
+            }
+            check(read_at_open && same,
+                  "horneado: las UV de lightmap se leen al abrirlo (no una vez por pieza) y son las guardadas");
+            vfs::unmount(baked_game);
+            // Del disco (modo extraer, el editor): por su posicion, como antes.
+            lighting::LightmapUvSet disk;
+            const auto from_disk = lighting::loadBakedLighting(baked_src, back, mode, &error, &disk) && disk.parts.size() == 6 &&
+                                   !disk.parts.begin()->second.bytes ? disk.load(Uuid{7, 8}, 3) : nullptr;
+            check(from_disk && lighting::encodeLightmapUvLayout(*from_disk) == lighting::encodeLightmapUvLayout(*layouts[3]),
+                  "horneado: del disco se siguen leyendo al cargar el modelo");
+        }
     }
 
     std::filesystem::remove_all(root);

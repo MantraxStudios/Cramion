@@ -1,4 +1,5 @@
 #include "CramionCore/project/Project.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <nlohmann/json.hpp>
 
@@ -31,7 +32,7 @@ std::filesystem::path fromUtf8(const std::string& text) {
 
 // JSON o nullopt si el archivo no existe o esta danado (nunca lanza).
 std::optional<nlohmann::json> readJson(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) {
         return std::nullopt;
     }
@@ -129,7 +130,7 @@ ProjectInfo createProject(const std::filesystem::path& parent, const std::string
     }
     const std::filesystem::path folder = parent / fromUtf8(name);
     std::error_code error;
-    if (std::filesystem::exists(folder, error) && !std::filesystem::is_empty(folder, error)) {
+    if (vfs::exists(folder, error) && !vfs::is_empty(folder, error)) {
         throw std::runtime_error("La carpeta " + utf8(folder) + " ya existe y no esta vacia.");
     }
 
@@ -155,9 +156,9 @@ std::optional<ProjectInfo> openProject(const std::filesystem::path& path) {
     std::error_code error;
     std::filesystem::path file = path;
     // Se admite la carpeta: se busca su .crproj.
-    if (std::filesystem::is_directory(path, error)) {
+    if (vfs::is_directory(path, error)) {
         file.clear();
-        for (const auto& entry : std::filesystem::directory_iterator(path, error)) {
+        for (const auto& entry : vfs::directory_iterator(path, error)) {
             if (entry.path().extension() == kProjectExtension) {
                 file = entry.path();
                 break;

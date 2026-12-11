@@ -287,7 +287,19 @@ void EditorApp::drawBuildConfigsWindow() {
     ImGui::SetItemTooltip("Al arrancar, el juego mira la carpeta donde descomprime su .crpack y vuelve a sacar del\n"
                           "paquete lo que falte o haya cambiado (un antivirus, un disco con errores, alguien que toca\n"
                           "los archivos). Rapida: solo recorre la carpeta. Completa: calcula la suma de cada archivo.\n"
-                          "No: como antes de la 3.0 (si el juego escribe a proposito sobre sus propios assets).");
+                          "No: como antes de la 3.0 (si el juego escribe a proposito sobre sus propios assets).\n"
+                          "Solo con Leer el paquete: Extraer (en modo directo no hay copia que comprobar).");
+    // El paquete en su sitio o descomprimido (3.1, PackMount.h).
+    row("Leer el paquete");
+    static const char* kPackModes[] = {"Directo: sin descomprimir (recomendado)", "Extraer: descomprimir al primer arranque",
+                                       "Directo siempre (sin mirar los scripts)"};
+    changed |= ImGui::Combo("##pack_mode", &c.pack_mode, kPackModes, 3);
+    ImGui::SetItemTooltip("Directo: el juego lee los assets del .crpack en su sitio (verificados): el primer arranque no\n"
+                          "espera a descomprimir y el disco no guarda el paquete dos veces. Si un script de C++ parece\n"
+                          "leer por su cuenta (std::ifstream, std::filesystem) la carpeta del juego, se exporta con\n"
+                          "Extraer y el resumen lo dice.\n"
+                          "Extraer: como hasta la 3.0, lo descomprime en %%LOCALAPPDATA%%/Cramion/Games/<juego>.\n"
+                          "Directo siempre: en su sitio aunque un script nombre esa carpeta (si no la necesita).");
     drawPlatformBuildSettings(c, changed);  // Steam y Linux (EditorPlatform.cpp)
     if (ImGui::CollapsingHeader("Informes de cierre")) {
         ImGui::TextWrapped("Si el juego se cierra por un error, guarda un informe (motivo, pila, ultimas lineas del "

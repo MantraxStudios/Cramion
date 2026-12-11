@@ -1,4 +1,5 @@
 #include "CramionCore/asset/LightmapUv.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <zstd.h>
 
@@ -64,7 +65,7 @@ struct Reader {
 };
 
 bool readBytes(const std::filesystem::path& file, std::uint64_t offset, std::uint64_t size, std::vector<std::uint8_t>& out) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     in.seekg(static_cast<std::streamoff>(offset));
     out.resize(static_cast<std::size_t>(size));
@@ -271,7 +272,7 @@ bool saveLightmapUvLayout(const std::filesystem::path& file, const LightmapUvLay
 
 bool loadLightmapUvLayout(const std::filesystem::path& file, LightmapUvLayout& out) {
     std::error_code error;
-    const std::uintmax_t size = std::filesystem::file_size(file, error);
+    const std::uintmax_t size = vfs::file_size(file, error);
     if (error || size < 16) return false;
     std::vector<std::uint8_t> bytes;
     if (!readBytes(file, 0, size, bytes)) return false;
@@ -299,9 +300,14 @@ std::shared_ptr<const LightmapUvLayout> LightmapUvSet::load(const Uuid& model, i
         if (!loadLightmapUvLayout(source.file, *layout)) return nullptr;
         return layout;
     }
-    // Un trozo UVLY de un .crbake: [offset, offset + stored).
-    std::vector<std::uint8_t> stored;
-    if (!readBytes(source.file, source.offset, source.stored, stored)) return nullptr;
+    // Un trozo UVLY de un .crbake: [offset, offset + stored) (o ya leido).
+    std::vector<std::uint8_t> read;
+    const std::vector<std::uint8_t>* chunk = source.bytes.get();
+    if (chunk == nullptr) {
+        if (!readBytes(source.file, source.offset, source.stored, read)) return nullptr;
+        chunk = &read;
+    }
+    const std::vector<std::uint8_t>& stored = *chunk;
     if (!source.zstd) {
         if (!decodeLightmapUvLayout(stored.data(), stored.size(), *layout)) return nullptr;
         return layout;

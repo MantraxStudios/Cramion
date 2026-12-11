@@ -1,4 +1,5 @@
 #include "CramionFX/asset/TextureCompression.h"
+#include <CramionFX/core/Vfs.h>
 
 #include "CramionFX/asset/Dds.h"
 #include "CramionFX/asset/ImageFile.h"
@@ -291,9 +292,9 @@ std::uint64_t texturePortableFileKey(const std::filesystem::path& file, const st
 
 std::uint64_t textureFileKey(const std::filesystem::path& file, bool height_map, TextureUsage usage) {
     std::error_code ec;
-    const std::uintmax_t size = std::filesystem::file_size(file, ec);
+    const std::uintmax_t size = vfs::file_size(file, ec);
     if (ec) return 0;
-    const auto time = std::filesystem::last_write_time(file, ec);
+    const auto time = vfs::last_write_time(file, ec);
     if (ec) return 0;
     // La misma imagen escrita de dos formas (barras, mayusculas: Windows no
     // las distingue) es la misma clave.
@@ -318,7 +319,7 @@ std::uint64_t lazyTextureKey(const TextureData& lazy, const std::filesystem::pat
     const std::string& source = lazy.source_path;
     std::filesystem::path path(std::u8string(source.begin(), source.end()));
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) path = std::filesystem::path(source);
+    if (!vfs::exists(path, ec)) path = std::filesystem::path(source);
     std::string ext = path.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (ext == ".dds") return 0;  // ya viene comprimida
@@ -329,7 +330,7 @@ std::uint64_t lazyTextureKey(const TextureData& lazy, const std::filesystem::pat
 bool isTextureCached(std::uint64_t key) {
     const std::filesystem::path path = cachePath(key);
     std::error_code ec;
-    return !path.empty() && std::filesystem::exists(path, ec);
+    return !path.empty() && vfs::exists(path, ec);
 }
 
 std::filesystem::path cachedTexturePath(std::uint64_t key) { return cachePath(key); }
@@ -346,7 +347,7 @@ bool prepareLazyTexture(const TextureData& lazy) {
 bool loadCachedTexture(std::uint64_t key, TextureData& out) {
     const std::filesystem::path path = cachePath(key);
     if (path.empty()) return false;
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    vfs::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const std::streamsize size = in.tellg();
     if (size <= 148) return false;
@@ -557,9 +558,9 @@ bool readBc7ArrayCache(const std::filesystem::path& file, std::uint64_t hash, st
     out = Bc7ArrayCache{};
     if (file.empty() || like.empty() || size == 0) return false;
     std::error_code ec;
-    const std::uintmax_t file_bytes = std::filesystem::file_size(file, ec);
+    const std::uintmax_t file_bytes = vfs::file_size(file, ec);
     if (ec) return false;
-    std::ifstream in(file, std::ios::binary);
+    vfs::ifstream in(file, std::ios::binary);
     if (!in) return false;
     std::uint32_t header[6] = {};
     in.read(reinterpret_cast<char*>(header), sizeof(header));
@@ -744,7 +745,7 @@ bool loadUiTexture(const std::filesystem::path& file, std::uint32_t max_size, Te
     std::filesystem::path marker = cachePath(key);
     marker.replace_extension(".rgba");
     std::error_code ec;
-    if (std::filesystem::exists(marker, ec)) return false;  // ya se probo y perdia nitidez
+    if (vfs::exists(marker, ec)) return false;  // ya se probo y perdia nitidez
     if (!beginTextureCompression(key)) return loadCachedTexture(key, out);
     bool ok = false;
     // El nombre en UTF-8 (path::string() lanza con nombres que no caben en la

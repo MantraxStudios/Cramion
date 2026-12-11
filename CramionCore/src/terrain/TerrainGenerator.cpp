@@ -1,4 +1,5 @@
 #include "CramionCore/terrain/TerrainGenerator.h"
+#include <CramionFX/core/Vfs.h>
 
 #include <CramionFX/asset/ImageFile.h>
 
@@ -1121,12 +1122,10 @@ std::vector<TerrainLayer> generatorLayers(const std::string& texture_folder) {
 constexpr const char* kTextureVersion = "cramion-terrain-textures-3";
 
 bool generatorTexturesCurrent(const std::string& folder) {
-    std::FILE* f = std::fopen((std::filesystem::path(folder) / "version.txt").string().c_str(), "rb");
-    if (f == nullptr) return false;
-    char buffer[64] = {};
-    const std::size_t read = std::fread(buffer, 1, sizeof(buffer) - 1, f);
-    std::fclose(f);
-    return std::string(buffer, read) == kTextureVersion;
+    // vfs: en el juego exportado (modo directo) la carpeta esta en el paquete.
+    std::string version;
+    if (!vfs::readFile(std::filesystem::path(folder) / "version.txt", version)) return false;
+    return version.substr(0, 63) == kTextureVersion;
 }
 
 bool writeGeneratorTextures(const std::string& folder, int size, std::uint32_t seed) {
