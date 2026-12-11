@@ -9,7 +9,8 @@ Rama `v31-pack` (desde `main` = bb15735, 3.0.2). ROADMAP 3.5, P1: el juego expor
 - **Paquete sin descomprimir (modo directo)**. El juego exportado lee los assets del `.crpack` en su sitio: el primer
   arranque no espera a descomprimir y el disco no guarda el paquete dos veces. Cada archivo sale del paquete cuando se
   lee, verificado con su XXH64 (los grandes, por trozos, bloque a bloque con las sumas CRPX de la 3.0), desde varios
-  hilos a la vez. En Android se lee dentro del APK (va sin comprimir en el zip) o del OBB.
+  hilos a la vez. En Android se lee dentro del APK (va sin comprimir en el zip) o del OBB. Con PuertoEsmeralda: el
+  primer arranque llega a la escena ~5 s antes (13,4 s frente a 18,4-19,3 s) y el juego ocupa 1,45 GB menos.
 - Capa de archivos virtual (`CramionFX/core/Vfs.h`): `vfs::ifstream`, `exists`, `file_size`, `directory_iterator`... que
   miran primero el paquete montado y después el disco. Todas las lecturas del runtime pasan por ella: escenas, prefabs,
   modelos (también los que lee assimp), texturas e imágenes (stb desde memoria), sonidos (miniaudio con un `ma_vfs` que
@@ -103,7 +104,7 @@ API C++ del motor (no de los scripts: Api.gen.h no cambia): `cramion::vfs::{moun
 localPath, readFile, ifstream, exists, is_regular_file, is_directory, file_size, last_write_time, status, is_empty,
 equivalent, directory_iterator, recursive_directory_iterator}`; `cramion::project::{PackArchive, PackMount, PackMode,
 packModeFromText, packModeSetting, choosePackMode, packFallbackFile, packFallbackActive, writePackFallback}`;
-`cramion::editor::{collectProjectPack, referencedImages, ExportPackJob, buildExportPack}`.
+`cramion::editor::{collectProjectPack, referencedImages, ExportPackJob, buildExportPack, scriptsReadingGameFolder}`.
 
 ## Medidas
 
@@ -124,7 +125,7 @@ durante todas las medidas otro proceso ajeno a las pruebas ocupaba ~9 de los 16 
 "procesos de compilación" de las tablas solo veía `clang`/`clang++`/`lld`/`ninja` (no el `clang-23` de v31-cpp): desde
 la medida con el recorrido en paralelo, `medir.ps1` apunta los núcleos que usaron de verdad los compiladores.
 
-### Con el PC tranquilo (0-1 procesos de compilación de otros agentes)
+### Con el PC tranquilo (0-1 procesos `clang`/`lld`/`ninja`; base de assets en un hilo, `488825e`)
 
 | | Extraer, primero (= 3.0.2) | Directo, primero | Extraer, siguiente | Directo, siguiente |
 |---|---|---|---|---|
@@ -151,7 +152,7 @@ la medida con el recorrido en paralelo, `medir.ps1` apunta los núcleos que usar
   ventana del juego no se puede capturar con PrintWindow (sale en blanco): comparar a la vista queda en las pruebas a
   mano.
 
-### Con el PC cargado (11-15 procesos de compilación de otros agentes y la mía)
+### Con el PC cargado (11-15 procesos de compilación de otros agentes y la mía; base de assets en un hilo)
 
 | | Extraer, primero | Directo, primero | Extraer, siguiente | Directo, siguiente |
 |---|---|---|---|---|
@@ -169,7 +170,42 @@ Base de la 3.0.2 (`informes/base-302-puerto.txt`, el proyecto abierto con `--pro
 del juego exportado): escena lista 35,89 s, ventana 40,06 s. No es comparable con el juego exportado (allí los modelos
 tardan 25 s porque no hay `TextureCache/`).
 
-MEDIDAS_PARALELO
+### Con el recorrido en paralelo de la base de assets (`7c0a412`)
+
+`AssetDatabase::refresh` lee ahora las cabeceras en hasta 8 hilos. Medido con el mismo juego exportado y el reproductor
+nuevo; la carga es la de `medir.ps1` (núcleos que usaron de media los compiladores durante la prueba, más el proceso
+ajeno de antes).
+
+Con el PC tranquilo (compiladores: 0 y 1,6 núcleos):
+
+| | Directo, primero | Directo, siguiente | Antes (un hilo): directo primero / siguiente |
+|---|---|---|---|
+| Sistemas del juego creados − Renderizador listo | **1,15 s** | **1,34 s** | 2,20 / 2,12 · 2,08 / 2,07 s |
+| Escena lista | **13,42** | **13,12** | 14,74 / 14,37 · 14,04 / 14,08 |
+| Ventana del juego en pantalla | 20,65 | 16,96 | 19,52 / 18,84 · 17,91 / 19,23 |
+
+Con la misma carga en los dos modos (compiladores: 3,2-3,9 núcleos), una tras otra:
+
+| | Extraer, siguiente (3) | Directo, siguiente (3; el 1.º justo tras cambiar de modo) | Extraer, primero |
+|---|---|---|---|
+| Sistemas − Renderizador | 1,25 / 1,26 / 1,21 s | 1,39 / 1,33 / 1,61 s | 1,68 s |
+| Escena lista | 16,64 / 16,61 / 16,51 | 15,92 / 17,00 / 16,17 | 26,29 (descomprimir: 6,1 s) |
+| Ventana del juego en pantalla | 23,83 / 23,93 / 23,78 | 23,33 / 23,95 / 20,33 | 33,92 |
+
+- La fase que tardaba 0,8 s más en directo queda en +0,1-0,3 s frente a extraer (1,15-1,61 s frente a 1,21-1,26 s);
+  en extraer no cambia (allí no era la lectura de las cabeceras lo que tardaba). Los arranques siguientes quedan
+  iguales en los dos modos dentro del ruido, y el primero en directo, **~5 s antes** que el de la 3.0.2 (13,4 s frente a
+  18,4-19,3 s con el PC tranquilo).
+- En frío (`p-d-sig-1`: la primera partida tras más de una hora de compilaciones con poca memoria libre, el paquete ya
+  no estaba en la caché del sistema y se lee del HDD): escena lista 19,34 s, con el renderizador en 7,53 s (cachés de
+  Vulkan y del driver) y la fase de sistemas en 2,67 s. No hay medida en frío del modo extraer para comparar (allí se lee
+  del SSD).
+
+Logs: `informes/pack-p-*.txt`.
+
+Limpieza: al terminar se borró `%LOCALAPPDATA%/Cramion/Games/PuertoEsmeralda_8` (la carpeta de datos de estas pruebas;
+no quedaba ninguna `PuertoEsmeralda_8.*`). Quedan el registro (`Logs/PuertoEsmeralda_8.log`) y las preferencias
+(`Saves/PuertoEsmeralda_8.prefs`) de `--instance 8`, y el juego exportado en `v31-tanda/PuertoEsmeralda-export`.
 
 ## Pruebas
 
@@ -200,12 +236,22 @@ cargada; `CramionNetworkTests` (1 de 206: "secuenciado y no fiable", tiempos de 
 -R`, 93 s y 67 s). Este bloque no toca la red; en WorldPartition solo pasa a `vfs::` la lectura de las celdas en disco,
 que no está en ese frame.
 
+**CramionBuildConfigTests** (etiqueta `editor`): TODO OK, con las comprobaciones nuevas (*Leer el paquete* sobrevive y por
+defecto es directo; `pack_mode=extraer` en `game.ini` solo con *Extraer*; el aviso sale para el script que lee
+`Games/<juego>` y no para uno que solo nombra `"Games"` ni para uno que solo abre archivos). La misma búsqueda sobre las
+copias de `v31-tanda`: en Horizonz sale `Scripts/EditorTexturas.cpp`; en PuertoEsmeralda, nada.
+
 **Juego exportado real** (PuertoEsmeralda en el escritorio oculto, `--mute --instance 8`): más de 20 arranques entre los
 dos modos (ver *Medidas*): arranca, carga los 993 modelos, corre los scripts de C++ y llega a *Ventana del juego en
 pantalla* en los dos; mismo estado de VRAM y ningún error ni aviso en el registro.
 
 **Compilado**: CramionEditor, CramionPlayer, CramionScriptHost, cramion_pack_tool y las 74 pruebas rápidas (Windows,
-build-rm). Android: ANDROID_PENDIENTE
+build-rm). Android: `cramion_android_arm64-v8a` y después
+`cramion_android_armeabi-v7a` (de uno en uno, compilación completa en `build-android*`): **los dos compilan** (EXIT 0;
+`build-rm/android/<abi>/libmain.so` de 32,4 MB y 24,9 MB tras quitar los símbolos). `Vfs.cpp`, `PackMount.cpp` (con
+`pread64`/`lseek64`) y `AssetDatabase.cpp` sin avisos; en el resto de archivos tocados, solo avisos que ya había
+(`-Wmissing-field-initializers` de VisualScript, `readBytes` sin usar en RenderSync, `registry` en Scripting...). **No
+hay ningún móvil conectado a este PC**: en Android no se ha ejecutado nada (ver *Pruebas a mano*).
 
 ## Pendiente y por qué
 
@@ -256,6 +302,13 @@ build-rm). Android: ANDROID_PENDIENTE
   orden.
 - `std::filesystem::equivalent` pasa a `vfs::equivalent` en Scripting/DataPackApi/PrefabNesting/Blueprint: con algo
   montado compara por ruta dentro del paquete.
+- Juego instalado en un disco duro con `%LOCALAPPDATA%` en un SSD (como aquí): en directo las lecturas van al HDD. Son
+  116 MB comprimidos en vez de 1,45 GB y la caché del sistema los guarda tras la primera partida, pero en frío la base de
+  assets tardó 1,3 s más (ver *En frío*); el modo extraer lee del SSD a cambio de 1,45 GB y de descomprimir al primer
+  arranque.
+- armeabi-v7a (32 bits): las lecturas de los archivos usan `pread64`, pero el índice (y el modo extraer, como antes) se
+  lee con `std::ifstream`; paquetes o APK de más de 2 GB en 32 bits no están probados (los OBB de Google Play no pasan
+  de 2 GB).
 
 ## Pruebas a mano
 
@@ -281,4 +334,8 @@ Android (no hay móvil conectado en este PC):
    copia en los datos de la app. Probar también con *Assets aparte en un OBB* y con un AAB instalado desde Play
    (interno). Si sale `No se pudo abrir el paquete en su sitio (comprimido dentro del APK)`, el empaquetado comprimió
    `assets/`: se descomprime como antes.
-10. armeabi-v7a (32 bits): el mismo APK en un móvil de 32 bits (pread de 64 bits con archivos de más de 2 GB).
+10. armeabi-v7a (32 bits): el mismo APK en un móvil de 32 bits.
+
+Horizonz:
+11. Exportarlo con *Leer el paquete: Directo*: el resumen avisa de `Scripts/EditorTexturas.cpp`. Con *Extraer*, sin
+    aviso, y el editor de texturas del Market encuentra las texturas base como en la 3.0.
