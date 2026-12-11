@@ -50,7 +50,7 @@ Cada ítem: **prioridad · tamaño** — dónde — por qué. Comparación con U
 #### Reparar
 
 - 🟡 **`waitIdle()` en caminos de juego** — P1 · M — ver tabla, punto 5. *3.0: hechos los tres de la lista; quedan los de las pasadas (fluidos, follaje, VFX, sprites y vóxeles).*
-- 🟡 **LOD automático** — P1 · M — *Falta el fundido con tramado en personajes, sombras, mesh shaders y modo compatible.* — `CramionFX/src/asset/MeshLod.cpp`.
+- 🟡 **LOD automático** — P1 · M — *Desde la 3.1.1, fundido con tramado también en personajes y mesh shaders, e histéresis. Falta en sombras y modo compatible.* — `CramionFX/src/asset/MeshLod.cpp`.
 - ✅ **DLSS sin máscara reactiva** — P1 · M — *Hecho en 3.0: `pInBiasCurrentColorMask`, CVar `render.DlssReactiveMask`; falta mirarlo en GPU.* — `TemporalUpscalers.cpp`.
 - ✅ **Ruido de `.crshader`** — P2 · S — *Hecho en 3.0: una sola `voronoi(p, jitter)` para los `.crshader` y el Shader Graph (con la salida Bordes).* — `CramionFX/shaders/surface_common.glsl`.
 

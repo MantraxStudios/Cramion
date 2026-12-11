@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Novedades · Documentación de Cramion</title>
-  <meta name="description" content="La 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...">
+  <meta name="description" content="La 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...">
   <meta name="theme-color" content="#232323">
   <link rel="icon" href="../img/icon.png">
   <script>
@@ -26,7 +26,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.1</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.1.1</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -84,14 +84,29 @@
       <div class="doc-inner">
         <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>Primeros pasos</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Novedades</span></nav>
         <h1>Novedades</h1>
-        <p class="lede">La 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...</p>
+        <p class="lede">La 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...</p>
         <details class="toc-inline"><summary>En esta página <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><nav class="onpage"></nav></details>
         <div class="body">
 <p>
-  Lo nuevo de cada versión, de la 3.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 3.1.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v311">3.1.1: cambios de LOD sin parpadeo</h3>
+<ul>
+  <li><strong>Los modelos ya no parpadean al acercarte o alejarte</strong>: en las GPU con mesh shaders, al cambiar de
+    LOD un modelo estático importado no dibujaba el nivel que salía y recortaba el que entraba, así que se quedaba lleno
+    de huecos (hasta el 69 % de su superficie) que se rellenaban en 0,35 s. Ahora se dibujan los dos, cada uno con su
+    parte de la trama, y el cambio es un fundido.</li>
+  <li><strong>Histéresis</strong>: un nivel más simple entra alrededor de un 18 % más lejos que el que lo devuelve, así
+    que un modelo a la distancia justa de un cambio, o un zoom que va y viene, ya no salta de un nivel a otro. Un fundido
+    que vuelve atrás sigue desde donde iba.</li>
+  <li><strong>Los personajes también funden</strong> al cambiar de nivel, como los modelos estáticos (antes, salto
+    seco).</li>
+  <li>Un modelo sin texturas ya no se vuelve a subir entero a la GPU cada vez que el streaming de texturas cambia su
+    detalle.</li>
+</ul>
 
 <h3 id="v310">3.1: recarga rápida de C++, el hilo principal y juegos sin descomprimir</h3>
 <ul>
@@ -581,7 +596,7 @@ Camera::shake(0.6f, 0.4f);</code></pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.1. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.1.1. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>

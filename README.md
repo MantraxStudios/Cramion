@@ -17,9 +17,13 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **3.1** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **3.1.1** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 3.1.1
+
+Arreglo de la 3.1. **Los modelos ya no parpadean al acercarte o alejarte**: en las GPU con mesh shaders, cada cambio de LOD de un modelo estático lo dejaba lleno de huecos durante un tercio de segundo, y ahora pasa de un nivel a otro con un fundido. Además, un modelo a la distancia justa de un cambio ya no salta de nivel en nivel (histéresis), los personajes también funden al cambiar de nivel y un modelo sin texturas ya no se vuelve a subir a la GPU con el streaming de texturas.
 
 ## Novedades de la 3.1
 

@@ -1,8 +1,23 @@
 <p>
-  Lo nuevo de cada versión, de la 3.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 3.1.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v311">3.1.1: cambios de LOD sin parpadeo</h3>
+<ul>
+  <li><strong>Los modelos ya no parpadean al acercarte o alejarte</strong>: en las GPU con mesh shaders, al cambiar de
+    LOD un modelo estático importado no dibujaba el nivel que salía y recortaba el que entraba, así que se quedaba lleno
+    de huecos (hasta el 69 % de su superficie) que se rellenaban en 0,35 s. Ahora se dibujan los dos, cada uno con su
+    parte de la trama, y el cambio es un fundido.</li>
+  <li><strong>Histéresis</strong>: un nivel más simple entra alrededor de un 18 % más lejos que el que lo devuelve, así
+    que un modelo a la distancia justa de un cambio, o un zoom que va y viene, ya no salta de un nivel a otro. Un fundido
+    que vuelve atrás sigue desde donde iba.</li>
+  <li><strong>Los personajes también funden</strong> al cambiar de nivel, como los modelos estáticos (antes, salto
+    seco).</li>
+  <li>Un modelo sin texturas ya no se vuelve a subir entero a la GPU cada vez que el streaming de texturas cambia su
+    detalle.</li>
+</ul>
 
 <h3 id="v310">3.1: recarga rápida de C++, el hilo principal y juegos sin descomprimir</h3>
 <ul>

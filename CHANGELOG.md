@@ -1,5 +1,30 @@
 # Cambios
 
+## 3.1.1
+
+Arreglo de la 3.1: **los modelos ya no parpadean al acercarte o alejarte**. En las GPU con mesh shaders, cada cambio de LOD de un modelo estático importado lo dejaba lleno de huecos que se rellenaban en un tercio de segundo; ahora pasa de un nivel a otro con el fundido de siempre. Además, los LODs llevan histéresis (un modelo a la distancia justa de un cambio ya no salta de nivel en nivel), los personajes también funden y un modelo sin texturas ya no se vuelve a subir a la GPU con el streaming de texturas. Las escenas, prefabs, `.crdata` y juegos de antes cargan igual.
+
+### Cambios de LOD sin parpadeo
+- **El fundido de LOD con mesh shaders**: al cambiar de nivel, el que entra se dibuja con una trama que se llena en 0,35 s y el que sale con la complementaria, y el TAA lo promedia en un fundido. En los lotes por mesh shaders (los modelos estáticos importados, que van en clusteres, en las GPU con `VK_EXT_mesh_shader`) el nivel que sale no entraba, porque se creía que su pipeline no recortaba, pero el que entra sí se recortaba (la pipeline de mesh shaders usa `skinned.frag` con `kAlphaCutout`). El modelo se quedaba sin la mayor parte de su superficie y se rellenaba durante 0,35 s en cada cambio. Ahora el nivel que sale va en el mismo lote con sus meshlets y su hueco (`lod_fade_slot`), y entre los dos cubren cada píxel una vez.
+- **Histéresis** (`kLodHysteresis`, 0,85): un nivel más simple solo entra cuando su error en pantalla baja del 85 % del permitido (alrededor de un 18 % más lejos que el cambio); uno con más detalle, en cuanto el actual se pasa del error. Solo en la vista principal (la segunda vista del editor y las Render Textures eligen sin ella) y no en las sombras. Con la cámara parada a la distancia de un cambio, o con un zoom que va y viene un poco, el modelo ya no salta de un nivel a otro.
+- **Un fundido que vuelve atrás** (acercarte y alejarte antes de que termine) sigue desde donde iba y con la trama invertida, así que cada nivel conserva sus píxeles; antes empezaba otro desde cero y el modelo saltaba. Si cambia a un tercer nivel antes de la mitad del fundido, sale el nivel que más se veía.
+- **Personajes**: los modelos con esqueleto también funden al cambiar de LOD (antes, salto seco), salvo el arma en primera persona y los que se desvanecen con fundido suave. Los dos niveles comparten los huesos y el registro de su hueco; el dibujo del nivel que sale lleva `GpuSkinnedPush::kFlagLodFadeOut` y se queda con la parte complementaria de la trama.
+- El registro por instancia (`GpuLightmapRecord`, 16 bits altos de `emission`) lleva el avance del fundido en 14 bits, la trama invertida en el bit 14 y el nivel que sale en el 15 (`lodFadeDiscard` en `lightmap_common.glsl`).
+- **Streaming de texturas**: un modelo sin texturas ya no se vuelve a subir entero a la GPU (mallas y meshlets) cada vez que su tamaño en pantalla cruza un umbral del detalle de texturas, que no le cambia nada. Los fundidos ya no se saltan cuando un modelo se acaba de volver a subir.
+- `VulkanRenderer::lodFadeCount()`: los fundidos de LOD en curso.
+- `cramion_render_bench --lod-zoom`: aleja la cámara de una esfera de 36 864 triángulos (en clusteres, con 5 LODs automáticos) de 2,5 a 30 m y vuelve. Después va y viene alrededor de la distancia del primer cambio de nivel (±25 % cada 6 frames), así que los fundidos se dan la vuelta a medias. Lo hace sin LODs y con ellos, y cuenta en cada frame los huecos: los píxeles de la esfera sin LODs que con LODs dejan ver lo de detrás. Falla (código 5) si algún frame pasa del 2 %. Con `--skinned`, la esfera es un personaje.
+- **Medido** en una RTX 4060 Ti con mesh shaders: antes, en cada uno de los 8 cambios de nivel del recorrido faltaba entre el 46 % y el 69 % del modelo, y 71 de los 480 frames pasaban del 2 %. Ahora, en 630 frames con 32 fundidos, el peor tiene un 0,002 % de huecos y ninguno pasa del 2 %. Con TAA y sin mesh shaders (`CRAMION_NO_MESH=1`, que ya estaba bien), 0 %. El personaje: 34 fundidos y 0 % de huecos. Validación de Vulkan sin errores.
+
+### Cambios a tener en cuenta
+- **Un modelo pasa a un nivel más simple algo más lejos que antes** (la histéresis), así que en escenas con muchos objetos a la distancia de un cambio se dibujan algunos triángulos más. El error máximo (`lod_pixel_error`) sigue mandando para volver al detalle.
+- **Durante un fundido (0,35 s) se dibujan los dos niveles**, ahora también en los personajes y en los lotes por mesh shaders. `CRAMION_LOD_FADE=0` sigue quitando el fundido (salto seco).
+- **Linux**: esta versión sale solo para Windows.
+
+### Falta probar
+- **En el editor, a mano**, con modelos importados de verdad (el zoom con la rueda en la vista Escena).
+- **En un móvil Android** con Vulkan completo. El modo compatible no tiene fundidos, como antes.
+- **Linux**.
+
 ## 3.1.0
 
 Tres mejoras de rendimiento. **Recargar C++ tarda segundos**: solo se compila lo que cambió, en paralelo, y el editor compila con menos optimización que el juego exportado; llegan también el **modo Depurar**, **Adjuntar depurador** y el **Inspector en vivo** de los `Property<T>` en Play. **El hilo principal trabaja la mitad en escenas con miles de objetos**: la física y RenderSync ya no recorren lo que está quieto y la lista del render se reparte entre hilos, sin cambiar lo que se ve. Y **el juego exportado lee sus assets directamente del `.crpack`**, sin descomprimirlo al primer arranque, también dentro del APK en Android. Las escenas, prefabs, `.crdata`, mundos y juegos de antes cargan igual; lo que sí cambia está en *Cambios a tener en cuenta*.
