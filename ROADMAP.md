@@ -19,7 +19,7 @@ El motor ya está muy por encima de lo habitual en un motor propio: diferido Vul
 3. **Prefabs y spawn:** ✅ prefabs anidados y variantes en 3.0, con los cambios de estructura sueltos, cambiar la base y herramientas MCP (falta probar el editor a mano).
 4. **Render para juego:** ✅ máscara reactiva para DLSS, capas de render, arma en primera persona, contornos, HDR10, baja latencia, sondas con caja, niebla y OIT en lo transparente y terreno con agujeros en 3.0 (falta verlo en GPU).
 5. **Animación de gameplay:** ✅ capas con máscara, aditivas, root motion, eventos (notifies), montages y formas de mezcla en la GPU en 3.0 (falta verlos en GPU).
-6. **Plataforma y seguridad:** 🟡 CTest, la CI (con Android, ASan + UBSan en verde y el manual al día) y el fuzzing ya están (3.0), sin la primera pasada en GitHub ni el job de Linux. Actualizador con SHA-256 obligatorio y firma Ed25519, el código de los paquetes solo con permiso y el `.crpack` con sumas por bloque y reparación al arrancar (3.0); el `.crpack` se sigue descomprimiendo entero (falta el VFS).
+6. **Plataforma y seguridad:** 🟡 CTest, la CI (con Android, ASan + UBSan en verde y el manual al día) y el fuzzing ya están (3.0), sin la primera pasada en GitHub ni el job de Linux. Actualizador con SHA-256 obligatorio y firma Ed25519, el código de los paquetes solo con permiso y el `.crpack` con sumas por bloque y reparación al arrancar (3.0), y el juego lo lee en su sitio, sin descomprimirlo (3.1).
 
 ---
 
@@ -34,7 +34,7 @@ Lo que más rinde por esfuerzo, en orden de ataque. Lista completa por área en 
 | 3 | 🟡 Física de edición incremental sin medir | Editor | `EditorPhysics.cpp:514-515`; `PhysicsSystem.cpp:2952-3060` | S | Falta medir en el editor con Ashbound la «Física» en reposo con `physics.IncrementalEditSync` a 0 y a 1. |
 | 4 | ✅ World Partition en el editor: huellas del mundo entero | Núcleo/Editor | `CramionCore/include/CramionCore/world/WorldPartition.h:2-30` | — | **✅ 3.0:** `UndoHistory::absorb` (`editor.undo.AbsorbCells`): con celdas entrando ya no se calculan las huellas del mundo entero en cada frame. Falta medirlo en el editor con una escena grande. |
 | 5 | 🟡 `waitIdle()` en caminos de juego | Render | `VulkanRenderer.cpp` | M | **🟡 3.0:** las sombras locales, el cambio de resolución y el filtrado de texturas ya esperan solo a los frames en vuelo (`CRAMION_REPLACE_WAIT_IDLE=1` vuelve atrás). Quedan los de las pasadas de fluidos, follaje, VFX, sprites y vóxeles al crecer sus buffers, y verlo en GPU. |
-| 6 | 🟡 Viajes IPC de los scripts | Scripting | `CppScripts.cpp` ~2589-2640, ~1194, ~772 | M | **🟡 (R1, R5):** falta juntar callbacks, mensajes y `Create`. **Pasa a la versión 3.1** (rama `v3-cpp`). |
+| 6 | 🟡 Viajes IPC de los scripts | Scripting | `CppScripts.cpp` ~2589-2640, ~1194, ~772 | M | **🟡 (R1, R5):** falta juntar callbacks, mensajes y `Create`. **No entró en la 3.1.** |
 | 7 | 🟡 Mando: lo que falta | Scripting/Input | `CramionDM/src/Window.cpp`, `WindowX11.cpp`, `Input.cpp` | M | **🟡 3.0:** HID genéricos en Windows y vibración en Android. Faltan GameInput y compilar `WindowX11.cpp` en Linux. |
 | 8 | 🟡 Referencias sin UUID | Editor | `EditorProject.cpp:701-718, 1240-1248` | M | Siguen sin UUID las rutas dentro del código `.cpp` y las escenas por nombre. |
 | 9 | 🟡 CI y CTest | Plataforma | `cmake/CramionTests.cmake`; `.github/workflows/ci.yml` | L | **🟡 3.0:** CTest con etiquetas, presets y workflow de GitHub, con jobs de Android y de ASan + UBSan (en verde) y la comprobación de lo generado (SDK y manual); `CramionFeatures21Tests` ya no sale en rojo. Falta la primera pasada real en GitHub y el job de Linux. |
@@ -95,7 +95,7 @@ Cada ítem: **prioridad · tamaño** — dónde — por qué. Comparación con U
 - **Red autoritativa con predicción y reconciliación** — P1 · XL — `net/Network.h:1-45`; `NetworkObject.h`. El dueño es la autoridad de su posición: trampas y mala sensación con latencia. UE5 CharacterMovement con predicción, Unity Netcode for Entities.
 - ✅ **Montages / slots de animación puntual** — P2 · M — *Hecho en 3.0.*
 - ✅ **Morph targets** — P2 · L — *Hecho en 3.0: se importan (ufbx y assimp, con las intermedias de FBX), se dibujan en la GPU (`morph.comp`), pesos por entidad (`setBlendShapeWeight`) y el Animator muestrea `blend_tracks`. Falta verlo en GPU.* — `ModelLoader.cpp`, `Model.h`, `SkinnedPass.cpp`.
-- **Opciones de importación: cortar clips, bucle, esqueleto compartido y colisión UCX** — P2 · M — `Importer.h:43-67`. **Pasa a la versión 3.1** (rama `v3-anim2`, sin empezar).
+- **Opciones de importación: cortar clips, bucle, esqueleto compartido y colisión UCX** — P2 · M — `Importer.h:43-67`. **No entró en la 3.1** (rama `v3-anim2`, sin empezar).
 - ✅ **Carga de escenas asíncrona y aditiva, entidades persistentes** — P2 · M — *Hecho en 2.7.1 (`Scene.loadAsync` con modo aditivo y `dontDestroyOnLoad`).* — `CoreApi.cpp:102-111`; `PlayerMain.cpp:1209-1260`. HUD, lobby, precargar la siguiente partida.
 - ✅ **Grafo de dependencias de assets** — P2 · M — *Hecho en 3.0 (`AssetDependencyGraph`, con su caché en `Library/AssetDependencies.json`).* — `AssetDatabase.h`; reutilizar `DataPack.h:59` (collectDependencies). Base para exportar solo lo usado (3.5), el visor de referencias y el borrado seguro (3.4).
 - ✅ **Seguimiento y presupuesto de RAM (incluido Android)** — P2 · M — *Hecho en 3.0: presupuesto LRU de modelos (apagado por defecto) que suelta de verdad (RenderSync suelta los modelos sin instancias), clientes de RAM, más cachés que soltar con los avisos y `onTrimMemory` al momento.* — `AssetManager.h:127-147` (`models_` sin expulsión); `profiling/`; `AndroidSupport.cpp` (sin `onTrimMemory`). La VRAM ya tiene LRU (2.5.2); la RAM no, y en Android el proceso muere sin informe.
@@ -112,9 +112,10 @@ Cada ítem: **prioridad · tamaño** — dónde — por qué. Comparación con U
 #### Mejorar
 
 - ✅ **World Partition en el editor** — *Hecho en 3.0 (`UndoHistory::absorb`).* — tabla, punto 4.
-- **Compresión de clips** — P2 · M — `Model.h:224-229`. Reducción de claves y cuantización (UE5 usa ACL). **Pasa a la versión 3.1** (rama `v3-anim2`, sin empezar).
+- **Compresión de clips** — P2 · M — `Model.h:224-229`. Reducción de claves y cuantización (UE5 usa ACL). **No entró en la 3.1** (rama `v3-anim2`, sin empezar).
 - **Texturas dentro de cada `.crdata`** — P2 · L — `Importer.h:75-78`. Se duplican entre modelos y cambiar una obliga a reimportar.
 - **Lag compensation con hitboxes por hueso** — P2 · M — `Api.gen.h:1471-1476`; `ServerMain.cpp:227-464`. El servidor no anima; headshots y skillshots contra hitboxes reales.
+- **El hilo principal a 60 FPS en escenas con miles de objetos** — P2 · L — `VulkanRenderer.cpp` (`updateActors`); `RenderSync.cpp`; `PhysicsSystem.cpp`. Con la 3.1, PuertoEsmeralda (15 800 actores) va a 19-20 FPS (~52 ms en el hilo principal). Queda en serie: recorrer las entidades de RenderSync (5,5 ms), juntar y ordenar la lista de actores (5,4 ms), rehacer el índice de actores entero cuando entran o salen entidades, grabar comandos (command buffers secundarios por pase; las sombras, ~2 ms) y terminar los ~640 actores que se mueven cada frame.
 
 ### 3.3 Scripting y API del SDK (C++, IPC, UI de juego, input, MCP)
 
@@ -132,20 +133,20 @@ El aislamiento de scripts en `CramionScriptHost.exe` es más robusto que en Unit
 
 - ✅ **Rotación y escala en RectTransform** — P1 · M — *Hecho en 3.0, con el hit-test por la inversa.* — `UI.h:69-76, 261, 266`; `UiRenderer.cpp`. Brújulas, minimapa que gira, indicadores de daño, «pop» por escala; hit-test con la transformación inversa.
 - ✅ **Corrutinas y temporizadores para el juego** — P2 · M — *Hecho en 3.0: en C++ (`cramion/Coroutine.h`), en Visual Scripts (Wait Frames, Wait Until, Delay en tiempo real) y `Time.timeScale` global. Queda: `cramion/Test.h` sigue con su propio `Test::Task`.* — `Script.h`; `Test.h` ya tiene la maquinaria (`Task`, `waitSeconds`, `waitUntil`). Sacarla a `cramion::Task<T>` cancelada en onDestroy/onDisable.
-- **Depuración de C++** — P2 · M — `CppScripts.cpp:68-74` (TimeoutMs 2000, Optimize true). Botón «Adjuntar depurador», `-O0` en modo Depurar, sin tiempo máximo con `IsDebuggerPresent`, `launch.json`; perfil por clase. **Pasa a la versión 3.1** (rama `v3-cpp`, sin empezar).
-- **Inspector en Play con valores vivos de `Property<T>`** — P2 · M — `CppScripts.cpp` ~1776-1785; `EditorCppScripts.cpp`. `Op::Snapshot` ya existe. **Pasa a la versión 3.1** (`v3-cpp`).
+- ✅ **Depuración de C++** — P2 · M — *Hecho en 3.1: modo Depurar (`-O0 -g`, `script.cpp.Debug`), sin tiempo máximo mientras hay un depurador conectado, y «Adjuntar depurador», que escribe el `launch.json` para VS Code (CodeLLDB) y Visual Studio. Faltan el perfil por clase y probarlo a mano.* — `CppScripts.cpp`; `EditorCppScripts.cpp`.
+- ✅ **Inspector en Play con valores vivos de `Property<T>`** — P2 · M — *Hecho en 3.1 (`Op::Properties`, `script.cpp.LiveInspectorHz`): el objeto seleccionado, unas veces por segundo, y lo que se cambia le llega al script al momento. Falta probarlo a mano.* — `CppScripts.cpp`; `EditorCppScripts.cpp`.
 - ✅ **UIEventTrigger y Button: central, rueda, pointer down/up, pulsación larga** — P2 · S — *Hecho en 3.0.* — `UI.h:124-134, 245-259, 302-335`; `UiRenderer.cpp:317-335`.
 - ✅ **Navegación de la UI con mando y teclado (Selectable)** — P2 · M — *Hecho en 3.0 (`UICanvas.navigation`, `UINavigation`). Queda la navegación en los Canvas del mundo (VR).* — `UI.cpp` (foco solo para InputField).
 - ✅ **Máscaras no rectangulares y relleno radial** — P2 · M — *Hecho en 3.0 (elipse y sprite, con el borde duro).* — `UI.h:231`; `UI.cpp:828-830`. Minimapa circular, retratos, cooldown radial.
 - ✅ **Texto: iconos en línea, enlaces, auto-size, elipsis; CanvasGroup y tweens** — P2 · M — *Hecho en 3.0.* — `UI.h`, `UI.cpp` (parseRichText ~1600).
-- **API de Entity: hijos, `valid()` sin RPC, `script<T>()` indexado** — P2 · S — `Script.h:137, 1031`. **Pasa a la versión 3.1** (`v3-cpp`).
+- **API de Entity: hijos, `valid()` sin RPC, `script<T>()` indexado** — P2 · S — `Script.h:137, 1031`. **No entró en la 3.1.**
 - **MCP: lote, `find_entities` paginado y herramientas de Play/UI/NavMesh/Animator** — P2 · M — `EditorMcp.cpp` ~171-515. 300 props = 300 viajes HTTP; `list_entities` devuelve el árbol entero.
 
 #### Mejorar
 
-- 🟡 **Viajes IPC de los scripts** — P1 · M — *Falta juntar callbacks, mensajes y `Create`.* **Pasa a la versión 3.1** (`v3-cpp`). — tabla, punto 6.
-- **Recarga en caliente que recompila todo a `-O2`** — P1 · M — `CppScripts.cpp:2279-2440`. Un objeto por fuente con caché por hash, compilación en paralelo, PCH de `cramion/Script.h` y `-O0/-O1` en el editor. **Pasa a la versión 3.1** (`v3-cpp`).
-- **Crear muchas instancias con script: 3 viajes por instancia** — P2 · M — `CppScripts.cpp` ~1756-1800, ~2627-2632. `Op::CreateMany` y presupuesto por frame (resto del tema streaming, fuera de lo que reparan los otros agentes). **Pasa a la versión 3.1** (`v3-cpp`).
+- 🟡 **Viajes IPC de los scripts** — P1 · M — *Falta juntar callbacks, mensajes y `Create`.* **No entró en la 3.1.** — tabla, punto 6.
+- ✅ **Recarga en caliente que recompila todo a `-O2`** — P1 · M — *Hecho en 3.1 (`scripting/CppBuild.h`): un objeto por fuente con caché por contenido, compilación en paralelo, PCH de `cramion/Script.h` y `-O1` en el editor (el juego exportado, `-O2`). En Horizonz, cambiar un `.cpp` pasa de 745 s a 10,6 s. Falta la PCH con MSVC y g++.* — `CppScripts.cpp`.
+- **Crear muchas instancias con script: 3 viajes por instancia** — P2 · M — `CppScripts.cpp` ~1756-1800, ~2627-2632. `Op::CreateMany` y presupuesto por frame (resto del tema streaming, fuera de lo que reparan los otros agentes). **No entró en la 3.1.**
 - **UI de juego sobre listas de ImGui** — P2 · L — `UiRenderer.cpp:71-90`; `PlayerMain.cpp:1956`; `UI.cpp:387, 667`. Contorno de texto con 8-16 copias y reconstrucción completa cada frame. Pasada propia con texto SDF/MSDF, lotes por atlas y canvas con dirty flag.
 - **API generada sin tipos** — P2 · M — `SdkGen.cpp` → `Api.gen.h:983-986`. Firmas C++ reales; los errores salen hoy solo en Play.
 
@@ -162,8 +163,8 @@ El aislamiento de scripts en `CramionScriptHost.exe` es más robusto que en Unit
 - ✅ **Dibujo de depuración desde scripts** — P1 · S — *Hecho en 3.0 (`Debug.draw*`, con su propio pase); falta verlo en GPU.* — `Api.gen.h:190-197` (solo `Debug.warn`). `Debug.drawLine/Sphere/Box/Ray/Text` con duración; el editor ya tiene `overlayLine`.
 - ✅ **Selección por recuadro, ajuste a vértice y superficie, bajar al suelo** — P2 · M — *Hecho en 3.0. «Bajar al suelo» no mira los agujeros del terreno.* — `EditorViewport.cpp:123-143`; `EditorSceneView.cpp:612`.
 - ✅ **Visor de referencias y borrado seguro** — P2 · M — *Hecho en 3.0. Queda un visor gráfico de nodos.* — `EditorProject.cpp:1719-1770` (el modal además recorre carpetas cada frame). Depende del grafo de dependencias (3.2).
-- **Shader Graph: subgrafos y materiales derivados (padre e instancias)** — P2 · L — `ShaderGraph.cpp:110-340`; `EditorGraphs.cpp` (vista previa en CPU); `MaterialAsset.h`. **Pasa a la versión 3.1** (rama `v3-shadergraph`, a medias: commit `a555125`).
-- **Timeline con pistas de transformación, propiedad, animación, audio y eventos** — P2 · L — `Cinematics.h:199-230`. **Pasa a la versión 3.1** (rama `v3-timeline`, a medias: commit `8e2664a`).
+- **Shader Graph: subgrafos y materiales derivados (padre e instancias)** — P2 · L — `ShaderGraph.cpp:110-340`; `EditorGraphs.cpp` (vista previa en CPU); `MaterialAsset.h`. **No entró en la 3.1** (rama `v3-shadergraph`, a medias: commit `a555125`).
+- **Timeline con pistas de transformación, propiedad, animación, audio y eventos** — P2 · L — `Cinematics.h:199-230`. **No entró en la 3.1** (rama `v3-timeline`, a medias: commit `8e2664a`).
 - **Perfilador: GPU en las capturas, memoria, frame debugger y perfilar el juego exportado** — P2 · L — `EditorInsights.cpp`; `EditorApp.cpp:2070-2135`; `profiling/`.
 - **Editar varias escenas a la vez (aditivas o subniveles)** — P2 · L — `EditorWorkspaces.cpp:13`. Arte, gameplay e iluminación por separado y sin conflictos de Git.
 - **Extensiones del editor desde código (ventanas, inspectores, gizmos, menús)** — P2 · L — no hay API de editor en el SDK. Para el editor de carriles y spawns del MOBA.
@@ -197,7 +198,7 @@ Ya existe y está bien: manejador de crash con minidump en Windows, escritura at
 
 #### Mejorar
 
-- 🟡 **`.crpack` descomprimido entero al primer arranque y sin verificar** — P1 · L — *3.0: sumas XXH64 por bloque en el `.crpack` y un manifiesto de lo descomprimido que se comprueba al arrancar (rápido o completo), con reparación de lo que falte. Falta el VFS para leer del paquete sin descomprimir.* — `PlayerMain.cpp:452-540`; `Pack.cpp:425`. Doble espacio en disco (grave en móvil), primer arranque lento y assets modificables (trampas). VFS que lea del paquete con `readPackFile` (ya hay bloques zstd) y firma.
+- ✅ **`.crpack` descomprimido entero al primer arranque y sin verificar** — P1 · L — *3.0: sumas XXH64 por bloque en el `.crpack` y un manifiesto de lo descomprimido que se comprueba al arrancar. Hecho en 3.1: el juego lee los assets del paquete en su sitio (`CramionFX/core/Vfs.h`, `pack.Mode`), verificando cada archivo, también dentro del APK en Android. Quedan la firma del paquete y el servidor dedicado, que aún lo descomprime.* — `PlayerMain.cpp`; `PackMount.cpp`.
 - ✅ **Paquetes de la Store con C++ que se compila sin avisar** — P1 · M — *Hecho en 3.0: el código no se compila sin permiso, autores de confianza y la marca «Contiene código C++» en la web.* — `EditorPackageManager.cpp`; `CppScripts.cpp:941`; `web-api/cramion_api.py`. Mostrar los `.cpp` y pedir confirmación; marcar en la web los paquetes con código.
 - ✅ **Exportar solo lo que se usa** — P2 · M — *Hecho en 3.0 (apagado por defecto).* — `EditorExport.cpp:341-343` (`pack_folder(Assets)` entero). Depende del grafo de dependencias.
 - 🟡 **Actualizador: autenticidad (Ed25519) y firma Authenticode** — P2 · S — *3.0: solo HTTPS, SHA-256 obligatorio, firma Ed25519 de las releases (`crfirma`) y comprobación de Authenticode. Faltan publicar el `.sig` con cada release, encender `require_signature` cuando todas lo traigan y un certificado para firmar el motor con Authenticode.* — `CramionUpdater/src/Update.cpp:686-712` (`if (expected.empty()) return true;`), :208-239 (acepta http).
@@ -209,7 +210,7 @@ Ya existe y está bien: manejador de crash con minidump en Windows, escritura at
 
 ## 4. Orden sugerido
 
-El orden que se propuso el 2026-10-20, versión por versión. La 2.8 no salió por separado: su tanda y la de la 3.0 forman la 3.0.0 (abajo, con lo que pasa a la 3.1).
+El orden que se propuso el 2026-10-20, versión por versión. La 2.8 no salió por separado: su tanda y la de la 3.0 forman la 3.0.0 (abajo, con la 3.1.0 y lo que queda).
 
 **2.5.2 — Estabilidad (lo que queda)**
 ufbx como cargador de FBX.
@@ -232,11 +233,15 @@ Red autoritativa con predicción y reconciliación, RPC y hitboxes por hueso · 
 **3.0.0 — las dos tandas del ROADMAP (`rm-integra`, que iba a ser la 2.8.0, y `v3-integra`)**
 Hecho: dibujo de depuración, corrutinas, `Time.timeScale` y orden de ejecución · mezclador de audio con efectos, consultas con forma y juntas completas · capas, aditivas, root motion, eventos, curvas y montages · formas de mezcla en la GPU · capas de render, viewmodel, Outline y DLSS reactivo · baja latencia, HDR10/scRGB y LUT .cube · sondas con caja y GTAO · niebla, orden y OIT en lo transparente · color de vértice y datos por instancia · terreno con agujeros, triplanar y mezcla por altura · UI de juego (giro, navegación, máscaras, texto, grupos, tweens) · navegación horneada con enlaces, áreas y tipos de agente · red con RPC, no fiables, deltas, informes del servidor y Jugar en red · prefabs anidados y variantes · grafo de dependencias, borrado seguro y exportar solo lo usado · UX del editor (recuadro, ajustes, Consola, filtro, disposiciones, escala, atajos) · actualizador firmado, código de los paquetes con permiso e integridad del `.crpack` · RAM, informes de cierre y ASTC/ETC2 en Android · CTest, CI, sanitizers y fuzzing · ufbx detrás de una CVar · restos (macros por llamada, absorb del World Partition, FFmpeg repartido, lightmaps sin esperas, mandos HID). Todo lo visual queda por probar a mano en GPU y en el editor (ver CHANGELOG.md, «Falta probar»).
 
-**Versión 3.1 — lo que pasa de la 3.0, cada bloque en su rama (sin fusionar)**
+**3.1.0 — recarga rápida de C++, el hilo principal y el paquete sin descomprimir (`v31-integra`)**
+Hecho: recarga de C++ por objeto con caché, en paralelo y con PCH, y `-O1` en el editor · modo Depurar, «Adjuntar depurador» e Inspector en vivo · física, RenderSync y lista del render repartidos entre hilos · el juego lee del `.crpack` sin descomprimirlo (VFS), también en Android. Queda probarlo a mano en el editor, en GPU y en un móvil (ver CHANGELOG.md, «Falta probar»).
+
+**Lo que queda de la 3.0, cada bloque en su rama (sin fusionar)**
 - Timeline con pistas — rama `v3-timeline`, a medias (commit `8e2664a`, sin revisar).
 - Shader Graph: subgrafos y materiales derivados — rama `v3-shadergraph`, a medias (commit `a555125`, sin revisar).
-- Scripts de C++: recarga rápida (objeto por fuente, PCH, `-O0/-O1`), `Property<T>` vivos en Play, API de Entity, depurar C++, `CreateMany` y viajes IPC — rama `v3-cpp`, sin empezar.
+- Scripts de C++: API de Entity, `CreateMany` y viajes IPC — sin empezar.
 - Compresión de clips y opciones de importación — rama `v3-anim2`, sin empezar.
+- El hilo principal a 60 FPS en escenas con miles de objetos (sección 3.2).
 
 ---
 

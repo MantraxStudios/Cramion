@@ -17,9 +17,13 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **3.0.2** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **3.1** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 3.1
+
+Tres mejoras de rendimiento. **Recargar C++ tarda segundos**: solo se compila lo que cambió, en paralelo, y el editor compila con `-O1` (el juego exportado, con `-O2` como siempre); en Horizonz, cambiar un `.cpp` pasa de más de 12 minutos a unos 10 segundos. Llegan el **modo Depurar**, el botón **Adjuntar depurador** (VS Code y Visual Studio) y el **Inspector en vivo** de los `Property<T>` en Play. **El hilo principal trabaja la mitad en escenas con miles de objetos**: la física y RenderSync ya no recorren lo que está quieto y la lista del render se reparte entre hilos (de 10 a 19-20 FPS en una escena de 15 800 objetos, con la misma imagen). Y **el juego exportado lee sus assets directamente del `.crpack`**: el primer arranque no espera a descomprimir y el juego no se copia al disco, también en Android.
 
 ## Novedades de la 3.0.2
 

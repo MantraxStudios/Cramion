@@ -1,8 +1,26 @@
 <p>
-  Lo nuevo de cada versión, de la 3.0.2 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 3.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v310">3.1: recarga rápida de C++, el hilo principal y juegos sin descomprimir</h3>
+<ul>
+  <li><strong>Recarga rápida de C++</strong> (<a href="recarga.html#incremental">Recarga</a>): solo se compila lo que cambió,
+    en paralelo y sin trabar el editor, con la cabecera del SDK precompilada. El editor compila con <code>-O1</code> y el
+    juego exportado, con <code>-O2</code> como siempre. En Horizonz, cambiar un <code>.cpp</code> pasa de más de 12 minutos
+    a unos 10 segundos.</li>
+  <li><strong>Depurar scripts de C++</strong> (<a href="depurar-cpp.html">Depurar</a>): modo Depurar (<code>-O0 -g</code>)
+    sin tiempo máximo mientras hay un depurador conectado, <em>Adjuntar depurador</em> para VS Code y Visual Studio, e
+    Inspector en vivo con los <code>Property&lt;T&gt;</code> del script en Play.</li>
+  <li><strong>El hilo principal en escenas grandes</strong> (<a href="insights.html#escenas-grandes">Insights</a>): la
+    física y RenderSync ya no recorren lo que está quieto y la lista del render se reparte entre hilos. En una escena de
+    15 800 objetos, de 10 a 19-20 FPS con la misma imagen. El player gana <code>--cvar</code>, <code>--profile</code> y
+    <code>--shot</code>.</li>
+  <li><strong>Juegos sin descomprimir</strong> (<a href="exportar.html#modo-directo">Exportar</a>): el juego lee sus assets
+    directamente del <code>.crpack</code>, también dentro del APK en Android. El primer arranque llega a la escena 5 s antes
+    y el juego ocupa 1,45 GB menos en disco. Si el paquete no se puede leer, vuelve solo a descomprimirlo.</li>
+</ul>
 
 <h3 id="v302">3.0.2: el juego ya no se traba al abrir y DLSS sin pantalla negra</h3>
 <ul>
