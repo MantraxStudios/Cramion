@@ -146,6 +146,10 @@ using namespace cramion;
 //   --profile-frames <n>       con n frames (120 por defecto)
 //   --profile-at <segundos>    a los segundos de juego (30 por defecto, desde que
 //                              aparece el juego)
+//   --shot <archivo.png>       la camara del juego a un PNG, una vez (el mismo
+//                              drawFrame, a una Render Texture del tamano de la
+//                              ventana: tambien en un escritorio oculto),
+//   --shot-at <segundos>       a los segundos de juego (35 por defecto)
 // Sin ninguna, el juego exportado de siempre.
 struct DevCli {
     std::filesystem::path project;
@@ -160,6 +164,8 @@ struct DevCli {
     std::filesystem::path profile;
     int profile_frames = 120;
     float profile_at = 30.0f;
+    std::filesystem::path shot;
+    float shot_at = 35.0f;
 };
 DevCli g_dev_cli;
 
@@ -196,6 +202,10 @@ void parseDevCli(const std::vector<std::string>& args) {
             g_dev_cli.profile_frames = std::clamp(std::atoi(args[++i].c_str()), 1, 600);
         } else if (a == "--profile-at" && has_next) {
             g_dev_cli.profile_at = std::max(0.0f, static_cast<float>(std::atof(args[++i].c_str())));
+        } else if (a == "--shot" && has_next) {
+            g_dev_cli.shot = path(args[++i]);
+        } else if (a == "--shot-at" && has_next) {
+            g_dev_cli.shot_at = std::max(0.0f, static_cast<float>(std::atof(args[++i].c_str())));
         }
     }
 }
@@ -2659,6 +2669,7 @@ int runPlayer() {
         double last_slow_log = -10.0;
         double run_seconds = 0.0;
         double profile_seconds = 0.0;  // --profile: segundos de juego en pantalla
+        double shot_seconds = 0.0;     // --shot: lo mismo
         // Linea de rendimiento: CPU del hilo principal (el frame menos la
         // espera a la GPU, como el componente Profiler) y GPU de todas las
         // vistas del frame (Render Textures incluidas).
@@ -3528,6 +3539,26 @@ int runPlayer() {
                                   << std::endl;
                     } else {
                         std::cout << "[Insights] No se pudo guardar la captura: " << error << std::endl;
+                    }
+                }
+            }
+            // --shot: la camara del juego a un PNG a los N s de juego (una vez),
+            // para comparar la imagen de dos ejecutables o de dos juegos de CVars
+            // (PrintWindow no ve la swapchain en un escritorio oculto).
+            if (!g_dev_cli.shot.empty() && startup_revealed) {
+                shot_seconds += clock_dt;
+                if (shot_seconds >= g_dev_cli.shot_at) {
+                    const std::filesystem::path file = std::exchange(g_dev_cli.shot, std::filesystem::path());
+                    const std::int32_t id = renderer.createRenderTexture(static_cast<std::uint32_t>(window.width()),
+                                                                         static_cast<std::uint32_t>(window.height()));
+                    asset::ImageRgba8 image;
+                    const bool drawn = id >= 0 && renderer.renderToTexture(scene, scene.camera(), id) &&
+                                       renderer.readRenderTexture(id, image);
+                    if (id >= 0) renderer.destroyRenderTexture(id);
+                    if (drawn && !image.pixels.empty() && asset::saveImagePng(file, image)) {
+                        std::cout << "[Insights] Imagen de la camara: " << file.string() << std::endl;
+                    } else {
+                        std::cout << "[Insights] No se pudo guardar la imagen de la camara: " << file.string() << std::endl;
                     }
                 }
             }
