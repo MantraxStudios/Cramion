@@ -31,15 +31,15 @@ las de pares alternados con el mismo ejecutable (hilos-5 y hilos-shot).
 - **Física**: los pasos solo recorren los cuerpos que se mueven (dinámicos y cinemáticos), no los miles de estáticos. En Play, los colliders que no cambiaron (misma forma, capa y matriz) se descartan en varios hilos antes de sincronizar el resto en el orden de siempre (`physics.ParallelSync`), y la lista de colliders se guarda mientras no cambie la estructura del mundo (antes se juntaba y se ordenaba en cada frame).
 - **RenderSync**: los componentes de cada actor se leen de sus pools (antes, una búsqueda del pool por consulta, una docena por objeto y frame) y el estado de animación de cada entidad va por un índice en vez de una tabla hash. Los actores sin esqueleto, tela ni root motion (props, edificios) pasan a la lista del render en varios hilos (`anim.ParallelActors`); los demás siguen en serie y en su orden. Las ondas del agua guardan su lista de candidatos y descartan en paralelo lo que está lejos de la cámara.
 - **Render**: la lista de actores (`updateActors`) se hace por tramos de 256 en varios hilos y se junta en orden (los lotes salen como antes); un lote del culling en GPU cuya caja cae entera fuera de la vista ni se graba (la GPU no dibujaría ninguno de sus clusters); los huesos del frame anterior, la subida de los huesos y los registros de lightmap por dibujo se reparten entre los hilos (`jobs.RenderParallel`).
-- **Insights**: zonas nuevas dentro del render (`Lista de actores` con sus pasos, `Huesos del frame anterior`, `Huesos a la GPU`, `Lotes y clusteres`, `Esperar a la GPU (fence)`, `Grabar comandos` con una zona por pase y `Presentar (presentKHR)`), de la física (`Comprobar colliders (hilos)`, `Antes del paso`, `Jolt (Update)`, `Despues del paso`, `Escribir transforms (fisica)`), de RenderSync (`Indice de actores`, `Olvidar animadores`) y de las ondas; contadores `Actores en paralelo` y `Actores movidos (en serie)`.
+- **Insights**: zonas nuevas dentro del render (`Lista de actores` con sus pasos, `Huesos del frame anterior`, `Huesos a la GPU`, `Registros por dibujo`, `Lotes y clusteres`, `Esperar a la GPU (fence)`, `Grabar comandos` con una zona por pase y `Presentar (presentKHR)`), de la física (`Comprobar colliders (hilos)`, `Antes del paso`, `Jolt (Update)`, `Despues del paso`, `Escribir transforms (fisica)`), de RenderSync (`Indice de actores`, `Olvidar animadores`) y de las ondas; contadores `Actores en paralelo` y `Actores movidos (en serie)`.
 - **Player**: `--cvar nombre=valor` (se puede repetir; no se guarda), `--profile archivo.crtrace`, `--profile-frames n` y `--profile-at s` para medir el juego sin el editor, y `--shot archivo.png` con `--shot-at s` para guardar lo que ve la cámara del juego (el mismo dibujado, a una Render Texture) y comparar la imagen. `CramionCore/tools/crtrace_arbol.py` escribe el árbol de zonas de una captura (media por frame, tiempo propio, máximo y llamadas; con `--hilos`, también los trabajadores).
-- Medido con PuertoEsmeralda (30 000 entidades, ~15 800 actores) en un Ryzen 7 5700X y una RTX 4060 Ti, con el PC cargado por otras compilaciones: con todo lo nuevo encendido frente a apagado, en el mismo ejecutable y alternando las pasadas, el frame baja de 84 a 49 ms (de 12 a 19-20 FPS); grabar la geometría, de 13,8 a 0,7 ms; la lista de actores, de 18,8 a 9,9 ms; los colliders, de 8,7 a 3,6 ms. Antes, la física sin recorrer los estáticos (el paso, de 13,4 a 1,2 ms) y RenderSync sin buscar pools habían bajado el frame de 102 a 59 ms (de 9 a 16 FPS; medidas con distinta carga).
+- Medido con PuertoEsmeralda (30 000 entidades, ~15 800 actores) en un Ryzen 7 5700X y una RTX 4060 Ti, con el PC cargado por otras compilaciones: con todo lo nuevo encendido frente a apagado, en el mismo ejecutable y alternando las pasadas, el frame baja de 84 a 49 ms (de 12 a 19-20 FPS); grabar la geometría, de 13,8 a 0,7 ms; la lista de actores, de 18,8 a 9,9 ms; los colliders, de 8,7 a 3,6 ms. Frente a la 3.0.2, en la misma ronda (pasadas alternadas, misma carga y resolución fija), el hilo principal baja de 96 a 52 ms (de 10 a 19-20 FPS) y la física, de 22 a 5 ms; con solo dos hilos trabajadores, de 99 a 60 ms (de 10 a 17 FPS).
 
 ### Arreglos
 - **Poses en paralelo** (`anim.ParallelPoses`): los hilos trabajadores nombraban las listas `thread_local` del hilo principal y veían las suyas, vacías (con dos poses aplazadas o más, leían fuera de ellas). Ahora van por referencia.
 
 ### Cambios a tener en cuenta
-- **Con el PC muy cargado** (compilando a la vez) el reparto entre hilos puede salir peor que en serie: los trabajadores esperan a que el sistema les dé tiempo. Para comparar, `physics.ParallelSync`, `anim.ParallelActors` y `jobs.RenderParallel` a `false` y la variable de entorno `CRAMION_BATCH_FRUSTUM=0` vuelven a lo de antes.
+- **Con el PC muy cargado** (compilando a la vez) el reparto entre hilos puede salir peor que en serie: los trabajadores esperan a que el sistema les dé tiempo. Para comparar, `physics.ParallelSync`, `anim.ParallelActors` y `jobs.RenderParallel` a `false` y la variable de entorno `CRAMION_BATCH_FRUSTUM=0` apagan el reparto y el descarte de lotes (no todo: lo demás no se apaga y, en serie, la lista de actores cuesta algo más que en la 3.0.2).
 - **Falta probar**: Android (menos núcleos), el editor con las vistas de Escena y de Juego a la vez, VR y una escena con muchos personajes animados.
 ```
 
@@ -59,7 +59,9 @@ las de pares alternados con el mismo ejecutable (hilos-5 y hilos-shot).
 | 5d77c68 | Player: `--shot` y `--shot-at` (la cámara del juego a un PNG dentro del motor) |
 | 6fd69f8 | Manual: `--shot` y `--shot-at` |
 | acea3b3 | Player: `--shot` cuenta el tiempo del juego desde que empieza (mismo momento con FPS distintos) |
-| (este) | `NOTAS-V31-hilos.md` |
+| 01f0ae5 | `NOTAS-V31-hilos.md` |
+| e74a640 | Revisión: zona `Registros por dibujo`, `testFrustumEdges`, aviso de Android del player, comentario de RenderSync |
+| (este) | Revisión: sección «Revisión» de estas notas (medidas propias) |
 
 ## Archivos tocados
 
@@ -287,3 +289,109 @@ of memory`, sin errores de código). Sin cambios en shaders (no hace falta
 - **Personajes animados**: una escena con varios personajes con Animator (Horizonz, el ejemplo de animación): poses en paralelo (el arreglo de `thread_local`), sockets, IK, ragdoll y telas, que siguen en serie.
 - **Android** (menos núcleos: el JobSystem tiene menos trabajadores y con 0 todo va en serie): una escena grande, que no vaya peor que la 3.0.2.
 - **VR**: los dos ojos (el descarte de lotes usa la cámara de cada ojo).
+
+## Revisión (revisor independiente)
+
+Revisado `git diff bb15735...v31-hilos` entero (hasta 01f0ae5), con el foco en carreras y orden entre hilos, resultados que dependan del número de hilos, compatibilidad, coste cuando no se usa, Android y medidas. Repetidas las medidas de PuertoEsmeralda con la 3.0.2 (`Cramion-v3-integra/build-rm/CramionPlayer.exe`) y con el player de la rama, en la misma ronda.
+
+### Comprobado (sin cambios)
+
+- **Física**: `movingEntries()` se marca como sucia en todas las altas, bajas y cambios de `entries`; `quickUnchanged` decide lo mismo que el camino «solo visto» de `syncCandidate` (misma firma); la comprobación en paralelo corre sin la sincronización incremental de edición (en Play, o editando con ella apagada), con 512 colliders o más y `physics.ParallelSync`, y cada hilo escribe solo su hueco; la lista guardada se rehace con su clave (mundo, `structureVersion`, generación de la escena, tamaño de los pools) y se olvida en `stop()`.
+- **RenderSync (`syncActors`)**: la clasificación deja en serie tela, cuerpos blandos, inerciales, esqueletos, root motion y lo que no tiene Transform; el modo 2 usa la misma condición que `finish_actor` (mismo modelo y `actor_rest_`), así que la pose de reposo se pide en serie; `finish_actor` en paralelo solo escribe su hueco y lo de su entidad (sin registro); lo que cambió de transform durante el reparto vuelve a la pasada en serie (modo 3); `procedural_`, `physbones_` y `assignLightmap` siguen después, en serie. El arreglo de `anim.ParallelPoses` (las listas por referencia) es correcto.
+- **Render (`updateActors`)**: el paso en orden hace todo lo que depende de los actores de antes (cursor del frame anterior y su tabla, formas de mezcla, píxeles por modelo); `build_chunk` solo escribe su hueco de `actor_draws_`/`actor_motion_` y las listas de su tramo (ningún otro miembro, revisado con grep) y lo que llama es `const`; al juntar, las copias van a rangos disjuntos y los clusteres pasan a sus lotes en serie y en el mismo orden. La subida de huesos por trozos y `writeLightmapRecords` escriben rangos disjuntos. `ActorListScratch` es del renderer: las vistas de Escena y de Juego del editor lo usan una detrás de otra, nunca a la vez.
+- **Descarte de lotes**: `cull.comp` recorre todos los clusteres en las dos fases y solo escribe `visible[]` de los que emite, así que un lote sin grabar no deja `visible[]` viejo (solo se ahorran dibujos con cuenta 0). Todos los que graban la geometría llaman antes a `updateUniforms` con su cámara (frame principal, `captureProbeFace`, `bakeReflectionCube`, `camera_override_` de Render Textures y segunda vista, VR por ojo). Un plano degenerado no descarta nada (`core::Frustum` normaliza con 0).
+- **Sin command buffers secundarios** (grabar en paralelo sigue pendiente). El gancho de `Parallel.h` (con `jobs.RenderParallel`), `prof::record` y los ganchos de `CpuZones.h` están bien; una zona sin perfilador es una lectura atómica. En el player, `DevCli` está fuera del `#if` de escritorio (Android compila) y `--cvar` solo existe en escritorio.
+
+### Arreglado en la revisión (e74a640)
+
+- **Zona `Huesos a la GPU`**: estaba abierta hasta el final de `updateActors` y contaba también `writeLightmapRecords` y `writeMorphFrame`. Ahora esos dos van en su zona, `Registros por dibujo` (también en `insights.html`). Con el player recompilado (A3): huesos 0,8 ms y registros 1,1 ms. **Las cifras de `Huesos a la GPU` de las tablas de arriba (y de las mías, salvo A3) incluyen los registros por dibujo.**
+- **`testFrustumEdges`** (`CramionHilosTests`): la prueba de los planos pone cajas al azar en ±300 m, casi nunca pegadas a un plano, así que no probaba el margen de 1 cm. La nueva pega cajas por fuera a cada uno de los seis planos (de 0 a 2 cm), con la cámara hasta a 4 km del origen, near de 0,01 a 0,5 y plano lejano hasta 5 km: 0 mal en 90 vistas (5386 cajas en el plano que menos; 11 425 descartadas). `inFrustum` da por visible hasta 0,62 mm fuera, así que el margen tiene unas 16 veces lo que hace falta. Con el margen a 0, la prueba falla (77 cajas mal en las 90 vistas): comprobado y devuelto a 1 cm.
+- **Android**: `profile_seconds` y `shot_seconds` del player, solo fuera de Android (allí no se usan: aviso de variable sin uso).
+- **Comentario** de `actor_entities_` en `syncActors`: decía que `applyDriveSockets` salta los huecos nulos (no los lee); los saltan `updateSockets` y `entityForActor`.
+
+### Medidas propias
+
+PuertoEsmeralda (la copia de `v31-tanda`), escritorio oculto, `--mute`, resolución interna fija a 1920x1009 (ini de la instancia 7 con `adaptive=0`, borrado al terminar), 125 s por pasada. Durante toda la ronda, 4-5 procesos de clang/ninja de otros bloques y 5,8-7,9 GB de memoria virtual libre. FPS, CPU del hilo principal, p50/p95 y GPU: mediana de las líneas `[Rendimiento]` desde 20 s después de «Escena lista» (10-18 líneas). Zonas: de la 3.0.2, su línea `[Rendimiento]` (no tiene zonas dentro del render ni de la física: son el total); de la rama, la captura de 120 frames a los 30 s (`--profile`). Pasadas en este orden, de 21:59 a 22:14: 3.0.2 (1), A1, B1, B2, A2, 3.0.2 (2). A y B como en la ronda limpia (B: `jobs.RenderParallel`, `physics.ParallelSync` y `anim.ParallelActors` a `false` y `CRAMION_BATCH_FRUSTUM=0`), con el player de 01f0ae5. Salidas en `informes/hilos-rev-*.txt|crtrace|png`.
+
+| | 3.0.2 (1) | 3.0.2 (2) | B1 | B2 | **A1** | **A2** |
+|---|---|---|---|---|---|---|
+| FPS | 10 | 10 | 12 | 12 | **20** | **19** |
+| CPU del hilo principal (ms) | 96.9 | 96.2 | 83.8 | 82.7 | **51.1** | **52.5** |
+| Frame p50 / p95 | 98.4 / 144.3 | 95.0 / 114.6 | 84.1 / 96.6 | 83.1 / 96.0 | 51.9 / 66.1 | 51.9 / 66.7 |
+| GPU (1920x1009 fija) | 14.0 | 14.2 | 14.1 | 14.1 | 13.4 | 13.4 |
+| Render (CPU) | 45.5 | 43.2 | 50.2 | 50.0 | 24.2 | 25.3 |
+| · Lista de actores | - | - | 19.2 | 19.2 | 10.2 | 10.1 |
+| · Grabar comandos (de ello, geometría) | - | - | 18.7 (14.3) | 18.5 (13.9) | 4.8 (0.8) | 5.1 (0.8) |
+| Física | 22.4 | 21.3 | 10.3 | 10.3 | 5.0 | 4.8 |
+| · Colliders (sync) | - | - | 8.6 | 8.7 | 3.7 | 3.5 |
+| Recorrer entidades | 10.1 | 9.7 | 5.7 | 5.7 | 5.7 | 5.6 |
+| Esqueletos y actores | 7.6 | 7.0 | 5.9 | 5.9 | 3.0 | 3.0 |
+| Ondas | 3.7 | 3.3 | 1.1 | 1.1 | 0.9 | 0.9 |
+| Luces y ambiente | 1.3 | 1.2 | 1.2 | 1.2 | 1.3 | 1.3 |
+| Scripts C++ | 1.7 | 1.6 | 1.7 | 1.5 | 1.3 | 1.1 |
+
+Con dos trabajadores del JobSystem (`CRAMION_JOB_THREADS=2`, como un móvil de pocos núcleos; la variable la leen las dos versiones), justo después y con la misma carga:
+
+| | 3.0.2 | A |
+|---|---|---|
+| FPS | 10 | 17 |
+| CPU del hilo principal (ms) | 98.7 | 60.0 |
+| Frame p50 / p95 | 98.0 / 116.6 | 58.1 / 73.4 |
+| Render (CPU) | 43.9 | 26.6 (`Lista: tramos (hilos)` 7.8; con 14 trabajadores, 4.7) |
+| Física | 22.6 | 6.1 (`Comprobar colliders (hilos)` 2.2; con 14, 1.1) |
+
+Y una pasada A con el player recompilado (A3, e74a640, a las 22:28, con un solo proceso de clang: no se compara con A1/A2): arranca y juega bien: 21 FPS, CPU 47,8 ms, un tirón.
+
+Lectura:
+- **Frente a la 3.0.2**, con la misma carga y alternando: el hilo principal baja de ~96,5 a ~52 ms (-46 %; de 10 a 19-20 FPS) y el p95, de 115-144 a 66 ms. La GPU no limita (13,4-14,2 ms a 1920x1009). Solo lo que no se puede apagar (B) ya baja a ~83 ms: física de 22 a 10, recorrer entidades de 10 a 5,7, ondas de 3,5 a 1,1.
+- **A frente a B** reproduce la ronda limpia del implementador (allí de 84 a 49 ms; aquí de 83,3 a 51,8).
+- **Con dos trabajadores** la rama sigue ganando de largo (de 98,7 a 60,0 ms): el descarte de lotes y lo de física y RenderSync no dependen de los hilos; lo repartido tarda más (tramos 7,8 ms, colliders 2,2), pero sale a cuenta.
+- **En serie, el render cuesta más que en la 3.0.2**: B tiene `Render (CPU)` 50 ms frente a 43-45,5 de la 3.0.2 en la misma ronda, con la geometría igual (B graba todos los lotes, como la 3.0.2). Lo nuevo que no se apaga dentro del render (la lista en tres pasos con sus registros intermedios y copias, las cajas de los lotes, las zonas) cuesta ~5-7 ms más que el bucle de antes cuando no hay reparto. Con dos trabajadores ya sale a cuenta (26,6 ms frente a 43,9), así que pesa sobre todo con `jobs.RenderParallel=false` o `CRAMION_JOB_THREADS=0` (con un solo trabajador no se midió); apagar las CVars no devuelve exactamente lo de la 3.0.2.
+- **Tirones**: A1 tuvo un frame de 1,2 s en `Jolt (Update)` a los ~41 s, a la vez que una lectura de disco de 1,37 s de un modelo (`Veh_muscle_Rueda`): el PC sin memoria por las compilaciones, no la rama (A2, B1, B2 y las dos de dos trabajadores, ninguno; A3, uno; la 3.0.2 (1), 6). Esa misma 3.0.2 (1) cargó la escena en 55,6 s (las demás, 13-18 s): por eso tiene solo 10 líneas y el p95 alto.
+
+### Imagen (mis capturas, `--shot` a los 35 s de juego)
+
+| Par | Media | > 16 | > 48 | Peor baldosa 32x32 |
+|---|---|---|---|---|
+| A1 / A2 (mismo ajuste) | 1.35 | 0.58 % | 0.21 % | 55.1 |
+| B1 / B2 (mismo ajuste) | 12.43 | 9.87 % | 6.78 % | 165.7 |
+| A1 / B1 | 4.96 | 6.49 % | 2.37 % | 77.9 |
+| A2 / B1 | 5.12 | 6.70 % | 2.55 % | 77.9 |
+| A1 / B2 | 12.14 | 9.35 % | 6.54 % | 165.5 |
+| A2 / B2 | 12.06 | 9.44 % | 6.65 % | 165.7 |
+| A1 / A3 (recompilado) | 3.76 | 3.79 % | 1.62 % | 148.3 |
+
+Mirando las imágenes: B2 tiene dos personas más que B1 (un marinero junto al contenedor y un trabajador que viene hacia la cámara) con sus sombras; es el estado del juego (la gente sale distinta en cada pasada), no el render, y es casi toda la diferencia de B2. Entre A y B1 cambian el objeto cercano de abajo a la izquierda (el mismo, ~50 px desplazado: otro momento de su balanceo, seguramente porque con frames de 84 ms el segundo 35 cae en otro punto que con 50) y los bordes de todo (jitter del TAA). En las franjas de los bordes de la pantalla, donde actúa el descarte de lotes: a la derecha (el muro), media 3,3 y > 48 un 0,06 %; arriba, 1,1; la de la izquierda la domina el objeto cercano. A3 tiene otras dos personas y una forma beige desenfocada en el borde izquierdo (x 0-150, y 476-520, más cerca que el contenedor) que no sale en ninguna de las otras ocho capturas a los 35 s (mis cuatro y las cuatro de `hilos-shot2`). No es el descarte de lotes (A1 y A2 tienen el mismo código de render y no la tienen); por la forma y el desenfoque, alguien muy cerca de la cámara, sin confirmar. Ningún objeto fijo falta o sobra en ninguna captura.
+
+### Pruebas (revisión)
+
+Compilados con `compila.sh`: `CramionHilosTests`, `CramionPlayer`, `CramionEditor` (enlaza) y 16 suites: las 13 del bloque y, además, `CramionSceneChangeTests`, `CramionVehicleTests` y `CramionPrefabTests` (la lista guardada de colliders depende de la generación de la escena). Sin cambios en el SDK de los scripts ni en shaders. Con `bajo.sh`, de una en una, todas bien:
+
+| Suite | Resultado |
+|---|---|
+| `CramionHilosTests` | 30 comprobaciones, 0 fallos (3 nuevas, de `testFrustumEdges`) |
+| `CramionCoreTests` | 105 / 0 fallos |
+| `CramionPhysicsTests` | 185 / 0 |
+| `CramionAnimationTests` | 255 / 0 |
+| `CramionOptimizationTests` | 45 / 0 |
+| `CramionRenderLayersTests` | 121 / 0 |
+| `CramionMaterialTests` | 45 / 0 |
+| `CramionWaterTests` | 32 / 0 |
+| `CramionReflectionProbeTests` | 143 / 0 |
+| `CramionTransparentTests` | 38 / 0 |
+| `CramionFeatures21Tests` | 243 de 243 |
+| `CramionWorldPartitionTests` | 113 de 113 |
+| `CramionSceneLoadTests` | 43 / 43 |
+| `CramionRamCrashTests` | TODO OK |
+| `CramionSceneChangeTests` | 63 / 0 |
+| `CramionVehicleTests` | 8 / 0 |
+| `CramionPrefabTests` | 169 / 0 |
+
+### Pendiente y riesgos (revisión)
+
+- **60 FPS**: no se llega (~52 ms en mi ronda; 43-48 ms en A3, con menos carga).
+- **Android sin compilar**: la rama no tiene código propio de Android; lo único que vi (las variables sin uso del player) está arreglado, pero no se compiló el objetivo de Android ni se probó en un móvil.
+- **Editor**: compila y enlaza; no se abrió (sin ventanas visibles en la tanda). Las vistas de Escena y de Juego, Play/Stop e Insights siguen en «Qué probar a mano».
+- **El descarte de lotes depende de adónde mire la cámara**: en la de la escena casi todos los lotes caen fuera (geometría de 14 a 0,8 ms); mirando el puerto entero, la ganancia será menor. Solo se midió esa cámara.
+- **En serie** (`jobs.RenderParallel=false` o `CRAMION_JOB_THREADS=0`) el render cuesta ~5-7 ms más que en la 3.0.2 (ver «Lectura»).
+- La prueba de física no comprueba que pasó por la comprobación en paralelo (con 900 colliders siempre pasa: son más de 512); que falla sin la firma de `quickUnchanged` lo comprobó el implementador, no lo repetí.
