@@ -27,6 +27,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -446,6 +447,20 @@ std::vector<std::filesystem::path> sourcesIn(const std::filesystem::path& root, 
     }
     std::sort(out.begin(), out.end());
     return out;
+}
+
+// La firma de la lista de .cpp y .h (cuantos y sus rutas dentro de Assets):
+// borrar, anadir o renombrar uno la cambia aunque no cambie ninguna fecha.
+// Relativa a Assets: mover el proyecto de carpeta no la cambia.
+std::string fileListSignature(const std::vector<std::filesystem::path>& files, const std::filesystem::path& root) {
+    std::uint64_t h = 1469598103934665603ull;  // FNV-1a
+    for (const std::filesystem::path& p : files) {
+        for (const char c : generic(p.lexically_relative(root))) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+        h = (h ^ 0xffu) * 1099511628211ull;  // separador
+    }
+    char text[48];
+    std::snprintf(text, sizeof(text), "%zu:%016llx", files.size(), static_cast<unsigned long long>(h));
+    return text;
 }
 
 // Los errores de la salida del compilador (clang, g++ o MSVC) y del enlazador,
@@ -1753,10 +1768,11 @@ struct CppScriptSystem::Impl {
     // una compilacion sin cambios dio por buena (y desde cuando: upToDate).
     std::atomic<bool> cancel_compile{false};
     cppbuild::Progress progress;
+    // (Tambien de una sesion anterior: build.json guarda la hora y la firma.)
     std::mutex verified_mutex;
     std::filesystem::path verified_dll;
     std::filesystem::file_time_type verified_time{};
-    std::vector<std::filesystem::path> verified_files;  // los .cpp y .h que vio (uno borrado: ya no esta al dia)
+    std::string verified_files;  // fileListSignature de los .cpp y .h que vio (uno borrado: ya no esta al dia)
     // El nivel -O de la DLL del editor (build.json; -1 si no se sabe): con otro
     // nivel (modo Depurar, script.cpp.EditorOptimization) no esta al dia.
     std::atomic<int> dll_optimization{-1};
@@ -2066,7 +2082,10 @@ struct CppScriptSystem::Impl {
         std::vector<std::uint8_t> payload;
         const Outcome o = request(ipc::Op::Properties, w, message, &payload);
         if (o == Outcome::Missing) {
-            live_unsupported = true;  // DLL de un SDK anterior: no se pide mas hasta otra DLL
+            // DLL de un SDK anterior (o un proceso que no conoce el mensaje): no se
+            // pide mas hasta otra DLL. Una instancia que no esta solo es esta vez
+            // (no apaga el Inspector en vivo de los demas objetos).
+            if (message.find("no existe la instancia") == std::string::npos) live_unsupported = true;
             return false;
         }
         if (o == Outcome::ScriptError) {
@@ -3155,15 +3174,24 @@ struct CppScriptSystem::Impl {
                 if (editor) saveSchema(result.classes);
             }
             if (editor) {
+                const std::string signature = fileListSignature(all_files, assets_root);
                 {
                     std::lock_guard lock(verified_mutex);
                     verified_dll = result.dll;
                     verified_time = started;
-                    verified_files = all_files;
+                    verified_files = signature;
                 }
-                // Con que nivel se hizo (setBuildFolder lo lee al abrir el proyecto).
+                // La DLL, con que nivel se hizo y desde cuando vale (setBuildFolder lo
+                // lee al abrir el proyecto: la DLL puede no ser la mas nueva de la
+                // carpeta si se reutilizo una anterior, y lo guardado mientras
+                // compilaba no entro en ella aunque sea anterior a la DLL).
                 std::ofstream(build_folder / "build.json", std::ios::binary | std::ios::trunc)
-                    << json{{"dll", utf8(result.dll.filename())}, {"optimization", optimization}, {"config", result.config}}.dump(1);
+                    << json{{"dll", utf8(result.dll.filename())},
+                            {"optimization", optimization},
+                            {"config", result.config},
+                            {"started", static_cast<std::int64_t>(started.time_since_epoch().count())},
+                            {"files", signature}}
+                           .dump(1);
             }
         }
         result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -3258,25 +3286,56 @@ void CppScriptSystem::setBuildFolder(const std::filesystem::path& folder) {
     impl_->build_folder = folder;
     impl_->prebuilt = false;
     std::error_code ec;
-    std::filesystem::file_time_type newest{};
-    impl_->dll_path.clear();
-    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().extension() != kLibraryExt) continue;
-        const auto t = it->last_write_time(ec);
-        if (impl_->dll_path.empty() || t > newest) {
-            newest = t;
-            impl_->dll_path = it->path();
-        }
-    }
-    // El nivel -O de esa DLL (build.json, desde la 3.1): con otro, upToDate pide compilar.
-    impl_->dll_optimization = -1;
+    // build.json (3.1): la DLL de la ultima compilacion del editor, su nivel -O
+    // y desde cuando vale (la hora a la que empezo y la firma de los archivos).
+    std::string named_dll;
+    json info = json::object();
     {
         std::ifstream build(folder / "build.json", std::ios::binary);
         std::stringstream text;
         text << build.rdbuf();
-        const json info = json::parse(text.str(), nullptr, false);
-        if (info.is_object() && !impl_->dll_path.empty() && info.value("dll", std::string()) == utf8(impl_->dll_path.filename())) {
-            impl_->dll_optimization = info.value("optimization", -1);
+        info = json::parse(text.str(), nullptr, false);
+        if (!info.is_object()) info = json::object();
+        if (const auto it = info.find("dll"); it != info.end() && it->is_string()) named_dll = it->get<std::string>();
+    }
+    impl_->dll_path.clear();
+    // Esa DLL si sigue ahi: con la cache, una compilacion sin cambios puede
+    // volver a una DLL anterior (otro nivel -O y vuelta), que entonces no es la
+    // mas nueva de la carpeta.
+    if (!named_dll.empty()) {
+        const std::filesystem::path candidate = folder / fromUtf8(named_dll);
+        if (candidate.extension() == kLibraryExt && std::filesystem::is_regular_file(candidate, ec)) impl_->dll_path = candidate;
+    }
+    if (impl_->dll_path.empty()) {
+        // Sin build.json (antes de la 3.1) o sin su DLL: la mas nueva.
+        std::filesystem::file_time_type newest{};
+        for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->path().extension() != kLibraryExt) continue;
+            const auto t = it->last_write_time(ec);
+            if (impl_->dll_path.empty() || t > newest) {
+                newest = t;
+                impl_->dll_path = it->path();
+            }
+        }
+    }
+    // El nivel -O de esa DLL: con otro, upToDate pide compilar. Y desde cuando
+    // vale: lo guardado mientras se compilaba (aunque sea anterior a la DLL) o
+    // un archivo borrado con el editor cerrado no estan en ella.
+    impl_->dll_optimization = -1;
+    {
+        std::lock_guard lock(impl_->verified_mutex);
+        impl_->verified_dll.clear();
+        impl_->verified_files.clear();
+        if (!impl_->dll_path.empty() && named_dll == utf8(impl_->dll_path.filename())) {
+            if (const auto it = info.find("optimization"); it != info.end() && it->is_number_integer()) impl_->dll_optimization = it->get<int>();
+            const auto started = info.find("started");
+            const auto files = info.find("files");
+            if (started != info.end() && started->is_number_integer() && files != info.end() && files->is_string()) {
+                impl_->verified_dll = impl_->dll_path;
+                impl_->verified_time =
+                    std::filesystem::file_time_type(std::filesystem::file_time_type::duration(started->get<std::int64_t>()));
+                impl_->verified_files = files->get<std::string>();
+            }
         }
     }
     // Las clases de la ultima compilacion (sin tener que describir otra vez).
@@ -3572,16 +3631,19 @@ bool CppScriptSystem::upToDate() const {
         std::lock_guard lock(impl_->verified_mutex);
         if (impl_->verified_dll == impl_->dll_path) {
             built = impl_->verified_time;
-            if (files != impl_->verified_files) return false;
+            if (fileListSignature(files, impl_->assets_root) != impl_->verified_files) return false;
         }
     }
     for (const auto& p : files) {
         if (std::filesystem::last_write_time(p, ec) > built) return false;
     }
-    for (const char* f : {"cramion/Script.h", "cramion/Value.h", "cramion/Types.h", "cramion/Api.gen.h", "cramion/CppProtocol.h",
-                          "cramion/ScriptMain.cpp", "cramion/WsClient.h", "cramion/Coroutine.h"}) {
-        const auto t = std::filesystem::last_write_time(impl_->sdk_folder / f, ec);
-        if (!ec && t > built) return false;
+    // Todo el SDK (cramion/*, como la clave de los objetos de CppBuild: antes
+    // era una lista fija sin EntityApi.gen.inc ni Test.h).
+    for (std::filesystem::directory_iterator it(impl_->sdk_folder / "cramion", ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code fe;
+        if (!it->is_regular_file(fe)) continue;
+        const auto t = it->last_write_time(fe);
+        if (!fe && t > built) return false;
     }
     return true;
 }
@@ -3989,9 +4051,13 @@ std::optional<std::vector<CppScriptValue>> CppScriptSystem::liveValues(ecs::Enti
         std::erase_if(d.live_reads, [&](const auto& entry) { return now - entry.second.time > std::chrono::seconds(2); });
     }
     Impl::LiveRead& cached = d.live_reads[entity.handle()];
-    if (cached.valid && now - cached.time < std::chrono::microseconds(1000000 / hz)) return cached.values;
+    if (cached.time != std::chrono::steady_clock::time_point{} && now - cached.time < std::chrono::microseconds(1000000 / hz)) {
+        if (cached.valid) return cached.values;
+        return std::nullopt;  // fallo hace poco: no se vuelve a pedir cada frame
+    }
     if (!d.readLive(entity.handle(), it->second, std::string(), cached)) {
-        d.live_reads.erase(entity.handle());
+        // (Por la clave: el fallo pudo reiniciar el proceso.)
+        d.live_reads[entity.handle()] = Impl::LiveRead{now, {}, false};
         return std::nullopt;
     }
     return cached.values;

@@ -165,7 +165,10 @@ public:
     std::vector<std::filesystem::path> sources() const;
     const std::filesystem::path& sdkFolder() const;
     bool upToDate() const;  // la DLL es mas nueva que todas las fuentes
-    // La fecha del .cpp/.h cambiado mas tarde (para no recompilar lo que ya fallo igual).
+    // La firma de "algo cambio" (para no recompilar lo que ya fallo igual): la
+    // fecha del .cpp/.h cambiado mas tarde mas unos ticks que dependen de
+    // cuantos archivos hay y de sus rutas (3.1: borrar o renombrar uno tambien
+    // cuenta). Solo para comparar con la anterior, no es una fecha de verdad.
     std::filesystem::file_time_type newestSourceTime() const;
     CppCompileResult compile();
     void compileAsync();

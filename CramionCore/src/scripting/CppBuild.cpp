@@ -855,6 +855,12 @@ bool resolveToolchain(const Request& r, Toolchain& tc, std::string& error) {
         versions[stamp] = version;
     }
     tc.identity = stamp + "|" + version;
+#if defined(_WIN32)
+    // MSVC: las cabeceras de INCLUDE (el SDK de Windows, la STL) se quitan de las
+    // dependencias de cada objeto; sus carpetas (con su version en la ruta)
+    // entran en la identidad: otro SDK de Windows, otros objetos.
+    for (const std::string& dir : tc.system_includes) tc.identity += "|" + dir;
+#endif
     return true;
 }
 
