@@ -3169,9 +3169,9 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         return;
     }
 
-    CR_FX_ZONE("Huesos a la GPU");
-    ensureBoneCapacity(frame_index, bone_staging_.size());
     {
+        CR_FX_ZONE("Huesos a la GPU");
+        ensureBoneCapacity(frame_index, bone_staging_.size());
         // En trozos de 256 KB repartidos entre los hilos (v31-hilos): con
         // miles de objetos son megas por frame a la memoria de la GPU.
         constexpr std::size_t kChunkBytes = 256 * 1024;
@@ -3185,7 +3185,9 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             }
         });
     }
-    // Lightmap de cada instancia, en el hueco de su matriz (binding 8).
+    // Lightmap de cada instancia, en el hueco de su matriz (binding 8), y las
+    // formas de mezcla del frame: su zona aparte (antes contaban como huesos).
+    CR_FX_ZONE("Registros por dibujo");
     writeLightmapRecords(scene, frame_index);
     writeMorphFrame(frame_index);
 }

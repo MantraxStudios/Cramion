@@ -5009,7 +5009,8 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         const std::size_t total = pending_actors.size();
         if (actors.size() < total) actors.resize(total);
         if (actor_rest_.size() < actors.size()) actor_rest_.resize(actors.size(), 0);
-        // Los huecos aun sin rellenar, sin entidad (applyDriveSockets los salta).
+        // Un hueco por actor, sin entidad hasta que lo rellena su finish_actor
+        // (al final estan todos; updateSockets y entityForActor saltan los nulos).
         actor_entities_.assign(total, static_cast<entt::entity>(entt::null));
         actor_models_.assign(total, 0u);
         // 0: en serie y en su orden; 1: en paralelo; 2: en paralelo con la pose

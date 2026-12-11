@@ -10,7 +10,8 @@
 //     cambios sin aviso (tamano, trigger, capa), padres que se mueven, se
 //     desactivan o se borran, cinematicos y dinamicos.
 //   - Lotes enteros fuera de la vista (drawGpuClusters: core::Frustum de la
-//     camara con 1 cm de margen): nunca descartan algo que cull.comp dibujaria.
+//     camara con 1 cm de margen): nunca descartan algo que cull.comp dibujaria,
+//     tampoco con cajas pegadas a los planos y la camara lejos del origen.
 //   - RenderSync: los actores sin esqueleto en paralelo (anim.ParallelActors)
 //     dan la misma lista de actores que en serie, frame a frame, con props
 //     que se mueven, se esconden, se borran, cambian de modelo y de padre
@@ -382,6 +383,119 @@ void testFrustumPlanes() {
     check(wrong == 0, "ninguno con un cluster que cull.comp dibujaria (" + std::to_string(wrong) + ")");
 }
 
+// Revision: las cajas de arriba caen casi siempre lejos de los planos. Aqui,
+// pegadas por fuera a cada plano (de 0 a 2 cm), con la camara lejos del
+// origen (hasta 4 km: el origen flotante salta a los 2 km) y planos lejanos
+// de hasta 5 km (con near 0,01 el plano lejano sale de restar dos filas casi
+// iguales): el margen de 1 cm tiene que cubrir la diferencia de redondeo
+// entre core::Frustum (normalizado) e inFrustum de cull.comp justo ahi.
+void testFrustumEdges() {
+    std::printf("Planos de la vista: cajas pegadas a los bordes, lejos del origen\n");
+    std::mt19937 rng(4321);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    const float nears[] = {0.01f, 0.1f, 0.5f};
+    const float fars[] = {500.0f, 2000.0f, 5000.0f};
+    int tested[6] = {};
+    int culled = 0;
+    int wrong = 0;
+    double widest_drawn = 0.0;  // lo mas fuera (m) que inFrustum aun da por visible
+    for (int view = 0; view < 90; ++view) {
+        const double ex = (unit(rng) * 2.0 - 1.0) * 4000.0;
+        const double ey = 1.0 + unit(rng) * 300.0;
+        const double ez = (unit(rng) * 2.0 - 1.0) * 4000.0;
+        const double yaw = unit(rng) * 6.283185307179586;
+        const double pitch = (unit(rng) - 0.5) * 1.2;
+        const double fx = std::cos(pitch) * std::cos(yaw), fy = std::sin(pitch), fz = std::cos(pitch) * std::sin(yaw);
+        const float fov = static_cast<float>(0.5 + unit(rng) * 1.1);
+        const float aspect = 16.0f / 9.0f;
+        const float near_plane = nears[view % 3];
+        const float far_plane = fars[(view / 3) % 3];
+        const Vec3 eye{static_cast<float>(ex), static_cast<float>(ey), static_cast<float>(ez)};
+        const Vec3 forward{static_cast<float>(fx), static_cast<float>(fy), static_cast<float>(fz)};
+        const core::Mat4 vp =
+            core::translate(Vec3{static_cast<float>((unit(rng) - 0.5) * 0.002), static_cast<float>((unit(rng) - 0.5) * 0.002),
+                                 0.0f}) *
+            core::perspective(fov, aspect, near_plane, far_plane) *
+            core::lookAt(eye, eye + forward * 10.0f, Vec3{0.0f, 1.0f, 0.0f});
+        const core::Frustum frustum(vp);
+        // Los planos de cull.comp (mismo orden) en doble y normalizados: los
+        // exactos de esta matriz de float, para poner las cajas.
+        double planes[6][4];
+        for (int k = 0; k < 4; ++k) {
+            const double r0 = vp.m[k][0], r1 = vp.m[k][1], r2 = vp.m[k][2], r3 = vp.m[k][3];
+            planes[0][k] = r3 + r0;
+            planes[1][k] = r3 - r0;
+            planes[2][k] = r3 + r1;
+            planes[3][k] = r3 - r1;
+            planes[4][k] = r2;
+            planes[5][k] = r3 - r2;
+        }
+        for (auto& p : planes) {
+            const double length = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+            for (double& v : p) v /= length;
+        }
+        const auto distance = [&](int k, double x, double y, double z) {
+            return planes[k][0] * x + planes[k][1] * y + planes[k][2] * z + planes[k][3];
+        };
+        // Base de la camara (la de lookAt), en doble.
+        double sx = fy * 0.0 - fz * 1.0, sy = fz * 0.0 - fx * 0.0, sz = fx * 1.0 - fy * 0.0;  // cross(f, arriba)
+        const double sl = std::sqrt(sx * sx + sy * sy + sz * sz);
+        sx /= sl, sy /= sl, sz /= sl;
+        const double ux = sy * fz - sz * fy, uy = sz * fx - sx * fz, uz = sx * fy - sy * fx;  // cross(s, f)
+        const double t = std::tan(fov * 0.5);
+        for (int b = 0; b < 600; ++b) {
+            const int k = b % 6;
+            // Un punto dentro, a una profundidad que deje llegar al plano k.
+            double depth, x, y, half;
+            if (k == 4) {  // cerca
+                depth = near_plane * (1.5 + unit(rng));
+                x = (unit(rng) - 0.5), y = (unit(rng) - 0.5);
+                half = near_plane * (0.001 + 0.05 * unit(rng));
+            } else {
+                const double low = std::max(4.0 * near_plane, 1.0), high = far_plane * 0.8;
+                depth = low * std::pow(high / low, unit(rng));
+                x = (unit(rng) - 0.5) * 1.4, y = (unit(rng) - 0.5) * 1.4;
+                half = std::min(1e-3 * std::pow(2000.0, unit(rng)), 0.02 * depth);
+            }
+            double px = ex + fx * depth + sx * (x * depth * t * aspect) + ux * (y * depth * t);
+            double py = ey + fy * depth + sy * (x * depth * t * aspect) + uy * (y * depth * t);
+            double pz = ez + fz * depth + sz * (x * depth * t * aspect) + uz * (y * depth * t);
+            // Al plano k (por su normal) y luego fuera, de 0 a 2 cm desde el
+            // vertice de la caja mas adentro.
+            const double on = distance(k, px, py, pz);
+            px -= planes[k][0] * on, py -= planes[k][1] * on, pz -= planes[k][2] * on;
+            bool inside_others = true;
+            for (int o = 0; o < 6; ++o) {
+                if (o != k && distance(o, px, py, pz) < 3.0 * half + 1e-3 * depth) inside_others = false;
+            }
+            if (!inside_others) continue;
+            const double gap = unit(rng) * 0.02;
+            const double reach = half * (std::abs(planes[k][0]) + std::abs(planes[k][1]) + std::abs(planes[k][2]));
+            const double cx = px - planes[k][0] * (gap + reach);
+            const double cy = py - planes[k][1] * (gap + reach);
+            const double cz = pz - planes[k][2] * (gap + reach);
+            const Vec3 low{static_cast<float>(cx - half), static_cast<float>(cy - half), static_cast<float>(cz - half)};
+            const Vec3 high{static_cast<float>(cx + half), static_cast<float>(cy + half), static_cast<float>(cz + half)};
+            // Lo que queda fuera de verdad, con la caja ya en float.
+            const double outside = -distance(k, planes[k][0] >= 0.0 ? high.x : low.x, planes[k][1] >= 0.0 ? high.y : low.y,
+                                             planes[k][2] >= 0.0 ? high.z : low.z);
+            ++tested[k];
+            constexpr float kMargin = 0.01f;  // el de drawGpuClusters
+            const Vec3 margin{kMargin, kMargin, kMargin};
+            const bool cpu = frustum.intersects(core::Aabb{low - margin, high + margin});
+            const bool gpu = gpuInFrustum(vp, low, high);
+            if (gpu) widest_drawn = std::max(widest_drawn, outside);
+            if (!cpu) ++culled;
+            if (!cpu && gpu) ++wrong;
+        }
+    }
+    const int fewest = *std::min_element(std::begin(tested), std::end(tested));
+    check(fewest >= 300, "cajas junto a cada uno de los seis planos (la que menos, " + std::to_string(fewest) + ")");
+    check(culled > 3000, "las de mas de 1 cm fuera se descartan (" + std::to_string(culled) + ")");
+    check(wrong == 0, "ninguna que cull.comp dibujaria (" + std::to_string(wrong) + "); por redondeo, inFrustum da "
+                      "por visible hasta " + std::to_string(widest_drawn * 1000.0) + " mm fuera");
+}
+
 // --- RenderSync: actores sin esqueleto en paralelo (anim.ParallelActors) -----
 
 // Un mundo de props con los modelos integrados, igual en las dos pasadas: las
@@ -562,6 +676,7 @@ int main() {
     testParallelFor();
     testFxZones();
     testFrustumPlanes();
+    testFrustumEdges();
     testPhysicsParallelSync();
     testRenderSyncActors();
     jobs::shutdown();

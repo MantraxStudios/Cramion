@@ -84,7 +84,8 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
 ...</code></pre>
 <p>
   El render también tiene zonas por dentro: <code>Lista de actores</code>, <code>Huesos del frame anterior</code>,
-  <code>Huesos a la GPU</code>, <code>Lotes y clusteres</code>, <code>Esperar a la GPU (fence)</code>,
+  <code>Huesos a la GPU</code>, <code>Registros por dibujo</code> (lightmap y formas de mezcla de cada dibujo),
+  <code>Lotes y clusteres</code>, <code>Esperar a la GPU (fence)</code>,
   <code>Grabar comandos</code> (con una zona por pase: geometría, sombras, vidrio...) y <code>Presentar (presentKHR)</code>;
   y la física, las suyas (<code>Colliders (sync)</code>, <code>Paso de fisica</code> con <code>Antes del paso</code>,
   <code>Jolt (Update)</code> y <code>Despues del paso</code>, y <code>Escribir transforms (fisica)</code>). En RenderSync,

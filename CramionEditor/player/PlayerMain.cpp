@@ -2669,8 +2669,10 @@ int runPlayer() {
         }();
         double last_slow_log = -10.0;
         double run_seconds = 0.0;
+#if !defined(__ANDROID__)
         double profile_seconds = 0.0;  // --profile: segundos de juego en pantalla
         double shot_seconds = 0.0;     // --shot: lo mismo
+#endif
         // Linea de rendimiento: CPU del hilo principal (el frame menos la
         // espera a la GPU, como el componente Profiler) y GPU de todas las
         // vistas del frame (Render Textures incluidas).
