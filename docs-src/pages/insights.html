@@ -66,7 +66,7 @@ for (const Value&amp; z : Profiler::zones(5).items()) {
     <tr><td><code>--profile-at &lt;segundos&gt;</code></td><td>Cuándo se guarda: a los segundos de juego desde que aparece la escena (30 por defecto), para que la carga no entre en la medida.</td></tr>
     <tr><td><code>--cvar &lt;nombre&gt;=&lt;valor&gt;</code></td><td>Una CVar por encima de las del proyecto (<code>ProjectSettings/CVars.json</code>, que no se toca). Se puede repetir. Las de trucos no se pueden poner así.</td></tr>
     <tr><td><code>--shot &lt;archivo.png&gt;</code></td><td>Guarda una vez lo que ve la cámara del juego, del tamaño de la ventana (el mismo dibujado que la pantalla, a una Render Texture). Para comparar la imagen de dos versiones o de dos ajustes. En la consola sale <code>[Insights] Imagen de la camara: archivo</code>.</td></tr>
-    <tr><td><code>--shot-at &lt;segundos&gt;</code></td><td>Cuándo se guarda la imagen: a los segundos de juego desde que aparece la escena (35 por defecto).</td></tr>
+    <tr><td><code>--shot-at &lt;segundos&gt;</code></td><td>Cuándo se guarda la imagen: a los segundos de juego desde que empieza el juego (35 por defecto). Cuenta el tiempo del juego (los tirones de más de 100 ms no cuentan enteros), así que dos versiones con FPS distintos la sacan en el mismo momento.</td></tr>
   </tbody>
 </table>
 <p>

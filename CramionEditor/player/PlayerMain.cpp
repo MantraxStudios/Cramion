@@ -149,7 +149,8 @@ using namespace cramion;
 //   --shot <archivo.png>       la camara del juego a un PNG, una vez (el mismo
 //                              drawFrame, a una Render Texture del tamano de la
 //                              ventana: tambien en un escritorio oculto),
-//   --shot-at <segundos>       a los segundos de juego (35 por defecto)
+//   --shot-at <segundos>       a los segundos de juego (35 por defecto, desde que
+//                              empieza el juego y con el tiempo del juego)
 // Sin ninguna, el juego exportado de siempre.
 struct DevCli {
     std::filesystem::path project;
@@ -3544,9 +3545,11 @@ int runPlayer() {
             }
             // --shot: la camara del juego a un PNG a los N s de juego (una vez),
             // para comparar la imagen de dos ejecutables o de dos juegos de CVars
-            // (PrintWindow no ve la swapchain en un escritorio oculto).
-            if (!g_dev_cli.shot.empty() && startup_revealed) {
-                shot_seconds += clock_dt;
+            // (PrintWindow no ve la swapchain en un escritorio oculto). Cuenta
+            // desde que empieza el juego (aun tapado) y con dt, con el recorte
+            // de 100 ms del juego: con FPS distintos, el mismo momento del juego.
+            if (!g_dev_cli.shot.empty() && game_started) {
+                shot_seconds += dt;
                 if (shot_seconds >= g_dev_cli.shot_at) {
                     const std::filesystem::path file = std::exchange(g_dev_cli.shot, std::filesystem::path());
                     const std::int32_t id = renderer.createRenderTexture(static_cast<std::uint32_t>(window.width()),
