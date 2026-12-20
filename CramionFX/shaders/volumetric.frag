@@ -113,8 +113,18 @@ void main() {
         return;
     }
 
+    // Sin volumenes de niebla el rayo solo recorre el tramo con polvo: todos
+    // los pasos caen donde hay algo (con "desde" a 100 m, antes la mitad
+    // de los pasos se gastaban en aire limpio).
+    float march_start = has_fog_volumes ? 0.0 : min(push.quality.z, march_distance);
+    float march_end = has_fog_volumes ? march_distance : min(march_distance, push.quality.w);
+    if (march_end <= march_start) {
+        out_volume = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
     int steps = clamp(int(push.quality.x + 0.5), 8, kSteps);
-    float dt = march_distance / float(steps);
+    float dt = (march_end - march_start) / float(steps);
     float jitter = bayer4(half_pixel);
 
     if (has_sun) sunRayStart(ray_origin, direction);
@@ -125,12 +135,13 @@ void main() {
         if (i >= steps) {
             break;
         }
-        float t = (float(i) + jitter) * dt;
+        float t = march_start + (float(i) + jitter) * dt;
         vec3 p = ray_origin + direction * t;
 
         // Polvo sin color (dispersa todas las longitudes de onda igual) y sin
         // absorcion: extincion = dispersion.
-        float sigma_dust = density > 0.0 ? density * dust(p, push.params.z) : 0.0;
+        float window = density > 0.0 ? dustWindow(t) : 0.0;
+        float sigma_dust = window > 0.0 ? density * window * dust(p, push.params.z) : 0.0;
         vec3 fog_albedo_sigma = vec3(0.0);
         float sigma_fog = has_fog_volumes ? fogVolumeDensity(p, push.params.z, fog_albedo_sigma) : 0.0;
         float sigma = sigma_dust + sigma_fog;
@@ -149,7 +160,7 @@ void main() {
         // una integral en metros: no se vuelve a multiplicar por el paso.
         vec3 local_integral = vec3(0.0);
         if (any_local) {
-            float t0 = float(i) * dt;
+            float t0 = march_start + float(i) * dt;
             float t1 = t0 + dt;
             for (int l = 0; l < point_count; ++l) {
                 float a = max(t0, point_segments[l].x);

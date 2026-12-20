@@ -6308,6 +6308,12 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     light_data.clouds = Vec4{cloudsActive() ? 1.0f : 0.0f, std::max(post_.fog_density, 0.0f),
                              std::max(post_.fog_height_falloff, 0.0001f),
                              cloudsActive() ? std::clamp(cloud_settings_.coverage, 0.0f, 1.0f) : 0.0f};
+    {
+        // Tramo de la niebla por altura (0 = sin limite por arriba).
+        const float fog_min = std::max(post_.fog_min_distance, 0.0f);
+        const float fog_max = post_.fog_max_distance > 0.0f ? std::max(post_.fog_max_distance, fog_min) : 1.0e9f;
+        light_data.fog_range = Vec4{fog_min, fog_max, 0.0f, 0.0f};
+    }
     // y: luz volumetrica. No en las caras de la sonda: su imagen es de la
     // camara de pantalla.
     // z: sombras de contacto (largo del rayo); no en la sonda (su depth es otro).
@@ -9324,12 +9330,16 @@ void VulkanRenderer::recordVolumetricPass(const vk::raii::CommandBuffer& cmd,
     // Anisotropia 0.6: polvo y humo finos dispersan sobre todo hacia delante.
     // 60 m: mas alla el mapa de sombras ya es grueso y el efecto no aporta
     // (salvo para llegar a los volumenes de niebla).
+    // El tramo con polvo lo elige el post-procesado (60 m por defecto); el
+    // rayo llega ademas hasta los volumenes de niebla.
+    const float dust_max = std::clamp(post_.volumetric_max_distance, 1.0f, 500.0f);
+    const float dust_min = std::clamp(post_.volumetric_min_distance, 0.0f, dust_max - 0.5f);
     push.params = Vec4{post_.volumetric_density, post_.volumetric_anisotropy, weather_time_,
-                       std::clamp(fog_reach, 60.0f, 250.0f)};
+                       std::max(std::min(fog_reach, 250.0f), dust_max)};
     // y = 1: sin luces puntuales ni focos (palanca Volumetric al maximo: solo
     // el sol y el cielo; con muchas luces eran casi todo el coste).
     push.quality = Vec4{static_cast<float>(std::clamp(post_.volumetric_steps, 8, 32)),
-                        post_.volumetric_local_lights ? 0.0f : 1.0f, 0.0f, 0.0f};
+                        post_.volumetric_local_lights ? 0.0f : 1.0f, dust_min, dust_max};
     drawFullscreen(cmd, volumetric_pass_, &volumetric_sets_[frame_index], volumetric_image_,
                    &push);
 

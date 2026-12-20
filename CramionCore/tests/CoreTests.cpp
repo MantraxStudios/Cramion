@@ -326,6 +326,26 @@ void testUltraRealisticPreset() {
     check(s.volumetric_density <= 0.001f && s.fog_density <= 0.0005f && s.sharpen > 0.0f, "aire limpio y nitidez");
 }
 
+void testEpicPreset() {
+    std::printf("Preset Epico\n");
+    const ComponentPreset* epic = nullptr;
+    const std::vector<ComponentPreset> presets = builtinPresets("PostProcessing");
+    for (const ComponentPreset& p : presets) {
+        if (p.name == "Epico") epic = &p;
+    }
+    check(epic != nullptr, "el preset existe");
+    if (epic == nullptr) return;
+    World world;
+    Entity e = world.create("Post");
+    std::string error;
+    check(applyPreset(world, e, *epic, &error), "se aplica");
+    const gfx::PostProcessSettings& s = e.get<PostProcessing>().settings;
+    check(s.tonemapper == gfx::Tonemapper::Agx && s.bloom_threshold > 1.0f && s.saturation < 1.0f,
+          "AgX, bloom solo en lo brillante y colores lavados");
+    check(s.fog_min_distance == 40.0f && s.fog_max_distance == 0.0f && s.volumetric_max_distance == 120.0f,
+          "tramos de niebla y polvo");
+}
+
 // Auto-exposicion (AutoExposureMath.h = exposure_average.comp) con
 // histogramas sinteticos: noche con luna, una farola que entra en la vista y
 // el dia.
@@ -515,6 +535,7 @@ int main() {
     testModelInstantiation();
     testPostVolumes();
     testUltraRealisticPreset();
+    testEpicPreset();
     testAutoExposureMetering();
     testSharedVector();
     testExceptionsFromCatch();

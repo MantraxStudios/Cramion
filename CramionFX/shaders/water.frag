@@ -68,6 +68,7 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     vec4 sky_map_depth;
     vec4 probe_trust;
     vec4 sky_tint;
+    vec4 fog_range;  // niebla por altura: x = desde (m), y = hasta (m)
     uvec4 light_tiles;
     uvec4 point_tiles[576];
     uvec4 placed_info;  // sondas de reflexion colocadas (placed_probes.glsl): x = cuantas
@@ -880,14 +881,17 @@ void main() {
     float fog_falloff = lights.clouds.z > 0.0 ? lights.clouds.z : kFogHeightFalloff;
     // Forma estable (exponentes acotados y densidad 0 = sin niebla): antes
     // exp() se desbordaba y salia 0 * inf = NaN.
+    // Solo el tramo [desde, hasta] del post-procesado (lights.fog_range).
+    float fog_t0 = clamp(lights.fog_range.x, 0.0, surface_distance);
+    float fog_span = max(min(surface_distance, max(lights.fog_range.y, fog_t0)) - fog_t0, 0.0);
     float fog_b = fog_falloff * ray_direction.y;
-    float fog_a0 = -(camera.position.y - kFogBaseHeight) * fog_falloff;
-    float fog_a1 = fog_a0 - fog_b * surface_distance;
+    float fog_a0 = -(camera.position.y + ray_direction.y * fog_t0 - kFogBaseHeight) * fog_falloff;
+    float fog_a1 = fog_a0 - fog_b * fog_span;
     float fog_a_max = max(fog_a0, fog_a1);
     float fog_optical = abs(fog_b) > 0.0001
         ? lights.clouds.y * exp(min(fog_a_max, 80.0)) * (1.0 - exp(min(fog_a0, fog_a1) - fog_a_max)) / abs(fog_b)
-        : lights.clouds.y * exp(min(fog_a0, 80.0)) * surface_distance;
-    float fog = lights.clouds.y > 0.0 ? clamp(1.0 - exp(-max(fog_optical, 0.0)), 0.0, 1.0) : 0.0;
+        : lights.clouds.y * exp(min(fog_a0, 80.0)) * fog_span;
+    float fog = lights.clouds.y > 0.0 && fog_span > 0.0 ? clamp(1.0 - exp(-max(fog_optical, 0.0)), 0.0, 1.0) : 0.0;
     vec3 fog_color = textureLod(environment_map, normalize(vec3(ray_direction.x, max(ray_direction.y, 0.02), ray_direction.z)), 3.0).rgb;
     float sun_alignment = max(dot(ray_direction, sun_direction), 0.0);
     fog_color += sun_radiance * pow(sun_alignment, 10.0) * 0.35 * smoothstep(-0.05, 0.1, sun_direction.y);

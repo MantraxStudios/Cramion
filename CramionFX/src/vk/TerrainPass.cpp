@@ -2172,6 +2172,31 @@ void walkChunks(const TerrainDesc& d, std::uint32_t resolution, const core::Vec3
 
 void TerrainPass::selectChunks(Terrain& terrain, const core::Vec3& camera, const core::Mat4& view_projection) {
     terrain.chunks.clear();
+    // Camara por debajo de la superficie (altura bilineal en su x, z; fuera
+    // del terreno, la del borde mas cercano: las teselas vecinas de un
+    // TerrainGrid; sin copia en la CPU, por debajo de la base). Los faldones
+    // solo tapan las grietas entre LODs vistas desde arriba o de lado.
+    {
+        const TerrainDesc& d = terrain.desc;
+        const float u = std::clamp((camera.x - d.origin.x) / std::max(d.size, 1e-3f), 0.0f, 1.0f);
+        const float v = std::clamp((camera.z - d.origin.z) / std::max(d.size, 1e-3f), 0.0f, 1.0f);
+        float ground = d.origin.y;
+        const std::uint32_t res = terrain.resolution;
+        if (res > 1 && terrain.cpu_heights &&
+            terrain.cpu_heights->size() >= static_cast<std::size_t>(res) * res) {
+            const std::vector<float>& h = *terrain.cpu_heights;
+            const float fx = u * static_cast<float>(res - 1);
+            const float fz = v * static_cast<float>(res - 1);
+            const auto x0 = std::min(static_cast<std::uint32_t>(fx), res - 2);
+            const auto z0 = std::min(static_cast<std::uint32_t>(fz), res - 2);
+            const float tx = fx - static_cast<float>(x0), tz = fz - static_cast<float>(z0);
+            const auto at = [&](std::uint32_t x, std::uint32_t z) { return h[static_cast<std::size_t>(z) * res + x]; };
+            const float top = at(x0, z0) + (at(x0 + 1, z0) - at(x0, z0)) * tx;
+            const float bottom = at(x0, z0 + 1) + (at(x0 + 1, z0 + 1) - at(x0, z0 + 1)) * tx;
+            ground += (top + (bottom - top) * tz) * d.max_height;
+        }
+        terrain.camera_below = camera.y < ground;
+    }
     const core::Frustum frustum(view_projection);
     walkChunks(
         terrain.desc, terrain.resolution, camera, [&](const core::Aabb& box) { return frustum.intersects(box); },
@@ -2362,7 +2387,8 @@ void TerrainPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 1, *terrain->sets[frame], nullptr);
         for (const Chunk& chunk : terrain->chunks) {
             GpuTerrainPush push{};
-            push.chunk = core::Vec4{chunk.u, chunk.v, chunk.size, chunk.skirt};
+            // Desde abajo, faldon 0: sus triangulos quedan sin area (no se ven).
+            push.chunk = core::Vec4{chunk.u, chunk.v, chunk.size, terrain->camera_below ? 0.0f : chunk.skirt};
             cmd.pushConstants<GpuTerrainPush>(*layout_, vk::ShaderStageFlagBits::eVertex, 0, push);
             cmd.drawIndexed(patch_index_count_, 1, 0, 0, 0);
         }

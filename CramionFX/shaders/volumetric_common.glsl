@@ -95,7 +95,8 @@ layout(push_constant) uniform PushConstants {
     vec4 params;
     // x = tramos por rayo (8-32; el presupuesto adaptativo baja a 16 y a 8),
     // y = 1 sin luces locales (solo el sol y el cielo: el ultimo nivel del
-    // presupuesto; con muchas luces eran casi todo el coste)
+    // presupuesto; con muchas luces eran casi todo el coste),
+    // z, w = tramo del rayo con polvo (m desde la camara: desde, hasta)
     vec4 quality;
 #ifdef VOLUMETRIC_FROXELS
     // x = cerca (m), y = log(lejos / cerca), z = rebanadas (TransparentFog.h)
@@ -353,6 +354,18 @@ vec3 spotIncoming(int l, vec3 p, vec3 direction) {
 // iluminado y todo lo del fondo se llenaba de niebla gris o blanca.
 const int kLocalSamples = 4;
 const float kLocalSampleSpacing = 1.0;
+
+// Cuanto polvo hay a la distancia t de la camara (0..1): solo en el tramo
+// [desde, hasta] del post-procesado, con cada borde fundido en un 10% del
+// tramo (sin un plano de corte visible). Desde 0: sin borde cercano.
+float dustWindow(float t) {
+    float near_d = push.quality.z;
+    float far_d = push.quality.w;
+    float fade = max((far_d - near_d) * 0.1, 0.25);
+    float w = 1.0 - smoothstep(far_d - fade, far_d, t);
+    if (near_d > 0.0) w *= smoothstep(near_d, near_d + fade, t);
+    return w;
+}
 
 // Densidad de los volumenes de niebla en p; `albedo_sigma` suma su color
 // por su densidad (la dispersion con color).

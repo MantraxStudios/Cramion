@@ -108,6 +108,7 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     vec4 sky_map_depth;
     vec4 probe_trust;
     vec4 sky_tint;
+    vec4 fog_range;  // niebla por altura: x = desde (m), y = hasta (m)
     uvec4 light_tiles;
     uvec4 point_tiles[576];
     uvec4 placed_info;  // sondas de reflexion colocadas (placed_probes.glsl): x = cuantas

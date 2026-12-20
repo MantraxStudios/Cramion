@@ -4,7 +4,7 @@
 // niebla como lo opaco de detras (antes se veian "por encima", nitidos).
 //
 // Antes de incluirlo tienen que existir: camera (position), lights (hasta
-// clouds: y = densidad, z = caida), shadows (params.z = vista del editor),
+// fog_range; clouds: y = densidad, z = caida), shadows (params.z = vista del editor),
 // environment_map y toLinear().
 //
 // Mezcla: lo transparente se suma a lo de detras, que ya lleva su niebla. Con
@@ -34,14 +34,19 @@ float transparentFogAmount(vec3 world_position) {
     if (distance_to_point < 1e-4) return 0.0;
     vec3 ray_direction = to_point / distance_to_point;
     // Forma estable (ver heightFog en lighting.frag): sin desbordes ni NaN.
+    // Solo el tramo [desde, hasta] del post-procesado (lights.fog_range).
+    float t0 = clamp(lights.fog_range.x, 0.0, distance_to_point);
+    float t1 = min(distance_to_point, max(lights.fog_range.y, t0));
+    float span = t1 - t0;
+    if (span <= 0.0) return 0.0;
     float falloff = lights.clouds.z > 0.0 ? lights.clouds.z : kTransparentFogHeightFalloff;
     float b = falloff * ray_direction.y;
-    float a0 = -(camera.position.y - kTransparentFogBaseHeight) * falloff;
-    float a1 = a0 - b * distance_to_point;
+    float a0 = -(camera.position.y + ray_direction.y * t0 - kTransparentFogBaseHeight) * falloff;
+    float a1 = a0 - b * span;
     float a_max = max(a0, a1);
     float optical = abs(b) > 0.0001
         ? lights.clouds.y * exp(min(a_max, 80.0)) * (1.0 - exp(min(a0, a1) - a_max)) / abs(b)
-        : lights.clouds.y * exp(min(a0, 80.0)) * distance_to_point;
+        : lights.clouds.y * exp(min(a0, 80.0)) * span;
     return clamp(1.0 - exp(-max(optical, 0.0)), 0.0, 1.0);
 }
 

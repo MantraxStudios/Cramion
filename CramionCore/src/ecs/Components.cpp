@@ -499,8 +499,18 @@ void blendPostProcess(gfx::PostProcessSettings& o, const gfx::PostProcessSetting
         o.volumetric_density = lerpf(from, to, t);
         o.volumetric_light = o.volumetric_density > 0.0f;
         f(o.volumetric_anisotropy, v.volumetric_anisotropy);
+        f(o.volumetric_min_distance, v.volumetric_min_distance);
+        f(o.volumetric_max_distance, v.volumetric_max_distance);
         f(o.fog_density, v.fog_density);
         f(o.fog_height_falloff, v.fog_height_falloff);
+        f(o.fog_min_distance, v.fog_min_distance);
+        // 0 = sin limite: no se mezcla con un numero (de 0 a 500 pasaria por
+        // una niebla cortada a 10 m). Se toma el del volumen al cruzar la mitad.
+        if ((o.fog_max_distance > 0.0f) == (v.fog_max_distance > 0.0f)) {
+            f(o.fog_max_distance, v.fog_max_distance);
+        } else if (t >= 0.5f) {
+            o.fog_max_distance = v.fog_max_distance;
+        }
     }
     if (mask & kPostPerformance) {
         b(o.lods, v.lods);
@@ -941,7 +951,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.field({"volumetric_light", "Luz volumetrica"}, s.volumetric_light);
         if (all || s.volumetric_light) {
             v.field({"volumetric_density", "Densidad del polvo",
-                     "Cuanto polvo hay en el aire (hasta 60 m de la camara). Lo ilumina el sol, las luces y "
+                     "Cuanto polvo hay en el aire (en el tramo de abajo). Lo ilumina el sol, las luces y "
                      "tambien el cielo, asi que se ve en todas direcciones. 0.004 = dia claro (rayos de sol entre "
                      "los arboles); 0.015 = bruma; 0.04 = niebla densa"},
                     s.volumetric_density,
@@ -949,6 +959,17 @@ void PostProcessing::reflect(PropertyVisitor& v) {
             v.field({"volumetric_anisotropy", "Anisotropia", "0 = igual en todas direcciones, "
                                                              "cerca de 1 = hacia delante"},
                     s.volumetric_anisotropy, FloatRange{-0.9f, 0.95f, 0.01f, "%.2f", true});
+            v.field({"volumetric_min_distance", "Polvo: desde (m)",
+                     "Distancia a la camara donde empieza el polvo: antes el aire queda limpio. El borde se "
+                     "funde suave"},
+                    s.volumetric_min_distance, FloatRange{0.0f, 450.0f, 0.5f, "%.1f m"});
+            v.field({"volumetric_max_distance", "Polvo: hasta (m)",
+                     "Hasta donde llega el polvo (y los rayos de luz en el aire). Mas lejos = rayos mas largos, "
+                     "pero con los mismos pasos por rayo, mas gruesos. 60 m por defecto"},
+                    s.volumetric_max_distance, FloatRange{1.0f, 500.0f, 1.0f, "%.0f m"});
+            if (s.volumetric_max_distance < s.volumetric_min_distance + 1.0f) {
+                s.volumetric_max_distance = std::min(s.volumetric_min_distance + 1.0f, 500.0f);
+            }
         }
         v.field({"fog_density", "Niebla", "Densidad de la niebla por altura a nivel 0 (1/m). 0.0018 = bruma de un "
                                           "escenario pequeno; 0.0002 = mundo abierto (se ve a kilometros); 0 = sin niebla"},
@@ -956,6 +977,13 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.field({"fog_height_falloff", "Niebla: caida con la altura", "Lo rapido que se aclara al subir (1/m): mas = "
                                                                      "solo a ras de suelo"},
                 s.fog_height_falloff, FloatRange{0.0001f, 1.0f, 0.001f, "%.3f /m"});
+        v.field({"fog_min_distance", "Niebla: desde (m)",
+                 "La niebla empieza a acumularse a esta distancia de la camara: lo cercano queda nitido y el "
+                 "horizonte sigue velado"},
+                s.fog_min_distance, FloatRange{0.0f, 5000.0f, 1.0f, "%.0f m"});
+        v.field({"fog_max_distance", "Niebla: hasta (m)",
+                 "Deja de acumularse mas alla (lo de mas lejos no se vela mas). 0 = sin limite"},
+                s.fog_max_distance, FloatRange{0.0f, 20000.0f, 10.0f, "%.0f m"});
         v.endGroup();
     }
 

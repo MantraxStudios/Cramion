@@ -131,11 +131,22 @@ struct PostProcessSettings {
     // escena: todo se veia lechoso.)
     float volumetric_density = 0.004f;
     float volumetric_anisotropy = 0.6f;
+    // Tramo del rayo con polvo (m desde la camara): antes de `min` el aire
+    // esta limpio y mas alla de `max` no se calcula (cada borde se funde en
+    // un 10% del tramo, sin corte). Mas lejos = rayos de sol mas largos pero
+    // tramos mas gruesos (el rayo sigue teniendo volumetric_steps pasos).
+    float volumetric_min_distance = 0.0f;
+    float volumetric_max_distance = 60.0f;
     // Niebla por altura: densidad a la altura 0 (1/m) y lo rapido que se
     // aclara al subir (1/m). La de siempre es fina para escenarios pequenos;
     // un mundo abierto de kilometros necesita mucha menos.
     float fog_density = 0.0018f;
     float fog_height_falloff = 0.08f;
+    // Tramo del rayo con niebla por altura (m desde la camara): la niebla
+    // empieza a acumularse en `min` y deja de hacerlo en `max` (0 = sin
+    // limite). Con min se despeja lo cercano sin quitar la del horizonte.
+    float fog_min_distance = 0.0f;
+    float fog_max_distance = 0.0f;
     // Tramos por rayo del polvo (volumetric.frag). El presupuesto adaptativo
     // lo baja a la mitad en vez de apagar el polvo: si lo apagaba, solo
     // volvia cuando el frame se abarataba (mirando al cielo o al sol).

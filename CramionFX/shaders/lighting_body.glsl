@@ -91,6 +91,7 @@ layout(set = 0, binding = 4) uniform LightBuffer {
     vec4 probe_trust;              // x/y = confianza en el cubo 0/1 de la sonda (0..1), z = 1 los lightmaps
                                    // llevan la irradiancia, w = SSAO sobre lo horneado (0..1)
     vec4 sky_tint;                 // rgb = tinte del disco solar (lineal), w = peso del degradado del Sky (0 = fisico)
+    vec4 fog_range;                // niebla por altura: x = desde (m), y = hasta (m)
     uvec4 light_tiles;             // luces puntuales por teselas: xy = pixeles de una tesela, zw = columnas y filas (z = 0: sin teselas)
     uvec4 point_tiles[576];        // un bit por luz puntual en cada tesela (64 x 36 teselas, 4 por uvec4; GpuTypes.h)
     uvec4 placed_info;             // sondas de reflexion colocadas: x = cuantas hay en placed[]
@@ -1359,14 +1360,20 @@ float heightFog(float distance_to_point, vec3 ray_direction) {
     // lejos) y con la densidad 0 (niebla apagada) o desbordada salia
     // 0 * inf = NaN: pixeles negros o niebla total.
     if (lights.clouds.y <= 0.0) return 0.0;
+    // Solo el tramo [desde, hasta] del post-procesado (fog_range): se integra
+    // desde el punto del rayo a `desde` metros, como si la camara estuviera ahi.
+    float t0 = clamp(lights.fog_range.x, 0.0, distance_to_point);
+    float t1 = min(distance_to_point, max(lights.fog_range.y, t0));
+    float span = t1 - t0;
+    if (span <= 0.0) return 0.0;
     float falloff = lights.clouds.z > 0.0 ? lights.clouds.z : kFogHeightFalloff;
     float b = falloff * ray_direction.y;
-    float a0 = -(camera.position.y - kFogBaseHeight) * falloff;
-    float a1 = a0 - b * distance_to_point;
+    float a0 = -(camera.position.y + ray_direction.y * t0 - kFogBaseHeight) * falloff;
+    float a1 = a0 - b * span;
     float a_max = max(a0, a1);
     float optical = abs(b) > 0.0001
         ? lights.clouds.y * exp(min(a_max, 80.0)) * (1.0 - exp(min(a0, a1) - a_max)) / abs(b)
-        : lights.clouds.y * exp(min(a0, 80.0)) * distance_to_point;
+        : lights.clouds.y * exp(min(a0, 80.0)) * span;
     return clamp(1.0 - exp(-max(optical, 0.0)), 0.0, 1.0);
 }
 
@@ -2309,7 +2316,16 @@ void main() {
         float sun_alignment = max(dot(ray_direction, lights.sky_sun.xyz), 0.0);
         fog_color += toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w *
                      pow(sun_alignment, 10.0) * 0.35 * smoothstep(-0.05, 0.1, lights.sky_sun.y);
-        fog_color *= mix(0.08, 1.0, gi.a);
+        // Pero solo para el aire cercano a la superficie: la visibilidad de la
+        // GI de pantalla (gi.a) es la del PUNTO, no la del aire entre la camara
+        // y el. En la niebla lejana sus huecos (siluetas, rayos que chocan con
+        // el terreno de al lado, ruido de las 16 rotaciones) ponian el color de
+        // la niebla casi a negro: manchas negras sobre la niebla con la GI
+        // encendida. Con la distancia pesa cada vez menos: el aire lejano ve
+        // el cielo.
+        float point_sky = isnan(gi.a) ? 1.0 : clamp(gi.a, 0.0, 1.0);
+        float air_sky = mix(point_sky, 1.0, smoothstep(6.0, 40.0, distance_to_camera));
+        fog_color *= mix(0.08, 1.0, air_sky);
         fog_color += toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * 0.05;
         float fog = flat_view ? 0.0 : heightFog(distance_to_camera, ray_direction);
         color = mix(color, fog_color, fog);

@@ -882,6 +882,7 @@ void shaderLightLayout() {
         CRAMION_LIGHT_FIELD(sky_map_depth),
         CRAMION_LIGHT_FIELD(probe_trust),
         CRAMION_LIGHT_FIELD(sky_tint),
+        CRAMION_LIGHT_FIELD(fog_range),
         CRAMION_LIGHT_FIELD(light_tiles),
         CRAMION_LIGHT_FIELD(point_tiles),
         CRAMION_LIGHT_FIELD(placed_info),

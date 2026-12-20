@@ -75,6 +75,31 @@ std::vector<ComponentPreset> postProcessingPresets() {
                         {"lens_flare", 0.6}, {"motion_blur", true}, {"motion_blur_intensity", 0.5},
                         {"depth_of_field", true}, {"dof_auto_focus", true}, {"dof_aperture", 2.8},
                         {"dof_focal_length", 50.0}}));
+    // Epico: luz de leyenda (paisajes enormes, sol que pega fuerte, sombras
+    // que no se van al negro). No es subir el sol: es el CONTRASTE entre el
+    // sol y la sombra, colores lavados (saturacion baja, sin vibrance), un
+    // bloom ancho solo en lo que de verdad brilla (umbral > 1: antes con
+    // umbral 0 brillaba todo), aire con polvo hacia el sol y mucha bruma en
+    // la distancia que empieza lejos (lo cercano queda nitido). Exposicion
+    // automatica con un rango corto y lenta: la imagen no "respira".
+    json epic = {{"tonemapper", "AgX"}, {"auto_exposure", true}, {"exposure_compensation", 0.35},
+                 {"min_ev", -3.0}, {"max_ev", 1.5}, {"adaptation_speed_up", 1.0}, {"adaptation_speed_down", 0.6},
+                 {"bloom", true}, {"bloom_intensity", 0.09}, {"bloom_threshold", 1.1}, {"bloom_scatter", 1.8},
+                 {"bloom_tint", {1.0, 0.96, 0.88}}, {"contrast", 1.12}, {"saturation", 0.82}, {"vibrance", 0.0},
+                 {"temperature", 12.0}, {"tint", 2.0}, {"lift", {0.025, 0.028, 0.035}},
+                 {"gamma", {1.0, 1.0, 1.0}}, {"gain", {1.04, 1.0, 0.94}}, {"color_filter", {1.0, 1.0, 1.0}},
+                 {"vignette", true}, {"vignette_intensity", 0.3}, {"vignette_smoothness", 0.6},
+                 {"film_grain", 0.05}, {"chromatic_aberration", 0.0}, {"lens_distortion", 0.0},
+                 {"lens_flare", 0.3}, {"light_shafts", true}, {"light_shaft_intensity", 1.4},
+                 {"ambient_occlusion", true}, {"global_illumination", true}, {"reflections", true},
+                 {"contact_shadows", true}, {"volumetric_light", true}, {"volumetric_density", 0.0035},
+                 {"volumetric_anisotropy", 0.78}, {"volumetric_min_distance", 0.0},
+                 {"volumetric_max_distance", 120.0}, {"fog_density", 0.0025}, {"fog_height_falloff", 0.02},
+                 {"fog_min_distance", 40.0}, {"fog_max_distance", 0.0}};
+    out.push_back(post("Epico",
+                       "Luz de leyenda: sol fuerte con sombras suaves que no llegan al negro, colores lavados y "
+                       "calidos, bloom ancho solo en lo brillante, polvo hacia el sol y bruma en la distancia",
+                       epic));
     out.push_back(post("Dia soleado", "Colores vivos, sol con rayos y destellos, contraste alegre",
                        {{"tonemapper", "PBR Neutral"}, {"temperature", 10.0}, {"saturation", 1.15},
                         {"vibrance", 0.3}, {"contrast", 1.1}, {"bloom", true}, {"bloom_intensity", 0.05},

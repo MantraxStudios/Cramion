@@ -114,6 +114,10 @@ struct GpuLights {
     // w = cuanto manda el degradado (0 = cielo fisico; lighting.frag pinta
     // entonces bajo el horizonte el color del degradado en vez de apagarlo).
     core::Vec4 sky_tint{1.0f, 1.0f, 1.0f, 0.0f};
+    // Niebla por altura: x = desde donde se acumula (m), y = hasta donde (m;
+    // muy grande = sin limite). lighting.frag, water.frag y
+    // transparent_fog.glsl (vidrio, .crshader transparentes).
+    core::Vec4 fog_range{0.0f, 1.0e9f, 0.0f, 0.0f};
     // Luces puntuales por teselas (solo lighting.frag): la imagen, a la
     // resolucion interna, en light_tiles[2] x light_tiles[3] teselas de
     // light_tiles[0] x light_tiles[1] pixeles. Cada tesela tiene un bit por
@@ -538,7 +542,8 @@ struct GpuVolumetricPush {
     // x = densidad del polvo (1/m), y = anisotropia (g de Henyey-Greenstein),
     // z = segundos (deriva del polvo), w = distancia maxima del rayo (m).
     core::Vec4 params{};
-    // x = tramos por rayo (8-32), y = 1 sin luces locales (solo el sol y el cielo).
+    // x = tramos por rayo (8-32), y = 1 sin luces locales (solo el sol y el cielo),
+    // z, w = tramo con polvo (m desde la camara: desde, hasta).
     core::Vec4 quality{32.0f, 0.0f, 0.0f, 0.0f};
 };
 

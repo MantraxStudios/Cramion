@@ -351,6 +351,10 @@ private:
         std::vector<VulkanBuffer> params;  // uno por frame en vuelo
         std::vector<vk::raii::DescriptorSet> sets;
         std::vector<Chunk> chunks;
+        // La camara de los trozos elegidos esta por debajo del terreno: los
+        // faldones no se dibujan en el G-buffer (desde abajo eran una rejilla
+        // de paredes; solo se ve la superficie, como en Unity o Unreal).
+        bool camera_below = false;
         Grass* grass = nullptr;  // bloque prestado de grass_blocks_ (o ninguno)
         // Limpiar las imagenes en el siguiente recordUploads (createTerrain):
         // hasta entonces no se dibuja.

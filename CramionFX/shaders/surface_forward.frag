@@ -71,7 +71,18 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     CramionPointLight points[32];
     CramionSpotLight spots[8];
     vec4 probes[2];
-    vec4 clouds;  // y, z = niebla (densidad, caida)
+    vec4 clouds;  // y, z = niebla (densidad, caida): transparent_fog.glsl
+    // Hasta fog_range (lo que hay en medio no se lee).
+    vec4 environment;
+    vec4 rain;
+    vec4 flood;
+    vec4 cloud_shadow;
+    vec4 rt_shadows;
+    vec4 sky_map;
+    vec4 sky_map_depth;
+    vec4 probe_trust;
+    vec4 sky_tint;
+    vec4 fog_range;  // niebla por altura: x = desde (m), y = hasta (m)
 } lights;
 const int kCramionShadowCascades = 4;
 layout(set = 2, binding = 2) uniform ShadowBuffer {
