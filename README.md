@@ -17,9 +17,13 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **3.1.1** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **3.1.2** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 3.1.2
+
+Niebla y polvo a tu medida, y arreglos de render. **El post-procesado tiene distancias "desde" y "hasta" para el polvo y la niebla**, así que lo cercano puede quedar nítido mientras el horizonte sigue velado. **La niebla ya no se llena de manchas negras con la GI encendida**, **el terreno visto por debajo es una superficie** (sin la rejilla de paredes de los faldones) y llega un preset de post-procesado nuevo, **Épico**: colores lavados y cálidos, bloom solo en lo que brilla, polvo hacia el sol y bruma en la distancia.
 
 ## Novedades de la 3.1.1
 

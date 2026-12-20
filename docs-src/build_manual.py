@@ -516,7 +516,7 @@ hub_main = f"""
     <main class="doc">
       <div class="doc-inner" style="max-width: 1040px">
         <section class="hero">
-          <a class="badge" href="novedades-24.html#v311"><b>Nuevo en la {VERSION}</b> Cambios de LOD sin parpadeo, recarga rápida de C++ y juegos sin descomprimir {icon("arrow")}</a>
+          <a class="badge" href="novedades-24.html#v312"><b>Nuevo en la {VERSION}</b> Niebla y polvo con distancias, preset Épico y cambios de LOD sin parpadeo {icon("arrow")}</a>
           <h1>Documentación de Cramion</h1>
           <div class="intro">{intro_html}</div>
           <div class="actions">

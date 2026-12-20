@@ -1,8 +1,21 @@
 <p>
-  Lo nuevo de cada versión, de la 3.1.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 3.1.2 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v312">3.1.2: niebla y polvo con distancias, y preset Épico</h3>
+<ul>
+  <li><strong>Polvo: desde / hasta</strong> y <strong>Niebla: desde / hasta</strong> en el post-procesado: el polvo de la luz
+    volumétrica y la niebla por altura solo se acumulan en ese tramo de distancia a la cámara. Con "desde", lo cercano
+    queda nítido y el horizonte sigue velado. Por defecto, lo de antes (polvo hasta 60 m, niebla sin límite).</li>
+  <li><strong>La niebla ya no tiene manchas negras con la GI encendida</strong>: la visibilidad del cielo de la GI de
+    pantalla solo oscurece el aire cercano.</li>
+  <li><strong>El terreno visto por debajo</strong> es una superficie: con la cámara debajo, los faldones que tapan las
+    grietas entre LODs no se dibujan (antes se veían como una rejilla de paredes).</li>
+  <li><strong>Preset Épico</strong>: colores lavados y cálidos, bloom solo en lo que brilla, rayos y polvo hacia el sol y
+    bruma que empieza a 40 m.</li>
+</ul>
 
 <h3 id="v311">3.1.1: cambios de LOD sin parpadeo</h3>
 <ul>

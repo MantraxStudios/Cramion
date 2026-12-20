@@ -1,5 +1,31 @@
 # Cambios
 
+## 3.1.2
+
+Niebla y polvo a tu medida, y arreglos de render. **El post-procesado tiene distancias para el polvo y la niebla** ("desde" y "hasta"): lo cercano puede quedar nítido mientras el horizonte sigue velado. **La niebla ya no se llena de manchas negras con la GI encendida.** **El terreno visto por debajo es una superficie**, sin la rejilla de paredes que dejaban los faldones. Y un preset nuevo de post-procesado, **Épico**. Las escenas, prefabs, `.crdata` y juegos de antes cargan igual y se ven igual: las distancias nuevas valen por defecto lo que el motor usaba hasta ahora.
+
+### Niebla y polvo con distancias
+- **Polvo: desde / hasta (m)** (`volumetric_min_distance`, `volumetric_max_distance`; por defecto 0 y 60 m, el tramo fijo de antes). El polvo de la luz volumetrica solo existe en ese tramo del rayo, con cada borde fundido en un 10 % del tramo (sin un plano de corte). Sin volúmenes de niebla, el rayo solo recorre ese tramo, así que todos sus pasos caen donde hay polvo. El volumen de niebla de lo transparente (froxels) usa el mismo tramo. El rayo llega hasta 500 m (antes, 250 m y solo para alcanzar los volúmenes de niebla).
+- **Niebla: desde / hasta (m)** (`fog_min_distance`, `fog_max_distance`; por defecto 0 y 0 = sin límite). La niebla por altura empieza a acumularse en "desde" y deja de hacerlo en "hasta", con la misma integral exacta de siempre (se integra desde ese punto del rayo). La aplican lo opaco, el agua, el vidrio y los `.crshader` transparentes. `GpuLights::fog_range` lleva el tramo a los shaders.
+- Los volúmenes de post-procesado mezclan las cuatro distancias. "Niebla: hasta" en 0 (sin límite) no se mezcla con un número (pasaría por una niebla cortada a pocos metros): cambia al cruzar la mitad.
+
+### Arreglos
+- **Manchas negras sobre la niebla con la GI encendida.** El color de la niebla se oscurece donde el aire no ve el cielo (interiores, calles estrechas), y para eso usaba la visibilidad del cielo de la GI de pantalla en el punto que se mira. Esa visibilidad es la del punto, no la del aire de delante, y tiene huecos (siluetas, rayos que chocan con el terreno de al lado): en la niebla lejana la ponían casi a negro a manchas. Ahora solo pesa en el aire cercano y se desvanece entre 6 y 40 m.
+- **El terreno visto por debajo.** Cada trozo del terreno cuelga un faldón para tapar las grietas entre LODs, de dos celdas más el 2 % de la altura máxima: en los trozos lejanos, muchos metros. Como el terreno se dibuja por las dos caras, desde abajo se veía una rejilla de paredes gruesas. Con la cámara por debajo de la superficie (altura del terreno en su posición, o la del borde más cercano en las teselas vecinas de un `TerrainGrid`), los faldones no se dibujan y solo se ve la superficie. Las sombras no cambian.
+
+### Preset Épico
+- **Épico** (componente Post-procesado, menú de presets): luz de paisaje grande. AgX, colores lavados y cálidos (saturación 0,82, sin vibrance, `lift` para que las sombras no lleguen al negro, `gain` cálido), bloom ancho solo en lo que brilla (umbral 1,1), exposición automática lenta y con un rango corto, rayos de sol, polvo hacia el sol (anisotropía 0,78, hasta 120 m) y niebla que empieza a 40 m.
+
+### Cambios a tener en cuenta
+- **Desde abajo, el terreno ya no tapa con sus faldones las grietas entre LODs.** Son finas, pero mirando hacia arriba se puede ver alguna rendija entre trozos de distinto nivel.
+- **"Polvo: hasta" más lejos alarga los rayos con los mismos pasos** (`volumetric_steps`), así que los tramos son más gruesos y las sombras dentro del polvo, menos precisas.
+- **Linux**: esta versión sale solo para Windows.
+
+### Falta probar
+- **En el editor, a mano**: las distancias nuevas, el preset Épico, la niebla con la GI y el terreno visto por debajo.
+- **En un móvil Android** con Vulkan completo.
+- **Linux**.
+
 ## 3.1.1
 
 Arreglo de la 3.1: **los modelos ya no parpadean al acercarte o alejarte**. En las GPU con mesh shaders, cada cambio de LOD de un modelo estático importado lo dejaba lleno de huecos que se rellenaban en un tercio de segundo; ahora pasa de un nivel a otro con el fundido de siempre. Además, los LODs llevan histéresis (un modelo a la distancia justa de un cambio ya no salta de nivel en nivel), los personajes también funden y un modelo sin texturas ya no se vuelve a subir a la GPU con el streaming de texturas. Las escenas, prefabs, `.crdata` y juegos de antes cargan igual.
