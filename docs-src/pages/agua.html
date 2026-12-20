@@ -84,9 +84,14 @@
 
 <h3 id="interaccion">Interacción</h3>
 <p>
-  Todo lo que tiene collider y cruza la superficie deja ondas: al caer salpica y al moverse deja estela; lo que está
-  quieto (postes, rocas) hace rebotar las ondas. Los Rigidbody flotan según <em>Empuje</em> y se frenan con
-  <em>Frenado</em>.
+  Todo lo que tiene collider, Rigidbody, CharacterController (el jugador) o agente de navegación y cruza la superficie
+  deja ondas: al caer salpica y al moverse deja estela; lo que está quieto (postes, rocas) hace rebotar las ondas. Los
+  Rigidbody flotan según <em>Empuje</em> y se frenan con <em>Frenado</em>.
+</p>
+<p>
+  <strong>Capas que lo mueven</strong> (grupo Física, <code>ripple_layers</code>): solo las entidades de esas capas mueven
+  esa agua. Por defecto, todas. Sirve para que, por ejemplo, el jugador y los enemigos dejen estela pero no los
+  colliders de las rocas del cauce o los disparos.
 </p>
 
 <h3 id="rendimiento">Rendimiento</h3>

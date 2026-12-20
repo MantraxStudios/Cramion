@@ -1,5 +1,18 @@
 # Cambios
 
+## 3.1.3
+
+**El agua reacciona al jugador.** Las ondas y estelas del agua solo las hacían los colliders, los Rigidbody y los agentes de navegación: un personaje movido con un **CharacterController** cruzaba ríos y lagos sin mover el agua. Ahora su cápsula salpica al caer y deja estela al andar o nadar. Además, cada agua elige **qué capas la mueven**. Las escenas, prefabs, `.crdata` y juegos de antes cargan igual: por defecto, todas las capas mueven el agua.
+
+### Agua
+- **CharacterController en las olas interactivas.** Cuenta su cápsula vertical (`height`, `radius`, `center`), como la de un CapsuleCollider: salpica, deja estela y, quieto dentro del agua, hace rebotar las ondas.
+- **Capas que lo mueven** (`WaterBody::ripple_layers`, grupo Física del componente Agua): máscara de capas (`EntityInfo::layer`). Solo las entidades de esas capas hacen ondas o sirven de obstáculo en esa agua. Por defecto, todas (`0xFFFFFFFF`).
+
+### Falta probar
+- **En el editor, a mano**, en Play con un personaje: la estela y la máscara de capas.
+- **En un móvil Android** con Vulkan completo.
+- **Linux**: esta versión sale solo para Windows.
+
 ## 3.1.2
 
 Niebla y polvo a tu medida, y arreglos de render. **El post-procesado tiene distancias para el polvo y la niebla** ("desde" y "hasta"): lo cercano puede quedar nítido mientras el horizonte sigue velado. **La niebla ya no se llena de manchas negras con la GI encendida.** **El terreno visto por debajo es una superficie**, sin la rejilla de paredes que dejaban los faldones. Y un preset nuevo de post-procesado, **Épico**. Las escenas, prefabs, `.crdata` y juegos de antes cargan igual y se ven igual: las distancias nuevas valen por defecto lo que el motor usaba hasta ahora.

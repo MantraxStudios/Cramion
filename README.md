@@ -17,9 +17,13 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **3.1.2** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **3.1.3** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 3.1.3
+
+**El agua reacciona al jugador**: un personaje con CharacterController salpica al caer y deja estela al cruzar ríos, lagos y el mar (antes solo lo hacían los colliders y los Rigidbody). Cada agua elige además **qué capas la mueven**, para que la muevan el jugador y los enemigos pero no, por ejemplo, las rocas del cauce.
 
 ## Novedades de la 3.1.2
 

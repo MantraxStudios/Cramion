@@ -516,7 +516,7 @@ hub_main = f"""
     <main class="doc">
       <div class="doc-inner" style="max-width: 1040px">
         <section class="hero">
-          <a class="badge" href="novedades-24.html#v312"><b>Nuevo en la {VERSION}</b> Niebla y polvo con distancias, preset Épico y cambios de LOD sin parpadeo {icon("arrow")}</a>
+          <a class="badge" href="novedades-24.html#v313"><b>Nuevo en la {VERSION}</b> El agua reacciona al jugador, niebla y polvo con distancias y preset Épico {icon("arrow")}</a>
           <h1>Documentación de Cramion</h1>
           <div class="intro">{intro_html}</div>
           <div class="actions">
