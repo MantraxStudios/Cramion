@@ -149,12 +149,16 @@ void testScene() {
     WaterBody& body = e.add<WaterBody>();
     body = riverPreset();
     body.clarity = 2.5f;
+    check(body.ripple_layers == 0xFFFFFFFFu, "por defecto, todas las capas mueven el agua");
+    body.ripple_layers = 0b101u;
     ecs::World copy;
     ecs::deserializeWorld(copy, ecs::serializeWorld(world));
     const ecs::Entity c = copy.findByName("Rio");
     check(c.valid() && c.has<WaterBody>() && c.get<WaterBody>().type == WaterType::River &&
               c.get<WaterBody>().points.size() == body.points.size() && c.get<WaterBody>().clarity == 2.5f,
           "el agua (con los puntos del rio) en la escena");
+    check(c.valid() && c.has<WaterBody>() && c.get<WaterBody>().ripple_layers == 0b101u,
+          "las capas que mueven el agua se guardan");
 }
 
 void testBuoyancy() {

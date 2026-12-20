@@ -77,6 +77,10 @@ struct WaterBody {
     bool buoyancy = true;
     float density = 1.0f;         // flotacion relativa (1 = agua)
     float drag = 0.5f;            // frenado de lo que flota
+    // Capas de las entidades (EntityInfo::layer) que mueven el agua: sus
+    // colliders, CharacterController, Rigidbody y agentes hacen ondas y estelas
+    // al cruzarla, o son obstaculos contra los que rebotan. Por defecto, todas.
+    std::uint32_t ripple_layers = 0xFFFFFFFFu;
 
     std::vector<RiverPoint> points;  // rio
     // Capas de render (RM2-capas): las camaras con alguna en su culling mask lo

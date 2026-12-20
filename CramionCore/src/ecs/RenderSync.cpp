@@ -2793,7 +2793,8 @@ void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float de
 }
 
 // Olas interactivas: todo lo que tiene collider (o Rigidbody, o es un agente
-// de navegacion) y cruza la superficie:
+// de navegacion, o un CharacterController: el jugador) y cruza la superficie,
+// si su capa esta en las `ripple_layers` de esa agua:
 //   - si se mueve, empuja el agua: al caer, segun su velocidad hacia abajo
 //     (salpicadura); al avanzar, segun su velocidad (estela). Da igual como
 //     se mueva: fisica, script, animacion o el gizmo del editor.
@@ -2856,6 +2857,7 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
     auto& capsule_pool = ripple_registry.storage<physics::CapsuleCollider>();
     auto& wheel_pool = ripple_registry.storage<physics::WheelCollider>();
     auto& agent_pool = ripple_registry.storage<navigation::NavAgent>();
+    auto& controller_pool = ripple_registry.storage<physics::CharacterController>();
     const auto pool_find = [](auto& pool, entt::entity h) { return pool.contains(h) ? &pool.get(h) : nullptr; };
     // Entity::activeInHierarchy, con los pools.
     const auto active_in_hierarchy = [&](entt::entity h) {
@@ -2895,6 +2897,15 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
             const Vec3 half{wheel->width * 0.5f, wheel->radius, wheel->radius};
             mn = half * -1.0f;
             mx = half;
+            return;
+        }
+        if (const auto* cc = pool_find(controller_pool, h)) {
+            // Su capsula vertical (antes no contaba: el jugador movido con un
+            // CharacterController cruzaba el agua sin ondas ni estela).
+            const float half_height = std::max(cc->height * 0.5f, cc->radius);
+            mn = cc->center - Vec3{cc->radius, half_height, cc->radius};
+            mx = cc->center + Vec3{cc->radius, half_height, cc->radius};
+            round = true;
             return;
         }
         if (const auto* agent = pool_find(agent_pool, h)) {
@@ -2951,8 +2962,13 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
         // Quieto y enorme (un suelo, la orilla): ni empuja ni hace de obstaculo.
         if (!moving && std::max(half_u, half_v) > kMaxObstacle) return;
 
+        // Su capa (las aguas solo cuentan las de sus ripple_layers).
+        const EntityInfo* info = pool_find(info_pool, e.handle());
+        const std::uint32_t layer_bit = 1u << static_cast<std::uint32_t>(std::clamp(info != nullptr ? info->layer : 0, 0, 31));
+
         // La superficie del agua en su centro.
         for (const RippleWater& w : bodies) {
+            if ((w.body->ripple_layers & layer_bit) == 0u) continue;
             // Rio: con su linea en cache y descartado por su caja (antes, la
             // linea entera se rehacia aqui por cada objeto).
             const water::WaterSample surface =
@@ -2997,7 +3013,7 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
     const RippleListKey list_key{&world, world.structureVersion(), world.sceneGeneration(),
                                  registry.storage<physics::Rigidbody>().size() + box_pool.size() + sphere_pool.size() +
                                      capsule_pool.size() + registry.storage<physics::MeshCollider>().size() +
-                                     wheel_pool.size() + agent_pool.size()};
+                                     wheel_pool.size() + agent_pool.size() + controller_pool.size()};
     if (!ripple_list_valid_ || !(ripple_list_key_ == list_key)) {
         candidates.clear();
         const auto gather = [&](auto view) { candidates.insert(candidates.end(), view.begin(), view.end()); };
@@ -3008,6 +3024,7 @@ void RenderSync::updateRipples(World& world, gfx::VulkanRenderer& renderer, floa
         gather(registry.view<physics::MeshCollider>());
         gather(registry.view<physics::WheelCollider>());
         gather(registry.view<navigation::NavAgent>());
+        gather(registry.view<physics::CharacterController>());
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
         ripple_list_key_ = list_key;

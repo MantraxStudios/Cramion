@@ -114,6 +114,11 @@ void WaterBody::reflect(ecs::PropertyVisitor& v) {
         v.field({"buoyancy", "Flotacion", "Los Rigidbody que entran flotan (Jolt)"}, buoyancy);
         v.field({"density", "Empuje", "1 = agua; mas, flota mas"}, density, FloatRange{0.0f, 4.0f, 0.01f, "%.2f"});
         v.field({"drag", "Frenado"}, drag, FloatRange{0.0f, 5.0f, 0.01f, "%.2f"});
+        v.layerMask({"ripple_layers", "Capas que lo mueven",
+                     "Las entidades de estas capas (con collider, CharacterController, Rigidbody o agente de "
+                     "navegacion) hacen ondas y estelas al cruzar el agua, o son obstaculos para las ondas. "
+                     "Por defecto, todas"},
+                    ripple_layers);
         if (!all) v.endGroup();
     }
     if (all || type == WaterType::River) {
