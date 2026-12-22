@@ -1072,8 +1072,13 @@ ecs::Entity EditorApp::generateSettlement(const asset::SettlementSettings& in, c
         terrain::paintPath(*data, comp, origin, road_lines[r], road.width, layer, 1.5f, road.main ? 0.95f : 0.85f);
     }
     // Claros en la vegetacion: el pueblo, los campos y los caminos de fuera.
+    // Se guardan en coordenadas absolutas (RenderSync los usa tal cual): con
+    // el origen flotante corrido, se le suma.
+    const Vec3 absolute{static_cast<float>(world_.origin().x), static_cast<float>(world_.origin().y),
+                        static_cast<float>(world_.origin().z)};
     for (const entt::entity h : world_.registry().view<foliage::Foliage>()) {
         foliage::Foliage& f = world_.registry().get<foliage::Foliage>(h);
+        const std::size_t first_new = f.clearings.size();
         f.clearings.push_back(foliage::FoliageClearing{L.center, L.radius * (town ? 1.12f : 1.05f)});
         for (const asset::SettlementField& field : L.fields) {
             f.clearings.push_back(foliage::FoliageClearing{field.center, std::hypot(field.half.x, field.half.y) + 2.0f});
@@ -1092,6 +1097,7 @@ ecs::Entity EditorApp::generateSettlement(const asset::SettlementSettings& in, c
                 last = walked;
             }
         }
+        for (std::size_t i = first_new; i < f.clearings.size(); ++i) f.clearings[i].center = f.clearings[i].center + absolute;
     }
     data->commitCollision();
     if (undo && before) pushTerrainUndo(comp.data, std::move(before));

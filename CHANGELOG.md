@@ -46,6 +46,9 @@ Las tres se aplican al momento, salen en `Graphics::getAll()` y se guardan en el
   - Vale para estados, hijos de Blend Tree, capas, clips de referencia, montages, Motion Matching y el Animator sin controlador.
 - **`anim.clips.ProjectFirst`** (CVar guardada, apagada por defecto). Si el modelo y un `.cranim` del proyecto se llaman igual, manda el `.cranim`. Así se ve un clip editado fuera del modelo sin reimportar el modelo. Mientras se lee, suena el del modelo.
 
+### Vegetación: claros con el origen flotante
+- **Los claros de un Foliage ya no se corren lejos del origen.** Se guardan en coordenadas absolutas, las de la escena, y nadie los mueve con el origen flotante. Aun así, la siembra les sumaba el origen. En cuanto un bosque se sembraba con el origen corrido (teselas que entran por streaming, o *Continuar* una partida lejos), los claros de caminos, pueblos y cuevas quedaban desplazados y salían árboles en los caminos. Ahora se usan tal cual. El generador de pueblos del editor los guarda en absolutas aunque el origen esté corrido.
+
 ### Scripts de C++
 - **`script.cpp.ReloadInPlay`** (activa por defecto, guardada en `ProjectSettings/CVars.json`). Apagada, lo que se guarda en Play se compila al parar, como el *Recompile After Finished Playing* de Unity. *Compilar ahora* y `cpp_compile` siguen compilando al momento.
 

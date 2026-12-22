@@ -3663,8 +3663,12 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
             hash_bytes(cv, sizeof(cv));
             mix_into(forest_key, cv, sizeof(cv));
         }
+        // Los claros se guardan en coordenadas absolutas (las de la escena,
+        // con el origen en 0; nadie los mueve con el origen flotante) y la
+        // siembra va en absolutas: tal cual. Antes se les sumaba el origen y,
+        // lejos del 0, los claros de caminos y pueblos quedaban corridos
+        // (arboles en los caminos).
         forests.push_back({f, p, {}, false, forest_key, nullptr});
-        for (foliage::FoliageClearing& c : forests.back().params.clearings) c.center = c.center + world_origin;
     }
     // El agua de la escena (rios y lagos): alli no crecen arboles. La lista
     // solo se rehace si cambia su firma (la forma de cada rio, cada lago y el
