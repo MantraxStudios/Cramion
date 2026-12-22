@@ -7,6 +7,7 @@
 #include <CramionCore/cvar/CVar.h>
 #include <CramionCore/lighting/ReflectionProbes.h>
 #include <CramionCore/vfx/VisualEffect.h>
+#include <CramionFX/scene/FoliageShadow.h>
 #include <CramionFX/vk/FrameBudget.h>
 #include <CramionFX/vk/GraphicsSettings.h>
 #include <CramionFX/vk/VulkanRenderer.h>
@@ -985,8 +986,12 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
     add("foliage_shadow_lod", number(static_cast<double>(renderer_.foliageShadowLod())),
         "Que arboles de la vegetacion hacen sombra: 0 = hasta el shadow_distance de cada Foliage (lo de siempre: "
         "los cercanos con todo el detalle y el resto con la malla media), 1 = tambien los de detalle medio "
-        "(hasta lod2_distance), 2 = todos (hasta max_distance). Nunca mas alla de shadow_distance (el alcance de "
-        "las sombras del sol): 1 y 2 solo se notan si ese alcance pasa de 140 m");
+        "(hasta lod2_distance), 2 = todos (hasta max_distance). Con 1 y 2, nunca mas alla de foliage_shadow_cap. "
+        "Cuesta: mas arboles en las cascadas de sombra");
+    add("foliage_shadow_cap", number(static_cast<double>(renderer_.shadowCascades().shadowDistance() * scene::kFoliageShadowReach)),
+        "Metros hasta los que llega como mucho la sombra de los arboles con foliage_shadow_lod 1 y 2: el alcance "
+        "de las sombras del sol (shadow_distance) con un 40 % de margen. Lectura",
+        {}, false);
     add("lighting_quality",
         std::string(renderer_.liteLightingForced() < 0 ? "auto" : renderer_.liteLightingForced() == 0 ? "full" : "lite"),
         "Iluminacion: auto (la decide el presupuesto adaptativo), full (completa) o lite (ligera: sin sombras suaves "

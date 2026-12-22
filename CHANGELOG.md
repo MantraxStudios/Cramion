@@ -31,6 +31,7 @@
   - 1 = también los de detalle medio.
   - 2 = todos.
   - Con 1 y 2, nunca más allá del alcance de las sombras del sol más un 40 % (`scene/FoliageShadow.h`).
+- **`foliage_shadow_cap`** (lectura): ese tope en metros.
 
   Nunca más allá del alcance de las sombras del sol.
 - **`grass_shadows`**: auto-sombra y oclusión de la hierba.
