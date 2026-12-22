@@ -30,6 +30,7 @@
 
 #include <CramionFX/asset/ImageFile.h>
 #include <CramionFX/asset/TextureCompression.h>
+#include <CramionFX/scene/Atmosphere.h>
 #include <CramionFX/vk/ShaderCompiler.h>
 
 #include <algorithm>
@@ -59,6 +60,14 @@ cvar::CVar<bool> g_async_models("render.streaming.AsyncModels", true,
                                 "Leer los modelos en segundo plano: lo nuevo aparece al terminar de leerse, sin "
                                 "congelar el frame (apagado: se esperan, como antes)",
                                 cvar::Saved);
+// Clip por nombre (estado sin uuid) que esta a la vez en el modelo y en un
+// .cranim del proyecto con ese nombre: por defecto el del modelo (como
+// siempre). Encendida, el .cranim (lo que se edita fuera del modelo se ve sin
+// reimportarlo); mientras se lee, el del modelo.
+cvar::CVar<bool> g_named_project_first("anim.clips.ProjectFirst", false,
+                                       "Estados con clip por nombre: si el modelo y un .cranim del proyecto se llaman "
+                                       "igual, usar el .cranim (apagado: el del modelo, como antes)",
+                                       cvar::Saved);
 cvar::CVar<float> g_plant_distance("voxel.PlantDistance", 0.0f,
                                    "Plantas de los bloques (hierba, flores) solo hasta esta distancia (m); 0 = todas",
                                    cvar::Saved, 0.0f, 1000.0f);
@@ -1617,6 +1626,8 @@ std::shared_ptr<const AnimatorController> RenderSync::animatorController(const U
 void RenderSync::reloadAnimatorController(const Uuid& uuid) {
     controllers_.erase(uuid);
     failed_controllers_.erase(uuid);
+    // Sus estados nuevos tambien se precargan.
+    std::erase_if(prefetched_controllers_, [&](const ClipKey& key) { return key.clip == uuid; });
     // Los clips sueltos del controlador pueden haber cambiado tambien.
     for (auto it = external_clips_.begin(); it != external_clips_.end();) {
         it = it->second < 0 ? external_clips_.erase(it) : std::next(it);
@@ -1707,6 +1718,72 @@ int RenderSync::externalClip(std::uint32_t model, const Uuid& clip, scene::Scene
     return index;
 }
 
+Uuid RenderSync::clipAssetByName(const std::string& name) {
+    if (name.empty()) return {};
+    const std::vector<assets::AssetInfo>& all = assets_.database().all();
+    const auto rebuild = [&]() {
+        clip_names_.clear();
+        std::unordered_map<std::string, int> count;
+        for (const assets::AssetInfo& info : all) {
+            if (info.type != assets::AssetType::AnimationClip) continue;
+            // El primero manda (orden de la base: estable entre frames).
+            clip_names_.try_emplace(info.name, info.uuid);
+            ++count[info.name];
+        }
+        for (const auto& [clip_name, n] : count) {
+            if (n > 1 && clip_names_warned_.insert(clip_name).second) {
+                std::cerr << "[RenderSync] Hay " << n << " .cranim llamados " << clip_name
+                          << ": un estado que lo nombra solo por nombre usa el primero\n";
+            }
+        }
+        clip_names_assets_ = all.size();
+    };
+    if (clip_names_assets_ != all.size()) rebuild();  // archivos nuevos o borrados
+    auto it = clip_names_.find(name);
+    if (it != clip_names_.end()) {
+        // Renombrado o sustituido por otro UUID: se rehace una vez.
+        const auto info = assets_.database().find(it->second);
+        if (info && info->type == assets::AssetType::AnimationClip && info->name == name) return it->second;
+        rebuild();
+        it = clip_names_.find(name);
+        return it != clip_names_.end() ? it->second : Uuid{};
+    }
+    return {};
+}
+
+int RenderSync::namedClip(std::uint32_t model, const std::string& name, scene::Scene& scene) {
+    if (name.empty() || model >= scene.models().size()) return -1;
+    int own = -1;
+    {
+        const asset::ModelData& data = *scene.models()[model];
+        for (std::size_t i = 0; i < data.animations.size(); ++i) {
+            if (data.animations[i].name == name) {
+                own = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    // Lo normal: el del modelo (o el .cranim que ya se anadio con ese nombre).
+    if (own >= 0 && !g_named_project_first.get()) return own;
+    const Uuid uuid = clipAssetByName(name);
+    if (!uuid.valid()) return own;
+    // (externalClip puede anadir el clip al modelo: siempre por indice.)
+    const int external = externalClip(model, uuid, scene);
+    // Con anim.clips.ProjectFirst, el .cranim; mientras se lee o si no sirve, el del modelo.
+    return external >= 0 ? external : own;
+}
+
+bool RenderSync::namedClipPending(std::uint32_t model, const std::string& name, scene::Scene& scene) {
+    if (name.empty() || model >= scene.models().size()) return false;
+    const asset::ModelData& data = *scene.models()[model];
+    for (const asset::AnimationClip& clip : data.animations) {
+        if (clip.name == name) return false;  // ya esta (del modelo o anadido)
+    }
+    const Uuid uuid = clipAssetByName(name);
+    if (!uuid.valid()) return false;
+    return externalClip(model, uuid, scene) < 0 && clipPending(model, uuid);
+}
+
 void RenderSync::prefetchClips(std::uint32_t model, const Uuid& controller_uuid, const AnimatorController& controller,
                                scene::Scene& scene) {
     // Lo normal (cada frame y personaje): ya precargado. Se mira antes de
@@ -1715,20 +1792,24 @@ void RenderSync::prefetchClips(std::uint32_t model, const Uuid& controller_uuid,
     const ClipKey key{model, controller_uuid};
     if (prefetched_controllers_.contains(key)) return;
     prefetched_controllers_.insert(key);
-    for (const AnimatorState& state : controller.states) {
-        if (state.clip.valid()) externalClip(model, state.clip.uuid, scene);
-        for (const BlendTreeChild& child : state.children) {
-            if (child.clip.valid()) externalClip(model, child.clip.uuid, scene);
+    // Por uuid o, sin el, por nombre (namedClip: los .cranim que el modelo no tiene).
+    const auto want = [&](const std::string& name, const assets::AssetRef& ref) {
+        if (ref.valid()) {
+            externalClip(model, ref.uuid, scene);
+        } else if (!name.empty()) {
+            namedClip(model, name, scene);
         }
+    };
+    for (const AnimatorState& state : controller.states) {
+        want(state.clip_name, state.clip);
+        for (const BlendTreeChild& child : state.children) want(child.clip_name, child.clip);
     }
     // Y los de las capas de encima.
     for (const AnimatorLayer& layer : controller.layers) {
-        if (layer.reference_clip.valid()) externalClip(model, layer.reference_clip.uuid, scene);
+        want(layer.reference_clip_name, layer.reference_clip);
         for (const AnimatorState& state : layer.states) {
-            if (state.clip.valid()) externalClip(model, state.clip.uuid, scene);
-            for (const BlendTreeChild& child : state.children) {
-                if (child.clip.valid()) externalClip(model, child.clip.uuid, scene);
-            }
+            want(state.clip_name, state.clip);
+            for (const BlendTreeChild& child : state.children) want(child.clip_name, child.clip);
         }
     }
 }
@@ -4459,6 +4540,13 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                             waiting = waiting || (child.clip.valid() && clipPending(*model, child.clip.uuid));
                         }
                     }
+                    // Los que nombra solo por nombre y salen de un .cranim del proyecto.
+                    if (!waiting) {
+                        waiting = !now.clip.valid() && namedClipPending(*model, now.clip_name, scene);
+                        for (const BlendTreeChild& child : now.children) {
+                            waiting = waiting || (!child.clip.valid() && namedClipPending(*model, child.clip_name, scene));
+                        }
+                    }
                     if (waiting) return;
                 }
                 // La maquina de estados elige que suena: un clip o un Blend
@@ -4467,10 +4555,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                 AnimatorRuntime& runtime = animator->runtime;
                 const auto resolveClip = [&](const std::string& name, const assets::AssetRef& ref) {
                     if (ref.valid()) return externalClip(*model, ref.uuid, scene);
-                    for (std::size_t i = 0; i < data.animations.size(); ++i) {
-                        if (data.animations[i].name == name) return static_cast<int>(i);
-                    }
-                    return -1;
+                    return namedClip(*model, name, scene);
                 };
                 // Muestras de un estado en su fase (0..1) con un peso; devuelve la
                 // duracion del ciclo (la media de sus clips segun sus pesos).
@@ -4548,6 +4633,14 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                                     if (child.clip.valid()) externalClip(*model, child.clip.uuid, scene);
                                 }
                                 pending = next.clip.valid() && clipPending(*model, next.clip.uuid);
+                            }
+                            // Por nombre: un .cranim del proyecto que aun se lee.
+                            if (!pending) {
+                                pending = !next.clip.valid() && namedClipPending(*model, next.clip_name, scene);
+                                for (const BlendTreeChild& child : next.children) {
+                                    pending = pending ||
+                                              (!child.clip.valid() && namedClipPending(*model, child.clip_name, scene));
+                                }
                             }
                             if (pending) break;  // la peticion sigue en cross_fade
                             runtime.state = static_cast<int>(i);
@@ -4675,11 +4768,12 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
             } else {
                 state.controller_state = -1;
                 if (!animator->clip_name.empty()) {
-                    for (std::size_t i = 0; i < data.animations.size(); ++i) {
-                        if (data.animations[i].name == animator->clip_name) {
-                            clip = static_cast<int>(i);
-                            break;
-                        }
+                    // El del modelo o un .cranim del proyecto con ese nombre.
+                    const int named = namedClip(*model, animator->clip_name, scene);
+                    if (named >= 0) {
+                        clip = named;
+                    } else if (namedClipPending(*model, animator->clip_name, scene)) {
+                        return;  // aun se lee: la pose de antes (nunca la de reposo)
                     }
                 }
             }
@@ -5307,6 +5401,33 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
         sortNearest(lights.spots, scene::kMaxSpotLights);
     }
 
+    // --- Post-proceso ---
+    // Antes que el cielo y el sol: su Luz fisica (physical_sky, physical_sun)
+    // cambia lo que se pinta abajo.
+    // Volumenes como en Unity: de menor a mayor prioridad (a igual
+    // prioridad, los globales primero), cada uno lleva el resultado hacia
+    // sus valores segun su peso y lo cerca que esta la camara.
+    std::stable_sort(volumes.begin(), volumes.end(), [](const Volume& a, const Volume& b) {
+        if (a.post->priority != b.post->priority) return a.post->priority < b.post->priority;
+        return a.post->isGlobal() && !b.post->isGlobal();
+    });
+    gfx::PostProcessSettings blended{};
+    const core::Vec3 eye = scene.camera().position();
+    for (const Volume& v : volumes) {
+        const float t = v.post->influence(v.entity.worldMatrix(), eye);
+        blendPostProcess(blended, v.post->settings, t, v.post->isGlobal() ? kPostAll : v.post->overrides);
+    }
+    // LUT .cube: el renderizador la lee por ruta absoluta (la del componente
+    // es relativa al proyecto).
+    if (!blended.color_lut.empty()) {
+        const std::filesystem::path lut = fromUtf8(blended.color_lut);
+        if (lut.is_relative()) {
+            const std::u8string text = (assets_.database().root() / lut).lexically_normal().u8string();
+            blended.color_lut.assign(text.begin(), text.end());
+        }
+    }
+    renderer.setPostProcess(blended);
+
     // --- Cielo HDR ---
     Sky* sky = sky_entity.valid() ? sky_entity.tryGet<Sky>() : nullptr;
     bool hdr_active = false;
@@ -5321,7 +5442,9 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
                 std::cerr << "[RenderSync] No se pudo cargar el cielo " << wanted.toString() << "\n";
             }
         }
-        hdr_active = loaded_environment_ == wanted;
+        // Cielo fisico (Luz fisica del post-procesado): la foto se queda
+        // cargada (volver a ella es inmediato) pero no se pinta.
+        hdr_active = loaded_environment_ == wanted && !blended.physical_sky;
     }
     renderer.setEnvironmentEnabled(hdr_active);
     renderer.setCloudsEnabled(sky == nullptr || sky->clouds);
@@ -5367,6 +5490,8 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
                 colors.stops.push_back({stop.elevation, stop.color});
             }
         }
+        // Cielo fisico: la atmosfera tal cual (sin degradado ni tintes del Sky).
+        if (blended.physical_sky) colors = gfx::SkyColorSettings{};
         renderer.setSkyColors(colors);
     }
 
@@ -5403,6 +5528,25 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
                 scene.setTimeOfDayHours(sky->time_of_day);
             }
         }
+    }
+    // Sol fisico (Luz fisica del post-procesado): el color y la intensidad del
+    // sol salen de la atmosfera (CramionFX/scene/Atmosphere.h, los coeficientes
+    // de sky_lut.frag), no de la Luz direccional (su direccion, sombras y capas
+    // siguen). De noche, la luna de la escena tal cual.
+    if (blended.physical_sun) {
+        const Vec3 to_sun = lights.sky.to_sun;
+        if (to_sun.y >= 0.0f) {
+            const scene::atmosphere::PhysicalSun sun = scene::atmosphere::physicalSun(to_sun);
+            lights.sun.color = sun.color;
+            lights.sun.intensity = sun.intensity;
+            renderer.setSunDiskTint(sun.disk_tint);
+        } else {
+            lights.sun.color = scene.physicalSun().color;
+            lights.sun.intensity = scene.physicalSun().intensity;
+            renderer.setSunDiskTint(Vec3{1.0f, 1.0f, 1.0f});
+        }
+    } else {
+        renderer.setSunDiskTint(Vec3{1.0f, 1.0f, 1.0f});
     }
 
     // --- Clima ---
@@ -5466,31 +5610,6 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
         decals.push_back(out);
     }
     renderer.setDecals(std::move(decals));
-
-    // --- Post-proceso ---
-    // Volumenes como en Unity: de menor a mayor prioridad (a igual
-    // prioridad, los globales primero), cada uno lleva el resultado hacia
-    // sus valores segun su peso y lo cerca que esta la camara.
-    std::stable_sort(volumes.begin(), volumes.end(), [](const Volume& a, const Volume& b) {
-        if (a.post->priority != b.post->priority) return a.post->priority < b.post->priority;
-        return a.post->isGlobal() && !b.post->isGlobal();
-    });
-    gfx::PostProcessSettings blended{};
-    const core::Vec3 eye = scene.camera().position();
-    for (const Volume& v : volumes) {
-        const float t = v.post->influence(v.entity.worldMatrix(), eye);
-        blendPostProcess(blended, v.post->settings, t, v.post->isGlobal() ? kPostAll : v.post->overrides);
-    }
-    // LUT .cube: el renderizador la lee por ruta absoluta (la del componente
-    // es relativa al proyecto).
-    if (!blended.color_lut.empty()) {
-        const std::filesystem::path lut = fromUtf8(blended.color_lut);
-        if (lut.is_relative()) {
-            const std::u8string text = (assets_.database().root() / lut).lexically_normal().u8string();
-            blended.color_lut.assign(text.begin(), text.end());
-        }
-    }
-    renderer.setPostProcess(blended);
 
     // --- Ambiente (Environment): clima, hora, viento, lluvia, nieve, rayos ---
     // Al final: conduce lo de arriba (nubes, sol, humedad, niebla).

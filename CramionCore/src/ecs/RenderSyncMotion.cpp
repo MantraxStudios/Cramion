@@ -96,12 +96,9 @@ RenderSync::MotionStep RenderSync::updateMotionMatching(Entity e, anim::MotionMa
                 clips[i] = externalClip(model, entry.clip.uuid, scene);
                 if (clips[i] < 0 && clipPending(model, entry.clip.uuid)) waiting = true;
             } else if (!entry.clip_name.empty()) {
-                for (std::size_t c = 0; c < data.animations.size(); ++c) {
-                    if (data.animations[c].name == entry.clip_name) {
-                        clips[i] = static_cast<int>(c);
-                        break;
-                    }
-                }
+                // Del modelo o un .cranim del proyecto con ese nombre.
+                clips[i] = namedClip(model, entry.clip_name, scene);
+                if (clips[i] < 0 && namedClipPending(model, entry.clip_name, scene)) waiting = true;
             }
         }
         if (waiting) {

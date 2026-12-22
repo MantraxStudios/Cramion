@@ -82,7 +82,7 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     vec4 sky_map_depth;
     vec4 probe_trust;
     vec4 sky_tint;
-    vec4 fog_range;  // niebla por altura: x = desde (m), y = hasta (m)
+    vec4 fog_range;  // niebla por altura: x = desde (m), y = hasta (m), z = perspectiva aerea
 } lights;
 const int kCramionShadowCascades = 4;
 layout(set = 2, binding = 2) uniform ShadowBuffer {

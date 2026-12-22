@@ -120,6 +120,12 @@
   <li><strong>Estados</strong>: cada uno con su clip (<code>.cranim</code> o el del modelo), velocidad y bucle. Clic derecho en el
     fondo: crear estado (vacío o con clip) o crear transición; <em>Hacer estado por defecto</em> marca el de entrada
     (<em>Entry</em>). <em>Cualquier estado</em> permite transiciones desde donde sea.</li>
+  <li><strong>Clip por nombre</strong> (en el archivo, <code>"clip_name"</code> sin <code>"clip"</code>): se busca primero entre
+    los clips del modelo y, si el modelo no tiene ninguno con ese nombre, en el <code>.cranim</code> del proyecto que se llama así
+    (nombre de archivo sin extensión), también si se creó con el editor abierto. Mientras se lee, el estado espera con la pose
+    actual. Si el modelo y un <code>.cranim</code> se llaman igual, manda el del modelo; con la CVar
+    <code>anim.clips.ProjectFirst</code> encendida, el <code>.cranim</code> (lo que se edita fuera del modelo se ve sin
+    reimportarlo). Un clip nombrado por su UUID (<code>"clip"</code>) es siempre ese.</li>
   <li><strong>Blend Trees</strong>: un estado puede mezclar varios clips según parámetros Float en vez de tener uno solo.
     <em>Blend Tree 1D</em> mezcla por un parámetro con un <em>umbral</em> por clip (andar en 1, trotar en 3, correr en 6
     con <code>Velocidad</code>); <em>Blend Tree 2D</em> mezcla por dos (<code>MoverX</code> y <code>MoverY</code>) con una

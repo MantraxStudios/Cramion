@@ -152,6 +152,29 @@ struct PostProcessSettings {
     // volvia cuando el frame se abarataba (mirando al cielo o al sol).
     int volumetric_steps = 32;
 
+    // --- Luz fisica (preset Fotorrealista) ---
+    // Apagada por defecto: las escenas de antes se ven igual.
+    // Sol fisico: el color y la intensidad del sol salen de la luz que la
+    // atmosfera deja llegar al suelo (la misma de sky_lut.frag: Rayleigh, Mie
+    // y ozono), como el "Atmosphere Sun Light" de Unreal: blanco calido a
+    // mediodia, dorado y mas tenue al atardecer, rojo al ponerse. El color y
+    // la intensidad de la Luz direccional no cuentan (su direccion, sus
+    // sombras y sus capas si); la luna sigue igual.
+    bool physical_sun = false;
+    // Cielo fisico: el de la atmosfera (con su sol, las nubes volumetricas del
+    // Sky y su luz ambiente) en vez de la foto HDR o el degradado del Sky.
+    bool physical_sky = false;
+    // Perspectiva aerea: el aire entre la camara y lo lejano (Rayleigh azula,
+    // Mie blanquea; menos aire cuanto mas alto; aerial_perspective.glsl).
+    // 0 = no, 1 = dia muy limpio (se ve a ~80 km), 2 = dia normal (~40 km),
+    // 4 = calima (~20 km).
+    float aerial_perspective = 0.0f;
+    // Cuanto se adapta la auto-exposicion a lo que es mas oscuro que un dia
+    // de sol: 1 = todo (un interior o un dia nublado quedan tan claros como
+    // el sol, lo de siempre); 0.7 = como el ojo: la sombra y lo cubierto
+    // siguen algo mas oscuros que lo soleado.
+    float exposure_adaptation = 1.0f;
+
     // --- Calidad que baja el presupuesto adaptativo (FrameBudget::apply) ---
     // Como volumetric_steps: no se guardan en la escena ni las mezclan los
     // volumenes (siempre parten de estos valores).

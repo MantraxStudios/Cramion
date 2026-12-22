@@ -82,11 +82,15 @@ inline bool windowMeanLog(const std::uint32_t* bins, float low_percent, float hi
 
 // Exposicion objetivo (log2) a partir de la media de la ventana y la de las
 // luces fuertes. `night` (0 de dia .. 1 de noche, 1 - luz del dia) decide
-// cuanto actuan la rodilla y la luz fuerte.
+// cuanto actuan la rodilla y la luz fuerte. `adaptation` (exposure_adaptation
+// del post-procesado, 1 = entera): de dia, lo que es mas oscuro que el
+// objetivo solo se compensa esa fraccion (de noche ya actua la rodilla).
 inline float targetLogExposure(float average_log, float highlight_log, float min_ev, float max_ev,
-                               float night = 1.0f) {
+                               float night = 1.0f, float adaptation = 1.0f) {
     night = std::clamp(night, 0.0f, 1.0f);
-    const float full = std::log2(kTargetLuminance) - average_log;
+    float full = std::log2(kTargetLuminance) - average_log;
+    const float adapt = std::clamp(adaptation, 0.0f, 1.0f) + (1.0f - std::clamp(adaptation, 0.0f, 1.0f)) * night;
+    if (full > 0.0f) full *= adapt;
     const float slope = 1.0f + (kSlope - 1.0f) * night;
     const float soft = full > kKnee ? kKnee + (full - kKnee) * slope : full;
     const float limit = std::log2(kHighlightLuminance) - highlight_log;
@@ -97,12 +101,13 @@ inline float targetLogExposure(float average_log, float highlight_log, float min
 }
 
 // Objetivo de un histograma de 256 cubos (sin adaptacion temporal).
-inline float meterHistogram(const std::uint32_t* bins, float min_ev, float max_ev, float night = 1.0f) {
+inline float meterHistogram(const std::uint32_t* bins, float min_ev, float max_ev, float night = 1.0f,
+                            float adaptation = 1.0f) {
     float average_log = std::log2(kTargetLuminance);
     windowMeanLog(bins, kLowPercent, kHighPercent, average_log);
     float highlight_log = average_log;
     windowMeanLog(bins, kHighlightLow, kHighlightHigh, highlight_log);
-    return targetLogExposure(average_log, highlight_log, min_ev, max_ev, night);
+    return targetLogExposure(average_log, highlight_log, min_ev, max_ev, night, adaptation);
 }
 
 // Un paso de adaptacion temporal (log2). `reset` = corte de camara.

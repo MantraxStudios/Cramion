@@ -654,7 +654,8 @@ enum PostOverride : std::uint32_t {
     kPostPerformance = 1u << 9,
     kPostMotionBlur = 1u << 10,
     kPostDepthOfField = 1u << 11,
-    kPostAll = (1u << 12) - 1u,
+    kPostPhysical = 1u << 12,  // Luz fisica: sol y cielo fisicos, perspectiva aerea, adaptacion
+    kPostAll = (1u << 13) - 1u,
 };
 
 struct PostProcessing {

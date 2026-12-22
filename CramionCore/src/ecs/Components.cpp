@@ -516,6 +516,12 @@ void blendPostProcess(gfx::PostProcessSettings& o, const gfx::PostProcessSetting
         b(o.lods, v.lods);
         f(o.lod_pixel_error, v.lod_pixel_error);
     }
+    if (mask & kPostPhysical) {
+        b(o.physical_sun, v.physical_sun);
+        b(o.physical_sky, v.physical_sky);
+        f(o.aerial_perspective, v.aerial_perspective);
+        f(o.exposure_adaptation, v.exposure_adaptation);
+    }
 }
 
 void ProceduralAnimation::reflect(PropertyVisitor& v) {
@@ -984,6 +990,31 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.field({"fog_max_distance", "Niebla: hasta (m)",
                  "Deja de acumularse mas alla (lo de mas lejos no se vela mas). 0 = sin limite"},
                 s.fog_max_distance, FloatRange{0.0f, 20000.0f, 10.0f, "%.0f m"});
+        v.endGroup();
+    }
+
+    // Luz fisica (preset Fotorrealista): todo apagado por defecto.
+    if (v.beginGroup("Luz fisica")) {
+        override_field(kPostPhysical, "override_physical");
+        v.field({"physical_sun", "Sol fisico",
+                 "El color y la intensidad del sol salen de la atmosfera (lo que el aire deja llegar al suelo): "
+                 "blanco calido a mediodia, dorado al atardecer, rojo al ponerse. El color y la intensidad de la "
+                 "Luz direccional no cuentan (su direccion, sus sombras y sus capas si)"},
+                s.physical_sun);
+        v.field({"physical_sky", "Cielo fisico",
+                 "El cielo de la atmosfera (Rayleigh, Mie y las nubes volumetricas del Sky) en vez de la foto HDR "
+                 "o el degradado del Sky: cielo, sol y luz ambiente cuadran entre si"},
+                s.physical_sky);
+        v.field({"aerial_perspective", "Perspectiva aerea",
+                 "El aire entre la camara y lo lejano: las montanas se azulan y se aclaran con la distancia (menos "
+                 "aire cuanto mas alto). 0 = no, 1 = dia muy limpio (se ve a ~80 km), 2 = dia normal (~40 km), "
+                 "4 = calima (~20 km)"},
+                s.aerial_perspective, FloatRange{0.0f, 8.0f, 0.05f, "%.2f", true});
+        v.field({"exposure_adaptation", "Adaptacion del ojo",
+                 "Cuanto compensa la auto-exposicion lo que es mas oscuro que un dia de sol. 1 = todo (la sombra "
+                 "y lo nublado quedan tan claros como el sol, como siempre); 0.7 = como el ojo: lo oscuro sigue "
+                 "algo mas oscuro"},
+                s.exposure_adaptation, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
         v.endGroup();
     }
 

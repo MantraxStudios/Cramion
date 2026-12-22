@@ -838,7 +838,8 @@ EnvironmentFrame applyEnvironment(ecs::World& world, scene::Scene& scene, gfx::V
         scene.setTimeOfDayHours(env->time_of_day);
         scene.setCelestial(scene::Scene::Celestial{rt.to_sun, rt.to_moon});
         scene::LightSet& lights = scene.lights();
-        if (directional != nullptr) {
+        // (Con el sol fisico del post-procesado la luz no tine ni escala el sol.)
+        if (directional != nullptr && !post.physical_sun) {
             lights.sun.color = lights.sun.color * directional->color;
             lights.sun.intensity *= directional->intensity;
         }

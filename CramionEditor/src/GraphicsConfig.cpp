@@ -222,6 +222,12 @@ int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& rend
         if (key == "reflection_probe") renderer.setReflectionProbeEnabled(value != 0.0f);
         if (key == "sky_occlusion") renderer.setSkyOcclusionEnabled(value != 0.0f);
         if (key == "occlusion_culling") renderer.setOcclusionCullingEnabled(value != 0.0f);
+        // Sombras de la vegetacion (los ini de antes no las traen: como siempre).
+        if (key == "grass_shadows") renderer.setGrassShadowsEnabled(value != 0.0f);
+        if (key == "foliage_shadows") renderer.setFoliageShadowOptions(value != 0.0f, renderer.foliageShadowLod());
+        if (key == "foliage_shadow_lod" && std::isfinite(value)) {
+            renderer.setFoliageShadowOptions(renderer.foliageShadowsEnabled(), static_cast<int>(value));
+        }
         // Iluminacion: 0 = la decide el presupuesto adaptativo (como antes),
         // 1 = completa, 2 = ligera (sin sombras suaves de contacto del sol,
         // sin oclusion del cielo desde arriba ni sombras de contacto).
@@ -268,6 +274,9 @@ bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRendere
     out << "reflection_probe=" << (renderer.reflectionProbeEnabled() ? 1 : 0) << "\n";
     out << "sky_occlusion=" << (renderer.skyOcclusionEnabled() ? 1 : 0) << "\n";
     out << "occlusion_culling=" << (renderer.occlusionCullingEnabled() ? 1 : 0) << "\n";
+    out << "grass_shadows=" << (renderer.grassShadowsEnabled() ? 1 : 0) << "\n";
+    out << "foliage_shadows=" << (renderer.foliageShadowsEnabled() ? 1 : 0) << "\n";
+    out << "foliage_shadow_lod=" << renderer.foliageShadowLod() << "\n";
     out << "lighting_quality=" << (renderer.liteLightingForced() < 0 ? 0 : renderer.liteLightingForced() == 0 ? 1 : 2)
         << "\n";
     out << "draw_mode=" << (gameUnlitWanted() ? 1 : 0) << "\n";  // UNLIT
@@ -966,6 +975,18 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
     add("sky_occlusion", renderer_.skyOcclusionEnabled(),
         "Oclusion del cielo vista desde arriba (sin trazado de rayos): bajo los arboles y los tejados llega menos cielo");
     add("occlusion_culling", renderer_.occlusionCullingEnabled(), "No dibujar lo que queda tapado (GPU)");
+    // Sombras de la vegetacion por separado (encima de lo de cada componente).
+    add("grass_shadows", renderer_.grassShadowsEnabled(),
+        "Sombra de la hierba (Grass): su auto-sombra del sol y la oclusion dentro del cesped. La hierba no esta "
+        "en los mapas de sombra, asi que no cambia el coste; false = la hierba entera a la luz");
+    add("foliage_shadows", renderer_.foliageShadowsEnabled(),
+        "Sombra del sol de los arboles de la vegetacion (Foliage), encima del cast_shadows de cada uno. false = "
+        "ningun arbol hace sombra (las cascadas dejan de redibujarse cada frame por el viento: mas FPS)");
+    add("foliage_shadow_lod", number(static_cast<double>(renderer_.foliageShadowLod())),
+        "Que arboles de la vegetacion hacen sombra: 0 = hasta el shadow_distance de cada Foliage (lo de siempre: "
+        "los cercanos con todo el detalle y el resto con la malla media), 1 = tambien los de detalle medio "
+        "(hasta lod2_distance), 2 = todos (hasta max_distance). Nunca mas alla de shadow_distance (el alcance de "
+        "las sombras del sol): 1 y 2 solo se notan si ese alcance pasa de 140 m");
     add("lighting_quality",
         std::string(renderer_.liteLightingForced() < 0 ? "auto" : renderer_.liteLightingForced() == 0 ? "full" : "lite"),
         "Iluminacion: auto (la decide el presupuesto adaptativo), full (completa) o lite (ligera: sin sombras suaves "
@@ -1253,6 +1274,15 @@ bool RendererGraphicsHost::set(const std::string& key, const GraphicsValue& valu
     } else if (key == "occlusion_culling") {
         if (!need_bool()) return false;
         renderer_.setOcclusionCullingEnabled(flag);
+    } else if (key == "grass_shadows") {
+        if (!need_bool()) return false;
+        renderer_.setGrassShadowsEnabled(flag);
+    } else if (key == "foliage_shadows") {
+        if (!need_bool()) return false;
+        renderer_.setFoliageShadowOptions(flag, renderer_.foliageShadowLod());
+    } else if (key == "foliage_shadow_lod") {
+        if (!need_number(0.0, 2.0)) return false;
+        renderer_.setFoliageShadowOptions(renderer_.foliageShadowsEnabled(), static_cast<int>(std::lround(n)));
     } else if (key == "cascade_debug") {
         if (!need_bool()) return false;
         renderer_.setCascadeDebug(flag);

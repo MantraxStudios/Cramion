@@ -310,11 +310,45 @@
 <p>
   El botón <strong>Presets...</strong> del Post-procesado (o clic derecho en cualquier componente &gt; <em>Presets</em>)
   aplica un preset de fábrica (Realista, Ultra realista (todos los efectos prendidos; los dos usan AgX Punchy, aire
-  limpio y un poco de nitidez), Cinematográfico, Día soleado, Atardecer, Noche de luna, Terror, Tormenta,
-  Invierno, Retro, Blanco y negro) o uno del proyecto. <em>Guardar estos valores como preset...</em> lo crea en
+  limpio y un poco de nitidez), <a href="#luz-fisica">Fotorrealista</a> (luz física), Cinematográfico, Épico, Día
+  soleado, Atardecer, Noche de luna, Terror, Tormenta, Invierno, Retro, Blanco y negro) o uno del proyecto. <em>Guardar estos valores como preset...</em> lo crea en
   <code>Assets/Presets/&lt;Componente&gt;/</code> (un <code>.crpreset</code> que viaja con el proyecto; clic derecho en
   él para borrarlo). Con varios objetos seleccionados se aplica a todos; en un volumen se conservan su forma, tamaño,
   prioridad y peso.
+</p>
+
+<h3 id="luz-fisica">Luz física: el preset Fotorrealista</h3>
+<p>
+  El preset <strong>Fotorrealista</strong> busca el realismo en la <em>luz</em>, no en un filtro. Usa la sección
+  <strong>Luz física</strong> del post-procesado, apagada por defecto (las escenas de antes se ven igual):
+</p>
+<ul>
+  <li><strong>Sol físico</strong> (<code>physical_sun</code>): el color y la intensidad del sol salen de la luz que la
+    atmósfera deja llegar al suelo (Rayleigh, Mie y ozono, los mismos coeficientes que el cielo físico), como el
+    <em>Atmosphere Sun Light</em> de Unreal. A mediodía es blanco cálido, en la hora dorada dorado (y todavía fuerte), al
+    ponerse rojo y tenue, y bajo el horizonte se apaga sin salto con la luna. El color y la intensidad de la Luz
+    direccional no cuentan; su dirección, sus sombras y sus capas sí. El disco del sol en el cielo toma el mismo color.
+    Con el sol alto ilumina unas 4,4 veces más que el cielo, como se mide en un día despejado (4-5).</li>
+  <li><strong>Cielo físico</strong> (<code>physical_sky</code>): el cielo de la atmósfera, con las nubes volumétricas del
+    Sky, en vez de la foto HDR o del degradado del Sky. Así cielo, sol, luz ambiente, reflejos y niebla salen del mismo
+    aire. La foto queda cargada, y quitar la casilla la vuelve a poner al momento.</li>
+  <li><strong>Perspectiva aérea</strong> (<code>aerial_perspective</code>): el aire entre la cámara y lo lejano.
+    Rayleigh azula, los aerosoles (Mie) blanquean, y hay menos aire cuanto más alto (escala de 8 km y de 1,2 km). Lo lejano
+    pierde contraste y se funde con el horizonte del cielo de esa dirección, que al atardecer es más claro y cálido hacia
+    el sol. 0 = no, 1 = día muy limpio (se ve a unos 80 km), 2 = día normal (unos 40 km), 4 = calima (unos 20 km). La
+    aplican lo opaco, el agua, el vidrio y los <code>.crshader</code> transparentes. Es analítica: no cuesta casi nada.</li>
+  <li><strong>Adaptación del ojo</strong> (<code>exposure_adaptation</code>): cuánto compensa la exposición automática lo
+    que es más oscuro que un día de sol. Con 1 (por defecto) un día nublado, la sombra o un interior quedan tan claros
+    como el sol. Con 0,7-0,75, como el ojo: siguen algo más oscuros. Lo claro se compensa entero y la noche sigue con su
+    rodilla de siempre.</li>
+</ul>
+<p>
+  Además el preset pone AgX Punchy sin gradación encima (contraste y saturación 1, sin vibrance ni temperatura, sin LUT),
+  un bloom de lente con umbral 0 y poca intensidad (0,03), viñeta y grano casi invisibles, sin niebla por altura (la pone
+  la perspectiva aérea) y polvo de aire limpio. En un volumen local sobrescribe también la sección Luz física; los demás
+  presets no la tocan. Desde un script cada campo va por su clave:
+  <code>Graphics::setPost("physical_sky", true)</code>, <code>Graphics::setPost("aerial_perspective", 1.5)</code>.
+  Coste medido en una RTX 4060 Ti: ver el CHANGELOG de la versión.
 </p>
 
 <h3 id="efectos-camara">Efectos de cámara: motion blur, profundidad de campo y lente</h3>
@@ -390,6 +424,11 @@
   de campo de visión: con menos píxeles (la vista del editor, resolución interna baja) o si el presupuesto adaptativo
   necesita tiempo, los árboles cambian antes de nivel. Los niveles medio y lejano no tienen ramas más finas que un
   píxel a esa distancia.
+</p>
+<p>
+  Las sombras de la vegetación se eligen por separado en la <a href="graphics.html">configuración gráfica</a>, encima de lo
+  de cada componente: <code>foliage_shadows</code> (los árboles), <code>foliage_shadow_lod</code> (hasta qué nivel de
+  detalle hacen sombra) y <code>grass_shadows</code> (la sombra de la hierba).
 </p>
 
 <h3 id="streaming">Streaming de modelos y animaciones</h3>

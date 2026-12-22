@@ -91,7 +91,7 @@ layout(set = 0, binding = 4) uniform LightBuffer {
     vec4 probe_trust;              // x/y = confianza en el cubo 0/1 de la sonda (0..1), z = 1 los lightmaps
                                    // llevan la irradiancia, w = SSAO sobre lo horneado (0..1)
     vec4 sky_tint;                 // rgb = tinte del disco solar (lineal), w = peso del degradado del Sky (0 = fisico)
-    vec4 fog_range;                // niebla por altura: x = desde (m), y = hasta (m)
+    vec4 fog_range;                // niebla por altura: x = desde (m), y = hasta (m), z = perspectiva aerea
     uvec4 light_tiles;             // luces puntuales por teselas: xy = pixeles de una tesela, zw = columnas y filas (z = 0: sin teselas)
     uvec4 point_tiles[576];        // un bit por luz puntual en cada tesela (64 x 36 teselas, 4 por uvec4; GpuTypes.h)
     uvec4 placed_info;             // sondas de reflexion colocadas: x = cuantas hay en placed[]
@@ -1348,6 +1348,10 @@ vec4 upsampledVolume(float center_depth) {
 #endif
 }
 
+// Perspectiva aerea (Luz fisica del post-procesado): aerialTransmittance y
+// aerialSkyDirection.
+#include "aerial_perspective.glsl"
+
 // Niebla exponencial por altura integrada a lo largo del rayo camara -> punto.
 float heightFog(float distance_to_point, vec3 ray_direction) {
     // Densidad y caida del post-procesado (0.0018 y 0.08 por defecto).
@@ -2329,6 +2333,17 @@ void main() {
         fog_color += toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * 0.05;
         float fog = flat_view ? 0.0 : heightFog(distance_to_camera, ray_direction);
         color = mix(color, fog_color, fog);
+        // --- Perspectiva aerea (Luz fisica; lights.fog_range.z, 0 = no) ---
+        // El mismo aire a escala de kilometros: lo lejano pierde contraste y
+        // se funde con el horizonte del cielo de esa direccion (azul de dia,
+        // calido hacia el sol al atardecer). Con la visibilidad del cielo del
+        // aire cercano, como la niebla (un interior no se vela de cielo).
+        if (!flat_view && lights.fog_range.z > 0.0) {
+            vec3 air = aerialTransmittance(camera.position.y, distance_to_camera, ray_direction,
+                                           lights.fog_range.z);
+            vec3 air_light = skyColor(aerialSkyDirection(ray_direction), false) * mix(0.08, 1.0, air_sky);
+            color = color * air + air_light * (1.0 - air);
+        }
         surface_distance = distance_to_camera;
     }
 

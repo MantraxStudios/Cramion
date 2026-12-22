@@ -68,7 +68,7 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     vec4 sky_map_depth;
     vec4 probe_trust;
     vec4 sky_tint;
-    vec4 fog_range;  // niebla por altura: x = desde (m), y = hasta (m)
+    vec4 fog_range;  // niebla por altura: x = desde (m), y = hasta (m), z = perspectiva aerea
     uvec4 light_tiles;
     uvec4 point_tiles[576];
     uvec4 placed_info;  // sondas de reflexion colocadas (placed_probes.glsl): x = cuantas
@@ -122,6 +122,9 @@ const float kFogDensity = 0.0018;
 const float kFogBaseHeight = 0.0;
 const float kFogHeightFalloff = 0.08;
 const float kVolumetricDistance = 60.0;  // push.params.w de volumetric.frag
+
+// Perspectiva aerea (Luz fisica): la misma que lighting.frag.
+#include "aerial_perspective.glsl"
 
 #include "water_common.glsl"
 
@@ -906,6 +909,12 @@ void main() {
         fog_color = transparentFogSkyColor(ray_direction);
     }
     color = mix(color, fog_color, fog);
+    // --- Perspectiva aerea (Luz fisica; aerial_perspective.glsl), como lo opaco ---
+    if (lights.fog_range.z > 0.0) {
+        vec3 air = aerialTransmittance(camera.position.y, surface_distance, ray_direction, lights.fog_range.z);
+        vec3 air_light = min(textureLod(environment_map, aerialSkyDirection(ray_direction), 3.0).rgb, vec3(30.0));
+        color = color * air + air_light * (1.0 - air);
+    }
 
     // --- Luz volumetrica hasta la superficie ---
     // El mapa esta integrado hasta el fondo que hay detras del agua: se usa

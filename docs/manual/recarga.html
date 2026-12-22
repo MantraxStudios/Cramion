@@ -121,6 +121,12 @@ void Torreta::onAfterReload(const Value&amp; estado) {
         La CVar <code>script.cpp.HotReloadKeepState</code> (activa por defecto) lo controla: apagada, los scripts empiezan de nuevo
         como antes.
       </p>
+      <p>
+        Con <code>script.cpp.ReloadInPlay</code> apagada (activa por defecto), lo que se guarda durante Play no se compila
+        hasta que se para el Play, como el <em>Recompile After Finished Playing</em> de Unity: la partida no se queda sin CPU
+        compilando ni se recarga a medias. El botón <em>Compilar ahora</em> y <code>cpp_compile</code> del MCP siguen compilando
+        al momento.
+      </p>
 
       <h3 id="incremental">Solo se compila lo que cambió</h3>
       <p>

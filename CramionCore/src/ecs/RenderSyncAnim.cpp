@@ -176,12 +176,7 @@ bool RenderSync::buildAnimationLayers(Entity e, Animator& animator, const Animat
 
     const auto resolve = [&](const std::string& name, const assets::AssetRef& ref) -> int {
         if (ref.valid()) return externalClip(model, ref.uuid, scene);
-        if (name.empty()) return -1;
-        const asset::ModelData& now = *scene.models()[model];
-        for (std::size_t i = 0; i < now.animations.size(); ++i) {
-            if (now.animations[i].name == name) return static_cast<int>(i);
-        }
-        return -1;
+        return namedClip(model, name, scene);  // del modelo o un .cranim con ese nombre
     };
     // (externalClip puede anadir clips al modelo: siempre por indice.)
     const AnimatorClipLookup lookup{resolve, [&](int c) {
@@ -276,7 +271,8 @@ bool RenderSync::buildAnimationLayers(Entity e, Animator& animator, const Animat
         const int c = resolve(m.clip_name, m.clip);
         if (c < 0) {
             // Leyendose (streaming): espera; si no existe, se olvida.
-            if (!(m.clip.valid() && clipPending(model, m.clip.uuid))) {
+            if (!(m.clip.valid() && clipPending(model, m.clip.uuid)) &&
+                !(!m.clip.valid() && namedClipPending(model, m.clip_name, scene))) {
                 m.active = false;
                 m.weight = 0.0f;
             }

@@ -1,5 +1,62 @@
 # Cambios
 
+## Próxima versión (rama `luz-fotorrealista`)
+
+**Luz física y preset Fotorrealista.** El post-procesado tiene una sección nueva, **Luz física**. El sol saca el color y la fuerza de la misma atmósfera que dibuja el cielo, el cielo puede ser el de la atmósfera en vez de la foto HDR, hay perspectiva aérea para lo lejano y una adaptación del ojo que no lo compensa todo. Con todo eso, un preset nuevo: **Fotorrealista**. La sección viene apagada: las escenas, prefabs, `.crdata` y juegos de antes cargan igual y se ven igual. Además, la configuración gráfica separa las sombras de la vegetación, las CVars de scripts pueden dejar la compilación para cuando se pare el Play, y un estado del Animator que nombra un `.cranim` solo por su nombre ya no sale en pose T.
+
+### Luz física (post-procesado)
+- **Sol físico** (`physical_sun`). Color e intensidad del sol según la luz que deja pasar la atmósfera (Rayleigh, Mie y ozono, los coeficientes de `sky_lut.frag`, integrados en 64 pasos una vez por frame, `CramionFX/scene/Atmosphere.h`). Con el sol a 90° da (1, 0,965, 0,91) e intensidad 2,83; a 10°, (1, 0,82, 0,60) y 2,16; a 2°, (1, 0,55, 0,17) y 1,04. En el horizonte llega a 0 sin salto. El color y la intensidad de la Luz direccional no cuentan; su dirección, sus sombras y sus capas sí. El disco del sol se tiñe igual (`VulkanRenderer::setSunDiskTint`). De noche, la luna de siempre.
+- **Cielo físico** (`physical_sky`). La atmósfera tal cual en lugar de la foto HDR o del degradado del Sky. La foto sigue cargada, así que volver atrás es inmediato. Cielo, sol, irradiancia, reflejos y niebla salen del mismo aire.
+- **Perspectiva aérea** (`aerial_perspective`, 0 = apagada). Extinción por color de Rayleigh y Mie con la altura (escalas de 8 km y 1,2 km), hacia el horizonte del cielo en la dirección de la mirada. 1 = se ve a unos 80 km, 2 = unos 40 km, 4 = unos 20 km. La aplican lo opaco, el agua, el vidrio y los `.crshader` transparentes (`aerial_perspective.glsl`). Viaja en `GpuLights::fog_range.z`.
+- **Adaptación del ojo** (`exposure_adaptation`, 1 = como antes). De día, la exposición automática solo compensa esa parte de lo que falta para llegar al gris medio. Lo claro se compensa entero y la noche sigue con su rodilla. `GpuExposurePush` pasa de 36 a 40 bytes.
+- Los volúmenes mezclan la sección con su casilla `override_physical` (`kPostPhysical`); los presets de antes no la tocan. Claves de `Graphics::setPost`: las cuatro de arriba.
+
+### Preset Fotorrealista
+- **Fotorrealista** (componente Post-procesado, menú de presets). Lleva:
+  - toda la Luz física: perspectiva aérea 1,5 y adaptación 0,75;
+  - AgX Punchy sin gradación encima (contraste y saturación 1, sin vibrance, temperatura ni LUT);
+  - bloom de lente con umbral 0 y 0,03;
+  - viñeta 0,15 y grano 0,015;
+  - destello de lente 0,15;
+  - sin niebla por altura (la pone la perspectiva aérea);
+  - polvo de aire limpio (0,0008, anisotropía 0,7);
+  - exposición automática de −5 a +2,5 EV.
+
+  Cumple las medidas de un día despejado: el sol de mediodía ilumina unas 4,4 veces más que el cielo.
+
+### Sombras de la vegetación (configuración gráfica)
+- **`foliage_shadows`**: los árboles de la Vegetación hacen sombra o no, encima de la casilla de cada Foliage. Apagadas, las cascadas dejan de redibujarse por el viento.
+- **`foliage_shadow_lod`**: hasta qué nivel de detalle hacen sombra los árboles.
+  - 0 = lo de siempre.
+  - 1 = también los de detalle medio.
+  - 2 = todos.
+
+  Nunca más allá del alcance de las sombras del sol.
+- **`grass_shadows`**: auto-sombra y oclusión de la hierba.
+
+Las tres se aplican al momento, salen en `Graphics::getAll()` y se guardan en el `.ini` de la configuración gráfica. En el renderer: `setFoliageShadowOptions`, `setGrassShadowsEnabled`.
+
+### Animación: clips por nombre
+- **Un estado que nombra su clip solo por nombre ya no sale en pose T** si el clip es un `.cranim` del proyecto que el modelo no trae. Antes, ese nombre solo se buscaba entre los clips de dentro del modelo y los `.cranim` que otro controlador hubiera añadido por su UUID. Un `.cranim` nuevo nombrado así daba la pose de reposo para siempre, también al reiniciar el editor.
+  - Ahora, si el modelo no tiene ese nombre, se usa el `.cranim` del proyecto que se llama así (nombre de archivo sin extensión; si hay varios, el primero, con un aviso en la consola).
+  - Se precarga con el resto del controlador.
+  - Mientras se lee, el estado y `crossFade` esperan con la pose actual.
+  - Vale para estados, hijos de Blend Tree, capas, clips de referencia, montages, Motion Matching y el Animator sin controlador.
+- **`anim.clips.ProjectFirst`** (CVar guardada, apagada por defecto). Si el modelo y un `.cranim` del proyecto se llaman igual, manda el `.cranim`. Así se ve un clip editado fuera del modelo sin reimportar el modelo. Mientras se lee, suena el del modelo.
+
+### Scripts de C++
+- **`script.cpp.ReloadInPlay`** (activa por defecto, guardada en `ProjectSettings/CVars.json`). Apagada, lo que se guarda en Play se compila al parar, como el *Recompile After Finished Playing* de Unity. *Compilar ahora* y `cpp_compile` siguen compilando al momento.
+
+### Cambios a tener en cuenta
+- **El cielo físico no usa la foto HDR**: tampoco para la luz ambiente ni para los reflejos. Una escena pensada para su foto (por ejemplo, un cielo cubierto) cambia de cara al ponerlo.
+- **La perspectiva aérea no llega a las nubes volumétricas ni al path tracing**, y mide la altura sin el origen flotante.
+- **`foliage_shadow_lod` 1 y 2** solo se notan si el alcance de las sombras del sol (`shadow_distance`) pasa de la distancia de sombras de la vegetación (140 m por defecto), y dibujan más árboles en las cascadas.
+
+### Falta probar
+- **En el editor, a mano**: el preset en escenas de interior y con el ciclo de día y noche.
+- **En un móvil Android** con Vulkan completo.
+- **Linux**: esta versión sale solo para Windows.
+
 ## 3.1.3
 
 **El agua reacciona al jugador.** Las ondas y estelas del agua solo las hacían los colliders, los Rigidbody y los agentes de navegación: un personaje movido con un **CharacterController** cruzaba ríos y lagos sin mover el agua. Ahora su cápsula salpica al caer y deja estela al andar o nadar. Además, cada agua elige **qué capas la mueven**. Las escenas, prefabs, `.crdata` y juegos de antes cargan igual: por defecto, todas las capas mueven el agua.

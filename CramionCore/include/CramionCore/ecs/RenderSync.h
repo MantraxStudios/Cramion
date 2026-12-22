@@ -470,6 +470,19 @@ private:
     bool clipPending(std::uint32_t model, const Uuid& clip) const {
         return pending_clips_.contains(ClipKey{model, clip});
     }
+    // Clip por nombre (estados, hijos de Blend Tree, capas y montages sin
+    // uuid): el del modelo que se llama asi o, si el modelo no tiene ninguno,
+    // el .cranim del proyecto con ese nombre de archivo, como si lo nombrara
+    // por su uuid (se anade al modelo con externalClip). Antes solo valian los
+    // del modelo y los .cranim que otro controlador ya habia anadido: un
+    // .cranim nuevo nombrado solo por nombre daba la pose de reposo. -1 si no
+    // hay o si aun se lee (namedClipPending).
+    int namedClip(std::uint32_t model, const std::string& name, scene::Scene& scene);
+    // El .cranim de ese nombre se esta leyendo para ese modelo (lo pide si
+    // aun no lo estaba): el estado espera con la pose actual.
+    bool namedClipPending(std::uint32_t model, const std::string& name, scene::Scene& scene);
+    // UUID del .cranim del proyecto con ese nombre de archivo (sin extension).
+    Uuid clipAssetByName(const std::string& name);
     // Pide en segundo plano todos los clips sueltos de un controlador para un
     // modelo (al verlo por primera vez): llegan antes de que los necesite.
     void prefetchClips(std::uint32_t model, const Uuid& controller_uuid, const AnimatorController& controller,
@@ -845,6 +858,11 @@ private:
     // animaciones) y los controladores ya precargados por modelo.
     std::unordered_map<ClipKey, std::future<std::optional<asset::AnimationClip>>, ClipKeyHash> pending_clips_;
     std::unordered_set<ClipKey, ClipKeyHash> prefetched_controllers_;
+    // Nombre de archivo de cada .cranim del proyecto -> su UUID (clipAssetByName).
+    // Se rehace cuando cambia el numero de assets o un UUID guardado ya no vale.
+    std::unordered_map<std::string, Uuid> clip_names_;
+    std::size_t clip_names_assets_ = static_cast<std::size_t>(-1);
+    std::unordered_set<std::string> clip_names_warned_;
     // Motion Matching (RenderSyncMotion.cpp): bases leidas y sus rasgos por
     // modelo (la clave es {modelo, UUID de la base}).
     std::unordered_map<Uuid, std::shared_ptr<const anim::MotionDatabaseAsset>> motion_databases_;

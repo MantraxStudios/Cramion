@@ -39,6 +39,17 @@ namespace cramion::editor {
 
 namespace {
 
+// Recarga en caliente durante Play (como el "Recompile After Finished Playing"
+// de Unity): con false, un .cpp/.h guardado en Play no se compila hasta que se
+// para (compilar con 15 procesos de clang en mitad de la partida la dejaba sin
+// CPU: el script pasaba de script.cpp.TimeoutMs y se desactivaba).
+cvar::CVar<bool> g_reload_in_play("script.cpp.ReloadInPlay", true,
+                                  "Recompilar y recargar en caliente los scripts de C++ que cambian durante Play "
+                                  "(false: esperan a que se pare el Play y se compilan entonces; el boton Compilar "
+                                  "ahora y el cpp_compile del MCP siguen compilando al momento)",
+                                  cvar::Saved);
+bool g_reload_deferred_logged = false;  // el aviso de la consola, una vez por Play
+
 std::string lowerExt(const std::string& path) {
     std::string ext = path.substr(path.find_last_of('.') == std::string::npos ? path.size() : path.find_last_of('.'));
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -199,7 +210,15 @@ void EditorApp::updateCppScripts() {
         const CppSourceCheck check = std::move(*cpp_check_);
         cpp_check_.reset();
         cpp_has_sources_ = check.has_sources;
-        if (check.has_sources && !check.up_to_date && !cpp_scripts_.compiling()) {
+        // script.cpp.ReloadInPlay = false: en Play no se compila (el sondeo sigue
+        // y compila en cuanto se para; cpp_attempted_ no cambia).
+        const bool deferred = playing() && !g_reload_in_play.get();
+        if (deferred && check.has_sources && !check.up_to_date && !g_reload_deferred_logged) {
+            g_reload_deferred_logged = true;
+            std::cout << "[C++] Scripts cambiados en Play: se compilan al parar (script.cpp.ReloadInPlay = false)"
+                      << std::endl;
+        }
+        if (!deferred && check.has_sources && !check.up_to_date && !cpp_scripts_.compiling()) {
             // Con errores la DLL sigue vieja: no se repite hasta que cambie algun archivo.
             if (check.forced || check.newest != cpp_attempted_) {
                 cpp_attempted_ = check.newest;
@@ -291,6 +310,10 @@ void EditorApp::startCppScripts() {
 void EditorApp::stopCppScripts() {
     cpp_scripts_.stop();
     cvar::Registry::instance().clearDynamic();  // las CVars de los scripts (su valor guardado no se pierde)
+    // Lo que se guardo en Play con script.cpp.ReloadInPlay = false: se mira ya
+    // (sin forzar: una compilacion con errores no se repite si nada cambio).
+    if (g_reload_deferred_logged) cpp_last_check_ = std::max(ImGui::GetTime() - 10.0, 0.0);
+    g_reload_deferred_logged = false;
 }
 
 void EditorApp::createCppScriptAsset(const std::filesystem::path& folder, ecs::Entity attach_to) {

@@ -249,6 +249,12 @@ public:
     // auto-sombra analitica dentro del cesped (grass.frag). Cada frame, antes
     // de recordGrassCull. Por defecto, el sol en lo alto (0, 1, 0).
     void setGrassLighting(const core::Vec3& to_sun);
+    // La sombra de la hierba (Graphics.set("grass_shadows")): su auto-sombra
+    // del sol y la oclusion dentro del cesped (grass.frag). La hierba no esta
+    // en los mapas de sombra: esa es toda la sombra que hace. false = sin ella
+    // (la hierba entera a la luz; no cambia el coste).
+    void setGrassShadows(bool enabled) { grass_shadows_ = enabled; }
+    bool grassShadows() const { return grass_shadows_; }
     // Lo que aparta la hierba (objetos fisicos, personajes): xyz = centro, w = radio.
     void setGrassInteractors(const std::vector<core::Vec4>& spheres);
     // Fuera de cualquier pase de dibujo, antes del G-buffer: genera las
@@ -533,6 +539,7 @@ private:
     std::vector<core::Vec4> grass_interactors_;
     HardwareTier grass_tier_ = HardwareTier::High;
     core::Vec3 grass_to_sun_{0.0f, 1.0f, 0.0f};
+    bool grass_shadows_ = true;  // setGrassShadows
     float grass_seconds_ = 0.0f;
     float grass_previous_seconds_ = 0.0f;
 };

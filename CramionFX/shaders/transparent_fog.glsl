@@ -21,6 +21,8 @@
 #define TRANSPARENT_FOG_SET 3
 #endif
 #include "transparent_fog_common.glsl"
+// Perspectiva aerea (Luz fisica): la misma que lighting.frag.
+#include "aerial_perspective.glsl"
 
 const float kTransparentFogBaseHeight = 0.0;      // kFogBaseHeight de lighting.frag
 const float kTransparentFogHeightFalloff = 0.08;  // kFogHeightFalloff de lighting.frag
@@ -63,10 +65,26 @@ vec3 transparentFogColor(vec3 world_position) {
     return min(color, vec3(30.0));
 }
 
+// Perspectiva aerea de lo transparente (Luz fisica; lights.fog_range.z, 0 =
+// no), como lo opaco: lo que se suma se apaga con el aire y lo que tapa se
+// funde con el horizonte del cielo de esa direccion.
+vec3 applyTransparentAerial(vec3 color, float coverage, vec3 world_position) {
+    if (lights.fog_range.z <= 0.0 || shadows.params.z > 1.5) return color;
+    vec3 to_point = world_position - camera.position.xyz;
+    float distance_to_point = length(to_point);
+    if (distance_to_point < 1e-4) return color;
+    vec3 ray_direction = to_point / distance_to_point;
+    vec3 air = aerialTransmittance(camera.position.y, distance_to_point, ray_direction, lights.fog_range.z);
+    vec3 air_light = min(textureLod(environment_map, aerialSkyDirection(ray_direction), 3.0).rgb, vec3(30.0));
+    return color * air + air_light * clamp(coverage, 0.0, 1.0) * (1.0 - air);
+}
+
 // Aplica la niebla al color que se suma (rgb) segun cuanto tapa (coverage).
 vec3 applyTransparentFog(vec3 color, float coverage, vec3 world_position) {
-    if (transparentFogMode() > 0) return fogTransparentAt(color, coverage, world_position);
+    if (transparentFogMode() > 0) {
+        return applyTransparentAerial(fogTransparentAt(color, coverage, world_position), coverage, world_position);
+    }
     float fog = transparentFogAmount(world_position);
-    if (fog <= 0.0) return color;
-    return mix(color, transparentFogColor(world_position) * clamp(coverage, 0.0, 1.0), fog);
+    if (fog > 0.0) color = mix(color, transparentFogColor(world_position) * clamp(coverage, 0.0, 1.0), fog);
+    return applyTransparentAerial(color, coverage, world_position);
 }

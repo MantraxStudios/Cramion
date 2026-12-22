@@ -59,6 +59,9 @@ layout(push_constant) uniform PushConstants {
     // 0 de dia .. 1 de noche (1 - luz del dia): cuanto actuan la rodilla y la
     // luz fuerte. De dia un interior oscuro se compensa entero.
     float night;
+    // Adaptacion del ojo (Luz fisica > exposure_adaptation): de dia, lo que es
+    // mas oscuro que el objetivo solo se compensa esta fraccion (1 = entero).
+    float adaptation;
 } push;
 
 // Deben coincidir con exposure_histogram.comp.
@@ -137,6 +140,11 @@ void main() {
     // compensaba un bajon de luz al entrar en una habitacion.
     float night = clamp(push.night, 0.0, 1.0);
     float full = log2(kTargetLuminance) - average_log;
+    // Adaptacion parcial de dia (exposure_adaptation): un dia nublado, la sombra
+    // o un interior quedan algo mas oscuros que el sol, como los ve el ojo. De
+    // noche ya actua la rodilla (no se oscurece dos veces).
+    float adaptation = mix(clamp(push.adaptation, 0.0, 1.0), 1.0, night);
+    full = full > 0.0 ? full * adaptation : full;
     float soft = full > kKnee ? kKnee + (full - kKnee) * mix(1.0, kSlope, night) : full;
     // Una luz fuerte en la vista quita parte de la apertura nocturna, nunca
     // por debajo de lo que pediria el dia (min(full, kKnee)).

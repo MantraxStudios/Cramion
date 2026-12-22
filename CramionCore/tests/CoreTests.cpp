@@ -8,6 +8,7 @@
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
 #include "CramionFX/core/SharedVector.h"
+#include "CramionFX/scene/Atmosphere.h"
 #include "CramionFX/vk/AutoExposureMath.h"
 
 #include <array>
@@ -326,6 +327,53 @@ void testUltraRealisticPreset() {
     check(s.volumetric_density <= 0.001f && s.fog_density <= 0.0005f && s.sharpen > 0.0f, "aire limpio y nitidez");
 }
 
+// Fotorrealista (Luz fisica): sol y cielo fisicos, perspectiva aerea,
+// adaptacion parcial, AgX sin gradacion; y en un volumen local sobrescribe la
+// seccion Luz fisica (los demas presets no la tocan).
+void testPhotorealPreset() {
+    std::printf("Preset Fotorrealista\n");
+    const ComponentPreset* photo = nullptr;
+    const std::vector<ComponentPreset> presets = builtinPresets("PostProcessing");
+    for (const ComponentPreset& p : presets) {
+        if (p.name == "Fotorrealista") photo = &p;
+    }
+    check(photo != nullptr, "el preset existe");
+    if (photo == nullptr) return;
+    World world;
+    Entity e = world.create("Post");
+    std::string error;
+    check(applyPreset(world, e, *photo, &error), "se aplica");
+    const gfx::PostProcessSettings& s = e.get<PostProcessing>().settings;
+    check(s.physical_sun && s.physical_sky && s.aerial_perspective > 0.5f && s.exposure_adaptation < 1.0f,
+          "luz fisica prendida");
+    check(s.tonemapper == gfx::Tonemapper::AgxPunchy && approx(s.contrast, 1.0f) && approx(s.saturation, 1.0f) &&
+              approx(s.vibrance, 0.0f) && s.color_lut.empty(),
+          "AgX sin gradacion encima");
+    check(s.bloom && approx(s.bloom_threshold, 0.0f) && s.bloom_intensity <= 0.05f, "bloom de lente (umbral 0, poco)");
+    check(approx(s.fog_density, 0.0f), "sin niebla: la pone la perspectiva aerea");
+    // Por defecto todo apagado (las escenas de antes no cambian).
+    const gfx::PostProcessSettings defaults{};
+    check(!defaults.physical_sun && !defaults.physical_sky && defaults.aerial_perspective == 0.0f &&
+              defaults.exposure_adaptation == 1.0f,
+          "por defecto, apagada");
+    // Mezcla de la seccion: solo con su bit.
+    gfx::PostProcessSettings out{};
+    blendPostProcess(out, s, 1.0f, kPostAll & ~kPostPhysical);
+    check(!out.physical_sun && out.aerial_perspective == 0.0f, "sin el bit no se mezcla");
+    blendPostProcess(out, s, 0.5f, kPostPhysical);
+    check(out.physical_sun && out.aerial_perspective > 0.0f && out.aerial_perspective < s.aerial_perspective,
+          "con el bit: a mitad de camino");
+    // El sol fisico: blanco calido arriba, mas rojo y tenue abajo, nada bajo el horizonte.
+    namespace atm = scene::atmosphere;
+    const atm::PhysicalSun noon = atm::physicalSun(core::normalize(core::Vec3{0.2f, 1.0f, 0.1f}));
+    const atm::PhysicalSun low = atm::physicalSun(core::normalize(core::Vec3{1.0f, 0.05f, 0.0f}));
+    const atm::PhysicalSun night = atm::physicalSun(core::normalize(core::Vec3{1.0f, -0.1f, 0.0f}));
+    check(noon.intensity > 2.4f && noon.intensity < 3.0f && approx(noon.color.x, 1.0f) && noon.color.z > 0.85f,
+          "mediodia: blanco calido");
+    check(low.intensity < noon.intensity * 0.8f && low.color.z < 0.5f * noon.color.z, "sol bajo: tenue y dorado");
+    check(night.intensity == 0.0f, "bajo el horizonte: nada");
+}
+
 void testEpicPreset() {
     std::printf("Preset Epico\n");
     const ComponentPreset* epic = nullptr;
@@ -414,6 +462,18 @@ void testAutoExposureMetering() {
     check(room_night < room_day - 0.3f, "el mismo interior de noche: rodilla");
     const float room_dusk = ae::meterHistogram(room.data(), min_ev, max_ev, 0.5f);
     check(room_dusk <= room_day + 1e-4f && room_dusk >= room_night - 1e-4f, "atardecer: entre el dia y la noche");
+
+    // Adaptacion parcial (Luz fisica > exposure_adaptation): de dia lo oscuro
+    // solo se compensa en parte; lo claro, entero; de noche, como siempre.
+    const float room_partial = ae::meterHistogram(room.data(), min_ev, max_ev, 0.0f, 0.75f);
+    check(room_full > 0.0f && approx(room_partial, std::clamp(room_full * 0.75f, min_ev, max_ev)),
+          "adaptacion 0.75: el interior queda algo mas oscuro");
+    const Bins bright = histogram({{1.0f, 700u}, {2.5f, 300u}});
+    check(approx(ae::meterHistogram(bright.data(), min_ev, max_ev, 0.0f, 0.5f),
+                 ae::meterHistogram(bright.data(), min_ev, max_ev, 0.0f, 1.0f)),
+          "adaptacion: lo claro se compensa entero");
+    check(approx(ae::meterHistogram(room.data(), min_ev, max_ev, 1.0f, 0.5f), room_night),
+          "adaptacion: de noche no cambia");
 
     // Sin pixeles: exposicion neutra.
     const Bins empty{};
@@ -535,6 +595,7 @@ int main() {
     testModelInstantiation();
     testPostVolumes();
     testUltraRealisticPreset();
+    testPhotorealPreset();
     testEpicPreset();
     testAutoExposureMetering();
     testSharedVector();

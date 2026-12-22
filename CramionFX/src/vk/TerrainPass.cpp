@@ -902,7 +902,8 @@ void TerrainPass::recordGrassCull(const vk::raii::CommandBuffer& cmd, std::uint3
         // Extincion del cesped (1/m): cuanta hoja se cruza por metro (~2 con
         // los valores por defecto). La auto-sombra y la oclusion de grass.frag.
         const float sigma = std::clamp(r.density * r.width * 0.6f, 0.5f, 12.0f);
-        p.sun = core::Vec4{grass_to_sun_.x, grass_to_sun_.y, grass_to_sun_.z, sigma};
+        // Sin sombra de la hierba (setGrassShadows(false)): extincion 0.
+        p.sun = core::Vec4{grass_to_sun_.x, grass_to_sun_.y, grass_to_sun_.z, grass_shadows_ ? sigma : 0.0f};
         // El desvanecido empieza antes del maximo (smoothstep con bordes iguales: indefinido).
         const float fade_start = std::min(std::max(mid_distance, max_distance * 0.7f), max_distance * 0.98f);
         p.rings = core::Vec4{mid_distance, far_spacing, far_cells, fade_start};

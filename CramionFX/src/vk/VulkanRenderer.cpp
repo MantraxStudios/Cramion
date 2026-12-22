@@ -6312,7 +6312,12 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         // Tramo de la niebla por altura (0 = sin limite por arriba).
         const float fog_min = std::max(post_.fog_min_distance, 0.0f);
         const float fog_max = post_.fog_max_distance > 0.0f ? std::max(post_.fog_max_distance, fog_min) : 1.0e9f;
-        light_data.fog_range = Vec4{fog_min, fog_max, 0.0f, 0.0f};
+        // z: perspectiva aerea (Luz fisica; aerial_perspective.glsl), 0 = no.
+        // Analitica: vale igual en las caras de la sonda (reflejos con el mismo aire).
+        const float aerial = std::isfinite(post_.aerial_perspective)
+                                 ? std::clamp(post_.aerial_perspective, 0.0f, 16.0f)
+                                 : 0.0f;
+        light_data.fog_range = Vec4{fog_min, fog_max, aerial, 0.0f};
     }
     // y: luz volumetrica. No en las caras de la sonda: su imagen es de la
     // camara de pantalla.
@@ -6486,9 +6491,10 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     // cielo ni la GI en esos pixeles); w: SSAO sobre lo horneado (0..1).
     light_data.probe_trust.z = lightmapsActive() && baked_.lightmaps.has_irradiance ? 1.0f : 0.0f;
     light_data.probe_trust.w = lightmap_ao_;
-    // Disco solar tenido y peso del degradado del cielo (lighting.frag).
-    light_data.sky_tint = core::Vec4{sky_push_.sun_tint.x, sky_push_.sun_tint.y, sky_push_.sun_tint.z,
-                                     sky_push_.custom.x};
+    // Disco solar tenido y peso del degradado del cielo (lighting.frag). El
+    // tinte del sol fisico (setSunDiskTint) va encima del del Sky.
+    light_data.sky_tint = core::Vec4{sky_push_.sun_tint.x * sun_disk_tint_.x, sky_push_.sun_tint.y * sun_disk_tint_.y,
+                                     sky_push_.sun_tint.z * sun_disk_tint_.z, sky_push_.custom.x};
     // Sondas de reflexion colocadas de esta vista (VulkanRendererReflectionProbes.cpp).
     fillPlacedProbes(light_data, camera.position(), frame_index);
     light_buffers_[frame_index].write(&light_data, sizeof(light_data));
@@ -13096,6 +13102,9 @@ void VulkanRenderer::recordAutoExposurePass(const vk::raii::CommandBuffer& cmd, 
     push.speed_down = std::max(post_.adaptation_speed_down, 0.01f);
     // La rodilla nocturna solo de noche (con la luz del dia de este frame).
     push.night = std::clamp(1.0f - last_daylight_, 0.0f, 1.0f);
+    // Adaptacion parcial del ojo (Luz fisica del post-procesado).
+    push.adaptation = std::isfinite(post_.exposure_adaptation) ? std::clamp(post_.exposure_adaptation, 0.0f, 1.0f)
+                                                               : 1.0f;
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *exposure_average_pass_.pipeline());
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *exposure_average_pass_.layout(), 0,
                            *exposure_average_sets_[0], nullptr);

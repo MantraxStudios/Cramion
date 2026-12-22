@@ -115,8 +115,9 @@ struct GpuLights {
     // entonces bajo el horizonte el color del degradado en vez de apagarlo).
     core::Vec4 sky_tint{1.0f, 1.0f, 1.0f, 0.0f};
     // Niebla por altura: x = desde donde se acumula (m), y = hasta donde (m;
-    // muy grande = sin limite). lighting.frag, water.frag y
-    // transparent_fog.glsl (vidrio, .crshader transparentes).
+    // muy grande = sin limite). z = perspectiva aerea (Luz fisica del
+    // post-procesado, aerial_perspective.glsl; 0 = no). lighting.frag,
+    // water.frag y transparent_fog.glsl (vidrio, .crshader transparentes).
     core::Vec4 fog_range{0.0f, 1.0e9f, 0.0f, 0.0f};
     // Luces puntuales por teselas (solo lighting.frag): la imagen, a la
     // resolucion interna, en light_tiles[2] x light_tiles[3] teselas de
@@ -600,6 +601,8 @@ struct GpuExposurePush {
     // 0 de dia .. 1 de noche (1 - luz del dia): la rodilla y la luz fuerte de
     // AutoExposureMath.h solo actuan de noche.
     float night = 0.0f;
+    // PostProcessSettings::exposure_adaptation (1 = compensa entero, como antes).
+    float adaptation = 1.0f;
 };
 
 // Estado de la auto-exposicion en la GPU (exposure_average.comp). Persiste
@@ -614,7 +617,7 @@ struct GpuExposureState {
 static_assert(sizeof(GpuCompositeSettings) == 15 * 16,
               "GpuCompositeSettings debe coincidir con composite.frag (std140)");
 static_assert(sizeof(GpuHdrOutputPush) == 32, "GpuHdrOutputPush debe coincidir con hdr_output.frag");
-static_assert(sizeof(GpuExposurePush) == 36, "GpuExposurePush debe coincidir con exposure_average.comp");
+static_assert(sizeof(GpuExposurePush) == 40, "GpuExposurePush debe coincidir con exposure_average.comp");
 static_assert(sizeof(GpuCameraFxPush) == 128, "GpuCameraFxPush debe coincidir con camera_fx.frag");
 
 // Datos de las cascadas para el shader de iluminacion.

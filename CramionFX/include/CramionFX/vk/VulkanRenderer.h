@@ -962,6 +962,10 @@ public:
     void setCloudSettings(const CloudSettings& settings) { cloud_settings_ = settings; }
     // Color del cielo fisico o degradado (componente Sky).
     void setSkyColors(const SkyColorSettings& settings) { sky_colors_ = settings; }
+    // Tinte LINEAL del disco del sol, encima del del Sky (1 = sin cambio): el
+    // sol fisico (Luz fisica del post-procesado, scene/Atmosphere.h) lo pone
+    // del color y el brillo de la luz que llega al suelo.
+    void setSunDiskTint(const core::Vec3& tint) { sun_disk_tint_ = tint; }
     const SkyColorSettings& skyColors() const { return sky_colors_; }
     bool cloudsEnabled() const { return clouds_enabled_; }
     // Tope de calidad propio del renderizador (el movil en Baja y Media): con
@@ -1264,7 +1268,27 @@ public:
             staticGeometryChanged();
         }
     }
-    void setFoliageSettings(const FoliageSettings& settings) { foliage_pass_.setSettings(settings); }
+    void setFoliageSettings(const FoliageSettings& settings) {
+        foliage_settings_wanted_ = settings;
+        applyFoliageShadowOptions();
+    }
+    // Sombra de los arboles a gusto del jugador (Graphics.set "foliage_shadows"
+    // y "foliage_shadow_lod"), encima de lo de cada Foliage. false = ningun
+    // arbol hace sombra del sol. lod: 0 = hasta el shadow_distance de la
+    // vegetacion (lo de siempre: los cercanos con todo el detalle, el resto con
+    // la malla media); 1 = tambien los de detalle medio, hasta lod2_distance;
+    // 2 = todos, hasta max_distance. Nunca mas alla del alcance de las sombras
+    // del sol (Graphics.set("shadow_distance"); por defecto 100 m en PC).
+    void setFoliageShadowOptions(bool enabled, int lod) {
+        foliage_shadows_ = enabled;
+        foliage_shadow_lod_ = std::clamp(lod, 0, 2);
+        applyFoliageShadowOptions();
+    }
+    bool foliageShadowsEnabled() const { return foliage_shadows_; }
+    int foliageShadowLod() const { return foliage_shadow_lod_; }
+    // La sombra de la hierba (Graphics.set("grass_shadows"), TerrainPass::setGrassShadows).
+    void setGrassShadowsEnabled(bool enabled) { terrain_pass_.setGrassShadows(enabled); }
+    bool grassShadowsEnabled() const { return terrain_pass_.grassShadows(); }
     void setFoliageSpecies(const std::array<asset::TreeSpecies, FoliagePass::kSpecies>& species) {
         foliage_pass_.setSpecies(species);
     }
@@ -1922,6 +1946,7 @@ private:
     GpuCloudPush cloud_shadow_push_{};
     CloudSettings cloud_settings_{};
     SkyColorSettings sky_colors_{};
+    core::Vec3 sun_disk_tint_{1.0f, 1.0f, 1.0f};  // setSunDiskTint
     double cloud_wind_offset_[2] = {0.0, 0.0};  // lo que ha avanzado el viento (m)
     // Sonda de reflexion de la escena y la imagen HDR donde se dibuja cada
     // cara antes de copiarla al cubo (no se usa la del frame: el SSR y la GI
@@ -2751,6 +2776,22 @@ private:
     bool layer_override_ = false;
     std::uint32_t voxel_layers_ = scene::kDefaultRenderLayers;
     std::uint32_t foliage_layers_ = scene::kDefaultRenderLayers;
+    // Lo que pide la escena (setFoliageSettings) y las opciones del jugador
+    // para la sombra de los arboles (setFoliageShadowOptions).
+    FoliageSettings foliage_settings_wanted_{};
+    bool foliage_shadows_ = true;
+    int foliage_shadow_lod_ = 0;
+    void applyFoliageShadowOptions() {
+        FoliageSettings s = foliage_settings_wanted_;
+        if (!foliage_shadows_) {
+            s.cast_shadows = false;
+        } else if (foliage_shadow_lod_ == 1) {
+            s.shadow_distance = std::max(s.shadow_distance, s.lod2_distance);
+        } else if (foliage_shadow_lod_ == 2) {
+            s.shadow_distance = std::max(s.shadow_distance, s.max_distance);
+        }
+        foliage_pass_.setSettings(s);
+    }
     // Sombra del arma en primera persona (CameraViewmodel::casts_shadows):
     // copias de sus actores con el transform real (solo sombras), que
     // recordActorShadows dibuja ademas de actor_draws_.

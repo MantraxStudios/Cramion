@@ -67,6 +67,31 @@ std::vector<ComponentPreset> postProcessingPresets() {
                        "Todos los efectos prendidos con valores de camara real: GI, reflejos, SSAO, volumetrica, "
                        "bokeh, motion blur y LODs casi sin error. El mas pesado",
                        ultra));
+    // Fotorrealista: el realismo sale de la LUZ, no de un filtro. Sol y cielo
+    // de la misma atmosfera (color e intensidad del sol por la transmitancia
+    // del aire, como el Atmosphere Sun Light de Unreal), perspectiva aerea
+    // (lo lejano se azula y se vela), un ojo que no compensa toda la sombra y
+    // AgX sin gradacion encima (contraste, saturacion y temperatura neutros,
+    // sin LUT). Bloom con umbral 0 y poco (el velo de una lente de verdad) y
+    // la lente casi invisible. Apenas cuesta: la perspectiva aerea es
+    // analitica y el sol se calcula una vez por frame en la CPU.
+    out.push_back(post("Fotorrealista",
+                       "Luz fisica: sol y cielo de la misma atmosfera (el color y la fuerza del sol cambian con la "
+                       "hora como en la realidad), perspectiva aerea, adaptacion del ojo parcial y AgX sin "
+                       "gradacion encima. Pone el cielo fisico en vez de la foto HDR del Sky",
+                       {{"auto_exposure", true}, {"exposure_compensation", 0.0}, {"min_ev", -5.0}, {"max_ev", 2.5},
+                        {"adaptation_speed_up", 2.5}, {"adaptation_speed_down", 0.8}, {"night_vision", 1.0},
+                        {"tonemapper", "AgX Punchy"}, {"bloom", true}, {"bloom_intensity", 0.03},
+                        {"bloom_threshold", 0.0}, {"bloom_scatter", 1.0}, {"contrast", 1.0}, {"saturation", 1.0},
+                        {"vibrance", 0.0}, {"temperature", 0.0}, {"tint", 0.0}, {"vignette", true},
+                        {"vignette_intensity", 0.15}, {"vignette_smoothness", 0.6}, {"chromatic_aberration", 0.0},
+                        {"film_grain", 0.015}, {"lens_distortion", 0.0}, {"lens_flare", 0.15}, {"motion_blur", true},
+                        {"motion_blur_intensity", 0.5}, {"motion_blur_max", 0.04}, {"light_shafts", true},
+                        {"light_shaft_intensity", 0.6}, {"ambient_occlusion", true}, {"global_illumination", true},
+                        {"reflections", true}, {"contact_shadows", true}, {"contact_shadow_length", 0.75},
+                        {"volumetric_light", true}, {"volumetric_density", 0.0008}, {"volumetric_anisotropy", 0.7},
+                        {"fog_density", 0.0}, {"physical_sun", true}, {"physical_sky", true},
+                        {"aerial_perspective", 1.5}, {"exposure_adaptation", 0.75}, {"override_physical", true}}));
     out.push_back(post("Cinematografico", "ACES, sombras verdeazuladas y luces calidas, grano, bokeh y destellos",
                        {{"tonemapper", "ACES"}, {"contrast", 1.15}, {"saturation", 0.95}, {"vibrance", 0.15},
                         {"temperature", 8.0}, {"lift", {0.0, 0.012, 0.025}}, {"gain", {1.03, 1.0, 0.95}},
