@@ -73,12 +73,14 @@ std::vector<ComponentPreset> postProcessingPresets() {
     // (lo lejano se azula y se vela), un ojo que no compensa toda la sombra y
     // AgX sin gradacion encima (contraste, saturacion y temperatura neutros,
     // sin LUT). Bloom con umbral 0 y poco (el velo de una lente de verdad) y
-    // la lente casi invisible. Apenas cuesta: la perspectiva aerea es
-    // analitica y el sol se calcula una vez por frame en la CPU.
+    // la lente casi invisible. La luz fisica apenas cuesta (la perspectiva
+    // aerea es analitica y el sol se calcula una vez por frame en la CPU),
+    // pero sin la foto HDR se dibujan las nubes volumetricas del Sky.
     out.push_back(post("Fotorrealista",
                        "Luz fisica: sol y cielo de la misma atmosfera (el color y la fuerza del sol cambian con la "
                        "hora como en la realidad), perspectiva aerea, adaptacion del ojo parcial y AgX sin "
-                       "gradacion encima. Pone el cielo fisico en vez de la foto HDR del Sky",
+                       "gradacion encima. Pone el cielo fisico en vez de la foto HDR del Sky: si el Sky tiene "
+                       "nubes volumetricas, se ven (y cuestan mas que la foto)",
                        {{"auto_exposure", true}, {"exposure_compensation", 0.0}, {"min_ev", -5.0}, {"max_ev", 2.5},
                         {"adaptation_speed_up", 2.5}, {"adaptation_speed_down", 0.8}, {"night_vision", 1.0},
                         {"tonemapper", "AgX Punchy"}, {"bloom", true}, {"bloom_intensity", 0.03},
