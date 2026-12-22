@@ -21,6 +21,7 @@
 #include "CramionFX/vk/TerrainPass.h"
 #include "CramionFX/vk/VoxelPass.h"
 #include "CramionFX/vk/FoliagePass.h"
+#include "CramionFX/scene/FoliageShadow.h"
 #include "CramionFX/vk/FluidPass.h"
 #include "CramionFX/vk/VfxPass.h"
 #include "CramionFX/vk/VideoTextures.h"
@@ -1278,7 +1279,9 @@ public:
     // vegetacion (lo de siempre: los cercanos con todo el detalle, el resto con
     // la malla media); 1 = tambien los de detalle medio, hasta lod2_distance;
     // 2 = todos, hasta max_distance. Nunca mas alla del alcance de las sombras
-    // del sol (Graphics.set("shadow_distance"); por defecto 100 m en PC).
+    // del sol (Graphics.set("shadow_distance"); por defecto 100 m en PC) con
+    // un 40 % de margen (scene/FoliageShadow.h): mas lejos no se ve sombra y
+    // dibujar esos arboles en cada cascada costaba decenas de ms.
     void setFoliageShadowOptions(bool enabled, int lod) {
         foliage_shadows_ = enabled;
         foliage_shadow_lod_ = std::clamp(lod, 0, 2);
@@ -2785,10 +2788,12 @@ private:
         FoliageSettings s = foliage_settings_wanted_;
         if (!foliage_shadows_) {
             s.cast_shadows = false;
-        } else if (foliage_shadow_lod_ == 1) {
-            s.shadow_distance = std::max(s.shadow_distance, s.lod2_distance);
-        } else if (foliage_shadow_lod_ == 2) {
-            s.shadow_distance = std::max(s.shadow_distance, s.max_distance);
+        } else {
+            // Hasta el alcance de las sombras del sol (con su margen), no mas:
+            // sigue a Graphics.set("shadow_distance") (esto se llama cada frame).
+            s.shadow_distance = scene::foliageShadowDistance(s.shadow_distance, s.lod2_distance, s.max_distance,
+                                                             foliage_shadow_lod_,
+                                                             cascades_.shadowDistance() * scene::kFoliageShadowReach);
         }
         foliage_pass_.setSettings(s);
     }

@@ -30,6 +30,7 @@
   - 0 = lo de siempre.
   - 1 = también los de detalle medio.
   - 2 = todos.
+  - Con 1 y 2, nunca más allá del alcance de las sombras del sol más un 40 % (`scene/FoliageShadow.h`).
 
   Nunca más allá del alcance de las sombras del sol.
 - **`grass_shadows`**: auto-sombra y oclusión de la hierba.
@@ -50,7 +51,7 @@ Las tres se aplican al momento, salen en `Graphics::getAll()` y se guardan en el
 ### Cambios a tener en cuenta
 - **El cielo físico no usa la foto HDR**: tampoco para la luz ambiente ni para los reflejos. Una escena pensada para su foto (por ejemplo, un cielo cubierto) cambia de cara al ponerlo.
 - **La perspectiva aérea no llega a las nubes volumétricas ni al path tracing**, y mide la altura sin el origen flotante.
-- **`foliage_shadow_lod` 1 y 2** solo se notan si el alcance de las sombras del sol (`shadow_distance`) pasa de la distancia de sombras de la vegetación (140 m por defecto), y dibujan más árboles en las cascadas.
+- **`foliage_shadow_lod` 1 y 2** llegan como mucho al alcance de las sombras del sol (`shadow_distance`) más un 40 %: con el sol a 100 m, 140 m. Si un Foliage ya pide eso o más, no cambian nada. Cuestan, porque hay más árboles en las cuatro cascadas: en un bosque grande con una RTX 4060 Ti, pasar la sombra de los árboles de 35 a 100 m sube la GPU de 19 a 37 ms. Sin el tope, 1 y 2 habrían dibujado los árboles hasta 450 m y hasta 3 km.
 
 ### Falta probar
 - **En el editor, a mano**: el preset en escenas de interior y con el ciclo de día y noche.

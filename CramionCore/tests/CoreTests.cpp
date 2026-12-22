@@ -9,6 +9,7 @@
 #include "CramionCore/ecs/World.h"
 #include "CramionFX/core/SharedVector.h"
 #include "CramionFX/scene/Atmosphere.h"
+#include "CramionFX/scene/FoliageShadow.h"
 #include "CramionFX/vk/AutoExposureMath.h"
 
 #include <array>
@@ -330,6 +331,23 @@ void testUltraRealisticPreset() {
 // Fotorrealista (Luz fisica): sol y cielo fisicos, perspectiva aerea,
 // adaptacion parcial, AgX sin gradacion; y en un volumen local sobrescribe la
 // seccion Luz fisica (los demas presets no la tocan).
+// Sombra de los arboles con Graphics.set("foliage_shadow_lod"): nunca mas alla
+// del alcance de las sombras del sol con su margen (scene/FoliageShadow.h).
+void testFoliageShadowReach() {
+    std::printf("Sombra de la vegetacion\n");
+    using cramion::scene::foliageShadowDistance;
+    const float reach = 100.0f * cramion::scene::kFoliageShadowReach;  // sol a 100 m
+    check(foliageShadowDistance(35.0f, 450.0f, 3000.0f, 0, reach) == 35.0f, "lod 0: la del Foliage");
+    check(std::abs(foliageShadowDistance(35.0f, 450.0f, 3000.0f, 1, reach) - 140.0f) < 1e-3f,
+          "lod 1: hasta el alcance del sol (no 450 m)");
+    check(std::abs(foliageShadowDistance(35.0f, 450.0f, 3000.0f, 2, reach) - 140.0f) < 1e-3f,
+          "lod 2: hasta el alcance del sol (no 3 km)");
+    check(foliageShadowDistance(35.0f, 90.0f, 3000.0f, 1, reach) == 90.0f, "lod 1: lod2_distance si queda dentro");
+    check(foliageShadowDistance(200.0f, 450.0f, 3000.0f, 2, reach) == 200.0f, "nunca baja lo que pide el Foliage");
+    check(std::abs(foliageShadowDistance(35.0f, 450.0f, 3000.0f, 2, 300.0f * 1.4f) - 420.0f) < 1e-3f,
+          "sigue al alcance del sol (300 m)");
+}
+
 void testPhotorealPreset() {
     std::printf("Preset Fotorrealista\n");
     const ComponentPreset* photo = nullptr;
@@ -596,6 +614,7 @@ int main() {
     testPostVolumes();
     testUltraRealisticPreset();
     testPhotorealPreset();
+    testFoliageShadowReach();
     testEpicPreset();
     testAutoExposureMetering();
     testSharedVector();
