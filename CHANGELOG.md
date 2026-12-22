@@ -24,6 +24,13 @@
 
   Cumple las medidas de un día despejado: el sol de mediodía ilumina unas 4,4 veces más que el cielo.
 
+  Coste medido con una RTX 4060 Ti (1455×651 con DLAA, la misma imagen con el juego en pausa, con y sin el preset):
+  - Mundo de día: de 11,3 a 11,8 ms de GPU, nubes volumétricas del Sky incluidas (la foto HDR las tapaba).
+  - Mundo al atardecer: de 11,6 a 12,1 ms.
+  - Mundo de noche: de 11,0 a 11,3 ms.
+  - Una arena sin nubes: 10,0 ms con y sin el preset.
+  - Los FPS los marca la CPU y varían igual con y sin el preset.
+
 ### Sombras de la vegetación (configuración gráfica)
 - **`foliage_shadows`**: los árboles de la Vegetación hacen sombra o no, encima de la casilla de cada Foliage. Apagadas, las cascadas dejan de redibujarse por el viento.
 - **`foliage_shadow_lod`**: hasta qué nivel de detalle hacen sombra los árboles.
