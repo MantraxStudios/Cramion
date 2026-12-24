@@ -17,9 +17,13 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **3.1.3** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **3.2.0** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 3.2
+
+Luz de cine, agua y praderas de verdad. **El sol hace sombra en todo el paisaje**, hasta 8 km y también con lo que no sale en la imagen; antes, más allá de 100 m todo quedaba a pleno sol. Las cascadas se ajustan desde la luz direccional. **El path tracing ya sirve para jugar**: toda la luz trazada, como en Cycles, con DLSS Ray Reconstruction en GPU RTX y 60 FPS con el presupuesto adaptativo. **El agua es otra**: ondas de centímetros que rebotan en lo que tocan, olas que se achican con el fondo y rompen en la orilla, espuma de encaje, barcas sin agua dentro y ningún hueco con la cámara a medias. **La hierba es una pradera**: matas de muchos tamaños y 16 plantas que salen donde les toca. Además, cortezas y abetos nuevos, luz física con un preset **Fotorrealista** y niveles de detalle hechos a mano. Las escenas, prefabs y juegos de antes cargan igual; lo que cambia de aspecto está en *Cambios a tener en cuenta* de [CHANGELOG.md](CHANGELOG.md).
 
 ## Novedades de la 3.1.3
 

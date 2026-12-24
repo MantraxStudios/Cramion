@@ -26,7 +26,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.1.3</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.2</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -142,6 +142,15 @@
     <tr><td>Radio de la fuente<br><code>source_radius</code></td><td>numero</td><td>0,05</td><td>0 a 2</td><td>Tamano de la bombilla. Con sombras por rayos: pequeno = sombra nitida, grande = borde suave (una lampara, una ventana)</td></tr>
     <tr><td>Modo (horneado)<br><code>bake_mode</code></td><td>opcion</td><td>Mixta</td><td>Mixta, Horneada, Solo tiempo real</td><td>Mixta: luz y sombras en tiempo real, rebote horneado. Horneada: el sol se dibuja en tiempo real con sus sombras horneadas en el lightmap (sin coste de sombras); las puntuales y los focos, con su luz y sus sombras horneadas (no se dibujan). Solo tiempo real: el horneado la ignora</td></tr>
     <tr><td>Capas con sombra<br><code>shadow_layers</code></td><td>capas de fisica</td><td>todas</td><td></td><td>Capas de render (Mesh Renderer) cuya sombra proyecta esta luz</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Cascadas (CSM)</strong></td></tr>
+    <tr><td>Distancia de sombras<br><code>csm_distance</code></td><td>numero</td><td>0</td><td>0 a 1000</td><td>Metros hasta los que llegan las cuatro cascadas nitidas. Mas lejos = sombras finas mas lejos, pero menos detalle cerca (el mismo mapa cubre mas). 0 = automatico (100 m). Los equipos modestos usan una parte; el jugador puede mandar otra con Graphics.set(&quot;shadow_distance&quot;)</td></tr>
+    <tr><td>Reparto<br><code>csm_distribution</code></td><td>numero</td><td>0,75</td><td>0 a 1</td><td>Como se reparten las cascadas sin distancias a mano: 0 = tramos iguales, 1 = casi todo el detalle junto a la camara</td></tr>
+    <tr><td>Cascada 1 hasta<br><code>csm_split_1</code></td><td>numero</td><td>0</td><td>0 a 1000</td><td>Metros donde acaba la mas nitida. 0 = automatico</td></tr>
+    <tr><td>Cascada 2 hasta<br><code>csm_split_2</code></td><td>numero</td><td>0</td><td>0 a 1000</td><td>Metros donde acaba la segunda. 0 = automatico</td></tr>
+    <tr><td>Cascada 3 hasta<br><code>csm_split_3</code></td><td>numero</td><td>0</td><td>0 a 1000</td><td>Metros donde acaba la tercera (la cuarta llega a la distancia de sombras). 0 = automatico</td></tr>
+    <tr><td>Mezcla entre cascadas<br><code>csm_blend</code></td><td>numero</td><td>0,12</td><td>0 a 0,5</td><td>Parte final de cada cascada que se funde con la siguiente, para que el cambio no se vea como una linea. 0 = corte seco</td></tr>
+    <tr><td>Sombras lejanas<br><code>far_shadows</code></td><td>si/no</td><td>si</td><td></td><td>Mas alla de las cascadas: arboles, montes, casas y personajes grandes siguen dando sombra hasta el horizonte (mapas aparte que se redibujan de vez en cuando). Sin ellas, lo lejano queda todo al sol</td></tr>
+    <tr><td>Sombras lejanas hasta<br><code>far_shadow_distance</code></td><td>numero</td><td>0</td><td>0 a 8000</td><td>Metros. 0 = automatico: hasta donde haya algo cargado</td></tr>
   </tbody>
 </table>
 <h3 id="Camera">Camara <code>Camera</code></h3>
@@ -254,10 +263,20 @@
     <tr><td>Largo maximo (m)<br><code>contact_shadow_length</code></td><td>numero</td><td>0,5</td><td>0,05 a 3</td><td>Tope del rayo. El largo real es el que las cascadas no resuelven (unos centimetros cerca, mas lejos): el resto de la sombra ya lo dan las cascadas</td></tr>
     <tr><td>Distancia (m)<br><code>contact_shadow_distance</code></td><td>numero</td><td>60</td><td>5 a 200</td><td>Hasta donde se ven: se funden suave en el ultimo tercio (sin corte) y nunca pasan de donde acaban las sombras en cascada</td></tr>
     <tr><td>Luz volumetrica<br><code>volumetric_light</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>
-    <tr><td>Densidad del polvo<br><code>volumetric_density</code></td><td>numero</td><td>0,004</td><td>0 a 0,2</td><td>Cuanto polvo hay en el aire (hasta 60 m de la camara). Lo ilumina el sol, las luces y tambien el cielo, asi que se ve en todas direcciones. 0.004 = dia claro (rayos de sol entre los arboles); 0.015 = bruma; 0.04 = niebla densa</td></tr>
+    <tr><td>Densidad del polvo<br><code>volumetric_density</code></td><td>numero</td><td>0,004</td><td>0 a 0,2</td><td>Cuanto polvo hay en el aire (en el tramo de abajo). Lo ilumina el sol, las luces y tambien el cielo, asi que se ve en todas direcciones. 0.004 = dia claro (rayos de sol entre los arboles); 0.015 = bruma; 0.04 = niebla densa</td></tr>
     <tr><td>Anisotropia<br><code>volumetric_anisotropy</code></td><td>numero</td><td>0,6</td><td>-0,9 a 0,95</td><td>0 = igual en todas direcciones, cerca de 1 = hacia delante</td></tr>
+    <tr><td>Polvo: desde (m)<br><code>volumetric_min_distance</code></td><td>numero</td><td>0</td><td>0 a 450</td><td>Distancia a la camara donde empieza el polvo: antes el aire queda limpio. El borde se funde suave</td></tr>
+    <tr><td>Polvo: hasta (m)<br><code>volumetric_max_distance</code></td><td>numero</td><td>60</td><td>1 a 500</td><td>Hasta donde llega el polvo (y los rayos de luz en el aire). Mas lejos = rayos mas largos, pero con los mismos pasos por rayo, mas gruesos. 60 m por defecto</td></tr>
     <tr><td>Niebla<br><code>fog_density</code></td><td>numero</td><td>0,0018</td><td>0 a 0,05</td><td>Densidad de la niebla por altura a nivel 0 (1/m). 0.0018 = bruma de un escenario pequeno; 0.0002 = mundo abierto (se ve a kilometros); 0 = sin niebla</td></tr>
     <tr><td>Niebla: caida con la altura<br><code>fog_height_falloff</code></td><td>numero</td><td>0,08</td><td>0,0001 a 1</td><td>Lo rapido que se aclara al subir (1/m): mas = solo a ras de suelo</td></tr>
+    <tr><td>Niebla: desde (m)<br><code>fog_min_distance</code></td><td>numero</td><td>0</td><td>0 a 5000</td><td>La niebla empieza a acumularse a esta distancia de la camara: lo cercano queda nitido y el horizonte sigue velado</td></tr>
+    <tr><td>Niebla: hasta (m)<br><code>fog_max_distance</code></td><td>numero</td><td>0</td><td>0 a 20000</td><td>Deja de acumularse mas alla (lo de mas lejos no se vela mas). 0 = sin limite</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Luz fisica</strong></td></tr>
+    <tr><td>Sobrescribir<br><code>override_physical</code></td><td>si/no</td><td>no</td><td></td><td>Este volumen cambia esta seccion; si no, sale de los globales</td></tr>
+    <tr><td>Sol fisico<br><code>physical_sun</code></td><td>si/no</td><td>no</td><td></td><td>El color y la intensidad del sol salen de la atmosfera (lo que el aire deja llegar al suelo): blanco calido a mediodia, dorado al atardecer, rojo al ponerse. El color y la intensidad de la Luz direccional no cuentan (su direccion, sus sombras y sus capas si)</td></tr>
+    <tr><td>Cielo fisico<br><code>physical_sky</code></td><td>si/no</td><td>no</td><td></td><td>El cielo de la atmosfera (Rayleigh, Mie y las nubes volumetricas del Sky) en vez de la foto HDR o el degradado del Sky: cielo, sol y luz ambiente cuadran entre si</td></tr>
+    <tr><td>Perspectiva aerea<br><code>aerial_perspective</code></td><td>numero</td><td>0</td><td>0 a 8</td><td>El aire entre la camara y lo lejano: las montanas se azulan y se aclaran con la distancia (menos aire cuanto mas alto). 0 = no, 1 = dia muy limpio (se ve a ~80 km), 2 = dia normal (~40 km), 4 = calima (~20 km)</td></tr>
+    <tr><td>Adaptacion del ojo<br><code>exposure_adaptation</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>Cuanto compensa la auto-exposicion lo que es mas oscuro que un dia de sol. 1 = todo (la sombra y lo nublado quedan tan claros como el sol, como siempre); 0.7 = como el ojo: lo oscuro sigue algo mas oscuro</td></tr>
     <tr><td colspan="5"><strong class="text-white">Rendimiento</strong></td></tr>
     <tr><td>Sobrescribir<br><code>override_performance</code></td><td>si/no</td><td>no</td><td></td><td>Este volumen cambia esta seccion; si no, sale de los globales</td></tr>
     <tr><td>LODs automaticos<br><code>lods</code></td><td>si/no</td><td>si</td><td></td><td>Los modelos estaticos pesados se dibujan simplificados (tambien en las sombras) cuando la diferencia no se ve en pantalla</td></tr>
@@ -341,7 +360,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.1.3. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.2. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>

@@ -1,8 +1,85 @@
 # Cambios
 
-## Próxima versión (rama `luz-fotorrealista`)
+## 3.2.0
 
-**Luz física y preset Fotorrealista.** El post-procesado tiene una sección nueva, **Luz física**. El sol saca el color y la fuerza de la misma atmósfera que dibuja el cielo, el cielo puede ser el de la atmósfera en vez de la foto HDR, hay perspectiva aérea para lo lejano y una adaptación del ojo que no lo compensa todo. Con todo eso, un preset nuevo: **Fotorrealista**. La sección viene apagada: las escenas, prefabs, `.crdata` y juegos de antes cargan igual y se ven igual. Además, la configuración gráfica separa las sombras de la vegetación, las CVars de scripts pueden dejar la compilación para cuando se pare el Play, y un estado del Animator que nombra un `.cranim` solo por su nombre ya no sale en pose T.
+**Luz de cine, agua y praderas de verdad.** El sol hace sombra en todo el paisaje, hasta 8 km, y también con lo que no sale en la imagen; las cascadas se ajustan desde la luz. El **path tracing** ya sirve para jugar en las GPU RTX, con DLSS Ray Reconstruction. El **agua** es nueva: ondas de centímetros que chocan y rebotan, olas que se achican con el fondo y rompen en la orilla, espuma de encaje y la cámara a medias sin huecos. La **hierba** es una pradera, con matas de muchos tamaños y 16 plantas. Además, cortezas y abetos nuevos, una sección de **Luz física** con el preset **Fotorrealista** (apagada por defecto) y niveles de detalle hechos a mano. Las escenas, prefabs, `.crdata` y juegos de antes cargan igual; lo que cambia de aspecto está en *Cambios a tener en cuenta*.
+
+### Sombras del sol: cascadas y sombras lejanas
+- **Sombras lejanas** (`far_shadows`, activas por defecto). Más allá de las cascadas (100 m) todo quedaba a pleno sol: árboles sin sombra, laderas planas, un monte que no tapaba nada. Ahora una capa más del mapa de sombras cubre el resto del paisaje, hasta 8 km:
+  - hasta tres niveles alrededor de la cámara, cada uno unas cuatro veces más grande, con lo que no se mueve: terreno, árboles, casas y bloques;
+  - un cuarto más para lo animado (un personaje de veinte metros a 300 m), cada frame y solo si lo hay.
+  - Los niveles se redibujan por turnos, nunca dos en el mismo frame, cuando la cámara se aleja, gira el sol o cambia algo dentro. Girar la cámara no redibuja ninguno.
+  - Las leen la iluminación, el aire, el agua, el vidrio y las partículas. Con trazado de rayos manda la más oscura de las dos.
+- **Lo que no sale en la imagen también da sombra.** Un árbol a tu espalda, un monte a un lado o una torre fuera de plano siguen haciendo sombra sobre lo que ves. Antes, el terreno solo proyectaba con los trozos elegidos para la cámara, los árboles solo hasta su distancia de sombras y lo alto que quedaba a más de unos 76 m hacia el sol se descartaba. Ahora cada mapa elige lo suyo con el volumen que va de él al sol, y los árboles se reparten en la GPU (`foliage_shadow_cull.comp`).
+- **Cascadas a tu medida** (componente Luz, direccional, grupo **Cascadas (CSM)**): distancia de sombras (`csm_distance`), reparto (`csm_distribution`), dónde acaba cada cascada a mano (`csm_split_1` a `csm_split_3`), mezcla entre ellas (`csm_blend`), sombras lejanas (`far_shadows`) y hasta dónde (`far_shadow_distance`, 0 = automático).
+- **La distancia de sombras del jugador** (`shadow_distance`) llega ahora a 1000 m. La ventana Configuración gráfica enseña los **mapas en uso**: qué cubre cada uno y cuánto mide su texel. El MCP `graphics_settings` devuelve y cambia lo mismo.
+- **La sombra de un bosque es la de sus hojas y cuesta menos de la mitad.** Cada especie se dibuja una vez desde el sol, con su malla de más detalle y en 16 rumbos, y en los mapas cada árbol pone su silueta con relieve (`vk/FoliageSilhouettes.h`): se ven los pisos del pino y los claros del abedul. En un pinar cerrado, con todos los árboles haciendo sombra, las cascadas bajan de 12,1 a 4,7 ms; el motor 3.1.3, que solo contaba los de alrededor, gasta 5,2. Los que están a menos de 18 m siguen con su malla. Ocupa 28 MB, solo si hay árboles.
+- **Un terreno con agujeros cuesta menos**: solo los trozos que los tocan descartan píxeles, en la imagen y en las sombras.
+- **Bajo tierra** (una mina, una cueva), los mapas del sol se quedan con los árboles de alrededor: los del monte de encima no añadían nada.
+- **La hierba en sombra ya no se queda negra**: la oclusión de pantalla la oscurecía dos veces.
+
+  Coste medido con una RTX 4060 Ti (1680×1050): en un valle con 1600 bosques, todas las sombras del sol cuestan 0,7 ms por frame. Redibujar un mapa lejano, 0,6 ms como mucho. Con las cascadas a 200 m cuesta lo mismo que a 100 m.
+
+### Path tracing en tiempo real
+- **Trazado completo para jugar** (`path_tracing_realtime`, apagado por defecto). La luz de cada píxel sale de un camino por frame: sol, cielo, luces, rebotes y reflejos, como en Cycles o Arnold. DLSS Ray Reconstruction le quita el ruido en vez de DLSS. Hace falta una GPU RTX con el driver 580 o más nuevo; en las demás, la opción avisa y el juego sigue con el render de siempre.
+  - Está en Configuración gráfica, en el botón **Path Tracing** de la vista Escena, en `Graphics::set` y en el MCP.
+  - `path_tracing_realtime_bounces` (1 a 8), `path_tracing_realtime_samples` (caminos por píxel, 1 a 4) y `path_tracing_sun_angle` (diámetro del sol en grados: más grande, sombras más suaves).
+  - De lectura: `path_tracing_realtime_supported` y `path_tracing_realtime_status`, que dice por qué no está.
+  - Con el presupuesto adaptativo elige el modo de DLSS que llega a los FPS pedidos. En una RTX 4060 Ti, a 1680×1050 y sin escalar: 17,0 ms en un valle con 1600 bosques y 13,5 ms en una arena con un personaje de veinte metros. Con 60 FPS de objetivo, el valle baja a 9,5 ms.
+- **El path tracing de referencia y los rayos ganan calidad**: el metal rugoso conserva su energía (GGX de dispersión múltiple) y los brillos de segundo rebote no llenan la imagen de puntos (*Filter Glossy*, como en Cycles).
+
+### Árboles
+- **Cortezas nuevas de roble, pino, abeto y abedul.** Crestas y surcos de borde roto, escamas por capas, grietas finas, liquen y papel que se levanta. El contraste lo hace el relieve y no el color, y el tono cambia por zonas para que no se note la repetición, que además es más grande.
+- **El abeto tiene agujas de verdad**: finas (1,5 mm) y en brotes, en vez de un peine ancho. La copa acaba en punta.
+- **Los árboles lejanos se parecen al de cerca.** Sus hojas eran dos o tres veces más grandes de la cuenta y la copa ocupaba hasta un 50 % más. Ahora ocupa entre un 99 y un 122 % de la de cerca y las hojas miden lo mismo.
+- **Ya no se ve a través de las copas lejanas**: cada tarjeta recorta con su propio ruido.
+- **La luz de las copas sigue al path tracing.** El sol se reparte dentro de la copa y se apaga con los metros de hojas que hay hasta él, la luz rebotada atraviesa la hoja y el lado en sombra de un abeto ya no sale negro. Medido contra el trazado del propio motor, en sombra: 35, 36, 24 frente a 37, 37, 24.
+- **Las agujas no brillan como plástico** con el sol de lado.
+- **Con rayos ya no hay picos negros al pie de los troncos**: la madera que ven los rayos cabe siempre dentro de la que se dibuja (`asset::buildTreeRays`).
+
+### Niveles de detalle hechos a mano
+- **Un modelo con piezas `_LOD1`, `_LOD2`… las usa** en vez de las que simplifica el motor. Valen hasta siete niveles y la consola dice cuáles ha cogido (`[Modelo] …: 7 LODs a mano`).
+
+### Desenfoque de la cámara
+- **La profundidad de campo cuesta entre cuatro y once veces menos**, con la misma lente y el mismo desenfoque. Un mapa diminuto (`dof_tiles.frag`) guarda lo más cercano de cada zona, y cada píxel recoge solo hasta donde puede llegarle algo desenfocado; donde todo está enfocado no lee nada. En una RTX 4060 Ti, a 1680×1050: de 3,1 a 0,4 ms en un valle, de 3,9 a 0,35 en una arena y de 2,7 a 0,85 entre la hierba.
+- **Ya no deja una malla de puntos en lo desenfocado**: las muestras van mucho más juntas.
+- **El desenfoque de movimiento** lee una muestra por píxel de rastro en vez de 24 siempre: igual de suave.
+
+### Memoria de vídeo
+- **Con la tarjeta llena, lo que más se usa se queda en ella** (`VK_EXT_memory_priority`): la imagen y los mapas de sombras van antes que las texturas. Al llenarse, el driver mandaba a la RAM justo lo último creado, que suelen ser los mapas de sombras o los del trazado. Con una tarjeta de 8 GB y el editor y el juego abiertos a la vez, lo peor al encender el path tracing pasa de 82 a 38 ms por frame mientras se asienta.
+- **Cambiar de DLSS a Ray Reconstruction y volver ya no deja memoria ocupada.**
+- **Al apagar los rayos con la tarjeta llena, su memoria se libera en un segundo.** Antes, en diez.
+
+### Vulkan
+- **Sin errores propios en la capa de validación**, tampoco en la de sincronización. Se corrigen dos que ya venían: los datos de los micromapas de opacidad van alineados a 256 bytes y las copias de historia de la GI, los reflejos y las sombras por rayos esperan a la del frame anterior.
+
+### Agua
+- **Entrar en el agua la mueve como en la vida real.** Al andar salen ondas de 2,5 cm, al correr de 5 y al caer desde 2 m de 9. Se abren, se frenan y se apagan. Antes eran de 40 a 50 cm y el agua saltaba. Ahora cada cuerpo aparta el agua que ocupa y la GPU mueve las ondas (`water_ripples.comp`, dos rejillas de 5 y 20 cm). Se ven por el brillo y por un poco de espuma, no por la altura.
+- **Las ondas chocan y rebotan** en rocas, postes, muros y cascos, y no suben por la orilla. El motor mira desde arriba lo que se dibuja (`WaterField`, `water_maps.comp`), no solo los colliders.
+- **Las olas ya no atraviesan el suelo.** Se achican con la profundidad de verdad: terreno, bloques y objetos. En la playa se levantan, rompen y mueren en la arena, con una línea de agua que sube y baja. Entre ola y ola queda agua clara.
+- **Dentro de una barca no hay agua**, flote o esté amarrada. Cada píxel del agua sabe por dónde va el casco, así que la ola llega hasta la madera y no la pasa. Una rampa, un escalón o una balsa se siguen mojando.
+- **Lo que flota se mece y no bota.** Una caja que cae desde 3 m queda quieta en unos 3 segundos. Lo ligero flota más alto que lo pesado, según la masa y el volumen. Nada de lo que flotaba se hunde.
+- **Espuma de verdad.** Nace donde la ola rompe, en la orilla y en los objetos, con forma de encaje y burbujas. Se deshace en pocos segundos y se la lleva el agua. En rocas, postes y cascos es una orla de medio metro como mucho, y a la sombra es gris clara y no azul. Un lago en calma ya no tiene una banda blanca en la orilla.
+- **Ríos.** El agua blanca sale solo donde algo la hace: escalones, cuestas fuertes, sitios estrechos, la orilla de fuera de las curvas y detrás de las piedras. El resto baja liso.
+- **La cámara a medias no deja ver el vacío.** Cada píxel sabe si está por encima o por debajo de la ola. Las dos mitades se tocan en un menisco fino (`water_line.frag`), con olas o sin ellas, también en los mundos de bloques.
+- **El agua refleja lo lejano.** Los árboles y los montes que se ven en pantalla a más de 70 m salen en el reflejo, rotos por las olas. Antes quedaba su silueta rellena de cielo pálido.
+- **Un lago dentro de una mina o una cueva** ya no toma por fondo el terreno que tiene encima.
+- **Desde debajo se ve la superficie**, con el círculo de cielo y el reflejo del fondo, en vez de un color plano. Los rayos de sol y las motas llegan hasta ella, sin una raya recta en el horizonte (`waterInside` en `water_common.glsl`).
+- **Un mar lejano ya no apaga las ondas** de un río o de un lago más alto. Con dos vistas abiertas en el editor, la segunda no toca las ondas de la primera.
+- **Propiedades nuevas** del componente Agua, grupo *Física*: *Ondas al moverse* (`ripple_strength`, 1), *Espuma en los objetos* (`contact_foam`, 1) y *Barcas sin agua dentro* (`dry_hulls`, sí).
+
+  Coste medido con una RTX 4060 Ti (1680×1050, calidad alta, editor abierto), en milisegundos, antes y ahora: mar abierto 1,39 → 1,72; playa 1,75 → 2,12; lago 2,82 → 1,19; piscina 3,73 → 1,44; con la cámara dentro de la piscina 3,30 → 1,72 y dentro del mar 1,45 → 2,15; río 2,64 → 0,87; rocas y muelle de cerca 3,28 → 1,77. En calidad baja, la playa 0,90 → 1,09. Los reflejos se siguen ahora por tandas y lo que tapa la tierra no se calcula.
+
+### Hierba y plantas
+- **Dieciséis plantas hechas por el motor** crecen entre la hierba, sin modelos de fuera: hierba corta, hierba alta con espiga, mata seca, trébol, llantén, helecho, junco, totora, margarita, amapola, botón de oro, espliego, cardo, ortiga, brezo y arbustillo. Cada una tiene tres formas y tres niveles de detalle, se mece con el viento y se aparta cuando algo la pisa.
+- **Cada planta crece donde le toca**: en corros y según la capa del terreno, la pendiente, la altura y la humedad, que sube en lo hondo, en las orillas y a la sombra de los árboles. Helechos bajo los árboles, juncos y totoras en la orilla, flores y cardos al sol.
+- **Grupo Plantas en el componente Hierba** (`Grass`): una mezcla hecha (`plants_mix`: Automática, Solo hierba, Prado, Monte seco, Bosque húmedo, Ribera o Páramo) o una lista a medida de hasta 16, cada una con su peso, tamaño, tinte, corros, capa, humedad, pendiente y alturas.
+- **Briznas nuevas**: con curva, nervio, puntas secas o rotas y anchos distintos. Forman matas de muchos tamaños, sueltas y en grupos, con claros entre ellas. La luz atraviesa la hoja, unas matas dan sombra a otras y el pie queda oscuro sin llegar a negro.
+- **El prado ya no se acaba a unos metros.** Más allá de las briznas sigue en matas anchas (`far_distance`, 150 m) y, después, el suelo pinta el mismo prado: mismas manchas, mismo tono, misma luz. No se ve ninguna línea. Mirado desde arriba también se dibuja brizna a brizna, sin geometría.
+- **Los bordes son naturales**: la hierba entra en el camino a lenguas, con brotes sueltos, y ya no hay una franja lisa entre la hierba y la tierra.
+- **En PC modestos (perfil Bajo) se ve la misma pradera** con menos detalle. Antes eran palitos sueltos sobre un suelo liso.
+- **En el modo compatible** (GPU viejas y móviles) la hierba ya no sale casi negra.
+- **Gasta menos memoria**: 20 bytes por brizna en vez de 32 y listas a la medida de lo que cabe en la vista. En TitanOfFury, 85 MB menos de vídeo.
 
 ### Luz física (post-procesado)
 - **Sol físico** (`physical_sun`). Color e intensidad del sol según la luz que deja pasar la atmósfera (Rayleigh, Mie y ozono, los coeficientes de `sky_lut.frag`, integrados en 64 pasos una vez por frame, `CramionFX/scene/Atmosphere.h`). Con el sol a 90° da (1, 0,965, 0,91) e intensidad 2,83; a 10°, (1, 0,82, 0,60) y 2,16; a 2°, (1, 0,55, 0,17) y 1,04. En el horizonte llega a 0 sin salto. El color y la intensidad de la Luz direccional no cuentan; su dirección, sus sombras y sus capas sí. El disco del sol se tiñe igual (`VulkanRenderer::setSunDiskTint`). De noche, la luna de siempre.
@@ -38,9 +115,8 @@
   - 1 = también los de detalle medio.
   - 2 = todos.
   - Con 1 y 2, nunca más allá del alcance de las sombras del sol más un 40 % (`scene/FoliageShadow.h`).
+  - Con las sombras lejanas activas no hace falta: todos los árboles que tapan el sol hacen sombra.
 - **`foliage_shadow_cap`** (lectura): ese tope en metros.
-
-  Nunca más allá del alcance de las sombras del sol.
 - **`grass_shadows`**: auto-sombra y oclusión de la hierba.
 
 Las tres se aplican al momento, salen en `Graphics::getAll()` y se guardan en el `.ini` de la configuración gráfica. En el renderer: `setFoliageShadowOptions`, `setGrassShadowsEnabled`.
@@ -60,12 +136,24 @@ Las tres se aplican al momento, salen en `Graphics::getAll()` y se guardan en el
 - **`script.cpp.ReloadInPlay`** (activa por defecto, guardada en `ProjectSettings/CVars.json`). Apagada, lo que se guarda en Play se compila al parar, como el *Recompile After Finished Playing* de Unity. *Compilar ahora* y `cpp_compile` siguen compilando al momento.
 
 ### Cambios a tener en cuenta
+- **Las escenas se ven más oscuras de lejos**, y es lo correcto: lo que estaba a más de 100 m recibía el sol aunque tuviera un monte delante. Si una escena contaba con esa luz, sube la luz ambiente o la GI, o quita *Sombras lejanas* en la luz direccional.
+- **`shadow_distance` de cada Vegetación** y `foliage_shadow_lod` solo cuentan sin sombras lejanas (modo compatible, móviles o `far_shadows` apagado).
+- **Los árboles se giran en 16 rumbos** (antes, en cualquiera), para que su sombra sea exacta: en una escena que ya existía, cada uno gira 11 grados como mucho.
+- **Con el path tracing en tiempo real**, los mapas de sombras del sol bajan a 2048 como mucho: solo los leen el aire, el agua y los vidrios.
 - **El cielo físico no usa la foto HDR**: tampoco para la luz ambiente ni para los reflejos. Una escena pensada para su foto (por ejemplo, un cielo cubierto) cambia de cara al ponerlo.
-- **La perspectiva aérea no llega a las nubes volumétricas ni al path tracing**, y mide la altura sin el origen flotante.
-- **`foliage_shadow_lod` 1 y 2** llegan como mucho al alcance de las sombras del sol (`shadow_distance`) más un 40 %: con el sol a 100 m, 140 m. Si un Foliage ya pide eso o más, no cambian nada. Cuestan, porque hay más árboles en las cuatro cascadas: en un bosque grande con una RTX 4060 Ti, pasar la sombra de los árboles de 35 a 100 m sube la GPU de 19 a 37 ms. Sin el tope, 1 y 2 habrían dibujado los árboles hasta 450 m y hasta 3 km.
+- **La perspectiva aérea no llega a las nubes volumétricas ni al path tracing de referencia**, y mide la altura sin el origen flotante.
+- **Las ondas del agua al moverse son de centímetros** (antes, de decímetros). Si un juego quiere más, *Ondas al moverse* sube hasta 3.
+- **Lo que flota ya no bota y lo ligero flota más alto que lo pesado**: cuenta la masa y el volumen. Con *Empuje* se ajusta. La corriente de un río arrastra más.
+- **Dentro de las barcas no se dibuja el agua.** Para una hundida a propósito, quita *Barcas sin agua dentro*.
+- **Las olas del mar se achican cerca de la costa**, y *Espuma de orilla* (`shore_foam`) ya no pinta una banda blanca de ese ancho: 0 la quita, desde medio metro sale toda, y en rocas, postes y cascos la orla llega a medio metro como mucho.
+- **El agua refleja los montes y los árboles lejanos**, no solo el cielo: un lago entre montes sale más oscuro que antes.
+- **Salen plantas entre la hierba** (mezcla *Automática*). Para dejar solo la hierba: *Mezcla* = *Solo hierba*. Donde está pintada su capa, el suelo lejano también es prado.
+- **Con la cámara dentro del mar** el agua cuesta unas 7 décimas de milisegundo más (la superficie se ve de verdad y no de un color plano). En una piscina o un lago cuesta menos.
+- **`density` y `max_distance` de la hierba** son las del perfil Alto: en Bajo hay menos briznas y llegan hasta unos 45 m.
 
 ### Falta probar
-- **En el editor, a mano**: el preset en escenas de interior y con el ciclo de día y noche.
+- **En una GPU AMD o Intel**: el path tracing en tiempo real necesita una NVIDIA RTX; lo demás está probado en una RTX 4060 Ti, también en el modo compatible y en el perfil Bajo.
+- **En el editor, a mano**: el preset Fotorrealista en escenas de interior y con el ciclo de día y noche.
 - **En un móvil Android** con Vulkan completo.
 - **Linux**: esta versión sale solo para Windows.
 

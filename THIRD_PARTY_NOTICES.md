@@ -31,7 +31,7 @@ Cramion uses the following libraries, each under its own license. Exported games
 | DirectX Shader Compiler | LLVM (Apache-2.0 con excepción LLVM) / NCSA | https://github.com/microsoft/DirectXShaderCompiler |
 | AMD FidelityFX (FSR 3.1, SDK 1.1.4) | MIT | https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK |
 | AMD FidelityFX FSR 1 (cabeceras de shader `ffx_a.h` y `ffx_fsr1.h`, commit a21ffb8f6c13233ba336352bdff293894c706575) | MIT | https://github.com/GPUOpen-Effects/FidelityFX-FSR |
-| NVIDIA DLSS | NVIDIA RTX SDKs License (ver `licencias/NVIDIA-DLSS-LICENSE.txt`) | https://github.com/NVIDIA/DLSS |
+| NVIDIA DLSS (Super Resolution y Ray Reconstruction) | NVIDIA RTX SDKs License (ver `licencias/NVIDIA-DLSS-LICENSE.txt`) | https://github.com/NVIDIA/DLSS |
 | bundletool (solo exportación Android) | Apache-2.0 | https://github.com/google/bundletool |
 | llvm-mingw (compilador de los scripts de C++ incluido con el editor, `toolchain/`; no va en los juegos exportados) | Apache-2.0 con excepción LLVM; las cabeceras y librerías de mingw-w64 con las suyas (ver `licencias/llvm-mingw-LICENSE.txt`) | https://github.com/mstorsjo/llvm-mingw |
 | WebXR Input Profiles (modelos de los mandos de Meta Quest 3) | MIT | https://github.com/immersive-web/webxr-input-profiles |

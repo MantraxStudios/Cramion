@@ -26,7 +26,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.1.3</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.2</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -139,16 +139,22 @@ Graphics::save();                       // el juego lo recuerda la próxima vez<
     <tr><td><code>shadows</code></td><td>true / false</td><td>Sombras.</td></tr>
     <tr><td><code>shadow_quality</code></td><td><code>"auto"</code>, <code>"low"</code>, <code>"medium"</code>, <code>"high"</code>, <code>"ultra"</code></td><td>Resolución del mapa de sombras del sol: según el PC, 1024, 2048, 4096 o 6144 por cascada.</td></tr>
     <tr><td><code>shadow_resolution</code></td><td>0, 512 .. 8192</td><td>Lo mismo en píxeles (0 = según el PC).</td></tr>
+    <tr><td><code>shadow_distance</code></td><td>0, 40 .. 1000</td><td>Hasta cuántos metros llegan las cuatro cascadas del sol. 0 = la de la luz (<code>csm_distance</code>) o, si tampoco la dice, según el PC: 60, 80 o 100 m. Más distancia, sombras de cerca menos nítidas; el coste casi no cambia.</td></tr>
+    <tr><td><code>far_shadows</code></td><td>true / false</td><td><a href="render.html#sombras">Sombras lejanas</a>: el sol también proyecta sombra más allá de las cascadas, hasta 8 km (por defecto activas). Apagadas, lo lejano queda a pleno sol.</td></tr>
     <tr><td><code>texture_quality</code></td><td><code>"auto"</code>, <code>"low"</code>, <code>"medium"</code>, <code>"high"</code>, <code>"ultra"</code>, <code>"max"</code></td><td>Lado máximo de las texturas: según el PC, 1024, 2048, 4096, 8192 o 16384.</td></tr>
     <tr><td><code>texture_max_size</code></td><td>0, 64 .. 16384</td><td>Lo mismo en píxeles (0 = según el PC).</td></tr>
     <tr><td><code>texture_filtering</code></td><td><code>"auto"</code>, <code>"off"</code>, <code>"2x"</code>, <code>"4x"</code>, <code>"8x"</code>, <code>"16x"</code> (o 0, 1 .. 16)</td><td>Filtrado anisotrópico de las texturas: suelos, carreteras y paredes vistos en ángulo nítidos en vez de borrosos. <code>auto</code> = según el PC (4x en Bajo, 8x en Medio, 16x en Alto y Ultra); se limita al máximo de la GPU (<code>texture_filtering_max</code>). Se aplica al momento.</td></tr>
     <tr><td><code>texture_lod_bias</code></td><td>-1 .. 2</td><td>Sesgo de los mipmaps: negativo = más nítidas (y más parpadeo de lejos), positivo = más suaves. 0 = normal. Se aplica al momento.</td></tr>
     <tr><td><code>ray_tracing</code></td><td>true / false</td><td>GI, reflejos y sombras del sol y de las luces con trazado de rayos (si la GPU lo admite: <code>ray_tracing_supported</code>). Apagado no ocupa memoria.</td></tr>
+    <tr><td><code>path_tracing_realtime</code></td><td>true / false</td><td><a href="render.html#path-tracing-juego">Path tracing en tiempo real</a>: toda la luz trazada, con DLSS Ray Reconstruction. Solo en GPU RTX con el driver 580 o más nuevo (<code>path_tracing_realtime_supported</code>); en las demás no cambia nada y <code>path_tracing_realtime_status</code> dice por qué.</td></tr>
+    <tr><td><code>path_tracing_realtime_bounces</code></td><td>1 .. 8</td><td>Rebotes de la luz (por defecto 3).</td></tr>
+    <tr><td><code>path_tracing_realtime_samples</code></td><td>1 .. 4</td><td>Caminos por píxel en cada frame (por defecto 1).</td></tr>
+    <tr><td><code>path_tracing_sun_angle</code></td><td>0.1 .. 20</td><td>Diámetro del sol en grados para el path tracing (por defecto 0.53): más grande, sombras más suaves.</td></tr>
     <tr><td><code>reflection_probe</code></td><td>true / false</td><td>Sonda de reflexión del entorno.</td></tr>
     <tr><td><code>sky_occlusion</code></td><td>true / false</td><td>Oclusión del cielo vista desde arriba (sin trazado de rayos): bajo los árboles y los tejados llega menos cielo.</td></tr>
     <tr><td><code>occlusion_culling</code></td><td>true / false</td><td>No dibujar lo que queda tapado.</td></tr>
     <tr><td><code>foliage_shadows</code></td><td>true / false</td><td>Sombra del sol de los árboles de la <a href="editor-herramientas.html#vegetacion">Vegetación</a> (componente Foliage), encima de la casilla de cada uno. <code>false</code> = ningún árbol hace sombra: las cascadas dejan de redibujarse cada frame por el viento (más FPS). Se aplica al momento y se guarda con <code>Graphics::save()</code>.</td></tr>
-    <tr><td><code>foliage_shadow_lod</code></td><td>0, 1, 2</td><td>Qué árboles hacen sombra: 0 = hasta la distancia de sombras de cada Foliage (lo de siempre: los cercanos con todo el detalle, el resto con la malla media); 1 = también los de detalle medio (hasta <em>Detalle bajo desde</em>); 2 = todos (hasta la distancia máxima). Siempre con tope en el alcance de las sombras del sol (<code>shadow_distance</code>) más un 40 %: más lejos no queda sombra que ver y cada árbol se dibujaría en las cuatro cascadas. Con el sol a 100 m, 1 y 2 llegan a 140 m (si el Foliage ya pide eso o más, no cambian nada) y solo se distinguen con un alcance mayor. Cuestan: más árboles en las cascadas.</td></tr>
+    <tr><td><code>foliage_shadow_lod</code></td><td>0, 1, 2</td><td>Qué árboles hacen sombra: 0 = hasta la distancia de sombras de cada Foliage (lo de siempre: los cercanos con todo el detalle, el resto con la malla media); 1 = también los de detalle medio (hasta <em>Detalle bajo desde</em>); 2 = todos (hasta la distancia máxima). Siempre con tope en el alcance de las sombras del sol (<code>shadow_distance</code>) más un 40 %: más lejos no queda sombra que ver y cada árbol se dibujaría en las cuatro cascadas. Con el sol a 100 m, 1 y 2 llegan a 140 m (si el Foliage ya pide eso o más, no cambian nada) y solo se distinguen con un alcance mayor. Cuestan: más árboles en las cascadas. <strong>Con las sombras lejanas activas (<code>far_shadows</code>) no hace falta</strong>: todos los árboles que tapan el sol hacen sombra.</td></tr>
     <tr><td><code>foliage_shadow_cap</code></td><td>metros (lectura)</td><td>Ese tope: el alcance de las sombras del sol con un 40 % de margen (140 m con el sol a 100 m). Un menú puede usarlo para saber si el motor lo tiene.</td></tr>
     <tr><td><code>grass_shadows</code></td><td>true / false</td><td>Sombra de la hierba (componente Grass): su auto-sombra del sol y la oclusión dentro del césped. La hierba no está en los mapas de sombra, así que no cambia el coste; <code>false</code> = la hierba entera a la luz.</td></tr>
     <tr><td><code>cascade_debug</code></td><td>true / false</td><td>Colorea las cascadas de sombra (depurar).</td></tr>
@@ -162,6 +168,7 @@ Graphics::save();                       // el juego lo recuerda la próxima vez<
   </tbody>
 </table>
 <p>De solo lectura: <code>gpu</code>, <code>hardware_tier</code>, <code>vram_mb</code>, <code>vram_used_mb</code>, <code>ray_tracing_supported</code>,
+  <code>path_tracing_realtime_supported</code> y <code>path_tracing_realtime_status</code> (<code>"en marcha"</code>, <code>"apagado"</code> o el motivo),
   <code>render_width</code>/<code>render_height</code> (resolución interna), <code>screen_width</code>/<code>screen_height</code> (salida) y
   <code>gpu_ms</code> (milisegundos de GPU por frame), <code>texture_filtering_active</code> (anisotrópico en uso) y
   <code>texture_filtering_max</code> (el máximo de la GPU). De la <a href="salida-imagen.html">salida de imagen</a>:
@@ -286,7 +293,7 @@ CRAMION_SCRIPT(Opciones)</code></pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.1.3. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.2. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>

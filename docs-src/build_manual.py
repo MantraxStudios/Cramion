@@ -516,7 +516,7 @@ hub_main = f"""
     <main class="doc">
       <div class="doc-inner" style="max-width: 1040px">
         <section class="hero">
-          <a class="badge" href="novedades-24.html#v313"><b>Nuevo en la {VERSION}</b> El agua reacciona al jugador, niebla y polvo con distancias y preset Épico {icon("arrow")}</a>
+          <a class="badge" href="novedades-24.html#v320"><b>Nuevo en la {VERSION}</b> Sombras en todo el paisaje, path tracing para jugar, agua y praderas nuevas {icon("arrow")}</a>
           <h1>Documentación de Cramion</h1>
           <div class="intro">{intro_html}</div>
           <div class="actions">

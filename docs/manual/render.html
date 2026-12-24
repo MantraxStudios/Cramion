@@ -26,7 +26,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.1.3</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.2</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -169,6 +169,31 @@
   <em>Muestras</em> máximas y <em>Empezar de nuevo</em>. El vidrio, el agua, las partículas y el post-procesado se
   dibujan encima como siempre. Los rebotes chocan con los modelos de escenario, el terreno y los árboles de la
   Vegetación; los vóxeles, la hierba y los personajes animados solo están en el primer punto (lo que ve la cámara).
+</p>
+
+<h3 id="path-tracing-juego">Path tracing en tiempo real, para jugar</h3>
+<p>
+  El mismo trazado también sirve para jugar, sin esperar a que se limpie la imagen: actívalo con <em>Path tracing en
+  tiempo real</em> en <a href="#grafica">Configuración gráfica</a> o en el menú del botón <strong>Path Tracing</strong>.
+  La luz de cada píxel sale de un camino por frame (sol, cielo, luces, rebotes y reflejos), como en Cycles o Arnold, y
+  <strong>DLSS Ray Reconstruction</strong> le quita el ruido en el sitio de DLSS. Hace falta una GPU NVIDIA RTX con el
+  driver 580 o más nuevo; en las demás, la opción dice por qué no está y el juego sigue con el render de siempre.
+</p>
+<ul>
+  <li><strong>Rebotes</strong> (1 a 8, por defecto 3): 2 o 3 en exteriores, 5 o más en interiores que solo se iluminan por
+    una ventana.</li>
+  <li><strong>Caminos por píxel</strong> (1 a 4, por defecto 1): con más, menos ruido que limpiar en sombras y reflejos. Cada
+    uno repite el coste del trazado.</li>
+  <li><strong>Diámetro del sol</strong> (en grados, por defecto 0,53, el de verdad): más grande, sombras más suaves, como con
+    una nube fina delante.</li>
+  <li>Con el <strong>presupuesto adaptativo</strong> elige solo el modo de DLSS que llega a los FPS pedidos. En una RTX 4060
+    Ti, a 1680 × 1050, un valle con 1600 bosques sale en 17 ms sin escalar y en 9,5 ms con 60 FPS de objetivo.</li>
+  <li>Mientras está puesto, los mapas de sombras del sol bajan a 2048 como mucho: ya solo los leen el aire, el agua y los
+    vidrios, y esa memoria hace falta para el trazado.</li>
+</ul>
+<p>
+  Desde un script, para el menú del juego: <code>path_tracing_realtime</code> y sus compañeras en
+  <a href="graphics.html">Graphics</a>.
 </p>
 
 <h3 id="escena-rayos">La escena de rayos</h3>
@@ -373,11 +398,47 @@
 </ul>
 <p>Se aplican en las vistas Lit (no en Unlit ni Wireframe) y no en las capturas de sondas.</p>
 
-<h3 id="sombras">Sombras del sol: cascadas y sombras de contacto</h3>
+<h3 id="sombras">Sombras del sol: cascadas, sombras lejanas y sombras de contacto</h3>
 <p>
   El sol usa <strong>4 cascadas</strong>: mapas de sombra cada vez más grandes según se alejan de la cámara (su resolución
   se elige en <a href="#grafica">Configuración gráfica</a>). Están estabilizadas: el área que cubre cada una no depende de hacia dónde mires y se
   ajusta a la rejilla de texels, así que los bordes no tiemblan al mover la cámara. El borde se suaviza con un filtro PCF.
+</p>
+<p>
+  Hasta dónde llegan y cómo se reparten se elige en la <a href="componentes-basicos.html#Light">luz direccional</a>, en el
+  grupo <strong>Cascadas (CSM)</strong>:
+</p>
+<ul>
+  <li><strong>Distancia de sombras</strong>: hasta dónde llegan las cuatro. 0 = automático (60 m en un PC modesto, 80 en uno
+    medio, 100 en uno potente). Más distancia reparte los mismos píxeles en más terreno: cuesta casi lo mismo, pero las
+    sombras de cerca salen menos nítidas. Una torre o un gigante lucen con 150 a 200 m; un interior, con 30.</li>
+  <li><strong>Reparto</strong>: hacia 1, las cascadas se juntan cerca de la cámara (más nitidez a tus pies); hacia 0, se
+    reparten por igual.</li>
+  <li><strong>Cascada 1, 2 y 3 hasta</strong>: los metros exactos donde acaba cada una, si prefieres ponerlos a mano.</li>
+  <li><strong>Mezcla entre cascadas</strong>: cuánto se funde una con la siguiente para que no se vea la línea.</li>
+</ul>
+<p>
+  La distancia que elija el jugador (<em>Configuración gráfica</em> &gt; Sombras, o
+  <code>Graphics::set("shadow_distance", 160)</code>) manda sobre la de la luz. En <em>Mapas en uso</em> se ve qué cubre cada
+  cascada y cuánto mide su píxel en el suelo, y <em>Ver cascadas</em> las pinta de colores en la escena.
+</p>
+<p>
+  Más allá de las cascadas están las <strong>sombras lejanas</strong> (activas por defecto): una capa más del mapa con hasta
+  tres niveles alrededor de la cámara, cada uno unas cuatro veces más grande, que cubren el paisaje hasta 8 km. Un monte
+  tapa el valle, un bosque a un kilómetro tiene su sombra y las laderas no se ven planas. Guardan lo que no se mueve
+  (terreno, árboles, modelos y bloques) y se redibujan por turnos, nunca dos en el mismo frame: cuestan menos de 1 ms. Lo
+  que se mueve y es grande, como un gigante a 300 m, lleva su propio mapa cada frame. <em>Sombras lejanas hasta</em> pone el
+  límite; 0 llega hasta donde haya algo cargado. El modo compatible y los móviles no las tienen.
+</p>
+<p>
+  <strong>Los árboles dan la sombra de sus hojas.</strong> Cada especie se dibuja una vez desde el sol, con su malla de más
+  detalle y en 16 rumbos, y en los mapas cada árbol pone esa silueta con su relieve; los que tienes al lado, su malla. Así
+  un bosque cerrado cuesta menos de la mitad que dibujándolo hoja a hoja. Se rehacen solas cuando gira el sol y ocupan 28 MB,
+  solo si la escena tiene árboles.
+</p>
+<p>
+  <strong>Lo que no sale en la imagen también da sombra</strong>: un árbol a tu espalda o un monte a un lado siguen
+  tapando el sol en lo que ves.
 </p>
 <p>
   Las <strong>sombras de contacto</strong> (<a href="componentes-basicos.html#PostProcessing">PostProcessing → Efectos</a>)
@@ -430,7 +491,9 @@
   Las sombras de la vegetación se eligen por separado en la <a href="graphics.html">configuración gráfica</a>, encima de lo
   de cada componente: <code>foliage_shadows</code> (los árboles), <code>foliage_shadow_lod</code> (hasta qué nivel de
   detalle hacen sombra) y <code>grass_shadows</code> (la sombra de la hierba). Los niveles de detalle extra nunca
-  pasan del alcance de las sombras del sol más un 40 %: más lejos no habría sombra que ver.
+  pasan del alcance de las sombras del sol más un 40 %. Con las <a href="#sombras">sombras lejanas</a> activas, que es lo
+  de fábrica, todos los árboles que tapan el sol hacen sombra: ni el nivel de detalle ni la distancia de sombras de cada
+  Vegetación los limitan.
 </p>
 
 <h3 id="streaming">Streaming de modelos y animaciones</h3>
@@ -464,6 +527,12 @@
   frame la que basta según lo grande que se ve en pantalla; las sombras lejanas usan versiones aún más simples y los objetos
   diminutos se dejan de dibujar. Las <a href="editor-interfaz.html#paneles">Estadísticas</a> muestran cuántos triángulos y
   objetos se ahorran.
+</p>
+<p>
+  <strong>Los tuyos, hechos a mano</strong>: si el modelo trae sus niveles como piezas aparte, con el mismo nombre y el final
+  <code>_LOD1</code>, <code>_LOD2</code>… hasta <code>_LOD7</code>, el motor usa esos en lugar de los suyos (así los guardan
+  Unity, Blender y casi todos los programas). La pieza sin final, o con <code>_LOD0</code>, es la de cerca. La Consola dice
+  cuántos ha encontrado al cargar el modelo.
 </p>
 
 <h3 id="video">Vídeo en la escena</h3>
@@ -509,7 +578,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.1.3. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.2. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>

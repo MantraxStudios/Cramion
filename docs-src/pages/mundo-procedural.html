@@ -34,26 +34,57 @@
   altura del suelo en un punto.
 </p>
 
-<h3 id="hierba">Hierba (GPU)</h3>
+<h3 id="hierba">Hierba y plantas (GPU)</h3>
 <p>
   El componente <strong class="text-white">Grass</strong> va en el terreno y crece donde está pintada su capa (la seca la
-  amarillea). No hay mallas: cada fotograma un <em>compute shader</em> recorre una rejilla fija al mundo alrededor de la
-  cámara, descarta lo que queda fuera de la vista y escribe las briznas visibles; cerca con 7 tramos y lejos con 3, más
-  anchas y menos. Hasta 3 millones de briznas. Las briznas tienen perfil de hoja, se mecen con rachas de viento y dejan
-  pasar la luz a contraluz (modelo de Disney <em>subsurface</em>, más en la punta).
+  amarillea). No hay mallas de hierba: cada fotograma un <em>compute shader</em> recorre una rejilla fija al mundo
+  alrededor de la cámara, descarta lo que queda fuera de la vista y escribe las briznas visibles. Cerca son finas y curvas;
+  más lejos, menos y más anchas. Cada brizna tiene su nervio, su anchura y su punta: entera, seca o rota. Deja pasar la luz
+  a contraluz y el pie queda en sombra.
 </p>
 <p>
-  <strong>Como un prado de verdad</strong>: las briznas crecen en <em>matas</em> (centros repartidos al azar, uno cada
-  ~0,5 m) que se abren hacia fuera desde su centro, son más altas en el medio y se mecen juntas. Cada mata tiene su tono
-  (unas más amarillas, otras más azuladas) y el campo tiene <em>manchas</em> de 7 y 23 m: zonas frondosas, más altas y
-  oscuras, y zonas pobres, más bajas, claras y amarillentas, con más briznas muertas (paja). Algunas puntas están secas.
-  Todo eso lo escala la <em>Variación de color</em> (0 = todas iguales). La brizna es casi toda del <em>Color de la
-  punta</em>; el <em>Color base</em> solo asoma abajo (lo oscuro del pie lo pone la oclusión).
+  <strong>Como un prado de verdad</strong>: la hierba fina ondula y, entre ella, salen <em>matas</em> de muchos tamaños,
+  sueltas y en grupos, con claros sin ninguna. Unas matas dan sombra a otras. El campo tiene <em>manchas</em> de 7 y 23 m
+  (zonas frondosas, más altas y oscuras, y zonas pobres, más bajas y amarillentas) y rodales bajos, donde crecen el trébol y
+  las flores pequeñas. Todo eso lo escala la <em>Variación de color</em> (0 = todas iguales).
+</p>
+<p>
+  <strong>No se acaba</strong>: más allá de su <em>Distancia</em> sigue en matas anchas hasta <em>Matas lejanas hasta</em>
+  (150 m de fábrica) y, después, el suelo pinta el mismo prado, con las mismas manchas y la misma luz. No se ve ninguna
+  línea donde cambia. Mirado desde arriba también se dibuja brizna a brizna, sin geometría.
+</p>
+<h4 id="plantas">Plantas entre la hierba</h4>
+<p>
+  El motor hace <strong>dieciséis plantas</strong>, sin modelos de fuera: hierba corta, hierba alta con espiga, mata seca,
+  trébol, llantén, helecho, junco, totora, margarita, amapola, botón de oro, espliego, cardo, ortiga, brezo y arbustillo.
+  Cada una tiene tres formas y tres niveles de detalle. Se eligen en el grupo <strong>Plantas</strong> del componente:
+</p>
+<table>
+  <thead><tr><th>Mezcla</th><th>Qué lleva</th></tr></thead>
+  <tbody>
+    <tr><td>Automática</td><td>Páramo si la hierba es apagada o seca; Prado si es verde. Con pocas flores. Es la de fábrica.</td></tr>
+    <tr><td>Solo hierba</td><td>Ninguna planta: solo las briznas.</td></tr>
+    <tr><td>Prado</td><td>Hierba alta y corta, trébol, llantén, margaritas y botones de oro; alguna amapola.</td></tr>
+    <tr><td>Monte seco</td><td>Matas secas, hierba alta, espliego, brezo, cardos y arbustillos.</td></tr>
+    <tr><td>Bosque húmedo</td><td>Helechos, trébol, llantén, ortigas y arbustillos.</td></tr>
+    <tr><td>Ribera</td><td>Juncos, totoras, hierba alta, botones de oro y ortigas.</td></tr>
+    <tr><td>Páramo</td><td>Matas secas, brezo, hierba alta, margaritas, cardos y algún junco.</td></tr>
+    <tr><td>A medida</td><td>Tu lista, de hasta 16. Empieza con la mezcla que había puesta.</td></tr>
+  </tbody>
+</table>
+<p>
+  Dentro de la mezcla, <strong>cada planta crece donde le toca</strong>: en corros, en su capa, hasta cierta pendiente y
+  entre dos alturas, y según la humedad. La humedad general se pone en el componente y sube sola en lo hondo, en las orillas
+  de ríos, lagos y mar y a la sombra de los árboles. Por eso los helechos salen bajo los árboles, los juncos y las totoras
+  en la orilla, y las flores y los cardos al sol.
 </p>
 <p>
   <strong>Reacciona a la física</strong>: los objetos con <code>Rigidbody</code> no estático (y un collider) a menos de
-  120 m de la cámara la apartan y la aplastan; los 32 más cercanos. Propiedades: densidad, distancia máxima y de detalle,
-  altura y su variación, anchura, curvatura, colores de base, punta y seca, viento y cuánto la empujan.
+  120 m de la cámara apartan y aplastan la hierba y las plantas; cuentan los 32 más cercanos.
+</p>
+<p>
+  <strong>Calidad</strong>: las distancias y la densidad son las del perfil Alto. En Medio y Bajo hay menos briznas y llegan
+  menos lejos; lo que falta lo pinta el suelo, así que se ve la misma pradera con menos detalle.
 </p>
 <div class="shots">
   <figure><img src="../img/mundo-hierba.jpg" alt="Hierba de cerca" loading="lazy"><figcaption>Hierba a ras de suelo</figcaption></figure>

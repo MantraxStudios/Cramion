@@ -26,7 +26,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.1.3</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.2</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -130,9 +130,14 @@
   <li><strong>Color profundo</strong>: el del agua honda.</li>
   <li><strong>Luz en las crestas</strong> (<code>scattering</code>): el brillo verde turquesa de las olas a contraluz
     (la luz del sol que atraviesa la cresta).</li>
-  <li><strong>Espuma de orilla</strong> y <strong>Olas en la playa</strong>: espuma donde el agua es poco profunda y
-    bandas que avanzan hacia la orilla. El borde de la espuma se rompe con ruido (no sigue los triángulos del terreno)
-    y solo es opaca donde el agua lame la arena; hacia dentro es encaje que se deshace.</li>
+  <li><strong>Olas en la playa</strong> (<code>shore_waves</code>): las olas se achican con la profundidad de verdad
+    (terreno, bloques y objetos), se levantan al llegar a poca agua, rompen y mueren en la arena. 1 = la altura que le
+    toca por el oleaje; 0 = sin rompientes.</li>
+  <li><strong>Espuma de orilla</strong> (<code>shore_foam</code>, metros): 0 = la orilla sin espuma; desde medio metro,
+    toda. En lo que corta la superficie (rocas, postes, cascos) es el ancho de la orla, con un tope de medio metro. Un
+    agua quieta no hace espuma en sus orillas, aunque este valor sea alto.</li>
+  <li>La <strong>espuma</strong> nace donde la ola rompe, en la orilla y en los objetos. Tiene forma de encaje y
+    burbujas, se deshace en pocos segundos y se la lleva el agua. Entre ola y ola queda agua clara.</li>
   <li><strong>Cáusticas</strong>: la luz que las olas concentran en el fondo.</li>
   <li><strong>Rugosidad</strong>, <strong>Refracción</strong> y <strong>Ondulación fina</strong>.</li>
 </ul>
@@ -148,8 +153,9 @@
 <p>
   Una cinta que sigue sus <em>Puntos del río</em> (posición y ancho). La corriente (<code>flow_speed</code>) arrastra el
   rizado y la espuma con un <em>flow map</em> en dos fases: va más rápida en el centro que en las orillas y mucho más
-  donde el río baja (<strong>rápidos</strong>: vetas de agua blanca con agua oscura entre medias). En las orillas solo
-  hay un borde fino y roto donde el agua lame la tierra.
+  donde el río baja. El <strong>agua blanca</strong> sale sola donde hay algo que la hace: en los escalones, en las cuestas
+  fuertes, donde el río se estrecha, en la orilla de fuera de las curvas y detrás de las piedras. Se deshace corriente
+  abajo. El resto del río baja liso.
 </p>
 <p>
   En las cuestas el río se ve igual de cerca que de lejos: la hondura del agua se mide perpendicular a su superficie
@@ -166,27 +172,60 @@
   <li><strong>Rayos de sol</strong> (<code>god_rays</code>): haces de luz que entran por las olas, con la sombra de lo
     que hay encima.</li>
   <li><strong>Partículas</strong> (<code>particles</code>): motas en suspensión que flotan despacio.</li>
-  <li><strong>Línea del agua</strong>: con la cámara a medias, cada mitad de la pantalla se ve como toca, separadas por
-    el menisco (una línea oscura).</li>
+  <li><strong>Línea del agua</strong>: con la cámara a medias, cada píxel sabe si está por encima o por debajo de la ola.
+    No queda ningún hueco entre las dos mitades, con olas o sin ellas. La línea es un menisco fino, sin salto.</li>
   <li><strong>Cáusticas</strong> sobre el fondo, las rocas y los personajes.</li>
 </ul>
 
 <h3 id="interaccion">Interacción</h3>
 <p>
   Todo lo que tiene collider, Rigidbody, CharacterController (el jugador) o agente de navegación y cruza la superficie
-  deja ondas: al caer salpica y al moverse deja estela; lo que está quieto (postes, rocas) hace rebotar las ondas. Los
-  Rigidbody flotan según <em>Empuje</em> y se frenan con <em>Frenado</em>.
+  mueve el agua. Las ondas son de centímetros, como en la vida real: unos 2 cm al andar, 5 al correr y 9 al caer desde
+  2 m. Dependen de lo que ocupa el cuerpo y de su velocidad. Se abren, se frenan y se apagan. Se ven por el brillo y por
+  un poco de espuma, no porque el agua salte.
 </p>
 <p>
-  <strong>Capas que lo mueven</strong> (grupo Física, <code>ripple_layers</code>): solo las entidades de esas capas mueven
-  esa agua. Por defecto, todas. Sirve para que, por ejemplo, el jugador y los enemigos dejen estela pero no los
-  colliders de las rocas del cauce o los disparos.
+  Las ondas <strong>no atraviesan nada</strong>: rebotan en muros, rocas, postes y cascos, y no suben por la orilla. El
+  motor mira lo que se dibuja, no solo los colliders.
+</p>
+<p>
+  Los <strong>Rigidbody flotan</strong> según <em>Empuje</em> y se frenan con <em>Frenado</em>. Se mecen con la ola que
+  tienen debajo y no botan. Lo ligero flota más alto que lo pesado: cuenta la masa del Rigidbody y el volumen de su
+  collider. Nada se hunde por pesar mucho: lo más pesado queda a siete décimas dentro del agua. La corriente de un río se
+  lleva lo que flota.
+</p>
+<p>
+  Dentro de una <strong>barca</strong> no se dibuja el agua. Vale para lo que flota (hasta 160 m de largo) y para lo que
+  está quieto (hasta 24 m), si tiene un collider que cruce la superficie. En el mar, las de adorno de hasta 12 m valen
+  también sin collider, a menos de 16 m de la cámara. El motor lo decide por la forma: chapa fina y un borde que sube por
+  encima del agua casi todo alrededor. Una rampa, un escalón o una balsa no son barcas y se mojan.
+</p>
+<table>
+  <thead><tr><th>Propiedad</th><th>Clave</th><th>De fábrica</th><th>Rango</th><th>Para qué sirve</th></tr></thead>
+  <tbody>
+    <tr><td>Ondas al moverse</td><td><code>ripple_strength</code></td><td>1</td><td>0 a 3</td>
+      <td>Cuánto mueve el agua lo que la cruza. 1 = como en la vida real. 0 = nada.</td></tr>
+    <tr><td>Espuma en los objetos</td><td><code>contact_foam</code></td><td>1</td><td>0 a 3</td>
+      <td>Espuma donde el agua que se mueve toca rocas, postes, muelles y cascos.</td></tr>
+    <tr><td>Barcas sin agua dentro</td><td><code>dry_hulls</code></td><td>Sí</td><td>Sí o no</td>
+      <td>No dibuja el agua en el hueco de una barca. Quítalo para que se vea inundada.</td></tr>
+  </tbody>
+</table>
+<p>
+  Las tres están en el grupo <strong>Física</strong> del componente. <strong>Capas que lo mueven</strong>
+  (<code>ripple_layers</code>) sigue igual: solo las entidades de esas capas mueven esa agua. Por defecto, todas. Sirve
+  para que, por ejemplo, el jugador y los enemigos dejen estela, pero no los disparos.
 </p>
 
 <h3 id="rendimiento">Rendimiento</h3>
 <p>
   La simulación FFT cuesta muy poco (4 cascadas de 128 × 128 en compute, una vez por frame). Si no hay océano en la
   escena no se simula nada. Bajar <em>Rayos de sol</em> a 0 ahorra trabajo bajo el agua.
+</p>
+<p>
+  Las ondas, la profundidad y los objetos se calculan solo alrededor de la cámara y para una masa de agua a la vez: la
+  más cercana. En calidad <strong>Baja</strong> el mapa se rehace cada tres frames y los reflejos llevan menos muestras.
+  En la más baja de los móviles no hay ondas ni reflejos de la pantalla.
 </p>
         </div>
         <nav class="pager" aria-label="Paginación"><a href="ambiente.html"><span>← Anterior</span><b>Ambiente y clima</b></a><a class="next" href="fuego.html"><span>Siguiente →</span><b>Fuego</b></a></nav>
@@ -211,7 +250,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.1.3. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.2. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
