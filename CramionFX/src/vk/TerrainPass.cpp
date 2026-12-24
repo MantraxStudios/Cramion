@@ -43,15 +43,19 @@ struct GpuTerrainParams {
     core::Vec4 layer_tint[kMaxTerrainLayers];    // rgb tinte, a = tiene color
     core::Vec4 layer_extra[kMaxTerrainLayers];   // x = tiene normal map
     // Suelo bajo la hierba (terrain.frag): x = capa de la hierba (-1 = sin
-    // hierba), y = fuerza, z = empieza lo lejano (m), w = distancia maxima.
+    // hierba), y = 1 si hay briznas + 2 si hay rodales bajos + 4 sin el relieve de lejos, z = empiezan a irse (m), w = distancia maxima.
     core::Vec4 grass_floor;
-    core::Vec4 grass_floor_color;  // rgb = cesped visto de arriba (sRGB), a = umbral de la capa
+    core::Vec4 grass_floor_color;  // rgb = color de la punta (sRGB), a = umbral de la capa
     // x = triplanar, y = nitidez, z = escala de la altura, w = desplazamiento.
     core::Vec4 layer_blend[kMaxTerrainLayers];
     // x = tiene agujeros, y = transicion de la mezcla por altura (0 = sin ella).
     core::Vec4 surface_flags;
+    // El prado de terrain.frag (TerrainPass::grassFloor): color de la base y
+    // variacion; color seco y su capa; altura, extincion, hasta donde las
+    // briznas son todas y area de hoja; hacia el sol.
+    core::Vec4 meadow[4];
 };
-static_assert(sizeof(GpuTerrainParams) == 16 * (2 + 3 * kMaxTerrainLayers + 2 + kMaxTerrainLayers + 1),
+static_assert(sizeof(GpuTerrainParams) == 16 * (2 + 3 * kMaxTerrainLayers + 2 + kMaxTerrainLayers + 1 + 4),
               "GpuTerrainParams debe coincidir con TerrainParams (std140)");
 
 // Debe coincidir con el push de terrain.vert.
@@ -167,7 +171,9 @@ struct PreparedTerrain {
     VulkanImage splat0;
     VulkanImage splat1;
     VulkanImage holes;  // solo si el snapshot tiene agujeros
+    TerrainHoleMap hole_map;
     std::vector<VulkanBuffer> params;
+    TerrainRelief relief;
     TerrainPixels pixels;  // la copia de la CPU para los rayos (compartida, sin copiar)
     std::shared_ptr<GpuTicket> ticket;
     bool adopted = false;
@@ -297,18 +303,11 @@ void TerrainPass::destroy() {
     }
     pending_layers_.clear();
     terrains_.clear();
-    shadow_signature_ = 0;
     retired_.clear();
     layer_sets_.clear();
-    grass_blocks_.clear();
-    retired_grass_.clear();
-    grass_pipeline_ = nullptr;
-    grass_draw_layout_ = nullptr;
-    grass_cull_pipeline_ = nullptr;
-    grass_cull_layout_ = nullptr;
-    grass_pool_ = nullptr;
-    grass_set_layout_ = nullptr;
+    grass_.reset();
     grass_interactors_.clear();
+    grass_water_.clear();
     uploads_.clear();
     for (VulkanBuffer& buffer : staging_) buffer.destroy();
     staging_.clear();
@@ -434,20 +433,22 @@ vk::raii::Pipeline TerrainPass::createTerrainPipeline(bool shadow, bool wire, bo
 
 void TerrainPass::ensurePipelines(const Terrain& terrain) {
     const bool holes = holesReady(terrain);
-    const std::uint32_t key = (holes ? 1u : 0u) | (terrain.features ? 2u : 0u);
-    if (key == 0 || device_ == nullptr || variants_.size() != 8) return;
-    const auto make = [&](std::uint32_t bit, vk::raii::Pipeline& target, bool shadow, bool wire) {
-        if ((variants_tried_ & (1u << bit)) != 0) return;
+    const std::uint32_t features = terrain.features ? 2u : 0u;
+    if ((!holes && features == 0) || device_ == nullptr || variants_.size() != 8) return;
+    const auto make = [&](std::uint32_t bit) {
+        if ((bit & 3u) == 0 || (variants_tried_ & (1u << bit)) != 0) return;
         variants_tried_ |= 1u << bit;
         try {
-            target = createTerrainPipeline(shadow, wire, holes, terrain.features);
+            variants_[bit] = createTerrainPipeline(false, (bit & 4u) != 0, (bit & 1u) != 0, (bit & 2u) != 0);
         } catch (const std::exception& e) {
             // Sin ella se dibuja con la de siempre (sin agujeros ni triplanar).
             std::cerr << "[TerrainPass] No se pudo crear la variante " << bit << " del terreno: " << e.what() << '\n';
         }
     };
-    make(key, variants_[key], false, false);
-    if (wireframe_ && device_->fillModeNonSolidSupported()) make(key | 4u, variants_[key | 4u], false, true);
+    // Con agujeros, las dos: los trozos sin ninguno van con la que no descarta.
+    const std::uint32_t wire = wireframe_ && device_->fillModeNonSolidSupported() ? 4u : 0u;
+    make(features | wire);
+    if (holes) make(features | wire | 1u);
     if (holes && terrain.desc.cast_shadows) {
         if ((variants_tried_ & (1u << 8)) == 0) {
             variants_tried_ |= 1u << 8;
@@ -460,9 +461,8 @@ void TerrainPass::ensurePipelines(const Terrain& terrain) {
     }
 }
 
-vk::Pipeline TerrainPass::gbufferPipelineFor(const Terrain& terrain) const {
+vk::Pipeline TerrainPass::gbufferPipelineFor(const Terrain& terrain, bool holes) const {
     const bool wire = wireframe_ && *gbuffer_wire_pipeline_;
-    const bool holes = holesReady(terrain);
     const std::uint32_t key = (holes ? 1u : 0u) | (terrain.features ? 2u : 0u);
     if (key != 0 && variants_.size() == 8) {
         const vk::raii::Pipeline& variant = variants_[key | (wire ? 4u : 0u)];
@@ -471,518 +471,7 @@ vk::Pipeline TerrainPass::gbufferPipelineFor(const Terrain& terrain) const {
     return wire ? *gbuffer_wire_pipeline_ : *gbuffer_pipeline_;
 }
 
-// -----------------------------------------------------------------------------
-// Hierba
-// -----------------------------------------------------------------------------
-
-namespace {
-
-// Debe coincidir con GrassParams (grass_common.glsl).
-constexpr std::uint32_t kMaxGrassInteractors = 32;
-struct GpuGrassParams {
-    core::Vec4 grid;
-    core::Vec4 origin;
-    core::Vec4 shape;
-    core::Vec4 base_color;
-    core::Vec4 tip_color;
-    core::Vec4 dry_color;
-    core::Vec4 wind;
-    core::Vec4 camera_pos;
-    std::int32_t layers[4];
-    core::Mat4 view_projection;
-    core::Vec4 interactors[kMaxGrassInteractors];
-    core::Vec4 sun;          // xyz = hacia el sol, w = extincion del cesped (1/m)
-    core::Vec4 rings;        // x = fin del anillo 0, y = separacion del anillo 1, z = sus celdas, w = empieza a desvanecerse
-    core::Vec4 ring_origin;  // xy = esquina de la rejilla del anillo 1, z = proporcion que queda lejos, w = 0
-};
-static_assert(sizeof(GpuGrassParams) == 768, "GpuGrassParams debe coincidir con GrassParams (std140)");
-struct GpuGrassBlade {
-    core::Vec4 position;
-    core::Vec4 push;
-};
-static_assert(sizeof(GpuGrassBlade) == 32, "GpuGrassBlade debe coincidir con grass_common.glsl");
-struct DrawIndirect {
-    std::uint32_t vertex_count;
-    std::uint32_t instance_count;
-    std::uint32_t first_vertex;
-    std::uint32_t first_instance;
-};
-constexpr std::uint32_t kGrassLists = 3;  // cerca (todo el detalle), media, lejos
-// La rejilla de un anillo: como mucho 4096 celdas por lado (si no cabe, las
-// celdas crecen y hay menos briznas).
-constexpr float kMaxGrassCells = 4096.0f;
-
-// Lo que cambia con el nivel del hardware. La referencia es Alto: la densidad
-// y las distancias del usuario (la de detalle, como mucho 12 m).
-//
-//   Nivel   densidad  cerca / media / maxima (m)      tramos (listas 0/1/2)  lejos queda
-//   Bajo    x0.35     6 / 14 / 45                     4 / 2 / 1              10 %
-//   Medio   x0.6      8 / 18 / 60                     5 / 3 / 1              10 %
-//   Alto    x1        12 / 22 / la del usuario        7 / 3 / 1              12 %
-//   Ultra   x1.6      14 / 28 / la del usuario x1.3   7 / 4 / 2              12 %
-//
-// (En los niveles bajos, como mucho las del usuario.) Con menos briznas, algo
-// mas anchas (1/sqrt de la escala de densidad): cubren lo mismo.
-struct GrassRings {
-    float density = 1.0f;     // briznas por m2 de cerca
-    float width = 0.007f;     // m (en la base)
-    float near_distance = 12.0f;  // lista 0 (todo el detalle) hasta aqui
-    float mid_distance = 22.0f;   // fin del anillo 0 (la rejilla fina)
-    float max_distance = 80.0f;   // fin del anillo 1 (la gruesa)
-    float far_ratio = 0.12f;  // proporcion de briznas que queda lejos
-    std::array<std::uint32_t, kGrassLists> segments{7, 3, 1};
-};
-
-GrassRings grassRingsFor(HardwareTier tier, const GrassDesc& g) {
-    const float user_max = std::clamp(g.max_distance, 2.0f, 400.0f);
-    const float user_near = std::clamp(g.near_distance, 0.5f, user_max);
-    GrassRings r;
-    float density_scale = 1.0f;
-    switch (tier) {
-        case HardwareTier::Low:
-            density_scale = 0.35f;
-            r.near_distance = std::min(user_near, 6.0f);
-            r.mid_distance = 14.0f;
-            r.max_distance = std::min(user_max, 45.0f);
-            r.segments = {4, 2, 1};
-            r.far_ratio = 0.10f;
-            break;
-        case HardwareTier::Medium:
-            density_scale = 0.6f;
-            r.near_distance = std::min(user_near, 8.0f);
-            r.mid_distance = 18.0f;
-            r.max_distance = std::min(user_max, 60.0f);
-            r.segments = {5, 3, 1};
-            r.far_ratio = 0.10f;
-            break;
-        case HardwareTier::High:
-            r.near_distance = std::min(user_near, 12.0f);
-            r.mid_distance = 22.0f;
-            r.max_distance = user_max;
-            r.segments = {7, 3, 1};
-            r.far_ratio = 0.12f;
-            break;
-        case HardwareTier::Ultra:
-            density_scale = 1.6f;
-            r.near_distance = std::min(user_near * 1.2f, 14.0f);
-            r.mid_distance = 28.0f;
-            r.max_distance = std::min(user_max * 1.3f, 400.0f);
-            r.segments = {7, 4, 2};
-            r.far_ratio = 0.12f;
-            break;
-    }
-    r.density = std::max(g.density, 0.01f) * density_scale;
-    r.width = std::max(g.width, 0.0005f) / std::sqrt(density_scale);
-    r.max_distance = std::max(r.max_distance, 2.0f);
-    r.mid_distance = std::min(r.mid_distance, r.max_distance);
-    // Siempre cerca < media: los smoothstep(near, mid) de los shaders no
-    // admiten los dos bordes iguales (con la distancia maxima del usuario corta).
-    r.near_distance = std::min(r.near_distance, r.mid_distance * 0.95f);
-    return r;
-}
-
-// Rejilla de un anillo que cubre +-`reach` con celdas de `spacing` (que crece
-// si no caben).
-void grassGrid(float reach, float& spacing, float& cells) {
-    cells = std::ceil(reach * 2.0f / spacing) + 1.0f;
-    if (cells > kMaxGrassCells) {
-        spacing = reach * 2.0f / (kMaxGrassCells - 1.0f);
-        cells = kMaxGrassCells;
-    }
-}
-
-}  // namespace
-
-void TerrainPass::createGrassPipelines(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& frame_layout,
-                                       std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
-                                       vk::Format depth_format) {
-    const auto compute = vk::ShaderStageFlagBits::eCompute;
-    const vk::ShaderStageFlags all = vk::ShaderStageFlagBits::eCompute | vk::ShaderStageFlagBits::eVertex |
-                                     vk::ShaderStageFlagBits::eFragment;
-    const std::array<vk::DescriptorSetLayoutBinding, 3> bindings = {{
-        {0, vk::DescriptorType::eUniformBuffer, 1, all},
-        {1, vk::DescriptorType::eStorageBuffer, 1, compute | vk::ShaderStageFlagBits::eVertex},
-        {2, vk::DescriptorType::eStorageBuffer, 1, compute},
-    }};
-    vk::DescriptorSetLayoutCreateInfo set_info{};
-    set_info.setBindings(bindings);
-    grass_set_layout_ = vk::raii::DescriptorSetLayout(device.handle(), set_info);
-
-    const std::uint32_t max_sets = 160 * frames_;
-    const std::array<vk::DescriptorPoolSize, 2> sizes = {{
-        {vk::DescriptorType::eUniformBuffer, max_sets},
-        {vk::DescriptorType::eStorageBuffer, max_sets * 2},
-    }};
-    vk::DescriptorPoolCreateInfo pool_info{};
-    pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-    pool_info.maxSets = max_sets;
-    pool_info.setPoolSizes(sizes);
-    grass_pool_ = vk::raii::DescriptorPool(device.handle(), pool_info);
-
-    // --- Compute: set 0 el del terreno, set 1 el de la hierba ---
-    {
-        const std::array<vk::DescriptorSetLayout, 2> sets = {*set_layout_, *grass_set_layout_};
-        // Push: el anillo (0 = rejilla fina, 1 = gruesa).
-        const vk::PushConstantRange push{compute, 0, sizeof(std::uint32_t)};
-        vk::PipelineLayoutCreateInfo layout_info{};
-        layout_info.setSetLayouts(sets);
-        layout_info.setPushConstantRanges(push);
-        grass_cull_layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
-        const vk::raii::ShaderModule module = shaders::loadModule(device, "grass_cull.comp.spv");
-        vk::ComputePipelineCreateInfo info{};
-        info.stage = vk::PipelineShaderStageCreateInfo{{}, compute, *module, "main"};
-        info.layout = *grass_cull_layout_;
-        grass_cull_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), info);
-    }
-    // --- Dibujo: set 0 el del frame, 1 el del terreno, 2 el de la hierba ---
-    {
-        const std::array<vk::DescriptorSetLayout, 3> sets = {*frame_layout, *set_layout_, *grass_set_layout_};
-        vk::PushConstantRange push{vk::ShaderStageFlagBits::eVertex, 0, sizeof(std::uint32_t)};
-        vk::PipelineLayoutCreateInfo layout_info{};
-        layout_info.setSetLayouts(sets);
-        layout_info.setPushConstantRanges(push);
-        grass_draw_layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
-
-        const vk::raii::ShaderModule vertex = shaders::loadModule(device, "grass.vert.spv");
-        const vk::raii::ShaderModule fragment = shaders::loadModule(device, "grass.frag.spv");
-        const std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {{
-            {{}, vk::ShaderStageFlagBits::eVertex, *vertex, "main"},
-            {{}, vk::ShaderStageFlagBits::eFragment, *fragment, "main"},
-        }};
-        vk::PipelineVertexInputStateCreateInfo vertex_input{};  // sin vertices: salen del indice
-        vk::PipelineInputAssemblyStateCreateInfo input_assembly{};
-        input_assembly.topology = vk::PrimitiveTopology::eTriangleList;
-        vk::PipelineViewportStateCreateInfo viewport{};
-        viewport.viewportCount = 1;
-        viewport.scissorCount = 1;
-        vk::PipelineRasterizationStateCreateInfo raster{};
-        raster.polygonMode = vk::PolygonMode::eFill;
-        raster.cullMode = vk::CullModeFlagBits::eNone;  // las briznas se ven por las dos caras
-        raster.lineWidth = 1.0f;
-        vk::PipelineMultisampleStateCreateInfo multisample{};
-        multisample.rasterizationSamples = vk::SampleCountFlagBits::e1;
-        vk::PipelineDepthStencilStateCreateInfo depth{};
-        depth.depthTestEnable = VK_TRUE;
-        depth.depthWriteEnable = VK_TRUE;
-        depth.depthCompareOp = vk::CompareOp::eLessOrEqual;
-        std::array<vk::PipelineColorBlendAttachmentState, GBuffer::kColorAttachmentCount> blends{};
-        for (auto& b : blends) {
-            b.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
-                               vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
-        }
-        vk::PipelineColorBlendStateCreateInfo blend{};
-        blend.setAttachments(blends);
-        const std::array<vk::DynamicState, 2> dynamic_states = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
-        vk::PipelineDynamicStateCreateInfo dynamic{};
-        dynamic.setDynamicStates(dynamic_states);
-        vk::PipelineRenderingCreateInfo rendering{};
-        rendering.setColorAttachmentFormats(gbuffer_formats);
-        // Modo compatible: 4 destinos (GBuffer::activeColorAttachments).
-        rendering.colorAttachmentCount = GBuffer::activeColorAttachments();
-        blend.attachmentCount = GBuffer::activeColorAttachments();
-        rendering.depthAttachmentFormat = depth_format;
-        vk::GraphicsPipelineCreateInfo info{};
-        info.pNext = &rendering;
-        info.setStages(stages);
-        info.pVertexInputState = &vertex_input;
-        info.pInputAssemblyState = &input_assembly;
-        info.pViewportState = &viewport;
-        info.pRasterizationState = &raster;
-        info.pMultisampleState = &multisample;
-        info.pDepthStencilState = &depth;
-        info.pColorBlendState = &blend;
-        info.pDynamicState = &dynamic;
-        info.layout = *grass_draw_layout_;
-        grass_pipeline_ = compat::makeGraphicsPipeline(device, info);
-    }
-}
-
-// Bloques de hierba: un juego de buffers de briznas (~96 MB con los valores
-// por defecto) que se presta a las teselas mas cercanas. Antes cada tesela
-// tenia el suyo (y lo creaba con un waitIdle): con muchas teselas vivas era
-// mucha VRAM para hierba que solo se ve hasta max_distance.
-bool TerrainPass::ensureGrass(Terrain& t, std::uint32_t id) {
-    const GrassDesc& g = t.desc.grass;
-    // Tres listas del mismo tamano (la lista N empieza en N x capacity).
-    const std::uint32_t capacity = std::clamp<std::uint32_t>(g.max_blades / kGrassLists, 1024, 4000000);
-    if (t.grass && t.grass->capacity == capacity) return true;
-    if (t.grass) releaseGrass(t);
-    // Uno libre (y que ya no use ningun frame en vuelo) de su capacidad...
-    for (GrassBlock& block : grass_blocks_) {
-        if (block.owner == 0 && block.cooldown == 0 && block.grass && block.grass->capacity == capacity) {
-            block.owner = id;
-            t.grass = block.grass.get();
-            return true;
-        }
-    }
-    // ...uno nuevo si cabe...
-    if (grass_pool_size_ == 0 || grass_blocks_.size() < grass_pool_size_) {
-        std::unique_ptr<Grass> grass = createGrassBlock(capacity);
-        if (!grass) return false;
-        t.grass = grass.get();
-        grass_blocks_.push_back(GrassBlock{std::move(grass), id, 0});
-        return true;
-    }
-    // ...o uno libre de otra capacidad, rehecho (el viejo se retira sin parar la GPU).
-    for (GrassBlock& block : grass_blocks_) {
-        if (block.owner != 0 || block.cooldown != 0) continue;
-        std::unique_ptr<Grass> grass = createGrassBlock(capacity);
-        if (!grass) return false;
-        if (block.grass) retired_grass_.push_back(RetiredGrass{std::move(block.grass), frames_ + 1});
-        block.grass = std::move(grass);
-        block.owner = id;
-        t.grass = block.grass.get();
-        return true;
-    }
-    return false;  // todos prestados: esta tesela (la mas lejana) sin hierba
-}
-
-void TerrainPass::releaseGrass(Terrain& t) {
-    if (t.grass == nullptr) return;
-    for (GrassBlock& block : grass_blocks_) {
-        if (block.grass.get() == t.grass) {
-            block.owner = 0;
-            block.cooldown = frames_ + 1;  // algun frame en vuelo aun lo usa
-            break;
-        }
-    }
-    t.grass = nullptr;
-}
-
-std::unique_ptr<TerrainPass::Grass> TerrainPass::createGrassBlock(std::uint32_t capacity) {
-    auto grass = std::make_unique<Grass>();
-    grass->capacity = capacity;
-    grass->blades.create(*device_, static_cast<vk::DeviceSize>(capacity) * kGrassLists * sizeof(GpuGrassBlade),
-                         vk::BufferUsageFlagBits::eStorageBuffer, vk::MemoryPropertyFlagBits::eDeviceLocal);
-    grass->args.create(*device_, sizeof(DrawIndirect) * kGrassLists,
-                       vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eIndirectBuffer |
-                           vk::BufferUsageFlagBits::eTransferDst,
-                       vk::MemoryPropertyFlagBits::eDeviceLocal);
-    grass->params.resize(frames_);
-    for (VulkanBuffer& b : grass->params) {
-        b.create(*device_, sizeof(GpuGrassParams), vk::BufferUsageFlagBits::eUniformBuffer,
-                 vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-    }
-    const std::vector<vk::DescriptorSetLayout> layouts(frames_, *grass_set_layout_);
-    vk::DescriptorSetAllocateInfo alloc{};
-    alloc.descriptorPool = *grass_pool_;
-    alloc.setSetLayouts(layouts);
-    try {
-        grass->sets = vk::raii::DescriptorSets(device_->handle(), alloc);
-    } catch (const std::exception&) {
-        return nullptr;  // sin descriptores (demasiados bloques)
-    }
-    for (std::uint32_t f = 0; f < frames_; ++f) {
-        const vk::DescriptorBufferInfo params{*grass->params[f].handle(), 0, sizeof(GpuGrassParams)};
-        const vk::DescriptorBufferInfo blades{*grass->blades.handle(), 0, VK_WHOLE_SIZE};
-        const vk::DescriptorBufferInfo args{*grass->args.handle(), 0, VK_WHOLE_SIZE};
-        const std::array<vk::WriteDescriptorSet, 3> writes = {{
-            {*grass->sets[f], 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &params},
-            {*grass->sets[f], 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &blades},
-            {*grass->sets[f], 2, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &args},
-        }};
-        device_->handle().updateDescriptorSets(writes, nullptr);
-    }
-    return grass;
-}
-
-void TerrainPass::setGrassLighting(const core::Vec3& to_sun) {
-    const float length = std::sqrt(to_sun.x * to_sun.x + to_sun.y * to_sun.y + to_sun.z * to_sun.z);
-    if (!(length > 1e-6f)) return;  // tambien NaN
-    grass_to_sun_ = core::Vec3{to_sun.x / length, to_sun.y / length, to_sun.z / length};
-}
-
-void TerrainPass::setGrassInteractors(const std::vector<core::Vec4>& spheres) {
-    grass_interactors_.assign(spheres.begin(), spheres.begin() + std::min<std::size_t>(spheres.size(), kMaxGrassInteractors));
-}
-
-void TerrainPass::recordGrassCull(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
-                                  const core::Vec3& camera_position, const core::Mat4& view_projection,
-                                  float delta_seconds) {
-    if (device_ != nullptr && !device_->drawIndirectFirstInstanceSupported()) return;  // sin firstInstance (algunos moviles)
-    grass_previous_seconds_ = grass_seconds_;
-    grass_seconds_ += std::clamp(delta_seconds, 0.0f, 0.1f);
-    if (!*grass_cull_pipeline_) return;
-
-    // Bloques: los soltados vuelven a estar libres cuando ningun frame en
-    // vuelo los usa; los retirados se destruyen entonces.
-    for (GrassBlock& block : grass_blocks_) {
-        if (block.grass) block.grass->culled = false;
-        if (block.owner == 0 && block.cooldown > 0) --block.cooldown;
-    }
-    for (RetiredGrass& r : retired_grass_) --r.frames;
-    std::erase_if(retired_grass_, [](const RetiredGrass& r) { return r.frames == 0; });
-
-    // Solo las teselas que tocan el circulo de la hierba (distancia en XZ de
-    // la camara a su rectangulo <= distancia maxima): las demas ni lanzan el
-    // compute (cada una recorria toda la rejilla de la camara) ni ocupan un
-    // bloque. Las mas cercanas primero: si no hay bloques para todas, se
-    // quedan sin hierba las lejanas.
-    struct Candidate {
-        float distance = 0.0f;
-        std::uint32_t id = 0;
-        Terrain* terrain = nullptr;
-    };
-    std::vector<Candidate> candidates;
-    for (auto& [id, terrain] : terrains_) {
-        Terrain& t = *terrain;
-        const GrassDesc& g = t.desc.grass;
-        bool wanted = g.enabled && t.desc.visible && frame < t.sets.size() && t.layer_set && !t.needs_clear;
-        float distance = 0.0f;
-        if (wanted) {
-            const float x0 = t.desc.origin.x;
-            const float z0 = t.desc.origin.z;
-            const float x1 = x0 + t.desc.size;
-            const float z1 = z0 + t.desc.size;
-            const float dx = std::max({x0 - camera_position.x, 0.0f, camera_position.x - x1});
-            const float dz = std::max({z0 - camera_position.z, 0.0f, camera_position.z - z1});
-            distance = std::sqrt(dx * dx + dz * dz);
-            // +1 m de margen: el fundido de las briznas llega justo al maximo.
-            wanted = distance <= grassRingsFor(grass_tier_, g).max_distance + 1.0f;
-        }
-        if (wanted) {
-            candidates.push_back(Candidate{distance, id, &t});
-        } else if (t.grass) {
-            releaseGrass(t);
-        }
-    }
-    std::sort(candidates.begin(), candidates.end(),
-              [](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
-    if (grass_pool_size_ > 0 && candidates.size() > grass_pool_size_) {
-        for (std::size_t i = grass_pool_size_; i < candidates.size(); ++i) releaseGrass(*candidates[i].terrain);
-        candidates.resize(grass_pool_size_);
-    }
-    // Pool reducido (CVar): fuera los bloques libres que sobran.
-    while (grass_pool_size_ > 0 && grass_blocks_.size() > grass_pool_size_) {
-        const auto free_block = std::find_if(grass_blocks_.begin(), grass_blocks_.end(),
-                                             [](const GrassBlock& b) { return b.owner == 0; });
-        if (free_block == grass_blocks_.end()) break;
-        if (free_block->grass) retired_grass_.push_back(RetiredGrass{std::move(free_block->grass), frames_ + 1});
-        grass_blocks_.erase(free_block);
-    }
-
-    for (const Candidate& candidate : candidates) {
-        const std::uint32_t id = candidate.id;
-        Terrain& t = *candidate.terrain;
-        const GrassDesc& g = t.desc.grass;
-        if (!ensureGrass(t, id)) continue;
-        Grass& grass = *t.grass;
-
-        // Dos rejillas: una celda por brizna posible. El anillo 0 (hasta
-        // `mid`) con la densidad de cerca; el 1 (la corona hasta `max`) ya con
-        // la de lejos: con una sola rejilla fina casi todos los hilos lejanos
-        // se descartaban.
-        const GrassRings r = grassRingsFor(grass_tier_, g);
-        const float max_distance = r.max_distance;
-        const float mid_distance = r.mid_distance;
-        float spacing = 1.0f / std::sqrt(r.density);
-        float cells = 0.0f;
-        grassGrid(mid_distance, spacing, cells);
-        float far_spacing = 1.0f / std::sqrt(r.density * r.far_ratio);
-        float far_cells = 0.0f;
-        if (mid_distance < max_distance) {
-            grassGrid(max_distance, far_spacing, far_cells);
-        }
-        GpuGrassParams p{};
-        p.grid = core::Vec4{spacing, cells, max_distance, r.near_distance};
-        p.origin = core::Vec4{camera_position.x - mid_distance, camera_position.z - mid_distance,
-                              std::clamp(g.threshold, 0.0f, 0.99f), static_cast<float>(grass.capacity)};
-        p.shape = core::Vec4{g.height, g.height_variation, r.width, g.bend};
-        p.base_color = core::Vec4{g.base_color.x, g.base_color.y, g.base_color.z, g.color_variation};
-        p.tip_color = core::Vec4{g.tip_color.x, g.tip_color.y, g.tip_color.z, g.wind};
-        p.dry_color = core::Vec4{g.dry_color.x, g.dry_color.y, g.dry_color.z, g.interaction};
-        const float wind_angle = g.wind_direction * 3.14159265f / 180.0f;
-        p.wind = core::Vec4{std::cos(wind_angle), std::sin(wind_angle), grass_seconds_, grass_previous_seconds_};
-        p.camera_pos = core::Vec4{camera_position.x, camera_position.y, camera_position.z, static_cast<float>(id % 97)};
-        p.layers[0] = g.layer;
-        p.layers[1] = g.dry_layer;
-        p.layers[2] = static_cast<std::int32_t>(grass_interactors_.size());
-        p.view_projection = view_projection;
-        for (std::size_t i = 0; i < grass_interactors_.size(); ++i) p.interactors[i] = grass_interactors_[i];
-        // Extincion del cesped (1/m): cuanta hoja se cruza por metro (~2 con
-        // los valores por defecto). La auto-sombra y la oclusion de grass.frag.
-        const float sigma = std::clamp(r.density * r.width * 0.6f, 0.5f, 12.0f);
-        // Sin sombra de la hierba (setGrassShadows(false)): extincion 0.
-        p.sun = core::Vec4{grass_to_sun_.x, grass_to_sun_.y, grass_to_sun_.z, grass_shadows_ ? sigma : 0.0f};
-        // El desvanecido empieza antes del maximo (smoothstep con bordes iguales: indefinido).
-        const float fade_start = std::min(std::max(mid_distance, max_distance * 0.7f), max_distance * 0.98f);
-        p.rings = core::Vec4{mid_distance, far_spacing, far_cells, fade_start};
-        p.ring_origin = core::Vec4{camera_position.x - max_distance, camera_position.z - max_distance, r.far_ratio, 0.0f};
-        grass.params[frame].write(&p, sizeof(p));
-
-        // Contadores a cero (despues de que el frame anterior dibujara).
-        vk::MemoryBarrier2 before{};
-        before.srcStageMask = vk::PipelineStageFlagBits2::eDrawIndirect | vk::PipelineStageFlagBits2::eVertexShader;
-        before.srcAccessMask = vk::AccessFlagBits2::eIndirectCommandRead | vk::AccessFlagBits2::eShaderStorageRead;
-        before.dstStageMask = vk::PipelineStageFlagBits2::eTransfer | vk::PipelineStageFlagBits2::eComputeShader;
-        before.dstAccessMask = vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eShaderStorageWrite;
-        compat::pipelineBarrier(cmd, vk::DependencyInfo{}.setMemoryBarriers(before));
-        const std::array<DrawIndirect, kGrassLists> reset = {{{r.segments[0] * 6 + 3, 0, 0, 0},
-                                                              {r.segments[1] * 6 + 3, 0, 0, grass.capacity},
-                                                              {r.segments[2] * 6 + 3, 0, 0, grass.capacity * 2}}};
-        cmd.updateBuffer<DrawIndirect>(*grass.args.handle(), 0, reset);
-        vk::MemoryBarrier2 cleared{};
-        cleared.srcStageMask = vk::PipelineStageFlagBits2::eTransfer;
-        cleared.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
-        cleared.dstStageMask = vk::PipelineStageFlagBits2::eComputeShader;
-        cleared.dstAccessMask = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite;
-        compat::pipelineBarrier(cmd, vk::DependencyInfo{}.setMemoryBarriers(cleared));
-
-        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *grass_cull_pipeline_);
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *grass_cull_layout_, 0,
-                               {*t.sets[frame], *grass.sets[frame]}, nullptr);
-        const auto groups = static_cast<std::uint32_t>((cells + 7.0f) / 8.0f);
-        cmd.pushConstants<std::uint32_t>(*grass_cull_layout_, vk::ShaderStageFlagBits::eCompute, 0, 0u);
-        cmd.dispatch(groups, groups, 1);
-        if (far_cells > 0.0f) {
-            // Los dos anillos suman en los mismos contadores.
-            vk::MemoryBarrier2 ring{};
-            ring.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader;
-            ring.srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite;
-            ring.dstStageMask = vk::PipelineStageFlagBits2::eComputeShader;
-            ring.dstAccessMask = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite;
-            compat::pipelineBarrier(cmd, vk::DependencyInfo{}.setMemoryBarriers(ring));
-            const auto far_groups = static_cast<std::uint32_t>((far_cells + 7.0f) / 8.0f);
-            cmd.pushConstants<std::uint32_t>(*grass_cull_layout_, vk::ShaderStageFlagBits::eCompute, 0, 1u);
-            cmd.dispatch(far_groups, far_groups, 1);
-        }
-
-        vk::MemoryBarrier2 done{};
-        done.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader;
-        done.srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite;
-        done.dstStageMask = vk::PipelineStageFlagBits2::eDrawIndirect | vk::PipelineStageFlagBits2::eVertexShader;
-        done.dstAccessMask = vk::AccessFlagBits2::eIndirectCommandRead | vk::AccessFlagBits2::eShaderStorageRead;
-        compat::pipelineBarrier(cmd, vk::DependencyInfo{}.setMemoryBarriers(done));
-        grass.culled = true;
-    }
-}
-
-void TerrainPass::recordGrassGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
-                                     const vk::raii::DescriptorSet& frame_set) const {
-    if (device_ != nullptr && !device_->drawIndirectFirstInstanceSupported()) return;  // sin firstInstance (algunos moviles)
-    bool bound = false;
-    for (const auto& [id, terrain] : terrains_) {
-        const Terrain& t = *terrain;
-        if (!t.grass || !t.grass->culled || frame >= t.grass->sets.size() ||
-            (t.desc.render_layers & view_layers_) == 0u) {
-            continue;  // (sin hierba, o sus capas no se ven en esta vista: RM2-capas)
-        }
-        if (!bound) {
-            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *grass_pipeline_);
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *grass_draw_layout_, 0, *frame_set, nullptr);
-            bound = true;
-        }
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *grass_draw_layout_, 1,
-                               {*t.sets[frame], *t.grass->sets[frame]}, nullptr);
-        // Los tramos de cada lista: los mismos que puso recordGrassCull en
-        // vertex_count (el nivel no cambia dentro del frame).
-        const GrassRings r = grassRingsFor(grass_tier_, t.desc.grass);
-        for (std::uint32_t list = 0; list < kGrassLists; ++list) {
-            cmd.pushConstants<std::uint32_t>(*grass_draw_layout_, vk::ShaderStageFlagBits::eVertex, 0, r.segments[list]);
-            cmd.drawIndirect(*t.grass->args.handle(), sizeof(DrawIndirect) * list, 1, sizeof(DrawIndirect));
-        }
-    }
-}
+// (La hierba, en TerrainGrass.cpp.)
 
 // Malla de un trozo: (kPatchCells + 1)^2 vertices (x, z en 0..1, faldon 0)
 // y un anillo de faldon (faldon 1) que baja desde el borde.
@@ -1190,6 +679,8 @@ std::shared_ptr<PreparedTerrain> TerrainPass::prepareTerrainAsync(const TerrainP
                 }
             },
             {staging, prepared});
+        prepared->relief.build(pixels.heights->data(), res);
+        if (with_holes) prepared->hole_map.update(pixels.holes->data(), res, 0, 0, res, res);
         if (keep_cpu_copy_) prepared->pixels = pixels;  // para los rayos: los mismos buffers, sin copiar
         prepared->pixels.resolution = res;
         prepared->pixels.splat_resolution = splat_res;
@@ -1218,9 +709,11 @@ std::uint32_t TerrainPass::adoptTerrain(const std::shared_ptr<PreparedTerrain>& 
     terrain->splat0 = std::move(p.splat0);
     terrain->splat1 = std::move(p.splat1);
     terrain->params = std::move(p.params);
+    terrain->relief = std::move(p.relief);
     if (p.holes.isValid()) {
         // (Los sets se escriben con las capas: la mascara entra entonces.)
         terrain->holes = std::move(p.holes);
+        terrain->hole_map = p.hole_map;
         terrain->has_holes = true;
         terrain->holes_revision = 1;
     }
@@ -1261,8 +754,6 @@ std::size_t TerrainPass::pendingUploadBytes() const {
 void TerrainPass::destroyTerrain(std::uint32_t id) {
     const auto it = terrains_.find(id);
     if (it == terrains_.end()) return;
-    // Su bloque de hierba vuelve al pool (cuando ningun frame en vuelo lo use).
-    releaseGrass(*it->second);
     // Algun frame en vuelo puede estar usandolo: se borra unos frames despues.
     retired_.push_back(Retired{std::move(it->second), nullptr, frames_ + 1});
     terrains_.erase(it);
@@ -1821,6 +1312,17 @@ void TerrainPass::updateHeights(std::uint32_t id, const float* heights, std::uin
                     heights + static_cast<std::size_t>(y + row) * res + x, w * sizeof(float));
     }
     uploads_.push_back(std::move(upload));
+    {
+        // El relieve de los trozos (`heights` son las alturas completas) y la
+        // firma de su sombra.
+        Terrain& t = *it->second;
+        if (t.relief.valid()) {
+            t.relief.update(heights, res, x, y, w, h);
+        } else {
+            t.relief.build(heights, res);
+        }
+        ++t.height_revision;
+    }
     if (keep_cpu_copy_) {
         Terrain& t = *it->second;
         // Solo la region (la copia entera solo si otro la comparte: el
@@ -1830,7 +1332,6 @@ void TerrainPass::updateHeights(std::uint32_t id, const float* heights, std::uin
             const std::size_t at = static_cast<std::size_t>(y + row) * res + x;
             std::memcpy(cpu.data() + at, heights + at, w * sizeof(float));
         }
-        ++t.height_revision;
     }
 }
 
@@ -1926,6 +1427,7 @@ void TerrainPass::updateHoles(std::uint32_t id, const std::uint8_t* holes, std::
                     w);
     }
     uploads_.push_back(std::move(upload));
+    t.hole_map.update(holes, res, x, y, w, h);
     ++t.holes_revision;
 }
 
@@ -2131,12 +1633,13 @@ bool TerrainPass::recordUploads(const vk::raii::CommandBuffer& cmd, std::uint32_
 namespace {
 
 // Recorre el arbol de trozos de un terreno: el LOD lo decide solo la
-// distancia a `camera`, y `keep` recorta (una caja por nodo). Asi el G-buffer
-// y los mapas de las luces locales eligen el MISMO detalle para un mismo
-// sitio aunque recorten con volumenes distintos.
+// distancia a `camera`, y `keep` recorta (una caja por nodo: la de lo que hay
+// de verdad en el si se conoce su relieve). Asi el G-buffer y los mapas de las
+// luces eligen el MISMO detalle para un mismo sitio aunque recorten con
+// volumenes distintos.
 template <typename Keep, typename Visit>
-void walkChunks(const TerrainDesc& d, std::uint32_t resolution, const core::Vec3& camera, Keep&& keep,
-                Visit&& visit) {
+void walkChunks(const TerrainDesc& d, std::uint32_t resolution, const TerrainRelief& relief, const core::Vec3& camera,
+                Keep&& keep, Visit&& visit) {
     if (!d.visible || resolution < 3) return;
     // El trozo mas pequeno: kPatchCells texeles de alturas por lado.
     const float min_size = std::min(1.0f, static_cast<float>(kPatchCells) / static_cast<float>(resolution - 1));
@@ -2149,7 +1652,15 @@ void walkChunks(const TerrainDesc& d, std::uint32_t resolution, const core::Vec3
         stack.pop_back();
         const core::Vec3 lo{d.origin.x + node.u * d.size, d.origin.y, d.origin.z + node.v * d.size};
         const core::Vec3 hi{lo.x + node.size * d.size, d.origin.y + d.max_height, lo.z + node.size * d.size};
-        if (!keep(core::Aabb{lo, hi})) continue;
+        core::Aabb box{lo, hi};
+        if (relief.valid()) {
+            // (Dos celdas por debajo: lo que asoma del faldon por una grieta.)
+            const std::array<float, 2> range = relief.range(node.u, node.v, node.size);
+            const float crack = node.size * d.size / kPatchCells * 2.0f + 0.5f;
+            box.min.y = d.origin.y + range[0] * d.max_height - crack;
+            box.max.y = d.origin.y + range[1] * d.max_height + 0.01f;
+        }
+        if (!keep(box)) continue;
         // Distancia de la camara a la caja del trozo.
         const core::Vec3 closest{std::clamp(camera.x, lo.x, hi.x), std::clamp(camera.y, lo.y, hi.y),
                                  std::clamp(camera.z, lo.z, hi.z)};
@@ -2170,6 +1681,146 @@ void walkChunks(const TerrainDesc& d, std::uint32_t resolution, const core::Vec3
 }
 
 }  // namespace
+
+// --- Relieve de los trozos ---
+
+void TerrainRelief::build(const float* heights, std::uint32_t resolution) {
+    leaves_ = 0;
+    if (heights == nullptr || resolution < 3) return;
+    // Los mismos cortes que walkChunks: a la mitad hasta kPatchCells texeles.
+    const float min_size = std::min(1.0f, static_cast<float>(kPatchCells) / static_cast<float>(resolution - 1));
+    levels_ = 0;
+    leaves_ = 1;
+    for (float size = 1.0f; size > min_size * 1.001f && levels_ < 12; size *= 0.5f) {
+        leaves_ *= 2;
+        ++levels_;
+    }
+    std::size_t count = 0;
+    for (std::uint32_t l = 0; l <= levels_; ++l) count += std::size_t{1} << (2 * l);
+    nodes_.assign(count, {0.0f, 1.0f});
+    for (std::uint32_t y = 0; y < leaves_; ++y) {
+        for (std::uint32_t x = 0; x < leaves_; ++x) leaf(heights, resolution, x, y);
+    }
+    parents(0, 0, leaves_ - 1, leaves_ - 1);
+}
+
+void TerrainRelief::update(const float* heights, std::uint32_t resolution, std::uint32_t x, std::uint32_t y,
+                           std::uint32_t w, std::uint32_t h) {
+    if (!valid() || heights == nullptr || w == 0 || h == 0) return;
+    // Un texel de borde es de los dos trozos que lo tocan.
+    const auto to_leaf = [&](std::uint32_t texel) {
+        return std::min(static_cast<std::uint32_t>(static_cast<std::uint64_t>(texel) * leaves_ / (resolution - 1)),
+                        leaves_ - 1);
+    };
+    const std::uint32_t x0 = to_leaf(x > 0 ? x - 1 : 0), x1 = to_leaf(std::min(x + w, resolution - 1));
+    const std::uint32_t y0 = to_leaf(y > 0 ? y - 1 : 0), y1 = to_leaf(std::min(y + h, resolution - 1));
+    for (std::uint32_t ly = y0; ly <= y1; ++ly) {
+        for (std::uint32_t lx = x0; lx <= x1; ++lx) leaf(heights, resolution, lx, ly);
+    }
+    parents(x0, y0, x1, y1);
+}
+
+void TerrainRelief::leaf(const float* heights, std::uint32_t resolution, std::uint32_t x, std::uint32_t y) {
+    const std::uint32_t last = resolution - 1;
+    const auto first_texel = [&](std::uint32_t i) {
+        return static_cast<std::uint32_t>(static_cast<std::uint64_t>(i) * last / leaves_);
+    };
+    const auto last_texel = [&](std::uint32_t i) {
+        return static_cast<std::uint32_t>((static_cast<std::uint64_t>(i + 1) * last + leaves_ - 1) / leaves_);
+    };
+    const std::uint32_t x0 = first_texel(x), x1 = std::min(last_texel(x), last);
+    const std::uint32_t y0 = first_texel(y), y1 = std::min(last_texel(y), last);
+    float low = 1.0e9f, high = -1.0e9f;
+    for (std::uint32_t row = y0; row <= y1; ++row) {
+        const float* p = heights + static_cast<std::size_t>(row) * resolution;
+        for (std::uint32_t i = x0; i <= x1; ++i) {
+            low = std::min(low, p[i]);
+            high = std::max(high, p[i]);
+        }
+    }
+    std::size_t start = 0;
+    for (std::uint32_t l = 0; l < levels_; ++l) start += std::size_t{1} << (2 * l);
+    nodes_[start + static_cast<std::size_t>(y) * leaves_ + x] = {low, high};
+}
+
+void TerrainRelief::parents(std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1) {
+    std::size_t child_start = 0;
+    for (std::uint32_t l = 0; l < levels_; ++l) child_start += std::size_t{1} << (2 * l);
+    for (std::uint32_t l = levels_; l > 0; --l) {
+        const std::uint32_t child_side = 1u << l;
+        const std::uint32_t side = child_side / 2;
+        const std::size_t start = child_start - (std::size_t{1} << (2 * (l - 1)));
+        x0 /= 2;
+        y0 /= 2;
+        x1 /= 2;
+        y1 /= 2;
+        for (std::uint32_t y = y0; y <= y1; ++y) {
+            for (std::uint32_t x = x0; x <= x1; ++x) {
+                std::array<float, 2> sum{1.0e9f, -1.0e9f};
+                for (std::uint32_t k = 0; k < 4; ++k) {
+                    const std::array<float, 2>& child =
+                        nodes_[child_start + static_cast<std::size_t>(y * 2 + (k >> 1)) * child_side + x * 2 + (k & 1u)];
+                    sum[0] = std::min(sum[0], child[0]);
+                    sum[1] = std::max(sum[1], child[1]);
+                }
+                nodes_[start + static_cast<std::size_t>(y) * side + x] = sum;
+            }
+        }
+        child_start = start;
+    }
+}
+
+std::array<float, 2> TerrainRelief::range(float u, float v, float size) const {
+    std::uint32_t level = 0;
+    std::size_t start = 0;
+    for (float s = 1.0f; s > size * 1.5f && level < levels_; s *= 0.5f) {
+        start += std::size_t{1} << (2 * level);
+        ++level;
+    }
+    const std::uint32_t side = 1u << level;
+    const auto x = std::min(static_cast<std::uint32_t>(std::max(u, 0.0f) * static_cast<float>(side) + 0.5f), side - 1);
+    const auto y = std::min(static_cast<std::uint32_t>(std::max(v, 0.0f) * static_cast<float>(side) + 0.5f), side - 1);
+    return nodes_[start + static_cast<std::size_t>(y) * side + x];
+}
+
+void TerrainHoleMap::update(const std::uint8_t* holes, std::uint32_t resolution, std::uint32_t x, std::uint32_t y,
+                            std::uint32_t w, std::uint32_t h) {
+    if (holes == nullptr || resolution < 2 || w == 0 || h == 0) return;
+    // Un agujero se lleva los triangulos de alrededor (terrain_holes.glsl) y el
+    // faldon de al lado: cuenta tambien en los cuadros a dos texeles.
+    constexpr std::int64_t kMargin = 2;
+    const std::int64_t last = static_cast<std::int64_t>(resolution) - 1;
+    const auto cell = [&](std::int64_t texel) {
+        return static_cast<std::uint32_t>(std::clamp<std::int64_t>(texel * kSide / last, 0, kSide - 1));
+    };
+    const std::uint32_t x1 = cell(static_cast<std::int64_t>(x) + w + kMargin);
+    const std::uint32_t y1 = cell(static_cast<std::int64_t>(y) + h + kMargin);
+    for (std::uint32_t cy = cell(static_cast<std::int64_t>(y) - kMargin); cy <= y1; ++cy) {
+        for (std::uint32_t cx = cell(static_cast<std::int64_t>(x) - kMargin); cx <= x1; ++cx) {
+            const auto from = [&](std::uint32_t c) { return std::max<std::int64_t>(c * last / kSide - kMargin, 0); };
+            const auto to = [&](std::uint32_t c) { return std::min<std::int64_t>((c + 1) * last / kSide + 1 + kMargin, last); };
+            bool found = false;
+            for (std::int64_t row = from(cy); row <= to(cy) && !found; ++row) {
+                const std::uint8_t* p = holes + row * static_cast<std::int64_t>(resolution);
+                found = std::any_of(p + from(cx), p + to(cx) + 1, [](std::uint8_t hole) { return hole != 0; });
+            }
+            cells_[static_cast<std::size_t>(cy) * kSide + cx] = found ? 1 : 0;
+        }
+    }
+}
+
+bool TerrainHoleMap::any(float u, float v, float size) const {
+    const auto cell = [](float at) {
+        return static_cast<std::uint32_t>(std::clamp(at * static_cast<float>(kSide), 0.0f, static_cast<float>(kSide - 1)));
+    };
+    const std::uint32_t x0 = cell(u), x1 = cell(u + size);
+    for (std::uint32_t y = cell(v); y <= cell(v + size); ++y) {
+        for (std::uint32_t x = x0; x <= x1; ++x) {
+            if (cells_[static_cast<std::size_t>(y) * kSide + x] != 0) return true;
+        }
+    }
+    return false;
+}
 
 void TerrainPass::selectChunks(Terrain& terrain, const core::Vec3& camera, const core::Mat4& view_projection) {
     terrain.chunks.clear();
@@ -2200,7 +1851,8 @@ void TerrainPass::selectChunks(Terrain& terrain, const core::Vec3& camera, const
     }
     const core::Frustum frustum(view_projection);
     walkChunks(
-        terrain.desc, terrain.resolution, camera, [&](const core::Aabb& box) { return frustum.intersects(box); },
+        terrain.desc, terrain.resolution, terrain.relief, camera,
+        [&](const core::Aabb& box) { return frustum.intersects(box); },
         [&](float u, float v, float size, float skirt) { terrain.chunks.push_back(Chunk{u, v, size, skirt}); });
 }
 
@@ -2218,7 +1870,7 @@ std::uint64_t TerrainPass::localSignature(const core::Vec3& position, float rang
         if (!terrain->desc.cast_shadows) continue;
         mix(id);
         walkChunks(
-            terrain->desc, terrain->resolution, lod_camera_,
+            terrain->desc, terrain->resolution, terrain->relief, lod_camera_,
             [&](const core::Aabb& box) {
                 // El faldon cuelga por debajo del origen (como mucho el ancho
                 // del trozo).
@@ -2252,7 +1904,8 @@ void TerrainPass::prepare(std::uint32_t frame, const core::Vec3& camera_position
         return ++e.unused_frames > kLayerKeepFrames;
     });
     for (auto& [id, terrain] : terrains_) {
-        if (!terrain->layer_set || terrain->needs_clear) {
+        terrain->in_view = terrain->layer_set && !terrain->needs_clear;
+        if (!terrain->in_view) {
             terrain->chunks.clear();  // sin capas o sin contenido aun: no se dibuja
             continue;
         }
@@ -2263,7 +1916,6 @@ void TerrainPass::prepare(std::uint32_t frame, const core::Vec3& camera_position
         selectChunks(*terrain, camera_position, view_projection);
         writeParams(*terrain, frame);
     }
-    updateShadowSignature();
 }
 
 void TerrainPass::writeParams(Terrain& terrain, std::uint32_t frame) {
@@ -2293,30 +1945,22 @@ void TerrainPass::writeParams(Terrain& terrain, std::uint32_t frame) {
     // transicion (la de terrain::heightBlendWeights).
     params.surface_flags = core::Vec4{
         holesReady(terrain) ? 1.0f : 0.0f,
-        d.height_blend ? std::max(1.0f - std::clamp(d.blend_contrast, 0.0f, 1.0f), 0.01f) : 0.0f, 0.0f, 0.0f};
-    // Suelo del cesped: donde crece la hierba, el suelo toma su color
-    // (oscuro bajo las briznas de cerca, el de las puntas lejos).
-    params.grass_floor = core::Vec4{-1.0f, 0.0f, 0.0f, 0.0f};
-    const GrassDesc& grass = d.grass;
-    const std::size_t layer_count = std::max<std::size_t>(d.layers.size(), 1);
-    if (grass.enabled && grass.layer >= 0 && static_cast<std::size_t>(grass.layer) < layer_count &&
-        static_cast<std::uint32_t>(grass.layer) < kMaxTerrainLayers) {
-        const GrassRings r = grassRingsFor(grass_tier_, grass);
-        // z = donde empiezan a desvanecerse las briznas (lo mismo que en
-        // recordGrassCull): el tinte del suelo se apaga con ellas.
-        const float fade_start =
-            std::min(std::max(r.mid_distance, r.max_distance * 0.7f), r.max_distance * 0.98f);
-        params.grass_floor = core::Vec4{static_cast<float>(grass.layer), 0.85f, fade_start, r.max_distance};
-        const core::Vec3 canopy = grass.base_color * 0.25f + grass.tip_color * 0.75f;
-        params.grass_floor_color = core::Vec4{canopy.x, canopy.y, canopy.z, std::clamp(grass.threshold, 0.0f, 0.99f)};
-    }
+        d.height_blend ? std::max(1.0f - std::clamp(d.blend_contrast, 0.0f, 1.0f), 0.01f) : 0.0f, grass_to_sun_.x,
+        grass_to_sun_.z};
+    // El prado: donde crece la hierba, el suelo pinta la que no pintan las
+    // briznas (oscuro y con hojarasca debajo de ellas, prado entero lejos).
+    const GrassFloor floor = grassFloor(d);
+    params.grass_floor = floor.floor;
+    params.grass_floor_color = floor.color;
+    for (std::size_t i = 0; i < floor.meadow.size(); ++i) params.meadow[i] = floor.meadow[i];
     terrain.params[frame].write(&params, sizeof(params));
 }
 
 void TerrainPass::prepareView(std::uint32_t frame, const core::Vec3& camera_position,
                               const core::Mat4& view_projection, bool include) {
     for (auto& [id, terrain] : terrains_) {
-        if (!include || !terrain->layer_set || terrain->needs_clear) {
+        terrain->in_view = include && terrain->layer_set && !terrain->needs_clear;
+        if (!terrain->in_view) {
             terrain->chunks.clear();
             continue;
         }
@@ -2326,44 +1970,78 @@ void TerrainPass::prepareView(std::uint32_t frame, const core::Vec3& camera_posi
         // parametros no los escribe ningun prepare().
         writeParams(*terrain, frame);
     }
-    updateShadowSignature();
 }
 
-void TerrainPass::updateShadowSignature() {
-    // FNV-1a por terreno; entre terrenos, suma (el orden de terrains_ no cuenta).
-    std::uint64_t total = 0x9e3779b97f4a7c15ull ^ static_cast<std::uint64_t>(terrains_.size());
+float TerrainPass::earthAbove(const core::Vec3& position) const {
+    float above = 0.0f;
     for (const auto& [id, terrain] : terrains_) {
+        const TerrainDesc& d = terrain->desc;
+        if (!d.visible || !d.cast_shadows || !terrain->relief.valid() || d.size <= 0.0f) continue;
+        const float u = (position.x - d.origin.x) / d.size;
+        const float v = (position.z - d.origin.z) / d.size;
+        if (u < 0.0f || v < 0.0f || u >= 1.0f || v >= 1.0f) continue;
+        above = std::max(above, d.origin.y + terrain->relief.rangeAt(u, v)[0] * d.max_height - position.y);
+    }
+    return above;
+}
+
+std::uint64_t TerrainPass::sunShadowSignature(const core::Mat4& light_view_projection,
+                                              const scene::SunShadowVolume& sun, float texel,
+                                              std::uint32_t layer_mask) const {
+    // FNV-1a por terreno; entre terrenos, suma (el orden de terrains_ no cuenta).
+    std::uint64_t total = 0x9e3779b97f4a7c15ull;
+    const core::Frustum light_frustum(light_view_projection, /*ignore_near=*/true);
+    for (const auto& [id, terrain] : terrains_) {
+        const TerrainDesc& d = terrain->desc;
+        if (!terrain->in_view || !d.cast_shadows || (d.render_layers & layer_mask) == 0u) continue;
         std::uint64_t hash = 1469598103934665603ull;
         const auto mix = [&hash](std::uint64_t value) {
             hash ^= value;
             hash *= 1099511628211ull;
         };
-        const TerrainDesc& d = terrain->desc;
+        bool inside = false;
+        walkChunks(
+            d, terrain->resolution, terrain->relief, lod_camera_,
+            [&](const core::Aabb& box) { return light_frustum.intersects(box) && sun.reaches(box); },
+            [&](float u, float v, float size, float) {
+                inside = true;
+                const float side = size * d.size;
+                if (side < texel * static_cast<float>(kPatchCells)) return;
+                // De camino al sol (fuera de lo que cubre el mapa) basta con
+                // que esten: su LOD no se nota en la sombra que dejan.
+                const float dx = std::max(std::abs(d.origin.x + u * d.size + side * 0.5f - sun.center.x) - side * 0.5f, 0.0f);
+                const float dz = std::max(std::abs(d.origin.z + v * d.size + side * 0.5f - sun.center.z) - side * 0.5f, 0.0f);
+                if (dx * dx + dz * dz > sun.radius * sun.radius) return;
+                mix(std::bit_cast<std::uint32_t>(u));
+                mix(std::bit_cast<std::uint32_t>(v));
+                mix(std::bit_cast<std::uint32_t>(size));
+            });
+        if (!inside) continue;  // no llega a este mapa: que entre, salga o cambie no importa
         mix(id);
         mix(terrain->height_revision);
-        mix(d.cast_shadows ? 1u : 0u);
         // Agujeros: abrir o tapar cambia la sombra.
         if (holesReady(*terrain)) mix(terrain->holes_revision);
-        mix(d.render_layers);  // (sus capas: las luces con shadow_layers lo quitan o lo ponen)
-        if (d.cast_shadows) {
-            // Donde esta y cuanto mide (mover una tesela tambien mueve su sombra).
-            mix(std::bit_cast<std::uint32_t>(d.origin.x));
-            mix(std::bit_cast<std::uint32_t>(d.origin.y));
-            mix(std::bit_cast<std::uint32_t>(d.origin.z));
-            mix(std::bit_cast<std::uint32_t>(d.size));
-            mix(std::bit_cast<std::uint32_t>(d.max_height));
-            // Los trozos elegidos (los que van a las cascadas), con su LOD.
-            mix(terrain->chunks.size());
-            for (const Chunk& chunk : terrain->chunks) {
-                mix(std::bit_cast<std::uint32_t>(chunk.u));
-                mix(std::bit_cast<std::uint32_t>(chunk.v));
-                mix(std::bit_cast<std::uint32_t>(chunk.size));
-                mix(std::bit_cast<std::uint32_t>(chunk.skirt));
-            }
-        }
+        // Donde esta y cuanto mide (mover una tesela tambien mueve su sombra).
+        mix(std::bit_cast<std::uint32_t>(d.origin.x));
+        mix(std::bit_cast<std::uint32_t>(d.origin.y));
+        mix(std::bit_cast<std::uint32_t>(d.origin.z));
+        mix(std::bit_cast<std::uint32_t>(d.size));
+        mix(std::bit_cast<std::uint32_t>(d.max_height));
         total += hash * 0xff51afd7ed558ccdull + (hash >> 29);
     }
-    shadow_signature_ = total;
+    return total;
+}
+
+float TerrainPass::farthestShadowDistance(const core::Vec3& from) const {
+    float farthest = 0.0f;
+    for (const auto& [id, terrain] : terrains_) {
+        const TerrainDesc& d = terrain->desc;
+        if (!terrain->in_view || !d.cast_shadows || !d.visible) continue;
+        const float dx = std::max(std::abs(d.origin.x - from.x), std::abs(d.origin.x + d.size - from.x));
+        const float dz = std::max(std::abs(d.origin.z - from.z), std::abs(d.origin.z + d.size - from.z));
+        farthest = std::max(farthest, std::sqrt(dx * dx + dz * dz));
+    }
+    return farthest;
 }
 
 void TerrainPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
@@ -2374,11 +2052,9 @@ void TerrainPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
         if (terrain->chunks.empty() || frame >= terrain->sets.size() || (terrain->desc.render_layers & view_layers_) == 0u) {
             continue;  // (o sus capas no se ven en esta vista: RM2-capas)
         }
-        const vk::Pipeline pipeline = gbufferPipelineFor(*terrain);
-        if (pipeline != bound_pipeline) {
-            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
-            bound_pipeline = pipeline;
-        }
+        // Solo los trozos con agujeros llevan la que los descarta.
+        const vk::Pipeline whole = gbufferPipelineFor(*terrain, false);
+        const vk::Pipeline cut = holesReady(*terrain) ? gbufferPipelineFor(*terrain, true) : whole;
         if (!bound) {
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0, *frame_set, nullptr);
             cmd.bindVertexBuffers(0, *patch_vertices_.handle(), {0});
@@ -2387,6 +2063,11 @@ void TerrainPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
         }
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 1, *terrain->sets[frame], nullptr);
         for (const Chunk& chunk : terrain->chunks) {
+            const vk::Pipeline pipeline = cut != whole && terrain->hole_map.any(chunk.u, chunk.v, chunk.size) ? cut : whole;
+            if (pipeline != bound_pipeline) {
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+                bound_pipeline = pipeline;
+            }
             GpuTerrainPush push{};
             // Desde abajo, faldon 0: sus triangulos quedan sin area (no se ven).
             push.chunk = core::Vec4{chunk.u, chunk.v, chunk.size, terrain->camera_below ? 0.0f : chunk.skirt};
@@ -2398,22 +2079,18 @@ void TerrainPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
 
 void TerrainPass::recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                                const vk::raii::DescriptorSet& frame_set, const core::Mat4& light_view_projection,
-                               bool local, std::uint32_t layer_mask) const {
+                               bool local, std::uint32_t layer_mask, const scene::SunShadowVolume* sun,
+                               const std::function<bool(const core::Aabb&)>& keep) const {
     bool bound = false;
     vk::Pipeline bound_pipeline{};
     const core::Frustum light_frustum(light_view_projection, /*ignore_near=*/!local);
     for (const auto& [id, terrain] : terrains_) {
-        if (terrain->chunks.empty() || !terrain->desc.cast_shadows || frame >= terrain->sets.size() ||
+        if (!terrain->in_view || !terrain->desc.cast_shadows || frame >= terrain->sets.size() ||
             (terrain->desc.render_layers & layer_mask) == 0u) {
             continue;  // (o sus capas sin sombra de esta luz: RM2-capas)
         }
-        // Con agujeros, la que los descarta (si se pudo crear).
+        // Los trozos con agujeros, con la que los descarta (si se pudo crear).
         const bool holes = holesReady(*terrain) && *shadow_holes_pipeline_;
-        const vk::Pipeline pipeline = holes ? *shadow_holes_pipeline_ : *shadow_pipeline_;
-        if (pipeline != bound_pipeline) {
-            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
-            bound_pipeline = pipeline;
-        }
         if (!bound) {
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0, *frame_set, nullptr);
             cmd.bindVertexBuffers(0, *patch_vertices_.handle(), {0});
@@ -2422,6 +2099,12 @@ void TerrainPass::recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t
         }
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 1, *terrain->sets[frame], nullptr);
         const auto draw = [&](float u, float v, float size, float skirt) {
+            const vk::Pipeline pipeline =
+                holes && terrain->hole_map.any(u, v, size) ? *shadow_holes_pipeline_ : *shadow_pipeline_;
+            if (pipeline != bound_pipeline) {
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+                bound_pipeline = pipeline;
+            }
             GpuTerrainPush push{};
             push.chunk = core::Vec4{u, v, size, skirt};
             push.light_view_projection = light_view_projection;
@@ -2436,7 +2119,7 @@ void TerrainPass::recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t
             // camara el terreno cambiaba de LOD y el del mapa no: el terreno se
             // sombreaba a si mismo a manchas (ruido). Ver localSignature().
             walkChunks(
-                terrain->desc, terrain->resolution, lod_camera_,
+                terrain->desc, terrain->resolution, terrain->relief, lod_camera_,
                 [&](const core::Aabb& box) {
                     // El faldon cuelga por debajo del origen (como mucho el
                     // ancho del trozo).
@@ -2445,16 +2128,19 @@ void TerrainPass::recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t
                 },
                 draw);
         } else {
-            // Cascada del sol: los trozos de la camara que caen en ella. Antes
-            // iban todos a cada cascada (los de kilometros tambien a la de
-            // 10 m), y el vertex shader los procesaba para nada.
-            const TerrainDesc& d = terrain->desc;
-            for (const Chunk& chunk : terrain->chunks) {
-                const core::Vec3 lo{d.origin.x + chunk.u * d.size, d.origin.y - chunk.skirt, d.origin.z + chunk.v * d.size};
-                const core::Vec3 hi{lo.x + chunk.size * d.size, d.origin.y + d.max_height, lo.z + chunk.size * d.size};
-                if (!light_frustum.intersects(core::Aabb{lo, hi})) continue;
-                draw(chunk.u, chunk.v, chunk.size, chunk.skirt);
-            }
+            // Mapa del sol: todos los trozos que caen en el, hacia el sol
+            // tambien (sin plano cercano), los vea la camara o no. Antes eran
+            // los que elegia la camara para la pantalla: lo que quedaba fuera
+            // de cuadro (un monte a la espalda con el sol detras) no hacia
+            // sombra, y al girar aparecia o desaparecia. El LOD es el de la
+            // camara, como en el G-buffer (que no se sombree a si mismo). En una
+            // cascada, solo los que dejan sombra en lo que se ve (`keep`).
+            walkChunks(
+                terrain->desc, terrain->resolution, terrain->relief, lod_camera_,
+                [&](const core::Aabb& box) {
+                    return light_frustum.intersects(box) && (sun == nullptr || sun->reaches(box)) && (!keep || keep(box));
+                },
+                draw);
         }
     }
 }

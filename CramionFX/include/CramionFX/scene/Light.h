@@ -19,6 +19,19 @@ inline constexpr std::uint32_t kMaxSpotLights = 8;
 // cercania y corta aqui): una red de seguridad, no un limite de diseno.
 inline constexpr std::uint32_t kMaxSceneLights = 16384;
 
+// Sombras en cascada del sol (ShadowCascades.h), a gusto de cada escena: el
+// componente Light direccional las trae del editor.
+struct SunCascadeSettings {
+    float distance = 0.0f;      // donde acaba la ultima cascada, en metros (0 = segun el PC: 100)
+    float distribution = 0.75f; // 0 = todas igual de largas .. 1 = mucho mas cortas de cerca
+    float splits[3] = {0.0f, 0.0f, 0.0f};  // donde acaban las tres primeras, a mano (m; 0 = reparto)
+    float blend = 0.12f;        // parte de cada cascada que se funde con la siguiente
+    bool far_shadows = true;    // sombras mas alla de la ultima cascada
+    float far_distance = 0.0f;  // hasta donde (m; 0 = automatico: hasta el plano lejano, 6 km como mucho)
+
+    friend bool operator==(const SunCascadeSettings&, const SunCascadeSettings&) = default;
+};
+
 // Luz direccional: el sol. No tiene posicion, solo direccion de incidencia.
 struct DirectionalLight {
     core::Vec3 direction{-0.45f, -0.80f, -0.40f};  // Hacia donde viajan los rayos.
@@ -26,6 +39,7 @@ struct DirectionalLight {
     float intensity = 2.2f;
     // Capas de render que proyectan su sombra (bit i = capa i). Todas por defecto.
     std::uint32_t shadow_layers = 0xFFFFFFFFu;
+    SunCascadeSettings cascades;
 };
 
 // Luz puntual: irradia en todas direcciones y se atenua con la distancia.

@@ -206,7 +206,8 @@ vec3 hairBrdf(ShadingModel s, vec3 n, vec3 v, vec3 l, vec3 albedo, float roughne
 // (por eso no lleva la atenuacion direccional del pelo, que depende del signo).
 vec3 grassBrdf(ShadingModel s, vec3 n, vec3 v, vec3 l, vec3 albedo, float roughness, vec3 energy) {
     float n_dot_l = dot(n, l);
-    float wrap = clamp((n_dot_l + 0.35) / 1.35, 0.0, 1.0);
+    // Envolvente, dividido otra vez por 1.35: la misma energia que un lambert.
+    float wrap = clamp((n_dot_l + 0.35) / (1.35 * 1.35), 0.0, 1.0);
     if (wrap <= 0.0) return vec3(0.0);
     vec3 strand = s.bitangent * (s.bitangent.y < 0.0 ? -1.0 : 1.0);
     vec3 h = normalize(l + v);
@@ -216,7 +217,10 @@ vec3 grassBrdf(ShadingModel s, vec3 n, vec3 v, vec3 l, vec3 albedo, float roughn
     float spec = pow(sqrt(max(1.0 - t_dot_h * t_dot_h, 0.0)), exponent) * (exponent + 2.0) / (8.0 * kPi);
     float fresnel = 0.03 + 0.97 * schlickWeight(max(dot(v, h), 0.0));
     vec3 specular = vec3(spec * fresnel) * mix(vec3(1.0), disneyTint(albedo), 0.35) * kPi * energy;
-    return albedo * 0.9 * wrap + specular * smoothstep(-0.1, 0.2, n_dot_l);
+    // Mate con la rugosidad: hoja seca o un prado lejano entero casi no
+    // brillan; mojada (la lluvia baja la rugosidad), del todo.
+    specular *= clamp(1.6 - 1.6 * roughness, 0.0, 1.0);
+    return albedo * wrap + specular * smoothstep(-0.1, 0.2, n_dot_l);
 }
 
 vec3 disneyBrdf(ShadingModel s, vec3 n, vec3 v, vec3 l, vec3 albedo, float roughness, float metallic, vec3 f0,

@@ -7,9 +7,10 @@
 
 namespace cramion::gfx {
 
-void ShadowMap::create(const VulkanDevice& device, std::uint32_t resolution) {
+void ShadowMap::create(const VulkanDevice& device, std::uint32_t resolution, bool far_layer) {
     destroy();
     resolution_ = std::max(resolution, 256u);
+    const std::uint32_t layers = scene::kShadowCascadeCount + (far_layer ? 1u : 0u);
 
     // Destino y origen de copias: la cache rellena el mapa, y el mapa la
     // cache cuando lo estatico se dibujo directo en el (VulkanRenderer::
@@ -17,7 +18,7 @@ void ShadowMap::create(const VulkanDevice& device, std::uint32_t resolution) {
     depth_.create(device, extent(), device.depthFormat(),
                   vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled |
                       vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc,
-                  vk::ImageAspectFlagBits::eDepth, scene::kShadowCascadeCount);
+                  vk::ImageAspectFlagBits::eDepth, layers);
     // La cache de lo estatico, aparte y solo cuando hace falta
     // (createStaticCache).
 
@@ -47,7 +48,7 @@ void ShadowMap::create(const VulkanDevice& device, std::uint32_t resolution) {
 
     std::cout << "[Vulkan] Mapa de sombras creado: " << scene::kShadowCascadeCount
               << " cascadas de " << resolution_ << "x" << resolution_ << " ("
-              << vk::to_string(depth_.format()) << ")\n";
+              << vk::to_string(depth_.format()) << ")" << (far_layer ? " y una capa de sombras lejanas" : "") << "\n";
 }
 
 void ShadowMap::createStaticCache(const VulkanDevice& device) {

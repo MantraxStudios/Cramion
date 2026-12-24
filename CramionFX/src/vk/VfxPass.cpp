@@ -47,9 +47,10 @@ constexpr std::uint32_t kCompatLightBindings = 14;
 constexpr vk::DeviceSize kDummyUniformBytes = 4096;  // >= GpuLights y GpuShadows en lo que lee vfx.frag
 constexpr vk::DeviceSize kDummyStorageBytes = 256;   // cabecera de clusteres a cero (sin luces)
 // Lo que declara vfx.frag de GpuLights (5 vec4, ivec4, 32 puntuales de 3 vec4
-// y 8 focos de 4) y de GpuShadows (4 mat4 y 3 vec4).
+// y 8 focos de 4) y GpuShadows entero (4 mat4 y 3 vec4 de las cascadas; 4 mat4
+// y 2 vec4 de las sombras lejanas).
 constexpr vk::DeviceSize kVfxLightsRange = 6 * 16 + 32 * 48 + 8 * 64;
-constexpr vk::DeviceSize kVfxShadowsRange = 4 * 64 + 3 * 16;
+constexpr vk::DeviceSize kVfxShadowsRange = 8 * 64 + 5 * 16;
 static_assert(kVfxLightsRange <= kDummyUniformBytes && kVfxShadowsRange <= kDummyUniformBytes);
 constexpr std::uint32_t kCountersPerSlot = 8;
 constexpr std::uint32_t kInitialPool = 65536;

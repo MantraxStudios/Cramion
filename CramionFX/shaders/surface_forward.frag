@@ -90,8 +90,13 @@ layout(set = 2, binding = 2) uniform ShadowBuffer {
     vec4 split_distances;
     vec4 texel_world_sizes;
     vec4 params;  // y = intensidad, z = vista del editor
+    mat4 far_view_projection[4];  // sombras lejanas (far_shadows.glsl)
+    vec4 far_texels;
+    vec4 far_params;
 } shadows;
 layout(set = 2, binding = 3) uniform sampler2DArrayShadow cramion_shadow_map;
+#define FAR_SHADOW_MAP cramion_shadow_map
+#include "far_shadows.glsl"
 layout(set = 2, binding = 6) uniform samplerCube environment_map;
 layout(set = 2, binding = 7) uniform samplerCube cramion_reflection_probe_0;
 layout(set = 2, binding = 8) uniform samplerCube cramion_reflection_probe_1;
@@ -192,11 +197,12 @@ float cramionSunShadow(vec3 world_position, vec3 normal) {
     vec4 light_clip = shadows.light_view_projection[cascade] * vec4(offset_position, 1.0);
     vec3 projected = light_clip.xyz / light_clip.w;
     vec2 uv = projected.xy * 0.5 + 0.5;
-    if (projected.z > 1.0 || projected.z < 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-        return 1.0;
+    float lit = 1.0;
+    if (projected.z <= 1.0 && projected.z >= 0.0 && all(greaterThanEqual(uv, vec2(0.0))) &&
+        all(lessThanEqual(uv, vec2(1.0)))) {
+        lit = texture(cramion_shadow_map, vec4(uv, float(cascade), projected.z));
     }
-    float lit = texture(cramion_shadow_map, vec4(uv, float(cascade), projected.z));
-    return mix(1.0, lit, shadows.params.y);
+    return mix(1.0, withFarSunShadow(lit, view_depth, world_position), shadows.params.y);
 }
 
 // Difuso de Lambert + GGX de una luz (las luces ya llevan pi).

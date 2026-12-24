@@ -14,5 +14,16 @@ float foliageScale(uint p) { return 0.25 + float((p >> 10u) & 255u) * (3.75 / 25
 uint foliageSpecies(uint p) { return (p >> 18u) & 3u; }
 float foliageTint(uint p) { return float((p >> 20u) & 255u) / 255.0; }
 
+// Las rachas del viento en un arbol (0..1) y lo que inclinan la punta de su
+// tronco (a escala 1) hacia `wind` (unitario) y un poco de lado.
+float foliageGust(float t, float tree_phase) {
+    float gust = sin(t * 0.45 + tree_phase * 0.5) * 0.5 + 0.5;
+    return gust * gust * (3.0 - 2.0 * gust);
+}
+vec2 foliageSway(float t, float tree_phase, vec2 wind) {
+    return wind * (0.1 + 0.22 * foliageGust(t, tree_phase)) * (0.75 + 0.25 * sin(t * 1.1 + tree_phase)) +
+           vec2(-wind.y, wind.x) * (0.05 * sin(t * 0.83 + tree_phase * 1.3));
+}
+
 // La esfera de cada especie (arboles procedurales) la da FoliagePass en
 // foliage_cull.comp (binding 3): cambia al regenerar las especies.

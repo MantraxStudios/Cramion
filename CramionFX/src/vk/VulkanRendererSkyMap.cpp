@@ -211,7 +211,8 @@ void VulkanRenderer::recordSkyMap(const vk::raii::CommandBuffer& cmd, std::uint3
         // El terreno con sus trozos dentro de la caja (como una luz local).
         terrain_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], sky_map_view_projection_, true);
         if (everything) {
-            foliage_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], sky_map_view_projection_);
+            foliage_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], sky_map_view_projection_,
+                                       static_cast<int>(FoliagePass::kSkyShadowView));
             recordActorShadows(cmd, frame_index, sky_map_view_projection_);
             // Los bloques tambien tapan el cielo (techos de cuevas y casas):
             // sin esto, lo que no es voxel dentro de una cueva recibia todo el

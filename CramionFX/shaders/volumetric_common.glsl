@@ -52,9 +52,14 @@ layout(set = 0, binding = 2) uniform ShadowBuffer {
     vec4 split_distances;
     vec4 texel_world_sizes;
     vec4 params;  // x = resolucion, y = intensidad de la sombra
+    mat4 far_view_projection[4];  // sombras lejanas (far_shadows.glsl)
+    vec4 far_texels;
+    vec4 far_params;
 } shadows;
 
 layout(set = 0, binding = 3) uniform sampler2DArrayShadow shadow_map;
+#define FAR_SHADOW_MAP shadow_map
+#include "far_shadows.glsl"
 layout(set = 0, binding = 4) uniform sampler2D g_depth;
 
 // Sombras de las luces locales (como en lighting.frag): los focos una capa
@@ -198,8 +203,12 @@ float ray_view_depth0;
 float ray_view_depth_step;
 vec4 ray_light_clip0[kShadowCascadeCount];
 vec4 ray_light_clip_step[kShadowCascadeCount];
+vec3 ray_origin;
+vec3 ray_direction;
 
 void sunRayStart(vec3 origin, vec3 direction) {
+    ray_origin = origin;
+    ray_direction = direction;
     ray_view_depth0 = -(camera.view * vec4(origin, 1.0)).z;
     ray_view_depth_step = -(mat3(camera.view) * direction).z;
     for (int i = 0; i < kShadowCascadeCount; ++i) {
@@ -230,15 +239,14 @@ float sunVisibility(float t) {
             continue;
         }
         float lit = texture(shadow_map, vec4(uv, float(cascade), projected.z));
-        // Al final de la ultima cascada la sombra se desvanece como en la
-        // superficie (shadowFactor de lighting.frag). Sin esto, las columnas
-        // oscuras del aire se cortaban de golpe en un plano a esa distancia
-        // mientras la sombra del suelo ya se habia fundido: se veia el corte.
-        float max_distance = shadows.split_distances[kShadowCascadeCount - 1];
-        float fade = clamp((view_depth - max_distance * 0.85) / max(max_distance * 0.15, 1e-3), 0.0, 1.0);
-        return mix(mix(1.0, lit, shadows.params.y), 1.0, fade);
+        // Al final de la ultima cascada se funde con las sombras lejanas, como
+        // en la superficie (shadowFactor de lighting.frag). Sin esto, las
+        // columnas oscuras del aire se cortaban de golpe en un plano a esa
+        // distancia.
+        return mix(1.0, withFarSunShadow(lit, view_depth, ray_origin + ray_direction * t), shadows.params.y);
     }
-    return 1.0;  // ninguna lo cubre: iluminado
+    // Ninguna lo cubre: lo que digan las lejanas (sin ellas, iluminado).
+    return mix(1.0, farSunShadow(ray_origin + ray_direction * t), shadows.params.y);
 }
 
 // --- Luces locales ---

@@ -11,7 +11,9 @@
 //   DlssUpscaler   NVIDIA DLSS 4 Super Resolution / DLAA (RTX): el modelo
 //                  transformer. NGX pide extensiones de Vulkan que se anaden
 //                  al crear la instancia y el dispositivo; nvngx_dlss.dll va
-//                  junto al .exe.
+//                  junto al .exe. Y Ray Reconstruction (nvngx_dlssd.dll): la
+//                  misma red, que ademas quita el ruido del path tracing en
+//                  tiempo real; sustituye a Super Resolution mientras se usa.
 //
 // Las cabeceras de los SDK no salen de TemporalUpscalers.cpp.
 
@@ -56,6 +58,15 @@ struct UpscaleDispatch {
     float near_plane = 0.1f;
     float far_plane = 1000.0f;
     float fov_y = 1.2f;     // radianes
+    // Solo Ray Reconstruction (evaluateRayReconstruction): lo que refleja el
+    // material de cada pixel, sin ruido (rt_rr_guides.comp), a la resolucion
+    // interna.
+    UpscaleImage diffuse_albedo;    // lineal
+    UpscaleImage specular_albedo;   // reflectancia media hacia la camara
+    UpscaleImage normal_roughness;  // xyz = normal de mundo, w = rugosidad lineal
+    // Opcional: el color antes de lo transparente (contra las estelas de las
+    // particulas), del mismo formato que `color`.
+    UpscaleImage before_transparency;
 };
 
 class Fsr3Upscaler {
@@ -146,6 +157,21 @@ public:
     UpscaleQuality featureMode() const;
     const DlssRenderRange& featureRange() const;
     void releaseFeature();
+
+    // --- Ray Reconstruction (path tracing en tiempo real) ---
+    // La GPU, el controlador y nvngx_dlssd.dll lo tienen. Si no, el motivo en
+    // rayReconstructionStatus().
+    bool rayReconstructionAvailable() const;
+    const std::string& rayReconstructionStatus() const;
+    // Va siempre a la medida exacta (no admite resolucion dinamica: guia de
+    // integracion 3.3): con otra interna, otra salida u otro modo se rehace.
+    bool createRayReconstruction(VkCommandBuffer command_buffer, std::uint32_t render_width, std::uint32_t render_height,
+                                 std::uint32_t output_width, std::uint32_t output_height, UpscaleQuality mode,
+                                 std::string& error);
+    bool rayReconstructionFits(std::uint32_t render_width, std::uint32_t render_height, std::uint32_t output_width,
+                               std::uint32_t output_height, UpscaleQuality mode) const;
+    void releaseRayReconstruction();
+    bool evaluateRayReconstruction(const UpscaleDispatch& d);
     bool evaluate(const UpscaleDispatch& d);
     // El codigo de NGX del ultimo evaluate que fallo ("0xBAD00005").
     const std::string& lastError() const;

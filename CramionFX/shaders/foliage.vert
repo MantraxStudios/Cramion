@@ -36,7 +36,7 @@ layout(std430, set = 1, binding = 1) readonly buffer Visible {
 // Igual que en foliage.frag (DrawPush de FoliagePass, 112 bytes).
 layout(push_constant) uniform FoliagePush {
     mat4 light_view_projection;
-    vec4 params;  // x segundos, y sombra (0/1), z viento, w segundos del frame anterior
+    vec4 params;  // x segundos, y sombra (0/1), z viento, w segundos del frame anterior (en sombra, mapa lejano 0/1)
     vec4 offset;  // xyz origen flotante, w alfa con ruido en las hojas (0/1)
     vec4 sun;     // xyz hacia el sol (mundo), w distancia de las sombras
 } push;
@@ -71,9 +71,7 @@ vec3 rotateAxis(vec3 v, vec3 axis, float angle) {
 
 // Rafaga y temblor de la hoja en el instante t (los mismos que en animate).
 float windPulse(float t, float tree_phase) {
-    float gust = sin(t * 0.45 + tree_phase * 0.5) * 0.5 + 0.5;
-    gust = gust * gust * (3.0 - 2.0 * gust);
-    return 0.25 + 0.75 * gust;
+    return 0.25 + 0.75 * foliageGust(t, tree_phase);
 }
 
 float leafFlutter(float t, float tree_phase) {
@@ -92,8 +90,7 @@ vec3 flutterNormal(vec3 normal, float t, float tree_phase, float strength) {
 
 // Posicion local (a escala 1, sin girar) movida por el viento en el instante t.
 vec3 animate(vec3 p, vec3 normal, float t, float tree_phase, float strength, bool leaf, vec2 wind_dir_local) {
-    float gust = sin(t * 0.45 + tree_phase * 0.5) * 0.5 + 0.5;
-    gust = gust * gust * (3.0 - 2.0 * gust);
+    float gust = foliageGust(t, tree_phase);
     float pulse = 0.25 + 0.75 * gust;
 
     // 3. Temblor de la hoja (antes de mover la rama: la hoja va con ella).
@@ -127,8 +124,7 @@ vec3 animate(vec3 p, vec3 normal, float t, float tree_phase, float strength, boo
     }
 
     // 1. El tronco: se inclina con el viento, mas arriba que abajo.
-    vec2 sway = wind_dir_local * (0.1 + 0.22 * gust) * (0.75 + 0.25 * sin(t * 1.1 + tree_phase)) +
-                vec2(-wind_dir_local.y, wind_dir_local.x) * (0.05 * sin(t * 0.83 + tree_phase * 1.3));
+    vec2 sway = foliageSway(t, tree_phase, wind_dir_local);
     p.xz += sway * in_wind * strength;
     // Al inclinarse baja un poco (no se estira).
     p.y -= dot(sway, sway) * in_wind * strength * strength * 0.15;
@@ -163,7 +159,7 @@ void main() {
     v_uv_layer = vec3(in_uv, in_layer_flutter.x);
     v_leaf = leaf ? 1.0 : 0.0;
     v_extra = in_anim.a;
-    v_young = leaf ? 0.0 : in_anim.b;
+    v_young = in_anim.b;  // hoja: el numero al azar de su tarjeta (foliage.frag, recorte)
 
     vec3 n = in_normal;
     if (leaf && strength > 0.0) n = flutterNormal(in_normal, t, tree_phase, strength / sqrt(max(scale, 0.25)));

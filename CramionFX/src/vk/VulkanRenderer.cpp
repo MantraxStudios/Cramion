@@ -23,6 +23,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -155,6 +156,9 @@ Vec3 whiteBalanceLms(float temperature, float tint) {
     // El blanco D65 en LMS, dividido por el nuevo.
     return Vec3{0.949237f / l, 1.03542f / m, 1.08728f / s};
 }
+
+// Desenfoque maximo de la profundidad de campo (diametro, fraccion del alto).
+constexpr float kDofWidest = 0.025f;
 
 // Barrera de una imagen de color que acaba de escribirse como destino y pasa a
 // leerse como textura en el siguiente fragment shader.
@@ -445,10 +449,6 @@ constexpr std::uint32_t kRainMapSize = 2048;
 constexpr std::uint32_t kCloudShadowSize = 512;
 constexpr float kCloudShadowExtent = 16000.0f;
 
-// Fraccion final de cada cascada en la que se mezcla con la siguiente, para
-// que el salto de resolucion entre cascadas no se vea como una linea.
-constexpr float kCascadeBlendBand = 0.12f;
-
 // Barrera de layout para un rango de capas de un array de profundidad.
 vk::ImageMemoryBarrier2 depthLayersBarrier(vk::Image image, std::uint32_t base_layer,
                                            std::uint32_t layer_count, vk::ImageLayout old_layout,
@@ -658,10 +658,12 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
     gpu_profiler_.create(device_, kMaxFramesInFlight);
     createRenderTargets();
     createOutputTargets();
-    shadow_map_.create(device_, desiredShadowResolution());
+    shadow_map_.create(device_, desiredShadowResolution(), wantsFarShadowLayer());
     shadow_cache_valid_ = {};
     shadow_cache_layout_ready_ = false;
     cascades_clear_ = false;
+    far_level_valid_ = {};
+    far_layer_ready_ = false;
     local_shadow_maps_.create(device_);
 
     // La iluminacion escribe en HDR; la composicion lo lleva a 8 bits y el
@@ -678,6 +680,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
     voxel_pass_.create(device_, skinned_pass_.frameSetLayout(), gbuffer_.colorFormats(), gbuffer_.depthFormat(),
                        shadow_map_.format(), kMaxFramesInFlight);
     water_pass_.setVoxelSource(&voxel_pass_);  // el agua de bloques se dibuja en el pase del agua
+    water_solid_pipeline_ = skinned_pass_.createWaterSolidPipeline(device_, WaterField::kSolidFormat);
     foliage_pass_.create(device_, skinned_pass_.frameSetLayout(), gbuffer_.colorFormats(), gbuffer_.depthFormat(),
                          shadow_map_.format(), kMaxFramesInFlight);
     // Liquidos: sombrean con el set del vidrio (escena detras, cielo, luces).
@@ -938,6 +941,17 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
             reflection_atrous.bindings = reflection_atrous_bindings;
             reflection_atrous.push_constant_size = sizeof(ReflectionAtrousPush);
             rt_reflection_atrous_pass_.create(device_, reflection_atrous);
+
+            // Guias de Ray Reconstruction (path tracing en tiempo real): camara
+            // y G-buffer -> albedo difuso, especular y normal con rugosidad.
+            const std::array<Type, 9> guides_bindings = {
+                Type::eUniformBuffer,        Type::eCombinedImageSampler, Type::eCombinedImageSampler,
+                Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
+                Type::eStorageImage,         Type::eStorageImage,         Type::eStorageImage};
+            ComputePassDesc guides{};
+            guides.shader = "rt_rr_guides.comp.spv";
+            guides.bindings = guides_bindings;
+            rr_guides_pass_.create(device_, guides);
         }
 
         // Nubes: camara + ruido 3D + LUT del cielo (ambiente).
@@ -963,14 +977,22 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
         shafts.color_format = kHdrFormat;
         light_shaft_pass_.create(device_, shafts);
 
-        const std::array<Type, 3> camera_fx_bindings = {Type::eCombinedImageSampler, Type::eCombinedImageSampler,
-                                                        Type::eCombinedImageSampler};
+        const std::array<Type, 4> camera_fx_bindings = {Type::eCombinedImageSampler, Type::eCombinedImageSampler,
+                                                        Type::eCombinedImageSampler, Type::eCombinedImageSampler};
         FullscreenPassDesc camera_fx{};
         camera_fx.fragment_shader = "camera_fx.frag.spv";
         camera_fx.bindings = camera_fx_bindings;
         camera_fx.push_constant_size = sizeof(GpuCameraFxPush);
         camera_fx.color_format = kHdrFormat;
         camera_fx_pass_.create(device_, camera_fx);
+        const std::array<Type, 1> dof_tiles_bindings = {Type::eCombinedImageSampler};
+        FullscreenPassDesc dof_tiles{};
+        dof_tiles.fragment_shader = "dof_tiles.frag.spv";
+        dof_tiles.bindings = dof_tiles_bindings;
+        dof_tiles.push_constant_size = sizeof(GpuCameraFxPush);
+        dof_tiles.color_format = vk::Format::eR16Sfloat;
+        dof_tiles.filter = vk::Filter::eNearest;
+        dof_tiles_pass_.create(device_, dof_tiles);
 
         const std::array<Type, 4> taa_bindings = {Type::eCombinedImageSampler, Type::eCombinedImageSampler,
                                                   Type::eCombinedImageSampler, Type::eCombinedImageSampler};
@@ -1174,6 +1196,7 @@ void VulkanRenderer::shutdown() {
     histogram_sets_.clear();
     light_shaft_sets_.clear();
     camera_fx_sets_.clear();
+    dof_tiles_sets_.clear();
     taa_sets_.clear();
     upscaler_motion_sets_.clear();
     upscaler_reactive_sets_.clear();
@@ -1257,6 +1280,7 @@ void VulkanRenderer::shutdown() {
     histogram_pass_.destroy();
     light_shaft_pass_.destroy();
     camera_fx_pass_.destroy();
+    dof_tiles_pass_.destroy();
     taa_pass_.destroy();
     upscaler_motion_pass_.destroy();
     upscaler_reactive_pass_.destroy();
@@ -1272,6 +1296,9 @@ void VulkanRenderer::shutdown() {
     rt_shadow_spatial_sets_.clear();
     rt_reflection_temporal_sets_.clear();
     rt_reflection_atrous_sets_.clear();
+    rr_guides_sets_.clear();
+    rr_guides_pool_ = nullptr;
+    rr_guides_pass_.destroy();
     rt_filter_pool_ = nullptr;
     rt_shadow_temporal_pass_.destroy();
     rt_shadow_spatial_pass_.destroy();
@@ -1307,6 +1334,7 @@ void VulkanRenderer::shutdown() {
     voxel_pass_.destroy();
     foliage_pass_.destroy();
     fluid_pass_.destroy();
+    water_solid_pipeline_ = nullptr;
     water_pass_.destroy();
     surface_pipelines_.clear();
     surface_transparent_.clear();
@@ -1322,9 +1350,13 @@ void VulkanRenderer::shutdown() {
     light_shafts_.destroy();
     distortion_.destroy();
     camera_fx_source_.destroy();
+    dof_tiles_.destroy();
     gi_image_.destroy();
     gi_raw_.destroy();
     path_tracing_accumulation_.destroy();
+    rr_diffuse_albedo_.destroy();
+    rr_specular_albedo_.destroy();
+    rr_normal_roughness_.destroy();
     gi_history_.destroy();
     gi_temporal_.destroy();
     gi_variance_.destroy();
@@ -1817,12 +1849,13 @@ void VulkanRenderer::createDescriptors() {
                                // (+ 1: la mascara reactiva de FSR 3)
                                // (+ kMaxFramesInFlight: la profundidad de la composicion)
                                // (+ kMaxFramesInFlight: la LUT 3D de la composicion)
-                               kMaxFramesInFlight * 32 + kBloomSets + 2 + 1 + 1 + 6 + 3 + 4 + 1},
+                               // (+ 2: el mapa de lo mas cercano de la profundidad de campo)
+                               kMaxFramesInFlight * 32 + kBloomSets + 2 + 1 + 1 + 6 + 3 + 4 + 1 + 2},
         vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 3 + kMaxFramesInFlight * 2}};
 
     vk::DescriptorPoolCreateInfo post_pool_info{};
     post_pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-    post_pool_info.maxSets = kMaxFramesInFlight * 9 + kBloomSets + 5 + 3 + 1 + 1 + 1;
+    post_pool_info.maxSets = kMaxFramesInFlight * 9 + kBloomSets + 5 + 3 + 1 + 1 + 1 + 1;
     post_pool_info.setPoolSizes(post_sizes);
     post_pool_ = vk::raii::DescriptorPool(device_.handle(), post_pool_info);
 
@@ -1840,6 +1873,7 @@ void VulkanRenderer::createDescriptors() {
     composite_sets_ = allocate(composite_pass_, kMaxFramesInFlight);
     light_shaft_sets_ = allocate(light_shaft_pass_, 1);
     camera_fx_sets_ = allocate(camera_fx_pass_, 1);
+    dof_tiles_sets_ = allocate(dof_tiles_pass_, 1);
     taa_sets_ = allocate(taa_pass_, 2);  // uno por ojo (VR)
     upscaler_motion_sets_ = allocate(upscaler_motion_pass_, 1);
     upscaler_reactive_sets_ = allocate(upscaler_reactive_pass_, 1);
@@ -1936,6 +1970,22 @@ void VulkanRenderer::createDescriptors() {
         rt_shadow_spatial_sets_ = allocate_rt(rt_shadow_spatial_pass_, kTemporalSets);
         rt_reflection_temporal_sets_ = allocate_rt(rt_reflection_temporal_pass_, kTemporalSets);
         rt_reflection_atrous_sets_ = allocate_rt(rt_reflection_atrous_pass_, kAtrousSets);
+
+        // Guias de Ray Reconstruction: una por frame.
+        const std::array<vk::DescriptorPoolSize, 3> guides_sizes = {
+            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, kMaxFramesInFlight},
+            vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, kMaxFramesInFlight * 5},
+            vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, kMaxFramesInFlight * 3}};
+        vk::DescriptorPoolCreateInfo guides_info{};
+        guides_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
+        guides_info.maxSets = kMaxFramesInFlight;
+        guides_info.setPoolSizes(guides_sizes);
+        rr_guides_pool_ = vk::raii::DescriptorPool(device_.handle(), guides_info);
+        const std::vector<vk::DescriptorSetLayout> guides_layouts(kMaxFramesInFlight, *rr_guides_pass_.descriptorSetLayout());
+        vk::DescriptorSetAllocateInfo guides_alloc{};
+        guides_alloc.descriptorPool = *rr_guides_pool_;
+        guides_alloc.setSetLayouts(guides_layouts);
+        rr_guides_sets_ = vk::raii::DescriptorSets(device_.handle(), guides_alloc);
     }
     histogram_sets_ = allocate(histogram_pass_, 1);
     exposure_average_sets_ = allocate(exposure_average_pass_, 1);
@@ -3180,7 +3230,12 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         if (!rt_idle_) {
             rt_idle_ = true;
             rt_idle_since_ = now;
-        } else if (now - rt_idle_since_ > std::chrono::seconds(10)) {
+            // Con la VRAM llena, su medio giga hace falta ya (lo demas podria
+            // estar saliendo a la memoria del PC).
+            std::uint64_t used = 0, budget = 0;
+            rt_idle_wait_ = std::chrono::seconds(
+                device_.videoMemory(used, budget) && used > budget / 100 * 85 ? 1 : 10);
+        } else if (now - rt_idle_since_ > rt_idle_wait_) {
             // Sin waitIdle: la escena y sus texturas fijadas las sueltan los
             // frames en vuelo (cola de retirada del dispositivo).
             ray_tracing_.releaseScene();
@@ -3343,7 +3398,7 @@ bool VulkanRenderer::animatedShadowInCascade(const ActorDraw& draw, std::uint32_
     // tramos son los de cascades_ (este frame): el margen (10-15 % del corte
     // y 1 m) cubre lo que la camara se haya movido desde que la cascada se
     // dibujo (se fuerza a redibujar al pasar del 10 % de su alcance).
-    if (cascade >= scene::kShadowCascadeCount) return true;
+    if (cascade >= scene::kShadowCascadeCount) return animatedShadowFar(draw, far_animated_.texel_world_size);
     const float from = cascade == 0 ? 0.0f : cascades_.cascade(cascade - 1).split_distance * 0.85f;
     const float to = cascades_.cascade(cascade).split_distance * 1.15f;
     const float depth = core::dot(draw.bounds_center - shadow_view_position_, shadow_view_forward_);
@@ -3530,7 +3585,12 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
                 ? &shadow_slice_frustums_[static_cast<std::uint32_t>(shadow_cascade_drawing_)]
                 : nullptr;
         const std::uint32_t slice_index = slice != nullptr ? static_cast<std::uint32_t>(shadow_cascade_drawing_) : 0u;
-        const float slice_reach = slice != nullptr ? shadow_slice_reach_[slice_index] : 0.0f;
+        // Lo que alcanza su sombra segun lo alto que es, este donde este (fuera
+        // de pantalla, a la espalda). Antes se barria un alcance fijo (76 m en
+        // la cascada cercana): una torre o un titan mas lejos hacia el sol no
+        // hacian sombra junto a la camara.
+        const float slice_reach =
+            slice != nullptr ? shadowSweep(slice_index, draw.bounds_center.y + draw.bounds_radius) : 0.0f;
         const float slice_pad = slice != nullptr ? shadow_slice_pad_[slice_index] : 0.0f;
         if (slice != nullptr &&
             !slice->intersectsSwept(draw.bounds_center, draw.bounds_center + shadow_light_travel_ * slice_reach,
@@ -3565,7 +3625,11 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
             // shadow_lod, con el error de siempre; la vista usa uno mas fino).
             lod = draw.shadow_lod;
         } else if (texel_world_size > 0.0f && draw.per_submesh) {
-            if (draw.bounds_radius < texel_world_size * budget_.shadowMinTexels()) {
+            // (En los niveles lejanos, texel y medio: lo menudo es ruido.)
+            const float min_texels = shadow_cascade_drawing_ >= static_cast<int>(scene::kShadowCascadeCount)
+                                         ? std::max(budget_.shadowMinTexels(), 1.5f)
+                                         : budget_.shadowMinTexels();
+            if (draw.bounds_radius < texel_world_size * min_texels) {
                 continue;
             }
             // Como mucho medio texel, sin depender del presupuesto: al bajar
@@ -3585,7 +3649,8 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
             if (slice == nullptr || !draw.per_submesh) return true;
             const Vec3 center = (box.min + box.max) * 0.5f;
             const float radius = core::length(box.max - box.min) * 0.5f;
-            return slice->intersectsSwept(center, center + shadow_light_travel_ * slice_reach, radius + slice_pad);
+            const float reach = shadowSweep(slice_index, box.max.y);
+            return slice->intersectsSwept(center, center + shadow_light_travel_ * reach, radius + slice_pad);
         };
         if (lod == draw.lod) {
             shadow_submeshes_ += forEachVisibleSubmesh(draw, frustum, [&](std::uint32_t i) {
@@ -4416,9 +4481,13 @@ void VulkanRenderer::updatePostDescriptors() {
             inputs.albedo = *gbuffer_.albedo().view();
             inputs.material = *gbuffer_.material().view();
             inputs.shading = *gbuffer_.shading().view();
-            inputs.path_output = *scene_color_.view();
+            // En tiempo real escribe donde irian los reflejos: la iluminacion
+            // los lee de ahi (recordPathTraceRealtimePass). La referencia, la
+            // imagen de la escena.
+            inputs.path_output = (rt_targets_key_ & 6u) == 4u ? *ssr_image_.view() : *scene_color_.view();
             inputs.accumulation = *path_tracing_accumulation_.view();
             inputs.shadow_output = *rt_shadow_mask_.view();
+            inputs.cloud_shadow = *cloud_shadow_image_.view();
             inputs.sampler = *ssgi_pass_.sampler();
             inputs.environment_sampler = *ibl_probe_.sampler();
             ray_tracing_.updateFrameSet(device_, i, inputs);
@@ -4438,6 +4507,23 @@ void VulkanRenderer::updatePostDescriptors() {
             device_.handle().updateDescriptorSets(storage_write, nullptr);
         };
         constexpr vk::ImageLayout kGeneral = vk::ImageLayout::eGeneral;
+
+        // --- Guias de Ray Reconstruction ---
+        if (!rr_guides_sets_.empty()) {
+            const vk::raii::DescriptorSet& guides_set = rr_guides_sets_[i];
+            vk::WriteDescriptorSet guides_camera = write;
+            guides_camera.dstSet = *guides_set;
+            device_.handle().updateDescriptorSets(guides_camera, nullptr);
+            const vk::raii::Sampler& guides_sampler = rr_guides_pass_.sampler();
+            write_texture(guides_set, 1, guides_sampler, gbuffer_.depth(), compat::depthReadOnlyLayout());
+            write_texture(guides_set, 2, guides_sampler, gbuffer_.normal(), kRead);
+            write_texture(guides_set, 3, guides_sampler, gbuffer_.albedo(), kRead);
+            write_texture(guides_set, 4, guides_sampler, gbuffer_.material(), kRead);
+            write_texture(guides_set, 5, guides_sampler, gbuffer_.shading(), kRead);
+            write_storage_image(guides_set, 6, rr_diffuse_albedo_);
+            write_storage_image(guides_set, 7, rr_specular_albedo_);
+            write_storage_image(guides_set, 8, rr_normal_roughness_);
+        }
 
         // Temporal: raw (este frame) + historia -> acumulada, momentos, varianza
         // (cada ojo de VR con su historia).
@@ -4640,6 +4726,9 @@ void VulkanRenderer::updatePostDescriptors() {
     write_texture(camera_fx_sets_[0], 1, camera_fx_pass_.sampler(), gbuffer_.depth(),
                   compat::depthReadOnlyLayout());
     write_texture(camera_fx_sets_[0], 2, camera_fx_pass_.sampler(), gbuffer_.velocity(), kRead);
+    write_texture(camera_fx_sets_[0], 3, dof_tiles_pass_.sampler(), dof_tiles_, kRead);
+    write_texture(dof_tiles_sets_[0], 0, dof_tiles_pass_.sampler(), gbuffer_.depth(),
+                  compat::depthReadOnlyLayout());
 
     write_texture(histogram_sets_[0], 0, histogram_pass_.sampler(), postSource(), kRead);
 
@@ -4751,6 +4840,14 @@ void VulkanRenderer::computeRenderExtent() {
 }
 
 std::uint32_t VulkanRenderer::desiredShadowResolution() const {
+    // Con el trazado completo en tiempo real las sombras de lo que se ve salen
+    // de los rayos: los mapas solo los leen el aire, el agua y los vidrios. Con
+    // 2048 sobra, y la memoria hace falta para el trazado.
+    if (pathTracingRealtimeWanted()) {
+        const int wanted = user_graphics_.shadow_resolution > 0 ? user_graphics_.shadow_resolution
+                                                                : static_cast<int>(shadowResolutionFor(hardware_.tier));
+        return static_cast<std::uint32_t>(std::clamp(wanted, 512, 2048));
+    }
     if (user_graphics_.shadow_resolution > 0) {
         return static_cast<std::uint32_t>(std::clamp(user_graphics_.shadow_resolution, 512, 8192));
     }
@@ -4796,8 +4893,21 @@ void VulkanRenderer::setGameUnlit(bool unlit) {
     path_tracing_reset_ = true;
 }
 
+// Ray Reconstruction no admite resolucion dinamica: lo que pida el presupuesto
+// va al modo de DLSS mas cercano (DLAA, Calidad, Equilibrado, Rendimiento), que
+// se rehace una vez y no en cada paso. `base` es la escala elegida.
+static float rayReconstructionScale(float base, float budget) {
+    static constexpr float kModes[] = {1.0f, 2.0f / 3.0f, 0.58f, 0.5f};
+    const float wanted = base * budget;
+    for (const float mode : kModes) {
+        if (mode <= base + 0.005f && wanted >= mode - 0.04f) return std::min(mode / base, 1.0f);
+    }
+    return std::min(kModes[3] / base, 1.0f);
+}
+
 void VulkanRenderer::setGraphicsSettings(const GraphicsSettings& settings) {
     const bool changed = !(settings == user_graphics_);
+    if (changed) rr_budget_scale_ = 1.0f;
     user_graphics_ = settings;
     asset::setMaxTextureSize(desiredTextureSize());
     updateRenderScaleStart();  // antes del reinicio: parte de ahi
@@ -4807,7 +4917,7 @@ void VulkanRenderer::setGraphicsSettings(const GraphicsSettings& settings) {
     // seguia bajado con los ajustes nuevos hasta reiniciar: se vuelve a medir.
     if (changed) budget_.reset();
     // Otro mapa de sombras: se rehace con los destinos (applyPendingResize).
-    if (initialized_ && desiredShadowResolution() != shadow_map_.resolution()) {
+    if (initialized_ && shadowMapOutdated()) {
         shadow_map_dirty_ = true;
         settings_dirty_ = true;
     }
@@ -4927,6 +5037,14 @@ void VulkanRenderer::applyEffectiveGraphics() {
         settings.quality = vr_scale >= 0.999f ? UpscaleQuality::Native : UpscaleQuality::Custom;
         settings.custom_scale = vr_scale;
     }
+    // Path tracing en tiempo real: el ruido lo quita Ray Reconstruction, que va
+    // en el sitio de DLSS. Con otro escalador (o ninguno) se usa igual, a la
+    // resolucion interna que tuviera.
+    const bool ray_reconstruction = pathTracingRealtimeWanted() && !game_unlit_ && !xr_eyes && !xr_forced_taa_;
+    if (ray_reconstruction && settings.upscaler != Upscaler::Dlss) {
+        if (settings.upscaler == Upscaler::Off) settings.quality = UpscaleQuality::Native;
+        settings.upscaler = Upscaler::Dlss;
+    }
     // UNLIT: sin escaladores temporales (TAA, FSR 3, DLSS: historia, jitter y pasadas a la resolucion de
     // pantalla). FSR 1 (espacial) si se escala; a resolucion nativa ninguno (queda el FXAA, si esta encendido).
     if (game_unlit_ && !xr_eyes && settings.upscaler != Upscaler::Off && settings.upscaler != Upscaler::Fsr1) {
@@ -4942,8 +5060,16 @@ void VulkanRenderer::applyEffectiveGraphics() {
     // Escala y escalador sin el presupuesto: los del sesgo de mips.
     float mip_scale = base_scale;
     Upscaler mip_upscaler = settings.upscaler;
-    const float budget_scale = budget_.renderScale();
-    applied_budget_scale_ = budget_scale;
+    // Con Ray Reconstruction, por escalones y sin volver a subir: rehacerla es
+    // un tiron, y al subir se pasaria otra vez del objetivo.
+    applied_budget_scale_ = budget_.renderScale();
+    float budget_scale = applied_budget_scale_;
+    if (ray_reconstruction) {
+        rr_budget_scale_ = std::min(rr_budget_scale_, rayReconstructionScale(base_scale, applied_budget_scale_));
+        budget_scale = rr_budget_scale_;
+    } else {
+        rr_budget_scale_ = 1.0f;
+    }
     if (budget_scale < 0.999f) {
         const float scale = base_scale * budget_scale;
         if (settings.upscaler == Upscaler::Off) settings.upscaler = Upscaler::Fsr1;
@@ -5157,6 +5283,14 @@ void VulkanRenderer::createRenderTargets() {
     camera_fx_source_.create(device_, output, kHdrFormat,
                              vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
                              vk::ImageAspectFlagBits::eColor);
+    // Un cuadro por radio maximo de desenfoque (la mitad de kDofWidest del
+    // alto), y nunca mas estrecho que el: mirar los vecinos basta.
+    const float dof_rows = 2.0f / kDofWidest;
+    const float dof_columns = dof_rows * static_cast<float>(output.width) / static_cast<float>(std::max(output.height, 1u));
+    dof_tiles_.create(device_, vk::Extent2D{std::max(static_cast<std::uint32_t>(dof_columns), 1u),
+                                            static_cast<std::uint32_t>(dof_rows + 0.5f)},
+                      vk::Format::eR16Sfloat, target_usage, vk::ImageAspectFlagBits::eColor);
+    dof_tiles_ready_ = false;
 
     // Los reflejos del suelo tienen que ser nitidos: resolucion completa.
     // (Storage: con trazado de rayos las escribe un compute shader.)
@@ -5258,6 +5392,14 @@ void VulkanRenderer::createRenderTargets() {
                                           vk::ImageUsageFlagBits::eStorage, vk::ImageAspectFlagBits::eColor);
         path_tracing_layout_ready_ = false;
         path_tracing_reset_ = true;
+        // Guias de Ray Reconstruction (path tracing en tiempo real): a la
+        // resolucion interna, solo con ese modo. Se escriben enteras cada frame.
+        const vk::Extent2D guide_extent = (rt_targets_key_ & 4u) != 0 ? extent : vk::Extent2D{1, 1};
+        for (VulkanImage* image : {&rr_diffuse_albedo_, &rr_specular_albedo_, &rr_normal_roughness_}) {
+            image->create(device_, guide_extent, kHdrFormat,
+                          vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled,
+                          vk::ImageAspectFlagBits::eColor);
+        }
     }
 
     // La luz rebotada es de baja frecuencia: media resolucion.
@@ -5383,6 +5525,7 @@ void VulkanRenderer::createRenderTargets() {
             {&pick_ids_, "PickIds"},
             {&light_shafts_, "LightShafts"},
             {&camera_fx_source_, "CameraFxSource"},
+            {&dof_tiles_, "DofTiles"},
             {&ssr_raw_, "SsrRaw"},
             {&ssr_image_, "Ssr"},
             {&rt_shadow_mask_, "RtShadowMask"},
@@ -5396,6 +5539,9 @@ void VulkanRenderer::createRenderTargets() {
             {&volumetric_image_, "Volumetric"},
             {&clouds_image_, "Clouds"},
             {&path_tracing_accumulation_, "PathTracingAccum"},
+            {&rr_diffuse_albedo_, "RrDiffuseAlbedo"},
+            {&rr_specular_albedo_, "RrSpecularAlbedo"},
+            {&rr_normal_roughness_, "RrNormalRoughness"},
             {&gi_raw_, "GiRaw"},
             {&gi_image_, "Gi"},
             {&gi_history_, "GiHistory"},
@@ -5769,9 +5915,19 @@ void VulkanRenderer::recreateSwapchain() {
     computeRenderExtent();
     if (shadow_map_dirty_) {
         device_.waitIdle();
-        shadow_map_.create(device_, desiredShadowResolution());
+        // Primero se suelta lo que sobra (DLSS o Ray Reconstruction, segun el
+        // modo): con la VRAM justa, el mapa nuevo no cabia mientras tanto, iba a
+        // la memoria del PC y alli se quedaba (sus sombras, de 4 a 80 ms).
+        if (pathTracingRealtimeWanted()) {
+            dlss_.releaseFeature();
+        } else {
+            dlss_.releaseRayReconstruction();
+        }
+        shadow_map_.create(device_, desiredShadowResolution(), wantsFarShadowLayer());
         shadow_map_dirty_ = false;
         cascades_valid_ = false;  // el mapa nuevo esta vacio
+        far_level_valid_ = {};
+        far_layer_ready_ = false;
         shadow_cache_valid_ = {};
         shadow_cache_layout_ready_ = false;
         cascades_clear_ = false;
@@ -5814,7 +5970,8 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     Vec2 jitter_pixels{};
     if (temporal && render_extent_.width > 0) {
         const float ratio = static_cast<float>(outputExtent().width) / static_cast<float>(render_extent_.width);
-        const auto phases = std::clamp(static_cast<std::uint32_t>(8.0f * ratio * ratio), 8u, 64u);
+        // (Ray Reconstruction pide 32 como poco, tambien sin escalar.)
+        const auto phases = std::clamp(static_cast<std::uint32_t>(8.0f * ratio * ratio), rr_ready_ ? 32u : 8u, 64u);
         // Los dos ojos del casco, el mismo jitter (cada uno lleva su historia).
         if (!xrSecondEye()) jitter_index_ = jitter_index_ % phases + 1;
         const auto halton = [](std::uint32_t index, std::uint32_t base) {
@@ -6129,6 +6286,9 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         light_data.rt_shadows = Vec4{planned ? static_cast<float>(rt_bits) : 0.0f,
                                      night * std::clamp(post_.night_vision, 0.0f, 1.0f) * 0.9f,
                                      std::max(precipitation_.flash, 0.0f), std::clamp(precipitation_.sky_fog, 0.0f, 1.0f)};
+        // 8 = path tracing en tiempo real: la luz de las superficies ya viene
+        // trazada en ssr_map (tracedSurface en lighting_body.glsl).
+        if (pathTracingRealtimeNow()) light_data.rt_shadows.x = 8.0f;
     }
     {
         // Luz que reciben la lluvia y la nieve (HDR lineal): algo del sol
@@ -6150,7 +6310,10 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     light_data.ssao_enabled = post_.ambient_occlusion && !path_traced && !rayTracedGiActive()
                                   ? (gtaoActive() && !device_.compatMode() ? 2 : 1)
                                   : 0;
-    light_data.gi_enabled = (post_.global_illumination || bakedGiActive()) && !path_traced ? 1 : 0;
+    // 2 = la de pantalla (sin rayos ni horneado): ve las briznas como muros.
+    light_data.gi_enabled = (post_.global_illumination || bakedGiActive()) && !path_traced
+                                ? (rayTracingWanted() || bakedGiActive() ? 1 : 2)
+                                : 0;
     // --- Lluvia ---
     if (!isolated()) {
         weather_time_ += frame_delta_seconds_;
@@ -6520,17 +6683,26 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         // Alcance de las sombras del sol por gama (F2-8: 60 m en Bajo, 80 en
         // Medio; antes 100 en todos), con el presupuesto adaptativo. Al
         // cambiar, cambia el encuadre y las cascadas se rehacen solas.
-        // El jugador puede fijarlo en Opciones (Graphics.set("shadow_distance", m)); 0 = automatico.
+        // El jugador puede fijarlo en Opciones (Graphics.set("shadow_distance", m)); 0 = el que diga la
+        // luz de la escena (Light > Cascadas, a la escala de esta gama) o, sin el, el automatico.
         // Movil: 35 m en Baja, 50 en Media, 70 en Alta (antes 100 en todos:
         // en una Mali-G52 las cuatro cascadas de un mundo de voxeles eran la
         // mitad del frame, 70 ms).
         static constexpr float kMobileShadowDistance[] = {35.0f, 50.0f, 70.0f, 100.0f};
-        const float shadow_distance =
-            user_graphics_.shadow_distance > 0.0f ? std::clamp(user_graphics_.shadow_distance, 40.0f, 500.0f)
-            : mobile_level_ >= 0                    ? kMobileShadowDistance[std::clamp(mobile_level_, 0, 3)]
-            : budget_.enabled() && tierBiasActive() ? shadowDistanceFor(hardware_.tier)
-                                                    : 100.0f;
+        const scene::SunCascadeSettings& sun_settings = lights.sun.cascades;
+        const float automatic_distance = mobile_level_ >= 0 ? kMobileShadowDistance[std::clamp(mobile_level_, 0, 3)]
+                                         : budget_.enabled() && tierBiasActive() ? shadowDistanceFor(hardware_.tier)
+                                                                                 : 100.0f;
+        const float scene_distance =
+            sun_settings.distance <= 0.0f ? automatic_distance
+            : mobile_level_ >= 0          ? std::min(sun_settings.distance, automatic_distance)
+                                          : std::clamp(sun_settings.distance * automatic_distance * 0.01f, 10.0f, 1000.0f);
+        const float shadow_distance = user_graphics_.shadow_distance > 0.0f
+                                          ? std::clamp(user_graphics_.shadow_distance, 40.0f, 1000.0f)
+                                          : scene_distance;
         if (cascades_.shadowDistance() != shadow_distance) cascades_.setShadowDistance(shadow_distance);
+        if (cascades_.distribution() != sun_settings.distribution) cascades_.setDistribution(sun_settings.distribution);
+        cascades_.setManualSplits({sun_settings.splits[0], sun_settings.splits[1], sun_settings.splits[2]});
         // Alcance en altura (Graphics.set("shadow_height", m), 64..512; 0 =
         // automatico): cuanto se extiende cada cascada hacia el sol para que
         // los objetos altos fuera de su caja sigan tapando, y la ventana
@@ -6580,6 +6752,13 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                 const float radius = cascade.texel_world_size * map_size * 0.5f;
                 shadow_slice_reach_[c] = 2.0f * radius + kCascadeCasterMargin;
                 shadow_slice_pad_[c] = 0.1f * cascade.split_distance;
+                // Su esquina mas baja, con lo que la camara puede moverse.
+                const float half_v = std::tan(fov * 0.5f), half_h = half_v * aspect;
+                const float along = shadow_view_forward_.y;
+                const float across = std::sqrt(std::max(1.0f - along * along, 0.0f));  // vertical de "arriba" de la camara
+                const float down = along - across * half_v - half_h * std::abs(shadow_camera.right().y);
+                shadow_slice_lowest_[c] = shadow_view_position_.y +
+                                          std::min(down * slice_far, down * slice_near) - shadow_slice_pad_[c] - 0.5f;
             }
         }
 
@@ -6643,19 +6822,16 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         // trozos) lo vigila su firma (TerrainPass::shadowSignature, abajo).
         // Antes contaba, y con un terreno en la escena las cascadas se
         // redibujaban por turno aunque nada cambiara. La vegetacion solo si
-        // tiene arboles proyectando sombra (cuenta de la GPU, un par de
-        // frames tarde; al acercarse la camara se mueve y redibuja igual).
+        // tiene arboles proyectando sombra en esa cascada (cuenta de la GPU, un
+        // par de frames tarde; al acercarse la camara se mueve y redibuja igual).
         // Las sombras de los .crshader con vertex() tambien (banderas, olas):
         // dibujadas en los ultimos 2 s (con este turno, una cascada lejana se
         // dibuja al menos cada pocos frames mientras la sigan viendo).
         const bool surface_vertex_shadows = surface_shadow_frame_ != 0 && frame_count_ - surface_shadow_frame_ < 120;
-        const bool self_animated = (!foliage_pass_.empty() && foliage_pass_.stats().shadow_casters > 0) ||
-                                   !voxel_pass_.empty() || surface_vertex_shadows;
-        // La del prepare() de la vista principal del frame anterior (el de
-        // este va despues, en el command buffer; prepareView de una sonda no
-        // cuenta): un frame de retraso, y la cascada guarda la de cuando se
-        // dibujo.
-        const std::uint64_t terrain_signature = terrain_main_signature_;
+        const auto self_animated = [&](std::uint32_t cascade) {
+            return (!foliage_pass_.empty() && foliage_pass_.cascadeShadowCasters(cascade) > 0) || !voxel_pass_.empty() ||
+                   surface_vertex_shadows;
+        };
         // Giro que aguanta el trozo de vista de una cascada (shadow_slice_
         // frustums_: +50 % de campo, un cuarto del campo a cada lado; algo
         // menos para ir con margen).
@@ -6678,6 +6854,10 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
             return std::any_of(actor_draws_.begin(), actor_draws_.end(), inside) ||
                    std::any_of(viewmodel_shadow_draws_.begin(), viewmodel_shadow_draws_.end(), inside);
         };
+        // Con el path tracing en tiempo real la sombra de las superficies la
+        // trazan los rayos: estos mapas solo los leen el aire, las particulas y
+        // el cristal, y les vale el turno lento.
+        const bool maps_for_air = pathTracingRealtimeNow();
         for (std::uint32_t i = 0; i < scene::kShadowCascadeCount; ++i) {
             const scene::ShadowCascade& current = cascades_.cascade(i);
             bool due = redraw_all;
@@ -6685,7 +6865,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                 const std::uint64_t f = cascade_frame_;
                 // (En el movil Baja y Media, siempre: su GPU no aguanta dos
                 // cascadas por frame en un mundo de voxeles.)
-                if (budget_.level(Lever::ShadowDetail) >= 2 || (mobile_level_ >= 0 && mobile_level_ <= 1)) {
+                if (maps_for_air || budget_.level(Lever::ShadowDetail) >= 2 || (mobile_level_ >= 0 && mobile_level_ <= 1)) {
                     // Gama baja: la cercana cada 2 frames y la siguiente cada
                     // 4, intercaladas con las lejanas (cada frame dibuja una
                     // sola: ~1 cascada por frame en vez de 2). Con un frame de
@@ -6707,7 +6887,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                 // cambiar de sitio. Lo que si se mueve lo fuerza mas abajo.
                 // (Salvo que algo pequeno haya cambiado dentro desde que se
                 // dibujo: cascade_stale_, abajo.)
-                if (due && !self_animated && !cascade_stale_[i] && same_framing(current, rendered_cascades_[i]) &&
+                if (due && !self_animated(i) && !cascade_stale_[i] && same_framing(current, rendered_cascades_[i]) &&
                     (static_cache || !animated_inside(current, i))) {
                     due = false;
                 }
@@ -6719,8 +6899,10 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                 // faltarian sombras de lo que ahora se ve.
                 due = due || (shadow_slices_valid_ &&
                               core::dot(shadow_view_forward_, rendered_cascade_forward_[i]) < turn_cos);
-                // El terreno de sombra cambio (tesela, esculpido, trozos).
-                due = due || terrain_signature != terrain_shadow_signature_[i];
+                // El terreno que cae en ella cambio (tesela, esculpido, LOD de
+                // sus trozos). Con el prepare() del frame anterior (el de este
+                // va despues, en el command buffer): un frame de retraso.
+                due = due || cascadeTerrainSignature(i) != terrain_shadow_signature_[i];
 
                 // Algo se movio dentro de la cascada (donde estaba o donde esta):
                 // su sombra guardada ya no vale. En las lejanas (2 y 3) solo si
@@ -6735,7 +6917,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                 // cascada "pendiente": su turno ya no se salta aunque el
                 // encuadre sea el mismo (si no, no llegaba nunca).
                 const float min_radius = i >= 2 ? 8.0f * current.texel_world_size : 0.0f;
-                if (!due && !moved_spheres_.empty()) {
+                if (!due && !maps_for_air && !moved_spheres_.empty()) {
                     const core::Frustum frustum(current.light_view_projection, /*ignore_near=*/true);
                     for (std::size_t s = 0; s < moved_spheres_.size(); ++s) {
                         const core::Vec4& sphere = moved_spheres_[s];
@@ -6766,6 +6948,8 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         }
         cascades_valid_ = !isolated() && sun_cascades;
         cascades_clear_ = !sun_cascades;
+        if (!isolated() && (layers_changed || actor_set_reset_)) far_level_valid_ = {};
+        planFarShadows(shadow_camera, lights.sun, sun_cascades);
     }
 
     GpuShadows shadow_data{};
@@ -6788,7 +6972,26 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                               : lightmapDebugView() > 0                   ? 4.0f
                               : cascade_debug_                            ? 1.0f
                                                                           : 0.0f,
-                              kCascadeBlendBand};
+                              std::clamp(lights.sun.cascades.blend, 0.0f, 0.5f)};
+    // Sombras lejanas: los niveles ya dibujados (o que se dibujan este frame),
+    // del mas fino al que mas cubre, y lo animado.
+    if (shadow_map_.hasFarLayer()) {
+        std::array<float, scene::kFarShadowTiles> far_texels{};
+        std::uint32_t levels = 0;
+        for (; levels < far_level_count_ && far_level_valid_[levels]; ++levels) {
+            shadow_data.far_view_projection[levels] = far_levels_[levels].light_view_projection;
+            far_texels[levels] = far_levels_[levels].texel_world_size;
+        }
+        const bool animated = levels > 0 && far_animated_on_;
+        if (animated) {
+            shadow_data.far_view_projection[scene::kFarShadowLevels] = far_animated_.light_view_projection;
+            far_texels[scene::kFarShadowLevels] = far_animated_.texel_world_size;
+        }
+        shadow_data.far_texels = Vec4{far_texels[0], far_texels[1], far_texels[2], far_texels[3]};
+        shadow_data.far_params =
+            Vec4{static_cast<float>(levels), animated ? 1.0f : 0.0f,
+                 3.0f / static_cast<float>(std::max(shadow_map_.farTileSize(), 1u)), static_cast<float>(scene::kFarShadowLayer)};
+    }
 
     shadow_buffers_[frame_index].write(&shadow_data, sizeof(shadow_data));
 
@@ -7716,6 +7919,7 @@ void VulkanRenderer::captureProbeFace(const scene::Scene& scene) {
     // de Ashbound). Sin avanzar el viento ni contar en las estadisticas.
     foliage_pass_.recordCull(cmd, current_frame_, probe_capture_position_, camera_view_projection_, 0.0f,
                              /*update_stats=*/false);
+    recordFoliageShadowCull(cmd, current_frame_, /*update_stats=*/false);
 
     recordShadowPass(cmd, current_frame_);
     recordSkyLutPass(cmd);
@@ -7887,9 +8091,6 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
         path_tracing_reset_ = true;
     }
     terrain_pass_.prepare(frame_index, camera_position_, camera_view_projection_);
-    // Firma del terreno de sombra de la vista principal (las cascadas la
-    // comparan en updateUniforms; una sonda o una Render Texture no cuentan).
-    if (!isolated() && render_texture_target_ < 0) terrain_main_signature_ = terrain_pass_.shadowSignature();
     // Formas de mezcla: los vertices deformados de este frame, antes de
     // rt_skin.comp y de todo lo que dibuja actores.
     recordMorph(cmd, frame_index);
@@ -7898,6 +8099,7 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     if (ray_tracing_.sceneBuilt()) ray_tracing_.recordUpdates(cmd, frame_index);
     // Hierba: las briznas visibles de este frame (compute). En las capturas
     // aisladas (sondas, Render Textures) no avanza el reloj del viento.
+    terrain_pass_.setGrassCrowns(foliage_pass_.origin(), foliage_pass_.species());
     terrain_pass_.recordGrassCull(cmd, frame_index, camera_position_, camera_view_projection_,
                                   isolated() ? 0.0f : frame_delta_seconds_);
     // Voxeles: secciones rehechas (romper/poner bloques) y las visibles.
@@ -7928,9 +8130,12 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     }
     // Vegetacion: recorte y niveles de detalle en la GPU (antes de las sombras).
     foliage_pass_.recordCull(cmd, frame_index, camera_position_, camera_view_projection_, frame_delta_seconds_);
+    if (!xrSecondEye()) recordFoliageShadowCull(cmd, frame_index, /*update_stats=*/!isolated());
     water_pass_.setLowQuality(liteLighting() || game_unlit_);  // F2-7: SSR del agua mas corto en Baja
     // Movil en Baja: agua sencilla (sin reflejos por pantalla, detalle fino, ondas ni causticas). UNLIT: tambien.
     water_pass_.setLowestQuality(mobile_level_ == 0 || game_unlit_);
+    water_pass_.setCamera(camera_position_, -Vec3{camera_view_.m[0][2], camera_view_.m[1][2], camera_view_.m[2][2]},
+                          !isolated() && !xrSecondEye());
     water_pass_.prepare(frame_index);
     // Oceano FFT: el oleaje de este frame (compute + mipmaps), una vez por
     // frame; las vistas aisladas usan el ultimo.
@@ -7963,6 +8168,7 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     if (!xrSecondEye()) {
         recordShadowPass(cmd, frame_index);
         markPass(cmd, frame_index, "Sombras (cascadas)");
+        recordFarShadows(cmd, frame_index);
         recordLocalShadowPass(cmd, frame_index);
         markPass(cmd, frame_index, "Sombras locales");
         recordSkyLutPass(cmd);
@@ -7972,6 +8178,10 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     markPass(cmd, frame_index, "Nubes");
     fire_pass_.recordUpload(cmd, frame_index);  // mapa de quemado antes de la geometria
     if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Mapa de quemado");
+    if (!water_pass_.empty() && !isolated() && !xrSecondEye()) {
+        recordWaterField(cmd, frame_index);
+        markPass(cmd, frame_index, "Agua: fondo y ondas");
+    }
     if (sky_map_redraw_ && !isolated() && !xrSecondEye()) {
         recordSkyMap(cmd, frame_index);
         // Aparte de la geometria: se rehace de vez en cuando y la iluminacion
@@ -7990,6 +8200,8 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     markPass(cmd, frame_index, "Volumetrica");
     recordRtShadowPass(cmd, frame_index);
     if (rt_shadows_this_frame_) markPass(cmd, frame_index, "Sombras por rayos");
+    recordPathTraceRealtimePass(cmd, frame_index);
+    if (rr_guides_this_frame_) markPass(cmd, frame_index, "Path tracing (tiempo real)");
     recordLightingPass(cmd, frame_index, scene_color_);
     markPass(cmd, frame_index, "Iluminacion");
     recordPathTracePass(cmd, frame_index);
@@ -8134,6 +8346,7 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
                                       std::uint32_t frame_index) {
     // (Capturas de sondas: sus formas de mezcla, si no se grabaron ya.)
     recordMorph(cmd, frame_index);
+    prepareFarShadowLayer(cmd);
     using Stage = vk::PipelineStageFlagBits2;
     using Access = vk::AccessFlagBits2;
     const vk::Extent2D extent = shadow_map_.extent();
@@ -8210,15 +8423,25 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
                                rendered_cascades_[cascade].texel_world_size, which, sun_shadow_layers_);
             shadow_cascade_drawing_ = previous_cascade;
             if (which != ShadowActors::Animated) {
+                const scene::SunShadowVolume volume = cascadeVolume(cascade);
                 // Con los trozos de este frame (prepare() ya paso): la firma
                 // con que queda dibujada (updateUniforms la compara). Una
                 // vista aislada redibuja todo y luego invalida: no cuenta.
                 if (!isolated() && render_texture_target_ < 0) {
-                    terrain_shadow_signature_[cascade & 3u] = terrain_main_signature_;
+                    terrain_shadow_signature_[cascade & 3u] = cascadeTerrainSignature(cascade);
                 }
                 if (marks) cmd.setCheckpointNV(*kTerrainMark);
+                // Los trozos cuya sombra toca lo que se ve, como los modelos y los
+                // arboles (con su margen de giro y de paso).
+                std::function<bool(const core::Aabb&)> in_slice;
+                if (shadow_slices_valid_ && cascade < scene::kShadowCascadeCount) {
+                    in_slice = [this, cascade](const core::Aabb& box) {
+                        return shadow_slice_frustums_[cascade].intersectsSwept(
+                            box, shadow_light_travel_ * shadowSweep(cascade, box.max.y), shadow_slice_pad_[cascade]);
+                    };
+                }
                 terrain_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], light_view_projection, false,
-                                           sun_shadow_layers_);  // (capas, RM2-capas)
+                                           sun_shadow_layers_, &volume, in_slice);  // (capas, RM2-capas)
                 if (marks) cmd.setCheckpointNV(*kVoxelMark);
                 // Sin las cuevas cerradas (el sol no llega; la corteza ya tapa).
                 // Los que proyectan se eligen SOLO por la luz (la columna de
@@ -8252,24 +8475,8 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
                     // esto la columna hacia el sol metia todo el terreno cargado
                     // (30 ms de cascadas al atardecer); asi sigue entrando lo que
                     // de verdad tapa (montes, islas flotantes, lo de fuera de la
-                    // vista) y no depende de la camara.
-                    const scene::ShadowCascade& sc = cascades_.cascade(cascade);
-                    const float map_size = static_cast<float>(std::max(shadow_map_.resolution(), 1u));
-                    const float sphere = sc.texel_world_size * map_size * 0.5f;
-                    const float margin = cascades_.casterMargin();
-                    const float depth_range = 2.0f * sphere + margin;
-                    const core::Vec4 c = core::inverse(sc.light_view_projection) *
-                                         core::Vec4{0.0f, 0.0f, (sphere + margin) / depth_range, 1.0f};
-                    const Vec3 sphere_center = Vec3{c.x, c.y, c.z} * (1.0f / (std::abs(c.w) > 1e-6f ? c.w : 1.0f));
-                    const Vec3 to_sun = shadow_light_travel_ * -1.0f;
-                    const float rise = std::max(to_sun.y, 0.02f);
-                    const float lowest = sphere_center.y - sphere;
-                    keep = [sphere_center, to_sun, rise, lowest, sphere](const core::Aabb& box) {
-                        const Vec3 center = (box.min + box.max) * 0.5f;
-                        const float radius = core::length(box.max - box.min) * 0.5f;
-                        const float beyond = core::dot(center - sphere_center, to_sun) - sphere - radius;
-                        return beyond <= 0.0f || box.max.y >= lowest + beyond * rise;
-                    };
+                    // vista) y no depende de la camara (scene::SunShadowVolume).
+                    keep = [volume](const core::Aabb& box) { return volume.reaches(box); };
                 }
                 // Bloques y vegetacion: si sus capas tienen sombra del sol (RM2-capas).
                 if (scene::layersVisible(voxel_layers_, sun_shadow_layers_)) {
@@ -8278,7 +8485,8 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
                 }
                 if (marks) cmd.setCheckpointNV(*kFoliageMark);
                 if (scene::layersVisible(foliage_layers_, sun_shadow_layers_)) {
-                    foliage_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], light_view_projection);
+                    foliage_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], light_view_projection,
+                                               static_cast<int>(cascade));
                 }
             }
         }
@@ -8729,10 +8937,11 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
     // El terreno, pronto: tapa mucho y entra en la piramide Hi-Z.
     // (Cada terreno, con su hierba, si la culling mask de esta vista ve sus capas: RM2-capas.)
     terrain_pass_.setViewLayers(view_layers_);
-    if ((debug_skip_ & 16u) == 0) terrain_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
-    // La hierba no entra en las caras de la sonda: sus briznas estan
+    // La hierba, antes que el terreno: lo que tapan las briznas no pasa por el
+    // shader del suelo. No entra en las caras de la sonda: sus briznas estan
     // recortadas para la camara de pantalla y en un cubo de 128 no se notan.
     if (!capturing_ && (debug_skip_ & 16u) == 0) terrain_pass_.recordGrassGBuffer(cmd, frame_index, skin_sets_[frame_index]);
+    if ((debug_skip_ & 16u) == 0) terrain_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
     if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: terreno y hierba");
     // Los voxeles tambien tapan mucho: pronto, de cerca a lejos.
     if ((debug_skip_ & 1u) == 0 && scene::layersVisible(voxel_layers_, view_layers_)) {
@@ -9395,6 +9604,14 @@ void VulkanRenderer::recordRtShadowPass(const vk::raii::CommandBuffer& cmd, std:
         !rt_shadow_layers_.castsLocal(voxel_layers_));
     push.params = Vec4{static_cast<float>(noise_frame_ % 1024), static_cast<float>(layer_push.y),
                        static_cast<float>(layer_push.z), static_cast<float>(layer_push.w)};
+    // (La matriz no la usa rt_shadows.comp: su primera columna lleva desde donde
+    // dan los rayos la sombra de los arboles -donde se acaba su mapa- y el
+    // radio del sol.)
+    push.previous_view_projection.m[0][0] =
+        foliage_shadows_ && foliage_settings_wanted_.cast_shadows
+            ? std::min(foliageShadowReach(), cascades_.shadowDistance() * 0.85f)
+            : 0.0f;
+    push.previous_view_projection.m[0][1] = path_tracing_sun_angle_ * 0.5f * std::numbers::pi_v<float> / 180.0f;
     ray_tracing_.record(cmd, frame_index, RayTracing::Pass::Shadows, rt_shadow_mask_.extent(), push);
     pipelineBarrier(cmd, colorBarrier(*rt_shadow_mask_.handle(), vk::ImageLayout::eGeneral,
                                       vk::ImageLayout::eShaderReadOnlyOptimal,
@@ -9425,8 +9642,10 @@ void VulkanRenderer::recordRtShadowPass(const vk::raii::CommandBuffer& cmd, std:
     cmd.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
 
     // La acumulada es la historia del frame siguiente (las dos en General).
+    // (eTransferWrite: la copia pisa la del frame anterior.)
     memoryBarrier(cmd, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite,
-                  vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferRead);
+                  vk::PipelineStageFlagBits2::eCopy,
+                  vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite);
     vk::ImageCopy region{};
     region.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
     region.dstSubresource = region.srcSubresource;
@@ -9482,8 +9701,9 @@ void VulkanRenderer::recordRtReflectionFilter(const vk::raii::CommandBuffer& cmd
         cmd.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
         memoryBarrier(cmd, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite,
                       vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eCopy,
+                      // (eTransferWrite: las copias a la historia pisan las del frame anterior.)
                       vk::AccessFlagBits2::eShaderSampledRead | vk::AccessFlagBits2::eTransferRead |
-                          vk::AccessFlagBits2::eShaderStorageWrite);
+                          vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eShaderStorageWrite);
     };
 
     GiTemporalPush temporal{};
@@ -9744,8 +9964,9 @@ void VulkanRenderer::recordSsgiPass(const vk::raii::CommandBuffer& cmd,
                       vk::PipelineStageFlagBits2::eComputeShader |
                           vk::PipelineStageFlagBits2::eFragmentShader |
                           vk::PipelineStageFlagBits2::eCopy,
+                      // (eTransferWrite: la copia a la historia pisa la del frame anterior.)
                       vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite |
-                          vk::AccessFlagBits2::eTransferRead);
+                          vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite);
     };
 
     // Las caras de la sonda no usan la historia (es de la camara de pantalla).
@@ -9801,6 +10022,14 @@ void VulkanRenderer::recordSsrPass(const vk::raii::CommandBuffer& cmd,
     vk::ImageMemoryBarrier2 raw_to_sampled = writtenToSampled(*ssr_raw_.handle());
     ssr_image_from_compute_ = false;
     ssr_skipped_ = false;
+
+    // Path tracing en tiempo real: los reflejos vienen en el camino y
+    // ssr_image_ la escribe el (recordPathTraceRealtimePass).
+    if (pathTracingRealtimeNow()) {
+        rt_reflection_history_valid_ = false;
+        ssr_zeroed_ = false;
+        return;
+    }
 
     // Reflejos apagados (preset Bajo, presupuesto adaptativo, movil): el SSR
     // escribe ceros y la iluminacion usa el entorno. Con la imagen ya a ceros
@@ -10118,11 +10347,7 @@ void VulkanRenderer::recordPathTracePass(const vk::raii::CommandBuffer& cmd, std
                                        vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite)});
     path_tracing_layout_ready_ = true;
 
-    RayTracing::Push push{};
-    push.previous_view_projection = previous_view_projection_;
-    push.params = Vec4{static_cast<float>(path_tracing_samples_ + frame_count_ * 7919u % 65536u),
-                       path_tracing_samples_ > 0 ? 1.0f : 0.0f, static_cast<float>(path_tracing_bounces_),
-                       trace ? 1.0f : 0.0f};
+    const RayTracing::Push push = pathTracePush(path_tracing_samples_ > 0 ? 1.0f : 0.0f, path_tracing_bounces_, trace);
     ray_tracing_.record(cmd, frame_index, RayTracing::Pass::PathTrace, render_extent_, push);
     if (trace) ++path_tracing_samples_;
 
@@ -10136,6 +10361,95 @@ void VulkanRenderer::recordPathTracePass(const vk::raii::CommandBuffer& cmd, std
                                        vk::AccessFlagBits2::eColorAttachmentRead |
                                            vk::AccessFlagBits2::eColorAttachmentWrite |
                                            vk::AccessFlagBits2::eTransferRead)});
+}
+
+// Lo que recibe path_trace_common.glsl. `samples`: 0 = empezar de nuevo, 1 =
+// sumar a lo acumulado, -n = en tiempo real con n caminos por pixel.
+RayTracing::Push VulkanRenderer::pathTracePush(float samples, std::uint32_t bounces, bool trace) const {
+    RayTracing::Push push{};
+    // (La matriz no la usa el path tracing: su primer valor lleva el radio del sol.)
+    push.previous_view_projection.m[0][0] = path_tracing_sun_angle_ * 0.5f * std::numbers::pi_v<float> / 180.0f;
+    push.params = Vec4{static_cast<float>(path_tracing_samples_ + frame_count_ * 7919u % 65536u), samples,
+                       static_cast<float>(bounces), trace ? 1.0f : 0.0f};
+    return push;
+}
+
+// El path tracing en tiempo real: un camino por pixel a ssr_image_ (con este
+// modo no hay reflejos aparte: los trae el camino) y las guias sin ruido de Ray
+// Reconstruction. Va antes de la iluminacion, que le pone el aire
+// (tracedSurface); el ruido se quita al escalar (recordVendorUpscale).
+void VulkanRenderer::recordPathTraceRealtimePass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
+    rr_guides_this_frame_ = false;
+    if (!pathTracingRealtimeNow()) return;
+    using Stage = vk::PipelineStageFlagBits2;
+    using Access = vk::AccessFlagBits2;
+
+    const std::array<const VulkanImage*, 3> guides = {&rr_diffuse_albedo_, &rr_specular_albedo_, &rr_normal_roughness_};
+    std::vector<vk::ImageMemoryBarrier2> barriers;
+    for (const VulkanImage* image : guides) {
+        barriers.push_back(colorBarrier(*image->handle(), vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
+                                        Stage::eAllCommands, Access::eMemoryRead, Stage::eComputeShader,
+                                        Access::eShaderStorageWrite));
+    }
+    barriers.push_back(colorBarrier(*ssr_image_.handle(), vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
+                                    Stage::eAllCommands, Access::eMemoryRead, Stage::eComputeShader,
+                                    Access::eShaderStorageWrite));
+    if (!path_tracing_layout_ready_) {
+        // (La acumulacion de la referencia no se usa, pero el shader la nombra.)
+        barriers.push_back(colorBarrier(*path_tracing_accumulation_.handle(), vk::ImageLayout::eUndefined,
+                                        vk::ImageLayout::eGeneral, Stage::eTopOfPipe, Access::eNone,
+                                        Stage::eComputeShader, Access::eShaderStorageRead));
+        path_tracing_layout_ready_ = true;
+        path_tracing_reset_ = true;
+    }
+    pipelineBarrier(cmd, barriers);
+    // Todo lo que leen las guias y los rayos (G-buffer, sombra de las nubes)
+    // acaba de escribirse y quizas solo se preparo para el fragment shader.
+    memoryBarrier(cmd, Stage::eAllCommands, Access::eMemoryWrite, Stage::eComputeShader, Access::eShaderRead);
+
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *rr_guides_pass_.pipeline());
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *rr_guides_pass_.layout(), 0, *rr_guides_sets_[frame_index],
+                           nullptr);
+    cmd.dispatch((render_extent_.width + 7) / 8, (render_extent_.height + 7) / 8, 1);
+
+    ray_tracing_.record(cmd, frame_index, RayTracing::Pass::PathTrace, render_extent_,
+                        pathTracePush(-static_cast<float>(path_tracing_realtime_samples_), path_tracing_realtime_bounces_, true));
+
+    barriers.clear();
+    for (const VulkanImage* image : guides) {
+        barriers.push_back(colorBarrier(*image->handle(), vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                        Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eAllCommands,
+                                        Access::eMemoryRead));
+    }
+    barriers.push_back(colorBarrier(*ssr_image_.handle(), vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                    Stage::eAllCommands, Access::eMemoryWrite, Stage::eFragmentShader,
+                                    Access::eShaderSampledRead));
+    pipelineBarrier(cmd, barriers);
+    ssr_image_from_compute_ = true;  // recordLightingPass: ya es textura
+    rr_guides_this_frame_ = true;
+}
+
+void VulkanRenderer::setPathTracingRealtimeEnabled(bool enabled) {
+    if (enabled == path_tracing_realtime_) return;
+    path_tracing_realtime_ = enabled;
+    budget_.reset();  // otro coste: se vuelve a medir
+    if (enabled && !pathTracingRealtimeSupported()) {
+        std::cout << "[Vulkan] Path tracing en tiempo real: " << pathTracingRealtimeStatus() << "\n";
+    }
+    if (!initialized_) return;
+    applyEffectiveGraphics();  // Ray Reconstruction va en el sitio de DLSS
+    if (rayTargetsKey() != rt_targets_key_) targets_dirty_ = true;
+    if (shadowMapOutdated()) shadow_map_dirty_ = settings_dirty_ = true;  // (desiredShadowResolution)
+}
+
+std::string VulkanRenderer::pathTracingRealtimeStatus() const {
+    if (!device_.rayTracingSupported() || device_.compatMode()) return "esta GPU no traza rayos por hardware";
+    if (!dlss_.rayReconstructionAvailable()) return "DLSS Ray Reconstruction " + dlss_.rayReconstructionStatus();
+    if (!path_tracing_realtime_) return "apagado";
+    if (path_tracing_) return "en pausa: manda el path tracing de referencia";
+    if (!rr_ready_) return rr_error_.empty() ? "preparandose" : rr_error_;
+    if (!ray_tracing_.ready()) return "esperando la escena de rayos";
+    return "en marcha";
 }
 
 // v3-transparentes: preparar (que vidrio se ve, su orden, la oclusion y la
@@ -10974,7 +11288,8 @@ void VulkanRenderer::recordVideoPlanes(const vk::raii::CommandBuffer& cmd, std::
                                  [this](std::int32_t id) { return videoTarget(id); });
 }
 
-bool VulkanRenderer::renderToTexture(const scene::Scene& scene, const scene::Camera& camera, std::int32_t id) {
+bool VulkanRenderer::renderToTexture(const scene::Scene& scene, const scene::Camera& camera, std::int32_t id,
+                                     bool still) {
     if (!initialized_ || !renderTextureValid(id) || !swapchain_.isValid()) return false;
     const vk::Extent2D extent = render_textures_[id]->image.extent();
     // La camara con la proporcion de la textura: la imagen de la escena (la de
@@ -10986,7 +11301,17 @@ bool VulkanRenderer::renderToTexture(const scene::Scene& scene, const scene::Cam
     camera_override_ = &view;
     render_texture_target_ = id;
     const std::uint64_t copies = render_texture_copies_;
+    still_view_ = still;
     drawFrame(scene, false);
+    still_view_ = false;
+    if (far_borrowed_) {
+        // Los mapas lejanos se quedaron alrededor de la foto: la vista
+        // principal vuelve a dibujar los suyos.
+        far_borrowed_ = false;
+        far_level_valid_ = {};
+        far_animated_on_ = false;
+        far_content_next_ = 0;
+    }
     const bool drawn = render_texture_copies_ != copies;
     render_texture_target_ = -1;
     camera_override_ = nullptr;
@@ -12286,6 +12611,46 @@ void VulkanRenderer::configureVendorUpscaler() {
     vendor_upscaler_ = false;
     vendor_failed_frames_ = 0;
     vendor_reset_pending_ = false;  // (la historia se tira igual: taa_history_valid_ al final)
+    rr_ready_ = false;
+    rr_error_.clear();
+    if (pathTracingRealtimeWanted() && graphics_.upscaler == Upscaler::Dlss) {
+        // Path tracing en tiempo real: Ray Reconstruction en vez de DLSS (que
+        // se suelta: son 150-270 MB de video cada una).
+        const UpscaleQuality mode =
+            DlssUpscaler::modeFor(graphics_.quality, static_cast<float>(render_extent_.width) /
+                                                         static_cast<float>(std::max(output.width, 1u)));
+        if (!dlss_.rayReconstructionFits(render_extent_.width, render_extent_.height, output.width, output.height, mode)) {
+            dlss_.releaseFeature();
+            const auto start = std::chrono::steady_clock::now();
+            bool created = false;
+            device_.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
+                created = dlss_.createRayReconstruction(static_cast<VkCommandBuffer>(*cmd), render_extent_.width,
+                                                        render_extent_.height, output.width, output.height, mode, error);
+            });
+            if (created) {
+                std::cout << "[DLSS] Ray Reconstruction creada en "
+                          << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()
+                          << " ms\n";
+            } else {
+                rr_error_ = error;
+                std::cerr << "[DLSS] " << error << ": sin path tracing en tiempo real\n";
+                error.clear();
+            }
+        }
+        rr_ready_ = dlss_.rayReconstructionFits(render_extent_.width, render_extent_.height, output.width, output.height,
+                                                mode);
+        if (rr_ready_) {
+            vendor_upscaler_ = true;
+            upscaler_status_ = std::string("NVIDIA DLSS Ray Reconstruction ") + DlssUpscaler::modeName(mode) +
+                               " (path tracing en tiempo real)";
+            vendor_output_ = output;
+            taa_history_valid_ = false;
+            xr_eye1_.taa_valid = false;
+            return;
+        }
+    } else {
+        dlss_.releaseRayReconstruction();
+    }
     if (device_.compatMode() && (graphics_.upscaler == Upscaler::Fsr3 || graphics_.upscaler == Upscaler::Dlss)) {
         // Modo compatible (moviles, GPU antiguas): ni FSR 3 ni DLSS.
         upscaler_status_ = "FSR 3 y DLSS no estan en el modo compatible: se usa TAA";
@@ -12387,10 +12752,17 @@ bool VulkanRenderer::recordVendorUpscale(const vk::raii::CommandBuffer& cmd) {
     using Access = vk::AccessFlagBits2;
     const vk::Extent2D render = render_extent_;
     const bool dlss = graphics_.upscaler == Upscaler::Dlss;
+    const bool ray_reconstruction = rr_ready_;
+    if (ray_reconstruction && !rr_guides_this_frame_) {
+        // Este frame no se trazo (la escena de rayos aun no esta, vista sin
+        // luz): nada que limpiar, lo escala el TAA. Al volver, sin historia.
+        vendor_reset_pending_ = true;
+        return false;
+    }
 
     // DLSS solo evalua si la resolucion interna cabe en su feature (la rehace
     // configureVendorUpscaler con los destinos): si no, el TAA este frame.
-    if (dlss && !dlss_.fits(render.width, render.height)) {
+    if (dlss && !ray_reconstruction && !dlss_.fits(render.width, render.height)) {
         vendorUpscaleFailed("resolucion interna " + std::to_string(render.width) + "x" + std::to_string(render.height) +
                             " fuera de la feature");
         return false;
@@ -12461,7 +12833,12 @@ bool VulkanRenderer::recordVendorUpscale(const vk::raii::CommandBuffer& cmd) {
     d.near_plane = camera_near_;
     d.far_plane = camera_far_;
     d.fov_y = camera_fov_;
-    const bool ok = dlss ? dlss_.evaluate(d) : fsr3_.dispatch(d);
+    if (ray_reconstruction) {
+        d.diffuse_albedo = image(rr_diffuse_albedo_, false);
+        d.specular_albedo = image(rr_specular_albedo_, false);
+        d.normal_roughness = image(rr_normal_roughness_, false);
+    }
+    const bool ok = ray_reconstruction ? dlss_.evaluateRayReconstruction(d) : dlss ? dlss_.evaluate(d) : fsr3_.dispatch(d);
 
     // 3) La profundidad vuelve a como la leen los demas; la salida, a textura.
     vk::ImageMemoryBarrier2 depth_back = depth_in;
@@ -12498,6 +12875,11 @@ void VulkanRenderer::vendorUpscaleFailed(const std::string& reason) {
     vendor_reset_pending_ = true;
     if (++vendor_failed_frames_ < 3) return;
     vendor_upscaler_ = false;
+    if (rr_ready_) {
+        // Sin quien limpie el ruido no se traza: la iluminacion de siempre.
+        rr_ready_ = false;
+        rr_error_ = "Ray Reconstruction no escribio la imagen (" + reason + ")";
+    }
     upscaler_status_ = std::string(graphics_.upscaler == Upscaler::Dlss ? "DLSS" : "FSR 3") + " no escalo (" + reason +
                        "): se usa TAA";
     std::cerr << "[Vulkan] " << upscaler_status_ << "\n";
@@ -12980,7 +13362,7 @@ void VulkanRenderer::recordCameraFxPass(const vk::raii::CommandBuffer& cmd) {
         dof_focus_current_ = -1.0f;  // al volver al autoenfoque empieza donde este
     }
     push.dof = Vec4{focus, std::max(p.dof_aperture, 0.5f),
-                    std::clamp(p.dof_focal_length, 5.0f, 600.0f), 0.025f};
+                    std::clamp(p.dof_focal_length, 5.0f, 600.0f), kDofWidest};
     push.camera = Vec4{camera_projection_.m[3][2], camera_projection_.m[2][2],
                        static_cast<float>(extent.width) / static_cast<float>(std::max(extent.height, 1u)),
                        1.0f / static_cast<float>(std::max(extent.height, 1u))};
@@ -13021,6 +13403,19 @@ void VulkanRenderer::recordCameraFxPass(const vk::raii::CommandBuffer& cmd) {
         push.params.x = mode;
         drawFullscreen(cmd, camera_fx_pass_, &camera_fx_sets_[0], target, &push);
     };
+    if (dof) {
+        pipelineBarrier(cmd, discardToAttachment(*dof_tiles_.handle()));
+        drawFullscreen(cmd, dof_tiles_pass_, &dof_tiles_sets_[0], dof_tiles_, &push);
+        pipelineBarrier(cmd, writtenToSampled(*dof_tiles_.handle()));
+        dof_tiles_ready_ = true;
+    } else if (!dof_tiles_ready_) {
+        // Solo motion blur: no se lee, pero su descriptor la tiene que ver como textura.
+        pipelineBarrier(cmd, colorBarrier(*dof_tiles_.handle(), vk::ImageLayout::eUndefined,
+                                          vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits2::eTopOfPipe,
+                                          vk::AccessFlagBits2::eNone, vk::PipelineStageFlagBits2::eFragmentShader,
+                                          vk::AccessFlagBits2::eShaderSampledRead));
+        dof_tiles_ready_ = true;
+    }
     // Primero el desenfoque de la lente y despues el del movimiento (como
     // una camara: el rastro es de la imagen ya desenfocada).
     if (dof) run(0.0f);

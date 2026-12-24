@@ -1626,9 +1626,116 @@ void testReplay() {
     check(std::fabs(e.worldPosition().x - 100.0f) < 1e-3f, "al parar todo vuelve como estaba");
 }
 
+// Donde cae un punto en un mapa de sombras, en texeles.
+std::array<float, 3> shadowTexel(const core::Mat4& light, const Vec3& p, float size) {
+    const core::Vec4 c = light * core::Vec4{p.x, p.y, p.z, 1.0f};
+    return {(c.x * 0.5f + 0.5f) * size, (c.y * 0.5f + 0.5f) * size, c.z};
+}
+
+core::Aabb boxAt(const Vec3& foot, float half, float height) {
+    return core::Aabb{Vec3{foot.x - half, foot.y, foot.z - half}, Vec3{foot.x + half, foot.y + height, foot.z + half}};
+}
+
+// Cascadas del sol (Light > Cascadas): alcance, reparto y cortes a mano; que
+// hace sombra lo que la camara no ve y que las lejanas no tiemblan al andar.
+void testSunCascades() {
+    std::printf("\nSombras del sol: cascadas y lejanas\n");
+    scene::Camera camera;
+    camera.setPosition(Vec3{10.0f, 2.0f, -5.0f});
+    camera.lookAt(Vec3{10.0f, 2.0f, -100.0f});  // hacia -Z
+    camera.setAspectRatio(16.0f / 9.0f);
+    camera.setFovY(1.1f);
+    camera.setClipPlanes(0.1f, 3000.0f);
+    scene::DirectionalLight sun;
+    sun.direction = core::normalize(Vec3{0.05f, -0.36f, -1.0f});  // el sol a la espalda, a unos 20 grados
+
+    scene::ShadowCascades cascades;
+    cascades.setShadowDistance(160.0f);
+    cascades.update(camera, sun, 4096);
+    bool rising = true;
+    for (std::uint32_t i = 1; i < scene::kShadowCascadeCount; ++i) {
+        rising = rising && cascades.cascade(i).split_distance > cascades.cascade(i - 1).split_distance &&
+                 cascades.cascade(i).texel_world_size > cascades.cascade(i - 1).texel_world_size;
+    }
+    check(rising && std::fabs(cascades.cascade(3).split_distance - 160.0f) < 0.01f, "automatico: crecen y acaban en la distancia");
+    const float first = cascades.cascade(0).split_distance;
+    cascades.setDistribution(0.2f);
+    cascades.update(camera, sun, 4096);
+    check(cascades.cascade(0).split_distance > first * 1.5f, "con un reparto mas uniforme la primera llega mas lejos");
+    cascades.setDistribution(0.75f);
+
+    cascades.setManualSplits({12.0f, 40.0f, 90.0f});
+    cascades.update(camera, sun, 4096);
+    check(std::fabs(cascades.cascade(0).split_distance - 12.0f) < 1e-3f &&
+              std::fabs(cascades.cascade(1).split_distance - 40.0f) < 1e-3f &&
+              std::fabs(cascades.cascade(2).split_distance - 90.0f) < 1e-3f &&
+              std::fabs(cascades.cascade(3).split_distance - 160.0f) < 1e-3f,
+          "cortes a mano: 12, 40, 90 y la distancia");
+    cascades.setManualSplits({80.0f, 20.0f, 500.0f});  // desordenados y fuera de alcance
+    cascades.update(camera, sun, 4096);
+    rising = true;
+    for (std::uint32_t i = 1; i < scene::kShadowCascadeCount; ++i) {
+        rising = rising && cascades.cascade(i).split_distance > cascades.cascade(i - 1).split_distance;
+    }
+    check(rising && std::fabs(cascades.cascade(3).split_distance - 160.0f) < 1e-3f, "cortes imposibles: se ordenan y caben");
+    cascades.setManualSplits({});
+    cascades.update(camera, sun, 4096);
+    std::array<float, scene::kShadowCascadeCount> texels{};
+    for (std::uint32_t i = 0; i < scene::kShadowCascadeCount; ++i) texels[i] = cascades.cascade(i).texel_world_size;
+    camera.lookAt(Vec3{60.0f, 20.0f, 30.0f});
+    cascades.update(camera, sun, 4096);
+    bool same = true;
+    for (std::uint32_t i = 0; i < scene::kShadowCascadeCount; ++i) {
+        same = same && std::fabs(cascades.cascade(i).texel_world_size - texels[i]) < texels[i] * 0.01f;
+    }
+    check(same, "girar la camara no cambia lo que mide un texel");
+    camera.lookAt(Vec3{10.0f, 2.0f, -100.0f});
+    cascades.update(camera, sun, 4096);
+
+    // Lo que la camara no ve: con el sol a la espalda (+Z), un arbol detras y
+    // un monte a kilometro y medio hacen sombra delante; una piedra alli, no.
+    const scene::SunShadowVolume near_volume = scene::shadowVolume(cascades.cascade(0), sun.direction, 4096, cascades.casterMargin());
+    check(near_volume.reaches(boxAt(Vec3{10.0f, 0.0f, 8.0f}, 2.0f, 9.0f)), "un arbol a la espalda entra en la primera cascada");
+    check(near_volume.reaches(boxAt(Vec3{10.0f, 0.0f, 1500.0f}, 60.0f, 700.0f)), "un monte a 1500 m hacia el sol, tambien");
+    check(!near_volume.reaches(boxAt(Vec3{10.0f, 0.0f, 1500.0f}, 1.0f, 3.0f)), "una piedra a 1500 m, no");
+    const auto behind = shadowTexel(cascades.cascade(0).light_view_projection, Vec3{10.0f, 9.0f, 8.0f}, 4096.0f);
+    check(behind[2] < 1.0f, "y su profundidad queda entre el sol y la cascada (depth clamp)");
+
+    // Sombras lejanas: de donde acaban las cascadas a donde haya algo.
+    std::array<float, scene::kFarShadowLevels> radii{};
+    const std::uint32_t one = scene::farShadowRadii(100.0f, 300.0f, radii);
+    check(one == 1 && std::fabs(radii[0] - 300.0f) < 1e-2f, "300 m: un nivel");
+    const std::uint32_t levels = scene::farShadowRadii(100.0f, 4000.0f, radii);
+    bool ratios = levels >= 2 && levels <= scene::kFarShadowLevels && std::fabs(radii[levels - 1] - 4000.0f) < 0.5f;
+    for (std::uint32_t i = 0; i < levels; ++i) ratios = ratios && radii[i] / (i == 0 ? 100.0f : radii[i - 1]) < 4.6f;
+    check(ratios, "4000 m: niveles en progresion, el ultimo hasta el final");
+
+    constexpr std::uint32_t kTile = 2048;
+    const Vec3 at{321.7f, 14.2f, -907.3f};
+    const scene::FarShadowLevel level = scene::fitFarShadow(at, sun.direction, 400.0f, kTile);
+    const auto middle = shadowTexel(level.light_view_projection, at, static_cast<float>(kTile));
+    check(std::fabs(middle[0] - 1024.0f) < 1.5f && std::fabs(middle[1] - 1024.0f) < 1.5f && middle[2] > 0.0f && middle[2] < 1.0f,
+          "el nivel queda centrado en la camara");
+    check(std::fabs(level.texel_world_size - 800.0f / 2048.0f) < 0.01f, "y su texel mide lo que cubre entre su lado");
+    // Al andar, la rejilla de texeles no se mueve con la camara: un mismo punto
+    // cambia de sitio un numero entero de texeles (si no, la sombra tiembla).
+    bool steady = true;
+    const Vec3 fixed{300.0f, 5.0f, -880.0f};
+    const auto before = shadowTexel(level.light_view_projection, fixed, static_cast<float>(kTile));
+    for (int step = 1; step <= 40; ++step) {
+        const Vec3 moved = at + Vec3{0.37f, 0.02f, -0.91f} * static_cast<float>(step);
+        const scene::FarShadowLevel next = scene::fitFarShadow(moved, sun.direction, 400.0f, kTile);
+        const auto after = shadowTexel(next.light_view_projection, fixed, static_cast<float>(kTile));
+        const float dx = after[0] - before[0], dy = after[1] - before[1];
+        steady = steady && std::fabs(dx - std::round(dx)) < 0.05f && std::fabs(dy - std::round(dy)) < 0.05f;
+    }
+    check(steady, "al moverse la camara la rejilla de texeles se queda quieta");
+}
+
 }  // namespace
 
 int main() {
+    testSunCascades();
     testVfx();
     testVfxParticleLight();
     testVfxRibbon();

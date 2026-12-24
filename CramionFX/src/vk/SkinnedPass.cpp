@@ -864,6 +864,62 @@ vk::raii::Pipeline SkinnedPass::createShadowPipeline(const VulkanDevice& device,
     return compat::makeGraphicsPipeline(device, pipeline_info);
 }
 
+vk::raii::Pipeline SkinnedPass::createWaterSolidPipeline(const VulkanDevice& device, vk::Format format) const {
+    const vk::raii::ShaderModule vertex_module = shaders::loadModule(device, "skinned_shadow.vert.spv");
+    const vk::raii::ShaderModule fragment_module = shaders::loadModule(device, "water_solid.frag.spv");
+    const std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {
+        stage(vk::ShaderStageFlagBits::eVertex, vertex_module), stage(vk::ShaderStageFlagBits::eFragment, fragment_module)};
+    const VertexLayout layout;
+    vk::PipelineVertexInputStateCreateInfo vertex_input{};
+    vertex_input.setVertexBindingDescriptions(layout.binding);
+    vertex_input.setVertexAttributeDescriptions(layout.attributes);
+    vk::PipelineInputAssemblyStateCreateInfo input_assembly{};
+    input_assembly.topology = vk::PrimitiveTopology::eTriangleList;
+    vk::PipelineViewportStateCreateInfo viewport_state{};
+    viewport_state.viewportCount = 1;
+    viewport_state.scissorCount = 1;
+    // Las dos caras y sin profundidad: se suman (caras hacia arriba menos caras
+    // hacia abajo) y, en el alfa, se queda la mas alta de las de debajo.
+    vk::PipelineRasterizationStateCreateInfo rasterization{};
+    rasterization.polygonMode = vk::PolygonMode::eFill;
+    rasterization.cullMode = vk::CullModeFlagBits::eNone;
+    rasterization.frontFace = vk::FrontFace::eCounterClockwise;
+    rasterization.lineWidth = 1.0f;
+    vk::PipelineMultisampleStateCreateInfo multisample{};
+    multisample.rasterizationSamples = vk::SampleCountFlagBits::e1;
+    vk::PipelineDepthStencilStateCreateInfo depth_stencil{};
+    vk::PipelineColorBlendAttachmentState blend{};
+    blend.blendEnable = VK_TRUE;
+    blend.srcColorBlendFactor = vk::BlendFactor::eOne;
+    blend.dstColorBlendFactor = vk::BlendFactor::eOne;
+    blend.colorBlendOp = vk::BlendOp::eAdd;
+    blend.srcAlphaBlendFactor = vk::BlendFactor::eOne;
+    blend.dstAlphaBlendFactor = vk::BlendFactor::eOne;
+    blend.alphaBlendOp = vk::BlendOp::eMax;
+    blend.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB |
+                           vk::ColorComponentFlagBits::eA;
+    vk::PipelineColorBlendStateCreateInfo color_blend{};
+    color_blend.setAttachments(blend);
+    const std::array<vk::DynamicState, 2> dynamic_states = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+    vk::PipelineDynamicStateCreateInfo dynamic_state{};
+    dynamic_state.setDynamicStates(dynamic_states);
+    vk::PipelineRenderingCreateInfo rendering_info{};
+    rendering_info.setColorAttachmentFormats(format);
+    vk::GraphicsPipelineCreateInfo pipeline_info{};
+    pipeline_info.pNext = &rendering_info;
+    pipeline_info.setStages(stages);
+    pipeline_info.pVertexInputState = &vertex_input;
+    pipeline_info.pInputAssemblyState = &input_assembly;
+    pipeline_info.pViewportState = &viewport_state;
+    pipeline_info.pRasterizationState = &rasterization;
+    pipeline_info.pMultisampleState = &multisample;
+    pipeline_info.pDepthStencilState = &depth_stencil;
+    pipeline_info.pColorBlendState = &color_blend;
+    pipeline_info.pDynamicState = &dynamic_state;
+    pipeline_info.layout = *shadow_layout_;
+    return compat::makeGraphicsPipeline(device, pipeline_info);
+}
+
 vk::raii::Pipeline SkinnedPass::createMeshShadowPipeline(const VulkanDevice& device, vk::Format depth_format,
                                                          bool depth_clamp) const {
     const vk::raii::ShaderModule task_module = shaders::loadModule(device, "shadow_meshlet.task.spv");

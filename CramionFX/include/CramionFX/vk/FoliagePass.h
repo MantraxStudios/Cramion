@@ -13,16 +13,21 @@
 //     en los comandos de dibujo indirecto.
 //   - Se dibuja con UNA llamada indirecta instanciada por lista (9 en total)
 //     en el G-buffer: reciben toda la iluminacion diferida (sol con sombras,
-//     cielo, SSAO, GI, niebla...). Las cercanas tambien proyectan sombra (dos
-//     listas mas por especie: las muy cercanas con la malla de detalle en
-//     Alto/Ultra, el resto con el nivel medio).
+//     cielo, SSAO, GI, niebla...).
+//   - Sombras: otro compute (foliage_shadow_cull.comp) elige los de cada mapa
+//     del sol por el volumen de la luz (tambien los que la camara no ve). En el
+//     modo compatible, como antes: dos listas mas por especie con los que
+//     estan a menos de shadow_distance de la camara.
 //   - Las mallas de las especies (pino, roble y abedul, en 3 niveles) se
 //     generan por codigo: color por vertice, oclusion en la copa y peso del
 //     viento (las copas se mecen).
 
 #include "CramionFX/asset/TreeGenerator.h"
 #include "CramionFX/vk/GBuffer.h"
+#include "CramionFX/core/Frustum.h"
+#include "CramionFX/vk/FoliageSilhouettes.h"
 #include "CramionFX/core/Math.h"
+#include "CramionFX/scene/ShadowCascades.h"
 #include "CramionFX/vk/FrameBudget.h"
 #include "CramionFX/vk/TextureFiltering.h"
 #include "CramionFX/vk/VulkanBuffer.h"
@@ -44,8 +49,9 @@ class GpuTicket;
 // Una instancia tal como la lee la GPU (std430, 16 bytes).
 struct FoliageInstance {
     float x = 0.0f, y = 0.0f, z = 0.0f;
-    // bits 0-9 giro (0..1023 -> 0..2pi), 10-17 escala (0..255 -> 0.25..4),
-    // 18-19 especie, 20-27 tono (variacion de color 0..255).
+    // bits 0-9 giro (0..1023 -> 0..2pi; solo los rumbos de FoliageSilhouettes::kYaws,
+    // que asi su silueta es exacta), 10-17 escala (0..255 -> 0.25..4), 18-19
+    // especie, 20-27 tono (variacion de color 0..255).
     std::uint32_t packed = 0;
 
     static FoliageInstance make(const core::Vec3& position, float yaw_radians, float scale, std::uint32_t species,
@@ -85,6 +91,34 @@ public:
     // 3 niveles + sombras (nivel medio) + sombras cercanas (nivel 0, Alto/Ultra).
     static constexpr std::uint32_t kLists = 5;
     static constexpr std::uint32_t kMaxInstances = 8'000'000;
+    // Mapas de sombra con su propia lista de arboles: las cascadas, los niveles
+    // lejanos y el mapa del cielo (oclusion desde arriba).
+    static constexpr std::uint32_t kFarShadowView = scene::kShadowCascadeCount;  // el primero de los lejanos
+    static constexpr std::uint32_t kSkyShadowView = kFarShadowView + scene::kFarShadowLevels;
+    static constexpr std::uint32_t kShadowViews = kSkyShadowView + 1;
+    // Arboles como mucho en cada mapa, por especie.
+    static constexpr std::uint32_t kMaxShadowTrees = 262'144;
+    struct ShadowView {
+        bool due = false;  // se dibuja este frame (los demas no se recortan)
+        core::Mat4 light_view_projection = core::Mat4::identity();
+        scene::SunShadowVolume sun;
+        float max_distance = 0.0f;   // a la camara; 0 = sin limite
+        // Las copas que se ven hasta esta distancia, con su malla (`mesh_level`);
+        // las demas, con su silueta (FoliageSilhouettes) y el tronco de
+        // `trunk_level`. Las especies sin silueta, con la malla de ese nivel.
+        float mesh_distance = 0.0f;
+        float min_radius = 0.0f;     // los mas pequenos no dejan sombra en este mapa
+        std::uint32_t mesh_level = 1;
+        std::uint32_t trunk_level = 1;
+        bool trunks = true;       // false: ya no se distinguen
+        bool silhouettes = true;  // false: la luz no viene del sol (mapa del cielo)
+        // El trozo de la vista que lee este mapa (nullptr: todos los que caen en
+        // el). Un arbol cuya sombra no lo toca no se dibuja.
+        const core::Frustum* slice = nullptr;
+        core::Vec3 light_travel{0.0f, -1.0f, 0.0f};
+        float slice_pad = 0.0f;     // lo que la camara puede moverse antes de redibujar
+        float slice_lowest = 0.0f;  // hasta donde cae la sombra (y)
+    };
 
     void create(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& frame_layout,
                 std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats, vk::Format depth_format, vk::Format shadow_format,
@@ -133,8 +167,21 @@ public:
     // fuera de rango: ErrorDeviceLost).
     void recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                        const vk::raii::DescriptorSet& frame_set) const;
+    // Los arboles de cada mapa del sol que se dibuja este frame (`views[i].due`),
+    // despues de recordCull y antes de las sombras. Nada en el modo compatible.
+    void recordShadowCull(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const core::Vec3& camera_position,
+                          const std::array<ShadowView, kShadowViews>& views, bool update_stats = true);
+    bool shadowViewsSupported() const { return *shadow_cull_pipeline_ != nullptr; }
+    // `view`: el mapa (la lista de recordShadowCull); -1 = la lista de siempre,
+    // los que estan a menos de shadow_distance de la camara (modo compatible).
     void recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set,
-                      const core::Mat4& light_view_projection) const;
+                      const core::Mat4& light_view_projection, int view = -1) const;
+    // Arboles que hacen sombra en alguna cascada (la que mas tiene; un par de
+    // frames tarde): con el viento, esas cascadas cambian solas.
+    std::uint32_t cascadeShadowCasters(std::uint32_t cascade) const;
+    // Hasta donde los mapas llevan la sombra de los arboles (m): mas alla, la
+    // copa se sombrea a si misma en el shader. 0 = shadow_distance.
+    void setShadowReach(float distance) { shadow_reach_ = distance; }
 
     FoliageStats stats() const { return stats_; }
     // Origen flotante: las instancias estan en coordenadas absolutas; el
@@ -180,6 +227,7 @@ private:
         std::uint32_t first_index = 0;
         std::uint32_t index_count = 0;
         std::int32_t vertex_offset = 0;
+        std::uint32_t bark_count = 0;  // los primeros: tronco y ramas
     };
 
     void createPipelines(const VulkanDevice& device, std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
@@ -191,6 +239,8 @@ private:
         VulkanBuffer vertices;
         VulkanBuffer indices;
         std::array<Mesh, kSpecies * 3> meshes{};
+        std::array<FoliageSilhouettes::Crown, kSpecies> crowns{};
+        std::uint32_t quad_first_index = 0;  // 0 1 2 2 1 3 (siluetas)
         std::array<std::uint32_t, kSpecies * 3> triangles{};
         std::array<asset::TreeMeshData, kSpecies> rt_meshes{};
         std::array<core::Vec4, kSpecies> bounds{};
@@ -239,7 +289,9 @@ private:
     // Sets de computo y dibujo de un juego de instancias. false si el pool
     // esta lleno (demasiados juegos retirados a la vez).
     bool allocateSets(std::vector<vk::raii::DescriptorSet>& cull_sets,
-                      std::vector<vk::raii::DescriptorSet>& draw_sets);
+                      std::vector<vk::raii::DescriptorSet>& draw_sets,
+                      std::vector<vk::raii::DescriptorSet>& shadow_cull_sets,
+                      std::vector<vk::raii::DescriptorSet>& shadow_draw_sets);
     void writeSets();
     void draw(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, bool shadow) const;
 
@@ -253,11 +305,17 @@ private:
         std::array<std::uint32_t, kSpecies> species_count{};
         std::array<std::uint32_t, kSpecies * kLists> template_first_instance{};
         vk::DeviceSize visible_bytes = 0;
+        // Listas de los mapas de sombra (recordShadowCull).
+        std::vector<VulkanBuffer> shadow_visible;
+        std::vector<VulkanBuffer> shadow_commands;
+        std::vector<VulkanBuffer> shadow_views;
+        std::vector<VulkanBuffer> shadow_readback;
         std::shared_ptr<const std::vector<FoliageInstance>> cpu;  // para los rayos (si se guarda)
     };
     // `async`: la copia con submitAsync (`ticket`, que mantiene vivo el
     // resultado); si no, submitOneTime.
     static std::shared_ptr<InstanceBuffers> buildInstances(const VulkanDevice& device, std::uint32_t frames,
+                                                           bool shadow_views,
                                                            const std::vector<FoliageInstance>& input,
                                                            std::shared_ptr<const std::vector<FoliageInstance>> shared,
                                                            bool keep_cpu, bool async,
@@ -280,8 +338,11 @@ private:
         std::vector<VulkanBuffer> visible;
         std::vector<VulkanBuffer> commands;
         std::vector<VulkanBuffer> readback;
+        std::vector<VulkanBuffer> shadow_buffers;  // las cuatro de cada frame, seguidas
         std::vector<vk::raii::DescriptorSet> cull_sets;
         std::vector<vk::raii::DescriptorSet> draw_sets;
+        std::vector<vk::raii::DescriptorSet> shadow_cull_sets;
+        std::vector<vk::raii::DescriptorSet> shadow_draw_sets;
         std::uint32_t frames = 0;
     };
     std::vector<RetiredInstances> retired_instances_;
@@ -309,6 +370,10 @@ private:
     vk::raii::DescriptorSetLayout cull_set_layout_{nullptr};
     vk::raii::PipelineLayout cull_layout_{nullptr};
     vk::raii::Pipeline cull_pipeline_{nullptr};
+    // El de los mapas de sombra (nulo en el modo compatible).
+    vk::raii::DescriptorSetLayout shadow_cull_set_layout_{nullptr};
+    vk::raii::PipelineLayout shadow_cull_layout_{nullptr};
+    vk::raii::Pipeline shadow_cull_pipeline_{nullptr};
     // Dibujo.
     vk::raii::DescriptorSetLayout draw_set_layout_{nullptr};
     vk::raii::PipelineLayout draw_layout_{nullptr};
@@ -316,9 +381,13 @@ private:
     vk::raii::Pipeline gbuffer_wire_pipeline_{nullptr};  // vista Wireframe del editor
     bool wireframe_ = false;
     vk::raii::Pipeline shadow_pipeline_{nullptr};
+    vk::raii::Pipeline trunk_shadow_pipeline_{nullptr};  // la corteza, sin recorte de alfa
+    FoliageSilhouettes silhouettes_;
     vk::raii::DescriptorPool pool_{nullptr};
     std::vector<vk::raii::DescriptorSet> cull_sets_;
     std::vector<vk::raii::DescriptorSet> draw_sets_;
+    std::vector<vk::raii::DescriptorSet> shadow_cull_sets_;
+    std::vector<vk::raii::DescriptorSet> shadow_draw_sets_;  // como draw_sets_, con las listas de sombra
 
     VulkanBuffer vertices_;
     VulkanBuffer indices_;
@@ -333,8 +402,9 @@ private:
     TextureFiltering filtering_{};
     void createTextureSampler();
     std::array<Mesh, kSpecies * 3> meshes_{};  // especie * 3 + nivel
+    std::uint32_t quad_first_index_ = 0;
     std::array<std::uint32_t, kSpecies * 3> triangles_{};
-    std::array<asset::TreeMeshData, kSpecies> rt_meshes_{};  // nivel 1 (trazado de rayos)
+    std::array<asset::TreeMeshData, kSpecies> rt_meshes_{};  // trazado de rayos (asset::buildTreeRays)
     std::uint64_t species_revision_ = 0;
     std::uint32_t albedo_mips_ = 1;
     std::uint32_t albedo_layers_ = 0;
@@ -359,6 +429,31 @@ private:
     std::uint32_t instance_count_ = 0;
     std::array<std::uint32_t, kSpecies> species_count_{};
     std::array<std::uint32_t, kSpecies * kLists> template_first_instance_{};
+
+    // Mapas de sombra: por frame, las listas, sus comandos, los mapas y la
+    // copia de los comandos. `shadow_culled_`: que mapas se recortaron en ese
+    // frame (bits) y con que generacion.
+    std::vector<VulkanBuffer> shadow_visible_;
+    std::vector<VulkanBuffer> shadow_commands_;
+    std::vector<VulkanBuffer> shadow_views_;
+    std::vector<VulkanBuffer> shadow_readback_;
+    struct ShadowCulled {
+        std::uint64_t generation = 0;
+        std::uint32_t views = 0;
+        std::uint32_t silhouettes = 0;  // mapa * kSpecies + especie: con silueta
+    };
+    std::vector<ShadowCulled> shadow_culled_;
+    std::vector<std::uint32_t> shadow_readback_views_;  // los que trae la copia de cada frame
+    std::array<std::uint32_t, kShadowViews> shadow_view_casters_{};
+    float shadow_reach_ = 0.0f;
+    // Sitio de una especie en la lista de cada mapa.
+    static std::uint32_t shadowCapacity(std::uint32_t species_count) {
+        return species_count < kMaxShadowTrees ? species_count : kMaxShadowTrees;
+    }
+    bool shadowViewCurrent(std::uint32_t frame, int view) const {
+        return view >= 0 && frame < shadow_culled_.size() && shadow_culled_[frame].generation == draw_generation_ &&
+               (shadow_culled_[frame].views & (1u << static_cast<std::uint32_t>(view))) != 0u;
+    }
 
     core::Vec3 origin_offset_{};
     HardwareTier tier_ = HardwareTier::High;

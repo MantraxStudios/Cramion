@@ -205,7 +205,9 @@ int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& rend
         if (key == "target_fps") g.target_fps = std::clamp(value, 15.0f, 360.0f);
         if (key == "shadow_resolution") g.shadow_resolution = std::clamp(static_cast<int>(value), 0, 8192);
         if (key == "shadow_distance" && std::isfinite(value))
-            g.shadow_distance = value <= 0.0f ? 0.0f : std::clamp(value, 40.0f, 500.0f);
+            g.shadow_distance = value <= 0.0f ? 0.0f : std::clamp(value, 40.0f, 1000.0f);
+        // (Los ini de antes no la traen: encendidas.)
+        if (key == "far_shadows") g.far_shadows = value != 0.0f;
         if (key == "shadow_height" && std::isfinite(value))
             g.shadow_height = value <= 0.0f ? 0.0f : std::clamp(value, 64.0f, 512.0f);
         if (key == "texture_max_size") g.texture_max_size = std::clamp(static_cast<int>(value), 0, 16384);
@@ -220,6 +222,15 @@ int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& rend
         if (key == "latency_flash") g.latency_flash = value != 0.0f;  // RM2-SALIDA (indicador de Reflex)
         if (key == "shadows") renderer.setShadowsEnabled(value != 0.0f);
         if (key == "ray_tracing" && renderer.rayTracingSupported()) renderer.setRayTracingEnabled(value != 0.0f);
+        // Path tracing en tiempo real (los ini de antes no lo traen: apagado).
+        if (key == "path_tracing_realtime") renderer.setPathTracingRealtimeEnabled(value != 0.0f);
+        if (key == "path_tracing_realtime_bounces" && std::isfinite(value)) {
+            renderer.setPathTracingRealtimeBounces(static_cast<std::uint32_t>(std::clamp(value, 1.0f, 8.0f)));
+        }
+        if (key == "path_tracing_realtime_samples" && std::isfinite(value)) {
+            renderer.setPathTracingRealtimeSamples(static_cast<std::uint32_t>(std::clamp(value, 1.0f, 4.0f)));
+        }
+        if (key == "path_tracing_sun_angle" && std::isfinite(value)) renderer.setPathTracingSunAngle(value);
         if (key == "reflection_probe") renderer.setReflectionProbeEnabled(value != 0.0f);
         if (key == "sky_occlusion") renderer.setSkyOcclusionEnabled(value != 0.0f);
         if (key == "occlusion_culling") renderer.setOcclusionCullingEnabled(value != 0.0f);
@@ -260,6 +271,7 @@ bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRendere
     out << "target_fps=" << g.target_fps << "\n";
     out << "shadow_resolution=" << g.shadow_resolution << "\n";
     out << "shadow_distance=" << g.shadow_distance << "\n";
+    out << "far_shadows=" << (g.far_shadows ? 1 : 0) << "\n";
     out << "shadow_height=" << g.shadow_height << "\n";
     out << "texture_max_size=" << g.texture_max_size << "\n";
     out << "texture_filtering=" << g.texture_filtering << "\n";
@@ -272,6 +284,10 @@ bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRendere
     out << "latency_flash=" << (g.latency_flash ? 1 : 0) << "\n";
     out << "shadows=" << (renderer.shadowsEnabled() ? 1 : 0) << "\n";
     out << "ray_tracing=" << (renderer.rayTracingEnabled() ? 1 : 0) << "\n";
+    out << "path_tracing_realtime=" << (renderer.pathTracingRealtimeEnabled() ? 1 : 0) << "\n";
+    out << "path_tracing_realtime_bounces=" << renderer.pathTracingRealtimeBounces() << "\n";
+    out << "path_tracing_realtime_samples=" << renderer.pathTracingRealtimeSamples() << "\n";
+    out << "path_tracing_sun_angle=" << renderer.pathTracingSunAngle() << "\n";
     out << "reflection_probe=" << (renderer.reflectionProbeEnabled() ? 1 : 0) << "\n";
     out << "sky_occlusion=" << (renderer.skyOcclusionEnabled() ? 1 : 0) << "\n";
     out << "occlusion_culling=" << (renderer.occlusionCullingEnabled() ? 1 : 0) << "\n";
@@ -947,7 +963,12 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
     add("shadow_resolution", number(g.shadow_resolution),
         "Resolucion por cascada del mapa de sombras del sol (0 = segun el PC, 512..8192)");
     add("shadow_distance", number(g.shadow_distance),
-        "Alcance de las sombras del sol en metros (40..500; 0 = segun el PC). Mas lejos = mas coste de GPU");
+        "Alcance de las cascadas (sombras nitidas) del sol en metros (40..1000). 0 = el de la luz de la escena "
+        "(csm_distance) o, sin el, segun el PC. Mas lejos = menos detalle cerca y mas coste de GPU");
+    add("far_shadows", g.far_shadows,
+        "Sombras lejanas: mas alla de las cascadas, arboles, montes, casas y personajes grandes siguen dando sombra "
+        "hasta el horizonte (con far_shadows de la luz de la escena tambien encendido). Ocupan un cuarto mas de "
+        "memoria del mapa de sombras; se redibujan de vez en cuando");
     add("shadow_height", number(g.shadow_height),
         "Alcance en altura de las sombras del sol en metros (64..512; 0 = automatico, 320): cuanto por encima se "
         "buscan objetos que tapan el sol (islas flotantes, montanas)");
@@ -972,6 +993,17 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
         "mas suaves y menos ancho de banda. 0 = normal. Se aplica al momento");
     // Iluminacion y rendimiento del render
     add("ray_tracing", renderer_.rayTracingEnabled(), "Trazado de rayos por hardware (GI, reflejos y sombras de las luces locales)");
+    add("path_tracing_realtime", renderer_.pathTracingRealtimeEnabled(),
+        "Path tracing en tiempo real: toda la luz de cada pixel la calcula un camino por frame (como Cycles) y DLSS Ray "
+        "Reconstruction le quita el ruido, en vez de DLSS. Solo GPU RTX (path_tracing_realtime_supported); sin ella, la "
+        "iluminacion de siempre");
+    add("path_tracing_realtime_bounces", number(renderer_.pathTracingRealtimeBounces()),
+        "Rebotes de la luz en el path tracing en tiempo real (1..8)");
+    add("path_tracing_realtime_samples", number(renderer_.pathTracingRealtimeSamples()),
+        "Caminos por pixel y frame en el path tracing en tiempo real (1..4): mas, menos ruido en las sombras y en "
+        "movimiento; el coste de los rayos crece igual");
+    add("path_tracing_sun_angle", number(renderer_.pathTracingSunAngle()),
+        "Diametro del sol en el path tracing, en grados (0.1..20; el real, 0.53): mas grande, sombras mas suaves con la distancia");
     add("reflection_probe", renderer_.reflectionProbeEnabled(), "Sonda de reflexion del entorno");
     add("sky_occlusion", renderer_.skyOcclusionEnabled(),
         "Oclusion del cielo vista desde arriba (sin trazado de rayos): bajo los arboles y los tejados llega menos cielo");
@@ -1052,6 +1084,10 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
         add("vram_used_mb", number(static_cast<double>(used) / (1024.0 * 1024.0)), "VRAM en uso (MB)", {}, false);
     }
     add("ray_tracing_supported", renderer_.rayTracingSupported(), "La GPU admite trazado de rayos", {}, false);
+    add("path_tracing_realtime_supported", renderer_.pathTracingRealtimeSupported(),
+        "Hay path tracing en tiempo real: GPU RTX y DLSS Ray Reconstruction (lectura)", {}, false);
+    add("path_tracing_realtime_status", renderer_.pathTracingRealtimeStatus(),
+        "Como va el path tracing en tiempo real, o por que no esta (lectura)", {}, false);
     add("gpu_ms", number(renderer_.frameBudget().smoothedGpuMs()), "Milisegundos de GPU por frame (suavizado)", {}, false);
     // Vegetacion instanciada (componente Foliage): para medir el rendimiento.
     const gfx::FoliageStats fs = renderer_.foliageStats();
@@ -1196,8 +1232,12 @@ bool RendererGraphicsHost::set(const std::string& key, const GraphicsValue& valu
         g.shadow_resolution = size == 0 ? 0 : std::max(size, 512);
         settings_changed = true;
     } else if (key == "shadow_distance") {
-        if (!need_number(0.0, 500.0)) return false;
-        g.shadow_distance = n <= 0.0 ? 0.0f : std::clamp(static_cast<float>(n), 40.0f, 500.0f);
+        if (!need_number(0.0, 1000.0)) return false;
+        g.shadow_distance = n <= 0.0 ? 0.0f : std::clamp(static_cast<float>(n), 40.0f, 1000.0f);
+        settings_changed = true;
+    } else if (key == "far_shadows") {
+        if (!need_bool()) return false;
+        g.far_shadows = flag;
         settings_changed = true;
     } else if (key == "shadow_height") {
         if (!need_number(0.0, 512.0)) return false;
@@ -1245,6 +1285,22 @@ bool RendererGraphicsHost::set(const std::string& key, const GraphicsValue& valu
     } else if (key == "shadows") {
         if (!need_bool()) return false;
         renderer_.setShadowsEnabled(flag);
+    } else if (key == "path_tracing_realtime") {
+        if (!need_bool()) return false;
+        if (flag && !renderer_.pathTracingRealtimeSupported()) {
+            error = "path tracing en tiempo real no disponible: " + renderer_.pathTracingRealtimeStatus();
+            return false;
+        }
+        renderer_.setPathTracingRealtimeEnabled(flag);
+    } else if (key == "path_tracing_realtime_bounces") {
+        if (!need_number(1.0, 8.0)) return false;
+        renderer_.setPathTracingRealtimeBounces(static_cast<std::uint32_t>(n));
+    } else if (key == "path_tracing_realtime_samples") {
+        if (!need_number(1.0, 4.0)) return false;
+        renderer_.setPathTracingRealtimeSamples(static_cast<std::uint32_t>(n));
+    } else if (key == "path_tracing_sun_angle") {
+        if (!need_number(0.1, 20.0)) return false;
+        renderer_.setPathTracingSunAngle(static_cast<float>(n));
     } else if (key == "ray_tracing") {
         if (!need_bool()) return false;
         if (flag && !renderer_.rayTracingSupported()) {

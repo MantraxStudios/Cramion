@@ -4,7 +4,10 @@
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/terrain/TerrainTools.h"
 
+#include <CramionFX/asset/PlantGenerator.h>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace cramion::foliage {
@@ -111,7 +114,7 @@ void Foliage::reflect(ecs::PropertyVisitor& v) {
             ecs::FloatRange{10.0f, 20000.0f, 5.0f, "%.0f m"});
     v.field({"max_distance", "Distancia maxima", "Mas lejos no se dibujan"}, max_distance,
             ecs::FloatRange{50.0f, 50000.0f, 10.0f, "%.0f m"});
-    v.field({"shadow_distance", "Sombras hasta", "Los arboles mas cerca que esto proyectan sombra"}, shadow_distance,
+    v.field({"shadow_distance", "Sombras hasta", "Los arboles mas cerca que esto proyectan sombra. Con las sombras lejanas del sol, todos los que lo tapan"}, shadow_distance,
             ecs::FloatRange{0.0f, 2000.0f, 1.0f, "%.0f m"});
     v.field({"cast_shadows", "Proyectan sombra"}, cast_shadows);
     v.field({"wind", "Viento", "Cuanto se mecen las copas (0 = quietos)"}, wind, ecs::FloatRange{0.0f, 5.0f, 0.01f, "%.2f"});
@@ -279,6 +282,128 @@ FoliageResult generateFoliage(const Foliage& f, const core::Vec3& center, const 
     return result;
 }
 
+// -----------------------------------------------------------------------------
+// Hierba
+// -----------------------------------------------------------------------------
+
+std::vector<gfx::GrassPlant> grassMixPlants(GrassMix mix) {
+    using asset::PlantKind;
+    using core::Vec3;
+    const auto plant = [](PlantKind kind, float weight, float patches, float patch_size, float moisture,
+                          float size = 1.0f, Vec3 tint = Vec3{1.0f, 1.0f, 1.0f}, float max_slope = 45.0f) {
+        gfx::GrassPlant p;
+        p.kind = static_cast<int>(kind);
+        p.weight = weight;
+        p.patches = patches;
+        p.patch_size = patch_size;
+        p.moisture = moisture;
+        p.size = size;
+        p.tint = tint;
+        p.max_slope = max_slope;
+        return p;
+    };
+    const Vec3 faded{0.97f, 0.94f, 0.86f};  // verdes apagados
+    const Vec3 muted{0.93f, 0.91f, 0.88f};  // flores sin saturar
+    switch (mix) {
+        case GrassMix::Meadow:
+            return {
+                plant(PlantKind::ShortGrass, 14.0f, 0.2f, 5.0f, 0.45f),
+                plant(PlantKind::TallGrass, 20.0f, 0.5f, 7.0f, 0.45f, 0.9f),
+                plant(PlantKind::Clover, 20.0f, 0.75f, 4.0f, 0.5f),
+                plant(PlantKind::Broadleaf, 12.0f, 0.3f, 5.0f, 0.45f),
+                plant(PlantKind::Daisy, 12.0f, 0.8f, 5.0f, 0.45f),
+                plant(PlantKind::Buttercup, 8.0f, 0.8f, 8.0f, 0.6f),
+                plant(PlantKind::Poppy, 2.5f, 0.9f, 9.0f, 0.3f, 1.0f, muted),
+                plant(PlantKind::DryTussock, 3.0f, 0.3f, 9.0f, 0.25f),
+                plant(PlantKind::Nettle, 3.0f, 0.9f, 4.0f, 0.65f, 0.9f),
+                plant(PlantKind::Thistle, 2.0f, 0.5f, 7.0f, 0.35f, 0.9f),
+                plant(PlantKind::Rush, 3.0f, 0.6f, 6.0f, 0.95f),
+                plant(PlantKind::Shrub, 0.5f, 0.3f, 20.0f, 0.4f),
+            };
+        case GrassMix::DryScrub:
+            return {
+                plant(PlantKind::DryTussock, 28.0f, 0.25f, 6.0f, 0.25f),
+                plant(PlantKind::TallGrass, 13.0f, 0.5f, 8.0f, 0.3f, 0.85f, faded),
+                plant(PlantKind::ShortGrass, 12.0f, 0.2f, 5.0f, 0.35f, 0.9f, faded),
+                plant(PlantKind::Lavender, 9.0f, 0.75f, 8.0f, 0.25f, 1.0f, muted, 55.0f),
+                plant(PlantKind::Heather, 7.0f, 0.7f, 10.0f, 0.4f, 1.0f, muted, 55.0f),
+                plant(PlantKind::Thistle, 7.0f, 0.5f, 7.0f, 0.3f),
+                plant(PlantKind::Shrub, 8.0f, 0.55f, 14.0f, 0.3f, 1.1f, faded, 60.0f),
+                plant(PlantKind::Broadleaf, 5.0f, 0.4f, 5.0f, 0.4f, 0.85f, faded),
+                plant(PlantKind::Daisy, 3.0f, 0.8f, 5.0f, 0.4f, 0.9f, muted),
+                plant(PlantKind::Poppy, 2.0f, 0.9f, 8.0f, 0.25f, 0.9f, muted),
+                plant(PlantKind::Rush, 2.0f, 0.6f, 6.0f, 0.95f),
+            };
+        case GrassMix::WetForest:
+            return {
+                plant(PlantKind::Fern, 26.0f, 0.5f, 8.0f, 0.65f, 1.05f, Vec3{1.0f, 1.0f, 1.0f}, 60.0f),
+                plant(PlantKind::Clover, 15.0f, 0.65f, 4.0f, 0.6f, 1.1f),
+                plant(PlantKind::Broadleaf, 13.0f, 0.35f, 5.0f, 0.55f, 1.1f),
+                plant(PlantKind::Nettle, 11.0f, 0.75f, 5.0f, 0.65f),
+                plant(PlantKind::ShortGrass, 10.0f, 0.2f, 5.0f, 0.5f),
+                plant(PlantKind::TallGrass, 8.0f, 0.6f, 7.0f, 0.5f, 0.95f),
+                plant(PlantKind::Buttercup, 5.0f, 0.8f, 7.0f, 0.65f, 1.0f, muted),
+                plant(PlantKind::Shrub, 5.0f, 0.5f, 13.0f, 0.5f, 1.1f),
+                plant(PlantKind::Rush, 4.0f, 0.6f, 6.0f, 0.95f),
+                plant(PlantKind::Daisy, 2.0f, 0.85f, 5.0f, 0.5f, 0.9f, muted),
+            };
+        case GrassMix::Riverside:
+            return {
+                plant(PlantKind::Rush, 28.0f, 0.55f, 6.0f, 0.85f),
+                plant(PlantKind::TallGrass, 17.0f, 0.45f, 7.0f, 0.6f, 1.1f),
+                plant(PlantKind::Cattail, 13.0f, 0.65f, 5.0f, 1.0f),
+                plant(PlantKind::Buttercup, 10.0f, 0.75f, 7.0f, 0.7f),
+                plant(PlantKind::Broadleaf, 8.0f, 0.3f, 5.0f, 0.6f, 1.15f),
+                plant(PlantKind::Nettle, 8.0f, 0.75f, 5.0f, 0.65f),
+                plant(PlantKind::Clover, 8.0f, 0.7f, 4.0f, 0.55f),
+                plant(PlantKind::Fern, 6.0f, 0.6f, 7.0f, 0.65f),
+                plant(PlantKind::Shrub, 3.0f, 0.5f, 13.0f, 0.55f, 1.1f),
+                plant(PlantKind::Daisy, 2.0f, 0.8f, 5.0f, 0.5f),
+            };
+        case GrassMix::Moor:
+            return {
+                plant(PlantKind::DryTussock, 24.0f, 0.3f, 6.0f, 0.4f),
+                plant(PlantKind::TallGrass, 13.0f, 0.5f, 8.0f, 0.4f, 0.8f, faded),
+                plant(PlantKind::ShortGrass, 8.0f, 0.2f, 5.0f, 0.45f, 0.9f, faded),
+                plant(PlantKind::Heather, 14.0f, 0.7f, 11.0f, 0.45f, 1.0f, muted, 55.0f),
+                plant(PlantKind::Rush, 6.0f, 0.75f, 9.0f, 0.8f, 0.85f, faded),
+                plant(PlantKind::Broadleaf, 6.0f, 0.4f, 5.0f, 0.45f, 0.8f, faded),
+                plant(PlantKind::Clover, 7.0f, 0.75f, 4.0f, 0.55f, 0.85f, faded),
+                plant(PlantKind::Thistle, 4.5f, 0.65f, 8.0f, 0.38f, 0.9f, faded),
+                plant(PlantKind::Fern, 2.0f, 0.6f, 7.0f, 1.0f, 0.9f, faded),
+                plant(PlantKind::Daisy, 11.0f, 0.75f, 5.0f, 0.45f, 1.0f),
+                plant(PlantKind::Buttercup, 7.0f, 0.8f, 7.0f, 0.5f, 1.0f),
+                plant(PlantKind::Shrub, 2.0f, 0.8f, 16.0f, 0.35f, 0.9f, faded, 60.0f),
+            };
+        default:
+            return {};
+    }
+}
+
+GrassMix Grass::resolvedMix() const {
+    if (mix != GrassMix::Automatic) return mix;
+    // Lo verde que es la hierba: un prado o, con colores apagados o toda en su
+    // capa seca, un paramo. Una escena de antes no cambia de caracter.
+    const float green = (tip_color.y - (tip_color.x + tip_color.z) * 0.5f) / std::max(tip_color.y, 0.05f);
+    return green < 0.36f || dry_layer == layer ? GrassMix::Moor : GrassMix::Meadow;
+}
+
+std::vector<gfx::GrassPlant> Grass::plantsInUse() const {
+    if (mix == GrassMix::Custom) return plants;
+    std::vector<gfx::GrassPlant> out = grassMixPlants(resolvedMix());
+    if (mix == GrassMix::Automatic) {
+        // Nadie pidio flores: pocas.
+        for (gfx::GrassPlant& p : out) {
+            const auto kind = static_cast<asset::PlantKind>(p.kind);
+            if (kind == asset::PlantKind::Daisy || kind == asset::PlantKind::Poppy ||
+                kind == asset::PlantKind::Buttercup || kind == asset::PlantKind::Lavender) {
+                p.weight *= 0.8f;
+            }
+        }
+    }
+    return out;
+}
+
 void Grass::reflect(ecs::PropertyVisitor& v) {
     v.field({"layer", "Capa", "Capa del terreno donde crece (0 = la primera)"}, layer, 0, 7);
     v.field({"threshold", "Umbral", "Peso minimo de la capa: mas alto = solo donde esta bien pintada"}, threshold,
@@ -289,6 +414,9 @@ void Grass::reflect(ecs::PropertyVisitor& v) {
             ecs::FloatRange{1.0f, 2000.0f, 1.0f, "%.0f / m2"});
     v.field({"max_distance", "Distancia", "Hasta donde se dibuja; lejos, menos briznas y mas anchas"}, max_distance,
             ecs::FloatRange{5.0f, 400.0f, 1.0f, "%.0f m"});
+    v.field({"far_distance", "Matas lejanas hasta",
+             "Mas alla de la distancia sigue en matas anchas hasta aqui, y despues el suelo sigue siendo prado (0 = solo la distancia)"},
+            far_distance, ecs::FloatRange{0.0f, 250.0f, 1.0f, "%.0f m"});
     v.field({"detail_distance", "Detalle hasta", "Briznas curvas y con todo el detalle hasta esta distancia"},
             detail_distance, ecs::FloatRange{1.0f, 200.0f, 0.5f, "%.0f m"});
     v.field({"height", "Altura"}, height, ecs::FloatRange{0.02f, 3.0f, 0.01f, "%.2f m"});
@@ -306,8 +434,58 @@ void Grass::reflect(ecs::PropertyVisitor& v) {
     v.field({"wind_direction", "Direccion del viento"}, wind_direction, ecs::FloatRange{0.0f, 360.0f, 1.0f, "%.0f°"});
     v.field({"interaction", "Interaccion", "Cuanto la apartan y aplastan los objetos fisicos y los personajes"},
             interaction, ecs::FloatRange{0.0f, 3.0f, 0.01f, "%.2f"});
-    v.field({"max_blades", "Maximo de briznas", "Tope de memoria de la GPU (32 bytes por brizna)"}, max_blades, 10000,
+    v.field({"max_blades", "Maximo de briznas", "Tope de memoria de la GPU (20 bytes por brizna)"}, max_blades, 10000,
             8000000);
+
+    if (v.beginGroup("Plantas")) {
+        static constexpr std::array<const char*, 8> kMixes = {
+            "Automatica", "Solo hierba", "Prado", "Monte seco", "Bosque humedo", "Ribera", "Paramo", "A medida"};
+        const GrassMix before = mix;
+        const std::vector<gfx::GrassPlant> were = mix == GrassMix::Custom ? std::vector<gfx::GrassPlant>{} : plantsInUse();
+        ecs::enumField(v, {"plants_mix", "Mezcla",
+                           "Las plantas que crecen entre la hierba. Automatica: segun sus colores. A medida: la lista de abajo "
+                           "(empieza con la mezcla que habia)"},
+                       mix, kMixes);
+        if (mix == GrassMix::Custom && before != GrassMix::Custom && plants.empty()) plants = were;
+        v.field({"plant_density", "Plantas por m2", "Donde todas crecen a gusto (0 = ninguna)"}, plant_density,
+                ecs::FloatRange{0.0f, 20.0f, 0.05f, "%.1f"});
+        v.field({"plant_size", "Tamano", "De todas las plantas"}, plant_size, ecs::FloatRange{0.2f, 4.0f, 0.01f, "%.2f"});
+        v.field({"plant_distance", "Alcance", "Hasta donde se ven: 1 = lo normal de cada una (las grandes, unos 100 m)"},
+                plant_distance, ecs::FloatRange{0.0f, 3.0f, 0.01f, "%.2f"});
+        v.field({"moisture", "Humedad", "La general del terreno; en lo hondo y en las orillas de rios y lagos sube sola"},
+                moisture, ecs::FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+        // La lista: solo cuenta (y se guarda) a medida.
+        if (mix == GrassMix::Custom || (v.wantsAllFields() && !(v.writer() && plants.empty()))) {
+            ecs::listField(v, {"plants", "Lista de plantas", "Hasta 16. El peso es la parte de cada una en la mezcla"}, plants,
+                           [](gfx::GrassPlant& p, ecs::PropertyVisitor& item) {
+                               static const std::array<const char*, asset::kPlantKindCount> kKinds = [] {
+                                   std::array<const char*, asset::kPlantKindCount> names{};
+                                   for (int i = 0; i < asset::kPlantKindCount; ++i) {
+                                       names[static_cast<std::size_t>(i)] = asset::plantKindName(static_cast<asset::PlantKind>(i));
+                                   }
+                                   return names;
+                               }();
+                               item.enumeration({"kind", "Planta"}, p.kind, kKinds);
+                               item.field({"weight", "Peso"}, p.weight, ecs::FloatRange{0.0f, 100.0f, 0.1f, "%.1f"});
+                               item.field({"size", "Tamano"}, p.size, ecs::FloatRange{0.2f, 4.0f, 0.01f, "%.2f"});
+                               item.field({"tint", "Tinte", "Multiplica su color"}, p.tint, ecs::Vec3Kind::Color);
+                               item.field({"patches", "En corros", "0 = repartida, 1 = solo en grupos"}, p.patches,
+                                          ecs::FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+                               item.field({"patch_size", "Tamano del corro"}, p.patch_size,
+                                          ecs::FloatRange{0.5f, 100.0f, 0.1f, "%.1f m"});
+                               item.field({"layer", "Capa", "Capa del terreno donde crece (-1 = donde la hierba)"}, p.layer, -1, 7);
+                               item.field({"moisture", "Humedad", "La que prefiere: 0 = lo seco, 1 = la orilla"}, p.moisture,
+                                          ecs::FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+                               item.field({"max_slope", "Pendiente maxima"}, p.max_slope,
+                                          ecs::FloatRange{1.0f, 89.0f, 0.5f, "%.0f grados"});
+                               item.field({"min_height", "Altura minima", "Altura del mundo"}, p.min_height,
+                                          ecs::FloatRange{-10000.0f, 10000.0f, 1.0f, "%.0f m"});
+                               item.field({"max_height", "Altura maxima", "Altura del mundo"}, p.max_height,
+                                          ecs::FloatRange{-10000.0f, 10000.0f, 1.0f, "%.0f m"});
+                           });
+        }
+        v.endGroup();
+    }
 }
 
 gfx::GrassDesc Grass::desc() const {
@@ -318,6 +496,7 @@ gfx::GrassDesc Grass::desc() const {
     d.dry_layer = dry_layer;
     d.density = density;
     d.max_distance = max_distance;
+    d.far_distance = far_distance;
     d.near_distance = detail_distance;
     d.height = height;
     d.height_variation = height_variation;
@@ -338,6 +517,12 @@ gfx::GrassDesc Grass::desc() const {
     d.wind_direction = wind_direction;
     d.interaction = interaction;
     d.max_blades = static_cast<std::uint32_t>(std::max(max_blades, 10000));
+    d.plant_density = plant_density;
+    d.plant_size = plant_size;
+    d.plant_distance = plant_distance;
+    d.moisture = moisture;
+    if (plant_density > 0.0f) d.plants = plantsInUse();
+    if (d.plants.size() > gfx::kMaxGrassPlants) d.plants.resize(gfx::kMaxGrassPlants);
     return d;
 }
 

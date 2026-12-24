@@ -9,7 +9,7 @@ namespace cramion::gfx {
 // vfx.frag declara el principio de GpuLights (sol, ambiente, 32 + 8 luces) y
 // de GpuShadows; VfxPass enlaza solo ese tramo.
 static_assert(sizeof(GpuLights) >= 6 * 16 + 32 * 48 + 8 * 64, "vfx.frag lee mas de lo que tiene GpuLights");
-static_assert(sizeof(GpuShadows) >= 4 * 64 + 3 * 16, "vfx.frag lee mas de lo que tiene GpuShadows");
+static_assert(sizeof(GpuShadows) == 8 * 64 + 5 * 16, "vfx.frag lee GpuShadows entero (kVfxShadowsRange)");
 static_assert(scene::kMaxPointLights == 32 && scene::kMaxSpotLights == 8, "vfx.frag declara 32 puntuales y 8 focos");
 
 // La vista, prepare y la simulacion (fuera de cualquier renderizado). false si

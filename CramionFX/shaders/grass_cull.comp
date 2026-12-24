@@ -1,212 +1,197 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-// Hierba: cada hilo es una celda de una rejilla alrededor de la camara (fija
-// al mundo: las briznas no "nadan" al moverse). Decide si hay brizna (la capa
-// de hierba del terreno, el recorte por el frustum, menos densidad lejos) y la
-// escribe en una de las tres listas: cerca (con todo el detalle), media y
-// lejos. Tambien calcula aqui, una vez por brizna, lo que la empujan los
-// objetos fisicos.
+// Hierba: cada hilo es una celda del mundo (las briznas no "nadan" al mover
+// la camara). Decide si hay brizna (la capa del terreno, la vista, menos
+// densidad lejos) y la escribe en una de las cuatro listas (menos tramos cada
+// vez). Tambien calcula, una vez por brizna, su mata y lo que la empujan los
+// objetos.
 //
-// Dos rejillas (dos despachos, `pc.ring`): la del anillo 0 es fina (la
-// densidad de cerca, briznas finas y muchas) y solo cubre hasta rings.x; la
-// del anillo 1 es gruesa (ya con la proporcion de lejos) y cubre la corona
-// hasta la distancia maxima. Con una sola rejilla fina casi todos los hilos
-// lejanos se descartaban: con la hierba densa (pelo) no salia.
+// Anillos: el 0 es la rejilla fina; cada uno de los siguientes tiene celdas
+// del doble de lado y llega el doble de lejos, y su brizna es UNA de las
+// cuatro que habia ahi en el anterior (siempre la misma: survivor()). Asi al
+// alejarse solo desaparecen briznas, repartidas y encogiendo, y las que
+// quedan son mas anchas en la misma proporcion: la densidad en PANTALLA es
+// constante, no hay ninguna linea donde cambie el detalle y el prado llega
+// mucho mas lejos por lo mismo.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(push_constant) uniform CullPush {
-    uint ring;  // 0 = rejilla fina (cerca y media), 1 = rejilla gruesa (lejos)
+    ivec2 first;  // primera celda de este despacho (las del anillo)
+    uvec2 cells;  // cuantas en x, z
+    uint ring;
 } pc;
 
 #define GRASS_SET 1
 #include "grass_common.glsl"
-
-// Set 0: el del terreno (terrain.vert/.frag).
-layout(set = 0, binding = 0) uniform sampler2D heightmap;
-layout(set = 0, binding = 1) uniform TerrainParams {
-    vec4 origin_size;
-    vec4 info;  // x altura maxima, y resolucion, z 1/resolucion, w capas
-    vec4 layer_params[8];
-    vec4 layer_tint[8];
-    vec4 layer_extra[8];
-    vec4 grass_floor;
-    vec4 grass_floor_color;
-    vec4 layer_blend[8];
-    vec4 surface_flags;  // x = tiene agujeros
-} terrain;
-layout(set = 0, binding = 2) uniform sampler2D splat0;
-layout(set = 0, binding = 3) uniform sampler2D splat1;
-// Agujeros del terreno (terrain_holes.glsl): ahi no crece hierba.
-layout(set = 0, binding = 6) uniform sampler2D hole_mask;
-
-#include "terrain_holes.glsl"
+#include "grass_terrain.glsl"
 
 layout(std430, set = 1, binding = 1) writeonly buffer Blades {
     GrassBlade blades[];
 };
 
 struct DrawArgs {
-    uint vertex_count;
+    uint index_count;
     uint instance_count;
-    uint first_vertex;
+    uint first_index;
+    int vertex_offset;
     uint first_instance;
 };
 layout(std430, set = 1, binding = 2) buffer Args {
-    DrawArgs args[3];  // 0 = cerca (con detalle), 1 = media, 2 = lejos
+    DrawArgs args[4];
 };
 
-float heightAt(vec2 uv) {
-    float res = terrain.info.y;
-    vec2 texel = (clamp(uv, 0.0, 1.0) * (res - 1.0) + 0.5) / res;
-    return textureLod(heightmap, texel, 0.0).r * terrain.info.x;
-}
-
-float layerWeight(vec2 uv, int layer) {
-    if (layer < 0) return 0.0;
-    vec4 w = layer < 4 ? textureLod(splat0, uv, 0.0) : textureLod(splat1, uv, 0.0);
-    return w[layer & 3];
+// Cual de las cuatro celdas de abajo se queda la brizna en la celda `cell`
+// del anillo `ring`.
+ivec2 survivor(ivec2 cell, int ring) {
+    uint h = uint(cell.x) * 0x8DA6B343u ^ uint(cell.y) * 0xD8163841u ^ uint(ring) * 0xCB1AB31Fu;
+    h ^= h >> 13u;
+    h *= 0x5BD1E995u;
+    h ^= h >> 15u;
+    return ivec2(int(h & 1u), int((h >> 1u) & 1u));
 }
 
 void main() {
-    bool far_ring = pc.ring != 0u;
-    uint cells = uint(far_ring ? grass.rings.z : grass.grid.y);
-    if (gl_GlobalInvocationID.x >= cells || gl_GlobalInvocationID.y >= cells) return;
-    float spacing = far_ring ? grass.rings.y : grass.grid.x;
-    vec2 corner = far_ring ? grass.ring_origin.xy : grass.origin.xy;
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy, pc.cells))) return;
+    int ring = int(pc.ring);
+    ivec2 cell = pc.first + ivec2(gl_GlobalInvocationID.xy);
+    bool stays = survivor(cell >> 1, ring + 1) == (cell & 1);
+    for (int level = ring; level > 0; --level) cell = cell * 2 + survivor(cell, level);
 
-    // Celda del mundo y un punto al azar dentro de ella (las del anillo 1,
-    // con otra semilla: no repiten el patron del anillo 0).
-    vec2 cell = floor(corner / spacing) + vec2(gl_GlobalInvocationID.xy);
-    if (far_ring) cell += vec2(97.0, 211.0);
-    vec2 random = grassHash2(cell + grass.camera_pos.w);
-    vec2 xz = (cell + random) * spacing;
-    if (far_ring) xz -= vec2(97.0, 211.0) * spacing;
+    vec4 random = grassRandom(cell, 1u);
+    vec2 xz = (vec2(cell) + random.xy) * grass.rings.x;
 
-    vec2 to_camera = xz - grass.camera_pos.xz;
-    float distance_xz = length(to_camera);
-    float max_distance = grass.grid.z;
-    float mid_distance = grass.rings.x;
-    if (distance_xz > max_distance) return;
-    // Cada anillo, lo suyo: el 0 hasta mid_distance, el 1 la corona de fuera.
-    if (far_ring ? distance_xz < mid_distance : distance_xz > mid_distance) return;
-
-    // Dentro del terreno y donde crece la hierba (su capa).
+    // Dentro de este terreno (medio abierto: ninguna celda sale en dos teselas).
     vec2 uv = (xz - terrain.origin_size.xz) / terrain.origin_size.w;
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return;
-    if (terrain.surface_flags.x > 0.5 && terrainHoleAt(hole_mask, uv, terrain.info.y)) return;
-    float weight = layerWeight(uv, grass.layers.x);
-    float threshold = grass.origin.z;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) return;
+    vec2 flat_offset = xz - grass.camera_pos.xz;
+    float max_distance = grass.rings.w;
+    if (dot(flat_offset, flat_offset) > max_distance * max_distance) return;
+
+    float full = grass.rings.y;
+    float ring_start = ring == 0 ? 0.0 : full * exp2(float(ring));
+    float ring_end = full * exp2(float(ring + 1));
+    float ground = terrainHeight(uv);
+    float distance_to = length(vec3(flat_offset.x, ground - grass.camera_pos.y, flat_offset.y));
+    if (distance_to < ring_start || distance_to >= ring_end || distance_to > max_distance) return;
+
+    // Lo que queda a esta distancia: la densidad baja con el cuadrado.
+    float grow = 1.0;
+    if (!stays) {
+        float ratio = full * exp2(float(ring)) / distance_to;
+        float keep = clamp((min(ratio * ratio, 1.0) - 0.25) / 0.75, 0.0, 1.0);
+        if (random.w >= keep) return;
+        grow = smoothstep(0.0, 0.14, keep - random.w);  // encoge antes de irse
+    }
+
+    float weight = terrainLayer(uv, grass.layers.x);
+    float threshold = grass.origin.y;
     float density = clamp((weight - threshold) / max(1.0 - threshold, 1e-3), 0.0, 1.0);
-    float chance = grassHash(cell * 1.37 + 7.1);
-    if (chance >= density) return;
+    // En un camino, pocas sueltas (con la calidad baja, que son manojos, ninguna).
+    density *= mix(grass.plant_info.z > 0 ? 0.0 : 0.25, 1.0, smoothstep(0.0, 0.3, density));
+    if (random.z >= density) return;
+    if (terrain.surface_flags.x > 0.5 && terrainHoleAt(hole_mask, uv, terrain.info.y)) return;
 
-    // Menos briznas lejos (mas anchas, para cubrir lo mismo). En el anillo 0
-    // se aclara de la densidad de cerca a la de lejos entre near y mid; el
-    // anillo 1 ya nace con la densidad de lejos (su rejilla es mas gruesa).
-    float near_distance = grass.grid.w;
-    float far_ratio = grass.ring_origin.z;
-    float keep = far_ring ? 1.0 : mix(1.0, far_ratio, smoothstep(near_distance, mid_distance, distance_xz));
-    if (grassHash(cell * 2.91 + 3.3) >= keep) return;
+    // La vista, con holgura para lo que se mueve hasta el centro de su mata.
+    float tallest = grass.shape.x * 1.9;
+    if (!grassInView(vec3(xz.x, ground + tallest * 0.4, xz.y), tallest * 0.75 + 0.35)) return;
+    // Bajo los arboles, mas rala, algo mas baja y verde.
+    float crown = grassCanopy(xz);
+    if (random.z >= density * (1.0 - 0.4 * crown)) return;
 
-    vec3 base = vec3(xz.x, terrain.origin_size.y + heightAt(uv), xz.y);
-    // Matas, como la hierba real: centros repartidos al azar (uno cada ~0.5 m)
-    // y cada brizna en la del centro mas cercano. Se abre hacia fuera desde
-    // el, es mas alta cerca de el y comparte con su mata la altura, el tono y
-    // la fase del viento (la mata se mece junta).
-    const float kClump = 0.5;
-    vec2 clump_base = floor(xz / kClump);
-    vec2 clump_cell = clump_base;
-    vec2 clump_center = xz;
-    float clump_best = 1e9;
-    for (int oy = -1; oy <= 1; ++oy) {
-        for (int ox = -1; ox <= 1; ++ox) {
-            vec2 c = clump_base + vec2(ox, oy);
-            vec2 center = (c + 0.15 + 0.7 * grassHash2(c * 1.73 + 11.0)) * kClump;
-            vec2 d = xz - center;
-            float d2 = dot(d, d);
-            if (d2 < clump_best) {
-                clump_best = d2;
-                clump_center = center;
-                clump_cell = c;
-            }
-        }
+    // --- Su mata ---
+    // Como la hierba real: cesped fino y, entre el, macollas (matas altas y
+    // gruesas, algunas secas). Las briznas de una macolla nacen apretadas en
+    // su pie y se abren hacia fuera; las del cesped, cada una por su lado.
+    float lush = grassLush(xz);
+    float low = grass.plant_info.w != 0 ? grassLowOpen(xz, crown) : 0.0;
+    float variation = clamp(grass.shape.y * 2.0, 0.0, 1.6);
+    GrassTuft tuft = grassTuft(xz, lush, low, variation);
+    float lit = grassLit(xz, tuft, grass.sun.xyz, grass.shape.x, lush, low, variation);
+    vec4 own = grassRandom(cell, 2u);
+    bool seeding = tuft.random.x >= 0.95;
+    float manner = fract(tuft.random.z * 7.31 + tuft.random.y * 3.7);  // de fina y tiesa a ancha y vencida
+    float pull = 0.6 * tuft.mound * mix(0.7, 1.15, tuft.random.w);
+    // (Como mucho lo que sus hojas vuelven a tapar al abrirse: en un cesped
+    // corto quedaba un anillo pelado alrededor.)
+    pull = min(pull, 0.45 * tuft.top * grass.shape.x / max(distance(xz, tuft.center), 1e-3)) * (1.0 - 0.5 * low);
+    vec2 from_center = xz - tuft.center;
+    xz = tuft.center + from_center * (1.0 - clamp(pull, 0.0, 0.8));
+    uv = (xz - terrain.origin_size.xz) / terrain.origin_size.w;
+    vec3 normal;
+    ground = terrainHeightNormal(uv, normal);
+    // Bajo el agua no hay prado.
+    vec2 water = grass.layers.w > 0 ? grassWater(xz, ground) : vec2(1e6, -1e6);
+    if (water.x < 0.3 && ground < water.y + 0.02) return;
+
+    // --- Altura ---
+    // Junto al agua, mas alta; en los bordes de la capa, mas baja. Muchas
+    // cortas y pocas largas en cada sitio.
+    float top = tuft.top * (1.0 + 0.25 * (1.0 - smoothstep(1.0, 9.0, water.x))) * mix(0.45, 1.0, smoothstep(0.0, 0.5, density));
+    top *= 1.0 - 0.2 * crown;
+    // (Los rodales bajos, mas desiguales: parejos parecian un cepillo.)
+    float height_scale = top * mix(1.0 - mix(0.55, 0.72, low) * min(variation, 1.0), 1.0 + 0.35 * low, pow(own.x, mix(0.75, 1.3, low)));
+    uint kind = kBladeGrass;
+    if (own.y < (seeding ? 0.08 : 0.004 + 0.006 * (1.0 - lush) + 0.02 * tuft.mound * step(0.45, manner))) {
+        kind = kBladeSpike;
+        height_scale = max(height_scale, 0.7) * mix(1.25, 1.75, own.x);
+    } else if (own.y > 1.0 - (0.03 + 0.03 * (1.0 - lush)) || (tuft.straw && tuft.mound > 0.3 && own.y > 0.3)) {
+        kind = kBladeDead;
+    } else if (own.y > 0.86) {
+        kind = kBladeBroken;
+        height_scale *= 0.68;
     }
-    vec2 from_center = xz - clump_center;
-    float clump_distance = sqrt(clump_best) / kClump;  // 0 en el centro, ~0.6 en el borde
-    float clump = grassHash(clump_cell * 7.31 + 2.2);
-    // Manchas del campo: zonas mas frondosas y otras mas pobres (mas bajas,
-    // mas claras y amarillentas). Dos escalas (7 y 23 m).
-    float lush = grassNoise(xz / 7.0) * 0.6 + grassNoise(xz / 23.0 + 13.7) * 0.4;
-    lush = smoothstep(0.2, 0.8, lush);
+    // Al final se van bajando, cada una a su distancia.
+    float end = mix(grass.lists.w, max_distance, own.z);
+    grow *= 1.0 - smoothstep(end * 0.9, end, distance_to);
+    float height = grass.shape.x * clamp(height_scale, 0.12, 2.45) * grow;
+    if (height < 0.012) return;
 
-    float height_scale = 1.0 + ((grassHash(cell * 5.17) * 0.4 + clump * 0.6) - 0.5) * 2.0 * grass.shape.y;
-    height_scale *= mix(1.12, 0.78, smoothstep(0.0, 0.6, clump_distance));  // mas alta en el centro de la mata
-    height_scale *= mix(0.8, 1.12, lush);
-    // Mas bajas en los bordes de la capa (transicion natural).
-    height_scale *= mix(0.45, 1.0, smoothstep(0.0, 0.5, density));
-    float height = grass.shape.x * max(height_scale, 0.15);
-    // Al final se desvanece bajando (en vez de un corte seco a la distancia maxima).
-    height *= 1.0 - smoothstep(grass.rings.w, max_distance, distance_xz);
-    if (height < 0.01) return;
+    vec3 base = vec3(xz.x, ground, xz.y);
+    vec3 push = distance_to < 60.0 && grass.layers.z > 0 ? grassPush(base, height) : vec3(0.0);
 
-    // Frustum (con margen por la altura y el viento).
-    vec4 clip = grass.view_projection * vec4(base + vec3(0.0, height * 0.5, 0.0), 1.0);
-    float margin = height * 1.5 + 0.3;
-    vec4 clip_margin = grass.view_projection * vec4(base + vec3(margin, height * 0.5, 0.0), 1.0);
-    float r = length(clip_margin.xy - clip.xy) + margin;
-    if (clip.w < -margin || clip.x > clip.w + r || clip.x < -clip.w - r || clip.y > clip.w + r ||
-        clip.y < -clip.w - r) {
-        return;
-    }
+    // --- Anchura: la pedida a rings.z metros; mas cerca, mas fina; mas lejos,
+    // en proporcion (la que ocupa siempre lo mismo en pantalla) ---
+    float width_scale = max(distance_to, full) / grass.rings.z;
+    width_scale *= (tuft.straw ? 1.0 : mix(0.86, mix(0.8, 1.35, manner), tuft.mound)) * mix(0.8, 1.2, own.w) * mix(0.75, 1.0, grow);
+    width_scale *= mix(0.5, 1.0, smoothstep(0.1, 0.45, height_scale));  // los brotes, finos
 
-    // Lo que la empuja: objetos fisicos, personajes (y lo que pase cerca).
-    vec3 push = vec3(0.0);
-    for (int i = 0; i < grass.layers.z; ++i) {
-        vec4 s = grass.interactors[i];
-        vec3 d = base - s.xyz;
-        float vertical = max(-d.y - height, d.y - s.w);  // por encima de la punta o por debajo del objeto
-        if (vertical > 0.0) continue;
-        float dist = length(d.xz);
-        float reach = s.w + height * 0.6;
-        if (dist >= reach) continue;
-        float strength = 1.0 - smoothstep(s.w * 0.4, reach, dist);
-        vec2 away = dist > 1e-3 ? d.xz / dist : vec2(1.0, 0.0);
-        push.xz += away * strength * height * 1.2;
-        push.y = max(push.y, strength);
-    }
-    push *= grass.dry_color.a;
-    push.y = clamp(push.y, 0.0, 1.0);
+    // --- Hacia donde se curva: hacia fuera de la mata, peinada por el viento ---
+    float turn = random.w * 97.0;
+    vec2 out_dir = from_center / max(length(from_center), 1e-4) * smoothstep(0.02, 0.2, tuft.edge);
+    // El cesped, a remolinos: por sitios de pie y por sitios peinado hacia un lado.
+    float combed = smoothstep(0.25, 0.85, grassNoise(xz / 1.6 + 71.3)) * (1.0 - tuft.mound);
+    float swirl = grassNoise(xz / 3.4 + 5.9) * 12.566;
+    vec2 lean_dir = out_dir * mix(0.2, 1.0, tuft.mound) + grass.wind.xy * 0.32 + vec2(cos(swirl), sin(swirl)) * 0.75 * combed +
+                    vec2(cos(turn * 6.2831853), sin(turn * 6.2831853)) * mix(0.85, 0.5, tuft.mound);
+    float yaw = fract(atan(lean_dir.y, lean_dir.x) / 6.2831853);
+    float lean = clamp(0.24 + 0.34 * combed + 0.12 * low + 0.56 * tuft.mound * smoothstep(0.0, 0.5, tuft.edge) + (own.w - 0.5) * 0.6 + 0.12 * tuft.mound, 0.0, 1.0);
+    lean = clamp(lean * mix(1.0, mix(0.55, 1.3, manner), tuft.mound), 0.0, 1.0);
+    if (kind == kBladeSpike) lean *= 0.4;
 
-    float dry = grass.layers.y >= 0 ? layerWeight(uv, grass.layers.y) : 0.0;
-    dry = clamp(dry + (grassHash(cell * 9.7) - 0.5) * 0.3, 0.0, 1.0);
-    // Ensanche que conserva la cobertura: 1/sqrt(lo que queda). Cerca es
-    // exactamente 1 (briznas finas, como pelo); en grass.vert, 1 + 4 x esto.
-    float keep_eff = far_ring ? far_ratio : keep;
-    float widen = inversesqrt(max(keep_eff, 0.04));
-    float width_scale = clamp((widen - 1.0) / 4.0, 0.0, 1.0);
-    // Giro: hacia fuera de la mata (la brizna se curva hacia donde mira), con
-    // algo de azar; en el centro, cualquiera.
-    float away = dot(from_center, from_center) > 1e-10 ? atan(from_center.y, from_center.x) / 6.2831853 : 0.0;
-    float jitter = (grassHash(cell * 3.3 + 1.7) - 0.5) * mix(1.0, 0.3, smoothstep(0.04, 0.3, clump_distance));
-    float yaw = fract(away + jitter);
-    uint bits = packBlade(yaw, clamp(height / (grass.shape.x * 2.5), 0.0, 1.0), dry, width_scale);
-    // Alguna brizna muerta (paja), mas en las zonas pobres.
-    float dead = grassHash(cell * 4.13 + 0.7) < 0.03 + 0.06 * (1.0 - lush) ? 1.0 : 0.0;
-    float phase = fract(grassHash(clump_cell * 3.91 + 5.3) + grassHash(cell * 0.73) * 0.12);
-    uint look = packBlade(phase, grassHash(clump_cell * 2.17 + 9.1), lush, dead);
+    float dry = grass.layers.y >= 0 ? terrainLayer(uv, grass.layers.y) : 0.0;
+    dry = clamp(dry + (own.z - 0.5) * 0.3 - 0.35 * (1.0 - smoothstep(1.0, 7.0, water.x)) - 0.55 * crown, 0.0, 1.0);
+    float phase = fract(tuft.random.z + own.x * 0.15);
 
-    uint list = far_ring ? 2u : (distance_xz < near_distance ? 0u : 1u);
+    uint list = distance_to < grass.lists.x ? 0u : (distance_to < grass.lists.y ? 1u : (distance_to < grass.lists.z ? 2u : 3u));
+    uint cap = grass.capacity[list];
     uint index = atomicAdd(args[list].instance_count, 1u);
-    uint cap = uint(grass.origin.w);
     if (index >= cap) {
         atomicAdd(args[list].instance_count, 0xFFFFFFFFu);  // deshacer: la lista esta llena
         return;
     }
     GrassBlade blade;
-    blade.position = vec4(base, uintBitsToFloat(bits));
-    blade.push = push;
-    blade.look = look;
-    blades[list * cap + index] = blade;
+    uvec2 q = uvec2(clamp((xz - grass.origin.xz) * 128.0 + 0.5, vec2(0.0), vec2(65535.0)));
+    blade.xz = q.x | (q.y << 16u);
+    blade.y = ground;
+    blade.shape = packUnorm4x8(vec4(yaw, height / (grass.shape.x * 2.5), sqrt(clamp(width_scale / 20.0, 0.0, 1.0)), lean));
+    // Pocos niveles, con azar entre uno y otro: en el conjunto no se notan.
+    vec4 dither = grassRandom(cell, 3u);
+    float around = mix(top, tuft.turf, 0.85 * tuft.mound);  // lo que asoma una macolla recibe la luz de lado
+    uvec4 field = min(uvec4(clamp(vec4(lush, dry, around * 0.5, lit / 1.5), 0.0, 1.0) * 15.0 + dither), uvec4(15u));
+    blade.look = uint(phase * 31.0 + 0.5) | (uint(tuft.random.w * 31.0 + 0.5) << 5u) | (field.x << 10u) | (field.y << 14u) |
+                 (field.z << 18u) | (field.w << 22u) | (kind << 26u) | (uint(own.z * 15.0 + 0.5) << 28u);
+    blade.push = packSnorm4x8(vec4(push.xy / 1.5, normal.xz));
+    blades[args[list].first_instance + index] = blade;
 }

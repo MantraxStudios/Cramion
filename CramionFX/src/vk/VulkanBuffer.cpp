@@ -54,6 +54,7 @@ void VulkanBuffer::create(const VulkanDevice& device, vk::DeviceSize size,
     const bool host_visible = static_cast<bool>(properties & vk::MemoryPropertyFlagBits::eHostVisible);
     VmaAllocationCreateInfo allocation_info{};
     allocation_info.usage = VMA_MEMORY_USAGE_UNKNOWN;
+    allocation_info.priority = VulkanDevice::kMemoryPriority;
     allocation_info.requiredFlags = static_cast<VkMemoryPropertyFlags>(properties);
     if (host_visible) allocation_info.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
     // Buffers que la CPU escribe cada frame y la GPU lee (clusteres, huesos,

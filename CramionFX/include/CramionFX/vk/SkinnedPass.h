@@ -187,6 +187,9 @@ public:
         return alpha_tested ? local_shadow_pipeline_ : local_shadow_opaque_pipeline_;
     }
     const vk::raii::PipelineLayout& shadowLayout() const { return shadow_layout_; }
+    // Lo solido visto desde arriba para el agua (water_solid.frag, color
+    // `format`): los vertices y el layout de las sombras (shadowLayout).
+    vk::raii::Pipeline createWaterSolidPipeline(const VulkanDevice& device, vk::Format format) const;
 
     // --- Mesh shaders (VK_EXT_mesh_shader) ---
     // Activos si la GPU los tiene (CRAMION_NO_MESH=1 los apaga para comparar).

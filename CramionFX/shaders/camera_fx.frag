@@ -8,6 +8,10 @@
 //   SU circulo llega hasta este pixel. Lo de delante se esparce sobre lo
 //   enfocado; lo de detras no mancha lo que esta delante y nitido.
 //
+//   Cada pixel recoge solo hasta donde puede llegarle algo desenfocado (su
+//   circulo o el de lo mas cercano de alrededor, dof_tiles.frag). Donde todo
+//   esta enfocado no lee ninguna muestra.
+//
 //   Modo 1, motion blur: muestras a lo largo del vector de movimiento del
 //   pixel (el del G-buffer; el cielo con la reproyeccion de la camara),
 //   durante la fraccion del frame que el obturador esta abierto. Con prueba de
@@ -17,6 +21,7 @@
 layout(set = 0, binding = 0) uniform sampler2D source;        // copia de la imagen HDR
 layout(set = 0, binding = 1) uniform sampler2D depth_map;
 layout(set = 0, binding = 2) uniform sampler2D velocity_map;  // UV actual - UV anterior
+layout(set = 0, binding = 3) uniform sampler2D nearest_map;   // lo mas cercano de alrededor (m), dof_tiles.frag
 
 layout(push_constant) uniform Push {
     mat4 reproject;  // clip actual -> clip anterior (cielo)
@@ -77,16 +82,31 @@ vec3 depthOfField() {
     // esparcirse sobre este pixel aunque este enfocado). El circulo de
     // confusion es un diametro: el radio es la mitad (con el diametro entero
     // el desenfoque salia el doble de lo que dicen la focal y el diafragma).
-    float radius = 0.5 * push.dof.w;
+    float widest = 0.5 * push.dof.w;
+    float pixel = push.camera.w;  // un pixel en fraccion del alto
+    // Hasta donde llega de verdad algo a este pixel: su propio circulo o el de
+    // lo mas cercano de alrededor. Mas alla ninguna muestra contaria.
+    ivec2 tiles = textureSize(nearest_map, 0);
+    float nearest_z = texelFetch(nearest_map, clamp(ivec2(v_uv * vec2(tiles)), ivec2(0), tiles - 1), 0).r;
+    float nearest_coc = nearest_z < focus ? abs(circleOfConfusion(nearest_z, focus)) : 0.0;
+    float widest_here = 0.5 * max(abs(center_coc), nearest_coc);
+    if (widest_here < 0.35 * pixel) {
+        return center;  // todo enfocado
+    }
+    float radius = min(widest, widest_here + pixel);
     // Tope fijo del bucle; el presupuesto adaptativo pide menos (32: el disco
     // entero con la mitad de lecturas, algo mas de ruido que el TAA suaviza).
+    // Un disco pequeno lleva menos muestras, pero mucho mas juntas.
     const int kSamples = 64;
-    int samples = push.projection_w.z > 0.5 ? clamp(int(push.projection_w.z + 0.5), 1, kSamples) : kSamples;
+    int most = push.projection_w.z > 0.5 ? clamp(int(push.projection_w.z + 0.5), 1, kSamples) : kSamples;
+    int samples = min(int(float(most) * radius / widest) + 6, most);
+    // Cuantas veces mas juntas que con el disco entero: lo que pesa el centro,
+    // para que el desenfoque sea el mismo con cualquier disco.
+    float density = float(samples) / float(most) * (widest * widest) / (radius * radius);
     float rotation = interleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
-    float pixel = push.camera.w;  // un pixel en fraccion del alto
 
-    vec3 sum = center;
-    float weight_sum = 1.0;
+    vec3 sum = center * density;
+    float weight_sum = density;
     // Cuanto del disco lo cubre algo desenfocado de DELANTE: eso tapa el
     // pixel aunque este enfocado (el borde de un objeto cercano se esparce).
     float front = 0.0;
@@ -124,7 +144,7 @@ vec3 depthOfField() {
     vec3 blurred = sum / weight_sum;
     // Enfocado y sin nada delante que lo tape: la imagen tal cual.
     float blend = clamp(abs(center_coc) / (2.0 * pixel), 0.0, 1.0);
-    float covered = clamp(2.0 * front / max(counted, 1.0), 0.0, 1.0);
+    float covered = clamp(2.0 * front * (radius * radius) / (max(counted, 1.0) * widest * widest), 0.0, 1.0);
     return mix(center, blurred, max(blend, covered));
 }
 
@@ -164,12 +184,15 @@ vec3 motionBlur() {
     }
 
     float center_z = linearDepth(center_depth_raw);
-    // Tope fijo del bucle; el presupuesto adaptativo pide menos (12).
+    // Tope fijo del bucle; el presupuesto adaptativo pide menos (12). Un
+    // rastro corto no necesita mas de una muestra por pixel.
     const int kSamples = 24;
-    int samples = push.projection_w.w > 0.5 ? clamp(int(push.projection_w.w + 0.5), 1, kSamples) : kSamples;
+    int most = push.projection_w.w > 0.5 ? clamp(int(push.projection_w.w + 0.5), 1, kSamples) : kSamples;
+    int samples = clamp(int(ceil(length_height / push.camera.w)) + 1, min(4, most), most);
     float jitter = interleavedGradientNoise(gl_FragCoord.xy + push.params.w * 5.588238) - 0.5;
-    vec3 sum = center;
-    float weight_sum = 1.0;
+    float center_weight = float(samples) / float(most);  // el centro pesa lo mismo con cualquier numero
+    vec3 sum = center * center_weight;
+    float weight_sum = center_weight;
     for (int i = 0; i < kSamples; ++i) {
         if (i >= samples) {
             break;

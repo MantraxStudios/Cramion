@@ -27,8 +27,13 @@ public:
     // 6144 de 0.5-4.7 cm.
     static constexpr std::uint32_t kDefaultResolution = 4096;
 
-    void create(const VulkanDevice& device, std::uint32_t resolution = kDefaultResolution);
+    // `far_layer`: una capa mas (scene::kFarShadowLayer) con las sombras
+    // lejanas, partida en 2 x 2 cuartos (ShadowCascades.h).
+    void create(const VulkanDevice& device, std::uint32_t resolution = kDefaultResolution, bool far_layer = false);
     std::uint32_t resolution() const { return resolution_; }
+    bool hasFarLayer() const { return depth_.layers() > scene::kFarShadowLayer; }
+    // Lado de cada cuarto de la capa lejana, en texeles.
+    std::uint32_t farTileSize() const { return resolution_ / 2; }
     void destroy();
 
     const VulkanImage& image() const { return depth_; }

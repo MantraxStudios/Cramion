@@ -632,6 +632,16 @@ struct GpuShadows {
     // x = resolucion del mapa, y = intensidad de la sombra (0 = sin sombras),
     // z = pintar el color de cada cascada, w = ancho de la mezcla entre ellas.
     core::Vec4 params{};
+
+    // Sombras lejanas (far_shadows.glsl): la capa kFarShadowLayer del mapa, en
+    // cuatro cuartos. Los niveles fijos y, el ultimo, lo animado.
+    core::Mat4 far_view_projection[scene::kFarShadowTiles]{};
+    // Metros por texel de cada cuarto.
+    core::Vec4 far_texels{};
+    // x = niveles fijos en uso (0 = sin sombras lejanas), y = 1 si el cuarto de
+    // lo animado tiene algo este frame, z = borde de cada cuarto que no se lee
+    // (en uv del cuarto), w = capa del mapa.
+    core::Vec4 far_params{};
 };
 
 // Sombras de las luces locales. Los huecos los indica cada luz (campo

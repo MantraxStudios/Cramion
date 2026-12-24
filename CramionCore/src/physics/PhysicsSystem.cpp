@@ -3540,7 +3540,9 @@ struct PhysicsSystem::Impl {
     std::vector<BuoyancyWater> buoyancy_waters;  // se reutiliza en cada paso
     // Flotacion (componente WaterBody): cada cuerpo dinamico que toca el agua
     // recibe el empuje de Jolt, con la altura, la normal y la corriente del
-    // agua en su centro (la misma ola que se dibuja).
+    // agua (la misma ola que se dibuja) bajo lo que ocupa: una barca se apoya
+    // en varias olas y se mece, no sigue cada una. Y el agua pesa: la que se
+    // mueve con el cuerpo (masa anadida) y su roce frenan los botes.
     void applyBuoyancy(ecs::World& w, float dt) {
         auto view = w.registry().view<water::WaterBody>();
         if (view.begin() == view.end()) {
@@ -3585,24 +3587,76 @@ struct PhysicsSystem::Impl {
             const BodyEntry& entry = *entry_ptr;
             if (entry.type != BodyType::Dynamic || entry.solid.IsInvalid()) continue;
             JPH::AABox box;
+            float sunk = 1.0f;  // parte de el que va bajo el agua en reposo
             {
                 JPH::BodyLockRead lock(system->GetBodyLockInterface(), entry.solid);
                 if (!lock.Succeeded()) continue;
-                box = lock.GetBody().GetWorldSpaceBounds();
+                const JPH::Body& floater = lock.GetBody();
+                box = floater.GetWorldSpaceBounds();
+                // Lo ligero flota mas alto (una barca vacia no lleva la borda a ras
+                // del agua); lo pesado, como siempre: a 7 decimas, sin hundirse.
+                const float inverse_mass = floater.GetMotionProperties()->GetInverseMassUnchecked();
+                const float weight = inverse_mass > 0.0f ? 1.0f / inverse_mass : 1e9f;
+                sunk = std::clamp(weight / std::max(1000.0f * floater.GetShape()->GetVolume(), 1e-3f), 0.4f, 1.0f / 1.4f);
             }
             const JPH::Vec3 center = box.GetCenter();
+            const float span = std::max(box.GetExtent().GetX(), box.GetExtent().GetZ());
             for (const BuoyancyWater& water_body : waters) {
                 const Vec3 at{center.GetX(), center.GetY(), center.GetZ()};
                 // Rio: descartado por su caja antes de buscar en la linea.
-                const water::WaterSample sample =
-                    water_body.river_line != nullptr
-                        ? water::sampleWater(*water_body.body, water_body.matrix, at, time, *water_body.river_line)
-                        : water::sampleWater(*water_body.body, water_body.matrix, at, time);
-                if (!sample.inside || box.mMin.GetY() >= sample.height) continue;
+                const auto surface_at = [&](const Vec3& p) {
+                    return water_body.river_line != nullptr
+                               ? water::sampleWater(*water_body.body, water_body.matrix, p, time, *water_body.river_line)
+                               : water::sampleWater(*water_body.body, water_body.matrix, p, time);
+                };
+                water::WaterSample sample = surface_at(at);
+                if (!sample.inside || box.mMin.GetY() >= sample.height + 0.5f) continue;
+                // El agua bajo todo el cuerpo: su altura media y su cuesta.
+                const bool waves = water_body.body->type == water::WaterType::Ocean || water_body.body->wave_height > 0.01f;
+                if (span > 0.35f && waves) {
+                    const float ex = std::max(box.GetExtent().GetX(), 0.35f) * 0.6f;
+                    const float ez = std::max(box.GetExtent().GetZ(), 0.35f) * 0.6f;
+                    const auto height_at = [&](float dx, float dz) {
+                        const water::WaterSample s = surface_at(Vec3{at.x + dx, at.y, at.z + dz});
+                        return s.inside ? s.height : sample.height;
+                    };
+                    const float east = height_at(ex, 0.0f);
+                    const float west = height_at(-ex, 0.0f);
+                    const float south = height_at(0.0f, ez);
+                    const float north = height_at(0.0f, -ez);
+                    sample.height = sample.height * 0.4f + (east + west + south + north) * 0.15f;
+                    sample.normal = core::normalize(Vec3{(west - east) / (2.0f * ex), 1.0f, (north - south) / (2.0f * ez)});
+                }
+                if (box.mMin.GetY() >= sample.height) continue;
+                const JPH::Vec3 before = bodies.GetLinearVelocity(entry.solid);
                 bodies.ApplyBuoyancyImpulse(entry.solid, JPH::RVec3(center.GetX(), sample.height, center.GetZ()),
-                                            toJolt(sample.normal), water_body.body->density * 1.4f,
+                                            toJolt(sample.normal), water_body.body->density / sunk,
                                             water_body.body->drag, water_body.body->drag * 0.5f,
                                             toJolt(sample.velocity), system->GetGravity(), dt);
+                // Cuanto tiene dentro del agua (0..1).
+                const float under = std::clamp((sample.height - box.mMin.GetY()) / std::max(box.GetSize().GetY(), 0.01f), 0.0f, 1.0f);
+                JPH::Vec3 velocity = bodies.GetLinearVelocity(entry.solid);
+                // Masa anadida: para subir o bajar tiene que mover tambien agua
+                // (0,6 de la suya); con la gravedad, que se suma despues, en la cuenta.
+                const float fall = system->GetGravity().GetY() * bodies.GetGravityFactor(entry.solid) * dt;
+                float vertical = before.GetY() + (velocity.GetY() - before.GetY() + fall) / (1.0f + 0.6f * under) - fall;
+                // Roce con el agua: baja y sube con ella, sin rebotar.
+                // (lo ligero va menos hundido y el agua lo empuja mas: se frena lo mismo).
+                const float light = 1.0f / (1.4f * sunk);
+                const float rub = under * light * std::sqrt(light) * std::clamp(water_body.body->drag * 2.0f, 0.0f, 3.0f);
+                vertical += (sample.velocity.y - vertical) * (1.0f - std::exp(-3.2f * rub * dt));
+                velocity.SetY(vertical);
+                if (water_body.river_line != nullptr) {
+                    // La corriente se lleva lo que flota.
+                    const float carried = 1.0f - std::exp(-0.4f * rub * dt);
+                    velocity.SetX(velocity.GetX() + (sample.velocity.x - velocity.GetX()) * carried);
+                    velocity.SetZ(velocity.GetZ() + (sample.velocity.z - velocity.GetZ()) * carried);
+                }
+                bodies.SetLinearVelocity(entry.solid, velocity);
+                // Y el balanceo (no el giro sobre si mismo: el timon es cosa del juego).
+                const JPH::Vec3 spin = bodies.GetAngularVelocity(entry.solid);
+                const float keep = std::exp(-1.5f * rub * dt);
+                bodies.SetAngularVelocity(entry.solid, JPH::Vec3(spin.GetX() * keep, spin.GetY(), spin.GetZ() * keep));
                 break;
             }
         }

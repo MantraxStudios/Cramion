@@ -172,10 +172,13 @@ if(WIN32 AND NOT ANDROID)
             lib/Windows_x86_64/x64/nvsdk_ngx_d.lib
             lib/Windows_x86_64/x64/nvsdk_ngx_d_dbg.lib
             lib/Windows_x86_64/rel/nvngx_dlss.dll
+            lib/Windows_x86_64/rel/nvngx_dlssd.dll
             LICENSE.txt)
         if(dlss_ok)
             set(CRAMION_DLSS_READY TRUE)
             set_property(GLOBAL PROPERTY CRAMIONFX_DLSS_DLL "${dlss_dir}/lib/Windows_x86_64/rel/nvngx_dlss.dll")
+            # Ray Reconstruction (path tracing en tiempo real).
+            set_property(GLOBAL PROPERTY CRAMIONFX_DLSS_RR_DLL "${dlss_dir}/lib/Windows_x86_64/rel/nvngx_dlssd.dll")
             set_property(GLOBAL PROPERTY CRAMIONFX_DLSS_LICENSE "${dlss_dir}/LICENSE.txt")
         endif()
     endif()
@@ -505,7 +508,7 @@ function(cramionfx_deploy target)
     add_dependencies(${target} ${target}_cramionfx_shaders)
 
     # Los escaladores (FSR 3.1 y DLSS 4) junto al ejecutable.
-    foreach(prop CRAMIONFX_FSR3_DLL CRAMIONFX_DLSS_DLL)
+    foreach(prop CRAMIONFX_FSR3_DLL CRAMIONFX_DLSS_DLL CRAMIONFX_DLSS_RR_DLL)
         get_property(sdk_dll GLOBAL PROPERTY ${prop})
         if(sdk_dll)
             add_custom_command(TARGET ${target} POST_BUILD

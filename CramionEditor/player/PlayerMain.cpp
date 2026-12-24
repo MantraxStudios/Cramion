@@ -112,6 +112,7 @@
 #include <sstream>
 #include <future>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -152,6 +153,27 @@ using namespace cramion;
 //                              ventana: tambien en un escritorio oculto),
 //   --shot-at <segundos>       a los segundos de juego (35 por defecto, desde que
 //                              empieza el juego y con el tiempo del juego)
+//   --screen <png>@<segundos>  lo que sale por la pantalla (la vista principal,
+//                              con su escalador, su trazado y su post-proceso),
+//                              a los segundos de juego; se puede repetir
+//   --graphics <clave>=<valor> un ajuste de Graphics (los de Graphics.options()):
+//                              manda sobre el del jugador y el de los scripts;
+//                              se puede repetir
+//   --camera <x,y,z,x,y,z>     la camara fija ahi, mirando al segundo punto
+//   --timings-at <segundos>    el tiempo de GPU de cada pasada en los 120 frames
+//                              siguientes (en el registro)
+//   --quit-at <segundos>       se cierra sola
+//   --tour <archivo>           una lista de ordenes seguidas, una por linea, para
+//                              comparar ajustes en la misma partida: wait <s>;
+//                              graphics <clave>=<valor>; cvar <nombre>=<valor>;
+//                              time <escala> (0 = el juego quieto);
+//                              component <entidad>|<componente>|<json>;
+//                              camera <x,y,z,x,y,z>; screen <png>;
+//                              fly <x,y,z,x,y,z> <s> (la camara va hasta ahi en
+//                              ese tiempo, sin esperar); burst <x,y,z,x,y,z> <n>
+//                              <nombre> (lo mismo en n frames iguales, con cada
+//                              uno en nombre_000.png: parpadeos y saltos);
+//                              timings <nombre> [frames] (media y maximo); quit
 // Sin ninguna, el juego exportado de siempre.
 struct DevCli {
     std::filesystem::path project;
@@ -168,6 +190,13 @@ struct DevCli {
     float profile_at = 30.0f;
     std::filesystem::path shot;
     float shot_at = 35.0f;
+    std::vector<std::pair<std::filesystem::path, float>> screens;
+    std::vector<std::string> graphics;  // "clave=valor"
+    bool has_camera = false;
+    float camera[6] = {};
+    float timings_at = -1.0f;
+    float quit_at = -1.0f;
+    std::filesystem::path tour;
 };
 DevCli g_dev_cli;
 
@@ -208,6 +237,25 @@ void parseDevCli(const std::vector<std::string>& args) {
             g_dev_cli.shot = path(args[++i]);
         } else if (a == "--shot-at" && has_next) {
             g_dev_cli.shot_at = std::max(0.0f, static_cast<float>(std::atof(args[++i].c_str())));
+        } else if (a == "--screen" && has_next) {
+            const std::string& value = args[++i];
+            const std::size_t at = value.rfind('@');
+            if (at != std::string::npos && at > 0) {
+                g_dev_cli.screens.emplace_back(path(value.substr(0, at)),
+                                               static_cast<float>(std::atof(value.c_str() + at + 1)));
+            }
+        } else if (a == "--graphics" && has_next) {
+            g_dev_cli.graphics.push_back(args[++i]);
+        } else if (a == "--camera" && has_next) {
+            float* c = g_dev_cli.camera;
+            g_dev_cli.has_camera =
+                std::sscanf(args[++i].c_str(), "%f,%f,%f,%f,%f,%f", c, c + 1, c + 2, c + 3, c + 4, c + 5) == 6;
+        } else if (a == "--timings-at" && has_next) {
+            g_dev_cli.timings_at = static_cast<float>(std::atof(args[++i].c_str()));
+        } else if (a == "--quit-at" && has_next) {
+            g_dev_cli.quit_at = static_cast<float>(std::atof(args[++i].c_str()));
+        } else if (a == "--tour" && has_next) {
+            g_dev_cli.tour = path(args[++i]);
         }
     }
 }
@@ -1184,7 +1232,10 @@ int runPlayer() {
                 // Por debajo de Alto, sin trazado de rayos (si la GPU lo expone,
                 // no lo aguanta); en Bajo, sin sonda de reflexion (cada cara es
                 // casi un frame entero), como el preset Baja.
-                if (tier < gfx::HardwareTier::High) renderer.setRayTracingEnabled(false);
+                if (tier < gfx::HardwareTier::High) {
+                    renderer.setRayTracingEnabled(false);
+                    renderer.setPathTracingRealtimeEnabled(false);
+                }
                 if (tier == gfx::HardwareTier::Low) renderer.setReflectionProbeEnabled(false);
             };
             adapt();
@@ -2734,6 +2785,72 @@ int runPlayer() {
 #if !defined(__ANDROID__)
         double profile_seconds = 0.0;  // --profile: segundos de juego en pantalla
         double shot_seconds = 0.0;     // --shot: lo mismo
+#if !defined(__ANDROID__)
+        // --graphics: "clave=valor" con el tipo de cada valor. Los scripts del
+        // juego ponen los suyos al empezar (y al abrir su menu): se repite.
+        double test_seconds = 0.0;
+        double test_graphics_next = 0.0;
+        int test_timing_frames = 0;
+        int test_timing_wanted = 120;
+        std::map<std::string, double> test_timing_ms;
+        std::map<std::string, double> test_timing_peak;
+        double test_timing_total_peak = 0.0;
+        // fly y burst: de donde a donde va la camara de la prueba.
+        float fly_from[6] = {};
+        float fly_to[6] = {};
+        double fly_start = 0.0;
+        double fly_seconds = 0.0;
+        int burst_total = 0;
+        int burst_done = 0;
+        std::string burst_name;
+        const auto place_test_camera = [&](double t) {
+            for (int i = 0; i < 6; ++i) {
+                g_dev_cli.camera[i] = fly_from[i] + (fly_to[i] - fly_from[i]) * static_cast<float>(std::clamp(t, 0.0, 1.0));
+            }
+        };
+        std::vector<std::string> test_timing_order;
+        double test_timing_total = 0.0;
+        const auto apply_test_graphics = [&](bool report) {
+            for (const std::string& assignment : g_dev_cli.graphics) {
+                const std::size_t eq = assignment.find('=');
+                if (eq == std::string::npos || eq == 0) continue;
+                const std::string key = assignment.substr(0, eq);
+                const std::string text = assignment.substr(eq + 1);
+                scripting::GraphicsValue value = text;
+                char* end = nullptr;
+                const double number = std::strtod(text.c_str(), &end);
+                if (text == "true" || text == "false") value = text == "true";
+                else if (end != nullptr && end != text.c_str() && *end == '\0') value = number;
+                std::string error;
+                const bool ok = graphics_host.set(key, value, error);
+                if (report) std::cout << "[Pruebas] " << assignment << (ok ? "" : ": " + error) << std::endl;
+            }
+        };
+        // --tour: ordenes seguidas. Los componentes que cambia se vuelven a poner
+        // cada segundo, como los ajustes: el juego tambien escribe los suyos.
+        std::vector<std::string> tour_lines;
+        std::size_t tour_next = 0;
+        double tour_wait_until = 0.0;
+        std::string tour_timing_name;
+        std::vector<std::array<std::string, 3>> tour_components;
+        if (!g_dev_cli.tour.empty()) {
+            std::ifstream in(g_dev_cli.tour, std::ios::binary);
+            for (std::string line; std::getline(in, line);) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                if (!line.empty() && line.front() != '#') tour_lines.push_back(line);
+            }
+            std::cout << "[Pruebas] Recorrido de " << tour_lines.size() << " ordenes" << std::endl;
+        }
+        const auto apply_tour_component = [&](const std::array<std::string, 3>& c, bool report) {
+            std::string error;
+            const ecs::Entity e = world.findByName(c[0]);
+            const bool ok = e.valid() && ecs::componentFromJson(world, e, c[1], c[2], &error);
+            if (report) {
+                std::cout << "[Pruebas] " << c[0] << " " << c[1] << " " << c[2]
+                          << (ok ? "" : e.valid() ? ": " + error : std::string(": no existe esa entidad")) << std::endl;
+            }
+        };
+#endif
 #endif
         // Linea de rendimiento: CPU del hilo principal (el frame menos la
         // espera a la GPU, como el componente Profiler) y GPU de todas las
@@ -3420,6 +3537,15 @@ int runPlayer() {
             }
             // VR: los dos ojos al casco; la ventana ve lo de la cabeza.
             if (xr_rig.active()) xr_rig.renderEyes(renderer, scene);
+#if !defined(__ANDROID__)
+            if (g_dev_cli.has_camera && game_started) {
+                // (En coordenadas del mundo: el origen flotante las acerca a 0.)
+                const float* c = g_dev_cli.camera;
+                const ecs::DVec3 o = world.origin();
+                const core::Vec3 origin{static_cast<float>(o.x), static_cast<float>(o.y), static_cast<float>(o.z)};
+                scene.placeCamera(core::Vec3{c[0], c[1], c[2]} - origin, core::Vec3{c[3], c[4], c[5]} - origin);
+            }
+#endif
             {
                 CR_PROFILE_SCOPE("Render (CPU)");
                 const auto t = std::chrono::steady_clock::now();
@@ -3606,6 +3732,139 @@ int runPlayer() {
                         std::cout << "[Insights] No se pudo guardar la captura: " << error << std::endl;
                     }
                 }
+            }
+            // Pruebas sin el editor: ajustes, foto de la pantalla, tiempos y cierre.
+            if (game_started) {
+                test_seconds += dt;
+                if (test_seconds >= test_graphics_next) {
+                    apply_test_graphics(test_graphics_next == 0.0);
+                    for (const auto& c : tour_components) apply_tour_component(c, false);
+                    test_graphics_next = test_seconds + 1.0;
+                }
+                if (fly_seconds > 0.0) {
+                    const double t = (test_seconds - fly_start) / fly_seconds;
+                    place_test_camera(t);
+                    if (t >= 1.0) fly_seconds = 0.0;
+                }
+                if (burst_done < burst_total) {
+                    char number[16];
+                    std::snprintf(number, sizeof(number), "_%03d.png", burst_done);
+                    const std::string file = burst_name + number;
+                    asset::ImageRgba8 image;
+                    if (!renderer.readSceneImage(image) || image.pixels.empty() ||
+                        !asset::saveImagePng(std::filesystem::path(std::u8string(file.begin(), file.end())), image)) {
+                        std::cout << "[Pruebas] No se pudo guardar " << file << std::endl;
+                    }
+                    place_test_camera(static_cast<double>(++burst_done) / burst_total);
+                }
+                while (tour_next < tour_lines.size() && test_seconds >= tour_wait_until && tour_timing_name.empty() &&
+                       burst_done >= burst_total) {
+                    const std::string& line = tour_lines[tour_next++];
+                    const std::size_t space = line.find(' ');
+                    const std::string order = line.substr(0, space);
+                    const std::string rest = space == std::string::npos ? std::string() : line.substr(space + 1);
+                    if (order == "wait") {
+                        tour_wait_until = test_seconds + std::atof(rest.c_str());
+                    } else if (order == "graphics") {
+                        const std::string key = rest.substr(0, rest.find('=') + 1);
+                        std::erase_if(g_dev_cli.graphics, [&](const std::string& g) { return g.starts_with(key); });
+                        g_dev_cli.graphics.push_back(rest);
+                        apply_test_graphics(false);
+                    } else if (order == "cvar") {
+                        const std::size_t eq = rest.find('=');
+                        std::string error;
+                        if (eq == std::string::npos || !cvar::Registry::instance().set(rest.substr(0, eq), rest.substr(eq + 1), &error)) {
+                            std::cout << "[Pruebas] cvar " << rest << ": " << error << std::endl;
+                        }
+                    } else if (order == "component") {
+                        const std::size_t a = rest.find('|');
+                        const std::size_t b = a == std::string::npos ? a : rest.find('|', a + 1);
+                        if (b != std::string::npos) {
+                            tour_components.push_back({rest.substr(0, a), rest.substr(a + 1, b - a - 1), rest.substr(b + 1)});
+                            apply_tour_component(tour_components.back(), true);
+                        }
+                    } else if (order == "time") {
+                        gametime::setScale(static_cast<float>(std::atof(rest.c_str())));
+                    } else if (order == "camera") {
+                        float* c = g_dev_cli.camera;
+                        g_dev_cli.has_camera =
+                            std::sscanf(rest.c_str(), "%f,%f,%f,%f,%f,%f", c, c + 1, c + 2, c + 3, c + 4, c + 5) == 6;
+                    } else if (order == "fly" || order == "burst") {
+                        std::copy(std::begin(g_dev_cli.camera), std::end(g_dev_cli.camera), std::begin(fly_from));
+                        float amount = 0.0f;
+                        int read = 0;
+                        if (g_dev_cli.has_camera &&
+                            std::sscanf(rest.c_str(), "%f,%f,%f,%f,%f,%f %f %n", fly_to, fly_to + 1, fly_to + 2, fly_to + 3,
+                                        fly_to + 4, fly_to + 5, &amount, &read) == 7 && amount > 0.0f) {
+                            if (order == "fly") {
+                                fly_start = test_seconds;
+                                fly_seconds = amount;
+                            } else {
+                                burst_name = rest.substr(static_cast<std::size_t>(read));
+                                burst_total = static_cast<int>(amount);
+                                burst_done = 0;
+                                fly_seconds = 0.0;
+                                break;  // la primera imagen, la del proximo frame
+                            }
+                        } else {
+                            std::cout << "[Pruebas] " << line << ": falta la camara, el destino o cuanto dura" << std::endl;
+                        }
+                    } else if (order == "screen") {
+                        g_dev_cli.screens.emplace_back(std::filesystem::path(std::u8string(rest.begin(), rest.end())), 0.0f);
+                    } else if (order == "timings") {
+                        const std::size_t count_at = rest.find(' ');
+                        tour_timing_name = rest.empty() ? std::string("-") : rest.substr(0, count_at);
+                        test_timing_wanted =
+                            count_at == std::string::npos ? 120 : std::max(std::atoi(rest.c_str() + count_at + 1), 1);
+                        g_dev_cli.timings_at = 0.0f;
+                        test_timing_frames = 0;
+                        test_timing_total = 0.0;
+                        test_timing_total_peak = 0.0;
+                        test_timing_peak.clear();
+                        test_timing_ms.clear();
+                        test_timing_order.clear();
+                    } else if (order == "quit") {
+                        g_dev_cli.quit_at = 0.0f;
+                    }
+                }
+                for (auto it = g_dev_cli.screens.begin(); it != g_dev_cli.screens.end();) {
+                    if (test_seconds < it->second) {
+                        ++it;
+                        continue;
+                    }
+                    asset::ImageRgba8 image;
+                    const bool ok = renderer.readSceneImage(image) && !image.pixels.empty() &&
+                                    asset::saveImagePng(it->first, image);
+                    std::cout << "[Pruebas] Pantalla" << (ok ? ": " : " (no se pudo): ") << it->first.string() << " a los "
+                              << test_seconds << " s, trazado: " << renderer.pathTracingRealtimeStatus() << ", escalador: "
+                              << renderer.upscalerStatus() << std::endl;
+                    it = g_dev_cli.screens.erase(it);
+                }
+                if (g_dev_cli.timings_at >= 0.0f && test_seconds >= g_dev_cli.timings_at && test_timing_frames < test_timing_wanted) {
+                    for (const gfx::GpuTiming& t : renderer.gpuProfiler().lastTimings()) {
+                        if (!test_timing_ms.contains(t.name)) test_timing_order.push_back(t.name);
+                        test_timing_ms[t.name] += t.milliseconds;
+                        test_timing_peak[t.name] = std::max(test_timing_peak[t.name], static_cast<double>(t.milliseconds));
+                    }
+                    const double frame_ms = renderer.gpuProfiler().lastTotalMilliseconds();
+                    test_timing_total += frame_ms;
+                    test_timing_total_peak = std::max(test_timing_total_peak, frame_ms);
+                    if (++test_timing_frames == test_timing_wanted) {
+                        if (!tour_timing_name.empty()) std::cout << "[Pruebas] == " << tour_timing_name << std::endl;
+                        tour_timing_name.clear();
+                        std::cout << "[Pruebas] GPU " << test_timing_total / test_timing_wanted << " ms (maximo "
+                                  << test_timing_total_peak << "), interna " << renderer.renderExtent().width << "x"
+                                  << renderer.renderExtent().height << std::endl;
+                        for (const std::string& name : test_timing_order) {
+                            const double ms = test_timing_ms[name] / test_timing_wanted;
+                            if (ms >= 0.02 || test_timing_peak[name] >= 0.3) {
+                                std::cout << "[Pruebas]   " << name << ": " << ms << " ms (maximo " << test_timing_peak[name]
+                                          << ")" << std::endl;
+                            }
+                        }
+                    }
+                }
+                if (g_dev_cli.quit_at >= 0.0f && test_seconds >= g_dev_cli.quit_at) quit = true;
             }
             // --shot: la camara del juego a un PNG a los N s de juego (una vez),
             // para comparar la imagen de dos ejecutables o de dos juegos de CVars

@@ -1,0 +1,230 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Mapa del fondo del agua alrededor de la camara: junta el suelo (terreno y
+// bloques, de la CPU) con los objetos vistos desde arriba (water_solid.frag).
+// Tres ventanas de 512 x 512: 32 m, 256 m y 2048 m. Los modos:
+//   0 junta y siembra lo solido   1 distancia (salto de semillas)
+//   2, 3 hondura suave (filas, columnas)   4 escribe el mapa
+
+#include "water_field.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, set = 0, binding = 1) readonly buffer GroundBuffer { float ground[]; };  // 3 x 256 x 256, en anillo
+layout(set = 0, binding = 2) uniform sampler2DArray solid_map;
+layout(set = 0, binding = 3, rgba16f) uniform image2DArray scratch;  // xy semilla, z hondura suave
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2DArray bed_map;
+
+layout(push_constant) uniform PushConstants {
+    uint mode;
+    uint layer;
+    int step_size;     // salto de semillas o radio del suavizado
+    uint read_layer;
+    vec4 window;       // xy = esquina (x, z), z = metros por texel, w = 1 si hay objetos en solid_map
+    vec4 plane;        // nivel del agua: x * X + y * Z + z
+} push;
+
+const int kSize = 512;
+const float kNoGround = -1000.0;
+
+float groundCell(int level, ivec2 cell) {
+    ivec2 i = cell & 255;
+    return ground[level * 65536 + i.y * 256 + i.x];
+}
+// Altura del suelo en (x, z) con el nivel mas fino que lo tenga.
+float groundHeight(vec2 xz) {
+    const float cell_size[3] = float[](0.5, 2.0, 8.0);
+    for (int l = 0; l < 3; ++l) {
+        if (field.ground_corner[l].z == 0) continue;
+        vec2 g = xz / cell_size[l];
+        ivec2 i = ivec2(floor(g));
+        ivec2 r = i - field.ground_corner[l].xy;
+        if (any(lessThan(r, ivec2(0))) || any(greaterThan(r, ivec2(254)))) continue;
+        vec2 f = g - vec2(i);
+        vec4 h = vec4(groundCell(l, i), groundCell(l, i + ivec2(1, 0)), groundCell(l, i + ivec2(0, 1)), groundCell(l, i + ivec2(1, 1)));
+        if (any(lessThan(h, vec4(-9000.0)))) return -100000.0;
+        return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
+    }
+    return -100000.0;
+}
+
+vec2 texelPosition(ivec2 p) { return push.window.xy + (vec2(p) + 0.5) * push.window.z; }
+float level(vec2 xz) { return dot(push.plane.xy, xz) + push.plane.z; }
+
+const float kNeverDry = 8.0;
+const float kUnknown = -1000.0;
+const ivec2 kAround[8] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1));
+
+vec4 solidAt(ivec2 p) { return texelFetch(solid_map, ivec3(clamp(p, ivec2(0), ivec2(kSize - 1)), int(push.layer)), 0); }
+
+// Lo de una barca en un texel: `low` = por donde va su chapa (lo mas bajo que
+// tiene ahi, sobre el nivel). true = chapa fina con aire encima (se puede ir
+// dentro); una caja o una roca es gruesa y el agua la cubre como siempre.
+bool shell(vec4 seen, float lift, out float low) {
+    low = 8.0 - seen.a;
+    if (seen.a < 2.0 || seen.r > 0.5) return false;
+    return low >= lift || (seen.g > 0.5 && seen.b < 0.35 * (lift - low) + 0.08);
+}
+
+// Algo que asoma por encima de `over`: el borde de una barca.
+bool rim(vec4 seen, float over) { return seen.r > 0.5 || (seen.a > 2.0 && 8.0 - seen.a > over + 0.02); }
+
+// Una barca esta cerrada: hacia donde se mire, la chapa sube por encima del
+// agua antes de acabarse. Una rampa o una escalera fina, no: ahi hay agua.
+bool closed(ivec2 p, float over, int most) {  // `most` de cada 8 direcciones
+    int rims = 0;
+    int ends = 0;
+    for (int d = 0; d < 8; ++d) {
+        int far = 0;
+        for (int k = 0; k < 36; ++k) {
+            far += k < 12 ? 1 : k < 24 ? 2 : 4;
+            ivec2 q = p + kAround[d] * far;
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(kSize)))) break;
+            vec4 seen = solidAt(q);
+            bool found = rim(seen, over);
+            if (!found && seen.a > 2.0) continue;
+            // Se acaba: con un borde fino al lado (el espejo de popa) tambien vale.
+            for (int e = 0; e < 4 && !found; ++e) found = rim(solidAt(q + kAround[e]), over);
+            if (found) ++rims;
+            ++ends;
+            break;
+        }
+    }
+    return rims > 1 && rims * 8 >= ends * most;
+}
+
+// De una barca y por dentro. La madera a la altura del agua (una cuaderna, un
+// banco) y un costado casi vertical (visto desde arriba, grueso) lo son si tienen
+// el hueco al lado. Y todo tiene que estar cerrado: una caja que flota ladeada
+// tambien es fina por los bordes, y ahi hay agua.
+bool insideHull(ivec2 p, vec4 seen, float lift, out float low) {
+    bool inside = shell(seen, lift, low);
+    if (seen.a > 2.0) {
+        int reach = push.layer == 0u ? 3 : 1;
+        for (int i = 0; i < 8 * reach && !inside; ++i) {
+            float side;
+            inside = shell(solidAt(p + kAround[i & 7] * (1 + (i >> 3))), lift, side) && side < lift;
+        }
+    }
+    // Lo que flota se ladea: basta el nivel y mas de la mitad de las direcciones
+    // (una caja, por fuera de su borde, nunca pasa de la mitad). A lo quieto, mas.
+    return inside && (lift != 0.0 ? closed(p, lift, 5) : closed(p, max(low, lift), 6));
+}
+
+// x = fondo o solido sobre el nivel (m), y = 1 si es algo que corta la superficie,
+// z = desde que altura del agua ese sitio es el hueco seco de una barca (kNeverDry = nunca).
+// `known` = lo ultimo, si ya se ha mirado en el primer paso (es lo caro).
+vec3 fuse(ivec2 p, float known) {
+    vec2 xz = texelPosition(p);
+    float base = level(xz);
+    bool blocks = field.counts.z > 0.5;  // un mundo de bloques: el centro de cada celda, sin rampas
+    float bed = max(groundHeight(blocks ? floor(xz) + 0.5 : xz) - base, kNoGround);
+    float cuts = blocks && bed > 0.0 ? 1.0 : 0.0;
+    float dry = kNeverDry;
+    if (bed > 0.0 && push.layer < 2u && !blocks) {
+        // Orilla empinada (un muro de roca): tambien corta. La playa, no.
+        float e = max(push.window.z, 0.5);
+        vec2 g = vec2(groundHeight(xz + vec2(e, 0.0)) - groundHeight(xz - vec2(e, 0.0)),
+                      groundHeight(xz + vec2(0.0, e)) - groundHeight(xz - vec2(0.0, e))) / (2.0 * e);
+        cuts = length(g) > 0.55 && length(g) < 1000.0 ? 1.0 : 0.0;
+    }
+    if (push.window.w > 0.5) {
+        vec4 seen = solidAt(p);
+        if (seen.r > 0.5) {
+            bed = max(bed, 0.6);
+            cuts = 1.0;
+        }
+        bool part = seen.a > 2.0;  // hay algo de una barca
+        if (!part) bed = max(bed, seen.a);
+        // Justo por fuera tambien se mira: que el borde caiga entre los dos texels.
+        ivec2 q = p;
+        for (int d = 0; d < 4 && !part && q == p; ++d) {
+            if (solidAt(p + kAround[d]).a > 2.0) q = p + kAround[d];
+        }
+        int hulls = part || (q != p && known < kNeverDry) ? int(field.counts.x) : 0;
+        for (int i = 0; i < hulls; ++i) {
+            // De que barca es (lo que la levantan las olas). Con holgura: la
+            // malla suele salirse un poco de su collider.
+            vec4 h0 = field.hulls[i * 2];
+            vec4 h1 = field.hulls[i * 2 + 1];
+            float loose = clamp(0.5 * (h1.y < 0.0 ? h1.x : min(h1.x, h1.y)), 0.1, 0.8);
+            if (outlineDistance(xz, h0.xy, vec4(h0.zw, h1.xy)) > loose) continue;
+            float lift = h1.w;
+            float low;
+            bool inside = known < kNeverDry;
+            if (known == kUnknown) inside = insideHull(q, part ? seen : solidAt(q), lift, low) && (part || low < lift);
+            if (!part) {
+                if (inside) dry = lift + 0.6;
+                break;
+            }
+            low = 8.0 - seen.a;
+            if (inside) dry = low;
+            if (low < lift) {
+                // Fuera de la barca, lo alto que llega eso por debajo del nivel: es fondo.
+                bed = max(bed, inside ? low : min(low + max(seen.b, 0.0), lift));
+                if (inside) cuts = 1.0;
+            }
+            break;
+        }
+    }
+    return vec3(clamp(bed, -200.0, 40.0), cuts, dry);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int read_layer = int(push.read_layer);
+    int write_layer = 1 - read_layer;
+    if (push.mode == 0u) {
+        vec3 f = fuse(p, kUnknown);
+        // Lo solido pesa como tierra: las olas grandes se achican junto a una roca.
+        float depth = clamp(-f.x, -6.0, 60.0);
+        imageStore(scratch, ivec3(p, 0), vec4(f.y > 0.5 ? vec2(p) : vec2(-1.0), depth, f.z));
+        return;
+    }
+    vec4 here = imageLoad(scratch, ivec3(p, read_layer));
+    if (push.mode == 1u) {
+        vec2 best = here.xy;
+        float nearest = best.x < 0.0 ? 1e9 : dot(best - vec2(p), best - vec2(p));
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                ivec2 q = p + ivec2(x, y) * push.step_size;
+                if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(kSize)))) continue;
+                vec2 s = imageLoad(scratch, ivec3(q, read_layer)).xy;
+                if (s.x < 0.0) continue;
+                float d = dot(s - vec2(p), s - vec2(p));
+                if (d < nearest) {
+                    nearest = d;
+                    best = s;
+                }
+            }
+        }
+        imageStore(scratch, ivec3(p, write_layer), vec4(best, here.zw));
+    } else if (push.mode < 4u) {
+        ivec2 axis = push.mode == 2u ? ivec2(1, 0) : ivec2(0, 1);
+        float sum = 0.0;
+        float weight = 0.0;
+        float sigma = float(push.step_size) * 0.5;
+        for (int i = -push.step_size; i <= push.step_size; ++i) {
+            ivec2 q = clamp(p + axis * i, ivec2(0), ivec2(kSize - 1));
+            float w = exp(-float(i * i) / (2.0 * sigma * sigma));
+            sum += imageLoad(scratch, ivec3(q, read_layer)).z * w;
+            weight += w;
+        }
+        imageStore(scratch, ivec3(p, write_layer), vec4(here.xy, sum / weight, here.w));
+    } else {
+        vec3 f = fuse(p, here.w);
+        float d = here.x < 0.0 ? 1000.0 : length(here.xy - vec2(p)) * push.window.z;
+        // Bien dentro de lo solido (a mas de un palmo del borde) no hay espuma: bajo la popa de
+        // un barco grande se ve el agua, y toda su huella salia blanca.
+        if (here.xy == vec2(p)) {
+            int inner = max(int(0.3 / push.window.z + 0.5), 1);
+            bool deep = true;
+            for (int i = 0; i < 8 && deep; ++i) {
+                ivec2 q = clamp(p + kAround[i] * inner, ivec2(0), ivec2(kSize - 1));
+                deep = imageLoad(scratch, ivec3(q, read_layer)).xy == vec2(q);
+            }
+            if (deep) d = 1000.0;
+        }
+        imageStore(bed_map, ivec3(p, int(push.layer)), vec4(f.x, d, here.z, f.z));
+    }
+}

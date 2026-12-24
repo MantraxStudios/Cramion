@@ -190,7 +190,7 @@ KindRules rulesFor(TreeKind kind) {
             r.droop = {0.16f, 0.06f, 0.0f}; r.up = {0.12f, 0.4f, 0.0f}; r.gnarl = 0.45f; r.shape = 3; r.whorl = 5;
             r.style = kPineTufts; r.leaf_size = 0.55f; r.leaf_aspect = 1.0f; r.leaves = 3.8f; r.leaf_start = 0.22f;
             r.card_curl = 0.06f; r.card_fold = 0.0f;
-            r.leaf_layer = kTreeLayerNeedles; r.bark_layer = kTreeLayerPineBark; r.bark_tile = 0.75f;
+            r.leaf_layer = kTreeLayerNeedles; r.bark_layer = kTreeLayerPineBark; r.bark_tile = 1.1f;
             r.flare = 0.35f; r.buttress = 0.3f; r.roots = 4; r.dead = 1.1f; r.moss = 0.08f; r.translucency = 0.55f;
             break;
         case TreeKind::Fir:
@@ -200,7 +200,7 @@ KindRules rulesFor(TreeKind kind) {
             r.planar = true;
             r.style = kFirSprays; r.leaf_size = 0.58f; r.leaf_aspect = 0.9f; r.leaves = 4.2f; r.leaf_start = 0.04f;
             r.card_curl = 0.12f; r.card_fold = 0.1f;
-            r.leaf_layer = kTreeLayerFirNeedles; r.bark_layer = kTreeLayerPineBark; r.bark_tile = 0.6f;
+            r.leaf_layer = kTreeLayerFirNeedles; r.bark_layer = kTreeLayerPineBark; r.bark_tile = 1.0f;
             r.flare = 0.45f; r.buttress = 0.35f; r.roots = 4; r.dead = 0.5f; r.moss = 0.15f; r.translucency = 0.4f;
             break;
         case TreeKind::Oak:
@@ -209,7 +209,7 @@ KindRules rulesFor(TreeKind kind) {
             r.droop = {0.04f, 0.12f, 0.2f}; r.up = {0.24f, 0.12f, 0.08f}; r.gnarl = 0.95f; r.shape = 1;
             r.style = kBroadleaf; r.leaf_size = 0.52f; r.leaf_aspect = 1.0f; r.leaves = 7.0f; r.leaf_start = 0.2f;
             r.card_curl = 0.2f; r.card_fold = 0.22f;
-            r.leaf_layer = kTreeLayerLeaves; r.bark_layer = kTreeLayerBark; r.bark_tile = 0.95f;
+            r.leaf_layer = kTreeLayerLeaves; r.bark_layer = kTreeLayerBark; r.bark_tile = 1.4f;
             r.flare = 0.75f; r.buttress = 0.9f; r.roots = 6; r.dead_inner = 0.06f; r.moss = 0.55f; r.translucency = 0.7f;
             break;
         case TreeKind::Birch:
@@ -218,7 +218,7 @@ KindRules rulesFor(TreeKind kind) {
             r.droop = {0.1f, 0.4f, 0.9f}; r.up = {0.32f, 0.06f, 0.0f}; r.gnarl = 0.35f; r.shape = 2;
             r.style = kBroadleaf; r.leaf_size = 0.4f; r.leaf_aspect = 0.85f; r.leaves = 8.0f; r.leaf_start = 0.15f;
             r.card_curl = 0.3f; r.card_fold = 0.12f;
-            r.leaf_layer = kTreeLayerBirchLeaves; r.bark_layer = kTreeLayerBirchBark; r.bark_tile = 0.55f;
+            r.leaf_layer = kTreeLayerBirchLeaves; r.bark_layer = kTreeLayerBirchBark; r.bark_tile = 0.9f;
             r.flare = 0.35f; r.buttress = 0.3f; r.roots = 3; r.dead = 0.35f; r.dead_inner = 0.05f; r.moss = 0.1f;
             r.translucency = 0.85f;
             break;
@@ -228,7 +228,7 @@ KindRules rulesFor(TreeKind kind) {
             r.droop = {0.08f, 0.3f, 0.0f}; r.up = {0.3f, 0.12f, 0.0f}; r.gnarl = 0.6f; r.shape = 1;
             r.style = kWillowCurtain; r.leaf_size = 0.95f; r.leaf_aspect = 0.34f; r.leaves = 2.4f; r.leaf_start = 0.12f;
             r.card_curl = 0.0f; r.card_fold = 0.0f;
-            r.leaf_layer = kTreeLayerWillowLeaves; r.bark_layer = kTreeLayerBark; r.bark_tile = 0.9f;
+            r.leaf_layer = kTreeLayerWillowLeaves; r.bark_layer = kTreeLayerBark; r.bark_tile = 1.3f;
             r.flare = 0.7f; r.buttress = 0.7f; r.roots = 5; r.dead_inner = 0.04f; r.moss = 0.45f; r.translucency = 0.8f;
             break;
         case TreeKind::Palm:
@@ -300,6 +300,7 @@ struct Builder {
     const TreeSpecies& species;
     KindRules rules;
     int lod;
+    bool rays = false;  // la malla de los rayos (buildTreeRays)
     std::mt19937 rng;
     TreeMeshData mesh;
     std::vector<Branch> branches;
@@ -544,9 +545,7 @@ struct Builder {
             }
             const float y = pts[i].y;
             const float s = arc / std::max(rad[0] * 6.0f, 0.05f);
-            for (int k = 0; k <= sides; ++k) {
-                const float theta = 2.0f * kPi * static_cast<float>(k % sides) / static_cast<float>(sides);
-                const Vec3 radial = a * std::cos(theta) + c * std::sin(theta);
+            const auto section = [&](float theta) {
                 float r = rad[i] * (1.0f + irregular * (0.55f * std::sin(2.0f * theta + ph1 + s * 0.7f) +
                                                         0.3f * std::sin(3.0f * theta + ph2 - s * 1.1f) +
                                                         0.15f * std::sin(5.0f * theta + ph3 + s * 2.3f)));
@@ -558,6 +557,24 @@ struct Builder {
                         butt += root_weights[j] * std::pow(std::max(cd, 0.0f), 7.0f);
                     }
                     r *= 1.0f + rules.flare * low * 0.7f + rules.buttress * butt * low * low * 1.3f;
+                }
+                return r;
+            };
+            for (int k = 0; k <= sides; ++k) {
+                const float theta = 2.0f * kPi * static_cast<float>(k % sides) / static_cast<float>(sides);
+                const Vec3 radial = a * std::cos(theta) + c * std::sin(theta);
+                float r = section(theta);
+                if (rays && trunk) {
+                    // Tambien dentro del tronco de lejos: el lado del poligono
+                    // de 8 (nivel 1) que pasa por este angulo.
+                    constexpr float kStep = 2.0f * kPi / 8.0f;
+                    const float from = std::floor(theta / kStep + 1e-4f) * kStep;
+                    const float ra = section(from);
+                    const float rb = section(from + kStep);
+                    const float side = ra * std::sin(theta - from) + rb * std::sin(from + kStep - theta);
+                    r = std::min(r, ra * rb * std::sin(kStep) / std::max(side, 1e-5f)) * 0.93f;
+                } else if (rays) {
+                    r *= 0.85f;
                 }
                 grid[i * static_cast<std::size_t>(sides + 1) + static_cast<std::size_t>(k)] = pts[i] + radial * r;
             }
@@ -674,7 +691,12 @@ struct Builder {
     Vec3 crown_center{};
     Vec3 crown_radii{3.0f, 3.0f, 3.0f};
 
-    void emitCard(const Card& c, float size_scale, int rows, int cols) {
+    // `repeat`: veces que se repite la textura a lo ancho y a lo largo (las
+    // tarjetas de lejos son mas grandes; sus hojas, no).
+    void emitCard(const Card& c, float size_scale, int rows, int cols, int repeat = 1) {
+        const auto tiles = static_cast<float>(repeat);
+        // La mitad, del reves: que no se vea el mismo dibujo en todas.
+        const float flip = repeat > 1 && c.leaf_phase > 0.5f ? -1.0f : 1.0f;
         const float length = c.length * size_scale;
         const float width = length * c.aspect;
         Vec3 side = core::cross(c.face, c.dir);
@@ -687,18 +709,22 @@ struct Builder {
         side = core::normalize(side);
         const Vec3 face = core::normalize(core::cross(c.dir, side));
         const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+        // Lejos las tarjetas son mas grandes: crecen hacia dentro y la punta se
+        // queda donde estaba. Creciendo hacia fuera, el arbol engordaba hasta
+        // la mitad al cambiar de nivel.
+        const Vec3 base = c.base - c.dir * (std::max(length - c.length, 0.0f) * 0.85f);
         const int ncol = cols + 1;
         std::vector<Vec3> pos(static_cast<std::size_t>((rows + 1) * ncol));
         for (int r = 0; r <= rows; ++r) {
             const float s = static_cast<float>(r) / static_cast<float>(rows);
             for (int k = 0; k < ncol; ++k) {
                 const float x = static_cast<float>(k) / static_cast<float>(cols) * 2.0f - 1.0f;
-                Vec3 p = c.base + c.dir * (s * length) + side * (x * width * 0.5f) + face * (c.fold * std::abs(x) * width * 0.5f);
+                Vec3 p = base + c.dir * (s * length) + side * (x * width * 0.5f) + face * (c.fold * std::abs(x) * width * 0.5f);
                 p = p + Vec3{0.0f, -1.0f, 0.0f} * (c.curl * length * s * s) + face * (-0.5f * c.curl * length * s * s);
                 pos[static_cast<std::size_t>(r * ncol + k)] = p;
             }
         }
-        const Vec3 center = c.base + c.dir * (length * 0.5f);
+        const Vec3 center = base + c.dir * (length * 0.5f);
         Vec3 outward = center - crown_center;
         outward = Vec3{outward.x / (crown_radii.x * crown_radii.x), outward.y / (crown_radii.y * crown_radii.y),
                        outward.z / (crown_radii.z * crown_radii.z)};
@@ -719,7 +745,8 @@ struct Builder {
                 const float x = static_cast<float>(k) / static_cast<float>(cols) * 2.0f - 1.0f;
                 const float flutter = 0.03f + 0.97f * clamp01(s * (0.75f + 0.25f * std::abs(x)));
                 mesh.vertices.push_back({p.x, p.y, p.z, n.x, n.y, n.z, pack4(c.tint.x * 0.5f, c.tint.y * 0.5f, c.tint.z * 0.5f, 1.0f),
-                                         windAt(p.y), x * 0.5f + 0.5f, 1.0f - s, static_cast<float>(c.layer), flutter,
+                                         windAt(p.y), (x * flip * 0.5f + 0.5f) * tiles, (1.0f - s) * tiles,
+                                         static_cast<float>(c.layer), flutter,
                                          pivot.x, pivot.y, pivot.z, pack4(phase, flex * 0.6f, c.leaf_phase, c.translucency)});
             }
         }
@@ -825,6 +852,28 @@ struct Builder {
         const float base_size = rules.leaf_size * species.leaf_size * std::sqrt(species.height / 11.0f);
         const float density = std::max(species.leaf_density, 0.05f);
         const Vec3 up{0.0f, 1.0f, 0.0f};
+        // La guia del abeto (el ultimo tramo del tronco) tambien lleva agujas:
+        // sin ellas asomaba un palo pelado por la punta.
+        if (rules.shape == 0) {
+            for (const Branch& b : branches) {
+                if (b.level != 0 || b.root || b.dead || b.points.size() < 2) continue;
+                std::mt19937 r(b.seed ^ 0x51ed270bU);
+                const Vec3 top = b.points.back();
+                const Vec3 d = core::normalize(top - b.points[b.points.size() - 2]);
+                Vec3 a;
+                Vec3 bb;
+                perpendiculars(d, a, bb);
+                const float size = base_size * 0.55f;
+                for (int k = 0; k < 6; ++k) {
+                    const float az = static_cast<float>(k) * kPi / 3.0f + random(r, -0.2f, 0.2f);
+                    Card c = makeCard(r, top - d * (size * (0.72f + 0.55f * static_cast<float>(k / 2))), d, a * std::cos(az) + bb * std::sin(az), size, b);
+                    c.aspect *= 0.42f + 0.16f * static_cast<float>(k / 2);
+                    c.curl = 0.0f;
+                    c.keep *= 0.3f;  // marca la punta: lejos se queda
+                    cards.push_back(c);
+                }
+            }
+        }
         for (const Branch& b : branches) {
             if (b.dead || b.root || b.level == 0) continue;
             const bool twig = b.level == deepest;
@@ -883,7 +932,10 @@ struct Builder {
                 perpendiculars(d, a, bb);
                 const float az = random(r, 0.0f, 2.0f * kPi);
                 const Vec3 around = a * std::cos(az) + bb * std::sin(az);
-                const float size = base_size * random(r, 0.8f, 1.2f);
+                // Hacia la punta del abeto, ramas nuevas y cortas: con tarjetas
+                // de 70 cm la copa acababa roma.
+                const float tip = rules.shape == 0 ? mixF(1.0f, 0.42f, smoothstepF(0.76f, 1.0f, p.y / species.height)) : 1.0f;
+                const float size = base_size * random(r, 0.8f, 1.2f) * tip;
                 if (rules.style == kPineTufts) {
                     // Borlas que salen de la ramita hacia fuera y hacia arriba.
                     const Vec3 dir = core::normalize(d * 0.7f + up * 0.35f + around * 0.55f);
@@ -915,7 +967,8 @@ struct Builder {
                 Vec3 p;
                 Vec3 d;
                 pointAt(1.0f, p, d);
-                const float size = base_size * random(r, 0.9f, 1.15f);
+                const float tip = rules.shape == 0 ? mixF(1.0f, 0.42f, smoothstepF(0.76f, 1.0f, p.y / species.height)) : 1.0f;
+                const float size = base_size * random(r, 0.9f, 1.15f) * tip;
                 Vec3 face = core::normalize(up * 0.7f + Vec3{random(r, -0.4f, 0.4f), 0.0f, random(r, -0.4f, 0.4f)});
                 if (rules.style == kPineTufts) {
                     const float keep = random(r, 0.0f, 0.5f);
@@ -1056,8 +1109,8 @@ struct Builder {
             const float shaft = 1.0f + 0.18f * smoothstepF(0.86f, 0.97f, t);
             trunk.radii.push_back(radius * (1.15f - 0.35f * t) * bulb * shaft);
         }
-        const int sides = lod == 0 ? 18 : (lod == 1 ? 8 : 5);
-        tube(trunk, sides, lod == 0 ? 2 : 1);
+        const int sides = lod == 0 || rays ? 18 : (lod == 1 ? 8 : 5);
+        tube(trunk, sides, lod == 0 || rays ? 2 : 1);
         const Vec3 top = trunk.points.back();
         crown_center = top;
         crown_radii = Vec3{h * 0.45f, h * 0.25f, h * 0.45f};
@@ -1176,6 +1229,12 @@ struct Builder {
                 if (lod == 2 && (b.level > 1 || b.dead)) continue;
                 if (b.level > 0 && !b.radii.empty() && b.radii.front() < min_radius[l]) continue;
                 const auto lv = static_cast<std::size_t>(std::min(b.level, 3));
+                if (rays) {
+                    // El mismo esqueleto que de cerca (con el del nivel 1 las
+                    // ramas curvas se salian de las dibujadas).
+                    tube(b, b.level == 0 ? sides[0][0] : (b.level == 1 ? 6 : 3), subdiv[0][lv], stride[0][lv]);
+                    continue;
+                }
                 tube(b, sides[l][lv], subdiv[l][lv], stride[l][lv]);
             }
             if (lod == 0 && !root_angles.empty()) buildRoots(branches.front());
@@ -1188,6 +1247,10 @@ struct Builder {
             const float grow = 1.0f / std::sqrt(keep);
             const int rows = lod == 0 ? (rules.style == kWillowCurtain ? 3 : 2) : 1;
             const int cols = lod == 0 ? 2 : 1;
+            // La textura, tantas veces como crecio la tarjeta: con una sola, a
+            // 40 m las hojas median el doble y a 100 m el triple, y el arbol
+            // parecia de plastico. (El sauce no: son tiras largas.)
+            const int repeat = rules.style == kWillowCurtain ? 1 : std::max(static_cast<int>(std::lround(grow)), 1);
             std::vector<std::pair<Vec3, float>> area;
             for (const Card& c : cards) {
                 if (c.keep > keep) continue;
@@ -1197,7 +1260,9 @@ struct Builder {
                 Card cc = c;
                 if (rules.style == kWillowCurtain) cc.aspect = std::min(c.aspect * std::sqrt(grow), 1.0f);
                 // Los brotes son cortos y rectos: un solo tramo.
-                emitCard(cc, scale, c.detail == 1 ? 1 : rows, c.detail == 1 ? 1 : cols);
+                emitCard(cc, scale, c.detail == 1 ? 1 : rows, c.detail == 1 ? 1 : cols, repeat);
+                // (Sin el corrimiento hacia dentro de emitCard: con el, el borde de
+                // las copas lejanas salia mucho mas claro que el de cerca.)
                 const float len = c.length * scale;
                 area.push_back({c.base + c.dir * (len * 0.5f), len * len * cc.aspect});
             }
@@ -1521,144 +1586,170 @@ void parallelRows(int size, F&& row) {
 // --- Cortezas ---
 
 Canvas oakBark(int size) {
-    // Roble viejo: crestas largas y estrechas, de anchura desigual, que se
-    // separan y se vuelven a juntar; surcos profundos en V; alguna grieta
-    // horizontal que parte una cresta. Gris pardo, la cara de las crestas mas
-    // gris (curtida) y algun liquen gris verdoso apagado. El musgo lo pone el
-    // shader (arriba de las ramas y en el pie), no la textura. Todo periodico:
-    // se repite alrededor del tronco y a lo largo.
+    // Roble viejo, 1.4 m por repeticion: crestas de ~10 x 23 cm de borde roto
+    // que se juntan y se separan, surcos unos abiertos y otros casi cerrados,
+    // grietas finas a lo largo y a lo ancho, laminas por capas y liquen gris.
+    // El contraste lo hace el relieve (normal y oclusion), no el color: con
+    // surcos casi negros en la textura el tronco parecia un dibujo a rayas.
+    // El musgo lo pone el shader. Todo periodico.
     Canvas c(size);
     parallelRows(size, [&](int y) {
         for (int x = 0; x < size; ++x) {
             const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(size);
             const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
             const std::size_t i = c.at(x, y);
-            // Los surcos serpentean (curvas largas).
-            const float wu = (fbm(u, v, 2, 3, 4, 11U) - 0.5f) * 0.1f;
-            const float wv = (fbm(u, v, 3, 3, 3, 12U) - 0.5f) * 0.06f;
-            // Crestas: celdas de ~6 x 24 cm (15 x 4 por repeticion de 0.95 m).
-            const VEdge ridge = voronoiEdge((u + wu) * 15.0f, (v + wv) * 4.0f, 15, 4, 41U, 0.2f);
-            // Surcos en V, anchos como media cresta (de 1.5 a 3.5 cm de lado a lado).
-            const float half = 0.008f + 0.011f * hashF(ridge.id, 1, 42U);
-            float crest = std::pow(smoothstepF(0.0f, half, ridge.edge), 0.7f);
-            // Donde una cresta acaba (borde horizontal) el surco es menos hondo.
-            crest = 1.0f - (1.0f - crest) * (1.0f - 0.4f * smoothstepF(0.6f, 0.95f, ridge.horizontal));
-            // Grietas horizontales: pocas, de anchura desigual, a distinta altura en cada cresta.
-            const float cv = (v + wv) * 6.0f + wu * 5.0f + hashF(ridge.id, 2, 43U) * 4.0f;
-            const float cf = cv - std::floor(cv);
-            const int crack_row = ((static_cast<int>(std::floor(cv)) % 6) + 6) % 6;
-            const float row = hashF(ridge.id, crack_row, 44U);
-            const float crack = (1.0f - smoothstepF(0.0f, 0.02f + 0.04f * row, std::abs(cf - 0.5f))) * (row > 0.72f ? 1.0f : 0.0f);
-            // Fibras verticales, escamas y poros.
-            const float fibers = valueNoise(u * 260.0f, v * 14.0f, 260, 14, 53U);
-            const float flakes = fbm(u, v, 16, 8, 3, 54U);
-            const float pits = fbm(u, v, 40, 40, 2, 55U);
+            // Ondas largas del tronco y, encima, el borde roto de cada surco.
+            const float wu = (fbm(u, v, 3, 3, 3, 11U) - 0.5f) * 0.085f;
+            const float wv = (fbm(u, v, 4, 4, 3, 12U) - 0.5f) * 0.07f;
+            const float ju = (fbm(u, v, 19, 13, 5, 13U) - 0.5f) * 0.028f;
+            const float jv = (fbm(u, v, 13, 16, 5, 14U) - 0.5f) * 0.042f;
+            // Crestas: ~9 x 26 cm, que se juntan y se separan.
+            const VEdge ridge = voronoiEdge((u + wu + ju) * 14.0f, (v + wv + jv) * 6.0f, 14, 6, 41U, 0.34f);
+            // Unos surcos abiertos y otros casi cerrados.
+            const float open = smoothstepF(0.3f, 0.72f, fbm(u, v, 7, 5, 3, 15U));
+            const float half = 0.005f + 0.013f * open;
+            const float deep = std::pow(1.0f - smoothstepF(0.0f, half, ridge.edge), 0.85f) * (0.55f + 0.45f * open) *
+                               (1.0f - 0.35f * smoothstepF(0.6f, 0.95f, ridge.horizontal));
+            const float shoulder = smoothstepF(0.0f, 0.028f, ridge.edge);
+            // Grietas finas a lo largo de cada cresta y las que la parten en tacos.
+            const VEdge split = voronoiEdge((u + wu + ju * 1.5f) * 36.0f, (v + wv + jv) * 12.0f, 36, 12, 45U, 0.32f);
+            const float along = (1.0f - smoothstepF(0.0f, 0.0018f + 0.003f * hashF(split.id, 1, 46U), split.edge)) *
+                                (0.3f + 0.7f * hashF(split.id, 2, 46U));
+            const VEdge block = voronoiEdge((u + wu + ju) * 14.0f, (v + wv + jv * 1.6f) * 22.0f, 14, 22, 47U, 1.5f);
+            const float across = (1.0f - smoothstepF(0.0f, 0.0015f + 0.003f * hashF(block.id, 1, 48U), block.edge)) *
+                                 smoothstepF(0.55f, 0.9f, block.horizontal) * (hashF(block.id, 2, 48U) > 0.35f ? 1.0f : 0.2f);
+            const float crack = std::max(along, across * 0.85f);
+            // Cara: laminas rotas por capas, grano y fibra.
+            const float flakes = fbm(u + hashF(ridge.id, 5, 49U), v, 22, 16, 5, 54U);
+            const float steps = flakes * 5.0f;
+            const float terrace = (std::floor(steps) + smoothstepF(0.72f, 1.0f, steps - std::floor(steps))) / 5.0f;
+            const float grain = fbm(u, v, 100, 70, 3, 55U);
+            const float fibers = valueNoise(u * 280.0f, v * 32.0f, 280, 32, 53U);
             const float tone = hashF(ridge.id, 3, 56U);
-            float height = crest * (0.62f + 0.26f * flakes) * (1.0f - 0.3f * crack) + 0.07f * fibers * crest + 0.05f * pits;
+            const float face_h = 0.42f + 0.2f * shoulder + 0.05f * (tone - 0.5f) + 0.34f * (terrace - 0.5f) + 0.2f * (grain - 0.5f) +
+                                 0.05f * fibers;
+            const float pit_h = 0.03f + 0.12f * grain;
+            float height = mixF(face_h, pit_h, deep) - 0.17f * crack * (1.0f - deep);
             height = std::max(height, 0.0f);
-            const Vec3 furrow{0.12f, 0.095f, 0.075f};
-            const Vec3 wall = Vec3{0.3f, 0.235f, 0.18f} * (0.9f + 0.2f * tone);
-            const Vec3 face = Vec3{0.46f, 0.42f, 0.37f} * (0.84f + 0.26f * tone);
-            Vec3 col = mixV(furrow, wall, smoothstepF(0.0f, 0.35f, height));
-            col = mixV(col, face, smoothstepF(0.45f, 0.8f, height) * (0.7f + 0.3f * flakes));
-            col = col * (0.9f + 0.18f * fibers) * (0.94f + 0.12f * pits);
-            col = mixV(col, wall * 0.8f, crack * 0.35f);
-            // Liquen: manchas pequenas gris verdosas en las caras, poco contraste.
-            const float lichen = smoothstepF(0.67f, 0.72f, fbm(u, v, 6, 6, 5, 57U)) * smoothstepF(0.5f, 0.75f, height);
-            col = mixV(col, Vec3{0.5f, 0.52f, 0.47f} * (0.85f + 0.3f * pits), lichen * 0.35f);
+            // Color: poco contraste (lo oscuro del surco lo hace la sombra).
+            const float patch = fbm(u, v, 4, 4, 4, 58U);
+            const Vec3 furrow{0.185f, 0.158f, 0.132f};
+            const Vec3 wall = Vec3{0.315f, 0.272f, 0.232f} * (0.92f + 0.16f * tone);
+            const Vec3 face = mixV(Vec3{0.42f, 0.385f, 0.345f}, Vec3{0.475f, 0.455f, 0.425f}, patch) * (0.88f + 0.2f * tone);
+            Vec3 col = mixV(wall, face, smoothstepF(0.36f, 0.62f, height));
+            col = mixV(col, furrow, deep * 0.85f);
+            col = mixV(col, wall * 0.72f, crack * 0.6f * (1.0f - deep));
+            col = col * (0.8f + 0.4f * grain) * (0.95f + 0.1f * fibers);
+            // Liquen gris verdoso, en costras rotas y solo en las caras.
+            const float lichen = smoothstepF(0.58f, 0.68f, fbm(u, v, 6, 6, 6, 57U)) * smoothstepF(0.42f, 0.6f, height) *
+                                 smoothstepF(0.35f, 0.55f, grain);
+            col = mixV(col, Vec3{0.53f, 0.55f, 0.48f} * (0.8f + 0.35f * grain), lichen * 0.45f);
             c.put(i, col);
             c.a[i] = 1.0f;
-            c.h[i] = height + lichen * 0.02f;
-            c.ao[i] = 0.25f + 0.75f * smoothstepF(0.0f, 0.6f, height);
-            c.ex[i] = 0.92f - 0.06f * lichen - 0.05f * crest;
+            c.h[i] = height;
+            c.ao[i] = (0.3f + 0.7f * smoothstepF(0.0f, 0.52f, height)) * (1.0f - 0.35f * crack);
+            c.ex[i] = 0.95f - 0.05f * lichen;
         }
     });
     return c;
 }
 
 Canvas pineBark(int size) {
-    // Pino silvestre (parte baja del tronco): placas gruesas e irregulares,
-    // mas altas que anchas, separadas por fisuras profundas. La cara de las
-    // placas es gris parda (curtida) y se pela en escamas por capas; en las
-    // fisuras y donde salta una escama asoma la corteza interior, rojiza.
+    // Pino y abeto, ~1.1 m por repeticion: placas de borde roto partidas en
+    // escamas, cada una a su altura; por fuera gris pardas (curtidas) y algo
+    // rojizas donde ha saltado una; fisuras irregulares y liquen gris verdoso.
     Canvas c(size);
     parallelRows(size, [&](int y) {
         for (int x = 0; x < size; ++x) {
             const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(size);
             const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
             const std::size_t i = c.at(x, y);
-            const float wu = (fbm(u, v, 3, 3, 4, 61U) - 0.5f) * 0.09f;
-            const float wv = (fbm(u, v, 3, 4, 4, 62U) - 0.5f) * 0.1f;
-            // Placas de ~11 x 25 cm (7 x 3 por repeticion de 0.75 m).
-            const VEdge plate = voronoiEdge((u + wu) * 7.0f, (v + wv) * 3.0f, 7, 3, 63U, 0.45f);
-            const float half = 0.016f + 0.016f * hashF(plate.id, 1, 64U);
-            const float fissure = 1.0f - smoothstepF(0.0f, half, plate.edge);  // 1 en el fondo de la fisura
-            // Placas que se parten en otras mas pequenas (grietas poco hondas).
-            const VEdge sub = voronoiEdge((u + wu) * 12.0f, (v + wv) * 7.0f, 12, 7, 71U, 0.6f);
-            const float split = (1.0f - smoothstepF(0.0f, 0.006f, sub.edge)) * (hashF(sub.id, 1, 72U) > 0.6f ? 1.0f : 0.0f);
-            // Escamas por capas: terrazas de ruido dentro de cada placa.
-            const float flake = fbm(u + hashF(plate.id, 2, 65U), v, 7, 5, 4, 66U);
-            const float steps = flake * 3.0f;
-            const float fs = steps - std::floor(steps);
-            const float terrace = (std::floor(steps) + smoothstepF(0.7f, 1.0f, fs)) / 3.0f;
-            const float edge = smoothstepF(0.7f, 0.9f, fs) * (1.0f - smoothstepF(0.97f, 1.0f, fs));  // borde de una escama
-            const float fine = valueNoise(u * 180.0f, v * 70.0f, 180, 70, 67U);
-            const float fibers = valueNoise(u * 300.0f, v * 20.0f, 300, 20, 68U);
-            const float plate_h = 0.5f + 0.35f * terrace + 0.05f * fine;
-            float height = mixF(plate_h * (1.0f - 0.15f * split), 0.02f, std::pow(fissure, 0.8f));
-            height += 0.03f * fibers;
+            const float wu = (fbm(u, v, 4, 4, 3, 61U) - 0.5f) * 0.07f;
+            const float wv = (fbm(u, v, 4, 5, 3, 62U) - 0.5f) * 0.07f;
+            const float ju = (fbm(u, v, 20, 16, 5, 78U) - 0.5f) * 0.044f;
+            const float jv = (fbm(u, v, 18, 18, 5, 79U) - 0.5f) * 0.05f;
+            // Placas de ~9 x 15 cm de borde roto; unas fisuras abiertas y otras cerradas.
+            const VEdge plate = voronoiEdge((u + wu + ju) * 12.0f, (v + wv + jv) * 7.0f, 12, 7, 63U, 0.62f);
+            const float open = smoothstepF(0.3f, 0.7f, fbm(u, v, 6, 5, 3, 64U));
+            const float half = 0.003f + 0.0085f * open * (0.6f + 0.8f * fbm(u, v, 24, 20, 3, 74U));
+            const float fissure = std::pow(1.0f - smoothstepF(0.0f, half, plate.edge), 0.7f) * (0.4f + 0.6f * open);
+            // Escamas de 2 a 5 cm, cada una a su altura; el borde de abajo se levanta.
+            const VEdge scale = voronoiEdge((u + wu + ju * 1.4f) * 30.0f, (v + wv + jv * 1.4f) * 21.0f, 30, 21, 71U, 0.75f);
+            const float lift = hashF(scale.id, 1, 72U);
+            const float rim = 1.0f - smoothstepF(0.0f, 0.0035f, scale.edge);
+            // Laminas mas finas dentro de cada escama.
+            const float flake = fbm(u + hashF(scale.id, 2, 65U), v, 24, 20, 5, 66U);
+            const float steps = flake * 5.0f;
+            const float terrace = (std::floor(steps) + smoothstepF(0.7f, 1.0f, steps - std::floor(steps))) / 5.0f;
+            const float grain = fbm(u, v, 110, 90, 3, 67U);
             const float tone = hashF(plate.id, 3, 69U);
-            // Cara curtida: gris parda (unas placas algo mas rojizas que otras).
-            Vec3 face = mixV(Vec3{0.41f, 0.35f, 0.31f}, Vec3{0.45f, 0.34f, 0.27f}, tone);
-            face = mixV(face, Vec3{0.5f, 0.47f, 0.44f}, smoothstepF(0.55f, 0.85f, terrace) * 0.45f);
-            // Corteza interior (rojiza) en las capas recien expuestas y en los bordes.
-            const Vec3 inner{0.47f, 0.28f, 0.17f};
-            Vec3 col = mixV(face, inner, clamp01((1.0f - terrace) * 0.3f + edge * 0.3f) * 0.5f);
-            col = col * (0.88f + 0.2f * fine) * (0.95f + 0.1f * fibers);
-            // Fisuras: paredes rojizas y fondo pardo oscuro (no negro).
-            const Vec3 bottom{0.13f, 0.08f, 0.06f};
-            col = mixV(col, inner * 0.8f, smoothstepF(0.15f, 0.5f, fissure));
-            col = mixV(col, bottom, smoothstepF(0.55f, 0.95f, fissure));
-            col = mixV(col, inner * 0.8f, split * 0.2f);
-            const float lichen = smoothstepF(0.68f, 0.74f, fbm(u, v, 5, 5, 5, 70U)) * (1.0f - fissure) * smoothstepF(0.6f, 0.8f, height);
-            col = mixV(col, Vec3{0.52f, 0.54f, 0.48f}, lichen * 0.35f);
+            const float bulge = smoothstepF(0.0f, 0.03f, plate.edge);
+            float height = 0.36f + 0.2f * bulge + 0.24f * lift + 0.34f * (terrace - 0.5f) + 0.2f * (grain - 0.5f) - 0.13f * rim;
+            height = mixF(height, 0.04f + 0.12f * grain, fissure);
+            height = std::max(height, 0.0f);
+            // Gris parda por fuera (curtida); donde salto una escama, la de dentro, rojiza.
+            const float patch = fbm(u, v, 4, 4, 4, 68U);
+            Vec3 face = mixV(Vec3{0.375f, 0.325f, 0.285f}, Vec3{0.445f, 0.41f, 0.375f}, clamp01(0.25f + 0.6f * lift + 0.5f * (patch - 0.5f)));
+            face = face * (0.88f + 0.2f * tone);
+            const Vec3 inner = Vec3{0.39f, 0.305f, 0.245f} * (0.88f + 0.24f * lift);
+            const float fresh = (1.0f - smoothstepF(0.05f, 0.6f, lift + 0.8f * (terrace - 0.5f))) * smoothstepF(0.35f, 0.7f, patch + 0.1f);
+            Vec3 col = mixV(face, inner, fresh * 0.6f);
+            col = mixV(col, inner * 0.68f, rim * 0.45f);
+            col = mixV(col, Vec3{0.2f, 0.165f, 0.14f}, fissure * 0.8f);
+            col = col * (0.8f + 0.4f * grain);
+            const float lichen = smoothstepF(0.6f, 0.7f, fbm(u, v, 6, 6, 6, 70U)) * smoothstepF(0.4f, 0.6f, height) * (1.0f - fissure);
+            col = mixV(col, Vec3{0.52f, 0.54f, 0.48f} * (0.8f + 0.35f * grain), lichen * 0.4f);
             c.put(i, col);
             c.a[i] = 1.0f;
             c.h[i] = height;
-            c.ao[i] = 0.22f + 0.78f * smoothstepF(0.0f, 0.55f, height);
-            c.ex[i] = 0.84f + 0.1f * fissure - 0.06f * edge;
+            c.ao[i] = (0.32f + 0.68f * smoothstepF(0.02f, 0.5f, height)) * (1.0f - 0.25f * rim);
+            c.ex[i] = 0.93f - 0.05f * lichen;
         }
     });
     return c;
 }
 
 Canvas birchBark(int size) {
+    // Abedul, 0.9 m por repeticion: papel crema con zonas grises y rosadas,
+    // manchas de escurrir el agua, laminas que se levantan, lenticelas finas y
+    // unas pocas grietas negras de corcho partido.
     Canvas c(size);
-    // Lenticelas: rayas horizontales oscuras.
+    // Lenticelas: rayas horizontales finas, sueltas y de largo muy desigual.
     struct Dash {
-        float x, y, len, th;
+        float x, y, len, th, dark;
     };
     std::vector<Dash> dashes;
     std::mt19937 rng(301U);
     std::uniform_real_distribution<float> uni(0.0f, 1.0f);
-    for (int k = 0; k < 340; ++k) {
-        dashes.push_back({uni(rng), uni(rng), 0.015f + 0.09f * uni(rng) * uni(rng), 0.0016f + 0.0035f * uni(rng)});
+    for (int k = 0; k < 620; ++k) {
+        const float l = uni(rng);
+        dashes.push_back({uni(rng), uni(rng), 0.004f + 0.05f * l * l * l, 0.0007f + 0.0016f * uni(rng), 0.25f + 0.65f * uni(rng)});
+    }
+    // Grietas negras: rombos altos y rotos, pocos y de tamano muy distinto.
+    struct Crack {
+        float x, y, w, h;
+    };
+    std::vector<Crack> cracks;
+    for (int k = 0; k < 7; ++k) {
+        const float s = k == 0 ? 1.15f : 0.22f + 0.6f * uni(rng) * uni(rng);
+        cracks.push_back({uni(rng), uni(rng), 0.075f * s, 0.055f * s * (0.8f + 0.9f * uni(rng))});
     }
     std::vector<float> lenticels(static_cast<std::size_t>(size) * static_cast<std::size_t>(size), 0.0f);
     const float fs = static_cast<float>(size);
     for (const Dash& d : dashes) {
         const int px0 = static_cast<int>(std::floor((d.x - d.len) * fs)) - 1;
         const int px1 = static_cast<int>(std::ceil((d.x + d.len) * fs)) + 1;
-        const int py0 = static_cast<int>(std::floor((d.y - d.th * 2.0f) * fs)) - 1;
-        const int py1 = static_cast<int>(std::ceil((d.y + d.th * 2.0f) * fs)) + 1;
+        const int py0 = static_cast<int>(std::floor((d.y - d.th * 3.0f) * fs)) - 1;
+        const int py1 = static_cast<int>(std::ceil((d.y + d.th * 3.0f) * fs)) + 1;
         for (int py = py0; py <= py1; ++py) {
             for (int px = px0; px <= px1; ++px) {
                 const float dx = (static_cast<float>(px) + 0.5f) / fs - d.x;
-                const float dy = (static_cast<float>(py) + 0.5f) / fs - d.y;
-                if (std::abs(dy) > d.th * 2.0f || std::abs(dx) > d.len) continue;
+                const float wave = 0.0012f * std::sin(dx * 90.0f + d.y * 40.0f);
+                const float dy = (static_cast<float>(py) + 0.5f) / fs - d.y - wave;
+                if (std::abs(dx) > d.len) continue;
                 const float shape = d.th * (1.0f - (dx / d.len) * (dx / d.len));
                 float& l = lenticels[c.at(px, py)];
-                l = std::max(l, clamp01((shape - std::abs(dy)) * fs + 0.5f));
+                l = std::max(l, clamp01((shape - std::abs(dy)) * fs + 0.5f) * d.dark);
             }
         }
     }
@@ -1667,31 +1758,57 @@ Canvas birchBark(int size) {
             const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(size);
             const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
             const std::size_t i = c.at(x, y);
-            const float n = fbm(u, v, 4, 8, 5, 71U);
-            const float band = valueNoise(u * 3.0f, v * 70.0f, 3, 70, 72U);
-            Vec3 col = Vec3{0.9f, 0.89f, 0.85f} * (0.9f + 0.1f * n) * (0.96f + 0.06f * band);
-            col = mixV(col, Vec3{0.86f, 0.84f, 0.74f}, smoothstepF(0.5f, 0.8f, fbm(u, v, 3, 3, 4, 73U)) * 0.5f);
-            float height = 0.6f + 0.05f * band + 0.04f * n;
-            float rough = 0.55f;
+            const float n = fbm(u, v, 5, 9, 5, 71U);
+            const float grain = fbm(u, v, 90, 120, 3, 79U);
+            const float ripple = (fbm(u, v, 6, 6, 4, 80U) - 0.5f) * 0.06f;
+            const float band = fbm(u, v + ripple * 0.25f, 3, 46, 3, 72U);
+            // Papel crema, con zonas grises, rosadas y sucias de escurrir el agua.
+            Vec3 col = mixV(Vec3{0.8f, 0.785f, 0.735f}, Vec3{0.7f, 0.69f, 0.665f}, smoothstepF(0.35f, 0.7f, n));
+            col = mixV(col, Vec3{0.76f, 0.665f, 0.595f}, smoothstepF(0.52f, 0.72f, fbm(u, v, 4, 6, 4, 73U)) * 0.5f);
+            const float stain = smoothstepF(0.5f, 0.78f, fbm(u, v, 9, 2, 5, 81U));
+            col = mixV(col, Vec3{0.5f, 0.485f, 0.45f}, stain * 0.42f);
+            col = col * (0.88f + 0.2f * band) * (0.92f + 0.16f * grain);
+            float height = 0.6f + 0.09f * (band - 0.5f) + 0.05f * (grain - 0.5f) + 0.05f * n;
+            float rough = 0.62f;
+            // Laminas que se levantan (el borde hace una linea de sombra y debajo es rosada).
+            const float curl = (v + ripple) * 17.0f;
+            const int curl_row = ((static_cast<int>(std::floor(curl)) % 17) + 17) % 17;
+            const float curl_on = smoothstepF(0.6f, 0.72f, valueNoise(u * 4.0f, static_cast<float>(curl_row), 4, 17, 83U));
+            const float cf = curl - std::floor(curl);
+            const float lip = curl_on * smoothstepF(0.86f, 0.98f, cf);
+            const float under = curl_on * (1.0f - smoothstepF(0.0f, 0.13f, cf));
+            col = mixV(col, Vec3{0.72f, 0.565f, 0.46f}, under * 0.6f);
+            col = col * (1.0f - 0.35f * under);
+            height += 0.2f * lip - 0.05f * under;
             // Lenticelas.
             const float lent = lenticels[i];
-            col = mixV(col, Vec3{0.22f, 0.18f, 0.16f}, lent * 0.9f);
-            height -= lent * 0.2f;
-            // Manchas negras rugosas.
-            const float dark = smoothstepF(0.64f, 0.69f, fbm(u, v, 3, 7, 5, 74U));
-            const float rough_n = fbm(u, v, 20, 20, 3, 75U);
-            col = mixV(col, Vec3{0.1f, 0.09f, 0.085f} * (0.8f + 0.5f * rough_n), dark * 0.95f);
-            height = mixF(height, 0.35f + 0.4f * rough_n, dark);
-            rough = mixF(rough, 0.92f, dark);
-            // Tiras que se pelan (rosadas debajo).
-            const float peel_band = valueNoise(u * 2.0f, v * 22.0f, 2, 22, 76U);
-            const float peel = smoothstepF(0.78f, 0.82f, peel_band) * smoothstepF(0.55f, 0.6f, fbm(u, v, 4, 4, 3, 77U)) * (1.0f - dark);
-            col = mixV(col, Vec3{0.86f, 0.71f, 0.62f}, peel * 0.8f);
-            height += peel * 0.12f;
+            col = mixV(col, Vec3{0.27f, 0.225f, 0.19f}, lent * 0.85f);
+            height -= lent * 0.1f;
+            // Grietas negras: borde roto, dentro corcho partido.
+            float dark = 0.0f;
+            const float jag_u = (fbm(u, v, 14, 14, 5, 84U) - 0.5f) * 0.05f;
+            const float jag_v = (fbm(u, v, 16, 12, 5, 85U) - 0.5f) * 0.05f;
+            for (const Crack& k : cracks) {
+                float dx = u + jag_u - k.x;
+                float dy = v + jag_v - k.y;
+                dx -= std::round(dx);
+                dy -= std::round(dy);
+                const float d = std::pow(std::abs(dx) / k.w, 0.85f) + std::pow(std::abs(dy) / k.h, 0.85f);
+                dark = std::max(dark, 1.0f - smoothstepF(0.72f, 1.05f, d));
+            }
+            if (dark > 0.0f) {
+                const VEdge cork = voronoiEdge((u + jag_u * 0.5f) * 44.0f, (v + jag_v * 0.5f) * 30.0f, 44, 30, 86U, 0.7f);
+                const float gap = 1.0f - smoothstepF(0.0f, 0.006f, cork.edge);
+                const float block = hashF(cork.id, 1, 87U);
+                const Vec3 bark = mixV(Vec3{0.2f, 0.18f, 0.165f}, Vec3{0.34f, 0.315f, 0.29f}, block * 0.7f + 0.3f * grain) * (1.0f - 0.55f * gap);
+                col = mixV(col, bark, dark);
+                height = mixF(height, 0.42f + 0.32f * block + 0.12f * grain - 0.3f * gap, dark);
+                rough = mixF(rough, 0.94f, dark);
+            }
             c.put(i, col);
             c.a[i] = 1.0f;
-            c.h[i] = height;
-            c.ao[i] = 0.6f + 0.4f * smoothstepF(0.2f, 0.65f, height);
+            c.h[i] = std::max(height, 0.0f);
+            c.ao[i] = (0.55f + 0.45f * smoothstepF(0.2f, 0.6f, height)) * (1.0f - 0.3f * under);
             c.ex[i] = rough;
         }
     });
@@ -2079,71 +2196,94 @@ Canvas pineShoot(int size) {
 }
 
 Canvas firNeedles(int size) {
-    // Rama plana de abeto: un eje y ramitas alternas a los dos lados, largas
-    // abajo y cortas arriba (silueta triangular), todas cubiertas de agujas
-    // cortas en peine. Llena la tarjeta (antes un peine estrecho y oscuro: la
-    // copa del abeto se veia rala, como seca).
+    // Rama plana de abeto: un eje, ramitas alternas a los dos lados y brotes
+    // en cada ramita, todos cubiertos de agujas finas (1.5 mm x 14-18 mm en una
+    // tarjeta de 0.65 m), unas en el plano y otras hacia quien mira (mas
+    // cortas). Con agujas de 5 mm de ancho parecia un helecho de plastico.
     Canvas c(size);
     c.xs = 0.9f;  // tarjeta 0.9 de ancha (KindRules del abeto)
     const float W = static_cast<float>(size) * c.xs;
     const float s = static_cast<float>(size);
     std::mt19937 rng(123U);
     std::uniform_real_distribution<float> uni(0.0f, 1.0f);
-    const Vec3 twig_col{0.4f, 0.29f, 0.18f};
-    std::vector<std::vector<std::array<float, 2>>> twigs;
-    const auto main = curve(W * 0.5f, s * 0.995f, -kPi * 0.5f, s * 0.9f, 0.05f, 18);
-    twigs.push_back(main);
-    const float margin = s * 0.07f;
-    for (int k = 0; k < 14; ++k) {
-        const float t = 0.06f + 0.06f * static_cast<float>(k);
-        const auto& p = main[static_cast<std::size_t>(t * 18.0f)];
-        const float side = k % 2 == 0 ? -1.0f : 1.0f;
-        float len = s * 0.5f * (1.0f - 0.78f * t) * (0.88f + 0.2f * uni(rng));
-        const float ang = -kPi * 0.5f + side * (0.95f + 0.18f * uni(rng));
-        std::vector<std::array<float, 2>> tw;
-        for (int it = 0; it < 12; ++it) {
-            tw = curve(p[0], p[1], ang, len, -side * 0.22f, 8);
-            const auto& e = tw.back();
-            if (e[0] > margin && e[0] < W - margin && e[1] > margin) break;
-            len *= 0.9f;
-        }
-        twigs.push_back(tw);
-    }
-    for (std::size_t k = 0; k < twigs.size(); ++k) drawStem(c, twigs[k], s * (k == 0 ? 0.008f : 0.0045f), s * 0.0022f, twig_col, 0.0f);
-    // Agujas cortas en peine a los dos lados de cada ramita.
-    struct Needle {
-        std::vector<std::array<float, 2>> pts;
-        Vec3 color;
+    using Path = std::vector<std::array<float, 2>>;
+    struct Shoot {
+        Path pts;
+        int order;
         float depth;
     };
-    std::vector<Needle> needles;
-    for (std::size_t k = 0; k < twigs.size(); ++k) {
-        const auto& tw = twigs[k];
+    std::vector<Shoot> shoots;
+    const float margin = s * 0.035f;
+    // Encoge el brote hasta que cabe en la tarjeta.
+    const auto fits = [&](float x, float y, float ang, float len, float bend, int steps) {
+        Path p;
+        for (int it = 0; it < 14; ++it) {
+            p = curve(x, y, ang, len, bend, steps);
+            const auto& e = p.back();
+            if (e[0] > margin && e[0] < W - margin && e[1] > margin) break;
+            len *= 0.88f;
+        }
+        return p;
+    };
+    const auto pointAt = [](const Path& p, float t, float& x, float& y, float& dir) {
+        const float fi = clamp01(t) * static_cast<float>(p.size() - 1);
+        const auto i0 = std::min(static_cast<std::size_t>(fi), p.size() - 2);
+        const float f = fi - static_cast<float>(i0);
+        x = mixF(p[i0][0], p[i0 + 1][0], f);
+        y = mixF(p[i0][1], p[i0 + 1][1], f);
+        dir = std::atan2(p[i0 + 1][1] - p[i0][1], p[i0 + 1][0] - p[i0][0] + 1e-6f);
+    };
+    const auto lengthOf = [](const Path& p) {
         float total = 0.0f;
-        for (std::size_t i = 1; i < tw.size(); ++i) total += std::hypot(tw[i][0] - tw[i - 1][0], tw[i][1] - tw[i - 1][1]);
-        const int count = static_cast<int>(total / (s * 0.0036f));
-        for (int n = 0; n < count; ++n) {
-            const float t = (static_cast<float>(n) + uni(rng) * 0.5f) / static_cast<float>(std::max(count, 1));
-            const float fi = t * static_cast<float>(tw.size() - 1);
-            const auto i0 = std::min(static_cast<std::size_t>(fi), tw.size() - 2);
-            const float f = fi - static_cast<float>(i0);
-            const float px = mixF(tw[i0][0], tw[i0 + 1][0], f), py = mixF(tw[i0][1], tw[i0 + 1][1], f);
-            const float dir = std::atan2(tw[i0 + 1][1] - tw[i0][1], tw[i0 + 1][0] - tw[i0][0] + 1e-6f);
-            const float side = n % 2 == 0 ? -1.0f : 1.0f;
-            const float ang = dir + side * (1.0f + 0.3f * uni(rng));
-            // Mas cortas en la punta de cada ramita (las nuevas).
-            const float len = s * (0.04f + 0.02f * uni(rng)) * (k == 0 ? 1.1f : 1.0f) * (1.0f - 0.35f * smoothstepF(0.8f, 1.0f, t));
-            const float fresh = smoothstepF(0.7f, 1.0f, t);
-            Needle nd;
-            nd.pts = curve(px, py, ang, len, side * 0.15f, 3);
-            nd.color = jitterColor(rng, mixV(Vec3{0.1f, 0.19f, 0.1f}, Vec3{0.24f, 0.36f, 0.15f}, fresh), 0.12f);
-            nd.depth = uni(rng);
-            needles.push_back(nd);
+        for (std::size_t i = 1; i < p.size(); ++i) total += std::hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+        return total;
+    };
+    const Path main = curve(W * 0.5f, s * 0.997f, -kPi * 0.5f, s * 0.93f, 0.06f, 18);
+    shoots.push_back({main, 0, 0.9f});
+    constexpr int kSide = 23;
+    for (int k = 0; k < kSide; ++k) {
+        const float t = 0.05f + 0.9f * (static_cast<float>(k) + 0.5f * uni(rng)) / static_cast<float>(kSide);
+        const float side = k % 2 == 0 ? -1.0f : 1.0f;
+        float x, y, dir;
+        pointAt(main, t, x, y, dir);
+        const float len = s * 0.52f * (1.0f - 0.8f * t) * (0.72f + 0.36f * uni(rng));
+        const Path twig = fits(x, y, dir + side * (0.86f + 0.24f * uni(rng)), len, -side * (0.12f + 0.25f * uni(rng)), 9);
+        shoots.push_back({twig, 1, 0.55f + 0.3f * uni(rng)});
+        // Brotes de la ramita: alternos, mas cortos hacia la punta.
+        const float real = lengthOf(twig);
+        const int subs = static_cast<int>(real / (s * 0.027f));
+        for (int j = 0; j < subs; ++j) {
+            const float ts = 0.1f + 0.84f * (static_cast<float>(j) + 0.6f * uni(rng)) / static_cast<float>(std::max(subs, 1));
+            const float sub_side = j % 2 == 0 ? -1.0f : 1.0f;
+            pointAt(twig, ts, x, y, dir);
+            const float sub_len = s * 0.115f * (1.0f - 0.68f * ts) * (0.55f + 0.7f * uni(rng));
+            shoots.push_back({fits(x, y, dir + sub_side * (0.72f + 0.25f * uni(rng)), sub_len, -sub_side * 0.25f * uni(rng), 5), 2, 0.5f * uni(rng)});
         }
     }
-    std::sort(needles.begin(), needles.end(), [](const Needle& a, const Needle& b) { return a.depth < b.depth; });
-    for (const Needle& n : needles) {
-        drawStem(c, n.pts, s * 0.0042f, s * 0.0032f, n.color * (0.7f + 0.3f * n.depth), 0.45f, 0.85f + 0.15f * n.depth, true);
+    std::sort(shoots.begin() + 1, shoots.end(), [](const Shoot& a, const Shoot& b) { return a.depth < b.depth; });
+    const Vec3 twig_col{0.36f, 0.27f, 0.18f};
+    for (const Shoot& sh : shoots) {
+        const float th = sh.order == 0 ? 0.0052f : (sh.order == 1 ? 0.0029f : 0.0017f);
+        drawStem(c, sh.pts, s * th, s * th * 0.5f, twig_col * (0.75f + 0.35f * sh.depth), 0.0f, 0.6f);
+        // Agujas: a los dos lados y, algo mas cortas, por encima del brote.
+        const float total = lengthOf(sh.pts);
+        const int count = static_cast<int>(total / (s * (sh.order == 0 ? 0.0021f : 0.0016f)));
+        for (int n = 0; n < count; ++n) {
+            const float t = (static_cast<float>(n) + uni(rng)) / static_cast<float>(std::max(count, 1));
+            float x, y, dir;
+            pointAt(sh.pts, t, x, y, dir);
+            const float side = n % 2 == 0 ? -1.0f : 1.0f;
+            const bool above = n % 5 == 0;
+            const float open = above ? 0.15f + 0.45f * uni(rng) : 0.7f + 0.42f * uni(rng);
+            const float fresh = smoothstepF(0.62f, 1.0f, t) * (sh.order == 0 ? 0.5f : 1.0f);
+            const float len = s * (0.019f + 0.0085f * uni(rng)) * (above ? 0.72f : 1.0f) * (1.0f - 0.3f * smoothstepF(0.85f, 1.0f, t));
+            const Vec3 old_green = mixV(Vec3{0.125f, 0.225f, 0.115f}, Vec3{0.17f, 0.275f, 0.135f}, uni(rng));
+            Vec3 color = jitterColor(rng, mixV(old_green, Vec3{0.27f, 0.38f, 0.17f}, fresh), 0.14f);
+            if (uni(rng) < 0.012f) color = Vec3{0.38f, 0.29f, 0.15f};  // alguna seca
+            const float depth = clamp01(sh.depth + (above ? 0.25f : 0.0f) + 0.2f * (uni(rng) - 0.5f));
+            drawStem(c, curve(x, y, dir + side * open, len, -side * 0.22f, 3), s * 0.00125f, s * 0.0008f, color * (0.66f + 0.42f * depth), 0.45f,
+                     0.7f + 0.3f * depth, true);
+        }
     }
     return c;
 }
@@ -2394,6 +2534,13 @@ TreeMeshData buildTree(const TreeSpecies& species, int lod) {
     return std::move(builder.mesh);
 }
 
+TreeMeshData buildTreeRays(const TreeSpecies& species) {
+    Builder builder(species, 1);
+    builder.rays = true;
+    builder.build();
+    return std::move(builder.mesh);
+}
+
 TreeTextures generateTreeTextures(std::uint32_t size) {
     TreeTextures t;
     t.size = size;
@@ -2415,7 +2562,7 @@ TreeTextures generateTreeTextures(std::uint32_t size) {
         {kTreeLayerNeedles, true, 1.2f},
         {kTreeLayerFrond, true, 1.2f},
         {kTreeLayerBirchBark, false, 2.0f},
-        {kTreeLayerPineBark, false, 4.0f},
+        {kTreeLayerPineBark, false, 3.0f},
         {kTreeLayerBirchLeaves, true, 1.5f},
         {kTreeLayerWillowLeaves, true, 1.3f},
         {kTreeLayerFirNeedles, true, 1.2f},

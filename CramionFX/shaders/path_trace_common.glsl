@@ -10,14 +10,25 @@ layout(set = 0, binding = 8) uniform sampler2D g_material;  // rgb = emision, a 
 layout(set = 0, binding = 9, rgba32f) uniform image2D accumulation;
 // Modelo de sombreado de Disney del G-buffer (el primer punto de cada camino).
 layout(set = 0, binding = 10) uniform sampler2D g_shading;
+// Luz del sol que dejan pasar las nubes, vista desde el (como lighting_body.glsl).
+layout(set = 0, binding = 13) uniform sampler2D cloud_shadow_map;
 
 #include "disney_brdf.glsl"
 
 // push.params: x = numero de camino (semilla), y = caminos ya sumados (0 =
-// empezar de nuevo), z = rebotes maximos, w = 1 si este frame suma un camino
-// (0 = ya llego al tope: solo se muestra la media).
+// empezar de nuevo; -1 = EN TIEMPO REAL, ver abajo), z = rebotes maximos,
+// w = 1 si este frame suma un camino (0 = ya llego al tope: solo se muestra
+// la media). push.previous_view_projection no se usa aqui: su primera columna
+// lleva x = radio angular del sol (radianes).
+//
+// En tiempo real (VulkanRenderer::pathTracingRealtimeActive) no se acumula:
+// cada frame escribe la radiancia de UN camino, sin niebla, en la imagen que
+// lee lighting_body.glsl (tracedLight): alli se le pone el aire, y DLSS Ray
+// Reconstruction limpia el ruido al escalar. a = 1 si el camino vio el cielo.
 
-const float kSunAngularRadius = 0.00465;  // radianes (0.53 grados de disco)
+float sunAngularRadius() {
+    return clamp(push.previous_view_projection[0].x, 0.0005, 0.2);  // el sol real: 0.00465 (0.53 grados)
+}
 const float kFireflyClamp = 12.0;         // tope de la luz indirecta por camino
 const float kMaxDistance = 1000.0;
 
@@ -47,6 +58,9 @@ struct Surface {
     float metallic;
     float roughness;
     float reflectance;  // F0 de la parte no metalica
+    // Sol que deja pasar el propio relieve del material (parallax, hierba): el
+    // del G-buffer en el primer punto; en los rebotes, todo.
+    float sun_light;
     // Modelo de Disney: el del G-buffer en el primer punto; en los rebotes,
     // el estandar (las tablas de materiales de los rayos no lo llevan).
     ShadingModel model;
@@ -73,11 +87,33 @@ float smithG1(float n_dot_x, float alpha) {
     return 2.0 * n_dot_x / (n_dot_x + sqrt(a2 + (1.0 - a2) * n_dot_x * n_dot_x));
 }
 
+// Energia que devuelve lo rugoso. El GGX de un solo rebote pierde la luz que
+// rebota varias veces entre microfacetas: un hierro muy rugoso se quedaba en
+// el 60 % de lo que refleja. Se le devuelve tenida de su color, como el
+// "Multiscatter GGX" de Cycles y como la iluminacion normal
+// (energyCompensation en lighting_body.glsl, que la saca de una tabla). Aqui,
+// con el ajuste de MaterialX del albedo direccional
+// (mx_ggx_dir_albedo_analytic; error medio 0.008 frente al calculo exacto). En
+// lo pulido no falta nada y el ajuste falla de canto: ahi se apaga.
+vec3 multiscatterEnergy(vec3 f0, float roughness, float n_dot_v) {
+    float x = clamp(n_dot_v, 0.0, 1.0);
+    float y = roughness * roughness;
+    vec4 r = vec4(0.1003, 0.9345, 1.0, 1.0) + vec4(-0.6303, -2.323, -1.765, 0.2281) * x +
+             vec4(9.748, 2.229, 8.263, 15.94) * y + vec4(-2.038, -3.748, 11.53, -55.83) * (x * y) +
+             vec4(29.34, 1.424, 28.96, 13.08) * (x * x) + vec4(-8.245, -0.7684, -7.507, 41.26) * (y * y) +
+             vec4(-26.44, 1.436, -36.11, 54.9) * (x * x * y) + vec4(19.99, 0.2913, 15.86, 300.2) * (x * y * y) +
+             vec4(-5.448, 0.6286, 33.37, -285.1) * (x * x * y * y);
+    vec2 ab = clamp(r.xy / r.zw, 0.0, 1.0);
+    float reflected = clamp(ab.x + ab.y, 0.25, 1.0);
+    return 1.0 + f0 * ((1.0 / reflected - 1.0) * smoothstep(0.1, 0.35, roughness));
+}
+
 // BRDF x coseno hacia `l`, para la luz directa: el mismo modelo de Disney
 // que lighting.frag (alli con pi dentro de las luces, aqui sin el).
 vec3 evalBrdf(Surface s, vec3 v, vec3 l) {
     vec3 f0 = disneyF0(s.model, s.albedo, s.reflectance, s.metallic);
-    vec3 result = disneyBrdf(s.model, s.normal, v, l, s.albedo, s.roughness, s.metallic, f0, vec3(1.0), 0.0);
+    vec3 energy = multiscatterEnergy(f0, s.roughness, dot(s.normal, v));
+    vec3 result = disneyBrdf(s.model, s.normal, v, l, s.albedo, s.roughness, s.metallic, f0, energy, 0.0);
     if (dot(s.normal, l) <= 0.0) result = disneyTranslucency(s.model, s.normal, v, l, s.albedo, s.metallic);
     return result / kPi;
 }
@@ -99,8 +135,10 @@ vec3 sampleGgxVndf(vec3 v_local, float alpha, vec2 xi) {
 }
 
 // Elige la direccion del siguiente rebote y devuelve el peso (BRDF x coseno /
-// probabilidad). false si el camino se acaba.
-bool sampleBrdf(Surface s, vec3 v, out vec3 direction, out vec3 weight) {
+// probabilidad) y lo apretado del reparto (`pdf`: muy alta en un espejo, 0.3
+// en lo difuso). false si el camino se acaba.
+bool sampleBrdf(Surface s, vec3 v, out vec3 direction, out vec3 weight, out float pdf) {
+    pdf = 0.0;
     vec3 n = s.normal;
     vec3 t;
     vec3 b;
@@ -121,10 +159,15 @@ bool sampleBrdf(Surface s, vec3 v, out vec3 direction, out vec3 weight) {
         if (n_dot_l <= 0.0) {
             return false;
         }
-        // Con VNDF el peso se queda en F * G2 / G1(v).
+        // Con VNDF el peso se queda en F * G2 / G1(v), con la G2 de Smith
+        // correlacionada (la de Cycles y la iluminacion normal; la separable
+        // oscurecia de canto).
         vec3 f = fresnelSchlick(max(dot(v, h), 0.0), f0);
+        float g1_v = smithG1(n_dot_v, alpha);
         float g1_l = smithG1(n_dot_l, alpha);
-        weight = f * g1_l / p_specular;
+        float g2_over_g1 = (1.0 / g1_v) / max(1.0 / g1_v + 1.0 / max(g1_l, 1e-6) - 1.0, 1e-6);
+        weight = f * multiscatterEnergy(f0, s.roughness, n_dot_v) * g2_over_g1 / p_specular;
+        pdf = ggxD(clamp(dot(n, h), 0.0, 1.0), alpha) * g1_v / (4.0 * n_dot_v);
         return true;
     }
 
@@ -134,6 +177,7 @@ bool sampleBrdf(Surface s, vec3 v, out vec3 direction, out vec3 weight) {
     direction = normalize(t * (sin_theta * cos(phi)) + b * (sin_theta * sin(phi)) + n * sqrt(1.0 - xi.x));
     vec3 f = fresnelSchlick(max(dot(n, direction), 0.0), f0);
     weight = (1.0 - f) * s.albedo * (1.0 - s.metallic) / (1.0 - p_specular);
+    pdf = max(dot(n, direction), 0.0) / kPi;
     return true;
 }
 
@@ -146,7 +190,31 @@ float shadowVisibility(vec3 origin, vec3 direction, float distance, float streng
     return unoccluded(origin, direction, distance) ? 1.0 : 1.0 - strength;
 }
 
-// Luz directa en un punto: el sol y una luz local al azar.
+// Luz del sol que dejan pasar las nubes en un punto (lighting_body.glsl).
+float cloudShadow(vec3 world_position, vec3 to_sun) {
+    vec4 area = lights.cloud_shadow;
+    if (area.z <= 0.0 || to_sun.y <= 0.02) {
+        return 1.0;
+    }
+    vec2 ground = world_position.xz - to_sun.xz * (world_position.y / to_sun.y);
+    vec2 uv = (ground - area.xy) / area.z + 0.5;
+    float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+    if (edge <= 0.0) {
+        return 1.0;
+    }
+    float light = textureLod(cloud_shadow_map, uv, 0.0).r;
+    return mix(1.0, light, smoothstep(0.0, 0.06, edge));
+}
+
+// Un punto al azar dentro de una esfera de radio 1 (el tamano de una bombilla).
+vec3 randomInSphere() {
+    float z = random01() * 2.0 - 1.0;
+    float phi = 2.0 * kPi * random01();
+    float r = sqrt(max(0.0, 1.0 - z * z));
+    return vec3(r * cos(phi), r * sin(phi), z) * pow(random01(), 1.0 / 3.0);
+}
+
+// Luz directa en un punto: el sol y una luz local.
 //
 // La intensidad de las luces del motor va "por pi" (lighting.frag: difuso =
 // albedo x luz x N.L, sin el 1/pi): se multiplica por pi para que el path
@@ -157,58 +225,105 @@ vec3 directLight(Surface s, vec3 v) {
 
     // --- Sol: una direccion dentro de su disco ---
     vec3 to_sun = -normalize(lights.sun_direction_intensity.xyz);
-    if (lights.sun_direction_intensity.w > 0.0 && dot(s.normal, to_sun) > -kSunAngularRadius) {
+    float sun_radius = sunAngularRadius();
+    float sun_light = s.sun_light * cloudShadow(s.position, to_sun);
+    if (lights.sun_direction_intensity.w > 0.0 && sun_light > 0.0 && dot(s.normal, to_sun) > -max(sun_radius, 0.35)) {
         vec3 t;
         vec3 b;
         basis(to_sun, t, b);
-        float r = kSunAngularRadius * sqrt(random01());
+        float r = sun_radius * sqrt(random01());
         float phi = 2.0 * kPi * random01();
         vec3 l = normalize(to_sun + t * (r * cos(phi)) + b * (r * sin(phi)));
         vec3 brdf = evalBrdf(s, v, l);
         if (max(brdf.r, max(brdf.g, brdf.b)) > 0.0) {
             vec3 sun = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w * kPi;
-            result += brdf * sun * shadowVisibility(origin, l, 10000.0, lights.ambient_color.w);
+            // Una hoja no se tapa a si misma: su copia en la escena de rayos esta
+            // quieta y no donde la lleva el viento (como en rt_shadows.comp).
+            vec3 sun_origin = origin;
+            if (s.model.model == kShadingGrass ||
+                (s.model.model == kShadingSubsurface && shadingThickness(s.model) < 0.2)) {
+                sun_origin = s.position + l * ((s.model.model == kShadingGrass ? 0.12 : 0.25) +
+                                               0.002 * length(s.position - camera.position.xyz));
+            }
+            result += brdf * sun * sun_light * shadowVisibility(sun_origin, l, 10000.0, lights.ambient_color.w);
         }
     }
 
-    // --- Una luz local (puntual o foco), elegida al azar ---
+    // --- Una luz local (puntual o foco) ---
+    // Elegida segun lo que aporta cada una sin mirar su sombra (muestreo por
+    // reservorio) y dividida por su probabilidad: la media de muchos caminos
+    // es la suma de todas. Antes se elegia a ciegas: con diez antorchas, nueve
+    // de cada diez caminos caian en una que alli no llega y el ruido era el
+    // mayor de la imagen.
     int points = min(lights.counts.x, kMaxPointLights);
     int spots = min(lights.counts.y, kMaxSpotLights);
     int total = points + spots;
     if (total > 0) {
-        int pick = min(int(random01() * float(total)), total - 1);
-        vec3 position;
-        float range;
-        vec3 radiance;
-        float strength;
-        float cone = 1.0;
-        if (pick < points) {
-            position = lights.points[pick].position_range.xyz;
-            range = lights.points[pick].position_range.w;
-            radiance = lights.points[pick].color_intensity.rgb * lights.points[pick].color_intensity.a;
-            // y = fuerza de la sombra (0 si la luz no proyecta).
-            strength = lights.points[pick].shadow.y;
-        } else {
-            int i = pick - points;
-            position = lights.spots[i].position_range.xyz;
-            range = lights.spots[i].position_range.w;
-            radiance = lights.spots[i].color_inner.rgb * lights.spots[i].direction_intensity.w;
-            strength = lights.spots[i].outer_shadow.z;
-            vec3 dir = normalize(position - s.position);
-            float cosine = dot(-dir, normalize(lights.spots[i].direction_intensity.xyz));
-            float inner_cos = lights.spots[i].color_inner.a;
-            float outer_cos = lights.spots[i].outer_shadow.x;
-            float c = clamp((cosine - outer_cos) / max(inner_cos - outer_cos, 0.0001), 0.0, 1.0);
-            cone = c * c;
+        bool envelops = shadingTranslucency(s.model) > 0.0 || s.model.model == kShadingHair ||
+                        s.model.model == kShadingGrass;
+        float pick = random01();
+        float weight_sum = 0.0;
+        float chosen_weight = 0.0;
+        vec3 chosen_position = vec3(0.0);
+        vec3 chosen_radiance = vec3(0.0);
+        float chosen_strength = 0.0;
+        float chosen_bulb = 0.0;
+        for (int i = 0; i < total; ++i) {
+            bool spot = i >= points;
+            int k = spot ? i - points : i;
+            vec4 position_range = spot ? lights.spots[k].position_range : lights.points[k].position_range;
+            vec3 to_light = position_range.xyz - s.position;
+            float d = length(to_light);
+            if (d >= position_range.w) continue;
+            vec3 l = to_light / max(d, 0.0001);
+            float facing = dot(s.normal, l);
+            facing = envelops ? 0.3 + 0.7 * abs(facing) : facing;
+            if (facing <= 0.0) continue;
+            vec3 radiance;
+            float strength;
+            float bulb;
+            if (spot) {
+                float cosine = dot(-l, normalize(lights.spots[k].direction_intensity.xyz));
+                float inner_cos = lights.spots[k].color_inner.a;
+                float outer_cos = lights.spots[k].outer_shadow.x;
+                float cone = clamp((cosine - outer_cos) / max(inner_cos - outer_cos, 0.0001), 0.0, 1.0);
+                radiance = lights.spots[k].color_inner.rgb * lights.spots[k].direction_intensity.w * cone * cone;
+                strength = lights.spots[k].outer_shadow.z;
+                bulb = lights.spots[k].outer_shadow.w;
+            } else {
+                radiance = lights.points[k].color_intensity.rgb * lights.points[k].color_intensity.a;
+                strength = lights.points[k].shadow.y;  // 0 si la luz no proyecta
+                bulb = lights.points[k].shadow.z;
+            }
+            radiance *= attenuation(d, position_range.w);
+            float weight = luminance(radiance) * facing;
+            if (weight <= 0.0) continue;
+            weight_sum += weight;
+            float p = weight / weight_sum;
+            if (pick < p) {
+                chosen_weight = weight;
+                chosen_position = position_range.xyz;
+                chosen_radiance = radiance;
+                chosen_strength = strength;
+                chosen_bulb = bulb;
+                pick /= p;
+            } else {
+                pick = (pick - p) / max(1.0 - p, 1e-6);
+            }
         }
-        vec3 to_light = position - s.position;
-        float d = length(to_light);
-        if (d < range && cone > 0.0) {
+        if (chosen_weight > 0.0) {
+            // La bombilla tiene tamano: la sombra se abre con la distancia.
+            vec3 target = chosen_position + randomInSphere() * chosen_bulb;
+            vec3 to_light = target - s.position;
+            float d = length(to_light);
             vec3 l = to_light / max(d, 0.0001);
             vec3 brdf = evalBrdf(s, v, l);
             if (max(brdf.r, max(brdf.g, brdf.b)) > 0.0) {
-                float visibility = shadowVisibility(origin, l, max(d - 0.05, 0.0), strength);
-                result += brdf * radiance * kPi * attenuation(d, range) * cone * visibility * float(total);
+                vec3 to_target = target - origin;
+                float reach = length(to_target);
+                float visibility = shadowVisibility(origin, to_target / max(reach, 0.0001),
+                                                    max(reach - max(0.05, chosen_bulb), 0.0), chosen_strength);
+                result += brdf * chosen_radiance * kPi * visibility * (weight_sum / chosen_weight);
             }
         }
     }
@@ -227,6 +342,7 @@ Surface hitSurface(RtHit hit, float lod) {
         s.metallic = 0.0;
         s.roughness = 0.9;
         s.reflectance = 0.04;
+        s.sun_light = 1.0;
         s.model = standardShading();
         s.emission = vec3(0.0);
         return s;
@@ -241,6 +357,7 @@ Surface hitSurface(RtHit hit, float lod) {
     s.metallic = clamp(material.params.x * mr.b, 0.0, 1.0);
     s.roughness = clamp(material.params.y * mr.g, 0.04, 1.0);
     s.reflectance = 0.04;
+    s.sun_light = 1.0;
     s.model = standardShading();
     s.emission = vec3(0.0);
     if (any(greaterThan(material.emissive.rgb, vec3(0.0)))) {  // sin emision, la textura no importa
@@ -285,13 +402,23 @@ vec3 applyFog(vec3 color, vec3 position, float sky_visibility) {
 }
 
 vec3 skyRadiance(vec3 direction) {
-    return textureLod(environment_map, direction, 0.0).rgb;
+    vec3 sky = textureLod(environment_map, direction, 0.0).rgb;
+    // Cielo cubierto: las nubes reparten la luz del sol por todo el cielo (la
+    // misma mezcla que la luz ambiente de lighting_body.glsl).
+    if (lights.clouds.x > 0.5 && lights.clouds.w > 0.0) {
+        float overcast = lights.clouds.w * lights.clouds.w;
+        sky = mix(sky, vec3(luminance(sky) * 1.15), overcast * 0.85);
+    }
+    return sky;
 }
 
 void pathTracePixel(ivec2 pixel, ivec2 size) {
+    bool realtime = push.params.y < -0.5;
     float depth = texelFetch(g_depth, pixel, 0).r;
     if (depth >= 1.0) {
-        return;  // Cielo: lo que pinto la iluminacion.
+        // Cielo: lo pinta la iluminacion (en tiempo real, despues de esto).
+        if (realtime) imageStore(output_image, pixel, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
     }
 
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
@@ -314,11 +441,14 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
         s.normal = decodeNormal(normal_sample.rg);
         s.roughness = clamp(normal_sample.b, 0.04, 1.0);
         s.reflectance = normal_sample.a;
-        s.albedo = toLinear(texelFetch(g_albedo, pixel, 0).rgb);
+        vec4 albedo_sample = texelFetch(g_albedo, pixel, 0);
+        s.albedo = toLinear(albedo_sample.rgb);
         // Alfa = metalicidad + 2 x sombra propia del relieve (gbuffer_surface.glsl).
         // Negativo = con lightmap (gbuffer_surface.glsl): mismo empaquetado.
         float packed_a = material_sample.a < 0.0 ? -material_sample.a - 0.5 : material_sample.a;
-        s.metallic = packed_a - 2.0 * floor(packed_a * 0.5);
+        float self_shadow_level = floor(packed_a * 0.5);
+        s.metallic = packed_a - 2.0 * self_shadow_level;
+        s.sun_light = 1.0 - self_shadow_level / 31.0;
         // Con lightmap, gbuffer_surface.glsl suma en este canal la luz rebotada
         // horneada: el path tracing ya traza esos rebotes, asi que se contaba
         // dos veces (superficies lavadas). Se pierde la emision propia de lo
@@ -333,10 +463,31 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
             s.normal = normalize(s.normal + v * (0.01 - dot(s.normal, v)));
         }
 
-        vec3 radiance = s.emission;
-        vec3 throughput = vec3(1.0);
+        // En tiempo real, varios caminos por pixel si se piden (params.y = -n):
+        // salen del mismo punto y se promedian; a Ray Reconstruction le llega
+        // la mitad de ruido con cuatro.
+        Surface first = s;
+        vec3 first_view = v;
+        // Oclusion del material (los huecos entre piedras del mapa, el pie de
+        // la hierba, que no esta en la escena de rayos): los rayos solo ven la
+        // malla. Tapa lo que llega de alrededor, no el sol. Las hojas no: su
+        // copa si se traza entera.
+        bool traced_crown = s.model.model == kShadingSubsurface && shadingThickness(s.model) < 0.2;
+        float material_ao = traced_crown ? 1.0 : clamp(albedo_sample.a, 0.0, 1.0);
+        int paths = realtime ? max(int(-push.params.y + 0.5), 1) : 1;
+        vec3 paths_radiance = vec3(0.0);
         float sky_visibility = 0.0;
         int max_bounces = int(push.params.z);
+        for (int path = 0; path < paths; ++path) {
+        s = first;
+        v = first_view;
+        vec3 radiance = s.emission;
+        vec3 throughput = vec3(1.0);
+        // El rebote menos apretado del camino ("Filter Glossy" de Cycles, a 1
+        // de fabrica): tras un rebote difuso, el brillo de lo siguiente se ve
+        // borroso. Un casco pulido visto por el rebote de un muro no aporta
+        // nada que se distinga, y era de donde salian los puntos blancos.
+        float widest = 1e9;
 
         for (int bounce = 0; bounce <= max_bounces; ++bounce) {
             vec3 direct = directLight(s, v);
@@ -353,10 +504,14 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
 
             vec3 direction;
             vec3 weight;
-            if (!sampleBrdf(s, v, direction, weight)) {
+            float pdf;
+            if (!sampleBrdf(s, v, direction, weight, pdf)) {
                 break;
             }
             throughput *= weight;
+            // (Con sus rebotes: un hueco claro se tapa menos que uno oscuro.)
+            if (bounce == 0) throughput *= material_ao / max(vec3(1.0) - s.albedo * (1.0 - material_ao), vec3(0.05));
+            widest = min(widest, pdf);
             // Una direccion por debajo de la cara real (el normal map la
             // inclina) chocaria con la propia superficie: se dobla justo por
             // encima, como en rt_gi.comp.
@@ -377,17 +532,29 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
             vec3 origin = s.position + s.geometric * (0.01 + (0.0005 + lights.rain.w * 1.5) * length(s.position - camera.position.xyz));
             RtHit hit;
             if (!traceBounce(origin, direction, kMaxDistance, hit)) {
-                if (bounce == 0) sky_visibility = 1.0;
+                if (bounce == 0) sky_visibility += 1.0;
                 vec3 sky = throughput * skyRadiance(direction);
                 radiance += sky * min(1.0, kFireflyClamp / max(luminance(sky), 1e-4));
                 break;
             }
             s = hitSurface(hit, bounce == 0 ? 1.0 : 3.0);
             v = -direction;
+            if (widest < 1.0) {  // (Cycles: alfa minimo = raiz(1 - pdf) / 2)
+                s.roughness = max(s.roughness, sqrt(0.5 * sqrt(1.0 - widest)));
+            }
             vec3 emitted = throughput * s.emission;
             radiance += emitted * min(1.0, kFireflyClamp / max(luminance(emitted), 1e-4));
         }
+        paths_radiance += radiance;
+        }
+        vec3 radiance = paths_radiance / float(paths);
+        sky_visibility /= float(paths);
 
+        if (realtime) {
+            bool broken = any(isnan(radiance)) || any(isinf(radiance));
+            imageStore(output_image, pixel, vec4(broken ? vec3(0.0) : min(radiance, vec3(65000.0)), sky_visibility));
+            return;
+        }
         radiance = applyFog(radiance, position, sky_visibility);
         if (!any(isnan(radiance)) && !any(isinf(radiance))) {
             accumulated += vec4(radiance, 1.0);

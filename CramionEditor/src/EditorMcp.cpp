@@ -351,12 +351,18 @@ const std::vector<ToolDef>& toolDefs() {
                       {"resolution", prop("string", "Resolucion interna: native (DLAA/Native AA), quality, balanced, performance, ultra_performance")},
                       {"sharpness", prop("number", "Nitidez RCAS tras el escalado (0..1)")},
                       {"shadow_resolution", prop("number", "Resolucion por cascada (0 = auto)")},
+                      {"shadow_distance", prop("number", "Metros de las cascadas del sol (40-1000; 0 = la de la luz de la escena, csm_distance, o segun el PC)")},
+                      {"far_shadows", prop("boolean", "Sombras lejanas: mas alla de las cascadas")},
                       {"texture_max_size", prop("number", "Lado maximo de las texturas (0 = auto)")},
                       {"texture_filtering", prop("number", "Filtrado anisotropico de las texturas: 0 = auto (segun el PC), 1 = apagado, 2, 4, 8 o 16")},
                       {"texture_lod_bias", prop("number", "Sesgo de los mipmaps (-1..2): negativo = mas nitidas, positivo = mas suaves")},
                       {"path_tracing", prop("boolean", "Path tracing en la vista Escena (necesita trazado de rayos)")},
                       {"path_tracing_bounces", prop("number", "Rebotes del path tracing (1-16)")},
-                      {"path_tracing_samples", prop("number", "Muestras maximas por pixel del path tracing")}}, {}});
+                      {"path_tracing_samples", prop("number", "Muestras maximas por pixel del path tracing")},
+                      {"path_tracing_realtime", prop("boolean", "Path tracing en tiempo real, para jugar (GPU RTX con DLSS Ray Reconstruction)")},
+                      {"path_tracing_realtime_bounces", prop("number", "Rebotes del path tracing en tiempo real (1-8)")},
+                      {"path_tracing_realtime_samples", prop("number", "Caminos por pixel del path tracing en tiempo real (1-4)")},
+                      {"path_tracing_sun_angle", prop("number", "Diametro del sol en el path tracing, en grados (0.53 el real)")}}, {}});
         d.push_back({"performance_stats", "Rendimiento del ultimo frame: FPS, ms de CPU y GPU, tiempo de GPU por pase, actores, triangulos, lotes y llamadas de sombras.",
                      json::object(), {}});
         d.push_back({"profiler", "Insights (perfilador de CPU): percentiles del frame (p50/p95/p99, tirones), las zonas que mas cuestan (media, propio, p95, max, llamadas) y los contadores (animaciones evaluadas/saltadas por LOD, voces de audio, scripts...). action=capture guarda un .crtrace (Perfetto/chrome://tracing).",
@@ -936,7 +942,8 @@ private:
         const std::int32_t id = renderer.createRenderTexture(width, height);
         if (id < 0) throw ToolError("no se pudo crear la imagen de la captura");
         asset::ImageRgba8 image;
-        const bool drawn = renderer.renderToTexture(a.scene_, view, id) && renderer.readRenderTexture(id, image);
+        const bool drawn = renderer.renderToTexture(a.scene_, view, id, /*still=*/true) &&
+                           renderer.readRenderTexture(id, image);
         renderer.destroyRenderTexture(id);
         if (!drawn || image.pixels.empty()) {
             throw ToolError("no se pudo dibujar la captura (ventana minimizada?); prueba source=window");
@@ -2089,6 +2096,12 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         }
         if (args.contains("sharpness")) { g.sharpness = std::clamp(args["sharpness"].get<float>(), 0.0f, 1.0f); changed = true; }
         if (args.contains("shadow_resolution")) { g.shadow_resolution = args["shadow_resolution"].get<int>(); changed = true; }
+        if (args.contains("shadow_distance")) {
+            const float distance = args["shadow_distance"].get<float>();
+            g.shadow_distance = distance > 0.0f ? std::clamp(distance, 40.0f, 1000.0f) : 0.0f;
+            changed = true;
+        }
+        if (args.contains("far_shadows")) { g.far_shadows = args["far_shadows"].get<bool>(); changed = true; }
         if (args.contains("texture_max_size")) { g.texture_max_size = args["texture_max_size"].get<int>(); changed = true; }
         if (args.contains("texture_filtering")) {
             int samples = std::clamp(args["texture_filtering"].get<int>(), 0, 16);
@@ -2115,7 +2128,32 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         if (args.contains("path_tracing_samples")) {
             a.renderer_.setPathTracingMaxSamples(static_cast<std::uint32_t>(std::max(args["path_tracing_samples"].get<int>(), 1)));
         }
+        if (args.contains("path_tracing_realtime")) {
+            const bool wanted = args["path_tracing_realtime"].get<bool>();
+            if (wanted && !a.renderer_.pathTracingRealtimeSupported()) {
+                throw ToolError("path tracing en tiempo real no disponible: " + a.renderer_.pathTracingRealtimeStatus());
+            }
+            a.renderer_.setPathTracingRealtimeEnabled(wanted);
+        }
+        if (args.contains("path_tracing_realtime_bounces")) {
+            a.renderer_.setPathTracingRealtimeBounces(
+                static_cast<std::uint32_t>(std::clamp(args["path_tracing_realtime_bounces"].get<int>(), 1, 8)));
+        }
+        if (args.contains("path_tracing_realtime_samples")) {
+            a.renderer_.setPathTracingRealtimeSamples(
+                static_cast<std::uint32_t>(std::clamp(args["path_tracing_realtime_samples"].get<int>(), 1, 4)));
+        }
+        if (args.contains("path_tracing_sun_angle")) {
+            a.renderer_.setPathTracingSunAngle(args["path_tracing_sun_angle"].get<float>());
+        }
         json j = budgetJson(a.renderer_);
+        j["path_tracing_realtime"] = json{{"enabled", a.renderer_.pathTracingRealtimeEnabled()},
+                                          {"active", a.renderer_.pathTracingRealtimeActive()},
+                                          {"supported", a.renderer_.pathTracingRealtimeSupported()},
+                                          {"status", a.renderer_.pathTracingRealtimeStatus()},
+                                          {"bounces", a.renderer_.pathTracingRealtimeBounces()},
+                                          {"samples", a.renderer_.pathTracingRealtimeSamples()},
+                                          {"sun_angle", a.renderer_.pathTracingSunAngle()}};
         j["path_tracing"] = json{{"enabled", a.renderer_.pathTracingEnabled()},
                                  {"active", a.renderer_.pathTracingActive()},
                                  {"supported", a.renderer_.rayTracingSupported()},
@@ -2124,6 +2162,20 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
                                  {"bounces", a.renderer_.pathTracingBounces()}};
         j["shadow_resolution"] = a.renderer_.shadowResolution();
         j["shadow_resolution_setting"] = g.shadow_resolution;
+        j["shadow_distance_setting"] = g.shadow_distance;
+        j["far_shadows"] = g.far_shadows;
+        {
+            json maps = json::array();
+            for (std::uint32_t i = 0; i < scene::kShadowCascadeCount; ++i) {
+                const scene::ShadowCascade& c = a.renderer_.shadowCascades().cascade(i);
+                maps.push_back(json{{"to", c.split_distance}, {"texel", c.texel_world_size}});
+            }
+            for (std::uint32_t i = 0; i < a.renderer_.farShadowLevelCount(); ++i) {
+                const scene::FarShadowLevel& level = a.renderer_.farShadowLevel(i);
+                maps.push_back(json{{"to", level.radius}, {"texel", level.texel_world_size}, {"far", true}});
+            }
+            j["shadow_maps"] = maps;
+        }
         j["texture_filtering_setting"] = g.texture_filtering;
         j["texture_filtering"] = a.renderer_.textureFiltering().anisotropy;
         j["texture_filtering_max"] = a.renderer_.maxTextureAnisotropy();

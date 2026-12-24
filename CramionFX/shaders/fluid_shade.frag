@@ -59,8 +59,13 @@ layout(set = 1, binding = 2) uniform ShadowBuffer {
     vec4 split_distances;
     vec4 texel_world_sizes;
     vec4 params;
+    mat4 far_view_projection[4];  // sombras lejanas (far_shadows.glsl)
+    vec4 far_texels;
+    vec4 far_params;
 } shadows;
 layout(set = 1, binding = 3) uniform sampler2DArrayShadow shadow_map;
+#define FAR_SHADOW_MAP shadow_map
+#include "far_shadows.glsl"
 layout(set = 1, binding = 4) uniform sampler2D g_depth;
 layout(set = 1, binding = 5) uniform sampler2D scene_color;
 layout(set = 1, binding = 6) uniform samplerCube environment_map;
@@ -90,9 +95,12 @@ float sunShadow(vec3 world_position, float view_depth) {
     vec4 light_clip = shadows.light_view_projection[cascade] * vec4(world_position, 1.0);
     vec3 projected = light_clip.xyz / light_clip.w;
     vec2 uv = projected.xy * 0.5 + 0.5;
-    if (projected.z > 1.0 || projected.z < 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;
-    float lit = texture(shadow_map, vec4(uv, float(cascade), projected.z - 0.002));
-    return mix(1.0, lit, shadows.params.y);
+    float lit = 1.0;
+    if (projected.z <= 1.0 && projected.z >= 0.0 && all(greaterThanEqual(uv, vec2(0.0))) &&
+        all(lessThanEqual(uv, vec2(1.0)))) {
+        lit = texture(shadow_map, vec4(uv, float(cascade), projected.z - 0.002));
+    }
+    return mix(1.0, withFarSunShadow(lit, view_depth, world_position), shadows.params.y);
 }
 
 float distributionGgx(float n_dot_h, float alpha) {

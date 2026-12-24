@@ -21,6 +21,7 @@
 #if defined(CRAMION_DLSS)
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_vk.h>
+#include <nvsdk_ngx_helpers_dlssd_vk.h>
 #endif
 
 namespace cramion::gfx {
@@ -321,10 +322,13 @@ NVSDK_NGX_FeatureCommonInfo& featureInfo() {
     return info;
 }
 
-NVSDK_NGX_FeatureDiscoveryInfo discoveryInfo() {
+// Las dos de NGX que usa el motor: DLSS (y DLAA) y Ray Reconstruction.
+constexpr NVSDK_NGX_Feature kNgxFeatures[] = {NVSDK_NGX_Feature_SuperSampling, NVSDK_NGX_Feature_RayReconstruction};
+
+NVSDK_NGX_FeatureDiscoveryInfo discoveryInfo(NVSDK_NGX_Feature feature) {
     NVSDK_NGX_FeatureDiscoveryInfo info{};
     info.SDKVersion = NVSDK_NGX_Version_API;
-    info.FeatureID = NVSDK_NGX_Feature_SuperSampling;
+    info.FeatureID = feature;
     info.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
     info.Identifier.v.ProjectDesc.ProjectId = kProjectId;
     info.Identifier.v.ProjectDesc.EngineType = NVSDK_NGX_ENGINE_TYPE_CUSTOM;
@@ -358,7 +362,32 @@ struct DlssUpscaler::Impl {
     DlssRenderRange range{};
     std::string last_error;
     std::uint32_t failures = 0;
+    // Ray Reconstruction: sus propios parametros (los de crear y evaluar no se
+    // mezclan con los de DLSS) y la medida exacta con la que se creo.
+    bool rr_available = false;
+    std::string rr_status = "sin iniciar";
+    NVSDK_NGX_Parameter* rr_parameters = nullptr;
+    NVSDK_NGX_Handle* rr_feature = nullptr;
+    std::uint32_t rr_render_width = 0;
+    std::uint32_t rr_render_height = 0;
+    std::uint32_t rr_output_width = 0;
+    std::uint32_t rr_output_height = 0;
+    UpscaleQuality rr_mode = UpscaleQuality::Native;
+    std::uint32_t rr_failures = 0;
 };
+
+namespace {
+
+NVSDK_NGX_Resource_VK ngxResource(const UpscaleImage& image, bool read_write) {
+    VkImageSubresourceRange range{};
+    range.aspectMask = image.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    range.levelCount = 1;
+    range.layerCount = 1;
+    return NVSDK_NGX_Create_ImageView_Resource_VK(image.view, image.image, range, image.format, image.width,
+                                                  image.height, read_write);
+}
+
+}  // namespace
 
 DlssUpscaler::DlssUpscaler() : impl_(std::make_unique<Impl>()) {}
 DlssUpscaler::~DlssUpscaler() { shutdown(); }
@@ -367,11 +396,16 @@ bool DlssUpscaler::compiled() { return true; }
 
 std::vector<std::string> DlssUpscaler::instanceExtensions() {
     std::vector<std::string> out;
-    NVSDK_NGX_FeatureDiscoveryInfo info = discoveryInfo();
-    std::uint32_t count = 0;
-    VkExtensionProperties* properties = nullptr;
-    if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&info, &count, &properties))) {
-        for (std::uint32_t i = 0; i < count; ++i) out.emplace_back(properties[i].extensionName);
+    for (const NVSDK_NGX_Feature feature : kNgxFeatures) {
+        NVSDK_NGX_FeatureDiscoveryInfo info = discoveryInfo(feature);
+        std::uint32_t count = 0;
+        VkExtensionProperties* properties = nullptr;
+        if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&info, &count, &properties))) {
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const std::string name = properties[i].extensionName;
+                if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+            }
+        }
     }
     return out;
 }
@@ -382,17 +416,19 @@ std::vector<std::string> DlssUpscaler::deviceExtensions(VkInstance instance) {
     vkEnumeratePhysicalDevices(instance, &gpu_count, nullptr);
     std::vector<VkPhysicalDevice> gpus(gpu_count);
     vkEnumeratePhysicalDevices(instance, &gpu_count, gpus.data());
-    NVSDK_NGX_FeatureDiscoveryInfo info = discoveryInfo();
     for (VkPhysicalDevice gpu : gpus) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(gpu, &props);
         if (props.vendorID != 0x10DE) continue;  // solo NVIDIA
-        std::uint32_t count = 0;
-        VkExtensionProperties* properties = nullptr;
-        if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, gpu, &info, &count, &properties))) {
-            for (std::uint32_t i = 0; i < count; ++i) {
-                const std::string name = properties[i].extensionName;
-                if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+        for (const NVSDK_NGX_Feature feature : kNgxFeatures) {
+            NVSDK_NGX_FeatureDiscoveryInfo info = discoveryInfo(feature);
+            std::uint32_t count = 0;
+            VkExtensionProperties* properties = nullptr;
+            if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, gpu, &info, &count, &properties))) {
+                for (std::uint32_t i = 0; i < count; ++i) {
+                    const std::string name = properties[i].extensionName;
+                    if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+                }
             }
         }
     }
@@ -437,6 +473,28 @@ bool DlssUpscaler::initialize(VkInstance instance, VkPhysicalDevice physical_dev
     }
     d.available = true;
     std::cout << "[DLSS] Disponible en " << props.deviceName << "\n";
+
+    // Ray Reconstruction: aparte (otra DLL, otro minimo de controlador). Sin el
+    // se queda DLSS y el path tracing en tiempo real no se ofrece.
+    int rr_available = 0;
+    int rr_driver = 0;
+    int rr_result = 0;
+    NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &rr_available);
+    NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSamplingDenoising_NeedsUpdatedDriver, &rr_driver);
+    NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSamplingDenoising_FeatureInitResult, &rr_result);
+    if (rr_available == 0) {
+        d.rr_status = rr_driver != 0 ? "necesita un controlador de NVIDIA mas nuevo"
+                                     : "no esta (falta nvngx_dlssd.dll junto al .exe, o la GPU no lo tiene; " +
+                                           ngxError(static_cast<NVSDK_NGX_Result>(rr_result)) + ")";
+    } else if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&d.rr_parameters)) ||
+               d.rr_parameters == nullptr) {
+        d.rr_parameters = nullptr;
+        d.rr_status = "NGX no dio sus parametros";
+    } else {
+        d.rr_available = true;
+        d.rr_status = "disponible";
+    }
+    std::cout << "[DLSS] Ray Reconstruction: " << d.rr_status << "\n";
     return true;
 }
 
@@ -532,6 +590,9 @@ bool DlssUpscaler::createFeature(VkCommandBuffer command_buffer, std::uint32_t r
     create.Feature.InPerfQualityValue = mode;
     create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
                                   NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+    // Sin esto NGX se guarda la memoria de video del modo que se suelta: al
+    // cambiar de DLSS a Ray Reconstruction (o de calidad) se iba sumando.
+    NVSDK_NGX_Parameter_SetI(d.parameters, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
     const NVSDK_NGX_Result result =
         NGX_VULKAN_CREATE_DLSS_EXT1(d.device, command_buffer, 1, 1, &d.feature, d.parameters, &create);
     if (NVSDK_NGX_FAILED(result)) {
@@ -642,8 +703,133 @@ bool DlssUpscaler::evaluate(const UpscaleDispatch& in) {
     return true;
 }
 
+// --- Ray Reconstruction ---
+
+bool DlssUpscaler::rayReconstructionAvailable() const { return impl_->rr_available; }
+const std::string& DlssUpscaler::rayReconstructionStatus() const { return impl_->rr_status; }
+
+bool DlssUpscaler::rayReconstructionFits(std::uint32_t render_width, std::uint32_t render_height,
+                                         std::uint32_t output_width, std::uint32_t output_height,
+                                         UpscaleQuality mode) const {
+    const Impl& d = *impl_;
+    return d.rr_feature != nullptr && d.rr_render_width == render_width && d.rr_render_height == render_height &&
+           d.rr_output_width == output_width && d.rr_output_height == output_height && d.rr_mode == mode;
+}
+
+bool DlssUpscaler::createRayReconstruction(VkCommandBuffer command_buffer, std::uint32_t render_width,
+                                           std::uint32_t render_height, std::uint32_t output_width,
+                                           std::uint32_t output_height, UpscaleQuality mode, std::string& error) {
+    Impl& d = *impl_;
+    releaseRayReconstruction();
+    if (!d.rr_available) {
+        error = d.rr_status;
+        return false;
+    }
+    NVSDK_NGX_DLSSD_Create_Params create{};
+    create.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+    create.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;  // en w de la normal
+    create.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
+    create.InWidth = render_width;
+    create.InHeight = render_height;
+    create.InTargetWidth = output_width;
+    create.InTargetHeight = output_height;
+    create.InPerfQualityValue = ngxMode(mode);
+    // Sin AutoExposure: Ray Reconstruction no la tiene (la imagen ya va en la
+    // escala de la escena, con el gris medio cerca de 0.18).
+    create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    NVSDK_NGX_Parameter_SetI(d.rr_parameters, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
+    const NVSDK_NGX_Result result =
+        NGX_VULKAN_CREATE_DLSSD_EXT1(d.device, command_buffer, 1, 1, &d.rr_feature, d.rr_parameters, &create);
+    if (NVSDK_NGX_FAILED(result)) {
+        d.rr_feature = nullptr;
+        error = "no se pudo crear Ray Reconstruction (" + ngxError(result) + ")";
+        return false;
+    }
+    d.rr_render_width = render_width;
+    d.rr_render_height = render_height;
+    d.rr_output_width = output_width;
+    d.rr_output_height = output_height;
+    d.rr_mode = mode;
+    d.rr_failures = 0;
+    d.last_error.clear();
+    std::cout << "[DLSS] Ray Reconstruction " << modeName(mode) << " " << render_width << "x" << render_height << " -> "
+              << output_width << "x" << output_height << "\n";
+    return true;
+}
+
+void DlssUpscaler::releaseRayReconstruction() {
+    Impl& d = *impl_;
+    if (d.rr_feature != nullptr) NVSDK_NGX_VULKAN_ReleaseFeature(d.rr_feature);
+    d.rr_feature = nullptr;
+    d.rr_render_width = d.rr_render_height = d.rr_output_width = d.rr_output_height = 0;
+}
+
+bool DlssUpscaler::evaluateRayReconstruction(const UpscaleDispatch& in) {
+    Impl& d = *impl_;
+    if (d.rr_feature == nullptr) return false;
+    if (in.render_width != d.rr_render_width || in.render_height != d.rr_render_height ||
+        in.output.width != d.rr_output_width || in.output.height != d.rr_output_height) {
+        d.last_error = "Ray Reconstruction creada con otra resolucion";
+        return false;
+    }
+    NVSDK_NGX_Resource_VK color = ngxResource(in.color, false);
+    NVSDK_NGX_Resource_VK output = ngxResource(in.output, true);
+    NVSDK_NGX_Resource_VK depth = ngxResource(in.depth, false);
+    NVSDK_NGX_Resource_VK motion = ngxResource(in.motion, false);
+    NVSDK_NGX_Resource_VK diffuse = ngxResource(in.diffuse_albedo, false);
+    NVSDK_NGX_Resource_VK specular = ngxResource(in.specular_albedo, false);
+    NVSDK_NGX_Resource_VK normal = ngxResource(in.normal_roughness, false);
+    NVSDK_NGX_VK_DLSSD_Eval_Params eval{};
+    eval.pInColor = &color;
+    eval.pInOutput = &output;
+    eval.pInDepth = &depth;
+    eval.pInMotionVectors = &motion;
+    eval.pInDiffuseAlbedo = &diffuse;
+    eval.pInSpecularAlbedo = &specular;
+    eval.pInNormals = &normal;
+    // (Empaquetada con la normal: InRoughnessMode_Packed.)
+    eval.pInRoughness = &normal;
+    NVSDK_NGX_Resource_VK bias{};
+    if (in.reactive.image != VK_NULL_HANDLE) {
+        bias = ngxResource(in.reactive, false);
+        eval.pInBiasCurrentColorMask = &bias;
+    }
+    NVSDK_NGX_Resource_VK opaque{};
+    if (in.before_transparency.image != VK_NULL_HANDLE) {
+        opaque = ngxResource(in.before_transparency, false);
+        eval.pInColorBeforeTransparency = &opaque;
+    }
+    // Los mismos signos que DLSS (evaluate).
+    const float sign = jitterSign();
+    eval.InJitterOffsetX = in.jitter_x * sign;
+    eval.InJitterOffsetY = in.jitter_y * sign;
+    eval.InRenderSubrectDimensions = NVSDK_NGX_Dimensions{in.render_width, in.render_height};
+    eval.InReset = in.reset ? 1 : 0;
+    eval.InMVScaleX = -static_cast<float>(in.render_width);
+    eval.InMVScaleY = -static_cast<float>(in.render_height);
+    eval.InPreExposure = 1.0f;
+    eval.InExposureScale = 1.0f;
+    eval.InFrameTimeDeltaInMsec = in.frame_ms;
+    const NVSDK_NGX_Result result = NGX_VULKAN_EVALUATE_DLSSD_EXT(in.command_buffer, d.rr_feature, d.rr_parameters, &eval);
+    if (NVSDK_NGX_FAILED(result)) {
+        d.last_error = ngxError(result);
+        if (d.rr_failures++ % 600 == 0) {
+            std::cerr << "[DLSS] Fallo al evaluar Ray Reconstruction (" << d.last_error << ") con " << in.render_width
+                      << "x" << in.render_height << " -> " << in.output.width << "x" << in.output.height << "\n";
+        }
+        return false;
+    }
+    d.rr_failures = 0;
+    return true;
+}
+
 void DlssUpscaler::shutdown() {
     Impl& d = *impl_;
+    releaseRayReconstruction();
+    if (d.rr_parameters != nullptr) NVSDK_NGX_VULKAN_DestroyParameters(d.rr_parameters);
+    d.rr_parameters = nullptr;
+    d.rr_available = false;
+    d.rr_status = "sin iniciar";
     releaseFeature();
     if (d.parameters != nullptr) NVSDK_NGX_VULKAN_DestroyParameters(d.parameters);
     d.parameters = nullptr;
@@ -689,6 +875,21 @@ const DlssRenderRange& DlssUpscaler::featureRange() const {
 }
 void DlssUpscaler::releaseFeature() {}
 bool DlssUpscaler::evaluate(const UpscaleDispatch&) { return false; }
+bool DlssUpscaler::rayReconstructionAvailable() const { return false; }
+const std::string& DlssUpscaler::rayReconstructionStatus() const {
+    static const std::string status = "este motor se compilo sin DLSS";
+    return status;
+}
+bool DlssUpscaler::rayReconstructionFits(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, UpscaleQuality) const {
+    return false;
+}
+bool DlssUpscaler::createRayReconstruction(VkCommandBuffer, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+                                           UpscaleQuality, std::string& error) {
+    error = rayReconstructionStatus();
+    return false;
+}
+void DlssUpscaler::releaseRayReconstruction() {}
+bool DlssUpscaler::evaluateRayReconstruction(const UpscaleDispatch&) { return false; }
 const std::string& DlssUpscaler::lastError() const {
     static const std::string empty;
     return empty;

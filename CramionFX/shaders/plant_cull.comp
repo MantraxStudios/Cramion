@@ -1,0 +1,170 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Plantas entre la hierba: cada hilo es una celda del mundo de una de las dos
+// rejillas (las pequenas, cada medio metro; las grandes, cada metro escaso y
+// hasta mucho mas lejos). Elige que crece ahi, o nada:
+//   - Los pesos de la mezcla, por la capa del terreno.
+//   - Corros: cada especie tiene sus propias manchas de ruido.
+//   - El sitio: humedad (hondonadas, orillas), pendiente y altura.
+// Las visibles se apuntan con su dibujo (tipo, forma y nivel); plant_sort.comp
+// las ordena despues por dibujo.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform CullPush {
+    ivec2 first;
+    uvec2 cells;
+    uint size_class;  // 0 = pequenas, 1 = grandes
+} pc;
+
+#define GRASS_SET 1
+#include "grass_common.glsl"
+#include "grass_terrain.glsl"
+#include "plant_common.glsl"
+
+layout(std430, set = 1, binding = 1) writeonly buffer Instances {
+    PlantInstance items[];
+};
+layout(std430, set = 1, binding = 2) buffer Draws {
+    PlantDrawCommand commands[kPlantDraws];
+    uint counts[kPlantDraws];
+    uint total;
+} draws;
+
+// Humedad de un sitio (0 seco, 1 orilla): la general, lo hondo que queda
+// respecto a lo de alrededor, el agua cercana, la sombra de los arboles y unas
+// manchas grandes.
+float moistureAt(vec2 xz, vec2 uv, float ground, vec2 water, float crown) {
+    float reach = 7.0 / terrain.origin_size.w;
+    float around = (terrainHeight(uv + vec2(reach, 0.0)) + terrainHeight(uv - vec2(reach, 0.0)) +
+                    terrainHeight(uv + vec2(0.0, reach)) + terrainHeight(uv - vec2(0.0, reach))) * 0.25;
+    float moisture = grass.origin.w + clamp((around - ground) * 0.45, -0.22, 0.3);
+    moisture += (grassNoise(xz / 31.0 + 71.3) - 0.5) * 0.3;
+    float bank = 1.0 - smoothstep(1.0, 11.0, water.x + max(ground - water.y - 0.4, 0.0) * 5.0);
+    return clamp(max(moisture, 0.0) + max(bank * 0.75, crown * 0.38), 0.0, 1.0);
+}
+
+// Cuanto le gusta este sitio a la especie i (0 = no crece).
+float habitat(int i, vec2 xz, float layer_density, vec2 uv, float slope, float ground, float moisture, vec2 water,
+              float crown, float low) {
+    GrassPlant p = grass.plants[i];
+    float amount = p.grow.x;
+    if (p.place.x >= 0.0) {
+        float weight = terrainLayer(uv, int(p.place.x + 0.5));
+        amount *= smoothstep(0.15, 0.6, weight);
+    } else {
+        amount *= layer_density;
+    }
+    // Corros: dentro, el triple; fuera, casi nada (la media se mantiene).
+    float patch_noise = grassNoise(xz * p.grow.w + vec2(float(i) * 37.1, float(i) * 11.7));
+    amount *= mix(1.0, smoothstep(0.52, 0.74, patch_noise) * 3.1, p.grow.z);
+    // Las pequenas, sobre todo en los rodales bajos; las grandes, fuera.
+    amount *= p.size.x < 0.5 ? mix(0.55, 2.1, low) : mix(1.15, 0.35, low);
+    // Bajo las copas, helechos; las flores y los cardos quieren sol.
+    int kind = int(p.tint.a + 0.5);
+    amount *= kind == 5 ? 1.0 + 4.0 * crown : (kind >= 8 && kind <= 12 ? 1.0 - 0.85 * crown : 1.0);
+    float off = (moisture - p.place.y) / 0.3;
+    amount *= exp(-off * off);
+    amount *= 1.0 - smoothstep(p.place.z * 0.75, p.place.z * 1.1, slope);
+    if (ground < p.range.x || ground > p.range.y) amount = 0.0;
+    // Dentro del agua, solo las que la aguantan (y esas, solo junto a ella).
+    if (water.x < 0.3 && water.y - ground > p.size.y) amount = 0.0;
+    if (p.size.y > 0.2 && water.x > 4.0 && p.place.y > 0.85) amount = 0.0;
+    return amount;
+}
+
+void main() {
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy, pc.cells))) return;
+    ivec2 cell = pc.first + ivec2(gl_GlobalInvocationID.xy);
+    float spacing = grass.plant_cells[pc.size_class];
+    float per_cell = grass.plant_cells[pc.size_class + 2u];
+    vec4 random = grassRandom(cell, 101u + pc.size_class);
+    // Ni con todo a favor saldria planta: fuera enseguida.
+    if (random.z >= min(per_cell * 3.1, 1.0)) return;
+    vec2 xz = (vec2(cell) + random.xy) * spacing;
+    vec2 uv = (xz - terrain.origin_size.xz) / terrain.origin_size.w;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) return;
+
+    vec3 normal;
+    float ground = terrainHeightNormal(uv, normal);
+    if (!grassInView(vec3(xz.x, ground + 0.45, xz.y), 1.1)) return;
+    vec3 base = vec3(xz.x, ground, xz.y);
+    float distance_to = distance(base, grass.camera_pos.xyz);
+
+    float weight = terrainLayer(uv, grass.layers.x);
+    float layer_density = clamp((weight - grass.origin.y) / max(1.0 - grass.origin.y, 1e-3), 0.0, 1.0);
+    layer_density = smoothstep(0.1, 0.55, layer_density);
+    float slope = length(normal.xz) / max(normal.y, 0.05);
+    vec2 water = grass.layers.w > 0 ? grassWater(xz, ground) : vec2(1e6, -1e6);
+    float crown = grassCanopy(xz);
+    float moisture = moistureAt(xz, uv, ground, water, crown);
+
+    float low = grassLowOpen(xz, crown);
+
+    // La mezcla de este sitio y una de ellas al azar.
+    float amounts[kMaxGrassPlants];
+    float sum = 0.0;
+    int count = min(grass.plant_info.x, kMaxGrassPlants);
+    for (int i = 0; i < count; ++i) {
+        amounts[i] = int(grass.plants[i].size.x + 0.5) == int(pc.size_class)
+                         ? habitat(i, xz, layer_density, uv, slope, ground, moisture, water, crown, low)
+                         : 0.0;
+        sum += amounts[i];
+    }
+    if (random.z >= sum * per_cell) return;
+    if (terrain.surface_flags.x > 0.5 && terrainHoleAt(hole_mask, uv, terrain.info.y)) return;
+    float pick = random.w * sum;
+    int chosen = -1;
+    for (int i = 0; i < count; ++i) {
+        if (amounts[i] <= 0.0) continue;
+        chosen = i;
+        pick -= amounts[i];
+        if (pick <= 0.0) break;
+    }
+    if (chosen < 0) return;
+    GrassPlant p = grass.plants[chosen];
+
+    vec4 own = grassRandom(cell, 211u + pc.size_class);
+    // Cada una se va a su distancia, encogiendo.
+    float end = p.range.w * mix(0.3, 1.0, pow(own.x, 0.6));
+    if (distance_to >= end) return;
+    float lush = grassLush(xz);
+    float scale = p.grow.y * mix(0.7, 1.3, own.y) * mix(0.88, 1.1, lush);
+    // Las flores y las hierbas altas se estiran hasta sacar la cabeza del cesped.
+    float variation = clamp(grass.shape.y * 2.0, 0.0, 1.6);
+    if (grass.plant_info.w == 0) low = 0.0;
+    GrassTuft tuft = grassTuft(xz, lush, low, variation);
+    float lit = grassLit(xz, tuft, grass.sun.xyz, grass.shape.x, lush, low, variation);
+    float canopy = grass.shape.x * mix(tuft.turf, tuft.top, 0.35) * smoothstep(0.05, 0.5, weight);
+    int kind = int(p.tint.a + 0.5);
+    if (kind == 1 || (kind >= 8 && kind <= 13)) {
+        scale = clamp(canopy * mix(0.9, 1.25, own.y) / max(p.size.z, 0.05), scale, scale * 1.9);
+    }
+    scale *= 1.0 - smoothstep(end * 0.86, end, distance_to);
+    if (scale < 0.03) return;
+
+    float height = p.size.z * scale;
+    vec3 push = distance_to < 60.0 && grass.layers.z > 0 ? grassPush(base, height) : vec3(0.0);
+    float dry = grass.layers.y >= 0 ? terrainLayer(uv, grass.layers.y) : 0.0;
+    dry = clamp(dry * mix(0.55, 1.15, own.z) - 0.4 * smoothstep(0.5, 0.9, moisture), 0.0, 1.0);
+
+    // El nivel, por la distancia (con algo de azar: no cambian todas a la vez).
+    float lod_distance = distance_to * mix(0.88, 1.14, own.w) / max(p.grow.y, 0.25);
+    uint lod = lod_distance < p.place.w ? 0u : (lod_distance < p.range.z ? 1u : 2u);
+    lod = max(lod, uint(grass.plant_info.z));
+    uint variant = min(uint(fract(own.x * 13.7 + own.y * 7.1) * 3.0), 2u);
+    uint draw = (uint(kind) * kPlantVariants + variant) * kPlantLods + min(lod, 2u);
+
+    uint slot = atomicAdd(draws.total, 1u);
+    if (slot >= uint(grass.plant_info.y)) return;  // (plant_sort.comp cuenta como mucho las que caben)
+    PlantInstance item;
+    item.position = base - vec3(0.0, 0.012 * scale, 0.0);
+    item.ids = draw | (uint(chosen) << 8u);
+    item.shape = packUnorm4x8(vec4(fract(own.z * 7.0 + own.w), sqrt(min(scale, 4.0) / 4.0), dry, fract(own.y * 5.0 + own.z * 3.0)));
+    item.push = packSnorm4x8(vec4(push.xy / 1.5, normal.xz));
+    item.look = packUnorm4x8(vec4(own.w, lush, clamp(canopy * 0.5, 0.0, 1.0), push.z));
+    item.light = packUnorm4x8(vec4(lit / 1.5, 0.0, 0.0, 0.0));
+    items[slot] = item;
+    atomicAdd(draws.counts[draw], 1u);
+}

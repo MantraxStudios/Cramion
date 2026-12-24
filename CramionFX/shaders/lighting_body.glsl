@@ -118,7 +118,12 @@ layout(set = 0, binding = 6) uniform ShadowBuffer {
     vec4 split_distances;    // donde acaba cada cascada, en distancia de vista
     vec4 texel_world_sizes;  // cuanto mide un texel de cada cascada en el mundo
     vec4 params;             // x = resolucion, y = intensidad, z = depurar, w = mezcla
+    mat4 far_view_projection[4];  // sombras lejanas (far_shadows.glsl)
+    vec4 far_texels;
+    vec4 far_params;
 } shadows;
+#define FAR_SHADOW_MAP shadow_map
+#include "far_shadows.glsl"
 
 // Sombras de las luces locales. Mismo tipo de muestreador que las cascadas:
 // los focos tienen una capa cada uno y las luces puntuales seis consecutivas
@@ -280,12 +285,13 @@ const float kFogBaseHeight = 0.0;
 const float kFogHeightFalloff = 0.08;
 
 // Colores de depuracion de las cascadas (tecla C), como el modo de
-// visualizacion de cascadas de Unreal.
-const vec3 kCascadeColors[kShadowCascadeCount] = vec3[](
+// visualizacion de cascadas de Unreal; el ultimo, las sombras lejanas.
+const vec3 kCascadeColors[kShadowCascadeCount + 1] = vec3[](
     vec3(1.0, 0.35, 0.35),
     vec3(0.35, 1.0, 0.40),
     vec3(0.40, 0.55, 1.0),
-    vec3(1.0, 0.90, 0.35)
+    vec3(1.0, 0.90, 0.35),
+    vec3(0.80, 0.45, 1.0)
 );
 
 // sRGB -> lineal. Los colores de los bloques estan pensados para verse en
@@ -644,11 +650,70 @@ float sampleCascade(int cascade, vec3 world_position, vec3 normal, float n_dot_l
     return optimizedPcf(shadow_map, shadows.params.x, uv, projected.z, float(cascade));
 }
 
+// Cuanto del sol se queda dando vueltas dentro de la copa.
+const float kCrownScatter = 0.55;
+
+// Este pixel es una hoja (main lo pone antes de pedir sombras): su cara apunta
+// a cualquier lado, y apartarse por la normal un texel de medio metro la sacaba
+// de la copa, que quedaba plana, sin una hoja a la sombra. Se aparta hacia el
+// sol, lo que mide un texel: lo de fuera al sol y lo de dentro no.
+bool shadow_leaf = false;
+// Lo que mide el texel del ultimo mapa lejano que se leyo (m; 0 = ninguno).
+float far_shadow_texel = 0.0;
+
+// Sombras lejanas en una superficie: el nivel mas fino que la cubre, con el
+// mismo desplazamiento por la normal que las cascadas (en texeles suyos) y el
+// PCF de tienda, fundido con el siguiente en su borde; y lo animado encima.
+float farShadowTile(int tile, vec3 world_position, vec3 normal, float sin_theta, out float edge) {
+    float texel = shadows.far_texels[tile];
+    vec3 coord;
+    vec3 away = shadow_leaf ? normalize(-lights.sun_direction_intensity.xyz) * 1.2 : normal * (0.5 + 1.2 * sin_theta);
+    if (!farShadowCoord(tile, world_position + away * texel, 0.35 * texel, coord, edge)) {
+        edge = 1.0;
+        return 1.0;
+    }
+    return optimizedPcf(shadow_map, shadows.params.x, coord.xy, coord.z, shadows.far_params.w);
+}
+
+float farShadow(vec3 world_position, vec3 normal, float n_dot_l) {
+    int levels = int(shadows.far_params.x + 0.5);
+    if (levels <= 0) return 1.0;
+    float sin_theta = sqrt(clamp(1.0 - n_dot_l * n_dot_l, 0.0, 1.0));
+    float lit = 1.0;
+    for (int i = 0; i < levels; ++i) {
+        float edge;
+        float here = farShadowTile(i, world_position, normal, sin_theta, edge);
+        if (edge >= 1.0) continue;  // fuera de este nivel: el siguiente cubre mas
+        lit = here;
+        far_shadow_texel = shadows.far_texels[i];
+        float blend = smoothstep(0.86, 0.98, edge);
+        if (blend > 0.0) {
+            float next = 1.0;  // el ultimo se funde con el sol
+            if (i + 1 < levels) {
+                float next_edge;
+                next = farShadowTile(i + 1, world_position, normal, sin_theta, next_edge);
+            }
+            lit = mix(lit, next, blend);
+        }
+        break;
+    }
+    if (shadows.far_params.y > 0.5) {
+        float edge;
+        lit = min(lit, farShadowTile(kFarShadowAnimated, world_position, normal, sin_theta, edge));
+    }
+    return lit;
+}
+
 // Elige la cascada segun la distancia de vista y mezcla con la siguiente en la
 // franja de solape, para que el cambio de resolucion no se vea como una
-// costura.
-float shadowFactor(vec3 world_position, vec3 normal, float n_dot_l, out int cascade_index) {
+// costura. Mas alla de la ultima, las sombras lejanas (`far_maps`).
+float shadowFactor(vec3 world_position, vec3 normal, float n_dot_l, bool far_maps, out int cascade_index) {
     float view_depth = -(camera.view * vec4(world_position, 1.0)).z;
+    float max_distance = shadows.split_distances[kShadowCascadeCount - 1];
+    if (view_depth >= max_distance) {
+        cascade_index = kShadowCascadeCount;
+        return far_maps ? farShadow(world_position, normal, n_dot_l) : 1.0;
+    }
 
     int cascade = kShadowCascadeCount - 1;
     for (int i = 0; i < kShadowCascadeCount; ++i) {
@@ -667,7 +732,11 @@ float shadowFactor(vec3 world_position, vec3 normal, float n_dot_l, out int casc
         ++cascade;
         shadow = sampleCascade(cascade, world_position, normal, n_dot_l);
     }
-    if (shadow < 0.0) shadow = 1.0;  // ninguna lo cubre: iluminado
+    if (shadow < 0.0) {
+        // Ninguna lo cubre (la camara giro o salto): las lejanas.
+        cascade_index = kShadowCascadeCount;
+        return far_maps ? farShadow(world_position, normal, n_dot_l) : 1.0;
+    }
     cascade_index = cascade;
 
     float split = shadows.split_distances[cascade];
@@ -678,13 +747,67 @@ float shadowFactor(vec3 world_position, vec3 normal, float n_dot_l, out int casc
         if (next >= 0.0) shadow = mix(shadow, next, blend);
     }
 
-    // Al llegar al limite de la ultima cascada las sombras se desvanecen en vez
-    // de cortarse de golpe.
-    float max_distance = shadows.split_distances[kShadowCascadeCount - 1];
+    // Al llegar al limite de la ultima cascada se funden con las lejanas (sin
+    // ellas, con el sol) en vez de cortarse de golpe.
     float fade = clamp((view_depth - max_distance * 0.85) / (max_distance * 0.15), 0.0, 1.0);
-
-    return mix(shadow, 1.0, fade);
+    if (fade <= 0.0) return shadow;
+    return mix(shadow, far_maps ? farShadow(world_position, normal, n_dot_l) : 1.0, fade);
 }
+
+#ifndef CRAMION_COMPAT
+// Sol que se reparte dentro de una copa. La sombra de otra hoja no es negra: lo
+// que atraviesa y rebota en las de fuera sigue hacia dentro y se apaga con lo
+// hondo que se esta (los metros de copa que hay hasta el sol, que los dice el
+// mapa de sombras). 1 = en la superficie, 0 = muy dentro, o tapado por algo que
+// no es la copa (una casa, un monte: estan a muchos metros).
+float crownLight(vec3 world_position) {
+    float view_depth = -(camera.view * vec4(world_position, 1.0)).z;
+    float rotation = 0.0;
+    if (lights.environment.w >= 0.0) {
+        vec2 q = gl_FragCoord.xy + 3.917 * lights.environment.w;
+        rotation = fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+    }
+    const int kTaps = 4;
+    const float kPerMeter = 0.9;
+    const float kSpread = 0.45;  // metros alrededor
+    for (int cascade = 0; cascade < kShadowCascadeCount; ++cascade) {
+        if (view_depth >= shadows.split_distances[cascade]) continue;
+        mat4 m = shadows.light_view_projection[cascade];
+        vec3 ndc = (m * vec4(world_position, 1.0)).xyz;
+        if (any(greaterThan(abs(ndc.xy), vec2(0.98))) || ndc.z > 1.0) continue;
+        float per_meter = max(length(vec3(m[0][2], m[1][2], m[2][2])), 1e-6);
+        float spread = kSpread / max(shadows.texel_world_sizes[cascade] * shadows.params.x, 1e-6);
+        float light = 0.0;
+        for (int i = 0; i < kTaps; ++i) {
+            vec2 uv = ndc.xy * 0.5 + 0.5 + vogelDisk(i, kTaps, rotation) * spread;
+            float above = max(ndc.z - textureLod(shadow_depth, vec3(uv, float(cascade)), 0.0).r, 0.0) / per_meter;
+            light += exp(-kPerMeter * above);
+        }
+        return light / float(kTaps);
+    }
+    int levels = int(shadows.far_params.x + 0.5);
+    for (int level = 0; level < levels; ++level) {
+        vec3 coord;
+        float edge;
+        if (!farShadowCoord(level, world_position, 0.0, coord, edge)) continue;
+        mat4 m = shadows.far_view_projection[level];
+        float per_meter = max(length(vec3(m[0][2], m[1][2], m[2][2])), 1e-6);
+        // Un texel mide mas que una hoja: lo de fuera de la copa sale a menos de uno.
+        float shell = shadows.far_texels[level];
+        float spread = max(kSpread, shell) / max(shell * shadows.params.x, 1e-6);
+        float light = 0.0;
+        for (int i = 0; i < kTaps; ++i) {
+            vec2 uv = coord.xy + vogelDisk(i, kTaps, rotation) * spread;
+            float above = max(coord.z - textureLod(shadow_depth, vec3(uv, shadows.far_params.w), 0.0).r, 0.0) / per_meter;
+            light += exp(-kPerMeter * max(above - shell, 0.0));
+        }
+        // Con texeles asi de grandes, o con la funda de la copa, la media copa
+        // que mira al sol sale entera a cero metros: la media de su luz.
+        return light / float(kTaps) * mix(1.0, 0.4, smoothstep(0.2, 0.45, shell));
+    }
+    return 0.0;
+}
+#endif
 
 // -----------------------------------------------------------------------------
 // Sombras de las luces locales
@@ -1539,6 +1662,19 @@ float contactShadow(vec3 view_position, vec3 view_normal, vec3 view_to_light, fl
     return 1.0 - occlusion * grazing_fade;
 }
 
+// Las nubes salen a media resolucion y con ruido entrelazado por pixel. El TAA lo
+// promedia, pero Ray Reconstruction espera ruido blanco y lo dejaba como un
+// punteado: ahi se lee la media de 3x3 texeles, que es donde ese ruido se anula.
+vec4 cloudsAt(vec2 uv) {
+    if (lights.rt_shadows.x < 7.5) return texture(clouds_map, uv);
+    vec2 texel = 1.0 / vec2(textureSize(clouds_map, 0));
+    vec4 sum = vec4(0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) sum += texture(clouds_map, uv + vec2(x, y) * texel);
+    }
+    return sum / 9.0;
+}
+
 // Iluminacion minima del movil en Baja (kMobile). Misma salida que main().
 void mobileMain() {
     const ivec2 frag_pixel = ivec2(gl_FragCoord.xy);
@@ -1550,7 +1686,7 @@ void mobileMain() {
         // De dia sin astros (las estrellas son ruido fractal por pixel).
         color = skyColor(normalize(world_position - camera.position.xyz), lights.sky_sun.w < 0.98);
         if (lights.clouds.x > 0.5) {
-            vec4 clouds = texture(clouds_map, v_uv);
+            vec4 clouds = cloudsAt(v_uv);
             color = color * clouds.a + clouds.rgb;
         }
     } else {
@@ -1597,7 +1733,7 @@ void mobileMain() {
             float shadow = 1.0;
             if (shadows.params.y > 0.0) {
                 int cascade_index = 0;
-                shadow = mix(1.0, shadowFactor(world_position, normal, sun_n_dot_l, cascade_index), shadows.params.y);
+                shadow = mix(1.0, shadowFactor(world_position, normal, sun_n_dot_l, true, cascade_index), shadows.params.y);
             }
             shadow *= cloudShadow(world_position, sun_direction);
             vec3 h = normalize(sun_direction + view_direction);
@@ -1695,6 +1831,162 @@ void main() {
     mobileMain();
 }
 #else
+// -----------------------------------------------------------------------------
+// Luces por clusteres (las que no caben en las 32 puntuales y los 8 focos)
+// -----------------------------------------------------------------------------
+// Solo las del cluster del pixel. Sin sombras por rayos; el mapa de sombra si,
+// si la luz tiene hueco. Usa surface_model.
+vec3 clusterLighting(vec3 world_position, vec3 normal, vec3 geometric_normal, vec3 view_direction, vec3 albedo,
+                     float roughness, float metallic, vec3 f0, vec3 energy, bool translucent,
+                     float translucent_thickness, bool voxel_surface) {
+    vec3 color = vec3(0.0);
+    uvec2 cluster_range = clusterRange(gl_FragCoord.xy, world_position);
+    for (uint k = 0u; k < cluster_range.y; ++k) {
+        ClusterLight light = cluster_lights[cluster_items[cluster_range.x + k]];
+        // Luz de bloque (puntual con direction_inner.w = 1) sobre un voxel.
+        if (voxel_surface && light.params.x < -1.5 && light.params.x > -2.5 && light.direction_inner.w > 0.5) {
+            continue;
+        }
+        vec3 light_direction;
+        float distance_to_light;
+        vec3 radiance;
+        if (!clusterLightIncoming(light, world_position, light_direction, distance_to_light, radiance)) {
+            continue;
+        }
+        bool from_behind = dot(normal, light_direction) <= 0.0;
+        if (from_behind && !translucent) {
+            continue;
+        }
+        vec3 shadow_position = from_behind ? world_position - geometric_normal * translucent_thickness : world_position;
+        vec3 shadow_normal = from_behind ? -geometric_normal : geometric_normal;
+        float light_shadow = 1.0;
+        int slot = shadowSlot(light.params.y);
+        if (slot >= 0 && local_shadows.params.z > 0.0) {
+            float n_dot_shadow = max(dot(shadow_normal, light_direction), 0.0);
+            if (light.params.x < -1.5) {
+                light_shadow = pointShadow(slot, light.position_range.xyz, shadow_position, shadow_normal, n_dot_shadow);
+                light_shadow = mix(1.0, light_shadow,
+                                   local_shadows.params.z * local_shadows.point_params[slot].y * light.params.z);
+            } else {
+                light_shadow = spotShadow(slot, distance_to_light, shadow_position, shadow_normal, n_dot_shadow);
+                light_shadow = mix(1.0, light_shadow, local_shadows.params.z * light.params.z);
+            }
+        }
+        float light_size = light.params.w / max(distance_to_light, 0.01);
+        color += (from_behind ? radiance * disneyTranslucency(surface_model, normal, view_direction,
+                                                              light_direction, albedo, metallic)
+                              : shade(light_direction, radiance, normal, view_direction, albedo, roughness,
+                                      metallic, f0, energy, min(light_size, 1.0))) *
+                 light_shadow;
+    }
+    return color;
+}
+
+// -----------------------------------------------------------------------------
+// El aire entre la camara y una superficie
+// -----------------------------------------------------------------------------
+// `point_sky`: cuanto cielo ve el punto (0..1).
+vec3 surfaceAir(vec3 color, vec3 ray_direction, float distance_to_camera, float point_sky) {
+    // --- Niebla por altura hacia el color del cielo ---
+    // Mirando hacia el sol la niebla se ilumina (dispersion hacia delante),
+    // lo que da la sensacion de aire entre la camara y el horizonte.
+    // El aire solo dispersa la luz que le llega: en un interior o una
+    // calle estrecha no ve el cielo ni el sol, asi que su niebla es mucho
+    // mas oscura (si no, todo queda velado de azul). Se aproxima con la
+    // visibilidad del cielo del punto que se mira.
+    // El color es la luz MEDIA del cielo (el termino constante de su
+    // irradiancia), no el cielo de esa direccion: con el cielo la niebla
+    // "reflejaba" el skybox (su degradado, las nubes, la luna) sobre las
+    // paredes. Mas el halo hacia el sol y un minimo nocturno. Los
+    // armonicos ya estan divididos por pi: c0 * Y00 es esa radiancia
+    // media (dividir otra vez por pi oscurecia la niebla tres veces y el
+    // horizonte quedaba como una franja gris oscura).
+    vec3 fog_color = max(irradiance_sh.coefficients[0].rgb * 0.282095, vec3(0.0));
+    float sun_alignment = max(dot(ray_direction, lights.sky_sun.xyz), 0.0);
+    fog_color += toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w *
+                 pow(sun_alignment, 10.0) * 0.35 * smoothstep(-0.05, 0.1, lights.sky_sun.y);
+    // Pero solo para el aire cercano a la superficie: la visibilidad de la
+    // GI de pantalla (gi.a) es la del PUNTO, no la del aire entre la camara
+    // y el. En la niebla lejana sus huecos (siluetas, rayos que chocan con
+    // el terreno de al lado, ruido de las 16 rotaciones) ponian el color de
+    // la niebla casi a negro: manchas negras sobre la niebla con la GI
+    // encendida. Con la distancia pesa cada vez menos: el aire lejano ve
+    // el cielo.
+    float air_sky = mix(point_sky, 1.0, smoothstep(6.0, 40.0, distance_to_camera));
+    fog_color *= mix(0.08, 1.0, air_sky);
+    fog_color += toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * 0.05;
+    float fog = heightFog(distance_to_camera, ray_direction);
+    color = mix(color, fog_color, fog);
+    // --- Perspectiva aerea (Luz fisica; lights.fog_range.z, 0 = no) ---
+    // El mismo aire a escala de kilometros: lo lejano pierde contraste y
+    // se funde con el horizonte del cielo de esa direccion (azul de dia,
+    // calido hacia el sol al atardecer). Con la visibilidad del cielo del
+    // aire cercano, como la niebla (un interior no se vela de cielo).
+    if (lights.fog_range.z > 0.0) {
+        vec3 air = aerialTransmittance(camera.position.y, distance_to_camera, ray_direction,
+                                       lights.fog_range.z);
+        vec3 air_light = skyColor(aerialSkyDirection(ray_direction), false) * mix(0.08, 1.0, air_sky);
+        color = color * air + air_light * (1.0 - air);
+    }
+    return color;
+}
+
+#ifndef CRAMION_COMPAT
+// -----------------------------------------------------------------------------
+// Path tracing en tiempo real (VulkanRenderer::pathTracingRealtimeActive)
+// -----------------------------------------------------------------------------
+// Toda la luz que sale de la superficie (sol, cielo, luces, rebotes, reflejos y
+// emision) la trazo antes path_trace_common.glsl, un camino por pixel, y viene
+// en ssr_map con su ruido: lo quita DLSS Ray Reconstruction al escalar. Aqui
+// solo se anade lo que los rayos no ven: el destello de un rayo, el minimo de
+// noche, las luces por clusteres, la vision nocturna y el aire.
+vec3 tracedSurface(ivec2 pixel, float depth, vec3 world_position, out float surface_distance) {
+    vec4 traced = texelFetch(ssr_map, pixel, 0);  // a = el camino vio el cielo
+    vec4 normal_sample = texelFetch(g_normal, pixel, 0);
+    vec4 albedo_sample = texelFetch(g_albedo, pixel, 0);
+    vec4 material_sample = texelFetch(g_material, pixel, 0);
+    vec3 normal = decodeNormal(normal_sample.rg);
+    float roughness = clamp(normal_sample.b, 0.04, 1.0);
+    float packed_a = material_sample.a < 0.0 ? -material_sample.a - 0.5 : material_sample.a;
+    float metallic = packed_a - 2.0 * floor(packed_a * 0.5);
+    vec3 albedo = toLinear(albedo_sample.rgb);
+    surface_model = decodeShading(texelFetch(g_shading, pixel, 0), normal);
+
+    vec3 to_camera = camera.position.xyz - world_position;
+    surface_distance = length(to_camera);
+    vec3 view_direction = to_camera / max(surface_distance, 0.0001);
+
+    vec3 color = traced.rgb;
+    if (surface_model.model == kShadingUnlit) {
+        color = albedo + material_sample.rgb;
+    } else {
+        // Minimo de noche (luz de estrellas, rebotes lejanos) y destello de un rayo.
+        vec3 fill = toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * (1.0 - lights.sky_sun.w) * 0.25 *
+                    albedo_sample.a;
+        fill += vec3(0.75, 0.8, 1.0) * lights.rt_shadows.z * (0.45 + 0.55 * max(normal.y, 0.0)) * traced.a;
+        color += fill * albedo * (1.0 - metallic);
+        // De noche, lo que alumbra poco lo ven los bastones; lo que alumbra una
+        // luz de cerca conserva su color (aqui viene ya todo sumado: se decide
+        // por lo claro que esta).
+        if (lights.rt_shadows.y > 0.0) {
+            float cones = smoothstep(0.03, 0.3, dot(color, vec3(0.2126, 0.7152, 0.0722)));
+            color = mix(rodVision(color), color, cones);
+        }
+        if (clusterRange(gl_FragCoord.xy, world_position).y > 0u) {
+            vec3 geometric_normal = geometricNormal(depth, world_position, view_direction);
+            if (dot(geometric_normal, geometric_normal) < 0.5) geometric_normal = normal;
+            bool translucent = shadingTranslucency(surface_model) > 0.0;
+            float thickness = surface_model.model == kShadingGrass ? 0.01 : mix(0.01, 0.3, surface_model.params.z);
+            vec3 f0 = disneyF0(surface_model, albedo, normal_sample.a, metallic);
+            vec2 brdf = texture(brdf_lut, vec2(max(dot(normal, view_direction), 0.0001), roughness)).rg;
+            color += clusterLighting(world_position, normal, geometric_normal, view_direction, albedo, roughness,
+                                     metallic, f0, energyCompensation(brdf, f0), translucent, thickness, false);
+        }
+    }
+    return surfaceAir(color, -view_direction, surface_distance, clamp(traced.a, 0.0, 1.0));
+}
+#endif
+
 void main() {
     if (kMobile) {
         mobileMain();
@@ -1721,7 +2013,7 @@ void main() {
         color = skyColor(normalize(world_position - camera.position.xyz), true);
         // Las nubes tapan el cielo (y el disco del sol) y anaden su luz.
         if (lights.clouds.x > 0.5) {
-            vec4 clouds = texture(clouds_map, v_uv);
+            vec4 clouds = cloudsAt(v_uv);
             color = color * clouds.a + clouds.rgb;
         }
         // Sistema de ambiente: niebla en el horizonte (dias de niebla,
@@ -1741,7 +2033,14 @@ void main() {
         if (shadows.params.z > 1.5) {
             color = shadows.params.z > 2.5 ? vec3(0.03, 0.035, 0.045) : vec3(0.32, 0.38, 0.46);
         }
-    } else {
+    }
+#ifndef CRAMION_COMPAT
+    else if (lights.rt_shadows.x > 7.5) {
+        // Path tracing en tiempo real: la luz de la superficie ya viene trazada.
+        color = tracedSurface(frag_pixel, depth, world_position, surface_distance);
+    }
+#endif
+    else {
         vec4 normal_sample = texelFetch(g_normal, frag_pixel, 0);
         vec4 albedo_sample = texelFetch(g_albedo, frag_pixel, 0);
 
@@ -1839,7 +2138,23 @@ void main() {
         // poco: un suelo de 15% de cielo en todas partes llenaba los
         // interiores de una luz azul plana; ahi la luz es sobre todo la
         // rebotada (calida, de las zonas al sol).
-        float sky_visibility = mix(1.0, gi.a, 0.95);
+        // La hierba, con la GI y la oclusion de pantalla, poco: ven sus propias
+        // briznas como un muro alrededor de cada pixel y a la sombra salia casi
+        // negra; lo que se tapan entre ellas ya va en su oclusion.
+        bool screen_gi = lights.counts.w == 2;
+        if (surface_model.model == kShadingGrass) {
+            ssao = mix(1.0, ssao, 0.3);
+            ao = albedo_sample.a * ssao;
+            bent_normal = normal;
+        }
+        // Las hojas: lo que tapa su copa ya lo ven la GI (gi.a) y el mapa del
+        // cielo. Con la oclusion de la copa y la de pantalla encima, el lado en
+        // sombra de un abeto salia negro (el path tracing lo da verde). Sin GI,
+        // la de la copa es la unica: se queda a medias.
+        if (surface_model.model == kShadingSubsurface && shadingThickness(surface_model) < 0.2) {
+            ao = lights.counts.w != 0 ? 1.0 : mix(1.0, ao, 0.4);
+        }
+        float sky_visibility = mix(1.0, gi.a, screen_gi && surface_model.model == kShadingGrass ? 0.35 : 0.95);
         // Sin rayos: lo que lo tapa por encima aunque no salga en pantalla
         // (copas, tejados, techos de bloques); se queda la mas oscura de las
         // dos. Los voxeles no: su luz del cielo ya va en la oclusion (por
@@ -1870,7 +2185,8 @@ void main() {
         // Hojas y demas subsurface: la luz del cielo que les llega por detras
         // tambien las atraviesa (contra el cielo, una copa no se ve negra).
         if (translucent && !lm_irradiance) {
-            diffuse_ibl += irradianceSh(-normal) * sky_visibility * translucencyColor(surface_model, albedo) *
+            // (La rebotada, la misma por las dos caras: lo que traspasa es fino.)
+            diffuse_ibl += (irradianceSh(-normal) * sky_visibility + gi.rgb) * translucencyColor(surface_model, albedo) *
                            shadingTranslucency(surface_model) * 0.5 * (1.0 - metallic);
         }
 
@@ -1907,7 +2223,9 @@ void main() {
         float specular_ao = clamp(pow(n_dot_v + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao,
                                   0.0, 1.0);
         // GTAO: ademas, el cono visible de la normal doblada contra el reflejo.
-        if (gtao) {
+        // La hierba no: su normal es casi la del suelo (no la de la brizna) y,
+        // de refilon, el cono dejaba el reflejo del cielo en nada.
+        if (gtao && surface_model.model != kShadingGrass) {
             specular_ao = min(specular_ao, bentSpecularOcclusion(bent_normal, reflected, ao, roughness));
         }
         vec4 ssr = texelFetch(ssr_map, ivec2(gl_FragCoord.xy), 0);
@@ -1990,7 +2308,11 @@ void main() {
 
         // --- Luz direccional (sol), con sombras en cascada ---
         float sun_n_dot_l = max(dot(normal, sun_direction), 0.0);
+        shadow_leaf = surface_model.model == kShadingSubsurface && shadingThickness(surface_model) < 0.2;
 
+        // Copas lejanas sin rayos (leaf_screen, mas abajo): lo que se tapan unas
+        // hojas a otras y el mapa no ve.
+        float leaf_screen = 1.0;
         int cascade_index = 0;
         float shadow = 1.0;
         // El pelo recibe luz envolvente (hairBrdf) hasta N.L = -1/3: ahi
@@ -2029,10 +2351,18 @@ void main() {
             // canto al sol (ahi la malla plana de los rayos se tapa a trozos y
             // decide el mapa) y todo en cuanto la cara mira al sol.
             float traced_weight = 0.0;
+            // Mas alla de las cascadas, el minimo del rayo y de los mapas
+            // lejanos: el terreno de los rayos no es el mismo que dibuja la
+            // camara (otro LOD) y en una ladera a la sombra la luz se colaba a
+            // motas; el mapa no lo hace.
+            bool beyond = distance_to_camera_z > shadows.split_distances[kShadowCascadeCount - 1] * 0.85;
             if (rt_sun) {
                 float traced = rtLocalShadow(kRtSunId);
                 if (traced >= 0.0) {
-                    traced_weight = smoothstep(0.0, 0.12, geometric_n_dot_l);
+                    // (Hojas y hierba: su rayo sale ya fuera de ellas, vale entero.
+                    // La piel, que tambien es translucida, no.)
+                    bool thin_leaf = surface_model.model == kShadingGrass || shadow_leaf;
+                    traced_weight = thin_leaf ? 1.0 : smoothstep(0.0, 0.12, geometric_n_dot_l);
                     traced_term = mix(1.0, traced, traced_weight);
                 }
             }
@@ -2043,12 +2373,12 @@ void main() {
             if (rt_replaces_maps && traced_weight >= 1.0 && !cascade_view) {
                 // Sustituyen: la sombra es la del rayo, sin PCSS ni sombras de
                 // contacto encima (penumbras dobles, acne y despegadas del mapa).
-                shadow = traced_term;
+                shadow = beyond ? min(traced_term, farShadow(world_position, geometric_normal, geometric_n_dot_l))
+                                : traced_term;
             } else if (traced_term <= 0.0 && !cascade_view) {
                 shadow = 0.0;
             } else {
-                shadow = shadowFactor(world_position, geometric_normal, geometric_n_dot_l,
-                                      cascade_index);
+                shadow = shadowFactor(world_position, geometric_normal, geometric_n_dot_l, true, cascade_index);
                 // Detalle cercano que la cascada no resuelve. Se apaga antes de
                 // que la cascada se desvanezca (85 % de su alcance, shadowFactor):
                 // sola, sin la sombra grande, era una mancha negra suelta. La
@@ -2062,6 +2392,17 @@ void main() {
                                             shadows.split_distances[kShadowCascadeCount - 1] * 0.85);
                 }
                 shadow = min(shadow, traced_term);
+            }
+            // Copas lejanas sin rayos: con texeles mas grandes que un racimo de
+            // hojas (o la funda de la copa) el mapa no ve como se tapan unas a
+            // otras. De eso se ve mas cuanto mas de lado o a contraluz se mira
+            // (con el sol a la espalda, casi todas las que se ven estan al sol).
+            if (shadow_leaf && beyond && !rt_sun && far_shadow_texel > 0.0) {
+                float facing = dot(view_direction, sun_direction) * 0.5 + 0.5;
+                float end = shadows.split_distances[kShadowCascadeCount - 1];
+                leaf_screen = mix(1.0, 0.15 + 0.7 * facing * sqrt(facing),
+                                  smoothstep(end * 0.85, end, distance_to_camera_z) * smoothstep(0.2, 0.45, far_shadow_texel));
+                shadow *= leaf_screen;
             }
             shadow = mix(1.0, shadow, shadows.params.y);
         }
@@ -2086,13 +2427,25 @@ void main() {
         if (!sun_baked && !sun_from_lightmap && translucent && dot(normal, sun_direction) < translucent_gate) {
             int back_cascade = 0;
             vec3 back_position = world_position - geometric_normal * translucent_thickness;
+            // Lejos, el rayo o los mapas lejanos: sin ellos, la hierba y las copas
+            // en la sombra de un monte brillaban a contraluz como a pleno sol.
+            float traced_back = rt_sun ? rtLocalShadow(kRtSunId) : -1.0;
             float back_shadow = shadowFactor(back_position, -geometric_normal,
-                                             max(dot(-geometric_normal, sun_direction), 0.0), back_cascade);
-            back_shadow = mix(1.0, back_shadow, shadows.params.y) * cloudShadow(world_position, sun_direction);
+                                             max(dot(-geometric_normal, sun_direction), 0.0), true, back_cascade);
+            if (traced_back >= 0.0) back_shadow = min(back_shadow, traced_back);
+            back_shadow = mix(1.0, back_shadow * leaf_screen, shadows.params.y) * cloudShadow(world_position, sun_direction);
             color += sun_radiance * disneyTranslucency(surface_model, normal, view_direction, sun_direction, albedo,
                                                        metallic) *
                      back_shadow;
         }
+#ifndef CRAMION_COMPAT
+        // Copas: el sol que se reparte entre las hojas (crownLight). Calibrado
+        // con el path tracing del propio motor.
+        if (!kLite && shadow_leaf && !sun_baked && !sun_from_lightmap && lights.sun_direction_intensity.w > 0.0) {
+            color += sun_radiance * translucencyColor(surface_model, albedo) * albedo * shadingTranslucency(surface_model) *
+                     kCrownScatter * crownLight(world_position) * cloudShadow(world_position, sun_direction);
+        }
+#endif
 
         // Luz de la luna y del cielo: la ven los bastones de noche. Las luces
         // locales, que se suman despues, conservan su color.
@@ -2231,47 +2584,8 @@ void main() {
         }
 
         // --- Luces por clusteres (las que no caben arriba) ---
-        // Solo las del cluster del pixel. Sin sombras por rayos; el mapa de
-        // sombra si, si la luz tiene hueco.
-        uvec2 cluster_range = clusterRange(gl_FragCoord.xy, world_position);
-        for (uint k = 0u; k < cluster_range.y; ++k) {
-            ClusterLight light = cluster_lights[cluster_items[cluster_range.x + k]];
-            // Luz de bloque (puntual con direction_inner.w = 1) sobre un voxel.
-            if (voxel_surface && light.params.x < -1.5 && light.params.x > -2.5 && light.direction_inner.w > 0.5) {
-                continue;
-            }
-            vec3 light_direction;
-            float distance_to_light;
-            vec3 radiance;
-            if (!clusterLightIncoming(light, world_position, light_direction, distance_to_light, radiance)) {
-                continue;
-            }
-            bool from_behind = dot(normal, light_direction) <= 0.0;
-            if (from_behind && !translucent) {
-                continue;
-            }
-            vec3 shadow_position = from_behind ? world_position - geometric_normal * translucent_thickness : world_position;
-            vec3 shadow_normal = from_behind ? -geometric_normal : geometric_normal;
-            float light_shadow = 1.0;
-            int slot = shadowSlot(light.params.y);
-            if (slot >= 0 && local_shadows.params.z > 0.0) {
-                float n_dot_shadow = max(dot(shadow_normal, light_direction), 0.0);
-                if (light.params.x < -1.5) {
-                    light_shadow = pointShadow(slot, light.position_range.xyz, shadow_position, shadow_normal, n_dot_shadow);
-                    light_shadow = mix(1.0, light_shadow,
-                                       local_shadows.params.z * local_shadows.point_params[slot].y * light.params.z);
-                } else {
-                    light_shadow = spotShadow(slot, distance_to_light, shadow_position, shadow_normal, n_dot_shadow);
-                    light_shadow = mix(1.0, light_shadow, local_shadows.params.z * light.params.z);
-                }
-            }
-            float light_size = light.params.w / max(distance_to_light, 0.01);
-            color += (from_behind ? radiance * disneyTranslucency(surface_model, normal, view_direction,
-                                                                  light_direction, albedo, metallic)
-                                  : shade(light_direction, radiance, normal, view_direction, albedo, roughness,
-                                          metallic, f0, energy, min(light_size, 1.0))) *
-                     light_shadow;
-        }
+        color += clusterLighting(world_position, normal, geometric_normal, view_direction, albedo, roughness, metallic,
+                                 f0, energy, translucent, translucent_thickness, voxel_surface);
 
         // --- Emision propia (bloques luminosos, materiales emisivos) ---
         // Con lightmap lleva tambien su luz horneada: el SSAO la oscurece (lo
@@ -2287,6 +2601,15 @@ void main() {
         // Se sustituye el color, no se multiplica: mezclado con el albedo y las
         // luces no se distinguirian unas cascadas de otras.
         if (shadows.params.z > 0.5 && shadows.params.z < 1.5) {
+            if (sun_n_dot_l <= 0.0) {
+                // De espaldas al sol no se lee ningun mapa: el color de la que le
+                // toca por distancia, en sombra (antes salian con el de la 0).
+                cascade_index = kShadowCascadeCount;
+                for (int i = kShadowCascadeCount - 1; i >= 0; --i) {
+                    if (distance_to_camera_z < shadows.split_distances[i]) cascade_index = i;
+                }
+                shadow = 0.0;
+            }
             color = kCascadeColors[cascade_index] * (0.25 + 0.75 * shadow);
         }
         // --- Vista Escena del editor: Unlit (el color del material, sin luz)
@@ -2301,48 +2624,9 @@ void main() {
             color = lightmapped ? emission : vec3(0.25, 0.0, 0.25);
         }
 
-        // --- Niebla por altura hacia el color del cielo ---
-        // Mirando hacia el sol la niebla se ilumina (dispersion hacia delante),
-        // lo que da la sensacion de aire entre la camara y el horizonte.
-        // El aire solo dispersa la luz que le llega: en un interior o una
-        // calle estrecha no ve el cielo ni el sol, asi que su niebla es mucho
-        // mas oscura (si no, todo queda velado de azul). Se aproxima con la
-        // visibilidad del cielo del punto que se mira.
-        // El color es la luz MEDIA del cielo (el termino constante de su
-        // irradiancia), no el cielo de esa direccion: con el cielo la niebla
-        // "reflejaba" el skybox (su degradado, las nubes, la luna) sobre las
-        // paredes. Mas el halo hacia el sol y un minimo nocturno. Los
-        // armonicos ya estan divididos por pi: c0 * Y00 es esa radiancia
-        // media (dividir otra vez por pi oscurecia la niebla tres veces y el
-        // horizonte quedaba como una franja gris oscura).
-        vec3 ray_direction = -view_direction;
-        vec3 fog_color = max(irradiance_sh.coefficients[0].rgb * 0.282095, vec3(0.0));
-        float sun_alignment = max(dot(ray_direction, lights.sky_sun.xyz), 0.0);
-        fog_color += toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w *
-                     pow(sun_alignment, 10.0) * 0.35 * smoothstep(-0.05, 0.1, lights.sky_sun.y);
-        // Pero solo para el aire cercano a la superficie: la visibilidad de la
-        // GI de pantalla (gi.a) es la del PUNTO, no la del aire entre la camara
-        // y el. En la niebla lejana sus huecos (siluetas, rayos que chocan con
-        // el terreno de al lado, ruido de las 16 rotaciones) ponian el color de
-        // la niebla casi a negro: manchas negras sobre la niebla con la GI
-        // encendida. Con la distancia pesa cada vez menos: el aire lejano ve
-        // el cielo.
-        float point_sky = isnan(gi.a) ? 1.0 : clamp(gi.a, 0.0, 1.0);
-        float air_sky = mix(point_sky, 1.0, smoothstep(6.0, 40.0, distance_to_camera));
-        fog_color *= mix(0.08, 1.0, air_sky);
-        fog_color += toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * 0.05;
-        float fog = flat_view ? 0.0 : heightFog(distance_to_camera, ray_direction);
-        color = mix(color, fog_color, fog);
-        // --- Perspectiva aerea (Luz fisica; lights.fog_range.z, 0 = no) ---
-        // El mismo aire a escala de kilometros: lo lejano pierde contraste y
-        // se funde con el horizonte del cielo de esa direccion (azul de dia,
-        // calido hacia el sol al atardecer). Con la visibilidad del cielo del
-        // aire cercano, como la niebla (un interior no se vela de cielo).
-        if (!flat_view && lights.fog_range.z > 0.0) {
-            vec3 air = aerialTransmittance(camera.position.y, distance_to_camera, ray_direction,
-                                           lights.fog_range.z);
-            vec3 air_light = skyColor(aerialSkyDirection(ray_direction), false) * mix(0.08, 1.0, air_sky);
-            color = color * air + air_light * (1.0 - air);
+        // --- El aire entre la camara y la superficie ---
+        if (!flat_view) {
+            color = surfaceAir(color, -view_direction, distance_to_camera, isnan(gi.a) ? 1.0 : clamp(gi.a, 0.0, 1.0));
         }
         surface_distance = distance_to_camera;
     }

@@ -71,7 +71,7 @@ endif()
 # Escaladores de los fabricantes (se cargan al elegirlos; sin ellos, TAA) y
 # sus licencias: AMD FSR 3.1 (MIT) y el runtime de NVIDIA DLSS (redistribuible
 # con la aplicacion segun la licencia del SDK).
-foreach(dll amd_fidelityfx_vk.dll nvngx_dlss.dll)
+foreach(dll amd_fidelityfx_vk.dll nvngx_dlss.dll nvngx_dlssd.dll)
     if(EXISTS "${BIN_DIR}/${dll}")
         file(COPY "${BIN_DIR}/${dll}" DESTINATION "${stage}")
     else()

@@ -67,8 +67,13 @@ layout(std140, set = 0, binding = 14) uniform VfxShadows {
     vec4 split_distances;
     vec4 texel_world_sizes;
     vec4 params;  // x = resolucion, y = intensidad (0 = sin sombras)
+    mat4 far_view_projection[4];  // sombras lejanas (far_shadows.glsl)
+    vec4 far_texels;
+    vec4 far_params;
 } shadows;
 layout(set = 0, binding = 15) uniform sampler2DArrayShadow shadow_map;
+#define FAR_SHADOW_MAP shadow_map
+#include "far_shadows.glsl"
 #define CLUSTER_SET 0
 #define CLUSTER_LIGHTS_BINDING 16
 #define CLUSTER_GRID_BINDING 17
@@ -91,11 +96,12 @@ float vfxSunShadow(vec3 world_position, vec3 to_sun) {
     vec4 light_clip = shadows.light_view_projection[cascade] * vec4(p, 1.0);
     vec3 projected = light_clip.xyz / light_clip.w;
     vec2 uv = projected.xy * 0.5 + 0.5;
-    if (projected.z > 1.0 || projected.z < 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-        return 1.0;
+    float lit = 1.0;
+    if (projected.z <= 1.0 && projected.z >= 0.0 && all(greaterThanEqual(uv, vec2(0.0))) &&
+        all(lessThanEqual(uv, vec2(1.0)))) {
+        lit = texture(shadow_map, vec4(uv, float(cascade), projected.z));
     }
-    float lit = texture(shadow_map, vec4(uv, float(cascade), projected.z));
-    return mix(1.0, lit, shadows.params.y);
+    return mix(1.0, withFarSunShadow(lit, view_depth, world_position), shadows.params.y);
 }
 #endif
 

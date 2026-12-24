@@ -32,6 +32,10 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "rt_common.glsl"
 
+// Modelo de sombreado del pixel: las hojas (3) y la hierba (7) reciben el sol
+// tambien por detras.
+layout(set = 0, binding = 10) uniform sampler2D g_shading;
+
 const int kSlots = 4;
 // Como LocalLightShadows::kNearPlane: lo que esta a menos de 20 cm de la luz
 // (su bombilla, el poste de la farola) no tapa.
@@ -41,11 +45,18 @@ const float kNearPlane = 0.2;
 // de su disco (0.53 grados): sombra nitida al pie de las cosas y que se
 // difumina con la distancia (penumbra real). Ve el escenario y el terreno con
 // su forma exacta y llega mas alla de las cascadas (la sombra de una montana
-// al atardecer a kilometros). Los arboles no: en el raster se mecen con el
-// viento y su sombra la pone el mapa de cascadas. lighting.frag se queda con
-// la mas oscura de las dos.
+// al atardecer a kilometros). Los arboles, solo de lejos: cerca se mecen con el
+// viento y su sombra la pone el mapa de cascadas; donde ese mapa se acaba
+// (treeShadowStart) los ponen los rayos. Antes no los ponia nadie: a mas de
+// 100 m el bosque entero, su suelo y el prado quedaban a pleno sol.
+// lighting.frag se queda con la mas oscura de las dos.
 const int kSunId = kMaxPointLights + kMaxSpotLights;
-const float kSunAngularRadius = 0.00465;
+
+// push.previous_view_projection no se usa en esta pasada: su primera columna
+// lleva x = desde donde ven los rayos los arboles (m; 0 = nunca) y y = radio
+// angular del sol (radianes).
+float treeShadowStart() { return push.previous_view_projection[0].x; }
+float sunAngularRadius() { return clamp(push.previous_view_projection[0].y, 0.0005, 0.2); }
 
 // Como unoccludedMask (rt_common.glsl) pero devuelve la distancia al primer
 // impacto que encuentra (-1 = nada tapa). No es la del mas cercano (el rayo
@@ -125,11 +136,15 @@ void main() {
     int flags = int(push.params.z + 0.5);
     bool want_local = (flags & 1) != 0;
     vec3 to_sun = -normalize(lights.sun_direction_intensity.xyz);
+    // Hojas y hierba (la piel tambien es el modelo 3, pero gruesa).
+    vec4 shading = texelFetch(g_shading, pixel, 0);
+    int model = int(shading.r * 255.0 + 0.5);
+    bool thin = model == 7 || (model == 3 && shading.a < 0.2);
 
     // Ninguna luz le da de cara (el sol por detras y ninguna local cerca): nada
     // que trazar, y la normal de la cara real (5 lecturas de profundidad) no
     // hace falta. Es la mitad de la escena con solo el sol.
-    bool any_candidate = (flags & 2) != 0 && dot(normal, to_sun) > 0.0;
+    bool any_candidate = (flags & 2) != 0 && (thin || dot(normal, to_sun) > 0.0);
     for (int i = 0; want_local && !any_candidate && i < min(lights.counts.x, kMaxPointLights); ++i) {
         vec3 to_light = lights.points[i].position_range.xyz - position;
         any_candidate = lights.points[i].shadow.y > 0.0 &&
@@ -149,7 +164,7 @@ void main() {
 
     vec3 geometric = gbufferGeometricNormal(pixel, position, normal);
     float distance_to_camera = length(camera.position.xyz - position);
-    bool want_sun = (flags & 2) != 0 && dot(normal, to_sun) > 0.0 && dot(geometric, to_sun) > 0.0;
+    bool want_sun = (flags & 2) != 0 && (thin || (dot(normal, to_sun) > 0.0 && dot(geometric, to_sun) > 0.0));
     int ids[kSlots] = int[](-1, -1, -1, -1);
     float scores[kSlots] = float[](0.0, 0.0, 0.0, 0.0);
     if (want_sun) {
@@ -205,15 +220,27 @@ void main() {
             vec3 sun_tangent = normalize(cross(abs(to_sun.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), to_sun));
             vec3 sun_bitangent = cross(to_sun, sun_tangent);
             vec2 xi = sampleNoise(vec2(pixel), 0.913);
-            float r = kSunAngularRadius * sqrt(xi.x);
+            float sun_radius = sunAngularRadius();
+            float r = sun_radius * sqrt(xi.x);
             float angle = 2.0 * kPi * xi.y;
             vec3 direction = normalize(to_sun + (sun_tangent * cos(angle) + sun_bitangent * sin(angle)) * r);
             // (kMaskLayerLocalOut: lo que solo quitan las luces locales sigue tapando el
             // sol; los bloques, si sus capas tienen sombra del sol: bit 2. RM2-capas.)
-            float sun_hit = occluderDistance(origin, direction, 20000.0, kMaskScenery | kMaskTerrain | kMaskLayerLocalOut,
-                                             (flags & 4) == 0);
+            uint sun_mask = kMaskScenery | kMaskTerrain | kMaskLayerLocalOut;
+            // Los arboles entran poco a poco en el ultimo quinto del mapa (un
+            // rayo si y otro no; el filtro lo funde): sin costura.
+            float trees_from = treeShadowStart();
+            if (trees_from > 0.0 &&
+                distance_to_camera > trees_from * (0.8 + 0.2 * sampleNoise(vec2(pixel), 0.417).x)) {
+                sun_mask |= kMaskFoliage;
+            }
+            // Una hoja no se tapa a si misma: su copia en la escena de rayos esta
+            // quieta y no donde la lleva el viento. El rayo sale ya fuera de ella.
+            vec3 sun_origin = thin ? position + direction * ((model == 7 ? 0.12 : 0.25) + 0.002 * distance_to_camera)
+                                   : origin;
+            float sun_hit = occluderDistance(sun_origin, direction, 20000.0, sun_mask, (flags & 4) == 0);
             // Penumbra del sol: el diametro angular del disco por la distancia.
-            result[k] = float(id + 1) * 32.0 + encodeVisibility(sun_hit, sun_hit * 2.0 * kSunAngularRadius);
+            result[k] = float(id + 1) * 32.0 + encodeVisibility(sun_hit, sun_hit * 2.0 * sun_radius);
             continue;
         }
         bool spot = id >= kMaxPointLights;

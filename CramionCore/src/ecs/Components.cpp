@@ -164,6 +164,38 @@ void Light::reflect(PropertyVisitor& v) {
                      "Capas de render (Mesh Renderer) cuya sombra proyecta esta luz"},
                     shadow_layers);
     }
+    if (!all && (type != LightType::Directional || !cast_shadows)) return;
+    if (v.beginGroup("Cascadas (CSM)")) {
+        v.field({"csm_distance", "Distancia de sombras",
+                 "Metros hasta los que llegan las cuatro cascadas nitidas. Mas lejos = sombras finas mas lejos, pero "
+                 "menos detalle cerca (el mismo mapa cubre mas). 0 = automatico (100 m). Los equipos modestos usan "
+                 "una parte; el jugador puede mandar otra con Graphics.set(\"shadow_distance\")"},
+                csm_distance, FloatRange{0.0f, 1000.0f, 1.0f, "%.0f m"});
+        v.field({"csm_distribution", "Reparto",
+                 "Como se reparten las cascadas sin distancias a mano: 0 = tramos iguales, 1 = casi todo el detalle "
+                 "junto a la camara"},
+                csm_distribution, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+        v.field({"csm_split_1", "Cascada 1 hasta", "Metros donde acaba la mas nitida. 0 = automatico"}, csm_split_1,
+                FloatRange{0.0f, 1000.0f, 0.5f, "%.1f m"});
+        v.field({"csm_split_2", "Cascada 2 hasta", "Metros donde acaba la segunda. 0 = automatico"}, csm_split_2,
+                FloatRange{0.0f, 1000.0f, 0.5f, "%.1f m"});
+        v.field({"csm_split_3", "Cascada 3 hasta",
+                 "Metros donde acaba la tercera (la cuarta llega a la distancia de sombras). 0 = automatico"},
+                csm_split_3, FloatRange{0.0f, 1000.0f, 0.5f, "%.1f m"});
+        v.field({"csm_blend", "Mezcla entre cascadas",
+                 "Parte final de cada cascada que se funde con la siguiente, para que el cambio no se vea como una "
+                 "linea. 0 = corte seco"},
+                csm_blend, FloatRange{0.0f, 0.5f, 0.01f, "%.2f", true});
+        v.field({"far_shadows", "Sombras lejanas",
+                 "Mas alla de las cascadas: arboles, montes, casas y personajes grandes siguen dando sombra hasta el "
+                 "horizonte (mapas aparte que se redibujan de vez en cuando). Sin ellas, lo lejano queda todo al sol"},
+                far_shadows);
+        if (all || far_shadows) {
+            v.field({"far_shadow_distance", "Sombras lejanas hasta", "Metros. 0 = automatico: hasta donde haya algo cargado"},
+                    far_shadow_distance, FloatRange{0.0f, 8000.0f, 10.0f, "%.0f m"});
+        }
+        v.endGroup();
+    }
 }
 
 void Camera::reflect(PropertyVisitor& v) {

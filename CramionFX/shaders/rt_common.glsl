@@ -54,6 +54,8 @@ layout(set = 0, binding = 5) uniform LightBuffer {
     vec4 environment;
     vec4 rain;   // x = humedad, y = charcos, z = segundos, w = error del LOD de la camara (m por m)
     vec4 flood;  // zona inundada: xy = centro (x, z), zw = radios
+    vec4 cloud_shadow;  // sombra de las nubes: xy = centro (x, z), z = lado (m; 0 = no), w = fuerza
+    vec4 rt_shadows;    // (lighting_body.glsl)
 } lights;
 
 // Separacion del origen de un rayo que sale de lo que ve la camara (G-buffer):

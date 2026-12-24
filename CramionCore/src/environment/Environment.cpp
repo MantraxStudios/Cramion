@@ -918,6 +918,7 @@ void applyToGrass(const EnvironmentFrame& frame, gfx::GrassDesc& grass) {
         grass.tip_color = grass.tip_color + (Vec3{0.86f, 0.88f, 0.92f} - grass.tip_color) * (c * 0.8f);
         grass.base_color = grass.base_color + (Vec3{0.55f, 0.57f, 0.6f} - grass.base_color) * (c * 0.5f);
         grass.height *= 1.0f - 0.6f * c;
+        grass.plant_size *= 1.0f - 0.45f * c;
         grass.bend += 0.25f * c;
         grass.dry_color = grass.dry_color + (Vec3{0.8f, 0.82f, 0.86f} - grass.dry_color) * (c * 0.7f);
     }

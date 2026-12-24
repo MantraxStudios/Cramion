@@ -44,6 +44,7 @@ void ShadowCascades::update(const Camera& camera, const DirectionalLight& sun,
     const auto map_size = static_cast<float>(shadow_map_size);
 
     float split_near = near_plane;
+    float previous_split = near_plane;
 
     for (std::uint32_t i = 0; i < kShadowCascadeCount; ++i) {
         // --- 1) Donde acaba esta cascada ---
@@ -52,7 +53,16 @@ void ShadowCascades::update(const Camera& camera, const DirectionalLight& sun,
         const float fraction = static_cast<float>(i + 1) / static_cast<float>(kShadowCascadeCount);
         const float logarithmic = distribution_near * std::pow(ratio, fraction);
         const float uniform = distribution_near + range * fraction;
-        const float split_far = distribution_ * logarithmic + (1.0f - distribution_) * uniform;
+        float split_far = distribution_ * logarithmic + (1.0f - distribution_) * uniform;
+        if (i + 1 < kShadowCascadeCount) {
+            // A mano (Light > Cascadas): el corte pedido, siempre detras del
+            // anterior y con sitio para las que quedan.
+            if (manual_splits_[i] > 0.0f) split_far = manual_splits_[i];
+            const float left = static_cast<float>(kShadowCascadeCount - 1 - i);
+            split_far = std::max(split_far, previous_split * 1.05f + 0.25f);
+            split_far = std::min(split_far, far_plane * (1.0f - 0.04f * left));
+        }
+        previous_split = split_far;
 
         // --- 2) Las 8 esquinas de esta seccion del frustum, en el mundo ---
         // Camara ortografica: la seccion es una caja (la misma que su
@@ -126,6 +136,59 @@ void ShadowCascades::update(const Camera& camera, const DirectionalLight& sun,
         // haya solape donde mezclar las dos y la transicion no se vea.
         split_near = split_far * 0.96f;
     }
+}
+
+std::uint32_t farShadowRadii(float near_distance, float far_distance, std::array<float, kFarShadowLevels>& radii) {
+    const float start = std::max(near_distance, 10.0f);
+    const float span = std::max(far_distance / start, 1.5f);
+    // Hasta unas 4,5 veces entre un nivel y el siguiente: menos niveles si no
+    // hace falta llegar lejos.
+    std::uint32_t count = 1;
+    while (count < kFarShadowLevels && std::pow(span, 1.0f / static_cast<float>(count)) > 4.5f) ++count;
+    const float ratio = std::pow(span, 1.0f / static_cast<float>(count));
+    float radius = start;
+    for (std::uint32_t i = 0; i < kFarShadowLevels; ++i) {
+        if (i < count) radius *= ratio;
+        radii[i] = radius;
+    }
+    return count;
+}
+
+SunShadowVolume shadowVolume(const ShadowCascade& cascade, const Vec3& light_direction, std::uint32_t shadow_map_size,
+                             float caster_margin) {
+    // El centro de la esfera de la cascada: la caja va de `caster_margin`
+    // metros por detras de ella (hacia el sol) a su borde lejano.
+    const float sphere = cascade.texel_world_size * static_cast<float>(std::max(shadow_map_size, 1u)) * 0.5f;
+    const float depth_range = std::max(2.0f * sphere + caster_margin, 1e-3f);
+    const Vec4 c = core::inverse(cascade.light_view_projection) *
+                   Vec4{0.0f, 0.0f, (sphere + caster_margin) / depth_range, 1.0f};
+    const float w = std::abs(c.w) > 1e-6f ? c.w : 1.0f;
+    return SunShadowVolume{Vec3{c.x, c.y, c.z} * (1.0f / w), sphere, core::normalize(light_direction) * -1.0f};
+}
+
+FarShadowLevel fitFarShadow(const Vec3& center, const Vec3& light_direction, float radius, std::uint32_t tile_size) {
+    FarShadowLevel level;
+    const Vec3 direction =
+        core::length(light_direction) > 1e-6f ? core::normalize(light_direction) : Vec3{0.0f, -1.0f, 0.0f};
+    const Vec3 up = (std::abs(direction.y) > 0.99f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{0.0f, 1.0f, 0.0f};
+    const auto size = static_cast<float>(std::max(tile_size, 1u));
+    // La camara del sol mira al centro desde el borde de la esfera (con un 5 %
+    // de aire delante y detras).
+    const float half_depth = radius * 1.05f;
+    const Mat4 view = core::lookAt(center - direction * half_depth, center, up);
+    Mat4 matrix = core::orthographic(-radius, radius, -radius, radius, 0.0f, 2.0f * half_depth) * view;
+    // A la rejilla de texeles: al redibujarlo desde otro sitio los bordes caen
+    // en los mismos texeles y no saltan.
+    const Vec4 origin = matrix * Vec4{0.0f, 0.0f, 0.0f, 1.0f};
+    const float x = origin.x * size * 0.5f;
+    const float y = origin.y * size * 0.5f;
+    matrix.m[3][0] += (std::round(x) - x) * 2.0f / size;
+    matrix.m[3][1] += (std::round(y) - y) * 2.0f / size;
+    level.light_view_projection = matrix;
+    level.center = center;
+    level.radius = radius;
+    level.texel_world_size = 2.0f * radius / size;
+    return level;
 }
 
 void ShadowCascades::fitStatic(const core::Aabb& world_box, const DirectionalLight& sun, std::uint32_t shadow_map_size) {

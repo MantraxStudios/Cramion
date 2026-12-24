@@ -14,6 +14,10 @@
 //                 flotacion de Jolt y para consultas del juego.
 //   oceanSpectrum el espectro del oceano (lo sube RenderSync a la GPU).
 //   waterTime     reloj compartido por el render y la fisica.
+//
+// Las olas notan el fondo (WaterGround.h): se achican con la hondura, y en la
+// playa del oceano se forman las de orilla (shoreWave), que crecen, rompen y
+// suben por la arena.
 
 #include "CramionCore/ecs/Reflection.h"
 
@@ -73,6 +77,11 @@ struct WaterBody {
     float god_rays = 1.0f;         // rayos de sol bajo la superficie
     float particles = 1.0f;        // particulas en suspension
 
+    // --- Lo que lo toca ---
+    float ripple_strength = 1.0f;  // ondas de lo que se mueve por el agua (1 = como en la vida real)
+    float contact_foam = 1.0f;     // espuma alrededor de rocas, postes y cascos
+    bool dry_hulls = true;         // sin agua dentro de las barcas
+
     // --- Fisica (Jolt) ---
     bool buoyancy = true;
     float density = 1.0f;         // flotacion relativa (1 = agua)
@@ -112,8 +121,17 @@ WaterSample sampleWater(const WaterBody& body, const core::Mat4& world, const co
 
 // Desplazamiento Gerstner de un punto de la cuadricula (x, z del mundo) en el
 // instante `time`: xyz = desplazamiento, `normal` y `jacobian` (espuma).
+// `depth` = hondura (m): las olas largas se achican donde hay poca.
 core::Vec3 gerstner(const WaterBody& body, float x, float z, float time, core::Vec3* normal = nullptr,
-                    float* jacobian = nullptr);
+                    float* jacobian = nullptr, float depth = 1000.0f);
+
+// Olas de orilla en un punto (x, z relativos al origen del agua) con `depth` m
+// de agua y el fondo bajando hacia `gradient` (m por m): altura (m). La MISMA
+// cuenta que shoreWave en water_common.glsl.
+float shoreWave(float x, float z, float depth, core::Vec2 gradient, float time, float period, float height, core::Vec2 wind);
+// Periodo (s) y altura (m) de las olas de orilla del oceano, segun su oleaje.
+core::Vec2 oceanShore(float significant_height, float peak_wavelength);
+inline constexpr float kShoreSlope = 1.0f / 15.0f;  // playa de referencia (la fase de las olas de orilla)
 
 // Linea central del rio en el mundo, subdividida (Catmull-Rom) cada `step` m:
 // posicion y ancho por punto.
@@ -124,6 +142,11 @@ struct RiverSample {
     float distance = 0.0f;  // a lo largo del rio (m)
 };
 std::vector<RiverSample> riverCenterline(const WaterBody& body, const core::Mat4& world, float step = 1.0f);
+// Donde hace espuma un rio, por muestra de su linea: x = agua blanca (0..1): nace
+// en los escalones, las cuestas fuertes y los estrechamientos y se deshace
+// corriente abajo; y = curva (-1..1): > 0 si la orilla de fuera es la del lado
+// (-tangente.z, tangente.x). El resto del rio va liso.
+std::vector<core::Vec2> riverFoam(const std::vector<RiverSample>& line, float flow_speed);
 // sampleWater con la linea central del rio ya calculada (riverCenterline con
 // paso 1 m): para muchas consultas al mismo rio en el mismo instante (la
 // flotacion de cada cuerpo en cada paso de la fisica).
@@ -193,6 +216,19 @@ void advanceWaterTime(float delta_seconds);
 using UnderwaterOverride = std::function<int(const core::Vec3& camera)>;
 void setUnderwaterOverride(UnderwaterOverride test);
 int underwaterOverride(const core::Vec3& camera);
+
+// El agua de un mundo de bloques (VoxelSystem), para sus ondas y su fondo.
+struct BlockWater {
+    // Altura de la superficie libre del agua mas cercana a `point`, a no mas de `radius` m
+    // (0 = solo en su columna); false = no hay.
+    std::function<bool(const core::Vec3& point, float radius, float& surface)> surface;
+    // Altura de lo solido en la columna (x, z) a la altura del agua `level` o por debajo; false = no se sabe.
+    std::function<bool(float x, float z, float level, float& height)> ground;
+    // Cambia con los bloques.
+    std::function<std::uint64_t()> version;
+};
+void setBlockWater(BlockWater source);
+const BlockWater& blockWater();
 
 void registerWaterComponents();
 

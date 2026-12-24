@@ -2609,6 +2609,10 @@ private:
         bool reflection_probe = true;
         bool occlusion_culling = true;
         bool cascade_debug = false;
+        bool path_tracing_realtime = false;
+        std::uint32_t path_tracing_realtime_bounces = 3;
+        float path_tracing_sun_angle = 0.53f;
+        std::uint32_t path_tracing_realtime_samples = 1;
     };
     std::optional<PlayGraphics> play_graphics_;
     int step_requests_ = 0;         // "Paso" en pausa

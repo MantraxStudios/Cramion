@@ -595,6 +595,7 @@ private:
     };
     std::vector<TerrainSample> terrain_samples_;
     bool groundHeight(float x, float z, float& height) const;
+    void syncWaterGround(World& world, const core::Vec3& camera_position);
     void syncWater(World& world, gfx::VulkanRenderer& renderer, float delta_seconds,
                    const core::Vec3& camera_position);
     struct RiverMesh {
@@ -706,23 +707,46 @@ private:
     void applyInverseKinematics(World& world, Entity entity, const InverseKinematics& ik, anim::Animator& animator,
                                 const asset::ModelData& data, std::uint32_t model, IKSmoothing& smooth,
                                 float delta_seconds);
-    // Olas interactivas: la simulacion y donde estaba cada cuerpo el frame
-    // anterior (su velocidad).
-    water::RippleSimulation ripples_;
-    std::unordered_map<entt::entity, core::Vec3> ripple_previous_;
-    // Agua de este frame para las ondas (rio: con su linea en cache).
+    // Ondas de lo que se mueve por el agua: donde estaba cada cuerpo en el
+    // ultimo paso (su velocidad y cuanto tenia bajo el agua). Las ondas las
+    // mueve la GPU (gfx::WaterField) a 60 pasos por segundo.
+    struct RippleState {
+        core::Vec3 center{};
+        float submerged = 0.0f;
+        float walked = 0.0f;  // m andados (el ritmo de los pasos)
+    };
+    std::unordered_map<entt::entity, RippleState> ripple_previous_;
+    float ripple_clock_ = 0.0f;    // s por simular
+    float ripple_elapsed_ = 0.0f;  // s desde el ultimo paso
+    // Agua de este frame (rio: con su linea en cache). Sin cuerpo: la de bloques.
     struct RippleWater {
         const water::WaterBody* body = nullptr;
         core::Mat4 matrix = core::Mat4::identity();
         std::shared_ptr<const water::RiverLine> line;
+        entt::entity entity = entt::null;
+        float camera_above = 1000.0f;  // m de la camara sobre su superficie (1000 = no esta en ella)
     };
-    void updateRipples(World& world, gfx::VulkanRenderer& renderer, float delta_seconds,
-                       const core::Vec3& camera_position, const std::vector<RippleWater>& bodies);
-    // Contenedores de updateRipples: se vacian y se reutilizan (antes se
+    // La mas cercana a la camara: la del mapa del fondo y las ondas.
+    entt::entity water_near_ = entt::null;
+    bool water_near_blocks_ = false;
+    void gatherRipples(World& world, float delta_seconds, const core::Vec3& camera_position, const RippleWater& water,
+                       gfx::WaterFieldDesc& field);
+    // Contenedores de gatherRipples: se vacian y se reutilizan (antes se
     // creaban en cada frame).
-    std::vector<water::RippleSource> ripple_sources_;
-    std::vector<water::RippleObstacle> ripple_obstacles_;
-    std::unordered_map<entt::entity, core::Vec3> ripple_positions_;
+    std::unordered_map<entt::entity, RippleState> ripple_positions_;
+    // Un cuerpo de verdad: los colliders de un mismo Rigidbody o personaje, juntos.
+    struct RippleGroup {
+        entt::entity root = entt::null;
+        core::Vec3 axis{1.0f, 0.0f, 0.0f};
+        float min_u = 1e30f, max_u = -1e30f, min_v = 1e30f, max_v = -1e30f;
+        float bottom = 1e30f, top = -1e30f;
+        bool round = false;
+        bool walker = false;
+        bool fallback = false;  // sin forma propia: la de su modelo
+        std::uint32_t layer_bit = 1u;
+    };
+    std::vector<RippleGroup> ripple_groups_;
+    std::unordered_map<entt::entity, std::uint32_t> ripple_group_of_;
     // Entidades candidatas (de varias vistas, ordenadas y sin repetidos).
     std::vector<entt::entity> ripple_candidates_;
     std::uint64_t river_version_ = 0;
@@ -790,6 +814,7 @@ private:
     // cada rio y una copia por bosque en cada frame: ~7 MB por frame).
     std::uint64_t foliage_water_key_ = 0;
     std::uint64_t foliage_water_signature_ = 0;  // lo que aporta a la firma de la siembra
+    std::uint64_t grass_water_key_ = 0;          // el agua que ya tiene la hierba (setGrassWater)
     std::shared_ptr<const std::vector<foliage::FoliageWater>> foliage_water_;
     // Firma barata de las entradas de la siembra (bosques, agua, terrenos) y
     // la firma de la siembra que salio con ellas: si no cambian, no se

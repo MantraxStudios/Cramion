@@ -1,22 +1,91 @@
 #include "CramionCore/water/Ripples.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace cramion::water {
 
+using core::Vec2;
+using core::Vec3;
+
 namespace {
 constexpr float kStep = 1.0f / 60.0f;
 constexpr int kMaxSteps = 4;  // un frame muy lento no dispara la simulacion
-constexpr int kN = static_cast<int>(RippleSimulation::kSize);
-// Borde que absorbe (sin rebotes en el limite de la rejilla), en celdas.
-constexpr int kBorder = 12;
+constexpr int kRadius = 6;
+constexpr float kGravity = 9.81f;
+constexpr float kPi = 3.14159265358979f;
+// Nucleo de raiz(-laplaciana) por |dz| * 7 + |dx|: el MISMO de water_ripples.comp.
+constexpr std::array<float, 49> kKernel = {0.000000f, -0.127723f, -0.039871f, -0.009083f, -0.003593f, -0.001790f, -0.001022f, -0.127723f, -0.140178f, -0.025601f, -0.007636f, -0.003266f, -0.001685f, -0.000980f, -0.039871f, -0.025601f, -0.011061f, -0.004996f, -0.002532f, -0.001424f, -0.000870f, -0.009083f, -0.007636f, -0.004996f, -0.002986f, -0.001790f, -0.001115f, 0.000000f, -0.003593f, -0.003266f, -0.002532f, -0.001790f, -0.001224f, -0.000837f, 0.000000f, -0.001790f, -0.001685f, -0.001424f, -0.001115f, -0.000837f, 0.000000f, 0.000000f, -0.001022f, -0.000980f, -0.000870f, 0.000000f, 0.000000f, 0.000000f, 0.000000f};
+
+float smoothstep(float a, float b, float x) {
+    const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// Distancia con signo de (x, z) a la forma en planta (< 0 dentro), como water_field.glsl.
+float outlineDistance(float x, float z, const Vec2& center, const RippleSource& s) {
+    const float dx = x - center.x;
+    const float dz = z - center.y;
+    if (s.half_v < 0.0f) return std::sqrt(dx * dx + dz * dz) - s.half_u;
+    const float qx = std::abs(dx * s.axis.x + dz * s.axis.y) - s.half_u;
+    const float qy = std::abs(-dx * s.axis.y + dz * s.axis.x) - s.half_v;
+    const float ox = std::max(qx, 0.0f);
+    const float oy = std::max(qy, 0.0f);
+    return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f);
+}
 }  // namespace
 
+// Al avanzar, el agua se amontona delante como mucho la altura de la presion
+// dinamica (v^2 / 2g), y solo una parte: el resto rodea el cuerpo. Medido con
+// esta misma simulacion (WaterTests): andando salen ondas de 1 a 2 cm, corriendo
+// de 3 a 5 cm y al caer de pie desde 2 m, menos de 12 cm.
+RippleSource rippleSource(const RippleBody& body, float strength) {
+    constexpr float kPressure = 0.075f;  // de v^2 / 2g: andando, 2 cm; se nota por el brillo, no por la altura
+    constexpr float kWidth = 0.13f;      // tope, del radio del cuerpo
+    constexpr float kSink = 0.04f;       // de lo que baja despacio, lo que sube el agua alrededor
+    constexpr float kSinkFast = 0.33f;   // y de golpe (desde 4 m/s)
+    RippleSource s;
+    s.from = body.from;
+    s.to = body.to;
+    s.axis = body.axis;
+    s.half_u = body.half_u;
+    s.half_v = body.half_v;
+    const float seconds = std::max(body.seconds, 1e-4f);
+    const float small = body.half_v < 0.0f ? body.half_u : std::min(body.half_u, body.half_v);
+    s.coarse = std::max(body.half_u, body.half_v) > 0.7f;
+    const float dx = body.to.x - body.from.x;
+    const float dz = body.to.y - body.from.y;
+    const float along = std::sqrt(dx * dx + dz * dz) / seconds;
+    const float under = std::max(body.submerged, body.submerged_before);
+    if (along > 0.03f && under > 0.0f) {
+        s.draft = std::min({under, kWidth * small, kPressure * along * along / (2.0f * kGravity)}) * strength;
+        if (body.walker) s.draft *= 1.0f + 0.35f * std::sin(2.0f * kPi * body.walked / 0.75f);
+    }
+    // Al hundirse aparta el agua que ocupa; al salir, el hueco se rellena.
+    const float sunk = body.submerged - body.submerged_before;
+    const float most = 10.0f * small * seconds;
+    const float vertical = std::abs(sunk) / seconds;
+    s.sink = std::clamp(sunk, -most, most) * (kSink + (kSinkFast - kSink) * std::min(vertical / 4.0f, 1.0f)) * strength;
+    s.foam = std::clamp((smoothstep(1.4f, 5.5f, along) * 2.0f + smoothstep(0.9f, 4.5f, vertical) * 7.0f) * seconds, 0.0f, 1.0f) *
+             std::min(strength, 1.0f);
+    return s;
+}
+
+RippleSimulation::RippleSimulation(int size, float cell) : size_(std::max(size, 32)), cell_(cell) {
+    const std::size_t count = static_cast<std::size_t>(size_) * static_cast<std::size_t>(size_);
+    height_.assign(count, 0.0f);
+    speed_.assign(count, 0.0f);
+    next_height_.assign(count, 0.0f);
+    next_speed_.assign(count, 0.0f);
+    passage_.assign(count, 1.0f);
+}
+
 void RippleSimulation::clear() {
-    std::fill(current_.begin(), current_.end(), 0.0f);
-    std::fill(previous_.begin(), previous_.end(), 0.0f);
+    std::fill(height_.begin(), height_.end(), 0.0f);
+    std::fill(speed_.begin(), speed_.end(), 0.0f);
     active_ = false;
+    highest_ = 0.0f;
     accumulator_ = 0.0f;
 }
 
@@ -24,162 +93,148 @@ void RippleSimulation::clear() {
 // queda fuera se pierde y lo nuevo entra en calma.
 void RippleSimulation::shift(int dx, int dz) {
     if (dx == 0 && dz == 0) return;
-    if (std::abs(dx) >= kN || std::abs(dz) >= kN) {
-        clear();
-        return;
-    }
-    const auto move = [&](std::vector<float>& grid) {
-        std::fill(next_.begin(), next_.end(), 0.0f);
-        for (int z = 0; z < kN; ++z) {
-            const int sz = z + dz;
-            if (sz < 0 || sz >= kN) continue;
-            for (int x = 0; x < kN; ++x) {
-                const int sx = x + dx;
-                if (sx < 0 || sx >= kN) continue;
-                next_[static_cast<std::size_t>(z * kN + x)] = grid[static_cast<std::size_t>(sz * kN + sx)];
-            }
+    const auto move = [&](std::vector<float>& grid, std::vector<float>& scratch) {
+        std::fill(scratch.begin(), scratch.end(), 0.0f);
+        for (int z = std::max(0, -dz); z < std::min(size_, size_ - dz); ++z) {
+            for (int x = std::max(0, -dx); x < std::min(size_, size_ - dx); ++x) scratch[at(x, z)] = grid[at(x + dx, z + dz)];
         }
-        grid.swap(next_);
+        grid.swap(scratch);
     };
-    move(current_);
-    move(previous_);
+    move(height_, next_height_);
+    move(speed_, next_speed_);
 }
 
-// Celdas ocupadas por los obstaculos (se rehace cada frame: se pueden mover).
+// Lo que deja pasar cada celda: nada en los obstaculos y en tierra; poco donde hay poco fondo.
 void RippleSimulation::rasterize(const std::vector<RippleObstacle>& obstacles) {
-    if (any_solid_) std::fill(solid_.begin(), solid_.end(), std::uint8_t{0});
-    any_solid_ = false;
-    for (const RippleObstacle& o : obstacles) {
-        const float reach = std::sqrt(o.half_u * o.half_u + o.half_v * o.half_v);
-        const float gx = o.x / kCellSize - static_cast<float>(cell_x_);
-        const float gz = o.z / kCellSize - static_cast<float>(cell_z_);
-        const float r = reach / kCellSize + 1.0f;
-        const int x0 = std::max(static_cast<int>(std::floor(gx - r)), 1);
-        const int x1 = std::min(static_cast<int>(std::ceil(gx + r)), kN - 2);
-        const int z0 = std::max(static_cast<int>(std::floor(gz - r)), 1);
-        const int z1 = std::min(static_cast<int>(std::ceil(gz + r)), kN - 2);
-        const float radius = std::max(o.half_u, o.half_v);
-        for (int z = z0; z <= z1; ++z) {
-            for (int x = x0; x <= x1; ++x) {
-                // Centro de la celda en el mundo, relativo al obstaculo.
-                const float wx = (static_cast<float>(cell_x_ + x) + 0.5f) * kCellSize - o.x;
-                const float wz = (static_cast<float>(cell_z_ + z) + 0.5f) * kCellSize - o.z;
-                bool inside;
-                if (o.round) {
-                    inside = wx * wx + wz * wz <= radius * radius;
-                } else {
-                    const float u = wx * o.axis_x + wz * o.axis_z;
-                    const float v = -wx * o.axis_z + wz * o.axis_x;
-                    inside = std::abs(u) <= o.half_u && std::abs(v) <= o.half_v;
-                }
-                if (inside) {
-                    solid_[static_cast<std::size_t>(z * kN + x)] = 1;
-                    any_solid_ = true;
-                }
+    for (int z = 0; z < size_; ++z) {
+        for (int x = 0; x < size_; ++x) {
+            const float wx = (static_cast<float>(cell_x_ + x) + 0.5f) * cell_;
+            const float wz = (static_cast<float>(cell_z_ + z) + 0.5f) * cell_;
+            float pass = 1.0f;
+            if (depth) {
+                const float k = std::max(depth(wx, wz), 0.0f) * 2.0f * kPi / (cell_ * 12.0f);
+                pass = k < 0.05f ? 0.0f : k / std::sqrt(1.0f + k * k);
             }
+            for (const RippleObstacle& o : obstacles) {
+                const float dx = wx - o.x;
+                const float dz = wz - o.z;
+                const float radius = std::max(o.half_u, o.half_v);
+                const bool inside = o.round ? dx * dx + dz * dz <= radius * radius
+                                            : std::abs(dx * o.axis_x + dz * o.axis_z) <= o.half_u &&
+                                                  std::abs(-dx * o.axis_z + dz * o.axis_x) <= o.half_v;
+                if (inside) pass = 0.0f;
+            }
+            passage_[at(x, z)] = pass;
         }
     }
 }
 
-void RippleSimulation::update(const core::Vec3& center, float delta_seconds, const std::vector<RippleSource>& sources,
+void RippleSimulation::update(const Vec3& center, float delta_seconds, const std::vector<RippleSource>& sources,
                               const std::vector<RippleObstacle>& obstacles) {
-    // La esquina, en celdas enteras del mundo (la rejilla no se mueve a
-    // medias: las ondas se quedan quietas en el mundo).
-    const int cx = static_cast<int>(std::floor(center.x / kCellSize)) - kN / 2;
-    const int cz = static_cast<int>(std::floor(center.z / kCellSize)) - kN / 2;
-    if (!placed_) {
-        cell_x_ = cx;
-        cell_z_ = cz;
-        placed_ = true;
-    } else if (cx != cell_x_ || cz != cell_z_) {
-        shift(cx - cell_x_, cz - cell_z_);
-        cell_x_ = cx;
-        cell_z_ = cz;
-    }
+    const int cx = static_cast<int>(std::floor(center.x / cell_)) - size_ / 2;
+    const int cz = static_cast<int>(std::floor(center.z / cell_)) - size_ / 2;
+    if (placed_) shift(cx - cell_x_, cz - cell_z_);
+    cell_x_ = cx;
+    cell_z_ = cz;
+    placed_ = true;
     if (!active_ && sources.empty()) return;  // agua en calma: nada que hacer
     rasterize(obstacles);
-
     accumulator_ = std::min(accumulator_ + std::max(delta_seconds, 0.0f), kStep * kMaxSteps);
-    while (accumulator_ >= kStep) {
-        step(kStep, sources);
-        accumulator_ -= kStep;
+    const int steps = static_cast<int>(accumulator_ / kStep + 1e-3f);
+    for (int i = 0; i < steps; ++i) {
+        step(sources, static_cast<float>(i) / static_cast<float>(steps), static_cast<float>(i + 1) / static_cast<float>(steps));
     }
+    accumulator_ = std::max(accumulator_ - static_cast<float>(steps) * kStep, 0.0f);
 }
 
-void RippleSimulation::step(float dt, const std::vector<RippleSource>& sources) {
-    // --- Empujes: una campana (gaussiana) de su radio ---
-    for (const RippleSource& s : sources) {
-        if (s.push == 0.0f) continue;
-        const float gx = s.position.x / kCellSize - static_cast<float>(cell_x_);
-        const float gz = s.position.z / kCellSize - static_cast<float>(cell_z_);
-        const float r = std::max(s.radius / kCellSize, 1.0f);
-        const int x0 = std::max(static_cast<int>(gx - r * 2.0f), 1);
-        const int x1 = std::min(static_cast<int>(gx + r * 2.0f), kN - 2);
-        const int z0 = std::max(static_cast<int>(gz - r * 2.0f), 1);
-        const int z1 = std::min(static_cast<int>(gz + r * 2.0f), kN - 2);
-        for (int z = z0; z <= z1; ++z) {
-            for (int x = x0; x <= x1; ++x) {
-                const float d2 = ((static_cast<float>(x) - gx) * (static_cast<float>(x) - gx) +
-                                  (static_cast<float>(z) - gz) * (static_cast<float>(z) - gz)) /
-                                 (r * r);
-                if (d2 > 4.0f) continue;
-                current_[static_cast<std::size_t>(z * kN + x)] -= s.push * dt * std::exp(-d2 * 2.0f);
+void RippleSimulation::step(const std::vector<RippleSource>& sources, float part_from, float part_to) {
+    const bool coarse = cell_ > 0.1f;
+    const float damping = coarse ? 0.18f : 0.35f;
+    const float limit = coarse ? 0.35f : 0.10f;
+    highest_ = 0.0f;
+    for (int z = 0; z < size_; ++z) {
+        for (int x = 0; x < size_; ++x) {
+            const std::size_t i = at(x, z);
+            const float pass = passage_[i];
+            if (pass <= 0.0f) {
+                next_height_[i] = 0.0f;
+                next_speed_[i] = 0.0f;
+                continue;
             }
+            const float h = height_[i];
+            const auto neighbour = [&](int nx, int nz, float& height, float& open) {
+                const bool inside = nx >= 0 && nz >= 0 && nx < size_ && nz < size_;
+                height = inside ? height_[at(nx, nz)] : 0.0f;
+                open = inside ? passage_[at(nx, nz)] : 1.0f;
+            };
+            float pull = 0.0f;
+            for (int dz = -kRadius; dz <= kRadius; ++dz) {
+                for (int dx = -kRadius; dx <= kRadius; ++dx) {
+                    const float k = kKernel[static_cast<std::size_t>(std::abs(dz) * 7 + std::abs(dx))];
+                    if (k == 0.0f) continue;
+                    float nh = 0.0f;
+                    float open = 0.0f;
+                    neighbour(x + dx, z + dz, nh, open);
+                    pull += k * std::min(open, pass) * (nh - h);
+                }
+            }
+            const float wx = (static_cast<float>(cell_x_ + x) + 0.5f) * cell_;
+            const float wz = (static_cast<float>(cell_z_ + z) + 0.5f) * cell_;
+            float added = 0.0f;
+            for (const RippleSource& s : sources) {
+                if (s.coarse != coarse) continue;
+                const float small = s.half_v < 0.0f ? s.half_u : std::min(s.half_u, s.half_v);
+                const float soft = std::max(1.5f * cell_, 0.15f * small);
+                const Vec2 now{s.from.x + (s.to.x - s.from.x) * part_to, s.from.y + (s.to.y - s.from.y) * part_to};
+                const Vec2 before{s.from.x + (s.to.x - s.from.x) * part_from, s.from.y + (s.to.y - s.from.y) * part_from};
+                const float d = outlineDistance(wx, wz, now, s);
+                if (d > small * 1.6f + 4.0f * soft + core::length(Vec3{now.x - before.x, 0.0f, now.y - before.y})) continue;
+                const float inside = 1.0f - smoothstep(0.0f, 2.0f * soft, d);
+                if (s.draft > 0.0f) {
+                    added += s.draft * (inside - (1.0f - smoothstep(0.0f, 2.0f * soft, outlineDistance(wx, wz, before, s))));
+                }
+                if (s.sink != 0.0f) {
+                    const float ring = (d - 0.25f * small) / std::max(0.35f * small, cell_);
+                    added += s.sink * (part_to - part_from) * (std::exp(-ring * ring) - 0.9f * inside);
+                }
+            }
+            const float shallow = 1.0f - pass;
+            float speed = (speed_[i] - kStep * kGravity / cell_ * pull) * std::exp(-kStep * (damping + 2.5f * shallow * shallow));
+            float curl = 0.0f;
+            for (const auto& [dx, dz] : {std::pair{-1, 0}, std::pair{1, 0}, std::pair{0, -1}, std::pair{0, 1}}) {
+                float nh = 0.0f;
+                float open = 0.0f;
+                neighbour(x + dx, z + dz, nh, open);
+                curl += open * (nh - h);
+            }
+            const float border = static_cast<float>(std::min({x, z, size_ - 1 - x, size_ - 1 - z})) / (0.08f * static_cast<float>(size_));
+            const float open = smoothstep(0.0f, 1.0f, std::min(border, 1.0f));
+            float value = h + added + kStep * speed + 0.012f * curl;
+            speed *= 0.9f + 0.1f * open;
+            value *= 0.95f + 0.05f * open;
+            value /= 1.0f + std::max(std::abs(value) / limit - 0.7f, 0.0f) * 0.6f;
+            next_height_[i] = value;
+            next_speed_[i] = speed;
+            highest_ = std::max(highest_, std::abs(value));
         }
     }
-
-    // --- Ecuacion de onda (Verlet): h' = 2h - h_prev + c2 * laplaciano ---
-    const float c = wave_speed * dt / kCellSize;
-    const float c2 = std::min(c * c, 0.45f);  // estable (CFL)
-    float energy = 0.0f;
-    for (int z = 1; z < kN - 1; ++z) {
-        for (int x = 1; x < kN - 1; ++x) {
-            const std::size_t i = static_cast<std::size_t>(z * kN + x);
-            const float h = current_[i];
-            const float lap = current_[i - 1] + current_[i + 1] + current_[i - kN] + current_[i + kN] - 4.0f * h;
-            // El borde absorbe (las ondas se apagan al salir, no rebotan).
-            const int edge = std::min(std::min(x, kN - 1 - x), std::min(z, kN - 1 - z));
-            const float absorb = edge < kBorder ? 0.85f + 0.15f * static_cast<float>(edge) / kBorder : 1.0f;
-            // Tope de altura: como mucho +-0.6 m (el agua no hace agujas).
-            const float value = std::clamp((2.0f * h - previous_[i] + c2 * lap) * damping * absorb, -0.6f, 0.6f);
-            next_[i] = value;
-            energy = std::max(energy, std::abs(value));
-        }
-    }
-    // Obstaculos: el agua no se mueve dentro, asi que las ondas rebotan en ellos.
-    if (any_solid_) {
-        for (std::size_t i = 0; i < next_.size(); ++i) {
-            if (solid_[i]) next_[i] = 0.0f;
-        }
-    }
-    // Los bordes (no se calculan) siempre en calma.
-    for (int i = 0; i < kN; ++i) {
-        next_[static_cast<std::size_t>(i)] = 0.0f;
-        next_[static_cast<std::size_t>((kN - 1) * kN + i)] = 0.0f;
-        next_[static_cast<std::size_t>(i * kN)] = 0.0f;
-        next_[static_cast<std::size_t>(i * kN + kN - 1)] = 0.0f;
-    }
-    previous_.swap(current_);
-    current_.swap(next_);
-    // Por debajo de medio milimetro: agua en calma (no se simula ni se sube).
-    active_ = energy > 0.0005f || !sources.empty();
-    if (!active_) {
-        std::fill(current_.begin(), current_.end(), 0.0f);
-        std::fill(previous_.begin(), previous_.end(), 0.0f);
-    }
+    height_.swap(next_height_);
+    speed_.swap(next_speed_);
+    // Por debajo de dos decimas de milimetro: agua en calma.
+    active_ = highest_ > 0.0002f || !sources.empty();
+    if (!active_) clear();
 }
 
 float RippleSimulation::heightAt(float x, float z) const {
-    const float gx = x / kCellSize - static_cast<float>(cell_x_);
-    const float gz = z / kCellSize - static_cast<float>(cell_z_);
-    if (gx < 0.0f || gz < 0.0f || gx >= static_cast<float>(kN - 1) || gz >= static_cast<float>(kN - 1)) return 0.0f;
+    const float gx = x / cell_ - 0.5f - static_cast<float>(cell_x_);
+    const float gz = z / cell_ - 0.5f - static_cast<float>(cell_z_);
+    if (gx < 0.0f || gz < 0.0f || gx >= static_cast<float>(size_ - 1) || gz >= static_cast<float>(size_ - 1)) return 0.0f;
     const int ix = static_cast<int>(gx);
     const int iz = static_cast<int>(gz);
     const float fx = gx - static_cast<float>(ix);
     const float fz = gz - static_cast<float>(iz);
-    const auto at = [&](int xx, int zz) { return current_[static_cast<std::size_t>(zz * kN + xx)]; };
-    const float a = at(ix, iz) + (at(ix + 1, iz) - at(ix, iz)) * fx;
-    const float b = at(ix, iz + 1) + (at(ix + 1, iz + 1) - at(ix, iz + 1)) * fx;
+    const float a = height_[at(ix, iz)] + (height_[at(ix + 1, iz)] - height_[at(ix, iz)]) * fx;
+    const float b = height_[at(ix, iz + 1)] + (height_[at(ix + 1, iz + 1)] - height_[at(ix, iz + 1)]) * fx;
     return a + (b - a) * fz;
 }
 

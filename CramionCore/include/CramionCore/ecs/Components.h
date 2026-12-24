@@ -454,6 +454,17 @@ struct Light {
     LightBakeMode bake_mode = LightBakeMode::Mixed;
     // Capas de render que proyectan su sombra (bit i = capa i). Todas por defecto.
     std::uint32_t shadow_layers = 0xFFFFFFFFu;
+    // Mapas de sombra del sol (solo la direccional; scene::SunCascadeSettings):
+    // cuatro cascadas nitidas hasta `csm_distance` y, mas alla, las lejanas
+    // hasta donde haya algo. En metros; 0 = automatico.
+    float csm_distance = 0.0f;
+    float csm_distribution = 0.75f;  // 0 = tramos iguales, 1 = logaritmicos
+    float csm_split_1 = 0.0f;        // donde acaban la primera, la segunda y la tercera
+    float csm_split_2 = 0.0f;
+    float csm_split_3 = 0.0f;
+    float csm_blend = 0.12f;
+    bool far_shadows = true;
+    float far_shadow_distance = 0.0f;
 
     void reflect(PropertyVisitor& v);
 };

@@ -92,18 +92,34 @@ struct Foliage {
     std::array<asset::TreeSpecies, gfx::FoliagePass::kSpecies> species() const;
 };
 
+// Las plantas que crecen entre la hierba: una mezcla hecha o la propia.
+enum class GrassMix : int {
+    Automatic = 0,  // segun los colores de la hierba: prado si es verde, paramo si es seca
+    None,           // solo hierba
+    Meadow,         // prado: hierba alta, trebol, margaritas, botones de oro
+    DryScrub,       // monte seco: matas secas, espliego, brezo, cardos, arbustillos
+    WetForest,      // bosque humedo: helechos, ortigas, trebol
+    Riverside,      // ribera: juncos, totora, hierba alta
+    Moor,           // paramo: matas, brezo, juncos en lo hondo, pocas flores
+    Custom,         // la lista `plants`
+};
+// Las plantas de una mezcla (vacia con None y Custom).
+std::vector<gfx::GrassPlant> grassMixPlants(GrassMix mix);
+
 // Hierba (en la misma entidad que un Terreno): millones de briznas generadas
 // en la GPU alrededor de la camara donde el terreno tiene su capa de hierba.
 // Se mecen con el viento, brillan a contraluz y se apartan y aplastan con los
 // objetos fisicos y los personajes. Sin coste en la CPU ni en memoria por brizna.
 // Por defecto, muchas briznas muy finas: de cerca se lee como pelo, no como
-// tiras de papel.
+// tiras de papel. Entre ella crecen plantas de verdad (asset::PlantGenerator):
+// las elige `mix` y cada una busca su sitio (corros, humedad, pendiente).
 struct Grass {
     int layer = 0;               // capa del terreno donde crece
     float threshold = 0.25f;     // peso minimo de esa capa (0..1)
     int dry_layer = 1;           // capa que la seca (-1 = ninguna)
     float density = 500.0f;      // briznas por m2
     float max_distance = 80.0f;  // m
+    float far_distance = 150.0f;    // y en matas anchas hasta aqui (0 = solo max_distance)
     float detail_distance = 12.0f;  // briznas con detalle hasta aqui (m)
     float height = 0.35f;        // m
     float height_variation = 0.4f;
@@ -117,9 +133,19 @@ struct Grass {
     float wind_direction = 30.0f;  // grados
     float interaction = 1.0f;      // cuanto la apartan los objetos
     int max_blades = 3000000;
+    // --- Plantas ---
+    GrassMix mix = GrassMix::Automatic;
+    float plant_density = 3.0f;   // por m2
+    float plant_size = 1.0f;
+    float plant_distance = 1.0f;  // escala de hasta donde se ven
+    float moisture = 0.45f;       // humedad general (0 seco, 1 encharcado)
+    std::vector<gfx::GrassPlant> plants;  // solo con GrassMix::Custom
 
     void reflect(ecs::PropertyVisitor& v);
     gfx::GrassDesc desc() const;
+    // La mezcla que toca (Automatic, ya decidida) y sus plantas.
+    GrassMix resolvedMix() const;
+    std::vector<gfx::GrassPlant> plantsInUse() const;
 };
 
 // Un terreno donde apoyar la vegetacion (sus datos se leen, no se copian).

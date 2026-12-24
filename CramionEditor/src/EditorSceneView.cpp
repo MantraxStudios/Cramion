@@ -297,6 +297,19 @@ void EditorApp::drawPathTracingButton() {
     }
     ImGui::EndDisabled();
     if (ImGui::BeginPopupContextItem("path_tracing_options")) {
+        // En tiempo real: la misma luz sin esperar a que se limpie, tambien en
+        // Play (VulkanRenderer::setPathTracingRealtimeEnabled).
+        bool realtime = renderer_.pathTracingRealtimeEnabled();
+        ImGui::BeginDisabled(!renderer_.pathTracingRealtimeSupported());
+        if (ImGui::Checkbox("En tiempo real (también en Play)", &realtime)) {
+            renderer_.setPathTracingRealtimeEnabled(realtime);
+            saveGraphicsSettings();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", renderer_.pathTracingRealtimeStatus().c_str());
+        }
+        ImGui::SeparatorText("Imagen de referencia");
         int bounces = static_cast<int>(renderer_.pathTracingBounces());
         if (ImGui::SliderInt("Rebotes", &bounces, 1, 12)) renderer_.setPathTracingBounces(static_cast<std::uint32_t>(bounces));
         ImGui::SetItemTooltip("Cuantas veces rebota la luz. Interiores: 4 a 8; exteriores: 2 a 4.");

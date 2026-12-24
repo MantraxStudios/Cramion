@@ -5,9 +5,9 @@
 // 8 capas mezcladas por los mapas de pesos (splat), cada una con su color o
 // textura (con una segunda escala para romper la repeticion), normal map,
 // rugosidad y metal. Despues, lluvia, charcos, humedad y decals como
-// cualquier suelo (gbuffer_surface.glsl). Bajo la hierba de la GPU, el suelo
-// toma el color del cesped (oscuro de cerca, el de las puntas de lejos): los
-// huecos entre briznas y la hierba lejana se leen como pelo, no como tierra.
+// cualquier suelo (gbuffer_surface.glsl). Donde crece hierba, el suelo pinta
+// la que no pintan las briznas de la GPU: hojarasca en sombra debajo de ellas
+// y, segun van siendo menos, el prado entero (grass_field.glsl).
 //
 // Variantes (TerrainPass, constantes de especializacion): la pipeline de
 // siempre no lleva nada de esto y no cuesta nada si no se usa.
@@ -37,10 +37,14 @@ layout(set = 1, binding = 1) uniform TerrainParams {
     vec4 layer_params[8];    // x repeticion (m), y rugosidad, z metal, w fuerza normal
     vec4 layer_tint[8];      // rgb tinte, a = tiene textura
     vec4 layer_extra[8];     // x = tiene normal map
-    vec4 grass_floor;        // x = capa de la hierba (-1 = sin hierba), y = fuerza, z = empieza lo lejano, w = distancia maxima
-    vec4 grass_floor_color;  // rgb = color del cesped visto de arriba (sRGB), a = umbral de la capa
+    vec4 grass_floor;        // x = capa de la hierba (-1 = sin hierba), y = 1 si hay briznas + 2 si hay rodales bajos + 4 sin el relieve de lejos, z = empiezan a irse, w = distancia maxima
+    vec4 grass_floor_color;  // rgb = color de la punta (sRGB), a = umbral de la capa
     vec4 layer_blend[8];     // x = triplanar, y = nitidez, z = escala de la altura, w = desplazamiento
-    vec4 surface_flags;      // x = tiene agujeros, y = transicion de la mezcla por altura (0 = sin ella)
+    vec4 surface_flags;      // x = tiene agujeros, y = transicion de la mezcla por altura (0 = sin ella), zw = hacia el sol (x, z)
+    // El prado: color de la base y variacion; color seco y su capa; altura (m),
+    // extincion (1/m), hasta donde estan todas las briznas (m) y m2 de hoja por
+    // m2 de suelo; hacia el sol y variacion de altura.
+    vec4 meadow[4];
 } terrain;
 layout(set = 1, binding = 2) uniform sampler2D splat0;
 layout(set = 1, binding = 3) uniform sampler2D splat1;
@@ -56,6 +60,8 @@ layout(location = 4) in float v_skirt;
 
 #include "gbuffer_surface.glsl"
 #include "terrain_holes.glsl"
+const float kPi = 3.14159265;
+#include "disney_brdf.glsl"  // solo shadingEncodeAngle
 
 float heightAt(vec2 uv) {
     float res = terrain.info.y;
@@ -76,6 +82,13 @@ float valueNoise(vec2 p) {
     return mix(mix(hash12(i), hash12(i + vec2(1, 0)), u.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x),
                u.y);
 }
+
+// El mismo azar que las briznas: las manchas y las matas caen en su sitio.
+#define grassHash hash12
+vec2 grassHash2(vec2 p) {
+    return vec2(grassHash(p), grassHash(p + vec2(17.13, 31.71)));
+}
+#include "grass_field.glsl"
 
 // --- Triplanar y mezcla por altura (kTerrainLayersPlus) ---
 
@@ -276,10 +289,38 @@ void main() {
     // costuras). Cada capa usa textureGrad con estas derivadas a su escala.
     vec2 pattern_dx = dFdx(pattern_xz);
     vec2 pattern_dy = dFdy(pattern_xz);
-    if (kTerrainLayersPlus) {
+    vec3 world_dx = dFdx(v_world_position);
+    vec3 world_dy = dFdy(v_world_position);
+    // Donde el prado lo tapa todo, la textura de debajo no se lee; y entre las
+    // briznas, de lejos, basta con el color de su capa.
+    bool buried = false;
+    float plain = 0.0;
+    int grass_index = clamp(int(terrain.grass_floor.x + 0.5), 0, 7);
+    if (terrain.grass_floor.x >= 0.0 && grass_index < layers) {
+        float threshold = terrain.grass_floor_color.a;
+        float grows = clamp((weights[grass_index] - threshold) / max(1.0 - threshold, 1e-3), 0.0, 1.0);
+        if (grows > 0.0) {
+            vec3 to_eye = camera.position.xyz - v_world_position;
+            float d = length(to_eye);
+            float mu_v = max(dot(to_eye, n) / max(d, 1e-4), 0.03);
+            int grass_flags = int(terrain.grass_floor.y + 0.5);
+            bool coarse = (grass_flags & 4) != 0;
+            float missing = (grass_flags & 1) != 0
+                                ? grassMissing(d, terrain.meadow[2].z, terrain.grass_floor.z, terrain.grass_floor.w)
+                                : 1.0;
+            buried = 0.55 * terrain.meadow[2].w * grows * missing > 3.6 * mu_v &&
+                     (mu_v < 0.0499 || d > (coarse ? 90.0 : 180.0));
+            if (weights[grass_index] > 0.995 * total) {
+                plain = smoothstep(0.7, 0.8, n.y) * (coarse ? smoothstep(7.0, 10.0, d) : smoothstep(30.0, 45.0, d));
+            }
+        }
+    }
+    if (buried || plain >= 1.0) {
+        // (Mas abajo.)
+    } else if (kTerrainLayersPlus) {
         // Triplanar y mezcla por altura (solo la pipeline que los lleva).
         vec3 p = vec3(pattern_xz.x, v_world_position.y - terrain.origin_size.y, pattern_xz.y);
-        terrainLayersPlus(p, dFdx(p), dFdy(p), pattern_xz, n, t, b, weights, total, layers, albedo, tangent_normal,
+        terrainLayersPlus(p, world_dx, world_dy, pattern_xz, n, t, b, weights, total, layers, albedo, tangent_normal,
                           roughness, metallic);
     } else {
         for (int i = 0; i < 8; ++i) {
@@ -313,35 +354,199 @@ void main() {
             metallic += p.z * w;
         }
     }
+    if (buried || plain > 0.0) {
+        vec4 p = terrain.layer_params[grass_index];
+        vec3 color = terrain.meadow[0].rgb;
+        if (!buried) {
+            color = terrain.layer_tint[grass_index].rgb;
+            if (terrain.layer_tint[grass_index].a > 0.5) {
+                color *= textureGrad(layer_albedo, vec3(pattern_xz / p.x, float(grass_index)), pattern_dx / p.x, pattern_dy / p.x).rgb;
+            }
+        }
+        float simple = buried ? 1.0 : plain;
+        albedo = mix(albedo, color, simple);
+        tangent_normal = mix(tangent_normal, vec3(0.0, 0.0, 1.0), simple);
+        roughness = mix(roughness, p.y, simple);
+        metallic = mix(metallic, p.z, simple);
+    }
     // Sin ninguna capa (terreno recien creado) la suma es 0: normal plana.
     tangent_normal = dot(tangent_normal, tangent_normal) > 1e-8 ? normalize(tangent_normal) : vec3(0.0, 0.0, 1.0);
     vec3 normal = normalize(mat3(t, b, n) * vec3(tangent_normal.x, -tangent_normal.y, tangent_normal.z));
 
-    // --- Suelo del cesped: donde crece la hierba, el color de la hierba ---
-    // De cerca, el de debajo de las briznas (oscuro y ocluido); de lejos, el
-    // de las puntas: la hierba lejana (pocas briznas) se funde con el suelo.
+    // --- Prado: donde crece la hierba ---
+    // Las briznas de la GPU pintan toda la hierba solo cerca; mas lejos, una
+    // parte (menos y mas anchas) y al final ninguna. La que falta la pinta el
+    // suelo, con las mismas manchas y matas, la misma luz media y el mismo
+    // modelo de sombreado: no hay ninguna linea donde cambie. Mirada desde
+    // arriba, tambien se dibuja brizna a brizna (grassRelief). Debajo de las
+    // briznas queda el suelo de verdad: hojarasca, en sombra.
     float occlusion = 1.0;
+    vec3 aa_normal = n;
+    float reflectance = 0.04;
     if (terrain.grass_floor.x >= 0.0) {
         int grass_layer = clamp(int(terrain.grass_floor.x + 0.5), 0, 7);
         float threshold = terrain.grass_floor_color.a;
-        float grass_weight = smoothstep(threshold, min(threshold + 0.35, 1.0), weights[grass_layer] / total) *
-                             terrain.grass_floor.y;
-        // Solo donde hay briznas: se apaga igual que ellas (z = empieza el
-        // desvanecido, w = distancia maxima). Antes seguia hasta el borde de
-        // la tesela: un cuadrado "con mas hierba" lejos y un circulo oscuro cerca.
-        float d = distance(camera.position.xz, v_world_position.xz);
-        float fade_start = terrain.grass_floor.z;
-        float far_mix = smoothstep(fade_start * 0.25, fade_start, d);
-        grass_weight *= 1.0 - smoothstep(fade_start, terrain.grass_floor.w, d);
-        vec3 top = terrain.grass_floor_color.rgb;
-        vec3 under = top * 0.7;
-        albedo = mix(albedo, mix(under, top, far_mix), grass_weight);
-        roughness = mix(roughness, 0.85, grass_weight);
-        occlusion = mix(1.0, mix(0.75, 0.95, far_mix), grass_weight);
+        vec4 raw = grass_layer < 4 ? w0 : w1;
+        float grows = clamp((raw[grass_layer & 3] - threshold) / max(1.0 - threshold, 1e-3), 0.0, 1.0);
+        if (grows > 0.0) {
+            vec2 xz = v_world_position.xz;
+            vec3 to_eye = camera.position.xyz - v_world_position;
+            float d = length(to_eye);
+            to_eye /= max(d, 1e-4);
+            vec3 to_sun = terrain.meadow[3].xyz;
+            float height = terrain.meadow[2].x;
+            float sigma = terrain.meadow[2].y;
+            float full = terrain.meadow[2].z;
+            float leaf_area = terrain.meadow[2].w * grows;
+            float mu_v = max(dot(to_eye, n), 0.03);
+            float mu_s = max(dot(to_sun, n), 0.05);
+            float footprint = max(length(pattern_dx), length(pattern_dy));
+            int grass_flags = int(terrain.grass_floor.y + 0.5);  // 1 = hay briznas, 2 = rodales bajos, 4 = con menos cuentas
+            bool coarse = (grass_flags & 4) != 0;
+            // Los cambios que no se pueden mezclar, a corros de un palmo y no
+            // por pixeles: un tramado de pantalla se queda dibujado en el prado.
+            float grain = grassNoise(xz * 3.3);
+
+            // La parte de la hierba que pintan las briznas a esta distancia, y
+            // lo que tapa la que falta (mas cuanto mas de lado se mira).
+            // (Con la calidad baja las briznas dejan huecos hasta de cerca.)
+            float missing = (grass_flags & 1) != 0 ? grassMissing(d, full, terrain.grass_floor.z, terrain.grass_floor.w) : 1.0;
+            if (coarse) missing = max(missing, 0.2);
+            float cover = 1.0 - exp(-0.55 * leaf_area * missing / mu_v);
+
+            // --- El color: el de las briznas (grass.vert) ---
+            // Lo que se ve del cesped esta por encima del suelo: su mata nace
+            // algo mas cerca de la camara que el punto donde acaba la mirada.
+            float across_eye = max(length(to_eye - n * mu_v), 1e-3);
+            float climb = mu_v / across_eye;
+            vec2 toward = to_eye.xz / max(length(to_eye.xz), 1e-3);
+            float amount = clamp(terrain.meadow[0].a * 4.0, 0.0, 2.0);
+            float variation = clamp(terrain.meadow[3].w * 2.0, 0.0, 1.6);
+            xz += toward * min(0.4 * height / climb, 1.2);
+            float lush = grassLush(xz);
+            float low = (grass_flags & 2) != 0 ? grassLow(xz) : 0.0;
+            float tone = 0.5;
+            float mean_top = max(1.0 + (0.74 * mix(0.8, 1.12, lush) * (1.0 - kGrassLowTurf * low) - 1.0) * variation, 0.15);
+            float top = mean_top * (coarse ? mix(0.75, 1.25, grain) : 1.0);  // altura del cesped (en alturas de la hierba)
+            float lit = grassLitMean(to_sun.y);
+            // Las matas, mientras quepan en un pixel; de lejos, su media.
+            float near_tufts = coarse ? 0.0 : 1.0 - smoothstep(0.08, 0.25, footprint);
+            if (near_tufts > 0.0) {
+                GrassTuft tuft = grassTuft(xz, lush, low, variation);
+                tone = mix(0.5, tuft.random.w, near_tufts);
+                top = mix(mean_top, tuft.top, near_tufts);
+                float near_lit = 1.0 - smoothstep(0.05, 0.14, footprint);
+                if (near_lit > 0.0) lit = mix(lit, grassLit(xz, tuft, to_sun, height, lush, low, variation), near_lit);
+            }
+            float hue = (tone - 0.5) * 2.0;
+            float dry = 0.0;
+            if (terrain.meadow[1].a >= 0.0) {
+                int dry_layer = clamp(int(terrain.meadow[1].a + 0.5), 0, 7);
+                dry = clamp((dry_layer < 4 ? w0 : w1)[dry_layer & 3], 0.0, 1.0);
+            }
+            vec3 base_color = terrain.meadow[0].rgb;
+            vec3 dry_color = terrain.meadow[1].rgb;
+            vec3 straw = dry_color * vec3(1.0, 0.95, 0.88);
+            vec3 meadow = grassMeadowColor(base_color, terrain.grass_floor_color.rgb, dry_color, dry, hue, lush, amount);
+            // Ondulaciones: las matas y, encima, desde manojos de un palmo
+            // hasta ondas de ocho metros.
+            float tufts = (top - mean_top) * 0.5;
+            float scale = coarse ? 0.5 : 0.24;
+            for (int o = 0; o < (coarse ? 3 : 6); ++o) {
+                float visible = 1.0 - smoothstep(0.3, 0.8, footprint / scale);
+                if (visible > 0.0) tufts += (valueNoise(xz / scale + float(o) * 17.3) - 0.5) * visible * (o < 2 ? 0.4 : 0.26);
+                scale *= coarse ? 4.0 : 2.0;
+            }
+            // Y brizna a brizna: de cerca finas; mas lejos, manojos (cada celda
+            // ocupa siempre unos pocos pixeles).
+            vec3 strokes = vec3(grassReliefMean(climb), 0.5, 0.0);
+            // (Con la calidad baja, menos celdas y hasta mas cerca.)
+            float relief = smoothstep(0.05, 0.14, climb) * (coarse ? 1.0 - smoothstep(40.0, 90.0, d) : 1.0 - smoothstep(70.0, 180.0, d));
+            if (relief > 0.0 && missing > 0.0) {
+                float wanted = max(max(0.0034 * d, 2.6 * min(length(pattern_dx), length(pattern_dy))) / 0.035, 1.0);
+                float cell = 0.035 * exp2(floor(log2(wanted) + 0.5 + (grain - 0.5) * 0.6));
+                float left = 1.0 - missing;
+                strokes = grassRelief(v_world_position.xz, toward, climb, height * top * mix(0.5, 1.0, grows), cell,
+                                      (1.0 - left * left * left) * smoothstep(0.0, 0.4, grows), coarse ? 5 : 9);
+                // (Lo que no llego a ninguna ni al suelo, lo que diga la media.)
+                if (strokes.z < 1.5) cover = mix(cover, strokes.x < 0.0 ? 0.0 : 1.0, relief);
+            }
+            // Mas clara la que asoma y la mas hundida en sombra; cada una a su manera.
+            float stroke = clamp((1.0 + 1.5 * (max(strokes.x, 0.0) - grassReliefMean(climb))) * (0.74 + 0.52 * strokes.y), 0.15, 2.2);
+            stroke = mix(1.0, stroke, relief * (coarse ? 0.75 : 1.0));
+            meadow = mix(meadow, straw, relief * smoothstep(0.86, 0.9, strokes.y) * 0.6 * min(amount, 1.0));
+
+            // --- La luz media de lo que se ve de un cesped ---
+            vec2 mean_light = grassMeanLight(mu_s, mu_v, dot(to_eye, to_sun));
+            float shaded = sigma > 0.0 ? 1.0 : 0.0;
+            float meadow_sun = mix(1.0, clamp(mean_light.x * lit * (1.0 + tufts * 1.2) * stroke, 0.03, 1.0), shaded);
+            float meadow_sky = mix(1.0, clamp(mean_light.y * (1.0 + tufts * 0.8) * mix(1.0, stroke, 0.5), 0.15, 1.0), shaded);
+
+            // --- El suelo entre las briznas: hojarasca, paja y lo que rebrota, en sombra ---
+            xz = v_world_position.xz;
+            float thatch = grows * (0.45 + 0.4 * (coarse ? grain : valueNoise(xz * 9.0)));
+            vec3 litter = mix(albedo, mix(straw * 0.62, base_color * 0.5, 0.35), thatch);
+            // (En los rodales bajos, el verde que tapiza el suelo: musgo, hojas pequenas y brotes.)
+            litter = mix(litter, meadow * mix(0.6, 0.72 + 0.4 * (coarse ? grain : valueNoise(xz * 31.0)), low), mix(0.4, 0.8, low) * grows);
+            if (!coarse && footprint < 0.02) {
+                litter *= 1.0 + (valueNoise(xz * vec2(61.0, 47.0)) - 0.5) * 0.6 * grows * (1.0 - smoothstep(0.004, 0.02, footprint));
+            }
+            float canopy = height * top * mix(0.4, 1.0, grows);
+            float floor_sun = 1.0;
+            float floor_sky = 1.0;
+            if (sigma > 0.0) {
+                floor_sky = mix(1.0, max(grassSky(sigma, canopy * 0.6), 0.5), grows);
+                // Hilos de sol que llegan abajo, alargados hacia el sol.
+                vec2 sun_dir = to_sun.xz / max(length(to_sun.xz), 1e-3);
+                float gap = 0.45;
+                if (!coarse && footprint < 0.05) {
+                    gap = mix(gap, grassNoise(vec2(dot(xz, vec2(-sun_dir.y, sun_dir.x)) * 26.0, dot(xz, sun_dir) * 4.0)),
+                              1.0 - smoothstep(0.01, 0.05, footprint));
+                }
+                float through = grassSunlight(sigma, canopy, to_sun.y);
+                floor_sun = mix(1.0, clamp(pow(through, 0.3) * 0.6 + smoothstep(0.6, 0.9, gap) * 0.35 * lit, 0.0, 1.0), grows);
+            }
+
+            albedo = mix(litter, meadow * 0.95, cover);
+            roughness = mix(roughness, 0.96, max(grows, cover));
+            metallic *= 1.0 - grows;
+            occlusion = mix(floor_sky, meadow_sky, cover);
+            surface_sun_shadow = mix(floor_sun, meadow_sun, cover);
+            reflectance = mix(mix(0.04, 0.02, grows), 0.02, cover);
+
+            // --- Normal y modelo: los de un campo de hojas vistas de lado ---
+            vec3 facing = normalize(vec3(to_eye.x, 0.0, to_eye.z) + n * 0.45);
+            float turned = (strokes.y - 0.5) * 0.7 * relief;  // cada brizna mira a un lado
+            vec3 blades = normalize(mix(facing, n, 0.9) +
+                                    vec3(tufts * 0.5 * to_eye.x - turned * to_eye.z, 0.0, tufts * 0.5 * to_eye.z + turned * to_eye.x));
+            normal = normalize(mix(normalize(mix(normal, n, grows * 0.5)), blades, cover));
+            aa_normal = normalize(mix(n, blades, cover));
+            tangent_normal = normalize(mix(tangent_normal, vec3(0.0, 0.0, 1.0), cover));
+#ifdef CRAMION_COMPAT
+            surface_sun_shadow = min(surface_sun_shadow * mix(1.0, 1.2, cover), 1.0);  // (sin el modelo de la hierba: lo que atraviesa la hoja)
+#endif
+            // El modelo no se puede mezclar: motas de dos dedos, fijas en el
+            // suelo. Y con la misma luz a los dos lados: el de la hierba da menos
+            // sol que un suelo liso cuando lo mira de frente.
+            if (cover > 0.5 || (cover > 0.15 && cover > 0.15 + 0.35 * grassNoise(xz * 37.0))) {
+#ifndef CRAMION_COMPAT
+                float straight = max(dot(normal, to_sun), 0.05);
+                float same = clamp(straight * 1.8225 / (straight + 0.35), 0.8, 1.35);
+                albedo = clamp(albedo * pow(mix(same, 1.0, smoothstep(0.25, 0.9, cover)), 1.0 / 2.2), 0.0, 1.0);
+#endif
+                // La hebra, hacia la camara: la vertical, con la normal casi
+                // vertical, salta de lado a lado (se veian contornos claros).
+                vec3 strand = vec3(toward.x, 0.0, toward.y);
+                strand = normalize(strand - normal * dot(normal, strand) + vec3(0.0, 1e-4, 0.0));
+                surface_shading = vec4(7.0 / 255.0, 0.55 * cover * mix(0.35, 1.0, surface_sun_shadow),
+                                       shadingEncodeAngle(normal, cross(strand, normal)), 0.35);
+            }
+            surface_sun_shadow = grassStoredSun(surface_sun_shadow, albedo);
+        }
     }
 
-    writeSurface(vec4(clamp(albedo, 0.0, 1.0), 1.0), n, normal, tangent_normal, n, clamp(metallic, 0.0, 1.0),
-                 clamp(roughness, 0.04, 1.0), occlusion, vec3(0.0), 0.04, v_world_position);
+    writeSurface(vec4(clamp(albedo, 0.0, 1.0), 1.0), n, normal, tangent_normal, aa_normal, clamp(metallic, 0.0, 1.0),
+                 clamp(roughness, 0.04, 1.0), occlusion, vec3(0.0), reflectance, v_world_position);
     writeVelocity(v_current_clip, v_previous_clip);
     // Con la constante delante: en la pipeline de siempre el discard se cae
     // al especializar sin depender de que el driver siga el valor de `hole`

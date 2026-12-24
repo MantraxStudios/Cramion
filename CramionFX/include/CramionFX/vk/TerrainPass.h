@@ -31,6 +31,7 @@
 
 #include "CramionFX/vk/GBuffer.h"
 #include "CramionFX/core/Math.h"
+#include "CramionFX/scene/ShadowCascades.h"
 #include "CramionFX/vk/FrameBudget.h"
 #include "CramionFX/vk/TextureFiltering.h"
 #include "CramionFX/vk/VulkanBuffer.h"
@@ -39,18 +40,26 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+namespace cramion::asset {
+struct TreeSpecies;
+}
 
 namespace cramion::gfx {
 
 class VulkanDevice;
 class GpuTicket;
+struct FoliageInstance;
 
 // Alturas y pesos de un terreno, inmutables y compartidos (sin copiar) con
 // quien los genero (el snapshot de CramionCore: CramionFX no depende de el).
@@ -88,19 +97,37 @@ struct TerrainLayerDesc {
     float height_offset = 0.0f;  // sube o baja la capa entera
 };
 
+// Una planta de la mezcla que crece entre la hierba (GrassDesc::plants).
+inline constexpr std::uint32_t kMaxGrassPlants = 16;
+struct GrassPlant {
+    int kind = 0;             // asset::PlantKind
+    float weight = 1.0f;      // parte de la mezcla
+    float size = 1.0f;        // 1 = su tamano natural
+    core::Vec3 tint{1.0f, 1.0f, 1.0f};  // multiplica su color
+    float patches = 0.5f;     // 0 = repartida, 1 = solo en corros
+    float patch_size = 6.0f;  // lado de los corros (m)
+    int layer = -1;           // capa del terreno donde crece (-1 = donde la hierba)
+    float moisture = 0.45f;   // humedad que le gusta (0 seco, 1 orilla)
+    float max_slope = 45.0f;  // grados
+    float min_height = -1.0e6f;  // altura del mundo donde crece (m)
+    float max_height = 1.0e6f;
+};
+
 // Hierba de un terreno: millones de briznas generadas cada frame en la GPU
 // alrededor de la camara (grass_cull.comp), sin mallas ni instancias en la
 // CPU. Crece donde el terreno tiene su capa; mas lejos, menos y mas anchas.
 // Cerca, muchas briznas muy finas (como pelo): las distancias y la densidad
 // son las del nivel Alto; los otros niveles del hardware las escalan
-// (TerrainPass::setQualityTier).
+// (TerrainPass::setQualityTier). Entre ella crecen las plantas de `plants`
+// (plant_cull.comp, mallas de asset::PlantGenerator).
 struct GrassDesc {
     bool enabled = false;
     int layer = 0;               // capa del terreno donde crece
     float threshold = 0.25f;     // peso minimo de esa capa
     int dry_layer = 1;           // capa que la vuelve seca (-1 = ninguna)
-    float density = 500.0f;      // briznas por m2 (de cerca)
-    float max_distance = 80.0f;  // hasta donde se dibuja (m)
+    float density = 500.0f;      // briznas por m2 a `near_distance` (como mucho 10 m)
+    float max_distance = 80.0f;  // hasta donde llega (m)
+    float far_distance = 150.0f; // y hasta aqui en matas anchas (0 = solo `max_distance`)
     float near_distance = 12.0f; // con todo el detalle hasta aqui
     float height = 0.35f;        // m
     float height_variation = 0.4f;
@@ -114,6 +141,27 @@ struct GrassDesc {
     float wind_direction = 30.0f;  // grados (0 = +X)
     float interaction = 1.0f;      // cuanto la apartan los objetos
     std::uint32_t max_blades = 3000000;
+    // Plantas entre la hierba (vacia = solo hierba).
+    std::vector<GrassPlant> plants;  // como mucho kMaxGrassPlants
+    float plant_density = 3.0f;   // por m2, donde todas crecen a gusto
+    float plant_size = 1.0f;      // de todas
+    float plant_distance = 1.0f;  // escala de hasta donde se ven (0 = sin plantas)
+    float moisture = 0.45f;       // humedad general del terreno (0 seco, 1 encharcado)
+};
+
+// Agua cerca de la hierba (las plantas de ribera, la hierba mas alta y verde
+// en la orilla, nada bajo el agua): un tramo de rio de `a` a `b`, un lago
+// (centro `a`, medias medidas y giro en radianes) o el mar (la Y de `a`). La
+// Y, el nivel del agua.
+struct GrassWater {
+    enum class Kind { River, Lake, Ocean };
+    Kind kind = Kind::Lake;
+    core::Vec3 a{};
+    core::Vec3 b{};
+    float width = 0.0f;
+    float half_x = 0.0f;
+    float half_z = 0.0f;
+    float angle = 0.0f;
 };
 
 struct TerrainDesc {
@@ -133,6 +181,50 @@ struct TerrainDesc {
     // vistas con esas capas en su culling mask lo dibujan (con su hierba) y
     // las luces con alguna en sus shadow_layers, su sombra. Por defecto la 0.
     std::uint32_t render_layers = 1u;
+};
+
+// Altura minima y maxima de cada trozo del arbol de LOD de un terreno: con ellas
+// un trozo se recorta por lo que ocupa de verdad y no por la altura maxima de
+// todo el terreno (con 1500 m, casi nada quedaba fuera).
+class TerrainRelief {
+public:
+    bool valid() const { return leaves_ > 0; }
+    void clear() { leaves_ = 0; }
+    // `heights`: las alturas completas (resolution^2, 0..1).
+    void build(const float* heights, std::uint32_t resolution);
+    // Una region cambio (x, y, ancho, alto en texeles).
+    void update(const float* heights, std::uint32_t resolution, std::uint32_t x, std::uint32_t y, std::uint32_t w,
+                std::uint32_t h);
+    // Las del trozo (u, v, tamano; 0..1).
+    std::array<float, 2> range(float u, float v, float size) const;
+    // Las del trozo mas pequeno que contiene ese punto (u, v; 0..1).
+    std::array<float, 2> rangeAt(float u, float v) const {
+        const float size = 1.0f / static_cast<float>(leaves_);
+        return range(std::floor(u / size) * size, std::floor(v / size) * size, size);
+    }
+
+private:
+    void leaf(const float* heights, std::uint32_t resolution, std::uint32_t x, std::uint32_t y);
+    void parents(std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1);
+    std::uint32_t leaves_ = 0;  // trozos mas pequenos por lado (potencia de 2)
+    std::uint32_t levels_ = 0;  // de 0 (el terreno entero) a este, incluido
+    std::vector<std::array<float, 2>> nodes_;
+};
+
+// Donde hay agujeros en un terreno, a cuadros. Solo los trozos que los tocan se
+// dibujan descartando pixeles (sin eso la GPU descarta antes lo tapado).
+class TerrainHoleMap {
+public:
+    // `holes`: la mascara completa (resolution^2, 0 = suelo); cambio la region
+    // (x, y, ancho, alto).
+    void update(const std::uint8_t* holes, std::uint32_t resolution, std::uint32_t x, std::uint32_t y, std::uint32_t w,
+                std::uint32_t h);
+    // ¿Toca alguno el trozo (u, v, tamano; 0..1)?
+    bool any(float u, float v, float size) const;
+
+private:
+    static constexpr std::uint32_t kSide = 64;
+    std::array<std::uint8_t, kSide * kSide> cells_{};
 };
 
 class TerrainPass {
@@ -209,14 +301,21 @@ public:
     // `frame`: el hueco en que se dibuja la vista (sus parametros se escriben).
     void prepareView(std::uint32_t frame, const core::Vec3& camera_position, const core::Mat4& view_projection,
                      bool include);
-    // Firma de lo que el terreno pinta en las cascadas del sol: un hash de
-    // (id, height_revision, desc.cast_shadows, sitio y tamano, y los trozos
-    // elegidos con su LOD) de todos los terrenos. Se calcula al final de
-    // prepare() y de prepareView(); si cambia, las cascadas cacheadas ya no
-    // coinciden con el terreno (una tesela entra o sale, se esculpe, cambia
-    // de LOD...) y hay que redibujarlas. El terreno ya no cuenta como "se
-    // mueve solo".
-    std::uint64_t shadowSignature() const { return shadow_signature_; }
+    // Firma de lo que el terreno pinta en UN mapa del sol (una cascada o un
+    // nivel lejano): un hash de los terrenos que caen en el, su sitio, sus
+    // alturas y sus trozos con el LOD de ahora. Si no es la de cuando se
+    // dibujo, ese mapa ya no coincide con el terreno (una tesela entra o sale,
+    // se esculpe, cambia de LOD...) y hay que redibujarlo. No depende de lo que
+    // ve la camara: girarla no obliga a redibujar nada. Los trozos con celdas
+    // mas pequenas que `texel` no cuentan (su LOD no se nota en ese mapa).
+    std::uint64_t sunShadowSignature(const core::Mat4& light_view_projection, const scene::SunShadowVolume& sun,
+                                     float texel, std::uint32_t layer_mask = 0xFFFFFFFFu) const;
+    // Metros de tierra que hay por encima de un punto (0 = a cielo abierto): una
+    // mina o una cueva bajo el terreno. Lo mas bajo de la zona, para no pasarse.
+    float earthAbove(const core::Vec3& position) const;
+    // Hasta donde llega lo cargado desde un punto (la esquina mas lejana), en
+    // metros; 0 sin terrenos que hagan sombra.
+    float farthestShadowDistance(const core::Vec3& from) const;
 
     // Culling mask de la vista que se dibuja (RM2-capas): recordGBuffer y
     // recordGrassGBuffer saltan los terrenos sin ninguna de sus capas.
@@ -228,20 +327,25 @@ public:
     void recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                        const vk::raii::DescriptorSet& frame_set) const;
     // Dentro de una cascada de sombra, o del mapa de una luz puntual/foco
-    // (`local`: se descartan los trozos fuera del volumen de la luz).
+    // (`local`). Los trozos se eligen por el volumen de la LUZ, no por lo que ve
+    // la camara: un monte a la espalda tambien hace sombra. `sun` (mapas del
+    // sol): deja fuera lo que no sube bastante para tapar algo de ese mapa.
+    // `keep`: los trozos que dejan sombra en lo que se ve (una cascada).
     // `layer_mask`: las shadow_layers de la luz (RM2-capas).
     void recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set,
                       const core::Mat4& light_view_projection, bool local = false,
-                      std::uint32_t layer_mask = 0xFFFFFFFFu) const;
+                      std::uint32_t layer_mask = 0xFFFFFFFFu, const scene::SunShadowVolume* sun = nullptr,
+                      const std::function<bool(const core::Aabb&)>& keep = {}) const;
 
     std::uint32_t chunkCount() const;
 
-    // --- Hierba ---
-    // Bloques de hierba (buffers de briznas, ~96 MB cada uno) que se reparten
-    // las teselas mas cercanas a la camara; una tesela sin bloque no tiene
-    // hierba. 0 = uno por tesela. CVar render.terrain.GrassPool.
+    // --- Hierba (TerrainGrass.cpp) ---
+    // Hierbas distintas que se dibujan a la vez (cada una con sus buffers, unos
+    // 25 MB): las teselas con la misma comparten una; las que no caben en el
+    // tope (las mas lejanas) se quedan sin briznas. 0 = sin tope. CVar
+    // render.terrain.GrassPool.
     void setGrassPoolSize(std::uint32_t blocks) { grass_pool_size_ = blocks; }
-    std::uint32_t grassBlocks() const { return static_cast<std::uint32_t>(grass_blocks_.size()); }
+    std::uint32_t grassBlocks() const;
     // Nivel del hardware: cuantas briznas, hasta donde cada lista y cuantos
     // tramos tiene cada brizna. Por defecto, Alto.
     void setQualityTier(HardwareTier tier) { grass_tier_ = tier; }
@@ -257,11 +361,19 @@ public:
     bool grassShadows() const { return grass_shadows_; }
     // Lo que aparta la hierba (objetos fisicos, personajes): xyz = centro, w = radio.
     void setGrassInteractors(const std::vector<core::Vec4>& spheres);
+    // El agua de la escena (las mas cercanas de las que se ven, 24).
+    void setGrassWater(std::vector<GrassWater> water);
+    // Los arboles de la escena (coordenadas absolutas) y sus especies: bajo sus
+    // copas la hierba es mas rala y mas verde y crecen los helechos.
+    void setGrassTrees(std::shared_ptr<const std::vector<FoliageInstance>> trees);
+    void setGrassCrowns(const core::Vec3& origin, std::span<const asset::TreeSpecies> species);
     // Fuera de cualquier pase de dibujo, antes del G-buffer: genera las
-    // briznas visibles de este frame (compute).
+    // briznas y las plantas visibles de este frame (compute).
     void recordGrassCull(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const core::Vec3& camera_position,
                          const core::Mat4& view_projection, float delta_seconds);
-    // Dentro del pase de geometria (G-buffer abierto, set 0 del frame).
+    // Dentro del pase de geometria (G-buffer abierto, set 0 del frame). Antes
+    // que recordGBuffer: lo que tapan las briznas ya no pasa por el shader del
+    // terreno, que es mas caro.
     void recordGrassGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                             const vk::raii::DescriptorSet& frame_set) const;
 
@@ -336,13 +448,13 @@ private:
         // Alturas que se leyeron (van en el alfa del color de su capa).
         std::array<std::filesystem::path, kMaxTerrainLayers> height_paths{};
     };
-    struct Grass {
-        VulkanBuffer blades;               // 3 listas (cerca, media, lejos) de `capacity`
-        VulkanBuffer args;                 // 3 comandos de dibujo indirecto
-        std::vector<VulkanBuffer> params;  // uno por frame en vuelo
-        std::vector<vk::raii::DescriptorSet> sets;
-        std::uint32_t capacity = 0;
-        bool culled = false;               // se genero este frame
+    // Los buffers y las pipelines de la hierba (TerrainGrass.cpp).
+    struct GrassSystem;
+    // Lo que terrain.frag sabe de ella: grass_floor, grass_floor_color y meadow.
+    struct GrassFloor {
+        core::Vec4 floor{-1.0f, 0.0f, 0.0f, 0.0f};
+        core::Vec4 color{};
+        std::array<core::Vec4, 4> meadow{};
     };
     struct Terrain {
         std::uint32_t resolution = 0;
@@ -357,11 +469,15 @@ private:
         std::vector<VulkanBuffer> params;  // uno por frame en vuelo
         std::vector<vk::raii::DescriptorSet> sets;
         std::vector<Chunk> chunks;
+        TerrainRelief relief;  // para recortar los trozos
+        // Entra en la vista que se dibuja (tiene capas y contenido, y sus
+        // parametros estan escritos): la camara puede no ver ningun trozo suyo
+        // y aun asi hace sombra.
+        bool in_view = false;
         // La camara de los trozos elegidos esta por debajo del terreno: los
         // faldones no se dibujan en el G-buffer (desde abajo eran una rejilla
         // de paredes; solo se ve la superficie, como en Unity o Unreal).
         bool camera_below = false;
-        Grass* grass = nullptr;  // bloque prestado de grass_blocks_ (o ninguno)
         // Limpiar las imagenes en el siguiente recordUploads (createTerrain):
         // hasta entonces no se dibuja.
         bool needs_clear = false;
@@ -382,6 +498,7 @@ private:
         // Agujeros: la mascara (R8) se crea con el primero. `holes_bound`: los
         // sets la tienen (si no, el binding 6 apunta a las alturas y no se lee).
         VulkanImage holes;
+        TerrainHoleMap hole_map;
         bool has_holes = false;
         bool holes_bound = false;
         bool holes_needs_clear = false;  // imagen nueva: a cero en el siguiente recordUploads
@@ -423,15 +540,14 @@ private:
     void selectChunks(Terrain& terrain, const core::Vec3& camera, const core::Mat4& view_projection);
     // Los parametros del terreno (GpuTerrainParams) en el buffer del hueco `frame`.
     void writeParams(Terrain& terrain, std::uint32_t frame);
-    // Recalcula shadow_signature_ (final de prepare y prepareView).
-    void updateShadowSignature();
     // Pipelines del terreno: G-buffer (relleno o lineas) o sombra; `holes` y
     // `features` son las variantes (terrain.frag, constantes 20 y 21; la
     // sombra con agujeros lleva terrain_shadow.frag).
     vk::raii::Pipeline createTerrainPipeline(bool shadow, bool wire, bool holes, bool features) const;
     // Las variantes que pide `terrain`, la primera vez (si fallan, la de siempre).
     void ensurePipelines(const Terrain& terrain);
-    vk::Pipeline gbufferPipelineFor(const Terrain& terrain) const;
+    // `holes`: la que descarta los agujeros.
+    vk::Pipeline gbufferPipelineFor(const Terrain& terrain, bool holes) const;
     // Sets nuevos (los de antes se retiran) con lo que tiene ahora el terreno.
     // false si no hay descriptores ahora.
     bool rebindSets(Terrain& terrain);
@@ -441,10 +557,7 @@ private:
     void createGrassPipelines(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& frame_layout,
                               std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
                               vk::Format depth_format);
-    // Presta a `terrain` un bloque de hierba de su capacidad. false si no queda.
-    bool ensureGrass(Terrain& terrain, std::uint32_t id);
-    void releaseGrass(Terrain& terrain);
-    std::unique_ptr<Grass> createGrassBlock(std::uint32_t capacity);
+    GrassFloor grassFloor(const TerrainDesc& desc) const;
 
     const VulkanDevice* device_ = nullptr;
     std::uint32_t frames_ = 2;
@@ -477,7 +590,6 @@ private:
     VulkanBuffer patch_indices_;
     std::uint32_t patch_index_count_ = 0;
     std::unordered_map<std::uint32_t, std::unique_ptr<Terrain>> terrains_;
-    std::uint64_t shadow_signature_ = 0;  // ver shadowSignature()
     // Juegos de capas cargados. Se guardan aunque ya no los use ningun
     // terreno durante un rato (kLayerKeepFrames): las teselas que salen y
     // vuelven a entrar (streaming) no los vuelven a leer del disco.
@@ -516,27 +628,18 @@ private:
     std::size_t last_upload_bytes_ = 0;
     std::atomic<bool> keep_cpu_copy_{false};  // lo lee prepareTerrainAsync (otro hilo)
 
-    // Hierba.
-    vk::raii::DescriptorSetLayout grass_set_layout_{nullptr};
-    vk::raii::PipelineLayout grass_cull_layout_{nullptr};
-    vk::raii::Pipeline grass_cull_pipeline_{nullptr};
-    vk::raii::PipelineLayout grass_draw_layout_{nullptr};
-    vk::raii::Pipeline grass_pipeline_{nullptr};
-    vk::raii::DescriptorPool grass_pool_{nullptr};
-    // Bloques de hierba (despues de grass_pool_: sus sets se liberan antes).
-    struct GrassBlock {
-        std::unique_ptr<Grass> grass;
-        std::uint32_t owner = 0;     // id del terreno (0 = libre)
-        std::uint32_t cooldown = 0;  // frames hasta que ningun frame en vuelo lo use
-    };
-    std::vector<GrassBlock> grass_blocks_;
-    struct RetiredGrass {
-        std::unique_ptr<Grass> grass;
-        std::uint32_t frames = 0;
-    };
-    std::vector<RetiredGrass> retired_grass_;
+    // Hierba (TerrainGrass.cpp). nullptr: la GPU no puede con ella.
+    std::shared_ptr<GrassSystem> grass_;  // (shared: el tipo solo se conoce alli)
     std::uint32_t grass_pool_size_ = 6;
     std::vector<core::Vec4> grass_interactors_;
+    std::vector<GrassWater> grass_water_;
+    void updateGrassCanopy(const core::Vec3& camera);
+    std::shared_ptr<const std::vector<FoliageInstance>> grass_trees_;
+    std::array<float, 4> grass_crowns_{};  // radio de la copa de cada especie, a escala 1 (m)
+    core::Vec3 grass_canopy_origin_{0.0f, 0.0f, 0.0f};
+    core::Vec2 grass_canopy_corner_{0.0f, 0.0f};
+    std::vector<std::uint32_t> grass_canopy_cells_;  // un byte por celda; vacia: no hay arboles cerca
+    bool grass_canopy_valid_ = false;
     HardwareTier grass_tier_ = HardwareTier::High;
     core::Vec3 grass_to_sun_{0.0f, 1.0f, 0.0f};
     bool grass_shadows_ = true;  // setGrassShadows

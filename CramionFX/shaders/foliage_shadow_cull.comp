@@ -1,0 +1,123 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Vegetacion: que arboles hacen sombra en cada mapa del sol (cascadas, niveles
+// lejanos y mapa del cielo; FoliagePass::recordShadowCull). Se eligen por el
+// volumen de la LUZ, no por lo que ve la camara: el arbol que queda a la
+// espalda, o el de la cresta de enfrente, tambien tapa el sol. Antes solo
+// proyectaban los que estaban a menos de `shadow_distance` de la camara, y a
+// todos los mapas iba la lista entera.
+//
+// Un hilo por arbol, que lo prueba en cada mapa que se dibuja este frame y lo
+// apunta en su lista (por mapa y especie): la de los que se dibujan con su malla,
+// o la de los que ponen su silueta (FoliageSilhouettes) y el tronco. Las dos
+// comparten sitio: la primera crece desde el principio y la segunda desde el
+// final (baja su first_instance).
+
+#include "foliage_common.glsl"
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Instances {
+    FoliageInstance instances[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer ShadowVisible {
+    uint visible[];
+};
+struct DrawCommand {
+    uint index_count;
+    uint instance_count;
+    uint first_index;
+    int vertex_offset;
+    uint first_instance;  // inicio de la lista en `visible`
+};
+layout(std430, set = 0, binding = 2) buffer ShadowCommands {
+    uint used[24];           // cuantos van en cada lista doble: mapa * 3 + especie
+    DrawCommand commands[];  // (mapa * 3 + especie) * 2 + (0 malla, 1 tronco); detras, las siluetas (mapa * 3 + especie)
+};
+// Por especie (a escala 1): x = y del centro sobre el pie, y = radio.
+layout(std430, set = 0, binding = 3) readonly buffer SpeciesBounds {
+    vec4 species_bounds[3];
+};
+struct ShadowView {
+    mat4 light;
+    vec4 volume;  // xyz centro de la esfera que cubre el mapa, w radio
+    vec4 to_sun;  // xyz hacia el sol, w lo que tiene que subir por metro
+    vec4 limits;  // x distancia maxima a la camara (0 = sin limite), y hasta donde va la malla, z radio minimo, w mapa
+    vec4 rows;    // largo de las filas x, y, z de `light` (ortografica): metros -> ndc
+    vec4 planes[6];  // trozo de la vista que lee el mapa
+    vec4 sweep;      // xyz hacia donde va la luz, w margen (m)
+    vec4 fall;       // x lo mas bajo del trozo, y hay trozo, z lo que baja la luz por metro
+};
+layout(std430, set = 0, binding = 4) readonly buffer ShadowViews {
+    ShadowView views[];
+};
+
+const uint kSilhouettes = 48u;  // FoliagePass: ShadowCommands
+
+layout(push_constant) uniform ShadowCullPush {
+    vec4 camera;     // xyz posicion
+    vec4 offset;     // xyz origen flotante (se resta a las instancias)
+    uvec4 counts;    // x instancias, y mapas de este frame
+    uvec4 capacity;  // sitio de cada especie en cada mapa
+} push;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= push.counts.x) return;
+    FoliageInstance inst = instances[i];
+    uint species = min(foliageSpecies(inst.packed), 2u);
+    float scale = foliageScale(inst.packed);
+    vec3 center = inst.position - push.offset.xyz + vec3(0.0, species_bounds[species].x * scale, 0.0);
+    float radius = species_bounds[species].y * scale;
+    float distance_to_camera = length(center - push.camera.xyz);
+
+    for (uint v = 0u; v < push.counts.y; ++v) {
+        vec4 limits = views[v].limits;
+        if (radius < limits.z || (limits.x > 0.0 && distance_to_camera > limits.x)) continue;
+        // Dentro del mapa (sin plano cercano: lo que queda hacia el sol tapa).
+        vec3 p = (views[v].light * vec4(center, 1.0)).xyz;
+        vec3 reach = vec3(1.0) + radius * views[v].rows.xyz;
+        if (abs(p.x) > reach.x || abs(p.y) > reach.y || p.z > reach.z) continue;
+        // Y lo bastante alto para que su sombra llegue (scene::SunShadowVolume).
+        vec4 volume = views[v].volume;
+        vec4 to_sun = views[v].to_sun;
+        float beyond = dot(center - volume.xyz, to_sun.xyz) - volume.w - radius;
+        if (beyond > 0.0 && center.y + radius < volume.y - volume.w + beyond * to_sun.w) continue;
+
+        // El mapa cubre una esfera alrededor de la camara, pero solo se lee en
+        // lo que se ve: hace falta el arbol cuya sombra (su esfera barrida con
+        // la luz hasta lo mas bajo del trozo) lo toca, este donde este el. La
+        // misma prueba que los modelos (core::Frustum::intersectsSwept). En un
+        // bosque quita dos de cada tres.
+        bool crown_seen = true;
+        if (views[v].fall.y > 0.5) {
+            float r = radius + views[v].sweep.w;
+            float reach = min(max(center.y + radius - views[v].fall.x, 0.0) / views[v].fall.z, 6000.0);
+            bool shades = true;
+            for (int k = 0; k < 6; ++k) {
+                vec4 plane = views[v].planes[k];
+                float here = dot(plane.xyz, center) + plane.w;
+                crown_seen = crown_seen && here >= -r;
+                shades = shades && max(here, here + dot(plane.xyz, views[v].sweep.xyz) * reach) >= -r;
+            }
+            if (!shades) continue;
+        }
+
+        uint pair = uint(limits.w + 0.5) * 3u + species;
+        if (atomicAdd(used[pair], 1u) >= push.capacity[species]) continue;  // no caben mas
+        uint list = pair * 2u;
+        uint slot;
+        // La malla es para la copa que se ve de cerca: sus hojas se dan sombra
+        // unas a otras. La que solo deja su sombra en el suelo pone la silueta.
+        if (distance_to_camera < limits.y && crown_seen) {
+            slot = commands[list].first_instance + atomicAdd(commands[list].instance_count, 1u);
+        } else {
+            atomicAdd(commands[list + 1u].instance_count, 1u);
+            slot = atomicAdd(commands[list + 1u].first_instance, 0xffffffffu) - 1u;
+            atomicAdd(commands[kSilhouettes + pair].instance_count, 1u);
+            atomicAdd(commands[kSilhouettes + pair].first_instance, 0xffffffffu);
+        }
+        visible[slot] = i;
+    }
+}

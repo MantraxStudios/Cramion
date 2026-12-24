@@ -33,9 +33,15 @@ namespace {
 
 constexpr std::uint32_t kTerrainMaxCells = 512;
 constexpr std::uint32_t kTerrainAlbedoMax = 1024;
-constexpr float kTreeRadius = 350.0f;          // m: arboles en la escena de rayos
-constexpr std::size_t kTreeCap = 40000;        // como mucho (los mas cercanos)
-constexpr float kTreeReselect = 25.0f;         // m que se mueve la camara antes de volver a elegir
+// Arboles en la escena de rayos: hasta donde se dibujan (FoliageSettings::
+// max_distance), entre estos dos. Con 350 m fijos, el bosque del fondo no daba
+// sombra ni luz rebotada.
+constexpr float kTreeRadiusMin = 350.0f;
+constexpr float kTreeRadiusMax = 1200.0f;
+constexpr std::size_t kTreeCap = 60000;        // como mucho (los mas cercanos)
+// Lo que se mueve la camara antes de volver a elegir (una parte del radio:
+// son decenas de miles de instancias que se vuelven a escribir).
+constexpr float kTreeReselect = 0.07f;
 constexpr float kTreeCell = 64.0f;             // m: rejilla para elegirlos rapido
 constexpr auto kTerrainUpdateInterval = std::chrono::milliseconds(250);
 // Terrenos que aparecen o desaparecen: reconstruir la escena de rayos como
@@ -616,20 +622,22 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
         rt_tree_layer_key_ = tree_mask;
         rt_trees_valid_ = false;
     }
-    const bool moved = core::length(camera - rt_tree_center_) > kTreeReselect ||
-                       core::length(origin - rt_tree_origin_) > 1e-3f;
+    const float tree_radius = std::clamp(foliage_settings_wanted_.max_distance * 1.05f, kTreeRadiusMin, kTreeRadiusMax);
+    const bool moved = core::length(camera - rt_tree_center_) > tree_radius * kTreeReselect ||
+                       core::length(origin - rt_tree_origin_) > 1e-3f || tree_radius != rt_tree_radius_;
     if (!rt_trees_valid_ || moved) {
         rt_tree_instances_.clear();
         rt_tree_center_ = camera;
         rt_tree_origin_ = origin;
+        rt_tree_radius_ = tree_radius;
         rt_trees_valid_ = true;
         // En coordenadas absolutas (las de las instancias).
         const core::Vec3 center = camera + origin;
         std::vector<std::pair<float, std::uint32_t>> candidates;
-        const auto c0x = static_cast<std::int64_t>(std::floor((center.x - kTreeRadius) / kTreeCell));
-        const auto c1x = static_cast<std::int64_t>(std::floor((center.x + kTreeRadius) / kTreeCell));
-        const auto c0z = static_cast<std::int64_t>(std::floor((center.z - kTreeRadius) / kTreeCell));
-        const auto c1z = static_cast<std::int64_t>(std::floor((center.z + kTreeRadius) / kTreeCell));
+        const auto c0x = static_cast<std::int64_t>(std::floor((center.x - tree_radius) / kTreeCell));
+        const auto c1x = static_cast<std::int64_t>(std::floor((center.x + tree_radius) / kTreeCell));
+        const auto c0z = static_cast<std::int64_t>(std::floor((center.z - tree_radius) / kTreeCell));
+        const auto c1z = static_cast<std::int64_t>(std::floor((center.z + tree_radius) / kTreeCell));
         for (std::int64_t cx = c0x; cx <= c1x; ++cx) {
             for (std::int64_t cz = c0z; cz <= c1z; ++cz) {
                 const auto cell = rt_tree_grid_.find(treeCellKey(cx, cz));
@@ -638,7 +646,7 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
                     const float dx = trees[i].x - center.x;
                     const float dz = trees[i].z - center.z;
                     const float d2 = dx * dx + dz * dz;
-                    if (d2 < kTreeRadius * kTreeRadius) candidates.emplace_back(d2, i);
+                    if (d2 < tree_radius * tree_radius) candidates.emplace_back(d2, i);
                 }
             }
         }

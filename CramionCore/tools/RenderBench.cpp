@@ -21,6 +21,15 @@
 //                        [--shadow-res N] [--tier low|medium|high|ultra]
 //                        [--freeze-budget] [--sky] [--cloud-steps N] [--rt-check]
 //                        [--lod-zoom [--skinned]]
+//                        [--ptrt] [--pt] [--bounces N] [--sun-angle grados]
+//                        [--camera x,y,z,tx,ty,tz]
+//
+// --ptrt enciende el path tracing en tiempo real (DLSS Ray Reconstruction en
+// vez de DLSS; "Path tracing:" dice si esta en marcha o por que no) y --pt el de
+// referencia, que acumula: la misma escena con los dos, para compararlos (con
+// --warmup de sobra para que la referencia limpie). --bounces, los rebotes de
+// los dos; --sun-angle, el diametro del sol. Codigo 6 si se pide --ptrt y no
+// esta en marcha.
 //
 // --lod-zoom prueba los cambios de LOD al alejarse y acercarse a un modelo:
 // la camara se aleja de una esfera densa (LODs automaticos) y vuelve, y
@@ -85,6 +94,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -149,6 +159,12 @@ struct Options {
     int cloud_steps = 0;        // --cloud-steps: pasos por rayo de las nubes (0 = los del preset)
     bool lod_zoom = false;      // --lod-zoom: alejarse y acercarse a un modelo sin huecos al cambiar de LOD
     bool skinned = false;       // --skinned: con --lod-zoom, la esfera es un personaje (dos huesos)
+    bool ptrt = false;          // --ptrt: path tracing en tiempo real
+    bool pt = false;            // --pt: path tracing de referencia (acumula)
+    int bounces = 0;            // --bounces (0 = los del motor)
+    float sun_angle = 0.0f;     // --sun-angle: grados (0 = el del motor)
+    bool has_camera = false;    // --camera: posicion y objetivo
+    float camera[6] = {};
 };
 
 Options parse(int argc, char** argv) {
@@ -198,6 +214,14 @@ Options parse(int argc, char** argv) {
         else if (a == "--cloud-steps") o.cloud_steps = std::atoi(next().c_str());
         else if (a == "--lod-zoom") o.lod_zoom = true;
         else if (a == "--skinned") o.skinned = true;
+        else if (a == "--ptrt") o.ptrt = true;
+        else if (a == "--pt") o.pt = true;
+        else if (a == "--bounces") o.bounces = std::clamp(std::atoi(next().c_str()), 1, 16);
+        else if (a == "--sun-angle") o.sun_angle = static_cast<float>(std::atof(next().c_str()));
+        else if (a == "--camera") {
+            o.has_camera = std::sscanf(next().c_str(), "%f,%f,%f,%f,%f,%f", &o.camera[0], &o.camera[1], &o.camera[2],
+                                       &o.camera[3], &o.camera[4], &o.camera[5]) == 6;
+        }
         else std::cerr << "Opcion desconocida: " << a << "\n";
     }
     return o;
@@ -904,6 +928,16 @@ int main(int argc, char** argv) {
         // Nada que se mueva solo: sin nubes (el viento las mueve), salvo que
         // se pidan para medir su coste.
         renderer.setCloudsEnabled(options.clouds);
+        if (options.bounces > 0) {
+            renderer.setPathTracingBounces(static_cast<std::uint32_t>(options.bounces));
+            renderer.setPathTracingRealtimeBounces(static_cast<std::uint32_t>(options.bounces));
+        }
+        if (options.sun_angle > 0.0f) renderer.setPathTracingSunAngle(options.sun_angle);
+        if (options.ptrt) renderer.setPathTracingRealtimeEnabled(true);
+        if (options.pt) {
+            renderer.setPathTracingMaxSamples(100000);
+            renderer.setPathTracingEnabled(true);
+        }
         if (options.lite >= 0) renderer.setLiteLightingForced(options.lite != 0);
         if (options.lod_zoom) {
             const int code = runLodZoom(window, renderer, options);
@@ -1000,12 +1034,17 @@ int main(int argc, char** argv) {
         scene.placeCamera(core::Vec3{0.4f, 2.1f, 6.2f}, core::Vec3{0.0f, 0.8f, 0.0f});
         }
         if (demo_entry != nullptr) scene.placeCamera(demo_entry->camera, demo_entry->target);
-        const core::Vec3 camera_home = demo_entry != nullptr ? demo_entry->camera
+        const core::Vec3 camera_home = options.has_camera
+                                           ? core::Vec3{options.camera[0], options.camera[1], options.camera[2]}
+                                       : demo_entry != nullptr ? demo_entry->camera
                                        : options.far_scene          ? core::Vec3{0.0f, 1.8f, 8.0f}
                                                               : core::Vec3{0.4f, 2.1f, 6.2f};
-        const core::Vec3 camera_target = demo_entry != nullptr ? demo_entry->target
+        const core::Vec3 camera_target = options.has_camera
+                                             ? core::Vec3{options.camera[3], options.camera[4], options.camera[5]}
+                                         : demo_entry != nullptr ? demo_entry->target
                                          : options.far_scene          ? core::Vec3{0.0f, 0.6f, -40.0f}
                                                                 : core::Vec3{0.0f, 0.8f, 0.0f};
+        if (options.has_camera) scene.placeCamera(camera_home, camera_target);
         if (options.flashlight) {
             scene::SpotLight flashlight;
             flashlight.position = camera_home + core::Vec3{0.3f, -0.3f, 0.0f};
@@ -1112,6 +1151,11 @@ int main(int argc, char** argv) {
             std::cout << "Escalador: " << (active < 5 ? kUpscalerNames[active] : "?");
             if (!renderer.upscalerStatus().empty()) std::cout << " (" << renderer.upscalerStatus() << ")";
             std::cout << "\n";
+        }
+        if (options.ptrt) {
+            std::cout << "Path tracing: tiempo real, " << renderer.pathTracingRealtimeStatus() << "\n";
+        } else if (options.pt) {
+            std::cout << "Path tracing: referencia, " << renderer.pathTracingSamples() << " muestras\n";
         }
         for (const std::string& name : order) {
             std::cout << "  " << std::setw(34) << std::left << name << std::right << std::setw(8)
@@ -1242,10 +1286,12 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        const bool ptrt_active = renderer.pathTracingRealtimeActive();
         renderer.waitIdle();
         renderer.shutdown();
         window.destroy();
         if (black) return 4;
+        if (options.ptrt && !ptrt_active) return 6;
     } catch (const std::exception& error) {
         std::cerr << "Error: " << error.what() << "\n";
         return 1;

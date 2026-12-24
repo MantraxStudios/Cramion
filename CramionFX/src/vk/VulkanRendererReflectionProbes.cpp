@@ -313,6 +313,7 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
         cmd.begin(vk::CommandBufferBeginInfo{});
         foliage_pass_.recordCull(cmd, current_frame_, position, camera_view_projection_, 0.0f,
                                  /*update_stats=*/false);
+        recordFoliageShadowCull(cmd, current_frame_, /*update_stats=*/false);
         recordShadowPass(cmd, current_frame_);
         recordSkyLutPass(cmd);
         recordCloudPass(cmd, current_frame_);

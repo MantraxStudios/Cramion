@@ -376,6 +376,7 @@ std::shared_ptr<ModelAsset> AssetManager::readModel(const Uuid& uuid, const std:
         // nodo: nadie las dibuja); el resto, automaticos salvo Off/Manual.
         const ModelLodInfo lod_info = modelLodInfo(header.settings_json);
         std::vector<bool> manual_lods(content.parts.size(), false);
+        std::vector<bool> merged_levels(content.parts.size(), false);
         if (lod_info.mode != ModelLodMode::Off) {
             const auto valid = [&](std::int32_t p) {
                 return p >= 0 && static_cast<std::size_t>(p) < content.parts.size();
@@ -400,6 +401,7 @@ std::shared_ptr<ModelAsset> AssetManager::readModel(const Uuid& uuid, const std:
                     asset::ModelData empty{};
                     empty.name = level.name;
                     level = std::move(empty);
+                    merged_levels[static_cast<std::size_t>(group[k])] = true;
                 }
             }
         }
@@ -419,7 +421,10 @@ std::shared_ptr<ModelAsset> AssetManager::readModel(const Uuid& uuid, const std:
             // Texturas incrustadas: se decodifican aqui (en paralelo).
             // Solo esqueleto y animaciones (paquetes de clips): se leen para extraerlos.
             const bool clips_only = part.indices.empty() && !part.animations.empty();
-            if (decode_textures && !clips_only) asset::finalizeModel(part, name + "/" + part.name);
+            // Las piezas _LOD1.._LODn ya van dentro de la _LOD0: quedaron vacias
+            // arriba (sin esto, finalizeModel rechazaba el modelo entero).
+            const bool merged_level = part.indices.empty() && part.vertices.empty() && merged_levels[part_index];
+            if (decode_textures && !clips_only && !merged_level) asset::finalizeModel(part, name + "/" + part.name);
             asset->parts.push_back(std::make_shared<asset::ModelData>(std::move(part)));
         }
     } catch (const std::exception& error) {

@@ -583,6 +583,9 @@ void VulkanDevice::createLogicalDevice() {
     features.features.tessellationShader = tessellation_supported_ ? VK_TRUE : VK_FALSE;
     // Filtro anisotropico (texturas del terreno), si la GPU lo tiene.
     features.features.samplerAnisotropy = physical_device_.getFeatures().samplerAnisotropy;
+    // Una mezcla distinta en cada imagen de un pase (las siluetas de los arboles).
+    independent_blend_supported_ = physical_device_.getFeatures().independentBlend == VK_TRUE;
+    features.features.independentBlend = independent_blend_supported_ ? VK_TRUE : VK_FALSE;
     // Arrays de cubos (las sondas de reflexion con caja, ReflectionProbe):
     // los usaba si la GPU los tiene, pero sin activarlos (error de validacion).
     features.features.imageCubeArray = physical_device_.getFeatures().imageCubeArray;
@@ -597,6 +600,7 @@ void VulkanDevice::createLogicalDevice() {
     output_extensions_ = OutputExtensions{};
     vk::PhysicalDevicePresentIdFeaturesKHR present_id_features{};
     vk::PhysicalDevicePresentWaitFeaturesKHR present_wait_features{};
+    vk::PhysicalDeviceMemoryPriorityFeaturesEXT memory_priority_features{};
 #if defined(VK_AMD_anti_lag)
     vk::PhysicalDeviceAntiLagFeaturesAMD anti_lag_features{};
 #endif
@@ -654,6 +658,20 @@ void VulkanDevice::createLogicalDevice() {
         if (allowed && hasExtension(available, VK_EXT_HDR_METADATA_EXTENSION_NAME)) {
             output_extensions_.hdr_metadata = true;
             add(VK_EXT_HDR_METADATA_EXTENSION_NAME);
+        }
+        // Que sale primero de la VRAM cuando no cabe todo (memoryPrioritySupported).
+        // CRAMION_MEMORY_PRIORITY=0 lo apaga (pruebas).
+        const char* priority_env = std::getenv("CRAMION_MEMORY_PRIORITY");
+        memory_priority_supported_ = false;
+        if ((priority_env == nullptr || std::string_view(priority_env) != "0") &&
+            hasExtension(available, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME)) {
+            const auto f = physical_device_.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceMemoryPriorityFeaturesEXT>();
+            if (f.get<vk::PhysicalDeviceMemoryPriorityFeaturesEXT>().memoryPriority) {
+                memory_priority_supported_ = true;
+                memory_priority_features.memoryPriority = VK_TRUE;
+                add(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
+                link(memory_priority_features);
+            }
         }
         create_info.setPEnabledExtensionNames(extensions);
         enabled_extensions_.assign(extensions.begin(), extensions.end());
@@ -765,6 +783,7 @@ void VulkanDevice::createCompatLogicalDevice(const char* reason) {
     enabled.depthBiasClamp = base.depthBiasClamp;
     enabled.fillModeNonSolid = base.fillModeNonSolid;
     enabled.independentBlend = base.independentBlend;
+    independent_blend_supported_ = base.independentBlend == VK_TRUE;
     enabled.fragmentStoresAndAtomics = base.fragmentStoresAndAtomics;
     enabled.imageCubeArray = base.imageCubeArray;
     enabled.fullDrawIndexUint32 = base.fullDrawIndexUint32;
@@ -899,6 +918,7 @@ void VulkanDevice::createAllocator(const VulkanInstance& instance) {
         info.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     }
     if (ray_tracing_supported_) info.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+    if (memory_priority_supported_) info.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
     VmaAllocator allocator = nullptr;
     if (vmaCreateAllocator(&info, &allocator) != VK_SUCCESS) {
         throw std::runtime_error("No se pudo crear el asignador de memoria (VMA).");

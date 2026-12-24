@@ -11,19 +11,27 @@
 // flotacion); mipmaps para verlo sin parpadeo a cualquier distancia. Malla:
 // anillos concentricos centrados en la camara (clipmap, como Crest), cada uno
 // con el doble de separacion, que se funden con el siguiente en su borde
-// (sin grietas) y una falda hasta el horizonte.
-// Lagos y rios: Gerstner en el vertice (water::sampleWater) y el rizado de la
-// cascada fina del FFT; en el rio, la corriente en dos fases (flow map).
+// (sin grietas) y una falda hasta el horizonte. Los lagos usan la misma malla,
+// recogida en el borde de su rectangulo.
+// Lagos y rios: Gerstner en el vertice (water::sampleWater) y el rizado de las
+// cascadas finas del FFT; en el rio, la corriente en dos fases (flow map).
+//
+// Lo que rodea al agua cerca de la camara (el fondo y lo solido, las ondas de
+// lo que se mueve, la espuma) lo lleva WaterField: las olas se achican con la
+// hondura y mueren en la orilla, y nada atraviesa lo solido.
 //
 // Bajo el agua (water_under.frag): absorcion y luz dispersada, causticas,
-// rayos de sol con la sombra, particulas y el menisco en la linea del agua;
-// la superficie vista desde abajo con la ventana de Snell (water.frag).
+// rayos de sol con la sombra y particulas; la superficie vista desde abajo con
+// la ventana de Snell (water.frag). Con la camara a ras, cada pixel sabe si
+// mira por encima o por debajo (lensAbove) y la linea la dibuja
+// water_line.frag.
 
 #include "CramionFX/core/Math.h"
 #include "CramionFX/vk/ComputePass.h"
 #include "CramionFX/vk/TextureFiltering.h"
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanCommon.h"
+#include "CramionFX/vk/WaterField.h"
 
 #include <array>
 #include <cstdint>
@@ -48,7 +56,7 @@ struct GpuWaterBody {
     core::Vec4 wind{};           // viento (rad), dispersion (rad), corriente (m/s), ondulacion fina
     core::Vec4 look{};           // rugosidad, refraccion, causticas, espuma de orilla (m)
     core::Vec4 extra{};          // olas de playa, luz en las crestas, superficie en la camara (rio), -
-    core::Vec4 under{};          // rayos de sol, particulas, -, -
+    core::Vec4 under{};          // rayos de sol, particulas, -, espuma de contacto
 };
 static_assert(sizeof(GpuWaterBody) == 144, "GpuWaterBody debe coincidir con water_common.glsl");
 
@@ -57,6 +65,7 @@ struct WaterVertex {
     float uv[2];        // rio: (a traves 0..1, a lo largo en m)
     float flow[2];      // rio: direccion de la corriente (xz) por el ancho del rio (m)
     float slope = 0.0f; // rio: desnivel (m por m): rapidos
+    float foam[2] = {0.0f, 0.0f};  // rio: agua blanca (0..1) y hacia que orilla empuja la curva (-1..1)
 };
 
 struct WaterBodyDesc {
@@ -103,9 +112,19 @@ public:
     // Espectro del oceano (o el de una brisa si no hay oceano: el rizado de
     // lagos y rios). Solo se vuelve a subir si cambia `key`.
     void setSpectrum(const WaterSpectrumDesc& spectrum);
-    // Olas interactivas (water::RippleSimulation): `size` x `size` alturas
-    // desde la esquina (origin_x, origin_z) cada `cell` metros. Vacio = calma.
-    void setRipples(const std::vector<float>& heights, std::uint32_t size, float origin_x, float origin_z, float cell);
+    // El agua de alrededor de la camara: su nivel, el suelo, lo que la mueve y
+    // las olas de orilla (WaterField.h). WaterFieldDesc::body puede ser
+    // kVoxelWaterBody (la de bloques).
+    static constexpr int kVoxelWaterBody = 1000;
+    void setField(WaterFieldDesc desc) { field_desc_ = std::move(desc); field_new_ = true; }
+    WaterField& field() { return field_; }
+    // La camara de la vista que se va a grabar (antes de prepare). `main` = la
+    // principal: las demas vistas usan el mapa y las ondas tal como estan.
+    void setCamera(const core::Vec3& position, const core::Vec3& forward, bool main) {
+        camera_ = position;
+        camera_forward_ = forward;
+        main_view_ = main;
+    }
     // Agua de bloques (mundos de voxeles): sus caras las guarda el VoxelPass
     // (setWaterSection) y se dibujan aqui con water_voxel.vert y el mismo
     // water.frag, como un cuerpo mas de tipo 3 (look; extra.z = superficie
@@ -169,6 +188,11 @@ private:
     bool voxelWaterActive() const;
     // Indice del cuerpo del agua de bloques (despues de los de la escena), o -1.
     int voxelBodyIndex() const;
+    // El agua cuyo volumen envuelve a la camara o la tiene a ras (-1 = ninguna).
+    int cameraBody(core::Vec4& lens) const;
+    // Niveles de malla que hacen falta para cubrir un lago desde la camara.
+    std::uint32_t lakeLevels(const GpuWaterBody& lake) const;
+    void writeFieldImages();
 
     const VulkanDevice* device_ = nullptr;
     std::uint32_t frames_ = 0;
@@ -190,14 +214,19 @@ private:
     vk::raii::PipelineLayout layout_{nullptr};
     vk::raii::Pipeline pipeline_{nullptr};
     vk::raii::Pipeline underwater_pipeline_{nullptr};
+    vk::raii::Pipeline line_pipeline_{nullptr};  // el menisco (water_line.frag)
     int underwater_ = -1;
+    int camera_body_ = -1;       // cameraBody de la vista preparada
+    core::Vec4 camera_lens_{};
     vk::raii::DescriptorPool pool_{nullptr};
     std::vector<vk::raii::DescriptorSet> sets_;
     std::vector<VulkanBuffer> uniforms_;
-    std::vector<VulkanBuffer> ripple_buffers_;  // por frame en vuelo
-    std::vector<float> ripples_;
-    std::uint32_t ripple_size_ = 0;
-    core::Vec4 ripple_params_{};  // x, z de la esquina, celda, lado (0 = sin olas)
+    WaterField field_;
+    WaterFieldDesc field_desc_;
+    bool field_new_ = false;
+    core::Vec3 camera_{};
+    core::Vec3 camera_forward_{0.0f, 0.0f, -1.0f};
+    bool main_view_ = true;
 
     // --- Oceano FFT ---
     ComputePass fft_pass_;
@@ -217,8 +246,7 @@ private:
     bool ocean_ready_ = false;   // las imagenes ya tienen un frame (la espuma sigue)
     float last_simulated_ = -1.0f;
 
-    Mesh grid_;        // lago
-    Mesh ocean_full_;  // nivel 0 del clipmap
+    Mesh ocean_full_;  // nivel 0 del clipmap (oceano y lagos)
     Mesh ocean_ring_;  // niveles 1.. (la misma rejilla con un hueco)
     std::array<Mesh, kMaxWaterBodies> rivers_;
     std::vector<Garbage> garbage_;

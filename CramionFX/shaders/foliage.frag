@@ -91,7 +91,9 @@ float leafRoughness(int layer) {
     if (layer == kLayerFrond) return 0.5;          // palmera: la mas brillante
     if (layer == kLayerBirchLeaves) return 0.58;
     if (layer == kLayerWillowLeaves) return 0.6;
-    if (layer == kLayerNeedles || layer == kLayerFirNeedles || layer == kLayerPineShoot) return 0.6;
+    // Agujas: cilindros en todas direcciones, asi que el brillo se reparte (la
+    // normal es casi la de la copa y con 0.6 el lado del sol salia blanco).
+    if (layer == kLayerNeedles || layer == kLayerFirNeedles || layer == kLayerPineShoot) return 0.86;
     return 0.6;
 }
 
@@ -125,11 +127,19 @@ void main() {
     bool leaf = v_leaf > 0.5;
     int layer = int(v_uv_layer.z + 0.5);
     // Recorte con un umbral con ruido (alfa "hashed"): el borde de la hoja
-    // sale suave tras el TAA. En el nivel Bajo (offset.w = 0), 0.5 fijo. Las
-    // sombras (foliage_shadow.frag) recortan siempre en 0.5.
+    // sale suave tras el TAA. En el nivel Bajo (offset.w = 0), 0.5 fijo de cerca
+    // y, de lejos, un ruido pegado a la hoja (no tiembla sin TAA): alli el alfa
+    // es casi uniforme y con 0.5 fijo la copa desaparecia entera.
     vec2 noise_pixel = gl_FragCoord.xy + camera.jitter.xy * 4096.0;
-    float alpha_noise = interleavedNoise(noise_pixel);
-    float alpha_cut = push.offset.w > 0.5 ? mix(0.35, 0.65, alpha_noise) : 0.5;
+    // Cada tarjeta con su ruido: con el mismo para todas, en los arboles
+    // lejanos (alfa casi uniforme) donde no pasaba una no pasaba ninguna de las
+    // que tiene detras, y se veia a traves de la copa.
+    float alpha_noise = fract(interleavedNoise(noise_pixel) + (leaf ? v_young * 43.7 : 0.0));
+    float leaf_lod = textureQueryLod(tree_albedo, v_uv_layer.xy).y;
+    vec2 leaf_cell = floor(v_uv_layer.xy * vec2(textureSize(tree_albedo, 0).xy) * exp2(-floor(leaf_lod)));
+    float leaf_noise = hash21(leaf_cell + vec2(v_young * 91.7, v_uv_layer.z * 13.0));
+    float alpha_cut = push.offset.w > 0.5 ? mix(0.35, 0.65, alpha_noise)
+                                          : mix(0.5, mix(0.3, 0.6, leaf_noise), smoothstep(1.5, 3.5, leaf_lod));
     bool cut_out = leaf && texel.a < alpha_cut;
 
     // Derivadas fuera de los if (flujo uniforme): la base tangente del normal
@@ -191,11 +201,12 @@ void main() {
             roughness = min(roughness + 0.12, 1.0);
         }
         // Auto-sombra del sol en la copa: las hojas del lado de la sombra y
-        // las de dentro. Cerca la da sobre todo el mapa de sombras (los
-        // arboles lo proyectan); lejos, o sin sombras, esto es lo unico.
+        // las de dentro. La da sobre todo el mapa de sombras (los arboles lo
+        // proyectan, tambien los lejanos); mas alla de donde llega con detalle
+        // (push.sun.w), o sin sombras, esto es lo unico.
         // Con ruido antes de los 8 niveles del G-buffer (el TAA lo funde).
         float sun_fade = push.sun.w > 0.0
-                             ? 0.3 + 0.7 * smoothstep(0.5 * push.sun.w, push.sun.w, length(v_to_camera))
+                             ? 0.15 + 0.85 * smoothstep(0.5 * push.sun.w, push.sun.w, length(v_to_camera))
                              : 1.0;
         float crown_shadow = mix(1.0, clamp(v_crown_sun, 0.0, 1.0), 0.85 * sun_fade);
         float shadow_noise = interleavedNoise(noise_pixel + vec2(17.0, 59.0));
@@ -209,6 +220,13 @@ void main() {
         surface_shading = vec4(3.0 / 255.0, 0.25, translucency, 0.1);
     } else {
         roughness = clamp(maps.a, 0.3, 1.0);
+        // Zonas anchas mas claras y mas oscuras, mas calidas y mas grises: la
+        // textura se repite varias veces en un tronco grande y se notaba. Con
+        // la direccion de la normal (sigue alrededor sin costura) y la v.
+        float around = v_normal.x * 1.9 + v_normal.z * 1.3;
+        float wide = valueNoise(vec2(around, v_uv_layer.y * 0.47) + 11.3) * 0.65 +
+                     valueNoise(vec2(around * 2.3 + 5.1, v_uv_layer.y * 1.37)) * 0.35;
+        albedo *= mix(vec3(0.8, 0.78, 0.75), vec3(1.13, 1.14, 1.16), wide);
         if (layer == kLayerBirchBark) {
             // Pie del abedul: corteza oscura, gruesa y agrietada.
             float foot = clamp(v_extra, 0.0, 1.0);
@@ -245,7 +263,8 @@ void main() {
 
     // Reflectancia de la hoja: menos en los nervios y huecos (oclusion del
     // mapa) y dentro de la copa (alli no llega el cielo que se reflejaria).
-    float reflectance = leaf ? 0.035 * mix(0.4, 1.0, maps.b) * mix(0.3, 1.0, v_color.a) : 0.03;
+    bool needles = layer == kLayerNeedles || layer == kLayerFirNeedles || layer == kLayerPineShoot;
+    float reflectance = leaf ? (needles ? 0.022 : 0.035) * mix(0.4, 1.0, maps.b) * mix(0.3, 1.0, v_color.a) : 0.03;
     writeSurface(vec4(clamp(albedo, 0.0, 1.0), 1.0), n, normal, tangent_normal, n, 0.0, roughness, occlusion, vec3(0.0),
                  reflectance, v_world_position);
     writeVelocity(v_current_clip, v_previous_clip);

@@ -33,6 +33,8 @@ layout(location = 5) out float v_jacobian;
 layout(location = 6) out float v_height;
 layout(location = 7) flat out vec4 v_hole;
 layout(location = 8) out float v_slope;     // bloques: 1 = cae (cascada)
+layout(location = 9) out vec2 v_bed;        // x = nivel en reposo, y = hondura suave (aqui no se sabe)
+layout(location = 10) out vec2 v_river;     // (solo los rios)
 
 const vec3 kFaceNormals[6] = vec3[](vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
                                     vec3(0.0, -1.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0));
@@ -57,8 +59,8 @@ void main() {
         vec3 n;
         float j;
         float distance_to_camera = length(camera.position.xz - base.xz);
-        lift = gerstnerWaves(b, base.xz - b.origin.xz, t, max(distance_to_camera, 1.0), n, j).y;
-        lift += rippleHeight(base.xz);
+        lift = gerstnerWaves(b, base.xz - b.origin.xz, t, max(distance_to_camera, 1.0), kDeepWater, n, j).y;
+        lift += rippleAt(base.xz, base.y, 0.5).x;
         lift = clamp(lift, -0.08, 0.08);
     }
     vec3 world = base + vec3(0.0, lift, 0.0);
@@ -73,8 +75,10 @@ void main() {
     if (abs(normal.y) > 0.5) v_grid = base.xz - b.origin.xz;
     else v_grid = vec2(abs(normal.x) > 0.5 ? base.z : base.x, base.y);
     v_jacobian = 1.0;
+    v_river = vec2(0.0);
     v_height = lift;
     v_hole = vec4(0.0);
     v_slope = ((c >> 8u) & 1u) != 0u ? 1.0 : 0.0;
+    v_bed = vec2(base.y, kDeepWater);
     gl_Position = camera.view_projection * vec4(world, 1.0);
 }

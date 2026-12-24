@@ -94,6 +94,11 @@ struct TreeMeshData {
 
 // `lod`: 0 cerca, 1 media, 2 lejos.
 TreeMeshData buildTree(const TreeSpecies& species, int lod);
+// Malla para la escena de rayos: hojas del nivel 1 y madera que cabe SIEMPRE
+// dentro de la que se ve. Los rayos salen de la superficie dibujada: donde la
+// malla de los rayos sobresale (los surcos entre raices del nivel 0 bajo el
+// tronco de 8 lados del nivel 1) salian ya tapados y quedaban picos negros.
+TreeMeshData buildTreeRays(const TreeSpecies& species);
 
 // Texturas de los arboles: kTreeLayerCount capas de `size` x `size` con todos
 // sus mipmaps. `albedo[capa][nivel]` (RGBA8 sRGB: color y alfa) y

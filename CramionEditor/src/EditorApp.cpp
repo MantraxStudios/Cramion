@@ -2525,8 +2525,10 @@ void EditorApp::drawRenderSettings() {
         bool changed = false;
         float distance = g.shadow_distance;
         ImGui::SetNextItemWidth(-150.0f);
-        ImGui::SliderFloat("Distancia de sombras (m)", &distance, 0.0f, 500.0f, distance <= 0.0f ? "Auto" : "%.0f m");
-        ImGui::SetItemTooltip("0 = automático según el PC (40..500 m).");
+        ImGui::SliderFloat("Distancia de sombras (m)", &distance, 0.0f, 1000.0f, distance <= 0.0f ? "Auto" : "%.0f m");
+        ImGui::SetItemTooltip(
+            "Hasta dónde llegan las cascadas (sombras nítidas).\n0 = la de la luz de la escena (Luz direccional > "
+            "Cascadas) o, si tampoco la dice, según el PC.");
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             g.shadow_distance = distance < 40.0f ? (distance < 20.0f ? 0.0f : 40.0f) : distance;
             changed = true;
@@ -2541,14 +2543,94 @@ void EditorApp::drawRenderSettings() {
             g.shadow_height = height < 64.0f ? (height < 32.0f ? 0.0f : 64.0f) : height;
             changed = true;
         }
+        bool far_shadows = g.far_shadows;
+        if (ImGui::Checkbox("Sombras lejanas", &far_shadows)) {
+            g.far_shadows = far_shadows;
+            changed = true;
+        }
+        ImGui::SetItemTooltip(
+            "Más allá de las cascadas, los árboles, los montes, las casas y los personajes grandes siguen dando "
+            "sombra hasta el horizonte.");
         if (changed) {
             r.setGraphicsSettings(g);
             saveGraphicsSettings();
         }
+        // Lo que sale de todo eso: hasta donde llega cada mapa y cuanto mide un
+        // texel (la sombra no puede tener detalles mas finos).
+        if (ImGui::TreeNode("Mapas en uso")) {
+            const scene::ShadowCascades& cascades = r.shadowCascades();
+            for (std::uint32_t i = 0; i < scene::kShadowCascadeCount; ++i) {
+                const scene::ShadowCascade& c = cascades.cascade(i);
+                ImGui::Text("Cascada %u   hasta %.0f m   texel %.1f cm", i + 1, c.split_distance,
+                            c.texel_world_size * 100.0f);
+            }
+            for (std::uint32_t i = 0; i < r.farShadowLevelCount(); ++i) {
+                const scene::FarShadowLevel& level = r.farShadowLevel(i);
+                ImGui::Text("Lejana %u   hasta %.0f m   texel %.2f m", i + 1, level.radius, level.texel_world_size);
+            }
+            if (r.farShadowLevelCount() == 0) ImGui::TextDisabled("Sin sombras lejanas");
+            ImGui::TreePop();
+        }
+        // Los arboles: cuanto llega su sombra en el mapa. Mas lejos, con rayos,
+        // la ponen los rayos (rt_shadows.comp).
+        static constexpr const char* kTrees[] = {"No", "La distancia de cada bosque", "También los de detalle medio",
+                                                 "Todos, hasta donde llegan las sombras"};
+        int trees = r.foliageShadowsEnabled() ? r.foliageShadowLod() + 1 : 0;
+        ImGui::SetNextItemWidth(-150.0f);
+        if (ImGui::Combo("Sombra de los árboles", &trees, kTrees, 4)) {
+            r.setFoliageShadowOptions(trees > 0, trees > 0 ? trees - 1 : r.foliageShadowLod());
+            saveGraphicsSettings();
+        }
+        toggle("Sombra de la hierba", r.grassShadowsEnabled(), &gfx::VulkanRenderer::setGrassShadowsEnabled);
     }
-    ImGui::SeparatorText("Iluminación global");
+    ImGui::SeparatorText("Iluminación");
     if (r.rayTracingSupported()) {
-        toggle("Trazado de rayos (RTX)", r.rayTracingEnabled(), &gfx::VulkanRenderer::setRayTracingEnabled);
+        // De la mas ligera a la mas fiel.
+        static constexpr const char* kLighting[] = {"Clásica (mapas de sombra)", "Rayos (RTX)",
+                                                    "Trazado completo en tiempo real"};
+        const bool can_trace = r.pathTracingRealtimeSupported();
+        const int mode = r.pathTracingRealtimeEnabled() ? 2 : r.rayTracingEnabled() ? 1 : 0;
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##lighting_mode", kLighting[mode])) {
+            for (int i = 0; i < 3; ++i) {
+                const bool available = i < 2 || can_trace;
+                if (ImGui::Selectable(kLighting[i], mode == i, available ? 0 : ImGuiSelectableFlags_Disabled)) {
+                    r.setRayTracingEnabled(i >= 1);
+                    r.setPathTracingRealtimeEnabled(i == 2);
+                    saveGraphicsSettings();
+                }
+                if (!available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("%s", r.pathTracingRealtimeStatus().c_str());
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (mode == 2) {
+            ImGui::TextDisabled("%s", r.pathTracingRealtimeStatus().c_str());
+            int bounces = static_cast<int>(r.pathTracingRealtimeBounces());
+            ImGui::SetNextItemWidth(-150.0f);
+            if (ImGui::SliderInt("Rebotes de la luz", &bounces, 1, 8)) {
+                r.setPathTracingRealtimeBounces(static_cast<std::uint32_t>(bounces));
+            }
+            ImGui::SetItemTooltip("Exteriores: 2 o 3. Interiores y cuevas: 4 o más. Cada uno cuesta GPU.");
+            if (ImGui::IsItemDeactivatedAfterEdit()) saveGraphicsSettings();
+            int samples = static_cast<int>(r.pathTracingRealtimeSamples());
+            ImGui::SetNextItemWidth(-150.0f);
+            if (ImGui::SliderInt("Rayos por píxel", &samples, 1, 4)) {
+                r.setPathTracingRealtimeSamples(static_cast<std::uint32_t>(samples));
+            }
+            ImGui::SetItemTooltip("Con 1 basta casi siempre. Con 2 o más, sombras y movimiento más limpios; cuesta GPU.");
+            if (ImGui::IsItemDeactivatedAfterEdit()) saveGraphicsSettings();
+        }
+        if (mode >= 1) {
+            float sun_angle = r.pathTracingSunAngle();
+            ImGui::SetNextItemWidth(-150.0f);
+            if (ImGui::SliderFloat("Tamaño del sol", &sun_angle, 0.1f, 20.0f, "%.2f°", ImGuiSliderFlags_Logarithmic)) {
+                r.setPathTracingSunAngle(sun_angle);
+            }
+            ImGui::SetItemTooltip("El de verdad mide 0.53°. Más grande: las sombras se abren antes con la distancia.");
+            if (ImGui::IsItemDeactivatedAfterEdit()) saveGraphicsSettings();
+        }
     } else {
         ImGui::TextDisabled("Trazado de rayos: la GPU no lo admite");
     }

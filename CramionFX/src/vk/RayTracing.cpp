@@ -114,14 +114,26 @@ DeviceBuffer createBuffer(const VulkanDevice& device, vk::DeviceSize size,
 
     VmaAllocationCreateInfo allocation_info{};
     allocation_info.usage = VMA_MEMORY_USAGE_UNKNOWN;
+    allocation_info.priority = VulkanDevice::kMemoryPriority;
     allocation_info.requiredFlags = host_visible ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
                                                  : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     if (host_visible) allocation_info.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
     if (host_visible && prefer_vram) allocation_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     VmaAllocation allocation = nullptr;
     VmaAllocationInfo info{};
-    if (vmaAllocateMemoryForBuffer(device.allocator(), static_cast<VkBuffer>(*result.buffer), &allocation_info,
-                                   &allocation, &info) != VK_SUCCESS) {
+    VkResult allocated = VK_SUCCESS;
+    if (usage & vk::BufferUsageFlagBits::eMicromapBuildInputReadOnlyEXT) {
+        // Las direcciones de los datos de un micromapa van alineadas a 256
+        // bytes (VUID-vkCmdBuildMicromapsEXT-pInfos-07515), mas de lo que pide
+        // el buffer: un hueco de un bloque de VMA puede empezar en medio.
+        VkMemoryRequirements requirements = static_cast<VkMemoryRequirements>(result.buffer.getMemoryRequirements());
+        requirements.alignment = std::max<VkDeviceSize>(requirements.alignment, 256);
+        allocated = vmaAllocateMemory(device.allocator(), &requirements, &allocation_info, &allocation, &info);
+    } else {
+        allocated = vmaAllocateMemoryForBuffer(device.allocator(), static_cast<VkBuffer>(*result.buffer),
+                                               &allocation_info, &allocation, &info);
+    }
+    if (allocated != VK_SUCCESS) {
         throw std::runtime_error("No hay memoria de la GPU para un buffer de la escena de rayos.");
     }
     if (vmaBindBufferMemory(device.allocator(), allocation, static_cast<VkBuffer>(*result.buffer)) != VK_SUCCESS) {
@@ -1868,17 +1880,18 @@ void RayTracing::create(const VulkanDevice& device) {
     // 7, 8, 9: albedo y material del G-buffer y la acumulacion (path tracing).
     // 10: el modelo de sombreado de Disney del G-buffer.
     // 11, 12: la ocupacion de los voxeles (VoxelOccupancy: etiquetas y celdas).
-    const std::array<Type, 13> frame_types = {
+    // 13: el sol que dejan pasar las nubes (path tracing).
+    const std::array<Type, 14> frame_types = {
         Type::eUniformBuffer,        Type::eCombinedImageSampler, Type::eCombinedImageSampler,
         Type::eCombinedImageSampler, Type::eStorageImage,         Type::eUniformBuffer,
         Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
         Type::eStorageImage,         Type::eCombinedImageSampler, Type::eStorageBuffer,
-        Type::eStorageBuffer};
+        Type::eStorageBuffer,        Type::eCombinedImageSampler};
     // Con pipeline de rayos, los sets tambien los leen el raygen y el any-hit.
     if (device.rayTracingPipelineSupported()) {
         r.stages |= vk::ShaderStageFlagBits::eRaygenKHR | vk::ShaderStageFlagBits::eAnyHitKHR;
     }
-    std::array<vk::DescriptorSetLayoutBinding, 13> frame_bindings{};
+    std::array<vk::DescriptorSetLayoutBinding, 14> frame_bindings{};
     for (std::uint32_t i = 0; i < frame_bindings.size(); ++i) {
         frame_bindings[i].binding = i;
         frame_bindings[i].descriptorType = frame_types[i];
@@ -1892,7 +1905,7 @@ void RayTracing::create(const VulkanDevice& device) {
     constexpr std::uint32_t kFrameSets = kMaxFramesInFlight * kPassCount;
     const std::array<vk::DescriptorPoolSize, 4> frame_sizes = {
         vk::DescriptorPoolSize{Type::eUniformBuffer, kFrameSets * 2},
-        vk::DescriptorPoolSize{Type::eCombinedImageSampler, kFrameSets * 7},
+        vk::DescriptorPoolSize{Type::eCombinedImageSampler, kFrameSets * 8},
         vk::DescriptorPoolSize{Type::eStorageImage, kFrameSets * 2},
         vk::DescriptorPoolSize{Type::eStorageBuffer, kFrameSets * 2}};
     vk::DescriptorPoolCreateInfo frame_pool_info{};
@@ -3139,8 +3152,11 @@ void RayTracing::updateFrameSet(const VulkanDevice& device, std::uint32_t frame_
                                               vk::ImageLayout::eShaderReadOnlyOptimal};
         const vk::DescriptorImageInfo environment{inputs.environment_sampler, inputs.environment,
                                                   vk::ImageLayout::eShaderReadOnlyOptimal};
+        const vk::DescriptorImageInfo cloud_shadow{inputs.sampler, inputs.cloud_shadow,
+                                                   vk::ImageLayout::eShaderReadOnlyOptimal};
 
-        std::array<vk::WriteDescriptorSet, 11> writes{};
+        // (11 y 12, los voxeles: writeVoxelSets.)
+        std::array<vk::WriteDescriptorSet, 12> writes{};
         for (std::uint32_t i = 0; i < writes.size(); ++i) {
             writes[i].dstSet = set;
             writes[i].dstBinding = i;
@@ -3168,6 +3184,9 @@ void RayTracing::updateFrameSet(const VulkanDevice& device, std::uint32_t frame_
         writes[9].pImageInfo = &accumulation;
         writes[10].descriptorType = vk::DescriptorType::eCombinedImageSampler;
         writes[10].pImageInfo = &shading;
+        writes[11].dstBinding = 13;
+        writes[11].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        writes[11].pImageInfo = &cloud_shadow;
         device.handle().updateDescriptorSets(writes, nullptr);
     }
     r.writeVoxelSets(frame_index);

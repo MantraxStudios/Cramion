@@ -100,6 +100,25 @@ public:
         return true;
     }
 
+    // Lo mismo con una caja que se desplaza `travel` (la sombra que barre),
+    // engordada `pad`.
+    bool intersectsSwept(const Aabb& box, const Vec3& travel, float pad) const {
+        for (int i = 0; i < count_; ++i) {
+            const Vec4& p = planes_[i];
+            const Vec3 farthest{p.x >= 0.0f ? box.max.x : box.min.x,
+                                p.y >= 0.0f ? box.max.y : box.min.y,
+                                p.z >= 0.0f ? box.max.z : box.min.z};
+            const float inside = p.x * farthest.x + p.y * farthest.y + p.z * farthest.z + p.w;
+            const float moved = p.x * travel.x + p.y * travel.y + p.z * travel.z;
+            if (inside + (moved > 0.0f ? moved : 0.0f) < -pad) return false;
+        }
+        return true;
+    }
+
+    // Sus planos (normal hacia dentro), para la misma prueba en la GPU. Los
+    // que falten (sin plano cercano) dejan pasar todo.
+    Vec4 plane(int i) const { return i < count_ ? planes_[i] : Vec4{0.0f, 0.0f, 0.0f, 1.0e9f}; }
+
 private:
     void add(const Vec4& plane) {
         const float length = std::sqrt(plane.x * plane.x + plane.y * plane.y + plane.z * plane.z);

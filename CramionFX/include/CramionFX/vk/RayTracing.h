@@ -138,9 +138,10 @@ public:
         vk::ImageView albedo;             // G-buffer (path tracing)
         vk::ImageView material;           // G-buffer: emision y metalicidad
         vk::ImageView shading;            // G-buffer: modelo de sombreado de Disney
-        vk::ImageView path_output;        // storage: la imagen HDR de la escena
+        vk::ImageView path_output;        // storage: la imagen HDR de la escena (o, en tiempo real, la de los reflejos)
         vk::ImageView accumulation;       // storage RGBA32F: suma de caminos
         vk::ImageView shadow_output;      // storage RGBA16F: sombras del sol y de las luces locales
+        vk::ImageView cloud_shadow;       // sol que dejan pasar las nubes (path tracing)
         vk::Sampler sampler;              // lineal, bordes fijados
         vk::Sampler environment_sampler;
     };

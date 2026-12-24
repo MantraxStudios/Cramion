@@ -1,6 +1,7 @@
 #include "CramionCore/water/Water.h"
 
 #include "CramionCore/ecs/World.h"
+#include "CramionCore/water/WaterGround.h"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +38,12 @@ constexpr std::array<float, kWaves> kWaveDirections = {-0.083431f, 0.569487f, 0.
 constexpr std::array<float, kWaves> kWavePhases = {1.193805f, 5.936841f, 4.396692f, 2.856543f, 1.316394f, 6.059431f, 4.519282f, 2.979132f, 1.438983f, 6.182020f, 4.641871f, 3.101722f, 1.561573f, 0.021424f, 4.764460f, 3.224311f, 1.684162f, 0.144013f, 4.887049f, 3.346900f, 1.806751f, 0.266602f, 5.009638f, 3.469489f};
 
 float g_time = 0.0f;
+
+// Cuanto queda de una ola de numero de onda `k` con `depth` m de agua, como waterShoal en water_common.glsl.
+float shoalOf(float k, float depth) {
+    const float x = k * std::max(depth, 0.0f);
+    return x / std::sqrt(1.0f + x * x);
+}
 
 Vec3 transformPoint(const core::Mat4& m, const Vec3& p) {
     const core::Vec4 r = m * core::Vec4{p.x, p.y, p.z, 1.0f};
@@ -119,6 +126,16 @@ void WaterBody::reflect(ecs::PropertyVisitor& v) {
                      "navegacion) hacen ondas y estelas al cruzar el agua, o son obstaculos para las ondas. "
                      "Por defecto, todas"},
                     ripple_layers);
+        v.field({"ripple_strength", "Ondas al moverse",
+                 "Cuanto mueve el agua lo que la cruza: 1 = como en la vida real (centimetros), 0 = nada"},
+                ripple_strength, FloatRange{0.0f, 3.0f, 0.01f, "%.2f"});
+        v.field({"contact_foam", "Espuma en los objetos",
+                 "Espuma donde el agua que se mueve toca rocas, postes, muelles y cascos"},
+                contact_foam, FloatRange{0.0f, 3.0f, 0.01f, "%.2f"});
+        v.field({"dry_hulls", "Barcas sin agua dentro",
+                 "Dentro de lo que flota o corta la superficie con un hueco (una barca) no se dibuja el agua. "
+                 "Apagalo para que se inunde"},
+                dry_hulls);
         if (!all) v.endGroup();
     }
     if (all || type == WaterType::River) {
@@ -207,7 +224,7 @@ WaterBody riverPreset() {
     return b;
 }
 
-Vec3 gerstner(const WaterBody& body, float x, float z, float time, Vec3* normal, float* jacobian) {
+Vec3 gerstner(const WaterBody& body, float x, float z, float time, Vec3* normal, float* jacobian, float depth) {
     Vec3 offset{};
     Vec3 n{0.0f, 1.0f, 0.0f};
     float j = 1.0f;
@@ -217,13 +234,14 @@ Vec3 gerstner(const WaterBody& body, float x, float z, float time, Vec3* normal,
     const float peak = std::max(body.wavelength, 0.05f);
     for (int i = 0; i < kWaves; ++i) {
         const float length = peak * kWaveLengths[i];
-        const float amplitude = body.wave_height * kWaveAmplitudes[i];
+        const float full = body.wave_height * kWaveAmplitudes[i];
         const float angle = wind + kWaveDirections[i] * spread;
         const float dx = std::cos(angle);
         const float dz = std::sin(angle);
         const float k = 2.0f * kPi / length;
+        const float amplitude = full * shoalOf(k, depth);
         const float omega = std::sqrt(kGravity * k) * body.wave_speed;
-        const float q = amplitude > 1e-6f ? steep / (k * amplitude * kWaves) : 0.0f;
+        const float q = full > 1e-6f ? steep / (k * full * kWaves) : 0.0f;
         const float theta = k * (dx * x + dz * z) - omega * time + kWavePhases[i];
         const float c = std::cos(theta);
         const float s = std::sin(theta);
@@ -238,6 +256,67 @@ Vec3 gerstner(const WaterBody& body, float x, float z, float time, Vec3* normal,
     if (normal != nullptr) *normal = core::normalize(n);
     if (jacobian != nullptr) *jacobian = j;
     return offset;
+}
+
+// --- Olas de orilla (la misma cuenta que water_common.glsl) ---
+namespace {
+std::uint32_t noisePcg(std::uint32_t v) {
+    const std::uint32_t state = v * 747796405u + 2891336453u;
+    const std::uint32_t word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+float noiseHash(int x, int y) {
+    return static_cast<float>(noisePcg(static_cast<std::uint32_t>(x) ^ noisePcg(static_cast<std::uint32_t>(y) + 0x9E3779B9u))) *
+           (1.0f / 4294967295.0f);
+}
+float valueNoise(float x, float y) {
+    const float cx = std::floor(x);
+    const float cy = std::floor(y);
+    const int i = static_cast<int>(cx);
+    const int j = static_cast<int>(cy);
+    float u = x - cx;
+    float v = y - cy;
+    u = u * u * (3.0f - 2.0f * u);
+    v = v * v * (3.0f - 2.0f * v);
+    const float a = noiseHash(i, j) + (noiseHash(i + 1, j) - noiseHash(i, j)) * u;
+    const float b = noiseHash(i, j + 1) + (noiseHash(i + 1, j + 1) - noiseHash(i, j + 1)) * u;
+    return a + (b - a) * v;
+}
+float smoothstep(float a, float b, float x) {
+    const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+}  // namespace
+
+core::Vec2 oceanShore(float significant_height, float peak_wavelength) {
+    // Las largas llegan mas espaciadas; en la playa, mas seguidas que mar adentro.
+    const float period = std::sqrt(2.0f * kPi * std::max(peak_wavelength, 1.0f) / kGravity) * 1.25f;
+    return core::Vec2{std::clamp(period, 4.5f, 9.0f), std::clamp(0.75f * significant_height, 0.0f, 2.5f)};
+}
+
+float shoreWave(float x, float z, float depth, core::Vec2 gradient, float time, float period, float height, core::Vec2 wind) {
+    const float breaking = height / 0.78f;  // hondura a la que rompe
+    if (height < 0.004f || depth > breaking * 5.0f || depth < -height * 0.6f - 0.05f) return 0.0f;
+    const float steep = std::sqrt(gradient.x * gradient.x + gradient.y * gradient.y);
+    float mask = smoothstep(0.004f, 0.016f, steep) * (1.0f - smoothstep(0.35f, 0.7f, steep));
+    if (mask <= 0.0f) return 0.0f;
+    const float inverse = -1.0f / std::max(steep, 1e-5f);
+    const float with_wind = (gradient.x * wind.x + gradient.y * wind.y) * inverse;
+    mask *= 0.4f + 0.6f * std::clamp(with_wind * 0.8f + 0.6f, 0.0f, 1.0f);
+    mask *= 1.0f - smoothstep(breaking * 1.6f, breaking * 5.0f, depth);
+    const float base = std::max(depth, 0.0f) + 0.02f * height;
+    const float travel = 2.0f * std::sqrt(base / 9.81f) / kShoreSlope;
+    const float phase = (time + travel) / period + valueNoise(x * 0.035f, z * 0.035f) * 1.1f +
+                        valueNoise(x * 0.13f + 7.3f, z * 0.13f + 7.3f) * 0.22f;
+    const float id = std::floor(phase + 0.5f);
+    const float u = phase - id;
+    const float strength = 0.35f + 0.85f * valueNoise(x * 0.05f + id * 13.7f, z * 0.05f + id * 5.1f);
+    const float cap = 0.72f * std::max(depth, 0.0f) + 0.09f * height + 0.01f;
+    const float target = height * strength;
+    const float size = target * cap / (target + cap) * 1.35f * mask;
+    const float broken = smoothstep(0.55f, 1.05f, target / std::max(cap, 1e-4f));
+    const float s = u < 0.0f ? 0.17f + (0.045f - 0.17f) * broken : 0.20f + 0.10f * broken;
+    return size * (std::exp(-(u * u) / (s * s)) - 0.27f);
 }
 
 std::vector<RiverSample> riverCenterline(const WaterBody& body, const core::Mat4& world, float step) {
@@ -300,9 +379,68 @@ std::vector<RiverSample> riverCenterline(const WaterBody& body, const core::Mat4
     return out;
 }
 
+std::vector<core::Vec2> riverFoam(const std::vector<RiverSample>& line, float flow_speed) {
+    std::vector<core::Vec2> out(line.size());
+    if (line.size() < 3) return out;
+    // La muestra a `offset` m de la `i`, a lo largo (o la del extremo).
+    const auto near = [&](std::size_t i, float offset) -> const RiverSample& {
+        const float target = line[i].distance + offset;
+        std::size_t k = i;
+        if (offset < 0.0f) {
+            while (k > 0 && line[k].distance > target) --k;
+        } else {
+            while (k + 1 < line.size() && line[k].distance < target) ++k;
+        }
+        return line[k];
+    };
+    const auto drop = [](const RiverSample& a, const RiverSample& b) {
+        return std::max(a.position.y - b.position.y, 0.0f) / std::max(b.distance - a.distance, 0.1f);
+    };
+    const float fades = std::clamp(flow_speed * 2.2f, 1.5f, 14.0f);  // m que tarda en deshacerse
+    float white = 0.0f;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const float here = drop(near(i, -2.0f), near(i, 2.0f));
+        const float around = drop(near(i, -14.0f), near(i, 14.0f));
+        const RiverSample& up = near(i, -4.0f);
+        const RiverSample& down = near(i, 4.0f);
+        const float run = std::max(down.distance - up.distance, 0.1f);
+        const float steep = smoothstep(0.10f, 0.28f, here) * 0.9f;
+        const float step = smoothstep(0.02f, 0.10f, here - around) * 0.8f;
+        const float narrow = smoothstep(0.04f, 0.25f, (up.width - down.width) / run) * 0.45f;
+        const float source = std::min(std::max(steep, step) + narrow, 1.0f);
+        const float walked = i > 0 ? line[i].distance - line[i - 1].distance : 0.0f;
+        white = std::max(source, white * std::exp(-walked / fades));
+        const Vec3 side{-line[i].tangent.z, 0.0f, line[i].tangent.x};
+        const float turn = core::dot(down.tangent - up.tangent, side) / run;  // > 0: gira hacia `side`
+        out[i] = core::Vec2{white, std::clamp(-turn * line[i].width * 1.6f, -1.0f, 1.0f)};
+    }
+    return out;
+}
+
 namespace {
 WaterSample sampleWaterWith(const WaterBody& body, const core::Mat4& world, const Vec3& position, float time,
                             const std::vector<RiverSample>* river_line);
+Vec3 oceanDisplacementShoaled(const WaterBody& body, float x, float z, float time, Vec3* normal, Vec3* velocity, float depth);
+
+// Lo que suman las olas de orilla en (x, z), relativo al origen del agua.
+float shoreHeight(const WaterBody& body, const Vec3& origin, float x, float z, float time, float depth) {
+    if (body.shore_waves <= 0.0f || depth > 60.0f) return 0.0f;
+    core::Vec2 params;
+    if (body.type == WaterType::Ocean) {
+        const std::shared_ptr<const OceanSpectrum> spectrum = oceanSpectrum(body);
+        params = oceanShore(spectrum->significant_height, spectrum->peak_wavelength);
+        params.y *= body.shore_waves;
+    } else {
+        params.x = std::clamp(std::sqrt(2.0f * kPi * std::max(body.wavelength, 0.1f) / kGravity), 1.2f, 6.0f);
+        params.y = body.wave_height * 0.45f * body.shore_waves;
+    }
+    if (depth >= params.y * 7.0f) return 0.0f;
+    constexpr float e = 0.75f;
+    const core::Vec2 gradient{(depthAt(origin.x + x + e, origin.z + z, origin.y) - depth) / e,
+                              (depthAt(origin.x + x, origin.z + z + e, origin.y) - depth) / e};
+    const float wind = body.wind_direction * kPi / 180.0f;
+    return shoreWave(x, z, depth, gradient, time, params.x, params.y, core::Vec2{std::cos(wind), std::sin(wind)});
+}
 }  // namespace
 
 WaterSample sampleWater(const WaterBody& body, const core::Mat4& world, const Vec3& position, float time) {
@@ -401,32 +539,35 @@ WaterSample sampleWaterWith(const WaterBody& body, const core::Mat4& world, cons
     const float pz = position.z - origin.z;
     float x0 = px;
     float z0 = pz;
+    // El fondo manda: con poca agua las olas se achican y en la playa hay otras.
+    const float depth = depthAt(position.x, position.z, origin.y);
+    const float shore = shoreHeight(body, origin, px, pz, time, depth);
     if (body.type == WaterType::Ocean) {
         // Oceano FFT: la misma superficie que water_fft.comp.
         for (int i = 0; i < 4; ++i) {
-            const Vec3 d = oceanDisplacement(body, x0, z0, time);
+            const Vec3 d = oceanDisplacementShoaled(body, x0, z0, time, nullptr, nullptr, depth);
             x0 = px - d.x;
             z0 = pz - d.z;
         }
         Vec3 n{};
         Vec3 v{};
-        const Vec3 d = oceanDisplacement(body, x0, z0, time, &n, &v);
+        const Vec3 d = oceanDisplacementShoaled(body, x0, z0, time, &n, &v, depth);
         result.inside = true;
-        result.height = origin.y + d.y;
+        result.height = origin.y + d.y + shore;
         result.normal = n;
         result.velocity = v;
         return result;
     }
     for (int i = 0; i < 4; ++i) {
-        const Vec3 d = gerstner(body, x0, z0, time);
+        const Vec3 d = gerstner(body, x0, z0, time, nullptr, nullptr, depth);
         x0 = px - d.x;
         z0 = pz - d.z;
     }
     Vec3 n{};
-    const Vec3 d = gerstner(body, x0, z0, time, &n);
-    const Vec3 ahead = gerstner(body, x0, z0, time + 0.05f);
+    const Vec3 d = gerstner(body, x0, z0, time, &n, nullptr, depth);
+    const Vec3 ahead = gerstner(body, x0, z0, time + 0.05f, nullptr, nullptr, depth);
     result.inside = true;
-    result.height = origin.y + d.y;
+    result.height = origin.y + d.y + shore;
     result.normal = n;
     result.velocity = (ahead - d) * (1.0f / 0.05f);
     return result;
@@ -760,21 +901,23 @@ float bilinear(const std::vector<float>& grid, float u, float v) {
     return a + (b - a) * fy;
 }
 
-// Desplazamiento y velocidad (el estado ya esta al dia).
-void sampleState(const OceanSpectrum& spectrum, const OceanCpuState& state, float x, float z, Vec3& d, Vec3* v) {
+// Desplazamiento y velocidad (el estado ya esta al dia). Cada cascada se achica
+// con el fondo como oceanShoal en water_common.glsl (unas 8 olas por lado).
+void sampleState(const OceanSpectrum& spectrum, const OceanCpuState& state, float x, float z, Vec3& d, Vec3* v, float depth) {
     d = Vec3{};
     if (v != nullptr) *v = Vec3{};
     for (int c = 0; c < kCpuCascades; ++c) {
         const float u = x / spectrum.sizes[c];
         const float w = z / spectrum.sizes[c];
+        const float shoal = shoalOf(2.0f * kPi * 8.0f / spectrum.sizes[c], depth);
         const auto& f = state.fields[c];
-        d.x += bilinear(f[0], u, w);
-        d.y += bilinear(f[1], u, w);
-        d.z += bilinear(f[2], u, w);
+        d.x += bilinear(f[0], u, w) * shoal;
+        d.y += bilinear(f[1], u, w) * shoal;
+        d.z += bilinear(f[2], u, w) * shoal;
         if (v != nullptr) {
-            v->x += bilinear(f[3], u, w);
-            v->y += bilinear(f[4], u, w);
-            v->z += bilinear(f[5], u, w);
+            v->x += bilinear(f[3], u, w) * shoal;
+            v->y += bilinear(f[4], u, w) * shoal;
+            v->z += bilinear(f[5], u, w) * shoal;
         }
     }
 }
@@ -793,21 +936,26 @@ std::shared_ptr<const OceanSpectrum> oceanSpectrum(const WaterBody& body) {
 }
 
 Vec3 oceanDisplacement(const WaterBody& body, float x, float z, float time, Vec3* normal, Vec3* velocity) {
+    return oceanDisplacementShoaled(body, x, z, time, normal, velocity, kDeepWater);
+}
+
+namespace {
+Vec3 oceanDisplacementShoaled(const WaterBody& body, float x, float z, float time, Vec3* normal, Vec3* velocity, float depth) {
     const std::shared_ptr<const OceanSpectrum> spectrum = oceanSpectrum(body);
     std::lock_guard<std::mutex> lock(g_state_mutex);
     if (g_states.size() > 8 && g_states.find(spectrum->key) == g_states.end()) g_states.clear();
     OceanCpuState& state = g_states[spectrum->key];
     if (state.key != spectrum->key || state.time != time) evaluate(*spectrum, state, time);
     Vec3 d{};
-    sampleState(*spectrum, state, x, z, d, velocity);
+    sampleState(*spectrum, state, x, z, d, velocity, depth);
     if (normal != nullptr) {
         // Normal de la superficie desplazada (diferencias centradas).
         constexpr float e = 0.35f;
         Vec3 px0, px1, pz0, pz1;
-        sampleState(*spectrum, state, x - e, z, px0, nullptr);
-        sampleState(*spectrum, state, x + e, z, px1, nullptr);
-        sampleState(*spectrum, state, x, z - e, pz0, nullptr);
-        sampleState(*spectrum, state, x, z + e, pz1, nullptr);
+        sampleState(*spectrum, state, x - e, z, px0, nullptr, depth);
+        sampleState(*spectrum, state, x + e, z, px1, nullptr, depth);
+        sampleState(*spectrum, state, x, z - e, pz0, nullptr, depth);
+        sampleState(*spectrum, state, x, z + e, pz1, nullptr, depth);
         const Vec3 tx = Vec3{2.0f * e, 0.0f, 0.0f} + (px1 - px0);
         const Vec3 tz = Vec3{0.0f, 0.0f, 2.0f * e} + (pz1 - pz0);
         Vec3 n = core::cross(tz, tx);
@@ -816,6 +964,7 @@ Vec3 oceanDisplacement(const WaterBody& body, float x, float z, float time, Vec3
     }
     return d;
 }
+}  // namespace
 
 float waterTime() { return g_time; }
 
@@ -825,6 +974,12 @@ UnderwaterOverride g_underwater;
 
 void setUnderwaterOverride(UnderwaterOverride test) { g_underwater = std::move(test); }
 int underwaterOverride(const core::Vec3& camera) { return g_underwater ? g_underwater(camera) : -1; }
+
+namespace {
+BlockWater g_block_water;
+}
+void setBlockWater(BlockWater source) { g_block_water = std::move(source); }
+const BlockWater& blockWater() { return g_block_water; }
 
 void advanceWaterTime(float delta_seconds) {
     g_time += std::clamp(delta_seconds, 0.0f, 0.25f);

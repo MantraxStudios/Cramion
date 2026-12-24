@@ -45,8 +45,14 @@ struct GraphicsSettings {
     float target_fps = 60.0f;
     // Mapa de sombras del sol por cascada; 0 = segun el perfil de hardware.
     std::int32_t shadow_resolution = 0;
-    // Alcance de las sombras del sol en metros (40..500); 0 = segun el perfil de hardware (60/80/100).
+    // Alcance de las cascadas del sol en metros (40..1000); 0 = el de la luz de
+    // la escena (Light > Cascadas) o, si tampoco lo dice, segun el perfil de
+    // hardware (60/80/100).
     float shadow_distance = 0.0f;
+    // Sombras lejanas: lo que queda mas alla de las cascadas (montanas, bosques,
+    // casas a cientos de metros) tambien hace sombra. false = nunca, aunque la
+    // luz de la escena las pida.
+    bool far_shadows = true;
     // Alcance en ALTURA de las sombras del sol (64..512 m): cuanto por encima
     // (hacia el sol) se buscan objetos que tapan en las cascadas, y la ventana
     // vertical de la ocupacion de voxeles de los rayos. 0 = automatico (320 m:

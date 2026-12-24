@@ -99,6 +99,7 @@ bool LightmapAtlas::createImage(const VulkanDevice& device, std::uint32_t width,
     // vkAllocateMemory propia con findMemoryType: MEJORA.md A1).
     VmaAllocationCreateInfo allocation_info{};
     allocation_info.usage = VMA_MEMORY_USAGE_UNKNOWN;
+    allocation_info.priority = VulkanDevice::kMemoryPriority;
     allocation_info.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     VmaAllocation allocation = nullptr;
     VmaAllocationInfo result_info{};

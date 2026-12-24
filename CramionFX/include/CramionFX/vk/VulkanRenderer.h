@@ -426,6 +426,9 @@ public:
     bool cascadeDebug() const { return cascade_debug_; }
 
     scene::ShadowCascades& shadowCascades() { return cascades_; }
+    // Sombras lejanas en uso (Ventana > Graficos): 0 niveles = no hay.
+    std::uint32_t farShadowLevelCount() const { return far_level_count_; }
+    const scene::FarShadowLevel& farShadowLevel(std::uint32_t level) const { return far_levels_[level]; }
 
     // --- Accesibilidad (encima del post-proceso de la escena) ---
     // Filtro de daltonismo: 0 ninguno, 1 protanopia, 2 deuteranopia,
@@ -507,7 +510,7 @@ public:
         // cargue a partir de ahora.
         asset::setMaxTextureSize(desiredTextureSize());
         // Otro mapa de sombras (el del movil): se rehace con los destinos.
-        if (initialized_ && desiredShadowResolution() != shadow_map_.resolution()) {
+        if (initialized_ && shadowMapOutdated()) {
             shadow_map_dirty_ = true;
             settings_dirty_ = true;
         }
@@ -830,7 +833,9 @@ public:
     }
     // Hace falta la escena de rayos (trazado o path tracing pedidos). Si no,
     // no se construye nada: ni BLAS, ni TLAS, ni cache.
-    bool rayTracingWanted() const { return (rt_enabled_ || path_tracing_) && device_.rayTracingSupported(); }
+    bool rayTracingWanted() const {
+        return (rt_enabled_ || path_tracing_ || pathTracingRealtimeWanted()) && device_.rayTracingSupported();
+    }
 
     // Path tracing (como el de Unreal): la imagen de referencia con luz
     // fisicamente correcta (path_trace.comp). Suma un camino por pixel y
@@ -845,6 +850,46 @@ public:
     bool pathTracingActive() const {
         return path_tracing_ && !game_unlit_ && device_.rayTracingSupported() && ray_tracing_.ready();  // UNLIT
     }
+
+    // Path tracing EN TIEMPO REAL, para jugar: la luz de cada pixel (sol,
+    // cielo, luces, rebotes y reflejos) la calcula un camino por frame, con el
+    // mismo codigo que la referencia de arriba, y DLSS Ray Reconstruction le
+    // quita el ruido al escalar. No acumula: moverse no lo empieza de nuevo.
+    // Necesita una GPU RTX, un controlador que lo tenga y nvngx_dlssd.dll junto
+    // al .exe; si falta algo no hace nada y se queda la iluminacion de siempre
+    // (el motivo, en pathTracingRealtimeStatus). La referencia manda si estan
+    // las dos encendidas.
+    void setPathTracingRealtimeEnabled(bool enabled);
+    bool pathTracingRealtimeEnabled() const { return path_tracing_realtime_; }
+    bool pathTracingRealtimeSupported() const {
+        return device_.rayTracingSupported() && !device_.compatMode() && dlss_.rayReconstructionAvailable();
+    }
+    bool pathTracingRealtimeWanted() const { return path_tracing_realtime_ && pathTracingRealtimeSupported(); }
+    bool pathTracingRealtimeActive() const {
+        return pathTracingRealtimeWanted() && rr_ready_ && !path_tracing_ && !game_unlit_ && ray_tracing_.ready();
+    }
+    std::string pathTracingRealtimeStatus() const;
+    // Rebotes en tiempo real (aparte de los de la referencia): cada uno son dos
+    // rayos mas por pixel.
+    std::uint32_t pathTracingRealtimeBounces() const { return path_tracing_realtime_bounces_; }
+    void setPathTracingRealtimeBounces(std::uint32_t bounces) {
+        path_tracing_realtime_bounces_ = std::clamp(bounces, 1u, 8u);
+    }
+    // Caminos por pixel y frame en tiempo real: con mas, menos ruido en las
+    // sombras y en movimiento; el coste de los rayos crece igual.
+    std::uint32_t pathTracingRealtimeSamples() const { return path_tracing_realtime_samples_; }
+    void setPathTracingRealtimeSamples(std::uint32_t samples) {
+        path_tracing_realtime_samples_ = std::clamp(samples, 1u, 4u);
+    }
+    // Diametro del disco del sol en el path tracing (los dos modos), en grados:
+    // el de verdad, 0.53; mas grande, sombras que se abren antes con la
+    // distancia (luz de estudio, neblina).
+    float pathTracingSunAngle() const { return path_tracing_sun_angle_; }
+    void setPathTracingSunAngle(float degrees) {
+        const float angle = std::clamp(degrees, 0.1f, 20.0f);
+        if (angle != path_tracing_sun_angle_) path_tracing_reset_ = true;
+        path_tracing_sun_angle_ = angle;
+    }
     // Esta vista la pinta entera el path tracing (todo lo que no es cielo): el
     // SSAO, la GI, los reflejos y las sombras por rayos se sobrescribirian, asi
     // que no se calculan.
@@ -857,8 +902,11 @@ public:
         return std::any_of(fog_volumes_.begin(), fog_volumes_.end(), [](const FogVolume& v) { return v.density > 0.0f; });
     }
     bool pathTraceReplacesLighting() const {
-        return pathTracingActive() && !isolated() && !xr_view_frame_ && drawModeNow() == SceneDrawMode::Lit;
+        return (pathTracingActive() || pathTracingRealtimeActive()) && !isolated() && !xr_view_frame_ &&
+               drawModeNow() == SceneDrawMode::Lit;
     }
+    // Esta vista la traza el path tracing en tiempo real.
+    bool pathTracingRealtimeNow() const { return pathTracingRealtimeActive() && pathTraceReplacesLighting(); }
     // La GI de esta vista sale de los rayos (rt_gi.comp): ya trae la oclusion
     // del mundo, asi que el SSAO no se aplica encima (oscurecia dos veces las
     // esquinas y los interiores) ni se calcula.
@@ -1155,15 +1203,17 @@ public:
         terrain_pass_.setGrassInteractors(spheres);
         voxel_pass_.setInteractors(VoxelPass::kInteractorsScene, spheres);
     }
+    // El agua de la escena: la hierba y sus plantas crecen distinto en la orilla.
+    void setGrassWater(std::vector<GrassWater> water) { terrain_pass_.setGrassWater(std::move(water)); }
     // Agua (oceano, lagos, rios): los cuerpos de este frame y el reloj de sus olas.
     void setWaterBodies(const std::vector<WaterBodyDesc>& bodies, float time, int underwater = -1) {
         water_pass_.setBodies(bodies, time, underwater);
     }
-    void setWaterRipples(const std::vector<float>& heights, std::uint32_t size, float origin_x, float origin_z,
-                         float cell) {
-        water_pass_.setRipples(heights, size, origin_x, origin_z, cell);
-    }
-    // Espectro del oceano FFT (modes = nullptr: no hay oceano).
+    // Lo que rodea al agua cerca de la camara: su nivel, el suelo, lo que la
+    // mueve y las olas de orilla (WaterField.h).
+    void setWaterField(WaterFieldDesc desc) { water_pass_.setField(std::move(desc)); }
+    // Espectro del oceano FFT (o el de una brisa, para el rizado de lagos y
+    // rios, si no hay oceano; modes = nullptr: no hay agua).
     void setWaterSpectrum(const WaterSpectrumDesc& spectrum) { water_pass_.setSpectrum(spectrum); }
     // Una region de los datos completos (se sube en el siguiente frame).
     void updateTerrainHeights(std::uint32_t id, const float* heights, std::uint32_t x, std::uint32_t y,
@@ -1255,17 +1305,20 @@ public:
     // Sin parar la GPU (los buffers de antes se retiran unos frames).
     void setFoliage(const std::vector<FoliageInstance>& instances) {
         foliage_pass_.setInstances(instances);
+        terrain_pass_.setGrassTrees(std::make_shared<const std::vector<FoliageInstance>>(instances));
         staticGeometryChanged();
     }
     // Lo mismo en segundo plano: los buffers se crean y suben en otra tarea
     // (submitAsync) y se cambian por los de antes cuando la GPU los tiene
     // (unos frames despues). Las instancias se comparten, sin copiar.
     void setFoliageAsync(std::shared_ptr<const std::vector<FoliageInstance>> instances) {
+        terrain_pass_.setGrassTrees(instances);
         foliage_pass_.setInstancesAsync(std::move(instances));
     }
     void clearFoliage() {
         if (!foliage_pass_.empty() || foliage_pass_.asyncPending()) {
             foliage_pass_.clear();
+            terrain_pass_.setGrassTrees(nullptr);
             staticGeometryChanged();
         }
     }
@@ -1449,7 +1502,10 @@ public:
     // Dibuja la escena desde `camera` (con la proporcion de la textura) y la
     // deja en la textura `id`. Un frame completo: llamar antes de drawFrame.
     // false si no se dibujo (id no valido, ventana minimizada, redimension).
-    bool renderToTexture(const scene::Scene& scene, const scene::Camera& camera, std::int32_t id);
+    // `still`: una foto suelta (la del MCP), no una camara que se dibuja a
+    // menudo. Si esta lejos de la vista principal dibuja sus propias sombras
+    // lejanas (y la principal, al frame siguiente, las suyas otra vez).
+    bool renderToTexture(const scene::Scene& scene, const scene::Camera& camera, std::int32_t id, bool still = false);
     // Lo que tiene la textura `id` en RGBA8 con gamma (como un PNG). Espera
     // a la GPU: para capturas (la camara del MCP), no para cada frame.
     bool readRenderTexture(std::int32_t id, asset::ImageRgba8& image);
@@ -1566,6 +1622,18 @@ private:
     void recordCommandBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t image_index,
                              std::uint32_t frame_index);
     void recordShadowPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    // Sombras lejanas (VulkanRendererFarShadows.cpp; scene/ShadowCascades.h):
+    // que niveles se redibujan este frame, y dibujarlos en su capa del mapa.
+    void planFarShadows(const scene::Camera& camera, const scene::DirectionalLight& sun, bool sun_cascades);
+    void recordFarShadows(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    // La capa, vacia y como textura, si aun no se dibujo nunca (los
+    // descriptores del mapa la incluyen).
+    void prepareFarShadowLayer(const vk::raii::CommandBuffer& cmd);
+    void drawFarShadowTile(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, std::uint32_t tile);
+    // Hasta donde hay algo que haga sombra lejos (m, desde la camara).
+    float farShadowContent(const core::Vec3& from) const;
+    // Que arboles hacen sombra en cada mapa que se dibuja este frame.
+    void recordFoliageShadowCull(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, bool update_stats);
     void recordLocalShadowPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
 
     // Huesos de todos los actores de este frame, en un solo storage buffer.
@@ -1578,6 +1646,10 @@ private:
     void createSkyMap();
     void planSkyMap();  // en updateUniforms: si toca rehacerla y donde
     void recordSkyMap(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    // Agua: lo solido visto desde arriba, el mapa del fondo y las ondas de este
+    // frame (VulkanRendererWaterMap.cpp).
+    void recordWaterField(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    vk::raii::Pipeline water_solid_pipeline_{nullptr};
     void createDofFocus();
     void writeDofFocusDescriptors();
     void readDofFocus(std::uint32_t frame_index);
@@ -1586,10 +1658,11 @@ private:
     void buildRayTracingScene(const scene::Scene& scene);
     void prepareRayTracingScene(const scene::Scene& scene, std::vector<RayTracing::Instance>& instances);
     // Tamano de las imagenes del trazado: bit 0 = sombras por rayos a
-    // resolucion completa, bit 1 = acumulacion del path tracing.
+    // resolucion completa, bit 1 = acumulacion del path tracing, bit 2 = guias
+    // del path tracing en tiempo real (Ray Reconstruction).
     std::uint32_t rayTargetsKey() const {
         if (!device_.rayTracingSupported()) return 0;
-        return (rayTracingWanted() ? 1u : 0u) | (path_tracing_ ? 2u : 0u);
+        return (rayTracingWanted() ? 1u : 0u) | (path_tracing_ ? 2u : 0u) | (pathTracingRealtimeWanted() ? 4u : 0u);
     }
     void ensureBoneCapacity(std::uint32_t frame_index, std::size_t bone_count);
     void writeBoneDescriptor(std::uint32_t frame_index);
@@ -2158,6 +2231,7 @@ private:
     // salen en streaming no la rehacen mas de una vez cada pocos segundos).
     std::chrono::steady_clock::time_point rt_scene_build_time_{};
     std::chrono::steady_clock::time_point rt_idle_since_{};  // desde cuando no se usa
+    std::chrono::seconds rt_idle_wait_{10};                  // cuanto se guarda (1 s con la VRAM llena)
     bool rt_idle_ = false;
     std::uint32_t rt_targets_key_ = 0;      // rayTargetsKey() con el que se crearon los destinos
     std::uint32_t rt_extra_base_ = 0;       // indice del primer modelo extra (terreno, arboles)
@@ -2214,6 +2288,7 @@ private:
     std::vector<RayTracing::Instance> rt_tree_instances_;
     core::Vec3 rt_tree_center_{};
     core::Vec3 rt_tree_origin_{};
+    float rt_tree_radius_ = 0.0f;  // m: hasta donde se eligieron
     bool rt_trees_valid_ = false;
     // Escala de las distancias de detalle de los arboles (resolucion,
     // campo de vision y presupuesto: ver FoliagePass::setLodScale).
@@ -2499,6 +2574,9 @@ private:
     // Si la sombra de un animado puede caer en el tramo de profundidad que
     // cubre la cascada `cascade` (ver shadow_view_*).
     bool animatedShadowInCascade(const ActorDraw& draw, std::uint32_t cascade) const;
+    // Un animado cuya sombra cae mas alla de las cascadas (y se veria en un
+    // mapa con texeles de `texel` metros).
+    bool animatedShadowFar(const ActorDraw& draw, float texel) const;
     std::vector<core::Vec4> moved_spheres_;  // xyz = centro, w = radio
     std::vector<bool> moved_sphere_animated_;  // la de moved_spheres_ es de un actor con esqueleto
     // Entro o salio algun actor que proyecta sombra (sus esferas ya estan en
@@ -2796,6 +2874,14 @@ private:
                                                              cascades_.shadowDistance() * scene::kFoliageShadowReach);
         }
         foliage_pass_.setSettings(s);
+        foliage_pass_.setShadowReach(foliageShadowReach());
+    }
+    // Hasta donde llega en los mapas la sombra de los arboles: con lista propia
+    // por mapa y sombras lejanas, todo lo que cubren las cascadas; si no, lo que
+    // diga su Foliage (shadow_distance).
+    float foliageShadowReach() const {
+        return foliage_pass_.shadowViewsSupported() && far_level_count_ > 0 ? cascades_.shadowDistance()
+                                                                            : foliage_pass_.settings().shadow_distance;
     }
     // Sombra del arma en primera persona (CameraViewmodel::casts_shadows):
     // copias de sus actores con el transform real (solo sombras), que
@@ -2988,12 +3074,46 @@ private:
     // con el trozo de vista de entonces (shadow_slice_frustums_), asi que si
     // gira mas que el margen del trozo la cascada se redibuja.
     std::array<core::Vec3, scene::kShadowCascadeCount> rendered_cascade_forward_{};
-    // TerrainPass::shadowSignature() con que se dibujo cada cascada: si el
-    // terreno de sombra cambia (tesela que entra o sale, se esculpe), se rehace.
+    // TerrainPass::sunShadowSignature() con que se dibujo cada cascada: si el
+    // terreno que cae en ella cambia (tesela que entra o sale, se esculpe, otro
+    // LOD), se rehace. Girar la camara no la cambia.
     std::array<std::uint64_t, scene::kShadowCascadeCount> terrain_shadow_signature_{};
-    // La firma tras el prepare() de la vista principal (no la de una sonda:
-    // prepareView la cambia hasta el siguiente prepare). Es la que se compara.
-    std::uint64_t terrain_main_signature_ = 0;
+    std::uint64_t cascadeTerrainSignature(std::uint32_t cascade) const {
+        return terrain_pass_.sunShadowSignature(rendered_cascades_[cascade].light_view_projection, cascadeVolume(cascade),
+                                                0.0f, sun_shadow_layers_);
+    }
+    // Lo que el sol puede tapar dentro de una cascada (la que tiene el mapa).
+    scene::SunShadowVolume cascadeVolume(std::uint32_t cascade) const {
+        return scene::shadowVolume(rendered_cascades_[cascade], shadow_light_travel_, shadow_map_.resolution(),
+                                   cascades_.casterMargin());
+    }
+
+    // --- Sombras lejanas ---
+    // Los niveles tal como estan dibujados en su cuarto de la ultima capa del
+    // mapa (lo que no se mueve), con que sol y cuando, y cuales se redibujan
+    // este frame. `stale`: algo cambio dentro desde entonces.
+    std::array<scene::FarShadowLevel, scene::kFarShadowLevels> far_levels_{};
+    std::array<core::Vec3, scene::kFarShadowLevels> far_level_light_{};
+    std::array<std::uint64_t, scene::kFarShadowLevels> far_level_frame_{};
+    std::array<std::uint64_t, scene::kFarShadowLevels> far_terrain_signature_{};
+    std::array<bool, scene::kFarShadowLevels> far_level_valid_{};
+    std::array<bool, scene::kFarShadowLevels> far_level_stale_{};
+    std::array<bool, scene::kFarShadowTiles> far_due_{};
+    std::uint32_t far_level_count_ = 0;  // 0 = sin sombras lejanas
+    scene::FarShadowLevel far_animated_{};  // el cuarto de lo animado, cada frame
+    bool far_animated_on_ = false;
+    bool far_layer_ready_ = false;  // la capa ya salio de su layout inicial
+    bool still_view_ = false;       // renderToTexture(..., still)
+    bool far_borrowed_ = false;     // los niveles son los de una foto suelta, no los de la vista principal
+    std::uint64_t far_frame_ = 0;
+    std::uint64_t far_last_redraw_ = 0;
+    std::uint64_t far_content_next_ = 0;
+    float far_content_ = 0.0f;
+    // El mapa que hay no es el que piden los ajustes (tamano, capa lejana).
+    bool wantsFarShadowLayer() const { return !device_.compatMode() && mobile_level_ < 0 && user_graphics_.far_shadows; }
+    bool shadowMapOutdated() const {
+        return desiredShadowResolution() != shadow_map_.resolution() || wantsFarShadowLayer() != shadow_map_.hasFarLayer();
+    }
     std::array<bool, scene::kShadowCascadeCount> cascade_due_{};
     // Algo pequeno para sus texeles cambio dentro de la cascada (se movio,
     // entro o salio) y no la forzo: en su siguiente turno se redibuja aunque
@@ -3018,6 +3138,7 @@ private:
     bool local_static_dirty_ = true;
     void staticGeometryChanged() {
         cascades_valid_ = false;
+        far_level_stale_.fill(true);  // (las lejanas, por turnos)
         local_static_dirty_ = true;
         path_tracing_reset_ = true;
     }
@@ -3032,6 +3153,25 @@ private:
     core::Mat4 path_tracing_view_projection_ = core::Mat4::identity();
     VulkanImage path_tracing_accumulation_{};  // RGBA32F: suma de caminos por pixel
     void recordPathTracePass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    float path_tracing_sun_angle_ = 0.53f;  // grados
+    // --- Path tracing en tiempo real (DLSS Ray Reconstruction) ---
+    // rr_ready_: la feature existe para los destinos de ahora
+    // (configureVendorUpscaler). rr_guides_this_frame_: este frame se trazo (y
+    // sus guias valen): si no, escala el TAA.
+    bool path_tracing_realtime_ = false;
+    std::uint32_t path_tracing_realtime_bounces_ = 3;
+    std::uint32_t path_tracing_realtime_samples_ = 1;
+    bool rr_ready_ = false;
+    bool rr_guides_this_frame_ = false;
+    std::string rr_error_;
+    ComputePass rr_guides_pass_{};
+    vk::raii::DescriptorPool rr_guides_pool_{nullptr};
+    std::vector<vk::raii::DescriptorSet> rr_guides_sets_;  // por frame
+    VulkanImage rr_diffuse_albedo_{};
+    VulkanImage rr_specular_albedo_{};
+    VulkanImage rr_normal_roughness_{};
+    RayTracing::Push pathTracePush(float samples, std::uint32_t bounces, bool trace) const;
+    void recordPathTraceRealtimePass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     std::uint64_t cascade_frame_ = 0;
     // Matrices, huecos y cache de las sombras de focos y luces puntuales.
     scene::LocalLightShadows local_shadows_{};
@@ -3054,6 +3194,12 @@ private:
     FullscreenPass camera_fx_pass_{};
     std::vector<vk::raii::DescriptorSet> camera_fx_sets_;
     VulkanImage camera_fx_source_{};
+    // Lo mas cercano de cada zona (dof_tiles.frag): cada pixel recoge solo
+    // hasta donde puede llegarle algo desenfocado.
+    FullscreenPass dof_tiles_pass_{};
+    std::vector<vk::raii::DescriptorSet> dof_tiles_sets_;
+    VulkanImage dof_tiles_{};
+    bool dof_tiles_ready_ = false;  // recien creada: sin layout
     core::Vec2 sun_screen_uv_{};
     float sun_screen_weight_ = 0.0f;  // 0..1: en pantalla y sobre el horizonte
     void recordCameraFxPass(const vk::raii::CommandBuffer& cmd);
@@ -3106,6 +3252,15 @@ private:
     // shadow_slice_reach_) no lo toca no hace falta.
     std::array<core::Frustum, scene::kShadowCascadeCount> shadow_slice_frustums_{};
     std::array<float, scene::kShadowCascadeCount> shadow_slice_reach_{};
+    // Lo mas bajo de cada trozo: hasta ahi puede caer la sombra de algo alto,
+    // este lo lejos que este (shadowSweep).
+    std::array<float, scene::kShadowCascadeCount> shadow_slice_lowest_{};
+    // Metros que recorre la luz desde lo alto de un objeto (`top`) hasta lo mas
+    // bajo del trozo de vista de una cascada.
+    float shadowSweep(std::uint32_t slice, float top) const {
+        const float drop = std::max(top - shadow_slice_lowest_[slice], 0.0f);
+        return std::min(drop / std::max(-shadow_light_travel_.y, 0.02f), 6000.0f);
+    }
     // Lo que la camara puede desplazarse antes de que la cascada se redibuje
     // (10 % de su alcance): engorda la prueba para que el trozo de vista de
     // cuando se dibujo siga cubriendo el de ahora.
@@ -3179,6 +3334,10 @@ private:
     bool budget_suspended_ = false;
     PostProcessSettings user_post_{};
     float applied_budget_scale_ = 1.0f;
+    // Path tracing en tiempo real: lo que el presupuesto ha bajado la interna,
+    // en escalones que son modos de DLSS (rayReconstructionScale). Solo baja:
+    // sube al cambiar los ajustes.
+    float rr_budget_scale_ = 1.0f;
     bool shadow_map_dirty_ = false;
     std::uint32_t culled_small_ = 0;
     std::chrono::steady_clock::time_point last_budget_time_{};

@@ -660,6 +660,7 @@ struct VoxelSystem::Impl {
         const int cx = chunk->data.cx, cz = chunk->data.cz;
         Chunk& ref = *chunk;
         chunks[chunkKey(cx, cz)] = std::move(chunk);
+        ++ground_version;
         lightNewChunk(ref);
         signals.chunkLoaded(cx, cz, ref.data.blocks);  // sus circuitos se revisan (lo encendido se recalcula)
         for (const auto& o : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
@@ -709,6 +710,7 @@ struct VoxelSystem::Impl {
         removeColliders(*it->second);
         forgetCachedChunk();
         chunks.erase(it);
+        ++ground_version;
     }
 
     bool neighborsReady(int cx, int cz) const {
@@ -1067,6 +1069,7 @@ struct VoxelSystem::Impl {
         if (before == id) return true;
         (void)by_player;
         if (blockDef(before).light > 0 || blockDef(id).light > 0) ++c->light_edits;  // BlockLights.h
+        ++ground_version;
         c->data.set(cell, id);  // IDS16: crece si estaba recortado
         c->data.modified = true;
         if (id != block::Air) c->top = std::max(c->top, y);
@@ -1103,6 +1106,96 @@ struct VoxelSystem::Impl {
         if (!signal_applying) signals.blockChanged(signalWorld(), x, y, z, before, id);
         // El agua de alrededor fluye si se abrio un hueco (o se quito su fuente).
         wakeWater(x, y, z, before);
+        return true;
+    }
+
+    // ------------------------------------------------------------ agua (ondas y fondo, water::BlockWater)
+    std::uint64_t ground_version = 1;  // cambia con los bloques y los chunks cargados
+    struct SurfaceCache {
+        BlockPos at{};
+        std::uint64_t version = 0;
+        float radius = -1.0f;
+        float height = 0.0f;
+        bool found = false;
+    };
+    mutable SurfaceCache surface_cache;
+
+    // La superficie libre del agua mas cercana a la altura `y` en una columna (coordenadas del mundo de bloques).
+    bool columnSurface(int x, int y, int z, int reach, float& height) const {
+        if (chunkOf(x, z) == nullptr) return false;
+        for (int d = 0; d <= reach; ++d) {
+            for (const int side : {-1, 1}) {
+                const int at = y + side * d;
+                if ((d == 0 && side > 0) || at < 0 || at >= kWorldHeight) continue;
+                const BlockId b = getBlock(x, at, z);
+                if (!block::isWet(b)) continue;
+                const BlockId up = getBlock(x, at + 1, z);
+                if (block::isWet(up) || blockDef(up).opaque) continue;
+                const int level = block::waterLevel(block::isAquatic(b) ? block::Water : b);
+                height = static_cast<float>(at) + static_cast<float>(waterHeight16(level < 0 ? 0 : level)) / 16.0f -
+                         static_cast<float>(oy);
+                return true;
+            }
+        }
+        return false;
+    }
+    bool waterSurfaceNear(const Vec3& p, float radius, float& height) const {
+        if (!active) return false;
+        const int x = static_cast<int>(std::floor(p.x)) + ox;
+        const int y = static_cast<int>(std::floor(p.y)) + oy;
+        const int z = static_cast<int>(std::floor(p.z)) + oz;
+        if (radius <= 0.0f) return columnSurface(x, y, z, 6, height);
+        // La misma pregunta varias veces por frame, casi siempre desde el mismo bloque.
+        SurfaceCache& c = surface_cache;
+        if (c.version != ground_version || c.radius != radius || c.at.x != x || c.at.y != y || c.at.z != z) {
+            c = SurfaceCache{BlockPos{x, y, z}, ground_version, radius, 0.0f, false};
+            float best = 1e30f;
+            const auto look = [&](int dx, int dz) {
+                float h = 0.0f;
+                if (!columnSurface(x + dx, y, z + dz, 32, h)) return;
+                const float dy = h + static_cast<float>(oy) - static_cast<float>(y);
+                const float distance = static_cast<float>(dx * dx + dz * dz) + dy * dy;
+                if (distance >= best) return;
+                best = distance;
+                c.height = h;
+                c.found = true;
+            };
+            look(0, 0);
+            for (int r = 2; r <= static_cast<int>(radius); r = r < 8 ? r + 2 : r * 3 / 2) {
+                const int diagonal = (r * 7 + 5) / 10;
+                for (const auto& o : {std::pair{r, 0}, std::pair{-r, 0}, std::pair{0, r}, std::pair{0, -r}, std::pair{diagonal, diagonal},
+                                      std::pair{-diagonal, diagonal}, std::pair{diagonal, -diagonal}, std::pair{-diagonal, -diagonal}}) {
+                    look(o.first, o.second);
+                }
+                if (best < static_cast<float>(r * r)) break;
+            }
+        }
+        height = c.height;
+        return c.found;
+    }
+    // Lo solido de una columna a la altura del agua `level` (si un bloque la corta, su parte de
+    // arriba) o el fondo. La llaman varios hilos a la vez: sin el chunk en cache.
+    bool waterGround(float px, float pz, float level, float& height) const {
+        if (!active) return false;
+        const int x = static_cast<int>(std::floor(px)) + ox;
+        const int z = static_cast<int>(std::floor(pz)) + oz;
+        const auto it = chunks.find(chunkKey(floorDiv(x, kChunkSize), floorDiv(z, kChunkSize)));
+        if (it == chunks.end()) return false;
+        const Chunk& c = *it->second;
+        const int lx = floorMod(x, kChunkSize), lz = floorMod(z, kChunkSize);
+        const auto solid = [&](int y) {
+            if (y < 0) return true;
+            if (y >= kWorldHeight) return false;
+            const BlockId id = c.data.at(static_cast<std::size_t>(cellIndex(lx, y, lz)));
+            return blockDef(id).solid && !block::isWet(id);
+        };
+        int y = static_cast<int>(std::floor(level + static_cast<float>(oy) - 0.01f));
+        if (solid(y)) {
+            for (int i = 0; i < 6 && solid(y + 1); ++i) ++y;
+        } else {
+            for (int i = 0; i < 40 && !solid(y); ++i) --y;
+        }
+        height = static_cast<float>(y + 1 - oy);
         return true;
     }
 
@@ -1148,7 +1241,7 @@ struct VoxelSystem::Impl {
                              look.steepness};
         p.wind = core::Vec4{look.wind_direction * kRad, look.wind_spread * kRad, 1.2f, look.detail};
         p.look = core::Vec4{look.roughness, look.refraction, look.caustics, std::min(look.shore_foam, 0.4f)};
-        p.under = core::Vec4{look.god_rays, look.particles, 0.0f, 0.0f};
+        p.under = core::Vec4{look.god_rays, look.particles, 0.0f, look.contact_foam * 0.6f};
         bool inside = false;
         float surface = 0.0f, sky = 1.0f;
         if (active && has_viewer) {
@@ -1168,6 +1261,9 @@ struct VoxelSystem::Impl {
                 const int top = blockDef(up).opaque ? 16
                                                     : waterHeight16(block::waterLevel(block::isAquatic(top_block) ? block::Water : top_block));
                 surface = static_cast<float>(y) + static_cast<float>(top) / 16.0f - static_cast<float>(oy);
+            } else {
+                // Justo encima (el agua puede cruzar el objetivo): la superficie de su columna.
+                columnSurface(x, y, z, 2, surface);
             }
         }
         // extra: olas de playa, luz en las crestas, superficie en la camara, luz del cielo en la camara.
@@ -1368,6 +1464,7 @@ struct VoxelSystem::Impl {
         }
         forgetCachedChunk();
         chunks.clear();
+        ++ground_version;
         signals.clear();
         generating.clear();
         section_updates.clear();
@@ -1475,12 +1572,21 @@ void VoxelSystem::start(ecs::World& world) {
         }
         return dentro;
     });
+    // Sus ondas, y el fondo y los muros en los que chocan (RenderSync::syncWater).
+    water::BlockWater blocks;
+    blocks.surface = [impl](const Vec3& p, float radius, float& height) { return impl->waterSurfaceNear(p, radius, height); };
+    blocks.ground = [impl](float x, float z, float level, float& height) { return impl->waterGround(x, z, level, height); };
+    blocks.version = [impl] { return impl->ground_version; };
+    water::setBlockWater(std::move(blocks));
 }
 
 void VoxelSystem::stop() {
     Impl& d = *impl_;
     if (d.active && !d.world_name.empty()) saveWorld();
-    if (d.active) water::setUnderwaterOverride({});
+    if (d.active) {
+        water::setUnderwaterOverride({});
+        water::setBlockWater({});
+    }
     d.active = false;
     d.world_name.clear();
     // La escena (y su ambiente) es de quien la cree: no se toca al parar.

@@ -214,11 +214,11 @@ const std::map<std::string, std::string>& intros() {
                     "pendientes y los <em>claros</em>. Tronco y ramas de verdad, cortezas de crestas y de placas, borlas de "
                     "agujas, racimos de hojas que se iluminan a contraluz, 3 LODs, culling en la GPU, sombras y viento. Ver "
                     "<a href=\"mundo-procedural.html#arboles\">Arboles procedurales</a>."},
-        {"Grass", "Hierba en la GPU sobre la capa del terreno que se elija: millones de briznas alrededor de la camara, sin "
-                  "mallas, en matas que se abren desde su centro, con manchas de color, puntas secas y alguna brizna de "
-                  "paja, viento y translucidez, que se <strong>apartan y se aplastan</strong> con los Rigidbody que pasan "
-                  "por encima. Va en la misma entidad que el Terrain. Ver "
-                  "<a href=\"mundo-procedural.html#hierba\">Hierba (GPU)</a>."},
+        {"Grass", "Hierba y plantas en la GPU sobre la capa del terreno que se elija: briznas curvas en matas de muchos "
+                  "tamanos, con manchas de color, puntas secas, viento y luz que atraviesa la hoja, y entre ellas dieciseis "
+                  "plantas que hace el motor. Se <strong>apartan y se aplastan</strong> con los Rigidbody que pasan por "
+                  "encima. Mas lejos, el suelo sigue siendo prado. Va en la misma entidad que el Terrain. Ver "
+                  "<a href=\"mundo-procedural.html#hierba\">Hierba y plantas (GPU)</a>."},
         {"VoxelWorld", "Un mundo de bloques infinito como Minecraft: biomas, cuevas, minerales, arboles, agua y luz por bloques. "
                        "Se genera y se malla en hilos de fondo; en el editor, con <em>Vista previa</em>. Ver "
                        "<a href=\"cpp-voxel.html\">Voxel</a> para la API de C++.</p>\n<p><strong>Arboles y espacio para "

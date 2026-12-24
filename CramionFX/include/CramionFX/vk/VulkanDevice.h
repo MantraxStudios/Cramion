@@ -169,6 +169,16 @@ public:
     // recursos en lugar de una vkAllocateMemory por recurso (lenta y con el
     // limite maxMemoryAllocationCount, 4096 en muchos drivers).
     VmaAllocator_T* allocator() const { return allocator_; }
+    // Prioridad de cada reserva (VK_EXT_memory_priority): si no cabe todo en la
+    // VRAM, el sistema saca a la memoria del PC un poco de todo y no lo ultimo
+    // que se creo. Destinos de render y mapas de sombras (VulkanImage) 1; lo
+    // demas, 0.5. Las texturas no van por debajo: las hojas las leen todos los
+    // pases y fuera de la VRAM costaban el doble de frame.
+    bool memoryPrioritySupported() const { return memory_priority_supported_; }
+    // Va en VmaAllocationCreateInfo::priority de TODAS las reservas de VMA. Sin
+    // ella vale 0, y con la VRAM llena VMA ya no abre bloques nuevos: reserva
+    // suelto cada recurso con esa prioridad, que es lo primero en salir.
+    static constexpr float kMemoryPriority = 0.5f;
     // Anillo de staging persistente (mapeado) de las subidas (UploadBatch).
     // Nulo antes de initialize y despues de shutdown.
     StagingRing* stagingRing() const { return staging_ring_.get(); }
@@ -255,6 +265,8 @@ public:
     // ¿Se activo depthClamp? La pasada de sombras lo usa para no perder los
     // objetos que quedan por delante del plano cercano de una cascada.
     bool depthClampSupported() const { return depth_clamp_supported_; }
+    // Una mezcla distinta en cada imagen de un mismo pase.
+    bool independentBlendSupported() const { return independent_blend_supported_; }
     // vkCmdDrawIndexedIndirectCount y varios comandos por llamada (no en
     // muchas GPU de movil).
     bool indirectCountSupported() const { return indirect_count_supported_; }
@@ -351,6 +363,7 @@ private:
     QueueFamilyIndices queue_families_{};
     vk::Format depth_format_ = vk::Format::eUndefined;
     bool depth_clamp_supported_ = false;
+    bool independent_blend_supported_ = true;
     bool indirect_count_supported_ = true;
     bool draw_indirect_first_instance_ = true;
     bool texture_compression_bc_supported_ = false;
@@ -362,6 +375,7 @@ private:
     bool invocation_reorder_supported_ = false;
     bool mesh_shader_supported_ = false;
     bool memory_budget_supported_ = false;
+    bool memory_priority_supported_ = false;
     bool checkpoints_enabled_ = false;
     bool device_fault_enabled_ = false;
     OutputExtensions output_extensions_{};

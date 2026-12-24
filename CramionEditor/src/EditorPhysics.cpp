@@ -227,7 +227,9 @@ void EditorApp::enterPlay() {
     // Lo que cambien los scripts con Graphics se deshace al parar.
     play_graphics_ = PlayGraphics{renderer_.graphicsSettings(), renderer_.shadowsEnabled(),
                                   renderer_.rayTracingEnabled(), renderer_.reflectionProbeEnabled(),
-                                  renderer_.occlusionCullingEnabled(), renderer_.cascadeDebug()};
+                                  renderer_.occlusionCullingEnabled(), renderer_.cascadeDebug(),
+                                  renderer_.pathTracingRealtimeEnabled(), renderer_.pathTracingRealtimeBounces(),
+                                  renderer_.pathTracingSunAngle(), renderer_.pathTracingRealtimeSamples()};
     // Mundo fisico nuevo: velocidades iniciales, sin contactos viejos.
     physics_.stop();
     particles_.clear();
@@ -380,6 +382,10 @@ void EditorApp::exitPlay() {
         renderer_.setReflectionProbeEnabled(play_graphics_->reflection_probe);
         renderer_.setOcclusionCullingEnabled(play_graphics_->occlusion_culling);
         renderer_.setCascadeDebug(play_graphics_->cascade_debug);
+        renderer_.setPathTracingRealtimeEnabled(play_graphics_->path_tracing_realtime);
+        renderer_.setPathTracingRealtimeBounces(play_graphics_->path_tracing_realtime_bounces);
+        renderer_.setPathTracingRealtimeSamples(play_graphics_->path_tracing_realtime_samples);
+        renderer_.setPathTracingSunAngle(play_graphics_->path_tracing_sun_angle);
         play_graphics_.reset();
     }
     // Scene.load cargo la iluminacion horneada de otro nivel: vuelve la de la escena.

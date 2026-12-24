@@ -39,6 +39,9 @@ void VulkanImage::create(const VulkanDevice& device, vk::Extent2D extent, vk::Fo
     allocate_info.allocationSize = requirements.size;
     allocate_info.memoryTypeIndex = device.findMemoryType(
         requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Lo que la GPU escribe cada frame es lo ultimo que puede salir de la VRAM.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device.memoryPrioritySupported()) allocate_info.pNext = &priority;
 
     memory_ = vk::raii::DeviceMemory(device.handle(), allocate_info);
     memory_ticket_ = GpuMemoryTicket(GpuMemoryKind::Image, requirements.size);

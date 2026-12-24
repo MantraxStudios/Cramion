@@ -40,6 +40,7 @@ StagingRing::StagingRing(const VulkanDevice& device, vk::DeviceSize capacity) : 
     // no valen con vmaAllocateMemoryForBuffer: no conoce el buffer.)
     VmaAllocationCreateInfo allocation_info{};
     allocation_info.usage = VMA_MEMORY_USAGE_UNKNOWN;
+    allocation_info.priority = VulkanDevice::kMemoryPriority;
     allocation_info.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     allocation_info.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     VmaAllocation allocation = nullptr;

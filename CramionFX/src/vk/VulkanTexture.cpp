@@ -72,6 +72,7 @@ void VulkanTexture::createImage(const VulkanDevice& device, const vk::ImageCreat
     // imagenes grandes pueden llevar su propia asignacion si el driver lo pide.
     VmaAllocationCreateInfo allocation_info{};
     allocation_info.usage = VMA_MEMORY_USAGE_UNKNOWN;
+    allocation_info.priority = VulkanDevice::kMemoryPriority;
     allocation_info.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     VmaAllocation allocation = nullptr;
     VmaAllocationInfo result_info{};

@@ -49,6 +49,44 @@ struct CullPush {
 };
 static_assert(sizeof(CullPush) == 128, "el minimo que garantiza Vulkan");
 
+// foliage_shadow_cull.comp.
+struct ShadowCullPush {
+    core::Vec4 camera;
+    core::Vec4 offset;
+    std::uint32_t counts[4] = {0, 0, 0, 0};    // instancias, mapas de este frame
+    std::uint32_t capacity[4] = {0, 0, 0, 0};  // sitio de cada especie en cada mapa
+};
+struct GpuShadowView {
+    core::Mat4 light;
+    core::Vec4 volume;  // xyz centro de la esfera del mapa, w radio
+    core::Vec4 to_sun;  // xyz hacia el sol, w lo que tiene que subir por metro
+    core::Vec4 limits;  // x distancia maxima, y con su malla hasta, z radio minimo, w mapa
+    core::Vec4 rows;    // largo de las filas x, y, z de `light`
+    core::Vec4 planes[6];  // trozo de la vista que lee el mapa
+    core::Vec4 sweep;      // xyz hacia donde va la luz, w margen (m)
+    core::Vec4 fall;       // x lo mas bajo del trozo, y hay trozo, z lo que baja la luz por metro
+};
+static_assert(sizeof(GpuShadowView) == 256, "ShadowView de foliage_shadow_cull.comp");
+// Cuantos hay en cada lista doble (mapa x especie) y detras los comandos: por
+// mapa y especie, los que van con su malla y los troncos de los que ponen su
+// silueta; y al final, esas siluetas.
+constexpr std::uint32_t kShadowPairs = FoliagePass::kShadowViews * FoliagePass::kSpecies;
+struct ShadowCommands {
+    std::array<std::uint32_t, kShadowPairs> used{};
+    std::array<DrawCommand, kShadowPairs * 2> commands{};
+    std::array<DrawCommand, kShadowPairs> silhouettes{};
+};
+static_assert(kShadowPairs == 24, "used[24] de foliage_shadow_cull.comp");
+static_assert(sizeof(ShadowCommands) == 24 * 4 + 72 * 20);
+constexpr vk::DeviceSize shadowCommandOffset(std::uint32_t view, std::uint32_t species, std::uint32_t mesh) {
+    return sizeof(std::uint32_t) * kShadowPairs +
+           sizeof(DrawCommand) * ((view * FoliagePass::kSpecies + species) * 2 + mesh);
+}
+constexpr vk::DeviceSize silhouetteCommandOffset(std::uint32_t view, std::uint32_t species) {
+    return sizeof(std::uint32_t) * kShadowPairs +
+           sizeof(DrawCommand) * (kShadowPairs * 2 + view * FoliagePass::kSpecies + species);
+}
+
 // Vertices y fragmentos (foliage.vert / foliage.frag, mismo bloque).
 struct DrawPush {
     core::Mat4 light_view_projection;
@@ -91,7 +129,8 @@ FoliageInstance FoliageInstance::make(const core::Vec3& position, float yaw_radi
     f.z = position.z;
     float turn = std::fmod(yaw_radians / (2.0f * kPi), 1.0f);
     if (turn < 0.0f) turn += 1.0f;
-    const auto yaw = static_cast<std::uint32_t>(turn * 1024.0f) & 1023u;
+    constexpr std::uint32_t kYaws = FoliageSilhouettes::kYaws;
+    const std::uint32_t yaw = static_cast<std::uint32_t>(turn * static_cast<float>(kYaws) + 0.5f) % kYaws * (1024u / kYaws);
     const auto sc = static_cast<std::uint32_t>(std::clamp((scale - 0.25f) / 3.75f * 255.0f + 0.5f, 0.0f, 255.0f));
     const auto tn = static_cast<std::uint32_t>(std::clamp(tint, 0.0f, 1.0f) * 255.0f + 0.5f);
     f.packed = yaw | (sc << 10) | ((species & 3u) << 18) | (tn << 20);
@@ -132,6 +171,27 @@ void FoliagePass::create(const VulkanDevice& device, const vk::raii::DescriptorS
         pipeline.layout = *cull_layout_;
         cull_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline);
     }
+    // Lo mismo para los mapas de sombra: 0 instancias, 1 listas, 2 comandos,
+    // 3 esferas de las especies, 4 mapas de este frame.
+    if (!device.compatMode()) {
+        std::array<vk::DescriptorSetLayoutBinding, 5> bindings{};
+        for (std::uint32_t b = 0; b < bindings.size(); ++b) {
+            bindings[b] = {b, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute};
+        }
+        vk::DescriptorSetLayoutCreateInfo info{};
+        info.setBindings(bindings);
+        shadow_cull_set_layout_ = vk::raii::DescriptorSetLayout(device.handle(), info);
+        vk::PushConstantRange push{vk::ShaderStageFlagBits::eCompute, 0, sizeof(ShadowCullPush)};
+        vk::PipelineLayoutCreateInfo layout_info{};
+        layout_info.setSetLayouts(*shadow_cull_set_layout_);
+        layout_info.setPushConstantRanges(push);
+        shadow_cull_layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
+        const vk::raii::ShaderModule module = shaders::loadModule(device, "foliage_shadow_cull.comp.spv");
+        vk::ComputePipelineCreateInfo pipeline{};
+        pipeline.stage = vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, *module, "main"};
+        pipeline.layout = *shadow_cull_layout_;
+        shadow_cull_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline);
+    }
     // Dibujo: set 0 = el de la geometria (camara, lluvia, decals), set 1 = instancias y visibles.
     {
         // 2 y 3: texturas de los arboles (color con alfa recortado, normal).
@@ -153,13 +213,14 @@ void FoliagePass::create(const VulkanDevice& device, const vk::raii::DescriptorS
     }
     // Sitio para kSetGenerations juegos de sets: el actual y los retirados que
     // aun usan los frames en vuelo (cambiar las instancias no para la GPU).
+    // (Por frame: recorte 4, dibujo 2; y los de sombra, 5 y 2.)
     const std::array<vk::DescriptorPoolSize, 2> sizes = {{
-        {vk::DescriptorType::eStorageBuffer, 6 * frames_in_flight * kSetGenerations},
-        {vk::DescriptorType::eCombinedImageSampler, 2 * frames_in_flight * kSetGenerations},
+        {vk::DescriptorType::eStorageBuffer, 13 * frames_in_flight * kSetGenerations},
+        {vk::DescriptorType::eCombinedImageSampler, 4 * frames_in_flight * kSetGenerations},
     }};
     vk::DescriptorPoolCreateInfo pool_info{};
     pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-    pool_info.maxSets = 2 * frames_in_flight * kSetGenerations;
+    pool_info.maxSets = 4 * frames_in_flight * kSetGenerations;
     pool_info.setPoolSizes(sizes);
     pool_ = vk::raii::DescriptorPool(device.handle(), pool_info);
 
@@ -175,6 +236,8 @@ void FoliagePass::create(const VulkanDevice& device, const vk::raii::DescriptorS
     buildMeshes();
     readback_ready_.assign(frames_in_flight, false);
     culled_generation_.assign(frames_in_flight, 0);
+    shadow_culled_.assign(frames_in_flight, ShadowCulled{});
+    shadow_readback_views_.assign(frames_in_flight, 0);
 }
 
 void FoliagePass::destroy() {
@@ -191,6 +254,8 @@ void FoliagePass::destroy() {
     cpu_instances_.reset();
     cull_sets_.clear();
     draw_sets_.clear();
+    shadow_cull_sets_.clear();
+    shadow_draw_sets_.clear();
     instances_.destroy();
     for (VulkanBuffer& b : visible_) b.destroy();
     for (VulkanBuffer& b : commands_) b.destroy();
@@ -198,6 +263,10 @@ void FoliagePass::destroy() {
     visible_.clear();
     commands_.clear();
     readback_.clear();
+    shadow_visible_.clear();
+    shadow_commands_.clear();
+    shadow_views_.clear();
+    shadow_readback_.clear();
     vertices_.destroy();
     indices_.destroy();
     bounds_.destroy();
@@ -209,14 +278,22 @@ void FoliagePass::destroy() {
     gbuffer_pipeline_ = nullptr;
     gbuffer_wire_pipeline_ = nullptr;
     shadow_pipeline_ = nullptr;
+    trunk_shadow_pipeline_ = nullptr;
+    silhouettes_.destroy();
     cull_pipeline_ = nullptr;
+    shadow_cull_pipeline_ = nullptr;
     pool_ = nullptr;
     draw_layout_ = nullptr;
     cull_layout_ = nullptr;
+    shadow_cull_layout_ = nullptr;
     draw_set_layout_ = nullptr;
     cull_set_layout_ = nullptr;
+    shadow_cull_set_layout_ = nullptr;
     instance_count_ = 0;
     culled_generation_.clear();
+    shadow_culled_.clear();
+    shadow_readback_views_.clear();
+    shadow_view_casters_ = {};
     ++draw_generation_;
     stats_ = FoliageStats{};
     device_ = nullptr;
@@ -332,8 +409,34 @@ void FoliagePass::createPipelines(const VulkanDevice& device, std::array<vk::For
         info.pDynamicState = &dynamic;
         info.layout = *draw_layout_;
         shadow_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        if (shadowViewsSupported()) {
+            info.stageCount = 1;
+            trunk_shadow_pipeline_ = compat::makeGraphicsPipeline(device, info);
+            silhouettes_.create(device, draw_set_layout_, vertex_input, shadow_format, sizeof(DrawPush));
+        }
     }
 }
+
+namespace {
+
+// Los triangulos del tronco y las ramas delante de los de las hojas (los mapas de
+// sombra dibujan solo los primeros). Devuelve cuantos indices son.
+std::uint32_t barkFirst(asset::TreeMeshData& mesh) {
+    std::vector<std::uint32_t> bark, leaves;
+    bark.reserve(mesh.indices.size());
+    for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const bool leaf = mesh.vertices[mesh.indices[i]].flutter > 0.0f || mesh.vertices[mesh.indices[i + 1]].flutter > 0.0f ||
+                          mesh.vertices[mesh.indices[i + 2]].flutter > 0.0f;
+        std::vector<std::uint32_t>& list = leaf ? leaves : bark;
+        list.insert(list.end(), {mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]});
+    }
+    const auto count = static_cast<std::uint32_t>(bark.size());
+    bark.insert(bark.end(), leaves.begin(), leaves.end());
+    mesh.indices = std::move(bark);
+    return count;
+}
+
+}  // namespace
 
 std::unique_ptr<FoliagePass::SpeciesMeshes> FoliagePass::buildSpeciesMeshes(
     const VulkanDevice& device, const std::array<asset::TreeSpecies, kSpecies>& species) {
@@ -343,8 +446,9 @@ std::unique_ptr<FoliagePass::SpeciesMeshes> FoliagePass::buildSpeciesMeshes(
     std::vector<std::uint32_t> indices;
     for (std::uint32_t s = 0; s < kSpecies; ++s) {
         for (std::uint32_t l = 0; l < 3; ++l) {
-            const asset::TreeMeshData m = asset::buildTree(species[s], static_cast<int>(l));
+            asset::TreeMeshData m = asset::buildTree(species[s], static_cast<int>(l));
             Mesh& mesh = out->meshes[s * 3 + l];
+            mesh.bark_count = barkFirst(m);
             mesh.first_index = static_cast<std::uint32_t>(indices.size());
             mesh.index_count = static_cast<std::uint32_t>(m.indices.size());
             mesh.vertex_offset = static_cast<std::int32_t>(vertices.size());
@@ -353,9 +457,12 @@ std::unique_ptr<FoliagePass::SpeciesMeshes> FoliagePass::buildSpeciesMeshes(
             indices.insert(indices.end(), m.indices.begin(), m.indices.end());
             // La esfera del nivel 0 (el mas grande) para el recorte.
             if (l == 0) out->bounds[s] = core::Vec4{m.center_y, m.radius * 1.05f, m.height, 0.0f};
-            if (l == 1) out->rt_meshes[s] = m;
+            if (l == 0) out->crowns[s] = FoliageSilhouettes::crownOf(m);
+            if (l == 1) out->rt_meshes[s] = asset::buildTreeRays(species[s]);
         }
     }
+    out->quad_first_index = static_cast<std::uint32_t>(indices.size());
+    indices.insert(indices.end(), {0u, 1u, 2u, 2u, 1u, 3u});
     // createDeviceLocal espera solo a su propia copia (fence propia), no a la GPU.
     out->vertices = VulkanBuffer::createDeviceLocal(device, vertices.data(), vertices.size() * sizeof(FoliageVertex),
                                                     vk::BufferUsageFlagBits::eVertexBuffer);
@@ -377,6 +484,8 @@ void FoliagePass::adoptSpeciesMeshes(SpeciesMeshes& m) {
     vertices_ = std::move(m.vertices);
     indices_ = std::move(m.indices);
     meshes_ = m.meshes;
+    quad_first_index_ = m.quad_first_index;
+    silhouettes_.setCrowns(std::move(m.crowns));
     triangles_ = m.triangles;
     rt_meshes_ = std::move(m.rt_meshes);
     // bounds_ es memoria visible y coherente que lee el recorte de los frames
@@ -642,6 +751,9 @@ void FoliagePass::setTextureFiltering(const TextureFiltering& filtering) {
         writes[1].descriptorType = vk::DescriptorType::eCombinedImageSampler;
         writes[1].setImageInfo(normal);
         device_->handle().updateDescriptorSets(writes, nullptr);
+        if (f >= shadow_draw_sets_.size()) continue;
+        for (vk::WriteDescriptorSet& w : writes) w.dstSet = *shadow_draw_sets_[f];
+        device_->handle().updateDescriptorSets(writes, nullptr);
     }
 }
 
@@ -655,7 +767,7 @@ const std::vector<FoliageInstance>& FoliagePass::cpuInstances() const {
 }
 
 std::shared_ptr<FoliagePass::InstanceBuffers> FoliagePass::buildInstances(
-    const VulkanDevice& device, std::uint32_t frames, const std::vector<FoliageInstance>& input,
+    const VulkanDevice& device, std::uint32_t frames, bool shadow_views, const std::vector<FoliageInstance>& input,
     std::shared_ptr<const std::vector<FoliageInstance>> shared, bool keep_cpu, bool async,
     std::shared_ptr<GpuTicket>& ticket) {
     auto out = std::make_shared<InstanceBuffers>();
@@ -723,6 +835,33 @@ std::shared_ptr<FoliagePass::InstanceBuffers> FoliagePass::buildInstances(
                         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
         out->readback.push_back(std::move(readback));
     }
+    if (shadow_views) {
+        std::uint32_t capacity = 0;
+        for (const std::uint32_t n : out->species_count) capacity += shadowCapacity(n);
+        const vk::DeviceSize list_bytes = static_cast<vk::DeviceSize>(capacity) * kShadowViews * sizeof(std::uint32_t);
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            VulkanBuffer visible;
+            visible.create(device, list_bytes, vk::BufferUsageFlagBits::eStorageBuffer,
+                           vk::MemoryPropertyFlagBits::eDeviceLocal);
+            out->shadow_visible.push_back(std::move(visible));
+            VulkanBuffer commands;
+            commands.create(device, sizeof(ShadowCommands),
+                            vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eIndirectBuffer |
+                                vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
+                            vk::MemoryPropertyFlagBits::eDeviceLocal);
+            out->shadow_commands.push_back(std::move(commands));
+            VulkanBuffer views;
+            views.create(device, sizeof(GpuShadowView) * kShadowViews,
+                         vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                         vk::MemoryPropertyFlagBits::eDeviceLocal);
+            out->shadow_views.push_back(std::move(views));
+            VulkanBuffer readback;
+            readback.create(device, sizeof(ShadowCommands), vk::BufferUsageFlagBits::eTransferDst,
+                            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+            out->shadow_readback.push_back(std::move(readback));
+        }
+        out->visible_bytes += list_bytes;
+    }
     return out;
 }
 
@@ -730,6 +869,8 @@ bool FoliagePass::adoptInstances(const std::shared_ptr<InstanceBuffers>& buffers
     InstanceBuffers& b = *buffers;
     std::vector<vk::raii::DescriptorSet> cull_sets;
     std::vector<vk::raii::DescriptorSet> draw_sets;
+    std::vector<vk::raii::DescriptorSet> shadow_cull_sets;
+    std::vector<vk::raii::DescriptorSet> shadow_draw_sets;
     // Un juego nuevo sustituye al que esperaba a las texturas.
     waiting_instances_.reset();
     if (b.count > 0) {
@@ -741,7 +882,7 @@ bool FoliagePass::adoptInstances(const std::shared_ptr<InstanceBuffers>& buffers
             waiting_instances_ = buffers;
             return true;
         }
-        if (!allocateSets(cull_sets, draw_sets)) return false;
+        if (!allocateSets(cull_sets, draw_sets, shadow_cull_sets, shadow_draw_sets)) return false;
     }
     // Lo de antes lo pueden estar usando los frames en vuelo: se retira.
     if (instances_.isValid() || !cull_sets_.empty() || !draw_sets_.empty()) {
@@ -750,8 +891,14 @@ bool FoliagePass::adoptInstances(const std::shared_ptr<InstanceBuffers>& buffers
         old.visible = std::move(visible_);
         old.commands = std::move(commands_);
         old.readback = std::move(readback_);
+        for (std::vector<VulkanBuffer>* list : {&shadow_visible_, &shadow_commands_, &shadow_views_, &shadow_readback_}) {
+            for (VulkanBuffer& buffer : *list) old.shadow_buffers.push_back(std::move(buffer));
+            list->clear();
+        }
         old.cull_sets = std::move(cull_sets_);
         old.draw_sets = std::move(draw_sets_);
+        old.shadow_cull_sets = std::move(shadow_cull_sets_);
+        old.shadow_draw_sets = std::move(shadow_draw_sets_);
         old.frames = frames_ + 1;
         retired_instances_.push_back(std::move(old));
     }
@@ -759,12 +906,20 @@ bool FoliagePass::adoptInstances(const std::shared_ptr<InstanceBuffers>& buffers
     visible_ = std::move(b.visible);
     commands_ = std::move(b.commands);
     readback_ = std::move(b.readback);
+    shadow_visible_ = std::move(b.shadow_visible);
+    shadow_commands_ = std::move(b.shadow_commands);
+    shadow_views_ = std::move(b.shadow_views);
+    shadow_readback_ = std::move(b.shadow_readback);
     cull_sets_ = std::move(cull_sets);
     draw_sets_ = std::move(draw_sets);
+    shadow_cull_sets_ = std::move(shadow_cull_sets);
+    shadow_draw_sets_ = std::move(shadow_draw_sets);
     instance_count_ = b.count;
     species_count_ = b.species_count;
     template_first_instance_ = b.template_first_instance;
     readback_ready_.assign(frames_, false);
+    shadow_readback_views_.assign(frames_, 0);
+    shadow_view_casters_ = {};
     // Los buffers de comandos son nuevos (sin escribir: basura): no se dibuja
     // con ellos hasta que recordCull los rellene en ese frame.
     ++draw_generation_;
@@ -790,7 +945,7 @@ void FoliagePass::setInstances(const std::vector<FoliageInstance>& input_all) {
     // los de antes se retiran unos frames.
     std::shared_ptr<GpuTicket> ticket;
     std::shared_ptr<InstanceBuffers> buffers =
-        buildInstances(*device_, frames_, input, nullptr, keep_cpu_copy_, false, ticket);
+        buildInstances(*device_, frames_, shadowViewsSupported(), input, nullptr, keep_cpu_copy_, false, ticket);
     if (!adoptInstances(buffers)) {
         // Pool lleno de juegos retirados (muchos cambios seguidos): solo
         // entonces se espera a la GPU para soltarlos.
@@ -813,11 +968,12 @@ void FoliagePass::setInstancesAsync(std::shared_ptr<const std::vector<FoliageIns
     const VulkanDevice* device = device_;
     const std::uint32_t frames = frames_;
     const bool keep_cpu = keep_cpu_copy_;
-    device_->runTask([device, frames, keep_cpu, pending, instances = std::move(instances)]() {
+    const bool shadow_views = shadowViewsSupported();
+    device_->runTask([device, frames, keep_cpu, shadow_views, pending, instances = std::move(instances)]() {
         try {
             std::shared_ptr<GpuTicket> ticket;
             std::shared_ptr<InstanceBuffers> buffers =
-                buildInstances(*device, frames, *instances, instances, keep_cpu, true, ticket);
+                buildInstances(*device, frames, shadow_views, *instances, instances, keep_cpu, true, ticket);
             pending->buffers = std::move(buffers);
             pending->ticket = std::move(ticket);
             pending->state.store(1, std::memory_order_release);
@@ -885,7 +1041,9 @@ bool FoliagePass::pollAsync() {
 }
 
 bool FoliagePass::allocateSets(std::vector<vk::raii::DescriptorSet>& cull_sets,
-                               std::vector<vk::raii::DescriptorSet>& draw_sets) {
+                               std::vector<vk::raii::DescriptorSet>& draw_sets,
+                               std::vector<vk::raii::DescriptorSet>& shadow_cull_sets,
+                               std::vector<vk::raii::DescriptorSet>& shadow_draw_sets) {
     const vk::raii::Device& device = device_->handle();
     std::vector<vk::DescriptorSetLayout> cull_layouts(frames_, *cull_set_layout_);
     std::vector<vk::DescriptorSetLayout> draw_layouts(frames_, *draw_set_layout_);
@@ -898,9 +1056,19 @@ bool FoliagePass::allocateSets(std::vector<vk::raii::DescriptorSet>& cull_sets,
         draw_info.descriptorPool = *pool_;
         draw_info.setSetLayouts(draw_layouts);
         draw_sets = vk::raii::DescriptorSets(device, draw_info);
+        if (shadowViewsSupported()) {
+            std::vector<vk::DescriptorSetLayout> shadow_layouts(frames_, *shadow_cull_set_layout_);
+            vk::DescriptorSetAllocateInfo shadow_info{};
+            shadow_info.descriptorPool = *pool_;
+            shadow_info.setSetLayouts(shadow_layouts);
+            shadow_cull_sets = vk::raii::DescriptorSets(device, shadow_info);
+            shadow_draw_sets = vk::raii::DescriptorSets(device, draw_info);
+        }
     } catch (const std::exception&) {
         cull_sets.clear();
         draw_sets.clear();
+        shadow_cull_sets.clear();
+        shadow_draw_sets.clear();
         return false;
     }
     return true;
@@ -938,6 +1106,23 @@ void FoliagePass::writeSets() {
         writes[7].descriptorType = vk::DescriptorType::eCombinedImageSampler;
         writes[7].setImageInfo(normal);
         device.updateDescriptorSets(writes, nullptr);
+        if (f >= shadow_cull_sets_.size() || f >= shadow_draw_sets_.size() || f >= shadow_visible_.size()) continue;
+        const vk::DescriptorBufferInfo shadow_visible{*shadow_visible_[f].handle(), 0, VK_WHOLE_SIZE};
+        const vk::DescriptorBufferInfo shadow_commands{*shadow_commands_[f].handle(), 0, VK_WHOLE_SIZE};
+        const vk::DescriptorBufferInfo shadow_views{*shadow_views_[f].handle(), 0, VK_WHOLE_SIZE};
+        std::array<vk::WriteDescriptorSet, 9> shadow_writes{};
+        write(shadow_writes[0], shadow_cull_sets_[f], 0, instances);
+        write(shadow_writes[1], shadow_cull_sets_[f], 1, shadow_visible);
+        write(shadow_writes[2], shadow_cull_sets_[f], 2, shadow_commands);
+        write(shadow_writes[3], shadow_cull_sets_[f], 3, bounds);
+        write(shadow_writes[4], shadow_cull_sets_[f], 4, shadow_views);
+        write(shadow_writes[5], shadow_draw_sets_[f], 0, instances);
+        write(shadow_writes[6], shadow_draw_sets_[f], 1, shadow_visible);
+        shadow_writes[7] = writes[6];
+        shadow_writes[7].dstSet = *shadow_draw_sets_[f];
+        shadow_writes[8] = writes[7];
+        shadow_writes[8].dstSet = *shadow_draw_sets_[f];
+        device.updateDescriptorSets(shadow_writes, nullptr);
     }
 }
 
@@ -972,6 +1157,9 @@ void FoliagePass::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t f
             }
             stats_.shadow_casters += done[s * kLists + 3].instance_count + done[s * kLists + 4].instance_count;
         }
+        if (shadowViewsSupported()) {
+            stats_.shadow_casters = *std::max_element(shadow_view_casters_.begin(), shadow_view_casters_.begin() + kSkyShadowView);
+        }
     }
 
     // Comandos con 0 instancias (el computo las cuenta).
@@ -997,8 +1185,9 @@ void FoliagePass::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t f
     push.view_projection = view_projection;
     push.camera = core::Vec4{camera_position.x, camera_position.y, camera_position.z, settings_.max_distance};
     const float lod1 = settings_.lod1_distance * lod_scale_;
+    // (Con listas por mapa, recordShadowCull se ocupa de las sombras.)
     push.lod = core::Vec4{lod1, std::max(settings_.lod2_distance * lod_scale_, lod1), settings_.shadow_distance,
-                          settings_.cast_shadows ? 1.0f : 0.0f};
+                          settings_.cast_shadows && !shadowViewsSupported() ? 1.0f : 0.0f};
     push.counts[0] = instance_count_;
     // Sombras cercanas con la malla de detalle solo en Alto/Ultra (cuesta
     // los triangulos del nivel 0 en el mapa de sombras).
@@ -1024,6 +1213,127 @@ void FoliagePass::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t f
         readback_ready_[frame] = true;
     }
     if (frame < culled_generation_.size()) culled_generation_[frame] = draw_generation_;
+}
+
+void FoliagePass::recordShadowCull(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
+                                   const core::Vec3& camera_position, const std::array<ShadowView, kShadowViews>& views,
+                                   bool update_stats) {
+    using Stage = vk::PipelineStageFlagBits2;
+    using Access = vk::AccessFlagBits2;
+    if (frame < shadow_culled_.size()) shadow_culled_[frame] = ShadowCulled{};
+    if (!shadowViewsSupported() || instance_count_ == 0 || !settings_.cast_shadows || frame >= shadow_commands_.size() ||
+        frame >= shadow_cull_sets_.size()) {
+        shadow_view_casters_ = {};
+        return;
+    }
+    // Lo que conto la GPU la ultima vez que uso este frame (ya termino).
+    if (update_stats && shadow_readback_views_[frame] != 0) {
+        const auto* done = static_cast<const ShadowCommands*>(shadow_readback_[frame].mapped());
+        for (std::uint32_t v = 0; v < kShadowViews; ++v) {
+            if ((shadow_readback_views_[frame] & (1u << v)) == 0) continue;
+            std::uint32_t casters = 0;
+            for (std::uint32_t s = 0; s < kSpecies; ++s) {
+                const std::uint32_t pair = v * kSpecies + s;
+                casters += done->commands[pair * 2].instance_count + done->commands[pair * 2 + 1].instance_count;
+            }
+            shadow_view_casters_[v] = casters;
+        }
+        shadow_readback_views_[frame] = 0;
+    }
+
+    std::array<GpuShadowView, kShadowViews> gpu{};
+    std::uint32_t count = 0;
+    std::uint32_t mask = 0;
+    ShadowCommands commands{};
+    std::array<std::uint32_t, kSpecies> capacity{};
+    std::uint32_t total = 0;
+    for (std::uint32_t s = 0; s < kSpecies; ++s) {
+        capacity[s] = shadowCapacity(species_count_[s]);
+        total += capacity[s];
+    }
+    std::uint32_t silhouettes = 0;
+    for (std::uint32_t v = 0; v < kShadowViews; ++v) {
+        const ShadowView& view = views[v];
+        std::uint32_t offset = v * total;
+        for (std::uint32_t s = 0; s < kSpecies; ++s) {
+            const std::uint32_t pair = v * kSpecies + s;
+            const bool silhouette = view.silhouettes && silhouettes_.has(s);
+            if (silhouette) {
+                silhouettes |= 1u << pair;
+                DrawCommand& c = commands.silhouettes[pair];
+                c.index_count = 6;
+                c.first_index = quad_first_index_;
+                c.first_instance = offset + capacity[s];
+            }
+            for (std::uint32_t mesh = 0; mesh < 2; ++mesh) {
+                const Mesh& m = meshes_[s * 3 + (mesh == 0 ? view.mesh_level : view.trunk_level)];
+                DrawCommand& c = commands.commands[pair * 2 + mesh];
+                c.index_count = mesh == 0 || !silhouette ? m.index_count : view.trunks ? m.bark_count : 0u;
+                c.first_index = m.first_index;
+                c.vertex_offset = m.vertex_offset;
+                // La segunda lista crece desde el final del sitio hacia atras.
+                c.first_instance = offset + (mesh == 0 ? 0u : capacity[s]);
+            }
+            offset += capacity[s];
+        }
+        if (!view.due) continue;
+        const core::Mat4& m = view.light_view_projection;
+        const auto row = [&m](int r) { return core::length(core::Vec3{m.m[0][r], m.m[1][r], m.m[2][r]}); };
+        GpuShadowView& g = gpu[count++];
+        g.light = m;
+        g.volume = core::Vec4{view.sun.center.x, view.sun.center.y, view.sun.center.z, view.sun.radius};
+        g.to_sun = core::Vec4{view.sun.to_sun.x, view.sun.to_sun.y, view.sun.to_sun.z, view.sun.rise()};
+        g.limits = core::Vec4{view.max_distance, view.mesh_distance, view.min_radius, static_cast<float>(v)};
+        g.rows = core::Vec4{row(0), row(1), row(2), 0.0f};
+        for (int p = 0; p < 6; ++p) g.planes[p] = view.slice != nullptr ? view.slice->plane(p) : core::Vec4{};
+        g.sweep = core::Vec4{view.light_travel.x, view.light_travel.y, view.light_travel.z, view.slice_pad};
+        g.fall = core::Vec4{view.slice_lowest, view.slice != nullptr ? 1.0f : 0.0f,
+                            std::max(-view.light_travel.y, 0.02f), 0.0f};
+        mask |= 1u << v;
+    }
+    if (count == 0) return;
+    if (silhouettes != 0) {
+        std::array<FoliageSilhouettes::Mesh, kSpecies> detail{};
+        for (std::uint32_t s = 0; s < kSpecies; ++s) {
+            detail[s] = {meshes_[s * 3].first_index, meshes_[s * 3].index_count, meshes_[s * 3].vertex_offset};
+        }
+        silhouettes_.update(cmd, to_sun_, species_revision_, vertices_, indices_, detail, shadow_draw_sets_[frame]);
+    }
+
+    memoryBarrier(cmd, Stage::eDrawIndirect | Stage::eVertexShader | Stage::eTransfer | Stage::eComputeShader,
+                  Access::eIndirectCommandRead | Access::eShaderRead | Access::eTransferRead, Stage::eTransfer,
+                  Access::eTransferWrite);
+    cmd.updateBuffer<ShadowCommands>(*shadow_commands_[frame].handle(), 0, commands);
+    cmd.updateBuffer<GpuShadowView>(*shadow_views_[frame].handle(), 0, gpu);
+    memoryBarrier(cmd, Stage::eTransfer, Access::eTransferWrite, Stage::eComputeShader,
+                  Access::eShaderRead | Access::eShaderWrite);
+
+    ShadowCullPush push{};
+    push.camera = core::Vec4{camera_position.x, camera_position.y, camera_position.z, 0.0f};
+    push.offset = core::Vec4{origin_offset_.x, origin_offset_.y, origin_offset_.z, 0.0f};
+    push.counts[0] = instance_count_;
+    push.counts[1] = count;
+    for (std::uint32_t s = 0; s < kSpecies; ++s) push.capacity[s] = capacity[s];
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *shadow_cull_pipeline_);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *shadow_cull_layout_, 0, *shadow_cull_sets_[frame], nullptr);
+    cmd.pushConstants<ShadowCullPush>(*shadow_cull_layout_, vk::ShaderStageFlagBits::eCompute, 0, push);
+    cmd.dispatch((instance_count_ + 255u) / 256u, 1, 1);  // local_size_x de foliage_shadow_cull.comp
+
+    memoryBarrier(cmd, Stage::eComputeShader, Access::eShaderWrite,
+                  Stage::eDrawIndirect | Stage::eVertexShader | Stage::eTransfer,
+                  Access::eIndirectCommandRead | Access::eShaderRead | Access::eTransferRead);
+    if (update_stats) {
+        const vk::BufferCopy region{0, 0, sizeof(ShadowCommands)};
+        cmd.copyBuffer(*shadow_commands_[frame].handle(), *shadow_readback_[frame].handle(), region);
+        memoryBarrier(cmd, Stage::eTransfer, Access::eTransferWrite, Stage::eHost, Access::eHostRead);
+        shadow_readback_views_[frame] = mask;
+    }
+    shadow_culled_[frame] = ShadowCulled{draw_generation_, mask, silhouettes};
+}
+
+std::uint32_t FoliagePass::cascadeShadowCasters(std::uint32_t cascade) const {
+    if (!shadowViewsSupported()) return stats_.shadow_casters;
+    return cascade < kFarShadowView ? shadow_view_casters_[cascade] : 0;
 }
 
 void FoliagePass::draw(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, bool shadow) const {
@@ -1057,25 +1367,71 @@ void FoliagePass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
     // Alfa con ruido en el borde de las hojas (el TAA lo funde): no en Bajo.
     const float hashed_alpha = tier_ == HardwareTier::Low ? 0.0f : 1.0f;
     push.offset = core::Vec4{origin_offset_.x, origin_offset_.y, origin_offset_.z, hashed_alpha};
-    push.sun = core::Vec4{to_sun_.x, to_sun_.y, to_sun_.z, settings_.cast_shadows ? settings_.shadow_distance : 0.0f};
+    const float reach = shadow_reach_ > 0.0f ? shadow_reach_ : settings_.shadow_distance;
+    push.sun = core::Vec4{to_sun_.x, to_sun_.y, to_sun_.z, settings_.cast_shadows ? reach : 0.0f};
     cmd.pushConstants<DrawPush>(*draw_layout_, kDrawPushStages, 0, push);
     draw(cmd, frame, false);
 }
 
 void FoliagePass::recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
-                               const vk::raii::DescriptorSet& frame_set, const core::Mat4& light_view_projection) const {
+                               const vk::raii::DescriptorSet& frame_set, const core::Mat4& light_view_projection,
+                               int view) const {
     if (instance_count_ == 0 || !settings_.cast_shadows || frame >= draw_sets_.size() || !commandsCurrent(frame)) {
         return;
     }
-    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *shadow_pipeline_);
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *draw_layout_, 0, *frame_set, nullptr);
+    // Con listas por mapa, solo valen las recortadas en este frame.
+    const bool listed = shadowViewsSupported();
+    if (listed && !shadowViewCurrent(frame, view)) return;
     DrawPush push{};
     push.light_view_projection = light_view_projection;
     push.params = core::Vec4{time_, 1.0f, settings_.wind, 0.0f};
+    if (listed && view >= static_cast<int>(kFarShadowView)) {
+        // Los mapas que no se redibujan cada frame, con el arbol quieto; y con
+        // las hojas recortadas segun lo que mide un texel (foliage_shadow.frag).
+        push.params.z = 0.0f;
+        push.params.w = 1.0f;
+    }
     push.offset = core::Vec4{origin_offset_.x, origin_offset_.y, origin_offset_.z, 0.0f};
     push.sun = core::Vec4{to_sun_.x, to_sun_.y, to_sun_.z, settings_.shadow_distance};
-    cmd.pushConstants<DrawPush>(*draw_layout_, kDrawPushStages, 0, push);
-    draw(cmd, frame, true);
+    const auto bind = [&](const vk::raii::Pipeline& pipeline) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *draw_layout_, 0, *frame_set, nullptr);
+        if (listed) {
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *draw_layout_, 1, *shadow_draw_sets_[frame], nullptr);
+        }
+        cmd.pushConstants<DrawPush>(*draw_layout_, kDrawPushStages, 0, push);
+    };
+    if (!listed) {
+        bind(shadow_pipeline_);
+        draw(cmd, frame, true);
+        return;
+    }
+    cmd.bindVertexBuffers(0, *vertices_.handle(), {0});
+    cmd.bindIndexBuffer(*indices_.handle(), 0, vk::IndexType::eUint32);
+    const auto map = static_cast<std::uint32_t>(view);
+    const auto draw_list = [&](vk::DeviceSize command) {
+        cmd.drawIndexedIndirect(*shadow_commands_[frame].handle(), command, 1, sizeof(DrawCommand));
+    };
+    // Primero lo que no recorta con textura y lo que tapa mas con menos (la
+    // tarjeta grafica descarta por bloques lo que queda detras): los troncos y las
+    // siluetas. Al final, las copas que van con sus hojas.
+    const std::uint32_t silhouettes = (shadow_culled_[frame].silhouettes >> (map * kSpecies)) & ((1u << kSpecies) - 1u);
+    if (silhouettes != 0) {
+        bind(trunk_shadow_pipeline_);
+        for (std::uint32_t s = 0; s < kSpecies; ++s) {
+            if (species_count_[s] != 0 && (silhouettes & (1u << s)) != 0) draw_list(shadowCommandOffset(map, s, 1));
+        }
+        silhouettes_.bind(cmd, shadow_draw_sets_[frame], &push);
+        for (std::uint32_t s = 0; s < kSpecies; ++s) {
+            if (species_count_[s] != 0 && (silhouettes & (1u << s)) != 0) draw_list(silhouetteCommandOffset(map, s));
+        }
+    }
+    bind(shadow_pipeline_);
+    for (std::uint32_t s = 0; s < kSpecies; ++s) {
+        if (species_count_[s] == 0) continue;
+        draw_list(shadowCommandOffset(map, s, 0));
+        if ((silhouettes & (1u << s)) == 0) draw_list(shadowCommandOffset(map, s, 1));
+    }
 }
 
 }  // namespace cramion::gfx
