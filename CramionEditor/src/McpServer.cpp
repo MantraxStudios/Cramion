@@ -13,6 +13,7 @@
 // Sockets BSD con los nombres de Winsock que usa este archivo.
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -51,6 +52,22 @@ bool sendAll(SOCKET s, const std::string& data) {
         sent += static_cast<std::size_t>(n);
     }
     return true;
+}
+
+// Espera a que el cliente mande algo: 10 s como mucho, y ni eso si el servidor
+// se para (un cliente que no termina no retiene el cierre del editor).
+bool waitReadable(SOCKET s, const std::atomic<bool>& running) {
+    for (int i = 0; i < 100 && running; ++i) {
+#if defined(_WIN32)
+        WSAPOLLFD p{s, POLLIN, 0};
+        const int n = WSAPoll(&p, 1, 100);
+#else
+        pollfd p{s, POLLIN, 0};
+        const int n = ::poll(&p, 1, 100);
+#endif
+        if (n != 0) return n > 0;
+    }
+    return false;
 }
 
 // `cors`: la cabecera para las paginas locales (solo sin token exigido; con
@@ -194,6 +211,14 @@ void McpServer::stop() {
     shutdown(static_cast<SOCKET>(listener_), SHUT_RDWR);
     closesocket(static_cast<SOCKET>(listener_));
 #endif
+    // Antes de esperar al hilo se suelta lo que el espera. Al cerrar el editor
+    // ya nadie llama a poll(): con una IA preguntando, el proceso se quedaba
+    // sin ventana hasta 2 minutos.
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (Pending& p : pending_) p.reply.set_value("");
+        pending_.clear();
+    }
     if (thread_.joinable()) thread_.join();
     listener_ = ~std::uintptr_t{0};
     // El token solo vale con el servidor encendido.
@@ -202,9 +227,6 @@ void McpServer::stop() {
         std::filesystem::remove(token_file_, ec);
         token_file_.clear();
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (Pending& p : pending_) p.reply.set_value("");
-    pending_.clear();
 }
 
 void McpServer::acceptLoop() {
@@ -233,6 +255,7 @@ void McpServer::serve(std::uintptr_t handle) {
     char buffer[8192];
     std::size_t header_end = std::string::npos;
     while (header_end == std::string::npos) {
+        if (!waitReadable(client, running_)) return;
         const int n = static_cast<int>(recv(client, buffer, sizeof(buffer), 0));
         if (n <= 0) return;
         data.append(buffer, static_cast<std::size_t>(n));
@@ -276,6 +299,7 @@ void McpServer::serve(std::uintptr_t handle) {
         return;
     }
     while (body.size() < length) {
+        if (!waitReadable(client, running_)) return;
         const int n = static_cast<int>(recv(client, buffer, sizeof(buffer), 0));
         if (n <= 0) return;
         body.append(buffer, static_cast<std::size_t>(n));
@@ -345,8 +369,17 @@ void McpServer::serve(std::uintptr_t handle) {
     std::future<std::string> reply;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        pending_.push_back(Pending{std::move(body), {}});
-        reply = pending_.back().reply.get_future();
+        if (running_) {
+            pending_.push_back(Pending{std::move(body), {}});
+            reply = pending_.back().reply.get_future();
+        }
+    }
+    const auto closing = [&] {
+        respond(client, 503, "Service Unavailable", R"({"error":"el editor se esta cerrando"})", "application/json", cors);
+    };
+    if (!reply.valid()) {
+        closing();
+        return;
     }
     // El editor puede estar ocupado (importando): hasta 2 minutos.
     if (reply.wait_for(std::chrono::seconds(120)) != std::future_status::ready) {
@@ -355,7 +388,9 @@ void McpServer::serve(std::uintptr_t handle) {
         return;
     }
     const std::string answer = reply.get();
-    if (answer.empty()) {
+    if (answer.empty() && !running_) {
+        closing();
+    } else if (answer.empty()) {
         respond(client, 202, "Accepted", "", "application/json", cors);
     } else {
         respond(client, 200, "OK", answer, "application/json", cors);

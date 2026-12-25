@@ -5,6 +5,7 @@
 #include "CramionFX/scene/Camera.h"
 #include "CramionFX/scene/Light.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -136,8 +137,11 @@ private:
     // Plano cercano de las proyecciones (el de Unity por defecto): lo que
     // esta a menos de 20 cm de la luz no proyecta sombra. Con 5 cm, una luz
     // puesta dentro de su bombilla o de su farola (lo normal) quedaba tapada
-    // por ella y solo alumbraba por las rendijas.
+    // por ella y solo alumbraba por las rendijas. Una luz pequena (menos de 2 m
+    // de alcance: una brasa dentro de un pecho, una vela en un farolillo), en
+    // proporcion: con 20 cm fijos atravesaba todo lo que tenia alrededor.
     static constexpr float kNearPlane = 0.2f;
+    static float nearPlane(float range) { return std::clamp(range * 0.1f, 0.02f, kNearPlane); }
 
     // Texeles de margen en cada borde de las caras del cubo, para el PCF.
     static constexpr float kPointGuardTexels = 2.0f;

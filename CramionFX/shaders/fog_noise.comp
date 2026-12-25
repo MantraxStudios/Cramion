@@ -1,0 +1,70 @@
+#version 450
+
+// Ruido 3D de la niebla (AirVolume.h): una textura de 128^3 que se genera una
+// vez, al encender la niebla con volumen. Periodica en los tres ejes (se
+// repite sin costura) y de gradiente (Perlin): el ruido de valor de antes
+// dejaba ver la rejilla, cuadros blandos del tamano de una baldosa.
+//
+//   r  bancos: masas del tamano de un cuarto de baldosa, con tres octavas mas
+//   g  manchas: zonas con mas y con menos niebla, media baldosa
+//   b  jirones: crestas (1 - |ruido|), hebras finas y alargadas
+//   a  grano fino
+//
+// Las coordenadas van algo deformadas por otro ruido (los bancos salen con
+// dedos y remolinos, no como bolas). Cada canal queda repartido por igual
+// entre 0 y 1 (con la media y la desviacion medidas): asi la fraccion de aire
+// con niebla para un umbral se sabe sin medirla, y romper la niebla en bancos
+// no cambia cuanta hay en total (air_medium.glsl).
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(set = 0, binding = 0, rgba8) uniform writeonly image3D noise_volume;
+
+vec3 gradient(ivec3 cell, int period, uint seed) {
+    uvec3 q = uvec3((cell % period + period) % period) + seed;
+    q = q * 1664525u + 1013904223u;
+    q.x += q.y * q.z;
+    q.y += q.z * q.x;
+    q.z += q.x * q.y;
+    q ^= q >> 16u;
+    q.x += q.y * q.z;
+    q.y += q.z * q.x;
+    q.z += q.x * q.y;
+    vec3 g = vec3(q & 0xffffu) / 32767.5 - 1.0;
+    return g / max(length(g), 1e-3);
+}
+
+// Ruido de gradiente de `period` celdas por baldosa.
+float perlin(vec3 p, int period, uint seed) {
+    p *= float(period);
+    ivec3 i = ivec3(floor(p));
+    vec3 f = p - vec3(i);
+    vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float n[8];
+    for (int k = 0; k < 8; ++k) {
+        ivec3 c = ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        n[k] = dot(gradient(i + c, period, seed), f - vec3(c));
+    }
+    vec4 x = mix(vec4(n[0], n[2], n[4], n[6]), vec4(n[1], n[3], n[5], n[7]), u.x);
+    vec2 y = mix(x.xz, x.yw, u.y);
+    return mix(y.x, y.y, u.z);
+}
+
+// Reparte por igual (0..1) un valor de media m y desviacion s.
+float evenly(float v, float m, float s) {
+    return clamp(0.5 + 0.5 * tanh(1.2 * (v - m) / (s * 1.41421356)), 0.0, 1.0);
+}
+
+void main() {
+    vec3 p = (vec3(gl_GlobalInvocationID) + 0.5) / vec3(imageSize(noise_volume));
+    vec3 w = p + 0.26 * vec3(perlin(p, 4, 11u), perlin(p, 4, 23u), perlin(p, 4, 37u));
+
+    float banks = perlin(w, 4, 101u) + 0.5 * perlin(w, 8, 113u) + 0.25 * perlin(w, 16, 127u) +
+                  0.125 * perlin(w, 32, 131u);
+    float patches = perlin(w, 2, 211u) + 0.45 * perlin(w, 4, 223u) + 0.2 * perlin(w, 8, 227u);
+    float wisps = -abs(perlin(w, 8, 307u)) - 0.5 * abs(perlin(w, 16, 311u)) - 0.25 * abs(perlin(w, 32, 313u));
+    float fine = perlin(w, 16, 401u) + 0.5 * perlin(w, 32, 409u);
+
+    imageStore(noise_volume, ivec3(gl_GlobalInvocationID),
+               vec4(evenly(banks, 0.0, 0.213), evenly(patches, 0.0, 0.197), evenly(wisps, -0.262, 0.123),
+                    evenly(fine, 0.0, 0.211)));
+}

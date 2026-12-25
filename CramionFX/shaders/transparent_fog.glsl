@@ -24,7 +24,6 @@
 // Perspectiva aerea (Luz fisica): la misma que lighting.frag.
 #include "aerial_perspective.glsl"
 
-const float kTransparentFogBaseHeight = 0.0;      // kFogBaseHeight de lighting.frag
 const float kTransparentFogHeightFalloff = 0.08;  // kFogHeightFalloff de lighting.frag
 
 // Fraccion de niebla entre la camara y `world_position` (0 = nada).
@@ -43,7 +42,7 @@ float transparentFogAmount(vec3 world_position) {
     if (span <= 0.0) return 0.0;
     float falloff = lights.clouds.z > 0.0 ? lights.clouds.z : kTransparentFogHeightFalloff;
     float b = falloff * ray_direction.y;
-    float a0 = -(camera.position.y + ray_direction.y * t0 - kTransparentFogBaseHeight) * falloff;
+    float a0 = -(camera.position.y + ray_direction.y * t0 - lights.fog_range.w) * falloff;
     float a1 = a0 - b * span;
     float a_max = max(a0, a1);
     float optical = abs(b) > 0.0001

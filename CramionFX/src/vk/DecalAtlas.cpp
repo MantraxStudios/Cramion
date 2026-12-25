@@ -65,6 +65,9 @@ std::shared_ptr<DecalAtlas::Storage> DecalAtlas::createStorage(const VulkanDevic
     vk::MemoryAllocateInfo allocate{};
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device.memoryPrioritySupported()) allocate.pNext = &priority;
     storage->memory = vk::raii::DeviceMemory(device.handle(), allocate);
     storage->ticket = GpuMemoryTicket(GpuMemoryKind::Texture, requirements.size);
     storage->image.bindMemory(*storage->memory, 0);

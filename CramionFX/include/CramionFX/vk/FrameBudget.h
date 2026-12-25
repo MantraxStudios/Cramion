@@ -105,7 +105,7 @@ inline bool renderTextureDue(std::uint64_t frame, std::size_t index, int interva
 enum class Lever : std::uint8_t {
     Lod = 0,         // error de los LODs y objetos de menos de N pixeles
     ShadowDetail,    // LOD de las sombras por texel, sombras de objetos diminutos, cascadas lejanas
-    Volumetric,      // luz volumetrica: 16 tramos sin rayos de luz, 8 tramos, sin luces locales (solo el sol)
+    Volumetric,      // volumen del aire: menos rebanadas sin rayos de luz, menos aun, sin luces locales (solo el sol)
     ContactShadows,  // sombras de contacto
     Lighting,        // iluminacion ligera: sin sombras suaves de contacto del sol (PCSS) ni oclusion del cielo desde arriba
     Ssao,            // oclusion ambiental
@@ -199,6 +199,10 @@ public:
     // la imagen ya no se distingue).
     void setRenderScaleFloor(float factor, bool hard = false);
     bool renderScaleFloorLifted() const { return floor_lifted_; }
+    // La imagen la rehace un escalador temporal (DLSS, FSR 3 o el TAA del
+    // motor): bajar la resolucion interna se nota menos que quitar triangulos,
+    // sombras o luz rebotada, asi que se baja antes.
+    void setTemporalUpscaler(bool on) { temporal_upscaler_ = on; }
 
     // --- Estado (interfaz, MCP) ---
     float smoothedGpuMs() const { return ema_ms_; }
@@ -229,6 +233,8 @@ private:
     std::array<std::uint8_t, kLeverCount> levels_{};
     std::array<std::uint8_t, kLeverCount> start_levels_{};
     std::array<std::uint8_t, kLeverCount> caps_{};  // = maxLevel salvo setLevelCap
+    bool temporal_upscaler_ = false;
+    bool gentle_lod_ = true;  // gama alta: el detalle de las mallas baja a pasos cortos
     void clampToCaps();
 
     float ema_ms_ = 0.0f;

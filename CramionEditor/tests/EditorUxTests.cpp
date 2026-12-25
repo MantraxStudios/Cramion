@@ -533,6 +533,7 @@ void preferencesText() {
     p.console_warnings = false;
     p.console_collapse = true;
     p.box_select = false;
+    p.ui_mode = editor::UiMode::Unity;
     check(prefs::parse(prefs::format(p)) == p, "escribir y volver a leer");
     check(prefs::parse("Recuadro=0\n").box_select == false && prefs::Preferences{}.box_select, "recuadro: se puede apagar");
     const prefs::Preferences clamped = prefs::parse("EscalaInterfaz=9\nRecuadroModo=-4\nAjusteVerticeRadio=abc\nOtra=1\nConsolaHora=quizas\n");
@@ -579,6 +580,52 @@ void preferencesText() {
     check(prefs::layoutWindows(prefs::layoutSections(ini)).empty(), "sin la seccion: ninguna");
 }
 
+// Los modos de la interfaz (UiMode.h): su nombre en los archivos y el .ini con
+// el que abre cada uno.
+void interfaceModes() {
+    std::printf("Modos de la interfaz\n");
+    using editor::UiMode;
+    bool names = true;
+    std::vector<std::string> files;
+    for (int i = 0; i < editor::kUiModeCount; ++i) {
+        const UiMode mode = static_cast<UiMode>(i);
+        UiMode read = UiMode::Blender;
+        names = names && editor::parseUiMode(editor::uiModeId(mode), read) && read == mode;
+        const std::string file = editor::uiModeIniFile(mode);
+        names = names && std::find(files.begin(), files.end(), file) == files.end();
+        files.push_back(file);
+    }
+    check(names, "cada modo, con su nombre y su archivo de ventanas");
+    UiMode kept = UiMode::Unreal;
+    check(!editor::parseUiMode("godot", kept) && kept == UiMode::Unreal, "uno que no existe no cambia nada");
+    check(prefs::Preferences{}.ui_mode == UiMode::Blender && prefs::parse("ModoInterfaz=raro\n").ui_mode == UiMode::Blender,
+          "por defecto, y si esta mal escrito, el de Blender");
+    check(prefs::parse("ModoInterfaz=unreal\r\n").ui_mode == UiMode::Unreal, "se lee de las preferencias");
+    check(!editor::uiModeHasTabs(UiMode::Blender) && editor::uiModeHasTabs(UiMode::Unreal) && editor::uiModeHasTabs(UiMode::Unity),
+          "Blender sin pestanas; Unreal y Unity, con ellas");
+
+    const std::string now =
+        "[Window][Escena]\nPos=0,0\n\n"
+        "[Table][0x1234,3]\nColumn 0  Weight=1.0\n\n"
+        "[Cramion][Editor]\nPlayFocusGame=1\n\n"
+        "[Docking][Data]\nDockSpace ID=0x1\n";
+    const std::string other =
+        "[Window][Escena]\r\nPos=9,9\r\n\r\n"
+        "[Cramion][Editor]\nPlayFocusGame=0\n\n"
+        "[CramionVentanas][Editor]\nConsola=0\n\n"
+        "[Docking][Data]\nDockSpace ID=0x2\n";
+    const std::string merged = prefs::iniForMode(now, other);
+    const auto has = [](const std::string& text, const char* what) { return text.find(what) != std::string::npos; };
+    check(has(merged, "Pos=9,9") && has(merged, "ID=0x2") && has(merged, "Consola=0") && !has(merged, "Pos=0,0") && !has(merged, "ID=0x1"),
+          "las ventanas y los paneles abiertos, los del otro modo");
+    check(has(merged, "PlayFocusGame=1") && !has(merged, "PlayFocusGame=0") && has(merged, "[Table][0x1234,3]"),
+          "los ajustes, los del modo de ahora");
+    const std::string first = prefs::iniForMode(now, "");
+    check(has(first, "PlayFocusGame=1") && !has(first, "[Window]") && !has(first, "[Docking]"),
+          "la primera vez, sin ventanas: su disposicion de fabrica");
+    check(prefs::iniForMode(prefs::iniForMode(now, other), now) == prefs::iniForMode(now, now), "ir y volver no pierde nada");
+}
+
 }  // namespace
 
 int main() {
@@ -593,6 +640,7 @@ int main() {
     hierarchyWorld();
     shortcutText();
     preferencesText();
+    interfaceModes();
     std::printf("%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

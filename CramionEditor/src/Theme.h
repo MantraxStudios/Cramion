@@ -22,49 +22,69 @@
 //  - Prefabs:          azul claro (convencion de Unity); kOk solo para "correcto".
 // Lo que no significa nada va en grises: el acento solo donde dice algo.
 //
+// Esos son los colores del modo Blender (el de siempre). En los modos Unreal
+// y Unity (UiMode.h) los nombres dicen lo mismo con los colores de cada uno:
+// el acento es su azul, los fondos sus grises. setMode() los cambia una vez,
+// al arrancar, antes de crear la interfaz: por eso no son constantes (en una
+// tabla fija de otro archivo, usar una referencia o leerlos al dibujar).
+//
 // Este archivo es solo cabecera (lo usa tambien el player con ImGuiLayer);
 // los widgets compartidos del editor estan en EditorTheme.cpp.
 
+#include "UiMode.h"
+
 #include <imgui.h>
 
+#include <cstddef>
+#include <iterator>
 #include <string>
 
 namespace cramion::editor::theme {
 
 // --- Paleta ---------------------------------------------------------------
-constexpr ImU32 kGap = IM_COL32(24, 24, 27, 255);         // #18181b huecos entre areas
-constexpr ImU32 kAreaHeader = IM_COL32(44, 44, 49, 255);  // #2c2c31 cabecera de cada area (tipo de editor y menus)
-constexpr ImU32 kBg0 = IM_COL32(32, 32, 36, 255);         // #202024 barra superior, pestanas
-constexpr ImU32 kBg1 = IM_COL32(40, 40, 45, 255);         // #28282d fondo de las areas
-constexpr ImU32 kBg2 = IM_COL32(52, 52, 58, 255);         // #34343a paneles (tarjetas)
-constexpr ImU32 kBg3 = IM_COL32(66, 66, 73, 255);         // #424249 campos y botones
-constexpr ImU32 kBg4 = IM_COL32(82, 82, 90, 255);         // #52525a hover
-constexpr ImU32 kBg5 = IM_COL32(98, 98, 107, 255);        // #62626b pulsado
-constexpr ImU32 kBorder = IM_COL32(28, 28, 32, 255);      // #1c1c20 contorno de los widgets
-constexpr ImU32 kBorderStrong = IM_COL32(18, 18, 21, 255);
-constexpr ImU32 kText = IM_COL32(242, 242, 244, 255);     // #f2f2f4 blanco
-constexpr ImU32 kTextDim = IM_COL32(168, 168, 175, 255);  // #a8a8af
-constexpr ImU32 kTextFaint = IM_COL32(120, 120, 128, 255);
-constexpr ImU32 kLabel = IM_COL32(208, 208, 213, 255);    // etiquetas de propiedades
-constexpr ImU32 kAccent = IM_COL32(200, 46, 58, 255);        // #c82e3a rojo Cramion
-constexpr ImU32 kAccentHover = IM_COL32(220, 68, 80, 255);   // #dc4450
-constexpr ImU32 kAccentActive = IM_COL32(164, 34, 46, 255);  // #a4222e
-constexpr ImU32 kRed = IM_COL32(255, 92, 72, 255);        // #ff5c48 errores (mas vivo y anaranjado que el acento)
-constexpr ImU32 kRedHover = IM_COL32(255, 116, 98, 255);
-constexpr ImU32 kRedActive = IM_COL32(214, 66, 50, 255);
-constexpr ImU32 kRedText = IM_COL32(255, 128, 110, 255);  // errores en texto
-constexpr ImU32 kYellow = IM_COL32(255, 175, 41, 255);    // #ffaf29 naranja de Blender (activo)
-constexpr ImU32 kYellowDeep = IM_COL32(241, 136, 0, 255); // #f18800
-constexpr ImU32 kOk = IM_COL32(92, 196, 128, 255);
-constexpr ImU32 kPrefab = IM_COL32(110, 170, 255, 255);
-constexpr ImU32 kHeader = IM_COL32(52, 52, 58, 255);      // cabecera de panel (#34343a)
-constexpr ImU32 kHeaderHover = IM_COL32(64, 64, 71, 255);
-constexpr ImU32 kHeaderActive = IM_COL32(76, 76, 84, 255);
-constexpr ImU32 kSelection = IM_COL32(104, 30, 40, 255);      // fila elegida (#681e28)
-constexpr ImU32 kSelectionHover = IM_COL32(200, 46, 58, 255);
-constexpr ImU32 kAxisX = IM_COL32(255, 51, 82, 255);      // ejes de Blender
-constexpr ImU32 kAxisY = IM_COL32(139, 220, 0, 255);
-constexpr ImU32 kAxisZ = IM_COL32(40, 144, 255, 255);
+inline ImU32 kGap = IM_COL32(24, 24, 27, 255);         // #18181b huecos entre areas
+inline ImU32 kAreaHeader = IM_COL32(44, 44, 49, 255);  // #2c2c31 cabecera de cada area (tipo de editor y menus)
+inline ImU32 kBg0 = IM_COL32(32, 32, 36, 255);         // #202024 barra superior, pestanas
+inline ImU32 kBg1 = IM_COL32(40, 40, 45, 255);         // #28282d fondo de las areas
+inline ImU32 kBg2 = IM_COL32(52, 52, 58, 255);         // #34343a paneles (tarjetas)
+inline ImU32 kBg3 = IM_COL32(66, 66, 73, 255);         // #424249 campos y botones
+inline ImU32 kBg4 = IM_COL32(82, 82, 90, 255);         // #52525a hover
+inline ImU32 kBg5 = IM_COL32(98, 98, 107, 255);        // #62626b pulsado
+inline ImU32 kBorder = IM_COL32(28, 28, 32, 255);      // #1c1c20 contorno de los widgets
+inline ImU32 kBorderStrong = IM_COL32(18, 18, 21, 255);
+inline ImU32 kText = IM_COL32(242, 242, 244, 255);     // #f2f2f4 blanco
+inline ImU32 kTextDim = IM_COL32(168, 168, 175, 255);  // #a8a8af
+inline ImU32 kTextFaint = IM_COL32(120, 120, 128, 255);
+inline ImU32 kLabel = IM_COL32(208, 208, 213, 255);    // etiquetas de propiedades
+inline ImU32 kAccent = IM_COL32(200, 46, 58, 255);        // #c82e3a rojo Cramion
+inline ImU32 kAccentHover = IM_COL32(220, 68, 80, 255);   // #dc4450
+inline ImU32 kAccentActive = IM_COL32(164, 34, 46, 255);  // #a4222e
+inline ImU32 kRed = IM_COL32(255, 92, 72, 255);        // #ff5c48 errores (mas vivo y anaranjado que el acento)
+inline ImU32 kRedHover = IM_COL32(255, 116, 98, 255);
+inline ImU32 kRedActive = IM_COL32(214, 66, 50, 255);
+inline ImU32 kRedText = IM_COL32(255, 128, 110, 255);  // errores en texto
+inline ImU32 kYellow = IM_COL32(255, 175, 41, 255);    // #ffaf29 naranja de Blender (activo)
+inline ImU32 kYellowDeep = IM_COL32(241, 136, 0, 255); // #f18800
+inline ImU32 kOk = IM_COL32(92, 196, 128, 255);
+inline ImU32 kPrefab = IM_COL32(110, 170, 255, 255);
+inline ImU32 kHeader = IM_COL32(52, 52, 58, 255);      // cabecera de panel (#34343a)
+inline ImU32 kHeaderHover = IM_COL32(64, 64, 71, 255);
+inline ImU32 kHeaderActive = IM_COL32(76, 76, 84, 255);
+inline ImU32 kSelection = IM_COL32(104, 30, 40, 255);      // fila elegida (#681e28)
+inline ImU32 kSelectionHover = IM_COL32(200, 46, 58, 255);
+inline ImU32 kAxisX = IM_COL32(255, 51, 82, 255);      // ejes de Blender
+inline ImU32 kAxisY = IM_COL32(139, 220, 0, 255);
+inline ImU32 kAxisZ = IM_COL32(40, 144, 255, 255);
+inline ImU32 kPopup = IM_COL32(28, 28, 32, 255);          // #1c1c20 menus y desplegables
+inline ImU32 kField = IM_COL32(66, 66, 73, 255);          // campos de texto y de numeros
+inline ImU32 kFieldBorder = IM_COL32(28, 28, 32, 255);    // su contorno
+inline ImU32 kButton = IM_COL32(66, 66, 73, 255);         // botones
+inline ImU32 kButtonHover = IM_COL32(82, 82, 90, 255);
+inline ImU32 kButtonActive = IM_COL32(200, 46, 58, 255);
+inline ImU32 kTabStrip = IM_COL32(32, 32, 36, 255);       // tira de pestanas de un panel
+inline ImU32 kTabHover = IM_COL32(52, 52, 58, 255);
+inline ImU32 kTabSelected = IM_COL32(40, 40, 45, 255);
+inline ImU32 kRowLine = IM_COL32(46, 46, 52, 255);        // lineas finas de las tablas
 
 constexpr ImU32 withAlpha(ImU32 color, int alpha) {
     return (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(alpha & 0xFF) << IM_COL32_A_SHIFT);
@@ -75,6 +95,75 @@ inline ImVec4 vec(ImU32 color, float alpha) {
     ImVec4 v = ImGui::ColorConvertU32ToFloat4(color);
     v.w = alpha;
     return v;
+}
+
+// --- Modo de la interfaz (UiMode.h) --------------------------------------
+inline UiMode g_ui_mode = UiMode::Blender;
+inline UiMode mode() { return g_ui_mode; }
+// Paneles con pestanas que se acoplan (Unreal y Unity).
+inline bool docking() { return uiModeHasTabs(g_ui_mode); }
+
+constexpr ImU32 rgb(unsigned int hex) {
+    return IM_COL32((hex >> 16) & 0xFFu, (hex >> 8) & 0xFFu, hex & 0xFFu, 255);
+}
+
+// Pone la paleta de un modo. Antes de applyStyle.
+inline void setMode(UiMode mode) {
+    struct Entry {
+        ImU32* color;
+        ImU32 unreal;
+        ImU32 unity;
+    };
+    static const Entry kTable[] = {
+        {&kGap, rgb(0x151515), rgb(0x191919)},
+        {&kAreaHeader, rgb(0x242424), rgb(0x3C3C3C)},
+        {&kBg0, rgb(0x151515), rgb(0x191919)},
+        {&kBg1, rgb(0x1A1A1A), rgb(0x383838)},
+        {&kBg2, rgb(0x242424), rgb(0x3E3E3E)},
+        {&kBg3, rgb(0x383838), rgb(0x4D4D4D)},
+        {&kBg4, rgb(0x575757), rgb(0x676767)},
+        {&kBg5, rgb(0x6A6A6A), rgb(0x787878)},
+        {&kBorder, rgb(0x151515), rgb(0x232323)},
+        {&kBorderStrong, rgb(0x0C0C0C), rgb(0x191919)},
+        {&kText, rgb(0xC8C8C8), rgb(0xD2D2D2)},
+        {&kTextDim, rgb(0x8E8E8E), rgb(0xA5A5A5)},
+        {&kTextFaint, rgb(0x6A6A6A), rgb(0x7E7E7E)},
+        {&kLabel, rgb(0xB4B4B4), rgb(0xC4C4C4)},
+        {&kAccent, rgb(0x0070E0), rgb(0x3A79BB)},
+        {&kAccentHover, rgb(0x0E86FF), rgb(0x4C8FD6)},
+        {&kAccentActive, rgb(0x0050A0), rgb(0x2C5D87)},
+        {&kRed, rgb(0xEF3535), rgb(0xFF534A)},
+        {&kRedHover, rgb(0xFF5555), rgb(0xFF7067)},
+        {&kRedActive, rgb(0xC02020), rgb(0xC73C35)},
+        {&kRedText, rgb(0xFF6A6A), rgb(0xFF7B73)},
+        {&kYellow, rgb(0xFFB800), rgb(0xFFC107)},
+        {&kYellowDeep, rgb(0xFE9B07), rgb(0xF0A30A)},
+        {&kOk, rgb(0x1FE44B), rgb(0x7BC67B)},
+        {&kPrefab, rgb(0x26BBFF), rgb(0x7BAEFA)},
+        {&kHeader, rgb(0x2F2F2F), rgb(0x3E3E3E)},
+        {&kHeaderHover, rgb(0x3F3F3F), rgb(0x474747)},
+        {&kHeaderActive, rgb(0x4A4A4A), rgb(0x4E4E4E)},
+        {&kSelection, rgb(0x0070E0), rgb(0x2C5D87)},
+        {&kSelectionHover, rgb(0x0E86FF), rgb(0x3A72B0)},
+        {&kPopup, rgb(0x262626), rgb(0x2D2D2D)},
+        {&kField, rgb(0x0F0F0F), rgb(0x2A2A2A)},
+        {&kFieldBorder, rgb(0x383838), rgb(0x212121)},
+        {&kButton, rgb(0x383838), rgb(0x585858)},
+        {&kButtonHover, rgb(0x575757), rgb(0x676767)},
+        {&kButtonActive, rgb(0x2F2F2F), rgb(0x46607C)},
+        {&kTabStrip, rgb(0x151515), rgb(0x282828)},
+        {&kTabHover, rgb(0x2F2F2F), rgb(0x303030)},
+        {&kTabSelected, rgb(0x242424), rgb(0x3C3C3C)},
+        {&kRowLine, rgb(0x2A2A2A), rgb(0x303030)},
+    };
+    static ImU32 blender[std::size(kTable)] = {};
+    static bool saved = false;
+    for (std::size_t i = 0; i < std::size(kTable); ++i) {
+        if (!saved) blender[i] = *kTable[i].color;
+        *kTable[i].color = mode == UiMode::Unreal ? kTable[i].unreal : (mode == UiMode::Unity ? kTable[i].unity : blender[i]);
+    }
+    saved = true;
+    g_ui_mode = mode;
 }
 
 // Fuentes (las pone ImGuiLayer al iniciar): seminegrita para titulos.
@@ -118,6 +207,26 @@ inline void applyStyle(ImGuiStyle& style) {
     style.WindowMenuButtonPosition = ImGuiDir_None;
     style.WindowTitleAlign = ImVec2(0.0f, 0.5f);
     style.TabCloseButtonMinWidthUnselected = 0.0f;
+    // Los modos con pestanas: esquinas mas rectas, una linea del acento en la
+    // pestana con el foco y separadores mas finos.
+    if (docking()) {
+        const bool unity = g_ui_mode == UiMode::Unity;
+        style.WindowRounding = unity ? 3.0f : 4.0f;
+        style.ChildRounding = unity ? 2.0f : 3.0f;
+        style.FrameRounding = unity ? 3.0f : 4.0f;
+        style.PopupRounding = unity ? 2.0f : 4.0f;
+        style.GrabRounding = unity ? 6.0f : 3.0f;
+        style.TabRounding = unity ? 2.0f : 4.0f;
+        style.ScrollbarRounding = unity ? 3.0f : 4.0f;
+        style.WindowBorderSize = 1.0f;  // las flotantes, con su contorno
+        style.TabBarOverlineSize = 2.0f;
+        style.ItemSpacing = ImVec2(6.0f, unity ? 3.0f : 4.0f);
+        style.ScrollbarSize = 11.0f;
+        style.DockingSeparatorSize = unity ? 2.0f : 3.0f;
+        style.TabCloseButtonMinWidthSelected = -1.0f;  // la x, siempre a la vista en la elegida
+        // El menu del panel (los tres puntos de Unity), a la derecha.
+        style.WindowMenuButtonPosition = unity ? ImGuiDir_Right : ImGuiDir_None;
+    }
 
     ImVec4* c = style.Colors;
     const ImVec4 accent = vec(kAccent);
@@ -125,16 +234,16 @@ inline void applyStyle(ImGuiStyle& style) {
     c[ImGuiCol_TextDisabled] = vec(kTextDim);
     c[ImGuiCol_WindowBg] = vec(kBg1);
     c[ImGuiCol_ChildBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    c[ImGuiCol_PopupBg] = vec(IM_COL32(28, 28, 32, 255), 0.97f);  // menus (#1c1c20)
-    c[ImGuiCol_Border] = vec(kBorder);
+    c[ImGuiCol_PopupBg] = vec(kPopup, docking() ? 1.0f : 0.97f);
+    c[ImGuiCol_Border] = vec(kFieldBorder);
     c[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    c[ImGuiCol_FrameBg] = vec(kBg3);
-    c[ImGuiCol_FrameBgHovered] = vec(kBg4);
-    c[ImGuiCol_FrameBgActive] = vec(kBg5);
+    c[ImGuiCol_FrameBg] = vec(kField);
+    c[ImGuiCol_FrameBgHovered] = vec(docking() ? kField : kBg4);
+    c[ImGuiCol_FrameBgActive] = vec(docking() ? kField : kBg5);
     // Cabecera de las areas (tira de pestanas) y barra superior.
-    c[ImGuiCol_TitleBg] = vec(kBg0);
-    c[ImGuiCol_TitleBgActive] = vec(kBg0);
-    c[ImGuiCol_TitleBgCollapsed] = vec(kBg0);
+    c[ImGuiCol_TitleBg] = vec(kTabStrip);
+    c[ImGuiCol_TitleBgActive] = vec(kTabStrip);
+    c[ImGuiCol_TitleBgCollapsed] = vec(kTabStrip);
     // Las cabeceras de las areas son barras de menu de su ventana (la barra
     // superior pone kBg0 por su cuenta).
     c[ImGuiCol_MenuBarBg] = vec(kAreaHeader);
@@ -142,12 +251,12 @@ inline void applyStyle(ImGuiStyle& style) {
     c[ImGuiCol_ScrollbarGrab] = vec(kBg3, 0.8f);
     c[ImGuiCol_ScrollbarGrabHovered] = vec(kBg4);
     c[ImGuiCol_ScrollbarGrabActive] = vec(kBg5);
-    c[ImGuiCol_CheckMark] = vec(kText);
-    c[ImGuiCol_SliderGrab] = accent;
-    c[ImGuiCol_SliderGrabActive] = vec(kAccentHover);
-    c[ImGuiCol_Button] = vec(kBg3);
-    c[ImGuiCol_ButtonHovered] = vec(kBg4);
-    c[ImGuiCol_ButtonActive] = accent;
+    c[ImGuiCol_CheckMark] = vec(g_ui_mode == UiMode::Unreal ? kAccentHover : kText);
+    c[ImGuiCol_SliderGrab] = g_ui_mode == UiMode::Unity ? vec(rgb(0x999999)) : accent;
+    c[ImGuiCol_SliderGrabActive] = g_ui_mode == UiMode::Unity ? vec(rgb(0xBDBDBD)) : vec(kAccentHover);
+    c[ImGuiCol_Button] = vec(kButton);
+    c[ImGuiCol_ButtonHovered] = vec(kButtonHover);
+    c[ImGuiCol_ButtonActive] = vec(kButtonActive);
     // Cabeceras plegables (paneles de Blender) y filas de menus/listas en gris
     // (ImGui usa el mismo color para las dos cosas); la seleccion roja la
     // ponen las listas principales (Jerarquia, Proyecto) con pushSelectionColors().
@@ -161,13 +270,13 @@ inline void applyStyle(ImGuiStyle& style) {
     c[ImGuiCol_ResizeGripHovered] = vec(kAccent, 0.45f);
     c[ImGuiCol_ResizeGripActive] = vec(kAccent, 0.8f);
     c[ImGuiCol_InputTextCursor] = vec(kText);
-    c[ImGuiCol_Tab] = vec(kBg0);
-    c[ImGuiCol_TabHovered] = vec(kBg2);
-    c[ImGuiCol_TabSelected] = vec(kBg1);
+    c[ImGuiCol_Tab] = vec(kTabStrip);
+    c[ImGuiCol_TabHovered] = vec(kTabHover);
+    c[ImGuiCol_TabSelected] = vec(kTabSelected);
     c[ImGuiCol_TabSelectedOverline] = accent;
-    c[ImGuiCol_TabDimmed] = vec(kBg0);
-    c[ImGuiCol_TabDimmedSelected] = vec(kBg1);
-    c[ImGuiCol_TabDimmedSelectedOverline] = vec(kBg1);
+    c[ImGuiCol_TabDimmed] = vec(kTabStrip);
+    c[ImGuiCol_TabDimmedSelected] = vec(kTabSelected);
+    c[ImGuiCol_TabDimmedSelectedOverline] = vec(kTabSelected);
     c[ImGuiCol_DockingPreview] = vec(kAccent, 0.45f);
     c[ImGuiCol_DockingEmptyBg] = vec(kGap);
     c[ImGuiCol_PlotLines] = vec(kAccentHover);
@@ -176,7 +285,7 @@ inline void applyStyle(ImGuiStyle& style) {
     c[ImGuiCol_PlotHistogramHovered] = vec(kAccentHover);
     c[ImGuiCol_TableHeaderBg] = vec(kBg2);
     c[ImGuiCol_TableBorderStrong] = vec(kBorder);
-    c[ImGuiCol_TableBorderLight] = vec(IM_COL32(46, 46, 52, 255));
+    c[ImGuiCol_TableBorderLight] = vec(kRowLine);
     c[ImGuiCol_TableRowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     c[ImGuiCol_TableRowBgAlt] = ImVec4(1.0f, 1.0f, 1.0f, 0.02f);  // filas alternas del Outliner
     c[ImGuiCol_TextLink] = vec(kAccentHover);

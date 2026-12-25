@@ -485,6 +485,19 @@ else()
 endif()
 set_property(GLOBAL PROPERTY CRAMIONFX_SHADERC_DLL "${CRAMIONFX_SHADERC_DLL}")
 
+# Cortezas y hojas de los arboles realistas (asset::readTreeAtlas): con los
+# shaders, para que lleguen al editor, al reproductor y a los juegos exportados.
+set(CRAMIONFX_TREE_ATLAS "${CRAMIONFX_SHADER_DIR}/arboles.crtex")
+add_custom_command(
+    OUTPUT "${CRAMIONFX_TREE_ATLAS}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CRAMIONFX_SHADER_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/data/arboles.crtex" "${CRAMIONFX_TREE_ATLAS}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/arboles.crtex"
+    COMMENT "CramionFX: hojas y cortezas de los arboles"
+    VERBATIM
+)
+list(APPEND CRAMIONFX_SHADER_BINARIES "${CRAMIONFX_TREE_ATLAS}")
+
 add_custom_target(CramionFX_shaders DEPENDS ${CRAMIONFX_SHADER_BINARIES})
 add_dependencies(CramionFX CramionFX_shaders)
 

@@ -268,6 +268,41 @@ void testViewmodel() {
     check(near(scene::viewmodelDepthRange(vm), 0.02f), "rango de profundidad por defecto 0.02");
 }
 
+// Lejos del origen del mundo (hasta 2,9 km con el origen flotante): lo que se
+// saca de la camara no puede perder la cuenta.
+void testFarFromOrigin() {
+    std::printf("Camara lejos del origen\n");
+    scene::Camera camera;
+    camera.setClipPlanes(0.1f, 12000.0f);
+    camera.setPosition(Vec3{2050.0f, 60.0f, -2050.0f});
+    camera.setOrientation(core::normalize(Vec3{0.6f, -0.1f, 0.75f}), Vec3{0.0f, 1.0f, 0.0f});
+    scene::Camera before = camera;
+    before.setPosition(Vec3{2049.97f, 60.0f, -2050.02f});
+    const core::Mat4 now = camera.projection() * camera.view();
+    // Quieta: la reproyeccion es la identidad; en el cielo, ni una centesima de pixel.
+    const auto error = [](const core::Mat4& m, const core::Vec2& from, const core::Vec2& to) {
+        const Vec4 p = m * Vec4{from.x, from.y, 1.0f, 1.0f};
+        return std::max(std::abs(p.x / p.w - to.x) * 960.0f, std::abs(p.y / p.w - to.y) * 540.0f);
+    };
+    float worst = 0.0f;
+    for (const core::Vec2& p : {core::Vec2{0.0f, 0.0f}, core::Vec2{0.9f, 0.8f}, core::Vec2{-0.9f, 0.7f}, core::Vec2{0.4f, -0.9f}}) {
+        worst = std::max(worst, error(core::reprojection(now, now), p, p));
+        // Tres centimetros mas alla, el cielo (a 12 km) no se mueve.
+        worst = std::max(worst, error(core::reprojection(before.projection() * before.view(), now), p, p));
+    }
+    check(worst < 0.05f, "el cielo se reproyecta en su sitio");
+    // Un punto a 30 m: de la vista al mundo y de vuelta.
+    const Vec4 seen = core::inverse(camera.view()) * Vec4{3.0f, -1.0f, -30.0f, 1.0f};
+    const Vec4 back = camera.view() * seen;
+    check(near(back.x, 3.0f, 2e-3f) && near(back.y, -1.0f, 2e-3f) && near(back.z, -30.0f, 2e-3f), "ida y vuelta a 30 m");
+    // Una escala minuscula se invierte (no se confunde con una singular)...
+    const core::Mat4 tiny = core::scale(Vec3{0.001f, 0.001f, 0.001f});
+    check(near(core::inverse(tiny).m[0][0], 1000.0f, 0.01f), "escala de un milimetro");
+    // ...y una singular da la identidad.
+    check(core::inverse(core::scale(Vec3{1.0f, 0.0f, 1.0f})).m[0][0] == 1.0f && core::reprojection(now, core::Mat4{}).m[1][1] == 1.0f,
+          "sin inversa: la identidad");
+}
+
 void testOutlineStyles() {
     std::printf("Estilos de contorno\n");
     scene::OutlineStyle s{};
@@ -714,6 +749,7 @@ int main() {
     testSerialization();
     testCameraAndCulling();
     testViewmodel();
+    testFarFromOrigin();
     testOutlineStyles();
     testCollectOutlines();
     testLocalShadowLayers();

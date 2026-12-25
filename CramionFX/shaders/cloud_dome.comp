@@ -1,0 +1,81 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// El cielo nublado visto desde cerca del suelo en todas direcciones: lo leen el
+// mar, los espejos y los rebotes con rayos (cloudDome, cloud_layer.glsl), que ven
+// un cielo que casi nunca esta en pantalla, y de el sale la luz ambiente
+// (cloud_light.comp). El cubo del entorno no lleva nubes (solo se rehace cuando
+// cambia el sol) y con rayos la sonda no se captura.
+//
+// Va en dos capas del mapa de sombras: la 2, nitida, y la 3, la misma borrosa.
+// Unas pocas filas por cuadro, mezcladas con lo que habia: con la camara quieta
+// y sin viento sale siempre lo mismo.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "cloud_frame.glsl"
+#include "cloud_layer.glsl"
+#include "ibl_common.glsl"
+#include "aerial_perspective.glsl"
+#include "cloud_density.glsl"
+#undef CLOUD_STEPS
+#define CLOUD_STEPS 80
+// Sin el destello de los rayos: dura menos que una vuelta y dejaria franjas.
+#undef CLOUD_FLASH
+#define CLOUD_FLASH vec4(0.0)
+#include "cloud_march.glsl"
+
+layout(push_constant) uniform PushConstants {
+    ivec4 region;  // x = capa (2 nitida, 3 borrosa, 0 los datos), y = lado en texeles, z = primera fila, w = filas
+    vec4 from;     // xyz = desde donde se mira (escena), w = cuanto manda lo nuevo (1 = todo)
+} push;
+
+// Las nubes en esa direccion: la misma luz y la misma bruma que en la imagen.
+vec4 traced(ivec2 texel, vec3 direction) {
+    CloudRay ray;
+    ray.origin = vec3(push.from.x, push.from.y + clouds.to_light.w, push.from.z);
+    ray.direction = direction;
+    ray.limit = kNoLimit;
+    ray.pixel = 0.0035;
+    ray.jitter = texelFetch(blue_noise, texel & (textureSize(blue_noise, 0) - 1), 0).r;
+    CloudView view = marchClouds(ray);
+    cloudHaze(view, ray.origin, direction, clouds.slant.z);
+    return vec4(min(view.light, vec3(60000.0)), view.transmittance);
+}
+
+// La media de unos 10 grados alrededor, de la capa nitida.
+vec4 blurred(vec3 direction) {
+    vec3 side = normalize(cross(direction, abs(direction.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 up = cross(side, direction);
+    const int kTaps = 32;
+    vec4 sum = vec4(0.0);
+    float total = 0.0;
+    for (int i = 0; i < kTaps; ++i) {
+        float r = sqrt((float(i) + 0.5) / float(kTaps));
+        float angle = float(i) * 2.39996323;
+        vec3 d = normalize(direction + (side * cos(angle) + up * sin(angle)) * (r * 0.19));
+        float w = exp(-2.0 * r * r);
+        sum += textureLod(cloud_history, vec3(cloudDomeUv(d), 2.0), 0.0) * w;
+        total += w;
+    }
+    return sum / total;
+}
+
+void main() {
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, push.region.z);
+    if (texel.x >= push.region.y || texel.y >= push.region.z + push.region.w) return;
+    int layer = push.region.x;
+    if (layer == 0) {
+        // En una esquina que el disco no ocupa: desde donde y entre que alturas.
+        imageStore(cloud_output, ivec3(texel, 2),
+                   texel.x == 0 ? vec4(push.from.xyz, 1.0)
+                                : vec4(CLOUD_BOTTOM - clouds.to_light.w, CLOUD_TOP - clouds.to_light.w, 1.0, 1.0));
+        return;
+    }
+    vec2 uv = (vec2(texel) + 0.5) / float(push.region.y);
+    if (distance(uv, vec2(0.5)) > kCloudDomeRim * 1.01) return;
+    vec3 direction = cloudDomeDirection(uv);
+    vec4 now = layer == 2 ? traced(texel, direction) : blurred(direction);
+    if (push.from.w < 1.0) now = mix(texelFetch(cloud_history, ivec3(texel, layer), 0), now, push.from.w);
+    imageStore(cloud_output, ivec3(texel, layer), now);
+}

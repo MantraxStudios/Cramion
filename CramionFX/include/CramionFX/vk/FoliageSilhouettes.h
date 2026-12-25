@@ -9,6 +9,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <vector>
 
 namespace cramion::gfx {
@@ -27,13 +29,18 @@ class VulkanDevice;
 // por arbol, con la forma de verdad (los pisos del pino, los claros del abedul) y su
 // relieve, asi que las copas que se ven tambien se sombrean a si mismas. El tronco
 // va aparte (la corteza de su malla). Se rehacen solas: todas al cambiar las
-// especies o saltar el sol, y de dos en dos mientras gira poco a poco.
+// especies o saltar el sol, y de pocas en pocas mientras gira poco a poco.
+//
+// Los arboles clasicos llevan una copa por especie en 16 rumbos; los realistas, una
+// por individuo (hasta 18) en 8: caben mas arboles distintos en la misma memoria.
 class FoliageSilhouettes {
 public:
-    static constexpr std::uint32_t kSpecies = 3;
-    static constexpr std::uint32_t kYaws = 16;  // foliage_silhouette.vert
-    static constexpr std::uint32_t kLayers = kSpecies * kYaws;
+    static constexpr std::uint32_t kYaws = 16;     // rumbos de los clasicos (FoliageInstance::make)
+    static constexpr std::uint32_t kRealYaws = 8;  // y de los realistas
     static constexpr std::uint32_t kSize = 384;
+    static constexpr std::uint32_t kRealSize = 256;
+    static constexpr std::uint32_t kMaxCrowns = 18;
+    static constexpr std::uint32_t kMaxLayers = kMaxCrowns * kRealYaws;
     static constexpr std::uint32_t kMips = 6;
 
     // El contorno de una copa (a escala 1, desde el pie). Vacio: sin silueta (las
@@ -58,14 +65,20 @@ public:
                 std::uint32_t push_bytes);
     void destroy();
 
-    void setCrowns(std::array<Crown, kSpecies> crowns);
-    bool has(std::uint32_t species) const { return *draw_pipeline_ != nullptr && !crowns_[species].outline.empty(); }
+    // `yaws`: en cuantos rumbos se giran sus arboles (divide a 1024). Otra cantidad u
+    // otro tamano, otras imagenes: las de antes se retiran cuando acabe la GPU.
+    void setCrowns(std::vector<Crown> crowns, std::uint32_t yaws, std::uint32_t size);
+    bool has(std::uint32_t crown) const {
+        return *draw_pipeline_ != nullptr && crown < crowns_.size() && !crowns_[crown].outline.empty();
+    }
+    std::uint32_t yaws() const { return yaws_; }
 
     // Fuera de un render pass y antes de dibujar sombras: las rehace si hace falta
-    // (el sol, las especies o sus texturas, `revision`).
+    // (el sol, las especies o sus texturas, `revision`). `meshes`: la de cada copa;
+    // `used`: un bit por copa con algun arbol (las demas no se hacen).
     void update(const vk::raii::CommandBuffer& cmd, const core::Vec3& to_sun, std::uint64_t revision,
-                const VulkanBuffer& vertices, const VulkanBuffer& indices, const std::array<Mesh, kSpecies>& meshes,
-                const vk::raii::DescriptorSet& tree_set);
+                const VulkanBuffer& vertices, const VulkanBuffer& indices, std::span<const Mesh> meshes,
+                std::uint32_t used, const vk::raii::DescriptorSet& tree_set);
 
     // Dentro del pase de un mapa de sombras. Despues, el que llama dibuja seis
     // indices (0 1 2 2 1 3) por arbol. `push`: el bloque de FoliagePass.
@@ -82,7 +95,9 @@ private:
     Frame frameOf(std::uint32_t layer, const core::Vec3& to_sun) const;
     void bake(const vk::raii::CommandBuffer& cmd, std::uint32_t layer, const Mesh& mesh) const;
 
-    // Una textura por silueta (kLayers capas con sus mitades).
+    std::uint32_t layers() const { return static_cast<std::uint32_t>(crowns_.size()) * yaws_; }
+
+    // Una textura por silueta (una capa cada una, con sus mitades).
     struct Target {
         vk::raii::DeviceMemory memory{nullptr};
         vk::raii::Image image{nullptr};
@@ -90,26 +105,33 @@ private:
         std::vector<vk::raii::ImageView> layers;  // una capa, nivel 0
         GpuMemoryTicket ticket;
     };
-    // Con el primer arbol (28 MB que las escenas sin arboles no gastan).
+    // Con su propio set: al cambiarlas, los frames en vuelo siguen con el de antes.
+    struct Images {
+        Target light;   // cuanta luz cruza la copa (1 = toda)
+        Target relief;  // la primera hoja: metros hacia el sol desde el rectangulo
+        vk::raii::DescriptorPool pool{nullptr};
+        vk::raii::DescriptorSet set{nullptr};
+    };
+    // Con el primer arbol (28 a 38 MB que las escenas sin arboles no gastan).
     void createImages();
     void createImage(Target& target, vk::Format format, const char* name);
 
     const VulkanDevice* device_ = nullptr;
-    Target light_;   // cuanta luz cruza la copa (1 = toda)
-    Target relief_;  // la primera hoja: metros hacia el sol desde el rectangulo
+    std::unique_ptr<Images> images_;
     VulkanBuffer frames_buffer_;  // frames_ en la GPU
     vk::raii::Sampler sampler_{nullptr};
     vk::raii::DescriptorSetLayout set_layout_{nullptr};
-    vk::raii::DescriptorPool pool_{nullptr};
-    vk::raii::DescriptorSet set_{nullptr};
     vk::raii::PipelineLayout bake_layout_{nullptr};
     vk::raii::Pipeline bake_pipeline_{nullptr};
     vk::raii::PipelineLayout draw_layout_{nullptr};
     vk::raii::Pipeline draw_pipeline_{nullptr};
     std::uint32_t push_bytes_ = 0;
 
-    std::array<Crown, kSpecies> crowns_{};
-    std::array<Frame, kLayers> frames_{};
+    std::vector<Crown> crowns_;
+    std::uint32_t yaws_ = kYaws;
+    std::uint32_t size_ = kSize;
+    std::array<Frame, kMaxLayers> frames_{};
+    std::uint32_t baked_crowns_ = 0;  // un bit por copa hecha
     bool baked_ = false;
     std::uint64_t baked_revision_ = 0;
 };

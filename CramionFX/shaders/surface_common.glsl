@@ -50,6 +50,9 @@ float cramion_time = 0.0;
 #define DELTA_TIME (uintBitsToFloat(camera.motion.y))
 #define CAMERA_POSITION (camera.position.xyz)
 
+// Para los shaders que tambien tengan que valer en una version anterior.
+#define CRAMION_SURFACE_TRANSLUCENCY 1
+
 // Lo que el shader lee y cambia de la superficie. Los colores van como se
 // ven (el mismo espacio que las texturas); la emision es luz (1 = la
 // emision 1 de un material).
@@ -65,6 +68,10 @@ struct Surface {
     // (fraccion de la pantalla; 0 = sin refraccion, 0.02..0.1 vidrio o agua).
     // Con refraccion, lo de detras (sceneColor) se ve por (1 - alpha).
     float refraction;
+    // Solo lo opaco: cuanta luz deja pasar una lamina fina (hoja, espiga, tela;
+    // 0 = nada, 0.5..0.9 una hoja). La cara que no mira al sol se ilumina con lo
+    // que entra por la otra, como en el follaje del motor.
+    float translucency;
     // Solo lectura:
     vec2 uv;
     vec3 worldPosition;

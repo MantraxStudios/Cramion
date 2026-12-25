@@ -1,5 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifndef CRAMION_COMPAT
+#extension GL_EXT_demote_to_helper_invocation : require
+#endif
 
 // Arboles en el G-buffer: corteza y hojas con sus texturas (arboles
 // procedurales, TreeGenerator). Texturas:
@@ -39,12 +42,13 @@ layout(set = 0, binding = 0) uniform CameraBuffer {
 layout(set = 1, binding = 2) uniform sampler2DArray tree_albedo;
 layout(set = 1, binding = 3) uniform sampler2DArray tree_normal;
 
-// Igual que en foliage.vert (DrawPush de FoliagePass, 112 bytes).
+// Igual que en foliage.vert (DrawPush de FoliagePass, 128 bytes).
 layout(push_constant) uniform FoliagePush {
     mat4 light_view_projection;
     vec4 params;  // x segundos, y sombra (0/1), z viento, w segundos del frame anterior
     vec4 offset;  // xyz origen flotante, w alfa con ruido en las hojas (0/1)
     vec4 sun;     // xyz hacia el sol (mundo), w distancia de las sombras (0 = sin sombras)
+    vec4 look;    // x arboles realistas (0/1)
 } push;
 
 layout(location = 0) in vec3 v_world_position;
@@ -58,6 +62,8 @@ layout(location = 7) in float v_extra;  // corteza: musgo / pie oscuro del abedu
 layout(location = 8) in vec3 v_to_camera;
 layout(location = 9) in float v_young;  // corteza joven (TreeGenerator): lisa; en el pino, anaranjada
 layout(location = 10) in float v_crown_sun;  // hoja: luz del sol que entra en la copa (1 = toda)
+layout(location = 11) flat in float v_fade;   // cambio de nivel de detalle (foliage_common.glsl)
+layout(location = 12) flat in int v_surface;  // de que es; 0 = clasico (lo dice la capa)
 
 #include "gbuffer_surface.glsl"
 
@@ -72,6 +78,14 @@ const int kLayerBirchLeaves = 6;
 const int kLayerWillowLeaves = 7;
 const int kLayerFirNeedles = 8;
 const int kLayerPineShoot = 10;
+
+// Superficies del aspecto realista (TreeGenerator.h, kTreeSurface*): alli cada especie
+// solo tiene dos capas, su corteza y sus hojas.
+const int kSurfaceNeedles = 2;
+const int kSurfaceFrond = 3;
+const int kSurfaceBirchBark = 5;
+const int kSurfacePineBark = 6;
+const int kSurfaceDeadWood = 7;  // TreeAtlas.h: su otra capa es la corteza que le queda
 
 // Que cara de la hoja es la "frontal" de Vulkan (gl_FrontFacing). Las
 // tarjetas (TreeGenerator: emitCard y las frondas de la palmera) van en el
@@ -121,10 +135,26 @@ float interleavedNoise(vec2 pixel) {
     return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
 }
 
+// Tres numeros al azar de una casilla (pcg3d: Jarzynski y Olano 2020), de -1 a 1.
+vec3 cellNoise(vec2 cell, uint card) {
+    uvec3 v = uvec3(uint(int(cell.x)), uint(int(cell.y)), card) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return vec3(v) * (2.0 / 4294967295.0) - 1.0;
+}
+
 void main() {
-    vec4 texel = texture(tree_albedo, v_uv_layer);
-    vec4 maps = texture(tree_normal, v_uv_layer);
     bool leaf = v_leaf > 0.5;
+    // Con TAA o DLSS cada pixel junta varios frames: aguanta un mip mas fino, y la copa se
+    // ve hecha de hojas y no de manchas.
+    float sharp = leaf && v_surface != 0 && push.offset.w > 0.5 ? -0.8 : 0.0;
+    vec4 texel = texture(tree_albedo, v_uv_layer, sharp);
+    vec4 maps = texture(tree_normal, v_uv_layer, sharp);
     int layer = int(v_uv_layer.z + 0.5);
     // Recorte con un umbral con ruido (alfa "hashed"): el borde de la hoja
     // sale suave tras el TAA. En el nivel Bajo (offset.w = 0), 0.5 fijo de cerca
@@ -140,7 +170,30 @@ void main() {
     float leaf_noise = hash21(leaf_cell + vec2(v_young * 91.7, v_uv_layer.z * 13.0));
     float alpha_cut = push.offset.w > 0.5 ? mix(0.35, 0.65, alpha_noise)
                                           : mix(0.5, mix(0.3, 0.6, leaf_noise), smoothstep(1.5, 3.5, leaf_lod));
+    bool real = v_surface != 0;
+    // El relieve de cada hoja se pierde en los mips (a quince metros mide un par de
+    // texeles) y la ramita queda lisa: parece una sola hoja enorme. Aqui se le
+    // devuelve: cada hoja se tuerce hacia su lado, y alguna falta. Las casillas
+    // crecen con la distancia, dos pixeles como poco: no tiembla.
+    vec3 grain = vec3(0.0);
+    if (leaf && real) {
+        const float kLeafTexels = 5.0;  // (log2) lo que mide una hoja en el dibujo
+        float size = max(leaf_lod + 0.8, kLeafTexels);
+        float step_down = floor(size);
+        vec2 at = v_uv_layer.xy * vec2(textureSize(tree_albedo, 0).xy);
+        uint card = uint(v_young * 255.0 + 0.5) + uint(v_uv_layer.z + 0.5) * 256u;
+        grain = mix(cellNoise(floor(at * exp2(-step_down)), card), cellNoise(floor(at * exp2(-step_down - 1.0)), card + 7919u),
+                    size - step_down) *
+                smoothstep(0.8, 3.2, leaf_lod);
+        alpha_cut += grain.z * 0.20;
+    }
     bool cut_out = leaf && texel.a < alpha_cut;
+    // Entre dos niveles de detalle, los dos se reparten los pixeles: el que se va
+    // pierde los que gana el que llega (el TAA los funde y no se ve el salto).
+    if (v_fade != 0.0) {
+        float share = interleavedNoise(noise_pixel + vec2(31.0, 7.0));
+        cut_out = cut_out || (v_fade > 0.0 ? share < v_fade : share >= -v_fade);
+    }
 
     // Derivadas fuera de los if (flujo uniforme): la base tangente del normal
     // map (Schuler 2006, sin tangentes en los vertices) y la cara real.
@@ -162,6 +215,18 @@ void main() {
     vec3 g = cross(dp1, dp2);
     g = dot(g, g) > 1e-20 ? normalize(g) : n;
     if (dot(g, view) < 0.0) g = -g;  // la cara que se ve
+    if (leaf && real && v_surface != kSurfaceFrond) {
+        // Una ramita es un dibujo plano: de canto se ve una raya. Se deshace antes. De cerca,
+        // la de hoja ancha bastante antes: a un tercio de su ancho sus hojas son pinceladas.
+        float near_broad = v_surface == kSurfaceNeedles ? 0.0 : 1.0 - smoothstep(12.0, 32.0, length(v_to_camera));
+        cut_out = cut_out || interleavedNoise(noise_pixel + vec2(5.0, 23.0)) >=
+                                 smoothstep(0.05 + 0.10 * near_broad, 0.30 + 0.16 * near_broad, dot(g, view));
+    }
+#ifndef CRAMION_COMPAT
+    // Lo recortado (tres de cada cuatro pixeles de una tarjeta) se deja aqui: solo sigue
+    // para las derivadas de sus vecinos, y donde no los tiene se ahorra todo lo que queda.
+    if (cut_out) demote;
+#endif
     bool back_side = leaf && (gl_FrontFacing != kLeafFrontIsFace);
     if (back_side) n = normalize(n + 0.8 * g);
     // En la hoja la base tangente se hace sobre la cara vista (g): la normal
@@ -178,7 +243,7 @@ void main() {
     vec2 txy = maps.rg * 2.0 - 1.0;
     vec3 tn = vec3(txy, sqrt(max(1.0 - dot(txy, txy), 0.0)));
     vec3 mapped = normalize(mat3(t * invmax, b * invmax, frame_n) * tn);
-    vec3 normal = leaf ? normalize(n + (mapped - frame_n)) : mapped;
+    vec3 normal = leaf ? normalize(n + (mapped - frame_n) + grain * 0.75) : mapped;
     vec3 tangent_normal = normalize(tn);
 
     // Color: textura (sRGB, ya lineal al leerla; writeSurface la quiere en
@@ -188,16 +253,24 @@ void main() {
     float roughness;
 
     if (leaf) {
-        roughness = leafRoughness(layer);
+        roughness = real ? (v_surface == kSurfaceNeedles ? 0.86 : v_surface == kSurfaceFrond ? 0.55 : 0.66) : leafRoughness(layer);
         // Variacion por zonas de la copa (mas amarilla o mas azulada) y el
         // interior (oclusion de la copa) mas apagado y frio que el borde al sol.
+        // (Las hojas escaneadas ya traen su color y cada individuo el suyo: menos.)
         float patch_noise = valueNoise(v_world_position.xz * 0.6 + v_world_position.y * 0.4);
-        albedo *= mix(vec3(0.9, 0.95, 1.02), vec3(1.1, 1.06, 0.9), patch_noise);
-        albedo *= mix(vec3(0.85, 0.92, 0.88), vec3(1.06, 1.06, 0.92), smoothstep(0.3, 0.9, v_color.a));
+        albedo *= real ? mix(vec3(0.95, 0.97, 1.01), vec3(1.05, 1.03, 0.96), patch_noise)
+                       : mix(vec3(0.9, 0.95, 1.02), vec3(1.1, 1.06, 0.9), patch_noise);
+        albedo *= mix(vec3(0.85, 0.92, 0.88), real ? vec3(1.03, 1.03, 0.97) : vec3(1.06, 1.06, 0.92), smoothstep(0.3, 0.9, v_color.a));
+        if (real) {
+            // Un verde algo apagado: el de una hoja al aire, con su polvo y su cera.
+            albedo = mix(vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), albedo, 0.86);
+            albedo *= 1.0 + grain.y * 0.20;
+            occlusion *= 1.0 - 0.42 * abs(grain.x);
+        }
         if (back_side) {
             // Enves: mas palido, algo mas amarillo y mate.
             float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-            albedo = mix(albedo, vec3(luma) * vec3(1.08, 1.1, 0.78), 0.3) * 1.12;
+            albedo = mix(albedo, vec3(luma) * vec3(1.08, 1.1, 0.78), real ? 0.22 : 0.3) * (real ? 1.06 : 1.12);
             roughness = min(roughness + 0.12, 1.0);
         }
         // Auto-sombra del sol en la copa: las hojas del lado de la sombra y
@@ -215,9 +288,12 @@ void main() {
         // tarjeta, y menos dentro de la copa (alli llega menos luz; la sombra de
         // la cara de atras ya oscurece lo tapado). Con 0.6 y 0.25 dentro, las
         // copas a contraluz salian casi negras.
-        float translucency = clamp(maps.a * v_extra * mix(0.45, 1.0, v_color.a) * 0.9, 0.0, 1.0);
-        // Modelo de Disney 3: hoja fina (g subsurface, b translucidez, a grosor).
-        surface_shading = vec4(3.0 / 255.0, 0.25, translucency, 0.1);
+        // (Las escaneadas dejan pasar lo mismo que reflejan, como las de verdad: solo se nota
+        // a contraluz.)
+        float translucency = clamp(maps.a * v_extra * mix(0.45, 1.0, v_color.a) * (real ? 0.5 : 0.9), 0.0, 1.0);
+        // Modelo de Disney 3: hoja fina (g subsurface, b translucidez, a grosor; el de las
+        // realistas es kTreeLeafThickness de disney_brdf.glsl: sin espejo de canto).
+        surface_shading = vec4(3.0 / 255.0, 0.25, translucency, real ? 15.0 / 255.0 : 0.1);
     } else {
         roughness = clamp(maps.a, 0.3, 1.0);
         // Zonas anchas mas claras y mas oscuras, mas calidas y mas grises: la
@@ -227,26 +303,57 @@ void main() {
         float wide = valueNoise(vec2(around, v_uv_layer.y * 0.47) + 11.3) * 0.65 +
                      valueNoise(vec2(around * 2.3 + 5.1, v_uv_layer.y * 1.37)) * 0.35;
         albedo *= mix(vec3(0.8, 0.78, 0.75), vec3(1.13, 1.14, 1.16), wide);
-        if (layer == kLayerBirchBark) {
+        if (real ? v_surface == kSurfaceBirchBark : layer == kLayerBirchBark) {
             // Pie del abedul: corteza oscura, gruesa y agrietada.
             float foot = clamp(v_extra, 0.0, 1.0);
             vec3 dark = vec3(0.16, 0.14, 0.12) * (0.55 + 0.7 * maps.b);
             albedo = mix(albedo, dark, foot * 0.85);
             roughness = mix(roughness, 0.95, foot);
             occlusion *= mix(1.0, 0.75 + 0.25 * maps.b, foot);
+        } else if (v_surface == kSurfaceDeadWood) {
+            // Arbol muerto: madera al aire, gris y a hebras, y placas de la corteza que
+            // tuvo, que se despegan por abajo (v_extra: cuanta queda; mas en el pie).
+            float at = v_uv_layer.y;
+            float worn = valueNoise(vec2(around * 1.6 + 4.0, at * 0.8)) * 0.52 + valueNoise(vec2(around * 4.7, at * 3.3)) * 0.30 +
+                         valueNoise(vec2(around * 17.0, at * 13.0)) * 0.18;
+            float edge = v_extra - worn;
+            float bark = smoothstep(0.0, 0.025, edge);
+            vec4 old = textureLod(tree_albedo, v_uv_layer + vec3(0.0, 0.0, 1.0), leaf_lod);
+            vec4 old_maps = textureLod(tree_normal, v_uv_layer + vec3(0.0, 0.0, 1.0), leaf_lod);
+            vec2 old_xy = old_maps.rg * 2.0 - 1.0;
+            vec3 old_normal = normalize(mat3(t * invmax, b * invmax, frame_n) * vec3(old_xy, sqrt(max(1.0 - dot(old_xy, old_xy), 0.0))));
+            // Al sol y a la lluvia, la madera pierde el color: gris plata.
+            albedo = mix(vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))) * vec3(1.02, 1.0, 0.97), albedo, 0.45);
+            // Bajo el borde de la placa, su sombra; el canto, mas claro.
+            float under = smoothstep(-0.055, 0.0, edge) * (1.0 - bark);
+            float lip = bark * (1.0 - smoothstep(0.025, 0.055, edge));
+            albedo = mix(albedo * (1.0 - 0.5 * under), pow(max(old.rgb, vec3(0.0)), vec3(1.0 / 2.2)) * vec3(0.86, 0.79, 0.72) * (1.0 + 0.35 * lip), bark);
+            normal = normalize(mix(normal, old_normal, bark));
+            occlusion = v_color.a * mix(maps.b * (1.0 - 0.45 * under), old_maps.b, bark);
+            roughness = mix(max(roughness, 0.8), 0.95, bark);
         } else {
             // Corteza joven: las ramas finas, lisas (sin las placas ni los
             // surcos del tronco viejo); en el pino, anaranjada y en laminas,
             // como la parte alta del tronco del pino silvestre.
             float young = clamp(v_young, 0.0, 1.0);
             if (young > 0.0) {
-                if (layer == kLayerPineBark) {
+                if (real) {
+                    // La foto es la de su pie, gruesa y parda: en lo alto del pino, laminas finas
+                    // y anaranjadas que se levantan, con el gris de debajo a trozos.
+                    if (v_surface == kSurfacePineBark) {
+                        float light = dot(texel.rgb, vec3(0.3, 0.5, 0.2));
+                        float flakes = valueNoise(vec2(around * 9.0, v_uv_layer.y * 21.0)) * 0.55 + valueNoise(vec2(around * 23.0 + 7.0, v_uv_layer.y * 39.0)) * 0.45;
+                        vec3 orange = mix(vec3(0.60, 0.38, 0.25), vec3(0.70, 0.49, 0.34), flakes) * (0.66 + 0.95 * sqrt(light)) * v_color.rgb;
+                        albedo = mix(albedo, orange, young * (0.72 + 0.28 * smoothstep(0.30, 0.55, flakes)));
+                        roughness = mix(roughness, 0.82, young);
+                    }
+                } else if (layer == kLayerPineBark) {
                     float flake = maps.b * 0.6 + texel.r * 0.8;
                     vec3 orange = vec3(0.6, 0.37, 0.22) * (0.75 + 0.35 * flake) * v_color.rgb;
                     albedo = mix(albedo, orange, young * 0.85);
                     roughness = mix(roughness, 0.72, young);
                 }
-                normal = normalize(mix(normal, n, young * 0.65));
+                normal = normalize(mix(normal, n, young * (real ? 0.52 : 0.65)));
                 occlusion = mix(occlusion, v_color.a, young * 0.5);
             }
             // Musgo: arriba de las ramas y en el pie, primero en los huecos
@@ -254,6 +361,16 @@ void main() {
             // de un tronco a la sombra es oscuro y poco saturado).
             float moss = smoothstep(0.4, 0.8, v_extra + (0.55 - maps.b) * 0.45) * (1.0 - young * 0.7);
             vec3 moss_color = vec3(0.15, 0.19, 0.075) * (0.7 + 0.5 * maps.b);
+            if (real) {
+                // Por la cara norte (-z; el sol del ambiente sale por el este y pasa por
+                // el sur), a corros y con su grano; v_extra trae lo que hay de humedad.
+                vec3 q = v_world_position + push.offset.xyz;
+                float patches = valueNoise(vec2(around * 1.7, q.y * 1.1)) * 0.6 + valueNoise(vec2(around * 5.3 + 3.0, q.y * 3.7)) * 0.4;
+                float north = smoothstep(-0.35, 0.85, -v_normal.z);
+                moss = smoothstep(0.46, 0.80, v_extra * (0.42 + 0.75 * north) + (patches - 0.5) * 0.75 + (0.55 - maps.b) * 0.40) * (1.0 - young * 0.8);
+                float grain = valueNoise(vec2(around * 61.0, q.y * 73.0));
+                moss_color = mix(vec3(0.17, 0.21, 0.08), vec3(0.33, 0.36, 0.13), grain * 0.7 + patches * 0.3) * (0.65 + 0.45 * maps.b);
+            }
             albedo = mix(albedo, moss_color, moss * 0.8);
             roughness = mix(roughness, 0.97, moss);
             // El musgo esponjoso borra el relieve fino.
@@ -263,10 +380,22 @@ void main() {
 
     // Reflectancia de la hoja: menos en los nervios y huecos (oclusion del
     // mapa) y dentro de la copa (alli no llega el cielo que se reflejaria).
-    bool needles = layer == kLayerNeedles || layer == kLayerFirNeedles || layer == kLayerPineShoot;
+    bool needles = real ? v_surface == kSurfaceNeedles
+                        : layer == kLayerNeedles || layer == kLayerFirNeedles || layer == kLayerPineShoot;
     float reflectance = leaf ? (needles ? 0.022 : 0.035) * mix(0.4, 1.0, maps.b) * mix(0.3, 1.0, v_color.a) : 0.03;
+    if (leaf) {
+        // De lejos una hoja mide menos de un pixel y cada texel junta muchas que
+        // miran a todos lados: el brillo de espejo se reparte. Con la rugosidad de
+        // una hoja suelta, el sol bajo por detras (reflejo de canto, Fresnel
+        // casi 1) las dejaba blancas, como nevadas.
+        float crowd = smoothstep(10.0, 55.0, length(v_to_camera));
+        roughness = mix(roughness, 0.93, crowd);
+        reflectance *= mix(1.0, 0.45, crowd);
+    }
     writeSurface(vec4(clamp(albedo, 0.0, 1.0), 1.0), n, normal, tangent_normal, n, 0.0, roughness, occlusion, vec3(0.0),
                  reflectance, v_world_position);
     writeVelocity(v_current_clip, v_previous_clip);
+#ifdef CRAMION_COMPAT
     if (cut_out) discard;
+#endif
 }

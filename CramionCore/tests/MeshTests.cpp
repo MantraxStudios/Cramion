@@ -662,6 +662,24 @@ void testBlendShapeGpu() {
         }
     }
     check(same, "applyPackedBlendShapes (lo que hace morph.comp) = applyBlendShapes");
+    // --- Lo que crece la esfera: solo las formas con peso ---
+    check(packed.reach.size() == 3 && std::abs(packed.reach[0] - 2.0f) < 1e-6f &&
+              std::abs(packed.reach[1] - 0.2f) < 1e-6f && std::abs(packed.reach[2] - 1.0f) < 1e-6f,
+          "alcance de cada destino: su delta mayor");
+    check(asset::blendShapeReach(packed.reach, {0.0f, 0.0f, 0.0f}) == 0.0f &&
+              std::abs(asset::blendShapeReach(packed.reach, {0.0f, 0.0f, 0.5f}) - 0.5f) < 1e-6f,
+          "las formas a 0 no agrandan la esfera");
+    bool inside = true;
+    for (const std::vector<float>& weights : {std::vector<float>{0.25f, 0.0f}, std::vector<float>{0.75f, 0.6f},
+                                              std::vector<float>{1.0f, 1.0f}, std::vector<float>{1.5f, -0.4f}}) {
+        asset::blendShapeTargetWeights(model, weights.data(), weights.size(), targets);
+        const float reach = asset::blendShapeReach(packed.reach, targets);
+        const std::vector<asset::SkinnedVertex> moved = asset::applyBlendShapes(model, weights);
+        for (std::size_t v = 0; v < moved.size(); ++v) {
+            inside = inside && core::length(moved[v].position - model.vertices[v].position) <= reach + 1e-5f;
+        }
+    }
+    check(inside, "ningun vertice se sale de lo que crece la esfera");
     asset::ModelData no_shapes = model;
     no_shapes.blend_shapes.clear();
     check(asset::packBlendShapes(no_shapes).empty() && asset::blendShapeTargetCount(no_shapes) == 0,
@@ -1247,6 +1265,11 @@ void testFloatingOrigin() {
         const std::optional<Vec3> o = ecs::updateFloatingOrigin(high, Vec3{3000.0f, 600.0f, 100.0f});
         check(o && o->x == 3072.0f && o->y == 0.0f && o->z == 0.0f && high.origin().y == 0.0,
               "solo se desplaza el eje que paso del umbral (la altura no)");
+        // Subir a las nubes: hasta 16 km la y local es la altura de verdad (la niebla y las
+        // nubes cuentan desde y = 0). Antes, a los 2048 m la camara volvia a caer debajo.
+        for (const float up : {2500.0f, 6000.0f, 12000.0f}) {
+            check(!ecs::updateFloatingOrigin(high, Vec3{0.0f, up, 0.0f}) && high.origin().y == 0.0, "volar alto no mueve la altura");
+        }
         // Un origen alto de antes (escena guardada asi) vuelve a 0 cerca del suelo.
         high.setOrigin(ecs::DVec3{3072.0, 1024.0, 0.0});
         const std::optional<Vec3> back = ecs::updateFloatingOrigin(high, Vec3{0.0f, -950.0f, 0.0f});
@@ -1789,6 +1812,50 @@ void testFrameBudget() {
         std::printf("    sin timestamps: %d pasos de efectos, escala %.2f\n", effects, blind.renderScale());
         check(effects > 0 && blind.renderScale() < 1.0f,
               "sin tiempos por pasada (GPU sin timestamps) baja efectos y resolucion");
+    }
+
+    // Con DLSS o FSR 3, una escena que se pasa por poco baja la resolucion
+    // interna y deja en paz los modelos, los reflejos y la luz rebotada.
+    {
+        gfx::FrameBudget sharp;
+        sharp.setStartLevels(gfx::HardwareTier::High);
+        sharp.setTargetFps(60.0f);
+        sharp.setTemporalUpscaler(true);
+        float ms = 0.0f;
+        for (int frame = 0; frame < 60 * 30; ++frame) {
+            const float res = sharp.renderScale() * sharp.renderScale();
+            const float lod = 1.0f / (1.0f + 0.2f * sharp.level(Lever::Lod));
+            const std::vector<gfx::GpuTiming> p = {
+                {"Sombras (cascadas)", 2.0f},
+                {"Geometria + culling", 4.5f * lod * (0.5f + 0.5f * res)},
+                {"GI", sharp.level(Lever::Gi) > 0 ? 0.0f : 5.0f * res},
+                {"Reflejos", sharp.level(Lever::Reflections) > 0 ? 0.0f : 4.0f * res},
+                {"Iluminacion", 3.0f * res},
+                {"Volumetrica", 2.0f * res}};
+            ms = 1.0f;
+            for (const gfx::GpuTiming& t : p) ms += t.milliseconds;
+            sharp.update(dt, ms, p);
+        }
+        std::printf("    con DLSS: GPU %.2f ms; LOD %u, reflejos %u, GI %u, escala %.2f\n", ms, sharp.level(Lever::Lod),
+                    sharp.level(Lever::Reflections), sharp.level(Lever::Gi), sharp.renderScale());
+        check(ms <= sharp.targetMilliseconds() * 1.02f && sharp.renderScale() < 1.0f && sharp.level(Lever::Lod) == 0 &&
+                  sharp.level(Lever::Reflections) == 0 && sharp.level(Lever::Gi) == 0,
+              "con un escalador temporal baja la resolucion interna antes que el detalle y la luz");
+    }
+    {
+        gfx::FrameBudget high;
+        gfx::FrameBudget low;
+        high.setStartLevels(gfx::HardwareTier::High);
+        low.setStartLevels(gfx::HardwareTier::Low);
+        const std::vector<gfx::GpuTiming> heavy = {{"Geometria + culling", 60.0f}};
+        for (int frame = 0; frame < 60 * 20; ++frame) {
+            high.update(dt, 80.0f, heavy);
+            low.update(dt, 80.0f, heavy);
+        }
+        const gfx::PostProcessSettings full{};
+        check(high.level(Lever::Lod) == 3 && high.apply(full).lod_pixel_error <= full.lod_pixel_error * 3.6f &&
+                  low.apply(full).lod_pixel_error >= full.lod_pixel_error * 7.9f,
+              "en gama alta el detalle de los modelos no baja de 3,5 pixeles de error; en gama baja, de 8");
     }
 
     // Apagado: nada cambia.

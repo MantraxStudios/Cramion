@@ -1,0 +1,32 @@
+#version 450
+
+// Hasta donde hace falta calcular el aire en cada columna del volumen
+// (AirVolume.h): la profundidad mas lejana de sus pixeles (1 = algo de cielo).
+// Lo que queda detras de todo lo que se ve no lo lee nadie: mirando al suelo o
+// dentro de una casa es casi todo el volumen. volumetric_froxels.comp mira
+// tambien las columnas de alrededor (el filtro de pantalla las mezcla).
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D g_depth;
+layout(set = 0, binding = 1, r32f) uniform writeonly image3D air_limits;
+
+void main() {
+    ivec2 columns = imageSize(air_limits).xy;
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    if (cell.x >= columns.x || cell.y >= columns.y) return;
+
+    // Todos los pixeles que toca la columna, de cuatro en cuatro.
+    ivec2 full_size = textureSize(g_depth, 0);
+    ivec2 first = (cell * full_size) / columns;
+    ivec2 last = ((cell + 1) * full_size + columns - 1) / columns;
+    vec2 texel = 1.0 / vec2(full_size);
+    float farthest = 0.0;
+    for (int y = first.y; y < last.y; y += 2) {
+        for (int x = first.x; x < last.x; x += 2) {
+            vec4 depth = textureGather(g_depth, vec2(x + 1, y + 1) * texel);
+            farthest = max(farthest, max(max(depth.x, depth.y), max(depth.z, depth.w)));
+        }
+    }
+    imageStore(air_limits, ivec3(cell, 0), vec4(farthest));
+}

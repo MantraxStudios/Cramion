@@ -58,6 +58,9 @@ IblProbe::Image IblProbe::createImage(const VulkanDevice& device,
     allocate_info.allocationSize = requirements.size;
     allocate_info.memoryTypeIndex = device.findMemoryType(
         requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device.memoryPrioritySupported()) allocate_info.pNext = &priority;
     result.memory = vk::raii::DeviceMemory(device.handle(), allocate_info);
     result.image.bindMemory(*result.memory, 0);
     return result;
@@ -117,8 +120,8 @@ void IblProbe::create(const VulkanDevice& device, const VulkanImage& sky_lut) {
         vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
     brdf_view_ = vk::raii::ImageView(device.handle(), brdf_view);
 
-    // --- Irradiancia (9 coeficientes vec4) ---
-    const std::array<core::Vec4, 9> zero{};
+    // --- Irradiancia (9 coeficientes vec4, y los que llevan las nubes: IblProbe.h) ---
+    const std::array<core::Vec4, kIrradianceBytes / sizeof(core::Vec4)> zero{};
     // (+ origen de copia: el horneado lee el cielo, VulkanRenderer::readSkyIrradianceSh.)
     // (+ uniform: la niebla de lo transparente, TransparentFog binding 1.)
     irradiance_ = VulkanBuffer::createDeviceLocal(device, zero.data(), sizeof(zero),

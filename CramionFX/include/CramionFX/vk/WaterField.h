@@ -9,8 +9,13 @@
 //     superficie y huecos secos (barcas). Junta el suelo que manda la CPU
 //     (terreno y bloques, water::GroundMap) con los objetos, que dibuja el
 //     renderizador (VulkanRendererWaterMap.cpp) en `solid`.
-//   - Ondas de lo que se mueve (water_ripples.comp): dos rejillas de alturas
-//     con la velocidad de verdad de cada onda; chocan con lo solido.
+//   - Ondas de lo que se mueve (water_ripples.comp): tres rejillas de alturas
+//     con la velocidad de verdad de cada onda; chocan con lo solido. El oleaje
+//     tambien: lo que no cabe por una pared rebota en ella y la rodea. Llevan
+//     ademas la estela: la espuma que deja detras lo que cruza el agua. La
+//     tercera (300 m) solo trabaja mientras quede alguna estela.
+//   - La lamina de las olas de orilla (water_wash.comp): lo que sube y baja por
+//     la arena, una vez por frame y casilla. Solo donde hay olas de orilla.
 //   - Textura de espuma: encaje, burbujas y causticas (se hace una vez, en un
 //     hilo, al arrancar).
 
@@ -22,6 +27,7 @@
 #include <array>
 #include <cstdint>
 #include <future>
+#include <memory>
 #include <vector>
 
 namespace cramion::gfx {
@@ -38,7 +44,9 @@ struct WaterRippleSource {
     float half_v = -1.0f;
     float draft = 0.0f;      // agua que empuja por delante al avanzar (m)
     float sink = 0.0f;       // agua que aparta al hundirse (m, en todo el frame)
-    float foam = 0.0f;       // espuma que deja (0..1, en todo el frame)
+    float foam = 0.0f;       // salpicaduras (0..1, en todo el frame)
+    float wake = 0.0f;       // espuma de la estela, la que se queda detras (0..1)
+    float long_waves = 0.0f; // parte de sus olas que va tambien a la rejilla de 80 cm (0..1)
     bool coarse = false;     // cuerpo grande: la rejilla de 20 cm
 };
 
@@ -63,6 +71,18 @@ struct WaterGroundLevel {
     std::uint64_t version = 0;  // cambia con sus datos
 };
 
+// Un nivel del mapa de llegada de las olas de orilla (water::ShoreLevel de CramionCore): dos capas de 256 x 256.
+inline constexpr std::uint32_t kWaterShoreLevels = 2;
+inline constexpr std::uint32_t kWaterShoreSize = 256;
+inline constexpr std::uint32_t kWaterShoreBlocks = 16;
+struct WaterShoreLevel {
+    std::shared_ptr<const void> keep;        // de quien son los datos
+    const std::uint16_t* texels = nullptr;   // rgba16f: llegada (s), pie (x, z), pendiente; hondura (m), mar abierto, los extremos de alrededor
+    core::Vec4 window{};                     // esquina (x, z) desde el origen del agua, celda (m), 1 si vale
+    std::uint64_t version = 0;
+    const std::uint16_t* coast = nullptr;    // de sus 16 x 16 bloques, en cuales hay orilla con olas (nulo = puede haberla en todos)
+};
+
 struct WaterFieldDesc {
     // El agua de alrededor de la camara: altura = x * X + y * Z + z (un rio
     // baja) y su cuerpo (indice en setBodies; -1 = no hay agua cerca).
@@ -72,22 +92,31 @@ struct WaterFieldDesc {
     float distance = 0.0f;         // m de la camara a esa agua (lejos, el mapa cercano sobra)
     bool blocks = false;           // agua de bloques: el suelo va por celdas de 1 m, sin rampas
     core::Vec2 drift{};            // corriente ahi (m/s): las ondas van con ella
-    std::uint32_t steps = 0;       // pasos de 1/60 s de este frame
+    std::uint32_t steps = 0;       // pasos de las ondas en este frame
+    float step_seconds = 1.0f / 60.0f;  // y lo que dura cada uno (s)
     std::vector<WaterRippleSource> sources;
     std::vector<WaterHull> hulls;
     std::array<WaterGroundLevel, kWaterGroundLevels> ground{};
-    core::Vec4 shore{6.0f, 0.0f, 0.066f, 0.0f};  // olas de orilla: periodo (s), altura (m), pendiente de referencia
+    // Olas de orilla: periodo (s), altura (m), variedad y su agua (indice en setBodies; -1 = no hay).
+    core::Vec4 shore{6.0f, 0.0f, 1.0f, -1.0f};
+    core::Vec4 shore_more{1.0f, 1.0f, 0.0f, 0.0f};  // fuerza de la rotura y hacia donde va el oleaje (x, z)
+    core::Vec2 shore_origin{};  // el origen de esa agua (x, z): de ahi salen las ventanas del mapa
+    std::array<WaterShoreLevel, kWaterShoreLevels> shore_map{};
+    float wake_seconds = 20.0f;  // lo que tarda en borrarse una estela (s)
 };
 
 // Lo suyo del uniforme de water_common.glsl.
 struct WaterFieldUniform {
     core::Vec4 ripple{};
-    std::array<core::Vec4, 2> ripple_window{};
+    std::array<core::Vec4, 3> ripple_window{};
     std::array<core::Vec4, 3> bed_window{};
     std::array<core::Vec4, 3> bed_plane{};
     core::Vec4 level{0.0f, 0.0f, 0.0f, -1.0f};
     core::Vec4 lens{};
     core::Vec4 shore{};
+    core::Vec4 shore_more{};
+    std::array<core::Vec4, kWaterShoreLevels> shore_window{};
+    std::array<core::Vec4, kWaterShoreLevels> wash_window{};
 };
 
 class WaterField {
@@ -96,7 +125,9 @@ public:
     static constexpr std::uint32_t kMapLayers = 3;
     static constexpr std::uint32_t kSolidLayers = 2;  // las dos cercanas llevan objetos
     static constexpr std::uint32_t kRippleSize = 384;
-    static constexpr std::uint32_t kRippleLevels = 2;
+    static constexpr std::uint32_t kRippleLevels = 3;  // 5, 20 y 80 cm; la ultima, solo con estelas
+    static constexpr std::uint32_t kWashSize = 256;    // la lamina de la arena: dos rejillas, de 30 cm y 1,2 m
+    static constexpr std::uint32_t kWashLayers = 3;    // capas de cada una (water_wash.comp)
     static constexpr vk::Format kSolidFormat = vk::Format::eR16G16B16A16Sfloat;
 
     void create(const VulkanDevice& device, std::uint32_t frames);
@@ -107,6 +138,19 @@ public:
     const WaterFieldDesc& desc() const { return desc_; }
     // 0 = alta, 1 = baja (el mapa cada tres frames y ondas mas sencillas), 2 = sin nada.
     void setQuality(int quality) { quality_ = quality; }
+    // El oleaje que choca con lo solido: los datos del agua de cada frame (WaterPass) y el
+    // desplazamiento del oceano. Una vez, tras create.
+    void connectWaves(const std::vector<vk::DescriptorBufferInfo>& water, const vk::DescriptorImageInfo& ocean);
+    // Altura (m) de las olas de esa agua: con ellas las ondas siguen vivas aunque nada se mueva.
+    void setWaves(float height) { waves_ = height; }
+    // m (en planta) de la camara a la orilla con olas mas cercana que entra en la vista; kNoCoast = no se ve ninguna, y no hay
+    // nada de la orilla que calcular. Lo de alrededor de la camara cuenta aunque quede detras. `level` = la altura de esa agua.
+    static constexpr float kNoCoast = 1.0e9f;
+    static constexpr float kWashReach = 230.0f;  // hasta donde llega la lamina de la arena (la esquina de su rejilla grande)
+    float coastInView(const core::Vec3& camera, const core::Mat4& view_projection, float level) const;
+    // Los cuatro lados de una vista, como planos (a, b, c, d): dentro, a x + b y + c z + d > 0.
+    static std::array<core::Vec4, 4> viewSides(const core::Mat4& view_projection);
+    void setCoast(float distance) { coast_ = distance; }  // la de este frame (antes de plan)
 
     // --- Cada frame, en este orden ---
     // Que ventanas del mapa tocan y como se ven desde arriba (solo las cercanas llevan objetos).
@@ -130,6 +174,8 @@ public:
     vk::DescriptorImageInfo rippleInfo() const;
     vk::DescriptorImageInfo bedInfo() const;
     vk::DescriptorImageInfo foamInfo() const;
+    vk::DescriptorImageInfo shoreInfo() const;
+    vk::DescriptorImageInfo washInfo() const;
     // La textura de espuma acaba de quedar lista: hay que volver a escribir los sets.
     bool foamJustReady();
 
@@ -144,6 +190,9 @@ private:
     void createImage(Image& out, vk::Format format, std::uint32_t size, std::uint32_t layers, std::uint32_t mips,
                      vk::ImageUsageFlags usage, bool array = true) const;
     void createFoam(const std::vector<std::uint8_t>& pixels, std::uint32_t size);
+    void createShore();
+    void recordShore(const vk::raii::CommandBuffer& cmd, std::uint32_t frame);
+    void recordWash(const vk::raii::CommandBuffer& cmd, std::uint32_t frame);
 
     const VulkanDevice* device_ = nullptr;
     std::uint32_t frames_ = 0;
@@ -157,6 +206,13 @@ private:
     Image state_;    // rgba32f, 2 capas por nivel de ondas
     Image ripples_;  // rgba16f, 2 capas con mipmaps
     Image foam_;     // rgba8 con mipmaps
+    Image shore_;    // rgba16f, 2 capas por nivel del mapa de llegada
+    Image wash_;     // rgba16f, 3 capas por rejilla: la lamina que sube por la arena, vista desde arriba
+    std::array<core::Vec4, kWaterShoreLevels> wash_window_{};  // esquina desde el origen del agua, casilla (m), 1 si toca
+    vk::raii::Sampler nearest_{nullptr};  // (solo se lee texel a texel)
+    std::vector<VulkanBuffer> shore_buffers_;
+    std::array<std::uint64_t, kWaterShoreLevels> shore_uploaded_{};
+    std::array<bool, kWaterShoreLevels> shore_copy_{};  // toca copiarlo en este frame
     vk::raii::Sampler clamp_{nullptr};
     vk::raii::Sampler repeat_{nullptr};
     std::future<std::vector<std::uint8_t>> foam_job_;
@@ -164,9 +220,11 @@ private:
 
     ComputePass maps_pass_;
     ComputePass ripples_pass_;
+    ComputePass wash_pass_;
     vk::raii::DescriptorPool pool_{nullptr};
     std::vector<vk::raii::DescriptorSet> maps_sets_;
     std::vector<vk::raii::DescriptorSet> ripples_sets_;
+    std::vector<vk::raii::DescriptorSet> wash_sets_;
     std::vector<VulkanBuffer> field_buffers_;
     std::vector<VulkanBuffer> ground_buffers_;
     std::vector<std::array<std::uint64_t, kWaterGroundLevels>> ground_uploaded_;
@@ -195,6 +253,10 @@ private:
     std::array<Grid, kRippleLevels> grids_{};
     core::Vec2 drift_{};
     float calm_ = 1000.0f;  // s sin que nada mueva el agua
+    float far_calm_ = 1000.0f;  // y sin que nada deje estela
+    bool far_active_ = false;   // la rejilla lejana trabaja
+    float waves_ = 0.0f;    // altura del oleaje (m)
+    float coast_ = 0.0f;    // setCoast
     bool ripples_active_ = false;
     int ripple_body_ = -1;
     bool pending_step_ = false;

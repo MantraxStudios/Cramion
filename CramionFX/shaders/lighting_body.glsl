@@ -80,10 +80,10 @@ layout(set = 0, binding = 4) uniform LightBuffer {
     vec4 probes[2];                // cubos de la sonda: xyz = centro, w = peso (0 = sin usar)
     vec4 clouds;                   // x = 1 si hay nubes volumetricas; y, z = niebla (densidad, caida)
     vec4 environment;              // z = largo de las sombras de contacto (m, 0 = no); x = 1 si el cielo es el mapa HDR (environment_hdr),
-                                   // y = 1 si hay luz volumetrica (volumetric_map)
+                                   // y = 1 si esta vista lleva el volumen del aire (volumetric_map)
     vec4 rain;                     // (rt_common.glsl)
     vec4 flood;
-    vec4 cloud_shadow;             // xy = centro del mapa de sombra de las nubes (x, z), z = lado (m; 0 = no), w = fuerza
+    vec4 cloud_shadow;             // sombra de las nubes: xy = centro de los mapas (x, z), z = lado del cercano (m; 0 = no), w = del lejano
     vec4 rt_shadows;               // x = 1 luces locales + 2 sol si rt_shadow_mask vale, y = vision nocturna (0..0.9)
     vec4 sky_map;                  // oclusion del cielo desde arriba: xy esquina (x, z), z lado (m), w = 1 si vale
     vec4 sky_map_depth;            // x = altura desde la que se mira (m), y = profundidad que cubre (m),
@@ -91,11 +91,14 @@ layout(set = 0, binding = 4) uniform LightBuffer {
     vec4 probe_trust;              // x/y = confianza en el cubo 0/1 de la sonda (0..1), z = 1 los lightmaps
                                    // llevan la irradiancia, w = SSAO sobre lo horneado (0..1)
     vec4 sky_tint;                 // rgb = tinte del disco solar (lineal), w = peso del degradado del Sky (0 = fisico)
-    vec4 fog_range;                // niebla por altura: x = desde (m), y = hasta (m), z = perspectiva aerea
+    vec4 fog_range;                // niebla por altura: x = desde (m), y = hasta (m), z = perspectiva aerea, w = altura base (m, de la escena)
     uvec4 light_tiles;             // luces puntuales por teselas: xy = pixeles de una tesela, zw = columnas y filas (z = 0: sin teselas)
     uvec4 point_tiles[576];        // un bit por luz puntual en cada tesela (64 x 36 teselas, 4 por uvec4; GpuTypes.h)
     uvec4 placed_info;             // sondas de reflexion colocadas: x = cuantas hay en placed[]
     PlacedProbeGpu placed[kMaxPlacedProbes];
+    vec4 air_volume;               // volumen del aire: x = alcance (m), y = rebanadas, z = 1 si lleva la niebla por altura
+    vec4 fog_color;                // rgb = color de la niebla por altura (lineal)
+    vec4 plant_shadow[6];          // sombra del sol de las plantas (plant_shadow.glsl)
 } lights;
 
 // Mapa de sombras en cascada. El muestreador compara por hardware: devuelve
@@ -156,6 +159,8 @@ layout(set = 0, binding = 14) uniform sampler2D brdf_lut;
 // Irradiancia difusa en armonicos esfericos, ya dividida por pi.
 layout(set = 0, binding = 15) readonly buffer Irradiance {
     vec4 coefficients[9];
+    vec4 clear_sky[9];  // la del cielo despejado
+    vec4 clouds[9];     // lo que ponen y quitan las nubes: ya va en coefficients
 } irradiance_sh;
 
 // Iluminacion global de pantalla, a media resolucion: rgb = luz rebotada,
@@ -176,9 +181,10 @@ layout(set = 0, binding = 18) uniform samplerCube reflection_probe_0;
 layout(set = 0, binding = 19) uniform samplerCube reflection_probe_1;
 #endif
 
-// Nubes volumetricas (clouds.frag), a media resolucion: rgb = luz dispersada,
-// a = transmitancia (cuanto cielo de detras se ve).
-layout(set = 0, binding = 20) uniform sampler2D clouds_map;
+// Nubes volumetricas (cloud_resolve.comp), a media resolucion y con la
+// distancia a la que estan: cloud_layer.glsl.
+layout(set = 0, binding = 20) uniform sampler2DArray clouds_map;
+#include "cloud_layer.glsl"
 
 // Mapa de entorno HDR equirectangular (EnvironmentMap), si la escena trae uno:
 // sustituye al cielo fisico. u = atan(z, x) / 2pi + 0.5, v = acos(y) / pi.
@@ -186,15 +192,16 @@ layout(set = 0, binding = 20) uniform sampler2D clouds_map;
 layout(set = 0, binding = 21) uniform sampler2D environment_hdr;
 #endif
 
-// Luz volumetrica (volumetric.frag), a media resolucion: rgb = luz del sol
-// dispersada por el polvo hacia la camara, a = transmitancia.
+// El aire entre la camara y cada punto (volumetric_froxels.comp): niebla,
+// polvo y volumenes de niebla ya iluminados, en rebanadas.
 #ifndef CRAMION_COMPAT
-layout(set = 0, binding = 22) uniform sampler2D volumetric_map;
+layout(set = 0, binding = 22) uniform sampler3D volumetric_map;
+#include "air_volume.glsl"
 #endif
 
-// Sombra de las nubes (clouds.frag en modo mapa de sombra): r = cuanta luz del
-// sol pasa las nubes, sobre un cuadrado del suelo centrado en la camara.
-layout(set = 0, binding = 23) uniform sampler2D cloud_shadow_map;
+// Sombra de las nubes (cloud_shadow.comp): cuanta luz del sol las pasa, en dos
+// cuadrados del suelo centrados en la camara (cerca y lejos).
+layout(set = 0, binding = 23) uniform sampler2DArray cloud_shadow_map;
 // Modelo de sombreado de Disney: r = modelo, gba = parametros (disney_brdf.glsl).
 #ifndef CRAMION_COMPAT
 layout(set = 0, binding = 26) uniform sampler2D g_shading;
@@ -219,6 +226,10 @@ layout(set = 0, binding = 28) uniform sampler2D sky_map_scene;
 // sola en el binding 18).
 #ifndef CRAMION_COMPAT
 layout(set = 0, binding = 31) uniform samplerCubeArray placed_probe_cubes;
+// Sombra del sol de las plantas y la hierba alta: no estan en las cascadas ni
+// en la escena de rayos (TerrainPass::recordGrassShadow).
+layout(set = 0, binding = 32) uniform sampler2DArrayShadow plant_shadow_map;
+#include "plant_shadow.glsl"
 #endif
 
 // Iluminacion ligera: sin las sombras suaves de contacto del sol (PCSS: 28
@@ -238,21 +249,9 @@ layout(constant_id = 0) const bool kLite = false;
 // 400x250 pixeles.
 layout(constant_id = 1) const bool kMobile = false;
 
-// Luz del sol que dejan pasar las nubes en ese punto: se lleva el punto al
-// suelo a lo largo del rayo del sol (el mapa guarda ese mismo rayo).
+// Luz del sol que dejan pasar las nubes en ese punto.
 float cloudShadow(vec3 world_position, vec3 to_sun) {
-    vec4 area = lights.cloud_shadow;
-    if (area.z <= 0.0 || to_sun.y <= 0.02) {
-        return 1.0;
-    }
-    vec2 ground = world_position.xz - to_sun.xz * (world_position.y / to_sun.y);
-    vec2 uv = (ground - area.xy) / area.z + 0.5;
-    float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-    if (edge <= 0.0) {
-        return 1.0;
-    }
-    float light = textureLod(cloud_shadow_map, uv, 0.0).r;
-    return mix(1.0, light, smoothstep(0.0, 0.06, edge));
+    return cloudSunlight(cloud_shadow_map, lights.cloud_shadow, world_position, to_sun);
 }
 
 layout(location = 0) in vec2 v_uv;
@@ -277,11 +276,12 @@ const float kProbeSkyDistance = 5000.0;
 
 // Radiancia del disco solar respecto a la iluminancia del sol en la escena.
 const float kSunDiskRadiance = 900.0;
+const float kSunDiskSin = 0.00873;       // seno de su radio (medio grado)
+const float kSunDiskBrighter = 3.0;      // mas pequeno y mas vivo: que siga deslumbrando
 
 // Niebla exponencial por altura: bruma ligera a ras de suelo que se aclara
 // hacia arriba. Tenue: el escenario mide ~70 m y es un patio, no un valle.
 const float kFogDensity = 0.0018;
-const float kFogBaseHeight = 0.0;
 const float kFogHeightFalloff = 0.08;
 
 // Colores de depuracion de las cascadas (tecla C), como el modo de
@@ -400,6 +400,39 @@ vec3 irradianceSh(vec3 n) {
     result += irradiance_sh.coefficients[7].rgb * 1.092548 * n.x * n.z;
     result += irradiance_sh.coefficients[8].rgb * 0.546274 * (n.x * n.x - n.y * n.y);
     return max(result, vec3(0.0));
+}
+
+// El cielo que refleja una superficie cuando no hay ni rayos ni sonda, con sus
+// nubes (el cubo no las lleva): nitidas en lo pulido (cloud_dome.comp) y, en lo
+// aspero, que ve medio cielo a la vez, lo que cambian la luz de esa direccion.
+vec3 skyReflection(vec3 world_position, vec3 reflected, float roughness) {
+    vec3 sky = textureLod(environment_map, reflected, roughness * kEnvironmentMaxLod).rgb;
+#ifndef CRAMION_COMPAT
+    if (lights.clouds.x > 0.5) {
+        float wide = smoothstep(0.3, 0.8, roughness);
+        vec3 sharp = sky;
+        if (wide < 1.0 && reflected.y > 0.0) {
+            vec4 seen = cloudDome(cloud_shadow_map, world_position, reflected, smoothstep(0.05, 0.3, roughness));
+            // (Justo en el horizonte empieza el suelo del cubo: sin escalon.)
+            sharp = mix(sky, sky * seen.a + seen.rgb, smoothstep(0.0, 0.02, reflected.y));
+        }
+        if (wide > 0.0) {
+            vec3 n = reflected;
+            vec3 change = irradiance_sh.clouds[0].rgb * 0.282095;
+            change += irradiance_sh.clouds[1].rgb * 0.488603 * n.y;
+            change += irradiance_sh.clouds[2].rgb * 0.488603 * n.z;
+            change += irradiance_sh.clouds[3].rgb * 0.488603 * n.x;
+            change += irradiance_sh.clouds[4].rgb * 1.092548 * n.x * n.y;
+            change += irradiance_sh.clouds[5].rgb * 1.092548 * n.y * n.z;
+            change += irradiance_sh.clouds[6].rgb * 0.315392 * (3.0 * n.z * n.z - 1.0);
+            change += irradiance_sh.clouds[7].rgb * 1.092548 * n.x * n.z;
+            change += irradiance_sh.clouds[8].rgb * 0.546274 * (n.x * n.x - n.y * n.y);
+            sky = max(sky + change, vec3(0.0));
+        }
+        sky = mix(sharp, sky, wide);
+    }
+#endif
+    return sky;
 }
 
 // -----------------------------------------------------------------------------
@@ -1129,6 +1162,10 @@ vec3 skyColor(vec3 view_direction, bool celestial) {
     if (view_direction.y < 0.0) {
         vec3 horizon = skyRadiance(normalize(vec3(view_direction.x, 0.0, view_direction.z)));
         vec3 faded = horizon * mix(0.85, 0.2, smoothstep(0.0, 0.15, -view_direction.y));
+        // Desde lo alto, lo de abajo queda a kilometros y se funde con el
+        // horizonte: la misma cuenta que el mar (water.frag), que se acaba antes.
+        float down = max(camera.position.y - lights.fog_range.w, 0.0) / max(-view_direction.y, 1.0e-4);
+        faded = mix(horizon, faded, exp(-down * 0.00012));
         sky = mix(faded, sky, clamp(lights.sky_tint.w, 0.0, 1.0));
     }
 
@@ -1140,12 +1177,22 @@ vec3 skyColor(vec3 view_direction, bool celestial) {
         // --- Disco solar con oscurecimiento del limbo ---
         float sun_cos = dot(view_direction, to_sun);
         float sun_visible = smoothstep(-0.02, 0.02, to_sun.y);
-        float disk = smoothstep(0.99955, 0.99975, sun_cos);
-        float limb = sqrt(clamp((sun_cos - 0.99955) / (1.0 - 0.99955), 0.0, 1.0));
+        // Un grado de ancho: el doble del real (0,53), lo que engorda en una foto.
+        // Con tres grados era una bola enorme. (El coseno de angulos tan pequenos
+        // se queda sin decimales: se mide con el seno.)
+        float sun_sin = length(cross(view_direction, to_sun));
+        float disk = sun_cos > 0.0 ? 1.0 - smoothstep(kSunDiskSin * 0.86, kSunDiskSin * 1.05, sun_sin) : 0.0;
+        float limb = sqrt(clamp(1.0 - sun_sin * sun_sin / (kSunDiskSin * kSunDiskSin), 0.0, 1.0));
         vec3 sun_tint = mix(vec3(1.0, 0.35, 0.10), vec3(1.0, 0.96, 0.90),
                             smoothstep(0.0, 0.35, to_sun.y));
         sun_tint *= lights.sky_tint.rgb;  // tinte del sol del Sky (blanco = sin cambio)
-        sky += sun_tint * disk * (0.4 + 0.6 * limb) * kSunDiskRadiance * sun_visible;
+        sky += sun_tint * disk * (0.4 + 0.6 * limb) * kSunDiskRadiance * kSunDiskBrighter * sun_visible;
+        // El resplandor que lo rodea (el polvo del aire desvia un poco su luz): cae con
+        // el cuadrado del angulo, y a diez grados ya no queda.
+        if (sun_cos > 0.98) {
+            float degrees_away = sun_sin * 57.29578;
+            sky += sun_tint * (3.0 / (degrees_away * degrees_away + 0.3)) * (1.0 - smoothstep(4.0, 11.0, degrees_away)) * sun_visible;
+        }
 
         // --- Luna, estrellas y Via Lactea ---
         // Cerca del horizonte las estrellas se apagan (mas aire delante).
@@ -1437,40 +1484,6 @@ vec4 upsampledGi(float center_depth, vec3 normal) {
     return weight_sum > 0.001 ? sum / weight_sum : vec4(0.0, 0.0, 0.0, 1.0);
 }
 
-// Luz volumetrica a resolucion completa. volumetric.frag desplaza el inicio
-// de sus tramos con un patron Bayer 4x4 fijo: la media de la ventana 4x4 de
-// media resolucion junta los 16 desplazamientos y el grano desaparece. Solo
-// se mezclan texeles de profundidad parecida (el cielo con el cielo), para
-// que los rayos no se derramen por las siluetas.
-vec4 upsampledVolume(float center_depth) {
-#ifdef CRAMION_COMPAT
-    return vec4(0.0, 0.0, 0.0, 1.0);
-#else
-    ivec2 half_size = textureSize(volumetric_map, 0);
-    ivec2 full_size = textureSize(g_depth, 0);
-    ivec2 base = ivec2(gl_FragCoord.xy) / 2;
-    // Ventana deslizante (no bloques alineados, que dejarian escalones): una
-    // ventana 4x4 cualquiera de un patron de periodo 4 tiene los 16 valores.
-    ivec2 corner = base - 2;
-    float tolerance = center_depth * 0.1 + 0.1;
-
-    vec4 sum = vec4(0.0);
-    float weight_sum = 0.0;
-    for (int y = 0; y < 4; ++y) {
-        for (int x = 0; x < 4; ++x) {
-            ivec2 p = clamp(corner + ivec2(x, y), ivec2(0), half_size - 1);
-            float raw = texelFetch(g_depth, min(p * 2, full_size - 1), 0).r;
-            float depth = raw >= 1.0 ? 1.0e6 : linearDepth(raw);
-            float w = abs(depth - center_depth) < tolerance ? 1.0 : 0.0;
-            sum += texelFetch(volumetric_map, p, 0) * w;
-            weight_sum += w;
-        }
-    }
-    return weight_sum > 0.0 ? sum / weight_sum
-                            : texelFetch(volumetric_map, clamp(base, ivec2(0), half_size - 1), 0);
-#endif
-}
-
 // Perspectiva aerea (Luz fisica del post-procesado): aerialTransmittance y
 // aerialSkyDirection.
 #include "aerial_perspective.glsl"
@@ -1489,13 +1502,15 @@ float heightFog(float distance_to_point, vec3 ray_direction) {
     if (lights.clouds.y <= 0.0) return 0.0;
     // Solo el tramo [desde, hasta] del post-procesado (fog_range): se integra
     // desde el punto del rayo a `desde` metros, como si la camara estuviera ahi.
-    float t0 = clamp(lights.fog_range.x, 0.0, distance_to_point);
+    // Con el volumen del aire, lo de cerca ya va en el: solo lo de mas alla.
+    float from = lights.air_volume.z > 0.5 ? max(lights.fog_range.x, lights.air_volume.x) : lights.fog_range.x;
+    float t0 = clamp(from, 0.0, distance_to_point);
     float t1 = min(distance_to_point, max(lights.fog_range.y, t0));
     float span = t1 - t0;
     if (span <= 0.0) return 0.0;
     float falloff = lights.clouds.z > 0.0 ? lights.clouds.z : kFogHeightFalloff;
     float b = falloff * ray_direction.y;
-    float a0 = -(camera.position.y + ray_direction.y * t0 - kFogBaseHeight) * falloff;
+    float a0 = -(camera.position.y + ray_direction.y * t0 - lights.fog_range.w) * falloff;
     float a1 = a0 - b * span;
     float a_max = max(a0, a1);
     float optical = abs(b) > 0.0001
@@ -1662,17 +1677,58 @@ float contactShadow(vec3 view_position, vec3 view_normal, vec3 view_to_light, fl
     return 1.0 - occlusion * grazing_fade;
 }
 
-// Las nubes salen a media resolucion y con ruido entrelazado por pixel. El TAA lo
-// promedia, pero Ray Reconstruction espera ruido blanco y lo dejaba como un
-// punteado: ahi se lee la media de 3x3 texeles, que es donde ese ruido se anula.
-vec4 cloudsAt(vec2 uv) {
-    if (lights.rt_shadows.x < 7.5) return texture(clouds_map, uv);
-    vec2 texel = 1.0 / vec2(textureSize(clouds_map, 0));
-    vec4 sum = vec4(0.0);
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) sum += texture(clouds_map, uv + vec2(x, y) * texel);
+// Sistema de ambiente: niebla en el horizonte (dias de niebla, ventisca, arena)
+// y el destello de un rayo en todo el cielo. `coverage` = cuanto tapa `color` (1
+// el cielo; una nube, su opacidad).
+vec3 weatherVeil(vec3 color, vec3 direction, float coverage) {
+    if (lights.rt_shadows.w <= 0.0 && lights.rt_shadows.z <= 0.0) return color;
+    vec3 haze = max(irradiance_sh.coefficients[0].rgb * 0.282095, vec3(0.0)) +
+                vec3(0.75, 0.8, 1.0) * lights.rt_shadows.z * 0.25;
+    float horizon = 1.0 - smoothstep(-0.05, 0.45, direction.y);
+    color = mix(color, haze * coverage, clamp(lights.rt_shadows.w * mix(0.55, 1.0, horizon), 0.0, 1.0));
+    return color + vec3(0.75, 0.8, 1.0) * lights.rt_shadows.z * (0.15 * coverage);
+}
+
+// El aire que hay delante de una nube a `mean` m (air_volume.glsl).
+vec4 airBeforeCloud(vec3 direction, float mean) {
+#ifndef CRAMION_COMPAT
+    if (lights.environment.y > 0.5) {
+        bool carries_fog = lights.air_volume.z > 0.5;
+        float beyond = carries_fog && mean > lights.air_volume.x ? heightFog(mean, direction) : 0.0;
+        vec4 air = airBefore(volumetric_map, v_uv, mean, lights.air_volume.x, lights.air_volume.y, beyond);
+        return carries_fog ? airOverhead(air, direction.y, lights.fog_color.w) : air;
     }
-    return sum / 9.0;
+#endif
+    return vec4(0.0, 0.0, 0.0, 1.0);
+}
+
+// Las nubes delante de lo que se ve en este pixel, a `distance_to_point` m (el
+// cielo, muy lejos). Su imagen no lleva el jitter del TAA: se descuenta.
+// `sliding`: cuanto se corren en pantalla respecto a lo de detras (0..1, por su
+// opacidad). Los vectores de movimiento son los de lo de detras: el TAA y los
+// escaladores tienen que fiarse menos de la historia o dejan estela al volar.
+vec3 throughClouds(vec3 color, float distance_to_point, out float sliding) {
+    sliding = 0.0;
+    if (lights.clouds.x < 0.5) return color;
+    float mean;
+    vec4 clouds = cloudLayer(clouds_map, v_uv - camera.jitter.xy * 0.5, distance_to_point, mean);
+    float opacity = 1.0 - clouds.a;
+    vec3 direction = normalize(worldFromDepth(v_uv, 0.5) - camera.position.xyz);
+    if (!kMobile && opacity > 1.0e-3) {
+        // Lo que lleva el cielo de al lado: la bruma del mal tiempo, el rayo y la
+        // vision nocturna. Y el aire que hay delante de la nube.
+        clouds.rgb = rodVision(weatherVeil(clouds.rgb, direction, opacity) / opacity) * opacity;
+        vec4 air = airBeforeCloud(direction, mean);
+        clouds.rgb = clouds.rgb * air.a + air.rgb * opacity;
+    }
+    if (camera.motion.z == 1u && clouds.a < 0.98) {
+        vec4 cloud = camera.previous_view_projection * vec4(camera.position.xyz + direction * mean, 1.0);
+        vec4 behind = camera.previous_view_projection *
+                      vec4(camera.position.xyz + direction * min(distance_to_point, 1.0e6), 1.0);
+        vec2 apart = cloud.w > 0.0 && behind.w > 0.0 ? cloud.xy / cloud.w - behind.xy / behind.w : vec2(1.0);
+        sliding = (1.0 - clouds.a) * smoothstep(0.2, 2.0, length(apart * 0.5 * vec2(textureSize(g_depth, 0))));
+    }
+    return color * clouds.a + clouds.rgb;
 }
 
 // Iluminacion minima del movil en Baja (kMobile). Misma salida que main().
@@ -1685,10 +1741,8 @@ void mobileMain() {
     if (depth >= 1.0) {
         // De dia sin astros (las estrellas son ruido fractal por pixel).
         color = skyColor(normalize(world_position - camera.position.xyz), lights.sky_sun.w < 0.98);
-        if (lights.clouds.x > 0.5) {
-            vec4 clouds = cloudsAt(v_uv);
-            color = color * clouds.a + clouds.rgb;
-        }
+        float sliding;
+        color = throughClouds(color, 1.0e9, sliding);
     } else {
         vec4 normal_sample = texelFetch(g_normal, frag_pixel, 0);
         vec4 albedo_sample = texelFetch(g_albedo, frag_pixel, 0);
@@ -1772,7 +1826,7 @@ void mobileMain() {
         fog_color += toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w *
                      pow(sun_alignment, 10.0) * 0.35 * smoothstep(-0.05, 0.1, lights.sky_sun.y);
         fog_color += toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * 0.05;
-        color = mix(color, fog_color, heightFog(distance_to_camera, ray_direction));
+        color = mix(color, fog_color * lights.fog_color.rgb, heightFog(distance_to_camera, ray_direction));
         surface_distance = distance_to_camera;
     }
     color = min(mix(color, vec3(0.0), isnan(color)), vec3(65504.0));
@@ -1813,7 +1867,7 @@ void unlitMain() {
         vec3 ray_direction = -to_camera / max(distance_to_camera, 0.0001);
         vec3 fog_color = max(irradiance_sh.coefficients[0].rgb * 0.282095, vec3(0.0)) +
                          toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * 0.05;
-        color = mix(color, fog_color, heightFog(distance_to_camera, ray_direction));
+        color = mix(color, fog_color * lights.fog_color.rgb, heightFog(distance_to_camera, ray_direction));
         surface_distance = distance_to_camera;
     }
     color = min(mix(color, vec3(0.0), isnan(color)), vec3(65504.0));
@@ -1915,6 +1969,12 @@ vec3 surfaceAir(vec3 color, vec3 ray_direction, float distance_to_camera, float 
     float air_sky = mix(point_sky, 1.0, smoothstep(6.0, 40.0, distance_to_camera));
     fog_color *= mix(0.08, 1.0, air_sky);
     fog_color += toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * 0.05;
+    fog_color *= lights.fog_color.rgb;
+#ifndef CRAMION_COMPAT
+    // Con el volumen del aire esto es solo lo de mas alla: el mismo color que
+    // tiene la ultima rebanada en esa direccion (sin costura).
+    if (lights.air_volume.z > 0.5) fog_color = airFar(volumetric_map, v_uv);
+#endif
     float fog = heightFog(distance_to_camera, ray_direction);
     color = mix(color, fog_color, fog);
     // --- Perspectiva aerea (Luz fisica; lights.fog_range.z, 0 = no) ---
@@ -2007,25 +2067,13 @@ void main() {
     // lo reflejado, no con la superficie, asi que la reproyeccion del TAA, FSR
     // y DLSS la deja con estela. Va a la mascara reactiva (alfa de la salida).
     float reflection_luma = 0.0;
+    float cloud_sliding = 0.0;  // lo mismo con las nubes al volar (throughClouds)
 
     if (depth >= 1.0) {
         // --- Cielo ---
         color = skyColor(normalize(world_position - camera.position.xyz), true);
-        // Las nubes tapan el cielo (y el disco del sol) y anaden su luz.
-        if (lights.clouds.x > 0.5) {
-            vec4 clouds = cloudsAt(v_uv);
-            color = color * clouds.a + clouds.rgb;
-        }
-        // Sistema de ambiente: niebla en el horizonte (dias de niebla,
-        // ventisca, arena) y el destello de un rayo en todo el cielo.
-        if (lights.rt_shadows.w > 0.0 || lights.rt_shadows.z > 0.0) {
-            vec3 sky_direction = normalize(world_position - camera.position.xyz);
-            vec3 haze = max(irradiance_sh.coefficients[0].rgb * 0.282095, vec3(0.0)) +
-                        vec3(0.75, 0.8, 1.0) * lights.rt_shadows.z * 0.25;
-            float horizon = 1.0 - smoothstep(-0.05, 0.45, sky_direction.y);
-            color = mix(color, haze, clamp(lights.rt_shadows.w * mix(0.55, 1.0, horizon), 0.0, 1.0));
-            color += vec3(0.75, 0.8, 1.0) * lights.rt_shadows.z * 0.15;
-        }
+        // (Las nubes, al final: llevan delante solo el aire que hay hasta ellas.)
+        color = weatherVeil(color, normalize(world_position - camera.position.xyz), 1.0);
         // El cielo nocturno tambien lo ven los bastones.
         color = rodVision(color);
         // Vista Escena Unlit / Wireframe (shadows.params.z 2 / 3, con
@@ -2236,7 +2284,7 @@ void main() {
             vec4 placed = placedProbeReflection(world_position, reflected, roughness * kEnvironmentMaxLod);
             vec3 fallback = vec3(0.0);
             if (placed.a < 0.999) {
-                fallback = textureLod(environment_map, reflected, roughness * kEnvironmentMaxLod).rgb * sky_visibility;
+                fallback = skyReflection(world_position, reflected, roughness) * sky_visibility;
                 // Cada cubo con su peso: el del fundido por la confianza en el (la
                 // CPU la baja si la camara se ha ido a donde ese cubo no ve: una
                 // sonda capturada en otra habitacion no vale aqui).
@@ -2289,8 +2337,7 @@ void main() {
         if (surface_model.model == kShadingClearcoat && surface_model.params.x > 0.0) {
             float coat_fresnel = (0.04 + 0.96 * schlickWeight(n_dot_v)) * surface_model.params.x;
             vec3 coat_reflected = reflect(-view_direction, normal);
-            vec3 coat_light = textureLod(environment_map, coat_reflected,
-                                         surface_model.params.y * kEnvironmentMaxLod).rgb * sky_visibility;
+            vec3 coat_light = skyReflection(world_position, coat_reflected, surface_model.params.y) * sky_visibility;
             float coat_horizon = min(1.0 + dot(coat_reflected, geometric_normal), 1.0);
             color = color * (1.0 - coat_fresnel) + coat_light * coat_fresnel * coat_horizon * coat_horizon * specular_ao;
         }
@@ -2408,6 +2455,15 @@ void main() {
         }
         // Las nubes que pasan por delante del sol.
         shadow *= cloudShadow(world_position, sun_direction);
+        // Las plantas y la hierba alta.
+        float plant_light = 1.0;
+#ifndef CRAMION_COMPAT
+        if (!sun_baked && lights.plant_shadow[0].w > 0.0) {
+            float turn = interleavedGradientNoise(gl_FragCoord.xy + 5.588238 * max(lights.environment.w, 0.0));
+            plant_light = plantShadow(world_position, surface_model.model == kShadingGrass ? 1.0 : 0.0, turn, kLite ? 3 : 6);
+            shadow *= plant_light;
+        }
+#endif
         // Y las piedras del propio material (auto-sombra del parallax), o la
         // transmitancia dentro de la masa de hierba u hojas.
         shadow *= relief_shadow;
@@ -2433,7 +2489,8 @@ void main() {
             float back_shadow = shadowFactor(back_position, -geometric_normal,
                                              max(dot(-geometric_normal, sun_direction), 0.0), true, back_cascade);
             if (traced_back >= 0.0) back_shadow = min(back_shadow, traced_back);
-            back_shadow = mix(1.0, back_shadow * leaf_screen, shadows.params.y) * cloudShadow(world_position, sun_direction);
+            back_shadow = mix(1.0, back_shadow * leaf_screen, shadows.params.y) * cloudShadow(world_position, sun_direction) *
+                          plant_light;
             color += sun_radiance * disneyTranslucency(surface_model, normal, view_direction, sun_direction, albedo,
                                                        metallic) *
                      back_shadow;
@@ -2631,10 +2688,23 @@ void main() {
         surface_distance = distance_to_camera;
     }
 
-    // --- Luz volumetrica: el polvo iluminado entre la camara y lo que se ve ---
+#ifndef CRAMION_COMPAT
+    // --- El volumen del aire: la niebla, el polvo y los volumenes de niebla,
+    // con la luz del sol y las lamparas dentro, hasta lo que se ve ---
     if (lights.environment.y > 0.5) {
-        vec4 volume = upsampledVolume(depth >= 1.0 ? 1.0e6 : linearDepth(depth));
+        // (Con camara ortografica los rayos son paralelos: la profundidad.)
+        float along = camera.projection[2][3] == 0.0 ? linearDepth(depth) : length(world_position - camera.position.xyz);
+        vec4 volume = depth >= 1.0 ? airSky(volumetric_map, v_uv)
+                                   : airUntil(volumetric_map, v_uv, along, lights.air_volume.x, lights.air_volume.y);
         color = color * volume.a + volume.rgb;
+    }
+#endif
+
+    // --- Las nubes que quedan delante: tapan el cielo (y el disco del sol), una
+    // montana metida en ellas o, con la camara dentro o por encima, todo lo de
+    // abajo (no en las vistas del editor sin luz) ---
+    if (shadows.params.z < (depth < 1.0 ? 0.5 : 1.5)) {
+        color = throughClouds(color, depth < 1.0 ? surface_distance : 1.0e9, cloud_sliding);
     }
 
     // Salida HDR lineal: composite.frag aplica exposicion, tono y gamma.
@@ -2652,6 +2722,7 @@ void main() {
         float total_luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
         reactive = 0.5 * clamp(reflection_luma / max(total_luma, 1e-4), 0.0, 1.0);
     }
+    reactive = max(reactive, 0.8 * cloud_sliding);
     out_color = vec4(color, camera.motion.z == 1u ? reactive : surface_distance);
 }
 #endif  // CRAMION_LIGHTING_UNLIT / CRAMION_LIGHTING_MOBILE

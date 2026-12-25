@@ -234,7 +234,10 @@ bool pickFilePopup(const char* id, const std::filesystem::path& root, const Path
     return changed;
 }
 
-constexpr ImU32 kAxisColors[4] = {theme::kAxisX, theme::kAxisY, theme::kAxisZ, theme::kTextFaint};
+ImU32 axisColor(int axis) {
+    const ImU32 colors[4] = {theme::kAxisX, theme::kAxisY, theme::kAxisZ, theme::kTextFaint};
+    return colors[axis];
+}
 constexpr const char* kAxisNames[4] = {"X", "Y", "Z", "W"};
 
 // Lo que muestra un campo con valores distintos (como Unity).
@@ -708,7 +711,7 @@ bool ImGuiPropertyVisitor::dragAxes(float* values, int count, float speed, float
         ImGui::PushID(i);
         if (i > 0) ImGui::SameLine(0.0f, gap);
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        draw->AddRectFilled(p, ImVec2(p.x + tag_w, p.y + h), kAxisColors[std::min(i, 3)], rounding,
+        draw->AddRectFilled(p, ImVec2(p.x + tag_w, p.y + h), axisColor(std::min(i, 3)), rounding,
                             ImDrawFlags_RoundCornersLeft);
         const ImVec2 ts = ImGui::CalcTextSize(kAxisNames[std::min(i, 3)]);
         draw->AddText(ImVec2(p.x + std::floor((tag_w - ts.x) * 0.5f), p.y + std::floor((h - ts.y) * 0.5f)),
@@ -968,6 +971,76 @@ bool ImGuiPropertyVisitor::enumeration(const ecs::Meta& meta, int& value,
         v.i = value;
         record(meta.key, v);
     }
+    return changed;
+}
+
+// Los botones, seguidos, en las filas que hagan falta.
+bool ImGuiPropertyVisitor::choices(const ecs::Meta& meta, int& value, std::span<const char* const> names) {
+    if (!visible(meta)) return false;
+    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    bool changed = false;
+    ImGui::PushID(meta.key);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::kLabel);
+    ImGui::TextUnformatted(meta.label);
+    ImGui::PopStyleColor();
+    if (meta.tooltip != nullptr) ImGui::SetItemTooltip("%s", meta.tooltip);
+    for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+        const char* name = names[static_cast<std::size_t>(i)];
+        const float width = ImGui::CalcTextSize(name).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+        if (ImGui::GetItemRectMax().x + gap + width <= right) ImGui::SameLine(0.0f, gap);
+        if (ImGui::Button(name)) {
+            value = i;
+            changed = true;
+            edit_finished_ = true;
+        }
+    }
+    ImGui::PopID();
+    if (changed) {
+        FieldValue v = makeValue(FieldValue::Kind::Enum);
+        v.i = value;
+        record(meta.key, v);
+    }
+    return changed;
+}
+
+bool ImGuiPropertyVisitor::toggleRow(const ecs::Meta& on_meta, bool& on, const ecs::Meta& a_meta, float& a,
+                                     const ecs::FloatRange& a_range, const ecs::Meta& b_meta, float& b,
+                                     const ecs::FloatRange& b_range) {
+    if (!visible(on_meta)) return false;
+    bool changed = false;
+    label(on_meta);
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed(on_meta.key) != 0);
+    if (ImGui::Checkbox("##v", &on)) {
+        changed = true;
+        edit_finished_ = true;
+        FieldValue v = makeValue(FieldValue::Kind::Bool);
+        v.b = on;
+        record(on_meta.key, v);
+    }
+    ImGui::PopItemFlag();
+    ImGui::PopID();
+    if (!on) return changed;
+    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    ImGui::SameLine(0.0f, gap);
+    const float width = std::max(std::floor((ImGui::GetContentRegionAvail().x - gap) * 0.5f), 24.0f);
+    const auto number = [&](const ecs::Meta& meta, float& value, const ecs::FloatRange& range) {
+        ImGui::PushID(meta.key);
+        ImGui::SetNextItemWidth(width);
+        if (ImGui::DragFloat("##v", &value, range.speed, range.min, range.max, mixed(meta.key) != 0 ? kMixed : range.format,
+                             ImGuiSliderFlags_AlwaysClamp)) {
+            changed = true;
+            FieldValue v = makeValue(FieldValue::Kind::Float);
+            v.f = value;
+            record(meta.key, v);
+        }
+        if (meta.tooltip != nullptr) ImGui::SetItemTooltip("%s", meta.tooltip);
+        finishItem();
+    };
+    number(a_meta, a, a_range);
+    ImGui::SameLine(0.0f, gap);
+    number(b_meta, b, b_range);
     return changed;
 }
 

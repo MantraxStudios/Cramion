@@ -62,6 +62,7 @@
 #include <functional>
 #include <CramionCore/asset/ModelMaterials.h>
 #include <CramionCore/terrain/HeightmapImport.h>
+#include <CramionCore/terrain/GroundLibrary.h>
 #include <CramionCore/terrain/TerrainGenerator.h>
 #include <CramionCore/terrain/TerrainGrid.h>
 #include <CramionCore/terrain/TerrainTools.h>
@@ -100,6 +101,11 @@ namespace cramion::assets {
 class AssetDependencyGraph;  // CramionCore/asset/AssetDependencies.h
 }
 
+// De ImGui (imgui_internal.h): paneles acoplados.
+struct ImGuiDockNode;
+struct ImGuiTabBar;
+struct ImGuiWindow;
+
 namespace cramion::editor {
 
 // Editar > Realidad virtual (EditorVR.ini del usuario; main.cpp lo lee antes
@@ -111,6 +117,12 @@ int xrRuntimePreference();
 void setXrRuntimePreference(int choice);
 bool xrStereoPreference();  // VR con una imagen por ojo (si no, una camara para los dos)
 void setXrStereoPreference(bool on);
+
+// Modo de la interfaz con el que abre el editor (EditorUiModes.cpp): el de las
+// preferencias o el de --ui-mode; el de Blender si el elegido no llego a
+// abrirse la ultima vez. uiModeStarted dice que esta vez si.
+UiMode startUiMode(const char* argument);
+void uiModeStarted();
 
 class RendererGraphicsHost;
 struct PlatformState;  // EditorPlatform.cpp: Steam, Git, pruebas automaticas y avisos
@@ -556,6 +568,8 @@ private:
     void drawWorkspaceBar();
     void drawWorkspacePanels(float delta_seconds);
     void buildPrefabLayout(unsigned int dockspace_id);
+    // La de fabrica de los modos con pestanas (Escena y prefabs).
+    void buildTabbedLayout(unsigned int dockspace_id);
     // Pestana de script: el codigo en el centro y a la derecha el arbol de
     // carpetas y assets (clic en un script lo abre).
     void buildScriptLayout(unsigned int dockspace_id);
@@ -624,6 +638,8 @@ private:
         AreaEditor to = AreaEditor::Scene;
         int workspace = -1;  // si cambia la pestana antes de aplicarlo, se descarta
         bool valid = false;
+        bool open = false;      // openArea: abrir `to` y traerlo delante
+        unsigned int dock = 0;  // y acoplarlo en este panel (0: donde estaba)
     };
     PendingAreaSwitch pending_area_switch_;
     // Trae un editor al frente de su area el proximo frame.
@@ -639,6 +655,52 @@ private:
     };
     std::unordered_map<ImGuiID, AreaFrontRequest> area_front_;  // ventana -> peticion
     void drawAreaTypeButton(AreaEditor editor);
+    // --- Paneles con pestanas (modos Unreal y Unity, UiMode.h) ---
+    // Si las areas llevan pestana en la pestana de trabajo activa.
+    bool areasHaveTabs() const;
+    // La casilla de Ventana de un editor (nullptr: la Escena, siempre abierta).
+    bool* areaFlag(AreaEditor editor);
+    // Su nombre fijo (en los archivos de ajustes), igual en los tres modos.
+    static const char* areaKey(AreaEditor editor);
+    static bool openByDefault(AreaEditor editor);
+    // Abre un editor, lo trae delante y le da el foco; con `dock`, en ese
+    // panel. Se aplica al principio del frame siguiente.
+    void openArea(AreaEditor editor, unsigned int dock = 0);
+    void drawAreaTabMenu(AreaEditor editor, ImGuiWindow* window);
+    void drawAddTabMenu(unsigned int node);
+    void drawAreaMenuItems();  // en Ventana
+    bool areaVisible(AreaEditor editor) const;
+    void toggleArea(AreaEditor editor);
+    static void dockNodeMenu(ImGuiContext* context, ImGuiDockNode* node, ImGuiTabBar* tab_bar);
+    void setupDocking();
+    void resetLayout();
+    // --- Modos de la interfaz (EditorUiModes.cpp) ---
+    // La barra de herramientas de Unreal y la de Unity, y lo suyo de la barra
+    // de estado.
+    void drawModeToolbar();
+    void drawUnrealToolbar(float height);
+    void drawUnityToolbar(float height);
+    void drawModeStatus();
+    void drawAssetsMenuItems();
+    void drawCreateAssetItems(const std::filesystem::path& folder);  // EditorProject.cpp
+    void saveActiveDocument();  // lo que se edita en la pestana activa (Ctrl+S)
+    // Elegir otro modo: pregunta, guarda todo y reabre el editor aqui mismo.
+    void drawUiModeMenu();
+    void drawUiModeCards();
+    void requestUiMode(UiMode mode);
+    void drawUiModeDialog();
+    std::string uiModeBlocker() const;  // por que no se puede ahora (vacio: se puede)
+    bool restartInUiMode(UiMode mode, std::string* error);
+    void registerOpenAreas();
+    UiMode ui_mode_target_ = UiMode::Blender;
+    bool ui_mode_ask_ = false;
+    std::string ui_mode_error_;
+    int ui_mode_frames_ = 0;             // con los paneles a la vista desde el arranque
+    unsigned int open_areas_mask_ = 0;   // para apuntar en el .ini lo que se abre y se cierra
+    float mode_toolbar_right_w_ = 0.0f;  // ancho de lo de la derecha de su barra
+    // El margen de las ventanas sin lo que se haya empujado (los menus de la
+    // vista 3D, que se dibuja sin margen). Se lee al empezar cada frame.
+    ImVec2 base_window_padding_{8.0f, 8.0f};
     // Una ventana que recibe el foco (Ventana > ..., Play, soltada en un
     // area) pasa a ser la que se ve en su area.
     void promoteFocusedArea();
@@ -679,6 +741,20 @@ private:
     core::Vec3 viewPivot();
     void alignView(int axis);
     void orbitView(float dx, float dy);
+    // Menus de la vista 3D, para su cabecera (Blender) o para la barra de
+    // menus y las cabeceras de los otros modos.
+    void drawViewMenuItems();
+    void drawSelectMenuItems();
+    void drawObjectMenuItems();
+    void drawSnapItems();
+    void drawCameraSpeedItem();
+    void drawDrawModeItems();
+    void drawLightmapViewItems();
+    void drawLayerPreviewItems();
+    void drawShowItems();
+    void drawNetworkStatus();
+    void drawUnrealSceneHeader();
+    void drawUnitySceneHeader();
     // Donde va lo que se dibuja encima de la vista 3D (estante, gizmo de
     // navegacion y sus botones): con el raton encima no se selecciona ni se
     // mueve la camara.
@@ -690,6 +766,9 @@ private:
         float gizmo_radius = 0.0f;
         float button_radius = 0.0f;
         bool navigation = false;
+        bool buttons = true;  // los redondos de debajo del gizmo (Blender)
+        ImVec2 label{};       // "Persp" / "Iso" bajo el gizmo (Unity; tamano 0: no va)
+        ImVec2 label_size{};
     };
     ViewportOverlays viewport_overlays_;
     void layoutViewportOverlays(ImVec2 origin, ImVec2 size);
@@ -780,7 +859,7 @@ private:
     std::string navigationMcpTool(const std::string& name, const std::string& args_json, std::string& error);
     void drawNavigationTypesAndAreas();
     void drawNavigationComponentInspector(const std::string& type, ecs::Entity entity);  // tipos y areas por nombre
-    void drawPlayControls();
+    void drawPlayControls(float bar_height = 0.0f, float left = -1.0f);
     void drawPhysicsWindow();
     void drawPhysicsGizmos();
     bool drawColliderHandles();
@@ -811,6 +890,9 @@ private:
 public:
     void setInput(const dm::Input* input) { input_ = input; }
     // --play-vr: al terminar de abrir el proyecto, Play en el casco.
+    // --scene <uuid> y --camera x,y,z,yaw,pitch (metros absolutos y radianes):
+    // el editor reabierto vuelve a donde estaba. Antes de openProject.
+    void startAt(const char* scene, const char* camera);
     void requestVrPlayOnStart() { pending_vr_play_ = true; }
     // Al cerrar, antes de renderer.shutdown(): espera a la busqueda del casco
     // (si hay una) y lo suelta.
@@ -1441,6 +1523,8 @@ private:
     bool show_clip_editor_ = false;
     std::shared_ptr<ClipEditorState> clip_editor_;
     void drawClipEditor();
+    bool clipEditorDirty() const;             // eventos o curvas cambiados y sin guardar
+    bool saveClipEditor(std::string* error);  // true tambien si no hay nada que guardar
     void drawAnimatorLayersPanel();  // capas del controlador (EditorAnimator.cpp)
     // Clips de la entidad (o de su subarbol) para el menu Extraer.
     ecs::Entity animatedEntityIn(ecs::Entity entity);
@@ -1749,6 +1833,8 @@ private:
     };
     ProjectLoad project_load_;
     void openStartupScene();
+    Uuid start_scene_;                 // --scene: la que se abre en vez de la inicial (una vez)
+    std::vector<double> start_camera_;  // --camera: x, y, z, giro y cabeceo de la vista
     void stepProjectLoad();
     void projectLoadProgress(float& fraction, std::string& text);
     void drawProjectLoading(float delta_seconds);
@@ -1982,6 +2068,11 @@ private:
         terrain::GenSettings settings;
         bool textures = true;
         std::string texture_folder;  // disco
+        // Suelo: el juego de fotos elegido, de donde se copian (el editor) y a donde.
+        terrain::GroundSet ground;
+        std::string ground_library;
+        std::string ground_folder;
+        bool ground_ready = false;  // copiadas: si no, las texturas generadas
         std::thread thread;
         std::atomic<float> progress{0.0f};
         std::atomic<bool> cancel{false};
@@ -1998,14 +2089,42 @@ private:
     bool show_terrain_generator_ = false;
     terrain::GenSettings terrain_gen_;
     bool terrain_gen_textures_ = true;
+    // Suelo del generador (EditorTerrainGround.cpp): el juego y sus cambios.
+    terrain::GroundSet terrain_gen_ground_ = terrain::groundSets().front();
+    void drawTerrainGroundSection();
+    void chooseGroundSet(const terrain::GroundSet& set);
+    // Fotos de la biblioteca en una capa de un terreno (inspector). true si cambio.
+    bool drawGroundMaterialMenu(terrain::TerrainLayer& layer);
+    std::filesystem::path groundLibrary() const;  // vacio si el editor va sin ella
     bool terrain_gen_trees_ = true;
     bool terrain_gen_grass_ = true;
     float terrain_gen_grass_density_ = 500.0f;  // briznas finas y muchas (pelo)
     float terrain_gen_tree_density_ = 120.0f;
+    // Las plantas y la maleza del terreno nuevo, especie a especie (solo se usa eso de el).
+    foliage::Grass terrain_gen_plants_ = [] {
+        foliage::Grass plants;
+        plants.mix = foliage::GrassMix::Species;
+        plants.species = foliage::newTerrainSpecies();
+        return plants;
+    }();
     std::unique_ptr<TerrainGenJob> terrain_gen_job_;
     void drawTerrainGeneratorWindow();
+    // Que arboles planta el generador (EditorTerrainGeneratorTrees.cpp).
+    struct TerrainGenTrees {
+        int mix = 0;  // de la lista de mezclas (-1 = a medida)
+        std::array<int, 3> species{0, 2, 3};  // asset::TreeKind
+        std::array<float, 3> weight{0.5f, 0.3f, 0.2f};
+        std::array<bool, 3> on{true, true, true};
+        bool realistic = true;
+    };
+    TerrainGenTrees terrain_gen_tree_kinds_;
+    void drawTerrainGenTrees();
+    bool setTerrainGenTreeMix(std::string_view id);
+    void applyTerrainGenTrees(foliage::Foliage& forest) const;
     void startTerrainGeneration();
     void applyGeneratedTerrain(terrain::GenResult& result);
+    ecs::Entity plantsTerrain();  // el terreno elegido o, si no, el del mundo generado
+    void applyTerrainPlants(ecs::Entity terrain);  // solo sus plantas, sin rehacerlo
     int terrain_gen_houses_ = 8;  // casas de la aldea (0 = sin aldea)
     int terrain_gen_settlement_ = -1;  // -1 segun las casas, 0 aldea, 1 pueblo, 2 ciudad amurallada
 
@@ -2880,6 +2999,7 @@ private:
     // Consola y atajos), las disposiciones con nombre y lo que se aplica entre frames.
     void drawPreferencesWindow();
     void drawLayoutsMenu();
+    void drawLayoutsItems();
     void applyInterfaceRequests();
 
     // --- Jugar en red (EditorMultiPlay.h, EditorMultiPlayUi.cpp) ---

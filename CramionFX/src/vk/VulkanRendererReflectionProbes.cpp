@@ -316,9 +316,9 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
         recordFoliageShadowCull(cmd, current_frame_, /*update_stats=*/false);
         recordShadowPass(cmd, current_frame_);
         recordSkyLutPass(cmd);
-        recordCloudPass(cmd, current_frame_);
         recordGeometryPass(cmd, current_frame_);
         recordSsaoPass(cmd, current_frame_);
+        recordCloudPass(cmd, current_frame_);
         recordSsgiPass(cmd, current_frame_);
         recordSsrPass(cmd, current_frame_);
         recordLightingPass(cmd, current_frame_, probe_capture_);

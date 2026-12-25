@@ -432,6 +432,8 @@ void EditorApp::drawHierarchyRow(const HierarchyRow& row, bool scroll_to) {
         const ecs::Entity root = ecs::prefabRoot(entity);
         const bool missing = root.valid() && prefabPath(root.get<ecs::PrefabInstance>().prefab.uuid).empty();
         ImVec4 color = missing ? ImVec4(0.92f, 0.40f, 0.40f, 1.0f) : ImVec4(0.45f, 0.70f, 1.0f, 1.0f);
+        // Elegida en Unreal y Unity (fila azul): en blanco, que se lea.
+        if (selected && !missing && theme::docking()) color = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
         if (!active) color.w = 0.5f;
         ImGui::PushStyleColor(ImGuiCol_Text, color);
     } else if (!active) {
@@ -470,6 +472,7 @@ void EditorApp::drawHierarchyRow(const HierarchyRow& row, bool scroll_to) {
             }
             ImU32 tint = IM_COL32_WHITE;
             const Icon icon = entityIcon(entity, tint);
+            if (prefab && selected && theme::docking()) tint = IM_COL32_WHITE;
             if (!entity.activeInHierarchy()) tint = (tint & 0x00FFFFFFu) | 0x70000000u;
             const ImVec2 icon_pos(label_x, row_min.y + (row_h - icon_size) * 0.5f);
             // Raiz de un prefab anidado: su propio icono (caja dentro de caja).

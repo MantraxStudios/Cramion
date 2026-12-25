@@ -80,7 +80,7 @@ void LocalLightShadows::updateSpots(const LightSet& lights, std::uint32_t map_si
         const float tan_half = std::tan(half_angle);
 
         const Mat4 view = core::lookAt(light.position, light.position + direction, upFor(direction));
-        const Mat4 projection = core::perspective(2.0f * half_angle, 1.0f, kNearPlane,
+        const Mat4 projection = core::perspective(2.0f * half_angle, 1.0f, nearPlane(light.range),
                                                   std::max(light.range, kNearPlane * 2.0f));
 
         SpotShadow& shadow = spots_[slot];
@@ -226,7 +226,7 @@ void LocalLightShadows::updatePoints(const Camera& camera, const LightSet& light
         const PointLight& light = lights.points[static_cast<std::size_t>(shadow.light_index)];
         shadow.dark_frames = light.intensity > 0.0f ? 0 : shadow.dark_frames + 1;
         const Mat4 projection =
-            core::perspective(fov, 1.0f, kNearPlane, std::max(light.range, kNearPlane * 2.0f));
+            core::perspective(fov, 1.0f, nearPlane(light.range), std::max(light.range, kNearPlane * 2.0f));
 
         for (std::uint32_t face = 0; face < kPointShadowFaceCount; ++face) {
             const Vec3 direction = faceDirection(face);

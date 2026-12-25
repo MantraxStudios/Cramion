@@ -72,6 +72,9 @@ struct TerrainGrid {
     // su culling mask lo dibujan (con su hierba); las luces con alguna en sus
     // capas con sombra, su sombra. Por defecto la 0.
     std::uint32_t render_layers = 1u;
+    bool no_repeat = true;   // como Terrain::no_repeat
+    float variation = 1.0f;  // como Terrain::variation
+    bool close_relief = true;  // como Terrain::close_relief
 
     TerrainGrid();
     void reflect(ecs::PropertyVisitor& v);

@@ -27,14 +27,21 @@ layout(location = 0) in uvec2 in_packed;
 layout(location = 0) out vec3 v_world_position;
 layout(location = 1) out vec3 v_normal;     // bloques: la normal de la cara
 layout(location = 2) out vec2 v_uv;         // bloques: luz del cielo y de bloque (0..1)
-layout(location = 3) out vec2 v_flow;       // bloques: corriente (xz, -1..1)
+layout(location = 2, component = 2) out vec2 v_flow;  // bloques: corriente (xz, -1..1)
+layout(location = 3) out vec4 v_wave_look;  // (las olas de orilla, aqui no)
 layout(location = 4) out vec2 v_grid;       // coordenadas del rizado (en el plano de la cara)
+layout(location = 4, component = 2) out vec2 v_cell;
 layout(location = 5) out float v_jacobian;
-layout(location = 6) out float v_height;
+layout(location = 5, component = 1) out float v_height;
+layout(location = 5, component = 2) out float v_slope;  // bloques: 1 = cae (cascada)
+layout(location = 6) out vec4 v_wave_form;
 layout(location = 7) flat out vec4 v_hole;
-layout(location = 8) out float v_slope;     // bloques: 1 = cae (cascada)
+layout(location = 8) out vec4 v_wave_size;
 layout(location = 9) out vec2 v_bed;        // x = nivel en reposo, y = hondura suave (aqui no se sabe)
-layout(location = 10) out vec2 v_river;     // (solo los rios)
+layout(location = 9, component = 2) out vec2 v_river;  // (solo los rios)
+layout(location = 10) flat out vec4 v_wave_seed;
+layout(location = 11) out vec4 v_shore;
+layout(location = 12) out vec4 v_shore_way;
 
 const vec3 kFaceNormals[6] = vec3[](vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
                                     vec3(0.0, -1.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0));
@@ -78,6 +85,13 @@ void main() {
     v_river = vec2(0.0);
     v_height = lift;
     v_hole = vec4(0.0);
+    v_cell = v_grid;
+    v_shore = vec4(0.0);
+    v_shore_way = vec4(0.0, 0.0, 1.0, 0.0);
+    v_wave_form = vec4(0.0, 0.0, 1.0, 1000.0);
+    v_wave_look = vec4(0.0);
+    v_wave_size = vec4(0.0, 1.0, 0.0, 0.0);
+    v_wave_seed = vec4(0.0);
     v_slope = ((c >> 8u) & 1u) != 0u ? 1.0 : 0.0;
     v_bed = vec2(base.y, kDeepWater);
     gl_Position = camera.view_projection * vec4(world, 1.0);

@@ -1,8 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-// Ondas de lo que se mueve por el agua, en la GPU: dos rejillas alrededor de la
-// camara (celdas de 5 cm para un cuerpo, de 20 cm para una barca o un titan).
+// Ondas de lo que se mueve por el agua, en la GPU: tres rejillas alrededor de la
+// camara (celdas de 5 cm para un cuerpo, de 20 cm para una barca o un titan, y de
+// 80 cm para lo que se ve de lejos: 300 m de estela).
 //
 // La fuerza que devuelve el agua a su sitio es g * raiz(-laplaciana): cada onda
 // va a su velocidad (las cortas, despacio), como en el agua de verdad. De ahi
@@ -10,16 +11,28 @@
 // (13 x 13) es una suma de diferencias entre vecinos: no crea ni pierde agua, y
 // lo solido (hondura 0 en el mapa del fondo) no deja pasar nada: rebota.
 //
+// La ola que llega (el oleaje, que se calcula aparte) tampoco atraviesa lo solido: lo
+// que empujaria al otro lado de la pared se queda delante, sube por ella, rebota y
+// la rodea, y deja espuma donde pega. Aqui solo va esa diferencia: el agua que se
+// ve es el oleaje mas estas ondas.
+//
 // Un cuerpo aparta agua: al avanzar, la que ocupaba delante sube y detras queda
 // el hueco; al hundirse, la reparte alrededor. MISMA cuenta en la CPU
 // (CramionCore, water::RippleSimulation, con la que se prueba).
+//
+// La estela: lo que cruza el agua deprisa la deja revuelta. Esa espuma se queda en
+// su sitio, hace remolinos, se ensancha y se deshace a manchas en unos segundos
+// (WaterBody::wake_seconds), como la de un barco. Va en las tres rejillas a la vez.
 
 #include "water_field.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 1) uniform sampler2DArray bed_map;
-layout(set = 0, binding = 2, rgba32f) uniform image2DArray state;  // x altura, y velocidad, z espuma; 2 capas por nivel
+layout(set = 0, binding = 2, rgba32f) uniform image2DArray state;  // x altura, y velocidad, z salpicaduras, w estela; 2 capas por nivel
 layout(set = 0, binding = 3, rgba16f) uniform writeonly image2DArray result;  // altura, pendiente (x, z), espuma
+#define WATER_WAVES_ONLY
+#define water_bed bed_map
+#include "water_common.glsl"
 
 layout(push_constant) uniform PushConstants {
     uint mode;        // 0 un paso, 1 altura y pendiente para dibujar
@@ -47,18 +60,150 @@ const int kSpan = 8 + 2 * kRadius;
 const float kKernel[49] = float[](0.000000, -0.127723, -0.039871, -0.009083, -0.003593, -0.001790, -0.001022, -0.127723, -0.140178, -0.025601, -0.007636, -0.003266, -0.001685, -0.000980, -0.039871, -0.025601, -0.011061, -0.004996, -0.002532, -0.001424, -0.000870, -0.009083, -0.007636, -0.004996, -0.002986, -0.001790, -0.001115, 0.000000, -0.003593, -0.003266, -0.002532, -0.001790, -0.001224, -0.000837, 0.000000, -0.001790, -0.001685, -0.001424, -0.001115, -0.000837, 0.000000, 0.000000, -0.001022, -0.000980, -0.000870, 0.000000, 0.000000, 0.000000, 0.000000);
 const float kKernelSmall[25] = float[](0.000000, -0.149973, -0.046817, -0.010665, -0.004219, -0.149973, -0.164597, -0.030060, -0.008966, -0.003835, -0.046817, -0.030060, -0.012988, -0.005866, -0.002973, -0.010665, -0.008966, -0.005866, -0.003506, 0.000000, -0.004219, -0.003835, -0.002973, 0.000000, 0.000000);
 
-shared vec2 cells[kSpan * kSpan];  // altura, cuanto deja pasar el fondo
+shared vec4 cells[kSpan * kSpan];  // altura, cuanto deja pasar el fondo, la ola que llega, pared
+shared float froth[kSpan * kSpan];  // la espuma de la estela
+shared uint walls;                 // hay alguna pared a la vista de este grupo
 
-// 0 = solido o tierra, 1 = hondo.
-float passage(ivec2 p) {
-    if (push.bed_scale <= 0.0) return 1.0;
+// x: 0 = solido o tierra, 1 = hondo. y: 1 = una pared (lo que asoma de golpe; la playa, no).
+vec2 passage(ivec2 p) {
+    if (push.bed_scale <= 0.0) return vec2(1.0, 0.0);
     vec2 xz = push.corner + (vec2(p) + 0.5) * push.cell;
-    vec2 uv = (xz - push.bed_corner) * push.bed_scale;
-    if (any(lessThan(uv, vec2(0.002))) || any(greaterThan(uv, vec2(0.998)))) return 1.0;
-    vec4 bed = textureLod(bed_map, vec3(uv, push.bed_layer), 0.0);
-    if (bed.a < 0.03) return 0.0;  // dentro de una barca
+    vec2 uv;
+    int layer = int(push.bed_layer);
+    // El mapa fino (6 cm) mientras lo cubra: con el de medio metro una piedra es un cuadrado.
+    if (bedInside(0, xz, 0.01, uv)) {
+        layer = 0;
+    } else {
+        uv = (xz - push.bed_corner) * push.bed_scale;
+        if (any(lessThan(uv, vec2(0.002))) || any(greaterThan(uv, vec2(0.998)))) return vec2(1.0, 0.0);
+    }
+    vec4 bed = textureLod(bed_map, vec3(uv, float(layer)), 0.0);
+    if (bed.a < 0.03) return vec2(0.0);  // dentro de una barca
     float x = max(-bed.r, 0.0) * 6.2831853 / (push.cell * 12.0);
-    return x < 0.05 ? 0.0 : x * inversesqrt(1.0 + x * x);
+    return vec2(x < 0.05 ? 0.0 : x * inversesqrt(1.0 + x * x), smoothstep(0.2, 0.5, bed.r));
+}
+
+// La ola que llega a un punto como si no hubiera nada en medio (m sobre el nivel). La rejilla
+// fina lleva lo mas corto del oleaje y la gruesa el resto: cada ola choca una sola vez.
+const float kShortWaves = 14.0;  // lado (m) de la cascada, y 8 veces la longitud de onda, que ya es de la fina
+float incoming(vec2 xz) {
+    if (water.level.w < -0.5) return 0.0;
+    WaterBody b = water.bodies[int(water.level.w + 0.5)];
+    int type = int(b.extent.z + 0.5);
+    if (type > 1) return 0.0;
+    bool fine = push.level == 0u;
+    float rest = b.origin.y;
+    vec2 p = xz - b.origin.xz;
+    float t = water.time_count.x;
+    float depth = waterDepthSmooth(xz, rest);
+    float height = 0.0;
+    if (type == 0 && oceanAvailable()) {
+        vec4 shoal = oceanShoal(depth);
+        for (int c = 0; c < 4; ++c) {
+            if ((water.cascade_size[c] < kShortWaves) != fine) continue;
+            float lod = max(log2(push.cell * 4.0 * kOceanTexels / water.cascade_size[c]), 0.0);
+            height += textureLod(ocean_displacement, oceanUv(p, c), lod).y * shoal[c];
+        }
+    } else {
+        float peak = max(b.waves.y, 0.05);
+        for (int i = 0; i < kWaveCount; ++i) {
+            float len = peak * kWaveLengths[i];
+            if ((len * 8.0 < kShortWaves) != fine || len < push.cell * 6.0) continue;
+            float k = 2.0 * kWaterPi / len;
+            float angle = b.wind.x + kWaveDirections[i] * b.wind.y;
+            height += b.waves.x * kWaveAmplitudes[i] * waterShoal(k, depth) *
+                      sin(k * dot(vec2(cos(angle), sin(angle)), p) - sqrt(9.81 * k) * b.waves.z * t + kWavePhases[i]);
+        }
+    }
+    if (!fine && shoreHere(int(water.level.w + 0.5))) {
+        ShoreSite site = shoreSiteAt(p);
+        if (site.open > 0.0) height += shoreWave(shoreSea(t, 0.0, push.cell), site).height;
+    }
+    return height;
+}
+
+// La espuma de la estela en `q` (celdas del grupo), entre las cuatro de alrededor.
+float frothAt(vec2 q) {
+    q = clamp(q, vec2(0.0), vec2(float(kSpan) - 1.001));
+    vec2 corner = floor(q);
+    vec2 f = q - corner;
+    int i = int(corner.y) * kSpan + int(corner.x);
+    return mix(mix(froth[i], froth[i + 1], f.x), mix(froth[i + kSpan], froth[i + kSpan + 1], f.x), f.y);
+}
+
+// Remolinos del agua revuelta (el rotacional de un ruido: ni junta ni separa agua), en m/s para `1`.
+vec2 swirl(vec2 xz, float t) {
+    const float e = 0.3;
+    vec2 a = xz * 0.6 + vec2(t * 0.05, -t * 0.04);
+    float n = waterNoise(a);
+    vec2 v = vec2(waterNoise(a + vec2(0.0, e)) - n, n - waterNoise(a + vec2(e, 0.0))) / e;
+    a = xz * 1.9 + vec2(17.3 - t * 0.09, 5.1);
+    n = waterNoise(a);
+    return v + 0.6 * vec2(waterNoise(a + vec2(0.0, e)) - n, n - waterNoise(a + vec2(e, 0.0))) / e;
+}
+
+// A cuantos metros queda lo que se dibuja cortando la superficie (1000 = no se sabe).
+float solidNear(vec2 xz) {
+    vec2 uv;
+    for (int layer = 0; layer < 2; ++layer) {
+        if (bedInside(layer, xz, 0.01, uv)) return textureLod(bed_map, vec3(uv, float(layer)), 0.0).g;
+    }
+    return 1000.0;
+}
+
+// Cuanta espuma deja en `xz` un cuerpo que ha llegado a `at` avanzando hacia `heading`: la que
+// revuelve detras, de lado a lado, y la que abre con la proa, un hilo pegado a los costados.
+float wakeLeft(vec2 xz, RippleSource s, vec2 at, vec2 heading, float outside, float solid, float grain) {
+    vec2 across = vec2(-heading.y, heading.x);
+    vec2 other = vec2(-s.shape.y, s.shape.x);
+    float length_half = s.shape.z;
+    float width_half = s.shape.z;
+    if (s.shape.w >= 0.0) {
+        length_half = abs(dot(s.shape.xy, heading)) * s.shape.z + abs(dot(other, heading)) * s.shape.w;
+        width_half = abs(dot(s.shape.xy, across)) * s.shape.z + abs(dot(other, across)) * s.shape.w;
+    }
+    vec2 d = xz - at;
+    float behind = -dot(d, heading) - length_half;       // m por detras de la popa
+    float beside = abs(dot(d, across)) - width_half;     // m por fuera del costado
+    float soft = 0.7 * push.cell + 0.06 * width_half;
+    float reach = 0.8 * width_half + 1.5 * push.cell;
+    float stern = smoothstep(-0.7 * width_half - soft, 0.1 * width_half, behind) * (1.0 - smoothstep(0.4 * reach, reach, behind)) *
+                  (1.0 - smoothstep(-0.2 * width_half - soft, 0.05 * width_half + soft, beside));
+    float share = stern * (0.5 + 0.75 * grain);
+    if (push.level < 2u) {
+        // De proa a popa va a mas.
+        float along = clamp(1.0 + behind / (2.0 * length_half), 0.0, 1.0);
+        float near = solid < 900.0 ? 1.0 - smoothstep(0.03, 0.10 + 0.08 * width_half + push.cell, solid)
+                                   : 1.0 - smoothstep(0.0, 0.08 + 0.08 * width_half + push.cell, abs(outside));
+        near *= (1.0 - smoothstep(0.0, 0.25 * width_half + push.cell, outside)) * (1.0 - smoothstep(-0.2, 0.2, behind));
+        share = max(share, near * mix(0.4, 0.8, along) * (0.35 + 0.9 * grain));
+    }
+    return share;
+}
+
+// Los dos brazos de la V: la primera ola que abre la proa, que rompe (de 2,5 m/s para arriba). Sale
+// pegada al casco y se aparta 19,5 grados (Kelvin): seguida junto a la proa y a trozos mas atras.
+// Va con la ola, asi que es espuma de la que se apaga enseguida, no de la que se queda.
+float bowArms(vec2 xz, RippleSource s, vec2 at, vec2 heading, float pace, float grain) {
+    vec2 across = vec2(-heading.y, heading.x);
+    vec2 other = vec2(-s.shape.y, s.shape.x);
+    float length_half = s.shape.z;
+    float width_half = s.shape.z;
+    if (s.shape.w >= 0.0) {
+        length_half = abs(dot(s.shape.xy, heading)) * s.shape.z + abs(dot(other, heading)) * s.shape.w;
+        width_half = abs(dot(s.shape.xy, across)) * s.shape.z + abs(dot(other, across)) * s.shape.w;
+    }
+    vec2 d = xz - at;
+    float behind = length_half + 0.25 * width_half - dot(d, heading);  // m por detras de la proa
+    float reach = 3.0 * length_half + 1.2 * pace;
+    if (behind < -push.cell || behind > reach) return 0.0;
+    float line = max(1.15 * width_half * sqrt(clamp(behind / (1.4 * width_half), 0.0, 1.0)), 0.75 * width_half + 0.354 * behind);
+    line *= smoothstep(-0.2 * width_half - push.cell, 0.6 * width_half, behind);
+    float thick = 0.8 * push.cell + 0.10 * width_half + 0.018 * behind;
+    float away = (abs(dot(d, across)) - line) / thick;
+    float along = behind / reach;
+    float broken = smoothstep(mix(-0.1, 0.5, sqrt(along)), mix(0.35, 0.72, along), grain);
+    return exp(-away * away) * (1.0 - smoothstep(0.45, 1.0, along)) * broken * smoothstep(2.2, 5.5, pace) * smoothstep(0.2, 0.6, width_half);
 }
 
 void main() {
@@ -72,78 +217,160 @@ void main() {
                      (2.0 * push.cell);
         vec2 border = min(vec2(p), vec2(kSize - 1 - p)) / float(kSize);
         float fade = smoothstep(0.0, 0.07, min(border.x, border.y));
-        imageStore(result, ivec3(p, push.level), vec4(here.x, slope, here.z) * fade);
+        float foam = 1.0 - (1.0 - clamp(here.z, 0.0, 1.0)) * (1.0 - clamp(here.w, 0.0, 1.0));
+        imageStore(result, ivec3(p, push.level), vec4(here.x, slope, foam) * fade);
         return;
     }
+    if (gl_LocalInvocationIndex == 0u) walls = 0u;
+    memoryBarrierShared();
+    barrier();
     // Los vecinos, una vez por grupo.
     ivec2 first = ivec2(gl_WorkGroupID.xy) * 8 - kRadius;
     for (uint i = gl_LocalInvocationIndex; i < uint(kSpan * kSpan); i += 64u) {
         ivec2 q = first + ivec2(int(i) % kSpan, int(i) / kSpan);
         ivec2 old = q + push.shift;
         bool in_old = all(greaterThanEqual(old, ivec2(0))) && all(lessThan(old, ivec2(kSize)));
-        cells[i] = vec2(in_old ? imageLoad(state, ivec3(old, push.read_layer)).x : 0.0, passage(q));
+        vec2 open_wall = passage(q);
+        if (open_wall.y > 0.0) atomicOr(walls, 1u);
+        vec4 was = in_old ? imageLoad(state, ivec3(old, push.read_layer)) : vec4(0.0);
+        cells[i] = vec4(was.x, open_wall.x, 0.0, open_wall.y);
+        froth[i] = was.w;
     }
     memoryBarrierShared();
     barrier();
+    // La ola que llega, solo donde hay con que chocar (la rejilla lejana no: ya lo hace la gruesa).
+    if (walls != 0u && push.level < 2u) {
+        for (uint i = gl_LocalInvocationIndex; i < uint(kSpan * kSpan); i += 64u) {
+            ivec2 q = first + ivec2(int(i) % kSpan, int(i) / kSpan);
+            cells[i].z = incoming(push.corner + (vec2(q) + 0.5) * push.cell);
+        }
+        memoryBarrierShared();
+        barrier();
+    }
 
     ivec2 local = ivec2(gl_LocalInvocationID.xy) + kRadius;
-    vec2 center = cells[local.y * kSpan + local.x];
+    vec4 center = cells[local.y * kSpan + local.x];
     ivec2 old = p + push.shift;
     bool in_old = all(greaterThanEqual(old, ivec2(0))) && all(lessThan(old, ivec2(kSize)));
     vec4 value = in_old ? imageLoad(state, ivec3(old, push.read_layer)) : vec4(0.0);
+    float beat = push.dt * 60.0;  // lo que se quita en cada paso, medido para pasos de 1/60 s
     if (center.y <= 0.0) {
-        imageStore(state, ivec3(p, push.write_layer), vec4(0.0, 0.0, value.z * 0.97, 0.0));
+        // Dentro de algo solido no hay ondas, pero guarda el nivel del agua que lo rodea: cuando
+        // se aparte (algo que se mueve) queda agua a esa altura, no un hoyo que salta cada frame.
+        float level = 0.0;
+        float weight = 0.0;
+        for (int y = -4; y <= 4; ++y) {
+            for (int x = -4; x <= 4; ++x) {
+                vec4 n = cells[(local.y + y) * kSpan + local.x + x];
+                float w = n.y / float(1 + x * x + y * y);
+                level += w * n.x;
+                weight += w;
+            }
+        }
+        level = weight > 0.0 ? level / weight : value.x * pow(0.97, beat);
+        imageStore(state, ivec3(p, push.write_layer), vec4(level, 0.0, value.z * pow(0.97, beat), value.w * pow(0.97, beat)));
         return;
     }
     float pull = 0.0;
+    float strike = 0.0;  // lo que la ola empujaria a traves de la pared
     int r = push.radius;
     for (int y = -r; y <= r; ++y) {
         for (int x = -r; x <= r; ++x) {
             float k = r == 6 ? kKernel[abs(y) * 7 + abs(x)] : kKernelSmall[abs(y) * 5 + abs(x)];
-            vec2 n = cells[(local.y + y) * kSpan + local.x + x];
+            vec4 n = cells[(local.y + y) * kSpan + local.x + x];
             pull += k * min(n.y, center.y) * (n.x - center.x);
+            strike += k * n.w * (n.z - center.z);
         }
     }
     // Lo que apartan los cuerpos en este paso.
     vec2 xz = push.corner + (vec2(p) + 0.5) * push.cell;
     float added = 0.0;
     float foam = 0.0;
+    float left_behind = 0.0;  // estela que dejan ahora
+    float close = 0.0;        // cerca de algo que avanza
+    float broken_bow = 0.0;   // la ola que abre su proa, al romper
+    float grain = -1.0;
+    float solid = -1.0;
     int count = int(field.counts.y);
     for (int i = 0; i < count; ++i) {
         RippleSource s = field.sources[i];
-        if (uint(s.amount.w + 0.5) != push.level) continue;
+        bool own = uint(s.amount.w + 0.5) == push.level;
+        // Lo que empuja en este nivel: lo suyo y, en el lejano, las olas largas de lo grande.
+        float share = own ? 1.0 : push.level == 2u ? s.wake.y : 0.0;
+        if (share <= 0.0 && s.wake.x <= 0.0) continue;
         float small = s.shape.w < 0.0 ? s.shape.z : min(s.shape.z, s.shape.w);
         float soft = max(1.5 * push.cell, 0.15 * small);
         vec2 center_now = mix(s.center.zw, s.center.xy, push.part_to);
         vec2 center_before = mix(s.center.zw, s.center.xy, push.part_from);
         float now = outlineDistance(xz, center_now, s.shape);
-        if (now > small * 1.6 + 4.0 * soft + length(center_now - center_before)) continue;
+        float pace = length(s.center.xy - s.center.zw) * (push.part_to - push.part_from) / max(push.dt, 1e-4);  // m/s
+        bool arms = s.wake.x > 0.0 && push.level < 2u && pace > 2.2;
+        float reached = small * 1.6 + 4.0 * soft + length(center_now - center_before) + (s.wake.x > 0.0 ? 2.0 * s.shape.z : 0.0);
+        if (now > max(reached, arms ? 3.0 * max(s.shape.z, s.shape.w) + 1.2 * pace : 0.0)) continue;
+        if (s.wake.x > 0.0) {
+            vec2 gone = s.center.xy - s.center.zw;
+            float far = length(gone);
+            if (far > 1e-5) {
+                if (grain < 0.0) grain = waterNoise(xz * 1.4) * 0.6 + waterNoise(xz * 3.7 + 9.2) * 0.4;
+                if (solid < 0.0) solid = solidNear(xz);
+                left_behind = max(left_behind, s.wake.x * wakeLeft(xz, s, center_now, gone / far, now, solid, grain));
+                close = max(close, s.wake.x * (1.0 - smoothstep(0.5 * small, 1.6 * small + 2.0 * s.shape.z, now)));
+                if (arms) broken_bow = max(broken_bow, s.wake.x * bowArms(xz, s, center_now, gone / far, pace, grain));
+            }
+        }
+        if (share <= 0.0) continue;
+        if (!own) share *= small / (small + soft);  // (en celdas de 80 cm un casco estrecho apartaria de mas)
         // El borde, por fuera del cuerpo: si es solido (una caja, un casco) el
         // agua que aparta aparece a su alrededor, no dentro.
         float inside = 1.0 - smoothstep(0.0, 2.0 * soft, now);
-        if (s.amount.x > 0.0) added += s.amount.x * (inside - (1.0 - smoothstep(0.0, 2.0 * soft, outlineDistance(xz, center_before, s.shape))));
+        if (s.amount.x > 0.0) added += share * s.amount.x * (inside - (1.0 - smoothstep(0.0, 2.0 * soft, outlineDistance(xz, center_before, s.shape))));
+        if (!own) continue;
         if (s.amount.y != 0.0) {
             float ring = (now - 0.25 * small) / max(0.35 * small, push.cell);
             added += s.amount.y * (exp(-ring * ring) - 0.9 * inside);
         }
         if (s.amount.z > 0.0) foam += s.amount.z * (1.0 - smoothstep(0.0, small * 0.5 + 2.0 * push.cell, now));
     }
+    strike *= center.y * 9.81 / push.cell;  // m/s2: > 0, la ola pega y sube
+    // Donde pega con fuerza, espuma; y donde baja de golpe, algo.
+    foam += push.dt * (3.2 * smoothstep(0.5, 3.0, strike) + 1.2 * smoothstep(0.8, 3.5, -strike));
     float shallow = 1.0 - center.y;
-    float speed = (value.y - push.dt * 9.81 / push.cell * pull) * exp(-push.dt * (push.damping + 2.5 * shallow * shallow));
+    float speed = (value.y + push.dt * strike - push.dt * 9.81 / push.cell * pull) * exp(-push.dt * (push.damping + 2.5 * shallow * shallow));
     // Lo mas menudo se apaga antes (viscosidad): sin grano en la superficie.
-    vec2 left = cells[local.y * kSpan + local.x - 1], right = cells[local.y * kSpan + local.x + 1];
-    vec2 up = cells[(local.y - 1) * kSpan + local.x], down = cells[(local.y + 1) * kSpan + local.x];
+    vec4 left = cells[local.y * kSpan + local.x - 1], right = cells[local.y * kSpan + local.x + 1];
+    vec4 up = cells[(local.y - 1) * kSpan + local.x], down = cells[(local.y + 1) * kSpan + local.x];
     float curl = min(left.y, 1.0) * (left.x - center.x) + min(right.y, 1.0) * (right.x - center.x) + min(up.y, 1.0) * (up.x - center.x) +
                  min(down.y, 1.0) * (down.x - center.x);
     // Hacia el borde de la rejilla se apagan (nada rebota en el).
     vec2 border = min(vec2(p), vec2(kSize - 1 - p)) / (0.08 * float(kSize));
     float open = smoothstep(0.0, 1.0, min(min(border.x, border.y), 1.0));
-    float height = value.x + added + push.dt * speed + 0.012 * curl;
-    speed *= mix(0.9, 1.0, open);
-    height *= mix(0.95, 1.0, open);
+    float height = value.x + added + push.dt * speed + 0.012 * beat * curl;
+    speed *= pow(mix(0.9, 1.0, open), beat);
+    height *= pow(mix(0.95, 1.0, open), beat);
     // Tope suave: nada hace una columna de agua.
     float excess = max(abs(height) / push.limit - 0.7, 0.0);
-    height /= 1.0 + excess * 0.6;
-    foam = clamp(value.z * exp(-push.dt / 1.7) + foam, 0.0, 1.0);
-    imageStore(state, ivec3(p, push.write_layer), vec4(height, speed, foam, 0.0));
+    height /= 1.0 + excess * 0.6 * beat;
+    foam = clamp(max(value.z * exp(-push.dt / 1.7), 0.62 * broken_bow) + foam, 0.0, 1.0);
+
+    // --- La estela ---
+    int here = local.y * kSpan + local.x;
+    float around = 0.25 * (froth[here - 1] + froth[here + 1] + froth[here - kSpan] + froth[here + kSpan]);
+    float trail = froth[here];
+    if (trail + around > 1e-3) {
+        // Da vueltas (mas, recien hecha) y se ensancha poco a poco.
+        vec2 go = swirl(xz, water.time_count.x) * (0.07 + 0.22 * trail);
+        trail = mix(frothAt(vec2(local) - go * push.dt / push.cell), around, clamp(0.16 * push.dt / (push.cell * push.cell), 0.0, 0.45));
+        // Lo espeso se va enseguida y los hilos aguantan; a manchas, no toda a la vez.
+        float life = water.level.w > -0.5 ? water.bodies[int(water.level.w + 0.5)].under.z : 0.0;
+        life = life > 0.5 ? life : 20.0;
+        float patches = 0.55 + 0.95 * waterNoise(xz * 0.45 + 31.7);
+        trail = max(trail - push.dt * patches * trail * (3.2 * trail + 0.8) / life, 0.0);
+    }
+    if (close > 0.0 && push.level > 0u) {
+        // Las olas que abre la proa, si son empinadas, rompen: dos hilos de espuma en V.
+        float steep = length(vec2(right.x - left.x, down.x - up.x)) / (2.0 * push.cell);
+        left_behind = max(left_behind, 0.6 * close * smoothstep(0.16, 0.42, steep) * smoothstep(0.015, 0.07, abs(height)) * (0.4 + 0.8 * grain));
+    }
+    trail = clamp(max(trail, left_behind), 0.0, 1.0);
+    imageStore(state, ivec3(p, push.write_layer), vec4(height, speed, foam, trail));
 }

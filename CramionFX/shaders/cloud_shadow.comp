@@ -1,0 +1,72 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Sombra de las nubes: cuanta luz del sol llega. Dos mapas del suelo (y = 0)
+// alrededor de la camara, uno de cerca y otro de lejos (se ve desde arriba).
+// Cada texel es un rayo hacia el sol:
+//   r = lo que pasa de la capa entera, g = altura donde la luz entra en la nube (m),
+//   b = extincion por metro de altura desde ahi (1/m)
+// Con g y b quien lo lee sabe la sombra a cualquier altura: la montana que
+// asoma por encima de las nubes esta al sol.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "cloud_frame.glsl"
+#include "cloud_density.glsl"
+
+layout(push_constant) uniform PushConstants {
+    ivec4 region;  // x = mapa (0 cercano, 1 lejano), y = lado en texeles, z = primera fila, w = filas
+} push;
+
+const float kCloudExtinction = 0.045;
+
+void main() {
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, push.region.z);
+    if (texel.x >= push.region.y || texel.y >= min(push.region.y, push.region.z + push.region.w)) return;
+    vec3 to_light = CLOUD_TO_LIGHT;
+    // Sin nube: la altura, la de la cima (con 0, al filtrar entre un texel con
+    // nube y otro sin ella la montana de al lado salia al sol).
+    vec4 clear = vec4(1.0, CLOUD_TOP - clouds.to_light.w, 0.0, 1.0);
+    // Con el sol en el horizonte la sombra se estira kilometros: se apaga.
+    float strength = clouds.slant.w * smoothstep(0.03, 0.15, to_light.y);
+    if (strength <= 0.0) {
+        imageStore(cloud_output, ivec3(texel, push.region.x), clear);
+        return;
+    }
+    float side = push.region.x == 0 ? clouds.shadow.z : clouds.shadow.w;
+    vec2 xz = clouds.shadow.xy + ((vec2(texel) + 0.5) / float(push.region.y) - 0.5) * side;
+    float thick = CLOUD_TOP - CLOUD_BOTTOM;
+    // El suelo del mapa es y = 0 de la escena (con el origen flotante no es la
+    // altitud 0): las alturas de aqui, como la capa, son altitudes.
+    vec3 ground = vec3(xz.x, clouds.to_light.w, xz.y);
+    float t0 = (CLOUD_BOTTOM - ground.y) / to_light.y;
+    float t1 = min((CLOUD_TOP - ground.y) / to_light.y, t0 + 14000.0);
+    const int kSteps = 20;
+    float dt = (t1 - t0) / float(kSteps);
+    // De arriba abajo, como baja la luz.
+    float depth = 0.0;
+    float first = -1.0;
+    float weighted = 0.0;
+    for (int i = 0; i < kSteps; ++i) {
+        float t = t1 - dt * (float(i) + 0.5);
+        vec3 p = ground + to_light * t;
+        float h = (p.y - CLOUD_BOTTOM) / thick;
+        CloudPoint point = cloudField(cloudSpace(p, h), h, 1);
+        float filled = clamp(point.inside / (point.slope * dt) + 0.5, 0.0, 1.0) * mix(0.5, 1.0, smoothstep(0.0, 0.4, h)) * cloudShade(point);
+        if (filled <= 0.0) continue;
+        if (first < 0.0) first = p.y + 0.5 * dt * to_light.y;
+        depth += filled * dt;
+        weighted += filled * dt * p.y;
+    }
+    if (depth <= 0.0) {
+        imageStore(cloud_output, ivec3(texel, push.region.x), clear);
+        return;
+    }
+    float tau = depth * kCloudExtinction * CLOUD_DENSITY;
+    // La luz que rebota dentro tambien baja: bajo un cumulo no es de noche.
+    float through = max(exp(-tau), 0.85 / (1.0 + 0.11 * tau) * (1.0 - exp(-tau * 0.4)));
+    // La altura media de la nube dice lo repartida que esta.
+    float tall = max(first - weighted / depth, 20.0) * 2.0;
+    imageStore(cloud_output, ivec3(texel, push.region.x),
+               vec4(mix(1.0, through, strength), first - clouds.to_light.w, tau / tall, 1.0));
+}

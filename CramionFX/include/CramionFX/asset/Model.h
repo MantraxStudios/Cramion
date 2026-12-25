@@ -417,10 +417,16 @@ bool blendShapeTargetWeights(const ModelData& model, const float* weights, std::
 struct PackedBlendShapes {
     std::vector<std::uint32_t> offsets;
     std::vector<float> entries;
+    std::vector<float> reach;  // por destino: la delta mayor (lo que mas mueve un vertice a peso 1)
     std::uint32_t targets = 0;
     bool empty() const { return entries.empty(); }
 };
 PackedBlendShapes packBlendShapes(const ModelData& model);
+// Cuanto puede salirse un vertice de la malla base con esos pesos de destino:
+// la suma de lo que mueve cada uno (PackedBlendShapes::reach) por su peso. Los
+// que estan a 0 no cuentan: un modelo con muchas formas y pocas puestas a la
+// vez no crece por las que no usa.
+float blendShapeReach(const std::vector<float>& reach, const std::vector<float>& target_weights);
 // Referencia en la CPU de morph.comp (pruebas y el modo compatible): los
 // vertices con los pesos de destino aplicados (normales renormalizadas donde
 // alguna delta las mueve). `out` debe tener el tamano del modelo.

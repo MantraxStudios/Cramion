@@ -1,0 +1,212 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Junta los rayos de este cuadro (uno de cada cuatro texeles) con lo de los
+// cuadros anteriores, llevado a donde esta ahora: cada nube se mueve segun lo
+// lejos que esta y lo que la empuja el viento. Donde la historia no vale (algo
+// se quito de delante, la camara giro) se rellena con los rayos vecinos.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "cloud_frame.glsl"
+#include "cloud_layer.glsl"
+
+vec3 compress(vec3 c) { return c / (1.0 + dot(c, vec3(0.2126, 0.7152, 0.0722))); }
+vec3 expand(vec3 c) { return c / max(1.0 - dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.02); }
+
+// Catmull-Rom con 5 lecturas: la historia no se emborrona al moverse.
+vec4 sampleHistory(vec2 uv) {
+    vec2 size = clouds.sizes.zw;
+    vec2 position = uv * size;
+    vec2 center = floor(position - 0.5) + 0.5;
+    vec2 f = position - center;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 tc12 = (center + w2 / w12) / size;
+    vec2 tc0 = (center - 1.0) / size;
+    vec2 tc3 = (center + 2.0) / size;
+    vec4 sum = textureLod(cloud_history, vec3(tc12.x, tc0.y, 0.0), 0.0) * (w12.x * w0.y) +
+               textureLod(cloud_history, vec3(tc0.x, tc12.y, 0.0), 0.0) * (w0.x * w12.y) +
+               textureLod(cloud_history, vec3(tc12.x, tc12.y, 0.0), 0.0) * (w12.x * w12.y) +
+               textureLod(cloud_history, vec3(tc3.x, tc12.y, 0.0), 0.0) * (w3.x * w12.y) +
+               textureLod(cloud_history, vec3(tc12.x, tc3.y, 0.0), 0.0) * (w12.x * w3.y);
+    float weight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    sum /= weight;
+    return vec4(max(sum.rgb, vec3(0.0)), clamp(sum.a, 0.0, 1.0));
+}
+
+vec2 previousUv(vec3 direction, float distance_km) {
+    vec3 p = camera.position.xyz + direction * (distance_km * 1000.0) - clouds.drift.xyz;
+    vec4 clip = camera.previous_view_projection * vec4(p, 1.0);
+    return clip.w > 1.0e-4 ? clip.xy / clip.w * 0.5 + 0.5 : vec2(-1.0);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = ivec2(clouds.sizes.zw);
+    if (any(greaterThanEqual(p, size))) return;
+    int block = int(clouds.pattern.z);
+    ivec2 cell = p / block;
+    ivec2 last = ivec2(clouds.sizes.xy) - 1;
+    if (block == 1 && clouds.pattern.w < 0.5) {
+        // Todos los rayos y sin historia: tal cual.
+        imageStore(cloud_output, ivec3(p, 0), texelFetch(cloud_traced, ivec3(p, 0), 0));
+        imageStore(cloud_output, ivec3(p, 1), texelFetch(cloud_traced, ivec3(p, 1), 0));
+        return;
+    }
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    float limit = min(cloudSceneLimit(uv) * 0.001, 6.5e4);
+    vec2 traced_offset = clouds.pattern.xy;
+    bool fresh = block == 1 || all(equal(p - cell * block, ivec2(traced_offset)));
+
+    // --- Los rayos de alrededor ---
+    vec4 rays[9];
+    float clearest = 1.0;
+    for (int i = 0; i < 9; ++i) {
+        rays[i] = texelFetch(cloud_traced, ivec3(clamp(cell + ivec2(i % 3, i / 3) - 1, ivec2(0), last), 0), 0);
+        clearest = min(clearest, rays[i].a);
+    }
+    if (clearest >= 1.0 && texelFetch(cloud_history, ivec3(p, 0), 0).a >= 0.999 && clouds.pattern.w > 0.5) {
+        // Ni una nube, ni ahora ni antes: cielo limpio o lo que haya delante.
+        imageStore(cloud_output, ivec3(p, 0), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(cloud_output, ivec3(p, 1), vec4(0.0, 0.0, limit, 32.0));
+        return;
+    }
+    vec4 color = vec4(0.0);
+    vec2 weighted = vec2(0.0);
+    float total = 0.0;
+    vec4 low = vec4(1.0e9);
+    vec4 high = vec4(-1.0e9);
+    float nearest = kCloudInfinite;
+    float farthest = 0.0;
+    float first = kCloudInfinite;  // donde empieza la nube mas cercana
+    vec4 own_color = vec4(0.0);
+    vec2 own_weighted = vec2(0.0);
+    float own_limit = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 q = clamp(cell + ivec2(x, y), ivec2(0), last);
+            vec4 c = rays[(y + 1) * 3 + x + 1];
+            vec4 info = texelFetch(cloud_traced, ivec3(q, 1), 0);
+            vec2 away = vec2(q * block) + traced_offset - vec2(p);
+            float w = exp(-dot(away, away) * (block == 2 ? 0.30 : 1.4));
+            // Cortado antes de llegar a lo que se ve aqui: no sabe que hay detras.
+            bool reaches = info.z >= limit * 0.94;
+            if (!reaches) w *= 1.0e-3;
+            // Va mas alla: solo lo que queda delante.
+            else if (limit < info.z * 0.94 && limit < kCloudInfinite) {
+                vec4 cut = cloudUntil(c, info.xy, limit, info.z);
+                info.xy *= (1.0 - cut.a) / max(1.0 - c.a, 1.0e-4);
+                c = cut;
+            }
+            color += vec4(compress(c.rgb), c.a) * w;
+            weighted += info.xy * w;
+            total += w;
+            if (reaches) {
+                vec4 k = vec4(compress(c.rgb), c.a);
+                low = min(low, k);
+                high = max(high, k);
+                float opacity = 1.0 - c.a;
+                if (opacity > 0.02) {
+                    float mean = info.y / opacity;
+                    nearest = min(nearest, mean);
+                    farthest = max(farthest, mean);
+                    first = min(first, info.x / opacity);
+                }
+            }
+            if (x == 0 && y == 0) {
+                own_color = vec4(compress(c.rgb), c.a);
+                own_weighted = info.xy;
+                own_limit = info.z;
+            }
+        }
+    }
+    color /= total;
+    weighted /= total;
+    // Sin historia, tambien el texel que toca lleva la media de alrededor: un
+    // rayo suelto entre texeles rellenados se ve como una cuadricula.
+    vec4 smooth_color = color;
+    vec2 smooth_weighted = weighted;
+    if (fresh) {
+        color = own_color;
+        weighted = own_weighted;
+    }
+    float known = 0.0;  // cuadros de historia que valen aqui
+    float age = fresh ? 1.0 : 0.25;
+    float kept_limit = fresh ? own_limit : limit;
+
+    // --- La historia ---
+    if (clouds.pattern.w > 0.5) {
+        vec3 direction = normalize(cloudViewOffset(uv, 0.5));
+        float opacity = 1.0 - color.a;
+        float mean = opacity > 0.01 ? weighted.y / opacity : (farthest > 0.0 ? nearest : 200.0);
+        mean = clamp(mean, 0.01, 200.0);
+        vec2 before = previousUv(direction, mean);
+        if (all(greaterThan(before, vec2(0.0))) && all(lessThan(before, vec2(1.0)))) {
+            vec4 past_info = textureLod(cloud_history, vec3(before, 1.0), 0.0);
+            vec4 past_limits = textureGather(cloud_history, vec3(before, 1.0), 2);
+            float past_limit = min(min(past_limits.x, past_limits.y), min(past_limits.z, past_limits.w));
+            vec4 past = sampleHistory(before);
+            float past_age = past_info.w;
+            // Aquel rayo choco antes que este (algo se ha quitado de delante).
+            bool cut_short = past_limit < min(limit, 6.0e4) * 0.94 && past.a > 0.01;
+            if (!cut_short && past_age > 0.0) {
+                if (limit < kCloudInfinite && past_limit > limit * 1.06) {
+                    vec4 until = cloudUntil(past, past_info.xy, limit, past_limit);
+                    past_info.xy *= (1.0 - until.a) / max(1.0 - past.a, 1.0e-4);
+                    past = until;
+                }
+                vec4 k = vec4(compress(past.rgb), past.a);
+                // Cuanto se han separado en pantalla lo cercano y lo lejano: si
+                // la camara se desplaza, la historia se cine a lo de alrededor.
+                float slide = 0.0;
+                if (farthest > 0.0) slide = length((previousUv(direction, nearest) - previousUv(direction, max(farthest, nearest * 1.2))) * clouds.sizes.zw);
+                slide = clamp(slide, 0.0, 1.0);
+                // Un velo cercano y, detras, otra nube: la distancia media no es la
+                // de ninguno de los dos, y el velo llegaba tarde solo donde hay nube
+                // detras (su contorno salia dibujado, a escalones). Si lo de delante
+                // se mueve de otra manera y la historia no casa, manda lo de ahora.
+                if (first < mean && high.a >= low.a) {
+                    float apart = length((previousUv(direction, max(first, 0.005)) - before) * clouds.sizes.zw);
+                    float wrong = length(vec4(compress(past.rgb), past.a) - smooth_color) / (0.35 * length(high - low) + 0.012);
+                    slide = max(slide, clamp(apart, 0.0, 1.0) * smoothstep(1.0, 2.0, wrong));
+                }
+                // (Y es corta: junto a una nube cercana, avanzando, iba por detras
+                // y su borde salia a cuadros.)
+                past_age = min(past_age, mix(32.0, 1.5, slide));
+                if (high.a >= low.a) {
+                    vec4 room = (high - low) * mix(0.6, 0.08, slide) + mix(0.08, 0.01, slide);
+                    vec4 held = clamp(k, low - room, high + room);
+                    past_age *= 1.0 - 0.6 * clamp(length(held - k) * 4.0, 0.0, 1.0);
+                    k = held;
+                }
+                known = past_age;
+                // Con poca historia (o que no casa) manda la media de alrededor,
+                // igual en el texel que toca que en los otros tres.
+                float trust = smoothstep(0.0, 4.0, past_age);
+                if (fresh) {
+                    float raw = smoothstep(2.0, 6.0, past_age);
+                    color = mix(smooth_color, color, raw);
+                    weighted = mix(smooth_weighted, weighted, raw);
+                    float blend = max(max(1.0 / (past_age + 1.0), 1.0 - trust), clouds.drift.w);
+                    color = mix(k, color, blend);
+                    weighted = mix(past_info.xy, weighted, blend);
+                    age = min(past_age + 1.0, 32.0);
+                } else {
+                    color = mix(color, k, trust);
+                    weighted = mix(weighted, past_info.xy, trust);
+                    age = max(past_age, 0.25);
+                }
+            }
+        }
+    }
+    if (fresh && known <= 0.0) {
+        color = smooth_color;
+        weighted = smooth_weighted;
+    }
+    imageStore(cloud_output, ivec3(p, 0), vec4(expand(color.rgb), color.a));
+    imageStore(cloud_output, ivec3(p, 1), vec4(weighted, kept_limit, age));
+}

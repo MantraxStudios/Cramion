@@ -2,6 +2,7 @@
 #include "CramionFX/vk/TerrainPass.h"
 #include "CramionFX/vk/GBuffer.h"
 
+#include "CramionFX/asset/GroundTexture.h"
 #include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/asset/MobileTextures.h"
 #include "CramionFX/asset/TextureCompression.h"
@@ -30,6 +31,8 @@ namespace {
 
 constexpr std::uint32_t kPatchCells = 32;      // celdas por lado de un trozo
 constexpr std::uint32_t kLayerSize = 512;      // texturas de capa (se reescalan)
+constexpr std::uint32_t kMaxTerrainSlices = 16;  // laminas del array de texturas (terrain.frag)
+constexpr std::uint32_t kGroundColorSize = 1536;  // lado de las fotos del suelo sin repeticion (GroundBuild)
 constexpr vk::Format kHeightFormat = vk::Format::eR32Sfloat;
 constexpr vk::Format kSplatFormat = vk::Format::eR8G8B8A8Unorm;
 constexpr vk::Format kLayerFormat = vk::Format::eR8G8B8A8Unorm;
@@ -54,8 +57,18 @@ struct GpuTerrainParams {
     // variacion; color seco y su capa; altura, extincion, hasta donde las
     // briznas son todas y area de hoja; hacia el sol.
     core::Vec4 meadow[4];
+    // Sin repeticion (terrain_layers.glsl). De cada foto: su media (a = altura) y
+    // x = contraste de lejos, y = giro maximo, z = 1 normal + 2 superficie, w = 1 / metros.
+    core::Vec4 slice_mean[kMaxTerrainSlices];
+    core::Vec4 slice_shape[kMaxTerrainSlices];
+    core::Vec4 layer_ground[kMaxTerrainLayers];  // x = fuerza (0 = baldosas), y = estratos, z = relieve de cerca (m), w = triplanar
+    // La segunda version: x = su lamina (0 = no hay), z = parte del suelo. Y de la capa: y = escala de la altura, w = desplazamiento.
+    core::Vec4 layer_second[kMaxTerrainLayers];
+    core::Vec4 ground;       // xy = sitio de este terreno en el dibujo (m), z = manchas, w = calidad (0 = una muestra)
+    core::Vec4 ground_look;  // x = con relieve de cerca, z = lado de las fotos (pixeles)
 };
-static_assert(sizeof(GpuTerrainParams) == 16 * (2 + 3 * kMaxTerrainLayers + 2 + kMaxTerrainLayers + 1 + 4),
+static_assert(sizeof(GpuTerrainParams) == 16 * (2 + 3 * kMaxTerrainLayers + 2 + kMaxTerrainLayers + 1 + 4 +
+                                                2 * kMaxTerrainSlices + 2 * kMaxTerrainLayers + 2),
               "GpuTerrainParams debe coincidir con TerrainParams (std140)");
 
 // Debe coincidir con el push de terrain.vert.
@@ -160,7 +173,55 @@ std::vector<T>& writableCopy(std::shared_ptr<const std::vector<T>>& data, bool& 
     return const_cast<std::vector<T>&>(*data);
 }
 
+// El azar de terrain.frag (hash12) en la CPU.
+float groundHash(float x, float y) {
+    const auto fraction = [](float v) { return v - std::floor(v); };
+    float a = fraction(x * 0.1031f);
+    float b = fraction(y * 0.1031f);
+    float c = a;
+    const float d = a * (b + 33.33f) + b * (c + 33.33f) + c * (a + 33.33f);
+    a += d;
+    b += d;
+    c += d;
+    return fraction((a + b) * c);
+}
+
+// terrainNoise de terrain_layers.glsl: -1..1, una celda por unidad.
+float groundNoise(float x, float y) {
+    const float ix = std::floor(x);
+    const float iy = std::floor(y);
+    const float fx = x - ix;
+    const float fy = y - iy;
+    const float ux = fx * fx * fx * (fx * (fx * 6.0f - 15.0f) + 10.0f);
+    const float uy = fy * fy * fy * (fy * (fy * 6.0f - 15.0f) + 10.0f);
+    const float low = groundHash(ix, iy) * (1.0f - ux) + groundHash(ix + 1.0f, iy) * ux;
+    const float high = groundHash(ix, iy + 1.0f) * (1.0f - ux) + groundHash(ix + 1.0f, iy + 1.0f) * ux;
+    return (low * (1.0f - uy) + high * uy) * 2.0f - 1.0f;
+}
+
 }  // namespace
+
+core::Vec3 terrainMacro(float x, float z) {
+    // (La misma cuenta que terrainMacro en terrain_layers.glsl.)
+    const float qx = 0.8f * x - 0.6f * z;
+    const float qz = 0.6f * x + 0.8f * z;
+    const float a = groundNoise(x / 7.0f + 11.7f, z / 7.0f + 11.7f);
+    const float b = groundNoise(qx / 19.0f + 3.1f, qz / 19.0f + 3.1f);
+    const float c = groundNoise(x / 47.0f + 71.3f, z / 47.0f + 71.3f);
+    const float d = groundNoise(qx / 121.0f + 19.9f, qz / 121.0f + 19.9f);
+    const float e = groundNoise(x / 300.0f + 5.5f, z / 300.0f + 5.5f);
+    return core::Vec3{a * 0.2f + b * 0.3f + c * 0.35f + d * 0.35f + e * 0.2f, b * 0.35f - c * 0.45f + d * 0.3f + e * 0.5f,
+                      c * 0.4f - b * 0.3f - d * 0.5f + e * 0.5f};
+}
+
+core::Vec3 terrainMacroColor(const core::Vec3& color, const core::Vec3& macro, float strength) {
+    const float luma = color.x * 0.3f + color.y * 0.59f + color.z * 0.11f;
+    const float vivid = 1.0f - macro.z * 0.25f * strength;
+    const float light = 1.0f + macro.x * 0.2f * strength;
+    return core::Vec3{(luma + (color.x - luma) * vivid) * light * (1.0f + 0.07f * macro.y * strength),
+                      (luma + (color.y - luma) * vivid) * light,
+                      (luma + (color.z - luma) * vivid) * light * (1.0f - 0.09f * macro.y * strength)};
+}
 
 // Un terreno preparado en un hilo de trabajo: sus imagenes (copiandose en la
 // GPU hasta que `ticket` termine) y sus parametros por frame.
@@ -177,6 +238,25 @@ struct PreparedTerrain {
     TerrainPixels pixels;  // la copia de la CPU para los rayos (compartida, sin copiar)
     std::shared_ptr<GpuTicket> ticket;
     bool adopted = false;
+};
+
+struct TerrainPass::LayerSet {
+    ArrayTexture albedo;
+    ArrayTexture normal;
+    std::array<std::filesystem::path, kMaxTerrainLayers> albedo_paths{};  // las que se leyeron
+    std::array<std::filesystem::path, kMaxTerrainLayers> normal_paths{};
+    std::array<core::Vec3, kMaxTerrainLayers> average{};  // media de cada textura (sRGB)
+    // Alturas que se leyeron (van en el alfa del color de su capa).
+    std::array<std::filesystem::path, kMaxTerrainLayers> height_paths{};
+    // Del suelo sin repeticion (GroundBuild), por lamina: lo que mide
+    // terrain_layers.glsl de cada foto y si trae relieve y superficie. Las
+    // laminas 0..7 son las capas; despues, las segundas versiones.
+    std::array<asset::GroundTextureInfo, kMaxTerrainSlices> ground{};
+    std::array<bool, kMaxTerrainSlices> ground_normal{};
+    std::array<bool, kMaxTerrainSlices> ground_surface{};
+    std::array<int, kMaxTerrainLayers> second{-1, -1, -1, -1, -1, -1, -1, -1};
+    std::uint32_t color_side = kLayerSize;
+    std::uint32_t detail_side = kLayerSize;
 };
 
 // -----------------------------------------------------------------------------
@@ -302,10 +382,13 @@ void TerrainPass::destroy() {
         layer_bc7_.reset();
     }
     pending_layers_.clear();
+    upgrades_.clear();
     terrains_.clear();
     retired_.clear();
     layer_sets_.clear();
     grass_.reset();
+    plant_shadow_.reset();
+    plant_shadow_params_ = {};
     grass_interactors_.clear();
     grass_water_.clear();
     uploads_.clear();
@@ -337,12 +420,13 @@ void TerrainPass::createPipelines(const VulkanDevice& device, std::array<vk::For
     if (device.fillModeNonSolidSupported()) gbuffer_wire_pipeline_ = createTerrainPipeline(false, true, false, false);
     shadow_pipeline_ = createTerrainPipeline(true, false, false, false);
     variants_.clear();
-    for (std::uint32_t i = 0; i < 8; ++i) variants_.emplace_back(nullptr);
+    for (std::size_t i = 0; i < kVariants; ++i) variants_.emplace_back(nullptr);
     shadow_holes_pipeline_ = nullptr;
     variants_tried_ = 0;
 }
 
-vk::raii::Pipeline TerrainPass::createTerrainPipeline(bool shadow, bool wire, bool holes, bool features) const {
+vk::raii::Pipeline TerrainPass::createTerrainPipeline(bool shadow, bool wire, bool holes, bool features,
+                                                      bool no_repeat) const {
     const VulkanDevice& device = *device_;
     const vk::raii::ShaderModule vertex = shaders::loadModule(device, "terrain.vert.spv");
     // La sombra de siempre va sin fragment shader (solo profundidad).
@@ -369,12 +453,14 @@ vk::raii::Pipeline TerrainPass::createTerrainPipeline(bool shadow, bool wire, bo
     vk::PipelineDynamicStateCreateInfo dynamic{};
     dynamic.setDynamicStates(dynamic_states);
 
-    // terrain.frag: constant_id 20 = kTerrainHoles, 21 = kTerrainLayersPlus
-    // (la de siempre, sin especializar: las dos en false).
-    const std::array<VkBool32, 2> spec_values = {holes ? VK_TRUE : VK_FALSE, features ? VK_TRUE : VK_FALSE};
-    const std::array<vk::SpecializationMapEntry, 2> spec_entries = {
+    // terrain.frag: constant_id 20 = kTerrainHoles, 21 = kTerrainLayersPlus,
+    // 22 = kTerrainNoRepeat (la de siempre, sin especializar: todas en false).
+    const std::array<VkBool32, 3> spec_values = {holes ? VK_TRUE : VK_FALSE, features ? VK_TRUE : VK_FALSE,
+                                                 no_repeat ? VK_TRUE : VK_FALSE};
+    const std::array<vk::SpecializationMapEntry, 3> spec_entries = {
         vk::SpecializationMapEntry{20, 0, sizeof(VkBool32)},
-        vk::SpecializationMapEntry{21, sizeof(VkBool32), sizeof(VkBool32)}};
+        vk::SpecializationMapEntry{21, sizeof(VkBool32), sizeof(VkBool32)},
+        vk::SpecializationMapEntry{22, 2 * sizeof(VkBool32), sizeof(VkBool32)}};
     vk::SpecializationInfo spec{};
     spec.setMapEntries(spec_entries);
     spec.dataSize = sizeof(spec_values);
@@ -382,7 +468,7 @@ vk::raii::Pipeline TerrainPass::createTerrainPipeline(bool shadow, bool wire, bo
     std::vector<vk::PipelineShaderStageCreateInfo> stages = {{{}, vk::ShaderStageFlagBits::eVertex, *vertex, "main"}};
     if (*fragment) {
         stages.push_back({{}, vk::ShaderStageFlagBits::eFragment, *fragment, "main"});
-        if (!shadow && (holes || features)) stages.back().pSpecializationInfo = &spec;
+        if (!shadow && (holes || features || no_repeat)) stages.back().pSpecializationInfo = &spec;
     }
 
     vk::PipelineRasterizationStateCreateInfo raster{};
@@ -433,13 +519,13 @@ vk::raii::Pipeline TerrainPass::createTerrainPipeline(bool shadow, bool wire, bo
 
 void TerrainPass::ensurePipelines(const Terrain& terrain) {
     const bool holes = holesReady(terrain);
-    const std::uint32_t features = terrain.features ? 2u : 0u;
-    if ((!holes && features == 0) || device_ == nullptr || variants_.size() != 8) return;
+    const std::uint32_t features = terrain.no_repeat ? 8u : (terrain.features ? 2u : 0u);
+    if ((!holes && features == 0) || device_ == nullptr || variants_.size() != kVariants) return;
     const auto make = [&](std::uint32_t bit) {
-        if ((bit & 3u) == 0 || (variants_tried_ & (1u << bit)) != 0) return;
+        if ((bit & 11u) == 0 || (variants_tried_ & (1u << bit)) != 0) return;
         variants_tried_ |= 1u << bit;
         try {
-            variants_[bit] = createTerrainPipeline(false, (bit & 4u) != 0, (bit & 1u) != 0, (bit & 2u) != 0);
+            variants_[bit] = createTerrainPipeline(false, (bit & 4u) != 0, (bit & 1u) != 0, (bit & 2u) != 0, (bit & 8u) != 0);
         } catch (const std::exception& e) {
             // Sin ella se dibuja con la de siempre (sin agujeros ni triplanar).
             std::cerr << "[TerrainPass] No se pudo crear la variante " << bit << " del terreno: " << e.what() << '\n';
@@ -450,8 +536,8 @@ void TerrainPass::ensurePipelines(const Terrain& terrain) {
     make(features | wire);
     if (holes) make(features | wire | 1u);
     if (holes && terrain.desc.cast_shadows) {
-        if ((variants_tried_ & (1u << 8)) == 0) {
-            variants_tried_ |= 1u << 8;
+        if ((variants_tried_ & (1u << kVariants)) == 0) {
+            variants_tried_ |= 1u << kVariants;
             try {
                 shadow_holes_pipeline_ = createTerrainPipeline(true, false, true, false);
             } catch (const std::exception& e) {
@@ -463,8 +549,8 @@ void TerrainPass::ensurePipelines(const Terrain& terrain) {
 
 vk::Pipeline TerrainPass::gbufferPipelineFor(const Terrain& terrain, bool holes) const {
     const bool wire = wireframe_ && *gbuffer_wire_pipeline_;
-    const std::uint32_t key = (holes ? 1u : 0u) | (terrain.features ? 2u : 0u);
-    if (key != 0 && variants_.size() == 8) {
+    const std::uint32_t key = (holes ? 1u : 0u) | (terrain.no_repeat ? 8u : (terrain.features ? 2u : 0u));
+    if (key != 0 && variants_.size() == kVariants) {
         const vk::raii::Pipeline& variant = variants_[key | (wire ? 4u : 0u)];
         if (*variant) return *variant;
     }
@@ -778,14 +864,24 @@ void TerrainPass::setDesc(std::uint32_t id, const TerrainDesc& desc) {
         const std::filesystem::path normal = i < t.desc.layers.size() ? t.desc.layers[i].normal : std::filesystem::path{};
         const std::filesystem::path height = i < t.desc.layers.size() ? t.desc.layers[i].height : std::filesystem::path{};
         changed = changed || albedo != t.albedo_paths[i] || normal != t.normal_paths[i] || height != t.height_paths[i];
+        if (i < t.desc.layers.size()) {
+            const TerrainLayerDesc& layer = t.desc.layers[i];
+            changed = changed || layer.surface != t.more_paths[i * 4] || layer.second_albedo != t.more_paths[i * 4 + 1] ||
+                      layer.second_normal != t.more_paths[i * 4 + 2] || layer.second_surface != t.more_paths[i * 4 + 3];
+        } else {
+            changed = changed || !t.more_paths[i * 4].empty() || !t.more_paths[i * 4 + 1].empty();
+        }
     }
     // Triplanar o mezcla por altura: la otra variante de la pipeline (si no,
     // la de siempre, sin coste).
     t.features = t.desc.height_blend;
     for (const TerrainLayerDesc& layer : t.desc.layers) t.features = t.features || layer.triplanar;
+    // Sin repeticion: solo si hay fotos que poner (solo colores, lo de siempre).
+    t.no_repeat = false;
+    for (const TerrainLayerDesc& layer : t.desc.layers) t.no_repeat = t.no_repeat || (t.desc.no_repeat && !layer.albedo.empty());
     // Sin parar la GPU: si ya habia capas, el cambio pone sets nuevos y retira
     // los de antes (un frame en vuelo puede estar usandolos).
-    if (changed) requestLayerTextures(t);
+    if (changed || t.no_repeat != t.layers_no_repeat) requestLayerTextures(t);
     // Lo que cambia el color del terreno para los rayos: capas, tintes y hierba.
     std::uint64_t signature = 1469598103934665603ull ^ t.desc.layers.size();
     const auto mix_float = [&](float f) {
@@ -795,6 +891,13 @@ void TerrainPass::setDesc(std::uint32_t id, const TerrainDesc& desc) {
     };
     for (const TerrainLayerDesc& layer : t.desc.layers) {
         for (const float f : {layer.tint.x, layer.tint.y, layer.tint.z}) mix_float(f);
+        if (t.no_repeat) {
+            mix_float(layer.no_repeat);
+            mix_float(layer.second_amount);
+        }
+    }
+    if (t.no_repeat) {
+        for (const float f : {t.desc.variation, t.desc.pattern_offset.x, t.desc.pattern_offset.y}) mix_float(f);
     }
     const GrassDesc& grass = t.desc.grass;
     for (const float f : {grass.enabled ? 1.0f : 0.0f, static_cast<float>(grass.layer), static_cast<float>(grass.dry_layer),
@@ -877,6 +980,9 @@ std::shared_ptr<GpuTicket> TerrainPass::createArrayTexture(const VulkanDevice& d
         allocate.allocationSize = requirements.size;
         allocate.memoryTypeIndex =
             device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+        // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+        const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+        if (device.memoryPrioritySupported()) allocate.pNext = &priority;
         texture.memory = vk::raii::DeviceMemory(device.handle(), allocate);
         texture.image.bindMemory(*texture.memory, 0);
         vk::DeviceSize total = 0;
@@ -939,6 +1045,9 @@ std::shared_ptr<GpuTicket> TerrainPass::createArrayTexture(const VulkanDevice& d
     vk::MemoryAllocateInfo allocate{};
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device.memoryPrioritySupported()) allocate.pNext = &priority;
     texture.memory = vk::raii::DeviceMemory(device.handle(), allocate);
     texture.image.bindMemory(*texture.memory, 0);
 
@@ -1030,6 +1139,7 @@ std::shared_ptr<TerrainPass::LayerSet> TerrainPass::buildLayerSet(const VulkanDe
             set->normal_paths[i].clear();
             normal[i] = solidLayer(128, 128, 255, 255);
         }
+        set->ground_normal[i] = !set->normal_paths[i].empty();
         // Altura (mezcla por altura): su canal R en el alfa del color. Sin
         // ella el alfa sigue siendo el de la textura (height_from_alpha).
         if (!height_paths[i].empty()) {
@@ -1139,14 +1249,259 @@ std::shared_ptr<TerrainPass::LayerSet> TerrainPass::buildLayerSet(const VulkanDe
     return set;
 }
 
+// -----------------------------------------------------------------------------
+// Las fotos del suelo sin repeticion
+// -----------------------------------------------------------------------------
+
+// Una lamina por capa y otra por cada segunda version, de hasta 1536 pixeles de
+// color y 1024 de detalle (asset::GroundSlice), en BC7. La primera vez se empieza
+// con las fotos reducidas a 512 (medio segundo) y, mientras, un hilo comprime las
+// buenas y las deja en la cache del usuario; al estar en la GPU se cambian solas.
+struct TerrainPass::GroundBuild {
+    std::array<asset::GroundSliceFiles, kMaxTerrainSlices> files;
+    std::array<int, kMaxTerrainLayers> second{-1, -1, -1, -1, -1, -1, -1, -1};
+    std::uint32_t count = kMaxTerrainLayers;
+    std::uint32_t largest = kGroundColorSize;  // lado maximo del color (menos con la calidad baja)
+
+    explicit GroundBuild(const Terrain& terrain, HardwareTier tier) {
+        for (std::uint32_t i = 0; i < kMaxTerrainLayers; ++i) {
+            files[i] = asset::GroundSliceFiles{terrain.albedo_paths[i], terrain.normal_paths[i], terrain.more_paths[i * 4],
+                                               terrain.height_paths[i]};
+            if (terrain.more_paths[i * 4 + 1].empty()) continue;
+            second[i] = static_cast<int>(count);
+            files[count++] = asset::GroundSliceFiles{terrain.more_paths[i * 4 + 1], terrain.more_paths[i * 4 + 2],
+                                                     terrain.more_paths[i * 4 + 3], {}};
+        }
+        if (tier == HardwareTier::Low) largest = 1024;
+    }
+
+    // (Otra que la del camino de siempre: las mismas fotos, a otro tamano.)
+    std::string key() const {
+        std::string out = "suelo" + std::to_string(largest) + "|";
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const asset::GroundSliceFiles& f = files[i];
+            out += f.color.string() + "|" + f.normal.string() + "|" + f.surface.string() + "|" + f.height.string() + "|";
+        }
+        for (const int slice : second) out += std::to_string(slice) + ",";
+        return out;
+    }
+
+    // La clave de las capas que pidio un terreno (sus rutas y su modo).
+    static std::string keyOf(const Terrain& terrain, HardwareTier tier) {
+        if (terrain.layers_no_repeat) return GroundBuild(terrain, tier).key();
+        return layerKey(terrain.albedo_paths, terrain.normal_paths, terrain.height_paths);
+    }
+
+    // El lado de las dos imagenes: el de la foto mas grande, entre 512 y el tope.
+    void sides(std::uint32_t& color, std::uint32_t& detail) const {
+        asset::GroundSourceSide most;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const asset::GroundSourceSide side = asset::groundSourceSide(files[i]);
+            most.color = std::max(most.color, side.color);
+            most.detail = std::max(most.detail, side.detail);
+        }
+        color = most.color >= kGroundColorSize ? kGroundColorSize : (most.color >= 1024 ? 1024 : kLayerSize);
+        color = std::min(color, largest);
+        detail = most.detail >= 1024 && largest > 1024 ? 1024 : kLayerSize;
+    }
+
+    static std::shared_ptr<GpuTicket> createArray(const VulkanDevice& device, ArrayTexture& texture, std::uint32_t side,
+                                                  const std::vector<const asset::GroundMips*>& layers, bool compressed,
+                                                  std::shared_ptr<const void> owner) {
+        const auto count = static_cast<std::uint32_t>(layers.size());
+        const std::uint32_t mips = asset::groundMipCount(side);
+        const vk::Format format = compressed ? vk::Format::eBc7UnormBlock : kLayerFormat;
+        texture = ArrayTexture{};
+        vk::ImageCreateInfo info{};
+        info.imageType = vk::ImageType::e2D;
+        info.format = format;
+        info.extent = vk::Extent3D{side, side, 1};
+        info.mipLevels = mips;
+        info.arrayLayers = count;
+        info.samples = vk::SampleCountFlagBits::e1;
+        info.tiling = vk::ImageTiling::eOptimal;
+        info.usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+        info.initialLayout = vk::ImageLayout::eUndefined;
+        texture.image = vk::raii::Image(device.handle(), info);
+        const vk::MemoryRequirements requirements = texture.image.getMemoryRequirements();
+        vk::MemoryAllocateInfo allocate{};
+        allocate.allocationSize = requirements.size;
+        allocate.memoryTypeIndex = device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+        // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+        const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+        if (device.memoryPrioritySupported()) allocate.pNext = &priority;
+        texture.memory = vk::raii::DeviceMemory(device.handle(), allocate);
+        texture.image.bindMemory(*texture.memory, 0);
+        auto staging = std::make_shared<VulkanBuffer>();
+        staging->create(device, static_cast<vk::DeviceSize>(asset::groundMipBytes(side, compressed)) * count,
+                        vk::BufferUsageFlagBits::eTransferSrc,
+                        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+        std::vector<vk::BufferImageCopy> regions;
+        vk::DeviceSize offset = 0;
+        for (std::uint32_t l = 0; l < count; ++l) {
+            std::uint32_t extent = side;
+            for (std::uint32_t m = 0; m < mips; ++m) {
+                const std::vector<std::uint8_t>& level = (*layers[l])[m];
+                staging->write(level.data(), level.size(), offset);
+                vk::BufferImageCopy region{};
+                region.bufferOffset = offset;
+                region.imageSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, m, l, 1};
+                region.imageExtent = vk::Extent3D{extent, extent, 1};
+                regions.push_back(region);
+                offset += level.size();
+                extent = std::max(extent / 2, 1u);
+            }
+        }
+        const vk::Image image = *texture.image;
+        const vk::Buffer source = *staging->handle();
+        std::shared_ptr<GpuTicket> ticket = device.submitAsync(
+            [&](const vk::raii::CommandBuffer& cmd) {
+                barrier(cmd, image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+                        vk::PipelineStageFlagBits2::eTopOfPipe, vk::AccessFlagBits2::eNone,
+                        vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite, 0, mips, count);
+                cmd.copyBufferToImage(source, image, vk::ImageLayout::eTransferDstOptimal, regions);
+                barrier(cmd, image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+                        vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite,
+                        vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead, 0, mips, count);
+            },
+            {staging, std::move(owner)});
+        vk::ImageViewCreateInfo view{};
+        view.image = image;
+        view.viewType = vk::ImageViewType::e2DArray;
+        view.format = format;
+        view.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, mips, 0, count};
+        texture.view = vk::raii::ImageView(device.handle(), view);
+        return ticket;
+    }
+
+    // Las laminas (todas del mismo tamano y formato) a la GPU.
+    std::shared_ptr<LayerSet> upload(const VulkanDevice& device, const std::vector<asset::GroundSlice>& slices,
+                                     std::vector<std::shared_ptr<GpuTicket>>& tickets) const {
+        auto set = std::make_shared<LayerSet>();
+        std::vector<const asset::GroundMips*> color;
+        std::vector<const asset::GroundMips*> detail;
+        for (std::uint32_t i = 0; i < slices.size(); ++i) {
+            const asset::GroundSlice& slice = slices[i];
+            color.push_back(&slice.color);
+            detail.push_back(&slice.detail);
+            set->ground[i] = slice.info;
+            set->ground_normal[i] = slice.has_normal;
+            set->ground_surface[i] = slice.has_surface;
+            if (i >= kMaxTerrainLayers) continue;
+            set->average[i] = core::Vec3{slice.info.mean[0], slice.info.mean[1], slice.info.mean[2]};
+            if (slice.has_color) set->albedo_paths[i] = files[i].color;
+            if (slice.has_normal) set->normal_paths[i] = files[i].normal;
+            set->height_paths[i] = files[i].height;
+        }
+        set->second = second;
+        for (int& slice : set->second) {
+            // Una segunda version que no se pudo leer no cuenta.
+            if (slice >= 0 && !slices[static_cast<std::size_t>(slice)].has_color) slice = -1;
+        }
+        set->color_side = slices.front().color_side;
+        set->detail_side = slices.front().detail_side;
+        const bool compressed = slices.front().compressed;
+        tickets.push_back(createArray(device, set->albedo, set->color_side, color, compressed, set));
+        tickets.push_back(createArray(device, set->normal, set->detail_side, detail, compressed, set));
+        return set;
+    }
+
+    // En un hilo de trabajo: deja las laminas en `now` (state 1). Si faltaba
+    // alguna en la cache, las buenas llegan despues a `later`.
+    void run(const VulkanDevice& device, const std::shared_ptr<PendingLayers>& now, const std::shared_ptr<PendingLayers>& later,
+             const std::shared_ptr<LayerBc7Jobs>& jobs) const {
+        const auto started = std::chrono::steady_clock::now();
+        const auto seconds = [&started] {
+            return std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
+        };
+        std::uint32_t color_side = kLayerSize;
+        std::uint32_t detail_side = kLayerSize;
+        const bool bc7 = device.textureCompressionBcSupported();
+        if (bc7) sides(color_side, detail_side);
+        std::vector<asset::GroundSlice> slices(count);
+        std::vector<std::uint64_t> keys(count, 0);
+        std::vector<char> cached(count, 0);
+        const unsigned workers = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u);
+        if (bc7) {
+            parallel(workers, [&](std::uint32_t i) {
+                keys[i] = asset::groundSliceKey(files[i], color_side, detail_side);
+                cached[i] = asset::readGroundCache(asset::groundCacheFile(keys[i]), keys[i], slices[i]) ? 1 : 0;
+            });
+        }
+        const bool ready = bc7 && std::all_of(cached.begin(), cached.end(), [](char c) { return c != 0; });
+        if (!ready) {
+            slices.assign(count, {});
+            parallel(workers, [&](std::uint32_t i) { slices[i] = asset::loadGroundSlice(files[i], kLayerSize, kLayerSize); });
+        }
+        std::vector<std::shared_ptr<GpuTicket>> tickets;
+        now->set = upload(device, slices, tickets);
+        now->tickets = std::move(tickets);
+        now->state.store(1, std::memory_order_release);
+        std::cout << "[Terreno] Suelo sin repeticion: " << count << " fotos en " << seconds() << " s ("
+                  << (ready ? "cache, " + std::to_string(color_side) + " px, BC7" : std::string("reducidas a 512; las buenas, al comprimirlas"))
+                  << ")\n";
+        if (ready || !bc7 || jobs == nullptr || jobs->stop->load()) {
+            later->state.store(2, std::memory_order_release);
+            return;
+        }
+        slices.clear();
+        jobs->add(std::thread([build = *this, &device, later, keys, color_side, detail_side, workers, stop = jobs->stop] {
+            const auto begin = std::chrono::steady_clock::now();
+            try {
+                std::vector<asset::GroundSlice> good(build.count);
+                for (std::uint32_t i = 0; i < build.count; ++i) {
+                    if (stop->load()) break;
+                    // Otro terreno (u otro motor abierto) pudo dejarla hecha mientras.
+                    const std::filesystem::path file = asset::groundCacheFile(keys[i]);
+                    if (asset::readGroundCache(file, keys[i], good[i])) continue;
+                    good[i] = asset::loadGroundSlice(build.files[i], color_side, detail_side);
+                    if (!asset::compressGroundSlice(good[i], workers, *stop)) break;
+                    asset::writeGroundCache(file, keys[i], good[i]);
+                }
+                if (stop->load()) {
+                    later->state.store(2, std::memory_order_release);
+                    return;
+                }
+                std::vector<std::shared_ptr<GpuTicket>> uploads;
+                later->set = build.upload(device, good, uploads);
+                later->tickets = std::move(uploads);
+                later->state.store(1, std::memory_order_release);
+                std::cout << "[Terreno] Suelo comprimido (BC7, " << color_side << " px) en "
+                          << std::chrono::duration<float>(std::chrono::steady_clock::now() - begin).count()
+                          << " s: queda en la cache para los proximos arranques\n";
+            } catch (const std::exception& e) {
+                std::cerr << "[Terreno] No se pudieron comprimir las fotos del suelo: " << e.what() << "\n";
+                later->state.store(2, std::memory_order_release);
+            }
+        }));
+    }
+
+    template <typename Work>
+    void parallel(unsigned workers, const Work& work) const {
+        std::atomic<std::uint32_t> next{0};
+        const auto loop = [&] {
+            for (std::uint32_t i = next.fetch_add(1); i < count; i = next.fetch_add(1)) work(i);
+        };
+        std::vector<std::thread> threads;
+        for (unsigned t = 1; t < workers; ++t) threads.emplace_back(loop);
+        loop();
+        for (std::thread& thread : threads) thread.join();
+    }
+};
+
 void TerrainPass::requestLayerTextures(Terrain& terrain) {
     for (std::uint32_t i = 0; i < kMaxTerrainLayers; ++i) {
         const TerrainLayerDesc* layer = i < terrain.desc.layers.size() ? &terrain.desc.layers[i] : nullptr;
         terrain.albedo_paths[i] = layer != nullptr ? layer->albedo : std::filesystem::path{};
         terrain.normal_paths[i] = layer != nullptr ? layer->normal : std::filesystem::path{};
         terrain.height_paths[i] = layer != nullptr ? layer->height : std::filesystem::path{};
+        terrain.more_paths[i * 4 + 0] = layer != nullptr ? layer->surface : std::filesystem::path{};
+        terrain.more_paths[i * 4 + 1] = layer != nullptr ? layer->second_albedo : std::filesystem::path{};
+        terrain.more_paths[i * 4 + 2] = layer != nullptr ? layer->second_normal : std::filesystem::path{};
+        terrain.more_paths[i * 4 + 3] = layer != nullptr ? layer->second_surface : std::filesystem::path{};
     }
-    const std::string key = layerKey(terrain.albedo_paths, terrain.normal_paths, terrain.height_paths);
+    terrain.layers_no_repeat = terrain.no_repeat;
+    const std::string key = GroundBuild::keyOf(terrain, grass_tier_);
     // Otro terreno con las mismas texturas (las teselas de una rejilla): se
     // comparten, ni se vuelven a leer ni ocupan VRAM otra vez.
     if (const auto found = layer_sets_.find(key); found != layer_sets_.end()) {
@@ -1163,6 +1518,31 @@ void TerrainPass::requestLayerTextures(Terrain& terrain) {
     if (pending_layers_.contains(key)) return;
 
     if (!layer_bc7_) layer_bc7_ = std::make_shared<LayerBc7Jobs>();
+    if (terrain.layers_no_repeat) {
+        // Sin repeticion: sus fotos (GroundBuild).
+        auto now = std::make_shared<PendingLayers>();
+        auto later = std::make_shared<PendingLayers>();
+        upgrades_[key] = later;
+        const GroundBuild build(terrain, grass_tier_);
+        if (!async_layers_) {
+            build.run(*device_, now, later, layer_bc7_);
+            for (const auto& ticket : now->tickets) ticket->wait();
+            layer_sets_[key] = LayerEntry{now->set, 0};
+            if (swapLayerSet(terrain, now->set)) terrain.pending_layers.clear();
+            return;
+        }
+        pending_layers_.emplace(key, now);
+        device_->runTask([device = device_, build, now, later, jobs = layer_bc7_]() {
+            try {
+                build.run(*device, now, later, jobs);
+            } catch (const std::exception& e) {
+                std::cerr << "[Terreno] No se pudieron cargar las capas: " << e.what() << "\n";
+                now->state.store(2, std::memory_order_release);
+                later->state.store(2, std::memory_order_release);
+            }
+        });
+        return;
+    }
     if (!async_layers_) {
         // Como antes: leer y subir ahora mismo (espera a la copia, no a toda la GPU).
         std::vector<std::shared_ptr<GpuTicket>> tickets;
@@ -1250,6 +1630,32 @@ void TerrainPass::pollAsync() {
         }
         layer_sets_[it->first] = LayerEntry{pending.set, 0};
         it = pending_layers_.erase(it);
+    }
+    // Las fotos buenas del suelo, ya comprimidas: en lugar de las reducidas.
+    for (auto it = upgrades_.begin(); it != upgrades_.end();) {
+        PendingLayers& upgrade = *it->second;
+        const int state = upgrade.state.load(std::memory_order_acquire);
+        const auto entry = layer_sets_.find(it->first);
+        // (Sin las reducidas aun en su sitio, a esperar su turno.)
+        if (state == 0 || (state == 1 && entry == layer_sets_.end() && pending_layers_.contains(it->first))) {
+            ++it;
+            continue;
+        }
+        if (state == 1) {
+            bool done = true;
+            for (const auto& ticket : upgrade.tickets) done = done && (!ticket || ticket->done());
+            if (!done) {
+                ++it;
+                continue;
+            }
+            if (entry != layer_sets_.end()) {
+                const std::shared_ptr<LayerSet> before = std::exchange(entry->second.set, upgrade.set);
+                for (auto& [id, terrain] : terrains_) {
+                    if (before && terrain->layer_set == before) terrain->pending_layers = it->first;
+                }
+            }
+        }
+        it = upgrades_.erase(it);
     }
     // Terrenos esperando unas capas que ya estan.
     for (auto& [id, terrain] : terrains_) {
@@ -1460,9 +1866,19 @@ std::vector<TerrainPass::RayTracingSource> TerrainPass::rayTracingSources() cons
         for (std::uint32_t i = 0; i < kMaxTerrainLayers; ++i) {
             // Sin textura, terrain.frag pinta su tinte con manchas de media ~1.
             const core::Vec3 tint = i < t.desc.layers.size() ? t.desc.layers[i].tint : core::Vec3{1.0f, 1.0f, 1.0f};
-            const core::Vec3 base = t.layer_set ? t.layer_set->average[i] : core::Vec3{1.0f, 1.0f, 1.0f};
+            core::Vec3 base = t.layer_set ? t.layer_set->average[i] : core::Vec3{1.0f, 1.0f, 1.0f};
+            const int second = t.layer_set && t.no_repeat && i < t.desc.layers.size() ? t.layer_set->second[i] : -1;
+            if (second > 0) {
+                // (Con su segunda version, la mezcla de las dos.)
+                const std::array<float, 4>& mean = t.layer_set->ground[static_cast<std::size_t>(second)].mean;
+                const float part = std::clamp(t.desc.layers[i].second_amount, 0.0f, 1.0f);
+                base = base * (1.0f - part) + core::Vec3{mean[0], mean[1], mean[2]} * part;
+            }
             s.layer_color[i] = core::Vec3{base.x * tint.x, base.y * tint.y, base.z * tint.z};
+            s.layer_variation[i] = i < t.desc.layers.size() ? t.desc.variation * t.desc.layers[i].no_repeat : 0.0f;
         }
+        s.no_repeat = t.no_repeat;
+        s.pattern_offset = t.desc.pattern_offset;
         s.height_revision = t.height_revision;
         s.look_revision = t.look_revision;
         const GrassDesc& grass = t.desc.grass;
@@ -1850,10 +2266,26 @@ void TerrainPass::selectChunks(Terrain& terrain, const core::Vec3& camera, const
         terrain.camera_below = camera.y < ground;
     }
     const core::Frustum frustum(view_projection);
+    // De cerca a lejos: lo que tapa un monte no se llega a pintar.
+    struct Near {
+        float distance;
+        Chunk chunk;
+    };
+    thread_local std::vector<Near> order;
+    order.clear();
     walkChunks(
         terrain.desc, terrain.resolution, terrain.relief, camera,
         [&](const core::Aabb& box) { return frustum.intersects(box); },
-        [&](float u, float v, float size, float skirt) { terrain.chunks.push_back(Chunk{u, v, size, skirt}); });
+        [&](float u, float v, float size, float skirt) {
+            const TerrainDesc& d = terrain.desc;
+            const float x = d.origin.x + u * d.size;
+            const float z = d.origin.z + v * d.size;
+            const float dx = std::clamp(camera.x, x, x + size * d.size) - camera.x;
+            const float dz = std::clamp(camera.z, z, z + size * d.size) - camera.z;
+            order.push_back({dx * dx + dz * dz, Chunk{u, v, size, skirt}});
+        });
+    std::sort(order.begin(), order.end(), [](const Near& a, const Near& b) { return a.distance < b.distance; });
+    for (const Near& near_chunk : order) terrain.chunks.push_back(near_chunk.chunk);
 }
 
 std::uint64_t TerrainPass::localSignature(const core::Vec3& position, float range) const {
@@ -1953,6 +2385,34 @@ void TerrainPass::writeParams(Terrain& terrain, std::uint32_t frame) {
     params.grass_floor = floor.floor;
     params.grass_floor_color = floor.color;
     for (std::size_t i = 0; i < floor.meadow.size(); ++i) params.meadow[i] = floor.meadow[i];
+    // (Hacia el sol, tambien sin hierba: la sombra de las piedras del suelo.)
+    params.meadow[3] = core::Vec4{grass_to_sun_.x, grass_to_sun_.y, grass_to_sun_.z, floor.meadow[3].w};
+    // Sin repeticion.
+    for (std::uint32_t i = 0; i < kMaxTerrainLayers; ++i) {
+        const TerrainLayerDesc layer = i < d.layers.size() ? d.layers[i] : TerrainLayerDesc{};
+        params.layer_ground[i] = core::Vec4{std::clamp(layer.no_repeat, 0.0f, 1.0f),
+                                            layer.triplanar ? std::clamp(layer.strata, 0.0f, 1.0f) : 0.0f,
+                                            std::clamp(layer.relief, 0.0f, 0.5f), layer.triplanar ? 1.0f : 0.0f};
+        const int second = terrain.layer_set->second[i];
+        params.layer_second[i] = core::Vec4{static_cast<float>(std::max(second, 0)), layer.height_scale,
+                                            second > 0 ? std::clamp(layer.second_amount, 0.0f, 1.0f) : 0.0f, layer.height_offset};
+        params.slice_shape[i].w = 1.0f / std::max(layer.tiling, 0.01f);
+        if (second > 0) params.slice_shape[second].w = 1.0f / std::max(layer.second_tiling > 0.0f ? layer.second_tiling : layer.tiling, 0.01f);
+    }
+    for (std::uint32_t i = 0; i < kMaxTerrainSlices; ++i) {
+        const LayerSet& set = *terrain.layer_set;
+        const asset::GroundTextureInfo& info = set.ground[i];
+        params.slice_mean[i] = core::Vec4{info.mean[0], info.mean[1], info.mean[2], info.mean[3]};
+        params.slice_shape[i] = core::Vec4{info.far_gain, info.spin, (set.ground_normal[i] ? 1.0f : 0.0f) + (set.ground_surface[i] ? 2.0f : 0.0f),
+                                           params.slice_shape[i].w};
+    }
+    // Completa salvo en las tarjetas flojas; el relieve de cerca, desde las altas.
+    const int quality = ground_quality_ >= 0 ? ground_quality_
+                                             : (grass_tier_ == HardwareTier::Low ? 0 : (grass_tier_ == HardwareTier::Medium ? 1 : 2));
+    params.ground = core::Vec4{d.pattern_offset.x, d.pattern_offset.y, std::clamp(d.variation, 0.0f, 2.0f),
+                               static_cast<float>(quality)};
+    params.ground_look = core::Vec4{d.close_relief && quality >= 2 ? 1.0f : 0.0f, 0.0f,
+                                    static_cast<float>(terrain.layer_set->color_side), 0.0f};
     terrain.params[frame].write(&params, sizeof(params));
 }
 
@@ -2048,10 +2508,19 @@ void TerrainPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
                                 const vk::raii::DescriptorSet& frame_set) const {
     bool bound = false;
     vk::Pipeline bound_pipeline{};  // la variante de cada terreno (agujeros, triplanar...)
+    // Tambien los terrenos (las teselas de uno grande), de cerca a lejos.
+    std::vector<std::pair<float, const Terrain*>> order;
     for (const auto& [id, terrain] : terrains_) {
         if (terrain->chunks.empty() || frame >= terrain->sets.size() || (terrain->desc.render_layers & view_layers_) == 0u) {
             continue;  // (o sus capas no se ven en esta vista: RM2-capas)
         }
+        const TerrainDesc& d = terrain->desc;
+        const float dx = std::clamp(lod_camera_.x, d.origin.x, d.origin.x + d.size) - lod_camera_.x;
+        const float dz = std::clamp(lod_camera_.z, d.origin.z, d.origin.z + d.size) - lod_camera_.z;
+        order.emplace_back(dx * dx + dz * dz, terrain.get());
+    }
+    std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [distance, terrain] : order) {
         // Solo los trozos con agujeros llevan la que los descarta.
         const vk::Pipeline whole = gbufferPipelineFor(*terrain, false);
         const vk::Pipeline cut = holesReady(*terrain) ? gbufferPipelineFor(*terrain, true) : whole;
@@ -2176,9 +2645,10 @@ int TerrainPass::reloadLayerFile(const std::filesystem::path& file) {
                    (!terrain->normal_paths[i].empty() && same(terrain->normal_paths[i]) == wanted) ||
                    (!terrain->height_paths[i].empty() && same(terrain->height_paths[i]) == wanted);
         }
+        for (const std::filesystem::path& path : terrain->more_paths) uses = uses || (!path.empty() && same(path) == wanted);
         if (!uses) continue;
         ++count;
-        const std::string key = layerKey(terrain->albedo_paths, terrain->normal_paths, terrain->height_paths);
+        const std::string key = GroundBuild::keyOf(*terrain, grass_tier_);
         if (std::find(stale.begin(), stale.end(), key) == stale.end()) stale.push_back(key);
     }
     if (count == 0) return 0;
@@ -2187,8 +2657,7 @@ int TerrainPass::reloadLayerFile(const std::filesystem::path& file) {
     // Las que aun se estan leyendo terminan con lo que leyeron.
     for (const std::string& key : stale) layer_sets_.erase(key);
     for (auto& [id, terrain] : terrains_) {
-        if (std::find(stale.begin(), stale.end(), layerKey(terrain->albedo_paths, terrain->normal_paths, terrain->height_paths)) !=
-            stale.end()) {
+        if (std::find(stale.begin(), stale.end(), GroundBuild::keyOf(*terrain, grass_tier_)) != stale.end()) {
             requestLayerTextures(*terrain);
         }
     }

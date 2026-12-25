@@ -153,7 +153,7 @@ struct Options {
     bool flashlight = false;
     float flashlight_range = 25.0f;  // --flashlight-range
     float fog_density = -1.0f;  // --fog-density: polvo de la volumetrica (-1 = el de la escena)
-    int volumetric_steps = 0;   // --volumetric-steps: tramos por rayo (8-32; 0 = los del preset)
+    int volumetric_steps = 0;   // --volumetric-steps: rebanadas del aire (32 = 96, 16 = 64, 8 = 40; 0 = las del preset)
     bool sky = false;           // --sky: la camara mira al cielo
     bool rt_check = false;      // --rt-check: Render Texture leida a la CPU (camara del MCP)
     int cloud_steps = 0;        // --cloud-steps: pasos por rayo de las nubes (0 = los del preset)

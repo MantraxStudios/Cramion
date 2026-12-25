@@ -115,6 +115,8 @@ public:
     float nearPlane() const { return near_plane_; }
     float farPlane() const { return far_plane_; }
     float moveSpeed() const { return move_speed_; }
+    // Velocidad al volar (m/s); la rueda del raton la cambia igual.
+    void setMoveSpeed(float speed) { move_speed_ = speed < 1.0f ? 1.0f : (speed > 200.0f ? 200.0f : speed); }
 
 private:
     core::Vec3 position_{0.0f, 40.0f, 0.0f};

@@ -28,6 +28,9 @@ bool revealInFileManager(const std::filesystem::path& path);
 unsigned long spawnDetached(const std::filesystem::path& exe, const std::vector<std::string>& args,
                             const std::filesystem::path& working_dir = {});
 
+// Si un proceso sigue vivo (false tambien si no se puede mirar).
+bool processAlive(unsigned long pid);
+
 // Ejecuta y espera: devuelve el codigo de salida (-1 si no se pudo lanzar) y
 // deja en `output` lo que escribio en stdout (y stderr si `merge_stderr`).
 int runCapture(const std::vector<std::string>& argv, std::string& output, bool merge_stderr = false,

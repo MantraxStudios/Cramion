@@ -172,6 +172,20 @@ public:
         }
         return false;
     }
+    // Lo piden guiones y herramientas: vale sin acentos ni mayusculas.
+    bool choices(const Meta& m, int& v, std::span<const char* const> names) override {
+        if (enumeration(m, v, names)) return true;
+        const json* j = find(m);
+        if (j == nullptr || !j->is_string()) return false;
+        const std::string wanted = plainName(j->get<std::string>());
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (plainName(names[i]) == wanted) {
+                v = static_cast<int>(i);
+                return true;
+            }
+        }
+        return false;
+    }
     bool asset(const Meta& m, assets::AssetRef& ref, assets::AssetType type) override {
         const json* j = find(m);
         if (j == nullptr) {

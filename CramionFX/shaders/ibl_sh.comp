@@ -14,8 +14,11 @@
 layout(local_size_x = 64) in;
 
 layout(set = 0, binding = 0) uniform sampler2D sky_lut;
+// Los 9 que lee todo el mundo y los mismos aparte: con nubes, cloud_light.comp
+// rehace los primeros a partir de los segundos (IblProbe.h).
 layout(set = 0, binding = 1) writeonly buffer Irradiance {
     vec4 coefficients[9];
+    vec4 clear_sky[9];  // clear_sky[0].w = fraccion del suelo cubierta de agua
 } irradiance;
 layout(set = 0, binding = 2) uniform sampler2D environment_hdr;
 
@@ -103,6 +106,7 @@ void main() {
                 sum += partial[t][k];
             }
             irradiance.coefficients[k] = vec4(sum * band[k], 0.0);
+            irradiance.clear_sky[k] = vec4(sum * band[k], k == 0 ? push.wet : 0.0);
         }
     }
 }

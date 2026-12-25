@@ -19,6 +19,7 @@
 // Vulkan Memory Allocator (vendor/vma): tipo opaco, la cabecera solo la ven
 // los .cpp de CramionFX.
 struct VmaAllocator_T;
+struct VmaPool_T;
 
 namespace cramion::gfx {
 
@@ -171,14 +172,33 @@ public:
     VmaAllocator_T* allocator() const { return allocator_; }
     // Prioridad de cada reserva (VK_EXT_memory_priority): si no cabe todo en la
     // VRAM, el sistema saca a la memoria del PC un poco de todo y no lo ultimo
-    // que se creo. Destinos de render y mapas de sombras (VulkanImage) 1; lo
-    // demas, 0.5. Las texturas no van por debajo: las hojas las leen todos los
-    // pases y fuera de la VRAM costaban el doble de frame.
+    // que se creo. Destinos de render, mapas de sombras y lo que escribe la GPU
+    // en cada frame, 1; la escena de rayos, 0.8. Las mallas y las texturas, 0.4:
+    // algo por debajo de lo que reservan DLSS y FSR por su cuenta (0.5, sin
+    // ajuste), que fuera de la VRAM pasan de 1 a 11 ms. De ellas siempre hay
+    // muchas que no se ven, y el streaming las vuelve a bajar solo.
     bool memoryPrioritySupported() const { return memory_priority_supported_; }
     // Va en VmaAllocationCreateInfo::priority de TODAS las reservas de VMA. Sin
     // ella vale 0, y con la VRAM llena VMA ya no abre bloques nuevos: reserva
     // suelto cada recurso con esa prioridad, que es lo primero en salir.
-    static constexpr float kMemoryPriority = 0.5f;
+    static constexpr float kMemoryPriority = 0.4f;
+    // Almacenes de la escena de rayos, aparte de los bloques comunes. Scene: lo
+    // que leen los rayos, por delante de mallas y texturas (un rayo salta sin
+    // parar por esos buffers: fuera de la VRAM la luz rebotada costaba veinte
+    // veces mas). Passing: lo que solo vive unos frames (las BLAS antes de
+    // compactarlas), que en los bloques de los demas dejaba cientos de MB de
+    // huecos sin devolver. Nulos sin rayos: se usan los bloques comunes.
+    enum class RayMemory : std::uint8_t { Scene, Passing };
+    VmaPool_T* rayMemory(RayMemory kind) const { return ray_pools_[static_cast<std::size_t>(kind)]; }
+    std::uint32_t rayMemoryType() const { return ray_memory_type_; }
+    static constexpr float kRayMemoryPriority = 0.8f;
+    // Lo que pesa 1 MB o mas (mallas, texturas) lleva su propia memoria: al
+    // soltarse se devuelve entera. En los bloques comunes, lo pequeno que
+    // quedaba entre lo grande retenia mas de la mitad de cada bloque vacia
+    // (600 MB en un mapa grande con streaming). Si las reservas llegan a la
+    // mitad de las que admite el driver, vuelve a los bloques.
+    static constexpr vk::DeviceSize kOwnMemoryBytes = 1ull << 20;
+    bool ownMemory(vk::DeviceSize size) const;
     // Anillo de staging persistente (mapeado) de las subidas (UploadBatch).
     // Nulo antes de initialize y despues de shutdown.
     StagingRing* stagingRing() const { return staging_ring_.get(); }
@@ -303,6 +323,10 @@ public:
     // el editor abierto a la vez, ocupan la GPU). false si el driver no lo
     // informa.
     bool videoMemory(std::uint64_t& used_bytes, std::uint64_t& budget_bytes) const;
+    // Memoria de video ya reservada pero vacia: los huecos dentro de los bloques del
+    // asignador (VMA) que dejo lo que se fue. Cuenta como usada en videoMemory, y lo
+    // siguiente que se suba cabe ahi.
+    std::uint64_t reusableVideoMemory() const;
 
     // Cache de pipelines en disco: el primer arranque compila los shaders para
     // esta GPU y los siguientes los leen ya compilados. Todos los pipelines se
@@ -352,7 +376,10 @@ private:
     std::uint32_t transfer_family_ = UINT32_MAX;
     mutable std::mutex transfer_queue_mutex_;
 
+    void createRayPools();
     VmaAllocator_T* allocator_ = nullptr;
+    VmaPool_T* ray_pools_[2] = {nullptr, nullptr};  // RayMemory
+    std::uint32_t ray_memory_type_ = 0;
     std::shared_ptr<StagingRing> staging_ring_;  // (shared_ptr: tipo incompleto aqui)
 
     // Pool aparte para los comandos de usar y tirar (copias de staging).

@@ -69,6 +69,41 @@ ClipTarget clipTarget(const assets::AssetDatabase& database, const Uuid& model, 
 
 }  // namespace
 
+bool EditorApp::clipEditorDirty() const {
+    return clip_editor_ && clip_editor_->dirty && show_clip_editor_ && world_.valid(clip_editor_->entity);
+}
+
+// Los eventos y las curvas del clip abierto, a su .cranim o junto a su modelo.
+// true si no hay nada que guardar.
+bool EditorApp::saveClipEditor(std::string* error) {
+    if (!clipEditorDirty() || !sync_ || !database_) return true;
+    ClipEditorState& st = *clip_editor_;
+    const ecs::Entity target = world_.wrap(st.entity);
+    const ecs::MeshRenderer* renderer = target.tryGet<ecs::MeshRenderer>();
+    const ClipTarget where = clipTarget(*database_, renderer != nullptr ? renderer->model.uuid : Uuid{},
+                                       sync_->actorClipAsset(target, st.clip));
+    st.meta.sort();
+    std::string what;
+    bool ok = false;
+    if (!where.cranim.empty()) {
+        ok = ecs::saveClipMetaToCranim(where.cranim, st.meta, &what);  // la recarga en caliente lo relee
+    } else if (!where.sidecar.empty()) {
+        std::map<std::string, ecs::ClipMeta> clips;
+        std::error_code ec;
+        if (std::filesystem::exists(where.sidecar, ec)) ecs::loadModelClipMeta(where.sidecar, clips, &what);
+        clips[st.clip_name] = st.meta;
+        ok = ecs::saveModelClipMeta(where.sidecar, clips, &what);
+    } else {
+        what = "no se sabe de que archivo es el clip";
+    }
+    // Al momento en el clip cargado (el .cranim ya cargado no se relee solo).
+    if (ok) sync_->setActorClipMeta(target, st.clip, st.meta, scene_);
+    st.dirty = !ok;
+    st.status = ok ? "Guardado." : "No se pudo guardar: " + what;
+    if (!ok && error != nullptr) *error = what;
+    return ok;
+}
+
 void EditorApp::drawClipEditor() {
     if (!clip_editor_) clip_editor_ = std::make_shared<ClipEditorState>();
     ClipEditorState& st = *clip_editor_;
@@ -424,26 +459,7 @@ void EditorApp::drawClipEditor() {
     const ClipTarget where = clipTarget(*database_, renderer != nullptr ? renderer->model.uuid : Uuid{},
                                        sync_->actorClipAsset(target, st.clip));
     ImGui::BeginDisabled(!st.dirty);
-    if (ImGui::Button("Guardar")) {
-        st.meta.sort();
-        std::string error;
-        bool ok = false;
-        if (!where.cranim.empty()) {
-            ok = ecs::saveClipMetaToCranim(where.cranim, st.meta, &error);  // la recarga en caliente lo relee
-        } else if (!where.sidecar.empty()) {
-            std::map<std::string, ecs::ClipMeta> clips;
-            std::error_code ec;
-            if (std::filesystem::exists(where.sidecar, ec)) ecs::loadModelClipMeta(where.sidecar, clips, &error);
-            clips[clip.name] = st.meta;
-            ok = ecs::saveModelClipMeta(where.sidecar, clips, &error);
-        } else {
-            error = "no se sabe de que archivo es el clip";
-        }
-        // Al momento en el clip cargado (el .cranim ya cargado no se relee solo).
-        if (ok) sync_->setActorClipMeta(target, st.clip, st.meta, scene_);
-        st.dirty = !ok;
-        st.status = ok ? "Guardado." : "No se pudo guardar: " + error;
-    }
+    if (ImGui::Button("Guardar")) saveClipEditor(nullptr);
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextDisabled("%s", !where.cranim.empty() ? "en su .cranim" : "en <modelo>.crdata.crclipmeta");

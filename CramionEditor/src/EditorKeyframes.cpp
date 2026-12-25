@@ -150,7 +150,7 @@ const char* axisName(int channel, int channels) {
 
 ImU32 channelColor(const AnimationCurve& c, int channels) {
     if (channels >= 2 && c.channel <= 2) {
-        static constexpr ImU32 kAxes[] = {theme::kAxisX, theme::kAxisY, theme::kAxisZ};
+        const ImU32 kAxes[] = {theme::kAxisX, theme::kAxisY, theme::kAxisZ};
         return kAxes[c.channel];
     }
     const std::size_t h = std::hash<std::string>{}(c.component + "/" + c.property);
@@ -1282,7 +1282,7 @@ void EditorApp::drawAnimationCanvas(ImVec2 min, ImVec2 max) {
     // --- Teclado (con el raton sobre la ventana) ---
     const bool window_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
     if (!window_hovered || io.WantTextInput || ImGui::IsAnyItemActive()) return;
-    if (ImGui::IsKeyPressed(ImGuiKey_Space, false) && editing) st.playing = !st.playing;
+    if (ImGui::IsKeyPressed(ImGuiKey_Space, false) && editing && !io.KeyCtrl) st.playing = !st.playing;
     if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) st.fit_request = true;
     if (editing) {
         if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) st.time = io.KeyShift ? range_start : snapTime(st.time, fps) - 1.0f / fps;

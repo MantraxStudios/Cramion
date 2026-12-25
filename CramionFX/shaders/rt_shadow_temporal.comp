@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "depth_position.glsl"
 
 // Acumulacion temporal de las sombras por rayos (rt_shadows.comp), a
 // resolucion completa.
@@ -204,8 +207,7 @@ void main() {
 
     // --- Donde estaba este punto el frame anterior ---
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
-    vec4 world = camera.inverse_view_projection * vec4(uv * 2.0 - 1.0, depth, 1.0);
-    world /= world.w;
+    vec4 world = vec4(camera.position.xyz + offsetFromDepth(camera.view, camera.projection, uv * 2.0 - 1.0, depth), 1.0);
     vec4 previous_clip = push.previous_view_projection * world;
     bool history = push.params.x > 0.5 && previous_clip.w > 0.0;
     bool moving;

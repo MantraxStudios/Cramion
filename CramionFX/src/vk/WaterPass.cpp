@@ -1,6 +1,7 @@
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/WaterPass.h"
 
+#include "CramionFX/vk/GBuffer.h"
 #include "CramionFX/vk/TransparentFog.h"
 #include "CramionFX/vk/VoxelPass.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -19,12 +20,15 @@ struct GpuWaterUniform {
     core::Vec4 cascade_size{};   // lado de cada cascada del oceano (m)
     core::Vec4 cascade_slope{};  // varianza de la pendiente de cada cascada
     core::Vec4 ocean{};          // x choppiness, y altura significativa, z niveles del clipmap, w = calidad Baja (1)
-    core::Vec4 ripple_window[WaterField::kRippleLevels]{};  // de aqui a `shore`: WaterFieldUniform
+    core::Vec4 ripple_window[WaterField::kRippleLevels]{};  // de aqui a `wash_window`: WaterFieldUniform
     core::Vec4 bed_window[WaterField::kMapLayers]{};
     core::Vec4 bed_plane[WaterField::kMapLayers]{};
     core::Vec4 level{};
     core::Vec4 lens{};
     core::Vec4 shore{};
+    core::Vec4 shore_more{};
+    core::Vec4 shore_window[kWaterShoreLevels]{};
+    core::Vec4 wash_window[kWaterShoreLevels]{};
     core::Vec4 breeze{};         // rizado de lagos y rios: capa y escala del grande y del pequeno
     core::Vec4 breeze_gain{};
     GpuWaterBody bodies[kMaxWaterBodies];
@@ -108,16 +112,21 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
     }
 
     const auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
-    const std::array<vk::DescriptorSetLayoutBinding, 6> bindings = {{
+    const std::array<vk::DescriptorSetLayoutBinding, 10> bindings = {{
         {0, vk::DescriptorType::eUniformBuffer, 1, stages},
         {1, vk::DescriptorType::eCombinedImageSampler, 1, stages},  // ondas de lo que se mueve (WaterField)
         {2, vk::DescriptorType::eCombinedImageSampler, 1, stages},  // oceano: desplazamiento + espuma
         {3, vk::DescriptorType::eCombinedImageSampler, 1, stages},  // oceano: derivadas (normal)
         {4, vk::DescriptorType::eCombinedImageSampler, 1, stages},  // mapa del fondo (WaterField)
         {5, vk::DescriptorType::eCombinedImageSampler, 1, stages},  // espuma (WaterField)
+        {6, vk::DescriptorType::eCombinedImageSampler, 1, stages},  // llegada de las olas de orilla (WaterField)
+        {7, vk::DescriptorType::eCombinedImageSampler, 1, stages},  // y su lamina sobre la arena (WaterField)
+        {8, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},  // color de lo de detras (setSurface)
+        {9, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},  // y su normal
     }};
     vk::DescriptorSetLayoutCreateInfo set_info{};
-    set_info.setBindings(bindings);
+    set_info.bindingCount = compat::lite() ? 8u : 10u;  // (alli no caben mas texturas)
+    set_info.pBindings = bindings.data();
     set_layout_ = vk::raii::DescriptorSetLayout(device.handle(), set_info);
 
     // Set 3: la niebla de lo transparente (Cramion 3.0, water.frag).
@@ -134,7 +143,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
 
     const std::array<vk::DescriptorPoolSize, 2> sizes = {{
         {vk::DescriptorType::eUniformBuffer, frames_in_flight},
-        {vk::DescriptorType::eCombinedImageSampler, frames_in_flight * 5},
+        {vk::DescriptorType::eCombinedImageSampler, frames_in_flight * 9},
     }};
     vk::DescriptorPoolCreateInfo pool_info{};
     pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
@@ -150,6 +159,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
     createOcean(device);
     field_.create(device, frames_in_flight);
     writeFieldImages();
+    writeSurface();
 
     uniforms_.resize(frames_in_flight);
     for (std::uint32_t i = 0; i < frames_in_flight; ++i) {
@@ -177,6 +187,9 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
             device.handle().updateDescriptorSets(image_write, nullptr);
         }
     }
+    std::vector<vk::DescriptorBufferInfo> water_infos;
+    for (const VulkanBuffer& buffer : uniforms_) water_infos.push_back({*buffer.handle(), 0, sizeof(GpuWaterUniform)});
+    field_.connectWaves(water_infos, {*ocean_sampler_, *displacement_.sampled, vk::ImageLayout::eShaderReadOnlyOptimal});
 
     // --- Pipeline: mezcla sobre la imagen HDR con su propia profundidad ---
     // Escribe profundidad (en una copia de la de la escena, ver
@@ -246,7 +259,49 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
     info.layout = *layout_;
-    pipeline_ = compat::makeGraphicsPipeline(device, info);
+    // Lo que tapa el agua va en su segunda salida, y el alfa de la imagen lleva la mascara reactiva de la espuma que corre
+    // (water.frag, kTwoSources). Sin mezcla de dos fuentes (o en el modo compatible), como siempre.
+    if (!compat::lite() && device.physicalDevice().getFeatures().dualSrcBlend == VK_TRUE) {
+        vk::PipelineColorBlendAttachmentState two_sources = blend_attachment;
+        two_sources.srcColorBlendFactor = vk::BlendFactor::eSrc1Alpha;
+        two_sources.dstColorBlendFactor = vk::BlendFactor::eOneMinusSrc1Alpha;
+        two_sources.srcAlphaBlendFactor = vk::BlendFactor::eOne;
+        two_sources.dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
+        vk::PipelineColorBlendStateCreateInfo two_blend{};
+        two_blend.setAttachments(two_sources);
+        const VkBool32 yes = VK_TRUE;
+        const vk::SpecializationMapEntry entry{0, 0, sizeof(VkBool32)};
+        const vk::SpecializationInfo specialization{1, &entry, sizeof(yes), &yes};
+        std::array<vk::PipelineShaderStageCreateInfo, 2> two_stages = shader_stages;
+        two_stages[1].pSpecializationInfo = &specialization;
+        vk::GraphicsPipelineCreateInfo two_info = info;
+        two_info.setStages(two_stages);
+        two_info.pColorBlendState = &two_blend;
+        pipeline_ = compat::makeGraphicsPipeline(device, two_info);
+    } else {
+        pipeline_ = compat::makeGraphicsPipeline(device, info);
+    }
+
+    // --- Gotas y neblina de las olas de orilla: carteles sin vertices (salen de su numero), detras de la profundidad ---
+    {
+        const vk::raii::ShaderModule spray_vertex = shaders::loadModule(device, "water_spray.vert.spv");
+        const vk::raii::ShaderModule spray_fragment = shaders::loadModule(device, "water_spray.frag.spv");
+        const std::array<vk::PipelineShaderStageCreateInfo, 2> spray_stages = {{
+            {{}, vk::ShaderStageFlagBits::eVertex, *spray_vertex, "main"},
+            {{}, vk::ShaderStageFlagBits::eFragment, *spray_fragment, "main"},
+        }};
+        vk::PipelineVertexInputStateCreateInfo no_input{};
+        vk::PipelineDepthStencilStateCreateInfo only_test = depth;
+        only_test.depthWriteEnable = VK_FALSE;
+        vk::PipelineRasterizationStateCreateInfo spray_raster = raster;
+        spray_raster.depthClampEnable = VK_FALSE;
+        vk::GraphicsPipelineCreateInfo spray_info = info;
+        spray_info.setStages(spray_stages);
+        spray_info.pVertexInputState = &no_input;
+        spray_info.pDepthStencilState = &only_test;
+        spray_info.pRasterizationState = &spray_raster;
+        spray_pipeline_ = compat::makeGraphicsPipeline(device, spray_info);
+    }
 
     // --- Bajo el agua: triangulo a pantalla completa, sin profundidad ---
     {
@@ -280,6 +335,55 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         line_info.setStages(line_stages);
         line_info.pColorBlendState = &blend;
         line_pipeline_ = compat::makeGraphicsPipeline(device, line_info);
+
+        // Lo mojado: las rocas y los muros multiplican el color (rgb) y la rugosidad
+        // (b de la normal) del G-buffer, sin tocar lo demas; la arena de la playa
+        // mezcla los suyos (la pelicula de agua es lisa y su espuma, blanca). Cada
+        // destino con su mascara: sin independentBlend (moviles viejos) no hay.
+        if (device.independentBlendSupported()) {
+            const vk::raii::ShaderModule wet = shaders::loadModule(device, "water_wet.frag.spv");
+            const std::array<vk::PipelineShaderStageCreateInfo, 2> wet_stages = {{
+                {{}, vk::ShaderStageFlagBits::eVertex, *fullscreen, "main"},
+                {{}, vk::ShaderStageFlagBits::eFragment, *wet, "main"},
+            }};
+            std::array<vk::PipelineColorBlendAttachmentState, 2> multiply{};
+            for (vk::PipelineColorBlendAttachmentState& state : multiply) {
+                state.blendEnable = VK_TRUE;
+                state.srcColorBlendFactor = vk::BlendFactor::eDstColor;
+                state.dstColorBlendFactor = vk::BlendFactor::eZero;
+                state.colorBlendOp = vk::BlendOp::eAdd;
+                state.srcAlphaBlendFactor = vk::BlendFactor::eZero;
+                state.dstAlphaBlendFactor = vk::BlendFactor::eOne;
+                state.alphaBlendOp = vk::BlendOp::eAdd;
+            }
+            multiply[0].colorWriteMask =
+                vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB;
+            multiply[1].colorWriteMask = vk::ColorComponentFlagBits::eB;
+            vk::PipelineColorBlendStateCreateInfo wet_blend{};
+            wet_blend.setAttachments(multiply);
+            const std::array<vk::Format, 2> wet_formats = {GBuffer::kAlbedoFormat, GBuffer::kNormalFormat};
+            vk::PipelineRenderingCreateInfo wet_rendering{};
+            wet_rendering.setColorAttachmentFormats(wet_formats);
+            vk::GraphicsPipelineCreateInfo wet_info = under_info;
+            wet_info.pNext = &wet_rendering;
+            wet_info.setStages(wet_stages);
+            wet_info.pColorBlendState = &wet_blend;
+            wet_pipeline_ = compat::makeGraphicsPipeline(device, wet_info);
+
+            const VkBool32 beach = VK_TRUE;
+            const vk::SpecializationMapEntry entry{0, 0, sizeof(VkBool32)};
+            const vk::SpecializationInfo specialization{1, &entry, sizeof(beach), &beach};
+            std::array<vk::PipelineShaderStageCreateInfo, 2> beach_stages = wet_stages;
+            beach_stages[1].pSpecializationInfo = &specialization;
+            for (vk::PipelineColorBlendAttachmentState& state : multiply) {
+                state.srcColorBlendFactor = vk::BlendFactor::eOne;
+                state.dstColorBlendFactor = vk::BlendFactor::eSrcAlpha;
+                state.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB;
+            }
+            wet_blend.setAttachments(multiply);
+            wet_info.setStages(beach_stages);
+            wet_beach_pipeline_ = compat::makeGraphicsPipeline(device, wet_info);
+        }
     }
 
     // --- Agua de bloques: los vertices empaquetados del VoxelPass (2 uint32) ---
@@ -321,6 +425,9 @@ void WaterPass::createOceanImage(const VulkanDevice& device, OceanImage& out, vk
     allocate_info.allocationSize = requirements.size;
     allocate_info.memoryTypeIndex =
         device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device.memoryPrioritySupported()) allocate_info.pNext = &priority;
     out.memory = vk::raii::DeviceMemory(device.handle(), allocate_info);
     out.image.bindMemory(*out.memory, 0);
 
@@ -371,6 +478,10 @@ void WaterPass::setTextureFiltering(const TextureFiltering& filtering) {
         }
         device_->handle().updateDescriptorSets(writes, nullptr);
     }
+    // La simulacion de las ondas tambien lee el oleaje: sin esto se quedaba con el muestreador destruido.
+    std::vector<vk::DescriptorBufferInfo> water_infos;
+    for (const VulkanBuffer& buffer : uniforms_) water_infos.push_back({*buffer.handle(), 0, sizeof(GpuWaterUniform)});
+    field_.connectWaves(water_infos, {*ocean_sampler_, *displacement_.sampled, vk::ImageLayout::eShaderReadOnlyOptimal});
 }
 
 void WaterPass::createOcean(const VulkanDevice& device) {
@@ -471,17 +582,32 @@ void WaterPass::createOcean(const VulkanDevice& device) {
     ocean_ready_ = false;
 }
 
-// Lo de WaterField que lee el agua: ondas, fondo y espuma.
+// Lo de WaterField que lee el agua: ondas, fondo, espuma y olas de orilla.
 void WaterPass::writeFieldImages() {
-    const std::array<vk::DescriptorImageInfo, 3> infos = {field_.rippleInfo(), field_.bedInfo(), field_.foamInfo()};
-    constexpr std::array<std::uint32_t, 3> kBindings = {1, 4, 5};
+    const std::array<vk::DescriptorImageInfo, 5> infos = {field_.rippleInfo(), field_.bedInfo(), field_.foamInfo(), field_.shoreInfo(),
+                                                          field_.washInfo()};
+    constexpr std::array<std::uint32_t, 5> kBindings = {1, 4, 5, 6, 7};
     for (const vk::raii::DescriptorSet& set : sets_) {
-        std::array<vk::WriteDescriptorSet, 3> writes{};
-        for (std::uint32_t b = 0; b < 3; ++b) {
+        std::array<vk::WriteDescriptorSet, 5> writes{};
+        for (std::uint32_t b = 0; b < 5; ++b) {
             writes[b].dstSet = *set;
             writes[b].dstBinding = kBindings[b];
             writes[b].descriptorType = vk::DescriptorType::eCombinedImageSampler;
             writes[b].setImageInfo(infos[b]);
+        }
+        device_->handle().updateDescriptorSets(writes, nullptr);
+    }
+}
+
+void WaterPass::writeSurface() {
+    if (device_ == nullptr || compat::lite() || !surface_[0].imageView || !surface_[1].imageView) return;
+    for (const vk::raii::DescriptorSet& set : sets_) {
+        std::array<vk::WriteDescriptorSet, 2> writes{};
+        for (std::uint32_t b = 0; b < 2; ++b) {
+            writes[b].dstSet = *set;
+            writes[b].dstBinding = 8 + b;
+            writes[b].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+            writes[b].setImageInfo(surface_[b]);
         }
         device_->handle().updateDescriptorSets(writes, nullptr);
     }
@@ -504,6 +630,9 @@ void WaterPass::destroy() {
     pipeline_ = nullptr;
     underwater_pipeline_ = nullptr;
     line_pipeline_ = nullptr;
+    wet_pipeline_ = nullptr;
+    wet_beach_pipeline_ = nullptr;
+    spray_pipeline_ = nullptr;
     voxel_pipeline_ = nullptr;
     layout_ = nullptr;
     set_layout_ = nullptr;
@@ -528,6 +657,29 @@ void WaterPass::upload(const VulkanDevice& device, Mesh& mesh, const std::vector
     mesh.indices = VulkanBuffer::createDeviceLocal(device, indices.data(), sizeof(std::uint32_t) * indices.size(),
                                                    vk::BufferUsageFlagBits::eIndexBuffer);
     mesh.index_count = static_cast<std::uint32_t>(indices.size());
+}
+
+std::vector<WaterPass::Stretch> WaterPass::riverStretches(const std::vector<WaterVertex>& vertices, const std::vector<std::uint32_t>& indices,
+                                                          float waves) {
+    constexpr std::size_t kIndices = 32 * 42;  // 32 filas de 7 celdas (RenderSync: una fila cada metro y medio)
+    std::vector<Stretch> out;
+    out.reserve(indices.size() / kIndices + 1);
+    for (std::size_t first = 0; first < indices.size(); first += kIndices) {
+        const std::size_t last = std::min(first + kIndices, indices.size());
+        core::Vec3 low{1.0e9f, 1.0e9f, 1.0e9f};
+        core::Vec3 high{-1.0e9f, -1.0e9f, -1.0e9f};
+        for (std::size_t i = first; i < last; ++i) {
+            if (indices[i] >= vertices.size()) continue;
+            const auto& p = vertices[indices[i]].position;
+            low = core::Vec3{std::min(low.x, p[0]), std::min(low.y, p[1]), std::min(low.z, p[2])};
+            high = core::Vec3{std::max(high.x, p[0]), std::max(high.y, p[1]), std::max(high.z, p[2])};
+        }
+        const float room = 2.0f + 3.0f * std::max(waves, 0.0f);  // lo que la mueven las olas y las ondas
+        out.push_back(Stretch{static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(last - first),
+                              core::Vec3{0.5f * (low.x + high.x), 0.5f * (low.y + high.y), 0.5f * (low.z + high.z)},
+                              core::Vec3{0.5f * (high.x - low.x) + room, 0.5f * (high.y - low.y) + room, 0.5f * (high.z - low.z) + room}});
+    }
+    return out;
 }
 
 void WaterPass::createMeshes(const VulkanDevice& device) {
@@ -671,6 +823,13 @@ void WaterPass::prepare(std::uint32_t frame) {
     GpuWaterUniform data{};
     const float period = std::max(spectrum_.period, 1.0f);
     const int voxel_body = voxelBodyIndex();
+    // Lo de la orilla (olas, lamina de la arena, gotas) solo se calcula y se dibuja con una playa dentro de la vista: tierra
+    // adentro, o de espaldas a la costa, el mar cuesta lo que un mar sin ella.
+    const auto coast_in_view = [&] {
+        const int beach = field_.desc().shore.w > -0.5f ? static_cast<int>(field_.desc().shore.w + 0.5f) : -1;
+        if (beach < 0 || beach >= static_cast<int>(bodies_.size())) return WaterField::kNoCoast;
+        return field_.coastInView(camera_, view_projection_, bodies_[static_cast<std::size_t>(beach)].params.origin.y);
+    };
     // --- El fondo, las ondas y la espuma (solo con la vista principal) ---
     if (field_.foamJustReady()) writeFieldImages();
     if (main_view_) {
@@ -682,8 +841,26 @@ void WaterPass::prepare(std::uint32_t frame) {
             field_desc_ = WaterFieldDesc{};
             field_new_ = false;
         }
+        // Las olas de esa agua (oceano o lago): las que chocan con lo solido.
+        float waves = 0.0f;
+        const int around_body = field_.desc().body;
+        if (around_body >= 0 && around_body < static_cast<int>(bodies_.size())) {
+            const GpuWaterBody& b = bodies_[static_cast<std::size_t>(around_body)].params;
+            if (b.extent.z < 0.5f && !spectrum_modes_.empty()) waves = spectrum_.significant_height;
+            else if (b.extent.z < 1.5f) waves = b.waves.x;
+        }
+        field_.setWaves(waves);
+        coast_ = coast_in_view();
+        field_.setCoast(other_coast_frames_ > 0 ? std::min(coast_, other_coast_) : coast_);
+        other_coast_frames_ = std::max(other_coast_frames_ - 1, 0);
         field_.plan(camera_, camera_forward_);
         field_.prepare(frame);
+    } else {
+        coast_ = coast_in_view();
+        if (coast_ < WaterField::kWashReach) {
+            other_coast_ = coast_;
+            other_coast_frames_ = 4;
+        }
     }
     camera_body_ = cameraBody(camera_lens_);
     data.time_count = core::Vec4{time_, static_cast<float>(bodies_.size() + (voxel_body >= 0 ? 1 : 0)),
@@ -695,8 +872,16 @@ void WaterPass::prepare(std::uint32_t frame) {
     std::copy(around.bed_window.begin(), around.bed_window.end(), data.bed_window);
     std::copy(around.bed_plane.begin(), around.bed_plane.end(), data.bed_plane);
     data.level = around.level;
+    wet_ready_ = around.level.w > -0.5f && (around.bed_window[0].w > 0.5f || around.bed_window[1].w > 0.5f);
     data.lens = camera_lens_;
     data.shore = around.shore;
+    data.shore_more = around.shore_more;
+    std::copy(around.shore_window.begin(), around.shore_window.end(), data.shore_window);
+    std::copy(around.wash_window.begin(), around.wash_window.end(), data.wash_window);
+    if (data.shore.w >= static_cast<float>(bodies_.size()) || coast_ >= WaterField::kNoCoast) data.shore.w = -1.0f;
+    surf_ = data.shore.w > -0.5f && data.shore.y > 0.004f &&
+            std::any_of(around.shore_window.begin(), around.shore_window.end(), [](const core::Vec4& w) { return w.w > 0.5f; });
+    surf_body_ = surf_ ? static_cast<int>(data.shore.w + 0.5f) : -1;
     if (!spectrum_modes_.empty()) {
         data.cascade_size = spectrum_.sizes;
         data.cascade_slope = spectrum_.slope_variance;
@@ -731,6 +916,7 @@ void WaterPass::prepare(std::uint32_t frame) {
             river = Mesh{};
             if (body.vertices && body.indices && !body.indices->empty()) {
                 upload(*device_, river, *body.vertices, *body.indices);
+                river.stretches = riverStretches(*body.vertices, *body.indices, body.params.waves.x);
             }
             river.version = body.mesh_version;
         }
@@ -774,7 +960,8 @@ void WaterPass::recordSimulation(const vk::raii::CommandBuffer& cmd, std::uint32
     const std::uint32_t mips = ocean_mips_;
     const vk::Image disp = *displacement_.image;
     const vk::Image deriv = *derivatives_.image;
-    const auto readers = Stage::eVertexShader | Stage::eFragmentShader;
+    // (El calculo de las ondas, tambien: la ola que choca con lo solido.)
+    const auto readers = Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader;
 
     GpuFftPush push{};
     const float period = std::max(spectrum_.period, 1.0f);
@@ -855,6 +1042,22 @@ void WaterPass::recordSimulation(const vk::raii::CommandBuffer& cmd, std::uint32
     ocean_ready_ = true;
 }
 
+void WaterPass::recordWet(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
+                          const vk::raii::DescriptorSet& frame_set, const vk::raii::DescriptorSet& scene_set) {
+    if (!wetAvailable() || frame >= sets_.size()) return;
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0,
+                           {*frame_set, *sets_[frame], *scene_set}, nullptr);
+    if (fog_ != nullptr && fog_->ready()) {
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 3, fog_->set(frame), nullptr);
+    }
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *wet_pipeline_);
+    cmd.draw(3, 1, 0, 0);
+    if (surf_ && coast_ < 330.0f) {  // (water_wet.frag no llega mas lejos)
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *wet_beach_pipeline_);
+        cmd.draw(3, 1, 0, 0);
+    }
+}
+
 void WaterPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                        const vk::raii::DescriptorSet& frame_set, const vk::raii::DescriptorSet& scene_set) {
     if (empty() || frame >= sets_.size()) return;
@@ -901,7 +1104,17 @@ void WaterPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
         });
     }
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline_);
-    for (std::uint32_t i = 0; i < bodies_.size(); ++i) {
+    // Primero el mar, luego los lagos y al final los rios: donde se tocan, el que llega se funde con el de debajo (water.frag).
+    std::vector<std::uint32_t> order;
+    order.reserve(bodies_.size());
+    for (int kind = 0; kind < 3; ++kind) {
+        for (std::uint32_t i = 0; i < bodies_.size(); ++i) {
+            const float type = bodies_[i].params.extent.z;
+            if (kind == (type < 0.5f ? 0 : (type < 1.5f ? 1 : 2))) order.push_back(i);
+        }
+    }
+    const std::array<core::Vec4, 4> sides = WaterField::viewSides(view_projection_);
+    for (const std::uint32_t i : order) {
         if (!body_visible(static_cast<int>(i))) continue;
         const float type = bodies_[i].params.extent.z;
         GpuWaterPush push{};
@@ -943,7 +1156,32 @@ void WaterPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
         if (mesh.index_count == 0) continue;
         cmd.bindVertexBuffers(0, *mesh.vertices.handle(), {0});
         cmd.bindIndexBuffer(*mesh.indices.handle(), 0, vk::IndexType::eUint32);
-        cmd.drawIndexed(mesh.index_count, 1, 0, 0, 0);
+        // (los tramos seguidos que se ven, de una vez)
+        std::uint32_t first = 0;
+        std::uint32_t count = 0;
+        for (const Stretch& s : mesh.stretches) {
+            const bool outside = std::any_of(sides.begin(), sides.end(), [&](const core::Vec4& p) {
+                return p.x * s.center.x + p.y * s.center.y + p.z * s.center.z + p.w <
+                       -(std::abs(p.x) * s.half.x + std::abs(p.y) * s.half.y + std::abs(p.z) * s.half.z);
+            });
+            if (outside) {
+                if (count > 0) cmd.drawIndexed(count, 1, first, 0, 0);
+                count = 0;
+                continue;
+            }
+            if (count == 0) first = s.first;
+            count += s.count;
+        }
+        if (count > 0) cmd.drawIndexed(count, 1, first, 0, 0);
+    }
+    // Las gotas de las olas que rompen (water_spray.vert: tres tandas de 52 x 52 casillas alrededor de la camara).
+    if (surf_ && coast_ < 95.0f && !lowest_quality_ && body_visible(surf_body_)) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *spray_pipeline_);
+        GpuWaterPush push{};
+        push.body = static_cast<std::uint32_t>(surf_body_);
+        push.mesh = 1u;
+        cmd.pushConstants<GpuWaterPush>(*layout_, stages, 0, push);
+        cmd.draw(6, 3 * 52 * 52, 0, 0);
     }
     // La linea del agua en el cristal, encima de las dos mitades.
     if (around_visible && camera_lens_.y > 0.5f) full_screen(line_pipeline_);

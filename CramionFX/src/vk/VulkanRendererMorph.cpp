@@ -101,6 +101,7 @@ std::uint32_t VulkanRenderer::addMorphInstance(const scene::Scene& scene, const 
     instance.previous_weight = static_cast<std::uint32_t>(morph_weight_staging_.size());
     const std::vector<float>& previous = before != nullptr ? *before : morph_targets_scratch_;
     morph_weight_staging_.insert(morph_weight_staging_.end(), previous.begin(), previous.end());
+    instance.reach = std::max(model.morphReach(morph_targets_scratch_), model.morphReach(previous));
     instance.previous_rel = morph_previous_vec4_;
     morph_vertex_count_ += instance.vertex_count;
     morph_previous_vec4_ += instance.vertex_count;

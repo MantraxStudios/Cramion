@@ -14,8 +14,11 @@
 //   - kTerrainHoles: los agujeros (terrain_holes.glsl) se descartan.
 //   - kTerrainLayersPlus: capas triplanares (biplanar en el modo compatible)
 //     y mezcla por altura (la capa mas alta asoma sobre las otras).
+//   - kTerrainNoRepeat: las fotos de las capas sin repeticion, de cerca y a lo
+//     lejos (terrain_layers.glsl); lleva tambien lo de kTerrainLayersPlus.
 layout(constant_id = 20) const bool kTerrainHoles = false;
 layout(constant_id = 21) const bool kTerrainLayersPlus = false;
+layout(constant_id = 22) const bool kTerrainNoRepeat = false;
 
 // La misma que terrain.vert (set 0 del frame: visible en el fragmento).
 layout(set = 0, binding = 0) uniform CameraBuffer {
@@ -45,6 +48,15 @@ layout(set = 1, binding = 1) uniform TerrainParams {
     // extincion (1/m), hasta donde estan todas las briznas (m) y m2 de hoja por
     // m2 de suelo; hacia el sol y variacion de altura.
     vec4 meadow[4];
+    // Sin repeticion (terrain_layers.glsl). De cada foto: su media (a = altura) y
+    // x = contraste de lejos, y = giro maximo (rad), z = 1 si tiene normal + 2 si
+    // tiene rugosidad y oclusion (b y a de la normal), w = 1 / metros.
+    vec4 slice_mean[16];
+    vec4 slice_shape[16];
+    vec4 layer_ground[8];  // x = fuerza (0 = en baldosas), y = estratos, z = relieve de cerca (m), w = triplanar
+    vec4 layer_second[8];  // la segunda version: x = su lamina (0 = no hay), z = parte del suelo; y = escala de la altura, w = desplazamiento
+    vec4 ground;           // xy = sitio de este terreno en el dibujo (m), z = manchas, w = calidad (0 = una muestra)
+    vec4 ground_look;      // x = con relieve de cerca, z = lado de las fotos (pixeles)
 } terrain;
 layout(set = 1, binding = 2) uniform sampler2D splat0;
 layout(set = 1, binding = 3) uniform sampler2D splat1;
@@ -231,6 +243,8 @@ void terrainLayersPlus(vec3 p, vec3 p_dx, vec3 p_dy, vec2 pattern_xz, vec3 n, ve
     }
 }
 
+#include "terrain_layers.glsl"
+
 void main() {
     // Agujeros: se decide aqui (las derivadas, en flujo uniforme) y se
     // descarta al final: un discard antes dejaria sin derivadas a los vecinos
@@ -283,6 +297,8 @@ void main() {
     vec3 tangent_normal = vec3(0.0);
     float roughness = 0.0;
     float metallic = 0.0;
+    float ground_occlusion = 1.0;  // la de la foto, y el sol que le quitan sus piedras
+    float ground_sun = 1.0;
     // Derivadas del patron FUERA del bucle: dentro, las capas que se saltan
     // (peso casi 0) dejan a los vecinos del cuadro 2x2 sin derivadas y el mip
     // de texture() salia indefinido justo en la mezcla entre capas (brillos y
@@ -317,6 +333,11 @@ void main() {
     }
     if (buried || plain >= 1.0) {
         // (Mas abajo.)
+    } else if (kTerrainNoRepeat) {
+        // Las fotos sin repeticion (con triplanar y mezcla por altura).
+        vec3 p = vec3(pattern_xz.x, v_world_position.y - terrain.origin_size.y, pattern_xz.y);
+        terrainLayersNoRepeat(p, world_dx, world_dy, camera.position.xyz - v_world_position, n, t, b, weights, albedo, tangent_normal,
+                              roughness, metallic, ground_occlusion, ground_sun);
     } else if (kTerrainLayersPlus) {
         // Triplanar y mezcla por altura (solo la pipeline que los lleva).
         vec3 p = vec3(pattern_xz.x, v_world_position.y - terrain.origin_size.y, pattern_xz.y);
@@ -360,7 +381,13 @@ void main() {
         if (!buried) {
             color = terrain.layer_tint[grass_index].rgb;
             if (terrain.layer_tint[grass_index].a > 0.5) {
-                color *= textureGrad(layer_albedo, vec3(pattern_xz / p.x, float(grass_index)), pattern_dx / p.x, pattern_dy / p.x).rgb;
+                if (kTerrainNoRepeat) {
+                    // (Leer la baldosa aqui la dibujaria: su media y las manchas del suelo.)
+                    color = terrainMacroColor(color * terrain.slice_mean[grass_index].rgb, terrainMacro(pattern_xz + terrain.ground.xy),
+                                              terrain.ground.z * terrain.layer_ground[grass_index].x);
+                } else {
+                    color *= textureGrad(layer_albedo, vec3(pattern_xz / p.x, float(grass_index)), pattern_dx / p.x, pattern_dy / p.x).rgb;
+                }
             }
         }
         float simple = buried ? 1.0 : plain;
@@ -380,7 +407,8 @@ void main() {
     // modelo de sombreado: no hay ninguna linea donde cambie. Mirada desde
     // arriba, tambien se dibuja brizna a brizna (grassRelief). Debajo de las
     // briznas queda el suelo de verdad: hojarasca, en sombra.
-    float occlusion = 1.0;
+    float occlusion = ground_occlusion;
+    surface_sun_shadow = ground_sun;
     vec3 aa_normal = n;
     float reflectance = 0.04;
     if (terrain.grass_floor.x >= 0.0) {
@@ -510,8 +538,8 @@ void main() {
             albedo = mix(litter, meadow * 0.95, cover);
             roughness = mix(roughness, 0.96, max(grows, cover));
             metallic *= 1.0 - grows;
-            occlusion = mix(floor_sky, meadow_sky, cover);
-            surface_sun_shadow = mix(floor_sun, meadow_sun, cover);
+            occlusion = mix(floor_sky * ground_occlusion, meadow_sky, cover);
+            surface_sun_shadow = mix(floor_sun * ground_sun, meadow_sun, cover);
             reflectance = mix(mix(0.04, 0.02, grows), 0.02, cover);
 
             // --- Normal y modelo: los de un campo de hojas vistas de lado ---

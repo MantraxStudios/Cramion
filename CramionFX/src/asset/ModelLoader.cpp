@@ -23,6 +23,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <utility>
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
@@ -1285,6 +1286,48 @@ std::vector<std::string> repairAnimations(aiScene& scene) {
     return notes;
 }
 
+// Los pasos que unen vertices y lo que va detras.
+constexpr unsigned int kJoinSteps =
+    aiProcess_JoinIdenticalVertices | aiProcess_LimitBoneWeights | aiProcess_ImproveCacheLocality;
+
+// Une los vertices iguales mirando tambien sus huesos. assimp une los que tienen
+// igual el sitio, la normal y las UV y se queda con los pesos del primero: dos
+// partes que se tocan y luego se separan (un molde que se abre, una boca
+// cerrada) salian cosidas por triangulos estirados. Los pesos van a esa
+// comparacion en un canal de UV de mas, que se quita al acabar.
+const aiScene* joinVertices(Assimp::Importer& importer, const aiScene* scene, unsigned int steps) {
+    if (steps == 0) return scene;
+    std::vector<std::pair<aiMesh*, unsigned int>> marked;
+    for (unsigned int m = 0; m < scene->mNumMeshes; ++m) {
+        aiMesh& mesh = *scene->mMeshes[m];
+        const unsigned int channel = mesh.GetNumUVChannels();
+        if (mesh.mNumBones < 2 || channel >= AI_MAX_NUMBER_OF_TEXTURECOORDS) continue;
+        auto* marks = new aiVector3D[mesh.mNumVertices];
+        for (unsigned int b = 0; b < mesh.mNumBones; ++b) {
+            const aiBone& bone = *mesh.mBones[b];
+            const float n = static_cast<float>(b + 1);
+            const aiVector3D key(n / static_cast<float>(mesh.mNumBones), std::fmod(n * 0.6180340f, 1.0f),
+                                 std::fmod(n * 0.7548777f, 1.0f));
+            for (unsigned int w = 0; w < bone.mNumWeights; ++w) {
+                if (bone.mWeights[w].mVertexId < mesh.mNumVertices) {
+                    marks[bone.mWeights[w].mVertexId] += key * bone.mWeights[w].mWeight;
+                }
+            }
+        }
+        mesh.mTextureCoords[channel] = marks;
+        mesh.mNumUVComponents[channel] = 3;
+        marked.emplace_back(&mesh, channel);
+    }
+    const aiScene* joined = importer.ApplyPostProcessing(steps);
+    if (joined == nullptr) return nullptr;
+    for (const auto& [mesh, channel] : marked) {
+        delete[] mesh->mTextureCoords[channel];
+        mesh->mTextureCoords[channel] = nullptr;
+        mesh->mNumUVComponents[channel] = 0;
+    }
+    return joined;
+}
+
 // Lee `path` con `flags`. Si ValidateDataStructure rechaza la escena (casi
 // siempre por una toma rota), la vuelve a leer sin post-proceso, repara las
 // tomas, avisa y aplica los mismos pasos (validacion incluida: si lo roto es
@@ -1292,8 +1335,11 @@ std::vector<std::string> repairAnimations(aiScene& scene) {
 const aiScene* readSceneRepairingTakes(Assimp::Importer& importer, const std::filesystem::path& path,
                                        unsigned int flags) {
     readThroughVfs(importer, path);
+    const unsigned int join = flags & kJoinSteps;
+    flags &= ~kJoinSteps;
     const aiScene* scene = importer.ReadFile(utf8(path), flags);
-    if (scene != nullptr || (flags & aiProcess_ValidateDataStructure) == 0) return scene;
+    if (scene != nullptr) return joinVertices(importer, scene, join);
+    if ((flags & aiProcess_ValidateDataStructure) == 0) return scene;
     const std::string first_error = importer.GetErrorString();
     const aiScene* raw = importer.ReadFile(utf8(path), 0);
     if (raw == nullptr) {
@@ -1311,7 +1357,7 @@ const aiScene* readSceneRepairingTakes(Assimp::Importer& importer, const std::fi
                                  (notes.empty() ? std::string() : " (y tras reparar las tomas: " +
                                                                       std::string(importer.GetErrorString()) + ")"));
     }
-    return scene;
+    return joinVertices(importer, scene, join);
 }
 
 // `keep_hierarchy`: para el importador de assets. Sin hornear los nodos ni
@@ -1865,6 +1911,7 @@ PackedBlendShapes packBlendShapes(const ModelData& model) {
         return packed;
     }
     packed.entries.assign(static_cast<std::size_t>(total) * 8, 0.0f);
+    packed.reach.assign(packed.targets, 0.0f);
     std::vector<std::uint32_t> cursor(packed.offsets.begin(), packed.offsets.end() - 1);
     std::uint32_t target = 0;
     for (const BlendShape& shape : model.blend_shapes) {
@@ -1879,6 +1926,7 @@ PackedBlendShapes packBlendShapes(const ModelData& model) {
                 e[1] = deltas[i].y;
                 e[2] = deltas[i].z;
                 e[3] = std::bit_cast<float>(target);
+                packed.reach[target] = std::max(packed.reach[target], core::length(deltas[i]));
                 if (has_normals) {
                     e[4] = normals[i].x;
                     e[5] = normals[i].y;
@@ -1890,6 +1938,14 @@ PackedBlendShapes packBlendShapes(const ModelData& model) {
         });
     }
     return packed;
+}
+
+float blendShapeReach(const std::vector<float>& reach, const std::vector<float>& target_weights) {
+    float out = 0.0f;
+    for (std::size_t t = 0; t < reach.size() && t < target_weights.size(); ++t) {
+        out += reach[t] * std::abs(target_weights[t]);
+    }
+    return out;
 }
 
 void applyPackedBlendShapes(const ModelData& model, const PackedBlendShapes& packed, const float* target_weights,

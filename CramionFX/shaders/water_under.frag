@@ -80,8 +80,7 @@ const float kMaxViewDistance = 300.0;  // el cielo detras: agua "infinita"
 vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
 
 vec3 worldFromDepth(vec2 uv, float depth) {
-    vec4 world = camera.inverse_view_projection * vec4(uv * 2.0 - 1.0, depth, 1.0);
-    return world.xyz / world.w;
+    return camera.position.xyz + offsetFromDepth(camera.view, camera.projection, uv * 2.0 - 1.0, depth);
 }
 
 // Sombra del sol en un punto (la misma que water.frag).
@@ -136,19 +135,50 @@ void main() {
     // Nivel medio del agua (para la luz que baja): el rio y los bloques, el de la camara.
     float level = type >= 2 ? b.extra.z : b.origin.y;
 
+    // --- El agua desenfoca lo lejano: la luz que se desvia un poco por el camino ---
+    // Lo de delante no se corre sobre lo de detras, y lo mas lejano que se cuela en
+    // un borde cuenta con la niebla que le toca (`beyond` = el agua sin nada detras).
+    vec3 lost = insideExtinction(b);
+    vec3 light_here = waterLightLeft(lost, level - surface_point.y);
+    float soft = (1.0 - exp(-min(lost.r, min(lost.g, lost.b)) * distance * 0.5)) * 0.0042 * float(textureSize(g_depth, 0).y);
+    if (soft > 0.7 && depth < 1.0) {
+        vec2 texel = 1.0 / vec2(textureSize(g_depth, 0));
+        vec3 beyond = waterFar(b, ray, max(-water.lens.z, 0.0), sun_direction, sun_radiance, ambient) / light_here;
+        vec3 sum = scene;
+        float weight = 1.0;
+        for (int i = 0; i < 8; ++i) {
+            float turn = float(i) * 2.399963 + 0.7;
+            vec2 at = v_uv + vec2(cos(turn), sin(turn)) * (soft * sqrt((float(i) + 0.8) / 8.0)) * texel;
+            float beside = textureLod(g_depth, at, 0.0).r;
+            float far = beside >= 1.0 ? kMaxViewDistance : length(worldFromDepth(at, beside) - camera.position.xyz);
+            if (far < distance * 0.85) continue;
+            sum += mix(beyond, min(textureLod(scene_color, at, 0.0).rgb, vec3(kMaxRadiance)), exp(-lost * max(far - distance, 0.0)));
+            weight += 1.0;
+        }
+        scene = sum / weight;
+    }
+
     // --- Causticas sobre lo que hay bajo el agua ---
     if (depth < 1.0 && b.look.z > 0.0 && sun_direction.y > 0.0) {
         float water_above = level - surface_point.y;  // metros de agua encima
         if (water_above > 0.0) {
             // Proyectadas desde el sol hasta la superficie (se mueven con el
-            // punto de entrada de la luz, no con la camara).
-            vec2 entry = surface_point.xz + sun_direction.xz / max(sun_direction.y, 0.2) * water_above;
+            // punto de entrada de la luz, no con la camara). Las olas juntan la
+            // luz en unas rayas y la quitan de los huecos: de media, la misma
+            // (caustic() vale 1 de media). Solo la del sol, no la del cielo.
+            vec3 sun_in_water = sunInWater(sun_direction);
+            vec2 entry = surface_point.xz + sun_in_water.xz / sun_in_water.y * water_above;
             float facing = smoothstep(-0.1, 0.6, dot(surface_normal, sun_direction));
-            float c = caustic(entry - b.origin.xz, t * 1.3) * b.look.z * sunShadow(surface_point) *
-                      sun_height * facing * smoothstep(0.0, 0.4, water_above) * exp(-water_above * 0.35);
-            scene *= 1.0 + c;
+            float direct = dot(sun_radiance, vec3(0.2126, 0.7152, 0.0722)) * sun_height * facing * sunShadow(surface_point);
+            direct /= direct + dot(ambient, vec3(0.2126, 0.7152, 0.0722)) + 1e-4;
+            // Con mas agua encima las rayas se abren.
+            float c = (causticSoft(entry - b.origin.xz, t * 1.3, log2(1.0 + water_above * 0.8)) - 1.0) * min(b.look.z, 2.0) * direct *
+                      0.8 * smoothstep(0.0, 0.5, water_above) * exp(-water_above * 0.06);
+            scene *= max(1.0 + c, 0.12);
         }
     }
+    // Lo que hay bajo el agua recibe la luz que queda al bajar hasta alli (menos y sin rojo).
+    if (depth < 1.0) scene *= light_here;
 
     // --- Niebla, rayos de sol y motas (water_common.glsl) ---
     // Si el rayo sale del agua antes de llegar a lo que se ve, encima va la superficie

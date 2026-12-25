@@ -37,6 +37,7 @@ Cramion uses the following libraries, each under its own license. Exported games
 | WebXR Input Profiles (modelos de los mandos de Meta Quest 3) | MIT | https://github.com/immersive-web/webxr-input-profiles |
 | XeGTAO (algoritmo de la oclusión ambiental GTAO con normales dobladas, adaptado en `CramionFX/shaders/gtao.frag`) | MIT | https://github.com/GameTechDev/XeGTAO |
 | Monocypher 4.0.2 (firma Ed25519 de las releases: `crypto_ed25519_*` en el actualizador, el editor y `crfirma`; versión fijada con su SHA-256; no va en los juegos exportados) | CC0-1.0 o BSD-2-Clause (a elegir) | https://github.com/LoupVaillant/Monocypher |
+| Fotos del suelo de ambientCG y Poly Haven (biblioteca del generador de terreno, carpeta `suelos/`; el juego exportado lleva solo las que usa) | CC0-1.0 | https://ambientcg.com y https://polyhaven.com |
 
 SPIRV-Cross no se enlaza: en `CramionFX/vendor/include` solo hay cabeceras del Vulkan SDK que el motor no incluye.
 
@@ -49,6 +50,12 @@ miniaudio is pinned to 0.11.26 (tag `0.11.26`, commit `877ea4a7c2601c7b0f2a44e83
 Estas licencias se aplican solo a esos componentes. El resto de Cramion se rige por [LICENSE](LICENSE).
 
 These licenses apply only to those components. The rest of Cramion is governed by [LICENSE](LICENSE).
+
+## Fotos del suelo (ambientCG y Poly Haven)
+
+Las 28 fotos de la biblioteca de suelos (`suelos/`, junto al editor) son de dominio público: Creative Commons CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/). No hace falta citarlas en tu juego. `suelos/FUENTES.txt` dice de dónde sale cada una, quién la hizo y qué se le ha cambiado (tamaño, tono, claridad y mapas juntos en un archivo).
+
+The 28 photos of the ground library (`suelos/`, next to the editor) are in the public domain under Creative Commons CC0 1.0. No attribution is needed in your game. `suelos/FUENTES.txt` lists the source and author of each one and what was changed (size, tone, brightness and maps packed into one file).
 
 ## WebXR Input Profiles
 

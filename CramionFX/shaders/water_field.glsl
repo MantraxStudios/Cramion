@@ -4,6 +4,7 @@ struct RippleSource {
     vec4 center;  // xy = centro ahora (x, z), zw = centro al empezar el paso
     vec4 shape;   // xy = eje u (x, z), z = medio lado u (o radio), w = medio lado v (-1 = redondo)
     vec4 amount;  // x = calado al avanzar (m), y = agua que aparta al hundirse (m), z = espuma, w = nivel (0 fino, 1 grueso)
+    vec4 wake;    // estela: x = espuma que deja detras (0..1), y = parte de sus olas que va a la rejilla lejana (0..1)
 };
 layout(std430, set = 0, binding = 0) readonly buffer FieldBuffer {
     ivec4 ground_corner[3];  // suelo (terreno y bloques): celda de la esquina de cada nivel, z = 1 si vale

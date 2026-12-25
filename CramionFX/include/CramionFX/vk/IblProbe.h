@@ -32,6 +32,13 @@ public:
     static constexpr std::uint32_t kEnvironmentMips = 6;  // 128 -> 4
     static constexpr std::uint32_t kBrdfLutSize = 128;
     static constexpr vk::Format kFormat = vk::Format::eR16G16B16A16Sfloat;
+    // La irradiancia (vec4): los 9 coeficientes que lee todo el mundo, los 9 del
+    // cielo despejado, los 9 de lo que ponen y quitan las nubes y la media del cielo
+    // nublado. Los dos ultimos los lleva VolumetricClouds (cloud_light.comp), que
+    // con nubes rehace los primeros; sin ellas son los del cielo despejado.
+    static constexpr vk::DeviceSize kShownBytes = 9 * sizeof(core::Vec4);
+    static constexpr vk::DeviceSize kClearOffset = kShownBytes;
+    static constexpr vk::DeviceSize kIrradianceBytes = 28 * sizeof(core::Vec4);
 
     void create(const VulkanDevice& device, const VulkanImage& sky_lut);
     void destroy();
@@ -54,6 +61,8 @@ public:
     const vk::raii::ImageView& brdfLutView() const { return brdf_view_; }
     const vk::raii::Sampler& sampler() const { return sampler_; }
     const VulkanBuffer& irradianceBuffer() const { return irradiance_; }
+    // Las etapas que leen el cubo y los armonicos.
+    vk::PipelineStageFlags2 readerStages() const { return reader_stages_; }
 
 private:
     struct Image {

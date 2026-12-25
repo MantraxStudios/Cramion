@@ -21,6 +21,7 @@ layout(set = 0, binding = 0) uniform CameraBuffer {
 #define GRASS_SET 1
 #include "grass_common.glsl"
 #include "plant_common.glsl"
+#include "plant_shape.glsl"
 
 layout(set = 0, binding = 3) uniform WeatherBuffer {
     mat4 rain_view_projection;
@@ -54,6 +55,7 @@ layout(location = 4) out vec4 v_local;     // desde el pie, xyz; w = metros de c
 layout(location = 5) out vec4 v_current_clip;
 layout(location = 6) out vec4 v_previous_clip;
 layout(location = 7) flat out vec4 v_plant;  // x = material + sol de las matas * 0.9, y = azar de la hoja, zw = normal del suelo (x, z)
+layout(location = 8) flat out vec4 v_state;  // x = parte de los pixeles que pinta, y = 1: los otros (fundido entre niveles), z = 1: con volumen de mata, w = cuanto cede
 
 vec3 octDecode(vec2 e) {
     vec3 n = vec3(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
@@ -61,50 +63,19 @@ vec3 octDecode(vec2 e) {
     return normalize(n);
 }
 
-vec3 swayed(vec3 p, vec3 base, float height, float flex, float phase, float leaf_phase, vec2 push, float press,
-            float seconds) {
-    // Lo alto se vence con el viento y con el empuje (en arco: al ladearse, baja).
-    vec2 lean = (grassWind(base.xz, phase, seconds) * 0.55 + push) * height * flex;
-    float drop = dot(lean, lean) / max(height * 1.6, 1e-3);
-    p.xz += lean;
-    p.y -= min(drop, p.y * 0.5);
-    p.y *= 1.0 - press * 0.72 * flex;
-    // El temblor de cada hoja.
-    float flutter = in_anim.y * grass.tip_color.a;
-    float w = seconds * (5.2 + 2.6 * leaf_phase) + leaf_phase * 37.0;
-    p += vec3(sin(w), 0.55 * sin(w * 1.31 + 1.7), cos(w * 0.87)) * (flutter * 0.006 * flex) * (0.4 + height);
-    return p;
-}
-
 void main() {
     PlantInstance item = items[order[gl_InstanceIndex]];
-    GrassPlant kind = grass.plants[min((item.ids >> 8u) & 255u, uint(kMaxGrassPlants - 1))];
+    GrassPlant kind = grass.plants[min((item.ids >> 12u) & 255u, uint(kMaxGrassPlants - 1))];
     vec4 shape = unpackUnorm4x8(item.shape);
-    vec4 bent = unpackSnorm4x8(item.push);
     vec4 look = unpackUnorm4x8(item.look);
-    float scale = shape.y * shape.y * 4.0;
-    float yaw = shape.x * 6.2831853;
-    vec3 ground = normalize(vec3(bent.z, sqrt(max(1.0 - dot(bent.zw, bent.zw), 0.05)), bent.w));
-
     vec2 burn = fireBurnAt(item.position, weather.fire_zones);
-    scale *= 1.0 - 0.7 * smoothstep(0.05, 0.6, burn.x);
-
-    float c = cos(yaw);
-    float s = sin(yaw);
-    vec3 p = in_position * scale;
-    p = vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
-    vec3 n = octDecode(in_normal);
-    n = vec3(n.x * c - n.z * s, n.y, n.x * s + n.z * c);
-    // En ladera, el pie sigue el suelo (lo rastrero, del todo) y lo alto sube recto.
-    float height = max(kind.size.z * scale, 0.02);
-    float upright = smoothstep(0.0, 0.35, p.y);
-    p.y += -dot(p.xz, ground.xz) / max(ground.y, 0.3) * mix(1.0, 0.35, upright);
-
-    float phase = look.x * 6.2831853;
+    PlantPose pose = plantPose(item, kind.size.z, 1.0 - 0.7 * smoothstep(0.05, 0.6, burn.x));
+    vec3 ground = pose.ground;
+    vec3 p = plantPlaced(pose, in_position, kind.body.x);
+    vec3 n = plantTurned(pose, octDecode(in_normal));
     float leaf_phase = fract(in_anim.z + look.x);
-    vec2 push = bent.xy * 1.5;
-    vec3 now = swayed(p, item.position, height, in_anim.x, phase, leaf_phase, push, look.w, grass.wind.z);
-    vec3 before = swayed(p, item.position, height, in_anim.x, phase, leaf_phase, push, look.w, grass.wind.w);
+    vec3 now = plantSwayed(pose, p, item.position, in_anim.x, leaf_phase, in_anim.y, grass.wind.z, kind.body.x);
+    vec3 before = plantSwayed(pose, p, item.position, in_anim.x, leaf_phase, in_anim.y, grass.wind.w, kind.body.x);
     vec3 world = item.position + now;
 
     // --- Color ---
@@ -112,11 +83,15 @@ void main() {
     // pintaron las plantas pasa a ser el de la punta de la hierba) y su
     // estacion; lo seco, su color de paja. Los petalos, casi nada.
     vec3 color = in_color.rgb;
+    // (Un arbusto pinta mucha pantalla: verde azulado en un prado dorado, cantaba.)
+    bool bulky = kind.body.y > 0.5;
+    float follow = bulky ? min(in_look.z * 2.3, 0.85) : in_look.z;
+    float drying = bulky ? min(in_look.w * 1.6, 0.6) : in_look.w;
     vec3 shift = clamp(grass.tip_color.rgb / vec3(0.40, 0.50, 0.22), vec3(0.55), vec3(1.6));
-    color *= mix(vec3(1.0), shift, in_look.z * 0.72);
+    color *= mix(vec3(1.0), shift, follow * 0.72);
     float luma = dot(color, vec3(0.3, 0.59, 0.11));
     vec3 straw = grass.dry_color.rgb * (luma / max(dot(grass.dry_color.rgb, vec3(0.3, 0.59, 0.11)), 0.05)) * 1.12;
-    color = mix(color, straw, in_look.w * shape.z * 0.62);
+    color = mix(color, straw, drying * shape.z * 0.62);
     float amount = clamp(grass.base_color.a * 4.0, 0.0, 2.0);
     color = mix(color, grassTone(color, (shape.w - 0.5) * 2.0, look.y, amount), in_look.z);
     color *= kind.tint.rgb * (1.0 + (fract(shape.w * 7.0 + in_anim.z) - 0.5) * 0.16) * mix(1.0, 0.92, in_look.z);
@@ -132,8 +107,9 @@ void main() {
     float hidden = 1.0 - exp(-0.55 * grass.camera_pos.w / grass.shape.x * missing * depth_in /
                              max(dot(to_camera / max(view_distance, 1e-3), ground), 0.03));
     // Muy lejos cada planta son unos pocos pixeles: su color se acerca al del
-    // prado (si no, el campo se llenaba de motas oscuras).
-    float blend = max(hidden, 0.45 * smoothstep(18.0, 90.0, view_distance) * in_look.z);
+    // prado (si no, el campo se llenaba de motas oscuras). Un arbusto se sigue
+    // viendo como lo que es, y lo caido no se pone verde.
+    float blend = max(hidden * (kind.body.x > 0.0 ? 1.0 : 0.6), 0.45 * smoothstep(18.0, 90.0, view_distance) * in_look.z * (1.0 - 0.7 * kind.body.y));
     vec3 meadow = grassMeadowColor(grass.base_color.rgb, grass.tip_color.rgb, grass.dry_color.rgb, shape.z,
                                    (shape.w - 0.5) * 2.0, look.y, amount);
     color = mix(color, meadow, blend * (1.0 - smoothstep(0.0, 0.4, burn.x)));
@@ -144,6 +120,7 @@ void main() {
     v_uv = vec4(in_uv, in_look.xy);
     v_local = vec4(now, depth_in);
     v_plant = vec4(floor(in_anim.w * 255.0 + 0.5) + unpackUnorm4x8(item.light).x * 0.9, fract(in_anim.z + shape.w), ground.xz);
+    v_state = vec4(unpackUnorm4x8(item.light).yz, kind.body.y, kind.body.x);
     gl_Position = camera.view_projection * vec4(world, 1.0);
     v_current_clip = camera.unjittered_view_projection * vec4(world, 1.0);
     v_previous_clip = camera.previous_view_projection * vec4(item.position + before, 1.0);

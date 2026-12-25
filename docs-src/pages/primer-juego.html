@@ -1,0 +1,240 @@
+<foto medio="primer-juego" alt="El juego de esta página: un personaje azul, cinco plataformas naranjas con monedas doradas y el marcador arriba">Así queda el juego de esta página, en el reproductor de Cramion 3.2.0.</foto>
+<p>Vas a hacer un juego pequeño, pero entero: un personaje que corre y salta por plataformas, una cámara que lo sigue,
+monedas que recoger, un marcador y su <code>.exe</code>. Son cuatro scripts cortos: copia, pega y dale a Play. Si aún no
+tienes el editor, empieza por <a href="instalar.html">Instalar Cramion</a>.</p>
+
+<h3 id="juego-proyecto">1. Crea el proyecto</h3>
+<ol>
+<li>Abre <code>CramionEditor.exe</code>. En el Hub, a la izquierda, entra en <em>Nuevo proyecto</em>.</li>
+<li>Elige la plantilla <strong>Vacío</strong>, escribe el nombre y la ubicación y pulsa <em>Crear proyecto</em>.</li>
+</ol>
+<p>Se abre la escena <strong>Main</strong>, con lo justo: cielo y sol, una cámara (<em>Main Camera</em>) y un suelo de 40 × 40 m.
+Para moverte por ella, mantén el <strong>botón derecho</strong> y usa <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>.
+Con <kbd>F</kbd> la vista va a lo que tengas elegido.</p>
+
+<h3 id="juego-personaje">2. Pon al personaje</h3>
+<ol>
+<li>Menú <em>Añadir &gt; Física &gt; Personaje (Character Controller)</em>. En la Jerarquía salen dos objetos:
+<strong>Personaje</strong>, que es el que se mueve, y <strong>Cuerpo</strong>, la cápsula que se ve (algún día, tu modelo).</li>
+<li>Con <strong>Personaje</strong> elegido, escribe en el Inspector la posición <code>0, 0, 8</code>.</li>
+<li>Dale a Play (<kbd>Ctrl</kbd>+<kbd>P</kbd>). Ya anda: <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> para moverse,
+<kbd>Mayús</kbd> para correr y <kbd>Espacio</kbd> para saltar. Para salir, otra vez <kbd>Ctrl</kbd>+<kbd>P</kbd>.</li>
+</ol>
+<div class="note">Lo que cambies <strong>durante</strong> Play se pierde al parar. Coloca las cosas con el juego parado.</div>
+
+<h3 id="juego-camara">3. La cámara que lo sigue</h3>
+<ol>
+<li>En el panel Proyecto, <em>+ Añadir &gt; Script C++</em>. Llámalo <code>Camara</code>, sin tilde. Se abren dos archivos.</li>
+<li>Cambia lo que traen por esto y guarda con <kbd>Ctrl</kbd>+<kbd>S</kbd>: se compila solo.</li>
+</ol>
+<p class="file">Assets/Scripts/Camara.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Camara : public Script {
+public:
+    Property&lt;Entity&gt; jugador{this, "jugador", {}, Tooltip("Arrastra aquí el Personaje")};
+    Property&lt;float&gt; distancia{this, "distancia", 8.0f, Range(3, 15)};
+
+    void lateUpdate(float dt) override;
+
+private:
+    float giro = 0.0f;           // grados alrededor del personaje
+    float inclinacion = 25.0f;   // grados por encima de él
+};</code></pre>
+<p class="file">Assets/Scripts/Camara.cpp</p>
+<pre><code class="language-cpp">#include "Camara.h"
+
+void Camara::lateUpdate(float) {
+    const Entity quien = jugador.get();
+    if (!quien.valid()) return;
+
+    // Con el botón derecho pulsado, el ratón gira la cámara. La rueda la acerca.
+    const Input::MouseState raton = Input::mouse();
+    if (Input::mouseButton(1)) {
+        giro -= raton.dx * 0.25f;
+        inclinacion = Mathf::clamp(inclinacion + raton.dy * 0.25f, 5.0f, 75.0f);
+    }
+    distancia = Mathf::clamp(distancia - raton.wheel, 3.0f, 15.0f);
+
+    const float g = giro * Mathf::deg2rad;
+    const float i = inclinacion * Mathf::deg2rad;
+    const Vec3 atras{Mathf::sin(g) * Mathf::cos(i), Mathf::sin(i), Mathf::cos(g) * Mathf::cos(i)};
+    const Vec3 cabeza = quien.position() + Vec3{0.0f, 1.6f, 0.0f};
+
+    // Si hay algo en medio, la cámara se acerca. Las monedas (triggers) no cuentan.
+    float metros = distancia;
+    RaycastHit choque;
+    if (Physics::raycast(cabeza, atras, metros, &amp;choque, Physics::QueryTriggers::Ignore, quien))
+        metros = Mathf::max(choque.distance - 0.2f, 0.5f);
+
+    entity().setPosition(cabeza + atras * metros);
+    entity().lookAt(cabeza);
+}
+
+CRAMION_SCRIPT(Camara)</code></pre>
+<ol start="3">
+<li>Arrastra <code>Camara.cpp</code> del Proyecto a <strong>Main Camera</strong>, en la Jerarquía.</li>
+<li>Con <strong>Main Camera</strong> elegida, arrastra <strong>Personaje</strong> desde la Jerarquía al campo <em>jugador</em> del script.</li>
+<li>Play: la cámara va detrás. Gírala con el botón derecho. <kbd>W</kbd> siempre va hacia donde mira la cámara.</li>
+</ol>
+
+<h3 id="juego-plataformas">4. Las plataformas</h3>
+<ol>
+<li><em>Añadir &gt; Objeto 3D &gt; Cubo</em>. Ya lleva su collider: el personaje se sube sin hacer nada más.</li>
+<li>Dale la posición y la escala de la primera fila de la tabla. Luego <kbd>Ctrl</kbd>+<kbd>D</kbd> lo duplica; cambia los números y repite.</li>
+</ol>
+<table><thead><tr><th>Plataforma</th><th>Posición</th><th>Escala</th></tr></thead><tbody>
+<tr><td>1</td><td>0, 0.4, 2</td><td>3, 0.8, 3</td></tr>
+<tr><td>2</td><td>3.6, 0.9, -1.6</td><td>3, 1.8, 3</td></tr>
+<tr><td>3</td><td>0, 1.4, -5.2</td><td>3, 2.8, 3</td></tr>
+<tr><td>4</td><td>-3.8, 1.9, -8.6</td><td>3, 3.8, 3</td></tr>
+<tr><td>5</td><td>-8, 1.2, -4</td><td>3, 2.4, 3</td></tr>
+</tbody></table>
+<p>Para darles color: Proyecto, <em>+ Añadir &gt; Material</em>, elige un <em>Color base</em> en el Inspector y arrastra el
+material encima de cada cubo.</p>
+
+<h3 id="juego-marcador">5. El marcador</h3>
+<ol>
+<li><em>Añadir &gt; UI &gt; Texto</em>. Crea el texto y, si no lo hay, el <em>Canvas</em> que lo dibuja en pantalla.</li>
+<li>Cámbiale el nombre (<kbd>F2</kbd>) a <strong>Marcador</strong>. Tiene que ser ese, porque las monedas lo buscan por su nombre.</li>
+<li>En <em>Rect Transform</em>, mantén <kbd>Mayús</kbd> y pulsa el cuadro de anclas de arriba a la izquierda. Después pon la posición
+<code>40, 32</code> y, en <em>Texto</em>, <em>Horizontal: Izquierda</em>.</li>
+<li>Crea el script <code>Marcador</code>, guárdalo y arrástralo a ese texto.</li>
+</ol>
+<p class="file">Assets/Scripts/Marcador.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Marcador : public Script {
+public:
+    void apuntar();   // la llama cada moneda al empezar
+    void sumar();     // la llama cada moneda al cogerla
+    void update(float dt) override;
+
+private:
+    void pintar();
+    int cogidas = 0;
+    int total = 0;
+};</code></pre>
+<p class="file">Assets/Scripts/Marcador.cpp</p>
+<pre><code class="language-cpp">#include "Marcador.h"
+
+void Marcador::apuntar() { ++total; pintar(); }
+void Marcador::sumar() { ++cogidas; pintar(); }
+
+void Marcador::pintar() {
+    if (cogidas == total) entity().setText("¡Todas! Pulsa R para jugar otra vez");
+    else entity().setText("Monedas: " + std::to_string(cogidas) + " / " + std::to_string(total));
+}
+
+void Marcador::update(float) {
+    if (Input::keyDown("R")) Scene::load(Scene::name());   // vuelve a cargar esta escena
+}
+
+CRAMION_SCRIPT(Marcador)</code></pre>
+
+<h3 id="juego-monedas">6. Las monedas</h3>
+<ol>
+<li><em>Añadir &gt; Objeto 3D &gt; Esfera</em>. Llámala <strong>Moneda</strong> y aplástala con la escala <code>0.7, 0.7, 0.12</code>.</li>
+<li>En su <em>Sphere Collider</em>, marca <strong>Es trigger</strong>: detecta quién entra, pero no choca.</li>
+<li>Un material dorado: <em>Metálico</em> 1 y <em>Rugosidad</em> 0.25.</li>
+<li>Crea el script <code>Moneda</code>, guárdalo y arrástralo a la moneda.</li>
+</ol>
+<p class="file">Assets/Scripts/Moneda.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Moneda : public Script {
+public:
+    void start() override;
+    void update(float dt) override;
+    void onTriggerEnter(Entity otro) override;
+};</code></pre>
+<p class="file">Assets/Scripts/Moneda.cpp</p>
+<pre><code class="language-cpp">#include "Moneda.h"
+#include "Marcador.h"
+
+void Moneda::start() {
+    if (Marcador* m = Scene::find("Marcador").script&lt;Marcador&gt;()) m-&gt;apuntar();
+}
+
+void Moneda::update(float dt) {
+    entity().rotate(Vec3{0.0f, 120.0f * dt, 0.0f});   // 120 grados por segundo
+}
+
+void Moneda::onTriggerEnter(Entity otro) {
+    if (otro.name() != "Personaje") return;
+    if (Marcador* m = Scene::find("Marcador").script&lt;Marcador&gt;()) m-&gt;sumar();
+    entity().destroy();   // desaparece al terminar el frame
+}
+
+CRAMION_SCRIPT(Moneda)</code></pre>
+<ol start="5">
+<li>Arrastra <strong>Moneda</strong> de la Jerarquía al Proyecto: ahora es un <a href="prefabs.html">prefab</a>. Arrastra copias
+del prefab a la escena, una por plataforma y alguna en el suelo, a un metro de altura. Si cambias el prefab, cambian todas.</li>
+</ol>
+
+<h3 id="juego-caer">7. Volver al caer</h3>
+<p>Fuera del suelo no hay nada. Este script devuelve al personaje al principio. Créalo como <code>Jugador</code> y arrástralo a
+<strong>Personaje</strong>.</p>
+<p class="file">Assets/Scripts/Jugador.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Jugador : public Script {
+public:
+    Property&lt;float&gt; limite{this, "limite", -10.0f, Tooltip("Más abajo, vuelve al principio")};
+
+    void start() override;
+    void update(float dt) override;
+
+private:
+    Vec3 salida;
+};</code></pre>
+<p class="file">Assets/Scripts/Jugador.cpp</p>
+<pre><code class="language-cpp">#include "Jugador.h"
+
+void Jugador::start() { salida = entity().position(); }
+
+void Jugador::update(float) {
+    if (entity().position().y &lt; limite) entity().setPosition(salida);
+}
+
+CRAMION_SCRIPT(Jugador)</code></pre>
+
+<h3 id="juego-luz">8. Buena luz, en dos pasos</h3>
+<ol>
+<li>Elige <strong>Entorno</strong> en la Jerarquía. En la cabecera de <em>Post-procesado</em>, pulsa <strong>Presets</strong> y elige
+<strong>Fotorrealista</strong>: el sol y el cielo pasan a ser los de un día de verdad.</li>
+<li>Elige <strong>Luz direccional</strong> y ponle la rotación <code>-28, -55, 0</code>. El sol baja y las sombras se alargan.</li>
+</ol>
+
+<h3 id="juego-exportar">9. Expórtalo</h3>
+<ol>
+<li>Guarda la escena con <kbd>Ctrl</kbd>+<kbd>S</kbd>.</li>
+<li><em>Archivo &gt; Exportar y jugar...</em>, elige una carpeta que esté fuera del proyecto y espera a que termine: el juego se abre solo.</li>
+<li>Para dárselo a alguien, comprime la carpeta entera que ha salido, no solo el <code>.exe</code>.</li>
+</ol>
+<p>Más sobre esto en <a href="publicar.html">Publicar tu juego</a>.</p>
+
+<h3 id="juego-fallos">Si algo no va</h3>
+<table><thead><tr><th>Qué pasa</th><th>Qué mirar</th></tr></thead><tbody>
+<tr><td>Atraviesas la moneda y no pasa nada</td><td>Que tenga marcado <em>Es trigger</em> y que el personaje se llame <strong>Personaje</strong>.</td></tr>
+<tr><td>El marcador no cambia</td><td>Que el texto se llame <strong>Marcador</strong> y lleve el script.</td></tr>
+<tr><td>La cámara no se mueve</td><td>Que el campo <em>jugador</em> de <strong>Main Camera</strong> tenga el personaje.</td></tr>
+<tr><td>El personaje se queda quieto</td><td>Que en Play hayas hecho clic en la vista Juego, para que reciba el teclado.</td></tr>
+<tr><td>Un script no compila</td><td>El error sale en la Consola C++ con su línea; doble clic te lleva a ella.</td></tr>
+</tbody></table>
+
+<h3 id="juego-siguiente">Y ahora</h3>
+<ul>
+<li>Un sonido al coger la moneda: <code>Audio::playOneShot</code>, en <a href="ejemplo-monedas.html">Monedas y puntuación</a>.</li>
+<li>Un enemigo que te persiga: <a href="ejemplo-ia.html">IA que persigue</a>.</li>
+<li>Que se vea bien: <a href="luz-y-sombras.html">Luz y sombras</a>, <a href="agua.html">Agua</a> y <a href="hierba-y-arboles.html">Hierba y árboles</a>.</li>
+<li>Entender lo que has pegado: <a href="primer-script.html">Tu primer script</a> y <a href="ciclo-de-vida.html">Ciclo de vida</a>.</li>
+</ul>

@@ -158,6 +158,11 @@ public:
     bool field(const ecs::Meta& meta, core::Vec3& value, ecs::Vec3Kind kind) override;
     bool field(const ecs::Meta& meta, core::Vec2& value, float speed) override;
     bool enumeration(const ecs::Meta& meta, int& value, std::span<const char* const> names) override;
+    // Botones que hacen algo al pulsarlos (las mezclas de plantas).
+    bool choices(const ecs::Meta& meta, int& value, std::span<const char* const> names) override;
+    // Casilla y, encendida, sus dos numeros en la misma fila (una especie de planta).
+    bool toggleRow(const ecs::Meta& on_meta, bool& on, const ecs::Meta& a_meta, float& a, const ecs::FloatRange& a_range,
+                   const ecs::Meta& b_meta, float& b, const ecs::FloatRange& b_range) override;
     bool asset(const ecs::Meta& meta, assets::AssetRef& ref, assets::AssetType type) override;
     // Mascara de capas: lista con los nombres de PhysicsSettings (Nada / Todo).
     bool layerMask(const ecs::Meta& meta, std::uint32_t& mask) override;

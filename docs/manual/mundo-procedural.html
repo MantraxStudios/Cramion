@@ -11,22 +11,19 @@
     // Tema antes de pintar (sin parpadeo). Oscuro por defecto.
     try { const t = localStorage.getItem("cramion-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manual.css?v=ab13539204">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/glsl.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/bash.min.js"></script>
-  <script src="search.js"></script>
+  <link rel="canonical" href="https://cramion.mantraxstudios.com/manual/mundo-procedural.html">
+  <meta property="og:title" content="Mundo procedural · Documentación de Cramion">
+  <meta property="og:description" content="Terreno con erosión, ríos y mar, hierba en la GPU, árboles procedurales y casas y aldeas.">
+  <meta property="og:image" content="https://cramion.mantraxstudios.com/medios/compartir.jpg">
+  <link rel="preload" href="../letra/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="manual.css?v=ba006b237b">
 </head>
-<body data-group="El editor">
+<body data-group="Mundo y naturaleza">
 
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.2</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.3</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -64,12 +61,15 @@
       <nav>
         <div class="sheet-head"><a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span></a><button id="menu-close" class="icon-btn" aria-label="Cerrar el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Inicio</p><a href="index.html">Introducción</a><a href="../index.html">Web de Cramion</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></svg>Primeros pasos</p><a href="novedades-24.html">Novedades</a><a href="primer-script.html">Tu primer script</a><a href="ciclo-de-vida.html">Ciclo de vida</a><a href="corrutinas.html">Corrutinas, tiempo y orden</a><a href="propiedades.html">Propiedades</a><a href="recarga.html">Recarga en caliente</a><a href="depurar-cpp.html">Depurar scripts de C++</a><a href="prefabs.html">Prefabs</a><a href="mcp.html">Conectar una IA (MCP)</a><a href="licencia.html">Licencia</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>API de C++</p><a href="scripts-cpp.html">Scripts en C++ y CVars</a><a href="cpp-script.html">Script y propiedades</a><a href="cpp-entity.html">Entity</a><a href="cpp-matematicas.html">Mathf, Vec3, Quat y Color</a><a href="cpp-scene.html">Scene</a><a href="cpp-input.html">Input</a><a href="cpp-physics.html">Physics</a><a href="cpp-time.html">Time</a><a href="cpp-debug.html">Debug</a><a href="cpp-api.html">Api (por nombre)</a><a href="cpp-cvars.html">CVars</a><a href="cpp-mesh.html">Mesh (mallas por código)</a><a href="cpp-statemachine.html">StateMachine</a><a href="cpp-assert.html">Assert</a><a href="cpp-audio.html">Audio</a><a href="cpp-base64.html">Base64</a><a href="cpp-behaviortree.html">BehaviorTree</a><a href="cpp-charactercontroller.html">CharacterController</a><a href="cpp-datapack.html">DataPack</a><a href="cpp-dialogue.html">Dialogue</a><a href="cpp-environment.html">Environment</a><a href="cpp-fire.html">Fire</a><a href="cpp-fluid.html">Fluid</a><a href="cpp-game.html">Game</a><a href="cpp-graphics.html">Graphics</a><a href="cpp-http.html">Http</a><a href="cpp-json.html">Json</a><a href="cpp-navigation.html">Navigation</a><a href="cpp-network.html">Network</a><a href="cpp-physics2d.html">Physics2D</a><a href="cpp-prefs.html">Prefs</a><a href="cpp-random.html">Random</a><a href="cpp-replay.html">Replay</a><a href="cpp-save.html">Save</a><a href="cpp-screen.html">Screen</a><a href="cpp-sky.html">Sky</a><a href="cpp-steam.html">Steam</a><a href="cpp-terrain.html">Terrain</a><a href="cpp-test.html">Test</a><a href="cpp-text.html">Text</a><a href="cpp-tween.html">Tween</a><a href="cpp-ui.html">UI</a><a href="cpp-voxel.html">Voxel</a><a href="cpp-weather.html">Weather</a><a href="cpp-websocket.html">WebSocket</a><a href="cpp-xr.html">XR</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>El editor</p><a href="editor-interfaz.html">Interfaz y pestañas</a><a href="editor-tema.html">Tema e Inspector</a><a href="editor-escena.html">Vista Escena y gizmos</a><a href="editor-jerarquia.html">Jerarquía e Inspector</a><a href="editor-proyecto.html">Proyecto e importación</a><a href="dependencias.html">Dependencias de assets</a><a href="editor-play.html">Play, deshacer y escenas</a><a href="insights.html">Insights y rendimiento</a><a href="editor-herramientas.html">Herramientas de mundo</a><a href="modelado.html">Modelado poligonal</a><a href="2d.html">2D</a><a href="mundo-procedural.html" class="active" aria-current="page">Mundo procedural</a><a href="mundos-grandes.html">Mundos grandes (MMO)</a><a href="terreno-avanzado.html">Terreno: agujeros y capas</a><a href="ambiente.html">Ambiente y clima</a><a href="agua.html">Agua</a><a href="fuego.html">Fuego</a><a href="vfx-graph.html">VFX Graph</a><a href="liquidos.html">Líquidos</a><a href="destruccion.html">Destrucción</a><a href="vehiculos.html">Vehículos</a><a href="animacion-juego.html">Animación de juego</a><a href="motion-matching.html">Motion Matching</a><a href="replays.html">Repeticiones</a><a href="mezclador-audio.html">Mezclador de audio</a><a href="juntas.html">Juntas de física</a><a href="editor-ventanas.html">Ventanas de herramientas</a><a href="navegacion.html">Navegación</a><a href="maquinas-de-estados.html">Máquinas de estados</a><a href="visual-scripting.html">Visual Scripting</a><a href="blueprints.html">Blueprints de actor</a><a href="behavior-trees.html">Behavior Trees</a><a href="dialogos.html">Diálogos</a><a href="localizacion.html">Localización</a><a href="guardado.html">Partidas guardadas</a><a href="materiales.html">Materiales</a><a href="shader-graph.html">Shader Graph</a><a href="render-textures.html">Render Textures</a><a href="capas-render.html">Capas de render</a><a href="video.html">Vídeo</a><a href="render.html">Render y rendimiento</a><a href="iluminacion-horneada.html">Iluminación horneada</a><a href="sondas-reflexion.html">Sondas de reflexión</a><a href="exportar.html">Exportar y compilación</a><a href="memoria.html">Memoria en el móvil</a><a href="informes-de-cierre.html">Informes de cierre</a><a href="steam.html">Steam</a><a href="linux.html">Linux</a><a href="git.html">Control de versiones (Git)</a><a href="pruebas.html">Pruebas automáticas</a><a href="datapacks.html">DataPacks (bundles)</a><a href="paquetes.html">Cramion Store y paquetes</a><a href="plantillas.html">Plantillas</a><a href="mundo-dimensiones.html">Dimensiones del mundo de bloques</a><a href="mundo-estructuras.html">Estructuras del mundo de bloques</a><a href="atajos.html">Atajos de teclado</a><a href="actualizaciones.html">Actualizaciones</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h12l-2 4 2 4H5"/></svg>Empieza aquí</p><a href="instalar.html">Instalar Cramion</a><a href="primer-juego.html">Tu primer juego</a><a href="primer-script.html">Tu primer script</a><a href="plantillas.html">Plantillas</a><a href="novedades-24.html">Novedades</a><a href="actualizaciones.html">Actualizaciones</a><a href="licencia.html">Licencia</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>Programar en C++</p><a href="cpp-recetas.html">Recetas de C++</a><a href="ciclo-de-vida.html">Ciclo de vida</a><a href="corrutinas.html">Corrutinas, tiempo y orden</a><a href="propiedades.html">Propiedades</a><a href="recarga.html">Recarga en caliente</a><a href="depurar-cpp.html">Depurar scripts de C++</a><a href="prefabs.html">Prefabs</a><a href="input-actions.html">Input Actions</a><a href="http.html">Http y Json</a><a href="websocket.html">WebSocket (servidor propio)</a><a href="red.html">Network (multijugador)</a><a href="esqueletos.html">Esqueletos: IK, ragdoll y phys bones</a><a href="mallas.html">Mallas por código</a><a href="formas-de-mezcla.html">Formas de mezcla (morph targets)</a><a href="ui-juego.html">Interfaz del juego (UI 3.0)</a><a href="realidad-virtual.html">Realidad virtual (XR)</a><a href="mcp.html">Conectar una IA (MCP)</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-.9-.7-1.2-.7-2 0-.8.6-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>Luz y render</p><a href="luz-y-sombras.html">Luz y sombras</a><a href="path-tracing.html">Path tracing para jugar</a><a href="render.html">Render y rendimiento</a><a href="iluminacion-horneada.html">Iluminación horneada</a><a href="sondas-reflexion.html">Sondas de reflexión</a><a href="materiales.html">Materiales</a><a href="shader-graph.html">Shader Graph</a><a href="shaders.html">Shaders propios</a><a href="transparentes.html">Transparentes: niebla, orden y OIT</a><a href="color-vertice.html">Color de vértice y datos por instancia</a><a href="render-textures.html">Render Textures</a><a href="capas-render.html">Capas de render</a><a href="salida-imagen.html">Salida de imagen: HDR, baja latencia y LUT</a><a href="graphics.html">Graphics (opciones gráficas)</a><a href="video.html">Vídeo</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 6.5 11H9l-4 6h14l-4-6h2.5L12 3Z"/><path d="M12 17v4"/></svg>Mundo y naturaleza</p><a href="agua.html">Agua</a><a href="nubes-y-niebla.html">Nubes y niebla</a><a href="hierba-y-arboles.html">Hierba y árboles</a><a href="mundo-procedural.html" class="active" aria-current="page">Mundo procedural</a><a href="terreno-avanzado.html">Terreno: agujeros y capas</a><a href="mundos-grandes.html">Mundos grandes (MMO)</a><a href="ambiente.html">Ambiente y clima</a><a href="fuego.html">Fuego</a><a href="liquidos.html">Líquidos</a><a href="vfx-graph.html">VFX Graph</a><a href="destruccion.html">Destrucción</a><a href="mundo-dimensiones.html">Dimensiones del mundo de bloques</a><a href="mundo-estructuras.html">Estructuras del mundo de bloques</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>El editor</p><a href="editor-interfaz.html">Interfaz y pestañas</a><a href="editor-tema.html">Tema e Inspector</a><a href="editor-escena.html">Vista Escena y gizmos</a><a href="editor-jerarquia.html">Jerarquía e Inspector</a><a href="editor-proyecto.html">Proyecto e importación</a><a href="editor-play.html">Play, deshacer y escenas</a><a href="editor-herramientas.html">Herramientas de mundo</a><a href="editor-ventanas.html">Ventanas de herramientas</a><a href="modelado.html">Modelado poligonal</a><a href="2d.html">2D</a><a href="dependencias.html">Dependencias de assets</a><a href="insights.html">Insights y rendimiento</a><a href="paquetes.html">Cramion Store y paquetes</a><a href="git.html">Control de versiones (Git)</a><a href="atajos.html">Atajos de teclado</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="11" rx="5.5"/><path d="M7 10.5v4M5 12.5h4"/><circle cx="16" cy="11.5" r="1"/><circle cx="18" cy="14" r="1"/></svg>Jugabilidad</p><a href="animacion-juego.html">Animación de juego</a><a href="motion-matching.html">Motion Matching</a><a href="vehiculos.html">Vehículos</a><a href="juntas.html">Juntas de física</a><a href="navegacion.html">Navegación</a><a href="maquinas-de-estados.html">Máquinas de estados</a><a href="behavior-trees.html">Behavior Trees</a><a href="visual-scripting.html">Visual Scripting</a><a href="blueprints.html">Blueprints de actor</a><a href="dialogos.html">Diálogos</a><a href="localizacion.html">Localización</a><a href="guardado.html">Partidas guardadas</a><a href="mezclador-audio.html">Mezclador de audio</a><a href="replays.html">Repeticiones</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8Z"/><path d="M3 4h18v4H3zM9.5 12h5"/></svg>Exportar y publicar</p><a href="publicar.html">Publicar tu juego</a><a href="rendimiento.html">Que tu juego vaya fluido</a><a href="exportar.html">Exportar y compilación</a><a href="pruebas.html">Pruebas automáticas</a><a href="memoria.html">Memoria en el móvil</a><a href="informes-de-cierre.html">Informes de cierre</a><a href="steam.html">Steam</a><a href="linux.html">Linux</a><a href="datapacks.html">DataPacks (bundles)</a></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></svg>Componentes</p><a href="componentes.html">Todos los componentes</a><a href="componentes-basicos.html">Transform y renderizado</a><a href="componentes-entorno.html">Entorno</a><a href="componentes-fisica.html">Física</a><a href="componentes-efectos.html">Partículas y depuración</a><a href="componentes-animacion.html">Animación</a><a href="componentes-audio.html">Audio</a><a href="componentes-cinematicas.html">Cámaras y cinemáticas</a><a href="componentes-navegacion.html">Navegación</a><a href="componentes-ui.html">Interfaz (UI)</a><a href="componentes-scripting.html">Scripts y prefabs</a><a href="componentes-2d.html">2D</a><a href="componentes-iluminacion.html">Iluminación horneada</a><a href="componentes-vr.html">Realidad virtual</a><a href="componentes-mundo.html">Splines y mundos grandes</a><a href="componentes-ia.html">Multitudes</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>Guías de scripting</p><a href="input-actions.html">Input Actions</a><a href="red.html">Network (multijugador)</a><a href="http.html">Http y Json</a><a href="websocket.html">WebSocket (servidor propio)</a><a href="realidad-virtual.html">Realidad virtual (XR)</a><a href="esqueletos.html">Esqueletos: IK, ragdoll y phys bones</a><a href="mallas.html">Mallas por código</a><a href="formas-de-mezcla.html">Formas de mezcla (morph targets)</a><a href="ui-juego.html">Interfaz del juego (UI 3.0)</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-.9-.7-1.2-.7-2 0-.8.6-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>Gráficos</p><a href="shaders.html">Shaders propios</a><a href="graphics.html">Graphics (opciones gráficas)</a><a href="salida-imagen.html">Salida de imagen: HDR, baja latencia y LUT</a><a href="transparentes.html">Transparentes: niebla, orden y OIT</a><a href="color-vertice.html">Color de vértice y datos por instancia</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>API de C++</p><a href="scripts-cpp.html">Scripts en C++ y CVars</a><a href="cpp-script.html">Script y propiedades</a><a href="cpp-entity.html">Entity</a><a href="cpp-matematicas.html">Mathf, Vec3, Quat y Color</a><a href="cpp-scene.html">Scene</a><a href="cpp-input.html">Input</a><a href="cpp-physics.html">Physics</a><a href="cpp-time.html">Time</a><a href="cpp-debug.html">Debug</a><a href="cpp-api.html">Api (por nombre)</a><a href="cpp-cvars.html">CVars</a><a href="cpp-mesh.html">Mesh (mallas por código)</a><a href="cpp-statemachine.html">StateMachine</a><a href="cpp-assert.html">Assert</a><a href="cpp-audio.html">Audio</a><a href="cpp-base64.html">Base64</a><a href="cpp-behaviortree.html">BehaviorTree</a><a href="cpp-charactercontroller.html">CharacterController</a><a href="cpp-datapack.html">DataPack</a><a href="cpp-dialogue.html">Dialogue</a><a href="cpp-environment.html">Environment</a><a href="cpp-fire.html">Fire</a><a href="cpp-fluid.html">Fluid</a><a href="cpp-game.html">Game</a><a href="cpp-graphics.html">Graphics</a><a href="cpp-http.html">Http</a><a href="cpp-json.html">Json</a><a href="cpp-navigation.html">Navigation</a><a href="cpp-network.html">Network</a><a href="cpp-physics2d.html">Physics2D</a><a href="cpp-prefs.html">Prefs</a><a href="cpp-random.html">Random</a><a href="cpp-replay.html">Replay</a><a href="cpp-save.html">Save</a><a href="cpp-screen.html">Screen</a><a href="cpp-sky.html">Sky</a><a href="cpp-steam.html">Steam</a><a href="cpp-terrain.html">Terrain</a><a href="cpp-test.html">Test</a><a href="cpp-text.html">Text</a><a href="cpp-tween.html">Tween</a><a href="cpp-ui.html">UI</a><a href="cpp-voxel.html">Voxel</a><a href="cpp-weather.html">Weather</a><a href="cpp-websocket.html">WebSocket</a><a href="cpp-xr.html">XR</a></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>Ejemplos</p><a href="ejemplo-girar.html">Girar un objeto</a><a href="ejemplo-camara.html">Cámara que sigue al jugador</a><a href="ejemplo-jugador.html">Jugador con física</a><a href="ejemplo-disparo.html">Disparo con raycast</a><a href="ejemplo-monedas.html">Monedas y puntuación</a><a href="ejemplo-spawner.html">Generador de enemigos</a><a href="ejemplo-vehiculo.html">Conducir un vehículo</a><a href="ejemplo-menu.html">Menú, opciones y récord</a><a href="ejemplo-animacion.html">Animación de un personaje</a><a href="ejemplo-comunicacion.html">Scripts que se hablan</a><a href="ejemplo-ia.html">IA: patrullar y perseguir</a><a href="ejemplo-terreno.html">Terreno procedural con colisión</a><a href="ejemplo-efectos.html">Varios materiales y efectos</a><a href="ejemplo-olas.html">Olas: cambiar la malla cada frame</a></div>
         
       <div class="donate-card side-donate">
@@ -82,7 +82,7 @@
 
     <main class="doc">
       <div class="doc-inner">
-        <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>El editor</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Mundo procedural</span></nav>
+        <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>Mundo y naturaleza</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Mundo procedural</span></nav>
         <h1>Mundo procedural</h1>
         <p class="lede">Terreno con erosión, ríos y mar, hierba en la GPU, árboles procedurales y casas y aldeas.</p>
         <details class="toc-inline"><summary>En esta página <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><nav class="onpage"></nav></details>
@@ -112,15 +112,45 @@
     <tr><td>Relieve</td><td>Escala de las formas, montañas, crestas afiladas, colinas, deformación (<em>domain warping</em>), mesetas y costa irregular.</td></tr>
     <tr><td>Erosión</td><td>Lluvia (gotas que excavan cauces y dejan sedimentos), su fuerza, y desmoronamiento de las laderas por encima del ángulo de reposo.</td></tr>
     <tr><td>Agua</td><td>Océano, número de ríos (nacen arriba y bajan siguiendo el terreno hasta el mar), su anchura y profundidad, y lagos en las cuencas.</td></tr>
-    <tr><td>Capas</td><td>8 capas pintadas por reglas (hierba, hierba seca, tierra, roca, arena, grava, nieve y barro) con texturas PBR procedurales en <code>Assets/Terrains/Texturas</code>; franja de playa, pendiente de la roca, cota de la nieve.</td></tr>
-    <tr><td>Vegetación</td><td>Hierba en la GPU (briznas por m²) y árboles (por hectárea).</td></tr>
+    <tr><td>Suelo</td><td>De qué está hecho: seis juegos de ocho fotos, con su miniatura, y cada capa cambiable. Ver <a href="#suelo">Suelo de foto</a>.</td></tr>
+    <tr><td>Reparto de las capas</td><td>Dónde va cada una: franja de playa, pendiente de la roca, cota de la nieve, manchas de la segunda capa y arena mojada en la orilla. Las reglas ponen además las piedras sueltas al pie de las paredes y el barro en los llanos húmedos.</td></tr>
+    <tr><td>Vegetación</td><td>Hierba en la GPU (briznas por m²) y árboles (por hectárea), con la mezcla del paisaje: bosque mixto, alta montaña, monte mediterráneo, ribera, colinas con cipreses, costa cálida, tierra quemada o a medida.</td></tr>
+    <tr><td>Maleza y plantas</td><td>Cada especie con su casilla, su cantidad y su tamaño, o una mezcla de un clic (Pradera, Bosque, Matorral mediterráneo, Ribera, Montaña, Seco). <em>Aplicar solo las plantas</em> las cambia en el terreno que ya tienes, sin rehacerlo.</td></tr>
     <tr><td>Aldea</td><td>Número de casas procedurales (0 = sin aldea). Ver <a href="#casas">Casas y cabañas</a>.</td></tr>
   </tbody>
 </table>
 <p>
   La cámara del editor y la del juego alargan su distancia de dibujado para ver el mundo entero. Por MCP:
-  <code>generate_terrain</code> (mismos parámetros, más <code>houses</code>) y <code>ground_height</code> para saber la
-  altura del suelo en un punto.
+  <code>generate_terrain</code> (mismos parámetros, más <code>houses</code>, <code>plants</code>, <code>species</code> y <code>tree_mix</code>),
+  <code>terrain_plants</code> para ver y cambiar las plantas de un terreno, y <code>ground_height</code> para saber la altura del
+  suelo en un punto.
+</p>
+
+<h3 id="suelo">Suelo de foto</h3>
+<figure class="foto"><img src="../medios/suelos-seis-1120.webp" srcset="../medios/suelos-seis-640.webp 640w, ../medios/suelos-seis-1120.webp 1120w, ../medios/suelos-seis-1680.webp 1680w" sizes="(max-width: 860px) calc(100vw - 32px), 800px" width="1680" height="840" alt="Seis terrenos, cada uno con un juego de suelos" decoding="async"><figcaption>Por filas: Templado, Mediterráneo seco y Montaña y nieve; Volcánico, Desierto y Costa.</figcaption></figure>
+<p>
+  El apartado <strong>Suelo</strong> del generador elige las ocho capas de una vez. Son fotos de suelo de verdad, de dominio
+  público, con su relieve y su altura; el generador copia al proyecto solo las del juego elegido
+  (<code>Assets/Terrains/Suelos</code>).
+</p>
+<table>
+  <thead><tr><th>Juego</th><th>Qué lleva</th></tr></thead>
+  <tbody>
+    <tr><td>Templado</td><td>Prado, hojarasca, tierra con piedras y roca gris con musgo.</td></tr>
+    <tr><td>Mediterráneo seco</td><td>Hierba agostada, matorral con ramas, tierra clara y roca caliza.</td></tr>
+    <tr><td>Montaña y nieve</td><td>Pasto ralo, lajas sueltas, pedreras, roca gris y nieve.</td></tr>
+    <tr><td>Volcánico</td><td>Ceniza, escoria, coladas de roca negra y arena oscura. Sin hierba.</td></tr>
+    <tr><td>Desierto</td><td>Arena, llanos de tierra con piedras y paredes de arenisca. Sin hierba ni nieve.</td></tr>
+    <tr><td>Costa</td><td>Hierba de costa, dunas, cantos rodados, roca clara y arena mojada en la orilla.</td></tr>
+  </tbody>
+</table>
+<p>
+  Debajo están las ocho capas: en cada una se cambia la foto por otra de la biblioteca, y también la de su
+  <em>segunda versión</em>, que se alterna con la primera por zonas para que un llano grande no sea siempre igual. La hierba
+  en 3D toma los colores del juego, para que case con el suelo de debajo. Después de generar todo se puede tocar en la lista
+  de capas del <code>Terrain</code>. Por MCP: el parámetro <code>ground</code> de <code>generate_terrain</code>
+  (<code>templado</code>, <code>mediterraneo</code>, <code>montana</code>, <code>volcanico</code>, <code>desierto</code> o
+  <code>costa</code>). Cómo se evita que se repita: <a href="terreno-avanzado.html#sin-repeticion">Suelo sin repetición</a>.
 </p>
 
 <h3 id="hierba">Hierba y plantas (GPU)</h3>
@@ -144,9 +174,24 @@
 </p>
 <h4 id="plantas">Plantas entre la hierba</h4>
 <p>
-  El motor hace <strong>dieciséis plantas</strong>, sin modelos de fuera: hierba corta, hierba alta con espiga, mata seca,
-  trébol, llantén, helecho, junco, totora, margarita, amapola, botón de oro, espliego, cardo, ortiga, brezo y arbustillo.
-  Cada una tiene tres formas y tres niveles de detalle. Se eligen en el grupo <strong>Plantas</strong> del componente:
+  El motor hace <strong>37 plantas</strong>, sin modelos de fuera, y todas dan sombra. Cada una tiene tres formas, con su tamaño,
+  su giro y su tono propios, y tres o cuatro niveles de detalle que se funden al alejarse. Los arbustos son geometría: tronco,
+  ramas, ramitas y hojas de verdad de cerca, y de lejos una mata con la misma silueta, el mismo color y la misma luz.
+</p>
+<table>
+  <thead><tr><th>Grupo</th><th>Especies</th></tr></thead>
+  <tbody>
+    <tr><td>Hierbas</td><td>Hierba corta, hierba alta con espiga, mata seca, macolla alta, trébol, llantén.</td></tr>
+    <tr><td>Flores</td><td>Margarita, amapola, botón de oro, espliego, cardo, ortiga, brezo.</td></tr>
+    <tr><td>Helechos y juncos</td><td>Helecho, helecho grande, junco, totora, caña.</td></tr>
+    <tr><td>Arbustos</td><td>Arbustillo, boj y lentisco, jara, retama, aulaga, espino, romero, brezo alto, sauce de ribera, brote de árbol.</td></tr>
+    <tr><td>Zarzas y trepadoras</td><td>Zarza, hiedra.</td></tr>
+    <tr><td>Caído en el suelo</td><td>Ramas secas, ramitas, hojarasca, piñas, setas, piedras sueltas, guijarros.</td></tr>
+  </tbody>
+</table>
+<p>
+  En el grupo <strong>Plantas</strong> del componente se elige una <em>Mezcla</em> hecha o <strong>Por especies</strong>, con una
+  casilla para cada una:
 </p>
 <table>
   <thead><tr><th>Mezcla</th><th>Qué lleva</th></tr></thead>
@@ -158,42 +203,56 @@
     <tr><td>Bosque húmedo</td><td>Helechos, trébol, llantén, ortigas y arbustillos.</td></tr>
     <tr><td>Ribera</td><td>Juncos, totoras, hierba alta, botones de oro y ortigas.</td></tr>
     <tr><td>Páramo</td><td>Matas secas, brezo, hierba alta, margaritas, cardos y algún junco.</td></tr>
-    <tr><td>A medida</td><td>Tu lista, de hasta 16. Empieza con la mezcla que había puesta.</td></tr>
+    <tr><td>Por especies</td><td>Enciende y apaga cada una, con su cantidad y su tamaño. Un clic la prepara: <em>Todas</em>, <em>Ninguna</em>, <em>Pradera</em>, <em>Bosque</em>, <em>Matorral mediterráneo</em>, <em>Ribera</em>, <em>Montaña</em> o <em>Seco</em>. Es la de los terrenos nuevos.</td></tr>
+    <tr><td>A medida</td><td>Tu lista, de hasta 40, con el color, la capa y la altura de cada una. Empieza con la mezcla que había puesta.</td></tr>
   </tbody>
 </table>
+<p>
+  Las escenas de antes se ven igual: su mezcla no cambia y las especies nuevas están apagadas hasta que las enciendas.
+</p>
 <p>
   Dentro de la mezcla, <strong>cada planta crece donde le toca</strong>: en corros, en su capa, hasta cierta pendiente y
   entre dos alturas, y según la humedad. La humedad general se pone en el componente y sube sola en lo hondo, en las orillas
   de ríos, lagos y mar y a la sombra de los árboles. Por eso los helechos salen bajo los árboles, los juncos y las totoras
-  en la orilla, y las flores y los cardos al sol.
+  en la orilla, y las flores y los cardos al sol. Los arbustos y las zarzas forman corros con claros en medio, y no invaden
+  los caminos: donde el terreno no tiene pintada su capa no crece nada.
 </p>
 <p>
-  <strong>Reacciona a la física</strong>: los objetos con <code>Rigidbody</code> no estático (y un collider) a menos de
-  120 m de la cámara apartan y aplastan la hierba y las plantas; cuentan los 32 más cercanos.
+  <strong>Reacciona a la física</strong>: los objetos con <code>Rigidbody</code> no estático y los personajes con
+  <code>CharacterController</code> a menos de 120 m de la cámara apartan y aplastan la hierba y las plantas; cuentan los 32 más
+  cercanos.
 </p>
 <p>
   <strong>Calidad</strong>: las distancias y la densidad son las del perfil Alto. En Medio y Bajo hay menos briznas y llegan
   menos lejos; lo que falta lo pinta el suelo, así que se ve la misma pradera con menos detalle.
 </p>
-<div class="shots">
-  <figure><img src="../img/mundo-hierba.jpg" alt="Hierba de cerca" loading="lazy"><figcaption>Hierba a ras de suelo</figcaption></figure>
-  <figure><img src="../img/mundo-bosque.jpg" alt="Bosque procedural" loading="lazy"><figcaption>Árboles procedurales con corteza de placas y racimos de hojas</figcaption></figure>
-</div>
-<div class="shots">
-  <figure><img src="../img/v20-lago.jpg" alt="Lago entre abedules y robles con hierba en matas" loading="lazy"><figcaption>Hierba en matas, abedules y robles (2.0)</figcaption></figure>
-  <figure><img src="../img/v20-especies.jpg" alt="Abetos, sauce y palmeras procedurales" loading="lazy"><figcaption>Abetos densos y sauce a contraluz (2.0)</figcaption></figure>
-</div>
+<figure class="foto"><img src="../medios/prado-1120.webp" srcset="../medios/prado-640.webp 640w, ../medios/prado-1120.webp 1120w, ../medios/prado-1680.webp 1680w" sizes="(max-width: 860px) calc(100vw - 32px), 800px" width="1680" height="970" alt="Un prado al sol de la mañana, con un árbol, torres de roca entre la bruma y nubes sueltas" loading="lazy" decoding="async"><figcaption>Hierba en matas de muchos tamaños, con sus claros y sus arbustos sueltos.</figcaption></figure>
 
 <h3 id="arboles">Árboles procedurales</h3>
+<figure class="foto"><img src="../medios/doce-especies-1120.webp" srcset="../medios/doce-especies-640.webp 640w, ../medios/doce-especies-1120.webp 1120w, ../medios/doce-especies-1680.webp 1680w" sizes="(max-width: 860px) calc(100vw - 32px), 800px" width="1680" height="1058" alt="Las doce especies de árbol del motor, cada una en su foto" loading="lazy" decoding="async"><figcaption>Por filas: encina, pino, seco y roble; abeto, olivo, chopo y ciprés; pino piñonero, abedul, sauce y palmera.</figcaption></figure>
 <p>
   El componente <strong class="text-white">Foliage</strong> (<em>Vegetación</em>) reparte árboles por el terreno según la
-  altura y la pendiente, y los dibuja instanciados con <em>culling</em> en la GPU. Cada árbol se genera como un SpeedTree
-  sencillo: tronco y ramas de verdad (hasta tres niveles, filotaxia de 137,5°, gravedad, fototropismo y torsión), racimos
-  de hojas con translucidez y normales esféricas para que la copa se ilumine como un volumen, y tres LOD del mismo
-  esqueleto.
+  altura y la pendiente, y los dibuja instanciados con <em>culling</em> en la GPU. Los árboles los hace el motor al abrir la
+  escena, y tienen dos aspectos: <strong>Realista</strong>, el de fábrica, y <strong>Clásico</strong>, el de antes de la 3.3.
 </p>
 <p>
-  <strong>Texturas procedurales</strong> (generadas al abrir, en paralelo, ~1 s): <em>roble</em> con crestas largas que se
+  En el <strong>realista</strong> las ramas crecen buscando la luz: la copa se reparte en masas, cada brote tira de la rama que
+  tiene más cerca y el grosor de cada una sale de las que lleva detrás. El abeto, el ciprés y la palmera siguen las reglas de su
+  especie. De cada una hay hasta seis individuos (adulto, joven, viejo, ancho, medio seco e inclinado) y doce especies en total.
+</p>
+<p>
+  Las hojas y las cortezas son <strong>escaneadas</strong>, de dominio público, montadas en ramitas con la hoja a su tamaño: 10 cm
+  las del roble y 4 las de la encina. Cada árbol guarda cuánto cielo llega a cada punto de su copa, así que por dentro es más
+  oscuro que por fuera, y el musgo sale en las raíces y por la cara norte del tronco. Hay cinco niveles de detalle del mismo
+  esqueleto, que se funden al cambiar para que no se vea el salto.
+</p>
+<p>
+  El <strong>clásico</strong> es un SpeedTree sencillo: tronco y ramas de verdad (hasta tres niveles, filotaxia de 137,5°, gravedad,
+  fototropismo y torsión), racimos de hojas con translucidez y normales esféricas para que la copa se ilumine como un volumen, y
+  tres LOD del mismo esqueleto.
+</p>
+<p>
+  <strong>Texturas procedurales del clásico</strong> (generadas al abrir, en paralelo, ~1 s): <em>roble</em> con crestas largas que se
   separan y se juntan, surcos en V y alguna grieta y liquen; <em>pino</em> con placas gruesas separadas por fisuras
   rojizas y escamas por capas; abedul blanco con lenticelas; ramitas de roble, abedul y sauce; <em>borlas de agujas</em>
   del pino y ramas planas del abeto (silueta triangular, densa). De cerca, cada borla del pino son <strong>siete brotes
@@ -208,8 +267,9 @@
   vistas desde abajo ya no son siluetas negras.
 </p>
 <p>
-  En <em>Especies</em> se elige qué árbol es cada una de las 3 especies de la mezcla (pino, abeto, roble, abedul, palmera o
-  sauce) y su semilla, altura, cantidad de hojas y de ramas y lo torcidos que son. <strong>No crecen en el agua</strong>:
+  En <em>Especies</em> se elige qué árbol es cada una de las 3 especies de la mezcla (pino, abeto, roble, abedul, palmera,
+  sauce, encina, olivo, chopo, ciprés, pino piñonero o seco) y su semilla, altura, cantidad de hojas y de ramas y lo torcidos que
+  son. <strong>No crecen en el agua</strong>:
   se quitan del cauce de los ríos (y su orilla) y de lo que queda bajo el nivel de los lagos, ni dentro de las casas de las
   aldeas (claros).
 </p>
@@ -332,7 +392,7 @@ CRAMION_SCRIPT(Casa)</code></pre>
   vuelve a como estaba; al borrarlo (o deshacer), también.
 </p>
         </div>
-        <nav class="pager" aria-label="Paginación"><a href="2d.html"><span>← Anterior</span><b>2D</b></a><a class="next" href="mundos-grandes.html"><span>Siguiente →</span><b>Mundos grandes (MMO)</b></a></nav>
+        <nav class="pager" aria-label="Paginación"><a href="hierba-y-arboles.html"><span>← Anterior</span><b>Hierba y árboles</b></a><a class="next" href="terreno-avanzado.html"><span>Siguiente →</span><b>Terreno: agujeros y capas</b></a></nav>
         <div class="help"><span>¿Algo no queda claro o falta algo? Pregunta en el
           <a href="https://discord.gg/zG7rSsUGEz" target="_blank" rel="noopener">Discord</a>.</span>
           <a href="https://paypal.me/evan2025" target="_blank" rel="noopener" class="btn btn-outline btn-sm"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg>Apoyar el proyecto</a></div>
@@ -354,7 +414,7 @@ CRAMION_SCRIPT(Casa)</code></pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.2. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.3. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -364,11 +424,13 @@ CRAMION_SCRIPT(Casa)</code></pre>
       </nav>
     </div>
   </footer>
-
+  <script src="codigo.js?v=0e85ed3e56"></script>
   <script>
     // Solo el codigo con lenguaje (los arboles de carpetas y la salida quedan tal cual).
-    hljs.configure({ cssSelector: 'pre code[class*="language-"]' });
-    hljs.highlightAll();
+    if (window.hljs) {
+      hljs.configure({ cssSelector: 'pre code[class*="language-"]' });
+      hljs.highlightAll();
+    }
     const ICON_COPY = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>', ICON_CHECK = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
 
     // Tema claro / oscuro.
@@ -464,10 +526,18 @@ CRAMION_SCRIPT(Casa)</code></pre>
     const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     const ICON_PAGE = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>', ICON_HASH = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>', ICON_CODE = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>';
     let hits = [], sel = 0;
-    const suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8);
+    // El indice pesa mas que la pagina: se baja al ir a buscar (al acercar el raton o al abrir el buscador).
+    let suggested = [], indexing = null;
+    const loadIndex = () => indexing ??= new Promise((ok, fail) => {
+      const s = document.createElement("script");
+      s.src = "search.js?v=12abdd68a3"; s.onload = ok; s.onerror = fail;
+      document.head.append(s);
+    }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
+      .catch(() => { indexing = null; });
     const render = () => {
       const q = input.value.trim();
       const list = q ? hits : suggested;
+      if (!window.CRAMION_SEARCH) { box.innerHTML = '<p class="none">Cargando el índice...</p>'; return; }
       if (!list.length) { box.innerHTML = '<p class="none">Sin resultados para "' + esc(q) + '".</p>'; return; }
       box.innerHTML = (q ? "" : '<p class="heading">Páginas</p>') + list.map((h, i) => `
         <a href="${h.u}" class="${i === sel ? "sel" : ""}">
@@ -477,15 +547,18 @@ CRAMION_SCRIPT(Casa)</code></pre>
         </a>`).join("");
       box.querySelector("a.sel")?.scrollIntoView({ block: "nearest" });
     };
-    const openSearch = () => { cmd.hidden = false; document.body.style.overflow = "hidden"; sel = 0; render(); setTimeout(() => input.focus(), 0); };
+    const openSearch = () => { cmd.hidden = false; document.body.style.overflow = "hidden"; sel = 0; render(); setTimeout(() => input.focus(), 0); loadIndex().then(find); };
     const closeSearch = () => { cmd.hidden = true; document.body.style.overflow = ""; input.value = ""; hits = []; };
-    document.getElementById("search-open").addEventListener("click", openSearch);
+    const opener = document.getElementById("search-open");
+    opener.addEventListener("click", openSearch);
+    opener.addEventListener("pointerenter", loadIndex, { once: true });
     cmd.addEventListener("click", ev => { if (ev.target === cmd) closeSearch(); });
-    input.addEventListener("input", () => {
+    const find = () => {
+      if (!window.CRAMION_SEARCH) { render(); return; }
       const q = norm(input.value.trim());
       sel = 0;
       if (!q) { hits = []; render(); return; }
-      const words = q.split(/\s+/);
+      const words = q.split(/\s+/).filter((w, i, l) => l.length < 2 || !/^(a|al|con|de|del|el|en|la|las|los|para|por|un|una|y)$/.test(w));
       hits = window.CRAMION_SEARCH
         .map(e => {
           const t = norm(e.t), all = t + " " + norm(e.g) + " " + norm(e.d || "");
@@ -495,7 +568,8 @@ CRAMION_SCRIPT(Casa)</code></pre>
         })
         .filter(Boolean).sort((a, b) => a.score - b.score).slice(0, 20).map(x => x.e);
       render();
-    });
+    };
+    input.addEventListener("input", find);
     input.addEventListener("keydown", ev => {
       const list = input.value.trim() ? hits : suggested;
       if (ev.key === "ArrowDown") { sel = Math.min(sel + 1, list.length - 1); render(); ev.preventDefault(); }
@@ -504,7 +578,7 @@ CRAMION_SCRIPT(Casa)</code></pre>
     });
     document.addEventListener("keydown", ev => {
       const typing = /INPUT|TEXTAREA/.test(document.activeElement.tagName);
-      if ((ev.key === "k" && (ev.ctrlKey || ev.metaKey)) || (ev.key === "/" && !typing)) { ev.preventDefault(); cmd.hidden ? openSearch() : closeSearch(); }
+      if ((ev.key.toLowerCase() === "k" && (ev.ctrlKey || ev.metaKey)) || (ev.key === "/" && !typing)) { ev.preventDefault(); cmd.hidden ? openSearch() : closeSearch(); }
       if (ev.key === "Escape") { if (!cmd.hidden) closeSearch(); setMenu(false); }
     });
   </script>

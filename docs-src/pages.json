@@ -3,17 +3,52 @@
   "examples_intro": "Scripts completos de C++ (su <code>.h</code> y su <code>.cpp</code>) listos para copiar a <code>Assets/Scripts/</code>. Todos se compilan con el SDK antes de publicar el manual.",
   "groups": [
     {
-      "group": "Primeros pasos",
+      "group": "Empieza aquí",
       "pages": [
         {
-          "slug": "novedades-24",
-          "title": "Novedades",
-          "desc": "La 3.2 (sombras en todo el paisaje, path tracing para jugar, agua y praderas nuevas), la 3.1.3 (el agua reacciona al jugador), la 3.1.2 (niebla y polvo con distancias, sin manchas con la GI, preset Épico), la 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes..."
+          "slug": "instalar",
+          "title": "Instalar Cramion",
+          "desc": "Qué necesitas, cómo se descarga y se abre, el Hub con sus plantillas y qué hacer si no arranca."
+        },
+        {
+          "slug": "primer-juego",
+          "title": "Tu primer juego",
+          "desc": "Un juego pequeño de principio a fin: personaje, cámara, plataformas, monedas, marcador, buena luz y su .exe. Cuatro scripts para copiar."
         },
         {
           "slug": "primer-script",
           "title": "Tu primer script",
           "desc": "Crea un script de C++ (.h y .cpp), arrástralo a un objeto y dale a Play."
+        },
+        {
+          "slug": "plantillas",
+          "title": "Plantillas",
+          "desc": "Vacío, Tercera persona, IA, Mundo de bloques, MMO RPG, Criaturas, Online, Mundo abierto y las tuyas."
+        },
+        {
+          "slug": "novedades-24",
+          "title": "Novedades",
+          "desc": "La 3.3 (nubes, niebla y agua como en un render, y el editor como Blender, Unreal o Unity), la 3.2 (sombras en todo el paisaje, path tracing para jugar, agua y praderas nuevas), la 3.1.3 (el agua reacciona al jugador), la 3.1.2 (niebla y polvo con distancias, sin manchas con la GI, preset Épico), la 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes..."
+        },
+        {
+          "slug": "actualizaciones",
+          "title": "Actualizaciones",
+          "desc": "El actualizador: avisos, guardar todo antes, instalar, reinstalar y opciones."
+        },
+        {
+          "slug": "licencia",
+          "title": "Licencia",
+          "desc": "Qué puedes hacer con Cramion y con tus juegos, y cómo pedir el código fuente."
+        }
+      ]
+    },
+    {
+      "group": "Programar en C++",
+      "pages": [
+        {
+          "slug": "cpp-recetas",
+          "title": "Recetas de C++",
+          "desc": "Ocho scripts que casi todos los juegos necesitan, listos para copiar: puerta, tecla de usar, pausa, cuenta atrás, plataforma móvil, fundido, punto de control y golpe."
         },
         {
           "slug": "ciclo-de-vida",
@@ -46,14 +81,499 @@
           "desc": "Objetos reutilizables: crear, instanciar y aplicar."
         },
         {
+          "slug": "input-actions",
+          "title": "Input Actions",
+          "desc": "Entrada como el Enhanced Input de Unreal: acciones Bool/float/Vec2/Vec3, varios contextos, muchas teclas por acción, modificadores y triggers."
+        },
+        {
+          "slug": "http",
+          "title": "Http y Json",
+          "desc": "Enviar y recibir datos de servidores y webs por HTTPS, de forma segura; JSON a valores."
+        },
+        {
+          "slug": "websocket",
+          "title": "WebSocket (servidor propio)",
+          "desc": "Conexion permanente con tu servidor (MMO, chat, lobby): mensajes en los dos sentidos, reconexion y seguridad."
+        },
+        {
+          "slug": "red",
+          "title": "Network (multijugador)",
+          "desc": "Partidas por red: crear y unirse, mensajes fiables o no, RPC, objetos y variables sincronizados, replicación por deltas y servidor dedicado."
+        },
+        {
+          "slug": "esqueletos",
+          "title": "Esqueletos: IK, ragdoll y phys bones",
+          "desc": "Ver y mover huesos, sockets, IK de humanos y animales, Phys Bones, ragdoll y campos de componentes desde C++."
+        },
+        {
+          "slug": "mallas",
+          "title": "Mallas por código",
+          "desc": "Crea y modifica mallas con varios materiales desde C++."
+        },
+        {
+          "slug": "formas-de-mezcla",
+          "title": "Formas de mezcla (morph targets)",
+          "desc": "Caras y deformaciones: importar las formas de FBX y glTF, sus pesos en el Inspector, desde C++ y en las animaciones."
+        },
+        {
+          "slug": "ui-juego",
+          "title": "Interfaz del juego (UI 3.0)",
+          "desc": "Giro y escala, navegación con teclado y mando, rellenos, máscaras con forma, texto con iconos y enlaces, grupos y tweens."
+        },
+        {
+          "slug": "realidad-virtual",
+          "title": "Realidad virtual (XR)",
+          "desc": "OpenXR: jugar con casco (SteamVR, Meta Quest Link, WMR...), XR Origin, mandos y vibración."
+        },
+        {
           "slug": "mcp",
           "title": "Conectar una IA (MCP)",
           "desc": "Claude, Cursor o Copilot trabajando dentro del editor: escenas, scripts, shaders y modelos."
+        }
+      ]
+    },
+    {
+      "group": "Luz y render",
+      "pages": [
+        {
+          "slug": "luz-y-sombras",
+          "title": "Luz y sombras",
+          "desc": "El sol, las cascadas, las sombras lejanas, las lámparas y los interiores: qué tocar según tu escena y lo que cuesta."
         },
         {
-          "slug": "licencia",
-          "title": "Licencia",
-          "desc": "Qué puedes hacer con Cramion y con tus juegos, y cómo pedir el código fuente."
+          "slug": "path-tracing",
+          "title": "Path tracing para jugar",
+          "desc": "Qué hace falta, cómo se enciende, los tres ajustes, cuánto cuesta, una opción para el menú de tu juego y qué hacer si no se enciende."
+        },
+        {
+          "slug": "render",
+          "title": "Render y rendimiento",
+          "desc": "Sombras, GI, trazado de rayos, escalado, presupuesto adaptativo y LODs."
+        },
+        {
+          "slug": "iluminacion-horneada",
+          "title": "Iluminación horneada",
+          "desc": "Luz rebotada en sondas para Android y PCs sin rayos."
+        },
+        {
+          "slug": "sondas-reflexion",
+          "title": "Sondas de reflexión",
+          "desc": "Reflection Probe con caja: reflejos de interiores horneados, proyección de caja, móvil y scripts."
+        },
+        {
+          "slug": "materiales",
+          "title": "Materiales",
+          "desc": "PBR, mapas de escaneos, transparencia y shaders propios."
+        },
+        {
+          "slug": "shader-graph",
+          "title": "Shader Graph",
+          "desc": "Materiales con nodos que generan un .crshader, con vista previa."
+        },
+        {
+          "slug": "shaders",
+          "title": "Shaders propios",
+          "desc": "Escribe en GLSL cómo se ve una superficie: brillos, hologramas, disolver, agua que se mueve."
+        },
+        {
+          "slug": "transparentes",
+          "title": "Transparentes: niebla, orden y OIT",
+          "desc": "Niebla y luz volumétrica en partículas, VFX, sprites, vidrio y agua; el humo detrás del vidrio en su sitio; OIT."
+        },
+        {
+          "slug": "color-vertice",
+          "title": "Color de vértice y datos por instancia",
+          "desc": "VERTEX_COLOR e INSTANCE_DATA en materiales, shaders y Shader Graph; Voronoi; nombres en RenderDoc."
+        },
+        {
+          "slug": "render-textures",
+          "title": "Render Textures",
+          "desc": "Lo que ve una cámara en una textura: pantallas, cámaras de seguridad, espejos y minimapas."
+        },
+        {
+          "slug": "capas-render",
+          "title": "Capas de render",
+          "desc": "Culling Mask de cámaras, sombras y sondas por capas, arma en primera persona y contornos de juego."
+        },
+        {
+          "slug": "salida-imagen",
+          "title": "Salida de imagen: HDR, baja latencia y LUT",
+          "desc": "Salida HDR10 / scRGB, NVIDIA Reflex, AMD Anti-Lag 2 y LUT de color .cube."
+        },
+        {
+          "slug": "graphics",
+          "title": "Graphics (opciones gráficas)",
+          "desc": "Configuración gráfica y post-procesado desde C++: calidad, resolución, sombras, texturas, ventana."
+        },
+        {
+          "slug": "video",
+          "title": "Vídeo",
+          "desc": "VideoPlayer: pantallas, Render Textures, fondos y sonido de vídeo en 3D o por varios altavoces."
+        }
+      ]
+    },
+    {
+      "group": "Mundo y naturaleza",
+      "pages": [
+        {
+          "slug": "agua",
+          "title": "Agua",
+          "desc": "Mar, lagos y ríos paso a paso: qué olas da cada viento, cosas que flotan, una barca que se conduce, el coste y todos los ajustes.",
+          "busca": "olas de playa orilla rompientes espuma mojado barca estela oleaje"
+        },
+        {
+          "slug": "nubes-y-niebla",
+          "title": "Nubes y niebla",
+          "desc": "Un cielo de buen tiempo o de tormenta, un mar de nubes a tus pies, niebla con rayos de sol, cuánto cuesta y qué mirar si algo no sale.",
+          "busca": "cielo bruma rayos de sol tormenta volumétrica"
+        },
+        {
+          "slug": "hierba-y-arboles",
+          "title": "Hierba y árboles",
+          "desc": "Un prado y un bosque paso a paso, ráfagas de viento, cuánto cuestan y qué hacer si algo no sale.",
+          "busca": "arbustos maleza matorral pradera bosque flores helechos boj jara retama ciprés encina olivo chopo pino abeto roble abedul sauce palmera"
+        },
+        {
+          "slug": "mundo-procedural",
+          "title": "Mundo procedural",
+          "desc": "Terreno con erosión, ríos y mar, hierba en la GPU, árboles procedurales y casas y aldeas.",
+          "busca": "suelo de foto juegos de suelos semilla erosión montañas aldeas árboles"
+        },
+        {
+          "slug": "terreno-avanzado",
+          "title": "Terreno: agujeros y capas",
+          "desc": "Agujeros para cuevas y túneles (sin colisión ni NavMesh), capas triplanares y mezcla por altura.",
+          "busca": "suelo sin repetición textura fotos de suelo relieve capas pendiente sequedad"
+        },
+        {
+          "slug": "mundos-grandes",
+          "title": "Mundos grandes (MMO)",
+          "desc": "Terreno de 12-16 km por teselas que se carga por zonas, mapas de alturas RAW/PNG de 16 bits y celdas en disco."
+        },
+        {
+          "slug": "ambiente",
+          "title": "Ambiente y clima",
+          "desc": "Lluvia, nieve, tormentas, hora, fecha, estaciones y viento."
+        },
+        {
+          "slug": "fuego",
+          "title": "Fuego",
+          "desc": "Incendios que se propagan con llamas y humo volumétricos."
+        },
+        {
+          "slug": "liquidos",
+          "title": "Líquidos",
+          "desc": "Agua, miel, lava y más: emisores, desagües y cuerpos que flotan."
+        },
+        {
+          "slug": "vfx-graph",
+          "title": "VFX Graph",
+          "desc": "Partículas simuladas en la GPU: contextos Spawn, Initialize, Update y Output."
+        },
+        {
+          "slug": "destruccion",
+          "title": "Destrucción",
+          "desc": "Fracturar mallas en trozos y el componente Destructible."
+        },
+        {
+          "slug": "mundo-dimensiones",
+          "title": "Dimensiones del mundo de bloques",
+          "desc": "Superficie, abismo, cielo y cristal: viajar en caliente, spawnPoint, guardado y ambiente de cada una."
+        },
+        {
+          "slug": "mundo-estructuras",
+          "title": "Estructuras del mundo de bloques",
+          "desc": "La capital del origen, aldeas, ciudades, mazmorras, torres, ruinas y portales: structuresNear, structureAt y sus puntos."
+        }
+      ]
+    },
+    {
+      "group": "El editor",
+      "pages": [
+        {
+          "slug": "editor-interfaz",
+          "title": "Interfaz y pestañas",
+          "desc": "Los modos Blender, Unreal y Unity, el Hub, los paneles, los menús, las pestañas de Escena, Prefab y Script, las disposiciones con nombre, la escala de la interfaz y las Preferencias."
+        },
+        {
+          "slug": "editor-tema",
+          "title": "Tema e Inspector",
+          "desc": "Colores del editor, tarjetas del Inspector, buscador y Add Component."
+        },
+        {
+          "slug": "editor-escena",
+          "title": "Vista Escena y gizmos",
+          "desc": "Moverse, seleccionar (clic y recuadro), gizmos, snap, ajuste a vértice y a superficie, bajar al suelo, modos Lit/Unlit/Wireframe y proporción (Free Aspect)."
+        },
+        {
+          "slug": "editor-jerarquia",
+          "title": "Jerarquía e Inspector",
+          "desc": "Emparentar, multiselección, buscar con t: l: p:, Static, tags, capas y editar varios a la vez."
+        },
+        {
+          "slug": "editor-proyecto",
+          "title": "Proyecto e importación",
+          "desc": "Assets, formatos que se importan, reimportar y la estructura del proyecto."
+        },
+        {
+          "slug": "editor-play",
+          "title": "Play, deshacer y escenas",
+          "desc": "Jugar dentro del editor, deshacer, guardar y la escena inicial."
+        },
+        {
+          "slug": "editor-herramientas",
+          "title": "Herramientas de mundo",
+          "desc": "Terreno, estampar decals, pintar prefabs, agua y volúmenes."
+        },
+        {
+          "slug": "editor-ventanas",
+          "title": "Ventanas de herramientas",
+          "desc": "Física, Navegación, Animator, Cinemática, Consola (niveles, agrupar, ir al objeto) y Estadísticas."
+        },
+        {
+          "slug": "modelado",
+          "title": "Modelado poligonal",
+          "desc": "Mallas editables como ProBuilder: formas, vértices, aristas y caras, extruir, biselar, booleanas, UV."
+        },
+        {
+          "slug": "2d",
+          "title": "2D",
+          "desc": "Sprites, animación, tilemaps con Rule Tiles, luces 2D y física 2D."
+        },
+        {
+          "slug": "dependencias",
+          "title": "Dependencias de assets",
+          "desc": "Quién usa cada asset, borrar sin romper nada, exportar solo lo usado, cambios con el editor cerrado y recarga en caliente."
+        },
+        {
+          "slug": "insights",
+          "title": "Insights y rendimiento",
+          "desc": "Perfilador de CPU, capturas .crtrace, tirones automáticos y optimizaciones (LOD de animación, presupuestos)."
+        },
+        {
+          "slug": "paquetes",
+          "title": "Cramion Store y paquetes",
+          "desc": "Package Manager con versiones como el de Unity, publicar assets gratis y el formato .crwpack."
+        },
+        {
+          "slug": "git",
+          "title": "Control de versiones (Git)",
+          "desc": "Cambios, diferencias, commit, push/pull y ramas en el editor."
+        },
+        {
+          "slug": "atajos",
+          "title": "Atajos de teclado",
+          "desc": "Todos los atajos del editor y cómo cambiarlos."
+        }
+      ]
+    },
+    {
+      "group": "Jugabilidad",
+      "pages": [
+        {
+          "slug": "animacion-juego",
+          "title": "Animación de juego",
+          "desc": "Capas con máscara de huesos (.crmask), root motion, eventos, curvas y secciones en los clips, y montages."
+        },
+        {
+          "slug": "motion-matching",
+          "title": "Motion Matching",
+          "desc": "Animación por búsqueda en una base de fotogramas, sin máquina de estados."
+        },
+        {
+          "slug": "vehiculos",
+          "title": "Vehículos",
+          "desc": "Coches con motor, cambios, suspensión y el asistente de ruedas."
+        },
+        {
+          "slug": "juntas",
+          "title": "Juntas de física",
+          "desc": "Bisagras, correderas, cuerdas, muelles y 6DOF: límites, motores, giro libre, drives por eje, rotura, gizmos y red."
+        },
+        {
+          "slug": "navegacion",
+          "title": "Navegación",
+          "desc": "NavMesh: malla horneada (.crnav), enlaces (saltos, escaleras), áreas con coste y tipos de agente."
+        },
+        {
+          "slug": "maquinas-de-estados",
+          "title": "Máquinas de estados",
+          "desc": "IA como Bolt: estados que avisan a los scripts de C++, condiciones con expresiones, transiciones y depuración en vivo."
+        },
+        {
+          "slug": "behavior-trees",
+          "title": "Behavior Trees",
+          "desc": "IA con árboles de comportamiento, pizarra y depuración en vivo."
+        },
+        {
+          "slug": "visual-scripting",
+          "title": "Visual Scripting",
+          "desc": "Lógica con nodos (Blueprints): eventos, flujo, variables y toda la API."
+        },
+        {
+          "slug": "blueprints",
+          "title": "Blueprints de actor",
+          "desc": "Como en Unreal: un modelo o prefab con sus componentes, huesos, sockets y su Event Graph en una sola pestaña."
+        },
+        {
+          "slug": "dialogos",
+          "title": "Diálogos",
+          "desc": "Conversaciones ramificadas con un editor de nodos y caja de diálogo."
+        },
+        {
+          "slug": "localizacion",
+          "title": "Localización",
+          "desc": "Textos en varios idiomas, CSV, plurales y textos de la UI con clave."
+        },
+        {
+          "slug": "guardado",
+          "title": "Partidas guardadas",
+          "desc": "Save.save/load, ranuras, autoguardado y el componente Saveable."
+        },
+        {
+          "slug": "mezclador-audio",
+          "title": "Mezclador de audio",
+          "desc": "Buses con volumen, solo, efectos (filtros, compresor, reverb, limitador), envíos, vúmetros, ducking e instantáneas."
+        },
+        {
+          "slug": "replays",
+          "title": "Repeticiones",
+          "desc": "Grabar y reproducir el juego: killcam, cámara lenta y cámara libre."
+        }
+      ]
+    },
+    {
+      "group": "Exportar y publicar",
+      "pages": [
+        {
+          "slug": "publicar",
+          "title": "Publicar tu juego",
+          "desc": "Del proyecto a la carpeta que repartes: nombre, icono, probarlo en otro PC, zip, Steam, Android y versiones nuevas."
+        },
+        {
+          "slug": "rendimiento",
+          "title": "Que tu juego vaya fluido",
+          "desc": "Qué frena tu juego y qué tocar primero: tarjeta gráfica, procesador y tirones, con lo que cuesta cada cosa."
+        },
+        {
+          "slug": "exportar",
+          "title": "Exportar y compilación",
+          "desc": "Crear el juego, configuraciones de compilación, nombre e icono."
+        },
+        {
+          "slug": "pruebas",
+          "title": "Pruebas automáticas",
+          "desc": "Test Runner, Test.case/Assert, --run-tests para integración continua y las pruebas del propio motor."
+        },
+        {
+          "slug": "memoria",
+          "title": "Memoria en el móvil",
+          "desc": "Presupuesto de RAM de los modelos, avisos de memoria baja de Android y qué se suelta con cada uno."
+        },
+        {
+          "slug": "informes-de-cierre",
+          "title": "Informes de cierre",
+          "desc": "El informe cuando el juego se cierra por un error, el permiso del jugador y el servidor que los recibe."
+        },
+        {
+          "slug": "steam",
+          "title": "Steam",
+          "desc": "Logros, estadísticas, marcadores, overlay, nube, Workshop y salas."
+        },
+        {
+          "slug": "linux",
+          "title": "Linux",
+          "desc": "El reproductor del juego en Linux (x64)."
+        },
+        {
+          "slug": "datapacks",
+          "title": "DataPacks (bundles)",
+          "desc": "Escenas y objetos con todo lo que usan en un .datapack que el juego carga en marcha, como los AssetBundles."
+        }
+      ]
+    },
+    {
+      "group": "Componentes",
+      "pages": [
+        {
+          "slug": "componentes",
+          "title": "Todos los componentes",
+          "desc": "Índice de los 46 componentes con enlace a su referencia."
+        },
+        {
+          "slug": "componentes-basicos",
+          "title": "Transform y renderizado",
+          "desc": "Transform, Mesh Renderer, Luz, Cámara, Decal y Post-procesado."
+        },
+        {
+          "slug": "componentes-entorno",
+          "title": "Entorno",
+          "desc": "Cielo, clima, terreno, agua y mundo de bloques."
+        },
+        {
+          "slug": "componentes-fisica",
+          "title": "Física",
+          "desc": "Rigidbody, colliders, vehículos y ruedas."
+        },
+        {
+          "slug": "componentes-efectos",
+          "title": "Partículas y depuración",
+          "desc": "Particle System y Profiler."
+        },
+        {
+          "slug": "componentes-animacion",
+          "title": "Animación",
+          "desc": "Animator, IK y animación procedural."
+        },
+        {
+          "slug": "componentes-audio",
+          "title": "Audio",
+          "desc": "Audio Source, Audio Listener y Audio Reverb Zone."
+        },
+        {
+          "slug": "componentes-cinematicas",
+          "title": "Cámaras y cinemáticas",
+          "desc": "Cámaras virtuales, rieles, carros y secuencias."
+        },
+        {
+          "slug": "componentes-navegacion",
+          "title": "Navegación",
+          "desc": "Volumen de NavMesh, modificadores y agentes."
+        },
+        {
+          "slug": "componentes-ui",
+          "title": "Interfaz (UI)",
+          "desc": "Canvas, Rect Transform, imagen, texto, botón, slider, casilla y campo."
+        },
+        {
+          "slug": "componentes-scripting",
+          "title": "Scripts y prefabs",
+          "desc": "El componente Script y los de los prefabs."
+        },
+        {
+          "slug": "componentes-2d",
+          "title": "2D",
+          "desc": "Sprite Renderer, Sprite Animator, Luz 2D, Tilemap y fisica 2D."
+        },
+        {
+          "slug": "componentes-iluminacion",
+          "title": "Iluminación horneada",
+          "desc": "Light Probe Volume."
+        },
+        {
+          "slug": "componentes-vr",
+          "title": "Realidad virtual",
+          "desc": "XR Origin (el rig de VR) y XR Controller (una entidad que sigue a un mando)."
+        },
+        {
+          "slug": "componentes-mundo",
+          "title": "Splines y mundos grandes",
+          "desc": "Spline, extrusion (carreteras, rios, muros, vallas...), seguidor, World Partition y HLOD."
+        },
+        {
+          "slug": "componentes-ia",
+          "title": "Multitudes",
+          "desc": "Crowd Spawner: cientos de agentes con navmesh."
         }
       ]
     },
@@ -289,461 +809,6 @@
           "slug": "cpp-xr",
           "title": "XR",
           "desc": "Realidad virtual: casco, mandos, botones y vibración."
-        }
-      ]
-    },
-    {
-      "group": "El editor",
-      "pages": [
-        {
-          "slug": "editor-interfaz",
-          "title": "Interfaz y pestañas",
-          "desc": "El Hub, los paneles, los menús, las pestañas de Escena, Prefab y Script, las disposiciones con nombre, la escala de la interfaz y las Preferencias."
-        },
-        {
-          "slug": "editor-tema",
-          "title": "Tema e Inspector",
-          "desc": "Colores del editor, tarjetas del Inspector, buscador y Add Component."
-        },
-        {
-          "slug": "editor-escena",
-          "title": "Vista Escena y gizmos",
-          "desc": "Moverse, seleccionar (clic y recuadro), gizmos, snap, ajuste a vértice y a superficie, bajar al suelo, modos Lit/Unlit/Wireframe y proporción (Free Aspect)."
-        },
-        {
-          "slug": "editor-jerarquia",
-          "title": "Jerarquía e Inspector",
-          "desc": "Emparentar, multiselección, buscar con t: l: p:, Static, tags, capas y editar varios a la vez."
-        },
-        {
-          "slug": "editor-proyecto",
-          "title": "Proyecto e importación",
-          "desc": "Assets, formatos que se importan, reimportar y la estructura del proyecto."
-        },
-        {
-          "slug": "dependencias",
-          "title": "Dependencias de assets",
-          "desc": "Quién usa cada asset, borrar sin romper nada, exportar solo lo usado, cambios con el editor cerrado y recarga en caliente."
-        },
-        {
-          "slug": "editor-play",
-          "title": "Play, deshacer y escenas",
-          "desc": "Jugar dentro del editor, deshacer, guardar y la escena inicial."
-        },
-        {
-          "slug": "insights",
-          "title": "Insights y rendimiento",
-          "desc": "Perfilador de CPU, capturas .crtrace, tirones automáticos y optimizaciones (LOD de animación, presupuestos)."
-        },
-        {
-          "slug": "editor-herramientas",
-          "title": "Herramientas de mundo",
-          "desc": "Terreno, estampar decals, pintar prefabs, agua y volúmenes."
-        },
-        {
-          "slug": "modelado",
-          "title": "Modelado poligonal",
-          "desc": "Mallas editables como ProBuilder: formas, vértices, aristas y caras, extruir, biselar, booleanas, UV."
-        },
-        {
-          "slug": "2d",
-          "title": "2D",
-          "desc": "Sprites, animación, tilemaps con Rule Tiles, luces 2D y física 2D."
-        },
-        {
-          "slug": "mundo-procedural",
-          "title": "Mundo procedural",
-          "desc": "Terreno con erosión, ríos y mar, hierba en la GPU, árboles procedurales y casas y aldeas."
-        },
-        {
-          "slug": "mundos-grandes",
-          "title": "Mundos grandes (MMO)",
-          "desc": "Terreno de 12-16 km por teselas que se carga por zonas, mapas de alturas RAW/PNG de 16 bits y celdas en disco."
-        },
-        {
-          "slug": "terreno-avanzado",
-          "title": "Terreno: agujeros y capas",
-          "desc": "Agujeros para cuevas y túneles (sin colisión ni NavMesh), capas triplanares y mezcla por altura."
-        },
-        {
-          "slug": "ambiente",
-          "title": "Ambiente y clima",
-          "desc": "Lluvia, nieve, tormentas, hora, fecha, estaciones y viento."
-        },
-        {
-          "slug": "agua",
-          "title": "Agua",
-          "desc": "Océano FFT, lagos, ríos y la vista bajo el agua."
-        },
-        {
-          "slug": "fuego",
-          "title": "Fuego",
-          "desc": "Incendios que se propagan con llamas y humo volumétricos."
-        },
-        {
-          "slug": "vfx-graph",
-          "title": "VFX Graph",
-          "desc": "Partículas simuladas en la GPU: contextos Spawn, Initialize, Update y Output."
-        },
-        {
-          "slug": "liquidos",
-          "title": "Líquidos",
-          "desc": "Agua, miel, lava y más: emisores, desagües y cuerpos que flotan."
-        },
-        {
-          "slug": "destruccion",
-          "title": "Destrucción",
-          "desc": "Fracturar mallas en trozos y el componente Destructible."
-        },
-        {
-          "slug": "vehiculos",
-          "title": "Vehículos",
-          "desc": "Coches con motor, cambios, suspensión y el asistente de ruedas."
-        },
-        {
-          "slug": "animacion-juego",
-          "title": "Animación de juego",
-          "desc": "Capas con máscara de huesos (.crmask), root motion, eventos, curvas y secciones en los clips, y montages."
-        },
-        {
-          "slug": "motion-matching",
-          "title": "Motion Matching",
-          "desc": "Animación por búsqueda en una base de fotogramas, sin máquina de estados."
-        },
-        {
-          "slug": "replays",
-          "title": "Repeticiones",
-          "desc": "Grabar y reproducir el juego: killcam, cámara lenta y cámara libre."
-        },
-        {
-          "slug": "mezclador-audio",
-          "title": "Mezclador de audio",
-          "desc": "Buses con volumen, solo, efectos (filtros, compresor, reverb, limitador), envíos, vúmetros, ducking e instantáneas."
-        },
-        {
-          "slug": "juntas",
-          "title": "Juntas de física",
-          "desc": "Bisagras, correderas, cuerdas, muelles y 6DOF: límites, motores, giro libre, drives por eje, rotura, gizmos y red."
-        },
-        {
-          "slug": "editor-ventanas",
-          "title": "Ventanas de herramientas",
-          "desc": "Física, Navegación, Animator, Cinemática, Consola (niveles, agrupar, ir al objeto) y Estadísticas."
-        },
-        {
-          "slug": "navegacion",
-          "title": "Navegación",
-          "desc": "NavMesh: malla horneada (.crnav), enlaces (saltos, escaleras), áreas con coste y tipos de agente."
-        },
-        {
-          "slug": "maquinas-de-estados",
-          "title": "Máquinas de estados",
-          "desc": "IA como Bolt: estados que avisan a los scripts de C++, condiciones con expresiones, transiciones y depuración en vivo."
-        },
-        {
-          "slug": "visual-scripting",
-          "title": "Visual Scripting",
-          "desc": "Lógica con nodos (Blueprints): eventos, flujo, variables y toda la API."
-        },
-        {
-          "slug": "blueprints",
-          "title": "Blueprints de actor",
-          "desc": "Como en Unreal: un modelo o prefab con sus componentes, huesos, sockets y su Event Graph en una sola pestaña."
-        },
-        {
-          "slug": "behavior-trees",
-          "title": "Behavior Trees",
-          "desc": "IA con árboles de comportamiento, pizarra y depuración en vivo."
-        },
-        {
-          "slug": "dialogos",
-          "title": "Diálogos",
-          "desc": "Conversaciones ramificadas con un editor de nodos y caja de diálogo."
-        },
-        {
-          "slug": "localizacion",
-          "title": "Localización",
-          "desc": "Textos en varios idiomas, CSV, plurales y textos de la UI con clave."
-        },
-        {
-          "slug": "guardado",
-          "title": "Partidas guardadas",
-          "desc": "Save.save/load, ranuras, autoguardado y el componente Saveable."
-        },
-        {
-          "slug": "materiales",
-          "title": "Materiales",
-          "desc": "PBR, mapas de escaneos, transparencia y shaders propios."
-        },
-        {
-          "slug": "shader-graph",
-          "title": "Shader Graph",
-          "desc": "Materiales con nodos que generan un .crshader, con vista previa."
-        },
-        {
-          "slug": "render-textures",
-          "title": "Render Textures",
-          "desc": "Lo que ve una cámara en una textura: pantallas, cámaras de seguridad, espejos y minimapas."
-        },
-        {
-          "slug": "capas-render",
-          "title": "Capas de render",
-          "desc": "Culling Mask de cámaras, sombras y sondas por capas, arma en primera persona y contornos de juego."
-        },
-        {
-          "slug": "video",
-          "title": "Vídeo",
-          "desc": "VideoPlayer: pantallas, Render Textures, fondos y sonido de vídeo en 3D o por varios altavoces."
-        },
-        {
-          "slug": "render",
-          "title": "Render y rendimiento",
-          "desc": "Sombras, GI, trazado de rayos, escalado, presupuesto adaptativo y LODs."
-        },
-        {
-          "slug": "iluminacion-horneada",
-          "title": "Iluminación horneada",
-          "desc": "Luz rebotada en sondas para Android y PCs sin rayos."
-        },
-        {
-          "slug": "sondas-reflexion",
-          "title": "Sondas de reflexión",
-          "desc": "Reflection Probe con caja: reflejos de interiores horneados, proyección de caja, móvil y scripts."
-        },
-        {
-          "slug": "exportar",
-          "title": "Exportar y compilación",
-          "desc": "Crear el juego, configuraciones de compilación, nombre e icono."
-        },
-        {
-          "slug": "memoria",
-          "title": "Memoria en el móvil",
-          "desc": "Presupuesto de RAM de los modelos, avisos de memoria baja de Android y qué se suelta con cada uno."
-        },
-        {
-          "slug": "informes-de-cierre",
-          "title": "Informes de cierre",
-          "desc": "El informe cuando el juego se cierra por un error, el permiso del jugador y el servidor que los recibe."
-        },
-        {
-          "slug": "steam",
-          "title": "Steam",
-          "desc": "Logros, estadísticas, marcadores, overlay, nube, Workshop y salas."
-        },
-        {
-          "slug": "linux",
-          "title": "Linux",
-          "desc": "El reproductor del juego en Linux (x64)."
-        },
-        {
-          "slug": "git",
-          "title": "Control de versiones (Git)",
-          "desc": "Cambios, diferencias, commit, push/pull y ramas en el editor."
-        },
-        {
-          "slug": "pruebas",
-          "title": "Pruebas automáticas",
-          "desc": "Test Runner, Test.case/Assert, --run-tests para integración continua y las pruebas del propio motor."
-        },
-        {
-          "slug": "datapacks",
-          "title": "DataPacks (bundles)",
-          "desc": "Escenas y objetos con todo lo que usan en un .datapack que el juego carga en marcha, como los AssetBundles."
-        },
-        {
-          "slug": "paquetes",
-          "title": "Cramion Store y paquetes",
-          "desc": "Package Manager con versiones como el de Unity, publicar assets gratis y el formato .crwpack."
-        },
-        {
-          "slug": "plantillas",
-          "title": "Plantillas",
-          "desc": "Vacío, Tercera persona, IA, Mundo de bloques, MMO RPG, Criaturas, Online, Mundo abierto y las tuyas."
-        },
-        {
-          "slug": "mundo-dimensiones",
-          "title": "Dimensiones del mundo de bloques",
-          "desc": "Superficie, abismo, cielo y cristal: viajar en caliente, spawnPoint, guardado y ambiente de cada una."
-        },
-        {
-          "slug": "mundo-estructuras",
-          "title": "Estructuras del mundo de bloques",
-          "desc": "La capital del origen, aldeas, ciudades, mazmorras, torres, ruinas y portales: structuresNear, structureAt y sus puntos."
-        },
-        {
-          "slug": "atajos",
-          "title": "Atajos de teclado",
-          "desc": "Todos los atajos del editor y cómo cambiarlos."
-        },
-        {
-          "slug": "actualizaciones",
-          "title": "Actualizaciones",
-          "desc": "El actualizador: avisos, guardar todo antes, instalar, reinstalar y opciones."
-        }
-      ]
-    },
-    {
-      "group": "Componentes",
-      "pages": [
-        {
-          "slug": "componentes",
-          "title": "Todos los componentes",
-          "desc": "Índice de los 46 componentes con enlace a su referencia."
-        },
-        {
-          "slug": "componentes-basicos",
-          "title": "Transform y renderizado",
-          "desc": "Transform, Mesh Renderer, Luz, Cámara, Decal y Post-procesado."
-        },
-        {
-          "slug": "componentes-entorno",
-          "title": "Entorno",
-          "desc": "Cielo, clima, terreno, agua y mundo de bloques."
-        },
-        {
-          "slug": "componentes-fisica",
-          "title": "Física",
-          "desc": "Rigidbody, colliders, vehículos y ruedas."
-        },
-        {
-          "slug": "componentes-efectos",
-          "title": "Partículas y depuración",
-          "desc": "Particle System y Profiler."
-        },
-        {
-          "slug": "componentes-animacion",
-          "title": "Animación",
-          "desc": "Animator, IK y animación procedural."
-        },
-        {
-          "slug": "componentes-audio",
-          "title": "Audio",
-          "desc": "Audio Source, Audio Listener y Audio Reverb Zone."
-        },
-        {
-          "slug": "componentes-cinematicas",
-          "title": "Cámaras y cinemáticas",
-          "desc": "Cámaras virtuales, rieles, carros y secuencias."
-        },
-        {
-          "slug": "componentes-navegacion",
-          "title": "Navegación",
-          "desc": "Volumen de NavMesh, modificadores y agentes."
-        },
-        {
-          "slug": "componentes-ui",
-          "title": "Interfaz (UI)",
-          "desc": "Canvas, Rect Transform, imagen, texto, botón, slider, casilla y campo."
-        },
-        {
-          "slug": "componentes-scripting",
-          "title": "Scripts y prefabs",
-          "desc": "El componente Script y los de los prefabs."
-        },
-        {
-          "slug": "componentes-2d",
-          "title": "2D",
-          "desc": "Sprite Renderer, Sprite Animator, Luz 2D, Tilemap y fisica 2D."
-        },
-        {
-          "slug": "componentes-iluminacion",
-          "title": "Iluminación horneada",
-          "desc": "Light Probe Volume."
-        },
-        {
-          "slug": "componentes-vr",
-          "title": "Realidad virtual",
-          "desc": "XR Origin (el rig de VR) y XR Controller (una entidad que sigue a un mando)."
-        },
-        {
-          "slug": "componentes-mundo",
-          "title": "Splines y mundos grandes",
-          "desc": "Spline, extrusion (carreteras, rios, muros, vallas...), seguidor, World Partition y HLOD."
-        },
-        {
-          "slug": "componentes-ia",
-          "title": "Multitudes",
-          "desc": "Crowd Spawner: cientos de agentes con navmesh."
-        }
-      ]
-    },
-    {
-      "group": "Guías de scripting",
-      "pages": [
-        {
-          "slug": "input-actions",
-          "title": "Input Actions",
-          "desc": "Entrada como el Enhanced Input de Unreal: acciones Bool/float/Vec2/Vec3, varios contextos, muchas teclas por acción, modificadores y triggers."
-        },
-        {
-          "slug": "red",
-          "title": "Network (multijugador)",
-          "desc": "Partidas por red: crear y unirse, mensajes fiables o no, RPC, objetos y variables sincronizados, replicación por deltas y servidor dedicado."
-        },
-        {
-          "slug": "http",
-          "title": "Http y Json",
-          "desc": "Enviar y recibir datos de servidores y webs por HTTPS, de forma segura; JSON a valores."
-        },
-        {
-          "slug": "websocket",
-          "title": "WebSocket (servidor propio)",
-          "desc": "Conexion permanente con tu servidor (MMO, chat, lobby): mensajes en los dos sentidos, reconexion y seguridad."
-        },
-        {
-          "slug": "realidad-virtual",
-          "title": "Realidad virtual (XR)",
-          "desc": "OpenXR: jugar con casco (SteamVR, Meta Quest Link, WMR...), XR Origin, mandos y vibración."
-        },
-        {
-          "slug": "esqueletos",
-          "title": "Esqueletos: IK, ragdoll y phys bones",
-          "desc": "Ver y mover huesos, sockets, IK de humanos y animales, Phys Bones, ragdoll y campos de componentes desde C++."
-        },
-        {
-          "slug": "mallas",
-          "title": "Mallas por código",
-          "desc": "Crea y modifica mallas con varios materiales desde C++."
-        },
-        {
-          "slug": "formas-de-mezcla",
-          "title": "Formas de mezcla (morph targets)",
-          "desc": "Caras y deformaciones: importar las formas de FBX y glTF, sus pesos en el Inspector, desde C++ y en las animaciones."
-        },
-        {
-          "slug": "ui-juego",
-          "title": "Interfaz del juego (UI 3.0)",
-          "desc": "Giro y escala, navegación con teclado y mando, rellenos, máscaras con forma, texto con iconos y enlaces, grupos y tweens."
-        }
-      ]
-    },
-    {
-      "group": "Gráficos",
-      "pages": [
-        {
-          "slug": "shaders",
-          "title": "Shaders propios",
-          "desc": "Escribe en GLSL cómo se ve una superficie: brillos, hologramas, disolver, agua que se mueve."
-        },
-        {
-          "slug": "graphics",
-          "title": "Graphics (opciones gráficas)",
-          "desc": "Configuración gráfica y post-procesado desde C++: calidad, resolución, sombras, texturas, ventana."
-        },
-        {
-          "slug": "salida-imagen",
-          "title": "Salida de imagen: HDR, baja latencia y LUT",
-          "desc": "Salida HDR10 / scRGB, NVIDIA Reflex, AMD Anti-Lag 2 y LUT de color .cube."
-        },
-        {
-          "slug": "transparentes",
-          "title": "Transparentes: niebla, orden y OIT",
-          "desc": "Niebla y luz volumétrica en partículas, VFX, sprites, vidrio y agua; el humo detrás del vidrio en su sitio; OIT."
-        },
-        {
-          "slug": "color-vertice",
-          "title": "Color de vértice y datos por instancia",
-          "desc": "VERTEX_COLOR e INSTANCE_DATA en materiales, shaders y Shader Graph; Voronoi; nombres en RenderDoc."
         }
       ]
     },

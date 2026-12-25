@@ -106,6 +106,38 @@ void testFallAndRest() {
     check(physics.bodyCount() == 1, "al borrar la entidad se borra su cuerpo");
 }
 
+// Una caja dormida que se lleva a otro sitio (un objeto que reaparece, una moneda
+// que se recoloca) se ha separado de lo que tocaba: su siguiente golpe es un Enter.
+void testMovedAsleep() {
+    std::printf("Mover un cuerpo dormido\n");
+    ecs::World world;
+    makeFloor(world);
+    ecs::Entity box = makeBox(world, "Caja", Vec3{0.0f, 0.6f, 0.0f});
+    ecs::Entity other = makeBox(world, "Otra", Vec3{6.0f, 0.6f, 0.0f});
+    PhysicsSystem physics;
+    physics.start(world);
+    run(physics, world, 4.0f);
+    check(physics.isSleeping(box) && physics.isSleeping(other), "las dos cajas se duermen en el suelo");
+
+    std::map<PhysicsEventType, int> counts;
+    box.setWorldPosition(Vec3{0.0f, 4.0f, 0.0f});
+    run(physics, world, 0.2f, &counts);
+    check(counts[PhysicsEventType::CollisionExit] == 1, "al llevarla arriba dormida, un CollisionExit");
+    check(counts[PhysicsEventType::CollisionEnter] == 0, "y ningun Enter en el aire");
+    run(physics, world, 2.0f, &counts);
+    check(counts[PhysicsEventType::CollisionEnter] == 1, "al caer otra vez en el mismo suelo, CollisionEnter");
+    check(counts[PhysicsEventType::CollisionExit] == 1, "sin mas Exit (la otra caja, dormida, no ha hecho nada)");
+
+    // Recolocada tocando todavia el suelo: ni Exit ni Enter.
+    run(physics, world, 3.0f);
+    counts.clear();
+    const Vec3 at = box.worldPosition();
+    box.setWorldPosition(Vec3{at.x + 0.5f, at.y, at.z});
+    run(physics, world, 0.5f, &counts);
+    check(counts[PhysicsEventType::CollisionEnter] == 0 && counts[PhysicsEventType::CollisionExit] == 0,
+          "corrida por el suelo sin dejar de tocarlo, ni Exit ni Enter");
+}
+
 void testInterpolation() {
     std::printf("Interpolacion (dibujar a mas FPS que la fisica)\n");
     ecs::World world;
@@ -1371,6 +1403,7 @@ int main() {
     testIgnoreCollision();
     testCharacterController();
     testFallAndRest();
+    testMovedAsleep();
     testInterpolation();
     testTriggers();
     testLayersAndQueries();

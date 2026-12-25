@@ -816,7 +816,7 @@ EnvironmentFrame applyEnvironment(ecs::World& world, scene::Scene& scene, gfx::V
     // --- Nubes (las del Sky, con la cobertura y el viento del clima) ---
     gfx::CloudSettings clouds;
     if (sky != nullptr) {
-        clouds.bottom = std::max(sky->cloud_height, 50.0f);
+        clouds.bottom = std::max(sky->cloud_height, 0.0f);
         clouds.thickness = std::max(sky->cloud_thickness, 100.0f);
         clouds.shadows = sky->cloud_shadows;
         clouds.shadow_strength = std::clamp(sky->cloud_shadow_strength, 0.0f, 1.0f);

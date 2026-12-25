@@ -62,6 +62,21 @@ struct TerrainLayer {
     bool height_from_alpha = false;
     float height_scale = 1.0f;   // amplitud (0..1 * esto)
     float height_offset = 0.0f;  // sube o baja la capa en la mezcla
+    // Con Terrain::no_repeat: 0 = la textura en baldosas (un adoquinado), 1 =
+    // sus trozos al azar del todo (hierba, tierra, roca).
+    float no_repeat = 1.0f;
+    float strata = 0.35f;  // bancos horizontales en las paredes (solo capas triplanares; 0 = sin ellos)
+    // Mapa de la superficie de la foto (Assets): R = oclusion, G = rugosidad (se
+    // multiplica por `roughness`), B = altura (si no hay `height_map`).
+    std::string surface_map;
+    // Segunda version de la capa (otra foto del mismo suelo), que se alterna con
+    // la primera por zonas. Sin `second_albedo`, solo la primera.
+    std::string second_albedo;
+    std::string second_normal;
+    std::string second_surface;
+    float second_tiling = 0.0f;  // metros por repeticion (0 = los de la primera)
+    float second_amount = 0.5f;  // parte del suelo de la capa que la lleva
+    float relief = 0.0f;         // metros de relieve de cerca (paralaje con su sombra; 0 = plano)
 };
 
 struct Terrain {
@@ -83,6 +98,11 @@ struct Terrain {
     // su culling mask lo dibujan (con su hierba); las luces con alguna en sus
     // capas con sombra, su sombra. Por defecto la 0.
     std::uint32_t render_layers = 1u;
+    // Sin repeticion: las texturas no se pegan en baldosas (terrain_layers.glsl).
+    // Lo que falte en un proyecto de antes vale esto: encendida.
+    bool no_repeat = true;
+    float variation = 1.0f;  // manchas grandes de tono y claridad (0 = ninguna)
+    bool close_relief = true;  // el relieve de cerca de las capas que lo tienen (TerrainLayer::relief)
 
     Terrain();
     void reflect(ecs::PropertyVisitor& v);
@@ -355,6 +375,8 @@ void registerTerrainComponents();
 
 // La lista de capas en el Inspector (la usan Terrain y TerrainGrid).
 void reflectTerrainLayers(ecs::PropertyVisitor& v, std::vector<TerrainLayer>& layers);
+// Los ajustes del suelo que comparten Terrain y TerrainGrid.
+void reflectTerrainGround(ecs::PropertyVisitor& v, bool& no_repeat, float& variation, bool& close_relief);
 
 }  // namespace cramion::terrain
 

@@ -2,6 +2,7 @@
 
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/water/WaterGround.h"
+#include "CramionCore/water/WaterShore.h"
 
 #include <algorithm>
 #include <array>
@@ -100,7 +101,16 @@ void WaterBody::reflect(ecs::PropertyVisitor& v) {
         v.field({"foam", "Espuma"}, foam, FloatRange{0.0f, 3.0f, 0.01f, "%.2f", true});
         v.field({"shore_foam", "Espuma de orilla"}, shore_foam, FloatRange{0.0f, 10.0f, 0.05f, "%.2f m"});
         if (all || type == WaterType::Ocean) {
-            v.field({"shore_waves", "Olas en la playa"}, shore_waves, FloatRange{0.0f, 3.0f, 0.01f, "%.2f", true});
+            v.field({"shore_waves", "Olas en la playa",
+                     "Tamano de las olas que llegan a la orilla: 1 = las de ese mar (de 0,3 a 0,9 m con el de fabrica), 3 = "
+                     "temporal, 0 = ninguna. Rompen segun la playa: se derraman en la tendida, vuelcan en la empinada"},
+                    shore_waves, FloatRange{0.0f, 3.0f, 0.01f, "%.2f", true});
+            v.field({"shore_variety", "Variedad",
+                     "1 = llegan en series, cada una de un tamano y con la cresta a trozos, como en la vida real; 0 = todas iguales"},
+                    shore_variety, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+            v.field({"shore_break", "Fuerza de la rotura",
+                     "Cuanto vuela el labio al volcar, y su espuma y salpicadura: 1 = como en la vida real, 0 = no rompen"},
+                    shore_break, FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
         }
         v.field({"caustics", "Causticas"}, caustics, FloatRange{0.0f, 3.0f, 0.01f, "%.2f", true});
         v.field({"scattering", "Luz en las crestas"}, scattering, FloatRange{0.0f, 3.0f, 0.01f, "%.2f", true});
@@ -132,6 +142,13 @@ void WaterBody::reflect(ecs::PropertyVisitor& v) {
         v.field({"contact_foam", "Espuma en los objetos",
                  "Espuma donde el agua que se mueve toca rocas, postes, muelles y cascos"},
                 contact_foam, FloatRange{0.0f, 3.0f, 0.01f, "%.2f"});
+        v.field({"wake_foam", "Estela",
+                 "La espuma que deja detras lo que cruza el agua deprisa (una barca, una caja, un titan), como la de "
+                 "un barco: 0 = ninguna"},
+                wake_foam, FloatRange{0.0f, 2.0f, 0.01f, "%.2f"});
+        v.field({"wake_seconds", "Duracion de la estela",
+                 "Segundos que tarda en borrarse: lo espeso se va antes y quedan los hilos"},
+                wake_seconds, FloatRange{1.0f, 120.0f, 0.5f, "%.0f s"});
         v.field({"dry_hulls", "Barcas sin agua dentro",
                  "Dentro de lo que flota o corta la superficie con un hueco (una barca) no se dibuja el agua. "
                  "Apagalo para que se inunde"},
@@ -258,65 +275,39 @@ Vec3 gerstner(const WaterBody& body, float x, float z, float time, Vec3* normal,
     return offset;
 }
 
-// --- Olas de orilla (la misma cuenta que water_common.glsl) ---
+// --- Olas de orilla ---
 namespace {
-std::uint32_t noisePcg(std::uint32_t v) {
-    const std::uint32_t state = v * 747796405u + 2891336453u;
-    const std::uint32_t word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-float noiseHash(int x, int y) {
-    return static_cast<float>(noisePcg(static_cast<std::uint32_t>(x) ^ noisePcg(static_cast<std::uint32_t>(y) + 0x9E3779B9u))) *
-           (1.0f / 4294967295.0f);
-}
-float valueNoise(float x, float y) {
-    const float cx = std::floor(x);
-    const float cy = std::floor(y);
-    const int i = static_cast<int>(cx);
-    const int j = static_cast<int>(cy);
-    float u = x - cx;
-    float v = y - cy;
-    u = u * u * (3.0f - 2.0f * u);
-    v = v * v * (3.0f - 2.0f * v);
-    const float a = noiseHash(i, j) + (noiseHash(i + 1, j) - noiseHash(i, j)) * u;
-    const float b = noiseHash(i, j + 1) + (noiseHash(i + 1, j + 1) - noiseHash(i, j + 1)) * u;
-    return a + (b - a) * v;
-}
 float smoothstep(float a, float b, float x) {
     const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
 }
 }  // namespace
 
-core::Vec2 oceanShore(float significant_height, float peak_wavelength) {
+ShoreSea shoreSea(const WaterBody& body) {
+    ShoreSea sea;
+    sea.height = 0.0f;
+    if (body.shore_waves <= 0.0f || body.type == WaterType::River) return sea;
+    sea.variety = std::clamp(body.shore_variety, 0.0f, 1.0f);
+    sea.power = std::clamp(body.shore_break, 0.0f, 2.0f);
+    const auto heading = [](float degrees) { return Vec2{std::cos(degrees * kPi / 180.0f), std::sin(degrees * kPi / 180.0f)}; };
+    sea.wind = heading(body.wind_direction);
+    if (body.type == WaterType::Lake) {
+        sea.period = std::clamp(std::sqrt(2.0f * kPi * std::max(body.wavelength, 0.1f) / kGravity), 1.2f, 6.0f);
+        sea.height = body.wave_height * 0.45f * body.shore_waves;
+        return sea;
+    }
+    const std::shared_ptr<const OceanSpectrum> spectrum = oceanSpectrum(body);
     // Las largas llegan mas espaciadas; en la playa, mas seguidas que mar adentro.
-    const float period = std::sqrt(2.0f * kPi * std::max(peak_wavelength, 1.0f) / kGravity) * 1.25f;
-    return core::Vec2{std::clamp(period, 4.5f, 9.0f), std::clamp(0.75f * significant_height, 0.0f, 2.5f)};
-}
-
-float shoreWave(float x, float z, float depth, core::Vec2 gradient, float time, float period, float height, core::Vec2 wind) {
-    const float breaking = height / 0.78f;  // hondura a la que rompe
-    if (height < 0.004f || depth > breaking * 5.0f || depth < -height * 0.6f - 0.05f) return 0.0f;
-    const float steep = std::sqrt(gradient.x * gradient.x + gradient.y * gradient.y);
-    float mask = smoothstep(0.004f, 0.016f, steep) * (1.0f - smoothstep(0.35f, 0.7f, steep));
-    if (mask <= 0.0f) return 0.0f;
-    const float inverse = -1.0f / std::max(steep, 1e-5f);
-    const float with_wind = (gradient.x * wind.x + gradient.y * wind.y) * inverse;
-    mask *= 0.4f + 0.6f * std::clamp(with_wind * 0.8f + 0.6f, 0.0f, 1.0f);
-    mask *= 1.0f - smoothstep(breaking * 1.6f, breaking * 5.0f, depth);
-    const float base = std::max(depth, 0.0f) + 0.02f * height;
-    const float travel = 2.0f * std::sqrt(base / 9.81f) / kShoreSlope;
-    const float phase = (time + travel) / period + valueNoise(x * 0.035f, z * 0.035f) * 1.1f +
-                        valueNoise(x * 0.13f + 7.3f, z * 0.13f + 7.3f) * 0.22f;
-    const float id = std::floor(phase + 0.5f);
-    const float u = phase - id;
-    const float strength = 0.35f + 0.85f * valueNoise(x * 0.05f + id * 13.7f, z * 0.05f + id * 5.1f);
-    const float cap = 0.72f * std::max(depth, 0.0f) + 0.09f * height + 0.01f;
-    const float target = height * strength;
-    const float size = target * cap / (target + cap) * 1.35f * mask;
-    const float broken = smoothstep(0.55f, 1.05f, target / std::max(cap, 1e-4f));
-    const float s = u < 0.0f ? 0.17f + (0.045f - 0.17f) * broken : 0.20f + 0.10f * broken;
-    return size * (std::exp(-(u * u) / (s * s)) - 0.27f);
+    sea.period = std::clamp(std::sqrt(2.0f * kPi * std::max(spectrum->peak_wavelength, 1.0f) / kGravity) * 1.3f, 6.0f, 11.0f);
+    const float local = spectrum->significant_height * spectrum->significant_height;  // (del viento)
+    const float swell = body.swell_height * body.swell_height;
+    sea.height = std::clamp(0.62f * std::sqrt(local + swell), 0.0f, 2.5f) * body.shore_waves;
+    // Vienen de donde viene lo mas grande: el viento o el mar de fondo.
+    const Vec2 from_swell = heading(body.swell_direction);
+    const Vec2 mean{sea.wind.x * local + from_swell.x * swell, sea.wind.y * local + from_swell.y * swell};
+    const float size = std::sqrt(mean.x * mean.x + mean.y * mean.y);
+    if (size > 1e-4f) sea.wind = Vec2{mean.x / size, mean.y / size};
+    return sea;
 }
 
 std::vector<RiverSample> riverCenterline(const WaterBody& body, const core::Mat4& world, float step) {
@@ -423,23 +414,11 @@ WaterSample sampleWaterWith(const WaterBody& body, const core::Mat4& world, cons
 Vec3 oceanDisplacementShoaled(const WaterBody& body, float x, float z, float time, Vec3* normal, Vec3* velocity, float depth);
 
 // Lo que suman las olas de orilla en (x, z), relativo al origen del agua.
-float shoreHeight(const WaterBody& body, const Vec3& origin, float x, float z, float time, float depth) {
-    if (body.shore_waves <= 0.0f || depth > 60.0f) return 0.0f;
-    core::Vec2 params;
-    if (body.type == WaterType::Ocean) {
-        const std::shared_ptr<const OceanSpectrum> spectrum = oceanSpectrum(body);
-        params = oceanShore(spectrum->significant_height, spectrum->peak_wavelength);
-        params.y *= body.shore_waves;
-    } else {
-        params.x = std::clamp(std::sqrt(2.0f * kPi * std::max(body.wavelength, 0.1f) / kGravity), 1.2f, 6.0f);
-        params.y = body.wave_height * 0.45f * body.shore_waves;
-    }
-    if (depth >= params.y * 7.0f) return 0.0f;
-    constexpr float e = 0.75f;
-    const core::Vec2 gradient{(depthAt(origin.x + x + e, origin.z + z, origin.y) - depth) / e,
-                              (depthAt(origin.x + x, origin.z + z + e, origin.y) - depth) / e};
-    const float wind = body.wind_direction * kPi / 180.0f;
-    return shoreWave(x, z, depth, gradient, time, params.x, params.y, core::Vec2{std::cos(wind), std::sin(wind)});
+float shoreRise(const WaterBody& body, const Vec3& origin, float x, float z, float time) {
+    if (body.shore_waves <= 0.0f) return 0.0f;
+    const std::shared_ptr<const ShoreMap> map = shoreMap();
+    if (map == nullptr || std::abs(map->origin.y - origin.y) > 0.25f) return 0.0f;  // (es de otra agua)
+    return shoreHeight(*map, shoreSea(body), Vec2{x, z}, time);
 }
 }  // namespace
 
@@ -541,7 +520,7 @@ WaterSample sampleWaterWith(const WaterBody& body, const core::Mat4& world, cons
     float z0 = pz;
     // El fondo manda: con poca agua las olas se achican y en la playa hay otras.
     const float depth = depthAt(position.x, position.z, origin.y);
-    const float shore = shoreHeight(body, origin, px, pz, time, depth);
+    const float shore = shoreRise(body, origin, px, pz, time);
     if (body.type == WaterType::Ocean) {
         // Oceano FFT: la misma superficie que water_fft.comp.
         for (int i = 0; i < 4; ++i) {

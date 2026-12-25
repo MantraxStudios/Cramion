@@ -1,8 +1,43 @@
 <p>
-  El editor de Cramion se parece a Unity y a Unreal: una <strong class="text-white">vista 3D</strong> en el centro, la
-  <strong class="text-white">Jerarquía</strong> a la izquierda, el <strong class="text-white">Inspector</strong> a la derecha
-  y el <strong class="text-white">Proyecto</strong> y la <strong class="text-white">Consola</strong> abajo. Todos los paneles
-  se pueden arrastrar por su pestaña, acoplar donde quieras o sacar a otro monitor.
+  El editor coloca las ventanas de tres maneras, y eliges la que ya conoces: como
+  <strong class="text-white">Blender</strong> (la de siempre), como <strong class="text-white">Unreal</strong> o como
+  <strong class="text-white">Unity</strong>. Las herramientas, los atajos y los archivos son los mismos en las tres.
+</p>
+
+<h3 id="modos">Modos de la interfaz: Blender, Unreal y Unity</h3>
+<table>
+  <thead><tr><th>Modo</th><th>Cómo es</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Blender</strong></td><td>La ventana se reparte en áreas y cada una enseña un solo editor, sin pestañas. El
+      botón de la esquina de un área cambia cuál. Play está en la barra de los menús.</td></tr>
+    <tr><td><strong>Unreal</strong></td><td>Paneles con pestañas. A la derecha, el Outliner y debajo Detalles, Ajustes del
+      mundo, Render y Física. Abajo, el Navegador de contenido, el Registro de salida y el Secuenciador. Tiene una barra con
+      Guardar, el modo de la vista, Añadir, Blueprints, Cinemática, Play y Ajustes.
+      <kbd>Ctrl</kbd> + <kbd>Espacio</kbd> abre y cierra el cajón de contenido.</td></tr>
+    <tr><td><strong>Unity</strong></td><td>Paneles con pestañas. La Jerarquía a la izquierda, el Inspector a la derecha a todo
+      el alto, y Proyecto y Consola abajo. Escena y Juego comparten el centro. Play va en medio de la barra, los menús Assets
+      y GameObject están donde esperas y la última línea de la consola sale abajo del todo.</td></tr>
+  </tbody>
+</table>
+<foto medio="editor-blender" alt="El editor en modo Blender: la vista del juego, la jerarquía, el proyecto, la consola y los ajustes, cada uno en su área">Modo Blender: cada área enseña un editor.</foto>
+<foto medio="editor-unreal" alt="El editor en modo Unreal: el juego en Play, el Outliner y Detalles a la derecha y el Navegador de contenido abajo">Modo Unreal: Outliner y Detalles a la derecha, el Navegador de contenido abajo.</foto>
+<foto medio="editor-unity" alt="El editor en modo Unity: la Jerarquía a la izquierda, el juego en Play en el centro, el Inspector a la derecha y Proyecto y Consola abajo">Modo Unity: la Jerarquía a la izquierda, el Inspector a la derecha y Play en medio.</foto>
+<p>
+  Se elige en <em>Ventana &gt; Modo de la interfaz</em> o en <em>Editar &gt; Preferencias &gt; Interfaz</em>, donde sale un
+  dibujo de cada uno. El editor <strong class="text-white">pregunta antes</strong> y te dice qué hay sin guardar. Si aceptas,
+  guarda todo, se cierra y se vuelve a abrir en la misma escena, con la cámara donde estaba.
+</p>
+<p>En los modos de Unreal y Unity:</p>
+<ul>
+  <li><strong class="text-white">Arrastra una pestaña</strong> para mover su panel. Al pasar por encima de otro salen las
+    marcas de dónde se puede dejar: a un lado, arriba, abajo o dentro, como otra pestaña.</li>
+  <li><strong class="text-white">Clic derecho en una pestaña</strong>: cerrarla, <em>Añadir pestaña</em> (otro panel ahí
+    mismo), soltarla como ventana flotante o restablecer el diseño. El botón del borde del panel abre el mismo menú.</li>
+  <li><strong class="text-white">El menú Ventana</strong> abre y cierra cada panel. Uno cerrado vuelve al sitio que tenía.</li>
+</ul>
+<p>
+  Cada modo recuerda sus ventanas y sus <a href="#disposiciones">disposiciones</a>, así que puedes ir y volver sin perder
+  nada. La elección es de tu PC, no del proyecto.
 </p>
 
 <h3 id="hub">El Hub</h3>
@@ -17,15 +52,16 @@
 </p>
 
 <h3 id="paneles">Paneles</h3>
+<p>Con el nombre que tienen en Blender y en Unity. En el modo de Unreal, los que cambian van entre paréntesis.</p>
 <table>
   <thead><tr><th>Panel</th><th>Para qué</th></tr></thead>
   <tbody>
-    <tr><td><code>Escena</code></td><td>La vista del mundo con la cámara del editor, gizmos y herramientas. Ver <a href="editor-escena.html">Vista Escena</a>.</td></tr>
+    <tr><td><code>Escena</code> (Viewport)</td><td>La vista del mundo con la cámara del editor, gizmos y herramientas. Ver <a href="editor-escena.html">Vista Escena</a>.</td></tr>
     <tr><td><code>Juego</code></td><td>Lo que ve la cámara real (componente Camera), como en el juego exportado. En Play se pone delante sola. Botón <em>Tercios</em>: guías de composición.</td></tr>
-    <tr><td><code>Jerarquía</code></td><td>Las entidades de la escena en árbol. Ver <a href="editor-jerarquia.html">Jerarquía e Inspector</a>.</td></tr>
-    <tr><td><code>Inspector</code></td><td>Los componentes del objeto elegido (o de varios a la vez) y el editor de materiales.</td></tr>
-    <tr><td><code>Proyecto</code></td><td>Las carpetas y assets de <code>Assets/</code>. Ver <a href="editor-proyecto.html">Proyecto e importación</a>.</td></tr>
-    <tr><td><code>Consola</code></td><td>Mensajes del motor y de los scripts (<code>Debug::log</code>) con su hora, filtros por nivel con sus contadores, agrupar repetidos, buscar e ir al objeto que nombra una línea. Ver <a href="editor-ventanas.html#consola">Consola</a>.</td></tr>
+    <tr><td><code>Jerarquía</code> (Outliner)</td><td>Las entidades de la escena en árbol. Ver <a href="editor-jerarquia.html">Jerarquía e Inspector</a>.</td></tr>
+    <tr><td><code>Inspector</code> (Detalles)</td><td>Los componentes del objeto elegido (o de varios a la vez) y el editor de materiales.</td></tr>
+    <tr><td><code>Proyecto</code> (Navegador de contenido)</td><td>Las carpetas y assets de <code>Assets/</code>. Ver <a href="editor-proyecto.html">Proyecto e importación</a>.</td></tr>
+    <tr><td><code>Consola</code> (Registro de salida)</td><td>Mensajes del motor y de los scripts (<code>Debug::log</code>) con su hora, filtros por nivel con sus contadores, agrupar repetidos, buscar e ir al objeto que nombra una línea. Ver <a href="editor-ventanas.html#consola">Consola</a>.</td></tr>
     <tr><td><code>Estadísticas</code></td><td>FPS, tiempos de CPU por parte (física, scripts, render...), GPU por pasada, triángulos, actores y VRAM.</td></tr>
     <tr><td><code>Ajustes de render</code> / <code>Configuración gráfica</code></td><td>Sombras, GI, trazado de rayos, escalado, calidad y el presupuesto adaptativo. Ver <a href="render.html">Render y rendimiento</a>.</td></tr>
     <tr><td><code>Física</code>, <code>Navegación</code>, <code>Animator</code>, <code>Cinemática</code>, <code>Pintar prefabs</code>, <code>MCP (IA)</code></td><td>Ventanas de herramientas, en el menú <em>Ventana</em>. Ver <a href="editor-ventanas.html">Ventanas de herramientas</a>.</td></tr>
@@ -38,7 +74,8 @@
   <em>Ventana &gt; Disposiciones</em> guarda cómo está todo (dónde está cada panel, sus tamaños y cuáles están abiertos)
   con un nombre: escríbelo y pulsa <em>Guardar la actual</em>. Elegir una la carga al momento. Con clic derecho sobre una
   se sustituye por la actual o se borra. Son de este PC, no del proyecto (en
-  <code>%LOCALAPPDATA%/Cramion/Settings/Layouts</code>), así que sirven en todos tus proyectos.
+  <code>%LOCALAPPDATA%/Cramion/Settings/Layouts</code>), así que sirven en todos tus proyectos. Cada
+  <a href="#modos">modo de la interfaz</a> tiene las suyas.
 </p>
 
 <h3 id="preferencias">Preferencias</h3>
@@ -47,7 +84,7 @@
   <code>%LOCALAPPDATA%/Cramion/Settings/EditorPreferences.ini</code>):
 </p>
 <ul>
-  <li><strong class="text-white">Interfaz</strong>: la <strong>escala de la interfaz</strong> (letras y espacios, del 50% al 300%,
+  <li><strong class="text-white">Interfaz</strong>: el <a href="#modos">modo</a> (Blender, Unreal o Unity), la <strong>escala de la interfaz</strong> (letras y espacios, del 50% al 300%,
     sobre la escala del monitor; se aplica al soltar el control) y las disposiciones guardadas.</li>
   <li><strong class="text-white">Vista de Escena</strong>: la <a href="editor-escena.html#seleccion">selección por recuadro</a>
     y el radio del <a href="editor-escena.html#ajustes">ajuste a vértice</a>.</li>
@@ -83,9 +120,14 @@
   <tbody>
     <tr><td><code>Archivo</code></td><td>Nueva escena, abrir, guardar (Ctrl+S), guardar como, importar assets, usar como escena inicial, <a href="exportar.html">configuraciones de compilación, exportar juego</a>, guardar el proyecto como plantilla, volver al Hub, salir.</td></tr>
     <tr><td><code>Editar</code></td><td>Deshacer (Ctrl+Z), rehacer (Ctrl+Y), copiar, pegar, duplicar, borrar, enfocar la selección, bajar al suelo (Fin), <a href="#preferencias">Preferencias</a> y la configuración del motor. Junto a cada orden sale su atajo (el que tengas puesto).</td></tr>
-    <tr><td><code>GameObject</code></td><td>Crear: vacío, objetos 3D, luces, volúmenes de post-procesado (global, caja, esfera), física, efectos, terreno, mundo de bloques, agua (océano, lago, río), navegación, cámaras de cine, riel, secuencia, interfaz.</td></tr>
-    <tr><td><code>Ventana</code></td><td>Mostrar u ocultar cada panel, restablecer el diseño y las <a href="#disposiciones">disposiciones con nombre</a>.</td></tr>
+    <tr><td><code>Añadir</code></td><td>Crear: vacío, objetos 3D, luces, volúmenes de post-procesado (global, caja, esfera), física, efectos, terreno, mundo de bloques, agua (océano, lago, río), navegación, cámaras de cine, riel, secuencia, interfaz.</td></tr>
+    <tr><td><code>Ventana</code></td><td>Mostrar u ocultar cada panel, restablecer el diseño, las <a href="#disposiciones">disposiciones con nombre</a> y el <a href="#modos">modo de la interfaz</a>.</td></tr>
     <tr><td><code>Ayuda</code></td><td>Este manual (F1), la web, Discord, <a href="actualizaciones.html">buscar actualizaciones</a> y <a href="mcp.html">Conectar una IA (MCP)</a>.</td></tr>
   </tbody>
 </table>
+<p>
+  En el modo de Unity, Añadir se llama <code>GameObject</code> y hay un menú <code>Assets</code> con crear, importar y exportar.
+  En el de Unreal, Añadir está en la barra de herramientas y en el menú <code>Actor</code>, junto a lo que se hace con lo
+  elegido, y hay un menú <code>Seleccionar</code>.
+</p>
 <div class="note">La barra del menú es también la barra de título: arrástrala para mover la ventana y haz doble clic para maximizarla.</div>

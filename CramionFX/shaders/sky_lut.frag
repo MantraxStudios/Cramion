@@ -22,7 +22,7 @@ layout(push_constant) uniform PushConstants {
     // degradado (0 = solo fisico), y = curva, z = numero de paradas (0 = tres
     // colores: cenit, horizonte, suelo), w = brillo del halo del sol.
     vec4 custom;
-    vec4 sun_tint;      // rgb = tinte del halo del sol (lineal)
+    vec4 sun_tint;      // rgb = tinte del halo del sol (lineal), a = altura de la camara (km)
     uvec4 colors[4];    // 8 colores en media precision (rgb + altura en grados)
 } push;
 
@@ -34,7 +34,7 @@ const float kPi = 3.14159265;
 // Unidades: kilometros.
 const float kGroundRadius = 6360.0;
 const float kAtmosphereRadius = 6460.0;
-const float kViewerHeight = 0.2;
+const float kViewerHeight = 0.2;  // al nivel 0 de la escena; se le suma la altura de la camara
 
 const vec3 kRayleighScattering = vec3(5.802, 13.558, 33.1) * 1.0e-3;
 const float kRayleighScale = 8.0;
@@ -221,7 +221,9 @@ vec3 customSky(vec3 direction) {
 
 void main() {
     vec3 direction = directionFromUv(v_uv);
-    vec3 origin = vec3(0.0, kGroundRadius + kViewerHeight, 0.0);
+    // Desde lo alto queda menos aire encima (el cenit, mas oscuro y mas azul) y la
+    // calima, que va pegada al suelo, se queda abajo: el horizonte sale limpio.
+    vec3 origin = vec3(0.0, kGroundRadius + kViewerHeight + push.sun_tint.w, 0.0);
     float blend = clamp(push.custom.x, 0.0, 1.0);
     vec3 radiance = vec3(0.0);
     if (blend < 1.0) {

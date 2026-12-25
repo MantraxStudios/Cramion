@@ -147,8 +147,30 @@ struct PostProcessSettings {
     // limite). Con min se despeja lo cercano sin quitar la del horizonte.
     float fog_min_distance = 0.0f;
     float fog_max_distance = 0.0f;
-    // Tramos por rayo del polvo (volumetric.frag). El presupuesto adaptativo
-    // lo baja a la mitad en vez de apagar el polvo: si lo apagaba, solo
+    // Con la luz volumetrica encendida, la niebla por altura es aire de verdad
+    // hasta fog_volume_distance (AirVolume.h): la iluminan el sol, el cielo y
+    // las lamparas, con la sombra de lo que los tapa. Lo de aqui abajo cambia
+    // como es, no cuanta hay (la cantidad es siempre la de la formula).
+    // Altura (m) a la que la niebla tiene su densidad: por debajo es mas
+    // espesa y por encima se aclara.
+    float fog_base_height = 0.0f;
+    // Cuanto se rompe en bancos y jirones: 0 lisa, 1 bancos separados con aire
+    // limpio en medio. Y lo que miden (m). De fabrica, suaves: es lo que gana
+    // una escena guardada antes de que los hubiera. Las que se crean en el
+    // editor llevan la niebla de newSceneFog (ModelInstantiation.h).
+    float fog_banks = 0.4f;
+    float fog_bank_size = 60.0f;
+    // Viento que la arrastra (m/s).
+    core::Vec3 fog_wind{1.4f, 0.0f, 0.6f};
+    core::Vec3 fog_color{1.0f, 1.0f, 1.0f};  // sRGB
+    // Hacia donde dispersa: 0 por igual, cerca de 1 casi toda hacia delante
+    // (mirando al sol brilla y de espaldas queda azulada).
+    float fog_anisotropy = 0.72f;
+    // Cuanto tapa el cielo de arriba (0..1). En el horizonte, entero siempre.
+    float fog_sky = 0.2f;
+    float fog_volume_distance = 250.0f;
+    // Calidad del volumen del aire: 32 = 96 rebanadas, 16 = 64, 8 = 40. El
+    // presupuesto adaptativo lo baja en vez de apagarlo: si lo apagaba, solo
     // volvia cuando el frame se abarataba (mirando al cielo o al sol).
     int volumetric_steps = 32;
 
@@ -185,9 +207,9 @@ struct PostProcessSettings {
     // (camera_fx.frag; como mucho 64 y 24).
     int dof_samples = 64;
     int motion_blur_samples = 24;
-    // Nubes volumetricas (clouds.frag): pasos maximos por rayo (de ellos salen
-    // los de la luz: 128 -> 6, 64 -> 4, 32 -> 2) y cada cuantos frames se
-    // rehace el mapa de sombra de las nubes.
+    // Nubes volumetricas (cloud_trace.comp): pasos maximos por rayo (de ellos
+    // sale lo fino que se mira cada nube) y cada cuantos frames se rehace su
+    // mapa de sombra.
     int cloud_steps = 128;
     int cloud_shadow_interval = 1;
 

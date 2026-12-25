@@ -41,6 +41,7 @@ public:
     ~McpServer();
 
     bool start(std::uint16_t port, std::string* error = nullptr);
+    // No espera a nadie: lo que quede sin contestar recibe un 503.
     void stop();
     bool running() const { return running_; }
     std::uint16_t port() const { return port_; }

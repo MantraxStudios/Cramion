@@ -1657,6 +1657,7 @@ struct PhysicsSystem::Impl {
     std::mutex contacts_mutex;
     std::vector<RawContact> raw_contacts;
     std::unordered_map<std::uint64_t, Pair> pairs;
+    std::unordered_set<std::uint32_t> moved_asleep;  // recolocados dormidos desde el ultimo paso (processContacts)
 
     ecs::World* world = nullptr;
     std::vector<entt::entity> sync_candidates;
@@ -3177,6 +3178,10 @@ struct PhysicsSystem::Impl {
             entry.type == BodyType::Dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
         for (const JPH::BodyID& id : {entry.solid, entry.sensor}) {
             if (!id.IsInvalid()) {
+                // Al dormirse, Jolt solto sus contactos sin que aqui hubiera Exit
+                // (la pareja se conserva): si se lo llevan a otro sitio dormido,
+                // nadie la quitaba y su siguiente golpe no daba Enter.
+                if (sleeping(id.GetIndexAndSequenceNumber())) moved_asleep.insert(id.GetIndexAndSequenceNumber());
                 bodies().SetPositionAndRotation(id, JPH::RVec3(toJolt(position)), toJolt(rotation), activation);
             }
         }
@@ -3507,6 +3512,17 @@ struct PhysicsSystem::Impl {
             pair.last = oriented;
             pair.subs.insert(c.sub_key);
             pair.touched = true;
+        }
+
+        // Los que se llevaron a otro sitio dormidos y en este paso ya no se tocan
+        // se han separado (si siguen tocandose, Jolt lo acaba de decir: touched).
+        if (!moved_asleep.empty()) {
+            for (auto& [key, pair] : pairs) {
+                if (!pair.touched && (moved_asleep.contains(pair.body_a) || moved_asleep.contains(pair.body_b))) {
+                    pair.subs.clear();
+                }
+            }
+            moved_asleep.clear();
         }
 
         for (const std::uint64_t key : order) {
@@ -4364,6 +4380,7 @@ void PhysicsSystem::start(ecs::World& world) {
     d.events.clear();
     d.contact_points.clear();
     d.pairs.clear();
+    d.moved_asleep.clear();
     d.warned.clear();
     // La primera sincronizacion crea todo al momento (como siempre): nada cae
     // por un suelo que aun se esta haciendo en otro hilo.

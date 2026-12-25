@@ -1,6 +1,10 @@
 #ifndef CRAMION_ASSET_TREE_GENERATOR_H
 #define CRAMION_ASSET_TREE_GENERATOR_H
 
+// Dos aspectos (TreeLook). El realista esta en TreeRealistic.cpp: doce especies con
+// hojas y cortezas escaneadas (TreeAtlas.h), el porte de cada una y seis individuos
+// distintos. Lo que sigue es el clasico, con seis especies y texturas procedurales.
+//
 // Arboles procedurales (como SpeedTree): cada especie es un esqueleto de
 // ramas generado por reglas (tronco, ramas en espiral de 137.5 grados,
 // subdivisiones, gravedad, fototropismo y curvas suaves) convertido en
@@ -26,14 +30,23 @@
 
 #include "CramionFX/core/Math.h"
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
 namespace cramion::asset {
 
-enum class TreeKind : int { Pine = 0, Fir, Oak, Birch, Palm, Willow };
-inline constexpr int kTreeKindCount = 6;
+// Las seis primeras tienen los dos aspectos; las demas, solo el realista.
+enum class TreeKind : int { Pine = 0, Fir, Oak, Birch, Palm, Willow, HolmOak, Olive, Poplar, Cypress, StonePine, Dead };
+inline constexpr int kTreeKindCount = 12;
+inline constexpr int kTreeClassicKindCount = 6;
 const char* treeKindName(TreeKind kind);
+
+// Realistic: hojas y cortezas escaneadas, porte de cada especie e individuos
+// distintos (TreeRealistic.cpp). Classic: los arboles de la 3.3 y antes (TreeGenerator.cpp).
+enum class TreeLook : int { Realistic = 0, Classic = 1 };
+// Individuos que sabe hacer cada especie: adulto, joven, viejo, ancho, medio seco e inclinado.
+inline constexpr int kTreeIndividuals = 6;
 
 struct TreeSpecies {
     TreeKind kind = TreeKind::Oak;
@@ -46,12 +59,14 @@ struct TreeSpecies {
     // Tintes sobre el color de las texturas (1 = el de la textura).
     core::Vec3 leaf_color{1.0f, 1.0f, 1.0f};
     core::Vec3 bark_color{1.0f, 1.0f, 1.0f};
+    TreeLook look = TreeLook::Classic;
+    int individuals = 1;           // cuantos arboles distintos hay de la especie (1 a kTreeIndividuals; solo Realistic)
 
     bool operator==(const TreeSpecies& o) const;
 };
 
 // Valores de fabrica de cada tipo.
-TreeSpecies treePreset(TreeKind kind);
+TreeSpecies treePreset(TreeKind kind, TreeLook look = TreeLook::Classic);
 
 // Capas del array de texturas de los arboles.
 inline constexpr std::uint32_t kTreeLayerBark = 0;         // roble / sauce (surcos y crestas)
@@ -66,6 +81,23 @@ inline constexpr std::uint32_t kTreeLayerFirNeedles = 8;   // rama plana de abet
 inline constexpr std::uint32_t kTreeLayerPalmBark = 9;     // anillos del estipe
 inline constexpr std::uint32_t kTreeLayerPineShoot = 10;   // brote de pino de lado (borlas de cerca)
 inline constexpr std::uint32_t kTreeLayerCount = 11;
+
+// Aspecto realista: cada especie lleva dos capas seguidas, su corteza y sus hojas, y
+// la capa de cada vertice dice ademas de que es la superficie (foliage.frag):
+//   capa = (0 corteza, 1 hojas) + kTreeSurfaceStride * superficie
+// La capa de hojas son cuatro dibujos: arriba dos ramitas (de cerca), abajo dos ramas
+// (de lejos), con el nacimiento abajo. En la palmera, dos frondas (verde y seca).
+inline constexpr std::uint32_t kTreeLayerRealBark = 0;
+inline constexpr std::uint32_t kTreeLayerRealLeaf = 1;
+inline constexpr std::uint32_t kTreeLayersPerSpecies = 2;
+inline constexpr std::uint32_t kTreeSurfaceStride = 32;
+inline constexpr std::uint32_t kTreeSurfaceClassic = 0;    // la dice la capa (kTreeLayer*)
+inline constexpr std::uint32_t kTreeSurfaceLeaf = 1;       // hoja ancha
+inline constexpr std::uint32_t kTreeSurfaceNeedles = 2;    // agujas y escamas
+inline constexpr std::uint32_t kTreeSurfaceFrond = 3;      // fronda de palmera
+inline constexpr std::uint32_t kTreeSurfaceBark = 4;
+inline constexpr std::uint32_t kTreeSurfaceBirchBark = 5;  // blanca, con el pie oscuro
+inline constexpr std::uint32_t kTreeSurfacePineBark = 6;   // anaranjada en lo alto
 
 // Vertice de los arboles (64 bytes).
 struct TreeVertex {
@@ -99,6 +131,20 @@ TreeMeshData buildTree(const TreeSpecies& species, int lod);
 // malla de los rayos sobresale (los surcos entre raices del nivel 0 bajo el
 // tronco de 8 lados del nivel 1) salian ya tapados y quedaban picos negros.
 TreeMeshData buildTreeRays(const TreeSpecies& species);
+
+// Lo mismo con el aspecto realista. `individual`: 0 a kTreeIndividuals - 1. `lod`: 0 los
+// que se tocan (madera fina, raices, ramitas que se doblan: hasta ~60 000 triangulos),
+// 1 cerca (las mismas ramitas, planas: ~20 000), 2 media, 3 lejos y 4 lo mas lejos.
+inline constexpr int kTreeRealLevels = 5;
+TreeMeshData buildRealisticTree(const TreeSpecies& species, int individual, int lod);
+TreeMeshData buildRealisticTreeRays(const TreeSpecies& species, int individual);
+// Todos los niveles de un individuo de una vez (comparten esqueleto: cuesta la quinta parte).
+// El nivel 1 va sin vertices: sus indices son de los del 0 (la mitad de memoria).
+struct TreeFamily {
+    std::array<TreeMeshData, kTreeRealLevels> levels;
+    TreeMeshData rays;
+};
+TreeFamily buildRealisticFamily(const TreeSpecies& species, int individual);
 
 // Texturas de los arboles: kTreeLayerCount capas de `size` x `size` con todos
 // sus mipmaps. `albedo[capa][nivel]` (RGBA8 sRGB: color y alfa) y

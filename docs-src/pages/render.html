@@ -42,11 +42,11 @@
 
 <h3 id="dia-noche">Día y noche realistas</h3>
 <div class="shots">
-  <figure><img src="../img/newlightday.png" alt="La escena de prueba de día" loading="lazy"><figcaption>De día: sol, cielo físico y nubes</figcaption></figure>
-  <figure><img src="../img/newlightnight.png" alt="La misma escena de noche, con la farola encendida" loading="lazy"><figcaption>De noche: luna, estrellas y una farola</figcaption></figure>
+  <foto medio="heroe-muro" alt="El héroe de TITAN OF FURY sobre un muro de piedra en un prado, de día, bajo nubes blancas">De día: sol, cielo físico y nubes.</foto>
+  <foto medio="nubes-noche" alt="De noche, un titán con un farol por cabeza alumbra una arena de ruinas; el resto se ve azulado a la luz de la luna">De noche: lo que alumbra el farol sigue cálido y lo demás se ve azulado.</foto>
 </div>
 <p>
-  La misma escena con el sol arriba y bajo el horizonte, sin tocar nada más. De noche se ve como la ve el ojo:
+  Cuando el sol baja del horizonte se hace de noche, sin tocar nada más. Y la noche se ve como la ve el ojo:
 </p>
 <ul>
   <li><strong>Visión nocturna</strong> (efecto Purkinje). Con poca luz ven los bastones del ojo, que no distinguen
@@ -78,24 +78,26 @@
   muestras lleva (verde al terminar). Mover la cámara, una luz o un objeto, o cambiar un material, empieza de nuevo.
   Con <strong>clic derecho</strong> en el botón: <em>Rebotes</em> (interiores 4 a 8, exteriores 2 a 4),
   <em>Muestras</em> máximas y <em>Empezar de nuevo</em>. El vidrio, el agua, las partículas y el post-procesado se
-  dibujan encima como siempre. Los rebotes chocan con los modelos de escenario, el terreno y los árboles de la
-  Vegetación; los vóxeles, la hierba y los personajes animados solo están en el primer punto (lo que ve la cámara).
+  dibujan encima como siempre. Los rebotes chocan con los modelos de escenario, el terreno, los árboles de la
+  Vegetación, los 32 personajes animados más cercanos y los bloques a menos de 40 m; la hierba solo está en el primer
+  punto (lo que ve la cámara).
 </p>
 
 <h3 id="path-tracing-juego">Path tracing en tiempo real, para jugar</h3>
 <p>
-  El mismo trazado también sirve para jugar, sin esperar a que se limpie la imagen: actívalo con <em>Path tracing en
-  tiempo real</em> en <a href="#grafica">Configuración gráfica</a> o en el menú del botón <strong>Path Tracing</strong>.
+  El mismo trazado también sirve para jugar, sin esperar a que se limpie la imagen: elige <em>Trazado completo en tiempo
+  real</em> en <em>Iluminación</em>, dentro de <a href="#grafica">Configuración gráfica</a>, o actívalo en el menú del botón
+  <strong>Path Tracing</strong>. La guía completa, con una opción para el menú de tu juego, está en
+  <a href="path-tracing.html">Path tracing para jugar</a>.
   La luz de cada píxel sale de un camino por frame (sol, cielo, luces, rebotes y reflejos), como en Cycles o Arnold, y
   <strong>DLSS Ray Reconstruction</strong> le quita el ruido en el sitio de DLSS. Hace falta una GPU NVIDIA RTX con el
   driver 580 o más nuevo; en las demás, la opción dice por qué no está y el juego sigue con el render de siempre.
 </p>
 <ul>
-  <li><strong>Rebotes</strong> (1 a 8, por defecto 3): 2 o 3 en exteriores, 5 o más en interiores que solo se iluminan por
-    una ventana.</li>
-  <li><strong>Caminos por píxel</strong> (1 a 4, por defecto 1): con más, menos ruido que limpiar en sombras y reflejos. Cada
+  <li><strong>Rebotes de la luz</strong> (1 a 8, por defecto 3): 2 o 3 en exteriores, 4 o más en interiores y cuevas.</li>
+  <li><strong>Rayos por píxel</strong> (1 a 4, por defecto 1): con más, menos ruido que limpiar en sombras y reflejos. Cada
     uno repite el coste del trazado.</li>
-  <li><strong>Diámetro del sol</strong> (en grados, por defecto 0,53, el de verdad): más grande, sombras más suaves, como con
+  <li><strong>Tamaño del sol</strong> (en grados, por defecto 0,53, el de verdad): más grande, sombras más suaves, como con
     una nube fina delante.</li>
   <li>Con el <strong>presupuesto adaptativo</strong> elige solo el modo de DLSS que llega a los FPS pedidos. En una RTX 4060
     Ti, a 1680 × 1050, un valle con 1600 bosques sale en 17 ms sin escalar y en 9,5 ms con 60 FPS de objetivo.</li>
@@ -113,18 +115,21 @@
   sombras se trazan contra una copia de la escena en la GPU:
 </p>
 <ul>
-  <li><strong>Los modelos de escenario</strong> (los que no tienen esqueleto), con sus materiales y texturas; el follaje
+  <li><strong>Los modelos de escenario</strong>, con sus materiales y texturas; el follaje
     recortado por alfa con <em>micromapas de opacidad</em> en las GPU que los tienen.</li>
   <li><strong>El terreno</strong>: una malla de hasta 512 × 512 celdas sacada de sus alturas, siempre por debajo de la
     que se dibuja (si quedara por encima en un valle, los rayos que salen del suelo chocarían con ella), con el color de
     sus capas y de la hierba horneado. Esculpir o pintar la actualiza en su sitio, sin parar la GPU.</li>
-  <li><strong>Los árboles</strong> de la <a href="editor-herramientas.html#vegetacion">Vegetación</a> a menos de 350 m
-    de la cámara (la malla media de cada especie con sus hojas recortadas). Se eligen otra vez al moverse 25 m.</li>
+  <li><strong>Los árboles</strong> de la <a href="editor-herramientas.html#vegetacion">Vegetación</a> hasta donde se dibujan,
+    entre 350 y 1200 m (la malla media de cada especie con sus hojas recortadas; 60.000 como mucho, los más cercanos).</li>
+  <li><strong>Los personajes animados</strong>: los 32 más cercanos, con su postura de cada frame.</li>
+  <li><strong>Los mundos de bloques</strong>: una rejilla de celdas de 1 m alrededor de la cámara. Cada rayo la recorre hasta
+    40 m.</li>
 </ul>
 <p>
   Sin el terreno y los árboles, en exteriores los rayos atravesaban el suelo y veían cielo por debajo: la luz salía
-  plana y demasiado clara y el sotobosque no se oscurecía bajo las copas. Los personajes animados, la hierba y los
-  vóxeles no están en la escena de rayos: proyectan con los mapas de sombras.
+  plana y demasiado clara y el sotobosque no se oscurecía bajo las copas. La hierba y las plantas no están en la escena de
+  rayos: la luz no rebota en ellas ni salen en los reflejos. Su sombra del sol sí se ve, porque tiene sus propios mapas.
 </p>
 <p>
   <strong>Con el trazado apagado no cuesta nada</strong>: la escena de rayos se construye al activarlo (la primera vez
@@ -143,7 +148,7 @@
   <li><strong>Sol</strong>: un rayo por píxel hacia un punto de su disco (0,53 grados): sombra nítida al pie de las
     cosas que se difumina con la distancia, sin acné ni sombras despegadas, y también <strong>más allá de las
     cascadas</strong> (una montaña que tapa el sol del valle al atardecer, a kilómetros). Se queda la más oscura entre
-    los rayos y las cascadas: las cascadas siguen poniendo la de los personajes, la hierba y los árboles que se mecen.</li>
+    los rayos y los mapas de sombras: los mapas siguen poniendo la de los personajes, la hierba y los árboles que se mecen.</li>
   <li><strong>Luces locales</strong>: funciona para <strong>todas</strong> las luces con <em>Proyecta sombras</em>, no
     solo para las 8 puntuales y 8 focos que tienen mapa de sombras: en cada píxel se trazan las 4 luces que más le
     aportan (3 si el sol también se traza).</li>
@@ -231,20 +236,41 @@
 <h3 id="nubes">Nubes volumétricas y sus sombras</h3>
 <p>
   Con el cielo físico (componente <a href="componentes-entorno.html#Sky">Sky</a>, <em>Nubes volumétricas</em>) el cielo
-  tiene nubes de verdad, iluminadas por el sol o la luna. Un mapa de clima reparte claros y masas; cada zona tiene su
-  tipo y el viento las mueve, adelanta sus cimas y les cambia la forma poco a poco.
+  tiene nubes de verdad: ocupan un sitio en la escena, el sol o la luna las ilumina por dentro y se dan sombra unas a
+  otras. La cámara puede subir hasta ellas, atravesarlas y verlas desde arriba. Paso a paso y con fotos, en
+  <a href="nubes-y-niebla.html">Nubes y niebla</a>.
 </p>
+<foto medio="nubes-lejos" alt="Nubes de buen tiempo sobre un páramo con torres de roca, cada vez más juntas hacia el horizonte">Nubes sueltas de buen tiempo. Hacia el horizonte se ven más bajas y más juntas, como en un cielo de verdad.</foto>
 <ul>
-  <li><strong>Cobertura</strong>: 0 despejado, 1 cubierto. <strong>Densidad</strong>: más opacas y bases más oscuras.</li>
-  <li><strong>Tipo</strong>: 0 estratos (capa baja y plana), 0,5 cúmulos, 1 cumulonimbos (torres de tormenta).</li>
-  <li><strong>Altura</strong> de la base y <strong>Grosor</strong> de la capa (lo que pueden crecer).</li>
-  <li><strong>Viento</strong> (m/s) y su <strong>dirección</strong>.</li>
-  <li><strong>Sombras en el suelo</strong> y su fuerza: las nubes tapan el sol y sus sombras recorren el terreno.</li>
+  <li><strong>Altura de la base (m)</strong>: a qué altitud empiezan, de 0 a 12 000 m. Con una base baja (de 200 a
+    1500 m) sale un mar de nubes con las montañas asomando. Entre 1500 y 3000 m, el cielo de un día normal.</li>
+  <li><strong>Grosor (m)</strong>: cuánto pueden crecer hacia arriba. <strong>Altura de la cima (m)</strong> es la base
+    más el grosor; si la cambias, cambia el grosor.</li>
+  <li><strong>Cobertura</strong>: qué parte del cielo tapan. Por debajo de 0,40 son cúmulos sueltos de buen tiempo, de
+    base plana y bordes deshilachados: con 0,2 hay unos pocos, con 0,3 tapan una quinta parte del cielo y con 0,35, algo
+    menos de la mitad. De 0,40 en adelante se juntan; con 0,5 tapan casi todo.</li>
+  <li><strong>Tipo</strong>: 0, estratos (capa baja y lisa); 0,5, cúmulos; 1, cumulonimbos (torres de tormenta).</li>
+  <li><strong>Densidad</strong>: más, nubes más opacas y con la base más oscura.</li>
+  <li><strong>Viento</strong> (m/s) y su <strong>dirección</strong>: mueve las nubes y adelanta sus cimas.</li>
+  <li><strong>Sombras en el suelo</strong> y su fuerza: las nubes tapan el sol y sus sombras recorren el terreno, el
+    mar y lo que haya entre medias. Lo que queda por encima de la capa sigue al sol.</li>
 </ul>
+<p>
+  Lo que está delante las tapa y lo que está detrás queda tapado, a la distancia de verdad: una ladera se mete en la nube
+  y el suelo se ve entre los claros. Si subes, comprueba que la cámara dibuja lo bastante lejos (<em>Plano lejano</em>):
+  el suelo y el mar se acaban ahí, y desde muy arriba se les ve el borde.
+</p>
+<p>
+  Las nubes también <strong>alumbran</strong>: la luz que llega del cielo es la del cielo con sus nubes. Con el cielo
+  medio cubierto las sombras quedan más claras y menos azules que con el cielo limpio. Los reflejos, el agua, la espuma y
+  el trazado de caminos en tiempo real ven ese mismo cielo, también la parte que no sale en pantalla. Todo sigue solo a la
+  cobertura, a la hora y al viento: no hay nada que ajustar.
+</p>
+
 
 <h3 id="presets">Presets de post-procesado</h3>
 <p>
-  El botón <strong>Presets...</strong> del Post-procesado (o clic derecho en cualquier componente &gt; <em>Presets</em>)
+  El botón <strong>Presets</strong>, en la cabecera del Post-procesado (o clic derecho en cualquier componente &gt; <em>Presets</em>)
   aplica un preset de fábrica (Realista, Ultra realista (todos los efectos prendidos; los dos usan AgX Punchy, aire
   limpio y un poco de nitidez), <a href="#luz-fisica">Fotorrealista</a> (luz física), Cinematográfico, Épico, Día
   soleado, Atardecer, Noche de luna, Terror, Tormenta, Invierno, Retro, Blanco y negro) o uno del proyecto. <em>Guardar estos valores como preset...</em> lo crea en
@@ -366,17 +392,68 @@
   <li>Con el sol rasante se desvanecen (ahí manda la cascada) y no se aplican a más de 60 m.</li>
 </ul>
 
-<h3 id="volumetrica">Luz volumétrica (polvo) y rayos de sol</h3>
+<h3 id="volumetrica">Niebla, polvo y rayos de luz</h3>
 <p>
-  La <strong>luz volumétrica</strong> simula polvo en el aire hasta 60 m de la cámara: se ven los haces del sol que entran
-  por una ventana, el cono de un foco o el halo de una farola, cada uno con su sombra. El polvo recibe la luz del
-  <strong>sol</strong> (sobre todo mirando hacia él: <em>Anisotropía</em>), de las <strong>luces locales</strong> y del
-  <strong>cielo</strong> desde todas direcciones, así que también se nota de espaldas al sol como una neblina del color del
-  cielo (más tenue a la sombra y en interiores). <em>Densidad del polvo</em> controla cuánto hay: 0,004 (por defecto)
-  es el aire de un día claro, con los haces del sol entre los árboles; 0,015 una bruma; por encima de 0,04 el horizonte
-  queda velado. Las escenas guardadas con el valor por defecto antiguo (0,02, que lo dejaba todo lechoso) pasan solas a
-  0,004 al abrirlas. Si el <em>presupuesto adaptativo</em> necesita tiempo, el polvo
-  no se apaga: se calcula con la mitad de tramos por rayo y sin los rayos de sol de pantalla.
+  Con la <strong>luz volumétrica</strong> encendida (<a href="componentes-basicos.html#PostProcessing">post-procesado</a>,
+  grupo <em>Efectos</em>) el aire es un volumen: el sol, el cielo y las lámparas lo iluminan por dentro, y lo que hay delante
+  le hace sombra. Se ven los rayos entre los árboles, la estela oscura de una roca, el halo de una farola y el haz que entra por
+  una ventana.
+</p>
+<foto medio="niebla-valle" alt="Un valle por la mañana: la niebla se enciende con el sol entre dos torres de roca y una de ellas deja su sombra en el aire">Una mañana en un valle. La torre de la izquierda deja su sombra en el aire y la niebla del fondo se enciende con el sol.</foto>
+<p>En ese aire hay dos cosas:</p>
+<ul>
+  <li><strong>Niebla.</strong> Está abajo y se aclara al subir. Se rompe en bancos que mueve el viento. Es un volumen hasta 250 m y
+    más allá sigue lisa, con el mismo color.</li>
+  <li><strong>Polvo.</strong> Es igual a cualquier altura y llega a 60 m de la cámara. Sirve para que se vean los haces de luz en un
+    día claro o dentro de una casa. Con 0,004 (por defecto) apenas se nota; con 0,015 es una bruma; por encima de 0,04 el horizonte
+    queda velado.</li>
+</ul>
+<p>Los ajustes de la niebla que más cambian la imagen:</p>
+<ul>
+  <li><strong>Niebla</strong>: cuánta hay a la altura de la base. Con 0,002 es una bruma; con 0,011, la niebla de un valle; con 0,02
+    se ve a unos 150 m. Con 0 no hay niebla.</li>
+  <li><strong>Altura de la base (m)</strong>: la del fondo del valle o la del agua. Por debajo se espesa. Si el suelo de tu mapa no
+    está cerca de la altura 0, este es el primer ajuste que tienes que tocar.</li>
+  <li><strong>Caída con la altura</strong>: con 0,02 sube unos 50 m; con 0,075, unos 13 m, y las copas de los árboles salen por
+    encima.</li>
+  <li><strong>Bancos</strong> y su <strong>tamaño</strong>: con 0 es lisa; con 0,8 hay zonas espesas y zonas claras; con 1 son bancos
+    sueltos. La cantidad total no cambia.</li>
+  <li><strong>Viento</strong>: hacia dónde va y a cuántos metros por segundo.</li>
+</ul>
+
+<h4 id="niebla-recetas">Tres recetas</h4>
+<table>
+  <thead><tr><th>Ajuste</th><th>Bruma de la mañana en un valle</th><th>Niebla espesa de terror</th><th>Polvo dentro de una casa</th></tr></thead>
+  <tbody>
+    <tr><td>Niebla <code>fog_density</code></td><td>0,014</td><td>0,02</td><td>0,0018</td></tr>
+    <tr><td>Altura de la base <code>fog_base_height</code></td><td>la del fondo del valle</td><td>la del suelo</td><td>0</td></tr>
+    <tr><td>Caída con la altura <code>fog_height_falloff</code></td><td>0,075</td><td>0,03</td><td>0,08</td></tr>
+    <tr><td>Bancos <code>fog_banks</code></td><td>0,85</td><td>0,85</td><td>0,4</td></tr>
+    <tr><td>Tamaño de los bancos <code>fog_bank_size</code></td><td>80 m</td><td>30 m</td><td>60 m</td></tr>
+    <tr><td>Viento <code>fog_wind</code></td><td>(1,4; 0; 0,6)</td><td>(0,5; 0; 0,2)</td><td>(1,4; 0; 0,6)</td></tr>
+    <tr><td>Cuánto tapa el cielo <code>fog_sky</code></td><td>0,2</td><td>0,6</td><td>0,2</td></tr>
+    <tr><td>Densidad del polvo <code>volumetric_density</code></td><td>0,0015</td><td>0,004</td><td>0,02</td></tr>
+    <tr><td>Polvo: hasta <code>volumetric_max_distance</code></td><td>60 m</td><td>60 m</td><td>30 m</td></tr>
+    <tr><td>Luz</td><td>sol a unos 20 grados, delante de la cámara</td><td>de noche, con pocas lámparas</td><td>sol a unos 35 grados,
+      que entre por las ventanas</td></tr>
+  </tbody>
+</table>
+<p>Desde un script:</p>
+<pre><code>Graphics::setPost("fog_density", 0.014);
+Graphics::setPost("fog_base_height", -12.0);
+Graphics::setPost("fog_banks", 0.85);</code></pre>
+
+<h4 id="niebla-guardadas">Escenas guardadas y escenas nuevas</h4>
+<p>
+  Al abrir una escena guardada se ve igual de lejos que antes, porque su densidad y su caída no cambian; lo que cambia es que esa
+  niebla ahora tiene luz, sombras y bancos suaves. Con <em>Bancos</em> a 0 vuelve a ser lisa. Una escena nueva trae niebla baja en
+  bancos: densidad 0,011, caída 0,075, bancos 0,8 de 80 m y polvo 0,0015.
+</p>
+<p>
+  Para poner niebla solo en un sitio (humo en una sala, vapor sobre una charca) usa el
+  <a href="componentes-entorno.html#FogVolume">Volumen de niebla</a>. Sin luz volumétrica, y en móviles, la niebla es lisa y no tiene
+  rayos ni bancos. Si el <em>presupuesto adaptativo</em> necesita tiempo, el volumen no se apaga: se calcula con menos detalle en
+  profundidad y se quitan los rayos de sol de pantalla.
 </p>
 <p>
   Los <strong>rayos de sol</strong> (<em>Light Shafts</em>) son otro efecto, de pantalla: salen del disco del sol cuando se ve
@@ -385,10 +462,9 @@
 
 <h3 id="mundo-abierto">Mundos abiertos: niebla y vegetación</h3>
 <p>
-  La <strong>niebla por altura</strong> se ajusta en el <a href="componentes-basicos.html#PostProcessing">post-procesado</a>:
-  <em>Niebla</em> (densidad a nivel 0; 0,0018 por defecto, pensada para escenarios pequeños) y <em>Caída con la
-  altura</em> (más = solo a ras de suelo). En un mundo de kilómetros baja la densidad a unos 0,0002 para ver lejos; con 0
-  no hay niebla. Afecta también al agua. Desde un script: <code>Graphics::setPost("fog_density", 0.0002)</code>.
+  En un mundo de kilómetros baja la <a href="#volumetrica">niebla</a> a unos 0,0002 y su caída a 0,0035: se ve lejos y el horizonte
+  queda velado. Con 0 no hay niebla. Pon la <em>Altura de la base</em> a la del mar o a la del llano más bajo, para que las montañas
+  salgan por encima. También se ve delante del agua. Desde un script: <code>Graphics::setPost("fog_density", 0.0002)</code>.
 </p>
 <p>
   Para bosques enteros usa la <a href="editor-herramientas.html#vegetacion">Vegetación</a> en lugar de prefabs sueltos: los
@@ -401,7 +477,7 @@
 <p>
   Las sombras de la vegetación se eligen por separado en la <a href="graphics.html">configuración gráfica</a>, encima de lo
   de cada componente: <code>foliage_shadows</code> (los árboles), <code>foliage_shadow_lod</code> (hasta qué nivel de
-  detalle hacen sombra) y <code>grass_shadows</code> (la sombra de la hierba). Los niveles de detalle extra nunca
+  detalle hacen sombra) y <code>grass_shadows</code> (la sombra de la hierba y las plantas). Los niveles de detalle extra nunca
   pasan del alcance de las sombras del sol más un 40 %. Con las <a href="#sombras">sombras lejanas</a> activas, que es lo
   de fábrica, todos los árboles que tapan el sol hacen sombra: ni el nivel de detalle ni la distancia de sombras de cada
   Vegetación los limitan.

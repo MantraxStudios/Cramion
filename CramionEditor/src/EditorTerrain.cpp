@@ -514,6 +514,9 @@ void EditorApp::drawTerrainInspector(ecs::Entity entity) {
         // Altura de la capa (Mezcla por altura del Terreno): en la linea de abajo.
         ImGui::SetCursorPosX(120.0f);
         slot("Altura...", layer.height_map);
+        // Una foto de la biblioteca del motor (color, relieve y superficie de una vez).
+        ImGui::SameLine();
+        if (drawGroundMaterialMenu(layer)) commit();
         ImGui::PopID();
     }
 
@@ -576,6 +579,9 @@ void EditorApp::drawTerrainInspector(ecs::Entity entity) {
             grid.layers = comp.layers;
             grid.height_blend = comp.height_blend;
             grid.blend_contrast = comp.blend_contrast;
+            grid.no_repeat = comp.no_repeat;
+            grid.variation = comp.variation;
+            grid.close_relief = comp.close_relief;
             Vec3 p = grid_entity.worldPosition();
             p.y = entity.worldPosition().y;
             grid_entity.setWorldPosition(p);

@@ -8,19 +8,22 @@
 //     suben UNA vez a la GPU.
 //   - Cada frame un compute shader (foliage_cull.comp) recorre todas: descarta
 //     las que estan fuera del campo de vision o demasiado lejos y elige su
-//     nivel de detalle por distancia (0 cerca, 1 media, 2 lejos). Escribe los
-//     indices visibles en una lista por (especie x nivel) y cuenta cuantas hay
-//     en los comandos de dibujo indirecto.
-//   - Se dibuja con UNA llamada indirecta instanciada por lista (9 en total)
-//     en el G-buffer: reciben toda la iluminacion diferida (sol con sombras,
+//     nivel de detalle por distancia (el de los que se tocan, cerca, media y
+//     lejos). Escribe los indices visibles en una lista por (arbol x nivel) y
+//     cuenta cuantas hay en los comandos de dibujo indirecto. Un "arbol" es un
+//     individuo de una especie: hasta seis por especie (kVariants).
+//   - Se dibuja con UNA llamada indirecta instanciada por lista en el
+//     G-buffer: reciben toda la iluminacion diferida (sol con sombras,
 //     cielo, SSAO, GI, niebla...).
 //   - Sombras: otro compute (foliage_shadow_cull.comp) elige los de cada mapa
 //     del sol por el volumen de la luz (tambien los que la camara no ve). En el
 //     modo compatible, como antes: dos listas mas por especie con los que
 //     estan a menos de shadow_distance de la camara.
-//   - Las mallas de las especies (pino, roble y abedul, en 3 niveles) se
-//     generan por codigo: color por vertice, oclusion en la copa y peso del
-//     viento (las copas se mecen).
+//   - Las mallas de las especies se generan por codigo: oclusion en la copa y
+//     peso del viento (las copas se mecen). Con dos aspectos (asset::TreeLook):
+//     el realista, con cortezas y hojas escaneadas (asset::readTreeAtlas) e
+//     individuos distintos, y el clasico, con texturas procedurales y un arbol
+//     por especie. El clasico va tambien donde no hay BC7 (moviles).
 
 #include "CramionFX/asset/TreeGenerator.h"
 #include "CramionFX/vk/GBuffer.h"
@@ -29,6 +32,7 @@
 #include "CramionFX/core/Math.h"
 #include "CramionFX/scene/ShadowCascades.h"
 #include "CramionFX/vk/FrameBudget.h"
+#include "CramionFX/vk/GpuMemoryStats.h"
 #include "CramionFX/vk/TextureFiltering.h"
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanCommon.h"
@@ -51,11 +55,13 @@ struct FoliageInstance {
     float x = 0.0f, y = 0.0f, z = 0.0f;
     // bits 0-9 giro (0..1023 -> 0..2pi; solo los rumbos de FoliageSilhouettes::kYaws,
     // que asi su silueta es exacta), 10-17 escala (0..255 -> 0.25..4), 18-19
-    // especie, 20-27 tono (variacion de color 0..255).
+    // especie, 20-27 tono (variacion de color 0..255; en los realistas, 4 bits de claridad
+    // y 4 de matiz: del verde azulado al pajizo), 28-30 individuo (0..5).
     std::uint32_t packed = 0;
 
+    // `yaws`: los rumbos (FoliageSilhouettes::kYaws, o kRealYaws en los realistas).
     static FoliageInstance make(const core::Vec3& position, float yaw_radians, float scale, std::uint32_t species,
-                                float tint);
+                                float tint, std::uint32_t individual = 0, std::uint32_t yaws = FoliageSilhouettes::kYaws);
 };
 static_assert(sizeof(FoliageInstance) == 16, "FoliageInstance debe coincidir con foliage_cull.comp");
 
@@ -88,15 +94,22 @@ public:
     // Dibujar el G-buffer en lineas (vista Wireframe del editor).
     void setWireframe(bool wireframe) { wireframe_ = wireframe; }
     static constexpr std::uint32_t kSpecies = 3;
-    // 3 niveles + sombras (nivel medio) + sombras cercanas (nivel 0, Alto/Ultra).
-    static constexpr std::uint32_t kLists = 5;
-    static constexpr std::uint32_t kMaxInstances = 8'000'000;
+    // Arboles distintos: especie * kVariants + individuo (foliage_common.glsl).
+    static constexpr std::uint32_t kVariants = static_cast<std::uint32_t>(asset::kTreeIndividuals);
+    static constexpr std::uint32_t kTrees = kSpecies * kVariants;
+    // Niveles: 0 el de los que se tocan y 1 el de los de al lado (solo los realistas);
+    // 2, 3 y 4, los de siempre: hasta lod1_distance, hasta lod2_distance y el resto.
+    static constexpr std::uint32_t kLevels = 5;
+    static constexpr std::uint32_t kNearLevel = 2;  // el primero de los de siempre
+    // Los niveles + sombras (nivel medio) + sombras cercanas (Alto/Ultra).
+    static constexpr std::uint32_t kLists = kLevels + 2;
+    static constexpr std::uint32_t kMaxInstances = 8'000'000;  // (caben en los 23 bits de foliageEntry)
     // Mapas de sombra con su propia lista de arboles: las cascadas, los niveles
     // lejanos y el mapa del cielo (oclusion desde arriba).
     static constexpr std::uint32_t kFarShadowView = scene::kShadowCascadeCount;  // el primero de los lejanos
     static constexpr std::uint32_t kSkyShadowView = kFarShadowView + scene::kFarShadowLevels;
     static constexpr std::uint32_t kShadowViews = kSkyShadowView + 1;
-    // Arboles como mucho en cada mapa, por especie.
+    // Arboles como mucho en cada mapa, por individuo.
     static constexpr std::uint32_t kMaxShadowTrees = 262'144;
     struct ShadowView {
         bool due = false;  // se dibuja este frame (los demas no se recortan)
@@ -106,6 +119,7 @@ public:
         // Las copas que se ven hasta esta distancia, con su malla (`mesh_level`);
         // las demas, con su silueta (FoliageSilhouettes) y el tronco de
         // `trunk_level`. Las especies sin silueta, con la malla de ese nivel.
+        // (Los dos: 0 cerca, 1 media, 2 lejos; el de los que se tocan no hace sombra.)
         float mesh_distance = 0.0f;
         float min_radius = 0.0f;     // los mas pequenos no dejan sombra en este mapa
         std::uint32_t mesh_level = 1;
@@ -151,6 +165,9 @@ public:
     // GPU y rehacia las 9 mallas en el hilo principal (70-135 ms por celda).
     void setSpecies(const std::array<asset::TreeSpecies, kSpecies>& species);
     const std::array<asset::TreeSpecies, kSpecies>& species() const { return species_; }
+    // Las mismas para quien solo quiere saber cuanto tapan (la hierba): de las seis
+    // clasicas y con la altura que da el ancho de su copa.
+    std::array<asset::TreeSpecies, kSpecies> canopySpecies() const;
     const FoliageSettings& settings() const { return settings_; }
     bool empty() const { return instance_count_ == 0; }
 
@@ -211,11 +228,22 @@ public:
     // Las revisiones cambian cuando se siembra de nuevo / se regeneran las especies.
     const std::vector<FoliageInstance>& cpuInstances() const;
     std::uint64_t instancesRevision() const { return instances_revision_; }
-    const asset::TreeMeshData& rayTracingMesh(std::uint32_t species) const { return rt_meshes_[species]; }
+    // `tree`: especie * kVariants + individuo. Vacia si es igual que otra (treeModel).
+    const asset::TreeMeshData& rayTracingMesh(std::uint32_t tree) const { return rt_meshes_[tree]; }
+    // De que arbol es la malla de `tree` (con menos individuos que kVariants se repiten).
+    std::uint32_t treeModel(std::uint32_t tree) const { return tree - tree % kVariants + (tree % kVariants) % individuals_; }
+    static std::uint32_t treeOf(const FoliageInstance& instance) {
+        const std::uint32_t species = (instance.packed >> 18) & 3u;
+        const std::uint32_t individual = (instance.packed >> 28) & 7u;
+        return (species < kSpecies ? species : kSpecies - 1) * kVariants + (individual < kVariants ? individual : kVariants - 1);
+    }
     std::uint64_t speciesRevision() const { return species_revision_; }
     // Array de colores de los arboles (SRGB, creado con formato mutable: se
     // puede ver como UNORM, como leen las texturas los rayos).
-    vk::Image albedoImage() const { return *albedo_array_.image; }
+    vk::Image albedoImage() const { return albedo_array_ ? *albedo_array_->image : vk::Image{}; }
+    // Para que siga viva mientras la use quien la enlazo (al cambiar las especies
+    // realistas cambian sus texturas).
+    std::shared_ptr<const void> albedoOwner() const { return albedo_array_; }
     // R8G8B8A8_SRGB o, si ya estan en la cache de BC7 (ver buildTextures),
     // BC7_SRGB.
     vk::Format albedoFormat() const { return albedo_format_; }
@@ -232,23 +260,31 @@ private:
 
     void createPipelines(const VulkanDevice& device, std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
                          vk::Format depth_format, vk::Format shadow_format);
-    // Las 9 mallas (3 especies x 3 niveles) de unas especies, ya subidas.
-    // En cualquier hilo (solo crea buffers y espera a su propia copia).
+    struct BuiltTextures;
+    // Las mallas (arboles x niveles) de unas especies, ya subidas, y sus texturas
+    // si cambian con ellas. En cualquier hilo (solo crea buffers e imagenes y
+    // espera a sus propias copias).
     struct SpeciesMeshes {
         std::array<asset::TreeSpecies, kSpecies> species{};
+        bool realistic = false;
+        std::uint32_t individuals = 1;
         VulkanBuffer vertices;
         VulkanBuffer indices;
-        std::array<Mesh, kSpecies * 3> meshes{};
-        std::array<FoliageSilhouettes::Crown, kSpecies> crowns{};
+        std::array<Mesh, kTrees * kLevels> meshes{};
+        std::vector<FoliageSilhouettes::Crown> crowns;  // clasico: por especie; realista: por arbol
         std::uint32_t quad_first_index = 0;  // 0 1 2 2 1 3 (siluetas)
-        std::array<std::uint32_t, kSpecies * 3> triangles{};
-        std::array<asset::TreeMeshData, kSpecies> rt_meshes{};
-        std::array<core::Vec4, kSpecies> bounds{};
+        std::array<std::uint32_t, kTrees * kLevels> triangles{};
+        std::array<asset::TreeMeshData, kTrees> rt_meshes{};
+        std::array<core::Vec4, kTrees> bounds{};
+        std::unique_ptr<BuiltTextures> textures;  // nulo: valen las puestas
     };
+    enum class TextureNeed : std::uint8_t { None, Classic, Realistic };
     static std::unique_ptr<SpeciesMeshes> buildSpeciesMeshes(const VulkanDevice& device,
-                                                             const std::array<asset::TreeSpecies, kSpecies>& species);
-    // Pone unas mallas nuevas (las de antes se retiran unos frames).
-    void adoptSpeciesMeshes(SpeciesMeshes& meshes);
+                                                             const std::array<asset::TreeSpecies, kSpecies>& species,
+                                                             bool realistic, bool keep_rays, TextureNeed textures);
+    // Pone unas mallas nuevas (las de antes se retiran unos frames). false si con
+    // sus texturas hacen falta otros sets y ahora no caben: el frame siguiente.
+    bool adoptSpeciesMeshes(SpeciesMeshes& meshes);
     void buildMeshes();
     // Las texturas de los arboles a BC7 en segundo plano, a la cache del
     // usuario (las usa el siguiente arranque).
@@ -257,7 +293,11 @@ private:
         vk::raii::DeviceMemory memory{nullptr};
         vk::raii::Image image{nullptr};
         vk::raii::ImageView view{nullptr};
+        GpuMemoryTicket ticket;
     };
+    static void uploadLayers(const VulkanDevice& device, TextureArray& texture,
+                             const std::vector<std::vector<std::vector<std::uint8_t>>>& layers, std::uint32_t size,
+                             std::uint32_t mips, vk::Format format);
     // Texturas de los arboles generadas y subidas en otro hilo (buildTextures,
     // con runStreamingTask): generarlas cuesta ~1 s de CPU aunque esten en la
     // cache de BC7 (su clave es el hash de lo generado). Antes se hacian en el
@@ -268,6 +308,8 @@ private:
         vk::Format albedo_format = vk::Format::eR8G8B8A8Srgb;
         std::uint32_t mips = 1;
         std::uint32_t layers = 0;
+        bool realistic = false;
+        std::array<asset::TreeKind, kSpecies> kinds{};  // (realista) de que especies son
         // Sin cache de BC7: lo generado y donde guardarlo comprimido (el
         // hilo de compresion lo arranca el hilo principal al adoptarlas).
         std::shared_ptr<asset::TreeTextures> generated;
@@ -279,6 +321,9 @@ private:
         std::atomic<int> state{0};              // 0 creando, 1 listas, 2 fallo
     };
     static std::unique_ptr<BuiltTextures> buildTextures(const VulkanDevice& device);
+    // Las escaneadas de tres especies (2 capas cada una). Lanza si no se pueden leer.
+    static std::unique_ptr<BuiltTextures> loadScannedTextures(const VulkanDevice& device,
+                                                              const std::array<asset::TreeKind, kSpecies>& kinds);
     // Lanza buildTextures una vez (con las primeras instancias).
     void requestTextures();
     // Hilo principal: pone las texturas (y la compresion a BC7 si no estaban
@@ -286,6 +331,10 @@ private:
     void adoptTextures(BuiltTextures& built);
     std::shared_ptr<PendingTextures> pending_textures_;
     bool textures_failed_ = false;
+    bool textures_realistic_ = false;  // las puestas son las escaneadas, de texture_kinds_
+    std::array<asset::TreeKind, kSpecies> texture_kinds_{};
+    // Se puede el aspecto realista: BC7 y el archivo de las hojas (si no, el clasico).
+    bool realistic_available_ = false;
     // Sets de computo y dibujo de un juego de instancias. false si el pool
     // esta lleno (demasiados juegos retirados a la vez).
     bool allocateSets(std::vector<vk::raii::DescriptorSet>& cull_sets,
@@ -302,8 +351,8 @@ private:
         std::vector<VulkanBuffer> commands;
         std::vector<VulkanBuffer> readback;
         std::uint32_t count = 0;
-        std::array<std::uint32_t, kSpecies> species_count{};
-        std::array<std::uint32_t, kSpecies * kLists> template_first_instance{};
+        std::array<std::uint32_t, kTrees> tree_count{};
+        std::array<std::uint32_t, kTrees * kLists> template_first_instance{};
         vk::DeviceSize visible_bytes = 0;
         // Listas de los mapas de sombra (recordShadowCull).
         std::vector<VulkanBuffer> shadow_visible;
@@ -349,6 +398,7 @@ private:
     // Especies que se estan construyendo en segundo plano (setSpecies).
     struct PendingSpecies {
         std::array<asset::TreeSpecies, kSpecies> species{};
+        bool textures = false;                  // trae sus texturas
         std::unique_ptr<SpeciesMeshes> result;  // lo escribe la tarea
         std::atomic<int> state{0};              // 0 creando, 1 lista, 2 fallo
     };
@@ -357,6 +407,8 @@ private:
     struct RetiredMeshes {
         VulkanBuffer vertices;
         VulkanBuffer indices;
+        std::shared_ptr<TextureArray> albedo;  // si cambiaron con ellas
+        std::shared_ptr<TextureArray> normal;
         std::uint32_t frames = 0;
     };
     std::vector<RetiredMeshes> retired_meshes_;
@@ -391,20 +443,22 @@ private:
 
     VulkanBuffer vertices_;
     VulkanBuffer indices_;
-    VulkanBuffer bounds_;  // vec4 por especie: y del centro, radio, altura
-    std::array<asset::TreeSpecies, kSpecies> species_{};
-    TextureArray albedo_array_;
-    TextureArray normal_array_;
+    VulkanBuffer bounds_;  // vec4 por arbol: y del centro, radio, altura
+    std::array<asset::TreeSpecies, kSpecies> species_{};  // las pedidas (setSpecies)
+    bool realistic_ = false;        // como se dibujan las mallas puestas
+    std::uint32_t individuals_ = 1;
+    std::shared_ptr<TextureArray> albedo_array_;
+    std::shared_ptr<TextureArray> normal_array_;
     vk::Format albedo_format_ = vk::Format::eR8G8B8A8Srgb;
     std::thread bc7_thread_;
     std::shared_ptr<std::atomic<bool>> bc7_stop_;
     vk::raii::Sampler texture_sampler_{nullptr};
     TextureFiltering filtering_{};
     void createTextureSampler();
-    std::array<Mesh, kSpecies * 3> meshes_{};  // especie * 3 + nivel
+    std::array<Mesh, kTrees * kLevels> meshes_{};  // arbol * kLevels + nivel
     std::uint32_t quad_first_index_ = 0;
-    std::array<std::uint32_t, kSpecies * 3> triangles_{};
-    std::array<asset::TreeMeshData, kSpecies> rt_meshes_{};  // trazado de rayos (asset::buildTreeRays)
+    std::array<std::uint32_t, kTrees * kLevels> triangles_{};
+    std::array<asset::TreeMeshData, kTrees> rt_meshes_{};  // trazado de rayos (asset::buildTreeRays)
     std::uint64_t species_revision_ = 0;
     std::uint32_t albedo_mips_ = 1;
     std::uint32_t albedo_layers_ = 0;
@@ -414,8 +468,8 @@ private:
     float lod_scale_ = 1.0f;
 
     VulkanBuffer instances_;
-    std::vector<VulkanBuffer> visible_;   // por frame: kLists listas por especie
-    std::vector<VulkanBuffer> commands_;  // por frame: kSpecies x kLists comandos de dibujo indirecto
+    std::vector<VulkanBuffer> visible_;   // por frame: kLists listas por arbol
+    std::vector<VulkanBuffer> commands_;  // por frame: kTrees x kLists comandos de dibujo indirecto
     std::vector<VulkanBuffer> readback_;  // por frame: los comandos (cuantos se dibujaron)
     std::vector<bool> readback_ready_;
     // Generacion de lo que dibujan los comandos (sube al adoptar instancias o
@@ -427,8 +481,10 @@ private:
         return frame < culled_generation_.size() && culled_generation_[frame] == draw_generation_;
     }
     std::uint32_t instance_count_ = 0;
-    std::array<std::uint32_t, kSpecies> species_count_{};
-    std::array<std::uint32_t, kSpecies * kLists> template_first_instance_{};
+    std::array<std::uint32_t, kTrees> tree_count_{};
+    std::array<std::uint32_t, kTrees * kLists> template_first_instance_{};
+    // La copa (FoliageSilhouettes) que le toca a un arbol.
+    std::uint32_t crownOf(std::uint32_t tree) const { return realistic_ ? tree : tree / kVariants; }
 
     // Mapas de sombra: por frame, las listas, sus comandos, los mapas y la
     // copia de los comandos. `shadow_culled_`: que mapas se recortaron en ese
@@ -440,15 +496,15 @@ private:
     struct ShadowCulled {
         std::uint64_t generation = 0;
         std::uint32_t views = 0;
-        std::uint32_t silhouettes = 0;  // mapa * kSpecies + especie: con silueta
+        std::array<std::uint32_t, kShadowViews> silhouettes{};  // por mapa, un bit por arbol con silueta
     };
     std::vector<ShadowCulled> shadow_culled_;
     std::vector<std::uint32_t> shadow_readback_views_;  // los que trae la copia de cada frame
     std::array<std::uint32_t, kShadowViews> shadow_view_casters_{};
     float shadow_reach_ = 0.0f;
-    // Sitio de una especie en la lista de cada mapa.
-    static std::uint32_t shadowCapacity(std::uint32_t species_count) {
-        return species_count < kMaxShadowTrees ? species_count : kMaxShadowTrees;
+    // Sitio de un arbol en la lista de cada mapa.
+    static std::uint32_t shadowCapacity(std::uint32_t tree_count) {
+        return tree_count < kMaxShadowTrees ? tree_count : kMaxShadowTrees;
     }
     bool shadowViewCurrent(std::uint32_t frame, int view) const {
         return view >= 0 && frame < shadow_culled_.size() && shadow_culled_[frame].generation == draw_generation_ &&

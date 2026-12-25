@@ -7,28 +7,35 @@
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/physics/PhysicsComponents.h"
 #include "CramionCore/physics/PhysicsSystem.h"
+#include "CramionCore/terrain/GroundLibrary.h"
 #include "CramionCore/terrain/HeightmapImport.h"
 #include "CramionCore/terrain/Terrain.h"
 #include "CramionCore/terrain/TerrainGrid.h"
 #include "CramionCore/terrain/TerrainGenerator.h"
 #include "CramionCore/terrain/TerrainTools.h"
+#include "../src/scripting/ComponentFields.h"
 
+#include <CramionFX/asset/GroundTexture.h>
 #include <CramionFX/asset/HouseGenerator.h>
 #include <CramionFX/asset/MedievalBuildings.h>
 #include <CramionFX/asset/SettlementGenerator.h>
 #include <CramionFX/asset/ImageFile.h>
+#include <CramionFX/asset/PlantGenerator.h>
 #include <CramionFX/asset/TreeGenerator.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <set>
 #include <vector>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
+#include <string>
 #include <thread>
 
 using namespace cramion;
@@ -296,6 +303,158 @@ void testFoliage() {
     check(millions.instances.size() >= 3990000, "4 millones de arboles");
     big.max_instances = 1000000;
     check(foliage::generateFoliage(big, Vec3{}, {}).instances.size() <= 1000000, "el tope de arboles se respeta (celdas mayores)");
+}
+
+std::uint64_t fnv(const void* data, std::size_t size, std::uint64_t h = 1469598103934665603ull) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    for (std::size_t i = 0; i < size; ++i) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+// Arboles realistas (3.3): los bosques de siempre, en su sitio, con arboles distintos.
+void testRealisticForest() {
+    std::printf("\nArboles realistas: la siembra\n");
+    foliage::Foliage f;
+    check(f.look == 0 && f.variety == asset::kTreeIndividuals && f.dryness == 0.0f && f.species1_on && f.species2_on && f.species3_on,
+          "de fabrica: realista, todos los individuos y las tres especies puestas");
+    f.area = 1000.0f;
+    f.density = 100.0f;
+    f.on_terrain = false;
+    f.min_height = -1000.0f;
+    f.look = 1;
+    const foliage::FoliageResult classic = foliage::generateFoliage(f, Vec3{0, 2, 0}, {});
+    // Calculado con el motor de antes de haber arboles realistas (3.2.0).
+    const std::uint64_t hash = fnv(classic.instances.data(), classic.instances.size() * sizeof(classic.instances[0]));
+    std::printf("    huella del bosque clasico: %016llx\n", static_cast<unsigned long long>(hash));
+    check(hash == 0xef3eccbf1c2a2876ull, "clasico: el mismo bosque que en la 3.2, bit a bit");
+
+    f.look = 0;
+    const foliage::FoliageResult real = foliage::generateFoliage(f, Vec3{0, 2, 0}, {});
+    bool same = real.instances.size() == classic.instances.size();
+    int seen[8] = {};
+    for (std::size_t i = 0; same && i < real.instances.size(); ++i) {
+        const auto &a = real.instances[i], &b = classic.instances[i];
+        // Sitio, escala y especie (bits 10-19) no cambian: los choques de los troncos valen.
+        same = a.x == b.x && a.y == b.y && a.z == b.z && ((a.packed ^ b.packed) & 0x000FFC00u) == 0;
+        ++seen[(a.packed >> 28) & 7u];
+    }
+    check(same, "realista: cada arbol donde estaba, con su especie y su escala");
+    bool all = seen[6] == 0 && seen[7] == 0;
+    for (int i = 0; i < asset::kTreeIndividuals; ++i) all = all && seen[i] > 300;
+    check(all && seen[0] > seen[4], "salen los seis individuos (y pocos medio secos)");
+    f.variety = 1;
+    bool alike = true;
+    for (const auto& i : foliage::generateFoliage(f, Vec3{0, 2, 0}, {}).instances) alike = alike && (i.packed >> 28) == 0u;
+    check(alike, "variedad 1: todos iguales");
+    f.variety = asset::kTreeIndividuals;
+
+    // Una especie apagada: sus arboles no salen y los demas, identicos.
+    f.species2_on = false;
+    const foliage::FoliageResult without = foliage::generateFoliage(f, Vec3{0, 2, 0}, {});
+    std::vector<gfx::FoliageInstance> expected;
+    for (const auto& i : real.instances) {
+        if (((i.packed >> 18) & 3u) != 1u) expected.push_back(i);
+    }
+    check(without.instances.size() == expected.size() && expected.size() < real.instances.size() &&
+              std::memcmp(without.instances.data(), expected.data(), expected.size() * sizeof(expected[0])) == 0,
+          "una especie apagada no mueve a las otras");
+    f.species2_on = true;
+
+    // La sequedad solo cambia el matiz (bits 24-27).
+    f.dryness = 0.6f;
+    const foliage::FoliageResult dry = foliage::generateFoliage(f, Vec3{0, 2, 0}, {});
+    bool only_hue = dry.instances.size() == real.instances.size();
+    double before = 0.0, after = 0.0;
+    for (std::size_t i = 0; only_hue && i < dry.instances.size(); ++i) {
+        only_hue = ((dry.instances[i].packed ^ real.instances[i].packed) & ~0x0F000000u) == 0u && dry.instances[i].x == real.instances[i].x;
+        before += (real.instances[i].packed >> 24) & 15u;
+        after += (dry.instances[i].packed >> 24) & 15u;
+    }
+    check(only_hue && after > before * 2.0, "la sequedad amarillea las hojas y no toca nada mas");
+
+    // Una escena de antes: lo que no trae se queda como de fabrica.
+    foliage::registerFoliageComponents();
+    ecs::World world;
+    ecs::Entity e = world.create("Bosque");
+    e.add<foliage::Foliage>();
+    std::string error;
+    check(ecs::componentFromJson(world, e, "Foliage",
+                                 R"({"area": 448.0, "density": 4.0, "species1": "Abeto", "species2": "Roble", "species3": "Abedul", "tree_seed": 3})", &error),
+          "se lee un bosque guardado antes de la 3.3");
+    const foliage::Foliage& old = e.get<foliage::Foliage>();
+    check(old.area == 448.0f && old.species1 == 1 && old.species2 == 2 && old.species3 == 3 && old.look == 0 && old.variety == 6 &&
+              old.dryness == 0.0f && old.species2_on,
+          "con sus especies de siempre y el aspecto realista");
+    check(ecs::componentFromJson(world, e, "Foliage",
+                                 R"({"species1": "Encina", "species2": "Cipres", "species3": "Seco", "tree_look": "Clasico", "species3_on": false})", &error) &&
+              e.get<foliage::Foliage>().look == 1 && !e.get<foliage::Foliage>().species3_on &&
+              e.get<foliage::Foliage>().species1 == static_cast<int>(asset::TreeKind::HolmOak),
+          "y las especies nuevas y los interruptores se guardan por su nombre");
+}
+
+void testRealisticTrees() {
+    std::printf("\nArboles realistas: las mallas\n");
+    std::uint64_t triangles = 0;
+    std::uint64_t bytes = 0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int k = 0; k < asset::kTreeKindCount; ++k) {
+        const auto kind = static_cast<asset::TreeKind>(k);
+        const asset::TreeSpecies species = asset::treePreset(kind, asset::TreeLook::Realistic);
+        bool sane = true, levels = true, leafy = true, shares = true, planted = true, distinct = true;
+        std::uint64_t first_hash = 0;
+        for (int i = 0; i < asset::kTreeIndividuals; ++i) {
+            asset::TreeFamily family = asset::buildRealisticFamily(species, i);
+            shares = shares && family.levels[1].vertices.empty() && !family.levels[1].indices.empty();
+            std::size_t previous = std::numeric_limits<std::size_t>::max();
+            for (int l = 0; l < asset::kTreeRealLevels; ++l) {
+                const asset::TreeMeshData& m = family.levels[static_cast<std::size_t>(l)];
+                const std::vector<asset::TreeVertex>& v = m.vertices.empty() ? family.levels[0].vertices : m.vertices;
+                sane = sane && !m.indices.empty() && m.indices.size() % 3 == 0 && m.height > 3.0f && m.radius > 1.0f;
+                for (const std::uint32_t index : m.indices) sane = sane && index < v.size();
+                bool leaves = false;
+                for (const asset::TreeVertex& p : v) {
+                    const float n = p.nx * p.nx + p.ny * p.ny + p.nz * p.nz;
+                    sane = sane && std::isfinite(p.px + p.py + p.pz + p.u + p.v) && n > 0.9f && n < 1.1f;
+                    leaves = leaves || p.flutter > 0.0f;
+                }
+                leafy = leafy && leaves == (kind != asset::TreeKind::Dead);
+                levels = levels && m.indices.size() <= previous;
+                previous = m.indices.size();
+                triangles += l == 0 ? m.indices.size() / 3 : 0;
+                bytes += m.vertices.size() * sizeof(asset::TreeVertex) + m.indices.size() * sizeof(std::uint32_t);
+            }
+            levels = levels && family.levels[0].indices.size() / 3 < 65000;
+            // El pie, en su sitio y metido en el suelo: donde lo esperan los choques.
+            float low = 0.0f, x = 0.0f, z = 0.0f;
+            int foot = 0;
+            for (const asset::TreeVertex& p : family.levels[2].vertices) {
+                low = std::min(low, p.py);
+                // (Solo el tronco: al abeto le cuelgan ramas secas hasta el suelo.)
+                if (p.flutter == 0.0f && p.py > -0.2f && p.py < 0.6f && std::hypot(p.px, p.pz) < 1.2f) {
+                    x += p.px;
+                    z += p.pz;
+                    ++foot;
+                }
+            }
+            planted = planted && low < -0.15f && foot > 0 && std::hypot(x, z) / static_cast<float>(foot) < 0.25f;
+            const std::uint64_t h = fnv(family.levels[0].vertices.data(), family.levels[0].vertices.size() * sizeof(asset::TreeVertex));
+            if (i == 0) {
+                first_hash = h;
+                const asset::TreeMeshData again = asset::buildRealisticTree(species, 0, 0);
+                sane = sane && fnv(again.vertices.data(), again.vertices.size() * sizeof(asset::TreeVertex)) == h;
+            } else {
+                distinct = distinct && h != first_hash;
+            }
+        }
+        const std::string name = asset::treeKindName(kind);
+        check(sane, (name + ": mallas sanas y siempre las mismas").c_str());
+        check(levels, (name + ": cada nivel, menos triangulos").c_str());
+        check(leafy && shares, (name + ": hojas (menos el seco) y el nivel 1 con los vertices del 0").c_str());
+        check(planted, (name + ": el pie en su sitio y hundido").c_str());
+        check(distinct, (name + ": seis individuos distintos").c_str());
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    std::printf("    72 arboles: %.0f ms, %.1f MB, %.0f triangulos de media en el nivel de cerca\n", ms, bytes / 1048576.0, triangles / 72.0);
 }
 
 void testGenerator() {
@@ -1146,6 +1305,308 @@ void testHeightBlend() {
     check(tile.height_blend && std::abs(tile.blend_contrast - 0.3f) < 1e-6f, "las teselas toman la mezcla del Terreno grande");
 }
 
+// Un cuadrado RGBA8 con `paint(x, y, pixel)`.
+template <typename Paint>
+std::vector<std::uint8_t> groundPicture(std::uint32_t side, Paint&& paint) {
+    std::vector<std::uint8_t> rgba(static_cast<std::size_t>(side) * side * 4, 255);
+    for (std::uint32_t y = 0; y < side; ++y) {
+        for (std::uint32_t x = 0; x < side; ++x) paint(x, y, rgba.data() + (static_cast<std::size_t>(y) * side + x) * 4);
+    }
+    return rgba;
+}
+
+// Terreno sin repeticion: lo que se mide de cada foto, como se prepara y se
+// guarda, y los ajustes en la escena (una vieja: encendido).
+void testGround() {
+    std::printf("Suelo sin repeticion\n");
+    namespace fs = std::filesystem;
+    constexpr std::uint32_t kSide = 128;
+    const auto gray = [](std::uint8_t* p, float v) { p[0] = p[1] = p[2] = static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f); };
+    std::uint32_t state = 7;
+    const auto random = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<float>(state >> 8u) / 16777216.0f;
+    };
+    // Giro de cada trozo: libre en un ruido, casi nada en unas rayas.
+    const std::vector<std::uint8_t> flat = groundPicture(kSide, [&](std::uint32_t, std::uint32_t, std::uint8_t* p) { gray(p, 0.4f); });
+    std::vector<std::uint8_t> noise = groundPicture(kSide, [&](std::uint32_t, std::uint32_t, std::uint8_t* p) { gray(p, 0.2f + 0.6f * random()); });
+    const std::vector<std::uint8_t> stripes = groundPicture(
+        kSide, [&](std::uint32_t, std::uint32_t y, std::uint8_t* p) { gray(p, 0.5f + 0.3f * std::sin(static_cast<float>(y) * 6.2831853f / 16.0f)); });
+    const asset::GroundTextureInfo flat_info = asset::analyzeGroundTexture(flat, kSide);
+    const asset::GroundTextureInfo noise_info = asset::analyzeGroundTexture(noise, kSide);
+    const asset::GroundTextureInfo stripes_info = asset::analyzeGroundTexture(stripes, kSide);
+    check(std::abs(flat_info.mean[0] - 0.4f) < 0.01f && flat_info.spin > 3.1f, "una foto lisa: su media y giro libre");
+    check(noise_info.spin > 3.0f && noise_info.direction < 0.1f && noise_info.far_gain > 1.5f, "un grano sin direccion gira entero y de lejos recupera contraste");
+    check(stripes_info.direction > 0.9f && stripes_info.spin < 0.3f, "unas rayas casi no giran");
+
+    // Altura de la claridad, si la foto no trae ninguna.
+    check(!asset::hasAlphaDetail(noise), "un alfa entero no es una altura");
+    asset::heightFromLuminance(noise, kSide);
+    double height = 0.0;
+    double light = 0.0;
+    double dark = 0.0;
+    int lights = 0;
+    int darks = 0;
+    for (std::size_t p = 0; p < noise.size(); p += 4) {
+        height += noise[p + 3];
+        if (noise[p] > 160) light += noise[p + 3], ++lights;
+        if (noise[p] < 95) dark += noise[p + 3], ++darks;
+    }
+    check(asset::hasAlphaDetail(noise) && std::abs(height / (kSide * kSide) - 127.5) < 6.0 && light / std::max(lights, 1) > dark / std::max(darks, 1) + 60.0,
+          "la altura sale de la claridad: lo claro sobresale, media 0,5");
+
+    // Una lamina de archivos: tamanos, normal nivelada, superficie y altura.
+    const fs::path folder = fs::temp_directory_path() / "cramion_ground_test";
+    fs::remove_all(folder);
+    fs::create_directories(folder);
+    asset::ImageRgba8 image;
+    image.width = image.height = 96;
+    image.pixels = groundPicture(96, [&](std::uint32_t x, std::uint32_t, std::uint8_t* p) { gray(p, (x < 48 ? 0.3f : 0.5f) + 0.1f * random()); });
+    bool saved = asset::saveImagePng(folder / "color.png", image);
+    image.pixels = groundPicture(96, [&](std::uint32_t, std::uint32_t, std::uint8_t* p) {
+        const float tilt = 0.55f + 0.05f * (random() - 0.5f);  // inclinada 33 grados, como algun mapa mal guardado
+        p[0] = static_cast<std::uint8_t>((tilt + 1.0f) * 127.5f);
+        p[1] = 128;
+        p[2] = static_cast<std::uint8_t>((std::sqrt(1.0f - tilt * tilt) + 1.0f) * 127.5f);
+    });
+    saved = asset::saveImagePng(folder / "normal.png", image) && saved;
+    image.pixels = groundPicture(96, [&](std::uint32_t, std::uint32_t, std::uint8_t* p) { p[0] = 200, p[1] = 150, p[2] = 90; });
+    saved = asset::saveImagePng(folder / "mapas.png", image) && saved;
+    asset::GroundSliceFiles files;
+    files.color = folder / "color.png";
+    files.normal = folder / "normal.png";
+    files.surface = folder / "mapas.png";
+    const asset::GroundSourceSide source = asset::groundSourceSide(files);
+    check(saved && source.color == 96 && source.detail == 96, "el tamano de las fotos, sin decodificarlas");
+    asset::GroundSlice slice = asset::loadGroundSlice(files, 128, 64);
+    bool sizes = slice.color.size() == 8 && slice.detail.size() == 7;
+    for (std::size_t m = 0; sizes && m < slice.color.size(); ++m) sizes = slice.color[m].size() == (std::size_t{128} >> m) * (std::size_t{128} >> m) * 4;
+    check(sizes && slice.has_color && slice.has_normal && slice.has_surface && !slice.compressed, "una lamina con todos sus mips");
+    double tilt = 0.0;
+    for (std::size_t p = 0; p < slice.detail[0].size(); p += 4) tilt += slice.detail[0][p] / 127.5 - 1.0;
+    check(std::abs(tilt / (64.0 * 64.0)) < 0.03, "una normal inclinada se nivela");
+    check(std::abs(slice.detail[0][2] - 150) <= 1 && std::abs(slice.detail[0][3] - 200) <= 1 && std::abs(slice.color[0][3] - 90) <= 1,
+          "rugosidad y oclusion van con la normal, y la altura con el color");
+    double left = 0.0;
+    double right = 0.0;
+    for (std::uint32_t y = 0; y < 128; ++y) {
+        for (std::uint32_t x = 16; x < 48; ++x) left += slice.color[0][(y * 128 + x) * 4], right += slice.color[0][(y * 128 + x + 64) * 4];
+    }
+    check(right / left < 1.25, "las manchas grandes de la foto se aplanan (eran 1,6 a 1)");
+
+    // Comprimida, a la cache y de vuelta.
+    const std::uint64_t key = asset::groundSliceKey(files, 128, 64);
+    check(key != 0 && key == asset::groundSliceKey(files, 128, 64) && key != asset::groundSliceKey(files, 64, 64), "la clave sale del contenido y del tamano");
+    const std::atomic<bool> keep{false};
+    const std::atomic<bool> halt{true};
+    asset::GroundSlice stopped = slice;
+    check(!asset::compressGroundSlice(stopped, 1, halt), "comprimir se puede parar");
+    const fs::path cache = folder / "cache" / "lamina.bin";
+    asset::GroundSlice back;
+    check(asset::compressGroundSlice(slice, 2, keep) && slice.compressed && asset::writeGroundCache(cache, key, slice) &&
+              asset::readGroundCache(cache, key, back) && back.color == slice.color && back.detail == slice.detail &&
+              back.info.spin == slice.info.spin && back.info.mean == slice.info.mean && back.has_surface,
+          "comprimida, guardada y leida igual");
+    check(!asset::readGroundCache(cache, key + 1, back), "con otra clave no vale");
+    fs::resize_file(cache, fs::file_size(cache) - 100);
+    check(!asset::readGroundCache(cache, key, back), "ni un archivo cortado");
+    std::size_t bytes = 0;
+    for (const std::vector<std::uint8_t>& level : slice.color) bytes += level.size();
+    check(bytes == asset::groundMipBytes(128, true), "los bytes que se reservan son los que se suben");
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+
+    // La escena guarda lo nuevo, y una de antes lo lee encendido.
+    registerTerrainComponents();
+    ecs::World world;
+    ecs::Entity e = world.create("Terreno");
+    Terrain& t = e.add<Terrain>();
+    t.no_repeat = false;
+    t.variation = 0.4f;
+    t.close_relief = false;
+    t.layers[1].no_repeat = 0.0f;
+    t.layers[1].strata = 0.8f;
+    t.layers[1].surface_map = "Suelos/Tierra_Mapas.jpg";
+    t.layers[1].second_albedo = "Suelos/Barro_Color.jpg";
+    t.layers[1].second_tiling = 1.5f;
+    t.layers[1].second_amount = 0.3f;
+    t.layers[1].relief = 0.04f;
+    ecs::World copy;
+    ecs::deserializeWorld(copy, ecs::serializeWorld(world));
+    const ecs::Entity c = copy.findByName("Terreno");
+    const Terrain* ct = c.valid() ? c.tryGet<Terrain>() : nullptr;
+    check(ct != nullptr && !ct->no_repeat && std::abs(ct->variation - 0.4f) < 1e-6f && !ct->close_relief && ct->layers[1].no_repeat == 0.0f &&
+              std::abs(ct->layers[1].strata - 0.8f) < 1e-6f && ct->layers[1].surface_map == "Suelos/Tierra_Mapas.jpg" &&
+              ct->layers[1].second_albedo == "Suelos/Barro_Color.jpg" && std::abs(ct->layers[1].second_tiling - 1.5f) < 1e-6f &&
+              std::abs(ct->layers[1].second_amount - 0.3f) < 1e-6f && std::abs(ct->layers[1].relief - 0.04f) < 1e-6f,
+          "sin repeticion, segunda version y relieve en la escena");
+    ecs::Entity old_terrain = world.create("Terreno viejo");
+    ecs::componentFromJson(world, old_terrain, "Terrain", R"({"size":128.0,"height":40.0,"layers":[{"name":"Hierba","tiling":6.0},{"name":"Roca"}]})");
+    const Terrain* ot = old_terrain.tryGet<Terrain>();
+    check(ot != nullptr && ot->no_repeat && ot->variation == 1.0f && ot->close_relief && ot->layers.size() == 2 && ot->layers[0].no_repeat == 1.0f &&
+              ot->layers[0].surface_map.empty() && ot->layers[0].second_albedo.empty() && ot->layers[0].relief == 0.0f,
+          "un Terreno de antes sale sin repeticion, con sus fotos de siempre");
+    ecs::Entity old_grid = world.create("Terreno grande viejo");
+    ecs::componentFromJson(world, old_grid, "TerrainGrid", R"({"tiles_x":2,"tiles_z":2})");
+    const TerrainGrid* og = old_grid.tryGet<TerrainGrid>();
+    check(og != nullptr && og->no_repeat && og->variation == 1.0f && og->close_relief, "y un Terreno grande de antes, tambien");
+    TerrainGrid grid;
+    grid.no_repeat = false;
+    grid.variation = 0.2f;
+    grid.close_relief = false;
+    Terrain tile;
+    applyGridSettings(grid, tile);
+    check(!tile.no_repeat && std::abs(tile.variation - 0.2f) < 1e-6f && !tile.close_relief, "las teselas lo toman del Terreno grande");
+}
+
+// La biblioteca de fotos del suelo, los juegos de capas y su reparto.
+void testGroundLibrary() {
+    std::printf("Biblioteca de suelos\n");
+    namespace fs = std::filesystem;
+    std::set<std::string> ids;
+    bool sane = true;
+    for (const GroundMaterial& m : groundMaterials()) {
+        sane = sane && ids.insert(m.id).second && *m.name != '\0' && *m.group != '\0' && m.tiling > 0.5f && m.tiling < 10.0f && m.relief >= 0.0f &&
+               m.relief < 0.3f && m.color.x > 0.0f && m.color.x <= 1.0f;
+    }
+    check(ids.size() >= 20 && sane && findGroundMaterial("Hierba") != nullptr && findGroundMaterial("NoEsta") == nullptr,
+          "los materiales tienen nombre propio, familia, medida y color");
+    bool complete = groundSets().size() == 6;
+    bool alternate = true;
+    bool paths = true;
+    bool paint_under = true;
+    for (const GroundSet& set : groundSets()) {
+        const std::vector<TerrainLayer> layers = groundLayers(set, "Terrains/Suelos");
+        complete = complete && layers.size() == 8 && findGroundSet(set.id) == &set && !set.name.empty() && !set.help.empty();
+        int seconds = 0;
+        bool dirt = false;
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            const TerrainLayer& l = layers[i];
+            const GroundLayerPick& pick = set.layers[i];
+            complete = complete && !l.name.empty() && findGroundMaterial(pick.first) != nullptr &&
+                       (pick.second.empty() || findGroundMaterial(pick.second) != nullptr) && pick.first != pick.second;
+            paths = paths && l.albedo == "Terrains/Suelos/" + pick.first + "_Color.jpg" && l.normal == "Terrains/Suelos/" + pick.first + "_Normal.jpg" &&
+                    l.surface_map == "Terrains/Suelos/" + pick.first + "_Mapas.jpg" &&
+                    (pick.second.empty() ? l.second_albedo.empty() : l.second_albedo == "Terrains/Suelos/" + pick.second + "_Color.jpg");
+            seconds += l.second_albedo.empty() ? 0 : 1;
+            std::string name = l.name;
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            // (La primera que lo dice: asi la buscan las casas y los caminos.)
+            if (!dirt && name.find("tierra") != std::string::npos) {
+                dirt = true;
+                paint_under = paint_under && i == static_cast<std::size_t>(kGenLayerDirt);
+            }
+        }
+        alternate = alternate && seconds >= 7;
+        paint_under = paint_under && dirt;
+    }
+    check(complete, "seis juegos de ocho capas, con fotos que existen");
+    check(alternate && paths, "cada capa alterna dos fotos y sabe donde estan");
+    check(paint_under, "en todos, la primera capa que se llama tierra es la de los claros (la que pintan los caminos y las casas)");
+    const std::vector<TerrainLayer> plain = groundLayers(groundSets().front(), "");
+    check(plain.size() == 8 && plain[0].albedo.empty() && plain[0].tint.y > plain[0].tint.z, "sin fotos, el color de cada una");
+
+    TerrainLayer paved;
+    paved.name = "Adoquín viejo";
+    TerrainLayer bricks;
+    bricks.albedo = "Textures/red_Brick_02.png";
+    TerrainLayer grass = plain[0];
+    grass.albedo = "Textures/Ladrillos/hierba.png";
+    const bool pattern = groundKeepsPattern(paved) && groundKeepsPattern(bricks) && !groundKeepsPattern(grass);
+    paved.no_repeat = 0.95f;
+    check(pattern && !groundKeepsPattern(paved), "un adoquinado o un ladrillo no se barajan, salvo que se pida");
+
+    // Copiar al proyecto: solo lo que usa el juego, y sin repetir.
+    const fs::path root = fs::temp_directory_path() / "cramion_ground_library";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "biblioteca");
+    for (const GroundMaterial& m : groundMaterials()) {
+        for (const char* suffix : {"_Color.jpg", "_Normal.jpg", "_Mapas.jpg"}) {
+            std::FILE* f = std::fopen((root / "biblioteca" / (std::string(m.id) + suffix)).string().c_str(), "wb");
+            if (f != nullptr) {
+                std::fputs(m.id, f);
+                std::fclose(f);
+            }
+        }
+    }
+    const GroundSet& desert = *findGroundSet("desierto");
+    const std::string library = (root / "biblioteca").string();
+    const std::string project = (root / "proyecto").string();
+    std::set<std::string> used;
+    for (const GroundLayerPick& pick : desert.layers) {
+        used.insert(pick.first);
+        if (!pick.second.empty()) used.insert(pick.second);
+    }
+    const bool copied = copyGroundTextures(desert, library, project);
+    std::size_t files = 0;
+    for (const auto& entry : fs::directory_iterator(root / "proyecto")) files += entry.is_regular_file() ? 1 : 0;
+    check(copied && files == used.size() * 3, "al proyecto solo van las fotos del juego elegido");
+    const fs::path one = root / "proyecto" / (desert.layers[0].first + "_Color.jpg");
+    const auto written = fs::last_write_time(one);
+    check(copyGroundTextures(desert, library, project) && fs::last_write_time(one) == written, "copiarlas otra vez no toca las que estan");
+    check(!copyGroundTextures(desert, (root / "no_esta").string(), (root / "otro").string()), "sin la biblioteca, se dice");
+    fs::remove_all(root, ec);
+
+    // Reparto: la segunda capa ocupa lo que se pide, la arena mojada va en la
+    // orilla y el relieve no cambia.
+    GenSettings s;
+    s.seed = 42;
+    s.size = 2048.0f;
+    s.resolution = 513;
+    s.splat_resolution = 512;
+    struct Paint {
+        GenResult result;
+        double cover[8] = {};  // parte de la tierra
+        double shore = 0.0;    // de la ultima capa, a menos de un metro del mar
+        double above = 0.0;    // y a mas de tres
+        bool sums = true;
+    };
+    const auto paint = [](const GenSettings& settings) {
+        Paint p;
+        generateTerrain(settings, p.result);
+        const std::uint32_t sr = p.result.data.splatResolution();
+        double land = 0.0;
+        double low = 0.0;
+        double high = 0.0;
+        for (std::uint32_t y = 0; y < sr; ++y) {
+            for (std::uint32_t x = 0; x < sr; ++x) {
+                const float h = p.result.data.sample((static_cast<float>(x) + 0.5f) / static_cast<float>(sr), (static_cast<float>(y) + 0.5f) / static_cast<float>(sr));
+                const float meters = (h - settings.sea_level) * settings.height;
+                int total = 0;
+                for (int l = 0; l < 8; ++l) total += p.result.data.weight(l, x, y);
+                p.sums = p.sums && total == 255;
+                const double wet = p.result.data.weight(kGenLayerMud, x, y) / 255.0;
+                if (std::abs(meters) < 0.4f) low += 1.0, p.shore += wet;
+                if (meters <= 0.0f) continue;
+                if (meters > 3.0f) high += 1.0, p.above += wet;
+                land += 1.0;
+                for (int l = 0; l < 8; ++l) p.cover[l] += p.result.data.weight(l, x, y) / 255.0;
+            }
+        }
+        for (double& v : p.cover) v /= std::max(land, 1.0);
+        p.shore /= std::max(low, 1.0);
+        p.above /= std::max(high, 1.0);
+        return p;
+    };
+    s.dry_grass = 0.0f;
+    const Paint none = paint(s);
+    s.dry_grass = 0.35f;
+    const Paint some = paint(s);
+    s.dry_grass = 0.8f;
+    const Paint most = paint(s);
+    std::printf("    segunda capa: %.0f%%, %.0f%% y %.0f%%\n", 100.0 * none.cover[1], 100.0 * some.cover[1], 100.0 * most.cover[1]);
+    check(none.sums && some.sums && most.sums, "los pesos suman 255 en todo el mapa");
+    check(none.cover[1] < 0.01 && some.cover[1] > 0.08 && some.cover[1] < 0.3 && most.cover[1] > some.cover[1] * 1.5, "la segunda capa ocupa lo que se pide");
+    s.dry_grass = 0.35f;
+    s.wet_shore = true;
+    const Paint coast = paint(s);
+    std::printf("    ultima capa en la orilla: %.0f%% (sin pedirla %.0f%%); tierra adentro %.1f%%\n", 100.0 * coast.shore, 100.0 * some.shore, 100.0 * coast.above);
+    check(coast.sums && coast.shore > 0.4 && coast.shore > some.shore * 2.0 && coast.above < 0.05, "la arena mojada, solo en la orilla del mar");
+    check(coast.result.data.heights() == some.result.data.heights() && none.result.data.heights() == some.result.data.heights(),
+          "el relieve es el mismo se pinte como se pinte");
+}
+
 // Prioridades, esperar solo lo propio, cancelacion y presupuesto por frame.
 void testJobs() {
     std::printf("Job system\n");
@@ -1200,6 +1661,8 @@ void testJobs() {
     jobs::setWorkerCount(workers_before > 0 ? -1 : 0);
 }
 
+#include "GrassSpeciesTests.inc"
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // si algo falla, que se vea hasta donde llego
     if (const char* dump = std::getenv("CRAMION_DUMP_TEXTURES")) {
@@ -1210,6 +1673,9 @@ int main() {
     testSnapshot();
     testGenerator();
     testFoliage();
+    testGrassSpecies();
+    testRealisticForest();
+    testRealisticTrees();
     testTools();
     testSaveLoad();
     testPhysics();
@@ -1219,6 +1685,8 @@ int main() {
     testGrid();
     testHoles();
     testHeightBlend();
+    testGround();
+    testGroundLibrary();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

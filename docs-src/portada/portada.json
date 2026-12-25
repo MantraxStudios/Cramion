@@ -1,0 +1,157 @@
+{
+ "version": {
+  "numero": "3.3.0",
+  "corta": "3.3",
+  "fecha": "2026-12-25",
+  "bytes": 334215804,
+  "sha256": "8bed3152045d58b4d8f3d06904d6a1065c77cdc932ff2b8de4c00854c9a5355d",
+  "windows": "https://github.com/MantraxStudios/Cramion/releases/latest/download/Cramion-win64.zip",
+  "notas": "https://github.com/MantraxStudios/Cramion/releases/tag/v3.3.0",
+  "linux": "https://github.com/MantraxStudios/Cramion/releases/download/v2.6.3/Cramion-linux64.tar.gz",
+  "linux_numero": "2.6.3",
+  "api": "https://api.github.com/repos/MantraxStudios/Cramion/releases/latest"
+ },
+ "bloques": {
+  "olas": true,
+  "suelo": true,
+  "maleza": true,
+  "arboles": true,
+  "editor": true
+ },
+ "filas": {
+  "nubes": [
+   {
+    "foto": "nubes-encima",
+    "alt": "Un mar de nubes visto desde arriba, con un claro por el que se ve el agua",
+    "pie": "Por encima de la capa. El agua se ve entre los claros."
+   },
+   {
+    "foto": "nubes-noche",
+    "alt": "De noche, un titán con un farol por cabeza alumbra una arena de ruinas bajo nubes a la luz de la luna",
+    "pie": "De noche las alumbra la luna. El Sereno, titán de TITAN OF FURY."
+   }
+  ],
+  "niebla": [
+   {
+    "foto": "niebla-bosque",
+    "alt": "Niebla baja en un bosque visto desde lo alto, con las copas por encima",
+    "pie": "Niebla baja: las copas de los árboles salen por encima."
+   },
+   {
+    "foto": "molinos",
+    "alt": "Molinos de viento a contraluz, con la sombra de uno marcada en el aire",
+    "pie": "La sombra de un molino en el aire. También es TITAN OF FURY."
+   }
+  ],
+  "agua": [
+   {
+    "foto": "roca-mojada",
+    "alt": "Una roca en el mar, oscura y mojada por abajo, con el fondo de arena visible bajo el agua clara",
+    "pie": "La roca queda mojada hasta donde llega la ola, y la luz dibuja el fondo."
+   },
+   {
+    "foto": "mar-sol",
+    "alt": "El mar con el sol bajo y un camino de brillos hasta el horizonte",
+    "pie": "El sol deja su camino hasta el horizonte."
+   }
+  ],
+  "olas": [
+   {
+    "foto": "olas-arena",
+    "alt": "La espuma se estira en una red sobre la arena mojada, con árboles y nubes al fondo",
+    "pie": "La ola sube por la arena, y la espuma se abre en encaje."
+   },
+   {
+    "foto": "olas-costa",
+    "alt": "La costa desde lo alto: arena, agua turquesa en la orilla y azul mar adentro",
+    "pie": "El color del mar sale del fondo: arena, verdoso y turquesa."
+   }
+  ],
+  "maleza": [
+   {
+    "foto": "maleza-camino",
+    "alt": "El héroe de TITAN OF FURY, con capa roja, junto a un camino y un campo de matas",
+    "pie": "El mismo campo desde el camino. Es TITAN OF FURY."
+   },
+   {
+    "foto": "matorral",
+    "alt": "Matorral con jaras en flor, amapolas y arbustos de varias especies junto a una laguna",
+    "pie": "Matorral mediterráneo, con jaras en flor y amapolas."
+   }
+  ]
+ },
+ "galeria": [
+  [
+   {
+    "foto": "prado",
+    "alt": "Un prado al sol de la mañana, con un árbol, torres de roca entre la bruma y nubes sueltas",
+    "pie": "Un prado de TITAN OF FURY, con el sol bajo y la bruma en las torres."
+   },
+   {
+    "foto": "heroe-muro",
+    "alt": "El héroe de TITAN OF FURY, con capa roja y una espada a la espalda, de pie sobre un muro de piedra",
+    "pie": "El héroe sobre un muro del camino."
+   }
+  ],
+  [
+   {
+    "foto": "villa",
+    "alt": "Una calle de casas de piedra al atardecer, con los faroles encendidos",
+    "pie": "Una calle de la Villa, en TITAN OF FURY, con los faroles recién encendidos."
+   },
+   {
+    "foto": "noche-caballo",
+    "alt": "Un caballo ensillado en un prado de noche, con las nubes a la luz de la luna",
+    "pie": "La misma luna que da en las nubes alumbra el prado."
+   }
+  ],
+  [
+   {
+    "foto": "titan-lado",
+    "alt": "El Campanero, un titán de piedra con un campanario a la espalda, en una arena de ruinas",
+    "pie": "El Campanero, titán de TITAN OF FURY. Una malla animada, con su sombra y la bruma al fondo."
+   },
+   {
+    "foto": "valle-bruma",
+    "alt": "Un valle con el sol de frente: bruma, torres de roca y la sombra de una de ellas sobre la hierba",
+    "pie": "El valle con el sol de frente. La torre corta la bruma con su sombra."
+   }
+  ],
+  [
+   {
+    "foto": "iglesia",
+    "alt": "Una iglesia en ruinas en un páramo, con nubes altas y blancas detrás",
+    "pie": "Una iglesia en ruinas en el páramo, a mediodía."
+   },
+   {
+    "foto": "gargantas",
+    "alt": "Camino de tierra entre prados y gargantas con el sol de frente",
+    "pie": "Path tracing con el sol de frente: niebla, hierba a contraluz y montes lejanos con sombra."
+   }
+  ],
+  [
+   {
+    "foto": "acequia",
+    "alt": "El héroe trepando por un acueducto de ladrillo",
+    "pie": "Trepar por la Acequia, un titán que es un acueducto."
+   },
+   {
+    "foto": "verdugo",
+    "alt": "El Verdugo, un titán con cuernos y armadura negra, visto desde abajo",
+    "pie": "El Verdugo visto desde el suelo de la arena."
+   }
+  ],
+  [
+   {
+    "foto": "tejado",
+    "alt": "Tejado de teja árabe con luz rasante sobre un paisaje de torres de roca",
+    "pie": "El tejado del Tentenublo, otro titán, con luz rasante."
+   },
+   {
+    "foto": "puerta-nava",
+    "alt": "Una muralla de piedra con una puerta de reja y una campana, bajo un cielo de nubes sueltas",
+    "pie": "Una puerta en la muralla de La Nava, en TITAN OF FURY."
+   }
+  ]
+ ]
+}

@@ -120,12 +120,19 @@ void main() {
     s.occlusion = mix(1.0, textureGrad(occlusion_map, uv, uv_dx, uv_dy).r, push.material.z);
     s.emission = toLinear(textureGrad(emissive_map, uv, uv_dx, uv_dy).rgb) * push.emissive.rgb;
     s.refraction = 0.0;  // (en el G-buffer no hay escena que desviar)
+    s.translucency = 0.0;
     s.uv = uv;
     s.worldPosition = v_world_position;
     s.vertexNormal = n;
     s.viewDirection = normalize(camera.position.xyz - v_world_position);
 
     surface(s);
+
+    // Lamina fina: el modelo de las hojas del follaje (foliage.frag), que deja
+    // pasar la luz de la otra cara.
+    if (s.translucency > 0.0) {
+        surface_shading = vec4(3.0 / 255.0, 0.25, clamp(s.translucency, 0.0, 1.0), 0.1);
+    }
 
     // Parametros por instancia (MeshRenderer) sobre lo que deje el shader:
     // tinte (lineal, al sRGB del albedo), escala de la emision y disolucion

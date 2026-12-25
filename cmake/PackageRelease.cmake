@@ -48,6 +48,12 @@ foreach(exe CramionEditor.exe CramionPlayer.exe cramion.exe CramionMcp.exe Crami
     file(COPY "${BIN_DIR}/${exe}" DESTINATION "${stage}")
 endforeach()
 file(COPY "${BIN_DIR}/shaders" "${BIN_DIR}/editor_icons" "${BIN_DIR}/player_banner.png" DESTINATION "${stage}")
+# Biblioteca de fotos del suelo (generador de terreno).
+if(EXISTS "${BIN_DIR}/suelos/FUENTES.txt")
+    file(COPY "${BIN_DIR}/suelos" DESTINATION "${stage}")
+else()
+    message(WARNING "Falta suelos/ (fotos del suelo): el generador de terreno usara sus texturas generadas.")
+endif()
 # Scripts de C++: el SDK y el compilador incluido (clang/clangd de llvm-mingw).
 file(COPY "${BIN_DIR}/sdk" DESTINATION "${stage}")
 if(EXISTS "${BIN_DIR}/toolchain/bin/clang++.exe")
@@ -110,7 +116,7 @@ endif()
 file(MAKE_DIRECTORY "${stage}/docs")
 file(GLOB docs_pages "${SOURCE_DIR}/docs/*.html" "${SOURCE_DIR}/docs/.nojekyll")
 file(COPY ${docs_pages} DESTINATION "${stage}/docs")
-foreach(folder manual img store)
+foreach(folder manual img medios letra store)
     if(EXISTS "${SOURCE_DIR}/docs/${folder}")
         file(COPY "${SOURCE_DIR}/docs/${folder}" DESTINATION "${stage}/docs" PATTERN "*.mp4" EXCLUDE)
     endif()
@@ -158,7 +164,7 @@ Requisitos
 - Si falta MSVCP140.dll o VCRUNTIME140.dll, instala el redistribuible de
   Visual C++ x64: https://aka.ms/vs/17/release/vc_redist.x64.exe
 
-No separes los .exe de las carpetas shaders/ y editor_icons/.
+No separes los .exe de las carpetas shaders/, editor_icons/ y suelos/.
 
 Documentacion: docs/manual/index.html (como programar en C++: API completa y
 ejemplos) y docs/index.html. Para empezar, crea un proyecto desde el Hub con

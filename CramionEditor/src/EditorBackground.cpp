@@ -180,7 +180,7 @@ WindowPresence windowPresence(const void* main_window) {
     RECT front{};
     if (!IsIconic(foreground) && visibleRect(self, mine) && visibleRect(foreground, front) &&
         front.left <= mine.left && front.top <= mine.top && front.right >= mine.right && front.bottom >= mine.bottom) {
-        return WindowPresence::Hidden;
+        return WindowPresence::Covered;
     }
     return WindowPresence::Background;
 }
@@ -217,7 +217,7 @@ WindowPresence windowPresence(const void* main_window) {
     if (screenRect(display, self, mine) && screenRect(display, active, front) &&
         !hasState(display, active, "_NET_WM_STATE_HIDDEN") && front.left <= mine.left && front.top <= mine.top &&
         front.right >= mine.right && front.bottom >= mine.bottom) {
-        return WindowPresence::Hidden;
+        return WindowPresence::Covered;
     }
     return WindowPresence::Background;
 }
@@ -234,8 +234,11 @@ BackgroundDecision decideBackground(WindowPresence presence, bool allowed, bool 
         d.draw_scene = false;
         return d;
     }
-    if (busy) return d;  // cargando o con una IA por MCP: la escena cada frame (limitado)
-    if (presence == WindowPresence::Hidden) {
+    // Cargando o con una IA por MCP: la escena cada frame (limitado). Tambien tapada por
+    // otra ventana: sigue teniendo su tamano y se puede dibujar. Antes, con el juego o el
+    // navegador delante, las capturas de la IA salian vacias y los modelos no cargaban.
+    if (busy) return d;
+    if (presence == WindowPresence::Covered) {
         d.draw_scene = false;  // no se ve
     } else if (prefs.mode == BackgroundMode::Saver) {
         d.draw_scene = ms_since_scene >= kSaverRedrawMs;

@@ -7,6 +7,7 @@
 //
 //   %LOCALAPPDATA%/Cramion/Settings/EditorPreferences.ini   clave=valor
 //   %LOCALAPPDATA%/Cramion/Settings/Layouts/<nombre>.ini    disposiciones
+//                                        (Layouts/Unreal y Layouts/Unity, las de esos modos)
 //   %LOCALAPPDATA%/Cramion/Settings/EditorShortcuts.ini     atajos (EditorShortcuts.h)
 //
 // Una disposicion es la parte del CramionEditor.ini de ImGui que dice donde
@@ -16,6 +17,8 @@
 //
 // Leer y escribir el texto y filtrar el .ini no usan ImGui ni el disco (se
 // prueban en consola); las rutas y el disco van en EditorPreferencesWindow.cpp.
+
+#include "UiMode.h"
 
 #include <filesystem>
 #include <string>
@@ -28,6 +31,8 @@ namespace cramion::editor::prefs {
 struct Preferences {
     // Escala de la interfaz sobre la del monitor (0,5 a 3; 1 = como siempre).
     float ui_scale = 1.0f;
+    // Como se ven y se mueven las ventanas (UiMode.h). Se lee al arrancar.
+    UiMode ui_mode = UiMode::Blender;
     // Seleccion por recuadro: select::BoxMode (0 tocar, 1 entera dentro,
     // 2 segun la direccion) y si elige la raiz de lo tocado (como el clic) o
     // la pieza.
@@ -65,12 +70,17 @@ std::string sanitizeLayoutName(std::string_view name);
 std::string layoutFile(std::string_view imgui_ini, const std::vector<std::pair<std::string, bool>>& windows);
 // Las ventanas de un archivo de disposicion (en su orden; vacio si no tiene).
 std::vector<std::pair<std::string, bool>> layoutWindows(std::string_view layout);
+// El .ini con el que abre otro modo de la interfaz: las ventanas, el acoplado
+// y los paneles abiertos (secciones [Window], [Docking] y [CramionVentanas])
+// de `target`, el suyo de la ultima vez (puede estar vacio), y todo lo demas
+// de `current`, el del modo de ahora.
+std::string iniForMode(std::string_view current, std::string_view target);
 
 // --- Disco (EditorPreferencesWindow.cpp) ---
 std::filesystem::path preferencesFile();
 std::filesystem::path layoutsFolder();
 Preferences& current();  // las de este PC (se leen la primera vez)
-void save();             // escribe current()
+bool save();             // escribe current(); false si no se pudo (y lo dice)
 // Disposiciones guardadas, por nombre (sin .ini), en orden.
 std::vector<std::string> listLayouts();
 bool saveLayout(std::string_view name, std::string_view imgui_ini);

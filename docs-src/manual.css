@@ -7,6 +7,11 @@
      ejes ............... X #ff3352  Y #8bdc00  Z #2890ff
      logo ............... estrella #00b4ff */
 
+/* La letra, servida por la propia web (docs/letra), con un respaldo del mismo ancho para que el texto no salte al llegar. */
+@font-face { font-family: Inter; src: url(../letra/inter.woff2) format("woff2"); font-weight: 400 800; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url(../letra/jetbrains-mono.woff2) format("woff2"); font-weight: 400 600; font-display: swap; }
+@font-face { font-family: "Inter respaldo"; src: local("Arial"), local("Helvetica"), local("Roboto"); size-adjust: 107%; ascent-override: 90.5%; descent-override: 22.5%; line-gap-override: 0%; }
+
 :root {
   /* Escala de grises del editor. */
   --gap: #161616;
@@ -84,7 +89,7 @@
   --radius: 8px;
   --radius-sm: 5px;
   --radius-lg: 12px;
-  --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --sans: Inter, "Inter respaldo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
   --header: 56px;
   color-scheme: dark;
@@ -344,7 +349,7 @@ kbd, .kbd {
 .doc .btn-outline, .doc .btn-ghost { color: var(--foreground); }
 .doc :not(pre) > code {
   padding: 1px 6px; border-radius: 4px; background: var(--code-bg); border: 1px solid var(--border);
-  color: var(--code-fg); font: 500 0.86em/1.4 var(--mono); overflow-wrap: anywhere;
+  color: var(--code-fg); font: 500 0.86em/1.4 var(--mono); font-variant-ligatures: none; overflow-wrap: anywhere;
 }
 .doc a > code { color: inherit; }
 .doc kbd { color: var(--foreground); }
@@ -354,7 +359,8 @@ kbd, .kbd {
   position: relative; margin: 20px 0 0; padding: 18px 20px;
   background: var(--pre-bg); color: var(--pre-fg);
   border: 1px solid #333; border-radius: var(--radius);
-  overflow-x: auto; font: 13px/1.7 var(--mono); tab-size: 4;
+  /* Sin ligaduras: «!=», «->» y «<>» se tienen que leer como se escriben. */
+  overflow-x: auto; font: 13px/1.7 var(--mono); font-variant-ligatures: none; tab-size: 4;
   box-shadow: var(--shadow);
 }
 .doc pre code { font: inherit; }
@@ -408,13 +414,14 @@ kbd, .kbd {
 
 /* Avisos: azul de informacion; variantes .tip (verde), .warn (naranja) y .danger (rojo). */
 .note {
-  position: relative; display: flex; gap: 12px; margin-top: 20px; padding: 14px 16px 14px 18px;
+  /* Sin flex: con el, cada negrita o enlace de dentro se iba a su propia columna. */
+  position: relative; margin-top: 20px; padding: 14px 16px 14px 50px;
   border: 1px solid color-mix(in srgb, var(--info) 30%, var(--border)); border-radius: var(--radius);
   background: var(--info-soft); --c: var(--info);
 }
 .note::before {
-  content: "i"; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; margin-top: 2px; border-radius: 999px; background: var(--c);
+  content: "i"; position: absolute; left: 18px; top: 17px; display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 999px; background: var(--c);
   color: #fff; font: 700 12px/1 var(--mono);
 }
 .note::after { content: ""; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 3px; border-radius: var(--radius) 0 0 var(--radius); background: var(--c); }
@@ -425,6 +432,12 @@ kbd, .kbd {
 .note.danger { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 30%, var(--border)); --c: var(--danger); }
 .note.danger::before { content: "!"; }
 .note > :first-child { margin-top: 0; }
+
+/* Foto grande del motor (la etiqueta <foto> de las paginas). */
+.foto { margin: 24px 0 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--shadow); }
+.doc .body > .foto:first-child { margin-top: 0; }
+.foto img { display: block; width: 100%; height: auto; }
+.foto figcaption { padding: 10px 14px; font-size: 13.5px; line-height: 1.5; color: var(--muted-foreground); border-top: 1px solid var(--border); }
 
 /* Capturas del motor dentro de una pagina. */
 .shots { display: grid; gap: 16px; margin: 20px 0 0; }
@@ -497,6 +510,9 @@ kbd, .kbd {
 }
 .steps li div { font-size: 14px; color: var(--muted-foreground); }
 .steps li strong { display: block; margin-bottom: 2px; }
+.steps li strong a { color: var(--foreground); text-decoration-color: var(--border-strong); }
+.steps li strong a::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius); }
+.steps li:hover { border-color: var(--blue); }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; margin-top: 20px; }
 .card {
   display: flex; flex-direction: column; min-width: 0; padding: 20px;
@@ -522,7 +538,7 @@ kbd, .kbd {
   font-size: 14px; font-weight: 400; text-decoration: none; color: var(--foreground);
 }
 .card li a:hover { background: var(--accent); }
-.card li a.code { font: 13px var(--mono); }
+.card li a.code { font: 13px var(--mono); font-variant-ligatures: none; }
 .card li a svg { width: 14px; height: 14px; color: var(--link); opacity: 0; transform: translateX(-4px); transition: opacity .12s, transform .12s; }
 .card li a:hover svg { opacity: 1; transform: none; }
 .card .more { margin-top: auto; padding-top: 8px; font-size: 13px; color: var(--faint); }
@@ -578,7 +594,7 @@ kbd, .kbd {
 .cmd-list a.sel { background: var(--selection); color: #fff; }
 .cmd-list a.sel svg, .cmd-list a.sel .g { color: #c9d6ee; }
 .cmd-list .t { font-size: 14px; }
-.cmd-list .t.code { font-family: var(--mono); font-size: 13px; }
+.cmd-list .t.code { font-family: var(--mono); font-size: 13px; font-variant-ligatures: none; }
 .cmd-list .g { display: block; font-size: 12px; color: var(--muted-foreground); }
 .cmd-list .d { display: block; font-size: 12px; color: var(--muted-foreground); line-height: 1.45; }
 .cmd-list .none { padding: 28px 10px; text-align: center; font-size: 14px; color: var(--muted-foreground); }
@@ -620,14 +636,16 @@ kbd, .kbd {
   .search-trigger svg { width: 18px; height: 18px; }
   .layout, .layout.no-toc { display: block; padding: 0 16px; }
   .sidebar {
-    position: fixed; top: 0; left: 0; bottom: 0; z-index: 70; height: auto;
+    /* stretch: con el start de arriba media lo que todos sus enlaces, no la pantalla, y no se podia bajar. */
+    position: fixed; top: 0; left: 0; bottom: 0; z-index: 70; height: auto; align-self: stretch; overscroll-behavior: contain;
     width: min(312px, 86vw); padding: 16px 14px 40px;
     background: var(--bg1); border-right: 1px solid var(--border);
-    transform: translateX(-102%); transition: transform .22s ease; box-shadow: 0 0 40px rgb(0 0 0 / .4);
+    /* Cerrado, oculto del todo: su sombra manchaba el borde de la pagina y el tabulador entraba en el. */
+    transform: translateX(-102%); visibility: hidden; transition: transform .22s ease, visibility 0s .22s; box-shadow: 0 0 40px rgb(0 0 0 / .4);
   }
   :root[data-theme="light"] .sidebar { background: var(--card); }
   .sidebar .sheet-head { display: flex; }
-  body.menu-open .sidebar { transform: none; }
+  body.menu-open .sidebar { transform: none; visibility: visible; transition: transform .22s ease; }
   body.menu-open .overlay { display: block; position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / .55); }
   body.menu-open { overflow: hidden; }
   .doc { padding-top: 22px; }

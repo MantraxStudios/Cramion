@@ -199,6 +199,37 @@ void EditorApp::drawAspectMenu(std::uint32_t slot) {
     ImGui::PopID();
 }
 
+// Que se ve de los lightmaps (contenido de su menu).
+void EditorApp::drawLightmapViewItems() {
+    static const char* const kViews[] = {"Ninguna (el modo de arriba)", "Lightmap (irradiancia)", "Visibilidad del sol",
+                                         "UV de lightmap (densidad)", "Color de vértice"};
+    for (int i = 0; i < 5; ++i) {
+        if (ImGui::RadioButton(kViews[i], lightmap_debug_view_ == i)) lightmap_debug_view_ = i;
+    }
+    ImGui::TextDisabled("Magenta oscuro: sin lightmap (lo iluminan las sondas)\no sin color de vértice.");
+}
+
+// Las capas de render de la vista Escena (contenido de su menu).
+void EditorApp::drawLayerPreviewItems() {
+    static const char* const kModes[] = {"Todas (sin vista previa)", "Culling Mask de la camara principal",
+                                         "Elegidas a mano"};
+    for (int i = 0; i < 3; ++i) {
+        if (ImGui::RadioButton(kModes[i], scene_layer_preview_ == i)) scene_layer_preview_ = i;
+    }
+    if (scene_layer_preview_ == 2) {
+        ImGui::Separator();
+        const physics::PhysicsSettings& settings = physics::projectPhysicsSettings();
+        for (int layer = 0; layer < physics::kLayerCount; ++layer) {
+            // Las capas con nombre (y la 0): las demas no las usa nadie.
+            if (layer > 0 && settings.layer_names[static_cast<std::size_t>(layer)].empty()) continue;
+            bool on = (scene_layer_custom_ & (1u << static_cast<unsigned>(layer))) != 0u;
+            const std::string label = settings.layerLabel(layer) + "##capa" + std::to_string(layer);
+            if (ImGui::Checkbox(label.c_str(), &on)) scene_layer_custom_ ^= 1u << static_cast<unsigned>(layer);
+        }
+    }
+    ImGui::TextDisabled("Solo en la vista Escena; lo quitado sigue haciendo sombra.");
+}
+
 // Como los botones de sombreado de Blender: alambre, solido (sin luz), con
 // luz y alambre encima, y con luz (el render).
 void EditorApp::drawSceneDrawModeMenu() {
@@ -232,12 +263,7 @@ void EditorApp::drawSceneDrawModeMenu() {
     if (ImGui::SmallButton(lightmap_debug_view_ > 0 ? "LM*" : "LM")) ImGui::OpenPopup("lightmap_views");
     ImGui::SetItemTooltip("Vistas de los lightmaps");
     if (ImGui::BeginPopup("lightmap_views")) {
-        static const char* const kViews[] = {"Ninguna (el modo de arriba)", "Lightmap (irradiancia)", "Visibilidad del sol",
-                                             "UV de lightmap (densidad)", "Color de vértice"};
-        for (int i = 0; i < 5; ++i) {
-            if (ImGui::RadioButton(kViews[i], lightmap_debug_view_ == i)) lightmap_debug_view_ = i;
-        }
-        ImGui::TextDisabled("Magenta oscuro: sin lightmap (lo iluminan las sondas)\no sin color de vértice.");
+        drawLightmapViewItems();
         ImGui::EndPopup();
     }
     // Vista previa de la Culling Mask (RM2-capas): la vista Escena dibuja solo
@@ -246,23 +272,7 @@ void EditorApp::drawSceneDrawModeMenu() {
     if (ImGui::SmallButton(scene_layer_preview_ > 0 ? "Capas*" : "Capas")) ImGui::OpenPopup("layer_preview");
     ImGui::SetItemTooltip("Vista previa de las capas de render (Culling Mask) en la vista Escena");
     if (ImGui::BeginPopup("layer_preview")) {
-        static const char* const kModes[] = {"Todas (sin vista previa)", "Culling Mask de la camara principal",
-                                             "Elegidas a mano"};
-        for (int i = 0; i < 3; ++i) {
-            if (ImGui::RadioButton(kModes[i], scene_layer_preview_ == i)) scene_layer_preview_ = i;
-        }
-        if (scene_layer_preview_ == 2) {
-            ImGui::Separator();
-            const physics::PhysicsSettings& settings = physics::projectPhysicsSettings();
-            for (int layer = 0; layer < physics::kLayerCount; ++layer) {
-                // Las capas con nombre (y la 0): las demas no las usa nadie.
-                if (layer > 0 && settings.layer_names[static_cast<std::size_t>(layer)].empty()) continue;
-                bool on = (scene_layer_custom_ & (1u << static_cast<unsigned>(layer))) != 0u;
-                const std::string label = settings.layerLabel(layer) + "##capa" + std::to_string(layer);
-                if (ImGui::Checkbox(label.c_str(), &on)) scene_layer_custom_ ^= 1u << static_cast<unsigned>(layer);
-            }
-        }
-        ImGui::TextDisabled("Solo en la vista Escena; lo quitado sigue haciendo sombra.");
+        drawLayerPreviewItems();
         ImGui::EndPopup();
     }
 }

@@ -11,7 +11,7 @@ import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
+ROOT = os.environ.get("CRAMION_ROOT", os.path.dirname(HERE))
 SDK = os.path.join(ROOT, "CramionCore", "sdk", "cramion")
 PAGES = os.path.join(HERE, "pages")
 GROUP = "API de C++"
@@ -413,8 +413,9 @@ def main():
               "desc": "Cómo se escriben, el Inspector, el editor con IntelliSense, el aislamiento y las CVars."}]
     group = {"group": GROUP, "pages": first + pages}
     groups = [g for g in data["groups"] if g["group"] != GROUP]
-    # Justo despues de "Primeros pasos".
-    at = next((k + 1 for k, g in enumerate(groups) if g["group"] == "Primeros pasos"), 1)
+    # En el sitio que ya tenia en el menu (o justo despues de "Componentes" si no estaba).
+    old = next((k for k, g in enumerate(data["groups"]) if g["group"] == GROUP), None)
+    at = old if old is not None else next((k + 1 for k, g in enumerate(groups) if g["group"] == "Componentes"), len(groups))
     groups.insert(at, group)
     data["groups"] = groups
     json.dump(data, open(os.path.join(HERE, "pages.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)

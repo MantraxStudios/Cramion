@@ -73,7 +73,8 @@ struct GenSettings {
     float beach_width = 10.0f;   // metros de playa sobre el mar
     float rock_slope = 42.0f;    // grados desde los que asoma la roca
     float snow_line = 0.72f;     // 0..1 de la altura sobre el mar
-    float dry_grass = 0.35f;     // manchas de hierba seca
+    float dry_grass = 0.35f;     // parte del suelo con la segunda capa (hierba seca, hojarasca...)
+    bool wet_shore = false;      // la ultima capa (arena mojada) en la orilla del mar (GroundSet::wet_shore)
 };
 
 // Rio generado: puntos de la superficie del agua (mundo, mar en y = 0) desde

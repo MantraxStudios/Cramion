@@ -165,6 +165,32 @@ struct SharedEntry {
     std::weak_ptr<UploadFence> fence;
 };
 
+// Las texturas que hay en la GPU, por imagen y detalle (sharedTexture).
+struct TextureCache {
+    std::mutex mutex;
+    std::unordered_map<std::uint64_t, SharedEntry<VulkanTexture>> entries;
+};
+TextureCache& textureCache() {
+    static TextureCache cache;
+    return cache;
+}
+
+// La clave de una imagen a un detalle.
+std::uint64_t textureLodKey(std::uint64_t image_key, int lod) {
+    return mix64(image_key, 0x10D0000ull + static_cast<std::uint64_t>(lod));
+}
+
+// La que ya esta entera en la GPU con esa clave (nulo: no esta, o aun se copia).
+std::shared_ptr<VulkanTexture> readyTexture(std::uint64_t key) {
+    TextureCache& cache = textureCache();
+    const std::lock_guard<std::mutex> lock(cache.mutex);
+    const auto it = cache.entries.find(key);
+    if (it == cache.entries.end()) return nullptr;
+    const std::shared_ptr<UploadFence> fence = it->second.fence.lock();
+    if (fence && !fence->done()) return nullptr;
+    return it->second.resource.lock();
+}
+
 // Una textura que otro hilo esta decodificando y grabando ahora mismo.
 struct TextureInFlight {
     std::mutex mutex;
@@ -176,8 +202,8 @@ struct TextureInFlight {
 
 std::shared_ptr<VulkanTexture> sharedTexture(std::uint64_t key, UploadBatch& batch,
                                              const std::function<void(VulkanTexture&)>& make) {
-    static std::mutex mutex;
-    static std::unordered_map<std::uint64_t, SharedEntry<VulkanTexture>> cache;
+    std::mutex& mutex = textureCache().mutex;
+    std::unordered_map<std::uint64_t, SharedEntry<VulkanTexture>>& cache = textureCache().entries;
     // Las que se estan haciendo: con varios hilos de streaming y celdas que
     // traen a la vez los mismos materiales, cada hilo decodificaba (o
     // comprimia a BC7) y subia la misma imagen; solo se quedaba una. Ahora el
@@ -555,22 +581,13 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
     morph_packed_.reset();
     morph_targets_ = 0;
     morph_vertex_count_ = 0;
-    morph_reach_ = 0.0f;
+    morph_reach_.clear();
     if (!model.blend_shapes.empty()) {
         auto packed = std::make_shared<asset::PackedBlendShapes>(asset::packBlendShapes(model));
         if (!packed->empty()) {
             morph_targets_ = packed->targets;
             morph_vertex_count_ = static_cast<std::uint32_t>(model.vertices.size());
-            // La delta mayor de cada destino, sumadas (cota de lo que se sale).
-            std::vector<float> reach(packed->targets, 0.0f);
-            for (std::size_t e = 0; e + 7 < packed->entries.size(); e += 8) {
-                const std::uint32_t t = std::bit_cast<std::uint32_t>(packed->entries[e + 3]);
-                const float d = std::sqrt(packed->entries[e] * packed->entries[e] +
-                                          packed->entries[e + 1] * packed->entries[e + 1] +
-                                          packed->entries[e + 2] * packed->entries[e + 2]);
-                if (t < reach.size()) reach[t] = std::max(reach[t], d);
-            }
-            for (const float r : reach) morph_reach_ += r;
+            morph_reach_ = packed->reach;
             if (pass.morphEnabled()) {
                 morph_offsets_ = VulkanBuffer::createDeviceLocal(device, packed->offsets.data(),
                                                                  sizeof(std::uint32_t) * packed->offsets.size(),
@@ -628,9 +645,33 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
     for (std::size_t t = 0; t < model.textures.size(); ++t) {
         const asset::TextureData& stored = model.textures[t];
         const bool lazy = asset::isLazyTexture(stored);
-        const std::uint64_t key = mix64(lazy ? lazyTextureKey(stored, &device) : textureKey(stored, &device),
-                                        0x10D0000ull + static_cast<std::uint64_t>(lod));
+        const std::uint64_t image_key = lazy ? lazyTextureKey(stored, &device) : textureKey(stored, &device);
+        const std::uint64_t key = textureLodKey(image_key, lod);
         textures_.push_back(sharedTexture(key, *batch, [&](VulkanTexture& out) {
+            // Menos detalle que una version que ya esta en la GPU (el streaming la baja al
+            // alejarse): copia de ella sin sus mips grandes. Antes se leia y descomprimia la
+            // imagen entera otra vez para quedarse con su octava parte.
+            for (int bigger = lod - 1; bigger >= 0; --bigger) {
+                const std::uint64_t bigger_key = textureLodKey(image_key, bigger);
+                const std::shared_ptr<VulkanTexture> source = readyTexture(bigger_key);
+                if (!source) continue;
+                std::uint32_t skip = 0;
+                std::uint32_t side = std::min(source->width(), source->height());
+                while (skip < static_cast<std::uint32_t>(lod - bigger) && skip + 1 < source->mipLevels() && side >= 64) {
+                    side /= 2;
+                    ++skip;
+                }
+                if (skip == 0) break;  // ya es pequena: el camino de siempre
+                batch->keepAlive(source);
+                out.createReduced(device, batch->graphicsCommands(), *source, skip,
+                                  vk::PipelineStageFlagBits2::eAllCommands);
+                if (lazy) {
+                    const std::lock_guard<std::mutex> lock(g_lazy_alpha_mutex);
+                    const auto alpha = g_lazy_alpha.find(bigger_key);
+                    g_lazy_alpha[key] = alpha != g_lazy_alpha.end() && alpha->second;
+                }
+                return;
+            }
             // Perezosa: se decodifica aqui (este hilo) y se tira al subirla.
             asset::TextureData decoded;
             if (lazy) {
@@ -928,6 +969,27 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
     }
 }
 
+std::int64_t SkinnedModel::textureLodCost(const VulkanDevice& device, const asset::ModelData& model, int lod,
+                                          bool rays) const {
+    std::int64_t change = 0;
+    const std::size_t count = std::min(textures_.size(), model.textures.size());
+    for (std::size_t t = 0; t < count; ++t) {
+        const std::shared_ptr<VulkanTexture>& current = textures_[t];
+        if (!current || std::find(textures_.begin(), textures_.begin() + static_cast<std::ptrdiff_t>(t), current) !=
+                            textures_.begin() + static_cast<std::ptrdiff_t>(t)) {
+            continue;  // (la misma imagen dos veces en el modelo cuenta una)
+        }
+        const auto now = static_cast<std::int64_t>(current->bytes());
+        const asset::TextureData& stored = model.textures[t];
+        const bool shared = asset::isLazyTexture(stored) &&
+                            readyTexture(textureLodKey(lazyTextureKey(stored, &device), lod)) != nullptr;
+        if (!shared) change += lod < texture_lod_ ? now << (2 * (texture_lod_ - lod)) : now >> (2 * (lod - texture_lod_));
+        // La de ahora se va si solo la usa este modelo (y, con rayos, su escena).
+        if (current.use_count() <= (rays ? 2 : 1)) change -= now;
+    }
+    return change;
+}
+
 bool SkinnedModel::uploadReady() const {
     if (!upload_) return true;
     if (!upload_->done()) return false;
@@ -1095,7 +1157,7 @@ void SkinnedModel::refreshSampler(const VulkanDevice& device, const SkinnedPass&
 }
 
 void SkinnedModel::destroy() {
-    morph_reach_ = 0.0f;
+    morph_reach_.clear();
     morph_sets_.clear();
     morph_pool_ = nullptr;
     morph_offsets_.reset();

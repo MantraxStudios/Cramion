@@ -1,0 +1,285 @@
+<foto medio="titan-gananes" alt="El héroe de TITAN OF FURY, de espaldas, frente a dos enemigos en una arena de piedra">TITAN OF FURY, hecho con Cramion y programado en C++.</foto>
+<p>
+  Ocho cosas que hacen falta en casi cualquier juego, con el script completo. Crea el archivo con ese nombre en
+  <code>Assets/Scripts</code>, pega el código y guarda: se compila solo. Todos están probados en el reproductor de la 3.2.0.
+</p>
+<div class="note">
+  Donde pone <code>"Player"</code> se mira la etiqueta del objeto. Selecciona a tu personaje y ponle la etiqueta <em>Player</em> en
+  el Inspector, arriba del todo.
+</div>
+
+<h3 id="receta-puerta">Una puerta que se abre sola</h3>
+<p>
+  Pon delante de la puerta un objeto vacío con un <strong>Box Collider</strong>, marca <em>Es trigger</em> y añade este script.
+  Arrastra la puerta a <em>hoja</em>.
+</p>
+<p class="file">Assets/Scripts/PuertaSola.cpp</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class PuertaSola : public Script {
+public:
+    Property&lt;Entity&gt; hoja{this, "hoja", {}, Tooltip("La pieza que se mueve")};
+    Property&lt;Vec3&gt; recorrido{this, "recorrido", Vec3{0, 3, 0}, Tooltip("Cuánto se mueve")};
+    Property&lt;float&gt; segundos{this, "segundos", 0.8f, Range(0.1f, 5)};
+
+    void start() override { cerrada_ = hoja.get().localPosition(); }
+    void onTriggerEnter(Entity quien) override { if (quien.tag() == "Player") dentro_ = true; }
+    void onTriggerExit(Entity quien) override { if (quien.tag() == "Player") dentro_ = false; }
+
+    void update(float dt) override {
+        abierta_ = Mathf::moveTowards(abierta_, dentro_ ? 1.0f : 0.0f, dt / segundos);
+        const float t = Mathf::smoothstep(0.0f, 1.0f, abierta_);   // arranca y frena suave
+        hoja.get().setLocalPosition(cerrada_ + recorrido.get() * t);
+    }
+
+private:
+    Vec3 cerrada_;
+    float abierta_ = 0.0f;   // 0 = cerrada, 1 = abierta
+    bool dentro_ = false;
+};
+
+CRAMION_SCRIPT(PuertaSola)</code></pre>
+
+<h3 id="receta-usar">Usar lo que tienes delante</h3>
+<p>
+  Una sola tecla para cofres, puertas e interruptores. El truco es una clase base: todo lo que se pueda usar hereda de
+  <code>Usable</code>, y el jugador no necesita saber qué es.
+</p>
+<p class="file">Assets/Scripts/Usable.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+
+struct Usable {
+    virtual ~Usable() = default;
+    virtual void usar(cramion::Entity quien) = 0;
+};</code></pre>
+<p>Este va en la cámara. Lanza un rayo hacia donde miras y enseña un aviso si hay algo que usar.</p>
+<p class="file">Assets/Scripts/Usar.cpp</p>
+<pre><code class="language-cpp">#include "Usable.h"
+using namespace cramion;
+
+class Usar : public Script {
+public:
+    Property&lt;float&gt; alcance{this, "alcance", 3.0f, Tooltip("Metros")};
+    Property&lt;Entity&gt; aviso{this, "aviso", {}, Tooltip("Un texto que diga «Pulsa E»")};
+
+    void update(float) override {
+        Usable* cosa = nullptr;
+        RaycastHit choque;
+        // El último argumento es lo que el rayo no debe tocar: el jugador, padre de la cámara.
+        if (Physics::raycast(entity().position(), entity().forward(), alcance, &amp;choque, entity().parent()))
+            cosa = choque.entity.script&lt;Usable&gt;();
+
+        if (aviso.get().valid()) aviso.get().setActive(cosa != nullptr);
+        if (cosa != nullptr &amp;&amp; Input::keyDown("E")) cosa-&gt;usar(entity());
+    }
+};
+
+CRAMION_SCRIPT(Usar)</code></pre>
+<p>Y esto es algo que se usa, un interruptor de la luz. Necesita un collider para que el rayo lo toque.</p>
+<p class="file">Assets/Scripts/Interruptor.cpp</p>
+<pre><code class="language-cpp">#include "Usable.h"
+using namespace cramion;
+
+class Interruptor : public Script, public Usable {
+public:
+    Property&lt;Entity&gt; luz{this, "luz", {}, Requires("Light")};
+
+    void usar(Entity) override { luz.get().setActive(!luz.get().active()); }
+};
+
+CRAMION_SCRIPT(Interruptor)</code></pre>
+
+<h3 id="receta-pausa">Pausar con Escape</h3>
+<p>
+  Haz un panel de interfaz con un botón <em>Seguir</em> y déjalo desactivado. Pon el script en otro objeto que esté siempre
+  activo. En el botón, arrastra ese objeto a <em>Objeto del script</em> y escribe <code>OnSeguir</code> en <em>Al hacer clic</em>.
+</p>
+<p class="file">Assets/Scripts/Pausa.cpp</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Pausa : public Script {
+public:
+    Property&lt;Entity&gt; panel{this, "panel", {}, Tooltip("El menú de pausa, desactivado")};
+
+    void awake() override { on("OnSeguir", [this](const Value&amp;) { pausar(false); }); }
+    void update(float) override { if (Input::keyDown("Escape")) pausar(!pausado_); }
+
+private:
+    void pausar(bool si) {
+        pausado_ = si;
+        Time::setTimeScale(si ? 0.0f : 1.0f);   // con 0 se paran la física y las animaciones
+        panel.get().setActive(si);              // la interfaz sigue funcionando
+    }
+    bool pausado_ = false;
+};
+
+CRAMION_SCRIPT(Pausa)</code></pre>
+
+<h3 id="receta-cuenta">Una cuenta atrás</h3>
+<p>
+  Va en un texto de la interfaz. Es una <a href="corrutinas.html">corrutina</a>: espera un segundo entre número y número sin parar
+  el juego.
+</p>
+<p class="file">Assets/Scripts/CuentaAtras.cpp</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class CuentaAtras : public Script {
+public:
+    Property&lt;int&gt; desde{this, "desde", 3};
+
+    void start() override { startCoroutine(contar()); }
+
+private:
+    Task&lt;&gt; contar() {
+        for (int i = desde; i &gt; 0; --i) {
+            entity().setText(std::to_string(i));
+            co_await waitSeconds(1.0f);
+        }
+        entity().setText("¡Ya!");
+        co_await waitSeconds(0.8f);
+        entity().setActive(false);
+    }
+};
+
+CRAMION_SCRIPT(CuentaAtras)</code></pre>
+
+<h3 id="receta-plataforma">Una plataforma que te lleva</h3>
+<p>
+  Ponle un collider y un <strong>Rigidbody</strong> de tipo <em>Cinematico</em>. Quien se suba encima viaja con ella, sea un
+  personaje o una caja. No la pongas demasiado rápida: con 8 metros en 2 segundos, la caja se queda atrás.
+</p>
+<p class="file">Assets/Scripts/PlataformaMovil.cpp</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class PlataformaMovil : public Script {
+public:
+    Property&lt;Vec3&gt; recorrido{this, "recorrido", Vec3{0, 0, 8}, Tooltip("Hasta dónde va")};
+    Property&lt;float&gt; segundos{this, "segundos", 4.0f, Tooltip("Cada viaje"), Range(0.5f, 60)};
+
+    void start() override { salida_ = entity().position(); }
+
+    // En fixedUpdate, al paso de la física: en update, la caja se iría corriendo de su sitio.
+    void fixedUpdate(float dt) override {
+        reloj_ += dt;
+        const float t = Mathf::pingPong(reloj_ / segundos, 1.0f);   // 0, 1, 0, 1...
+        entity().setPosition(salida_ + recorrido.get() * Mathf::smoothstep(0.0f, 1.0f, t));
+    }
+
+private:
+    Vec3 salida_;
+    float reloj_ = 0.0f;
+};
+
+CRAMION_SCRIPT(PlataformaMovil)</code></pre>
+
+<h3 id="receta-fundido">Cambiar de escena con un fundido</h3>
+<p>
+  Haz una imagen negra que tape toda la pantalla y ponle este script. Al empezar la escena se aclara sola.
+</p>
+<p class="file">Assets/Scripts/Fundido.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Fundido : public Script {
+public:
+    Property&lt;float&gt; segundos{this, "segundos", 0.6f, Range(0.1f, 5)};
+
+    void start() override;
+    void irA(const std::string&amp; escena);   // la llaman los demás
+
+private:
+    Task&lt;&gt; velo(float de, float a);
+    Task&lt;&gt; salir(std::string escena);
+};</code></pre>
+<p class="file">Assets/Scripts/Fundido.cpp</p>
+<pre><code class="language-cpp">#include "Fundido.h"
+
+void Fundido::start() { startCoroutine(velo(1.0f, 0.0f)); }
+
+void Fundido::irA(const std::string&amp; escena) { startCoroutine(salir(escena)); }
+
+Task&lt;&gt; Fundido::velo(float de, float a) {
+    for (float t = 0.0f; t &lt; 1.0f; t += Time::unscaledDeltaTime() / segundos) {
+        entity().setAlpha(Mathf::lerp(de, a, t));
+        co_await nextFrame();
+    }
+    entity().setAlpha(a);
+}
+
+// El texto va por valor: la corrutina sigue viva cuando el que llamó ya terminó.
+Task&lt;&gt; Fundido::salir(std::string escena) {
+    co_await velo(0.0f, 1.0f);
+    Scene::load(escena);
+}
+
+CRAMION_SCRIPT(Fundido)</code></pre>
+<p>Desde cualquier otro script, con <code>#include "Fundido.h"</code>:</p>
+<pre><code class="language-cpp">Scene::find("Velo").script&lt;Fundido&gt;()-&gt;irA("Nivel2");</code></pre>
+
+<h3 id="receta-control">Un punto de control</h3>
+<p>
+  Un trigger que recuerda hasta dónde has llegado, aunque cierres el juego. Pon uno en cada sitio y dale a cada uno su número.
+</p>
+<p class="file">Assets/Scripts/PuntoDeControl.cpp</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class PuntoDeControl : public Script {
+public:
+    Property&lt;int&gt; numero{this, "numero", 1, Tooltip("Distinto en cada uno")};
+
+    void start() override {
+        if (Prefs::getInt("punto", 0).asInt() != numero) return;
+        const Entity jugador = Scene::findWithTag("Player");
+        if (jugador.valid()) jugador.setPosition(entity().position());
+    }
+    void onTriggerEnter(Entity quien) override {
+        if (quien.tag() == "Player") Prefs::setInt("punto", numero);
+    }
+};
+
+CRAMION_SCRIPT(PuntoDeControl)</code></pre>
+<p>Para guardar algo más que un número, mira <a href="guardado.html">Guardado</a>.</p>
+
+<h3 id="receta-golpe">Un golpe que se oye y se nota</h3>
+<p>Suena más fuerte cuanto más fuerte choca, y mueve la cámara. El objeto necesita un Rigidbody y un collider.</p>
+<p class="file">Assets/Scripts/Golpe.cpp</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Golpe : public Script {
+public:
+    Property&lt;AudioClip&gt; sonido{this, "sonido"};
+
+    void onCollisionEnter(const Collision&amp; c) override {
+        const float fuerza = Mathf::clamp01(c.relativeVelocity.length() / 10.0f);
+        if (fuerza &lt; 0.15f) return;                 // un roce no suena
+        Audio::playOneShot(sonido, c.point, fuerza);
+        Camera::shake(fuerza * 0.5f, 0.25f);        // cuánto y cuántos segundos
+    }
+};
+
+CRAMION_SCRIPT(Golpe)</code></pre>
+
+<h3 id="receta-nada">Si tu script no hace nada</h3>
+<table>
+  <thead><tr><th>Qué pasa</th><th>Mira esto</th></tr></thead>
+  <tbody>
+    <tr><td>La clase no sale en el Inspector</td><td>Falta <code>CRAMION_SCRIPT(TuClase)</code> al final del <code>.cpp</code>, o no compila: el error está en la Consola.</td></tr>
+    <tr><td>No llegan los choques</td><td>Los dos objetos necesitan collider, y uno de ellos un Rigidbody o un Character Controller. Si uno es trigger, llega <code>onTriggerEnter</code>, no <code>onCollisionEnter</code>.</td></tr>
+    <tr><td>Va más deprisa en un PC que en otro</td><td>Multiplica por <code>dt</code> todo lo que avance en <code>update</code>.</td></tr>
+    <tr><td>A veces no hace caso a una tecla</td><td><code>Input::keyDown</code> se mira en <code>update</code>. En <code>fixedUpdate</code> se pierden pulsaciones, porque no se llama en todos los frames.</td></tr>
+    <tr><td>Dejó de funcionar a mitad del juego</td><td>Falló, y el motor lo desactivó para que siguiera el resto. La Consola dice el archivo y la línea.</td></tr>
+  </tbody>
+</table>
+<p>
+  Más código, por temas: <a href="ejemplo-jugador.html">jugador</a>, <a href="ejemplo-camara.html">cámara</a>,
+  <a href="ejemplo-disparo.html">disparo</a>, <a href="ejemplo-spawner.html">enemigos</a>, <a href="ejemplo-ia.html">patrullas</a>,
+  <a href="ejemplo-vehiculo.html">vehículo</a> y <a href="ejemplo-menu.html">menú</a>.
+</p>

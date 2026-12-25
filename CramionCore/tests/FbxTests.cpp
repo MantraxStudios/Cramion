@@ -908,6 +908,68 @@ void testVertexColors(asset::FbxLoader loader) {
     check(plain.ok && plain.model.vertex_colors.empty(), "sin LayerElementColor: sin color de vertice");
 }
 
+// Dos triangulos que comparten arista (mismo sitio, normal y UV). `apart`: cada
+// uno sigue a un hueso; si no, los dos al primero.
+std::string twoBonesGltf(bool apart) {
+    std::vector<unsigned char> buffer;
+    const auto floats = [&](std::initializer_list<float> values) {
+        for (const float f : values) {
+            unsigned char b[4];
+            std::memcpy(b, &f, 4);
+            buffer.insert(buffer.end(), b, b + 4);
+        }
+    };
+    floats({0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0});  // 0: posiciones
+    for (int i = 0; i < 6; ++i) floats({0, 0, 1});                   // 72: normales
+    floats({0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1});                    // 144: UV
+    for (int i = 0; i < 6; ++i) {                                    // 192: huesos
+        const unsigned char joints[4] = {static_cast<unsigned char>(apart && i >= 3 ? 1 : 0), 0, 0, 0};
+        buffer.insert(buffer.end(), joints, joints + 4);
+    }
+    for (int i = 0; i < 6; ++i) floats({1, 0, 0, 0});                                       // 216: pesos
+    for (int i = 0; i < 2; ++i) floats({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});  // 312: postura de reposo
+    std::ostringstream s;
+    s << R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,2]}],)"
+      << R"("nodes":[{"name":"Piel","mesh":0,"skin":0},{"name":"HuesoA"},{"name":"HuesoB"}],)"
+      << R"("skins":[{"joints":[1,2],"inverseBindMatrices":5}],)"
+      << R"("meshes":[{"name":"Malla","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2,)"
+      << R"("JOINTS_0":3,"WEIGHTS_0":4}}]}],)"
+      << R"("buffers":[{"byteLength":)" << buffer.size() << R"(,"uri":"data:application/octet-stream;base64,)"
+      << base64(buffer) << R"("}],)"
+      << R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":72},{"buffer":0,"byteOffset":72,"byteLength":72},)"
+      << R"({"buffer":0,"byteOffset":144,"byteLength":48},{"buffer":0,"byteOffset":192,"byteLength":24},)"
+      << R"({"buffer":0,"byteOffset":216,"byteLength":96},{"buffer":0,"byteOffset":312,"byteLength":128}],)"
+      << R"("accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},)"
+      << R"({"bufferView":1,"componentType":5126,"count":6,"type":"VEC3"},)"
+      << R"({"bufferView":2,"componentType":5126,"count":6,"type":"VEC2"},)"
+      << R"({"bufferView":3,"componentType":5121,"count":6,"type":"VEC4"},)"
+      << R"({"bufferView":4,"componentType":5126,"count":6,"type":"VEC4"},)"
+      << R"({"bufferView":5,"componentType":5126,"count":2,"type":"MAT4"}]})";
+    return s.str();
+}
+
+void testGltfTouchingBones() {
+    std::printf("\n[Vertices iguales de huesos distintos (glTF), assimp]\n");
+    const LoadResult together = load(writeTemp("bones_same.gltf", twoBonesGltf(false)), asset::FbxLoader::Assimp, false);
+    const LoadResult apart = load(writeTemp("bones_apart.gltf", twoBonesGltf(true)), asset::FbxLoader::Assimp, false);
+    check(together.ok && apart.ok, "se leen");
+    if (!together.ok || !apart.ok) {
+        std::printf("    %s %s\n", together.error.c_str(), apart.error.c_str());
+        return;
+    }
+    std::printf("    del mismo hueso %zu vertices, de dos %zu\n", together.model.vertices.size(),
+                apart.model.vertices.size());
+    check(together.model.vertices.size() == 4, "del mismo hueso se unen");
+    check(apart.model.vertices.size() == 6, "de huesos distintos no");
+    bool rigid = apart.model.indices.size() == 6;
+    for (std::size_t t = 0; rigid && t + 2 < apart.model.indices.size(); t += 3) {
+        const auto bone = [&](std::size_t k) { return apart.model.vertices[apart.model.indices[t + k]].joints[0]; };
+        rigid = bone(0) == bone(1) && bone(1) == bone(2);
+    }
+    check(rigid, "ningun triangulo queda entre dos huesos");
+    check(approx(apart.model.vertices[0].uv.x, apart.model.vertices[0].position.x, 1e-5f), "las UV, como estaban");
+}
+
 // Un triangulo con COLOR_0 (VEC4 float): rojo, verde y azul con alfa 0.5.
 std::string coloredGltf() {
     std::vector<unsigned char> buffer;
@@ -1022,6 +1084,7 @@ int main(int argc, char** argv) {
         testVertexColors(asset::FbxLoader::Assimp);
         testVertexColors(asset::FbxLoader::Ufbx);
         testGltfVertexColors();
+        testGltfTouchingBones();
     }
     std::string env;
 #if defined(_WIN32)

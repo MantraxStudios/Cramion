@@ -1,0 +1,138 @@
+<foto medio="arena" alt="El héroe de TITAN OF FURY en una arena de piedra al sol, con enemigos y un titán detrás">TITAN OF FURY con el trazado completo en tiempo real, en Cramion 3.2.0.</foto>
+<p>
+  Con path tracing, cada píxel lanza rayos que rebotan por la escena, como en Cycles o Arnold. De ahí salen solas las sombras
+  suaves, la luz que rebota en las paredes y los reflejos: no hay que hornear nada ni colocar sondas. En Cramion sirve para dos
+  cosas: <strong>jugar</strong>, en tiempo real, y sacar una <strong>imagen de referencia</strong> en el editor.
+</p>
+
+<h3 id="pt-necesitas">Qué hace falta</h3>
+<ul>
+  <li>Una tarjeta <strong>NVIDIA RTX</strong>. El ruido de los rayos lo limpia DLSS Ray Reconstruction, que solo funciona ahí.</li>
+  <li>El driver <strong>580</strong> o más nuevo.</li>
+</ul>
+<p>En cualquier otro PC la opción no se puede activar, te dice por qué y el juego sigue con el render de siempre.</p>
+
+<h3 id="pt-encender">Encenderlo</h3>
+<ol>
+  <li>Abre <em>Ventana &gt; Configuración gráfica</em> y baja hasta <strong>Iluminación</strong>.</li>
+  <li>En la lista, elige <strong>Trazado completo en tiempo real</strong>. Las otras dos son <em>Clásica (mapas de sombra)</em> y
+    <em>Rayos (RTX)</em>, que traza sombras, reflejos y luz rebotada pero no toda la imagen.</li>
+  <li>Debajo sale el estado. Cuando ponga <strong>en marcha</strong>, dale a Play: sigue puesto.</li>
+</ol>
+<p>
+  También está en la vista Escena: clic derecho en el botón <strong>Path Tracing</strong> y <em>En tiempo real (también en
+  Play)</em>. Se guarda con el proyecto. El juego que exportes lo enciende en las tarjetas de gama alta y lo deja apagado en
+  las demás, para que vaya fluido.
+</p>
+
+<h3 id="pt-ajustes">Los tres ajustes</h3>
+<table>
+  <thead><tr><th>Ajuste</th><th>De fábrica</th><th>Cuándo tocarlo</th></tr></thead>
+  <tbody>
+    <tr><td>Rebotes de la luz</td><td>3 (1 a 8)</td><td>Al aire libre bastan 2 o 3. En un interior o una cueva, 4 o más: con menos, los rincones se quedan negros. Cada rebote cuesta GPU.</td></tr>
+    <tr><td>Rayos por píxel</td><td>1 (1 a 4)</td><td>Con 1 basta casi siempre. Con 2 o más, las sombras y lo que se mueve salen más limpios, y cada uno repite el coste.</td></tr>
+    <tr><td>Tamaño del sol</td><td>0,53° (0,1 a 20)</td><td>El de fábrica es el de verdad. Más grande, sombras más blandas, como con una nube fina delante.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="pt-fluido">Que vaya fluido</h3>
+<p>Medido en una RTX 4060 Ti a 1680 × 1050:</p>
+<table>
+  <thead><tr><th>Escena</th><th>GPU por frame</th></tr></thead>
+  <tbody>
+    <tr><td>Una arena con un personaje de veinte metros, sin escalar</td><td>13,5 ms</td></tr>
+    <tr><td>Un valle con 1600 bosques, sin escalar</td><td>17,0 ms</td></tr>
+    <tr><td>El mismo valle con 60 FPS de objetivo</td><td>9,5 ms</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li>Marca <strong>Optimización adaptativa</strong> y pon en <em>Objetivo</em> los FPS que quieres: elige solo el modo de DLSS
+    que llega. Es lo que más se nota, como en la última fila. En el juego exportado va siempre puesta.</li>
+  <li>Baja los rebotes a 2 antes que nada más.</li>
+  <li>En una tarjeta de 8 GB, cierra el editor para probar el juego exportado: los dos se reparten la memoria de vídeo.</li>
+</ul>
+
+<h3 id="pt-menu">Una opción en el menú de tu juego</h3>
+<p>
+  Tu jugador puede no tener una RTX, así que ofrécelo como opción. Este script lo enciende y lo apaga con <kbd>F9</kbd>, lo
+  recuerda para la próxima vez y escribe en un texto cómo está. Ponlo en un objeto vacío y arrastra a <em>rotulo</em> un texto de
+  la interfaz.
+</p>
+<p class="file">Assets/Scripts/OpcionTrazado.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class OpcionTrazado : public Script {
+public:
+    Property&lt;Entity&gt; rotulo{this, "rotulo", {}, Tooltip("Donde escribe cómo está")};
+
+    void start() override;
+    void update(float dt) override;
+    void cambiar();   // pública: la puede llamar también un botón
+
+private:
+    void pintar();
+};</code></pre>
+<p class="file">Assets/Scripts/OpcionTrazado.cpp</p>
+<pre><code class="language-cpp">#include "OpcionTrazado.h"
+
+void OpcionTrazado::start() { pintar(); }
+
+void OpcionTrazado::update(float) {
+    if (Input::keyDown("F9")) cambiar();
+}
+
+void OpcionTrazado::cambiar() {
+    const bool puesto = Graphics::get("path_tracing_realtime").asBool();
+    // set() devuelve false, y lo explica en la consola, si esta tarjeta no puede.
+    if (Graphics::set("path_tracing_realtime", !puesto).asBool()) Graphics::save();
+    pintar();
+}
+
+void OpcionTrazado::pintar() {
+    const Entity texto = rotulo.get();
+    if (!texto.valid()) return;
+    const bool puesto = Graphics::get("path_tracing_realtime").asBool();
+    std::string estado = puesto ? "sí (F9)" : "no (F9)";
+    if (!Graphics::get("path_tracing_realtime_supported").asBool())   // dice por qué no se puede
+        estado = Graphics::get("path_tracing_realtime_status").asString();
+    texto.setText("Path tracing: " + estado);
+}
+
+CRAMION_SCRIPT(OpcionTrazado)</code></pre>
+<p>Los tres ajustes también tienen su clave, en <a href="graphics.html">Graphics</a>.</p>
+
+<h3 id="pt-ven">Qué ven los rayos</h3>
+<foto medio="orilla-rio" alt="Un árbol junto a un río, con la luz atravesando las hojas y la hierba">La luz atraviesa las hojas y la copa da sombra. La hierba se dibuja, pero la luz no rebota en ella.</foto>
+<table>
+  <thead><tr><th>Qué</th><th>¿Rebota la luz en ello?</th></tr></thead>
+  <tbody>
+    <tr><td>Modelos del escenario</td><td>Sí, con sus materiales.</td></tr>
+    <tr><td>Personajes animados</td><td>Sí, los 32 más cercanos.</td></tr>
+    <tr><td>Terreno</td><td>Sí, con una malla de hasta 512 × 512 celdas.</td></tr>
+    <tr><td>Árboles de la Vegetación</td><td>Sí, hasta donde los dibuja el bosque: entre 350 y 1200 m.</td></tr>
+    <tr><td>Mundos de bloques</td><td>Sí, a 40 m del punto. Más allá quedan los mapas de sombras.</td></tr>
+    <tr><td>Hierba y plantas</td><td>No, ni salen en los reflejos. Su sombra del sol sí se ve: viene de unos mapas aparte.</td></tr>
+    <tr><td>Vidrio, agua y partículas</td><td>Se dibujan encima, como siempre.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="pt-referencia">La imagen de referencia</h3>
+<p>
+  El botón <strong>Path Tracing</strong> de la vista Escena acumula rayos mientras no toques nada, y la imagen se va limpiando.
+  Sirve para comprobar tu luz: si con el render normal un rincón sale mucho más claro que aquí, ahí falta sombra. Con clic derecho
+  eliges los <em>Rebotes</em> (1 a 12) y las <em>Muestras</em> (16 a 16.384). El contador de al lado se pone verde cuando termina, y
+  mover la cámara o cambiar algo empieza de nuevo. Funciona en cualquier tarjeta con trazado de rayos.
+</p>
+
+<h3 id="pt-problemas">Si no se enciende</h3>
+<table>
+  <thead><tr><th>Lo que dice</th><th>Qué hacer</th></tr></thead>
+  <tbody>
+    <tr><td>Trazado de rayos: la GPU no lo admite</td><td>La tarjeta no traza rayos. Usa la iluminación clásica con <a href="iluminacion-horneada.html">luz horneada</a>.</td></tr>
+    <tr><td>DLSS Ray Reconstruction y un motivo</td><td>Actualiza el driver de NVIDIA. Si la tarjeta no es RTX, elige <em>Rayos (RTX)</em>.</td></tr>
+    <tr><td>en pausa: manda el path tracing de referencia</td><td>Apaga el botón <strong>Path Tracing</strong> de la vista Escena.</td></tr>
+    <tr><td>preparandose, esperando la escena de rayos</td><td>Espera unos segundos: la primera vez compila sus shaders.</td></tr>
+  </tbody>
+</table>

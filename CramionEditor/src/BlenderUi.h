@@ -78,6 +78,11 @@ enum class Glyph : int {
     Bone,
     Blueprint,
     Mesh,
+    // Barras de herramientas de los modos Unreal y Unity
+    Save,
+    Gear,
+    Layers,
+    Store,
     Count
 };
 

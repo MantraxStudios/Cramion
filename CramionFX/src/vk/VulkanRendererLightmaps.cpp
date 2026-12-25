@@ -312,7 +312,8 @@ std::array<core::Vec3, 9> VulkanRenderer::readSkyIrradianceSh() {
     readback.create(device_, kBytes, vk::BufferUsageFlagBits::eTransferDst,
                     vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
     device_.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
-        const vk::BufferCopy region{0, 0, kBytes};
+        // El del cielo despejado: las nubes van y vienen, y el horneado se queda.
+        const vk::BufferCopy region{IblProbe::kClearOffset, 0, kBytes};
         cmd.copyBuffer(*source.handle(), *readback.handle(), region);
     });
     core::Vec4 coefficients[9];

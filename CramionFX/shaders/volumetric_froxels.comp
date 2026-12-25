@@ -1,148 +1,652 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-// Niebla de lo transparente en froxels (Cramion 3.0, render.FogOnTransparents
-// = 2; TransparentFog.h): la MISMA luz volumetrica que volumetric.frag (polvo,
-// volumenes de niebla, sol con sus cascadas, cielo y luces locales), pero en
-// un volumen fijo de columnas de pantalla x rebanadas exponenciales en vez de
-// un rayo por pixel hasta lo opaco. Las particulas, los VFX, los sprites, el
-// vidrio y el agua leen en el la luz dispersada y la transmitancia desde la
-// camara hasta su propio fragmento (transparent_fog_common.glsl), y asi dejan
-// de "brillar" a traves de la niebla iluminada.
+// El aire de la escena como un volumen de verdad (AirVolume.h): la niebla por
+// altura del post-procesado, rota en bancos, el polvo de la luz volumetrica y
+// los volumenes de niebla (FogVolume), iluminados por el sol (con la sombra de
+// lo que lo tapa: rayos entre los arboles, la estela oscura de una roca), por
+// el cielo y por las lamparas. Es el volumen de Blender Cycles contado con
+// rebanadas ("froxels": Wronski 2014, Hillaire 2015) en vez de con caminos.
 //
-// Cada hilo es una columna: recorre sus rebanadas de cerca a lejos, integra
-// cada tramo como volumetric.frag (integral exacta con fuente constante) y
-// guarda en cada texel lo acumulado hasta el borde lejano de su rebanada.
-// Rebanada k: de cerca * (lejos/cerca)^(k/N) a cerca * (lejos/cerca)^((k+1)/N)
-// (la primera desde la camara). Mas alla de la distancia maxima del rayo
-// (push.params.w, la de volumetric.frag) ya no se suma nada, como en lo opaco.
-// Sin jitter (no hay filtro temporal): un punto fijo por subtramo.
+// La pantalla se parte en columnas de unos 8 pixeles y cada columna en
+// rebanadas, finas cerca y gruesas lejos (reparto cuadratico). En cada celda:
+//
+//   1. un punto al azar de dentro, distinto en cada frame: que densidad hay y
+//      cuanta luz le llega;
+//   2. se mezcla con lo que habia ahi en los frames anteriores (la celda se
+//      busca donde estaba: el aire no se mueve con la camara), con un peso que
+//      sale del tiempo y no de los frames: a 30 y a 60 por segundo se ve igual;
+//   3. y se acumula de cerca a lejos (integral exacta con fuente constante).
+//
+// Lo opaco, el cielo, el agua, el vidrio, las particulas y los sprites leen el
+// volumen a su distancia (air_volume.glsl). Mas alla del alcance sigue la
+// formula de la niebla por altura (heightFog en lighting.frag), con el color
+// que se deja aqui en el penultimo plano: el mismo aire, sin costura.
+//
+// Reparto de la luz en cada punto, por unidad de densidad:
+//   sol     un rebote con la fase de dos lobulos (hacia el sol brilla) y
+//           apagado por la niebla que hay hasta el, mas lo que rebota muchas
+//           veces: un resplandor ancho (la niebla densa no se pone negra: se
+//           vuelve blanca);
+//   cielo   el que se ve de fondo, por la misma fase: dorada hacia un sol bajo,
+//           azulada de espaldas a el;
+//   locales cada lampara con su 1/d^2, su cono y su sombra.
 
-#define VOLUMETRIC_FROXELS 1
 #include "volumetric_common.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(set = 0, binding = 10, rgba16f) uniform writeonly image3D froxel_volume;
+layout(set = 0, binding = 10, rgba16f) uniform writeonly image3D air_integrated;
+layout(set = 0, binding = 11, rgba16f) uniform writeonly image3D air_history_out;
+layout(set = 0, binding = 12) uniform sampler3D air_history_in;
+layout(set = 0, binding = 13) uniform sampler3D fog_noise;
+// GpuAirVolume (AirVolume.h)
+layout(std140, set = 0, binding = 14) uniform AirVolumeBuffer {
+    mat4 previous_view_projection;  // sin jitter, la del frame que dejo la historia
+    vec4 previous_camera;  // xyz = posicion, w = 1 si la historia vale
+    vec4 grid;             // x = alcance (m), y = rebanadas; z, w = los de la historia
+    vec4 jitter;           // xy = punto dentro de la columna, z = dentro de la rebanada (0..1), w = peso de lo nuevo
+    vec4 fog;              // x = densidad (1/m), y = caida (1/m), z = altura base (m, de la escena), w = cuanto tapa el cielo de arriba
+    vec4 fog_span;         // x = desde (m), y = hasta (m), z = 1 guardar la historia
+    vec4 fog_color;        // rgb = color (lineal), w = anisotropia
+    vec4 banks;            // x = cuanto se rompe, y, z = baldosas por metro (grande, fina), w = aplastado
+    vec4 noise_large;      // xyz = desplazamiento del ruido grande (0..1)
+    vec4 noise_fine;       // del fino
+    vec4 noise_dust;       // del polvo
+} air;
+// GI de pantalla o por rayos: a = cuanto cielo ve la superficie.
+layout(set = 0, binding = 15) uniform sampler2D gi_map;
+// Lo mas lejano que se ve en cada columna (air_limits.comp).
+layout(set = 0, binding = 16) uniform sampler3D air_limits;
+// El cielo en todas direcciones (sky_lut.frag) y la sombra de las nubes: los
+// mismos de lighting_body.glsl.
+layout(set = 0, binding = 17) uniform sampler2D sky_lut;
+layout(set = 0, binding = 18) uniform sampler2DArray cloud_shadow_map;
+#include "cloud_layer.glsl"
 
-// Subtramos por rebanada: uno cada kSubStep metros (las rebanadas lejanas son
-// largas), como mucho kMaxSubSteps.
-const float kSubStep = 2.0;
-const int kMaxSubSteps = 4;
+#include "air_medium.glsl"
+
+// La historia se guarda por estas escalas: de noche, con niebla fina, la luz
+// por metro no cabe en un half float con precision.
+const vec4 kHistoryScale = vec4(1024.0, 1024.0, 1024.0, 64.0);
+// Celda sin calcular (detras de todo lo que se veia): cualquier mezcla con
+// ella sale negativa y cuenta como sin historia.
+const float kUnknown = -4000.0;
+// Hasta donde se mira la niebla que hay entre un punto y el sol (m). Mas lejos
+// el sol de las superficies tampoco se apaga: la niebla quedaria mas oscura
+// que el suelo que tiene debajo.
+const float kSunPath = 60.0;
+// La sombra de lo opaco en el aire no es negra del todo: le llega algo de lo
+// que rebota en el aire de al lado (parte de la luz de muchos rebotes).
+const float kMultiLeak = 0.12;
+// Con el sol casi en el horizonte, mas: la luz cruza cientos de metros de aire
+// de lado y los rayos se abren en un resplandor ancho.
+const float kLowSunLeak = 0.35;
+// Dentro de una casa el sol que entra por una ventana dibuja un haz: hay mas
+// polvo en el aire y el ojo esta hecho a la sombra. Cuanto mas brilla ahi.
+const float kIndoorBeam = 2.0;
+
+// Del rayo de esta columna (de este frame).
+vec3 column_origin;
+vec3 column_direction;
+vec3 to_sun;
+vec3 fog_once;      // sol: un rebote en la niebla (fase incluida)
+vec3 fog_many;      // sol: muchos rebotes, por igual en todas direcciones
+vec3 dust_once;     // sol en el polvo
+vec3 fog_sky;       // cielo en la niebla
+vec3 fog_shade;     // y en la que esta a la sombra: lo que tapa el sol tapa tambien su halo
+vec3 dust_sky;
+float sky_open;     // cuanto cielo ve el aire de esta columna (0..1)
+float multi_leak;   // kMultiLeak o kLowSunLeak, segun la altura del sol
+float beam;         // 1 al aire libre, 1 + kIndoorBeam en un interior
+bool has_sun;
+int point_count;
+int spot_count;
+vec2 point_segments[kMaxPointLights];
+vec2 spot_segments[kMaxSpotLights];
+bool any_local;
+float banks_amount;  // cuanto se rompe la niebla (0..1): a la mitad del ajuste ya se nota
+float height_fraction;  // de la ultima celda: que parte de la densidad es niebla por altura
+vec3 lamp_fraction;     // y que parte de su luz es de las lamparas
+
+// Sol que dejan pasar las nubes en unos puntos de la columna (sus sombras son
+// grandes: entre medias, una recta).
+const int kCloudTaps = 6;
+const float kFogHaze = 42000.0;  // m: el aire que funde lo lejano con el horizonte (kCloudHaze; water.frag)
+float cloud_light[kCloudTaps];
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// --- Cielo ---
+
+// El cielo en una direccion, sin astros (skyColor de lighting_body.glsl): bajo
+// el horizonte, la bruma del horizonte que se apaga hacia el suelo.
+vec3 skyAt(vec3 direction) {
+    float below = 1.0;
+    if (direction.y < 0.002) {
+        below = mix(0.85, 0.2, smoothstep(0.0, 0.15, -direction.y));
+        direction = normalize(vec3(direction.x, 0.002, direction.z));
+    }
+    float azimuth = abs(direction.x) + abs(direction.z) > 1e-6 ? atan(direction.z, direction.x) : 0.0;
+    float v = 0.5 + 0.5 * sqrt(asin(clamp(direction.y, 0.0, 1.0)) / (0.5 * kPi));
+    return textureLod(sky_lut, vec2(azimuth / (2.0 * kPi) + 0.5, v), 0.0).rgb * below;
+}
+
+// Coseno del angulo dentro del que un lobulo de Henyey-Greenstein manda la
+// parte `q` de su luz.
+float lobeCosine(float g, float q) {
+    float s = (1.0 - g * g) / (1.0 + g - 2.0 * g * q);
+    return clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);
+}
+
+// Luz del cielo que una gota de niebla manda a la camara mirando hacia
+// `direction`: la de todas partes, pesada con la fase. Se lee en anillos
+// alrededor de la direccion, cada uno donde la fase deja su parte de la luz
+// (con 26 lecturas, a menos de un 10 % de la integral, sin ondas).
+vec3 skyThroughPhase(vec3 direction) {
+    const int kRingTaps[5] = int[](4, 6, 8, 4, 4);
+    const float kRingEnergy[5] = float[](0.06, 0.24, 0.52, 0.84, 0.5);  // en su lobulo; el ultimo, el de atras
+    const float kRingWeight[5] = float[](0.12, 0.24, 0.32, 0.32, 1.0);
+    float g = clamp(air.fog_color.w, 0.02, 0.95);
+    vec3 side = abs(direction.y) < 0.999 ? normalize(cross(vec3(0.0, 1.0, 0.0), direction)) : vec3(1.0, 0.0, 0.0);
+    vec3 up = cross(direction, side);
+    vec3 sum = vec3(0.0);
+    for (int ring = 0; ring < 5; ++ring) {
+        bool back = ring == 4;
+        float c = lobeCosine(back ? kFogBackLobe : g, kRingEnergy[ring]);
+        float s = sqrt(max(1.0 - c * c, 0.0));
+        vec3 light = vec3(0.0);
+        for (int i = 0; i < kRingTaps[ring]; ++i) {
+            float angle = (float(i) + 0.5 * float(ring & 1)) * (2.0 * kPi / float(kRingTaps[ring]));
+            light += skyAt(direction * c + (side * cos(angle) + up * sin(angle)) * s);
+        }
+        sum += light * (kRingWeight[ring] * (back ? kFogBackWeight : 1.0 - kFogBackWeight) / float(kRingTaps[ring]));
+    }
+    return sum;
+}
+
+// Un sol bajo es naranja muy saturado (Scene::updateSun: casi rojo a 5 grados)
+// y, sumado al azul del cielo, da rosa. El halo que pinta el cielo alrededor de
+// ese sol es ambar: el tono se lleva hasta el dorado y se le quita algo de
+// saturacion (en la niebla la luz ya ha rebotado). Un sol casi blanco apenas
+// cambia y uno rojo puro, puesto a proposito, se queda rojo.
+vec3 amberSun(vec3 c) {
+    float span = c.r - c.b;
+    if (c.g > c.r || c.b > c.g || span < 1e-6) return c;
+    float hue = (c.g - c.b) / span;  // 0 = rojo, 1 = amarillo
+    float weight = smoothstep(0.03, 0.15, hue);
+    hue = max(hue, mix(hue, 0.55, 0.9 * weight));
+    float blue = mix(c.b, max(c.b, c.r * 0.12), weight);
+    vec3 golden = vec3(c.r, blue + (c.r - blue) * hue, blue);
+    // Entre la misma luminancia (un rojo da muy poca: el halo se apagaba) y el
+    // mismo rojo.
+    return golden * mix(luminance(c) / max(luminance(golden), 1e-6), 1.0, 0.65);
+}
+
+// Luz del sol que dejan pasar las nubes en ese punto (lighting_body.glsl).
+float cloudShadow(vec3 p) {
+    return cloudSunlight(cloud_shadow_map, lights.cloud_shadow, p, to_sun);
+}
+
+// Sol que le llega al punto a `t` metros de la columna (0..1): lo que tapan
+// las cosas y las nubes. Sin sol, 1 (el cielo no baja).
+float sunAt(float t) {
+    if (!has_sun) return 1.0;
+    float u = sqrt(clamp(t / air.grid.x, 0.0, 1.0)) * float(kCloudTaps - 1);
+    int i = min(int(u), kCloudTaps - 2);
+    return sunVisibility(t) * mix(cloud_light[i], cloud_light[i + 1], clamp(u - float(i), 0.0, 1.0));
+}
+
+// Sol medio de la celda que empieza en t0: en t y a media celda de ahi (con un
+// solo punto, los rayos de sol temblaban en sus bordes).
+float cell_length;
+float sunSeen(float t, float t0) {
+    if (!has_sun) return 1.0;
+    float other = t + 0.5 * cell_length;
+    if (other > t0 + cell_length) other -= cell_length;
+    return 0.5 * (sunAt(t) + sunAt(other));
+}
+
+// Lo que deja pasar la niebla entre p y el sol, y lo que aporta el resto de
+// los rebotes. `optical` = espesor hasta el sol, `around` = espesor de la
+// niebla de alrededor.
+vec3 fogSun(float optical, float around, float visible) {
+    return fog_once * (exp(-optical) * visible * beam) +
+           fog_many * ((1.0 - exp(-around)) * exp(-0.25 * optical) * mix(multi_leak * sky_open, 1.0, visible));
+}
+
+// Color de la niebla por altura (luz por unidad de densidad) en p, con
+// `visible` = sol que le llega y `mean` = densidad media a esa altura.
+vec3 fogSource(vec3 p, float mean, float here, float toward, float visible) {
+    float falloff = air.fog.y;
+    float rise = falloff * max(to_sun.y, 0.02);
+    float path = (1.0 - exp(-rise * kSunPath)) / rise;
+    float optical = mean * 0.5 * (here + toward) * path;
+    float around = mean * here * min(1.0 / falloff, 40.0) * 1.5;
+    vec3 source = has_sun ? fogSun(optical, around, visible) : vec3(0.0);
+    // El cielo tambien baja algo dentro de la niebla espesa y a la sombra.
+    float under = mix(1.0, 0.85, 1.0 - exp(-around));
+    return source + mix(fog_shade, fog_sky, visible) * (sky_open * under);
+}
+
+// Luz dispersada (rgb, por metro) y extincion (a, 1/m) en el punto a `t`
+// metros; la celda va de t0 a t1 (para la media de las lamparas).
+vec4 airAt(float t, float t0, float t1) {
+    vec3 p = column_origin + column_direction * t;
+    float density = push.params.x;
+    float window = density > 0.0 ? dustWindow(t) : 0.0;
+    float sigma_dust = window > 0.0 ? density * window * dust(p) : 0.0;
+
+    // Niebla por altura: entera entre `desde` y `hasta`.
+    float mean = air.fog.x > 0.0 && t >= air.fog_span.x && t <= air.fog_span.y ? fogMean(p.y) : 0.0;
+    float amount = banks_amount * (1.0 - smoothstep(0.65, 1.0, t / air.grid.x));  // al final, como la formula lejana
+    float rise = (p.y - air.fog.z) * air.fog.y;
+    float here = mean > 1e-7 ? fogBanks(p, rise, amount) : 1.0;
+    float sigma_fog = mean * here;
+
+    int volumes = min(fog_volumes.count.x, kMaxFogVolumes);
+    float visible = -1.0;
+    vec3 source = vec3(0.0);
+    vec3 volume_albedo = vec3(0.0);  // color por densidad de los volumenes
+    float sigma_volume = 0.0;
+    for (int i = 0; i < volumes; ++i) {
+        vec3 local;
+        float sigma = fogVolumeDensity(i, p, local);
+        if (sigma <= 1e-7) continue;
+        if (visible < 0.0) visible = sunSeen(t, t0);
+        // Su propia sombra: lo que queda de volumen hacia el sol, con la
+        // densidad de aqui y la de un poco mas alla (el lado de alla oscuro).
+        vec3 local_sun = mat3(fog_volumes.volumes[i].to_local) * to_sun;
+        float left = fogVolumeExit(i, local, local_sun);
+        vec3 unused;
+        // (Con ruido, a un cuarto de grumo: el que hay delante da la sombra.)
+        float step_ahead = min(left * 0.35, mix(1e4, 0.0625 / max(fog_volumes.volumes[i].params.w, 1e-4), fog_volumes.volumes[i].params.z));
+        float ahead = fogVolumeDensity(i, p + to_sun * step_ahead, unused);
+        float optical = (0.4 * sigma + 0.6 * ahead) * min(left, 80.0);
+        float around = sigma * min(fog_volumes.volumes[i].shape.y, 40.0) * 0.5;
+        // El cielo alumbra desde arriba: un volumen espeso tiene la panza oscura.
+        float under = mix(1.0, 0.45 + 0.5 * clamp(local.y + 0.5, 0.0, 1.0), 1.0 - exp(-around));
+        vec3 light = (has_sun ? fogSun(optical, around, visible) : vec3(0.0)) +
+                     mix(fog_shade, fog_sky, visible) * (sky_open * under);
+        vec3 albedo = fog_volumes.volumes[i].color_density.rgb * sigma;
+        source += albedo * light;
+        volume_albedo += albedo;
+        sigma_volume += sigma;
+    }
+
+    float sigma = sigma_dust + sigma_fog + sigma_volume;
+    height_fraction = sigma > 0.0 ? sigma_fog / sigma : 0.0;
+    lamp_fraction = vec3(0.0);
+    if (sigma <= 1e-7) return vec4(0.0);
+    if (visible < 0.0) visible = sunSeen(t, t0);
+
+    if (sigma_fog > 0.0) {
+        vec3 ahead = p + to_sun * 12.0;
+        float toward = has_sun && amount > 0.0 ? fogBanksCoarse(ahead, rise + 12.0 * to_sun.y * air.fog.y, amount) : 1.0;
+        source += air.fog_color.rgb * sigma_fog * fogSource(p, mean, here, toward, visible);
+    }
+    if (sigma_dust > 0.0) {
+        // (En un interior al polvo le llega poco cielo: si no, el haz se perdia en un velo azul.)
+        source += sigma_dust * (dust_once * (visible * beam) + dust_sky * (mix(0.35, 1.0, visible) * mix(0.25, 1.0, sky_open)));
+    }
+
+    // Lamparas: la media de su 1/d^2 en la rebanada; la fase, el cono y la
+    // sombra, en el punto de este frame.
+    if (any_local) {
+        vec3 fog_albedo = (air.fog_color.rgb * sigma_fog + volume_albedo) * kPi;
+        vec3 lamps = vec3(0.0);
+        for (int l = 0; l < point_count; ++l) {
+            if (t1 <= point_segments[l].x || t0 >= point_segments[l].y) continue;
+            vec3 to_light = lights.points[l].position_range.xyz - column_origin;
+            float center = dot(to_light, column_direction);
+            float closest2 = max(dot(to_light, to_light) - center * center, 0.0);
+            float cosine;
+            vec3 light = pointLight(l, p, column_direction, cosine) * attenuationMean(t0, t1, center, closest2);
+            lamps += light * (fog_albedo * fogPhase(cosine) + vec3(sigma_dust * phaseFunction(cosine)));
+        }
+        for (int l = 0; l < spot_count; ++l) {
+            if (t1 <= spot_segments[l].x || t0 >= spot_segments[l].y) continue;
+            vec3 to_light = lights.spots[l].position_range.xyz - column_origin;
+            float center = dot(to_light, column_direction);
+            float closest2 = max(dot(to_light, to_light) - center * center, 0.0);
+            float cosine;
+            vec3 light = spotLight(l, p, column_direction, cosine) * attenuationMean(t0, t1, center, closest2);
+            lamps += light * (fog_albedo * fogPhase(cosine) + vec3(sigma_dust * phaseFunction(cosine)));
+        }
+        source += lamps;
+        lamp_fraction = lamps / max(source, vec3(1e-9));
+    }
+    return vec4(source, sigma);
+}
+
+// Espesor de la niebla por altura entre t0 y t1 metros del rayo (la formula de
+// heightFog, lighting.frag).
+float fogOptical(vec3 origin, vec3 direction, float t0, float t1) {
+    if (t1 <= t0) return 0.0;
+    float b = air.fog.y * direction.y;
+    float a0 = -(origin.y + direction.y * t0 - air.fog.z) * air.fog.y;
+    float a1 = a0 - b * (t1 - t0);
+    float a_max = max(a0, a1);
+    return abs(b) > 1e-6 ? air.fog.x * exp(min(a_max, 80.0)) * (1.0 - exp(min(a0, a1) - a_max)) / abs(b)
+                         : air.fog.x * exp(min(a0, 80.0)) * (t1 - t0);
+}
+
+// Rayo del mundo por el punto `uv` de la pantalla.
+void rayAt(vec2 uv, out vec3 origin, out vec3 direction) {
+    mat3 to_world = transpose(mat3(camera.view));
+    vec3 start = vec3(0.0);
+    if (camera.projection[2][3] == 0.0) start = vec3(viewFromDepth(uv, 0.0).xy, 0.0);  // ortografica: paralelos
+    origin = camera.position.xyz + to_world * start;
+    direction = to_world * normalize(viewFromDepth(uv, 0.5) - start);
+}
 
 void main() {
-    ivec3 size = imageSize(froxel_volume);
+    ivec3 size = imageSize(air_integrated);
     ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
-    if (cell.x >= size.x || cell.y >= size.y) {
-        return;
+    if (cell.x >= size.x || cell.y >= size.y) return;
+
+    int slices = int(air.grid.y + 0.5);
+    float reach = air.grid.x;
+    vec2 texel = 1.0 / vec2(size.xy);
+    vec2 taa = camera.jitter.xy * 0.5;  // las columnas no se mueven con el temblor del TAA
+    vec2 uv = (vec2(cell) + air.jitter.xy) * texel;
+    rayAt(uv + taa, column_origin, column_direction);
+    vec3 center_origin;
+    vec3 center_direction;
+    rayAt((vec2(cell) + 0.5) * texel + taa, center_origin, center_direction);
+
+    // --- Lo que se ve en el pixel de este frame ---
+    // La rebanada que atraviesa una superficie solo mira el aire de delante
+    // (si no, la luz de fuera se colaba por las paredes finas).
+    ivec2 full_size = textureSize(g_depth, 0);
+    float depth = texelFetch(g_depth, clamp(ivec2(uv * vec2(full_size)), ivec2(0), full_size - 1), 0).r;
+    float surface = 1.0e9;
+    sky_open = 1.0;
+    if (depth < 1.0) {
+        vec3 view_position = viewFromDepth(uv + taa, depth);
+        surface = camera.projection[2][3] == 0.0 ? -view_position.z : length(view_position);
+        // Un interior no ve el cielo: su aire es mas oscuro. Se sabe por lo
+        // que ve la GI de lo que hay detras; una pared al aire libre ya ve
+        // medio cielo, asi que solo cuenta lo que esta tapado de verdad (si
+        // no, las rocas y los personajes llevaban una sombra alrededor).
+        // Lejos, el aire lo ve entero.
+        // Con el path tracing en tiempo real (quality.x) el dato es el de un
+        // camino por pixel: se junta el de los 40 x 40 de alrededor.
+        bool traced = push.quality.x > 0.5;
+        if (lights.counts.w != 0 || traced) {
+            float point_sky = 0.0;
+            if (traced) {
+                vec2 spread = 8.0 / vec2(full_size);
+                for (int i = 0; i < 25; ++i) {
+                    point_sky += textureLod(gi_map, uv + (vec2(i % 5, i / 5) - 2.0) * spread, 0.0).a / 25.0;
+                }
+            } else {
+                point_sky = textureLod(gi_map, uv, 0.0).a;
+            }
+            point_sky = isnan(point_sky) ? 1.0 : smoothstep(0.02, 0.4, point_sky);
+            sky_open = mix(0.08, 1.0, mix(point_sky, 1.0, smoothstep(6.0, 40.0, surface)));
+        }
     }
-    int slices = size.z;
-    float near = push.froxels.x;
-    float log_range = push.froxels.y;
-    float density = push.params.x;
-    bool has_fog_volumes = fog_volumes.count.x > 0;
-    float max_distance = push.params.w;
+    beam = 1.0 + kIndoorBeam * (1.0 - sky_open);
 
-    // Rayo por el centro de la columna (como volumetric.frag: perspectiva
-    // desde la camara; ortografica, paralelos desde el plano cercano).
-    vec2 uv = (vec2(cell) + 0.5) / vec2(size.xy);
-    vec3 view_far = viewFromDepth(uv, 0.5);
-    vec3 view_origin = camera.projection[2][3] == 0.0 ? viewFromDepth(uv, 0.0) : vec3(0.0);
-    vec3 ray_origin = camera.position.xyz + transpose(mat3(camera.view)) * view_origin;
-    vec3 direction = transpose(mat3(camera.view)) * normalize(view_far - view_origin);
+    // Rebanadas que lee alguien: hasta lo mas lejano de las columnas de
+    // alrededor (el filtro de pantalla mezcla dos a cada lado), mas tres.
+    int used = slices;
+    float farthest = 0.0;
+    for (int i = 0; i < 25 && farthest < 1.0; ++i) {
+        ivec2 near_cell = clamp(cell + ivec2(i % 5, i / 5) - 2, ivec2(0), size.xy - 1);
+        farthest = max(farthest, texelFetch(air_limits, ivec3(near_cell, 0), 0).r);
+    }
+    bool open = farthest >= 1.0;  // se ve el cielo
+    if (!open) {
+        vec3 view_position = viewFromDepth(clamp((vec2(cell) + 0.5) * texel, 0.0, 1.0) + taa, farthest);
+        float limit = camera.projection[2][3] == 0.0 ? -view_position.z : length(view_position) * 1.05;
+        used = min(slices, int(sqrt(limit / reach) * float(slices)) + 4);
+    }
 
-    // --- Sol: la fase es la misma en toda la columna ---
+    // --- Lo que es igual en toda la columna ---
     vec3 sun_radiance = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w;
-    bool has_sun = dot(sun_radiance, sun_radiance) > 0.0;
-    vec3 to_sun = normalize(-lights.sun_direction_intensity.xyz);
-    vec3 sun_source = sun_radiance * phaseFunction(dot(direction, to_sun));
+    has_sun = dot(sun_radiance, sun_radiance) > 0.0;
+    to_sun = normalize(-lights.sun_direction_intensity.xyz);
+    float toward_sun = dot(column_direction, to_sun);
+    // (La luz del sol va dividida por pi, como la usa la BRDF del motor.)
+    vec3 sun_tone = amberSun(sun_radiance);
+    // Con el sol bajo el lobulo de delante se abre: menos quemado en el centro
+    // y mas ancho.
+    float low_sun = 1.0 - smoothstep(0.05, 0.35, to_sun.y);
+    multi_leak = mix(kMultiLeak, kLowSunLeak, low_sun);
+    float forward = air.fog_color.w * mix(1.0, 0.82, low_sun);
+    fog_once = sun_tone * (kPi * mix(henyeyGreenstein(toward_sun, forward),
+                                     henyeyGreenstein(toward_sun, kFogBackLobe), kFogBackWeight));
+    // Muchos rebotes: una niebla espesa devuelve la luz como una pared blanca
+    // (lo que le llega al suelo, casi entero), pero todavia sale mas hacia
+    // delante: un resplandor ancho alrededor del sol. El color del sol ya se ha
+    // mezclado con el del cielo.
+    float wide = mix(1.0, 4.0 * kPi * henyeyGreenstein(toward_sun, 0.42), 0.7);
+    fog_many = mix(sun_tone, vec3(luminance(sun_tone)), 0.5) *
+               (0.55 * clamp(to_sun.y * 0.7 + 0.3, 0.0, 1.0) * wide);
+    dust_once = sun_tone * phaseFunction(toward_sun);
 
-    // --- Que tramo de la columna cruza cada luz local ---
+    // Cielo. La media de todas partes, de sus armonicos (con el suelo).
+    vec3 sky_mean = max(irradiance_sh.coefficients[0].rgb * 0.282095, vec3(0.0));
+    if (lights.environment.x > 0.5) {
+        // Una foto: el termino medio y la primera banda (de donde viene mas
+        // luz) por el primer momento de la fase. Los armonicos llevan ya el
+        // coseno (2/3 en esa banda): se deshace.
+        vec3 sky_slope = 0.488603 * (irradiance_sh.coefficients[1].rgb * column_direction.y +
+                                     irradiance_sh.coefficients[2].rgb * column_direction.z +
+                                     irradiance_sh.coefficients[3].rgb * column_direction.x);
+        float first_moment = mix(air.fog_color.w, kFogBackLobe, kFogBackWeight);
+        fog_sky = max(sky_mean + sky_slope * (1.5 * first_moment), sky_mean * 0.25);
+        fog_shade = fog_sky;
+    } else {
+        fog_sky = skyThroughPhase(column_direction);
+        // De espaldas al sol, el azul de lo alto: a una niebla la ilumina sobre
+        // todo el cielo de arriba (el horizonte lo tapa ella misma).
+        vec2 sun_side = normalize(to_sun.xz + vec2(1e-5, 0.0));
+        vec3 dome = skyAt(vec3(-sun_side.x * 0.66, 0.75, -sun_side.y * 0.66)) +
+                    skyAt(vec3(sun_side.y * 0.66, 0.75, -sun_side.x * 0.66)) +
+                    skyAt(vec3(-sun_side.y * 0.66, 0.75, sun_side.x * 0.66));
+        dome *= luminance(fog_sky) / max(luminance(dome), 1e-6);
+        float away = 1.0 - smoothstep(-0.2, 0.9, toward_sun);
+        fog_shade = mix(fog_sky, dome, mix(0.12, 0.65, away));
+        fog_sky = mix(fog_sky, dome, mix(0.1, 0.5, away));
+        // El brillo minimo de la noche (skyColor).
+        vec3 night = vec3(0.006, 0.010, 0.0235) * (1.0 - lights.sky_sun.w);
+        fog_sky += night;
+        fog_shade += night;
+    }
+    // Cielo cubierto: las nubes reparten el sol por todo el cielo, gris (como
+    // la luz ambiente de lighting_body.glsl).
+    if (lights.clouds.x > 0.5 && lights.clouds.w > 0.0) {
+        float overcast = lights.clouds.w * lights.clouds.w;
+        fog_sky = mix(fog_sky, vec3(luminance(fog_sky) * 1.15), overcast * 0.85);
+        fog_shade = mix(fog_shade, vec3(luminance(fog_shade) * 1.15), overcast * 0.85);
+    }
+    vec3 extra = toLinear(lights.ambient_color.rgb) * (lights.sun_color_ambient.a * 0.05) +
+                 vec3(0.75, 0.8, 1.0) * (max(lights.rt_shadows.z, 0.0) * 0.6);  // y el destello de un rayo
+    fog_sky = max(fog_sky, vec3(0.0)) + extra;
+    fog_shade = (max(fog_shade, vec3(0.0)) + extra) * 0.82;
+    dust_sky = fog_sky * (luminance(sky_mean) / max(luminance(fog_sky), 1e-6) * kSkyScatter);
+
     bool local_lights = push.quality.y < 0.5;
-    int point_count = local_lights ? min(lights.counts.x, kMaxPointLights) : 0;
-    int spot_count = local_lights ? min(lights.counts.y, kMaxSpotLights) : 0;
-    vec2 point_segments[kMaxPointLights];
-    vec2 spot_segments[kMaxSpotLights];
-    bool any_local = false;
+    point_count = local_lights ? min(lights.counts.x, kMaxPointLights) : 0;
+    spot_count = local_lights ? min(lights.counts.y, kMaxSpotLights) : 0;
+    any_local = false;
     for (int i = 0; i < point_count; ++i) {
-        point_segments[i] = sphereSegment(ray_origin, direction, lights.points[i].position_range.xyz,
-                                          lights.points[i].position_range.w, max_distance);
+        point_segments[i] = sphereSegment(column_origin, column_direction, lights.points[i].position_range.xyz,
+                                          lights.points[i].position_range.w, reach);
         any_local = any_local || point_segments[i].x < point_segments[i].y;
     }
     for (int i = 0; i < spot_count; ++i) {
-        spot_segments[i] = sphereSegment(ray_origin, direction, lights.spots[i].position_range.xyz,
-                                         lights.spots[i].position_range.w, max_distance);
+        spot_segments[i] = sphereSegment(column_origin, column_direction, lights.spots[i].position_range.xyz,
+                                         lights.spots[i].position_range.w, reach);
         any_local = any_local || spot_segments[i].x < spot_segments[i].y;
     }
-    vec3 sky_source = max(irradiance_sh.coefficients[0].rgb * 0.282095, vec3(0.0)) * kSkyScatter;
-    bool has_sky = dot(sky_source, sky_source) > 0.0;
-    bool empty = (density <= 0.0 && !has_fog_volumes) || (!has_sun && !any_local && !has_sky);
+    if (has_sun) {
+        sunRayStart(column_origin, column_direction);
+        for (int i = 0; i < kCloudTaps; ++i) {
+            float u = float(i) / float(kCloudTaps - 1);
+            cloud_light[i] = cloudShadow(column_origin + column_direction * (reach * u * u));
+        }
+    }
+    banks_amount = 1.0 - (1.0 - air.banks.x) * (1.0 - air.banks.x);
 
-    if (has_sun && !empty) sunRayStart(ray_origin, direction);
+    // --- Donde estaba esta columna en el frame anterior ---
+    bool history = air.previous_camera.w > 0.5;
+    vec4 previous0 = air.previous_view_projection * vec4(center_origin, 1.0);
+    vec4 previous_step = air.previous_view_projection * vec4(center_direction, 0.0);
+    // Cada columna empieza sus rebanadas en otro sitio (el filtro de pantalla
+    // junta las de al lado) y cada frame en otro mas.
+    const float kOrder[16] = float[](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    float start = fract(kOrder[(cell.y & 3) * 4 + (cell.x & 3)] / 16.0 + air.jitter.z);
 
     vec3 scattered = vec3(0.0);
     float transmittance = 1.0;
-    for (int k = 0; k < slices; ++k) {
-        float t_near = k == 0 ? 0.0 : near * exp(log_range * float(k) / float(slices));
-        float t_far = near * exp(log_range * float(k + 1) / float(slices));
-        float a = min(t_near, max_distance);
-        float b = min(t_far, max_distance);
-        if (!empty && b > a) {
-            int sub_steps = clamp(int(ceil((b - a) / kSubStep)), 1, kMaxSubSteps);
-            float dt = (b - a) / float(sub_steps);
-            for (int s = 0; s < sub_steps; ++s) {
-                float t0 = a + float(s) * dt;
-                float t1 = t0 + dt;
-                float t = t0 + 0.5 * dt;
-                vec3 p = ray_origin + direction * t;
+    // El mismo rayo para el cielo: arriba la niebla lo tapa menos.
+    float overhead = mix(1.0, air.fog.w, smoothstep(0.02, 0.26, center_direction.y));
+    vec3 sky_scattered = vec3(0.0);
+    float sky_transmittance = 1.0;
 
-                // Lo mismo que cada tramo de volumetric.frag.
-                float window = density > 0.0 ? dustWindow(t) : 0.0;
-                float sigma_dust = window > 0.0 ? density * window * dust(p, push.params.z) : 0.0;
-                vec3 fog_albedo_sigma = vec3(0.0);
-                float sigma_fog = has_fog_volumes ? fogVolumeDensity(p, push.params.z, fog_albedo_sigma) : 0.0;
-                float sigma = sigma_dust + sigma_fog;
-                if (sigma <= 1e-7) {
-                    continue;
+    for (int k = 0; k < used; ++k) {
+        float u0 = float(k) / float(slices);
+        float u1 = float(k + 1) / float(slices);
+        float t0 = reach * u0 * u0;
+        float t1 = reach * u1 * u1;
+        float middle = 0.5 * (u0 + u1);
+        float t_center = reach * middle * middle;
+
+        vec4 before = vec4(0.0);
+        bool known = false;
+        if (history) {
+            vec4 clip = previous0 + previous_step * t_center;
+            if (clip.w > 1e-4) {
+                vec2 previous_uv = clip.xy / clip.w * 0.5 + 0.5;
+                float previous_t = camera.projection[2][3] == 0.0
+                                       ? t_center
+                                       : length(center_origin + center_direction * t_center - air.previous_camera.xyz);
+                float previous_slice = sqrt(previous_t / air.grid.z) * air.grid.w;
+                known = all(greaterThan(previous_uv, vec2(0.0))) && all(lessThan(previous_uv, vec2(1.0))) &&
+                        previous_slice < air.grid.w;
+                if (known) {
+                    before = textureLod(air_history_in,
+                                        vec3(previous_uv, min(previous_slice, air.grid.w - 0.5) / float(size.z)), 0.0) /
+                             kHistoryScale;
+                    known = before.a >= 0.0;
                 }
-                float step_transmittance = exp(-sigma * dt);
-
-                float sun_visible = has_sun ? sunVisibility(t) : 1.0;
-                vec3 incoming = has_sun ? sun_source * sun_visible : vec3(0.0);
-                incoming += sky_source * mix(0.35, 1.0, sun_visible);
-
-                vec3 local_integral = vec3(0.0);
-                if (any_local) {
-                    for (int l = 0; l < point_count; ++l) {
-                        float la = max(t0, point_segments[l].x);
-                        float lb = min(t1, point_segments[l].y);
-                        if (lb <= la) continue;
-                        int n = clamp(int(ceil((lb - la) / kLocalSampleSpacing)), 1, kLocalSamples);
-                        float h = (lb - la) / float(n);
-                        for (int q = 0; q < n; ++q) {
-                            local_integral += pointIncoming(l, ray_origin + direction * (la + (float(q) + 0.5) * h),
-                                                            direction) * h;
-                        }
-                    }
-                    for (int l = 0; l < spot_count; ++l) {
-                        float la = max(t0, spot_segments[l].x);
-                        float lb = min(t1, spot_segments[l].y);
-                        if (lb <= la) continue;
-                        int n = clamp(int(ceil((lb - la) / kLocalSampleSpacing)), 1, kLocalSamples);
-                        float h = (lb - la) / float(n);
-                        for (int q = 0; q < n; ++q) {
-                            local_integral += spotIncoming(l, ray_origin + direction * (la + (float(q) + 0.5) * h),
-                                                           direction) * h;
-                        }
-                    }
-                }
-
-                vec3 scatter = vec3(sigma_dust) + fog_albedo_sigma;
-                float in_step = (1.0 - step_transmittance) / max(sigma, 1e-6);
-                scattered += transmittance * (incoming * scatter * in_step + scatter * local_integral * (in_step / dt));
-                transmittance *= step_transmittance;
             }
         }
-        imageStore(froxel_volume, ivec3(cell, k), vec4(min(scattered, vec3(65504.0)), transmittance));
+
+        // Sin historia (bordes que entran al girar, un corte de camara), mas
+        // muestras en este frame para que no nazca con ruido.
+        if (t0 >= surface) sky_open = beam = 1.0;  // detras de la superficie, el aire de fuera
+        int samples = known ? 1 : 4;
+        float t_last = surface > t0 && surface < t1 ? surface : t1;
+        cell_length = t_last - t0;
+        vec4 now = vec4(0.0);
+        float fraction = 0.0;
+        vec3 lamps = vec3(0.0);
+        for (int s = 0; s < samples; ++s) {
+            now += airAt(mix(t0, t_last, fract(start + float(s) / float(samples))), t0, t1);
+            fraction += height_fraction;
+            lamps += lamp_fraction;
+        }
+        now /= float(samples);
+        fraction /= float(samples);
+        lamps /= float(samples);
+        now = isnan(now.r + now.g + now.b + now.a) ? vec4(0.0) : now;
+        vec4 value = known ? mix(before, now, air.jitter.w) : now;
+        if (air.fog_span.z > 0.5) {
+            imageStore(air_history_out, ivec3(cell, k), min(value * kHistoryScale, vec4(65000.0)));
+        }
+
+        float step_length = t1 - t0;
+        float step_transmittance = exp(-value.a * step_length);
+        float inside = value.a > 1e-7 ? (1.0 - step_transmittance) / value.a : step_length;
+        scattered += value.rgb * (transmittance * inside);
+        transmittance *= step_transmittance;
+        imageStore(air_integrated, ivec3(cell, k), vec4(min(scattered, vec3(65000.0)), transmittance));
+
+        // Delante del cielo: la niebla por altura, con su parte (la luz de las
+        // lamparas, entera: si no, su halo se cortaba en la silueta de los
+        // arboles); por debajo de la base (el vacio bajo una isla) no crece.
+        float below = min((column_origin.y + column_direction.y * t_center - air.fog.z) * air.fog.y, 0.0);
+        float solid = exp(max(below, -80.0));
+        float part = mix(1.0, overhead * solid, fraction);
+        float sky_sigma = value.a * part;
+        float sky_step = exp(-sky_sigma * step_length);
+        float sky_inside = sky_sigma > 1e-7 ? (1.0 - sky_step) / sky_sigma : step_length;
+        sky_scattered += value.rgb * mix(vec3(part), vec3(mix(1.0, solid, fraction)), lamps) *
+                         (sky_transmittance * sky_inside);
+        sky_transmittance *= sky_step;
     }
+
+    if (air.fog_span.z > 0.5) {
+        for (int k = used; k < slices; ++k) imageStore(air_history_out, ivec3(cell, k), vec4(0.0, 0.0, 0.0, kUnknown));
+    }
+    // Todo lo que se ve por aqui queda dentro del volumen.
+    if (used < slices) {
+        if (air.fog_span.z > 0.5) imageStore(air_history_out, ivec3(cell, size.z - 2), vec4(0.0, 0.0, 0.0, kUnknown));
+        return;
+    }
+
+    // --- Mas alla del volumen ---
+    // Color de la niebla lejana en esta direccion (por unidad de densidad),
+    // con las sombras lejanas del sol, tambien acumulado en el tiempo.
+    vec3 far_color = vec3(0.0);
+    if (air.fog.x > 0.0) {
+        float t = reach * (1.0 + 3.0 * start * start);
+        vec3 p = column_origin + column_direction * t;
+        sky_open = beam = 1.0;
+        float visible = has_sun ? mix(1.0, farSunShadow(p), shadows.params.y) * cloudShadow(p) : 1.0;
+        float height = max(column_origin.y + column_direction.y * reach * 1.5, air.fog.z);
+        far_color = air.fog_color.rgb * fogSource(p, fogMean(height), 1.0, 1.0, visible);
+        vec4 clip = previous0 + previous_step * (reach * 2.0);
+        vec2 previous_uv = clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
+        if (history && clip.w > 1e-4 && all(greaterThan(previous_uv, vec2(0.0))) && all(lessThan(previous_uv, vec2(1.0)))) {
+            vec4 before = textureLod(air_history_in, vec3(previous_uv, 1.0 - 1.5 / float(size.z)), 0.0);
+            if (before.a >= 0.0) far_color = mix(before.rgb, far_color, air.jitter.w);
+        }
+        far_color = isnan(far_color.r + far_color.g + far_color.b) ? vec3(0.0) : min(far_color, vec3(65000.0));
+    }
+    ivec3 far_cell = ivec3(cell, size.z - 2);
+    if (air.fog_span.z > 0.5) imageStore(air_history_out, far_cell, vec4(far_color, 1.0));
+    imageStore(air_integrated, far_cell, vec4(far_color, 1.0));
+
+    // El cielo, con la niebla hasta donde llega (mirando abajo, hasta la base).
+    if (air.fog.x > 0.0) {
+        float t0 = max(reach, air.fog_span.x);
+        float t1 = air.fog_span.y;
+        float drop = column_origin.y - air.fog.z;
+        if (center_direction.y < -1e-3) t1 = min(t1, max(drop, 0.0) / -center_direction.y);
+        // La que queda a kilometros se ve a traves de todo ese aire y se funde con
+        // el horizonte del cielo, como las nubes (kCloudHaze): desde arriba, el
+        // borde de la niebla era una raya. Por tramos cada vez mas largos.
+        t1 = min(t1, 4.0e5);
+        if (t1 > t0) {
+            vec3 horizon = lights.environment.x > 0.5
+                               ? fog_sky
+                               : skyAt(normalize(vec3(center_direction.x, 0.01, center_direction.z)));
+            const int kStretches = 10;
+            float ratio = pow(t1 / t0, 1.0 / float(kStretches));
+            float near_end = t0;
+            float kept = 1.0;
+            float fog_part = 0.0;
+            float haze_part = 0.0;
+            for (int i = 0; i < kStretches; ++i) {
+                float far_end = near_end * ratio;
+                float through = exp(-max(fogOptical(center_origin, center_direction, t0, far_end), 0.0) * overhead);
+                float clear = exp(-0.5 * (near_end + far_end) / kFogHaze);
+                fog_part += (kept - through) * clear;
+                haze_part += (kept - through) * (1.0 - clear);
+                kept = through;
+                near_end = far_end;
+            }
+            sky_scattered += (far_color * fog_part + horizon * haze_part) * sky_transmittance;
+            sky_transmittance *= kept;
+        }
+    }
+    imageStore(air_integrated, ivec3(cell, size.z - 1), vec4(min(sky_scattered, vec3(65000.0)), sky_transmittance));
 }

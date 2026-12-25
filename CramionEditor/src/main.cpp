@@ -4,6 +4,10 @@
 //
 //   CramionEditor.exe                    Hub de proyectos (crear, abrir, recientes)
 //   CramionEditor.exe <proyecto.crproj>  abre ese proyecto directamente
+//     --ui-mode blender|unreal|unity     como se ven las ventanas (solo esta vez)
+//     --scene <uuid>                     otra escena en vez de la inicial
+//     --camera x,y,z,yaw,pitch           y la vista de esa escena ahi
+//     --wait-pid <pid>                   espera a que se cierre otro editor
 // -----------------------------------------------------------------------------
 
 #include <CramionCore/profiling/Profiler.h>
@@ -13,6 +17,7 @@
 #include "ImGuiLayer.h"
 #include "LoadingScreen.h"
 #include "SystemUtil.h"
+#include "Theme.h"
 
 #include <CramionDM/CramionDM.h>
 #include <CramionFX/CramionFX.h>
@@ -27,6 +32,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string_view>
+#include <thread>
 
 #if defined(_WIN32)
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam,
@@ -51,6 +57,13 @@ int main(int argc, char** argv) {
     // Archivos que sustituyo la ultima actualizacion y seguian en uso.
     update::cleanupOldFiles();
     int exit_code = EXIT_SUCCESS;  // --run-tests: 0 = todas las pruebas bien
+    // El valor de una opcion ("--scene x" -> "x"), o nullptr.
+    const auto option = [argc, argv](std::string_view name) -> const char* {
+        for (int i = 1; i + 1 < argc; ++i) {
+            if (name == argv[i]) return argv[i + 1];
+        }
+        return nullptr;
+    };
 
     try {
 #if defined(_WIN32)
@@ -90,10 +103,21 @@ int main(int argc, char** argv) {
         {
             // Logo y % de shaders compilados mientras arranca Vulkan.
             editor::LoadingScreen loading(window.handle(), editor::sys::executableDir() / "editor_icons" / "logo.png");
+            // Reabierto por el propio editor (cambio de modo): el de antes
+            // termina de cerrarse y suelta la GPU, sus archivos y su puerto.
+            if (const char* previous = option("--wait-pid")) {
+                const unsigned long pid = std::strtoul(previous, nullptr, 10);
+                for (int i = 0; i < 1200 && editor::sys::processAlive(pid); ++i) {
+                    loading.show(0.0f, "Cerrando el editor anterior...");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+            }
             renderer.setLoadingCallback([&](float fraction, const char* what) { loading.show(fraction, what); });
             renderer.initialize(engine_info, editor::renderWindow(window.handle()), window.width(), window.height());
         }
 
+        // Blender, Unreal o Unity: antes de crear la interfaz (EditorUiModes.cpp).
+        editor::theme::setMode(editor::startUiMode(option("--ui-mode")));
         editor::ImGuiLayer imgui;
         imgui.initialize(window.handle(), renderer);
 #if !defined(_WIN32)
@@ -115,9 +139,14 @@ int main(int argc, char** argv) {
             app.startTestRunFromCli(std::filesystem::path(argv[2]), junit);
         } else if (argc >= 2) {
             // CramionEditor.exe [proyecto] [--play-vr] (boton Play on VR: reabierto con el casco)
+            app.startAt(option("--scene"), option("--camera"));
             for (int i = 1; i < argc; ++i) {
-                if (std::string_view(argv[i]) == "--play-vr") {
+                const std::string_view argument(argv[i]);
+                if (argument == "--play-vr") {
                     app.requestVrPlayOnStart();
+                } else if (argument == "--ui-mode" || argument == "--scene" || argument == "--camera" ||
+                           argument == "--wait-pid") {
+                    ++i;  // con su valor: ya leidas
                 } else {
                     app.openProject(std::filesystem::path(argv[i]));
                 }
@@ -181,6 +210,11 @@ int main(int argc, char** argv) {
         };
         cramion::prof::setLog([](const std::string& line) { std::cout << line << std::endl; });
         auto last_render = FrameClock::now();
+        // Presupuesto adaptativo en reposo: con el editor frenado en segundo plano la GPU baja de reloj y cada
+        // pasada parece tres veces mas cara, asi que lo bajaba todo y al volver se veia unos segundos en baja.
+        FrameClock::time_point last_throttled{};
+        bool budget_resting = false;
+        bool budget_cinema = false;
         while (!app.quitRequested()) {
             const auto frame_start = FrameClock::now();
             // Una vez por frame: primer plano, detras u oculta, y que hacer.
@@ -190,6 +224,14 @@ int main(int argc, char** argv) {
                 editor::windowPresence(window.handle()),
                 app.backgroundThrottleAllowed() && !app.projectLoading() && !app.sceneLoading(),
                 app.secondsSinceMcp() <= kMcpActiveSeconds, msSince(last_render));
+            if (background.throttle) last_throttled = FrameClock::now();
+            // Un segundo mas despues de volver: las medidas llegan con retraso y la GPU tarda en subir de reloj.
+            const bool resting = msSince(last_throttled) < 1000.0f;
+            if (resting != budget_resting || app.cinemaActive() != budget_cinema) {
+                budget_resting = resting;
+                budget_cinema = app.cinemaActive();
+                renderer.setBudgetSuspended(budget_resting || budget_cinema);
+            }
             cramion::prof::beginFrame();
             // En modo cine (grabar por MCP) el tiempo avanza a pasos fijos.
             const float delta_seconds = app.cinemaDelta(clock.tick());
@@ -258,6 +300,7 @@ int main(int argc, char** argv) {
             }
         }
 
+        editor::uiModeStarted();  // cerrado a mano: no es un arranque fallido
         exit_code = app.exitCode();
         app.shutdownXr();  // suelta el casco (y espera si se estaba buscando)
         renderer.waitIdle();

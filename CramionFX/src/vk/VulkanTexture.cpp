@@ -50,7 +50,10 @@ VulkanTexture::VulkanTexture(VulkanTexture&& other) noexcept
       allocation_(std::exchange(other.allocation_, nullptr)),
       image_(std::move(other.image_)),
       view_(std::move(other.view_)),
-      mip_levels_(std::exchange(other.mip_levels_, 1u)) {}
+      mip_levels_(std::exchange(other.mip_levels_, 1u)),
+      width_(std::exchange(other.width_, 0u)),
+      height_(std::exchange(other.height_, 0u)),
+      format_(std::exchange(other.format_, vk::Format::eUndefined)) {}
 
 VulkanTexture& VulkanTexture::operator=(VulkanTexture&& other) noexcept {
     if (this != &other) {
@@ -61,6 +64,9 @@ VulkanTexture& VulkanTexture::operator=(VulkanTexture&& other) noexcept {
         image_ = std::move(other.image_);
         view_ = std::move(other.view_);
         mip_levels_ = std::exchange(other.mip_levels_, 1u);
+        width_ = std::exchange(other.width_, 0u);
+        height_ = std::exchange(other.height_, 0u);
+        format_ = std::exchange(other.format_, vk::Format::eUndefined);
     }
     return *this;
 }
@@ -74,6 +80,11 @@ void VulkanTexture::createImage(const VulkanDevice& device, const vk::ImageCreat
     allocation_info.usage = VMA_MEMORY_USAGE_UNKNOWN;
     allocation_info.priority = VulkanDevice::kMemoryPriority;
     allocation_info.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    // Las grandes, con memoria propia: el streaming las cambia de detalle a
+    // menudo, y en un bloque comun dejaban un hueco que no se devolvia.
+    if (device.ownMemory(image_.getMemoryRequirements().size)) {
+        allocation_info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    }
     VmaAllocation allocation = nullptr;
     VmaAllocationInfo result_info{};
     const VkResult result = vmaAllocateMemoryForImage(device.allocator(), static_cast<VkImage>(*image_),
@@ -90,6 +101,9 @@ void VulkanTexture::createImage(const VulkanDevice& device, const vk::ImageCreat
     }
     device_ = &device;
     allocation_ = allocation;
+    width_ = info.extent.width;
+    height_ = info.extent.height;
+    format_ = info.format;
     memory_ticket_ = GpuMemoryTicket(GpuMemoryKind::Texture, result_info.size);
 }
 
@@ -252,7 +266,9 @@ void VulkanTexture::createCompressed(const VulkanDevice& device, std::uint32_t w
     image_info.arrayLayers = 1;
     image_info.samples = vk::SampleCountFlagBits::e1;
     image_info.tiling = vk::ImageTiling::eOptimal;
-    image_info.usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled;
+    // (TransferSrc: createReduced la copia sin sus mips grandes.)
+    image_info.usage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst |
+                       vk::ImageUsageFlagBits::eSampled;
     image_info.sharingMode = vk::SharingMode::eExclusive;
     image_info.initialLayout = vk::ImageLayout::eUndefined;
     createImage(device, image_info);
@@ -311,6 +327,75 @@ void VulkanTexture::createCompressed(const VulkanDevice& device, std::uint32_t w
     view_ = vk::raii::ImageView(device.handle(), view_info);
 }
 
+void VulkanTexture::createReduced(const VulkanDevice& device, const vk::raii::CommandBuffer& cmd,
+                                  const VulkanTexture& source, std::uint32_t skip,
+                                  vk::PipelineStageFlags2 read_stages) {
+    if (*source.image_ == VK_NULL_HANDLE || skip >= source.mip_levels_) {
+        throw std::runtime_error("Textura sin mips que quitar.");
+    }
+    destroy();
+    const std::uint32_t levels = source.mip_levels_ - skip;
+    vk::ImageCreateInfo image_info{};
+    image_info.imageType = vk::ImageType::e2D;
+    image_info.format = source.format_;
+    image_info.extent = vk::Extent3D{std::max(source.width_ >> skip, 1u), std::max(source.height_ >> skip, 1u), 1};
+    image_info.mipLevels = levels;
+    image_info.arrayLayers = 1;
+    image_info.samples = vk::SampleCountFlagBits::e1;
+    image_info.tiling = vk::ImageTiling::eOptimal;
+    image_info.usage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst |
+                       vk::ImageUsageFlagBits::eSampled;
+    image_info.sharingMode = vk::SharingMode::eExclusive;
+    image_info.initialLayout = vk::ImageLayout::eUndefined;
+    createImage(device, image_info);
+    mip_levels_ = levels;
+
+    const vk::Image from = *source.image_;
+    const vk::Image to = *image_;
+    const auto read = vk::AccessFlagBits2::eShaderSampledRead;
+    const auto transfer = vk::PipelineStageFlagBits2::eTransfer;
+    vk::ImageMemoryBarrier2 from_ready = mipBarrier(from, skip, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                                    vk::ImageLayout::eTransferSrcOptimal, read_stages, read, transfer,
+                                                    vk::AccessFlagBits2::eTransferRead);
+    from_ready.subresourceRange.levelCount = levels;
+    pipelineBarrier(cmd, from_ready);
+    vk::ImageMemoryBarrier2 to_ready =
+        mipBarrier(to, 0, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+                   vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone, transfer,
+                   vk::AccessFlagBits2::eTransferWrite);
+    to_ready.subresourceRange.levelCount = levels;
+    pipelineBarrier(cmd, to_ready);
+
+    std::vector<vk::ImageCopy> regions;
+    regions.reserve(levels);
+    for (std::uint32_t level = 0; level < levels; ++level) {
+        vk::ImageCopy region{};
+        region.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, skip + level, 0, 1};
+        region.dstSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, level, 0, 1};
+        region.extent = vk::Extent3D{std::max(width_ >> level, 1u), std::max(height_ >> level, 1u), 1};
+        regions.push_back(region);
+    }
+    cmd.copyImage(from, vk::ImageLayout::eTransferSrcOptimal, to, vk::ImageLayout::eTransferDstOptimal, regions);
+
+    vk::ImageMemoryBarrier2 from_back = mipBarrier(from, skip, vk::ImageLayout::eTransferSrcOptimal,
+                                                   vk::ImageLayout::eShaderReadOnlyOptimal, transfer,
+                                                   vk::AccessFlagBits2::eTransferRead, read_stages, read);
+    from_back.subresourceRange.levelCount = levels;
+    pipelineBarrier(cmd, from_back);
+    vk::ImageMemoryBarrier2 to_back = mipBarrier(to, 0, vk::ImageLayout::eTransferDstOptimal,
+                                                 vk::ImageLayout::eShaderReadOnlyOptimal, transfer,
+                                                 vk::AccessFlagBits2::eTransferWrite, read_stages, read);
+    to_back.subresourceRange.levelCount = levels;
+    pipelineBarrier(cmd, to_back);
+
+    vk::ImageViewCreateInfo view_info{};
+    view_info.image = to;
+    view_info.viewType = vk::ImageViewType::e2D;
+    view_info.format = format_;
+    view_info.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, levels, 0, 1};
+    view_ = vk::raii::ImageView(device.handle(), view_info);
+}
+
 void VulkanTexture::setName(const char* name) const {
     if (device_ == nullptr || !device_->debugLabelsEnabled()) return;
     if (*image_ != VK_NULL_HANDLE) device_->setObjectName(*image_, name);
@@ -328,6 +413,8 @@ void VulkanTexture::destroy() {
     device_ = nullptr;
     memory_ticket_.release();
     mip_levels_ = 1;
+    width_ = height_ = 0;
+    format_ = vk::Format::eUndefined;
 }
 
 vk::Format mobileTextureVkFormat(const VulkanDevice& device, const asset::TextureData& texture) {

@@ -246,8 +246,11 @@ void packing() {
     check(offsetof(gfx::GpuLights, placed_info) % 16 == 0 && offsetof(gfx::GpuLights, placed) % 16 == 0 &&
               offsetof(gfx::GpuLights, placed) == offsetof(gfx::GpuLights, placed_info) + 16,
           "alineados a 16 como en std140");
-    check(sizeof(gfx::GpuLights) == offsetof(gfx::GpuLights, placed) + 64 * gfx::kMaxActivePlacedProbes,
-          "GpuLights termina en las sondas");
+    check(offsetof(gfx::GpuLights, air_volume) == offsetof(gfx::GpuLights, placed) + 64 * gfx::kMaxActivePlacedProbes &&
+              offsetof(gfx::GpuLights, fog_color) == offsetof(gfx::GpuLights, air_volume) + 16 &&
+              offsetof(gfx::GpuLights, plant_shadow) == offsetof(gfx::GpuLights, fog_color) + 16 &&
+              sizeof(gfx::GpuLights) == offsetof(gfx::GpuLights, plant_shadow) + 6 * 16,
+          "GpuLights termina en las sondas y, detras, lo del aire y la sombra de las plantas");
     check(sizeof(gfx::GpuLights) <= 16384, "GpuLights cabe en el minimo de un uniform buffer (16 KB)");
     check(offsetof(gfx::GpuLights, probes) == 6 * 16 + 32 * 48 + 8 * 64, "lo de antes no se mueve (probes)");
     gfx::GpuLights fresh{};
@@ -887,6 +890,9 @@ void shaderLightLayout() {
         CRAMION_LIGHT_FIELD(point_tiles),
         CRAMION_LIGHT_FIELD(placed_info),
         CRAMION_LIGHT_FIELD(placed),
+        CRAMION_LIGHT_FIELD(air_volume),
+        CRAMION_LIGHT_FIELD(fog_color),
+        CRAMION_LIGHT_FIELD(plant_shadow),
     };
     check(offsetof(gfx::GpuLights, gi_enabled) == offsetof(gfx::GpuLights, point_count) + 3 * sizeof(std::int32_t),
           "counts (ivec4): los cuatro int seguidos en C++");
@@ -939,8 +945,16 @@ void shaderLightLayout() {
             }
             if (!error.empty()) std::printf("    %s: %s\n", variant.c_str(), error.c_str());
             check(ok, ("LightBuffer de " + variant + ": cada campo en el offset y con el tamano de GpuLights").c_str());
-            const bool placed = ok && fields.back().name == "placed";
-            if (placed) check(end == sizeof(gfx::GpuLights), (variant + ": llega justo al final de GpuLights").c_str());
+            // Las sondas colocadas y, detras, lo del aire (solo lo lee la iluminacion).
+            const bool placed = ok && std::any_of(fields.begin(), fields.end(),
+                                                  [](const GlslField& f) { return f.name == "placed"; });
+            if (placed) {
+                const std::string& last = fields.back().name;
+                check(end == (last == "plant_shadow" ? sizeof(gfx::GpuLights)
+                              : last == "fog_color"  ? offsetof(gfx::GpuLights, plant_shadow)
+                                                     : offsetof(gfx::GpuLights, air_volume)),
+                      (variant + ": llega justo al final de las sondas o de GpuLights").c_str());
+            }
             if (name == "glass.frag" || name == "water.frag" || name == "lighting_body.glsl") {
                 check(placed, (variant + ": declara placed_info y placed[] (las sondas colocadas)").c_str());
                 ++key_variants;

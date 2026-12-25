@@ -119,6 +119,9 @@ float shadingTranslucency(ShadingModel s) {
     return 0.0;
 }
 
+// Grosor con el que foliage.frag escribe las hojas de los arboles realistas (disneyBrdf).
+const float kTreeLeafThickness = 15.0 / 255.0;
+
 // Grosor (0..1) para la luz que atraviesa: la hierba siempre es fina.
 float shadingThickness(ShadingModel s) {
     return s.model == kShadingGrass ? 0.0 : s.params.z;
@@ -215,7 +218,10 @@ vec3 grassBrdf(ShadingModel s, vec3 n, vec3 v, vec3 l, vec3 albedo, float roughn
     float exponent = mix(24.0, 160.0, s.params.z);
     float t_dot_h = dot(t, h);
     float spec = pow(sqrt(max(1.0 - t_dot_h * t_dot_h, 0.0)), exponent) * (exponent + 2.0) / (8.0 * kPi);
-    float fresnel = 0.03 + 0.97 * schlickWeight(max(dot(v, h), 0.0));
+    // El borde rasante de una hoja con nervios no llega a espejo: sube hasta
+    // lo que deja su rugosidad (Lagarde 2011). Con el Fresnel entero, un prado
+    // a contraluz quedaba blanco, sin el verde de la luz que lo atraviesa.
+    float fresnel = 0.03 + max(1.0 - roughness - 0.03, 0.0) * 0.5 * schlickWeight(max(dot(v, h), 0.0));
     vec3 specular = vec3(spec * fresnel) * mix(vec3(1.0), disneyTint(albedo), 0.35) * kPi * energy;
     // Mate con la rugosidad: hoja seca o un prado lejano entero casi no
     // brillan; mojada (la lluvia baja la rugosidad), del todo.
@@ -258,7 +264,13 @@ vec3 disneyBrdf(ShadingModel s, vec3 n, vec3 v, vec3 l, vec3 albedo, float rough
     float alpha = max(roughness * roughness, 0.002);
     float alpha_light = min(alpha + light_size * 0.5, 1.0);
     float size_normalization = (alpha / alpha_light) * (alpha / alpha_light);
-    vec3 fresnel = f0 + (1.0 - f0) * schlickWeight(max(dot(v, h), 0.0));
+    // Las hojas de los arboles realistas (foliage.frag las marca con este grosor) no llegan a ser
+    // un espejo de canto: su cera es rugosa y a contraluz un brillo blanco tapaba el verde que las
+    // atraviesa.
+    float grazing = s.model == kShadingSubsurface && abs(shadingThickness(s) - kTreeLeafThickness) < 0.002
+                        ? clamp(f0.g * 9.0, 0.03, 1.0)
+                        : 1.0;
+    vec3 fresnel = f0 + (max(vec3(grazing), f0) - f0) * schlickWeight(max(dot(v, h), 0.0));
     float d_v;
     if (s.model == kShadingAnisotropic) {
         float ax;

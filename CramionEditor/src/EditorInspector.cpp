@@ -172,7 +172,8 @@ void EditorApp::drawInspectorContents() {
         entity = selected.back();
     }
     if (!entity.valid()) {
-        ImGui::TextDisabled("Selecciona un objeto en la Jerarquía o en la Escena.");
+        ImGui::TextDisabled("%s", theme::mode() == UiMode::Unreal ? "Selecciona un objeto en el Outliner o en el Viewport."
+                                                                  : "Selecciona un objeto en la Jerarquía o en la Escena.");
         return;
     }
 
@@ -1059,6 +1060,13 @@ void EditorApp::drawAddComponent(ecs::Entity entity) {
                 chosen->add(world_, e.handle());
                 // Como Unity: caja, esfera y capsula nacen con la medida (AABB) de la malla.
                 if (physics::isFittableCollider(chosen->name)) physics_.fitColliderToMesh(e, chosen->name);
+                // Una hierba nueva, con sus plantas y arbustos (las escenas de antes, como estaban).
+                if (chosen->name == "Grass") {
+                    if (foliage::Grass* grass = e.tryGet<foliage::Grass>()) {
+                        grass->mix = foliage::GrassMix::Species;
+                        grass->species = foliage::newTerrainSpecies();
+                    }
+                }
             }
         }
         commit();

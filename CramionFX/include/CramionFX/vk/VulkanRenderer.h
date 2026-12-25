@@ -1,7 +1,8 @@
 #ifndef CRAMION_VK_VULKAN_RENDERER_H
 #define CRAMION_VK_VULKAN_RENDERER_H
 
-#include "CramionFX/vk/CloudNoise.h"
+#include "CramionFX/vk/AirVolume.h"
+#include "CramionFX/vk/VolumetricClouds.h"
 #include "CramionFX/vk/CubeLut.h"
 #include "CramionFX/vk/EnvironmentMap.h"
 #include "CramionFX/vk/FrameBudget.h"
@@ -149,19 +150,6 @@ enum class SceneDrawMode : int {
     // El color de vertice de los modelos (sin luz; magenta oscuro = el modelo
     // no lo trae): la misma tuberia que las vistas de los lightmaps.
     VertexColor = 7,
-};
-
-// Nubes volumetricas (componente Sky).
-struct CloudSettings {
-    float coverage = 0.45f;
-    float density = 1.0f;
-    float type = 0.45f;         // 0 estratos .. 0.5 cumulos .. 1 cumulonimbos
-    float bottom = 1500.0f;     // m
-    float thickness = 2800.0f;  // m
-    float wind_speed = 10.0f;   // m/s
-    float wind_direction = 30.0f;  // grados
-    bool shadows = true;
-    float shadow_strength = 0.85f;
 };
 
 // Color del cielo (componente Sky, sin HDR). Colores en sRGB 0..1; el
@@ -455,6 +443,7 @@ public:
         float edge_falloff = 0.3f;                   // 0 = borde duro, 1 = todo degradado
         float noise = 0.5f;                          // 0 = densidad uniforme
         float noise_scale = 0.3f;                    // 1/m
+        float height_fade = 0.0f;                    // 0 = igual en toda la altura, 1 = casi toda abajo
     };
     void setFogVolumes(std::vector<FogVolume> volumes) { fog_volumes_ = std::move(volumes); }
 
@@ -893,14 +882,20 @@ public:
     // Esta vista la pinta entera el path tracing (todo lo que no es cielo): el
     // SSAO, la GI, los reflejos y las sombras por rayos se sobrescribirian, asi
     // que no se calculan.
-    // La luz volumetrica tiene algo que dibujar: encendida y con polvo
-    // (densidad) o algun volumen de niebla. Si no, el shader devolveria vacio
-    // en toda la imagen (y la iluminacion y el agua la ampliarian igual).
-    bool volumetricActive() const {
-        if (!post_.volumetric_light || capturing_) return false;
-        if (post_.volumetric_density > 0.0f) return true;
+    // El aire tiene algo que dibujar (con la luz volumetrica encendida): la
+    // niebla por altura, el polvo o algun volumen de niebla. No en las caras de
+    // la sonda (la formula de siempre) ni en las iluminaciones sin aire (Unlit,
+    // movil en Baja: solo ponen la formula).
+    bool volumetricWanted() const {
+        if (!post_.volumetric_light || capturing_ || unlitLightingNow() || mobile_level_ == 0) return false;
+        if (post_.volumetric_density > 0.0f || post_.fog_density > 0.0f) return true;
         return std::any_of(fog_volumes_.begin(), fog_volumes_.end(), [](const FogVolume& v) { return v.density > 0.0f; });
     }
+    // Esta vista lleva el volumen del aire (AirVolume.h: se crea al empezar el
+    // frame siguiente a pedirlo; en el modo compatible no hay).
+    bool volumetricActive() const { return air_volume_.ready() && volumetricWanted(); }
+    // Y la niebla por altura va dentro de el (la formula, solo mas alla).
+    bool fogInVolume() const { return volumetricActive() && post_.fog_density > 0.0f; }
     bool pathTraceReplacesLighting() const {
         return (pathTracingActive() || pathTracingRealtimeActive()) && !isolated() && !xr_view_frame_ &&
                drawModeNow() == SceneDrawMode::Lit;
@@ -1175,6 +1170,8 @@ public:
     void setGrassPoolSize(std::uint32_t blocks) { terrain_pass_.setGrassPoolSize(blocks); }
     // Texturas de las capas leidas en segundo plano. CVar render.terrain.AsyncLayers.
     void setTerrainAsyncLayers(bool async) { terrain_pass_.setAsyncLayers(async); }
+    // Calidad del suelo sin repeticion (-1 = la del hardware). CVar render.terrain.GroundQuality.
+    void setTerrainGroundQuality(int quality) { terrain_pass_.setGroundQuality(quality); }
     // Malla y color del terreno de la escena de rayos calculados en segundo
     // plano (la escena se rehace cuando estan). CVar render.rt.AsyncTerrain.
     void setRayTracingAsyncTerrain(bool async) { rt_async_terrain_ = async; }
@@ -1649,6 +1646,8 @@ private:
     // Agua: lo solido visto desde arriba, el mapa del fondo y las ondas de este
     // frame (VulkanRendererWaterMap.cpp).
     void recordWaterField(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    // Lo que el agua moja, sobre el G-buffer recien dibujado.
+    void recordWaterWet(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     vk::raii::Pipeline water_solid_pipeline_{nullptr};
     void createDofFocus();
     void writeDofFocusDescriptors();
@@ -1762,7 +1761,8 @@ private:
     // Mapa de lluvia (la escena vista desde arriba). Una vez: el escenario no
     // se mueve.
     void recordRainMap(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
-    // Nubes volumetricas (lee la LUT del cielo: va despues de ella).
+    // Nubes volumetricas (leen la LUT del cielo y la profundidad de la escena:
+    // van despues del SSAO, que la deja como textura).
     void recordCloudPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     void recordBloomPass(const vk::raii::CommandBuffer& cmd);
     void recordLightShaftPass(const vk::raii::CommandBuffer& cmd);
@@ -1815,7 +1815,8 @@ private:
     VulkanImage ldr_color_{};
     // r = oclusion ambiental, g = profundidad lineal (para el desenfoque).
     VulkanImage ssao_image_{};
-    // Luz volumetrica a media resolucion (volumetric.frag).
+    // Vacia, de 1x1 (nada dispersado): el hueco de la luz volumetrica en 2D que
+    // declara water.frag. El aire va en air_volume_.
     VulkanImage volumetric_image_{};
     // Luz rebotada (rgb) y visibilidad del cielo (a), a media resolucion. La
     // de este frame sin filtrar (rt_gi.comp o ssgi.frag) pasa por el filtro
@@ -2010,16 +2011,10 @@ private:
     float weather_time_ = 0.0f;
     bool rain_enabled_ = true;
 
-    // Nubes volumetricas: ruido 3D y su imagen a media resolucion.
-    CloudNoise cloud_noise_{};
+    // Nubes volumetricas: la capa entera (rayos, historia y sombra).
+    VolumetricClouds clouds_{};
     // Cielo fotografiado (opcional).
     EnvironmentMap environment_{};
-    VulkanImage clouds_image_{};
-    // Sombra de las nubes: transmitancia hacia el sol sobre un cuadrado del
-    // suelo centrado en la camara (lo lee la iluminacion).
-    VulkanImage cloud_shadow_image_{};
-    FullscreenPass cloud_shadow_pass_{};
-    GpuCloudPush cloud_shadow_push_{};
     CloudSettings cloud_settings_{};
     SkyColorSettings sky_colors_{};
     core::Vec3 sun_disk_tint_{1.0f, 1.0f, 1.0f};  // setSunDiskTint
@@ -2050,6 +2045,11 @@ private:
     // la camara, el de siempre).
     std::array<int, kMaxFramesInFlight> compat_probe_bound_{};
     void bindCompatPlacedProbe(std::uint32_t frame_index, int cube);
+    // La sombra del sol de las plantas (TerrainPass::plantShadowView): sus mapas
+    // se hacen al aparecer las primeras y se sueltan sin ellas. Los sets de este
+    // hueco (tras la espera de su fence), si apuntan a otros, se reescriben.
+    void bindPlantShadow(std::uint32_t frame_index);
+    std::array<std::uint32_t, kMaxFramesInFlight> plant_shadow_bound_{};
     // GTAO: misma disposicion que ssao_pass_ (usa ssao_sets_), con push constants.
     FullscreenPass gtao_pass_{};
     bool gtao_requested_ = false;
@@ -2076,7 +2076,6 @@ private:
     PostProcessPass post_process_pass_{};
     SkinnedPass skinned_pass_{};
     FullscreenPass ssao_pass_{};
-    FullscreenPass volumetric_pass_{};
     FullscreenPass bloom_down_pass_{};
     FullscreenPass bloom_up_pass_{};
     FullscreenPass composite_pass_{};
@@ -2120,7 +2119,6 @@ private:
     FullscreenPass ssr_resolve_pass_{};
     ComputePass gi_temporal_pass_{};
     ComputePass gi_atrous_pass_{};
-    FullscreenPass clouds_pass_{};
     FullscreenPass light_shaft_pass_{};
     // Escalado: TAA/TAAU, FSR 1 (EASU) y la nitidez (RCAS).
     FullscreenPass taa_pass_{};
@@ -2138,17 +2136,10 @@ private:
         std::uint32_t frames_left = 0;
     };
     std::vector<RetiredModel> retired_models_;
-    // Los que conoce el trazado de rayos (sus descriptores apuntan a sus
-    // texturas): si uploadModel los reemplaza o el streaming los saca, sus
-    // texturas siguen vivas hasta la siguiente reconstruccion (los rayos ven
-    // la version anterior). Solo las texturas: los triangulos ya los copio la
-    // escena de rayos, asi que mallas, sets y uniformes del modelo salen como
-    // los demas (antes se quedaba el SkinnedModel entero: con RT, expulsar no
-    // liberaba nada y un cambio de detalle de texturas duplicaba el modelo).
+    // Los que conoce el trazado de rayos. Sus texturas son tambien de la escena de
+    // rayos (RayTracing::updateModelTextures): si el streaming los saca se siguen
+    // viendo en los rayos, y si cambian de detalle la de antes se suelta.
     std::uint32_t ray_traced_models_ = 0;
-    std::vector<bool> ray_pinned_;
-    std::vector<std::shared_ptr<VulkanTexture>> ray_pinned_textures_;
-    void pinRayTracedTextures(std::uint32_t index);
     // Residencia (setModelStreaming): fuera de la GPU, lo grande que se vio cada
     // modelo este frame (pixeles) y desde cuando no se ve.
     bool model_streaming_ = true;
@@ -2167,6 +2158,16 @@ private:
     std::vector<float> model_pixels_;
     bool texture_streaming_ = true;
     int texture_lod_bias_ = 0;
+    // Con la VRAM justa, lo que se ve cada modelo se divide por esto para elegir su
+    // detalle (1 = de sobra): lo pequeno en pantalla cede su sitio a lo que la llena.
+    float texture_pixel_scale_ = 1.0f;
+    bool texture_blocked_ = false;  // desde la ultima revision, algo no cupo
+    int texture_lowering_ = 0;      // modelos que ya piden menos y aun no han bajado
+    float texture_hold_ = 0.0f;     // s que se espera para volver a pedir mas (crece cada vez que no cabe)
+    std::chrono::steady_clock::time_point texture_hold_until_{};
+    core::Vec3 texture_hold_camera_{};  // donde estaba la camara al contar esa espera
+    std::chrono::steady_clock::time_point texture_scale_at_{};
+    std::vector<std::chrono::steady_clock::time_point> model_lod_retry_;  // no cupo: cuando volver a probar
     int upload_texture_lod_ = 0;  // el detalle de texturas del uploadModel en curso
     std::vector<std::chrono::steady_clock::time_point> model_lod_since_;  // desde cuando pide menos detalle
     std::vector<std::chrono::steady_clock::time_point> model_last_seen_;
@@ -2227,6 +2228,15 @@ private:
     bool rt_scene_dirty_ = true;            // hay que (re)construirla antes de trazar
     bool rt_model_edit_pending_ = false;    // uploadModel cambio un modelo que ven los rayos
     std::chrono::steady_clock::time_point rt_model_edit_time_{};
+    // Modelos que ya ven los rayos y han cambiado de geometria: entran otra vez
+    // ellos solos, al poco (prepareRayTracingScene).
+    struct RtChangedModel {
+        std::uint32_t model = 0;
+        std::chrono::steady_clock::time_point first{};  // desde cuando esta viejo
+        std::chrono::steady_clock::time_point last{};   // su ultimo cambio
+    };
+    std::vector<RtChangedModel> rt_changed_models_;
+    void rtModelChanged(std::uint32_t model);
     // Ultima reconstruccion de la escena de rayos (los terrenos que entran y
     // salen en streaming no la rehacen mas de una vez cada pocos segundos).
     std::chrono::steady_clock::time_point rt_scene_build_time_{};
@@ -2281,7 +2291,11 @@ private:
     bool rt_async_terrain_ = true;
     // Pasa lo terminado a la cache y lanza lo que falte (hilo principal).
     void updateRtTerrainCache(const std::vector<TerrainPass::RayTracingSource>& sources);
-    std::array<std::int32_t, FoliagePass::kSpecies> rt_species_extra_{-1, -1, -1};
+    // Los trozos que entran o salen, en huecos de la escena de rayos ya hecha (uno
+    // por frame). false = alguno no cabe: hay que rehacerla entera.
+    bool placeRtTerrains(const std::vector<TerrainPass::RayTracingSource>& sources);
+    std::array<std::int32_t, FoliagePass::kTrees> rt_species_extra_{};  // (-1 = sin malla)
+    std::shared_ptr<const void> rt_tree_albedo_;  // la textura de los arboles que enlaza la escena de rayos
     std::uint64_t rt_species_revision_ = ~0ull;
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> rt_tree_grid_;
     std::uint64_t rt_tree_grid_revision_ = ~0ull;
@@ -2390,6 +2404,9 @@ private:
         std::uint32_t previous_rel = 0;     // sus vec4 dentro de la region de antes
         std::uint32_t previous_base = UINT32_MAX;  // primer vec4 en el buffer de huesos
         std::uint32_t targets = 0;
+        // Lo mas que un vertice se sale de la malla base con los pesos de este
+        // frame o los del anterior (unidades del modelo): lo que crece la esfera.
+        float reach = 0.0f;
     };
     std::vector<MorphInstance> morph_instances_;
     std::vector<float> morph_weight_staging_;
@@ -2490,6 +2507,9 @@ public:
     // Fundidos de LOD en curso (escenario y personajes de la vista principal).
     std::size_t lodFadeCount() const { return lod_fades_.size(); }
     std::uint32_t lodActors() const { return lod_actors_; }
+    // Personajes en la escena de rayos y los que se pusieron al dia en el
+    // ultimo frame (los quietos y los lejanos no lo piden en todos).
+    RayTracing::SkinnedStats rayTracedCharacters() const { return ray_tracing_.skinnedStats(); }
 private:
     // Deteccion de movimiento (updateActors): transform y esfera de cada
     // actor el frame anterior, y las esferas (antes y despues) de lo que se
@@ -3184,7 +3204,6 @@ private:
     // bloom (uno por nivel) y de la composicion.
     vk::raii::DescriptorPool post_pool_{nullptr};
     std::vector<vk::raii::DescriptorSet> ssao_sets_;
-    std::vector<vk::raii::DescriptorSet> volumetric_sets_;
     std::vector<vk::raii::DescriptorSet> bloom_down_sets_;
     std::vector<vk::raii::DescriptorSet> bloom_up_sets_;
     std::vector<vk::raii::DescriptorSet> composite_sets_;
@@ -3214,7 +3233,6 @@ private:
     vk::raii::DescriptorPool gi_filter_pool_{nullptr};
     std::vector<vk::raii::DescriptorSet> gi_temporal_sets_;
     std::vector<vk::raii::DescriptorSet> gi_atrous_sets_;
-    std::vector<vk::raii::DescriptorSet> clouds_sets_;       // uno por frame
     std::vector<vk::raii::DescriptorSet> histogram_sets_;
     std::vector<vk::raii::DescriptorSet> exposure_average_sets_;
 
@@ -3268,9 +3286,6 @@ private:
     bool shadow_slices_valid_ = false;
     core::Vec3 shadow_light_travel_{0.0f, -1.0f, 0.0f};
     bool bloom_ready_ = false;  // nivel 0 del bloom ya como textura (para cuando no se dibuja)
-    GpuCloudPush cloud_push_{};
-    // Tiempo que llevan moviendose las nubes con el viento (s, modulo 84000).
-    double cloud_time_ = 0.0;
 
     // Tiempo entre frames para la adaptacion de la exposicion.
     std::chrono::steady_clock::time_point last_frame_time_{};
@@ -3290,8 +3305,23 @@ private:
     };
     std::vector<ClusterSpan> cluster_spans_;
     std::uint32_t cluster_light_count_ = 0;  // estadistica: luces por clusteres este frame
-    std::vector<VulkanBuffer> fog_volume_buffers_;  // GpuFogVolumes por frame (luz volumetrica)
+    std::vector<VulkanBuffer> fog_volume_buffers_;  // GpuFogVolumes por frame (volumen del aire)
     std::vector<FogVolume> fog_volumes_;
+    // --- Volumen del aire (AirVolume.h): niebla, polvo y volumenes de niebla ---
+    AirVolume air_volume_{};
+    void applyAirVolume();   // al empezar el frame: crearlo o cambiarle el tamano (GPU parada)
+    float airReach() const;  // hasta donde llega (m)
+    float airSlices() const;
+    // La vista que dejo la historia (la principal del frame anterior).
+    core::Mat4 air_previous_view_projection_ = core::Mat4::identity();  // sin jitter
+    core::Vec3 air_previous_camera_{};
+    float air_previous_reach_ = 250.0f;
+    float air_previous_slices_ = 96.0f;
+    bool air_history_valid_ = false;
+    std::uint32_t air_frame_ = 0;               // sucesion de los puntos de muestreo
+    double fog_wind_offset_[3] = {0.0, 0.0, 0.0};  // lo que ha avanzado el viento de la niebla (m)
+    // GpuLights::air_volume, fog_color y fog_range de este frame (pathTracePush).
+    std::array<core::Vec4, 3> fog_lights_{};
     std::vector<VulkanBuffer> shadow_buffers_;
     std::vector<VulkanBuffer> local_shadow_buffers_;
 
@@ -3339,6 +3369,15 @@ private:
     // sube al cambiar los ajustes.
     float rr_budget_scale_ = 1.0f;
     bool shadow_map_dirty_ = false;
+    // Con la VRAM pasada de su presupuesto unos segundos seguidos, el mapa de
+    // sombras del sol baja a 4096 y va sin copia de lo estatico (a 6144, con la
+    // capa lejana, son 720 MB). Antes lo pagaban las texturas (a un octavo de
+    // su detalle) y DLSS, que el sistema sacaba a la memoria del PC (de 1 a
+    // 11 ms). Se olvida al cambiar los ajustes graficos o de escena.
+    bool shadow_memory_tight_ = false;
+    int shadow_memory_over_ = 0;  // medidas seguidas (streamModels, cada medio segundo)
+    void watchShadowMemory(std::uint64_t used, std::uint64_t limit, bool crowded);
+    void forgetShadowMemory();
     std::uint32_t culled_small_ = 0;
     std::chrono::steady_clock::time_point last_budget_time_{};
     // Presupuesto con muestras frescas: cada hueco de frame recuerda si lo
@@ -3445,14 +3484,6 @@ private:
         return clouds_enabled_ && clouds_allowed_ && !game_unlit_ && !environmentActive() &&  // UNLIT
                cloud_settings_.coverage > 0.0f;
     }
-    // Mapa de sombra de las nubes: con la palanca Clouds al maximo se rehace
-    // cada N frames en la vista principal. Centro del ultimo dibujado (el que
-    // lee la iluminacion), si vale (otra vista lo pudo dibujar desde su
-    // camara) y frames desde entonces.
-    bool cloud_shadow_redraw_ = true;
-    bool cloud_shadow_valid_ = false;
-    std::uint32_t cloud_shadow_age_ = 0;
-    core::Vec4 cloud_shadow_drawn_{};
     int mobile_level_ = -1;
     int lite_lighting_forced_ = -1;  // -1 = lo decide el presupuesto
     int sky_frames_skipped_ = 0;
@@ -3604,7 +3635,9 @@ public:
     // --- Transparentes (Cramion 3.0, v3-transparentes; VulkanRendererTransparents.cpp) ---
     // Niebla en lo transparente (CVar render.FogOnTransparents, TransparentFog.h):
     // 0 como antes, 1 la niebla analitica de lo opaco en todo lo transparente,
-    // 2 ademas la luz volumetrica en froxels (el modo compatible se queda en 1).
+    // 2 ademas el volumen del aire (el modo compatible se queda en 1). Con el
+    // volumen del aire en marcha lo leen todos, diga lo que diga: lo opaco de
+    // detras ya lo lleva.
     void setTransparentFogMode(int mode) { transparent_fog_mode_ = std::clamp(mode, 0, 2); }
     int transparentFogMode() const { return transparent_fog_mode_; }
     // Orden entre familias (render.TransparentSort): vidrio, sprites,
@@ -3619,16 +3652,12 @@ public:
 private:
     TransparentFog transparent_fog_;
     int transparent_fog_mode_ = 0;
-    bool froxels_this_view_ = false;  // updateTransparentFog: el volumen se integra en esta vista
-    bool froxels_failed_ = false;     // sin volumetric_froxels.comp: no se reintenta
     bool transparent_sort_ = false;
     bool oit_requested_ = false;
     void createTransparentFog();     // al iniciar, tras la sonda del cielo (su irradiancia)
     void destroyTransparents();
-    void applyTransparents();  // al empezar el frame: froxels y OIT (GPU parada si hay que crear)
+    void applyTransparents();  // al empezar el frame: OIT (GPU parada si hay que crear)
     void updateTransparentFog(std::uint32_t frame_index, const GpuCamera& camera, const GpuLights& lights);
-    void recordTransparentFroxels(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
-                                  const GpuVolumetricPush& push);
     void bindTransparentFog(const vk::raii::CommandBuffer& cmd, vk::PipelineLayout layout, std::uint32_t set,
                             std::uint32_t frame_index) const;
     // Vidrio en dos tiempos (recordGlassPass = prepara + todo el tramo): el

@@ -435,6 +435,9 @@ void VoxelPass::setTextures(std::uint32_t size, const std::vector<VoxelTextureLa
         allocate.allocationSize = requirements.size;
         allocate.memoryTypeIndex =
             device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+        // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+        const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+        if (device.memoryPrioritySupported()) allocate.pNext = &priority;
         texture.memory = vk::raii::DeviceMemory(device.handle(), allocate);
         texture.image.bindMemory(*texture.memory, 0);
 

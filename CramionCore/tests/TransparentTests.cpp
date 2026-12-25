@@ -1,10 +1,11 @@
 // Pruebas de lo transparente de Cramion 3.0 (v3-transparentes), en consola y
 // sin GPU: el orden entre familias (TransparentOrder.h: mezcla de las piezas
 // gruesas, huecos de las particulas, reparto estable y tandas de dibujo), el
-// reparto de las rebanadas de los froxels y los datos de la niebla
+// reparto de las rebanadas del volumen del aire y los datos de la niebla
 // (TransparentFog.h). Los shaders, en CramionShaderTests.
 
 #include <CramionFX/vk/OitPass.h>
+#include <CramionFX/vk/AirVolume.h>
 #include <CramionFX/vk/TransparentFog.h>
 #include <CramionFX/vk/TransparentOrder.h>
 
@@ -340,30 +341,32 @@ int main() {
 
     std::printf("Niebla de lo transparente\n");
     {
-        check(sizeof(gfx::GpuTransparentFog) == 192, "GpuTransparentFog: 192 bytes (std140)");
-        check(sizeof(gfx::GpuFroxelPush) <= 128, "push constants de los froxels dentro de 128 bytes");
-        check(gfx::TransparentFog::bindingCount(true) == 2 && gfx::TransparentFog::bindingCount(false) == 3,
-              "modo compatible sin el volumen de froxels");
-        // Reparto de las rebanadas (transparentFroxels de transparent_fog_common.glsl):
-        // el borde lejano de la rebanada k cae en el centro de su texel.
-        // (Sin llamarlas near/far: <windows.h> las define como macros vacias.)
-        const float froxel_near = gfx::TransparentFog::kFroxelNear;
-        const float froxel_far = gfx::TransparentFog::kFroxelFar;
-        const float slices = static_cast<float>(gfx::TransparentFog::kFroxelSlices);
-        const float inv_log = 1.0f / std::log(froxel_far / froxel_near);
-        bool centered = true;
-        for (int k = 0; k < static_cast<int>(slices); ++k) {
-            const float boundary =
-                froxel_near * std::exp(std::log(froxel_far / froxel_near) * static_cast<float>(k + 1) / slices);
-            const float u = std::log(boundary / froxel_near) * inv_log * slices;
-            const float w = (std::min(u, slices) - 0.5f) / slices;
-            const float center = (static_cast<float>(k) + 0.5f) / slices;
-            centered = centered && std::fabs(w - center) < 1e-4f;
+        check(sizeof(gfx::GpuTransparentFog) == 224, "GpuTransparentFog: 224 bytes (std140)");
+        check(sizeof(gfx::GpuAirVolume) == 224, "GpuAirVolume: 224 bytes (std140)");
+        check(gfx::TransparentFog::bindingCount(true) == 3 && gfx::TransparentFog::bindingCount(false) == 5,
+              "modo compatible: con las nubes, sin el volumen del aire ni su sombra");
+        // Reparto de las rebanadas (airUntil de air_volume.glsl): el borde
+        // lejano de la rebanada k, a alcance * ((k + 1) / rebanadas)^2 metros,
+        // cae en el centro de su texel; y son mas gruesas cuanto mas lejos.
+        const float reach = 250.0f;
+        for (const float slices : {static_cast<float>(gfx::AirVolume::kSlices), 64.0f, 40.0f}) {
+            bool centered = true;
+            bool growing = true;
+            float before = 0.0f;
+            float thick = 0.0f;
+            for (int k = 0; k < static_cast<int>(slices); ++k) {
+                const float edge = static_cast<float>(k + 1) / slices;
+                const float boundary = reach * edge * edge;
+                const float u = std::sqrt(boundary / reach) * slices;
+                centered = centered && std::fabs((u - 1.0f) - static_cast<float>(k)) < 1e-3f;
+                growing = growing && boundary - before > thick;
+                thick = boundary - before;
+                before = boundary;
+            }
+            check(centered && growing && std::fabs(before - reach) < 1e-2f,
+                  "el borde de cada rebanada en su texel, y la ultima acaba en el alcance");
+            check(thick < 13.0f, "la ultima rebanada, de menos de 13 m con 250 m de alcance");
         }
-        check(centered, "el borde de cada rebanada en el centro de su texel");
-        const float first_far = froxel_near * std::exp(1.0f / (inv_log * slices));
-        check(first_far > froxel_near && first_far < froxel_near * 1.2f,
-              "la primera rebanada acaba poco despues de 'cerca'");
     }
 
     // OIT (render.Oit, OitPass.h): un pixel con la mezcla de los dos destinos

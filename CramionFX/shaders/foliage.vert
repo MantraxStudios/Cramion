@@ -33,12 +33,13 @@ layout(std430, set = 1, binding = 1) readonly buffer Visible {
     uint visible[];
 };
 
-// Igual que en foliage.frag (DrawPush de FoliagePass, 112 bytes).
+// Igual que en foliage.frag (DrawPush de FoliagePass, 128 bytes).
 layout(push_constant) uniform FoliagePush {
     mat4 light_view_projection;
     vec4 params;  // x segundos, y sombra (0/1), z viento, w segundos del frame anterior (en sombra, mapa lejano 0/1)
     vec4 offset;  // xyz origen flotante, w alfa con ruido en las hojas (0/1)
     vec4 sun;     // xyz hacia el sol (mundo), w distancia de las sombras
+    vec4 look;    // x arboles realistas (0/1), y rumbos de las siluetas
 } push;
 
 layout(location = 0) in vec3 in_position;
@@ -46,7 +47,7 @@ layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec4 in_color;  // rgb tinte x 0.5 (0.5 = la textura), a oclusion (copa incluida)
 layout(location = 3) in float in_wind;  // balanceo del tronco: 0 = rigido (pie), 1 = punta de la copa
 layout(location = 4) in vec2 in_uv;
-layout(location = 5) in vec2 in_layer_flutter;  // x = capa de textura, y = temblor (0 = corteza)
+layout(location = 5) in vec2 in_layer_flutter;  // x = capa de textura + 32 x superficie, y = temblor (0 = corteza)
 layout(location = 6) in vec3 in_pivot;          // pivote de la rama principal
 layout(location = 7) in vec4 in_anim;           // r fase rama, g flexibilidad, b fase hoja, a extra
 
@@ -61,6 +62,8 @@ layout(location = 7) out float v_extra;     // corteza: musgo / pie oscuro; hoja
 layout(location = 8) out vec3 v_to_camera;
 layout(location = 9) out float v_young;     // corteza joven (lisa; en el pino, anaranjada)
 layout(location = 10) out float v_crown_sun; // hoja: luz del sol que entra en la copa (1 = toda)
+layout(location = 11) flat out float v_fade;    // cambio de nivel de detalle (foliageEntryFade)
+layout(location = 12) flat out int v_surface;   // de que es (kTreeSurface* de TreeGenerator.h; 0 = clasico)
 
 // Giro de `v` alrededor del eje unitario `axis` (Rodrigues).
 vec3 rotateAxis(vec3 v, vec3 axis, float angle) {
@@ -125,6 +128,15 @@ vec3 animate(vec3 p, vec3 normal, float t, float tree_phase, float strength, boo
 
     // 1. El tronco: se inclina con el viento, mas arriba que abajo.
     vec2 sway = foliageSway(t, tree_phase, wind_dir_local);
+    if (push.look.x > 0.5) {
+        // Realista: el tronco apenas se mueve; la racha recorre la copa, asi que cada
+        // parte llega a su tiempo (una onda de varios metros, de pocos centimetros).
+        sway *= 0.42;
+        float out_there = min(length(p.xz) * 0.22, 1.0);
+        vec3 wave = vec3(dot(p, vec3(0.83, 0.41, 0.57)), dot(p, vec3(-0.52, 0.66, 0.71)), dot(p, vec3(0.61, 0.35, -0.87)));
+        p += (sin(wave + t * vec3(1.31, 1.83, 1.57) + tree_phase * vec3(1.0, 1.7, 2.3)) * vec3(0.030, 0.022, 0.030)) *
+             (out_there * strength * pulse);
+    }
     p.xz += sway * in_wind * strength;
     // Al inclinarse baja un poco (no se estira).
     p.y -= dot(sway, sway) * in_wind * strength * strength * 0.15;
@@ -132,7 +144,9 @@ vec3 animate(vec3 p, vec3 normal, float t, float tree_phase, float strength, boo
 }
 
 void main() {
-    FoliageInstance inst = instances[visible[gl_InstanceIndex]];
+    uint entry = visible[gl_InstanceIndex];
+    FoliageInstance inst = instances[foliageEntryInstance(entry)];
+    v_fade = foliageEntryFade(entry);
     float yaw = foliageYaw(inst.packed);
     float scale = foliageScale(inst.packed);
     float tint = foliageTint(inst.packed);
@@ -156,7 +170,8 @@ void main() {
     vec3 rotated = vec3(c * local.x + s * local.z, local.y, -s * local.x + c * local.z);
     vec3 world = base + rotated;
 
-    v_uv_layer = vec3(in_uv, in_layer_flutter.x);
+    v_surface = int(in_layer_flutter.x / 32.0);
+    v_uv_layer = vec3(in_uv, in_layer_flutter.x - 32.0 * float(v_surface));
     v_leaf = leaf ? 1.0 : 0.0;
     v_extra = in_anim.a;
     v_young = in_anim.b;  // hoja: el numero al azar de su tarjeta (foliage.frag, recorte)
@@ -167,7 +182,16 @@ void main() {
     // Tono por arbol: algo mas claro u oscuro y, en las hojas, mas amarillo o
     // mas verde (la corteza varia menos).
     vec3 color = in_color.rgb * 2.0;
-    if (leaf) {
+    if (v_surface != 0) {
+        // Realista: cada arbol con su verde (en un bosque de verdad no hay dos iguales): 4
+        // bits de claridad y 4 de matiz, del verde neutro al oliva y al pajizo del seco.
+        uint tone = (inst.packed >> 20u) & 255u;
+        float light = mix(0.82, 1.12, float(tone & 15u) / 15.0);
+        float hue = float(tone >> 4u) / 15.0;
+        vec3 green = mix(vec3(0.95, 0.99, 0.99), vec3(1.15, 1.03, 0.86), min(hue / 0.35, 1.0));
+        green = mix(green, vec3(1.72, 1.20, 0.74), max(hue - 0.35, 0.0) / 0.65);
+        color *= leaf ? light * green : vec3(mix(light, 1.0, 0.4));
+    } else if (leaf) {
         color *= mix(0.84, 1.12, tint);
         float hue = fract(tint * 7.13);
         color *= vec3(mix(0.9, 1.14, hue), 1.0, mix(1.06, 0.86, hue));

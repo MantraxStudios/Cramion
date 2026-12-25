@@ -1,0 +1,101 @@
+<foto medio="titan-heroe" alt="Un héroe con capa roja y espada, frente a varios enemigos y a un titán de piedra con unas ruinas a la espalda">TITAN OF FURY, un juego hecho con Cramion.</foto>
+<p>
+  De tu proyecto a una carpeta que funciona en otro PC, sin instalar nada. Aquí va lo que haces casi siempre. Cada opción, al
+  detalle, está en <a href="exportar.html">Exportar el juego</a>.
+</p>
+
+<h3 id="publicar-preparar">1. Ponle nombre e icono</h3>
+<p>Abre <em>Archivo &gt; Configuraciones de compilación...</em> y rellena estas cinco cosas:</p>
+<table>
+  <thead><tr><th>Ajuste</th><th>Qué poner</th></tr></thead>
+  <tbody>
+    <tr><td>Nombre del juego</td><td>El que verá el jugador: es el del <code>.exe</code>, la carpeta y la ventana.</td></tr>
+    <tr><td>Versión</td><td>1.0 la primera vez. Súbela en cada entrega.</td></tr>
+    <tr><td>Icono de la app</td><td>Una imagen cuadrada de 256 px o más.</td></tr>
+    <tr><td>Escena inicial</td><td>La de tu menú. Si no eliges ninguna, el juego empieza en la escena inicial del proyecto.</td></tr>
+    <tr><td>Ventana</td><td><em>Pantalla completa (sin bordes)</em> para el juego final. <em>Ventana</em>, para probar.</td></tr>
+  </tbody>
+</table>
+<p>Pulsa <strong>Usar esta configuración</strong> para dejarla activa.</p>
+
+<h3 id="publicar-exportar">2. Exporta</h3>
+<ol>
+  <li><em>Archivo &gt; Exportar y jugar...</em></li>
+  <li>Elige una <strong>carpeta de destino</strong> que esté fuera del proyecto.</li>
+  <li>Pulsa <strong>Exportar</strong>. Al terminar, el juego se abre solo.</li>
+</ol>
+<p>Sale una carpeta con esto. Va entera: el <code>.exe</code> solo no arranca.</p>
+<table>
+  <thead><tr><th>Archivo</th><th>Qué es</th></tr></thead>
+  <tbody>
+    <tr><td><code>MiJuego.exe</code></td><td>Lo que abre el jugador, con tu icono.</td></tr>
+    <tr><td><code>Game/MiJuego.crpack</code></td><td>Tus escenas, modelos, texturas y sonidos, comprimidos.</td></tr>
+    <tr><td><code>Game/game.ini</code></td><td>Escena inicial, título, ventana y versión.</td></tr>
+    <tr><td><code>scripts/</code></td><td>Tus scripts de C++, compilados con todas las optimizaciones.</td></tr>
+    <tr><td><code>shaders/</code> y las <code>.dll</code></td><td>Lo que necesita el motor.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="publicar-probar">3. Pruébalo como tu jugador</h3>
+<ol>
+  <li>Copia la carpeta a <strong>otro PC</strong> y ábrelo ahí. Así ves si le falta algo que solo está en el tuyo.</li>
+  <li>Juega de principio a fin una vez, sin el editor abierto.</li>
+  <li>Si algo falla, el registro está en <code>%LOCALAPPDATA%\Cramion\Logs</code>.</li>
+</ol>
+<p>
+  Si tienes <a href="pruebas.html">pruebas automáticas</a>, pásalas sobre el juego ya exportado, desde el Símbolo del sistema
+  (<code>cmd</code>). Sale con código 0 si van todas bien:
+</p>
+<pre><code class="language-text">start /wait MiJuego.exe --run-tests --junit resultados.xml</code></pre>
+
+<h3 id="publicar-pcs">4. Que vaya bien en cualquier PC</h3>
+<p>
+  De eso se encarga el juego. Al arrancar mira la tarjeta y se ajusta a ella: si no llega a los FPS que pusiste en
+  <em>Objetivo</em> (60 si no lo has tocado), baja lo que menos se nota. En las gamas media y baja apaga el trazado de rayos. A ti
+  te toca:
+</p>
+<ul>
+  <li>Dejar que el jugador elija la calidad en el menú, con <a href="graphics.html">Graphics</a>. Lo que él guarde manda siempre.</li>
+  <li>No marcar <em>Respetar los ajustes gráficos del proyecto</em>, salvo que sepas en qué PC se va a jugar. Con esa casilla el
+    juego usa tal cual lo que tienes en el editor.</li>
+  <li>Mirar <a href="rendimiento.html">Que tu juego vaya fluido</a> si no llegas.</li>
+</ul>
+
+<h3 id="publicar-repartir">5. Repártelo</h3>
+<p>
+  El juego es tuyo: lo vendes o lo regalas donde quieras, sin pagar nada. La <a href="licencia.html#creditos">licencia</a> solo pide
+  dos cosas: que ponga «Hecho con Cramion Engine» en los créditos y que copies en la carpeta <code>THIRD_PARTY_NOTICES.md</code> y
+  <code>licencias/</code>, que vienen en el zip de Cramion.
+</p>
+<ul>
+  <li><strong>En un zip</strong>: comprime la carpeta entera y súbela a itch.io o a tu web.</li>
+  <li><strong>En Steam</strong>: los logros, los marcadores, las salas y el guardado en la nube ya están integrados. Mira
+    <a href="steam.html">Steam</a>.</li>
+  <li><strong>En Android</strong>: en Configuraciones de compilación cambia la <em>Plataforma</em>. Necesitas el Android SDK; los
+    pasos están en <a href="exportar.html#android">Android</a>.</li>
+  <li><strong>En Linux y Steam Deck</strong>: el juego de Windows funciona ahí con Proton. Mira <a href="linux.html">Linux</a>.</li>
+</ul>
+<div class="note">
+  Cramion no firma tu <code>.exe</code>. La primera vez, Windows puede avisar a quien lo descargue: tiene que pulsar
+  <em>Más información</em> y <em>Ejecutar de todas formas</em>. Para que no salga hace falta un certificado de firma a tu nombre.
+</div>
+
+<h3 id="publicar-actualizar">6. Saca una versión nueva</h3>
+<ol>
+  <li>Sube el número de <strong>Versión</strong>.</li>
+  <li>Exporta otra vez en la <strong>misma carpeta</strong>. Lo que no cambió no se vuelve a copiar.</li>
+  <li>Reparte la carpeta. Las partidas de tus jugadores no se pierden: están aparte, en <code>%APPDATA%\MiJuego\saves</code>.</li>
+</ol>
+<p>
+  No le cambies el nombre al juego entre versiones. La carpeta de las partidas se llama igual, y el juego empezaría de cero.
+</p>
+<p>Para saber por qué se cierra el juego en casa de tus jugadores, activa los <a href="informes-de-cierre.html">informes de cierre</a>.</p>
+
+<h3 id="publicar-lista">Antes de darle al botón</h3>
+<ul>
+  <li>El juego empieza en el menú y se puede salir de él.</li>
+  <li>El nombre, el icono y la versión son los buenos.</li>
+  <li>No sale el contador de FPS: <em>Mostrar FPS (desarrollo)</em> está sin marcar.</li>
+  <li>Lo has probado en un PC que no es el tuyo.</li>
+  <li>Están los créditos y las licencias, también las de la música, las fuentes y los modelos que no son tuyos.</li>
+</ul>

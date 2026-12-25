@@ -30,6 +30,11 @@ struct FloatingOriginSettings {
     bool enabled = true;
     float threshold = 2048.0f;  // metros desde el origen antes de desplazar
     float step = 1024.0f;       // el desplazamiento se redondea a esto
+    // La altura aguanta mucho mas: la niebla, las nubes, el agua y la lluvia
+    // toman la y local como la de verdad. Con el mismo umbral, al subir a las
+    // nubes (a unos 2000 m) el mundo se recolocaba en vertical y la camara
+    // volvia a quedar debajo: no habia forma de llegar.
+    float height_threshold = 16384.0f;
 };
 
 // Desplaza el mundo si `focus` esta lejos del origen. Devuelve el
@@ -50,17 +55,19 @@ inline std::optional<core::Vec3> updateFloatingOrigin(World& world, const core::
     //     esta a menos de threshold/2 del 0 (con ese margen no oscila en el
     //     borde): cerca del centro el origen es siempre exactamente 0, y una
     //     escena guardada con el origen alto se arregla sola.
-    // La altura casi nunca pasa del umbral (voxeles: 256 m), asi que en la
+    // La altura tiene su propio umbral, muy por encima de las nubes: en la
     // practica el origen se queda en y = 0.
     const DVec3& origin = world.origin();
-    const auto axis = [&](float local, double current) -> float {
-        if (std::abs(local) > settings.threshold) return std::round(local / settings.step) * settings.step;
-        if (current != 0.0 && std::abs(current + static_cast<double>(local)) <= 0.5 * settings.threshold) {
+    const auto axis = [&](float local, double current, float threshold) -> float {
+        if (std::abs(local) > threshold) return std::round(local / settings.step) * settings.step;
+        if (current != 0.0 && std::abs(current + static_cast<double>(local)) <= 0.5 * threshold) {
             return static_cast<float>(-current);  // de vuelta al 0 (multiplo de step: exacto)
         }
         return 0.0f;
     };
-    const core::Vec3 offset{axis(focus.x, origin.x), axis(focus.y, origin.y), axis(focus.z, origin.z)};
+    const core::Vec3 offset{axis(focus.x, origin.x, settings.threshold),
+                            axis(focus.y, origin.y, std::max(settings.height_threshold, settings.threshold)),
+                            axis(focus.z, origin.z, settings.threshold)};
     if (offset.x == 0.0f && offset.y == 0.0f && offset.z == 0.0f) return std::nullopt;
     world.shiftOrigin(offset);
     return offset;

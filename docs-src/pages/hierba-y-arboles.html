@@ -1,0 +1,183 @@
+<foto medio="arboles-campo" alt="Un roble en un prado, con más árboles y torres de roca detrás">Los árboles y la hierba los hace el motor: no hay que importar ningún modelo.</foto>
+<p>
+  La hierba, las plantas y los árboles los hace el motor: no hay que descargar ni modelar nada. La hierba es un componente que se
+  pone en el terreno; los árboles, otro que siembra un bosque entero.
+</p>
+
+<h3 id="verde-prado">Un prado, paso a paso</h3>
+<ol>
+  <li><em>Añadir &gt; Terreno</em>. Nace con cuatro capas: Hierba, Tierra, Roca y Arena.</li>
+  <li>Con el terreno seleccionado, <strong>Añadir componente</strong> y, en Entorno, <strong>Hierba (en un terreno)</strong>. Crece
+    en el acto en todo lo que esté pintado con la primera capa.</li>
+  <li>Para abrir un camino, elige <strong>Pintar</strong> en el terreno y pasa el pincel con la capa <em>Tierra</em>. La hierba se
+    retira sola, con el borde irregular.</li>
+  <li>En el grupo <strong>Plantas</strong> elige una <em>Mezcla</em>: Prado, Monte seco, Bosque húmedo, Ribera o Páramo. Cada planta
+    sale donde le toca: los helechos bajo los árboles, los juncos en la orilla y las flores al sol.</li>
+</ol>
+<table>
+  <thead><tr><th>Quieres</th><th>Cambia</th></tr></thead>
+  <tbody>
+    <tr><td>Césped corto</td><td><em>Altura</em> 0,1 y <em>Mezcla</em> en Solo hierba.</td></tr>
+    <tr><td>Hierba hasta la rodilla</td><td><em>Altura</em> 0,6 y <em>Variación de altura</em> 0,6.</td></tr>
+    <tr><td>Un campo seco</td><td><em>Color de la punta</em> y <em>Color base</em> hacia el ocre. La mezcla Automática pasa sola a plantas de páramo.</td></tr>
+    <tr><td>Más flores</td><td><em>Mezcla</em> en Prado y <em>Plantas por m²</em> en 6.</td></tr>
+    <tr><td>Arbustos, zarzas o ramas caídas</td><td><em>Mezcla</em> en Por especies y enciende las que quieras. Lo cuenta el apartado siguiente.</td></tr>
+    <tr><td>Que nadie la pise</td><td><em>Interacción</em> a 0. De fábrica la apartan los objetos con física y los personajes.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="verde-maleza">Arbustos y maleza: enciende solo lo que quieras</h3>
+<foto medio="matorral" alt="Matorral con retamas en flor, jaras blancas y matas de boj entre la hierba">Matorral mediterráneo: boj, jara, retama, romero y aulaga. Cada especie tiene su casilla.</foto>
+<p>
+  El motor trae 37 plantas: hierbas, flores, helechos, arbustos, zarzas y lo que hay caído por el suelo. Cada una se enciende o se
+  apaga por su cuenta.
+</p>
+<ol>
+  <li>Selecciona el terreno. En su <strong>Hierba</strong>, abre el grupo <strong>Plantas</strong> y elige <em>Por especies</em> en
+    <em>Mezcla</em>. Conserva las plantas que ya tenías.</li>
+  <li>En <strong>Preparar con</strong> pulsa un paisaje: Pradera, Bosque, Matorral mediterráneo, Ribera, Montaña o Seco. También
+    están <em>Todas</em> y <em>Ninguna</em>.</li>
+  <li>Abre un grupo (Arbustos, por ejemplo) y marca o quita cada especie. Al lado de cada casilla están su
+    <strong>cantidad</strong> y su <strong>tamaño</strong>: 1 es lo normal en ella.</li>
+  <li><em>Cantidad de todas</em> sube o baja el conjunto sin tocar las proporciones.</li>
+  <li><em>Arbustos en corros</em> los junta en manchas de 10 a 40 metros, con claros limpios entre medias, como en el campo. A 0,
+    quedan repartidos por igual.</li>
+</ol>
+<p>
+  Si generas el mundo con <em>Generar terreno</em>, la sección <strong>Maleza y plantas</strong> tiene las mismas casillas. El botón
+  <em>Aplicar solo las plantas</em> las cambia en el terreno que ya tienes, sin rehacerlo.
+</p>
+<table>
+  <thead><tr><th>Quieres</th><th>Haz</th></tr></thead>
+  <tbody>
+    <tr><td>Un sotobosque con zarzas</td><td><em>Preparar con</em> Bosque y sube la cantidad de <em>Zarza</em> a 2.</td></tr>
+    <tr><td>Arbustos, pero sin tapar el juego</td><td>Baja su tamaño a 0,6. O deja solo Romero, Aulaga y Arbustillo, que son los bajos.</td></tr>
+    <tr><td>El suelo con hojas, ramas y piedras, sin plantas</td><td><em>Ninguna</em> y, en <em>Caído en el suelo</em>, marca lo que quieras.</td></tr>
+    <tr><td>Que un camino quede limpio</td><td>Píntalo con otra capa (Tierra): ahí no crece nada.</td></tr>
+  </tbody>
+</table>
+<p>Desde un script, cada especie es un campo de <code>Grass</code>:</p>
+<pre><code class="language-cpp">// Llega el otoño: sin flores y con el suelo lleno de hojas.
+const Entity terreno = Scene::find("Terreno");
+terreno.setField("Grass", "species_preset", "Bosque");       // prepara la mezcla entera
+terreno.setField("Grass", "species_amapola", false);         // apaga una
+terreno.setField("Grass", "species_hojarasca", true);        // enciende otra
+terreno.setField("Grass", "species_hojarasca_amount", 2.5f); // el doble y medio de lo normal</code></pre>
+<p>
+  Los nombres son los de la <a href="componentes-entorno.html#Grass">referencia</a>: <code>species_</code> y la especie, con
+  <code>_amount</code> para la cantidad y <code>_size</code> para el tamaño.
+</p>
+
+<h3 id="verde-bosque">Un bosque, paso a paso</h3>
+<ol>
+  <li><em>Añadir &gt; Vegetación (bosque)</em>. Lo siembra sobre tu terreno, de su mismo tamaño.</li>
+  <li>Elige las tres <strong>especies</strong> y su peso, de las doce que hay. Con <em>Plantar la 1</em>, <em>la 2</em> y
+    <em>la 3</em> se apaga una sin que las otras se muevan de su sitio.</li>
+  <li>Ajusta la <strong>Densidad</strong>, en árboles por hectárea (un cuadrado de 100 × 100 m): 60 ya es un bosque y 300, uno muy
+    cerrado.</li>
+  <li>En <strong>Claros</strong> añade un círculo donde vaya el pueblo o el punto de partida. Los ríos, los lagos y las pendientes
+    fuertes los evita solo.</li>
+</ol>
+<foto medio="arbol-detras" alt="La sombra de la copa de un árbol sobre la hierba, con el tronco en primer plano">La sombra de un árbol es la de sus hojas: se ven los claros de la copa en la hierba.</foto>
+
+<h3 id="verde-especies">Doce especies y ninguna repetida</h3>
+<foto medio="doce-especies" alt="Las doce especies de árbol del motor, cada una en su foto">Por filas: encina, pino, seco y roble; abeto, olivo, chopo y ciprés; pino piñonero, abedul, sauce y palmera.</foto>
+<p>
+  Las hojas y las cortezas son fotografías de plantas reales. Cada especie crece como la suya: el pino suelta las ramas de abajo, el
+  abedul cuelga las puntas y la encina se abre más de lo que sube.
+</p>
+<table>
+  <thead><tr><th>Paisaje</th><th>Especies que le van</th></tr></thead>
+  <tbody>
+    <tr><td>Montaña</td><td>Pino, Abeto y Abedul.</td></tr>
+    <tr><td>Dehesa y monte mediterráneo</td><td>Encina, Olivo y Pino piñonero.</td></tr>
+    <tr><td>Ribera</td><td>Chopo, Sauce y Abedul.</td></tr>
+    <tr><td>Pueblo, huerta y cementerio</td><td>Ciprés, Olivo y Chopo.</td></tr>
+    <tr><td>Costa</td><td>Palmera y Pino piñonero.</td></tr>
+    <tr><td>Tierra quemada o maldita</td><td>Seco, con un poco de Roble o de Pino.</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li><strong>Variedad</strong>: cuántos árboles distintos hay de cada especie. Con 6 salen el adulto, el joven, el viejo con ramas
+    muertas, el ancho, el medio seco y el inclinado, cada uno con su verde.</li>
+  <li><strong>Sequedad</strong>: cuánto amarillean las hojas. Cada bosque tiene la suya: 0 en la ribera y 0,5 en la ladera de al lado.</li>
+  <li><strong>Aspecto</strong>: Realista de fábrica. Clásico deja los árboles como eran antes de la 3.3, en el mismo sitio y con el
+    mismo color.</li>
+</ul>
+<p>
+  Cambiar de especie, de aspecto o de variedad no mueve ningún árbol. Los troncos miden lo mismo en los dos aspectos, así que los
+  choques que ya tuvieras puestos siguen valiendo.
+</p>
+
+<h3 id="verde-viento">Ráfagas de viento</h3>
+<p>
+  Con <a href="ambiente.html">Ambiente (clima y hora)</a> en la escena, la hierba y los árboles ya se mueven con el tiempo que haga.
+  Si no lo usas, este script hace que el viento vaya y venga. Ponlo en un objeto vacío y arrastra el terreno y el bosque.
+</p>
+<p class="file">Assets/Scripts/Rafagas.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Rafagas : public Script {
+public:
+    Property&lt;Entity&gt; terreno{this, "terreno", {}, Tooltip("El que tiene la Hierba")};
+    Property&lt;Entity&gt; bosque{this, "bosque", {}, Tooltip("El que tiene la Vegetación")};
+    Property&lt;float&gt; calma{this, "calma", 0.6f, Range(0, 4)};
+    Property&lt;float&gt; rafaga{this, "rafaga", 2.5f, Range(0, 4)};
+
+    void update(float dt) override;
+};</code></pre>
+<p class="file">Assets/Scripts/Rafagas.cpp</p>
+<pre><code class="language-cpp">#include "Rafagas.h"
+
+void Rafagas::update(float) {
+    // Ruido suave entre 0 y 1; al cuadrado, para que haya más calma que ráfaga.
+    const float n = Mathf::perlinNoise(Time::time() * 0.2f, 0.0f);
+    const float viento = Mathf::lerp(calma, rafaga, n * n);
+
+    const Entity hierba = terreno.get(), arboles = bosque.get();
+    if (hierba.valid()) hierba.setField("Grass", "wind", viento);
+    if (arboles.valid()) arboles.setField("Foliage", "wind", viento);
+}
+
+CRAMION_SCRIPT(Rafagas)</code></pre>
+<p>
+  El viento se puede cambiar en cada frame sin coste. La densidad, el área, la semilla o los claros no: con cada cambio el bosque se
+  vuelve a sembrar.
+</p>
+
+<h3 id="verde-coste">Que vaya fluido</h3>
+<ul>
+  <li>Los árboles realistas cuestan algo menos que los clásicos. En un bosque cerrado, con 260 árboles por hectárea, una RTX 4060 Ti
+    a 1600×900 tarda 18 ms en el frame entero sin rayos y 26 con ellos. Lo que más pesa es dibujar las copas de cerca, unos 6,6 ms,
+    y después su sombra, 2,1.</li>
+  <li>Para PC modestos, ofrece en tu menú de opciones <code>foliage_shadows</code>, de <a href="graphics.html">Graphics</a>. Sin la
+    sombra de los árboles, el viento deja de obligar a redibujar los mapas del sol en cada frame.</li>
+  <li>Las plantas y la hierba alta también dan sombra: en el suelo, en las rocas y en los personajes. Cuesta unos 0,25 ms en una
+    RTX 4060 Ti; se quita con <code>grass_shadows</code>.</li>
+  <li>Los arbustos y la maleza cuestan entre 0,2 y 0,7 ms por frame en una RTX 4060 Ti a 1600 por 900. Metido en un matorral
+    cerrado llegan a 1,1 ms: ahí, baja <em>Cantidad de todas</em>. De lejos cada mata son unas pocas piezas con la misma silueta y la
+    misma luz. La memoria la ocupan solo las especies encendidas: menos de 50 MB con todas a la vez.</li>
+  <li>Baja la <em>Distancia</em> de la hierba antes que la <em>Densidad</em>. Más allá sigue en matas anchas y después la pinta el
+    suelo, así que no se nota el corte.</li>
+  <li>La memoria es poca: 20 bytes por brizna, con un tope de tres millones, y unos 40 por árbol.</li>
+</ul>
+
+<h3 id="verde-problemas">Si algo no sale como esperabas</h3>
+<table>
+  <thead><tr><th>Qué pasa</th><th>Por qué</th></tr></thead>
+  <tbody>
+    <tr><td>No crece hierba</td><td>Esa zona no está pintada con su <em>Capa</em>, o el <em>Umbral</em> es muy alto.</td></tr>
+    <tr><td>La hierba sale amarilla en un borde</td><td>Ahí hay pintada <em>Capa seca</em>. Ponla a -1 para quitarlo.</td></tr>
+    <tr><td>Faltan árboles en una zona</td><td>Está por debajo de su <em>Altura mínima</em>, pasa de la <em>Pendiente máxima</em> (32°) o cae en un claro.</td></tr>
+    <tr><td>Dos bosques salen con los mismos árboles</td><td>Las especies, el aspecto y la variedad son los mismos para toda la escena. Lo que tiene cada bosque es su mezcla, su densidad, su tamaño, su sequedad y sus claros.</td></tr>
+    <tr><td>Un árbol sale sin hojas</td><td>Puede ser el medio seco: con <em>Variedad</em> 4 o menos no aparece. Si no hay ni una hoja, la especie es <em>Seco</em>.</td></tr>
+    <tr><td>La hierba no se aparta</td><td>La apartan los Rigidbody que no son estáticos y los personajes con Character Controller, a menos de 120 m de la cámara y hasta 32 a la vez.</td></tr>
+  </tbody>
+</table>
+<p>
+  Todos los valores, uno a uno, en <a href="componentes-entorno.html#Grass">Hierba</a> y
+  <a href="componentes-entorno.html#Foliage">Vegetación</a>. Cómo están hechos por dentro, en
+  <a href="mundo-procedural.html#hierba">Mundo procedural</a>.
+</p>

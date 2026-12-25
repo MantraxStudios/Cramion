@@ -1,0 +1,161 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// La luz del cielo con sus nubes. ibl_sh.comp calcula la del cielo despejado y
+// con ella, a media cobertura, las sombras salian azules como tinta: un cielo con
+// nubes blancas da mas luz y mas neutra, y uno cerrado, luz gris.
+//
+// Se integra el mismo entorno (ibl_common.glsl) con las nubes de cloud_dome.comp
+// delante, y se guarda la DIFERENCIA con el despejado: sin nubes sale cero y todo
+// queda como estaba. La diferencia se sigue poco a poco (push.follow), asi que el
+// viento no da saltos; la luz del cielo despejado cambia al momento, como siempre.
+//
+// De paso, la media de todo el cielo nublado pesada por el coseno con el cenit,
+// para quien solo necesita un color (cloudDomeMean, cloud_layer.glsl).
+
+layout(local_size_x = 64) in;
+
+#include "cloud_frame.glsl"
+#include "cloud_layer.glsl"
+#include "ibl_common.glsl"
+
+// Debe coincidir con ibl_sh.comp y con IblProbe.h.
+layout(std430, set = 0, binding = 9) buffer Irradiance {
+    vec4 shown[9];   // lo que leen todos; shown[0].w = por cuanto se ha subido (ver `lift`)
+    vec4 clear[9];   // la del cielo despejado; clear[0].w = suelo cubierto de agua (0..1)
+    vec4 change[9];  // lo que ponen y quitan las nubes
+    vec4 mean;       // rgb = luz de las nubes, a = lo que dejan ver del cielo
+} irradiance;
+
+layout(push_constant) uniform PushConstants {
+    float follow;   // cuanto manda lo de ahora: 1 = todo, 0 = solo se vuelve a poner lo que habia
+    float shadows;  // cuanta sombra echan las nubes en el suelo (0..1)
+} push;
+
+const uint kAzimuthCells = 64u;
+const uint kPolarCells = 32u;
+const float kCellPhi = 2.0 * kPi / float(kAzimuthCells);
+const float kCellTheta = kPi / float(kPolarCells);
+
+shared vec4 sky_part[64];     // el cielo despejado, por el coseno; w = suma de pesos
+shared vec4 cloud_part[64];   // las nubes, por el coseno
+shared vec2 sun_part[64];     // lo que dejan pasar a la altura del sol, y su peso
+shared vec3 change_part[64][9];
+
+vec4 cloudsAt(vec3 direction) {
+    return textureLod(cloud_history, vec3(cloudDomeUv(direction), 3.0), 0.0);
+}
+
+vec3 cloudySky(vec3 direction) {
+    vec4 seen = cloudsAt(direction);
+    return skySample(direction) * seen.a + seen.rgb;
+}
+
+// environment() (ibl_common.glsl) con las nubes puestas.
+vec3 cloudyEnvironment(vec3 direction, vec3 ground, float wet) {
+    if (direction.y >= 0.0) return cloudySky(direction);
+    vec3 horizon = cloudySky(normalize(vec3(direction.x, 0.0, direction.z)));
+    vec3 mirrored = cloudySky(vec3(direction.x, -direction.y, direction.z));
+    return mix(horizon, wetGround(direction, ground, mirrored, wet), smoothstep(0.0, 0.15, -direction.y));
+}
+
+vec3 cellDirection(uint cell, out float solid_angle) {
+    float phi = (float(cell % kAzimuthCells) + 0.5) * kCellPhi;
+    float theta = (float(cell / kAzimuthCells) + 0.5) * kCellTheta;
+    solid_angle = kCellPhi * kCellTheta * sin(theta);
+    return vec3(sin(theta) * cos(phi), cos(theta), sin(theta) * sin(phi));
+}
+
+void main() {
+    uint thread = gl_LocalInvocationIndex;
+    const uint kCells = kAzimuthCells * kPolarCells;
+    if (push.follow > 0.0) {
+        // --- La mitad de arriba: las medias ---
+        float sun_height = clamp(CLOUD_TO_LIGHT.y, 0.0, 1.0);
+        vec4 sky_sum = vec4(0.0);
+        vec4 cloud_sum = vec4(0.0);
+        vec2 sun_sum = vec2(0.0);
+        for (uint cell = thread; cell < kCells / 2u; cell += 64u) {
+            float solid_angle;
+            vec3 d = cellDirection(cell, solid_angle);
+            vec4 seen = cloudsAt(d);
+            float w = solid_angle * d.y;
+            sky_sum += vec4(skySample(d), 1.0) * w;
+            cloud_sum += seen * w;
+            // La parte del suelo que esta al sol: lo que dejan pasar en las
+            // direcciones igual de altas que el.
+            float near_sun = (d.y - sun_height) / 0.12;
+            float s = solid_angle * exp(-near_sun * near_sun);
+            sun_sum += vec2(seen.a, 1.0) * s;
+        }
+        sky_part[thread] = sky_sum;
+        cloud_part[thread] = cloud_sum;
+        sun_part[thread] = sun_sum;
+        barrier();
+        sky_sum = vec4(0.0);
+        cloud_sum = vec4(0.0);
+        sun_sum = vec2(0.0);
+        for (uint t = 0u; t < 64u; ++t) {
+            sky_sum += sky_part[t];
+            cloud_sum += cloud_part[t];
+            sun_sum += sun_part[t];
+        }
+        vec4 mean = cloud_sum / max(sky_sum.w, 1.0e-4);
+        vec3 clear_mean = sky_sum.rgb / max(sky_sum.w, 1.0e-4);
+
+        // --- El suelo: menos sol y el cielo que tiene encima ---
+        float sunlit = mix(1.0, sun_sum.x / max(sun_sum.y, 1.0e-4), clamp(push.shadows, 0.0, 1.0));
+        vec3 ground = groundRadiance(CLOUD_LIGHT, CLOUD_TO_LIGHT);
+        vec3 shaded = max(ground + kGroundAlbedo * (CLOUD_LIGHT * max(CLOUD_TO_LIGHT.y, 0.0) * (sunlit - 1.0) +
+                                                    clear_mean * (mean.a - 1.0) + mean.rgb), vec3(0.0));
+        float wet = irradiance.clear[0].w;
+
+        // --- Los armonicos de la diferencia (como en ibl_sh.comp) ---
+        vec3 c[9];
+        for (int k = 0; k < 9; ++k) c[k] = vec3(0.0);
+        for (uint cell = thread; cell < kCells; cell += 64u) {
+            float solid_angle;
+            vec3 d = cellDirection(cell, solid_angle);
+            vec3 radiance = (cloudyEnvironment(d, shaded, wet) - environment(d, ground, wet)) * solid_angle;
+            c[0] += radiance * 0.282095;
+            c[1] += radiance * 0.488603 * d.y;
+            c[2] += radiance * 0.488603 * d.z;
+            c[3] += radiance * 0.488603 * d.x;
+            c[4] += radiance * 1.092548 * d.x * d.y;
+            c[5] += radiance * 1.092548 * d.y * d.z;
+            c[6] += radiance * 0.315392 * (3.0 * d.z * d.z - 1.0);
+            c[7] += radiance * 1.092548 * d.x * d.z;
+            c[8] += radiance * 0.546274 * (d.x * d.x - d.y * d.y);
+        }
+        for (int k = 0; k < 9; ++k) change_part[thread][k] = c[k];
+        barrier();
+
+        if (thread == 0u) {
+            const float band[9] = float[](1.0, 2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 0.25, 0.25, 0.25, 0.25, 0.25);
+            bool whole = push.follow >= 1.0;  // (y lo que habia no se lee: puede no ser nada)
+            for (int k = 0; k < 9; ++k) {
+                c[k] = vec3(0.0);
+                for (uint t = 0u; t < 64u; ++t) c[k] += change_part[t][k];
+                c[k] *= band[k];
+            }
+            // Un cielo cerrado cambia el color y el reparto de la luz, pero de media
+            // no da menos que el despejado (una capa muy densa tiene la panza casi
+            // negra: la escena se quedaba a oscuras).
+            const vec3 kLuminance = vec3(0.2126, 0.7152, 0.0722);
+            float shut = 1.0 - clamp(mean.a, 0.0, 1.0);
+            float least = dot(irradiance.clear[0].rgb, kLuminance) * (1.0 + 0.13 * shut * shut);
+            float lift = clamp(least / max(dot(irradiance.clear[0].rgb + c[0], kLuminance), 1.0e-6), 1.0, 3.0);
+            for (int k = 0; k < 9; ++k) {
+                vec3 aim = (irradiance.clear[k].rgb + c[k]) * lift - irradiance.clear[k].rgb;
+                vec4 now = vec4(aim, k == 0 ? lift : 0.0);
+                irradiance.change[k] = whole ? now : mix(irradiance.change[k], now, push.follow);
+            }
+            irradiance.mean = whole ? mean : mix(irradiance.mean, mean, push.follow);
+            // En la esquina de la capa nitida, junto a los otros datos.
+            imageStore(cloud_output, ivec3(2, 0, 2), irradiance.mean);
+        }
+    }
+    if (thread == 0u) {
+        for (int k = 0; k < 9; ++k) irradiance.shown[k] = irradiance.change[k] + vec4(irradiance.clear[k].rgb, 0.0);
+    }
+}

@@ -1,13 +1,14 @@
 #ifndef CRAMION_CORE_ENVIRONMENT_FOG_VOLUME_H
 #define CRAMION_CORE_ENVIRONMENT_FOG_VOLUME_H
 
-// Volumen de niebla local (como el Local Volumetric Fog de Unity / los Fog
-// Volumes de Unreal): una caja (o esfera) de niebla con su densidad y color,
-// borde suave y ruido que deriva con el viento. Recibe la luz del sol, del
-// cielo y de las luces locales con sus sombras (va dentro de la luz
-// volumetrica: necesita "Luz volumetrica" encendida en el post-proceso). La
-// caja mide 1 m y se escala con el Transform. Hasta 16 a la vez (los mas
-// cercanos a la camara).
+// Volumen de niebla local (como un cubo con Principled Volume en Blender, el
+// Local Volumetric Fog de Unity o los Fog Volumes de Unreal): una caja (o
+// esfera) de niebla con su densidad y color, borde suave y ruido que deriva.
+// Recibe la luz del sol, del cielo y de las luces locales con sus sombras, y se
+// da sombra a si mismo (va dentro del volumen del aire: necesita "Luz
+// volumetrica" encendida en el post-proceso). La caja mide 1 m y se escala con
+// el Transform. Hasta 16 a la vez (los mas cercanos a la camara), a menos de lo
+// que diga "Niebla: volumen hasta" (250 m).
 
 #include "CramionCore/ecs/Reflection.h"
 
@@ -31,6 +32,7 @@ struct FogVolume {
     float edge_falloff = 0.35f;             // 0 = borde duro, 1 = todo degradado
     float noise = 0.5f;                     // 0 = uniforme
     float noise_scale = 0.25f;              // 1/m (mas = grumos mas pequenos)
+    float height_fade = 0.0f;               // 0 = igual en toda la altura, 1 = casi toda abajo
 
     void reflect(ecs::PropertyVisitor& v);
 };

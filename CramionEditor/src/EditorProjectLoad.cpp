@@ -42,7 +42,7 @@ std::vector<std::uint8_t> captureEditorWindow(HWND hwnd, const std::filesystem::
 
 namespace {
 
-constexpr ImU32 kAccent = theme::kAccent;  // acento del tema
+const ImU32& kAccent = theme::kAccent;  // acento del tema
 constexpr ImU32 kCardBg = IM_COL32(12, 14, 17, 255);   // fondo de la tarjeta (el logo va con alfa encima)
 
 }  // namespace

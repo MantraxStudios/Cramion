@@ -94,10 +94,12 @@ struct DeviceBuffer {
 // buffers de la escena se crean con hueco al final para lo que entre despues).
 // `prefer_vram`: visible desde la CPU pero, si se puede, en la VRAM (ReBAR):
 // lo que la CPU escribe y la GPU lee cada frame (instancias de la TLAS).
+// `memory`: de que almacen sale lo que no ve la CPU (VulkanDevice::RayMemory).
 DeviceBuffer createBuffer(const VulkanDevice& device, vk::DeviceSize size,
                           vk::BufferUsageFlags usage, bool host_visible,
                           const void* data = nullptr, vk::DeviceSize data_size = VK_WHOLE_SIZE,
-                          bool prefer_vram = false) {
+                          bool prefer_vram = false,
+                          VulkanDevice::RayMemory memory = VulkanDevice::RayMemory::Scene) {
     DeviceBuffer result;
     result.size = std::max<vk::DeviceSize>(size, 16);
     if (data_size == VK_WHOLE_SIZE) data_size = size;
@@ -115,6 +117,10 @@ DeviceBuffer createBuffer(const VulkanDevice& device, vk::DeviceSize size,
     VmaAllocationCreateInfo allocation_info{};
     allocation_info.usage = VMA_MEMORY_USAGE_UNKNOWN;
     allocation_info.priority = VulkanDevice::kMemoryPriority;
+    if (!host_visible && device.rayMemory(memory) != nullptr &&
+        ((result.buffer.getMemoryRequirements().memoryTypeBits >> device.rayMemoryType()) & 1u) != 0u) {
+        allocation_info.pool = device.rayMemory(memory);  // (su prioridad es la del almacen)
+    }
     allocation_info.requiredFlags = host_visible ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
                                                  : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     if (host_visible) allocation_info.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -136,6 +142,9 @@ DeviceBuffer createBuffer(const VulkanDevice& device, vk::DeviceSize size,
     if (allocated != VK_SUCCESS) {
         throw std::runtime_error("No hay memoria de la GPU para un buffer de la escena de rayos.");
     }
+    // Diagnostico (CRAMION_VRAM_DUMP): su uso, en el mapa de la memoria.
+    static const bool named = std::getenv("CRAMION_VRAM_DUMP") != nullptr;
+    if (named) vmaSetAllocationName(device.allocator(), allocation, ("rayos " + vk::to_string(usage)).c_str());
     if (vmaBindBufferMemory(device.allocator(), allocation, static_cast<VkBuffer>(*result.buffer)) != VK_SUCCESS) {
         vmaFreeMemory(device.allocator(), allocation);
         throw std::runtime_error("No se pudo enlazar la memoria de un buffer de la escena de rayos.");
@@ -164,6 +173,11 @@ DeviceBuffer createBuffer(const VulkanDevice& device, vk::DeviceSize size,
         staging.destroy();
     }
     return result;
+}
+
+// Lo que se suelta a los pocos frames: las BLAS antes de compactarlas y su scratch.
+DeviceBuffer createPassingBuffer(const VulkanDevice& device, vk::DeviceSize size, vk::BufferUsageFlags usage) {
+    return createBuffer(device, size, usage, false, nullptr, VK_WHOLE_SIZE, false, VulkanDevice::RayMemory::Passing);
 }
 
 vk::DeviceAddress alignUp(vk::DeviceAddress value, vk::DeviceAddress alignment) {
@@ -366,7 +380,6 @@ struct RayTracing::Resources {
         // Para rehacer su BLAS en la GPU (las que se pueden reescribir).
         std::vector<vk::AccelerationStructureGeometryKHR> geometries;
         std::vector<vk::AccelerationStructureBuildRangeInfoKHR> ranges;
-        DeviceBuffer scratch;
         // Al esculpir: reajustes (MODE_UPDATE) seguidos desde la ultima
         // construccion entera, y un staging por hueco de frame para sus
         // vertices (antes, un buffer nuevo de hasta 8 MB en cada cambio).
@@ -374,6 +387,13 @@ struct RayTracing::Resources {
         std::array<DeviceBuffer, kMaxFramesInFlight> upload;
     };
     std::vector<ExtraModel> extra_models;
+    // Filas de rt_models para mallas extra: las de build y estas de sobra, para
+    // los trozos de terreno que entran despues (addExtra).
+    static constexpr std::uint32_t kSpareExtras = 24;
+    std::uint32_t extra_rows = 0;
+    // El scratch de las que se reescriben: uno para todas (con barrera entre
+    // dos del mismo frame), no uno de varios MB por terreno.
+    DeviceBuffer extra_scratch;
     // Textura de una malla extra: propia (memoria + imagen + vista) o solo la
     // vista de una capa de la imagen de otro pase.
     struct OwnedTexture {
@@ -382,12 +402,14 @@ struct RayTracing::Resources {
         vk::raii::ImageView view{nullptr};
         std::uint32_t size = 0;
         std::uint32_t mips = 0;
+        bool fresh = false;  // sin nada subido aun (addExtra): su primera subida parte de eUndefined
     };
     std::vector<OwnedTexture> extra_textures;
     OwnedTexture white;  // 1x1 blanca: metal/rugosidad y emision de las mallas extra
     struct PendingVertices {
         std::uint32_t extra = 0;
         std::vector<RtVertex> vertices;
+        bool rebuild = false;  // otra superficie: su BLAS, entera
     };
     struct PendingTexture {
         std::uint32_t texture = 0;
@@ -416,11 +438,92 @@ struct RayTracing::Resources {
     std::vector<vk::DescriptorImageInfo> texture_infos;  // binding 7, en orden
     std::unordered_map<VkImageView, std::uint32_t> texture_slots;
     std::uint32_t white_index = 0;
+    // La version de cada textura que ven los rayos, por hueco de texture_infos (nulo:
+    // la blanca y las de las mallas extra). La escena es su duena: sigue viva aunque el
+    // modelo salga de la GPU o cambie de detalle (updateModelTextures).
+    std::vector<std::shared_ptr<VulkanTexture>> slot_textures;
+    // El hueco de cada textura de cada modelo (en el orden de SkinnedModel::textures).
+    std::vector<std::vector<std::uint32_t>> model_texture_slots;
+    // Huecos que cambiaron de version y aun no estan en el set de cada frame en vuelo.
+    std::array<std::vector<std::uint32_t>, kMaxFramesInFlight> changed_slots;
+    // Versiones que ya no usa la escena: las de este frame (aun sin hueco) y las de cada
+    // frame en vuelo (se sueltan al volver su hueco, como el staging).
+    std::vector<std::shared_ptr<VulkanTexture>> dropped_textures;
+    std::array<std::vector<std::shared_ptr<VulkanTexture>>, kMaxFramesInFlight> retired_textures;
+    std::uint32_t idle_texture_size = 0;  // setIdleTextureSize
+    std::uint32_t idle_cursor = 0;
+    std::uint32_t reduced_textures = 0;
+
+    // El hueco `index` pasa a la version `now` de su imagen.
+    void replaceTexture(std::uint32_t index, std::shared_ptr<VulkanTexture> now) {
+        std::shared_ptr<VulkanTexture>& held = slot_textures[index];
+        const auto old = texture_slots.find(static_cast<VkImageView>(*held->view()));
+        if (old != texture_slots.end() && old->second == index) texture_slots.erase(old);
+        texture_slots.try_emplace(static_cast<VkImageView>(*now->view()), index);
+        texture_infos[index].imageView = *now->view();
+        dropped_textures.push_back(std::move(held));
+        held = std::move(now);
+        for (std::vector<std::uint32_t>& list : changed_slots) list.push_back(index);
+    }
+
+    // Lo que solo ven ya los rayos (su modelo salio de la GPU), sin sus mips grandes: una
+    // copia en la GPU, unas pocas por frame.
+    void reduceIdleTextures(const vk::raii::CommandBuffer& cmd) {
+        if (idle_texture_size == 0 || slot_textures.empty()) return;
+        constexpr std::uint32_t kScanPerFrame = 512;
+        constexpr std::uint32_t kPerFrame = 12;
+        const auto count = static_cast<std::uint32_t>(slot_textures.size());
+        std::uint32_t done = 0;
+        for (std::uint32_t i = 0; i < std::min(kScanPerFrame, count) && done < kPerFrame; ++i) {
+            idle_cursor = (idle_cursor + 1) % count;
+            const std::shared_ptr<VulkanTexture>& held = slot_textures[idle_cursor];
+            if (!held || held.use_count() > 1) continue;
+            const std::uint32_t side = std::max(held->width(), held->height());
+            std::uint32_t skip = 0;
+            while ((side >> skip) > idle_texture_size && skip + 1 < held->mipLevels()) ++skip;
+            if (skip == 0) continue;
+            try {
+                auto reduced = std::make_shared<VulkanTexture>();
+                reduced->createReduced(*device, cmd, *held, skip,
+                                       kRayStages | vk::PipelineStageFlagBits2::eFragmentShader);
+                replaceTexture(idle_cursor, std::move(reduced));
+            } catch (const std::exception&) {
+                return;  // sin sitio para la copia: en otro frame
+            }
+            ++done;
+            ++reduced_textures;
+        }
+    }
     // Geometria ya subida (clave de build): {modelo con la BLAS, primer material}.
     std::unordered_map<std::string, std::pair<std::uint32_t, std::uint32_t>> shared_geometry;
+    // Lo que solto un modelo que cambio (forgetModel): su BLAS, hasta el
+    // siguiente recordUpdates (los frames en vuelo aun la usan), y sus huecos en
+    // `vertices` y en los triangulos ({primero, cuantos}), para el que entre.
+    std::vector<AccelerationStructure> dropped_blas;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> free_vertices;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> free_triangles;
+    // Sitio para `count`: el hueco mas justo donde quepa o, si no, el final.
+    static std::uint32_t takeRoom(std::vector<std::pair<std::uint32_t, std::uint32_t>>& holes, std::uint32_t count,
+                                  std::uint32_t& used) {
+        auto best = holes.end();
+        for (auto it = holes.begin(); it != holes.end(); ++it) {
+            if (it->second >= count && (best == holes.end() || it->second < best->second)) best = it;
+        }
+        if (best == holes.end() || count == 0) {
+            const std::uint32_t first = used;
+            used += count;
+            return first;
+        }
+        const std::uint32_t first = best->first;
+        best->first += count;
+        best->second -= count;
+        if (best->second == 0) holes.erase(best);
+        return first;
+    }
     vk::Buffer irradiance{};
     struct PendingModel {
         std::uint32_t model = 0;
+        std::uint32_t extra = UINT32_MAX;  // malla extra (addExtra), o un modelo
         bool owns_blas = false;
         std::uint32_t vertex_offset = 0;
         std::vector<RtVertex> vertices;
@@ -504,7 +607,14 @@ struct RayTracing::Resources {
         std::uint32_t bone_count = 0;
         // Formas de mezcla: su primer vertice en morph_source (UINT32_MAX = no).
         std::uint32_t morph_base = UINT32_MAX;
+        // Cada cuantos frames se pone al dia, los que lleva esperando y la
+        // postura con la que se deformo la ultima vez (la misma = nada que hacer).
+        std::uint32_t interval = 1;
+        std::uint32_t waited = 0;
+        std::vector<core::Mat4> pose;
+        bool posed_morph = false;
     };
+    SkinnedStats skin_stats{};
     // Los vertices deformados por las formas de este frame (setMorphSource).
     vk::Buffer morph_source{};
     std::array<SkinSlot, kSkinSlots> skin_slots{};
@@ -604,15 +714,31 @@ struct RayTracing::Resources {
     // frames o si cambio de modelo, construccion entera).
     void recordSkinning(const vk::raii::CommandBuffer& cmd, std::uint32_t slot) {
         const VulkanDevice& gpu = *device;
+        skin_stats = {};
         std::vector<std::uint32_t> active;
         for (std::uint32_t k = 0; k < kSkinSlots; ++k) {
-            const SkinSlot& s = skin_slots[k];
+            SkinSlot& s = skin_slots[k];
             if (s.active && *s.blas.handle != nullptr && s.bone_count > 0 && *skin_source.buffer != nullptr &&
                 s.vertex_base + s.vertex_count <= vertex_used &&
                 sizeof(RtVertex) * static_cast<vk::DeviceSize>(s.vertex_base + s.vertex_count) <= vertices.size) {
+                ++skin_stats.characters;
+                const core::Mat4* now = skin_bone_staging.data() + s.bone_first;
+                if (!s.needs_build) {
+                    // Los que se ven pequenos, por turnos (cada hueco en el suyo).
+                    if (++s.waited < s.interval) continue;
+                    // Quieto: sus vertices y su BLAS ya son los de esta postura.
+                    if (s.morph_base == UINT32_MAX && !s.posed_morph && s.pose.size() == s.bone_count &&
+                        std::memcmp(s.pose.data(), now, sizeof(core::Mat4) * s.bone_count) == 0) {
+                        continue;
+                    }
+                }
+                s.waited = s.needs_build ? k % std::max(s.interval, 1u) : 0;
+                s.pose.assign(now, now + s.bone_count);
+                s.posed_morph = s.morph_base != UINT32_MAX;
                 active.push_back(k);
             }
         }
+        skin_stats.refreshed = static_cast<std::uint32_t>(active.size());
         if (active.empty()) return;
         ensureSkinPipeline(gpu);
 
@@ -689,6 +815,9 @@ struct RayTracing::Resources {
         std::vector<const vk::AccelerationStructureBuildRangeInfoKHR*> range_pointers(active.size());
         std::vector<vk::DeviceSize> scratch_sizes(active.size());
         vk::DeviceSize scratch_total = 0;
+        // Las reconstrucciones que tocan por reajustes, de una en una: los
+        // personajes que entraron a la vez las pedian todas en el mismo frame.
+        bool rebuilt = false;
         for (std::size_t i = 0; i < active.size(); ++i) {
             SkinSlot& s = skin_slots[active[i]];
             geometries[i] = skinGeometries(s);
@@ -696,8 +825,11 @@ struct RayTracing::Resources {
                 vk::AccelerationStructureBuildRangeInfoKHR build_range{};
                 build_range.primitiveCount = range.triangle_count;
                 ranges[i].push_back(build_range);
+                skin_stats.triangles += range.triangle_count;
             }
-            const bool rebuild = s.needs_build || s.refits >= kSkinRebuildInterval;
+            const bool tired = s.refits >= kSkinRebuildInterval;
+            const bool rebuild = s.needs_build || (tired && !rebuilt);
+            rebuilt = rebuilt || (rebuild && !s.needs_build);
             vk::AccelerationStructureBuildGeometryInfoKHR& info = build_infos[i];
             info.type = vk::AccelerationStructureTypeKHR::eBottomLevel;
             info.flags = kSkinBlasFlags;
@@ -967,8 +1099,10 @@ struct RayTracing::Resources {
             range_pointers[i] = b.ranges.data();
 
             AccelerationStructure& as = blas[b.model];
-            as.storage = createBuffer(device, b.sizes.accelerationStructureSize,
-                                      vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR, false);
+            as.storage = b.compact ? createPassingBuffer(device, b.sizes.accelerationStructureSize,
+                                                         vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR)
+                                   : createBuffer(device, b.sizes.accelerationStructureSize,
+                                                  vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR, false);
             vk::AccelerationStructureCreateInfoKHR create_info{};
             create_info.buffer = *as.storage.buffer;
             create_info.size = b.sizes.accelerationStructureSize;
@@ -995,7 +1129,7 @@ struct RayTracing::Resources {
 
         const vk::DeviceSize scratch_capacity = batchedScratchSize(scratch_sizes, scratch_alignment);
         const DeviceBuffer scratch =
-            createBuffer(device, scratch_capacity + scratch_alignment, vk::BufferUsageFlagBits::eStorageBuffer, false);
+            createPassingBuffer(device, scratch_capacity + scratch_alignment, vk::BufferUsageFlagBits::eStorageBuffer);
         device.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
             if (!compactable.empty()) cmd.resetQueryPool(*queries, 0, static_cast<std::uint32_t>(compactable.size()));
             recordBatchedBlasBuilds(cmd, infos, range_pointers, scratch_sizes, scratch.address, scratch_capacity,
@@ -1122,7 +1256,8 @@ struct RayTracing::Resources {
         if (slot >= scene_sets.size()) return;
         const bool full = set_version[slot] != scene_version;
         const auto textures = static_cast<std::uint32_t>(texture_infos.size());
-        if (!full && set_textures[slot] >= textures) return;
+        std::vector<std::uint32_t>& changed = changed_slots[slot];
+        if (!full && set_textures[slot] >= textures && changed.empty()) return;
         using Type = vk::DescriptorType;
         const vk::DescriptorSet set = *scene_sets[slot];
         std::vector<vk::WriteDescriptorSet> writes;
@@ -1161,6 +1296,21 @@ struct RayTracing::Resources {
                 writes.push_back(write);
             }
         }
+        // Las que cambiaron de version (las que aun no estaban van abajo, con las nuevas).
+        std::sort(changed.begin(), changed.end());
+        changed.erase(std::unique(changed.begin(), changed.end()), changed.end());
+        for (const std::uint32_t index : changed) {
+            if (index >= set_textures[slot] || index >= textures) break;
+            vk::WriteDescriptorSet write{};
+            write.dstSet = set;
+            write.dstBinding = 7;
+            write.dstArrayElement = index;
+            write.descriptorCount = 1;
+            write.descriptorType = Type::eCombinedImageSampler;
+            write.pImageInfo = &texture_infos[index];
+            writes.push_back(write);
+        }
+        changed.clear();
         if (set_textures[slot] < textures) {
             vk::WriteDescriptorSet write{};
             write.dstSet = set;
@@ -1198,6 +1348,14 @@ struct RayTracing::Resources {
         buffer = std::move(grown);
         ++scene_version;  // los sets, al buffer nuevo
         return true;
+    }
+
+    // Que el scratch de las mallas que se reescriben llegue a `bytes` (el viejo lo
+    // sueltan los frames en vuelo).
+    void reserveExtraScratch(vk::DeviceSize bytes, std::uint32_t slot) {
+        if (extra_scratch.size >= bytes + scratch_alignment) return;
+        if (*extra_scratch.buffer != nullptr) staging[slot].push_back(std::move(extra_scratch));
+        extra_scratch = createBuffer(*device, bytes + scratch_alignment, vk::BufferUsageFlagBits::eStorageBuffer, false);
     }
 
     // Hay algo que subir antes de los rayos de este frame (flushPendingModels).
@@ -1320,6 +1478,7 @@ struct RayTracing::Resources {
         // --- Sus BLAS (una por geometria nueva; las variantes usan la de su grupo) ---
         struct Build {
             std::uint32_t model = 0;
+            std::uint32_t extra = UINT32_MAX;
             std::vector<vk::AccelerationStructureGeometryKHR> geometries;
             std::vector<vk::AccelerationStructureBuildRangeInfoKHR> ranges;
             vk::AccelerationStructureBuildGeometryInfoKHR info{};
@@ -1330,6 +1489,7 @@ struct RayTracing::Resources {
             if (!p.owns_blas || p.ranges.empty() || p.model >= blas.size() || *blas[p.model].handle != nullptr) continue;
             Build& b = builds.emplace_back();
             b.model = p.model;
+            b.extra = p.extra;
             std::vector<std::uint32_t> counts;
             for (const PendingModel::Range& range : p.ranges) {
                 vk::AccelerationStructureGeometryTrianglesDataKHR triangles{};
@@ -1353,16 +1513,27 @@ struct RayTracing::Resources {
             b.info.type = vk::AccelerationStructureTypeKHR::eBottomLevel;
             // Compactables: unos frames despues se copian a su tamano justo
             // (compactPending, sin esperar a la GPU).
+            // Las que se reescriben (terreno), ajustables y sin compactar.
             b.info.flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace |
-                           vk::BuildAccelerationStructureFlagBitsKHR::eAllowCompaction;
+                           (p.extra != UINT32_MAX ? vk::BuildAccelerationStructureFlagBitsKHR::eAllowUpdate
+                                                  : vk::BuildAccelerationStructureFlagBitsKHR::eAllowCompaction);
             b.info.mode = vk::BuildAccelerationStructureModeKHR::eBuild;
             b.info.setGeometries(b.geometries);
             const vk::AccelerationStructureBuildSizesInfoKHR sizes = gpu.handle().getAccelerationStructureBuildSizesKHR(
                 vk::AccelerationStructureBuildTypeKHR::eDevice, b.info, counts);
             scratch_sizes.push_back(sizes.buildScratchSize);
+            if (p.extra != UINT32_MAX && p.extra < extra_models.size()) {
+                extra_models[p.extra].geometries = b.geometries;
+                extra_models[p.extra].ranges = b.ranges;
+                reserveExtraScratch(std::max(sizes.buildScratchSize, sizes.updateScratchSize), slot);
+            }
             AccelerationStructure& as = blas[p.model];
-            as.storage = createBuffer(gpu, sizes.accelerationStructureSize,
-                                      vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR, false);
+            // (Las que se compactan duran unos frames en este tamano.)
+            as.storage = p.extra == UINT32_MAX
+                             ? createPassingBuffer(gpu, sizes.accelerationStructureSize,
+                                                   vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR)
+                             : createBuffer(gpu, sizes.accelerationStructureSize,
+                                            vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR, false);
             vk::AccelerationStructureCreateInfoKHR create_info{};
             create_info.buffer = *as.storage.buffer;
             create_info.size = sizes.accelerationStructureSize;
@@ -1392,20 +1563,24 @@ struct RayTracing::Resources {
             }
             recordBatchedBlasBuilds(cmd, infos, range_pointers, scratch_sizes, blas_scratch.address,
                                     blas_scratch.size - scratch_alignment, scratch_alignment);
-            // Sus tamanos compactados, para compactarlas unos frames despues.
+            // Sus tamanos compactados, para compactarlas unos frames despues
+            // (las del terreno no se compactan).
             PendingCompaction compaction;
-            vk::QueryPoolCreateInfo query_info{};
-            query_info.queryType = vk::QueryType::eAccelerationStructureCompactedSizeKHR;
-            query_info.queryCount = static_cast<std::uint32_t>(builds.size());
-            compaction.queries = vk::raii::QueryPool(gpu.handle(), query_info);
             for (const Build& b : builds) {
+                if (b.extra != UINT32_MAX) continue;
                 compaction.models.push_back(b.model);
                 compaction.handles.push_back(*blas[b.model].handle);
             }
-            cmd.resetQueryPool(*compaction.queries, 0, query_info.queryCount);
-            cmd.writeAccelerationStructuresPropertiesKHR(
-                compaction.handles, vk::QueryType::eAccelerationStructureCompactedSizeKHR, *compaction.queries, 0);
-            pending_compactions.push_back(std::move(compaction));
+            if (!compaction.models.empty()) {
+                vk::QueryPoolCreateInfo query_info{};
+                query_info.queryType = vk::QueryType::eAccelerationStructureCompactedSizeKHR;
+                query_info.queryCount = static_cast<std::uint32_t>(compaction.models.size());
+                compaction.queries = vk::raii::QueryPool(gpu.handle(), query_info);
+                cmd.resetQueryPool(*compaction.queries, 0, query_info.queryCount);
+                cmd.writeAccelerationStructuresPropertiesKHR(
+                    compaction.handles, vk::QueryType::eAccelerationStructureCompactedSizeKHR, *compaction.queries, 0);
+                pending_compactions.push_back(std::move(compaction));
+            }
             // Con direccion, las instancias las usan desde el siguiente
             // setInstances (la TLAS de este frame ya se eligio sin ellas).
             for (const Build& b : builds) {
@@ -1477,8 +1652,9 @@ struct RayTracing::Resources {
     }
 
     // Imagen RGBA8 UNORM (color sRGB, como las de los modelos) con sus mips.
+    // `upload` = false: sin subir nada (la primera subida, por pending_textures).
     OwnedTexture createOwnedTexture(const VulkanDevice& device, std::uint32_t size,
-                                    const std::vector<std::vector<std::uint8_t>>& mips) {
+                                    const std::vector<std::vector<std::uint8_t>>& mips, bool upload = true) {
         OwnedTexture t;
         t.size = size;
         t.mips = static_cast<std::uint32_t>(mips.size());
@@ -1500,6 +1676,15 @@ struct RayTracing::Resources {
             device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
         t.memory = vk::raii::DeviceMemory(device.handle(), allocate);
         t.image.bindMemory(*t.memory, 0);
+        const vk::Image image = *t.image;
+        vk::ImageViewCreateInfo view{};
+        view.image = image;
+        view.viewType = vk::ImageViewType::e2D;
+        view.format = vk::Format::eR8G8B8A8Unorm;
+        view.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, t.mips, 0, 1};
+        t.view = vk::raii::ImageView(device.handle(), view);
+        t.fresh = !upload;
+        if (!upload) return t;
 
         vk::DeviceSize total = 0;
         for (const auto& level : mips) total += level.size();
@@ -1519,7 +1704,6 @@ struct RayTracing::Resources {
             offset += mips[m].size();
             level_size = std::max(level_size / 2, 1u);
         }
-        const vk::Image image = *t.image;
         device.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
             imageBarrier(cmd, image, t.mips, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
                          vk::PipelineStageFlagBits2::eTopOfPipe, vk::AccessFlagBits2::eNone,
@@ -1530,12 +1714,6 @@ struct RayTracing::Resources {
                          vk::AccessFlagBits2::eTransferWrite, kRayStages, vk::AccessFlagBits2::eShaderSampledRead);
         });
         staging.destroy();
-        vk::ImageViewCreateInfo view{};
-        view.image = image;
-        view.viewType = vk::ImageViewType::e2D;
-        view.format = vk::Format::eR8G8B8A8Unorm;
-        view.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, t.mips, 0, 1};
-        t.view = vk::raii::ImageView(device.handle(), view);
         return t;
     }
 
@@ -1594,11 +1772,13 @@ struct RayTracing::Resources {
         std::array<std::vector<AccelerationStructure>, kMaxFramesInFlight> retired_blas;
         std::vector<PendingCompaction> pending_compactions;
         DeviceBuffer blas_scratch;
+        DeviceBuffer extra_scratch;
         // Personajes animados.
         std::array<SkinSlot, kSkinSlots> skin_slots{};
         DeviceBuffer skin_source;
         std::array<DeviceBuffer, kMaxFramesInFlight> skin_bones;
         DeviceBuffer skin_scratch;
+        std::vector<std::shared_ptr<VulkanTexture>> textures;
         vk::raii::DescriptorPool scene_pool{nullptr};
         std::vector<vk::raii::DescriptorSet> scene_sets;
     };
@@ -1630,13 +1810,22 @@ struct RayTracing::Resources {
             old->extra_textures = std::move(extra_textures);
             old->white = std::move(white);
             old->staging = std::move(staging);
+            for (AccelerationStructure& dropped : dropped_blas) retired_blas[0].push_back(std::move(dropped));
             old->retired_blas = std::move(retired_blas);
             old->pending_compactions = std::move(pending_compactions);
             old->blas_scratch = std::move(blas_scratch);
+            old->extra_scratch = std::move(extra_scratch);
             old->skin_slots = std::move(skin_slots);
             old->skin_source = std::move(skin_source);
             old->skin_bones = std::move(skin_bones);
             old->skin_scratch = std::move(skin_scratch);
+            old->textures = std::move(slot_textures);
+            for (auto* list : {&dropped_textures, &retired_textures[0]}) {
+                old->textures.insert(old->textures.end(), list->begin(), list->end());
+            }
+            for (std::size_t i = 1; i < retired_textures.size(); ++i) {
+                old->textures.insert(old->textures.end(), retired_textures[i].begin(), retired_textures[i].end());
+            }
             old->scene_pool = std::move(scene_pool);
             old->scene_sets = std::move(scene_sets);
             device->retireAfterGpu({std::shared_ptr<const void>(std::move(old))});
@@ -1655,8 +1844,13 @@ struct RayTracing::Resources {
         tlas_built = false;
         tlas_refits = 0;
         for (auto& list : retired_blas) list.clear();
+        dropped_blas.clear();
+        free_vertices.clear();
+        free_triangles.clear();
         pending_compactions.clear();
         blas_scratch = DeviceBuffer{};
+        extra_scratch = DeviceBuffer{};
+        extra_rows = 0;
         for (SkinSlot& s : skin_slots) s = SkinSlot{};
         skin_source = DeviceBuffer{};
         skin_source_used = 0;
@@ -1704,6 +1898,13 @@ struct RayTracing::Resources {
         model_info.clear();
         texture_infos.clear();
         texture_slots.clear();
+        slot_textures.clear();
+        model_texture_slots.clear();
+        for (auto& list : changed_slots) list.clear();
+        dropped_textures.clear();
+        for (auto& list : retired_textures) list.clear();
+        idle_cursor = 0;
+        reduced_textures = 0;
         shared_geometry.clear();
         pending_models.clear();
         ++scene_version;
@@ -1715,9 +1916,11 @@ struct RayTracing::Resources {
     // globales, en el orden del micromapa). Deja `micromap` y `micromap_level`.
     void buildOpacityMicromap(const VulkanDevice& device, const std::vector<std::uint32_t>& masked) {
         const auto count = static_cast<std::uint32_t>(masked.size());
-        // 256 microtriangulos (nivel 4, 64 bytes) por triangulo; con mucho
-        // follaje, 64 (nivel 3, 16 bytes).
-        micromap_level = count > 400000 ? 3u : 4u;
+        // Con poco follaje, 1024 microtriangulos (nivel 5, 256 bytes) por triangulo:
+        // los huecos entre las hojas de las ramas escaneadas son pequenos, y cuanto
+        // mas se resuelve aqui menos veces lee el recorte cada rayo. Con mas, 256
+        // (nivel 4, 64 bytes); con mucho, 64 (nivel 3, 16 bytes).
+        micromap_level = count > 400000 ? 3u : count > 60000 ? 4u : 5u;
         const std::uint32_t words = (1u << (2u * micromap_level)) / 16u;
         const std::uint32_t bytes_per_triangle = words * 4u;
 
@@ -1795,14 +1998,19 @@ struct RayTracing::Resources {
         });
 
         // Cuantos microtriangulos quedaron resueltos (sin shader).
+        // Es memoria de la grafica y leerla desde la CPU es lento (dos megas, 0.2 s
+        // parado): basta una muestra repartida.
         std::array<std::uint64_t, 4> histogram{};
         const auto* states = static_cast<const std::uint32_t*>(data.mapped);
         const std::uint64_t total_words = static_cast<std::uint64_t>(count) * words;
-        for (std::uint64_t w = 0; w < total_words; ++w) {
-            for (std::uint32_t j = 0; j < 16; ++j) ++histogram[(states[w] >> (2u * j)) & 3u];
+        const std::uint64_t every = std::max<std::uint64_t>(total_words / 16384u, 1u) | 1u;
+        std::uint64_t sampled = 0;
+        for (std::uint64_t w = 0; w < total_words; w += every, ++sampled) {
+            const std::uint32_t word = states[w];
+            for (std::uint32_t j = 0; j < 16; ++j) ++histogram[(word >> (2u * j)) & 3u];
         }
         const std::uint64_t resolved = histogram[0] + histogram[1];
-        std::cout << "[Vulkan] Micromapa: transparentes " << histogram[0] << ", opacos " << histogram[1]
+        std::cout << "[Vulkan] Micromapa (muestra): transparentes " << histogram[0] << ", opacos " << histogram[1]
                   << ", dudosos " << histogram[2] + histogram[3] << " (primera palabra 0x" << std::hex
                   << (total_words > 0 ? states[0] : 0u) << std::dec << ")\n";
 
@@ -1835,8 +2043,8 @@ struct RayTracing::Resources {
         create_info.type = vk::MicromapTypeEXT::eOpacityMicromap;
         micromap = vk::raii::MicromapEXT(device.handle(), create_info);
 
-        const DeviceBuffer scratch = createBuffer(device, sizes.buildScratchSize + scratch_alignment,
-                                                  vk::BufferUsageFlagBits::eStorageBuffer, false);
+        const DeviceBuffer scratch = createPassingBuffer(device, sizes.buildScratchSize + scratch_alignment,
+                                                         vk::BufferUsageFlagBits::eStorageBuffer);
         info.dstMicromap = *micromap;
         info.scratchData.deviceAddress = alignUp(scratch.address, scratch_alignment);
         info.data.deviceAddress = data.address;
@@ -1844,8 +2052,8 @@ struct RayTracing::Resources {
         info.triangleArrayStride = sizeof(vk::MicromapTriangleEXT);
         device.submitOneTime([&](const vk::raii::CommandBuffer& cmd) { cmd.buildMicromapsEXT(info); });
 
-        const double percent = total_words > 0 ? 100.0 * static_cast<double>(resolved) /
-                                                     static_cast<double>(total_words * 16) : 0.0;
+        const double percent = sampled > 0 ? 100.0 * static_cast<double>(resolved) /
+                                                 static_cast<double>(sampled * 16) : 0.0;
         std::cout << "[Vulkan] Micromapa de opacidad: " << count << " triangulos de follaje, nivel " << micromap_level
                   << " (" << (1u << (2u * micromap_level)) << " microtriangulos c/u), "
                   << static_cast<int>(percent + 0.5) << "% resueltos sin shader\n";
@@ -1880,18 +2088,20 @@ void RayTracing::create(const VulkanDevice& device) {
     // 7, 8, 9: albedo y material del G-buffer y la acumulacion (path tracing).
     // 10: el modelo de sombreado de Disney del G-buffer.
     // 11, 12: la ocupacion de los voxeles (VoxelOccupancy: etiquetas y celdas).
-    // 13: el sol que dejan pasar las nubes (path tracing).
-    const std::array<Type, 14> frame_types = {
+    // 13: el sol que dejan pasar las nubes, 14: las nubes de la vista, 15: el
+    // volumen del aire (path tracing). 16: la sombra del sol de las plantas.
+    const std::array<Type, 17> frame_types = {
         Type::eUniformBuffer,        Type::eCombinedImageSampler, Type::eCombinedImageSampler,
         Type::eCombinedImageSampler, Type::eStorageImage,         Type::eUniformBuffer,
         Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
         Type::eStorageImage,         Type::eCombinedImageSampler, Type::eStorageBuffer,
-        Type::eStorageBuffer,        Type::eCombinedImageSampler};
+        Type::eStorageBuffer,        Type::eCombinedImageSampler, Type::eCombinedImageSampler,
+        Type::eCombinedImageSampler, Type::eCombinedImageSampler};
     // Con pipeline de rayos, los sets tambien los leen el raygen y el any-hit.
     if (device.rayTracingPipelineSupported()) {
         r.stages |= vk::ShaderStageFlagBits::eRaygenKHR | vk::ShaderStageFlagBits::eAnyHitKHR;
     }
-    std::array<vk::DescriptorSetLayoutBinding, 14> frame_bindings{};
+    std::array<vk::DescriptorSetLayoutBinding, 17> frame_bindings{};
     for (std::uint32_t i = 0; i < frame_bindings.size(); ++i) {
         frame_bindings[i].binding = i;
         frame_bindings[i].descriptorType = frame_types[i];
@@ -1905,7 +2115,7 @@ void RayTracing::create(const VulkanDevice& device) {
     constexpr std::uint32_t kFrameSets = kMaxFramesInFlight * kPassCount;
     const std::array<vk::DescriptorPoolSize, 4> frame_sizes = {
         vk::DescriptorPoolSize{Type::eUniformBuffer, kFrameSets * 2},
-        vk::DescriptorPoolSize{Type::eCombinedImageSampler, kFrameSets * 8},
+        vk::DescriptorPoolSize{Type::eCombinedImageSampler, kFrameSets * 12},
         vk::DescriptorPoolSize{Type::eStorageImage, kFrameSets * 2},
         vk::DescriptorPoolSize{Type::eStorageBuffer, kFrameSets * 2}};
     vk::DescriptorPoolCreateInfo frame_pool_info{};
@@ -2000,6 +2210,8 @@ void RayTracing::build(const VulkanDevice& device,
     // pueblo comparten muchas (y las tres de por defecto todos). Antes cada
     // modelo ponia las suyas y el array se llenaba de repetidas.
     std::unordered_map<VkImageView, std::uint32_t> texture_slots;
+    std::vector<std::shared_ptr<VulkanTexture>> slot_textures;  // de quien es cada hueco (Resources)
+    std::vector<std::vector<std::uint32_t>> model_texture_slots(slots);
     // Geometria compartida: las variantes de material (.crmat) usan los mismos
     // vertices e indices que su original (SkinnedModel los comparte en la GPU
     // por contenido; en la RAM, core::SharedVector). Una sola copia y una sola
@@ -2043,9 +2255,11 @@ void RayTracing::build(const VulkanDevice& device,
             if (inserted) {
                 textures.push_back(
                     vk::DescriptorImageInfo{*r.texture_sampler, view, vk::ImageLayout::eShaderReadOnlyOptimal});
+                slot_textures.push_back(gpu.textures()[t]);
             }
             texture_map[t] = it->second;
         }
+        if (m < model_texture_slots.size()) model_texture_slots[m] = texture_map;
         const auto texture_slot = [&](std::uint32_t local) {
             return local < texture_map.size() ? texture_map[local] : 0u;
         };
@@ -2207,6 +2421,12 @@ void RayTracing::build(const VulkanDevice& device,
         r.blas_owner.push_back(info.model);
         r.extra_models.push_back(std::move(info));
     }
+    // Filas vacias para las que entren despues (addExtra).
+    for (std::uint32_t k = 0; k < Resources::kSpareExtras; ++k) {
+        add_model({});
+        r.blas_owner.push_back(UINT32_MAX);
+    }
+    r.extra_rows = static_cast<std::uint32_t>(extra.meshes.size()) + Resources::kSpareExtras;
     // Las filas de los personajes animados (setSkinnedInstances), detras de
     // las mallas extra: se rellenan al asignar cada hueco.
     r.skin_row_base = static_cast<std::uint32_t>(model_info.size() / 4);
@@ -2332,6 +2552,9 @@ void RayTracing::build(const VulkanDevice& device,
             g.ranges.push_back(Resources::ModelGeometry::Range{range.first_triangle, range.triangle_count, range.opaque});
         }
     }
+    slot_textures.resize(textures.size());  // (la blanca y las extra, sin dueno aqui)
+    r.slot_textures = std::move(slot_textures);
+    r.model_texture_slots = std::move(model_texture_slots);
     r.texture_infos = std::move(textures);
     r.texture_slots = std::move(texture_slots);
     r.white_index = white_index;
@@ -2356,7 +2579,7 @@ void RayTracing::build(const VulkanDevice& device,
     // cada uno y cada geometria recortada empieza en su `base`. Las mallas que
     // se reescriben (terreno) no lo usan.
     const auto updatable = [&](std::size_t model) {
-        return model >= slots && r.extra_models[model - slots].updatable;
+        return model >= slots && model - slots < r.extra_models.size() && r.extra_models[model - slots].updatable;
     };
     std::vector<std::uint32_t> masked;
     std::vector<std::vector<std::uint32_t>> micromap_base(model_geometries.size());
@@ -2422,17 +2645,14 @@ void RayTracing::build(const VulkanDevice& device,
     }
     r.buildBottomLevels(device, builds);
     r.resolveAddresses(device);
-    // Las que se reescriben guardan como se construyen (y su scratch).
+    // Las que se reescriben guardan como se construyen (y el scratch comun).
     for (const Resources::BlasBuild& build : builds) {
         if (!updatable(build.model)) continue;
         Resources::ExtraModel& e = r.extra_models[build.model - slots];
         e.geometries = build.geometries;
         e.ranges = build.ranges;
         // (El mayor de construir y reajustar: al esculpir se reajusta.)
-        e.scratch = createBuffer(device,
-                                 std::max(build.sizes.buildScratchSize, build.sizes.updateScratchSize) +
-                                     r.scratch_alignment,
-                                 vk::BufferUsageFlagBits::eStorageBuffer, false);
+        r.reserveExtraScratch(std::max(build.sizes.buildScratchSize, build.sizes.updateScratchSize), 0);
     }
 
     std::cout << "[Vulkan] Trazado de rayos listo: " << indices.size() / 3 << " triangulos, "
@@ -2490,9 +2710,13 @@ bool RayTracing::addModel(std::uint32_t index, const asset::ModelData& model,
                      .first;
             r.texture_infos.push_back(
                 vk::DescriptorImageInfo{*r.texture_sampler, view, vk::ImageLayout::eShaderReadOnlyOptimal});
+            r.slot_textures.resize(r.texture_infos.size());
+            r.slot_textures.back() = gpu.textures()[t];
         }
         texture_map[t] = it->second < r.texture_infos.size() ? it->second : r.white_index;
     }
+    if (r.model_texture_slots.size() <= index) r.model_texture_slots.resize(index + 1);
+    r.model_texture_slots[index] = texture_map;
     r.texture_count = static_cast<std::uint32_t>(r.texture_infos.size());
     const auto texture_slot = [&](std::uint32_t local) {
         return local < texture_map.size() ? texture_map[local] : r.white_index;
@@ -2563,26 +2787,30 @@ bool RayTracing::addModel(std::uint32_t index, const asset::ModelData& model,
     r.shared_geometry.emplace(key, std::make_pair(index, material_base));
     r.blas_owner[index] = index;
 
-    // Sus vertices e indices, al final (primero los triangulos opacos, luego
-    // los recortados por alfa, como en build).
+    // Sus vertices e indices, al final o en el hueco de uno que se fue (primero
+    // los triangulos opacos, luego los recortados por alfa, como en build).
+    std::uint32_t triangle_total = 0;
+    for (const asset::SubMesh& submesh : model.submeshes) {
+        if (!gpu.materials()[submesh.material].transparent) triangle_total += submesh.index_count / 3;
+    }
     pending.owns_blas = true;
-    pending.vertex_offset = r.vertex_used;
-    pending.triangle_offset = r.triangle_used;
-    const std::uint32_t vertex_base = r.vertex_used;
+    pending.vertex_offset =
+        Resources::takeRoom(r.free_vertices, static_cast<std::uint32_t>(model.vertices.size()), r.vertex_used);
+    pending.triangle_offset = Resources::takeRoom(r.free_triangles, triangle_total, r.triangle_used);
+    const std::uint32_t vertex_base = pending.vertex_offset;
     pending.vertices.reserve(model.vertices.size());
     for (const asset::SkinnedVertex& v : model.vertices) {
         pending.vertices.push_back(
             RtVertex{v.position.x, v.position.y, v.position.z, v.normal.x, v.normal.y, v.normal.z, v.uv.x, v.uv.y});
     }
-    r.vertex_used += static_cast<std::uint32_t>(model.vertices.size());
     for (const bool masked : {false, true}) {
         Resources::PendingModel::Range range{};
-        range.first_triangle = r.triangle_used + static_cast<std::uint32_t>(pending.indices.size() / 3);
+        range.first_triangle = pending.triangle_offset + static_cast<std::uint32_t>(pending.indices.size() / 3);
         range.opaque = !masked;
         for (const asset::SubMesh& submesh : model.submeshes) {
             const SkinnedModel::Material& material = gpu.materials()[submesh.material];
             if (material.transparent || material.alpha_masked != masked) continue;
-            for (std::uint32_t i = 0; i < submesh.index_count; ++i) {
+            for (std::uint32_t i = 0; i < submesh.index_count / 3 * 3; ++i) {
                 pending.indices.push_back(vertex_base + model.indices[submesh.first_index + i]);
             }
             for (std::uint32_t t = 0; t < submesh.index_count / 3; ++t) {
@@ -2590,10 +2818,9 @@ bool RayTracing::addModel(std::uint32_t index, const asset::ModelData& model,
             }
         }
         range.triangle_count =
-            r.triangle_used + static_cast<std::uint32_t>(pending.indices.size() / 3) - range.first_triangle;
+            pending.triangle_offset + static_cast<std::uint32_t>(pending.indices.size() / 3) - range.first_triangle;
         if (range.triangle_count > 0) pending.ranges.push_back(range);
     }
-    r.triangle_used += static_cast<std::uint32_t>(pending.indices.size() / 3);
     // Su fila de rt_models (x, y = primer triangulo de cada geometria).
     row[0] = pending.ranges.size() > 0 ? pending.ranges[0].first_triangle : 0;
     row[1] = pending.ranges.size() > 1 ? pending.ranges[1].first_triangle : 0;
@@ -2612,7 +2839,170 @@ bool RayTracing::addModel(std::uint32_t index, const asset::ModelData& model,
     return true;
 }
 
-void RayTracing::updateExtraVertices(std::uint32_t extra_index, std::vector<Vertex> vertices) {
+bool RayTracing::forgetModel(std::uint32_t index) {
+    if (!sceneBuilt()) return true;
+    Resources& r = *resources_;
+    if (index >= r.model_slots || index >= r.blas_owner.size() || r.blas_owner[index] == UINT32_MAX) return true;
+    // (Lo suyo aun por subir: iria a los huecos que se sueltan aqui.)
+    for (const Resources::PendingModel& pending : r.pending_models) {
+        if (pending.model == index) return false;
+    }
+    const std::uint32_t owner = r.blas_owner[index];
+    r.blas_owner[index] = UINT32_MAX;
+    if (owner == index) {
+        // Los que compartian su geometria la heredan (el primero, por todos).
+        std::uint32_t heir = UINT32_MAX;
+        for (std::uint32_t m = 0; m < r.model_slots; ++m) {
+            if (r.blas_owner[m] != index) continue;
+            if (heir == UINT32_MAX) heir = m;
+            r.blas_owner[m] = heir;
+        }
+        Resources::ModelGeometry geometry = std::move(r.model_geometry[index]);
+        r.model_geometry[index] = Resources::ModelGeometry{};
+        AccelerationStructure blas = std::move(r.blas[index]);
+        r.blas[index] = AccelerationStructure{};
+        const auto source = r.skin_source_of.find(index);
+        if (heir != UINT32_MAX) {
+            r.blas[heir] = std::move(blas);
+            r.model_geometry[heir] = std::move(geometry);
+            if (source != r.skin_source_of.end()) {
+                const std::uint32_t base = source->second;
+                r.skin_source_of.erase(source);
+                r.skin_source_of.emplace(heir, base);
+            }
+            for (Resources::SkinSlot& s : r.skin_slots) {
+                if (s.owner == index) s.owner = heir;
+            }
+        } else {
+            r.dropped_blas.push_back(std::move(blas));
+            if (geometry.vertex_count > 0) r.free_vertices.emplace_back(geometry.vertex_base, geometry.vertex_count);
+            std::uint32_t triangles = 0;
+            for (const Resources::ModelGeometry::Range& range : geometry.ranges) triangles += range.triangle_count;
+            if (triangles > 0) r.free_triangles.emplace_back(geometry.ranges.front().first_triangle, triangles);
+            if (source != r.skin_source_of.end()) r.skin_source_of.erase(source);
+        }
+        for (auto it = r.shared_geometry.begin(); it != r.shared_geometry.end();) {
+            if (it->second.first != index) {
+                ++it;
+            } else if (heir != UINT32_MAX) {
+                it->second.first = heir;
+                ++it;
+            } else {
+                it = r.shared_geometry.erase(it);
+            }
+        }
+    }
+    // Un personaje con ese modelo: su hueco empieza de cero cuando vuelva.
+    for (Resources::SkinSlot& s : r.skin_slots) {
+        if (s.model != index) continue;
+        s.active = false;
+        s.model = UINT32_MAX;
+        s.owner = UINT32_MAX;
+    }
+    r.tlas_dirty = true;
+    return true;
+}
+
+void RayTracing::updateModelTextures(std::uint32_t model, const std::vector<std::shared_ptr<VulkanTexture>>& before,
+                                     const std::vector<std::shared_ptr<VulkanTexture>>& now) {
+    if (!sceneBuilt()) return;
+    Resources& r = *resources_;
+    if (model >= r.model_texture_slots.size()) return;
+    const std::vector<std::uint32_t>& slots = r.model_texture_slots[model];
+    // (Otra cantidad: es otro modelo, no otro detalle. Los rayos lo veran al rehacer la escena.)
+    if (slots.empty() || slots.size() != now.size() || (!before.empty() && before.size() != now.size())) return;
+    for (std::size_t t = 0; t < slots.size(); ++t) {
+        const std::uint32_t slot = slots[t];
+        if (slot >= r.slot_textures.size() || !now[t]) continue;
+        const std::shared_ptr<VulkanTexture>& held = r.slot_textures[slot];
+        if (!held || held == now[t]) continue;
+        // El hueco puede ser de varios modelos con la misma imagen, cada uno a su
+        // detalle. Cambia si tenia la que este modelo acaba de dejar, o si la suya ya no
+        // la usa nadie mas (volvio a la GPU): asi siempre apunta a una que hace falta.
+        if ((!before.empty() && held == before[t]) || held.use_count() == 1) r.replaceTexture(slot, now[t]);
+    }
+}
+
+void RayTracing::setIdleTextureSize(std::uint32_t pixels) {
+    if (resources_ != nullptr) resources_->idle_texture_size = pixels;
+}
+
+RayTracing::TextureUse RayTracing::textureUse() const {
+    TextureUse use{};
+    if (!sceneBuilt()) return use;
+    for (const std::shared_ptr<VulkanTexture>& texture : resources_->slot_textures) {
+        if (!texture) continue;
+        ++use.count;
+        if (texture.use_count() > 1) continue;
+        ++use.only_rays;
+        use.only_rays_bytes += texture->bytes();
+    }
+    use.reduced = resources_->reduced_textures;
+    return use;
+}
+
+std::int32_t RayTracing::addExtra(ExtraMesh mesh, const ExtraTexture& texture, std::uint32_t& texture_index) {
+    if (!sceneBuilt()) return -1;
+    Resources& r = *resources_;
+    const auto extra = static_cast<std::uint32_t>(r.extra_models.size());
+    if (extra >= r.extra_rows || r.texture_infos.size() >= r.max_textures || mesh.vertices.empty() ||
+        mesh.indices.empty() || mesh.materials.size() != 1 || mesh.materials[0].alpha_masked || texture.mips.empty()) {
+        return -1;
+    }
+    const std::uint32_t model = r.model_slots + extra;
+    // Su textura, detras de las que hay (se sube con las del terreno pintado).
+    texture_index = static_cast<std::uint32_t>(r.extra_textures.size());
+    const auto slot = static_cast<std::uint32_t>(r.texture_infos.size());
+    r.extra_textures.push_back(r.createOwnedTexture(*r.device, texture.size, texture.mips, /*upload=*/false));
+    r.texture_infos.push_back(vk::DescriptorImageInfo{*r.texture_sampler, *r.extra_textures.back().view,
+                                                      vk::ImageLayout::eShaderReadOnlyOptimal});
+    r.slot_textures.resize(r.texture_infos.size());
+    r.texture_count = static_cast<std::uint32_t>(r.texture_infos.size());
+    r.pending_textures.push_back(Resources::PendingTexture{texture_index, texture.mips});
+
+    Resources::PendingModel pending;
+    pending.model = model;
+    pending.extra = extra;
+    pending.owns_blas = true;
+    pending.material_offset = r.material_used;
+    RtMaterial rt{};
+    rt.base_color = mesh.materials[0].base_color;
+    rt.params = core::Vec4{0.0f, mesh.materials[0].roughness, 0.0f, 0.0f};
+    rt.albedo_texture = slot;
+    rt.metallic_roughness_texture = r.white_index;
+    rt.emissive_texture = r.white_index;
+    pending.materials.push_back(rt);
+    r.material_cpu.resize(r.material_used);
+    r.material_cpu.push_back(rt);
+    ++r.material_used;
+
+    Resources::ExtraModel info;
+    info.model = model;
+    info.vertex_base = r.vertex_used;
+    info.vertex_count = static_cast<std::uint32_t>(mesh.vertices.size());
+    info.updatable = true;
+    pending.vertex_offset = r.vertex_used;
+    pending.vertices = std::move(mesh.vertices);
+    r.vertex_used += info.vertex_count;
+    pending.triangle_offset = r.triangle_used;
+    pending.indices = std::move(mesh.indices);
+    for (std::uint32_t& index : pending.indices) index += info.vertex_base;
+    const auto triangles = static_cast<std::uint32_t>(pending.indices.size() / 3);
+    pending.triangle_materials.assign(triangles, pending.material_offset);
+    pending.ranges.push_back(Resources::PendingModel::Range{r.triangle_used, triangles, true});
+    std::uint32_t* row = r.model_info.data() + static_cast<std::size_t>(model) * 4;
+    row[0] = r.triangle_used;
+    row[1] = 0;
+    row[2] = 0;
+    row[3] = 0;
+    r.triangle_used += triangles;
+    r.blas_owner[model] = model;
+    r.extra_models.push_back(std::move(info));
+    r.pending_models.push_back(std::move(pending));
+    return static_cast<std::int32_t>(extra);
+}
+
+void RayTracing::updateExtraVertices(std::uint32_t extra_index, std::vector<Vertex> vertices, bool rebuild) {
     if (!sceneBuilt()) return;
     Resources& r = *resources_;
     if (extra_index >= r.extra_models.size()) return;
@@ -2621,10 +3011,11 @@ void RayTracing::updateExtraVertices(std::uint32_t extra_index, std::vector<Vert
     for (Resources::PendingVertices& pending : r.pending_vertices) {
         if (pending.extra == extra_index) {
             pending.vertices = std::move(vertices);
+            pending.rebuild = pending.rebuild || rebuild;
             return;
         }
     }
-    r.pending_vertices.push_back(Resources::PendingVertices{extra_index, std::move(vertices)});
+    r.pending_vertices.push_back(Resources::PendingVertices{extra_index, std::move(vertices), rebuild});
 }
 
 void RayTracing::updateExtraTexture(std::uint32_t texture_index, std::vector<std::vector<std::uint8_t>> mips) {
@@ -2913,9 +3304,14 @@ void RayTracing::setSkinnedInstances(const std::vector<SkinnedInstance>& instanc
         s.bone_first = static_cast<std::uint32_t>(r.skin_bone_staging.size());
         s.bone_count = in.bone_count;
         s.morph_base = in.morph_base;
+        s.interval = std::max(in.interval, 1u);
         r.skin_bone_staging.insert(r.skin_bone_staging.end(), in.bones, in.bones + in.bone_count);
         in_tlas[static_cast<std::size_t>(taken[k])] = 1;
     }
+}
+
+RayTracing::SkinnedStats RayTracing::skinnedStats() const {
+    return resources_ ? resources_->skin_stats : SkinnedStats{};
 }
 
 void RayTracing::setMorphSource(vk::Buffer buffer) {
@@ -2949,7 +3345,8 @@ bool RayTracing::updateMaterial(std::uint32_t model, std::uint32_t material, con
     return was_masked == source.alpha_masked;
 }
 
-void RayTracing::recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
+void RayTracing::recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                               const std::function<void(const char*)>& mark) {
     if (!sceneBuilt()) return;
     Resources& r = *resources_;
     const std::uint32_t slot = frame_index % kMaxFramesInFlight;
@@ -2957,6 +3354,12 @@ void RayTracing::recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t
     // (y lo que se retiro en el: buffers que crecieron, scratch de BLAS).
     r.staging[slot].clear();
     r.retired_blas[slot].clear();
+    for (AccelerationStructure& dropped : r.dropped_blas) r.retired_blas[slot].push_back(std::move(dropped));
+    r.dropped_blas.clear();
+    r.retired_textures[slot].clear();
+    r.reduceIdleTextures(cmd);
+    // (Los sets de los otros huecos dejan de apuntar a ellas antes de volver a usarse.)
+    r.retired_textures[slot].swap(r.dropped_textures);
     // La ocupacion de los voxeles cambio de buffers: el set de este hueco.
     if (r.voxel_written[slot] != r.voxel_revision) r.writeVoxelSets(slot);
 
@@ -2987,10 +3390,11 @@ void RayTracing::recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t
             std::memcpy(upload.mapped, pending.vertices.data(), static_cast<std::size_t>(bytes));
             cmd.copyBuffer(*upload.buffer, *r.vertices.buffer,
                            vk::BufferCopy{0, sizeof(RtVertex) * static_cast<vk::DeviceSize>(e.vertex_base), bytes});
+            if (pending.rebuild) e.refits = UINT32_MAX;  // otra superficie: entera
             rebuild.push_back(pending.extra);
         }
         for (Resources::PendingTexture& pending : r.pending_textures) {
-            const Resources::OwnedTexture& texture = r.extra_textures[pending.texture];
+            Resources::OwnedTexture& texture = r.extra_textures[pending.texture];
             vk::DeviceSize total = 0;
             for (const auto& level : pending.mips) total += level.size();
             std::vector<std::uint8_t> packed;
@@ -3009,9 +3413,12 @@ void RayTracing::recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t
             DeviceBuffer staging = createBuffer(*r.device, packed.size(),
                                                 vk::BufferUsageFlagBits::eTransferSrc, true, packed.data());
             const vk::Image image = *texture.image;
-            imageBarrier(cmd, image, texture.mips, vk::ImageLayout::eShaderReadOnlyOptimal,
-                         vk::ImageLayout::eTransferDstOptimal, kRayStages, vk::AccessFlagBits2::eShaderSampledRead,
+            imageBarrier(cmd, image, texture.mips,
+                         texture.fresh ? vk::ImageLayout::eUndefined : vk::ImageLayout::eShaderReadOnlyOptimal,
+                         vk::ImageLayout::eTransferDstOptimal, kRayStages,
+                         texture.fresh ? vk::AccessFlags2{} : vk::AccessFlagBits2::eShaderSampledRead,
                          vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite);
+            texture.fresh = false;
             cmd.copyBufferToImage(*staging.buffer, image, vk::ImageLayout::eTransferDstOptimal, regions);
             imageBarrier(cmd, image, texture.mips, vk::ImageLayout::eTransferDstOptimal,
                          vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits2::eTransfer,
@@ -3031,13 +3438,13 @@ void RayTracing::recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t
     // reajustes seguidos empeoran el arbol) ---
     if (!rebuild.empty()) {
         constexpr std::uint32_t kTerrainRebuildInterval = 16;
-        // El scratch de cada uno lo usaba su construccion anterior.
-        memoryBarrier(cmd, vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
-                      vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
-                      vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
-                      vk::AccessFlagBits2::eAccelerationStructureReadKHR |
-                          vk::AccessFlagBits2::eAccelerationStructureWriteKHR);
         for (const std::uint32_t extra : rebuild) {
+            // El scratch (uno para todas) lo usaba la construccion anterior.
+            memoryBarrier(cmd, vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
+                          vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
+                          vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
+                          vk::AccessFlagBits2::eAccelerationStructureReadKHR |
+                              vk::AccessFlagBits2::eAccelerationStructureWriteKHR);
             Resources::ExtraModel& e = r.extra_models[extra];
             const bool refit = e.refits < kTerrainRebuildInterval;
             vk::AccelerationStructureBuildGeometryInfoKHR info{};
@@ -3049,7 +3456,7 @@ void RayTracing::recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t
             info.setGeometries(e.geometries);
             info.srcAccelerationStructure = refit ? *r.blas[e.model].handle : vk::AccelerationStructureKHR{};
             info.dstAccelerationStructure = *r.blas[e.model].handle;
-            info.scratchData.deviceAddress = alignUp(e.scratch.address, r.scratch_alignment);
+            info.scratchData.deviceAddress = alignUp(r.extra_scratch.address, r.scratch_alignment);
             const vk::AccelerationStructureBuildRangeInfoKHR* ranges = e.ranges.data();
             cmd.buildAccelerationStructuresKHR(info, ranges);
             e.refits = refit ? e.refits + 1 : 0;
@@ -3061,9 +3468,11 @@ void RayTracing::recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t
         // La TLAS guarda las cajas de sus BLAS: se reajusta.
         r.tlas_refit = true;
     }
+    if (mark) mark("Rayos: subidas y terreno");
 
     // --- Personajes animados: vertices deformados y sus BLAS ---
     r.recordSkinning(cmd, slot);
+    if (mark) mark("Rayos: personajes");
 
     // --- TLAS: construccion entera si cambio la topologia; si no, reajuste ---
     if ((r.tlas_dirty || r.tlas_refit) && *r.tlas.handle != nullptr) {
@@ -3123,6 +3532,33 @@ void RayTracing::recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t
     }
 }
 
+void RayTracing::setAirVolume(const VulkanDevice& device, vk::Sampler sampler, vk::ImageView air) {
+    if (resources_ == nullptr) return;
+    const vk::DescriptorImageInfo info{sampler, air, vk::ImageLayout::eGeneral};
+    for (const vk::raii::DescriptorSet& set : resources_->frame_sets) {
+        vk::WriteDescriptorSet write{};
+        write.dstSet = *set;
+        write.dstBinding = 15;
+        write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        write.setImageInfo(info);
+        device.handle().updateDescriptorSets(write, nullptr);
+    }
+}
+
+void RayTracing::setPlantShadow(const VulkanDevice& device, std::uint32_t frame_index, vk::Sampler sampler,
+                                vk::ImageView map) {
+    if (resources_ == nullptr || !map) return;
+    const vk::DescriptorImageInfo info{sampler, map, compat::depthReadOnlyLayout()};
+    for (std::uint32_t pass = 0; pass < kPassCount; ++pass) {
+        vk::WriteDescriptorSet write{};
+        write.dstSet = *resources_->frame_sets[frame_index * kPassCount + pass];
+        write.dstBinding = 16;
+        write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        write.setImageInfo(info);
+        device.handle().updateDescriptorSets(write, nullptr);
+    }
+}
+
 void RayTracing::updateFrameSet(const VulkanDevice& device, std::uint32_t frame_index,
                                 const FrameInputs& inputs) {
     Resources& r = *resources_;
@@ -3152,11 +3588,14 @@ void RayTracing::updateFrameSet(const VulkanDevice& device, std::uint32_t frame_
                                               vk::ImageLayout::eShaderReadOnlyOptimal};
         const vk::DescriptorImageInfo environment{inputs.environment_sampler, inputs.environment,
                                                   vk::ImageLayout::eShaderReadOnlyOptimal};
-        const vk::DescriptorImageInfo cloud_shadow{inputs.sampler, inputs.cloud_shadow,
-                                                   vk::ImageLayout::eShaderReadOnlyOptimal};
+        const vk::DescriptorImageInfo cloud_shadow{inputs.sampler, inputs.cloud_shadow, vk::ImageLayout::eGeneral};
+        const vk::DescriptorImageInfo clouds{inputs.sampler, inputs.clouds, vk::ImageLayout::eGeneral};
+
+        const vk::DescriptorImageInfo air{inputs.air_sampler, inputs.air, vk::ImageLayout::eGeneral};
+        const vk::DescriptorImageInfo plants{inputs.plant_shadow_sampler, inputs.plant_shadow, compat::depthReadOnlyLayout()};
 
         // (11 y 12, los voxeles: writeVoxelSets.)
-        std::array<vk::WriteDescriptorSet, 12> writes{};
+        std::array<vk::WriteDescriptorSet, 15> writes{};
         for (std::uint32_t i = 0; i < writes.size(); ++i) {
             writes[i].dstSet = set;
             writes[i].dstBinding = i;
@@ -3187,6 +3626,15 @@ void RayTracing::updateFrameSet(const VulkanDevice& device, std::uint32_t frame_
         writes[11].dstBinding = 13;
         writes[11].descriptorType = vk::DescriptorType::eCombinedImageSampler;
         writes[11].pImageInfo = &cloud_shadow;
+        writes[12].dstBinding = 14;
+        writes[12].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        writes[12].pImageInfo = &clouds;
+        writes[13].dstBinding = 15;
+        writes[13].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        writes[13].pImageInfo = &air;
+        writes[14].dstBinding = 16;
+        writes[14].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        writes[14].pImageInfo = &plants;
         device.handle().updateDescriptorSets(writes, nullptr);
     }
     r.writeVoxelSets(frame_index);

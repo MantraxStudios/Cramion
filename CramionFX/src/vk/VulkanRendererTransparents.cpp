@@ -98,7 +98,7 @@ struct HdrRendering {
 void VulkanRenderer::createTransparentFog() {
     transparent_fog_.create(device_, kMaxFramesInFlight);
     transparent_fog_.bindSky(device_, *ibl_probe_.irradianceBuffer().handle());
-    froxels_failed_ = false;
+    if (!device_.compatMode()) transparent_fog_.bindVolume(device_, air_volume_.sampler(), air_volume_.view());
     // Las pasadas enlazan el set ellas mismas (el ultimo de su layout); el
     // vidrio y los .crshader transparentes, recordGlassPass.
     particle_pass_.setFog(&transparent_fog_);
@@ -119,18 +119,6 @@ void VulkanRenderer::destroyTransparents() {
 }
 
 void VulkanRenderer::applyTransparents() {
-    // El volumen de froxels (7 MB) solo existe si alguien lo pidio: se crea la
-    // primera vez con la GPU parada (rehace el binding 2 de todos los sets).
-    if (transparent_fog_mode_ >= static_cast<int>(TransparentFogMode::Froxels) && !device_.compatMode() &&
-        !froxels_failed_ && !transparent_fog_.froxelsReady() && transparent_fog_.ready()) {
-        device_.waitIdle();
-        if (!transparent_fog_.ensureFroxels(device_)) {
-            froxels_failed_ = true;
-            std::cerr << "[Vulkan] Sin froxels para la niebla de lo transparente (volumetric_froxels.comp): solo "
-                         "la niebla analitica\n";
-        }
-    }
-
     // OIT (render.Oit): la pasada, sus pipelines y sus destinos (crecen con la
     // vista mas grande que los pidio en oitUsable). Al apagarlo se sueltan
     // los destinos (unos 10 bytes por pixel).
@@ -169,9 +157,19 @@ void VulkanRenderer::applyTransparents() {
 void VulkanRenderer::updateTransparentFog(std::uint32_t frame_index, const GpuCamera& camera,
                                           const GpuLights& lights) {
     if (!transparent_fog_.ready()) return;
-    // El modo compatible no tiene luz volumetrica: solo la niebla analitica.
     int mode = transparent_fog_mode_;
-    if (device_.compatMode()) mode = std::min(mode, static_cast<int>(TransparentFogMode::Analytic));
+    const bool in_volume = volumetricActive();
+    if (in_volume) {
+        // Lo opaco de detras lleva el volumen del aire: lo de delante tambien.
+        mode = static_cast<int>(TransparentFogMode::Froxels);
+    } else {
+        // Sin volumen (o en el modo compatible), solo la niebla analitica. Y si
+        // la escena usa lo que solo sabe la comun (altura base o color), esa.
+        mode = std::min(mode, static_cast<int>(TransparentFogMode::Analytic));
+        const bool plain = lights.fog_range.w == 0.0f && lights.fog_color.x == 1.0f && lights.fog_color.y == 1.0f &&
+                           lights.fog_color.z == 1.0f;
+        if (post_.fog_density > 0.0f && !plain) mode = static_cast<int>(TransparentFogMode::Analytic);
+    }
 
     GpuTransparentFog fog{};
     fog.inverse_view_projection = camera.inverse_view_projection;
@@ -181,46 +179,39 @@ void VulkanRenderer::updateTransparentFog(std::uint32_t frame_index, const GpuCa
     const bool flat = draw_mode == SceneDrawMode::Unlit || draw_mode == SceneDrawMode::Wireframe ||
                       lightmapDebugView() > 0;
     // Densidad y caida como heightFog (lighting.frag): 0.08 si no hay caida.
-    fog.fog = core::Vec4{lights.clouds.y, lights.clouds.z > 0.0f ? lights.clouds.z : 0.08f, 0.0f, flat ? 1.0f : 0.0f};
+    fog.fog = core::Vec4{lights.clouds.y, lights.clouds.z > 0.0f ? lights.clouds.z : 0.08f, lights.fog_range.w,
+                         flat ? 1.0f : 0.0f};
     // Color de la niebla: el halo hacia el sol y el minimo nocturno de
     // lighting.frag, ya en lineal (toLinear = pow 2.2).
     const auto linear = [](float c) { return std::pow(std::max(c, 0.0f), 2.2f); };
     const float sun_height = lights.sky_sun.y;
     const float edge = std::clamp((sun_height + 0.05f) / 0.15f, 0.0f, 1.0f);
     const float halo = lights.sun_direction_intensity.w * 0.35f * edge * edge * (3.0f - 2.0f * edge);
-    fog.sun = core::Vec4{lights.sky_sun.x, lights.sky_sun.y, lights.sky_sun.z, 0.0f};
+    fog.sun = core::Vec4{lights.sky_sun.x, lights.sky_sun.y, lights.sky_sun.z, lights.fog_range.x};
     fog.sun_halo = core::Vec4{linear(lights.sun_color_ambient.x) * halo, linear(lights.sun_color_ambient.y) * halo,
-                              linear(lights.sun_color_ambient.z) * halo, 0.0f};
+                              linear(lights.sun_color_ambient.z) * halo, lights.fog_range.y};
     const float night = lights.sun_color_ambient.w * 0.05f;
     fog.night = core::Vec4{linear(lights.ambient_color.x) * night, linear(lights.ambient_color.y) * night,
                            linear(lights.ambient_color.z) * night, 0.0f};
     const float width = static_cast<float>(std::max(render_extent_.width, 1u));
     const float height = static_cast<float>(std::max(render_extent_.height, 1u));
     fog.screen = core::Vec4{1.0f / width, 1.0f / height, width, height};
-    // (Sin llamarlas near/far: <windows.h> las define como macros vacias.)
-    const float froxel_near = TransparentFog::kFroxelNear;
-    const float froxel_far = TransparentFog::kFroxelFar;
-    fog.froxels = core::Vec4{froxel_near, froxel_far, 1.0f / std::log(froxel_far / froxel_near),
-                             static_cast<float>(TransparentFog::kFroxelSlices)};
-    // Froxels: con la luz volumetrica de esta vista y en perspectiva (en la
-    // ortografica los rayos son paralelos: se queda en la analitica).
-    const bool perspective = camera.projection.m[2][3] != 0.0f;
-    froxels_this_view_ = mode >= static_cast<int>(TransparentFogMode::Froxels) && transparent_fog_.froxelsReady() &&
-                         volumetricActive() && perspective;
-    fog.volumetric = core::Vec4{froxels_this_view_ ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f};
+    fog.froxels = lights.air_volume;
+    // Las nubes: lo que queda mas cerca que la capa no las lee.
+    float nearest_cloud = 0.0f;
+    if (lights.clouds.x > 0.5f) {
+        const float altitude = camera.position.y + static_cast<float>(world_origin_[1]);
+        const float bottom = std::max(cloud_settings_.bottom, 0.0f);
+        const float top = bottom + std::max(cloud_settings_.thickness, 100.0f);
+        nearest_cloud = 1.0f + std::max({bottom - altitude, altitude - top, 0.0f});
+    }
+    fog.volumetric = core::Vec4{in_volume ? 1.0f : 0.0f, nearest_cloud, camera.jitter.x * 0.5f,
+                                camera.jitter.y * 0.5f};
+    fog.tint = lights.fog_color;
+    // Con camara ortografica la distancia es la profundidad (rayos paralelos).
+    fog.forward = core::Vec4{-camera.view.m[0][2], -camera.view.m[1][2], -camera.view.m[2][2],
+                             camera.projection.m[2][3] == 0.0f ? 1.0f : 0.0f};
     transparent_fog_.write(frame_index, fog);
-}
-
-void VulkanRenderer::recordTransparentFroxels(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
-                                              const GpuVolumetricPush& push) {
-    if (!froxels_this_view_ || frame_index >= volumetric_sets_.size()) return;
-    GpuFroxelPush froxel_push{};
-    froxel_push.params = push.params;
-    froxel_push.quality = push.quality;
-    froxel_push.froxels = core::Vec4{TransparentFog::kFroxelNear,
-                                     std::log(TransparentFog::kFroxelFar / TransparentFog::kFroxelNear),
-                                     static_cast<float>(TransparentFog::kFroxelSlices), 0.0f};
-    transparent_fog_.recordFroxels(device_, cmd, frame_index, *volumetric_sets_[frame_index], froxel_push);
 }
 
 void VulkanRenderer::bindTransparentFog(const vk::raii::CommandBuffer& cmd, vk::PipelineLayout layout,

@@ -746,7 +746,7 @@ void EditorApp::createSceneAsset(const std::filesystem::path& folder) {
 
 namespace {
 
-constexpr ImU32 kBrand = theme::kAccent;  // seleccion (tema)
+const ImU32& kBrand = theme::kAccent;  // seleccion (tema)
 
 // Filtros por tipo (bits de browser_filter_).
 enum BrowserFilter : std::uint32_t {
@@ -1537,6 +1537,33 @@ void EditorApp::browserItemMenu(const BrowserItem& item) {
     if (ImGui::MenuItem("Borrar", "Supr")) requestDelete({item.path});
 }
 
+// Lo que se puede crear en una carpeta: "+ Añadir" del Proyecto y Assets >
+// Crear (modo Unity).
+void EditorApp::drawCreateAssetItems(const std::filesystem::path& folder) {
+    if (ImGui::MenuItem("Carpeta")) createFolderIn(folder);
+    ImGui::Separator();
+    if (ImGui::MenuItem("Escena")) createSceneAsset(folder);
+    if (ImGui::MenuItem("Material")) createMaterialAsset(folder);
+    if (ImGui::MenuItem("Render Texture")) createRenderTextureAsset(folder);
+    if (ImGui::MenuItem("Script C++")) createCppScriptAsset(folder, {});
+    if (ImGui::MenuItem("Shader (GLSL)")) openScript(createShaderAsset(folder));
+    if (ImGui::MenuItem("Animator")) createAnimatorAsset(folder);
+    if (ImGui::MenuItem("Máscara de huesos (.crmask)")) createBoneMaskAsset(folder);
+    if (ImGui::BeginMenu("Máquina de estados (IA)")) {
+        if (ImGui::MenuItem("Vacía")) createStateMachineAsset(folder, false);
+        if (ImGui::MenuItem("Enemigo de ejemplo")) createStateMachineAsset(folder, true);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Diálogo")) {
+        if (ImGui::MenuItem("Vacío")) createDialogueAsset(folder, false);
+        if (ImGui::MenuItem("Mercader de ejemplo")) createDialogueAsset(folder, true);
+        ImGui::EndMenu();
+    }
+    drawCreateMenuExtras(folder);  // VFX, Shader Graph, Visual Script, BT, 2D...
+    ImGui::Separator();
+    if (ImGui::MenuItem("Prefab desde la selección", nullptr, false, !selection_.empty())) createPrefabsFromSelection(folder);
+}
+
 void EditorApp::drawProject() {
     if (!beginArea(AreaEditor::Project, &show_project_)) {
         endArea();
@@ -1561,28 +1588,7 @@ void EditorApp::drawProject() {
     if (theme::primaryButton("+ Añadir")) ImGui::OpenPopup("add_menu");  // accion principal (rojo)
     const std::filesystem::path target_folder = current_folder_.empty() ? project_.assetsFolder() : current_folder_;
     if (ImGui::BeginPopup("add_menu")) {
-        if (ImGui::MenuItem("Carpeta")) createFolderIn(target_folder);
-        ImGui::Separator();
-        if (ImGui::MenuItem("Escena")) createSceneAsset(target_folder);
-        if (ImGui::MenuItem("Material")) createMaterialAsset(target_folder);
-        if (ImGui::MenuItem("Render Texture")) createRenderTextureAsset(target_folder);
-        if (ImGui::MenuItem("Script C++")) createCppScriptAsset(target_folder, {});
-        if (ImGui::MenuItem("Shader (GLSL)")) openScript(createShaderAsset(target_folder));
-        if (ImGui::MenuItem("Animator")) createAnimatorAsset(target_folder);
-        if (ImGui::MenuItem("Máscara de huesos (.crmask)")) createBoneMaskAsset(target_folder);
-        if (ImGui::BeginMenu("Máquina de estados (IA)")) {
-            if (ImGui::MenuItem("Vacía")) createStateMachineAsset(target_folder, false);
-            if (ImGui::MenuItem("Enemigo de ejemplo")) createStateMachineAsset(target_folder, true);
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu("Diálogo")) {
-            if (ImGui::MenuItem("Vacío")) createDialogueAsset(target_folder, false);
-            if (ImGui::MenuItem("Mercader de ejemplo")) createDialogueAsset(target_folder, true);
-            ImGui::EndMenu();
-        }
-        drawCreateMenuExtras(target_folder);  // VFX, Shader Graph, Visual Script, BT, 2D...
-        ImGui::Separator();
-        if (ImGui::MenuItem("Prefab desde la selección", nullptr, false, !selection_.empty())) createPrefabsFromSelection(target_folder);
+        drawCreateAssetItems(target_folder);
         ImGui::EndPopup();
     }
     ImGui::SameLine();

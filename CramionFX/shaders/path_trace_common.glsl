@@ -10,16 +10,27 @@ layout(set = 0, binding = 8) uniform sampler2D g_material;  // rgb = emision, a 
 layout(set = 0, binding = 9, rgba32f) uniform image2D accumulation;
 // Modelo de sombreado de Disney del G-buffer (el primer punto de cada camino).
 layout(set = 0, binding = 10) uniform sampler2D g_shading;
-// Luz del sol que dejan pasar las nubes, vista desde el (como lighting_body.glsl).
-layout(set = 0, binding = 13) uniform sampler2D cloud_shadow_map;
+// Luz del sol que dejan pasar las nubes, vista desde el, y las nubes que quedan
+// delante de lo que se ve (como lighting_body.glsl).
+layout(set = 0, binding = 13) uniform sampler2DArray cloud_shadow_map;
+layout(set = 0, binding = 14) uniform sampler2DArray clouds_map;
+#include "cloud_layer.glsl"
 
+// Volumen del aire (AirVolume.h): la niebla con bancos, sombras y rayos.
+layout(set = 0, binding = 15) uniform sampler3D volumetric_map;
+
+#include "air_volume.glsl"
 #include "disney_brdf.glsl"
 
 // push.params: x = numero de camino (semilla), y = caminos ya sumados (0 =
 // empezar de nuevo; -1 = EN TIEMPO REAL, ver abajo), z = rebotes maximos,
 // w = 1 si este frame suma un camino (0 = ya llego al tope: solo se muestra
-// la media). push.previous_view_projection no se usa aqui: su primera columna
-// lleva x = radio angular del sol (radianes).
+// la media). push.previous_view_projection no se usa aqui como matriz:
+//   columna 0: x = radio angular del sol (radianes)
+//   columna 1: volumen del aire: x = alcance (m), y = rebanadas, z = 1 si lleva
+//              la niebla por altura, w = 1 si esta vista lo lleva
+//   columna 2: rgb = color de la niebla (lineal), w = altura de su base (m)
+//   columna 3: x = desde donde se acumula (m), y = hasta donde
 //
 // En tiempo real (VulkanRenderer::pathTracingRealtimeActive) no se acumula:
 // cada frame escribe la radiancia de UN camino, sin niebla, en la imagen que
@@ -114,7 +125,13 @@ vec3 evalBrdf(Surface s, vec3 v, vec3 l) {
     vec3 f0 = disneyF0(s.model, s.albedo, s.reflectance, s.metallic);
     vec3 energy = multiscatterEnergy(f0, s.roughness, dot(s.normal, v));
     vec3 result = disneyBrdf(s.model, s.normal, v, l, s.albedo, s.roughness, s.metallic, f0, energy, 0.0);
-    if (dot(s.normal, l) <= 0.0) result = disneyTranslucency(s.model, s.normal, v, l, s.albedo, s.metallic);
+    // Lo que atraviesa una hoja se suma a lo que refleja, desde el mismo angulo
+    // que en lighting_body.glsl (la hierba envuelve mas). Antes solo contaba con
+    // la luz del todo por detras: un prado a contraluz, con las normales casi
+    // de suelo, se quedaba gris.
+    if (dot(s.normal, l) < (s.model.model == kShadingGrass ? 0.35 : 0.2)) {
+        result += disneyTranslucency(s.model, s.normal, v, l, s.albedo, s.metallic);
+    }
     return result / kPi;
 }
 
@@ -134,11 +151,23 @@ vec3 sampleGgxVndf(vec3 v_local, float alpha, vec2 xi) {
     return normalize(vec3(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)));
 }
 
+// Por donde sigue un camino al rebotar.
+const int kLobeDiffuse = 0;
+const int kLobeSpecular = 1;
+const int kLobeThrough = 2;  // atraviesa la hoja y sale por la cara de atras
+
+// Una hoja o una brizna: la luz de detras la atraviesa. (La piel y la cera
+// tambien dejan pasar luz, pero son gruesas: un rayo no sale por detras.)
+bool thinLeaf(ShadingModel model) {
+    return shadingTranslucency(model) > 0.0 && shadingThickness(model) < 0.2;
+}
+
 // Elige la direccion del siguiente rebote y devuelve el peso (BRDF x coseno /
 // probabilidad) y lo apretado del reparto (`pdf`: muy alta en un espejo, 0.3
 // en lo difuso). false si el camino se acaba.
-bool sampleBrdf(Surface s, vec3 v, out vec3 direction, out vec3 weight, out float pdf) {
+bool sampleBrdf(Surface s, vec3 v, out vec3 direction, out vec3 weight, out float pdf, out int lobe) {
     pdf = 0.0;
+    lobe = kLobeDiffuse;
     vec3 n = s.normal;
     vec3 t;
     vec3 b;
@@ -147,9 +176,21 @@ bool sampleBrdf(Surface s, vec3 v, out vec3 direction, out vec3 weight, out floa
     vec3 f0 = mix(vec3(s.reflectance), s.albedo, s.metallic);
     // Probabilidad de ir por el especular: lo que refleja de frente.
     float p_specular = clamp(mix(luminance(fresnelSchlick(n_dot_v, f0)), 1.0, s.metallic), 0.1, 0.9);
+    // Hojas y briznas: la luz del cielo y la rebotada que les llega por detras
+    // las atraviesa y sale tenida por este lado (la misma cuenta que el
+    // ambiente de lighting_body.glsl). Sin ella, una mata a la sombra se
+    // quedaba en poco mas que el brillo gris del cielo.
+    vec3 transmitted = thinLeaf(s.model) ? translucencyColor(s.model, s.albedo) *
+                                               (shadingTranslucency(s.model) * 0.5 * (1.0 - s.metallic))
+                                         : vec3(0.0);
+    float transmitted_light = luminance(transmitted);
+    float p_through = (1.0 - p_specular) * transmitted_light /
+                      max(transmitted_light + luminance(s.albedo), 1e-4);
     vec2 xi = vec2(random01(), random01());
+    float pick = random01();
 
-    if (random01() < p_specular) {
+    if (pick < p_specular) {
+        lobe = kLobeSpecular;
         float alpha = max(s.roughness * s.roughness, 0.002);
         vec3 v_local = vec3(dot(v, t), dot(v, b), n_dot_v);
         vec3 h_local = sampleGgxVndf(v_local, alpha, xi);
@@ -174,9 +215,16 @@ bool sampleBrdf(Surface s, vec3 v, out vec3 direction, out vec3 weight, out floa
     // Difuso: coseno (el coseno y el 1/pi se van con la probabilidad).
     float phi = 2.0 * kPi * xi.y;
     float sin_theta = sqrt(xi.x);
+    if (pick < p_specular + p_through) {
+        lobe = kLobeThrough;
+        direction = normalize(t * (sin_theta * cos(phi)) + b * (sin_theta * sin(phi)) - n * sqrt(1.0 - xi.x));
+        weight = transmitted / p_through;
+        pdf = max(-dot(n, direction), 0.0) / kPi;
+        return true;
+    }
     direction = normalize(t * (sin_theta * cos(phi)) + b * (sin_theta * sin(phi)) + n * sqrt(1.0 - xi.x));
     vec3 f = fresnelSchlick(max(dot(n, direction), 0.0), f0);
-    weight = (1.0 - f) * s.albedo * (1.0 - s.metallic) / (1.0 - p_specular);
+    weight = (1.0 - f) * s.albedo * (1.0 - s.metallic) / max(1.0 - p_specular - p_through, 1e-4);
     pdf = max(dot(n, direction), 0.0) / kPi;
     return true;
 }
@@ -192,18 +240,7 @@ float shadowVisibility(vec3 origin, vec3 direction, float distance, float streng
 
 // Luz del sol que dejan pasar las nubes en un punto (lighting_body.glsl).
 float cloudShadow(vec3 world_position, vec3 to_sun) {
-    vec4 area = lights.cloud_shadow;
-    if (area.z <= 0.0 || to_sun.y <= 0.02) {
-        return 1.0;
-    }
-    vec2 ground = world_position.xz - to_sun.xz * (world_position.y / to_sun.y);
-    vec2 uv = (ground - area.xy) / area.z + 0.5;
-    float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-    if (edge <= 0.0) {
-        return 1.0;
-    }
-    float light = textureLod(cloud_shadow_map, uv, 0.0).r;
-    return mix(1.0, light, smoothstep(0.0, 0.06, edge));
+    return cloudSunlight(cloud_shadow_map, lights.cloud_shadow, world_position, to_sun);
 }
 
 // Un punto al azar dentro de una esfera de radio 1 (el tamano de una bombilla).
@@ -227,7 +264,12 @@ vec3 directLight(Surface s, vec3 v) {
     vec3 to_sun = -normalize(lights.sun_direction_intensity.xyz);
     float sun_radius = sunAngularRadius();
     float sun_light = s.sun_light * cloudShadow(s.position, to_sun);
-    if (lights.sun_direction_intensity.w > 0.0 && sun_light > 0.0 && dot(s.normal, to_sun) > -max(sun_radius, 0.35)) {
+    // Las plantas y la hierba alta no estan en la escena de rayos: su mapa.
+    sun_light *= plantShadow(s.position, s.model.model == kShadingGrass ? 1.0 : 0.0, random01(), 3);
+    // (Lo que deja pasar la luz la recibe tambien del todo por detras: con el
+    // mismo corte que lo opaco, las hojas a contraluz se quedaban sin sol.)
+    if (lights.sun_direction_intensity.w > 0.0 && sun_light > 0.0 &&
+        (shadingTranslucency(s.model) > 0.0 || dot(s.normal, to_sun) > -max(sun_radius, 0.35))) {
         vec3 t;
         vec3 b;
         basis(to_sun, t, b);
@@ -367,28 +409,36 @@ Surface hitSurface(RtHit hit, float lod) {
     return s;
 }
 
-// Niebla por altura (igual que lighting.frag): el path tracing sustituye a
-// la iluminacion, asi que la pone el. `sky_visibility`: si el primer rebote de
-// este camino vio el cielo (la media de muchos caminos es la visibilidad del
-// cielo que la iluminacion saca de la GI).
-const float kFogBaseHeight = 0.0;
+// Niebla por altura (la formula de heightFog, lighting.frag) entre la camara y
+// un punto: cuanta tapa (0..1). `from` = desde que distancia cuenta (m).
 const float kFogHeightFalloff = 0.08;
 
+float fogAmount(vec3 ray_direction, float distance_to_point, float from) {
+    if (lights.clouds.y <= 0.0) return 0.0;
+    float falloff = lights.clouds.z > 0.0 ? lights.clouds.z : kFogHeightFalloff;
+    float until = min(distance_to_point, push.previous_view_projection[3].y);
+    float span = until - from;
+    if (span <= 0.0) return 0.0;
+    // Forma estable (exponentes acotados): antes exp() se desbordaba y salia NaN.
+    float b = falloff * ray_direction.y;
+    float a0 = -(camera.position.y + ray_direction.y * from - push.previous_view_projection[2].w) * falloff;
+    float a1 = a0 - b * span;
+    float a_max = max(a0, a1);
+    float optical = abs(b) > 0.0001
+        ? lights.clouds.y * exp(min(a_max, 80.0)) * (1.0 - exp(min(a0, a1) - a_max)) / abs(b)
+        : lights.clouds.y * exp(min(a0, 80.0)) * span;
+    return clamp(1.0 - exp(-max(optical, 0.0)), 0.0, 1.0);
+}
+
+// El path tracing sustituye a la iluminacion, asi que la niebla la pone el.
+// `sky_visibility`: si el primer rebote de este camino vio el cielo (la media
+// de muchos caminos es la visibilidad del cielo que la iluminacion saca de la
+// GI).
 vec3 applyFog(vec3 color, vec3 position, float sky_visibility) {
     vec3 to_point = position - camera.position.xyz;
     float distance_to_point = length(to_point);
     vec3 ray_direction = to_point / max(distance_to_point, 1e-4);
-    float falloff = lights.clouds.z > 0.0 ? lights.clouds.z : kFogHeightFalloff;
-    // Forma estable, como heightFog de lighting.frag (exponentes acotados y
-    // densidad 0 = sin niebla): antes exp() se desbordaba y salia NaN.
-    float b = falloff * ray_direction.y;
-    float a0 = -(camera.position.y - kFogBaseHeight) * falloff;
-    float a1 = a0 - b * distance_to_point;
-    float a_max = max(a0, a1);
-    float optical = abs(b) > 0.0001
-        ? lights.clouds.y * exp(min(a_max, 80.0)) * (1.0 - exp(min(a0, a1) - a_max)) / abs(b)
-        : lights.clouds.y * exp(min(a0, 80.0)) * distance_to_point;
-    float fog = lights.clouds.y > 0.0 ? clamp(1.0 - exp(-max(optical, 0.0)), 0.0, 1.0) : 0.0;
+    float fog = fogAmount(ray_direction, distance_to_point, push.previous_view_projection[3].x);
 
     // Los coeficientes ya vienen divididos por pi (ibl_sh.comp): como en
     // lighting.frag, sin dividir otra vez (la niebla salia ~3 veces mas oscura).
@@ -398,19 +448,47 @@ vec3 applyFog(vec3 color, vec3 position, float sky_visibility) {
                  pow(sun_alignment, 10.0) * 0.35 * smoothstep(-0.05, 0.1, lights.sky_sun.y);
     fog_color *= mix(0.08, 1.0, sky_visibility);
     fog_color += toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * 0.05;
-    return mix(color, fog_color, fog);
+    return mix(color, fog_color * push.previous_view_projection[2].rgb, fog);
 }
 
-vec3 skyRadiance(vec3 direction) {
+// La imagen a traves del volumen del aire: se pone sobre la media de los
+// caminos (no dentro de ella), asi los bancos se mueven con el viento sin
+// empezar la imagen de nuevo.
+vec3 throughAir(vec3 color, vec3 position, vec2 uv) {
+    vec4 grid = push.previous_view_projection[1];
+    vec3 to_point = position - camera.position.xyz;
+    float distance_to_point = length(to_point);
+    vec3 ray_direction = to_point / max(distance_to_point, 1e-4);
+    if (grid.z > 0.5 && distance_to_point > grid.x) {
+        float fog = fogAmount(ray_direction, distance_to_point, max(push.previous_view_projection[3].x, grid.x));
+        color = mix(color, airFar(volumetric_map, uv), fog);
+    }
+    vec4 volume = airUntil(volumetric_map, uv, distance_to_point, grid.x, grid.y);
+    return color * volume.a + volume.rgb;
+}
+
+// El cielo que ve un rayo que se escapa, con sus nubes (cloud_dome.comp): son las
+// que iluminan un dia nublado. `pdf` = la del rebote menos apretado del camino:
+// cuanto mas ancho, mas borrosas (sin ruido). El disco del sol no va aqui: su luz,
+// con su sombra de nubes, la pone directLight().
+vec3 skyRadiance(vec3 position, vec3 direction, float pdf) {
     vec3 sky = textureLod(environment_map, direction, 0.0).rgb;
-    // Cielo cubierto: las nubes reparten la luz del sol por todo el cielo (la
-    // misma mezcla que la luz ambiente de lighting_body.glsl).
-    if (lights.clouds.x > 0.5 && lights.clouds.w > 0.0) {
-        float overcast = lights.clouds.w * lights.clouds.w;
-        sky = mix(sky, vec3(luminance(sky) * 1.15), overcast * 0.85);
+    if (lights.clouds.x > 0.5 && direction.y > 0.0) {
+        float wide = min(3.2 / sqrt(max(pdf, 1e-4)), 1.0);
+        vec4 seen = cloudDome(cloud_shadow_map, position, direction, wide);
+        // Lo difuso, con lo mismo que se sube la luz ambiente bajo un cielo cerrado
+        // (cloud_light.comp); lo pulido refleja lo que se ve.
+        vec3 clouded = (sky * seen.a + seen.rgb) * mix(1.0, max(irradiance_sh.coefficients[0].w, 1.0), wide);
+        // (Justo en el horizonte empieza el suelo del cubo: sin escalon.)
+        sky = mix(sky, clouded, smoothstep(0.0, 0.02, direction.y));
     }
     return sky;
 }
+
+// Desde donde se busca lo que se ve en la escena de rayos (m), y cuanto puede
+// distar (parte de la distancia a la camara).
+const float kFarStart = 80.0;
+const float kFarSlack = 0.03;
 
 void pathTracePixel(ivec2 pixel, ivec2 size) {
     bool realtime = push.params.y < -0.5;
@@ -463,6 +541,22 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
             s.normal = normalize(s.normal + v * (0.01 - dot(s.normal, v)));
         }
 
+        // De lejos la camara dibuja una malla simplificada (el terreno sobre todo) y
+        // los rayos tienen la completa: el punto del G-buffer cae metros por dentro
+        // de ella y todo lo que sale de ahi choca con la propia ladera (manchas
+        // negras en las montanas). Se busca ese punto en la escena de rayos, en la
+        // misma linea de vision. (Las briznas no estan en ella; de las hojas hay
+        // otra copia, quieta.)
+        float seen_at = distance(position, camera.position.xyz);
+        if (seen_at > kFarStart && s.model.model != kShadingGrass && s.model.model != kShadingSubsurface) {
+            float slack = kFarSlack * seen_at;
+            RtHit real;
+            if (traceRay(position + v * slack, -v, 2.0 * slack, real) && real.front_face) {
+                s.position = real.position;
+                s.geometric = real.normal;
+            }
+        }
+
         // En tiempo real, varios caminos por pixel si se piden (params.y = -n):
         // salen del mismo punto y se promedian; a Ray Reconstruction le llega
         // la mitad de ruido con cuatro.
@@ -505,7 +599,8 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
             vec3 direction;
             vec3 weight;
             float pdf;
-            if (!sampleBrdf(s, v, direction, weight, pdf)) {
+            int lobe;
+            if (!sampleBrdf(s, v, direction, weight, pdf, lobe)) {
                 break;
             }
             throughput *= weight;
@@ -515,9 +610,23 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
             // Una direccion por debajo de la cara real (el normal map la
             // inclina) chocaria con la propia superficie: se dobla justo por
             // encima, como en rt_gi.comp.
-            float below = dot(direction, s.geometric);
+            vec3 side = s.geometric;
+            float below = dot(direction, side);
+            if (lobe == kLobeSpecular) {
+                // Un reflejo que sale por detras de la cara real trae luz que
+                // alli no llega (el mismo horizonte que lighting_body.glsl).
+                // La normal de la hierba es casi la del suelo: las briznas que
+                // miran a la camara reflejaban el cielo que tienen detras y el
+                // prado a contraluz salia gris.
+                float horizon = clamp(1.0 + below, 0.0, 1.0);
+                throughput *= horizon * horizon;
+            } else if (below < 0.0 && thinLeaf(s.model)) {
+                // Le entra por la otra cara: el rayo sale por alli.
+                side = -side;
+                below = -below;
+            }
             if (below < 0.02) {
-                direction = normalize(direction + s.geometric * (0.02 - below));
+                direction = normalize(direction + side * (0.02 - below));
             }
 
             // Ruleta rusa desde el tercer rebote.
@@ -529,11 +638,11 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
                 throughput /= survive;
             }
 
-            vec3 origin = s.position + s.geometric * (0.01 + (0.0005 + lights.rain.w * 1.5) * length(s.position - camera.position.xyz));
+            vec3 origin = s.position + side * (0.01 + (0.0005 + lights.rain.w * 1.5) * length(s.position - camera.position.xyz));
             RtHit hit;
             if (!traceBounce(origin, direction, kMaxDistance, hit)) {
                 if (bounce == 0) sky_visibility += 1.0;
-                vec3 sky = throughput * skyRadiance(direction);
+                vec3 sky = throughput * skyRadiance(s.position, direction, widest);
                 radiance += sky * min(1.0, kFireflyClamp / max(luminance(sky), 1e-4));
                 break;
             }
@@ -555,7 +664,7 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
             imageStore(output_image, pixel, vec4(broken ? vec3(0.0) : min(radiance, vec3(65000.0)), sky_visibility));
             return;
         }
-        radiance = applyFog(radiance, position, sky_visibility);
+        if (push.previous_view_projection[1].w < 0.5) radiance = applyFog(radiance, position, sky_visibility);
         if (!any(isnan(radiance)) && !any(isinf(radiance))) {
             accumulated += vec4(radiance, 1.0);
         }
@@ -563,6 +672,28 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
     }
 
     vec3 average = accumulated.w > 0.0 ? accumulated.rgb / accumulated.w : vec3(0.0);
+    // Las nubes de delante, sobre la media (tienen su propia historia). En
+    // tiempo real las pone la iluminacion.
+    if (push.previous_view_projection[1].w > 0.5) average = throughAir(average, position, uv);
+    if (lights.clouds.x > 0.5) {
+        vec3 to_point = position - camera.position.xyz;
+        float distance_to_point = max(length(to_point), 1.0e-4);
+        float mean;
+        vec4 clouds = cloudLayer(clouds_map, uv - camera.jitter.xy * 0.5, distance_to_point, mean);
+        vec4 grid = push.previous_view_projection[1];
+        if (grid.w > 0.5 && clouds.a < 0.999) {
+            // Con el aire que hay hasta ellas (airBeforeCloud, lighting_body.glsl).
+            vec3 ray_direction = to_point / distance_to_point;
+            bool carries_fog = grid.z > 0.5;
+            float beyond = carries_fog && mean > grid.x
+                               ? fogAmount(ray_direction, mean, max(push.previous_view_projection[3].x, grid.x))
+                               : 0.0;
+            vec4 air = airBefore(volumetric_map, uv, mean, grid.x, grid.y, beyond);
+            if (carries_fog) air = airOverhead(air, ray_direction.y, push.previous_view_projection[3].w);
+            clouds.rgb = clouds.rgb * air.a + air.rgb * (1.0 - clouds.a);
+        }
+        average = average * clouds.a + clouds.rgb;
+    }
     // a: 0, como lighting.frag en la vista principal (el path tracing solo
     // dibuja en ella): ahi empieza la mascara reactiva de los transparentes.
     imageStore(output_image, pixel, vec4(average, 0.0));

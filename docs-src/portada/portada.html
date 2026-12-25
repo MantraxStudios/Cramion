@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cramion: motor de juegos 3D con su editor, gratis y en C++</title>
+  <meta name="description" content="Cramion es un motor de juegos 3D con su editor: Vulkan, path tracing para jugar, nubes y niebla con volumen, mar con olas, bosques y praderas, física con Jolt y scripts en C++. Gratis para hacer y vender tus juegos, sin regalías.">
+  <meta name="theme-color" content="#161616">
+  <link rel="canonical" href="https://cramion.mantraxstudios.com/">
+  <link rel="icon" href="img/icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Cramion">
+  <meta property="og:locale" content="es_ES">
+  <meta property="og:url" content="https://cramion.mantraxstudios.com/">
+  <meta property="og:title" content="Cramion, motor de juegos 3D con su editor">
+  <meta property="og:description" content="Cinematic Realism, Advanced Motion, Immersive Optimization Nexus. Vulkan, path tracing para jugar, nubes, niebla, mar con olas, bosques y scripts en C++. Gratis para hacer y vender tus juegos.">
+  <meta property="og:image" content="https://cramion.mantraxstudios.com/medios/compartir.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Un prado al sol con un árbol y torres de roca entre la bruma, capturado en Cramion">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Cramion","alternateName":"Cramion Engine","applicationCategory":"DeveloperApplication","operatingSystem":"Windows 10, Windows 11","softwareVersion":"{{version}}","datePublished":"{{fecha_iso}}","url":"https://cramion.mantraxstudios.com/","downloadUrl":"{{windows}}","image":"https://cramion.mantraxstudios.com/medios/compartir.jpg","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+  <link rel="preload" as="font" type="font/woff2" href="letra/archivo.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="letra/inter.woff2" crossorigin>
+  <link rel="preload" as="image" href="medios/portada-1680.webp" imagesrcset="medios/portada-1120.webp 1120w, medios/portada-1680.webp 1680w" imagesizes="100vw" media="(min-width: 761px)" fetchpriority="high">
+  <link rel="preload" as="image" href="medios/portada-movil.webp" media="(max-width: 760px)" fetchpriority="high">
+  <script>
+    // Tema antes de pintar (oscuro por defecto, como el editor; el mismo que el manual y la tienda).
+    try { const t = localStorage.getItem("cramion-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+  <style>
+{{css}}
+  </style>
+</head>
+<body>
+  <a class="saltar" href="#contenido">Saltar al contenido</a>
+  <!-- Iconos de Font Awesome Free 7 (https://fontawesome.com), CC BY 4.0 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">{{iconos}}</svg>
+
+  <header class="cab" id="cab">
+    <div class="ancho">
+      <a href="#" class="logo" aria-label="Cramion, inicio"><img src="img/icon.png" alt="" width="28" height="28">Cramion</a>
+      <nav class="enlaces" aria-label="Secciones">
+        <a href="#nuevo">Lo nuevo</a>
+        <a href="#motor">El motor</a>
+        <a href="#galeria">Galería</a>
+        <a href="#novedades">Versiones</a>
+        <a href="manual/index.html">Manual</a>
+        <a href="store/index.html">Store</a>
+      </nav>
+      <div class="lado">
+        <a href="https://discord.gg/zG7rSsUGEz" target="_blank" rel="noopener" class="boton-ic solo-pc" aria-label="Discord" title="Discord">{{icono:discord}}</a>
+        <button id="tema" class="boton-ic" type="button" aria-label="Cambiar entre tema claro y oscuro" title="Tema">{{icono:sun|ic sol}}{{icono:moon|ic luna}}</button>
+        <a href="https://paypal.me/evan2025" target="_blank" rel="noopener" class="boton claro chico solo-pc">Donar</a>
+        <a href="#descargar" class="boton chico">Descargar</a>
+        <button id="menu" class="boton-ic solo-movil" type="button" aria-label="Menú" aria-expanded="false" aria-controls="menu-movil">{{icono:bars|ic abrir}}{{icono:xmark|ic cerrar}}</button>
+      </div>
+    </div>
+    <nav id="menu-movil" class="menu-movil" aria-label="Menú" hidden>
+      <a href="#nuevo">Lo nuevo</a>
+      <a href="#motor">El motor</a>
+      <a href="#scripting">Scripts en C++</a>
+      <a href="#juegos">Hecho con Cramion</a>
+      <a href="#galeria">Galería</a>
+      <a href="#novedades">Versiones</a>
+      <a href="manual/index.html">Manual</a>
+      <a href="store/index.html">Store</a>
+      <a href="manual/licencia.html">Licencia</a>
+      <a href="https://discord.gg/zG7rSsUGEz" target="_blank" rel="noopener">Discord</a>
+      <a href="https://paypal.me/evan2025" target="_blank" rel="noopener">Donar con PayPal</a>
+    </nav>
+  </header>
+
+  <main id="contenido">
+    <!-- Portada: el nombre con lo que significa, sobre una foto del motor -->
+    <section class="portada" aria-labelledby="titulo">
+      <picture>
+        <source media="(max-width: 760px)" srcset="medios/portada-movil.webp" width="720" height="1200">
+        <img class="fondo" src="medios/portada-1680.webp" srcset="medios/portada-1120.webp 1120w, medios/portada-1680.webp 1680w" sizes="100vw" width="1680" height="970" alt="Un prado al sol de la mañana, con un árbol, torres de roca entre la bruma y nubes sueltas" fetchpriority="high">
+      </picture>
+      <div class="ancho dentro">
+        <div class="mide"><h1 id="titulo" class="marca" aria-label="Cramion: Cinematic Realism, Advanced Motion, Immersive Optimization Nexus">
+          <span class="par"><span class="letras">CR</span><span class="lema"><b>C</b>inematic <b>R</b>ealism</span></span>
+          <span class="par"><span class="letras">AM</span><span class="lema"><b>A</b>dvanced <b>M</b>otion</span></span>
+          <span class="par"><span class="letras">ION</span><span class="lema"><b>I</b>mmersive <b>O</b>ptimization <b>N</b>exus</span></span>
+        </h1></div>
+        <div class="bajo-marca">
+          <p class="entrada">Un motor de juegos 3D con su editor. Montas la escena, escribes el juego en C++ y le das a Play. Gratis para hacer y vender tus juegos, sin regalías.</p>
+          <div class="acciones">
+            <a href="{{windows}}" class="boton grande" data-v-href="windows">{{icono:download}}Descargar para Windows</a>
+            <a href="manual/index.html" class="boton vidrio grande">Leer el manual</a>
+            <p class="ficha">Versión <span data-v="numero">{{version}}</span>, <span data-v="fecha">{{fecha}}</span>, <span data-v="tamano">{{tamano}}</span>. Windows&nbsp;10/11 y Vulkan&nbsp;1.3.</p>
+          </div>
+        </div>
+      </div>
+      <p class="sello">Capturado en el motor</p>
+    </section>
+
+    <section class="que-es ancho" aria-labelledby="que-es-titulo">
+      <h2 id="que-es-titulo">El motor entero, en un solo programa</h2>
+      <div>
+        <p>En el mismo zip van el editor, el compilador de C++ y el exportador. Lo descomprimes, eliges una plantilla y ya estás haciendo el juego.</p>
+        <p>Es para quien hace juegos 3D, solo o en equipo, y quiere luz, agua y paisajes realistas sin pagar regalías ni juntar herramientas por separado.</p>
+      </div>
+      <dl class="datos">
+        <div><dt>Render</dt><dd>Vulkan 1.3, con trazado de rayos</dd></div>
+        <div><dt>Física</dt><dd>Jolt</dd></div>
+        <div><dt>Scripts</dt><dd>C++20 con recarga en caliente</dd></div>
+        <div><dt>Exporta a</dt><dd>Windows, Android y realidad virtual</dd></div>
+        <div><dt>Precio</dt><dd>Gratis, sin regalías</dd></div>
+      </dl>
+    </section>
+
+    <!-- Lo nuevo de la {{version_corta}}. Los capitulos apagados en portada.json no salen -->
+    <section id="nuevo" class="nuevo" aria-labelledby="nuevo-titulo">
+      <div class="ancho cabeza">
+        <h2 id="nuevo-titulo">Lo nuevo de la 3.3</h2>
+        <p>Nubes, niebla, mar y campo como en un render. Tus escenas y tus prefabs de antes cargan igual; el suelo y los árboles se ven distintos.</p>
+      </div>
+
+      <article class="capitulo" id="nubes">
+        <figure class="lleno foto-nubes">
+          {{foto:nubes-gargantas|Gargantas de roca roja bajo un cielo de nubes blancas con la base gris|100vw}}
+        </figure>
+        <div class="ancho texto">
+          <h3>Nubes a las que se puede subir</h3>
+          <div class="cols">
+            <p class="fuerte">Son volúmenes, con la luz rebotando dentro: la base plana y oscura, la cima blanca y el borde encendido a contraluz.</p>
+            <p>Van a la altura que quieras, de 0 a 12 000 metros. La cámara las atraviesa y las ve desde arriba, y una montaña asoma por encima.</p>
+            <p>También alumbran: con el cielo medio cubierto las sombras quedan más claras. Y se reflejan en el agua y en los espejos.</p>
+          </div>
+          <a class="enlace" href="manual/nubes-y-niebla.html">Nubes y niebla en el manual</a>
+        </div>
+        <div class="ancho debajo">{{fila:nubes}}</div>
+      </article>
+
+      <article class="capitulo ancho" id="niebla">
+        <div class="texto dos">
+          <h3>Niebla con cuerpo</h3>
+          <div>
+            <p class="fuerte">El sol entra en ella: se ven los rayos entre los árboles y la sombra de una roca en el aire. Cada farola tiene su halo.</p>
+            <p>Se rompe en bancos que arrastra el viento, se queda en las hondonadas y toma el color de la hora.</p>
+            <a class="enlace" href="manual/render.html#niebla-recetas">Tres nieblas para copiar</a>
+          </div>
+        </div>
+        <figure>
+          <div class="compara" style="--x: 50%">
+            {{foto:niebla-ahora|El claro con la 3.3.0: el sol abre rayos entre los árboles|(max-width: 1400px) 94vw, 1360px}}
+            {{foto:niebla-antes|El mismo claro con la niebla de antes, lisa|(max-width: 1400px) 94vw, 1360px|antes}}
+            <span class="rotulo izq">Antes</span><span class="rotulo der">3.3.0</span>
+            <span class="raya" aria-hidden="true"><i>{{icono:left-right}}</i></span>
+            <input type="range" min="0" max="100" value="50" step="0.5" aria-label="Comparar la niebla de antes con la de la 3.3.0">
+          </div>
+          <figcaption>El mismo claro del bosque, a la misma hora. Arrastra para comparar.</figcaption>
+        </figure>
+        <div class="debajo">{{fila:niebla}}</div>
+      </article>
+
+      <article class="capitulo" id="agua">
+        <figure class="lleno">
+          <div class="cine">
+            <video id="video-agua" muted loop playsinline preload="none" data-caratula="medios/barca-1280.webp" width="1280" height="574" data-src="medios/barca-1280.mp4" data-src-movil="medios/barca-720.mp4"
+                   aria-label="Una barca de madera cruza el mar y deja una estela de espuma: por detrás, de lado y de proa"></video>
+            <button class="pausa" type="button" data-video="video-agua" aria-label="Parar el vídeo" hidden>{{icono:pause|ic si}}{{icono:play|ic no}}</button>
+          </div>
+        </figure>
+        <div class="ancho texto">
+          <h3>Lo que cruza el agua deja estela</h3>
+          <div class="cols">
+            <p class="fuerte">Detrás queda la espuma, que hace remolinos, se ensancha y se deshace. A los lados se abren las olas en V.</p>
+            <p>Vale para una barca, una caja, una persona o un titán, también si lo mueves desde un script y no tiene collider.</p>
+            <p>De lejos el mar ya no es un espejo: el sol deja un camino de brillos y el viento pasa a rachas. Y la roca y la arena quedan mojadas hasta donde llega la ola.</p>
+          </div>
+          <a class="enlace" href="manual/agua.html">El agua en el manual</a>
+        </div>
+        <div class="ancho debajo">{{fila:agua}}</div>
+      </article>
+
+      {{bloque:olas}}
+      {{bloque:suelo}}
+      {{bloque:maleza}}
+      {{bloque:arboles}}
+      <article class="capitulo ancho" id="modos">
+        <div class="texto dos">
+          <h3>El editor, como Blender, como Unreal o como Unity</h3>
+          <div>
+            <p class="fuerte">Eliges cómo se colocan las ventanas, con los menús, las barras y los nombres de cada uno.</p>
+            <p>Al cambiar te pregunta, guarda todo y se vuelve a abrir en la misma escena, con la cámara donde estaba.</p>
+            <a class="enlace" href="manual/editor-interfaz.html#modos">Cómo se cambia</a>
+          </div>
+        </div>
+        <dl class="tres">
+          <div><dt>Blender</dt><dd>La ventana se reparte en áreas, sin pestañas. El botón de la esquina cambia lo que enseña cada una.</dd></div>
+          <div><dt>Unreal</dt><dd>Outliner y Detalles a la derecha, el Navegador de contenido abajo y la barra con Añadir, Blueprints y Cinemática.</dd></div>
+          <div><dt>Unity</dt><dd>La Jerarquía a la izquierda, el Inspector a la derecha, y Play en medio de la barra.</dd></div>
+        </dl>
+        {{bloque:editor}}
+      </article>
+    </section>
+
+    <!-- Lo que trajo la 3.2 y sigue siendo la base del paisaje -->
+    <section id="paisaje" class="paisaje" aria-labelledby="paisaje-titulo">
+      <div class="ancho cabeza">
+        <h2 id="paisaje-titulo">Luz en todo el paisaje</h2>
+        <p>Llegó con la 3.2 y es la base de lo demás: sombras hasta el horizonte, path tracing para jugar y praderas.</p>
+      </div>
+
+      <article class="capitulo ancho" id="sombras">
+        <div class="texto dos">
+          <h3>Sombras hasta 8 km</h3>
+          <div>
+            <p class="fuerte">Antes, más allá de 100 metros todo quedaba a pleno sol. Ahora cada árbol y cada monte dan su sombra, también lo que no sale en la imagen.</p>
+            <p>En un valle con 1600 bosques cuestan 0,7 ms por fotograma en una RTX 4060 Ti.</p>
+            <a class="enlace" href="manual/luz-y-sombras.html">Cómo se ilumina una escena</a>
+          </div>
+        </div>
+        <figure>
+          <div class="compara" style="--x: 50%">
+            {{foto:valle-ahora|El valle con la 3.2.0: los árboles y los montes dan sombra|(max-width: 1400px) 94vw, 1360px}}
+            {{foto:valle-antes|El mismo valle con la 3.1.3: los árboles lejanos no dan sombra|(max-width: 1400px) 94vw, 1360px|antes}}
+            <span class="rotulo izq">3.1.3</span><span class="rotulo der">3.2.0</span>
+            <span class="raya" aria-hidden="true"><i>{{icono:left-right}}</i></span>
+            <input type="range" min="0" max="100" value="50" step="0.5" aria-label="Comparar la 3.1.3 con la 3.2.0">
+          </div>
+          <figcaption>El mismo valle, con los mismos ajustes. Arrastra para comparar.</figcaption>
+        </figure>
+      </article>
+
+      <article class="capitulo ancho" id="path-tracing">
+        <div class="mitades">
+          <figure class="ancha">
+            {{foto:arena|El héroe corre hacia un grupo de enemigos en una arena de piedra, con un titán detrás|(max-width: 900px) 94vw, 62vw}}
+            <figcaption>TITAN OF FURY con el trazado completo: sol, cielo y rebotes salen de los rayos.</figcaption>
+          </figure>
+          <div class="texto">
+            <h3>Path tracing para jugar</h3>
+            <p class="fuerte">Sol, cielo, luces, rebotes y reflejos salen de caminos de luz, como en Cycles, y DLSS Ray Reconstruction limpia el ruido.</p>
+            <p>Con el presupuesto adaptativo elige solo el modo de DLSS que llega a los FPS que pidas: 60 en un valle grande con una RTX 4060 Ti.</p>
+            <p>Necesita una NVIDIA RTX con el driver 580 o más nuevo. En las demás, el juego sigue con el render de siempre.</p>
+            <a class="enlace" href="manual/path-tracing.html">Cómo se enciende</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="capitulo" id="hierba">
+        <figure class="lleno sobre">
+          {{foto:orilla-rio|Orilla de un río: hierba alta a la sombra de un árbol, con flores y matas al sol|100vw}}
+          <figcaption class="ancho">
+            <h3>Una pradera, no un felpudo</h3>
+            <p>Matas de muchos tamaños, claros, hierba seca y briznas que se doblan con el viento. Y cada planta sale donde le toca: flores y cardos en el prado, helechos bajo los árboles, juncos en la orilla.</p>
+            <a class="enlace" href="manual/hierba-y-arboles.html">Cómo se hace una pradera</a>
+          </figcaption>
+        </figure>
+      </article>
+    </section>
+
+    <!-- Todo el motor -->
+    <section id="motor" class="motor ancho" aria-labelledby="motor-titulo">
+      <div class="cabeza">
+        <h2 id="motor-titulo">Todo lo que trae</h2>
+        <p>Es lo que hay hoy, no una hoja de ruta. Cada parte tiene su página en el manual.</p>
+      </div>
+      <ul class="indice">
+        <li id="render"><a href="manual/render.html"><h3>Render</h3><p>Diferido con PBR y materiales de Disney. Cielo físico con día y noche que ilumina y refleja, sombras en cascada y de contacto, nubes y niebla con volumen. Trazado de rayos, path tracing, FSR y DLSS.</p>{{icono:arrow-right}}</a></li>
+        <li><a href="manual/rendimiento.html"><h3>Rendimiento</h3><p>Niveles de detalle automáticos, recorte en la GPU de lo que no se ve y un presupuesto de fotograma que baja lo que menos se nota para llegar a tus FPS. Bosques de millones de árboles.</p>{{icono:arrow-right}}</a></li>
+        <li><a href="manual/mundo-procedural.html"><h3>Mundo</h3><p>Generador de terreno con erosión, ríos, lagos y mar. Terreno para esculpir y pintar con suelos de foto, doce especies de árbol, 37 de arbustos y plantas, casas y aldeas procedurales, y mundos de bloques infinitos.</p>{{icono:arrow-right}}</a></li>
+        <li><a href="manual/componentes-fisica.html"><h3>Física</h3><p>Cuerpos rígidos, triggers, raycasts, vehículos con motor y marchas, ragdolls, juntas, telas que ondean con el viento y cuerpos blandos.</p>{{icono:arrow-right}}</a></li>
+        <li><a href="manual/esqueletos.html"><h3>Animación</h3><p>Animator con Blend Trees y fundidos inerciales, IK de humanos y animales, Phys Bones, retargeting y cinemáticas con línea de tiempo. Importa FBX, glTF, OBJ y DAE.</p>{{icono:arrow-right}}</a></li>
+        <li><a href="manual/mezclador-audio.html"><h3>Audio</h3><p>Sonido 3D que las paredes tapan, eco, filtros y zonas de reverberación. Mezclador con buses, efectos y vúmetros.</p>{{icono:arrow-right}}</a></li>
+        <li><a href="manual/editor-interfaz.html"><h3>Editor</h3><p>Con las ventanas como en Blender, en Unreal o en Unity. Prefabs anidados, Shader Graph, VFX Graph, Visual Scripting, Behavior Trees y diálogos con nodos, Git y pruebas automáticas dentro del editor.</p>{{icono:arrow-right}}</a></li>
+        <li><a href="manual/input-actions.html"><h3>Entrada y realidad virtual</h3><p>Acciones para teclado, ratón, mando, táctil y mandos de VR. Realidad virtual con OpenXR en el juego y en el Play del editor.</p>{{icono:arrow-right}}</a></li>
+        <li><a href="manual/red.html"><h3>Red</h3><p>Multijugador por UDP desde los scripts: crear partida, unirse por IP, RPC, objetos y variables sincronizados, y entrar con la partida empezada. También HTTPS y WebSocket.</p>{{icono:arrow-right}}</a></li>
+        <li><a href="manual/mcp.html"><h3>IA en el editor</h3><p>Servidor MCP y terminal integrada: Claude, Cursor o Copilot crean escenas, scripts y materiales, los prueban en Play y miran capturas.</p>{{icono:arrow-right}}</a></li>
+      </ul>
+    </section>
+
+    <!-- C++ -->
+    <section id="scripting" class="scripting" aria-labelledby="scripting-titulo">
+      <div class="ancho">
+        <div class="mitades">
+          <div class="texto">
+            <h2 id="scripting-titulo">El juego se escribe en C++</h2>
+            <p class="fuerte">Un script es una clase con <code>start</code>, <code>update</code> y lo que necesites. Lo arrastras a un objeto y sus <code>Property&lt;T&gt;</code> salen en el Inspector.</p>
+            <p>El editor ya trae el compilador y el IntelliSense: no hay que instalar nada. Al guardar solo se compila lo que cambió. Y como los scripts corren en otro proceso, si uno falla, el motor sigue y te dice el archivo y la línea.</p>
+            <p class="botones"><a href="manual/primer-script.html" class="boton">Tu primer script</a><a href="manual/cpp-script.html" class="boton claro">La API de C++</a></p>
+          </div>
+          <figure class="codigo">
+            <figcaption>Assets/Scripts/Jugador.cpp</figcaption>
+            <pre tabindex="0"><code><i class="d">#include</i> <i class="s">"Jugador.h"</i>
+
+<i class="k">void</i> Jugador::<i class="f">update</i>(<i class="k">float</i> dt) {
+    <i class="k">const</i> <i class="t">Vec3</i> mover{<i class="t">Input</i>::<i class="f">axis</i>(<i class="s">"Horizontal"</i>), <i class="n">0.0f</i>,
+                     -<i class="t">Input</i>::<i class="f">axis</i>(<i class="s">"Vertical"</i>)};
+    <i class="f">entity</i>().<i class="f">translate</i>(mover * (velocidad * dt));
+
+    <i class="k">if</i> (<i class="t">Input</i>::<i class="f">keyDown</i>(<i class="s">"Space"</i>))
+        <i class="f">entity</i>().<i class="f">addForce</i>(<i class="t">Vec3</i>::<i class="f">up</i>() * salto.<i class="f">get</i>(), <i class="t">ForceMode</i>::Impulse);
+}
+
+<i class="k">void</i> Jugador::<i class="f">onTriggerEnter</i>(<i class="t">Entity</i> other) {
+    <i class="k">if</i> (other.<i class="f">tag</i>() == <i class="s">"Moneda"</i>) {
+        <i class="t">Audio</i>::<i class="f">playOneShot</i>(sonidoMoneda);
+        other.<i class="f">destroy</i>();
+    }
+}
+
+<i class="d">CRAMION_SCRIPT</i>(Jugador)</code></pre>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hecho con Cramion -->
+    <section id="juegos" class="juegos ancho" aria-labelledby="juegos-titulo">
+      <h2 id="juegos-titulo">Hecho con Cramion</h2>
+      <div class="par-juegos">
+        <article class="grande">
+          <div class="cine">
+            <video id="video-titan" muted loop playsinline preload="none" data-caratula="medios/titan-1280.webp" width="1280" height="536" data-src="medios/titan-1280.mp4" data-src-movil="medios/titan-720.mp4" aria-label="Escenas de TITAN OF FURY capturadas en el motor"></video>
+            <button class="pausa" type="button" data-video="video-titan" aria-label="Parar el vídeo" hidden>{{icono:pause|ic si}}{{icono:play|ic no}}</button>
+          </div>
+          <h3><a href="https://titanoffury.mantraxstudios.com" target="_blank" rel="noopener">TITAN OF FURY</a></h3>
+          <p>Nueve pueblos, nueve titanes y una espada que canta. Una aventura para PC en la que se trepa a cada titán para vencerlo.</p>
+        </article>
+        <article>
+          <img src="medios/horizonz-1190.webp" srcset="medios/horizonz-640.webp 640w, medios/horizonz-1190.webp 1190w" sizes="(max-width: 900px) 94vw, 36vw" width="1190" height="638" alt="Una ciudad de bloques al atardecer en Horizonz" loading="lazy" decoding="async">
+          <h3><a href="https://horizonz.mantraxstudios.com" target="_blank" rel="noopener">Horizonz</a></h3>
+          <p>RPG de acción en un mundo vóxel: océanos, islas flotantes, ocho capas de cuevas, cuatro clases y juego en línea.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Galeria -->
+    <section id="galeria" class="galeria" aria-labelledby="galeria-titulo">
+      <div class="ancho">
+        <div class="cabeza">
+          <h2 id="galeria-titulo">Galería</h2>
+          <p>Todo capturado en el motor. Toca una foto para verla grande.</p>
+        </div>
+        <div class="rejilla">
+        {{galeria}}
+        </div>
+      </div>
+      <dialog id="visor" class="visor" aria-label="Foto ampliada">
+        <img id="visor-img" alt="">
+        <div class="barra"><p id="visor-pie"></p>
+          <button type="button" class="boton-ic" id="visor-antes" aria-label="Foto anterior">{{icono:chevron-left}}</button>
+          <button type="button" class="boton-ic" id="visor-despues" aria-label="Foto siguiente">{{icono:chevron-right}}</button>
+          <button type="button" class="boton-ic" id="visor-cierra" aria-label="Cerrar">{{icono:xmark}}</button></div>
+      </dialog>
+    </section>
+
+    <!-- Versiones (el editor enlaza a #novedades) -->
+    <section id="novedades" class="versiones ancho" aria-labelledby="novedades-titulo">
+      <div class="cabeza">
+        <h2 id="novedades-titulo">Versiones</h2>
+        <p>Lo que trajo cada una. El detalle completo está en <a class="enlace" href="manual/novedades-24.html">las notas de versión</a>.</p>
+      </div>
+      <div class="acordeon">
+        {{novedades}}
+      </div>
+    </section>
+
+    <!-- Manual -->
+    <section id="documentacion" class="manual" aria-labelledby="manual-titulo">
+      <div class="ancho">
+        <div class="cabeza">
+          <h2 id="manual-titulo">El manual</h2>
+          <p>El editor, cada componente con todas sus propiedades, la API de C++ y ejemplos listos para copiar.</p>
+        </div>
+        <form class="busca" role="search" action="manual/index.html">
+          {{icono:magnifying-glass}}
+          <input id="busca" type="search" autocomplete="off" spellcheck="false" placeholder="Busca un componente, una función, una página" aria-label="Buscar en el manual" aria-controls="busca-res">
+          <ul id="busca-res" class="resultados" hidden></ul>
+        </form>
+        <ul class="puertas">
+          <li><a href="manual/primer-juego.html"><b>Tu primer juego</b><span>De principio a fin, con cuatro scripts para copiar.</span></a></li>
+          <li><a href="manual/editor-interfaz.html"><b>El editor</b><span>Paneles, herramientas, materiales y render.</span></a></li>
+          <li><a href="manual/componentes.html"><b>Componentes</b><span>Cada uno con todas sus propiedades.</span></a></li>
+          <li><a href="manual/cpp-script.html"><b>API de C++</b><span>La referencia completa.</span></a></li>
+          <li><a href="manual/cpp-recetas.html"><b>Recetas de C++</b><span>Puerta, pausa, plataforma... Ocho scripts para copiar.</span></a></li>
+          <li><a href="manual/publicar.html"><b>Publicar tu juego</b><span>Del proyecto a la carpeta que repartes.</span></a></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Descargar -->
+    <section id="descargar" class="descargar ancho" aria-labelledby="descargar-titulo">
+      <div class="baja">
+        <h2 id="descargar-titulo">Descarga Cramion <span data-v="numero">{{version}}</span></h2>
+        <p class="ficha"><span data-v="fecha">{{fecha}}</span>, <span data-v="tamano">{{tamano}}</span>, Windows 10/11 x64. <a class="enlace" href="{{notas}}" target="_blank" rel="noopener" data-v-href="notas">Notas de esta versión</a></p>
+        <p class="botones"><a href="{{windows}}" class="boton grande" data-v-href="windows">{{icono:windows}}Cramion-win64.zip</a></p>
+        <ol class="pasos">
+          <li>Descomprime el zip en una carpeta.</li>
+          <li>Abre <code>CramionEditor.exe</code>.</li>
+          <li>Crea un proyecto desde una <a class="enlace" href="manual/plantillas.html">plantilla</a> y dale a Play.</li>
+        </ol>
+        <p class="nota">Si ya lo tienes, el motor avisa de la versión nueva y se actualiza solo. Si no arranca, mira <a class="enlace" href="manual/instalar.html">Instalar Cramion</a>.</p>
+        <div class="sha"><span>SHA-256</span><code id="sha" data-v="sha256">{{sha256}}</code><button type="button" class="boton-ic" id="copia-sha" aria-label="Copiar el SHA-256">{{icono:copy}}</button></div>
+      </div>
+      <div class="necesitas">
+        <h3>Qué necesitas</h3>
+        <dl>
+          <div><dt>Sistema</dt><dd>Windows 10 u 11 de 64 bits</dd></div>
+          <div><dt>Gráfica</dt><dd>Cualquiera con Vulkan 1.3. Para el path tracing en tiempo real, una NVIDIA RTX con el driver 580 o más nuevo.</dd></div>
+          <div><dt>C++</dt><dd>Nada: el compilador va incluido</dd></div>
+          <div><dt>Linux</dt><dd>El paquete de Linux va por la {{linux_numero}}: <a class="enlace" href="{{linux}}">Cramion-linux64.tar.gz</a>. Pide X11 o XWayland, Vulkan 1.3, <code>zenity</code> y <code>curl</code>.</dd></div>
+        </dl>
+        <p>Las únicas descargas oficiales son estas, y son gratis. Si alguien te vende Cramion, avisa en el <a class="enlace" href="https://discord.gg/zG7rSsUGEz" target="_blank" rel="noopener">Discord</a>.</p>
+      </div>
+    </section>
+
+    <section id="codigo" class="cierre ancho">
+      <div>
+        <h2>Cramion es gratis</h2>
+        <p>Hacer y vender juegos con él no cuesta nada, y seguirá así. Si te sirve, una donación ayuda a seguir añadiendo cosas.</p>
+        <p class="botones"><a href="https://paypal.me/evan2025" target="_blank" rel="noopener" class="boton claro">{{icono:paypal}}Donar con PayPal</a></p>
+      </div>
+      <div>
+        <h2>Código fuente</h2>
+        <p>Para hacer juegos no hace falta. Se entrega solo con una licencia de código fuente: para pedirla, escribe a
+          <a href="mailto:tupapienrakion1234@gmail.com?subject=Licencia%20de%20c%C3%B3digo%20fuente%20de%20Cramion" class="enlace largo">tupapienrakion1234@gmail.com</a>
+          contando quién eres y para qué lo necesitas. Los detalles, en la <a href="manual/licencia.html" class="enlace">licencia</a>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="pie">
+    <div class="ancho">
+      <p class="logo"><img src="img/icon.png" alt="" width="26" height="26" loading="lazy">Cramion</p>
+      <nav aria-label="Pie">
+        <a href="#nuevo">Lo nuevo</a>
+        <a href="#novedades">Versiones</a>
+        <a href="manual/index.html">Manual</a>
+        <a href="store/index.html">Store</a>
+        <a href="manual/licencia.html">Licencia</a>
+        <a href="https://discord.gg/zG7rSsUGEz" target="_blank" rel="noopener">Discord</a>
+        <a href="https://paypal.me/evan2025" target="_blank" rel="noopener">Donar</a>
+      </nav>
+      <p class="lema-pie">Cinematic Realism, Advanced Motion, Immersive Optimization Nexus</p>
+    </div>
+  </footer>
+
+  <script>window.CRAMION_VERSION = {{datos_version}};</script>
+  <script>
+{{js}}
+  </script>
+</body>
+</html>

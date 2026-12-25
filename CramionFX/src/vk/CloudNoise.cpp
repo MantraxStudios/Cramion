@@ -29,6 +29,9 @@ void CloudNoise::create(const VulkanDevice& device) {
     allocate_info.allocationSize = requirements.size;
     allocate_info.memoryTypeIndex = device.findMemoryType(
         requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device.memoryPrioritySupported()) allocate_info.pNext = &priority;
     memory_ = vk::raii::DeviceMemory(device.handle(), allocate_info);
     image_.bindMemory(*memory_, 0);
 

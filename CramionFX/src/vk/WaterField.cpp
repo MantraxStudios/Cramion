@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <numeric>
+#include <vector>
 
 namespace cramion::gfx {
 
@@ -17,23 +19,29 @@ using Stage = vk::PipelineStageFlagBits2;
 using Access = vk::AccessFlagBits2;
 
 constexpr std::array<float, WaterField::kMapLayers> kWindowSize = {32.0f, 256.0f, 2048.0f};  // m
-constexpr std::array<float, WaterField::kRippleLevels> kRippleCell = {0.05f, 0.2f};          // m
+constexpr std::array<float, WaterField::kRippleLevels> kRippleCell = {0.05f, 0.2f, 0.8f};    // m
+constexpr std::uint32_t kFarRipples = 2;  // la de las estelas vistas de lejos
 constexpr std::uint32_t kRippleMips = 4;
 constexpr std::uint32_t kMaxHulls = 24;
 constexpr std::uint32_t kMaxSources = 64;
 constexpr float kMapAbove = 60.0f;  // m por encima del nivel del agua que se miran
 constexpr float kMapBelow = 40.0f;  // y por debajo
 constexpr float kRippleStep = 1.0f / 60.0f;
+// Desde que altura de ola (m) y hasta que distancia del agua se calcula el choque con lo solido.
+constexpr float kWavesFrom = 0.03f;
+constexpr float kWavesReach = 60.0f;
 // La camara a menos de esto de la superficie: el agua puede cruzar el cristal.
 constexpr float kLensRange = 0.35f;
 constexpr std::uint32_t kFoamSize = 512;
 constexpr std::uint32_t kGroundCells = kWaterGroundSize * kWaterGroundSize;
+constexpr std::array<float, kWaterShoreLevels> kWashCell = {0.3f, 1.2f};  // m
 
 // Igual que water_field.glsl.
 struct GpuRippleSource {
     core::Vec4 center{};
     core::Vec4 shape{};
     core::Vec4 amount{};
+    core::Vec4 wake{};
 };
 struct GpuWaterField {
     std::int32_t ground_corner[kWaterGroundLevels][4]{};
@@ -70,6 +78,12 @@ struct GpuRipplesPush {
     float part_to = 1.0f;
 };
 
+struct GpuWashPush {
+    float corner[2] = {0.0f, 0.0f};
+    float cell = 0.3f;
+    std::int32_t level = 0;
+};
+
 vk::ImageMemoryBarrier2 layoutBarrier(vk::Image image, vk::ImageLayout from, vk::ImageLayout to, vk::PipelineStageFlags2 src_stage,
                                       vk::AccessFlags2 src_access, vk::PipelineStageFlags2 dst_stage, vk::AccessFlags2 dst_access,
                                       std::uint32_t mip, std::uint32_t mips, std::uint32_t layer, std::uint32_t layers) {
@@ -103,9 +117,9 @@ void computeBarrier(const vk::raii::CommandBuffer& cmd) {
 }
 
 // --- Textura de espuma ---
-// Encaje: huecos redondos de varios tamanos (celdas de Voronoi deformadas con
-// radios distintos) en tres escalas; al final los valores se reparten por igual
-// (cada uno, su puesto entre todos): con el umbral 1 - d se ve la fraccion d.
+// Encaje (foamLace), burbujas sueltas (celdas pequenas), causticas (foamCaustics) y un ruido
+// suave. Los valores del encaje se reparten por igual (cada uno, su puesto entre
+// todos): con el umbral 1 - d se ve la fraccion d.
 std::uint32_t foamHash(std::uint32_t x, std::uint32_t y, std::uint32_t seed) {
     std::uint32_t v = (x * 0x8DA6B343u) ^ (y * 0xD8163841u) ^ (seed * 0xCB1AB31Fu);
     v = v * 747796405u + 2891336453u;
@@ -138,7 +152,7 @@ float foamFbm(float u, float v, int n, int seed, int octaves) {
     return sum;
 }
 // Distancia (en radios) a los dos centros mas cercanos.
-void foamCells(float u, float v, int n, int seed, bool same_radius, float& first, float& second) {
+void foamCells(float u, float v, int n, int seed, float& first, float& second) {
     const float x = u * static_cast<float>(n);
     const float y = v * static_cast<float>(n);
     const int i = static_cast<int>(std::floor(x));
@@ -151,7 +165,7 @@ void foamCells(float u, float v, int n, int seed, bool same_radius, float& first
             const int b = (j + q + n) % n;
             const float cx = static_cast<float>(i + p) + 0.5f + 0.9f * (foamRandom(a, b, seed) - 0.5f);
             const float cy = static_cast<float>(j + q) + 0.5f + 0.9f * (foamRandom(a, b, seed + 7) - 0.5f);
-            const float r = same_radius ? 1.0f : 0.62f + 0.75f * std::pow(foamRandom(a, b, seed + 13), 1.6f);
+            const float r = 0.62f + 0.75f * std::pow(foamRandom(a, b, seed + 13), 1.6f);
             const float d = std::sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) / r;
             if (d < first) {
                 second = first;
@@ -162,11 +176,191 @@ void foamCells(float u, float v, int n, int seed, bool same_radius, float& first
         }
     }
 }
+// --- Lo que arrastra y desvia un agua ondulada ---
+// Pendiente de un relieve de `waves` ondas que se repite en la textura (media cuadratica = 1).
+struct FoamSlope {
+    int size = 0;
+    std::vector<float> x;
+    std::vector<float> y;
+};
+FoamSlope foamSlope(int size, int waves, int seed, float lowest, float highest, float falloff) {
+    constexpr float kTurn = 6.28318531f;
+    const std::size_t n = static_cast<std::size_t>(size);
+    FoamSlope out{size, std::vector<float>(n * n, 0.0f), std::vector<float>(n * n, 0.0f)};
+    std::vector<float> sines(n);
+    std::vector<float> cosines(n);
+    for (int w = 0; w < waves; ++w) {
+        // Cuantas vueltas da en la textura (enteras, para que case) y hacia donde.
+        const float k = lowest * std::pow(highest / lowest, foamRandom(w, 0, seed));
+        const float angle = kTurn * foamRandom(w, 1, seed);
+        int kx = static_cast<int>(std::lround(k * std::cos(angle)));
+        const int ky = static_cast<int>(std::lround(k * std::sin(angle)));
+        if (kx == 0 && ky == 0) kx = 1;
+        const float phase = kTurn * foamRandom(w, 2, seed);
+        const float amount = std::pow(std::sqrt(static_cast<float>(kx * kx + ky * ky)), -falloff);
+        const float step = kTurn / static_cast<float>(size);
+        for (int i = 0; i < size; ++i) {
+            const float a = static_cast<float>(kx * i % size) * step + phase;
+            sines[static_cast<std::size_t>(i)] = std::sin(a) * amount;
+            cosines[static_cast<std::size_t>(i)] = std::cos(a) * amount;
+        }
+        for (int j = 0; j < size; ++j) {
+            const float b = static_cast<float>(ky * j % size) * step;
+            const float cb = std::cos(b);
+            const float sb = std::sin(b);
+            float* row_x = out.x.data() + static_cast<std::size_t>(j) * n;
+            float* row_y = out.y.data() + static_cast<std::size_t>(j) * n;
+            for (std::size_t i = 0; i < n; ++i) {
+                const float s = -(sines[i] * cb + cosines[i] * sb);
+                row_x[i] += s * static_cast<float>(kx);
+                row_y[i] += s * static_cast<float>(ky);
+            }
+        }
+    }
+    double sum = 0.0;
+    for (std::size_t i = 0; i < n * n; ++i) sum += static_cast<double>(out.x[i] * out.x[i] + out.y[i] * out.y[i]);
+    const float scale = 1.0f / std::sqrt(std::max(static_cast<float>(sum / static_cast<double>(n * n)), 1e-12f));
+    for (std::size_t i = 0; i < n * n; ++i) {
+        out.x[i] *= scale;
+        out.y[i] *= scale;
+    }
+    return out;
+}
+// Las cuatro celdas de alrededor de (u, v) (0..1, se repite) y su peso.
+struct FoamCorner {
+    std::size_t at[4];
+    float weight[4];
+    FoamCorner(float u, float v, int size) {
+        const float x = u * static_cast<float>(size) - 0.5f;
+        const float y = v * static_cast<float>(size) - 0.5f;
+        const float fx = std::floor(x);
+        const float fy = std::floor(y);
+        const auto wrap = [&](int a) { return static_cast<std::size_t>(((a % size) + size) % size); };
+        const std::size_t x0 = wrap(static_cast<int>(fx));
+        const std::size_t y0 = wrap(static_cast<int>(fy)) * static_cast<std::size_t>(size);
+        const std::size_t x1 = wrap(static_cast<int>(fx) + 1);
+        const std::size_t y1 = wrap(static_cast<int>(fy) + 1) * static_cast<std::size_t>(size);
+        const float a = x - fx;
+        const float b = y - fy;
+        at[0] = y0 + x0, at[1] = y0 + x1, at[2] = y1 + x0, at[3] = y1 + x1;
+        weight[0] = (1.0f - a) * (1.0f - b), weight[1] = a * (1.0f - b), weight[2] = (1.0f - a) * b, weight[3] = a * b;
+    }
+    float read(const std::vector<float>& grid) const {
+        return grid[at[0]] * weight[0] + grid[at[1]] * weight[1] + grid[at[2]] * weight[2] + grid[at[3]] * weight[3];
+    }
+    void add(std::vector<float>& grid, float amount) const {
+        for (int i = 0; i < 4; ++i) grid[at[i]] += weight[i] * amount;
+    }
+};
+std::vector<float> foamBlur(const std::vector<float>& from, int size, float sigma) {
+    const int radius = static_cast<int>(std::ceil(sigma * 3.0f));
+    std::vector<float> weights;
+    float total = 0.0f;
+    for (int i = -radius; i <= radius; ++i) {
+        weights.push_back(std::exp(-0.5f * static_cast<float>(i * i) / (sigma * sigma)));
+        total += weights.back();
+    }
+    std::vector<float> middle(from.size(), 0.0f);
+    std::vector<float> out(from.size(), 0.0f);
+    const std::size_t n = static_cast<std::size_t>(size);
+    for (int i = -radius; i <= radius; ++i) {
+        const float w = weights[static_cast<std::size_t>(i + radius)] / total;
+        const std::size_t shift = static_cast<std::size_t>(((i % size) + size) % size);
+        for (std::size_t y = 0; y < n; ++y) {
+            const float* row = from.data() + y * n;
+            float* to = middle.data() + y * n;
+            for (std::size_t x = 0; x < n - shift; ++x) to[x] += w * row[x + shift];
+            for (std::size_t x = n - shift; x < n; ++x) to[x] += w * row[x + shift - n];
+        }
+    }
+    for (int i = -radius; i <= radius; ++i) {
+        const float w = weights[static_cast<std::size_t>(i + radius)] / total;
+        for (std::size_t y = 0; y < n; ++y) {
+            const float* row = middle.data() + static_cast<std::size_t>((static_cast<int>(y) + i + size) % size) * n;
+            float* to = out.data() + y * n;
+            for (std::size_t x = 0; x < n; ++x) to[x] += w * row[x];
+        }
+    }
+    return out;
+}
+// Encaje de la espuma, como se forma en el mar: el agua revuelta la arrastra hacia las lineas
+// donde se junta, dando vueltas. Quedan hilos que se rompen y huecos de todos los tamanos
+// (antes, celdas de Voronoi: parecidas entre si, se les notaba el dibujo). Se sigue hacia
+// atras el agua de cada punto y se suma lo que se ha ido juntando: el logaritmo de la densidad.
+std::vector<float> foamLace(int size) {
+    constexpr int kSteps = 6;  // de cada corriente
+    constexpr float kStride = 0.0030f;
+    constexpr float kSwirl = 0.8f;
+    const std::size_t n = static_cast<std::size_t>(size);
+    std::vector<float> u(n * n);
+    std::vector<float> v(n * n);
+    std::vector<float> density(n * n, 0.0f);
+    for (std::size_t i = 0; i < u.size(); ++i) {
+        u[i] = (static_cast<float>(i % n) + 0.5f) / static_cast<float>(size);
+        v[i] = (static_cast<float>(i / n) + 0.5f) / static_cast<float>(size);
+    }
+    std::vector<float> spread(n * n);
+    for (int turn = 0; turn < 3; ++turn) {
+        const FoamSlope flow = foamSlope(size, 72, 601 + turn, 4.0f, 70.0f, 1.75f);
+        for (std::size_t y = 0; y < n; ++y) {
+            const std::size_t up = (y + n - 1) % n * n;
+            const std::size_t down = (y + 1) % n * n;
+            for (std::size_t x = 0; x < n; ++x) {
+                spread[y * n + x] = (flow.x[y * n + (x + 1) % n] - flow.x[y * n + (x + n - 1) % n] + flow.y[down + x] - flow.y[up + x]) * 0.5f *
+                                    static_cast<float>(size);
+            }
+        }
+        for (int s = 0; s < kSteps; ++s) {
+            for (std::size_t i = 0; i < u.size(); ++i) {
+                const FoamCorner c(u[i], v[i], size);
+                const float x = c.read(flow.x);
+                const float y = c.read(flow.y);
+                density[i] -= kStride * c.read(spread);
+                u[i] -= kStride * (x - kSwirl * y);
+                v[i] -= kStride * (y + kSwirl * x);
+            }
+        }
+    }
+    // Donde hay mas alrededor, mas: parches ademas de hilos.
+    const std::vector<float> around = foamBlur(density, size, 7.0f);
+    for (std::size_t i = 0; i < density.size(); ++i) density[i] += 0.5f * around[i];
+    return density;
+}
+// Causticas: la luz del sol que una superficie ondulada desvia y junta en el fondo, rayo a rayo.
+// Raiz de la luz (1 = la media) entre 3.
+std::vector<float> foamCaustics(int size) {
+    constexpr int kSide = 1536;  // rayos por lado
+    const FoamSlope surface = foamSlope(size, 60, 903, 2.0f, 17.0f, 2.6f);
+    // El fondo, a la hondura en que las ondas empiezan a juntar la luz.
+    double sum = 0.0;
+    const std::size_t n = static_cast<std::size_t>(size);
+    for (std::size_t y = 0; y < n; ++y) {
+        for (std::size_t x = 0; x < n; ++x) {
+            const float bend = surface.x[y * n + (x + 1) % n] - surface.x[y * n + x] + surface.y[(y + 1) % n * n + x] - surface.y[y * n + x];
+            sum += static_cast<double>(bend * bend);
+        }
+    }
+    const float depth = 0.8f / (std::sqrt(static_cast<float>(sum / static_cast<double>(n * n))) * static_cast<float>(size));
+    std::vector<float> light(n * n, 0.0f);
+    const float each = static_cast<float>(n * n) / (static_cast<float>(kSide) * kSide);
+    for (int y = 0; y < kSide; ++y) {
+        for (int x = 0; x < kSide; ++x) {
+            const float u = (static_cast<float>(x) + 0.5f) / kSide;
+            const float v = (static_cast<float>(y) + 0.5f) / kSide;
+            const FoamCorner c(u, v, size);
+            FoamCorner(u + depth * c.read(surface.x), v + depth * c.read(surface.y), size).add(light, each);
+        }
+    }
+    light = foamBlur(light, size, 0.6f);
+    for (float& l : light) l = std::sqrt(l) / 3.0f;
+    return light;
+}
 std::vector<std::uint8_t> makeFoam() {
     constexpr std::uint32_t n = kFoamSize;
-    std::vector<float> lace(n * n);
+    std::future<std::vector<float>> caustics = std::async(std::launch::async, foamCaustics, static_cast<int>(n));
+    const std::vector<float> lace = foamLace(static_cast<int>(n));
+    const std::vector<float> web = caustics.get();
     std::vector<float> bubbles(n * n);
-    std::vector<float> web(n * n);
     std::vector<float> soft(n * n);
     constexpr float kInverse = 1.0f / static_cast<float>(n);
     for (std::uint32_t y = 0; y < n; ++y) {
@@ -176,32 +370,14 @@ std::vector<std::uint8_t> makeFoam() {
             const auto wrap = [](float a) { return a - std::floor(a); };
             const float wu = wrap(u + foamFbm(u, v, 5, 1, 5) * 0.075f);
             const float wv = wrap(v + foamFbm(u, v, 5, 31, 5) * 0.075f);
-            constexpr int kCells[3] = {9, 23, 57};
-            constexpr int kSeeds[3] = {101, 201, 301};
-            constexpr float kWeights[3] = {0.46f, 0.32f, 0.22f};
-            float sum = 0.0f;
-            float smallest = 0.0f;
-            for (int s = 0; s < 3; ++s) {
-                float f1 = 0.0f;
-                float f2 = 0.0f;
-                foamCells(wu, wv, kCells[s], kSeeds[s], false, f1, f2);
-                const float wall = std::pow(std::clamp(1.0f - (f2 - f1) / 0.55f, 0.0f, 1.0f), 1.5f);
-                const float edge = std::pow(std::clamp(f1 / 1.1f, 0.0f, 1.0f), 1.3f);
-                const float value = 0.55f * edge + 0.45f * wall;
-                sum += kWeights[s] * value;
-                smallest = value;
-            }
-            const std::size_t i = static_cast<std::size_t>(y) * n + x;
-            soft[i] = 0.5f + foamFbm(u, v, 4, 71, 5);
-            lace[i] = sum + 0.30f * (soft[i] - 0.5f);
-            bubbles[i] = std::clamp(smallest * 1.25f, 0.0f, 1.0f);
-            // Causticas: el borde fino entre celdas redondeadas.
-            const float cu = wrap(u + foamFbm(u, v, 3, 401, 3) * 0.10f);
-            const float cv = wrap(v + foamFbm(u, v, 3, 431, 3) * 0.10f);
             float f1 = 0.0f;
             float f2 = 0.0f;
-            foamCells(cu, cv, 8, 501, true, f1, f2);
-            web[i] = 0.12f + 0.88f * std::exp(-(f2 - f1) * 5.5f);
+            foamCells(wu, wv, 57, 301, f1, f2);
+            const float wall = std::pow(std::clamp(1.0f - (f2 - f1) / 0.55f, 0.0f, 1.0f), 1.5f);
+            const float edge = std::pow(std::clamp(f1 / 1.1f, 0.0f, 1.0f), 1.3f);
+            const std::size_t i = static_cast<std::size_t>(y) * n + x;
+            soft[i] = 0.5f + foamFbm(u, v, 4, 71, 5);
+            bubbles[i] = std::clamp((0.55f * edge + 0.45f * wall) * 1.25f, 0.0f, 1.0f);
         }
     }
     std::vector<std::uint32_t> order(n * n);
@@ -239,6 +415,9 @@ void WaterField::createImage(Image& out, vk::Format format, std::uint32_t size, 
     vk::MemoryAllocateInfo allocate_info{};
     allocate_info.allocationSize = requirements.size;
     allocate_info.memoryTypeIndex = device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device.memoryPrioritySupported()) allocate_info.pNext = &priority;
     out.memory = vk::raii::DeviceMemory(device.handle(), allocate_info);
     out.image.bindMemory(*out.memory, 0);
 
@@ -256,6 +435,8 @@ void WaterField::createImage(Image& out, vk::Format format, std::uint32_t size, 
         for (std::uint32_t l = 0; l < layers; ++l) {
             view_info.subresourceRange.baseArrayLayer = l;
             out.layers.emplace_back(device.handle(), view_info);
+            // (sin dynamic rendering, el modo compatible necesita saber de que es cada vista)
+            compat::registerView(static_cast<VkImageView>(*out.layers.back()), format);
         }
     }
 }
@@ -273,6 +454,9 @@ void WaterField::create(const VulkanDevice& device, std::uint32_t frames) {
                 Usage::eStorage | Usage::eSampled | Usage::eTransferSrc | Usage::eTransferDst);
     // Espuma: un solo texel (sin espuma) hasta que el hilo termine la de verdad.
     createFoam(std::vector<std::uint8_t>{0, 0, 0, 128}, 1);
+    createShore();
+    constexpr std::uint32_t kWashAll = kWashLayers * kWaterShoreLevels;
+    createImage(wash_, vk::Format::eR16G16B16A16Sfloat, kWashSize, kWashAll, 1, Usage::eStorage | Usage::eSampled | Usage::eTransferDst);
     foam_job_ = std::async(std::launch::async, makeFoam);
     foam_new_ = false;
 
@@ -298,6 +482,7 @@ void WaterField::create(const VulkanDevice& device, std::uint32_t frames) {
     const vk::Image bed = *bed_.image;
     const vk::Image state = *state_.image;
     const vk::Image ripples = *ripples_.image;
+    const vk::Image wash = *wash_.image;
     device.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
         constexpr auto kUndefined = vk::ImageLayout::eUndefined;
         constexpr auto kDst = vk::ImageLayout::eTransferDstOptimal;
@@ -307,6 +492,7 @@ void WaterField::create(const VulkanDevice& device, std::uint32_t frames) {
                              layoutBarrier(bed, kUndefined, kGeneral, Stage::eNone, Access::eNone, Stage::eClear, Access::eTransferWrite, 0, 1, 0, kMapLayers),
                              layoutBarrier(state, kUndefined, kGeneral, Stage::eNone, Access::eNone, Stage::eClear, Access::eTransferWrite, 0, 1, 0, kRippleLevels * 2),
                              layoutBarrier(ripples, kUndefined, kDst, Stage::eNone, Access::eNone, Stage::eClear, Access::eTransferWrite, 0, kRippleMips, 0, kRippleLevels),
+                             layoutBarrier(wash, kUndefined, kGeneral, Stage::eNone, Access::eNone, Stage::eClear, Access::eTransferWrite, 0, 1, 0, kWashAll),
                              layoutBarrier(scratch, kUndefined, kGeneral, Stage::eNone, Access::eNone, Stage::eComputeShader, Access::eShaderStorageWrite, 0, 1, 0, 2)});
         const vk::ClearColorValue zero{std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}};
         const vk::ClearColorValue deep{std::array<float, 4>{-200.0f, 1000.0f, 60.0f, 0.0f}};
@@ -317,9 +503,11 @@ void WaterField::create(const VulkanDevice& device, std::uint32_t frames) {
         cmd.clearColorImage(bed, kGeneral, deep, range(1, kMapLayers));
         cmd.clearColorImage(state, kGeneral, zero, range(1, kRippleLevels * 2));
         cmd.clearColorImage(ripples, kDst, zero, range(kRippleMips, kRippleLevels));
+        cmd.clearColorImage(wash, kGeneral, zero, range(1, kWashAll));
         const auto readers = Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader;
         submitBarriers(cmd, {layoutBarrier(solid, kDst, kRead, Stage::eClear, Access::eTransferWrite, readers, Access::eShaderSampledRead, 0, 1, 0, kSolidLayers),
                              layoutBarrier(bed, kGeneral, kGeneral, Stage::eClear, Access::eTransferWrite, readers, Access::eShaderSampledRead, 0, 1, 0, kMapLayers),
+                             layoutBarrier(wash, kGeneral, kGeneral, Stage::eClear, Access::eTransferWrite, readers, Access::eShaderSampledRead, 0, 1, 0, kWashAll),
                              layoutBarrier(state, kGeneral, kGeneral, Stage::eClear, Access::eTransferWrite, Stage::eComputeShader, Access::eShaderStorageRead, 0, 1, 0, kRippleLevels * 2),
                              layoutBarrier(ripples, kDst, kRead, Stage::eClear, Access::eTransferWrite, readers, Access::eShaderSampledRead, 0, kRippleMips, 0, kRippleLevels)});
     });
@@ -332,22 +520,31 @@ void WaterField::create(const VulkanDevice& device, std::uint32_t frames) {
     maps_desc.bindings = maps_bindings;
     maps_desc.push_constant_size = sizeof(GpuMapsPush);
     maps_pass_.create(device, maps_desc);
-    const std::array<vk::DescriptorType, 4> ripples_bindings = {vk::DescriptorType::eStorageBuffer, vk::DescriptorType::eCombinedImageSampler,
-                                                                vk::DescriptorType::eStorageImage, vk::DescriptorType::eStorageImage};
+    const std::array<vk::DescriptorType, 7> ripples_bindings = {vk::DescriptorType::eStorageBuffer, vk::DescriptorType::eCombinedImageSampler,
+                                                                vk::DescriptorType::eStorageImage, vk::DescriptorType::eStorageImage,
+                                                                vk::DescriptorType::eUniformBuffer, vk::DescriptorType::eCombinedImageSampler,
+                                                                vk::DescriptorType::eCombinedImageSampler};
     ComputePassDesc ripples_desc{};
     ripples_desc.shader = "water_ripples.comp.spv";
     ripples_desc.bindings = ripples_bindings;
     ripples_desc.push_constant_size = sizeof(GpuRipplesPush);
     ripples_pass_.create(device, ripples_desc);
+    // (los mismos numeros que las ondas: lo que no usa se queda sin escribir)
+    ComputePassDesc wash_desc{};
+    wash_desc.shader = "water_wash.comp.spv";
+    wash_desc.bindings = ripples_bindings;
+    wash_desc.push_constant_size = sizeof(GpuWashPush);
+    wash_pass_.create(device, wash_desc);
 
-    const std::array<vk::DescriptorPoolSize, 3> sizes = {{
-        {vk::DescriptorType::eStorageBuffer, frames * 3},
-        {vk::DescriptorType::eCombinedImageSampler, frames * 2},
-        {vk::DescriptorType::eStorageImage, frames * 4},
+    const std::array<vk::DescriptorPoolSize, 4> sizes = {{
+        {vk::DescriptorType::eStorageBuffer, frames * 4},
+        {vk::DescriptorType::eCombinedImageSampler, frames * 7},
+        {vk::DescriptorType::eStorageImage, frames * 6},
+        {vk::DescriptorType::eUniformBuffer, frames * 2},
     }};
     vk::DescriptorPoolCreateInfo pool_info{};
     pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-    pool_info.maxSets = frames * 2;
+    pool_info.maxSets = frames * 3;
     pool_info.setPoolSizes(sizes);
     pool_ = vk::raii::DescriptorPool(device.handle(), pool_info);
     const auto allocate = [&](const ComputePass& pass) {
@@ -360,6 +557,7 @@ void WaterField::create(const VulkanDevice& device, std::uint32_t frames) {
     };
     maps_sets_ = allocate(maps_pass_);
     ripples_sets_ = allocate(ripples_pass_);
+    wash_sets_ = allocate(wash_pass_);
 
     field_buffers_.resize(frames);
     ground_buffers_.resize(frames);
@@ -403,11 +601,34 @@ void WaterField::create(const VulkanDevice& device, std::uint32_t frames) {
         image(*ripples_sets_[i], 1, kSampled, *clamp_, *bed_.sampled, kGeneral);
         image(*ripples_sets_[i], 2, kStorage, nullptr, *state_.storage, kGeneral);
         image(*ripples_sets_[i], 3, kStorage, nullptr, *ripples_.storage, kGeneral);
+        image(*ripples_sets_[i], 6, kSampled, *nearest_, *shore_.sampled, kRead);
+        image(*wash_sets_[i], 1, kSampled, *clamp_, *bed_.sampled, kGeneral);
+        image(*wash_sets_[i], 2, kStorage, nullptr, *wash_.storage, kGeneral);
+        image(*wash_sets_[i], 6, kSampled, *nearest_, *shore_.sampled, kRead);
     }
     windows_ = {};
     grids_ = {};
     calm_ = 1000.0f;
+    far_calm_ = 1000.0f;
+    far_active_ = false;
     ripples_active_ = false;
+}
+
+void WaterField::connectWaves(const std::vector<vk::DescriptorBufferInfo>& water, const vk::DescriptorImageInfo& ocean) {
+    for (std::size_t i = 0; i < ripples_sets_.size() && i < water.size(); ++i) {
+        for (const vk::DescriptorSet set : {*ripples_sets_[i], *wash_sets_[i]}) {
+            std::array<vk::WriteDescriptorSet, 2> writes{};
+            writes[0].dstSet = set;
+            writes[0].dstBinding = 4;
+            writes[0].descriptorType = vk::DescriptorType::eUniformBuffer;
+            writes[0].setBufferInfo(water[i]);
+            writes[1].dstSet = set;
+            writes[1].dstBinding = 5;
+            writes[1].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+            writes[1].setImageInfo(ocean);
+            device_->handle().updateDescriptorSets(writes, nullptr);
+        }
+    }
 }
 
 void WaterField::createFoam(const std::vector<std::uint8_t>& pixels, std::uint32_t size) {
@@ -456,6 +677,78 @@ void WaterField::createFoam(const std::vector<std::uint8_t>& pixels, std::uint32
     });
 }
 
+// El mapa de llegada, vacio (sin olas de orilla) hasta que la CPU mande el suyo.
+void WaterField::createShore() {
+    vk::SamplerCreateInfo sampler_info{};
+    sampler_info.magFilter = vk::Filter::eNearest;
+    sampler_info.minFilter = vk::Filter::eNearest;
+    sampler_info.addressModeU = vk::SamplerAddressMode::eClampToEdge;
+    sampler_info.addressModeV = vk::SamplerAddressMode::eClampToEdge;
+    sampler_info.addressModeW = vk::SamplerAddressMode::eClampToEdge;
+    nearest_ = vk::raii::Sampler(device_->handle(), sampler_info);
+    constexpr std::uint32_t kLayers = kWaterShoreLevels * 2;
+    createImage(shore_, vk::Format::eR16G16B16A16Sfloat, kWaterShoreSize, kLayers, 1,
+                vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
+    const vk::Image image = *shore_.image;
+    device_->submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
+        submitBarriers(cmd, {layoutBarrier(image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal, Stage::eNone, Access::eNone,
+                                           Stage::eClear, Access::eTransferWrite, 0, 1, 0, kLayers)});
+        const vk::ClearColorValue zero{std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}};
+        cmd.clearColorImage(image, vk::ImageLayout::eTransferDstOptimal, zero,
+                            vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, kLayers});
+        submitBarriers(cmd, {layoutBarrier(image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eClear,
+                                           Access::eTransferWrite, Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader,
+                                           Access::eShaderSampledRead, 0, 1, 0, kLayers)});
+    });
+    shore_buffers_.clear();
+    shore_buffers_.resize(frames_);
+    shore_uploaded_ = {};
+    shore_copy_ = {};
+}
+
+// Copia a la imagen los niveles que han llegado nuevos en prepare().
+void WaterField::recordShore(const vk::raii::CommandBuffer& cmd, std::uint32_t frame) {
+    if (std::none_of(shore_copy_.begin(), shore_copy_.end(), [](bool b) { return b; })) return;
+    const auto readers = Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader;
+    const vk::Image image = *shore_.image;
+    constexpr vk::DeviceSize kLayerBytes = sizeof(std::uint16_t) * 4 * kWaterShoreSize * kWaterShoreSize;
+    for (std::uint32_t l = 0; l < kWaterShoreLevels; ++l) {
+        if (!shore_copy_[l]) continue;
+        shore_copy_[l] = false;
+        submitBarriers(cmd, {layoutBarrier(image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eTransferDstOptimal, readers,
+                                           Access::eShaderSampledRead, Stage::eCopy, Access::eTransferWrite, 0, 1, l * 2, 2)});
+        vk::BufferImageCopy region{};
+        region.bufferOffset = kLayerBytes * 2 * l;
+        region.imageSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, l * 2, 2};
+        region.imageExtent = vk::Extent3D{kWaterShoreSize, kWaterShoreSize, 1};
+        cmd.copyBufferToImage(*shore_buffers_[frame].handle(), image, vk::ImageLayout::eTransferDstOptimal, region);
+        submitBarriers(cmd, {layoutBarrier(image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eCopy,
+                                           Access::eTransferWrite, readers, Access::eShaderSampledRead, 0, 1, l * 2, 2)});
+    }
+}
+
+// La lamina que sube por la arena, una vez por casilla (los datos del agua de este frame ya estan escritos).
+void WaterField::recordWash(const vk::raii::CommandBuffer& cmd, std::uint32_t frame) {
+    if (wash_window_[0].w < 0.5f || frame >= wash_sets_.size()) return;
+    const auto readers = Stage::eVertexShader | Stage::eFragmentShader;
+    constexpr auto kGeneral = vk::ImageLayout::eGeneral;
+    submitBarriers(cmd, {layoutBarrier(*wash_.image, kGeneral, kGeneral, readers, Access::eShaderSampledRead, Stage::eComputeShader,
+                                       Access::eShaderStorageWrite, 0, 1, 0, kWashLayers * kWaterShoreLevels)});
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *wash_pass_.pipeline());
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *wash_pass_.layout(), 0, *wash_sets_[frame], nullptr);
+    for (std::uint32_t l = 0; l < kWaterShoreLevels; ++l) {
+        GpuWashPush push{};
+        push.corner[0] = wash_window_[l].x;
+        push.corner[1] = wash_window_[l].y;
+        push.cell = wash_window_[l].z;
+        push.level = static_cast<std::int32_t>(l);
+        cmd.pushConstants<GpuWashPush>(*wash_pass_.layout(), vk::ShaderStageFlagBits::eCompute, 0, push);
+        cmd.dispatch(kWashSize / 8, kWashSize / 8, 1);
+    }
+    submitBarriers(cmd, {layoutBarrier(*wash_.image, kGeneral, kGeneral, Stage::eComputeShader, Access::eShaderStorageWrite, readers,
+                                       Access::eShaderSampledRead, 0, 1, 0, kWashLayers * kWaterShoreLevels)});
+}
+
 bool WaterField::foamJustReady() {
     if (device_ == nullptr || !foam_job_.valid() || foam_job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
     const std::vector<std::uint8_t> pixels = foam_job_.get();
@@ -469,9 +762,11 @@ void WaterField::destroy() {
     foam_job_ = {};
     maps_sets_.clear();
     ripples_sets_.clear();
+    wash_sets_.clear();
     pool_ = nullptr;
     maps_pass_.destroy();
     ripples_pass_.destroy();
+    wash_pass_.destroy();
     field_buffers_.clear();
     ground_buffers_.clear();
     ground_uploaded_.clear();
@@ -481,6 +776,11 @@ void WaterField::destroy() {
     state_ = Image{};
     ripples_ = Image{};
     foam_ = Image{};
+    shore_ = Image{};
+    wash_ = Image{};
+    wash_window_ = {};
+    shore_buffers_.clear();
+    nearest_ = nullptr;
     clamp_ = nullptr;
     repeat_ = nullptr;
     views_.clear();
@@ -503,8 +803,57 @@ float hullMark(const std::vector<WaterHull>& hulls, float step) {
 }
 }  // namespace
 
+std::array<core::Vec4, 4> WaterField::viewSides(const core::Mat4& view_projection) {
+    std::array<core::Vec4, 4> sides{};
+    const auto& m = view_projection.m;
+    for (int s = 0; s < 4; ++s) {
+        const int row = s / 2;
+        const float sign = s % 2 == 0 ? 1.0f : -1.0f;
+        sides[static_cast<std::size_t>(s)] = core::Vec4{m[0][3] + sign * m[0][row], m[1][3] + sign * m[1][row],
+                                                        m[2][3] + sign * m[2][row], m[3][3] + sign * m[3][row]};
+    }
+    return sides;
+}
+
+float WaterField::coastInView(const core::Vec3& camera, const core::Mat4& view_projection, float level) const {
+    float nearest = kNoCoast;
+    if (desc_.shore.w < -0.5f || desc_.shore.y <= 0.004f) return nearest;
+    const std::array<core::Vec4, 4> sides = viewSides(view_projection);
+    const float tall = 3.0f * desc_.shore.y + 2.0f;
+    for (const WaterShoreLevel& l : desc_.shore_map) {
+        if (l.window.w < 0.5f) continue;
+        const float size = l.window.z * static_cast<float>(kWaterShoreSize / kWaterShoreBlocks);
+        const float half = 0.5f * size + l.window.z;
+        for (std::uint32_t b = 0; b < kWaterShoreBlocks * kWaterShoreBlocks; ++b) {
+            if (l.coast != nullptr && l.coast[b] == 0) continue;
+            const float x = desc_.shore_origin.x + l.window.x + (static_cast<float>(b % kWaterShoreBlocks) + 0.5f) * size;
+            const float z = desc_.shore_origin.y + l.window.y + (static_cast<float>(b / kWaterShoreBlocks) + 0.5f) * size;
+            const float away_x = std::max(std::abs(camera.x - x) - half, 0.0f);
+            const float away_z = std::max(std::abs(camera.z - z) - half, 0.0f);
+            const float away = std::sqrt(away_x * away_x + away_z * away_z);
+            if (away >= nearest) continue;
+            const bool outside = away > 40.0f && std::any_of(sides.begin(), sides.end(), [&](const core::Vec4& p) {
+                return p.x * x + p.y * level + p.z * z + p.w < -((std::abs(p.x) + std::abs(p.z)) * half + std::abs(p.y) * tall);
+            });
+            if (!outside) nearest = away;
+        }
+    }
+    return nearest;
+}
+
 void WaterField::plan(const core::Vec3& camera, const core::Vec3& forward) {
     views_.clear();
+    // La lamina de la arena: dos rejillas centradas en la camara, solo si llegan olas a alguna orilla.
+    wash_window_ = {};
+    if (device_ != nullptr && quality_ < 2 && coast_ < kWashReach && desc_.shore.w > -0.5f && desc_.shore.y > 0.004f &&
+        std::any_of(desc_.shore_map.begin(), desc_.shore_map.end(), [](const WaterShoreLevel& l) { return l.window.w > 0.5f; })) {
+        for (std::size_t l = 0; l < kWashCell.size(); ++l) {
+            const float cell = kWashCell[l];
+            const float half = 0.5f * cell * static_cast<float>(kWashSize);
+            wash_window_[l] = core::Vec4{std::round((camera.x - desc_.shore_origin.x) / cell) * cell - half,
+                                         std::round((camera.z - desc_.shore_origin.y) / cell) * cell - half, cell, 1.0f};
+        }
+    }
     if (device_ == nullptr || quality_ >= 2 || desc_.body < 0) {
         for (Window& w : windows_) w.valid = false;
         return;
@@ -575,16 +924,23 @@ void WaterField::plan(const core::Vec3& camera, const core::Vec3& forward) {
     // --- Ondas: donde cae cada rejilla ---
     pending_step_ = fresh_ && desc_.steps > 0;
     fresh_ = false;
-    const bool pushing = !desc_.sources.empty();
-    calm_ = pushing ? 0.0f : calm_ + static_cast<float>(desc_.steps) * kRippleStep;
-    if (ripple_body_ != desc_.body || calm_ > 30.0f) {
+    // Con olas tambien: chocan con las rocas y los muros aunque no se mueva nada mas.
+    const bool pushing = !desc_.sources.empty() || (waves_ > kWavesFrom && desc_.distance < kWavesReach);
+    const float lasted = static_cast<float>(desc_.steps) * desc_.step_seconds;
+    calm_ = pushing ? 0.0f : calm_ + lasted;
+    // Las estelas: mientras quede alguna, todo sigue (y la rejilla lejana, solo entonces).
+    const bool wakes = std::any_of(desc_.sources.begin(), desc_.sources.end(), [](const WaterRippleSource& s) { return s.wake > 0.02f; });
+    far_calm_ = wakes ? 0.0f : far_calm_ + lasted;
+    far_active_ = quality_ == 0 && far_calm_ < 4.0f * desc_.wake_seconds;
+    if (ripple_body_ != desc_.body || (calm_ > 30.0f && far_calm_ > 4.0f * desc_.wake_seconds)) {
         ripples_active_ = false;
+        if (ripple_body_ != desc_.body && !wakes) far_active_ = false;
         for (Grid& grid : grids_) grid.placed = false;
         ripple_body_ = desc_.body;
     }
     if (pushing) ripples_active_ = true;
     if (ripples_active_ && pending_step_) {
-        const float dt = static_cast<float>(desc_.steps) * kRippleStep;
+        const float dt = static_cast<float>(desc_.steps) * desc_.step_seconds;
         drift_.x += desc_.drift.x * dt;
         drift_.y += desc_.drift.y * dt;
         // La deriva, siempre pequena (en celdas enteras no cambia nada).
@@ -605,7 +961,11 @@ void WaterField::plan(const core::Vec3& camera, const core::Vec3& forward) {
         rebase(drift_.y, &Grid::corner_z);
         for (std::uint32_t l = 0; l < kRippleLevels; ++l) {
             Grid& grid = grids_[l];
-            const float ahead = l == 0 ? 4.0f : 8.0f;
+            if (l == kFarRipples && !far_active_) {
+                grid.placed = false;
+                continue;
+            }
+            const float ahead = l == 0 ? 4.0f : l == 1 ? 8.0f : 24.0f;
             const float cell = kRippleCell[l];
             const auto corner = [&](float center, float offset) {
                 return static_cast<std::int32_t>(std::lround((center - offset) / (cell * 8.0f))) * 8 - static_cast<std::int32_t>(kRippleSize / 2);
@@ -650,13 +1010,32 @@ void WaterField::prepare(std::uint32_t frame) {
         data.sources[i].center = core::Vec4{s.to.x, s.to.y, s.from.x, s.from.y};
         data.sources[i].shape = core::Vec4{s.axis.x, s.axis.y, s.half_u, s.half_v};
         data.sources[i].amount = core::Vec4{s.draft, s.sink * part, s.foam * part, s.coarse ? 1.0f : 0.0f};
+        data.sources[i].wake = core::Vec4{s.wake, s.long_waves, 0.0f, 0.0f};
     }
     data.counts = core::Vec4{static_cast<float>(hulls), static_cast<float>(sources), desc_.blocks ? 1.0f : 0.0f, 0.0f};
     field_buffers_[frame].write(&data, sizeof(data));
+
+    // El mapa de llegada de las olas de orilla, si ha cambiado.
+    constexpr std::size_t kLayerBytes = sizeof(std::uint16_t) * 4 * kWaterShoreSize * kWaterShoreSize;
+    for (std::uint32_t l = 0; l < kWaterShoreLevels; ++l) {
+        const WaterShoreLevel& level = desc_.shore_map[l];
+        if (level.texels == nullptr || level.window.w < 0.5f || shore_uploaded_[l] == level.version) continue;
+        VulkanBuffer& buffer = shore_buffers_[frame];
+        if (!*buffer.handle()) {
+            buffer.create(*device_, kLayerBytes * 2 * kWaterShoreLevels, vk::BufferUsageFlagBits::eTransferSrc,
+                          vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent, "agua: olas de orilla");
+        }
+        buffer.write(level.texels, kLayerBytes * 2, kLayerBytes * 2 * l);
+        shore_uploaded_[l] = level.version;
+        shore_copy_[l] = true;
+    }
 }
 
 void WaterField::recordMaps(const vk::raii::CommandBuffer& cmd, std::uint32_t frame) {
-    if (device_ == nullptr || views_.empty() || frame >= maps_sets_.size()) return;
+    if (device_ == nullptr || frame >= maps_sets_.size()) return;
+    recordShore(cmd, frame);
+    recordWash(cmd, frame);
+    if (views_.empty()) return;
     const auto readers = Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader;
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *maps_pass_.pipeline());
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *maps_pass_.layout(), 0, *maps_sets_[frame], nullptr);
@@ -717,21 +1096,24 @@ void WaterField::recordRipples(const vk::raii::CommandBuffer& cmd, std::uint32_t
         if (step > 0) computeBarrier(cmd);
         for (std::uint32_t l = 0; l < kRippleLevels; ++l) {
             Grid& grid = grids_[l];
+            if (!grid.placed) continue;  // la lejana, sin estelas
             GpuRipplesPush push{};
             push.level = l;
             push.cell = kRippleCell[l];
             push.corner[0] = static_cast<float>(grid.corner_x) * push.cell + drift_.x;
             push.corner[1] = static_cast<float>(grid.corner_z) * push.cell + drift_.y;
-            // Lo solido: el mapa de 32 m para la fina y el de 256 m para la gruesa.
-            const Window& bed = windows_[l];
+            // Lo solido: el mapa de 32 m para la fina y el de 256 m para las otras.
+            const std::uint32_t map = std::min(l, 1u);
+            const Window& bed = windows_[map];
             if (bed.valid) {
                 push.bed_corner[0] = bed.window.x;
                 push.bed_corner[1] = bed.window.y;
-                push.bed_scale = 1.0f / kWindowSize[l];
-                push.bed_layer = static_cast<float>(l);
+                push.bed_scale = 1.0f / kWindowSize[map];
+                push.bed_layer = static_cast<float>(map);
             }
-            push.damping = l == 0 ? 0.35f : 0.18f;
-            push.limit = l == 0 ? 0.10f : 0.35f;
+            push.dt = desc_.step_seconds;
+            push.damping = l == 0 ? 0.35f : l == 1 ? 0.18f : 0.10f;
+            push.limit = l == 0 ? std::max(0.10f, std::min(0.12f * waves_, 0.2f)) : std::max(0.35f, 0.6f * waves_);
             push.radius = quality_ > 0 ? 4 : 6;
             if (step < steps) {
                 push.mode = 0;
@@ -780,6 +1162,13 @@ WaterFieldUniform WaterField::uniform() const {
     WaterFieldUniform u;
     if (device_ == nullptr) return u;
     u.shore = desc_.shore;
+    u.shore_more = desc_.shore_more;
+    for (std::uint32_t l = 0; l < kWaterShoreLevels; ++l) {
+        // (lo que hay en la imagen: si este nivel no se ha subido, no vale)
+        if (desc_.shore_map[l].version == shore_uploaded_[l]) u.shore_window[l] = desc_.shore_map[l].window;
+        const core::Vec4& w = wash_window_[l];
+        if (w.w > 0.5f) u.wash_window[l] = core::Vec4{w.x, w.y, 1.0f / (w.z * static_cast<float>(kWashSize)), 1.0f};
+    }
     const float above = desc_.camera_above;
     // El cristal del objetivo a 13 cm: la mitad de la pantalla bajo el agua dura
     // unos 15 cm de camara, como con una carcasa de verdad.
@@ -793,6 +1182,7 @@ WaterFieldUniform WaterField::uniform() const {
     }
     u.ripple.x = ripples_active_ && grids_[0].placed ? 1.0f : 0.0f;
     for (std::uint32_t l = 0; l < kRippleLevels; ++l) {
+        if (!grids_[l].placed) continue;  // (z = 0: no se lee)
         const float cell = kRippleCell[l];
         u.ripple_window[l] = core::Vec4{static_cast<float>(grids_[l].corner_x) * cell + drift_.x,
                                         static_cast<float>(grids_[l].corner_z) * cell + drift_.y,
@@ -806,6 +1196,12 @@ vk::DescriptorImageInfo WaterField::rippleInfo() const {
 }
 vk::DescriptorImageInfo WaterField::bedInfo() const {
     return vk::DescriptorImageInfo{*clamp_, *bed_.sampled, vk::ImageLayout::eGeneral};
+}
+vk::DescriptorImageInfo WaterField::shoreInfo() const {
+    return vk::DescriptorImageInfo{*nearest_, *shore_.sampled, vk::ImageLayout::eShaderReadOnlyOptimal};
+}
+vk::DescriptorImageInfo WaterField::washInfo() const {
+    return vk::DescriptorImageInfo{*clamp_, *wash_.sampled, vk::ImageLayout::eGeneral};
 }
 vk::DescriptorImageInfo WaterField::foamInfo() const {
     return vk::DescriptorImageInfo{*repeat_, *foam_.sampled, vk::ImageLayout::eShaderReadOnlyOptimal};

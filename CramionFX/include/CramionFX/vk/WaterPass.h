@@ -49,7 +49,9 @@ inline constexpr std::uint32_t kMaxWaterBodies = 16;
 // Un cuerpo de agua para el shader (std140, igual que water_common.glsl).
 struct GpuWaterBody {
     core::Vec4 origin{};         // xyz origen, w = giro en Y (rad)
-    core::Vec4 extent{};         // xy = medio tamano (lago), z = tipo (0 oceano, 1 lago, 2 rio, 3 bloques)
+    // xy = medio tamano (lago) o los metros que se pisa con otro tramo en cada punta (rio), z = tipo (0 oceano, 1 lago,
+    // 2 rio, 3 bloques), w = largo del rio (m)
+    core::Vec4 extent{};
     core::Vec4 shallow{};        // rgb dispersion, w = transparencia (m)
     core::Vec4 deep{};           // rgb color profundo, w = espuma
     core::Vec4 waves{};          // altura, longitud, velocidad, crestas
@@ -120,9 +122,10 @@ public:
     WaterField& field() { return field_; }
     // La camara de la vista que se va a grabar (antes de prepare). `main` = la
     // principal: las demas vistas usan el mapa y las ondas tal como estan.
-    void setCamera(const core::Vec3& position, const core::Vec3& forward, bool main) {
+    void setCamera(const core::Vec3& position, const core::Vec3& forward, const core::Mat4& view_projection, bool main) {
         camera_ = position;
         camera_forward_ = forward;
+        view_projection_ = view_projection;
         main_view_ = main;
     }
     // Agua de bloques (mundos de voxeles): sus caras las guarda el VoxelPass
@@ -131,6 +134,12 @@ public:
     // en la camara, extra.w = luz del cielo en la camara). camera_inside: la
     // camara esta en un bloque de agua (bajo el agua con este cuerpo).
     void setVoxelSource(const VoxelPass* voxels) { voxels_ = voxels; }
+    // El color y la normal de lo opaco (G-buffer): el fondo se alumbra con la luz que le llega dentro del agua. Al
+    // crear las imagenes y al cambiar su tamano; en el modo compatible no se usan.
+    void setSurface(const vk::DescriptorImageInfo& albedo, const vk::DescriptorImageInfo& normal) {
+        surface_ = {albedo, normal};
+        writeSurface();
+    }
     void setVoxelWater(const GpuWaterBody& look, bool enabled, bool camera_inside) {
         voxel_look_ = look;
         voxel_enabled_ = enabled;
@@ -159,13 +168,28 @@ public:
     }
     void record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set,
                 const vk::raii::DescriptorSet& scene_set);
+    // Lo que el agua acaba de mojar (la roca, el muro o la arena por donde llega
+    // la ola): mas oscuro y mas liso. Entre la geometria y la iluminacion, sobre
+    // el color y la normal del G-buffer (multiplica), con la profundidad legible.
+    bool wetAvailable() const { return *wet_pipeline_ && wet_ready_ && !lowest_quality_; }
+    void recordWet(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set,
+                   const vk::raii::DescriptorSet& scene_set);
 
 private:
+    // Un tramo de rio (unos 50 m): sus indices y la caja donde cabe con sus olas. Solo se dibujan los que entran en la vista:
+    // un mundo con 30 km de rios leia 11 MB de malla en cada frame sin que se viera ninguno.
+    struct Stretch {
+        std::uint32_t first = 0;
+        std::uint32_t count = 0;
+        core::Vec3 center{};
+        core::Vec3 half{};
+    };
     struct Mesh {
         VulkanBuffer vertices;
         VulkanBuffer indices;
         std::uint32_t index_count = 0;
         std::uint64_t version = 0;
+        std::vector<Stretch> stretches;
     };
     struct Garbage {
         Mesh mesh;
@@ -184,6 +208,7 @@ private:
                                  std::uint32_t layers, std::uint32_t mips, vk::ImageUsageFlags usage);
     static void upload(const VulkanDevice& device, Mesh& mesh, const std::vector<WaterVertex>& vertices,
                        const std::vector<std::uint32_t>& indices);
+    static std::vector<Stretch> riverStretches(const std::vector<WaterVertex>& vertices, const std::vector<std::uint32_t>& indices, float waves);
 
     bool voxelWaterActive() const;
     // Indice del cuerpo del agua de bloques (despues de los de la escena), o -1.
@@ -193,6 +218,8 @@ private:
     // Niveles de malla que hacen falta para cubrir un lago desde la camara.
     std::uint32_t lakeLevels(const GpuWaterBody& lake) const;
     void writeFieldImages();
+    void writeSurface();
+    std::array<vk::DescriptorImageInfo, 2> surface_{};
 
     const VulkanDevice* device_ = nullptr;
     std::uint32_t frames_ = 0;
@@ -215,6 +242,15 @@ private:
     vk::raii::Pipeline pipeline_{nullptr};
     vk::raii::Pipeline underwater_pipeline_{nullptr};
     vk::raii::Pipeline line_pipeline_{nullptr};  // el menisco (water_line.frag)
+    vk::raii::Pipeline wet_pipeline_{nullptr};   // lo mojado (water_wet.frag): rocas y muros ...
+    vk::raii::Pipeline wet_beach_pipeline_{nullptr};  // ... y la arena de la playa
+    bool wet_ready_ = false;                     // hay agua cerca, con su mapa del fondo
+    vk::raii::Pipeline spray_pipeline_{nullptr};  // gotas y neblina de las olas que rompen
+    bool surf_ = false;                          // hay playa con olas de orilla a la vista ...
+    int surf_body_ = -1;                         // ... y son de esta agua
+    float coast_ = 0.0f;                         // m a la mas cercana de las que se ven (WaterField::coastInView)
+    float other_coast_ = 0.0f;                   // ... y lo mismo en otra vista, que tambien usa la lamina de la arena ...
+    int other_coast_frames_ = 0;                 // ... mientras se siga dibujando
     int underwater_ = -1;
     int camera_body_ = -1;       // cameraBody de la vista preparada
     core::Vec4 camera_lens_{};
@@ -226,6 +262,7 @@ private:
     bool field_new_ = false;
     core::Vec3 camera_{};
     core::Vec3 camera_forward_{0.0f, 0.0f, -1.0f};
+    core::Mat4 view_projection_{};
     bool main_view_ = true;
 
     // --- Oceano FFT ---

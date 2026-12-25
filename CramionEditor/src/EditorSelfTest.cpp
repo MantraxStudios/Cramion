@@ -1245,7 +1245,7 @@ void vertex(inout Vertex v) {
             show_project_ = true;
             browser_list_view_ = false;
             icon_size_ = 96.0f;
-            ImGui::SetWindowFocus("Proyecto");
+            ImGui::SetWindowFocus(areaTitle(AreaEditor::Project).c_str());
             self_test_wait_ = 60;
             break;
         }

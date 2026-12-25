@@ -15,6 +15,7 @@
 
 #include <CramionFX/vk/GpuTypes.h>
 #include <CramionFX/vk/ShaderCompiler.h>
+#include <CramionFX/vk/AirVolume.h>
 #include <CramionFX/vk/TransparentFog.h>
 #include <CramionFX/vk/VulkanShader.h>
 
@@ -612,8 +613,8 @@ int main(int argc, char** argv) {
     // --- Cramion 3.0 (v3-transparentes): niebla de lo transparente ---
     // Los shaders del motor ya compilados (las dos variantes: la normal y la
     // del modo compatible, shaders/compat): cada transparente declara el set
-    // de TransparentFog en el sitio que le enlaza su pasada; el volumen de
-    // froxels (binding 2) solo fuera del modo compatible.
+    // de TransparentFog en el sitio que le enlaza su pasada; el volumen del
+    // aire (binding 2) solo fuera del modo compatible.
     std::printf("Niebla de lo transparente (Cramion 3.0)\n");
     {
         const std::filesystem::path shader_dir = gfx::shaders::directory();
@@ -638,15 +639,24 @@ int main(int argc, char** argv) {
                   (std::string(shader.file) + " (modo compatible): solo la niebla analitica").c_str(),
                   std::to_string(lite.size()) + " bindings");
         }
-        const auto froxels = spirvBindings(readSpirv(shader_dir / "volumetric_froxels.comp.spv"));
-        check(hasBinding(froxels, 0, gfx::TransparentFog::kFroxelImageBinding) && hasBinding(froxels, 0, 1) &&
-                  hasBinding(froxels, 0, 9),
-              "volumetric_froxels.comp: las luces de volumetric.frag y el volumen (binding 10)");
+        // El volumen del aire (AirVolume.h): lo de la escena (0-9, 15, 17 y 18) y lo
+        // suyo; lo leen la iluminacion (22) y el path tracing (14).
+        const auto air = spirvBindings(readSpirv(shader_dir / "volumetric_froxels.comp.spv"));
+        bool complete = air.size() == 19;
+        for (std::uint32_t binding = 0; binding <= gfx::AirVolume::kCloudShadowBinding; ++binding) {
+            complete = complete && hasBinding(air, 0, binding);
+        }
+        check(complete, "volumetric_froxels.comp: los 19 bindings de AirVolume", std::to_string(air.size()) + " bindings");
         check(!readSpirv(shader_dir / "compat" / "volumetric_froxels.comp.spv").empty(),
               "volumetric_froxels.comp tambien compila en el modo compatible");
-        const auto volumetric = spirvBindings(readSpirv(shader_dir / "volumetric.frag.spv"));
-        check(hasBinding(volumetric, 0, 4) && hasBinding(volumetric, 0, 9) && !hasBinding(volumetric, 0, 10),
-              "volumetric.frag sigue con sus 10 bindings (volumetric_common.glsl)");
+        check(spirvBindings(readSpirv(shader_dir / "air_limits.comp.spv")).size() == 2 &&
+                  spirvBindings(readSpirv(shader_dir / "fog_noise.comp.spv")).size() == 1,
+              "air_limits.comp y fog_noise.comp: sus bindings");
+        check(hasBinding(spirvBindings(readSpirv(shader_dir / "lighting.frag.spv")), 0, 22) &&
+                  !hasBinding(spirvBindings(readSpirv(shader_dir / "compat" / "lighting.frag.spv")), 0, 22),
+              "lighting.frag lee el volumen del aire (y en el modo compatible, no)");
+        const auto traced = readSpirv(shader_dir / "path_trace.comp.spv");
+        check(traced.empty() || hasBinding(spirvBindings(traced), 0, 14), "path_trace.comp tambien");
 
         // Un .crshader de domain transparent (surface_forward.frag): la
         // niebla comun entra por transparent_fog.glsl (set 3 del vidrio).

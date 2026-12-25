@@ -22,7 +22,7 @@ void main() {
     float c = push.right.w, s = push.up.w;
     vec3 p = vec3(c * in_position.x + s * in_position.z, in_position.y, -s * in_position.x + c * in_position.z);
     vec2 at = (vec2(dot(p, push.right.xyz), dot(p, push.up.xyz)) - push.box.xy) * push.box.zw;
-    v_uv_layer = vec3(in_uv, in_layer_flutter.x);
+    v_uv_layer = vec3(in_uv, mod(in_layer_flutter.x, 32.0));  // (foliage.vert: capa + 32 x superficie)
     v_leaf = in_layer_flutter.y > 0.0 ? 1.0 : 0.0;
     v_toward_sun = dot(p, push.sun.xyz) - push.sun.w;
     gl_Position = vec4(at * 2.0 - 1.0, 0.5, 1.0);

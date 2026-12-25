@@ -108,6 +108,19 @@ bool revealInFileManager(const std::filesystem::path& path) {
 #endif
 }
 
+bool processAlive(unsigned long pid) {
+    if (pid == 0) return false;
+#if defined(_WIN32)
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (process == nullptr) return false;
+    const bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return alive;
+#else
+    return kill(static_cast<pid_t>(pid), 0) == 0;
+#endif
+}
+
 unsigned long spawnDetached(const std::filesystem::path& exe, const std::vector<std::string>& args,
                             const std::filesystem::path& working_dir) {
 #if defined(_WIN32)

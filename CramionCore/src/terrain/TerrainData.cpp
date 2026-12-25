@@ -64,6 +64,19 @@ void Terrain::reflect(ecs::PropertyVisitor& v) {
             height_blend);
     v.field({"blend_contrast", "Contraste de la mezcla", "0 = transicion suave, 1 = corte duro"}, blend_contrast,
             FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+    reflectTerrainGround(v, no_repeat, variation, close_relief);
+}
+
+void reflectTerrainGround(ecs::PropertyVisitor& v, bool& no_repeat, float& variation, bool& close_relief) {
+    v.field({"no_repeat", "Sin repeticion",
+             "Las texturas no se repiten en cuadricula, ni de cerca ni a lo lejos: cada trozo de suelo ensena una parte "
+             "distinta, las paredes no se estiran y las capas se mezclan por su altura"},
+            no_repeat);
+    v.field({"variation", "Manchas del suelo", "Cambios grandes de tono y claridad (de 7 a 300 m). 0 = ninguno"}, variation,
+            FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
+    v.field({"close_relief", "Relieve de cerca",
+             "Piedras y surcos con volumen y su sombra hasta 12 m de la camara, en las capas con \"Relieve de cerca (m)\""},
+            close_relief);
 }
 
 void reflectTerrainLayers(ecs::PropertyVisitor& v, std::vector<TerrainLayer>& layers) {
@@ -88,6 +101,26 @@ void reflectTerrainLayers(ecs::PropertyVisitor& v, std::vector<TerrainLayer>& la
         item.field({"height_scale", "Escala de la altura"}, layer.height_scale, FloatRange{0.0f, 4.0f, 0.01f, "%.2f"});
         item.field({"height_offset", "Desplazamiento de la altura", "Sube (+) o baja (-) la capa en la mezcla"},
                    layer.height_offset, FloatRange{-1.0f, 1.0f, 0.01f, "%.2f"});
+        item.field({"no_repeat", "Sin repeticion (esta capa)",
+                    "1 = trozos de la textura al azar (hierba, tierra, roca); 0 = en baldosas. Las capas que se llaman "
+                    "adoquinado, baldosas, ladrillo o tablas van en baldosas solas"},
+                   layer.no_repeat, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+        item.field({"strata", "Estratos", "Bancos horizontales en las paredes de una capa triplanar. 0 = sin ellos"}, layer.strata,
+                   FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+        item.field({"surface_map", "Mapa de superficie",
+                    "Imagen con la oclusion (R), la rugosidad (G) y la altura (B) de la textura"},
+                   layer.surface_map);
+        item.field({"relief", "Relieve de cerca (m)", "Alto de las piedras y los surcos de la textura. 0 = plana"}, layer.relief,
+                   FloatRange{0.0f, 0.5f, 0.005f, "%.3f m"});
+        item.field({"second_albedo", "Segunda version: textura",
+                    "Otra foto del mismo suelo: se alterna con la primera por zonas (con \"Sin repeticion\")"},
+                   layer.second_albedo);
+        item.field({"second_normal", "Segunda version: normal map"}, layer.second_normal);
+        item.field({"second_surface", "Segunda version: mapa de superficie"}, layer.second_surface);
+        item.field({"second_tiling", "Segunda version: repeticion", "Metros que ocupa (0 = como la primera)"}, layer.second_tiling,
+                   FloatRange{0.0f, 1000.0f, 0.05f, "%.2f m"});
+        item.field({"second_amount", "Segunda version: cantidad", "Parte del suelo de la capa que la lleva"}, layer.second_amount,
+                   FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
     });
 }
 

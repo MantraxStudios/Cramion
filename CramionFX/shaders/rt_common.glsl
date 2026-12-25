@@ -12,6 +12,7 @@
 // Deben coincidir con scene::kMaxPointLights y kMaxSpotLights.
 const int kMaxPointLights = 32;
 const int kMaxSpotLights = 8;
+#include "placed_probe_types.glsl"
 
 struct PointLightGpu {
     vec4 position_range;
@@ -32,6 +33,9 @@ layout(set = 0, binding = 0) uniform CameraBuffer {
     mat4 view_projection;
     mat4 inverse_view_projection;
     vec4 position;
+    mat4 unjittered_view_projection;
+    mat4 previous_view_projection;
+    vec4 jitter;
 } camera;
 
 layout(set = 0, binding = 1) uniform sampler2D g_depth;
@@ -54,9 +58,27 @@ layout(set = 0, binding = 5) uniform LightBuffer {
     vec4 environment;
     vec4 rain;   // x = humedad, y = charcos, z = segundos, w = error del LOD de la camara (m por m)
     vec4 flood;  // zona inundada: xy = centro (x, z), zw = radios
-    vec4 cloud_shadow;  // sombra de las nubes: xy = centro (x, z), z = lado (m; 0 = no), w = fuerza
+    vec4 cloud_shadow;  // sombra de las nubes (lighting_body.glsl)
     vec4 rt_shadows;    // (lighting_body.glsl)
+    // (Lo que sigue hasta plant_shadow solo lo usa la iluminacion.)
+    vec4 sky_map;
+    vec4 sky_map_depth;
+    vec4 probe_trust;
+    vec4 sky_tint;
+    vec4 fog_range;
+    uvec4 light_tiles;
+    uvec4 point_tiles[576];
+    uvec4 placed_info;
+    PlacedProbeGpu placed[kMaxPlacedProbes];
+    vec4 air_volume;
+    vec4 fog_color;
+    vec4 plant_shadow[6];  // plant_shadow.glsl
 } lights;
+
+// Sombra del sol de las plantas y la hierba alta, que no estan en la escena de
+// rayos (TerrainPass::recordGrassShadow).
+layout(set = 0, binding = 16) uniform sampler2DArrayShadow plant_shadow_map;
+#include "plant_shadow.glsl"
 
 // Separacion del origen de un rayo que sale de lo que ve la camara (G-buffer):
 // la camara puede dibujar una malla simplificada (LOD) unos centimetros por
@@ -147,9 +169,15 @@ float linearDepth(float depth) {
     return (camera.projection[3][2] - depth * camera.projection[3][3]) / (camera.projection[2][2] - depth * camera.projection[2][3]);
 }
 
+#include "depth_position.glsl"
+
+// Desde la camara (ejes del mundo): para restar puntos vecinos sin redondeo.
+vec3 viewOffsetFromDepth(vec2 uv, float depth) {
+    return offsetFromDepth(camera.view, camera.projection, uv * 2.0 - 1.0, depth);
+}
+
 vec3 worldFromDepth(vec2 uv, float depth) {
-    vec4 world = camera.inverse_view_projection * vec4(uv * 2.0 - 1.0, depth, 1.0);
-    return world.xyz / world.w;
+    return camera.position.xyz + viewOffsetFromDepth(uv, depth);
 }
 
 vec3 decodeNormal(vec2 e) {
@@ -173,6 +201,7 @@ vec3 gbufferGeometricNormal(ivec2 pixel, vec3 position, vec3 fallback) {
     ivec2 size = textureSize(g_depth, 0);
     float center_depth = texelFetch(g_depth, pixel, 0).r;
     float center_z = linearDepth(center_depth);
+    vec3 center = viewOffsetFromDepth((vec2(pixel) + 0.5) / vec2(size), center_depth);
     vec3 axes[2];
     for (int axis = 0; axis < 2; ++axis) {
         ivec2 step_offset = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
@@ -201,8 +230,8 @@ vec3 gbufferGeometricNormal(ivec2 pixel, vec3 position, vec3 fallback) {
         if (neighbor_depth >= 1.0 || neighbor == pixel) {
             return fallback;
         }
-        vec3 neighbor_position = worldFromDepth((vec2(neighbor) + 0.5) / vec2(size), neighbor_depth);
-        axes[axis] = (neighbor_position - position) * (use_forward ? 1.0 : -1.0);
+        vec3 neighbor_position = viewOffsetFromDepth((vec2(neighbor) + 0.5) / vec2(size), neighbor_depth);
+        axes[axis] = (neighbor_position - center) * (use_forward ? 1.0 : -1.0);
     }
     vec3 n = cross(axes[0], axes[1]);
     float n_length = length(n);
@@ -672,6 +701,8 @@ vec3 hitRadiance(RtHit hit, float lod, bool from_screen) {
         float visibility = lights.ambient_color.w <= 0.0 || unoccluded(origin, to_light, 10000.0)
                                ? 1.0
                                : 1.0 - lights.ambient_color.w;
+        // (Las plantas no estan en la escena de rayos: su mapa.)
+        visibility *= plantShadow(hit.position, 0.0, 0.37, 2);
         vec3 sun = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w;
         radiance += diffuse * sun * n_dot_l * visibility;
     }

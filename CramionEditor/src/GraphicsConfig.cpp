@@ -1010,8 +1010,9 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
     add("occlusion_culling", renderer_.occlusionCullingEnabled(), "No dibujar lo que queda tapado (GPU)");
     // Sombras de la vegetacion por separado (encima de lo de cada componente).
     add("grass_shadows", renderer_.grassShadowsEnabled(),
-        "Sombra de la hierba (Grass): su auto-sombra del sol y la oclusion dentro del cesped. La hierba no esta "
-        "en los mapas de sombra, asi que no cambia el coste; false = la hierba entera a la luz");
+        "Sombra de la hierba y las plantas (Grass): la del sol dentro del cesped y la que las plantas y la hierba "
+        "alta dan en el suelo, las rocas y los personajes (unos 0.25 ms en una RTX 4060 Ti). false = la hierba y las "
+        "plantas enteras a la luz y sin dar sombra");
     add("foliage_shadows", renderer_.foliageShadowsEnabled(),
         "Sombra del sol de los arboles de la vegetacion (Foliage), encima del cast_shadows de cada uno. false = "
         "ningun arbol hace sombra (las cascadas dejan de redibujarse cada frame por el viento: mas FPS)");

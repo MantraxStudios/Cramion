@@ -270,17 +270,17 @@ bool VulkanRenderer::sceneHasGlass() const {
 // cascadas ni la mascara de sombras por rayos del sol). Los demas lectores de
 // las cascadas no saben del horneado y siguen sumando el sol con su sombra:
 // el agua (water.frag y water_under.frag), el vidrio (glass.frag), la luz
-// volumetrica (volumetric.frag) y los fluidos (fluid_shade.frag). Con alguno
+// volumetrica (volumetric_froxels.comp) y los fluidos (fluid_shade.frag). Con alguno
 // en la escena las cascadas siguen (si no, el sol los atravesaria todo).
 bool VulkanRenderer::sunCascadesNeeded(const core::Vec3& sun_direction) const {
     if (!sunShadows()) return false;
     if (!bakedSunActive(sun_direction)) return true;
-    // La volumetrica solo lee las cascadas si tiene algo que dibujar (polvo o
-    // algun volumen de niebla); como volumetricActive() pero tambien durante
-    // la captura de la sonda.
+    // La volumetrica solo lee las cascadas si tiene algo que dibujar (polvo,
+    // niebla por altura o algun volumen de niebla); como volumetricWanted()
+    // pero tambien durante la captura de la sonda.
     const bool volumetric =
         post_.volumetric_light &&
-        (post_.volumetric_density > 0.0f ||
+        (post_.volumetric_density > 0.0f || post_.fog_density > 0.0f ||
          std::any_of(fog_volumes_.begin(), fog_volumes_.end(), [](const FogVolume& v) { return v.density > 0.0f; }));
     if (volumetric || !water_pass_.empty() || fluid_pass_.active()) return true;
     return sceneHasGlass();

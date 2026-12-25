@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -18,6 +19,7 @@ namespace cramion::gfx {
 class SkinnedModel;
 class VulkanBuffer;
 class VulkanDevice;
+class VulkanTexture;
 
 // Trazado de rayos por hardware (VK_KHR_ray_query) para la luz rebotada, los
 // reflejos y las sombras: rayos contra la escena real en cada frame, sin
@@ -83,7 +85,19 @@ public:
         // Formas de mezcla: su primer vertice ya deformado (morph.comp) en el
         // buffer de setMorphSource; UINT32_MAX = los de reposo del modelo.
         std::uint32_t morph_base = UINT32_MAX;
+        // Cada cuantos frames se pone al dia su postura (1 = en todos). Su
+        // sitio va al dia siempre: solo espera la forma, y solo los que se ven
+        // pequenos.
+        std::uint32_t interval = 1;
     };
+
+    // Los personajes de la escena de rayos en el ultimo frame.
+    struct SkinnedStats {
+        std::uint32_t characters = 0;
+        std::uint32_t refreshed = 0;  // deformados y reajustados en ese frame
+        std::uint64_t triangles = 0;  // los de los que se pusieron al dia
+    };
+    [[nodiscard]] SkinnedStats skinnedStats() const;
 
     // Vertice de la escena de rayos (igual que rt_common.glsl, 32 bytes).
     struct Vertex {
@@ -141,7 +155,12 @@ public:
         vk::ImageView path_output;        // storage: la imagen HDR de la escena (o, en tiempo real, la de los reflejos)
         vk::ImageView accumulation;       // storage RGBA32F: suma de caminos
         vk::ImageView shadow_output;      // storage RGBA16F: sombras del sol y de las luces locales
-        vk::ImageView cloud_shadow;       // sol que dejan pasar las nubes (path tracing)
+        vk::ImageView cloud_shadow;       // sol que dejan pasar las nubes (path tracing; en General)
+        vk::ImageView clouds;             // las nubes de esta vista (cloud_layer.glsl; en General)
+        vk::ImageView air;                // volumen del aire (AirVolume, en General; path tracing)
+        vk::Sampler air_sampler;
+        vk::ImageView plant_shadow;       // sombra del sol de las plantas (TerrainPass; profundidad)
+        vk::Sampler plant_shadow_sampler;
         vk::Sampler sampler;              // lineal, bordes fijados
         vk::Sampler environment_sampler;
     };
@@ -197,12 +216,43 @@ public:
     // instancias cuentan desde el setInstances siguiente. false = no tiene
     // fila (indice >= modelSlots()): hay que reconstruirla entera.
     bool addModel(std::uint32_t index, const asset::ModelData& model, const std::vector<SkinnedModel>& gpu_models);
+    // El modelo `index` tiene ya otra geometria (una tela que entra en el hueco
+    // de otra, una malla editada): suelta su BLAS y sus datos, y addModel lo
+    // mete otra vez en su sitio o en el que quepa, sin rehacer la escena. Los
+    // que compartian su geometria se quedan con la de antes. false = todavia no
+    // (lo suyo aun no se ha subido): otra vez en el frame siguiente.
+    bool forgetModel(std::uint32_t index);
+
+    // --- Texturas de los modelos y el streaming ---
+    // La escena es duena de una version de cada imagen (los modelos que salen de la GPU
+    // se siguen viendo en los rayos). Cuando un modelo cambia de detalle o vuelve, su
+    // hueco pasa a la version nueva y la de antes se suelta: si no, con los rayos
+    // encendidos bajar el detalle no liberaba nada y la VRAM se llenaba de versiones que
+    // ya no usaba nadie. `before`: las que tenia el modelo (vacio: estaba fuera).
+    void updateModelTextures(std::uint32_t model, const std::vector<std::shared_ptr<VulkanTexture>>& before,
+                             const std::vector<std::shared_ptr<VulkanTexture>>& now);
+    // Lado maximo de las texturas que solo usan ya los rayos (su modelo salio de la GPU):
+    // las mayores se achican en la GPU en recordUpdates, unas pocas por frame. 0 = nunca.
+    void setIdleTextureSize(std::uint32_t pixels);
+    struct TextureUse {
+        std::uint32_t count = 0;       // imagenes de modelos en la escena
+        std::uint32_t only_rays = 0;   // las que solo usan los rayos
+        std::uint64_t only_rays_bytes = 0;
+        std::uint32_t reduced = 0;     // achicadas desde que se construyo
+    };
+    TextureUse textureUse() const;
 
     // Nuevos vertices de una malla extra `updatable` (la misma cantidad) y
     // nuevos mips de una textura propia (el mismo tamano): se suben y se rehace
-    // su BLAS en el siguiente recordUpdates.
-    void updateExtraVertices(std::uint32_t extra_index, std::vector<Vertex> vertices);
+    // su BLAS en el siguiente recordUpdates. `rebuild`: es otra superficie (otro
+    // trozo de terreno en el mismo hueco), su BLAS se construye entera.
+    void updateExtraVertices(std::uint32_t extra_index, std::vector<Vertex> vertices, bool rebuild = false);
     void updateExtraTexture(std::uint32_t texture_index, std::vector<std::vector<std::uint8_t>> mips);
+    // Una malla extra `updatable` mas (un solo material opaco, con su textura
+    // propia) sin rehacer la escena: sus datos al final de los buffers y su
+    // BLAS en el siguiente recordUpdates, como addModel. Devuelve su indice (y
+    // el de su textura) o -1 si no queda sitio: hay que rehacerla entera.
+    std::int32_t addExtra(ExtraMesh mesh, const ExtraTexture& texture, std::uint32_t& texture_index);
 
     // Instancias estaticas (los arboles cercanos): solo cuando cambian. Van
     // delante de las dinamicas en el buffer de instancias y no se vuelven a
@@ -237,8 +287,17 @@ public:
     // Al principio del command buffer del frame (antes de cualquier pase de
     // rayos): subidas pendientes, BLAS nuevas (addModel) y rehechas, el set de
     // la escena de este hueco y la TLAS si cambio.
-    void recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    // `mark` (si lo hay) recibe el nombre de cada parte al acabarla: el
+    // desglose de la GPU las enseña por separado.
+    void recordUpdates(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                       const std::function<void(const char*)>& mark = {});
 
+    // Solo el volumen del aire (enlace 15), en todos los frames: se crea y se rehace por
+    // su cuenta, despues de updateFrameSet. Con la GPU parada.
+    void setAirVolume(const VulkanDevice& device, vk::Sampler sampler, vk::ImageView air);
+    // La sombra de las plantas de los sets de un frame que ya acabo (la imagen
+    // se hace al aparecer las primeras plantas).
+    void setPlantShadow(const VulkanDevice& device, std::uint32_t frame_index, vk::Sampler sampler, vk::ImageView map);
     void updateFrameSet(const VulkanDevice& device, std::uint32_t frame_index,
                         const FrameInputs& inputs);
     // Ocupacion de los voxeles (VoxelOccupancy: etiquetas y celdas) que ven

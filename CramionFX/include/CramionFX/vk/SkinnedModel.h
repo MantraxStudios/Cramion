@@ -92,6 +92,10 @@ public:
     void create(const VulkanDevice& device, const asset::ModelData& model, const SkinnedPass& pass, int texture_lod = 0,
                 bool wait_for_gpu = true);
     int textureLod() const { return texture_lod_; }
+    // Lo que cambiaria la VRAM (bytes, aprox.) al pasar sus texturas al detalle `lod`: lo
+    // nuevo (nada si otro modelo ya tiene esa imagen a ese detalle) menos lo suyo que
+    // quedaria libre. `rays`: la escena de rayos tiene tambien sus texturas.
+    std::int64_t textureLodCost(const VulkanDevice& device, const asset::ModelData& model, int lod, bool rays) const;
     // La GPU termino de copiar todo lo suyo (y lo compartido que subio otro
     // modelo). No bloquea. Un modelo vacio o ya esperado: true.
     bool uploadReady() const;
@@ -202,10 +206,12 @@ public:
     // morphSet() es el set 0 de morph.comp (vertices, tramos y entradas en la
     // GPU); sin el (modo compatible), morphPacked() es la copia en la CPU.
     bool hasMorph() const { return morph_targets_ > 0 && (!morph_sets_.empty() || morph_packed_ != nullptr); }
-    // Cuanto puede salirse un vertice de la malla base con todas las formas a
-    // peso 1 (suma de la delta mayor de cada destino, unidades del modelo): la
-    // esfera del actor crece eso (culling y sombras).
-    float morphReach() const { return morph_reach_; }
+    // Cuanto puede salirse un vertice de la malla base con esos pesos de destino
+    // (asset::blendShapeReach, unidades del modelo): la esfera del actor crece
+    // eso (culling y sombras).
+    float morphReach(const std::vector<float>& target_weights) const {
+        return asset::blendShapeReach(morph_reach_, target_weights);
+    }
     std::uint32_t morphTargetCount() const { return morph_targets_; }
     const asset::PackedBlendShapes* morphPacked() const { return morph_packed_.get(); }
     const vk::raii::DescriptorSet* morphSet() const { return morph_sets_.empty() ? nullptr : &morph_sets_[0]; }
@@ -218,7 +224,7 @@ public:
 private:
     std::uint32_t morph_targets_ = 0;
     std::uint32_t morph_vertex_count_ = 0;
-    float morph_reach_ = 0.0f;
+    std::vector<float> morph_reach_;  // por destino (PackedBlendShapes::reach)
     std::shared_ptr<const asset::PackedBlendShapes> morph_packed_;
     std::shared_ptr<VulkanBuffer> morph_offsets_;
     std::shared_ptr<VulkanBuffer> morph_entries_;

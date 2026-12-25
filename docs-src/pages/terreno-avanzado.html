@@ -3,7 +3,78 @@
   para entradas de cuevas, túneles y minas, <strong class="text-white">capas triplanares</strong> para que los taludes y los
   acantilados no se vean estirados y la <strong class="text-white">mezcla por altura</strong>, que hace asomar la roca entre la
   hierba por sus grietas en vez de fundirlas con un degradado. Las tres están apagadas por defecto: un terreno que no las
-  usa se ve, se guarda y cuesta lo mismo que antes.
+  usa se ve, se guarda y cuesta lo mismo que antes. Además, desde la 3.3, el suelo <strong class="text-white">no se
+  repite</strong>: eso viene encendido, también en los terrenos que ya tenías.
+</p>
+
+<h3 id="sin-repeticion">Suelo sin repetición</h3>
+<foto medio="suelo-cerca" alt="Un cañón de roca roja con capas marcadas en la pared, y en el suelo la hierba que crece entre las losas">La hierba entra entre las losas por donde son más bajas.</foto>
+<p>
+  Una textura puesta en baldosas canta enseguida: desde alto se ve la cuadrícula. Con <strong>Sin repetición</strong>
+  (encendida de fábrica en <code>Terrain</code> y en <code>TerrainGrid</code>) el suelo se reparte en hexágonos y cada uno
+  enseña un trozo distinto de la foto, girado y corrido al azar. En las juntas manda lo que más sobresale, así que las
+  piedras quedan enteras, y la mezcla no pierde contraste ni se emborrona.
+</p>
+<ul>
+  <li><strong>De lejos</strong> la misma foto se usa a 4, 16 y 64 veces su tamaño: un monte tiene piedra que mirar, no una
+    mancha lisa.</li>
+  <li><strong>Pegado al suelo</strong>, si a la foto le faltan píxeles, sale un grano más fino.</li>
+  <li><strong>Las paredes</strong> se pintan de lado, no estiradas, aunque la capa no sea triplanar. Las de una capa
+    triplanar llevan <em>Estratos</em>: bancos de roca casi horizontales.</li>
+  <li><strong>Las capas</strong> se mezclan por su altura, con el borde roto. Si la imagen no trae altura, sale de su
+    claridad.</li>
+  <li><strong>Manchas del suelo</strong>: cambios de tono, claridad y sequedad de 7 a 300 m.</li>
+</ul>
+<table>
+  <thead><tr><th>Ajuste</th><th>Dónde</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td>Sin repetición</td><td>Terreno</td><td>Enciende o apaga todo lo de arriba. Apagado, el suelo se ve como en la 3.2.</td></tr>
+    <tr><td>Manchas del suelo</td><td>Terreno</td><td>0 = sin manchas; 1 = de fábrica; 2 = el doble.</td></tr>
+    <tr><td>Relieve de cerca</td><td>Terreno</td><td>Hasta 12 m, piedras y surcos con volumen y su propia sombra, en las capas que dicen cuánto miden.</td></tr>
+    <tr><td>Sin repetición (esta capa)</td><td>Capa</td><td>0 deja esa capa en baldosas: lo que quieres en un campo arado o un tablero. Las que se llaman adoquinado, baldosas, ladrillo o tablas (la capa o su imagen) ya van así solas; para barajarlas, pon algo menos de 1.</td></tr>
+    <tr><td>Segunda versión</td><td>Capa</td><td>Otra foto del mismo suelo, que se alterna con la primera por zonas (de 2,5 a 25 m).</td></tr>
+    <tr><td>Mapa de superficie</td><td>Capa</td><td>Una imagen con la oclusión en el rojo, la rugosidad en el verde y la altura en el azul.</td></tr>
+    <tr><td>Relieve de cerca (m)</td><td>Capa</td><td>Metros del hueco más hondo a la piedra más alta: 0,03 en hierba o tierra, 0,1 en cantos.</td></tr>
+  </tbody>
+</table>
+<p>
+  La primera vez que se abre un terreno, el motor convierte sus fotos al formato de la tarjeta gráfica (unos segundos, sin
+  parar el juego) y las guarda; las siguientes veces tarda décimas. Con la calidad gráfica en <em>Baja</em> y en el modo
+  compatible se lee un solo trozo por capa: sigue sin verse la cuadrícula, pero las juntas se notan algo más y no hay
+  relieve de cerca. Se puede forzar con <code>render.terrain.GroundQuality</code> (-1 = la de la calidad gráfica, 0 baja,
+  1 media, 2 alta).
+</p>
+
+<h3 id="suelo-proyectos">Si el proyecto ya existía</h3>
+<p>
+  El suelo cambia de aspecto aunque no toques nada, porque <strong>Sin repetición</strong> viene encendida también en los
+  terrenos que ya tenías.
+</p>
+<ul>
+  <li><strong>Cambia</strong> cómo se colocan y se mezclan las mismas texturas: desaparece la cuadrícula, las paredes no se
+    estiran, hay manchas grandes de tono y un llano al sol ya no sale casi blanco.</li>
+  <li><strong>No cambia</strong> la forma del terreno, ni los choques, ni lo pintado, ni las texturas de cada capa, ni ningún
+    archivo del proyecto. Las fotos de la biblioteca solo entran si las eliges.</li>
+  <li><strong>Un dibujo que tenga que ir en baldosas</strong> (adoquinado, baldosas, ladrillo, tablas) sigue igual si la capa o
+    su imagen se llaman así. Si se llama de otra manera, pon <em>Sin repetición (esta capa)</em> a 0.</li>
+  <li><strong>Para dejarlo como estaba</strong>, apaga <em>Sin repetición</em> en el <code>Terrain</code> (o en el
+    <code>TerrainGrid</code>) y guarda.</li>
+</ul>
+
+<h3 id="biblioteca-suelo">Biblioteca de suelos</h3>
+<p>
+  El motor trae <strong>28 suelos de foto</strong> (hierba, hojarasca, tierra, piedras, roca, arena, nieve y ceniza), de
+  dominio público, cada uno con su color, su relieve, su rugosidad y su altura, y con la medida real de la foto. En la lista
+  de capas del <code>Terrain</code>, el botón <strong>Biblioteca...</strong> pone uno en la capa, o en su segunda versión, y
+  copia sus tres imágenes al proyecto (<code>Assets/Terrains/Suelos</code>). El
+  <a href="mundo-procedural.html#suelo">generador de terreno</a> los usa en juegos de ocho capas.
+</p>
+<p>
+  Las fotos son de <a href="https://ambientcg.com">ambientCG</a> (Lennart Demes) y de
+  <a href="https://polyhaven.com">Poly Haven</a> (Rob Tuytel, Rico Cilliers, Dimitrios Savva, Dario Barresi, Charlotte
+  Baglioni, Amal Kumar, James Ray Cock y Jenelle van Heerden), con licencia
+  <a href="https://creativecommons.org/publicdomain/zero/1.0/deed.es">CC0 1.0</a>: puedes usarlas y vender tu juego sin pedir
+  permiso ni citarlas. <code>suelos/FUENTES.txt</code>, junto al editor, dice de dónde sale cada una y qué se le ha cambiado.
 </p>
 
 <h3 id="agujeros">Agujeros (cuevas y túneles)</h3>
@@ -53,6 +124,10 @@
 </p>
 
 <h3 id="mezcla-altura">Mezcla por altura</h3>
+<p>
+  (Con <a href="#sin-repeticion">Sin repetición</a> las capas ya se mezclan por su altura; <em>Contraste de la mezcla</em>
+  cuenta igual si activas esta casilla.)
+</p>
 <p>
   Con <strong>Mezcla por altura</strong> activada en el <code>Terrain</code>, donde se pintan dos capas la que es más alta en
   ese punto asoma por encima de la otra: la roca sale entre la hierba por sus piedras, la arena se queda en las juntas de

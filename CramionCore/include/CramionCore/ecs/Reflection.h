@@ -54,6 +54,9 @@ struct FloatRange {
     bool slider = false;       // barra en lugar de arrastre
 };
 
+// En minusculas y sin acentos: "Montana" y "montaña" son lo mismo.
+std::string plainName(std::string_view text);
+
 // Visitante de propiedades. Cada metodo devuelve true si el visitante cambio
 // el valor (el Inspector al editar, el lector JSON al cargar).
 class PropertyVisitor {
@@ -82,6 +85,23 @@ public:
     // Enum como indice en `names` (se guarda por nombre: reordenar el enum no
     // rompe las escenas).
     virtual bool enumeration(const Meta& meta, int& value, std::span<const char* const> names) = 0;
+    // Un enum que no se guarda y que al elegirlo hace algo ("Preparar con: Prado"):
+    // el Inspector lo dibuja como botones. Desde JSON (el MCP, un guion) se elige
+    // por su nombre, como cualquier otro.
+    virtual bool choices(const Meta& meta, int& value, std::span<const char* const> names) {
+        return enumeration(meta, value, names);
+    }
+    // Una casilla con dos numeros que solo cuentan encendida (una especie: cuanta y
+    // de que tamano). El Inspector los pone en una sola fila.
+    virtual bool toggleRow(const Meta& on_meta, bool& on, const Meta& a_meta, float& a, const FloatRange& a_range,
+                           const Meta& b_meta, float& b, const FloatRange& b_range) {
+        bool changed = field(on_meta, on);
+        if (on || wantsAllFields()) {
+            changed |= field(a_meta, a, a_range);
+            changed |= field(b_meta, b, b_range);
+        }
+        return changed;
+    }
     // Referencia a un asset (el Inspector acepta arrastrar desde el navegador).
     virtual bool asset(const Meta& meta, assets::AssetRef& ref, assets::AssetType type) = 0;
     // Mascara de capas de fisica (bit i = capa i), como el LayerMask de

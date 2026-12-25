@@ -229,6 +229,33 @@ void testSkyColors() {
           "ida y vuelta del cielo de colores");
 }
 
+// Capa de nubes (Sky): una escena de antes se lee igual; la base y el grosor
+// llegan a 12000 m y van y vuelven con las claves de siempre. La cima es solo
+// una ayuda del Inspector: no se guarda.
+void testCloudLayer() {
+    std::printf("Altura de las nubes\n");
+    World world;
+    Entity env = world.create("Entorno");
+    check(componentFromJson(world, env, "Sky",
+                            R"({"clouds":true,"cloud_coverage":0.42,"cloud_height":2200,"cloud_thickness":2400})") &&
+              approx(env.get<Sky>().cloud_height, 2200.0f) && approx(env.get<Sky>().cloud_thickness, 2400.0f) &&
+              approx(env.get<Sky>().cloud_coverage, 0.42f),
+          "Sky viejo: la misma capa de nubes");
+    check(componentFromJson(world, env, "Sky", R"({"cloud_height":9500,"cloud_thickness":11000})") &&
+              approx(env.get<Sky>().cloud_height, 9500.0f) && approx(env.get<Sky>().cloud_thickness, 11000.0f),
+          "nubes a 9500 m con 11000 de grosor");
+    const std::string text = serializeWorld(world);
+    check(text.find("cloud_top") == std::string::npos, "la cima no se guarda");
+    World loaded;
+    check(deserializeWorld(loaded, text), "escena con las nubes altas");
+    Entity env2 = loaded.find(env.uuid());
+    check(env2.valid() && env2.has<Sky>() && approx(env2.get<Sky>().cloud_height, 9500.0f) &&
+              approx(env2.get<Sky>().cloud_thickness, 11000.0f),
+          "ida y vuelta de la altura de las nubes");
+    check(componentFromJson(world, env, "Sky", R"({"cloud_height":0})") && approx(env.get<Sky>().cloud_height, 0.0f),
+          "nubes desde el nivel del suelo");
+}
+
 void testModelInstantiation() {
     std::printf("Instanciar modelos\n");
     World world;
@@ -302,6 +329,82 @@ void testPostVolumes() {
           "forma, mezcla y sobrescrituras guardadas");
     const Entity old = loaded.findByName("Global");
     check(old.valid() && old.get<PostProcessing>().isGlobal(), "el global sigue global");
+}
+
+// La niebla con volumen: sus ajustes y los del volumen de niebla se guardan,
+// se leen y se mezclan; una escena de antes, sin ellos, se queda con los de
+// siempre (base a 0 y blanca).
+void testFogSettings() {
+    std::printf("Niebla: ajustes, mezcla y guardado\n");
+    World world;
+    Entity global = world.create("Global");
+    PostProcessing& g = global.add<PostProcessing>();
+    g.settings.fog_density = 0.01f;
+    g.settings.fog_base_height = -158.0f;
+    g.settings.fog_banks = 0.8f;
+    g.settings.fog_bank_size = 120.0f;
+    g.settings.fog_wind = core::Vec3{3.0f, 0.1f, -2.0f};
+    g.settings.fog_color = core::Vec3{0.9f, 0.8f, 0.7f};
+    g.settings.fog_anisotropy = 0.6f;
+    g.settings.fog_sky = 0.2f;
+    g.settings.fog_volume_distance = 300.0f;
+
+    const std::string text = serializeWorld(world);
+    World loaded;
+    check(deserializeWorld(loaded, text), "escena con niebla");
+    const Entity again = loaded.findByName("Global");
+    const PostProcessing* read = again.valid() ? again.tryGet<PostProcessing>() : nullptr;
+    check(read != nullptr && approx(read->settings.fog_base_height, -158.0f) && approx(read->settings.fog_banks, 0.8f) &&
+              approx(read->settings.fog_bank_size, 120.0f) &&
+              approx(read->settings.fog_wind, core::Vec3{3.0f, 0.1f, -2.0f}) &&
+              approx(read->settings.fog_color, core::Vec3{0.9f, 0.8f, 0.7f}) &&
+              approx(read->settings.fog_anisotropy, 0.6f) && approx(read->settings.fog_sky, 0.2f) &&
+              approx(read->settings.fog_volume_distance, 300.0f),
+          "los ajustes de la niebla se guardan");
+
+    // Una escena guardada antes de estos ajustes: su niebla, tal cual, y lo que
+    // no lleva, de fabrica (la base a 0, blanca y bancos suaves).
+    const char* old_scene = R"({"format":"CramionScene","version":2,"entities":[{"uuid":"00000000-0000-0000-0000-0000000000a1",
+        "name":"Viejo","components":{"PostProcessing":{"fog_density":0.0045,"fog_height_falloff":0.018}}}]})";
+    World before;
+    check(deserializeWorld(before, old_scene), "escena de antes");
+    const Entity old_entity = before.findByName("Viejo");
+    const PostProcessing* old_post = old_entity.valid() ? old_entity.tryGet<PostProcessing>() : nullptr;
+    const gfx::PostProcessSettings defaults{};
+    check(old_post != nullptr && approx(old_post->settings.fog_density, 0.0045f) &&
+              approx(old_post->settings.fog_height_falloff, 0.018f) &&
+              approx(old_post->settings.fog_banks, defaults.fog_banks) && old_post->settings.fog_base_height == 0.0f &&
+              approx(old_post->settings.volumetric_density, defaults.volumetric_density),
+          "una escena guardada conserva su niebla");
+    check(approx(defaults.fog_density, 0.0018f) && approx(defaults.fog_height_falloff, 0.08f) &&
+              defaults.fog_base_height == 0.0f && defaults.fog_color.x == 1.0f && defaults.fog_color.y == 1.0f &&
+              defaults.fog_color.z == 1.0f,
+          "de fabrica, la densidad y la caida de siempre, con la base a 0 y blanca");
+    // Una escena nueva: niebla baja y en bancos.
+    World fresh;
+    populateDefaultScene(fresh);
+    const Entity surroundings = fresh.findByName("Entorno");
+    const PostProcessing* fog = surroundings.valid() ? surroundings.tryGet<PostProcessing>() : nullptr;
+    check(fog != nullptr && fog->settings.fog_density > defaults.fog_density && fog->settings.fog_banks > defaults.fog_banks,
+          "una escena nueva lleva la niebla baja en bancos");
+
+    // Mezcla entre volumenes de post-proceso.
+    gfx::PostProcessSettings out{};
+    blendPostProcess(out, g.settings, 0.5f, kPostEffects);
+    check(approx(out.fog_base_height, -79.0f) && approx(out.fog_color.y, 0.9f) &&
+              approx(out.fog_bank_size, 0.5f * (defaults.fog_bank_size + 120.0f)),
+          "a medias entre dos volumenes");
+    // Encendida y sin polvo: la luz volumetrica sigue (es la de la niebla).
+    gfx::PostProcessSettings clean = g.settings;
+    clean.volumetric_light = true;
+    clean.volumetric_density = 0.0f;
+    gfx::PostProcessSettings lit{};
+    lit.volumetric_light = false;
+    blendPostProcess(lit, clean, 1.0f, kPostEffects);
+    check(lit.volumetric_light && lit.volumetric_density == 0.0f, "luz volumetrica sin polvo: encendida");
+    clean.volumetric_light = false;
+    blendPostProcess(lit, clean, 1.0f, kPostEffects);
+    check(!lit.volumetric_light, "y apagada, apagada");
 }
 
 void testUltraRealisticPreset() {
@@ -610,8 +713,10 @@ int main() {
     testDuplicateAndReflection();
     testSerialization();
     testSkyColors();
+    testCloudLayer();
     testModelInstantiation();
     testPostVolumes();
+    testFogSettings();
     testUltraRealisticPreset();
     testPhotorealPreset();
     testFoliageShadowReach();

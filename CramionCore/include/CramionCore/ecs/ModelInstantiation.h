@@ -10,6 +10,8 @@
 
 namespace cramion::ecs {
 
+struct PostProcessing;
+
 // Crea la jerarquia bajo `parent` (Entity{} = raiz) y devuelve la entidad
 // raiz (la del nodo 0). La raiz se llama como el asset.
 Entity instantiateModel(World& world, const assets::ModelAsset& model, Entity parent = {});
@@ -22,8 +24,14 @@ Entity createPrimitive(World& world, const Uuid& builtin, std::string name, Enti
 Entity createEmpty(World& world, Entity parent = {});
 Entity createLight(World& world, LightType type, Entity parent = {});
 Entity createCamera(World& world, Entity parent = {});
-// Escena nueva: camara, luz direccional, cielo y post-procesado global.
+// Escena nueva: camara, luz direccional, cielo y post-procesado global (con la
+// niebla de newSceneFog).
 void populateDefaultScene(World& world);
+// Niebla baja y en bancos, como la de un valle por la manana: abajo se nota y
+// las copas de los arboles salen por encima. Es la de las escenas que se crean;
+// los valores de fabrica del componente no cambian (con ellos se lee lo que no
+// lleve una escena guardada).
+void newSceneFog(PostProcessing& post);
 
 }  // namespace cramion::ecs
 

@@ -1,8 +1,87 @@
 <p>
-  Lo nuevo de cada versión, de la 3.2 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 3.3 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v330">3.3: nubes, niebla, mar y campo como en un render</h3>
+<ul>
+  <li><strong>El editor, como Blender, como Unreal o como Unity.</strong> Eliges cómo se colocan las ventanas: las áreas de
+    siempre o paneles con pestañas que se arrastran y se acoplan, con las barras y los menús de cada uno. Al cambiar
+    pregunta, guarda todo y se reabre donde estabas. Ver <a href="editor-interfaz.html#modos">Modos de la interfaz</a>.</li>
+  <li><strong>Nubes nuevas.</strong> Tienen relieve de coliflor, la base oscura, la cima blanca y el borde encendido a
+    contraluz. Se dan sombra unas a otras y la luz rebota por dentro. Ver <a href="render.html#nubes">Nubes</a>.</li>
+  <li><strong>Las nubes también alumbran.</strong> Con el cielo medio cubierto las sombras quedan más claras y menos
+    azules, y el agua y los espejos reflejan el cielo con sus nubes.</li>
+  <li><strong>A la altura que quieras</strong>: base, grosor y cima en metros, de 0 a 12 000. Puedes subir hasta ellas,
+    atravesarlas y verlas desde arriba, y una montaña asoma por encima.</li>
+  <li><strong>El cielo cambia al subir.</strong> A la altura de las nubes es más oscuro y más azul, y la calima se queda
+    abajo.</li>
+  <li><strong>Niebla con volumen.</strong> El sol, el cielo y las lámparas la iluminan por dentro, con sus sombras y sus
+    rayos. Se rompe en bancos que mueve el viento, se queda en las hondonadas y cubre también el agua. Ver
+    <a href="render.html#volumetrica">Niebla, polvo y rayos de luz</a>.</li>
+  <li><strong>Las nubes, la niebla y el mar se funden en el horizonte</strong>, sin una raya donde acaba cada uno.</li>
+  <li><strong>Lo que cruza el agua deja estela</strong>, como un barco: espuma que se queda detrás y se va deshaciendo, y
+    olas en V a los lados. Vale para barcas, cajas, personas y titanes, y también para lo que mueves sin collider. Ver
+    <a href="agua.html#estela">Estelas</a>.</li>
+  <li><strong>Un mar más real.</strong> De lejos ya no es un espejo, el sol deja un camino ancho de brillos, el viento pasa a
+    rachas, y la espuma y las cáusticas tienen un dibujo nuevo.</li>
+  <li><strong>El agua moja lo que toca.</strong> La roca, el muro y la arena quedan oscuros y brillantes hasta donde llega
+    la ola, y mates debajo de ella. Ver <a href="agua.html">Agua</a>.</li>
+  <li><strong>Olas que rompen en la playa.</strong> Se arman, vuelcan o se derraman según lo empinada que sea la arena, vienen en
+    series y cada una es de su tamaño. La espuma nace donde rompen y se deshace, el agua y la arena se funden, y la arena se
+    queda mojada. Ver <a href="agua.html">Agua</a>.</li>
+  <li><strong>Los arbustos tienen volumen y sombra.</strong> 21 especies nuevas hechas por el motor, cada una con su casilla, su
+    cantidad y su tamaño, y la hierba alta también da sombra. Ver <a href="hierba-y-arboles.html">Hierba y árboles</a>.</li>
+  <li><strong>El suelo ya no se repite</strong> y tiene relieve de cerca. Hay 28 fotos de suelo para elegir, en seis juegos
+    preparados. Ver <a href="terreno-avanzado.html#sin-repeticion">Suelo sin repetición</a>.</li>
+  <li><strong>Árboles nuevos.</strong> Doce especies con hojas y cortezas escaneadas, seis árboles distintos de cada una, y más
+    baratos de dibujar que los de antes.</li>
+  <li><strong>La calidad automática cuida la imagen.</strong> Con DLSS, FSR 3 o el TAA del motor baja antes la resolución interna
+    que los modelos, los reflejos o la luz rebotada.</li>
+  <li><strong>La luz rebotada ya no se vuelve lentísima con la memoria de vídeo llena</strong>, y los personajes quietos no gastan
+    en los rayos.</li>
+  <li><strong>Un objeto dormido que mueves desde un script vuelve a avisar de sus choques.</strong> Una moneda o una caja
+    recolocada con <code>setPosition</code> no llamaba a <code>onCollisionEnter</code> al caer otra vez en el mismo suelo.</li>
+  <li><strong>Las formas (blend shapes) se mueven también en los modelos con material propio</strong> (<code>.crmat</code>).</li>
+  <li><strong>Las montañas lejanas ya no se manchan de negro con el trazado completo.</strong></li>
+  <li><strong>Al importar un glTF, las piezas de huesos distintos que se tocan ya no salen cosidas.</strong> Si te pasaba,
+    vuelve a importar el modelo.</li>
+  <li><strong>El agua ya no cierra el juego en los móviles más sencillos.</strong></li>
+  <li><strong>Con la memoria de vídeo llena, el juego ya no se arrastra.</strong> Lo que la gráfica usa en cada fotograma es
+  lo último en irse, y si aun así no cabe, las sombras del sol bajan solas a 4096 para dejar sitio a las texturas.</li>
+  <li><strong>Las texturas ya no se quedan borrosas al llenarse la memoria de vídeo.</strong> Con el trazado de rayos se
+    guardaban copias viejas que nadie soltaba. Ahora el detalle baja solo lo justo y vuelve a subir en segundos.</li>
+  <li><strong>Cruzar un mapa grande con el trazado de rayos ya no para el juego.</strong> Al entrar una tesela de terreno se
+    rehacía la escena de rayos entera, varios segundos en un mapa lleno. Ahora entra solo lo que cambia.</li>
+  <li><strong>Las hojas lejanas ya no salen blancas a contraluz</strong> con el trazado completo.</li>
+  <li><strong>Al volver al editor, la imagen está como la dejaste.</strong> Mientras esperaba detrás de otra ventana, la calidad
+    automática lo bajaba todo y al volver se veía unos segundos en baja.</li>
+  <li><strong>Hojas, espigas y telas propias que dejan pasar la luz</strong>, con <code>s.translucency</code> en un
+    sombreador de superficie. Ver <a href="shaders.html">Shaders</a>.</li>
+</ul>
+
+<h3 id="v321">3.2.1: el agua se adapta a lo que toca</h3>
+<p>No salió por separado: llega con la 3.3.</p>
+<ul>
+  <li><strong>La ola llega hasta la piedra.</strong> Choca contra la roca, el poste o el muro, sube por la cara que le da,
+    lo rodea y deja espuma. Antes quedaba un hueco de agua quieta alrededor. Ver <a href="agua.html">Agua</a>.</li>
+  <li><strong>Mover algo por el agua es fluido a cualquier velocidad de imagen.</strong> A 144 FPS las ondas saltaban un
+    fotograma sí y otro no.</li>
+  <li><strong>Lo que está medio sumergido ya no se parte en trozos</strong>, y su sombra bajo el agua es suave en vez de
+    una mancha azul.</li>
+  <li><strong>La cámara llega a las nubes.</strong> A partir de 2 km de altura volvía abajo.</li>
+  <li><strong>Las luces pequeñas hacen sombra de lo que tienen cerca</strong>, con mapas y con rayos: una brasa dentro de
+    un farol ya no atraviesa la pared.</li>
+  <li><strong>El editor sigue trabajando tapado por otra ventana</strong> cuando una IA lo usa o está cargando.</li>
+  <li><strong>Las paredes ya no parpadean en negro lejos del centro del mapa</strong> con el path tracing en tiempo real.
+    A más de un kilómetro y medio del origen los rayos salían de dentro de ellas.</li>
+  <li><strong>La luz atraviesa la hierba y las hojas también en el path tracing</strong>: a contraluz se encienden, en vez
+    de quedarse grises.</li>
+  <li><strong>Nubes y estrellas nítidas en todo el mapa.</strong> Lejos del centro se emborronaban un poco.</li>
+  <li><strong>El editor se cierra al momento</strong> aunque una IA conectada por MCP le esté preguntando algo. Antes el
+    proceso podía quedarse 2 minutos abierto, ya sin ventana.</li>
+</ul>
 
 <h3 id="v320">3.2: luz de cine, agua y praderas de verdad</h3>
 <ul>
@@ -381,7 +460,7 @@
   <figure><img src="../img/CramionEditor_dxtp2ekjlG.jpg" alt="Hierba alta bajo los árboles con rayos de luz y niebla" loading="lazy"><figcaption>Hierba alta, sombras de los árboles y niebla</figcaption></figure>
   <figure><img src="../img/CramionEditor_ejy9ipCqYc.jpg" alt="Bosque con niebla volumétrica y profundidad de campo" loading="lazy"><figcaption>Bosque con niebla volumétrica y profundidad de campo</figcaption></figure>
   <figure><img src="../img/CramionEditor_SegU4MOPzp.jpg" alt="Copas de robles, pinos y sauces vistas desde arriba" loading="lazy"><figcaption>Copas de los árboles desde arriba</figcaption></figure>
-  <figure><img src="../img/CramionEditor_YWpw1JWIOd.jpg" alt="Camino entre árboles con la luz direccional seleccionada en el editor" loading="lazy"><figcaption>Luz del sol entre los árboles, en el editor</figcaption></figure>
+  <figure><img src="../img/CramionEditor_YWpw1JWIOd.jpg" alt="Camino entre árboles con el sol entrando entre las copas" loading="lazy"><figcaption>Luz del sol entre los árboles</figcaption></figure>
   <figure><img src="../img/CramionEditor_YQhQMgAYGg.png" alt="La interfaz del editor de Cramion con la Jerarquía, el Inspector, Proyecto y la Consola" loading="lazy"><figcaption>El editor: Jerarquía, Propiedades, Proyecto y Consola</figcaption></figure>
 </div>
 <ul>
@@ -431,7 +510,7 @@ void start() override {
 
 <h3 id="splines">Splines</h3>
 <p>
-  <em>GameObject &gt; Spline</em>: carretera (con líneas), camino, río, muro, valla, tubería, raíles o cinta. Los puntos se
+  <em>Añadir &gt; Spline</em>: carretera (con líneas), camino, río, muro, valla, tubería, raíles o cinta. Los puntos se
   arrastran en la Escena (Mayús+clic añade, Ctrl+clic quita, Alt ignora el terreno). La malla se pega al terreno y
   <em>Aplicar al terreno</em> allana y pinta debajo (el río excava su cauce y mueve el <code>WaterBody</code>).
   <code>SplineFollower</code> mueve cualquier cosa por la curva.
@@ -491,7 +570,7 @@ Debug::log(Text::strip("&lt;b&gt;Hola&lt;/b&gt;").asString());</code></pre>
 
 <h3 id="render">Render</h3>
 <ul>
-  <li><strong>Volumen de niebla</strong> (<em>GameObject &gt; Volumen de niebla</em>): caja o esfera con densidad, color, borde y
+  <li><strong>Volumen de niebla</strong> (<em>Añadir &gt; Volumen de niebla</em>): caja o esfera con densidad, color, borde y
     ruido, iluminada por el sol, el cielo y las luces con sombras.</li>
   <li><strong>Pelo</strong>: modelo de material <em>Pelo (hair cards)</em> con los dos brillos desplazados a lo largo de la
     hebra.</li>

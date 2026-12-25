@@ -149,6 +149,26 @@ else()
                     "el editor se compila sin iconos (ver README.md, seccion Requisitos).")
 endif()
 
+# Biblioteca de suelos (assets/suelos) junto al ejecutable, en suelos/: las fotos
+# que el generador de terreno copia al proyecto. Tampoco esta en el repositorio:
+# sin ella, el generador usa sus texturas generadas.
+set(CRAMION_GROUND_FOLDER "${CMAKE_CURRENT_SOURCE_DIR}/assets/suelos")
+target_compile_definitions(CramionEditor PRIVATE CRAMION_EDITOR_GROUND_SOURCE="${CRAMION_GROUND_FOLDER}")
+if(EXISTS "${CRAMION_GROUND_FOLDER}/FUENTES.txt")
+    file(GLOB CRAMION_GROUND_FILES CONFIGURE_DEPENDS
+        "${CRAMION_GROUND_FOLDER}/*.jpg" "${CRAMION_GROUND_FOLDER}/miniaturas/*.jpg" "${CRAMION_GROUND_FOLDER}/FUENTES.txt")
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/suelos.stamp"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CRAMION_GROUND_FOLDER}" "${CMAKE_BINARY_DIR}/suelos"
+        COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/suelos.stamp"
+        DEPENDS ${CRAMION_GROUND_FILES}
+        COMMENT "Copiando la biblioteca de suelos")
+    add_custom_target(cramion_ground DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/suelos.stamp")
+    add_dependencies(CramionEditor cramion_ground)
+else()
+    message(WARNING "Cramion: falta CramionEditor/assets/suelos (la biblioteca de fotos del suelo): "
+                    "el generador de terreno usara sus texturas generadas.")
+endif()
+
 target_compile_options(CramionEditor PRIVATE
     -Wall
     -Wextra
@@ -202,6 +222,15 @@ target_compile_definitions(CramionTemplateTests PRIVATE
 add_executable(CramionBannerTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/BannerTests.cpp")
 target_include_directories(CramionBannerTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(CramionBannerTests PRIVATE Cramion::Core)
+
+# Prueba del servidor MCP (consola): contesta, y pararlo no espera a nadie.
+add_executable(CramionMcpServerTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/McpServerTests.cpp"
+                                     "${CMAKE_CURRENT_SOURCE_DIR}/src/McpServer.cpp")
+target_include_directories(CramionMcpServerTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(CramionMcpServerTests PRIVATE Cramion::Core)
+if(WIN32)
+    target_link_libraries(CramionMcpServerTests PRIVATE ws2_32)
+endif()
 
 # Prueba de las configuraciones de compilacion (consola): perfiles, game.ini
 # y el icono escrito dentro de una copia del reproductor.

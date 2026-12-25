@@ -9,7 +9,9 @@
 #include "CramionCore/asset/Importer.h"
 #include "CramionCore/asset/ShaderGraph.h"
 #include "CramionCore/ecs/Components.h"
+#include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
+#include "CramionCore/environment/FogVolume.h"
 #include "CramionCore/gameplay/Dialogue.h"
 #include "CramionCore/gameplay/Localization.h"
 #include "CramionCore/gameplay/SaveGame.h"
@@ -909,6 +911,28 @@ void testVfxScalability() {
     }
 }
 
+// Volumen de niebla (caja, esfera o nube suelta): lo que se guarda.
+void testFogVolume() {
+    std::printf("Volumen de niebla\n");
+    environment::registerFogVolumeComponents();
+    ecs::World world;
+    environment::FogVolume& f = world.create("Nube").add<environment::FogVolume>();
+    f.shape = 1;
+    f.density = 0.12f;
+    f.height_fade = 0.7f;
+    f.noise = 1.0f;
+    f.noise_scale = 0.03f;
+    ecs::World loaded;
+    check(ecs::deserializeWorld(loaded, ecs::serializeWorld(world)), "escena con un volumen de niebla");
+    const ecs::Entity e = loaded.findByName("Nube");
+    const environment::FogVolume* read = e.valid() ? e.tryGet<environment::FogVolume>() : nullptr;
+    check(read != nullptr && read->shape == 1 && std::fabs(read->density - 0.12f) < 1e-5f &&
+              std::fabs(read->height_fade - 0.7f) < 1e-5f && std::fabs(read->noise - 1.0f) < 1e-5f &&
+              std::fabs(read->noise_scale - 0.03f) < 1e-5f,
+          "sus ajustes se guardan y se leen");
+    check(environment::FogVolume{}.height_fade == 0.0f, "uno de antes: igual de espeso en toda la altura");
+}
+
 void testPhysics2D() {
     std::printf("Fisica 2D\n");
     twod::register2DComponents();
@@ -1744,6 +1768,7 @@ int main() {
     testVfxScalability();
     testVfxMeshParticles();
     testVfxDistortion();
+    testFogVolume();
     testPhysics2D();
     testLocalization();
     testDialogue();

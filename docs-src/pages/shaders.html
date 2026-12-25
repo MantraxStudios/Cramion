@@ -67,6 +67,7 @@ void vertex(inout Vertex v) {
     <tr><td><code>s.normal</code> (<code>vec3</code>)</td><td>Normal en el mundo, ya con el normal map del material.</td></tr>
     <tr><td><code>s.metallic</code>, <code>s.roughness</code></td><td>Metálico y rugosidad (0..1): 0 de rugosidad es un espejo.</td></tr>
     <tr><td><code>s.occlusion</code></td><td>Sombra ambiental (1 = ninguna).</td></tr>
+    <tr><td><code>s.translucency</code></td><td>Cuánta luz deja pasar una lámina fina: hojas, espigas, telas (0 = nada; una hoja, de 0,5 a 0,9). La cara que da la espalda al sol se ilumina con lo que entra por la otra. Solo en lo opaco. Desde la 3.3.0; un shader que también tenga que valer en versiones anteriores puede preguntar con <code>#ifdef CRAMION_SURFACE_TRANSLUCENCY</code>.</td></tr>
     <tr><td><code>s.emission</code> (<code>vec3</code>)</td><td>Luz propia. 1 equivale a la emisión 1 de un material; valores altos dan bloom.</td></tr>
     <tr><td><code>s.uv</code></td><td>Coordenadas de textura (solo lectura).</td></tr>
     <tr><td><code>s.worldPosition</code></td><td>Posición del píxel en el mundo (solo lectura).</td></tr>

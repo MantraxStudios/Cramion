@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "depth_position.glsl"
 
 // Filtro espacial de las sombras por rayos, despues de la acumulacion temporal
 // (rt_shadow_temporal.comp), solo en la penumbra.
@@ -54,8 +57,7 @@ vec3 decodeNormal(vec2 e) {
 }
 
 vec3 worldFromDepth(vec2 uv, float depth) {
-    vec4 world = camera.inverse_view_projection * vec4(uv * 2.0 - 1.0, depth, 1.0);
-    return world.xyz / world.w;
+    return camera.position.xyz + offsetFromDepth(camera.view, camera.projection, uv * 2.0 - 1.0, depth);
 }
 
 void main() {

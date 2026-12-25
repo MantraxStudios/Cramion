@@ -55,6 +55,11 @@ public:
     void createCompressed(const VulkanDevice& device, std::uint32_t width, std::uint32_t height,
                           vk::Format format, std::uint32_t block_bytes, std::uint32_t mip_levels,
                           const std::uint8_t* data, std::size_t size, UploadBatch& batch);
+    // Copia de `source` sin sus `skip` mips mas grandes, hecha en la GPU y grabada en
+    // `cmd` (sin leer ni descomprimir nada en la CPU). `source` queda como estaba (lista
+    // para los shaders) y tiene que vivir hasta que termine ese command buffer.
+    void createReduced(const VulkanDevice& device, const vk::raii::CommandBuffer& cmd, const VulkanTexture& source,
+                       std::uint32_t skip, vk::PipelineStageFlags2 read_stages);
     void destroy();
 
     // Nombre de depuracion de la imagen y su vista, tras create*
@@ -63,6 +68,10 @@ public:
 
     const vk::raii::ImageView& view() const { return view_; }
     std::uint32_t mipLevels() const { return mip_levels_; }
+    std::uint32_t width() const { return width_; }
+    std::uint32_t height() const { return height_; }
+    // Memoria de video que ocupa.
+    std::uint64_t bytes() const { return memory_ticket_.bytes(); }
 
 private:
     // Imagen con su memoria (de VMA, ver VulkanDevice::allocator).
@@ -74,6 +83,9 @@ private:
     vk::raii::Image image_{nullptr};
     vk::raii::ImageView view_{nullptr};
     std::uint32_t mip_levels_ = 1;
+    std::uint32_t width_ = 0;
+    std::uint32_t height_ = 0;
+    vk::Format format_ = vk::Format::eUndefined;
 };
 
 // Formato de Vulkan de una textura de movil ya comprimida (ASTC 4x4 / ETC2

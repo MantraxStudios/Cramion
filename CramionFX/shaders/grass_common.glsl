@@ -1,10 +1,11 @@
 // Hierba y plantas de los terrenos (TerrainGrass.cpp): lo que comparten
 // grass_cull.comp, grass.vert, grass.frag, plant_cull.comp, plant_sort.comp,
-// plant.vert y plant.frag. Debe coincidir con GpuGrassParams (TerrainGrass.cpp).
+// plant.vert, plant.frag y plant_shadow.vert. Debe coincidir con GpuGrassParams
+// (TerrainGrass.cpp).
 
 const int kMaxGrassInteractors = 32;
 const int kMaxGrassWater = 24;
-const int kMaxGrassPlants = 16;
+const int kMaxGrassPlants = 40;
 const int kGrassCanopySide = 64;
 
 // Una brizna: 20 bytes.
@@ -23,9 +24,11 @@ const uint kBladeBroken = 3u;  // hoja rota
 struct GrassPlant {
     vec4 tint;   // rgb multiplica su color, a = tipo (asset::PlantKind)
     vec4 grow;   // x = parte de las plantas de su clase (0..1), y = tamano, z = en corros (0..1), w = 1 / tamano del corro
-    vec4 place;  // x = capa propia (-1 = donde la hierba), y = humedad que le gusta, z = pendiente maxima (tangente), w = hasta aqui el detalle entero (m)
+    vec4 place;  // x = capa propia (-1 = donde la hierba), y = humedad que le gusta (-1 = cualquiera), z = pendiente maxima (tangente), w = hasta aqui el detalle entero (m)
     vec4 range;  // x, y = altura minima y maxima (mundo), z = fin del nivel medio (m), w = hasta donde se ve (m)
-    vec4 size;   // x = clase (0 pequenas, 1 grandes), y = cuanta agua aguanta sobre el pie (m), z = altura a escala 1, w = radio
+    vec4 size;   // x = rejilla (0 pequenas, 1 grandes, 2 arbustos), y = cuanta agua aguanta sobre el pie (m), z = altura a escala 1, w = radio
+    vec4 body;   // x = cuanto cede al viento y a los empujes (1 = como la hierba, 0 = caido en el suelo), y = 1: su luz sigue el volumen de la mata, z = fin del tercer nivel (m; 0 = no tiene cuarto), w = 1: se estira hasta asomar del cesped, 2: va por encima de la hierba
+    vec4 site;   // cuanto mas crece ahi (0 = le da igual, -1 = nada): x = bajo las copas de los arboles, y = al borde del bosque, z = en hondonadas y barrancos, w = en las lindes de la hierba (junto al camino, al pie de la roca)
 };
 
 layout(std140, set = GRASS_SET, binding = 0) uniform GrassParams {
@@ -41,7 +44,8 @@ layout(std140, set = GRASS_SET, binding = 0) uniform GrassParams {
     vec4 origin;       // xz = origen de GrassBlade.xz, y = umbral de la capa, w = humedad general
     ivec4 layers;      // x = capa donde crece, y = capa seca (-1 = ninguna), z = interactores, w = tramos de agua
     ivec4 plant_info;  // x = especies, y = plantas que caben, z = nivel minimo de detalle, w = 1: hay rodales bajos (grassLow)
-    vec4 plant_cells;  // x, y = lado de la celda (pequenas, grandes), z, w = plantas por celda a pleno peso
+    vec4 plant_cells;  // lado de la celda de cada rejilla (m): x pequenas, y grandes, z arbustos; w = altura del centro de un arbusto (m)
+    vec4 plant_rates;  // xyz = plantas por celda a pleno peso; w = radio de la esfera que contiene un arbusto (m)
     vec4 sun;          // xyz = hacia el sol, w = extincion del cesped (1/m): auto-sombra y oclusion
     mat4 view_projection;
     vec4 interactors[kMaxGrassInteractors];  // xyz = centro, w = radio
@@ -49,6 +53,7 @@ layout(std140, set = GRASS_SET, binding = 0) uniform GrassParams {
     GrassPlant plants[kMaxGrassPlants];
     vec4 canopy;                              // copas de los arboles: xz = esquina de su rejilla, y = 1 / celda, w = 1 si hay
     uvec4 canopy_cells[kGrassCanopySide * kGrassCanopySide / 16];  // un byte por celda: cuanto tapan
+    vec4 shadow[6];                           // los mapas de sombra de las plantas (plant_shadow.glsl: lights.plant_shadow)
 } grass;
 
 // --- Azar ---

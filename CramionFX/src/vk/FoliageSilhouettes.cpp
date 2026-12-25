@@ -30,9 +30,8 @@ struct Heading {
     float c;
     float s;
 };
-Heading heading(std::uint32_t layer) {
-    constexpr std::uint32_t kYaws = FoliageSilhouettes::kYaws;
-    const float angle = 6.2831853f * static_cast<float>(layer % kYaws) / static_cast<float>(kYaws);
+Heading heading(std::uint32_t layer, std::uint32_t yaws) {
+    const float angle = 6.2831853f * static_cast<float>(layer % yaws) / static_cast<float>(yaws);
     return {std::cos(angle), std::sin(angle)};
 }
 
@@ -105,19 +104,6 @@ void FoliageSilhouettes::create(const VulkanDevice& device, const vk::raii::Desc
     vk::DescriptorSetLayoutCreateInfo set_info{};
     set_info.setBindings(bindings);
     set_layout_ = vk::raii::DescriptorSetLayout(device.handle(), set_info);
-    const std::array<vk::DescriptorPoolSize, 2> sizes = {{
-        {vk::DescriptorType::eCombinedImageSampler, 2},
-        {vk::DescriptorType::eStorageBuffer, 1},
-    }};
-    vk::DescriptorPoolCreateInfo pool_info{};
-    pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-    pool_info.maxSets = 1;
-    pool_info.setPoolSizes(sizes);
-    pool_ = vk::raii::DescriptorPool(device.handle(), pool_info);
-    vk::DescriptorSetAllocateInfo allocate_set{};
-    allocate_set.descriptorPool = *pool_;
-    allocate_set.setSetLayouts(*set_layout_);
-    set_ = std::move(vk::raii::DescriptorSets(device.handle(), allocate_set).front());
     vk::PipelineInputAssemblyStateCreateInfo input_assembly{};
     input_assembly.topology = vk::PrimitiveTopology::eTriangleList;
     vk::PipelineViewportStateCreateInfo viewport{};
@@ -223,9 +209,9 @@ void FoliageSilhouettes::createImage(Target& target, vk::Format format, const ch
     vk::ImageCreateInfo info{};
     info.imageType = vk::ImageType::e2D;
     info.format = format;
-    info.extent = vk::Extent3D{kSize, kSize, 1};
+    info.extent = vk::Extent3D{size_, size_, 1};
     info.mipLevels = kMips;
-    info.arrayLayers = kLayers;
+    info.arrayLayers = layers();
     info.samples = vk::SampleCountFlagBits::e1;
     info.tiling = vk::ImageTiling::eOptimal;
     info.usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled |
@@ -236,6 +222,9 @@ void FoliageSilhouettes::createImage(Target& target, vk::Format format, const ch
     vk::MemoryAllocateInfo allocate{};
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device.memoryPrioritySupported()) allocate.pNext = &priority;
     target.memory = vk::raii::DeviceMemory(device.handle(), allocate);
     target.ticket = GpuMemoryTicket(GpuMemoryKind::Image, requirements.size);
     target.image.bindMemory(*target.memory, 0);
@@ -245,10 +234,10 @@ void FoliageSilhouettes::createImage(Target& target, vk::Format format, const ch
     view.image = *target.image;
     view.viewType = vk::ImageViewType::e2DArray;
     view.format = format;
-    view.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, kMips, 0, kLayers};
+    view.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, kMips, 0, layers()};
     target.view = vk::raii::ImageView(device.handle(), view);
     view.viewType = vk::ImageViewType::e2D;
-    for (std::uint32_t l = 0; l < kLayers; ++l) {
+    for (std::uint32_t l = 0; l < layers(); ++l) {
         view.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, l, 1};
         target.layers.emplace_back(device.handle(), view);
         compat::registerView(static_cast<VkImageView>(*target.layers.back()), format);
@@ -256,11 +245,25 @@ void FoliageSilhouettes::createImage(Target& target, vk::Format format, const ch
 }
 
 void FoliageSilhouettes::createImages() {
-    createImage(light_, kLightFormat, "siluetas de los arboles: luz");
-    createImage(relief_, kReliefFormat, "siluetas de los arboles: relieve");
+    images_ = std::make_unique<Images>();
+    createImage(images_->light, kLightFormat, "siluetas de los arboles: luz");
+    createImage(images_->relief, kReliefFormat, "siluetas de los arboles: relieve");
+    const std::array<vk::DescriptorPoolSize, 2> sizes = {{
+        {vk::DescriptorType::eCombinedImageSampler, 2},
+        {vk::DescriptorType::eStorageBuffer, 1},
+    }};
+    vk::DescriptorPoolCreateInfo pool_info{};
+    pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
+    pool_info.maxSets = 1;
+    pool_info.setPoolSizes(sizes);
+    images_->pool = vk::raii::DescriptorPool(device_->handle(), pool_info);
+    vk::DescriptorSetAllocateInfo allocate_set{};
+    allocate_set.descriptorPool = *images_->pool;
+    allocate_set.setSetLayouts(*set_layout_);
+    images_->set = std::move(vk::raii::DescriptorSets(device_->handle(), allocate_set).front());
     const std::array<vk::DescriptorImageInfo, 2> images = {{
-        {*sampler_, *light_.view, vk::ImageLayout::eShaderReadOnlyOptimal},
-        {*sampler_, *relief_.view, vk::ImageLayout::eShaderReadOnlyOptimal},
+        {*sampler_, *images_->light.view, vk::ImageLayout::eShaderReadOnlyOptimal},
+        {*sampler_, *images_->relief.view, vk::ImageLayout::eShaderReadOnlyOptimal},
     }};
     const vk::DescriptorBufferInfo buffer{*frames_buffer_.handle(), 0, VK_WHOLE_SIZE};
     std::array<vk::WriteDescriptorSet, 3> writes{};
@@ -273,7 +276,7 @@ void FoliageSilhouettes::createImages() {
     writes[2].dstBinding = 2;
     writes[2].descriptorType = vk::DescriptorType::eCombinedImageSampler;
     writes[2].setImageInfo(images[1]);
-    for (vk::WriteDescriptorSet& w : writes) w.dstSet = *set_;
+    for (vk::WriteDescriptorSet& w : writes) w.dstSet = *images_->set;
     device_->handle().updateDescriptorSets(writes, nullptr);
 }
 
@@ -282,28 +285,36 @@ void FoliageSilhouettes::destroy() {
     draw_layout_ = nullptr;
     bake_pipeline_ = nullptr;
     bake_layout_ = nullptr;
-    set_ = nullptr;
-    pool_ = nullptr;
+    images_.reset();
     set_layout_ = nullptr;
     sampler_ = nullptr;
     frames_buffer_.destroy();
-    light_ = Target{};
-    relief_ = Target{};
     baked_ = false;
+    baked_crowns_ = 0;
     device_ = nullptr;
 }
 
-void FoliageSilhouettes::setCrowns(std::array<Crown, kSpecies> crowns) {
+void FoliageSilhouettes::setCrowns(std::vector<Crown> crowns, std::uint32_t yaws, std::uint32_t size) {
+    if (crowns.size() * yaws > kMaxLayers) crowns.resize(kMaxLayers / yaws);
+    const std::uint32_t before = layers();
+    const std::uint32_t before_size = size_;
     crowns_ = std::move(crowns);
+    yaws_ = yaws;
+    size_ = size;
     baked_ = false;
+    baked_crowns_ = 0;
+    if (images_ && (layers() != before || size_ != before_size)) {
+        // Los frames en vuelo aun leen las de antes.
+        device_->retireAfterGpu({std::shared_ptr<const void>(std::move(images_))});
+    }
 }
 
 FoliageSilhouettes::Frame FoliageSilhouettes::frameOf(std::uint32_t layer, const Vec3& to_sun) const {
-    const Crown& crown = crowns_[layer / kYaws];
+    const Crown& crown = crowns_[layer / yaws_];
     const Vec3 right = std::abs(to_sun.y) > 0.9995f ? Vec3{1.0f, 0.0f, 0.0f}
                                                     : core::normalize(core::cross(Vec3{0.0f, 1.0f, 0.0f}, to_sun));
     const Vec3 up = core::cross(to_sun, right);
-    const Heading h = heading(layer);
+    const Heading h = heading(layer, yaws_);
     Frame frame{};
     frame.right = Vec4{right.x, right.y, right.z, 0.0f};
     frame.up = Vec4{up.x, up.y, up.z, 0.0f};
@@ -325,7 +336,7 @@ FoliageSilhouettes::Frame FoliageSilhouettes::frameOf(std::uint32_t layer, const
 
 void FoliageSilhouettes::bake(const vk::raii::CommandBuffer& cmd, std::uint32_t layer, const Mesh& mesh) const {
     const Frame& frame = frames_[layer];
-    const vk::Rect2D area{{0, 0}, {kSize, kSize}};
+    const vk::Rect2D area{{0, 0}, {size_, size_}};
     // Sin hojas: toda la luz, y el relieve en la espalda de la copa.
     const float back = -0.5f * (frame.box.z - frame.box.x);
     std::array<vk::RenderingAttachmentInfo, 2> targets{};
@@ -334,19 +345,19 @@ void FoliageSilhouettes::bake(const vk::raii::CommandBuffer& cmd, std::uint32_t 
         target.loadOp = vk::AttachmentLoadOp::eClear;
         target.storeOp = vk::AttachmentStoreOp::eStore;
     }
-    targets[0].imageView = *light_.layers[layer];
+    targets[0].imageView = *images_->light.layers[layer];
     targets[0].clearValue = vk::ClearValue{vk::ClearColorValue{std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f}}};
-    targets[1].imageView = *relief_.layers[layer];
+    targets[1].imageView = *images_->relief.layers[layer];
     targets[1].clearValue = vk::ClearValue{vk::ClearColorValue{std::array<float, 4>{back, 0.0f, 0.0f, 0.0f}}};
     vk::RenderingInfo rendering{};
     rendering.renderArea = area;
     rendering.layerCount = 1;
     rendering.setColorAttachments(targets);
     compat::beginRendering(cmd, rendering);
-    if (!crowns_[layer / kYaws].outline.empty()) {
-        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(kSize), static_cast<float>(kSize), 0.0f, 1.0f});
+    if (!crowns_[layer / yaws_].outline.empty()) {
+        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(size_), static_cast<float>(size_), 0.0f, 1.0f});
         cmd.setScissor(0, area);
-        const Heading h = heading(layer);
+        const Heading h = heading(layer, yaws_);
         BakePush push{};
         push.right = Vec4{frame.right.x, frame.right.y, frame.right.z, h.c};
         push.up = Vec4{frame.up.x, frame.up.y, frame.up.z, h.s};
@@ -359,35 +370,41 @@ void FoliageSilhouettes::bake(const vk::raii::CommandBuffer& cmd, std::uint32_t 
 }
 
 void FoliageSilhouettes::update(const vk::raii::CommandBuffer& cmd, const Vec3& to_sun, std::uint64_t revision,
-                                const VulkanBuffer& vertices, const VulkanBuffer& indices,
-                                const std::array<Mesh, kSpecies>& meshes, const vk::raii::DescriptorSet& tree_set) {
+                                const VulkanBuffer& vertices, const VulkanBuffer& indices, std::span<const Mesh> meshes,
+                                std::uint32_t used, const vk::raii::DescriptorSet& tree_set) {
     using Stage = vk::PipelineStageFlagBits2;
     using Access = vk::AccessFlagBits2;
-    if (*draw_pipeline_ == nullptr) return;
+    if (*draw_pipeline_ == nullptr || layers() == 0 || meshes.size() < crowns_.size()) return;
     // Cuales tocan: todas si cambiaron las especies o el sol salto (cinco grados),
-    // y si gira poco a poco, las dos que mas se apartan (de un grado en adelante).
+    // y si gira poco a poco, las que mas se apartan (de un grado en adelante).
     constexpr float kTurn = 0.99985f;
     constexpr float kJump = 0.9962f;
-    constexpr std::uint32_t kPerFrame = 2;
-    std::array<std::uint32_t, kLayers> due{};
+    constexpr std::uint32_t kMostPerFrame = 6;
+    const std::uint32_t per_frame = yaws_ == kYaws ? 2u : kMostPerFrame;  // (mas arboles, con menos triangulos)
+    const auto in_use = [&](std::uint32_t layer) { return ((used >> (layer / yaws_)) & 1u) != 0; };
+    std::array<std::uint32_t, kMaxLayers> due{};
     std::uint32_t count = 0;
-    bool all = !baked_ || baked_revision_ != revision;
-    for (std::uint32_t l = 0; l < kLayers && !all; ++l) {
+    bool all = !baked_ || baked_revision_ != revision || (used & ~baked_crowns_) != 0;
+    for (std::uint32_t l = 0; l < layers() && !all; ++l) {
+        if (!in_use(l)) continue;
         const float same = core::dot(xyz(frames_[l].sun), to_sun);
         all = same < kJump;
         if (same < kTurn) due[count++] = l;
     }
     if (all) {
-        count = kLayers;
-        for (std::uint32_t l = 0; l < kLayers; ++l) due[l] = l;
-    } else if (count > kPerFrame) {
-        std::partial_sort(due.begin(), due.begin() + kPerFrame, due.begin() + count, [&](std::uint32_t a, std::uint32_t b) {
+        count = 0;
+        for (std::uint32_t l = 0; l < layers(); ++l) {
+            if (in_use(l)) due[count++] = l;
+        }
+        baked_crowns_ = used;
+    } else if (count > per_frame) {
+        std::partial_sort(due.begin(), due.begin() + per_frame, due.begin() + count, [&](std::uint32_t a, std::uint32_t b) {
             return core::dot(xyz(frames_[a].sun), to_sun) < core::dot(xyz(frames_[b].sun), to_sun);
         });
-        count = kPerFrame;
+        count = per_frame;
     }
     if (count == 0) return;
-    if (*light_.image == nullptr) createImages();
+    if (!images_) createImages();
     baked_ = true;
     baked_revision_ = revision;
     for (std::uint32_t i = 0; i < count; ++i) frames_[due[i]] = frameOf(due[i], to_sun);
@@ -399,7 +416,7 @@ void FoliageSilhouettes::update(const vk::raii::CommandBuffer& cmd, const Vec3& 
     read.dstStageMask = Stage::eTransfer;
     read.dstAccessMask = Access::eTransferWrite;
     compat::pipelineBarrier(cmd, vk::DependencyInfo{}.setMemoryBarriers(read));
-    cmd.updateBuffer<std::array<Frame, kLayers>>(*frames_buffer_.handle(), 0, frames_);
+    cmd.updateBuffer<std::array<Frame, kMaxLayers>>(*frames_buffer_.handle(), 0, frames_);
     vk::MemoryBarrier2 wrote{};
     wrote.srcStageMask = Stage::eTransfer;
     wrote.srcAccessMask = Access::eTransferWrite;
@@ -409,10 +426,11 @@ void FoliageSilhouettes::update(const vk::raii::CommandBuffer& cmd, const Vec3& 
 
     // Todas a la vez, o cada una por su lado (las demas siguen como estan).
     const std::uint32_t groups = all ? 1u : count;
-    const std::uint32_t layers = all ? kLayers : 1u;
+    const std::uint32_t layers_each = all ? layers() : 1u;
+    const auto first_of = [&](std::uint32_t group) { return all ? 0u : due[group]; };
     const auto barrier = [&](std::uint32_t mip, std::uint32_t mips, Stage from, vk::AccessFlags2 wrote_with,
                              vk::ImageLayout before, Stage to, vk::AccessFlags2 reads, vk::ImageLayout after) {
-        std::array<vk::ImageMemoryBarrier2, 2 * kPerFrame> both{};
+        std::array<vk::ImageMemoryBarrier2, 2 * kMostPerFrame> both{};
         for (std::uint32_t i = 0; i < groups * 2; ++i) {
             vk::ImageMemoryBarrier2& b = both[i];
             b.srcStageMask = from;
@@ -421,8 +439,8 @@ void FoliageSilhouettes::update(const vk::raii::CommandBuffer& cmd, const Vec3& 
             b.dstAccessMask = reads;
             b.oldLayout = before;
             b.newLayout = after;
-            b.image = (i & 1u) == 0 ? *light_.image : *relief_.image;
-            b.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, mip, mips, due[i / 2], layers};
+            b.image = (i & 1u) == 0 ? *images_->light.image : *images_->relief.image;
+            b.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, mip, mips, first_of(i / 2), layers_each};
         }
         compat::pipelineBarrier(cmd, vk::DependencyInfo{}.setImageMemoryBarrierCount(groups * 2).setPImageMemoryBarriers(both.data()));
     };
@@ -432,7 +450,7 @@ void FoliageSilhouettes::update(const vk::raii::CommandBuffer& cmd, const Vec3& 
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *bake_layout_, 0, *tree_set, nullptr);
     cmd.bindVertexBuffers(0, *vertices.handle(), {0});
     cmd.bindIndexBuffer(*indices.handle(), 0, vk::IndexType::eUint32);
-    for (std::uint32_t i = 0; i < count; ++i) bake(cmd, due[i], meshes[due[i] / kYaws]);
+    for (std::uint32_t i = 0; i < count; ++i) bake(cmd, due[i], meshes[due[i] / yaws_]);
 
     // Sus mitades: en los mapas lejanos un texel mide decimetros.
     barrier(0, 1, Stage::eColorAttachmentOutput, Access::eColorAttachmentWrite, vk::ImageLayout::eColorAttachmentOptimal,
@@ -440,14 +458,14 @@ void FoliageSilhouettes::update(const vk::raii::CommandBuffer& cmd, const Vec3& 
     barrier(1, kMips - 1, Stage::eFragmentShader, Access::eShaderRead, vk::ImageLayout::eUndefined, Stage::eTransfer,
             Access::eTransferWrite, vk::ImageLayout::eTransferDstOptimal);
     for (std::uint32_t m = 1; m < kMips; ++m) {
-        const auto half = [](std::uint32_t mip) { return static_cast<std::int32_t>(kSize >> mip); };
+        const auto half = [&](std::uint32_t mip) { return static_cast<std::int32_t>(size_ >> mip); };
         for (std::uint32_t g = 0; g < groups; ++g) {
             vk::ImageBlit blit{};
-            blit.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, m - 1, due[g], layers};
-            blit.dstSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, m, due[g], layers};
+            blit.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, m - 1, first_of(g), layers_each};
+            blit.dstSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, m, first_of(g), layers_each};
             blit.srcOffsets[1] = vk::Offset3D{half(m - 1), half(m - 1), 1};
             blit.dstOffsets[1] = vk::Offset3D{half(m), half(m), 1};
-            for (const Target* target : {&light_, &relief_}) {
+            for (const Target* target : {&images_->light, &images_->relief}) {
                 cmd.blitImage(*target->image, vk::ImageLayout::eTransferSrcOptimal, *target->image,
                               vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
             }
@@ -462,7 +480,7 @@ void FoliageSilhouettes::update(const vk::raii::CommandBuffer& cmd, const Vec3& 
 void FoliageSilhouettes::bind(const vk::raii::CommandBuffer& cmd, const vk::raii::DescriptorSet& tree_set,
                               const void* push) const {
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *draw_pipeline_);
-    const std::array<vk::DescriptorSet, 2> sets = {*tree_set, *set_};
+    const std::array<vk::DescriptorSet, 2> sets = {*tree_set, *images_->set};
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *draw_layout_, 0, sets, nullptr);
     cmd.pushConstants<std::uint8_t>(*draw_layout_, vk::ShaderStageFlagBits::eVertex, 0,
                                     vk::ArrayProxy<const std::uint8_t>(push_bytes_, static_cast<const std::uint8_t*>(push)));

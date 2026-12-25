@@ -42,6 +42,9 @@ float layerFlammability(const std::string& name) {
     std::string n = name;
     std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const auto has = [&](const char* word) { return n.find(word) != std::string::npos; };
+    // (Las del generador: ceniza con piedras, musgo con hojas...)
+    if (has("ceniza") || has("escoria") || has("volcan")) return 0.0f;
+    if (has("musgo") || has("moss")) return 0.1f;
     if (has("seca") || has("dry") || has("paja") || has("straw")) return 1.0f;
     if (has("hoja") || has("leaf") || has("leaves") || has("bosque") || has("forest") || has("matorral") ||
         has("bush") || has("shrub")) {
@@ -50,7 +53,8 @@ float layerFlammability(const std::string& name) {
     if (has("hierba") || has("grass") || has("cesped") || has("pasto") || has("prado") || has("meadow")) return 0.8f;
     if (has("roca") || has("rock") || has("piedra") || has("stone") || has("arena") || has("sand") || has("grava") ||
         has("gravel") || has("nieve") || has("snow") || has("hielo") || has("ice") || has("agua") || has("water") ||
-        has("asfalto") || has("asphalt") || has("camino") || has("road") || has("cemento") || has("concrete")) {
+        has("asfalto") || has("asphalt") || has("camino") || has("road") || has("cemento") || has("concrete") ||
+        has("pedrera") || has("canto")) {
         return 0.0f;
     }
     if (has("barro") || has("mud")) return 0.03f;

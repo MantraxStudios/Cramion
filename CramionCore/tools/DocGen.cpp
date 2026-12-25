@@ -13,6 +13,7 @@
 #include <CramionCore/xr/XrRig.h>
 #include <CramionCore/fluid/Fluid.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -115,6 +116,27 @@ public:
         add(m, "opcion", current, options);
         return false;
     }
+    // Botones que hacen algo: no tienen un valor que guardar.
+    bool choices(const ecs::Meta& m, int&, std::span<const char* const> names) override {
+        std::string options;
+        for (std::size_t i = 0; i < names.size(); ++i) options += (i ? ", " : "") + std::string(names[i]);
+        add(m, "botones", "", options);
+        return false;
+    }
+    // Una casilla con sus dos numeros: una sola fila ("species_boj", "_amount" y "_size").
+    bool toggleRow(const ecs::Meta& on_meta, bool& on, const ecs::Meta& a_meta, float& a, const ecs::FloatRange& a_range,
+                   const ecs::Meta& b_meta, float& b, const ecs::FloatRange& b_range) override {
+        const std::string key = on_meta.key;
+        const auto suffix = [&key](const char* other) { return std::string(other).substr(std::min(key.size(), std::string(other).size())); };
+        const auto part = [&](const ecs::Meta& m, const ecs::FloatRange& r) {
+            std::string label = m.label;
+            while (!label.empty() && label.front() == ' ') label.erase(label.begin());
+            return label + " " + number(r.min) + " a " + number(r.max);
+        };
+        add(on_meta, "si/no y dos numeros", (on ? "si; " : "no; ") + number(a) + "; " + number(b), part(a_meta, a_range) + "; " + part(b_meta, b_range));
+        rows.back().key = key + "</code> <code>" + suffix(a_meta.key) + "</code> <code>" + suffix(b_meta.key);
+        return false;
+    }
     bool asset(const ecs::Meta& m, assets::AssetRef&, assets::AssetType type) override {
         add(m, std::string("asset (") + assets::assetTypeName(type) + ")", "(ninguno)", "arrastrar desde el Proyecto");
         return false;
@@ -215,8 +237,9 @@ const std::map<std::string, std::string>& intros() {
                     "agujas, racimos de hojas que se iluminan a contraluz, 3 LODs, culling en la GPU, sombras y viento. Ver "
                     "<a href=\"mundo-procedural.html#arboles\">Arboles procedurales</a>."},
         {"Grass", "Hierba y plantas en la GPU sobre la capa del terreno que se elija: briznas curvas en matas de muchos "
-                  "tamanos, con manchas de color, puntas secas, viento y luz que atraviesa la hoja, y entre ellas dieciseis "
-                  "plantas que hace el motor. Se <strong>apartan y se aplastan</strong> con los Rigidbody que pasan por "
+                  "tamanos, con manchas de color, puntas secas, viento y luz que atraviesa la hoja, y entre ellas 37 "
+                  "plantas que hace el motor: hierbas, flores, helechos, arbustos, zarzas y lo caido en el suelo, <strong>cada una con "
+                  "su casilla</strong>. Dan sombra. Se <strong>apartan y se aplastan</strong> con los Rigidbody que pasan por "
                   "encima. Mas lejos, el suelo sigue siendo prado. Va en la misma entidad que el Terrain. Ver "
                   "<a href=\"mundo-procedural.html#hierba\">Hierba y plantas (GPU)</a>."},
         {"VoxelWorld", "Un mundo de bloques infinito como Minecraft: biomas, cuevas, minerales, arboles, agua y luz por bloques. "
@@ -387,8 +410,9 @@ const std::map<std::string, std::string>& intros() {
                             "tambien se descarga sin malla (luces, sonidos, disparadores de una capa)."},
         {"HlodProxy", "La malla simplificada de una celda (la crea <em>Construir HLOD</em>): solo se ve cuando su celda esta "
                       "descargada."},
-        {"FogVolume", "Niebla local (caja o esfera) con su densidad, color, borde suave y ruido, iluminada por el sol, el cielo "
-                      "y las luces con sus sombras. Necesita la luz volumetrica del post-proceso."},
+        {"FogVolume", "Niebla local (caja o esfera, estirada con el Transform) con su densidad, color, borde suave, caida con la "
+                      "altura y grumos, iluminada por el sol, el cielo y las luces con sus sombras, y con la suya propia. Una "
+                      "esfera grande con ruido 1 y grumos de unos 20 m hace de nube baja. Necesita la luz volumetrica del post-proceso."},
         {"CrowdSpawner", "Crea en Play muchas copias de un prefab en la navmesh y las mueve (deambular, recorrer puntos, seguir "
                          "u huir), repartiendo las decisiones entre frames y ocultando las lejanas."},
         {"CrowdAgent", "Lo pone el Crowd Spawner en cada agente que crea."},

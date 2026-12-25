@@ -16,10 +16,11 @@
 //   waterTime     reloj compartido por el render y la fisica.
 //
 // Las olas notan el fondo (WaterGround.h): se achican con la hondura, y en la
-// playa del oceano se forman las de orilla (shoreWave), que crecen, rompen y
-// suben por la arena.
+// playa del oceano se forman las de orilla (WaterShore.h), que crecen, rompen
+// y suben por la arena.
 
 #include "CramionCore/ecs/Reflection.h"
+#include "CramionCore/water/WaterShore.h"
 
 #include <CramionFX/core/Math.h>
 
@@ -68,7 +69,9 @@ struct WaterBody {
     float detail = 1.0f;           // ondulacion fina (viento)
     float foam = 1.0f;             // espuma de crestas y orilla
     float shore_foam = 1.5f;       // ancho de la espuma de orilla (m)
-    float shore_waves = 1.0f;      // olas que rompen en la playa
+    float shore_waves = 1.0f;      // olas que rompen en la playa (tamano; 0 = ninguna)
+    float shore_variety = 1.0f;    // en series y de tamanos distintos (0 = todas iguales)
+    float shore_break = 1.0f;      // fuerza con que rompen (labio, espuma y salpicadura)
     float caustics = 1.0f;
     float scattering = 1.0f;       // luz a traves de las crestas
     float foam_persistence = 4.0f; // segundos que dura la espuma de las crestas (oceano)
@@ -80,6 +83,8 @@ struct WaterBody {
     // --- Lo que lo toca ---
     float ripple_strength = 1.0f;  // ondas de lo que se mueve por el agua (1 = como en la vida real)
     float contact_foam = 1.0f;     // espuma alrededor de rocas, postes y cascos
+    float wake_foam = 1.0f;        // estela: la espuma que deja detras lo que cruza el agua deprisa
+    float wake_seconds = 20.0f;    // y lo que tarda en borrarse (s)
     bool dry_hulls = true;         // sin agua dentro de las barcas
 
     // --- Fisica (Jolt) ---
@@ -125,13 +130,8 @@ WaterSample sampleWater(const WaterBody& body, const core::Mat4& world, const co
 core::Vec3 gerstner(const WaterBody& body, float x, float z, float time, core::Vec3* normal = nullptr,
                     float* jacobian = nullptr, float depth = 1000.0f);
 
-// Olas de orilla en un punto (x, z relativos al origen del agua) con `depth` m
-// de agua y el fondo bajando hacia `gradient` (m por m): altura (m). La MISMA
-// cuenta que shoreWave en water_common.glsl.
-float shoreWave(float x, float z, float depth, core::Vec2 gradient, float time, float period, float height, core::Vec2 wind);
-// Periodo (s) y altura (m) de las olas de orilla del oceano, segun su oleaje.
-core::Vec2 oceanShore(float significant_height, float peak_wavelength);
-inline constexpr float kShoreSlope = 1.0f / 15.0f;  // playa de referencia (la fase de las olas de orilla)
+// Las olas que llegan a la playa de esa agua, segun su oleaje (height 0 = no hay).
+ShoreSea shoreSea(const WaterBody& body);
 
 // Linea central del rio en el mundo, subdividida (Catmull-Rom) cada `step` m:
 // posicion y ancho por punto.

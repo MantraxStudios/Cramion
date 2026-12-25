@@ -443,12 +443,6 @@ struct GiAtrousPush {
 // Mapa de lluvia: resolucion (con ~180 m de escenario, texeles de ~9 cm).
 constexpr std::uint32_t kRainMapSize = 2048;
 
-// Nubes: fraccion del cielo cubierta y densidad (multiplica la extincion).
-// Sombra de las nubes: 512^2 texeles sobre 16 km (31 m por texel; son sombras
-// grandes y suaves).
-constexpr std::uint32_t kCloudShadowSize = 512;
-constexpr float kCloudShadowExtent = 16000.0f;
-
 // Barrera de layout para un rango de capas de un array de profundidad.
 vk::ImageMemoryBarrier2 depthLayersBarrier(vk::Image image, std::uint32_t base_layer,
                                            std::uint32_t layer_count, vk::ImageLayout old_layout,
@@ -733,24 +727,6 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
             }
         }
 
-        // Luz volumetrica: camara, luces, cascadas + su mapa, la profundidad,
-        // las sombras de focos y puntuales + sus matrices, y la irradiancia
-        // del cielo (armonicos esfericos: la luz del cielo que dispersa el
-        // polvo en todas direcciones).
-        // Binding 9: los volumenes de niebla locales.
-        const std::array<Type, 10> volumetric_bindings = {
-            Type::eUniformBuffer,        Type::eUniformBuffer,        Type::eUniformBuffer,
-            Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
-            Type::eCombinedImageSampler, Type::eUniformBuffer,        Type::eStorageBuffer,
-            Type::eUniformBuffer};
-        FullscreenPassDesc volumetric{};
-        volumetric.fragment_shader = "volumetric.frag.spv";
-        volumetric.bindings = volumetric_bindings;
-        volumetric.push_constant_size = sizeof(GpuVolumetricPush);
-        volumetric.color_format = kHdrFormat;
-        volumetric.filter = vk::Filter::eNearest;
-        volumetric_pass_.create(device_, volumetric);
-
         FullscreenPassDesc bloom_down{};
         bloom_down.fragment_shader = "bloom_down.frag.spv";
         bloom_down.bindings = one_texture;
@@ -954,22 +930,6 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
             rr_guides_pass_.create(device_, guides);
         }
 
-        // Nubes: camara + ruido 3D + LUT del cielo (ambiente).
-        const std::array<Type, 3> cloud_bindings = {Type::eUniformBuffer,
-                                                    Type::eCombinedImageSampler,
-                                                    Type::eCombinedImageSampler};
-        FullscreenPassDesc clouds{};
-        clouds.fragment_shader = "clouds.frag.spv";
-        clouds.bindings = cloud_bindings;
-        clouds.push_constant_size = sizeof(GpuCloudPush);
-        clouds.color_format = kHdrFormat;
-        clouds_pass_.create(device_, clouds);
-        // Sombra de las nubes: el mismo shader (modo mapa de sombra) y los
-        // mismos recursos, sobre un cuadrado del suelo.
-        FullscreenPassDesc cloud_shadow = clouds;
-        cloud_shadow.color_format = vk::Format::eR16Sfloat;
-        cloud_shadow_pass_.create(device_, cloud_shadow);
-
         FullscreenPassDesc shafts{};
         shafts.fragment_shader = "light_shafts.frag.spv";
         shafts.bindings = two_textures;
@@ -1063,12 +1023,10 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
                     vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
                     vk::ImageAspectFlagBits::eColor);
     ibl_probe_.create(device_, sky_lut_);
-    createTransparentFog();  // v3-transparentes: tras la sonda (lee su irradiancia)
+    air_volume_.create(device_, kMaxFramesInFlight);
+    createTransparentFog();  // v3-transparentes: tras la sonda (lee su irradiancia) y el volumen del aire
     reflection_probe_.create(device_);
-    cloud_noise_.create(device_);
-    cloud_shadow_image_.create(device_, vk::Extent2D{kCloudShadowSize, kCloudShadowSize}, vk::Format::eR16Sfloat,
-                               vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
-                               vk::ImageAspectFlagBits::eColor);
+    clouds_.create(device_, kMaxFramesInFlight);
     terrain_pass_.setKeepCpuCopy(device_.rayTracingSupported());
     foliage_pass_.setKeepCpuCopy(device_.rayTracingSupported());
     if (device_.rayTracingSupported()) {
@@ -1179,7 +1137,7 @@ void VulkanRenderer::shutdown() {
 
     skinned_models_.clear();
     retired_models_.clear();
-    ray_pinned_textures_.clear();
+    rt_tree_albedo_.reset();
     render_textures_.clear();
     retired_render_textures_.clear();
     actor_draws_.clear();
@@ -1204,7 +1162,6 @@ void VulkanRenderer::shutdown() {
     rcas_sets_.clear();
     outline_sets_.clear();
     game_outline_sets_.clear();
-    clouds_sets_.clear();
     gi_atrous_sets_.clear();
     gi_temporal_sets_.clear();
     gi_filter_pool_ = nullptr;
@@ -1222,7 +1179,6 @@ void VulkanRenderer::shutdown() {
     ssao_sets_.clear();
     // Antes que su pool: si no, su destructor los libera sobre un pool (y un
     // dispositivo) ya destruidos y el motor revienta al cerrar.
-    volumetric_sets_.clear();
     post_pool_ = nullptr;
     post_process_sets_.clear();
     lighting_sets_.clear();
@@ -1288,10 +1244,6 @@ void VulkanRenderer::shutdown() {
     rcas_pass_.destroy();
     easu_ldr_pass_.destroy();
     rcas_ldr_pass_.destroy();
-    clouds_pass_.destroy();
-    // Sin esto su pipeline se liberaba en el destructor, con el dispositivo
-    // ya destruido: crash en el driver al cerrar el editor o el juego.
-    cloud_shadow_pass_.destroy();
     rt_shadow_temporal_sets_.clear();
     rt_shadow_spatial_sets_.clear();
     rt_reflection_temporal_sets_.clear();
@@ -1329,7 +1281,6 @@ void VulkanRenderer::shutdown() {
     bloom_down_pass_.destroy();
     ssao_pass_.destroy();
     gtao_pass_.destroy();
-    volumetric_pass_.destroy();
     terrain_pass_.destroy();
     voxel_pass_.destroy();
     foliage_pass_.destroy();
@@ -1406,11 +1357,10 @@ void VulkanRenderer::shutdown() {
     dof_focus_pass_.destroy();
     ray_tracing_.destroy();
     environment_.destroy();
-    clouds_image_.destroy();
-    cloud_shadow_image_.destroy();
-    cloud_noise_.destroy();
+    clouds_.destroy();
     reflection_probe_.destroy();
     destroyTransparents();  // v3-transparentes
+    air_volume_.destroy();
     ibl_probe_.destroy();
     sky_lut_.destroy();
     ssao_image_.destroy();
@@ -1717,7 +1667,8 @@ void VulkanRenderer::createDescriptors() {
     // (+ las sombras por rayos de las luces locales.)
     // (+ los dos mapas de la oclusion del cielo vista desde arriba.)
     // (+ el array de cubos de las sondas colocadas, binding 31.)
-    pool_sizes[1].descriptorCount = kMaxFramesInFlight * (GBuffer::kColorAttachmentCount + 22);
+    // (+ la sombra del sol de las plantas, binding 32.)
+    pool_sizes[1].descriptorCount = kMaxFramesInFlight * (GBuffer::kColorAttachmentCount + 23);
 
     vk::DescriptorPoolCreateInfo pool_info{};
     pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
@@ -1867,7 +1818,6 @@ void VulkanRenderer::createDescriptors() {
         return vk::raii::DescriptorSets(device_.handle(), alloc);
     };
     ssao_sets_ = allocate(ssao_pass_, kMaxFramesInFlight);
-    volumetric_sets_ = allocate(volumetric_pass_, kMaxFramesInFlight);
     bloom_down_sets_ = allocate(bloom_down_pass_, kBloomLevels);
     bloom_up_sets_ = allocate(bloom_up_pass_, kBloomLevels - 1);
     composite_sets_ = allocate(composite_pass_, kMaxFramesInFlight);
@@ -1911,7 +1861,6 @@ void VulkanRenderer::createDescriptors() {
     ssgi_sets_ = allocate(ssgi_pass_, kMaxFramesInFlight);
     ssr_sets_ = allocate(ssr_pass_, kMaxFramesInFlight);
     ssr_resolve_sets_ = allocate(ssr_resolve_pass_, kMaxFramesInFlight * 2);  // por frame y ojo
-    clouds_sets_ = allocate(clouds_pass_, kMaxFramesInFlight);
 
     // --- Filtro de la GI ---
     {
@@ -2453,15 +2402,15 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             // los lotes de lo rigido, que comparten los del modelo).
             draw.morph = prep.morph;  // (primer paso)
             if (draw.morph != UINT32_MAX) {
-                // Lo que las formas sacan de la malla base: la esfera crece (con
-                // el peso mayor y la escala mayor del objeto).
-                float weight = 1.0f;
-                for (const float w : actor.blend_weights) weight = std::max(weight, std::abs(w));
+                // Lo que las formas con peso sacan de la malla base: la esfera
+                // crece (con la escala mayor del objeto). Contar tambien las que
+                // estan a 0 la hacia de decenas de metros en un modelo con muchas,
+                // y se dibujaba en todas las cascadas.
                 const core::Mat4& t = draw.transform;
                 const float scale = std::max({core::length(Vec3{t.m[0][0], t.m[0][1], t.m[0][2]}),
                                               core::length(Vec3{t.m[1][0], t.m[1][1], t.m[1][2]}),
                                               core::length(Vec3{t.m[2][0], t.m[2][1], t.m[2][2]})});
-                draw.bounds_radius += skinned_models_[actor.model].morphReach() * weight * scale;
+                draw.bounds_radius += morph_instances_[draw.morph].reach * scale;
             }
             // Dibujando una Render Texture: lo que la muestra (la pantalla) no lo
             // ve su camara; si no, sale dentro de si misma una y otra vez (tunel).
@@ -3185,6 +3134,10 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             skinned.bone_count = draw.bone_entries;
             skinned.data = draw.model < scene.models().size() ? scene.models()[draw.model].get() : nullptr;
             if (draw.morph < morph_instances_.size()) skinned.morph_base = morph_instances_[draw.morph].vertex_base;
+            // Los que se ven pequenos (un cuerpo de 2 m a mas de 25), cada 2, 3
+            // o 4 frames: sus rayos no enseñan una postura de hace 30 ms.
+            const float seen = draw.bounds_radius / std::max(std::sqrt(distance), 0.01f);
+            skinned.interval = seen > 0.04f ? 1u : seen > 0.018f ? 2u : seen > 0.009f ? 3u : 4u;
             // Con sombra: tambien el bit de los escenarios (los rayos de sombra
             // del sol los ven sin cambiar su mascara).
             skinned.mask = scene::rtInstanceMask(
@@ -3236,14 +3189,11 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             rt_idle_wait_ = std::chrono::seconds(
                 device_.videoMemory(used, budget) && used > budget / 100 * 85 ? 1 : 10);
         } else if (now - rt_idle_since_ > rt_idle_wait_) {
-            // Sin waitIdle: la escena y sus texturas fijadas las sueltan los
-            // frames en vuelo (cola de retirada del dispositivo).
+            // Sin waitIdle: la escena y sus texturas las sueltan los frames en
+            // vuelo (cola de retirada del dispositivo).
             ray_tracing_.releaseScene();
-            if (!ray_pinned_textures_.empty()) {
-                device_.retireAfterGpu(
-                    std::vector<std::shared_ptr<const void>>(ray_pinned_textures_.begin(), ray_pinned_textures_.end()));
-            }
-            ray_pinned_textures_.clear();
+            if (rt_tree_albedo_) device_.retireAfterGpu({std::move(rt_tree_albedo_)});
+            rt_tree_albedo_.reset();
             ray_traced_models_ = 0;
             rt_scene_dirty_ = true;
             rt_idle_ = false;
@@ -3927,6 +3877,26 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
     }
 }
 
+void VulkanRenderer::bindPlantShadow(std::uint32_t frame_index) {
+    const std::uint32_t revision = terrain_pass_.plantShadowRevision();
+    if (frame_index >= kMaxFramesInFlight || plant_shadow_bound_[frame_index] == revision) return;
+    plant_shadow_bound_[frame_index] = revision;
+    const vk::ImageView map = terrain_pass_.plantShadowView();
+    if (!map) return;  // modo compatible
+    if (lighting_pass_.hasBinding(32) && frame_index < lighting_sets_.size()) {
+        const vk::DescriptorImageInfo info{terrain_pass_.plantShadowSampler(), map, compat::depthReadOnlyLayout()};
+        vk::WriteDescriptorSet write{};
+        write.dstSet = *lighting_sets_[frame_index];
+        write.dstBinding = 32;
+        write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        write.setImageInfo(info);
+        device_.handle().updateDescriptorSets(write, nullptr);
+    }
+    if (device_.rayTracingSupported()) {
+        ray_tracing_.setPlantShadow(device_, frame_index, terrain_pass_.plantShadowSampler(), map);
+    }
+}
+
 void VulkanRenderer::updateLightingDescriptors() {
     // Se rehace cada vez que cambia el G-buffer (al redimensionar la ventana).
 
@@ -4027,8 +3997,8 @@ void VulkanRenderer::updateLightingDescriptors() {
 
         vk::DescriptorImageInfo clouds_info{};
         clouds_info.sampler = *lighting_pass_.sampler();
-        clouds_info.imageView = *clouds_image_.view();
-        clouds_info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        clouds_info.imageView = *clouds_.result().view();
+        clouds_info.imageLayout = VolumetricClouds::kLayout;
 
         // Sin HDR, la LUT del cielo ocupa su hueco (el shader no lo lee).
         vk::DescriptorImageInfo environment_hdr_info = sky_info;
@@ -4037,7 +4007,7 @@ void VulkanRenderer::updateLightingDescriptors() {
             environment_hdr_info.imageView = *environment_.view();
         }
 
-        std::array<vk::WriteDescriptorSet, 29> writes{};
+        std::array<vk::WriteDescriptorSet, 30> writes{};
 
         writes[0].dstSet = *lighting_sets_[i];
         writes[0].dstBinding = 0;
@@ -4139,10 +4109,11 @@ void VulkanRenderer::updateLightingDescriptors() {
         writes[21].descriptorType = vk::DescriptorType::eCombinedImageSampler;
         writes[21].setImageInfo(environment_hdr_info);
 
+        // El volumen del aire (en el modo compatible no existe el binding).
         vk::DescriptorImageInfo volumetric_info{};
-        volumetric_info.sampler = *lighting_pass_.sampler();
-        volumetric_info.imageView = *volumetric_image_.view();
-        volumetric_info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        volumetric_info.sampler = *air_volume_.sampler();
+        volumetric_info.imageView = *air_volume_.view();
+        volumetric_info.imageLayout = vk::ImageLayout::eGeneral;
         writes[22].dstSet = *lighting_sets_[i];
         writes[22].dstBinding = 22;
         writes[22].descriptorType = vk::DescriptorType::eCombinedImageSampler;
@@ -4150,8 +4121,8 @@ void VulkanRenderer::updateLightingDescriptors() {
 
         vk::DescriptorImageInfo cloud_shadow_info{};
         cloud_shadow_info.sampler = *lighting_pass_.sampler();
-        cloud_shadow_info.imageView = *cloud_shadow_image_.view();
-        cloud_shadow_info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        cloud_shadow_info.imageView = *clouds_.shadow().view();
+        cloud_shadow_info.imageLayout = VolumetricClouds::kLayout;
         writes[23].dstSet = *lighting_sets_[i];
         writes[23].dstBinding = 23;
         writes[23].descriptorType = vk::DescriptorType::eCombinedImageSampler;
@@ -4202,6 +4173,16 @@ void VulkanRenderer::updateLightingDescriptors() {
         writes[28].dstBinding = 28;
         writes[28].descriptorType = vk::DescriptorType::eCombinedImageSampler;
         writes[28].setImageInfo(sky_scene_info);
+
+        // La sombra del sol de las plantas (en el modo compatible no hay).
+        vk::DescriptorImageInfo plant_shadow_info{};
+        plant_shadow_info.sampler = terrain_pass_.plantShadowSampler();
+        plant_shadow_info.imageView = terrain_pass_.plantShadowView();
+        plant_shadow_info.imageLayout = compat::depthReadOnlyLayout();
+        writes[29].dstSet = *lighting_sets_[i];
+        writes[29].dstBinding = 32;
+        writes[29].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        writes[29].setImageInfo(plant_shadow_info);
 
         // Modo compatible: el layout no tiene todos (16 texturas).
         std::vector<vk::WriteDescriptorSet> used;
@@ -4261,8 +4242,8 @@ void VulkanRenderer::updateGlassDescriptors() {
                 vk::DescriptorImageInfo{*reflection_probe_.sampler(), *reflection_probe_.view(cube),
                                         vk::ImageLayout::eShaderReadOnlyOptimal};
         }
-        // Luz volumetrica: el agua la aplica hasta su superficie (la
-        // iluminacion la aplico hasta el fondo, que queda detras).
+        // La luz volumetrica en 2D de antes: vacia (el agua lee el volumen del
+        // aire con la niebla de lo transparente, su set 3).
         images[6] = vk::DescriptorImageInfo{*lighting_pass_.sampler(), *volumetric_image_.view(),
                                             vk::ImageLayout::eShaderReadOnlyOptimal};
 
@@ -4292,6 +4273,9 @@ void VulkanRenderer::updateGlassDescriptors() {
         // Las luces por clusteres de este frame (iluminacion y vidrio).
         writeLightClusterDescriptors(i);
     }
+    // El fondo visto a traves del agua: su color y su normal, sin la luz de fuera.
+    water_pass_.setSurface({*lighting_pass_.sampler(), *gbuffer_.albedo().view(), vk::ImageLayout::eShaderReadOnlyOptimal},
+                           {*lighting_pass_.sampler(), *gbuffer_.normal().view(), vk::ImageLayout::eShaderReadOnlyOptimal});
 }
 
 void VulkanRenderer::updatePostDescriptors() {
@@ -4363,9 +4347,14 @@ void VulkanRenderer::updatePostDescriptors() {
                       compat::depthReadOnlyLayout());
         write_texture(ssao_sets_[i], 2, ssao_pass_.sampler(), gbuffer_.normal(), kRead);
 
-        // Luz volumetrica: camara, luces, cascadas, su mapa (con el
-        // muestreador de comparacion de las sombras) y la profundidad.
-        {
+        // Volumen del aire: camara, luces, cascadas, su mapa (con el
+        // muestreador de comparacion de las sombras) y la profundidad. Los
+        // demas huecos (10-14 y 16) son de AirVolume.
+        if (air_volume_.available()) {
+            if (i == 0) {
+                air_volume_.bindDepth(device_, *ssao_pass_.sampler(), *gbuffer_.depth().view(), compat::depthReadOnlyLayout());
+            }
+            const vk::raii::DescriptorSet& air_set = air_volume_.set(i);
             vk::DescriptorBufferInfo lights_info{*light_buffers_[i].handle(), 0, sizeof(GpuLights)};
             vk::DescriptorBufferInfo shadows_info{*shadow_buffers_[i].handle(), 0,
                                                   sizeof(GpuShadows)};
@@ -4374,27 +4363,27 @@ void VulkanRenderer::updatePostDescriptors() {
                                                                             &shadows_info};
             for (std::uint32_t b = 0; b < 3; ++b) {
                 vk::WriteDescriptorSet buffer_write{};
-                buffer_write.dstSet = *volumetric_sets_[i];
+                buffer_write.dstSet = *air_set;
                 buffer_write.dstBinding = b;
                 buffer_write.descriptorType = vk::DescriptorType::eUniformBuffer;
                 buffer_write.setBufferInfo(*buffers[b]);
                 device_.handle().updateDescriptorSets(buffer_write, nullptr);
             }
-            write_texture(volumetric_sets_[i], 3, shadow_map_.sampler(), shadow_map_.image(),
+            write_texture(air_set, 3, shadow_map_.sampler(), shadow_map_.image(),
                           compat::depthReadOnlyLayout());
-            write_texture(volumetric_sets_[i], 4, volumetric_pass_.sampler(), gbuffer_.depth(),
+            write_texture(air_set, 4, ssao_pass_.sampler(), gbuffer_.depth(),
                           compat::depthReadOnlyLayout());
 
             // Sombras de las luces locales (el mismo muestreador de
             // comparacion que las cascadas, como en la iluminacion).
-            write_texture(volumetric_sets_[i], 5, shadow_map_.sampler(),
+            write_texture(air_set, 5, shadow_map_.sampler(),
                           local_shadow_maps_.spotImage(), compat::depthReadOnlyLayout());
-            write_texture(volumetric_sets_[i], 6, shadow_map_.sampler(),
+            write_texture(air_set, 6, shadow_map_.sampler(),
                           local_shadow_maps_.pointImage(), compat::depthReadOnlyLayout());
             vk::DescriptorBufferInfo local_info{*local_shadow_buffers_[i].handle(), 0,
                                                 sizeof(GpuLocalShadows)};
             vk::WriteDescriptorSet local_write{};
-            local_write.dstSet = *volumetric_sets_[i];
+            local_write.dstSet = *air_set;
             local_write.dstBinding = 7;
             local_write.descriptorType = vk::DescriptorType::eUniformBuffer;
             local_write.setBufferInfo(local_info);
@@ -4402,7 +4391,7 @@ void VulkanRenderer::updatePostDescriptors() {
 
             vk::DescriptorBufferInfo sky_info{*ibl_probe_.irradianceBuffer().handle(), 0, VK_WHOLE_SIZE};
             vk::WriteDescriptorSet sky_write{};
-            sky_write.dstSet = *volumetric_sets_[i];
+            sky_write.dstSet = *air_set;
             sky_write.dstBinding = 8;
             sky_write.descriptorType = vk::DescriptorType::eStorageBuffer;
             sky_write.setBufferInfo(sky_info);
@@ -4410,11 +4399,18 @@ void VulkanRenderer::updatePostDescriptors() {
 
             vk::DescriptorBufferInfo fog_info{*fog_volume_buffers_[i].handle(), 0, sizeof(GpuFogVolumes)};
             vk::WriteDescriptorSet fog_write{};
-            fog_write.dstSet = *volumetric_sets_[i];
+            fog_write.dstSet = *air_set;
             fog_write.dstBinding = 9;
             fog_write.descriptorType = vk::DescriptorType::eUniformBuffer;
             fog_write.setBufferInfo(fog_info);
             device_.handle().updateDescriptorSets(fog_write, nullptr);
+            // Cuanto cielo ve cada superficie (el alfa de la GI): el aire de un
+            // interior es mas oscuro.
+            write_texture(air_set, AirVolume::kGiBinding, lighting_pass_.sampler(), gi_image_, vk::ImageLayout::eGeneral);
+            // El cielo que se ve de fondo (la niebla coge su color) y la sombra
+            // de las nubes, los mismos de la iluminacion.
+            write_texture(air_set, AirVolume::kSkyBinding, lighting_pass_.sampler(), sky_lut_, kRead);
+            write_texture(air_set, AirVolume::kCloudShadowBinding, lighting_pass_.sampler(), clouds_.shadow(), VolumetricClouds::kLayout);
         }
 
         // SSGI: camara + profundidad + normales + imagen del frame anterior
@@ -4487,7 +4483,12 @@ void VulkanRenderer::updatePostDescriptors() {
             inputs.path_output = (rt_targets_key_ & 6u) == 4u ? *ssr_image_.view() : *scene_color_.view();
             inputs.accumulation = *path_tracing_accumulation_.view();
             inputs.shadow_output = *rt_shadow_mask_.view();
-            inputs.cloud_shadow = *cloud_shadow_image_.view();
+            inputs.cloud_shadow = *clouds_.shadow().view();
+            inputs.clouds = *clouds_.result().view();
+            inputs.air = *air_volume_.view();
+            inputs.air_sampler = *air_volume_.sampler();
+            inputs.plant_shadow = terrain_pass_.plantShadowView();
+            inputs.plant_shadow_sampler = terrain_pass_.plantShadowSampler();
             inputs.sampler = *ssgi_pass_.sampler();
             inputs.environment_sampler = *ibl_probe_.sampler();
             ray_tracing_.updateFrameSet(device_, i, inputs);
@@ -4654,21 +4655,9 @@ void VulkanRenderer::updatePostDescriptors() {
             }
         }
 
-        // Nubes: camara + ruido 3D (con su muestreador, que repite) + cielo.
-        vk::WriteDescriptorSet clouds_camera = write;
-        clouds_camera.dstSet = *clouds_sets_[i];
-        device_.handle().updateDescriptorSets(clouds_camera, nullptr);
-        vk::DescriptorImageInfo noise_info{};
-        noise_info.sampler = *cloud_noise_.sampler();
-        noise_info.imageView = *cloud_noise_.view();
-        noise_info.imageLayout = kRead;
-        vk::WriteDescriptorSet noise_write{};
-        noise_write.dstSet = *clouds_sets_[i];
-        noise_write.dstBinding = 1;
-        noise_write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
-        noise_write.setImageInfo(noise_info);
-        device_.handle().updateDescriptorSets(noise_write, nullptr);
-        write_texture(clouds_sets_[i], 2, clouds_pass_.sampler(), sky_lut_, kRead);
+        // Nubes: la camara, la profundidad y la LUT del cielo de este frame.
+        clouds_.bind(device_, i, *camera_buffers_[i].handle(), sizeof(GpuCamera), gbuffer_.depth(), sky_lut_, ibl_probe_);
+        if (i == 0) transparent_fog_.bindClouds(device_, lighting_pass_.sampler(), *clouds_.result().view(), *clouds_.shadow().view());
     }
 
     // Bloom: cada nivel de bajada lee el anterior (el primero, la imagen HDR);
@@ -4849,7 +4838,7 @@ std::uint32_t VulkanRenderer::desiredShadowResolution() const {
         return static_cast<std::uint32_t>(std::clamp(wanted, 512, 2048));
     }
     if (user_graphics_.shadow_resolution > 0) {
-        return static_cast<std::uint32_t>(std::clamp(user_graphics_.shadow_resolution, 512, 8192));
+        return static_cast<std::uint32_t>(std::clamp(user_graphics_.shadow_resolution, 512, shadow_memory_tight_ ? 4096 : 8192));
     }
     // Movil: la imagen del juego es de 720-1080 lineas y cada cascada se
     // escribe entera en memoria (en una GPU de movil, lo caro): 1024 en Baja
@@ -4857,7 +4846,30 @@ std::uint32_t VulkanRenderer::desiredShadowResolution() const {
     // (Baja: 512. Con 35 m de alcance cada cascada cubre poco y en una Mali
     // las sombras de los voxeles eran 30-45 ms con 1024.)
     if (mobile_level_ >= 0) return mobile_level_ == 0 ? 512u : mobile_level_ == 1 ? 1024u : mobile_level_ == 2 ? 1536u : 2048u;
-    return shadowResolutionFor(hardware_.tier);
+    const std::uint32_t automatic = shadowResolutionFor(hardware_.tier);
+    return shadow_memory_tight_ ? std::min(automatic, 4096u) : automatic;
+}
+
+void VulkanRenderer::watchShadowMemory(std::uint64_t used, std::uint64_t limit, bool crowded) {
+    if (shadow_memory_tight_ || limit == 0) return;
+    // Pasada de largo, o justa y con las texturas ya a menos de la mitad.
+    const bool over = used > limit || (crowded && texture_pixel_scale_ > 1.9f);
+    shadow_memory_over_ = over ? shadow_memory_over_ + 1 : 0;
+    if (shadow_memory_over_ < 6 || shadow_map_.resolution() < 4096) return;
+    shadow_memory_tight_ = true;
+    if (shadowMapOutdated()) {
+        std::cout << "[Vulkan] Memoria de video llena (" << used / (1024 * 1024) << " de " << limit / (1024 * 1024)
+                  << " MB): las sombras del sol bajan de " << shadow_map_.resolution() << " a " << desiredShadowResolution()
+                  << " para dejar sitio a las texturas\n";
+        shadow_map_dirty_ = settings_dirty_ = true;  // applyPendingResize
+    }
+}
+
+void VulkanRenderer::forgetShadowMemory() {
+    shadow_memory_over_ = 0;
+    if (!shadow_memory_tight_) return;
+    shadow_memory_tight_ = false;
+    if (initialized_ && shadowMapOutdated()) shadow_map_dirty_ = settings_dirty_ = true;
 }
 
 std::uint32_t VulkanRenderer::desiredTextureSize() const {
@@ -4909,6 +4921,7 @@ void VulkanRenderer::setGraphicsSettings(const GraphicsSettings& settings) {
     const bool changed = !(settings == user_graphics_);
     if (changed) rr_budget_scale_ = 1.0f;
     user_graphics_ = settings;
+    if (changed) forgetShadowMemory();
     asset::setMaxTextureSize(desiredTextureSize());
     updateRenderScaleStart();  // antes del reinicio: parte de ahi
     budget_.setEnabled(settings.adaptive);
@@ -5156,6 +5169,9 @@ void VulkanRenderer::updateRenderScaleFloor() {
         return;
     }
     budget_.setRenderScaleFloor(floor_exempt_ ? 0.0f : renderScaleFloor(outputExtent().height, floor_base_scale_));
+    budget_.setTemporalUpscaler(!xr_.running() &&
+                                (graphics_.upscaler == Upscaler::Dlss || graphics_.upscaler == Upscaler::Fsr3 ||
+                                 graphics_.upscaler == Upscaler::Taa));
 }
 
 void VulkanRenderer::updateRenderScaleStart() {
@@ -5367,22 +5383,27 @@ void VulkanRenderer::createRenderTargets() {
     rt_shadow_history_valid_ = false;
     rt_reflection_history_valid_ = false;
 
-    // La luz volumetrica tambien es suave: media resolucion. Se deja como
-    // textura desde el principio (las caras de la sonda no la dibujan).
-    volumetric_image_.create(device_, bloomLevelExtent(extent, 0), kHdrFormat, target_usage,
+    // El hueco de la luz volumetrica en 2D de antes (water.frag lo declara):
+    // un texel sin luz y con transmitancia 1. El aire va en air_volume_.
+    volumetric_image_.create(device_, vk::Extent2D{1, 1}, kHdrFormat,
+                             vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
                              vk::ImageAspectFlagBits::eColor);
     device_.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
         pipelineBarrier(cmd, colorBarrier(*volumetric_image_.handle(), vk::ImageLayout::eUndefined,
-                                          vk::ImageLayout::eShaderReadOnlyOptimal,
-                                          vk::PipelineStageFlagBits2::eTopOfPipe,
-                                          vk::AccessFlagBits2::eNone,
-                                          vk::PipelineStageFlagBits2::eFragmentShader,
+                                          vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eTopOfPipe,
+                                          vk::AccessFlagBits2::eNone, vk::PipelineStageFlagBits2::eTransfer,
+                                          vk::AccessFlagBits2::eTransferWrite));
+        cmd.clearColorImage(*volumetric_image_.handle(), vk::ImageLayout::eTransferDstOptimal,
+                            vk::ClearColorValue{0.0f, 0.0f, 0.0f, 1.0f},
+                            vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
+        pipelineBarrier(cmd, colorBarrier(*volumetric_image_.handle(), vk::ImageLayout::eTransferDstOptimal,
+                                          vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits2::eTransfer,
+                                          vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eFragmentShader,
                                           vk::AccessFlagBits2::eShaderSampledRead));
     });
 
-    // Las nubes son suaves: media resolucion.
-    clouds_image_.create(device_, bloomLevelExtent(extent, 0), kHdrFormat, target_usage,
-                         vk::ImageAspectFlagBits::eColor);
+    // Las nubes, a media resolucion.
+    clouds_.resize(device_, bloomLevelExtent(extent, 0));
 
     // Suma de caminos del path tracing (resolucion interna completa, 16 bytes
     // por pixel: solo con el path tracing encendido).
@@ -5537,7 +5558,6 @@ void VulkanRenderer::createRenderTargets() {
             {&rt_reflection_temporal_, "RtReflectionTemporal"},
             {&rt_reflection_history_, "RtReflectionHistory"},
             {&volumetric_image_, "Volumetric"},
-            {&clouds_image_, "Clouds"},
             {&path_tracing_accumulation_, "PathTracingAccum"},
             {&rr_diffuse_albedo_, "RrDiffuseAlbedo"},
             {&rr_specular_albedo_, "RrSpecularAlbedo"},
@@ -5618,7 +5638,11 @@ void VulkanRenderer::clearModels() {
     device_.waitIdle();
     skinned_models_.clear();
     retired_models_.clear();
-    ray_pinned_textures_.clear();
+    texture_pixel_scale_ = 1.0f;
+    texture_hold_ = 0.0f;
+    texture_hold_until_ = {};
+    model_lod_retry_.clear();
+    forgetShadowMemory();
 
     // Lo que dependia de la escena anterior se rehace: el mapa de lluvia
     // (se dibuja una vez), las cascadas guardadas y las sombras locales.
@@ -5632,8 +5656,8 @@ void VulkanRenderer::clearModels() {
     if (ray_tracing_.sceneBuilt()) ray_tracing_.releaseScene();
     rt_scene_dirty_ = true;
     rt_model_edit_pending_ = false;
+    rt_changed_models_.clear();
     ray_traced_models_ = 0;
-    ray_pinned_.clear();
     model_evicted_.clear();
     model_last_seen_.clear();
     // Las cajas guardadas de los actores eran de estos modelos.
@@ -5659,7 +5683,6 @@ void VulkanRenderer::uploadModels(const scene::Scene& scene) {
         triangle_count_ += model->indices.size() / 3;
     }
     for (const SkinnedModel& model : skinned_models_) model.waitUpload();
-    ray_pinned_.assign(skinned_models_.size(), false);
     model_evicted_.assign(skinned_models_.size(), false);
     model_last_seen_.assign(skinned_models_.size(), std::chrono::steady_clock::now());
     frame_timings_.upload_ms +=
@@ -5763,17 +5786,18 @@ void VulkanRenderer::installModel(const scene::Scene& scene, std::uint32_t index
     if (fresh.materialSamplerRevision() != 0 && fresh.materialSamplerRevision() != skinned_pass_.samplerRevision()) {
         fresh.refreshSampler(device_, skinned_pass_);
     }
-    // Un modelo que la escena de rayos ya tiene y cambia de verdad (edicion,
-    // no la vuelta del streaming ni otro detalle de texturas): los rayos lo
-    // veran cuando se rehaga entera (al rato, por si se sigue editando). Los
+    // Un modelo que la escena de rayos ya tiene y cambia de verdad (edicion o
+    // otra tela en su indice, no la vuelta del streaming ni otro detalle de
+    // texturas): lo cambia prepareRayTracingScene, solo a el y al poco. Los
     // que no tiene (nuevos, fuera de la GPU al construirla) entran solos en
     // prepareRayTracingScene (addModel) cuando se dibujan, sin rehacerla.
     // Sin escena construida y con el trazado en uso, la pide: el juego la
     // construye en la pantalla de carga, antes que los modelos, se quedaba
     // vacia ("la escena no tiene geometria") y nada volvia a pedirla.
     const bool rt_built = ray_tracing_.sceneBuilt();
-    const bool rt_edit = rt_built && !restore && ray_tracing_.hasModel(index);
-    if (rt_edit || (!rt_built && rayTracingWanted())) {
+    if (rt_built && !restore && ray_tracing_.hasModel(index)) {
+        rtModelChanged(index);
+    } else if (!rt_built && rayTracingWanted()) {
         // Lo nuevo o cambiado reinicia la espera (rafagas de una carga: una sola
         // construccion); volver a la GPU o cambiar el detalle de las texturas
         // no la alarga (si no, con el streaming la primera escena no llegaba
@@ -5792,7 +5816,9 @@ void VulkanRenderer::installModel(const scene::Scene& scene, std::uint32_t index
         bindRenderTextures(index);
     } else {
         model_evicted_[index] = false;
-        pinRayTracedTextures(index);  // la escena de rayos sigue con las de antes
+        // Otro detalle o la vuelta a la GPU: los rayos pasan a las texturas nuevas. Lo que
+        // cambia de verdad (edicion) lo ven al rehacer la escena, y hasta entonces lo de antes.
+        if (restore) ray_tracing_.updateModelTextures(index, skinned_models_[index].textures(), fresh.textures());
         retired_models_.push_back(RetiredModel{std::move(skinned_models_[index]), kMaxFramesInFlight + 1});
         skinned_models_[index] = std::move(fresh);
         bindRenderTextures(index);
@@ -6014,7 +6040,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     camera_data.motion[2] = isolated() ? 0u : 1u;
     if (!isolated()) {
         jitter_ndc_ = jitter_ndc;
-        taa_reproject_ = motion_view_projection_ * core::inverse(unjittered);
+        taa_reproject_ = core::reprojection(motion_view_projection_, unjittered);
         history_view_projection_ = motion_view_projection_;
         motion_view_projection_ = unjittered;
         history_jittered_view_projection_ = main_jittered_view_projection_;
@@ -6077,8 +6103,21 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     // w: fuerza de la sombra del sol para los rayos (rt_common.glsl). Sin sol
     // (la luna bajo el horizonte) 0: su rayo de sombra en cada impacto de la
     // GI y los reflejos no cambiaria nada (su luz ya es 0).
-    light_data.ambient_color = toVec4(lights.ambient.color,
-                                      sunShadows() && lights.sun.intensity > 0.0f ? sun_shadow_strength_ : 0.0f);
+    const float sun_shadow = sunShadows() && lights.sun.intensity > 0.0f ? sun_shadow_strength_ : 0.0f;
+    light_data.ambient_color = toVec4(lights.ambient.color, sun_shadow);
+    // La sombra de las plantas y la hierba alta: donde caen sus mapas en este
+    // frame. Los sigue la vista principal; las demas (sondas, Render Textures)
+    // van sin ella. Una vez por frame.
+    if (!isolated()) {
+        if (!xrSecondEye()) {
+            terrain_pass_.planPlantShadow(camera_position_,
+                                          -Vec3{camera_view_.m[0][2], camera_view_.m[1][2], camera_view_.m[2][2]},
+                                          world_origin_, sun_shadow);
+        }
+        const std::array<Vec4, 6>& plants = terrain_pass_.plantShadow();
+        std::copy(plants.begin(), plants.end(), light_data.plant_shadow);
+    }
+    bindPlantShadow(frame_index);
     light_data.sky_sun = toVec4(lights.sky.to_sun, lights.sky.daylight);
     light_data.sky_moon = toVec4(lights.sky.to_moon, lights.sky.twilight);
 
@@ -6480,7 +6519,15 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         const float aerial = std::isfinite(post_.aerial_perspective)
                                  ? std::clamp(post_.aerial_perspective, 0.0f, 16.0f)
                                  : 0.0f;
-        light_data.fog_range = Vec4{fog_min, fog_max, aerial, 0.0f};
+        // w: altura de la base, en las coordenadas de la escena (el origen
+        // flotante tambien se mueve en vertical).
+        light_data.fog_range = Vec4{fog_min, fog_max, aerial,
+                                    static_cast<float>(static_cast<double>(post_.fog_base_height) - world_origin_[1])};
+        const auto lin = [](float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f); };
+        light_data.fog_color = Vec4{lin(post_.fog_color.x), lin(post_.fog_color.y), lin(post_.fog_color.z),
+                                    std::clamp(post_.fog_sky, 0.0f, 1.0f)};  // w: cuanto tapa las nubes de arriba
+        light_data.air_volume = Vec4{airReach(), airSlices(), fogInVolume() ? 1.0f : 0.0f, 0.0f};
+        fog_lights_ = {light_data.air_volume, light_data.fog_color, light_data.fog_range};
     }
     // y: luz volumetrica. No en las caras de la sonda: su imagen es de la
     // camara de pantalla.
@@ -6493,19 +6540,18 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                                   post_.contact_shadows && !capturing_ ? std::max(post_.contact_shadow_length, 0.0f) : 0.0f,
                                   temporal_filter ? static_cast<float>(noise_frame_ % 64u) : -1.0f};
     if (!isolated()) {
-        // Vuelve a 0 cada 84000 s, el minimo comun multiplo de los periodos
-        // del ruido que mueve (forma 12000 s, detalle 583.3 s, fino 145.8 s):
-        // sin salto, y el float del shader no pierde precision con el editor
-        // abierto muchas horas.
-        constexpr double kCloudTimePeriod = 84000.0;
-        cloud_time_ = std::fmod(cloud_time_ + static_cast<double>(frame_delta_seconds_), kCloudTimePeriod);
-        // El viento se acumula (cambiar su direccion no hace saltar las nubes).
+        // El viento se acumula (cambiar su direccion no hace saltar las nubes)
+        // y da la vuelta donde el ruido se repite: sin salto y sin perder
+        // precision con el editor abierto muchas horas.
         const float wind_angle = cloud_settings_.wind_direction * (core::kPi / 180.0f);
-        constexpr double kWindPeriod = 168000.0;
         cloud_wind_offset_[0] = std::fmod(cloud_wind_offset_[0] + static_cast<double>(std::cos(wind_angle) *
-                                              cloud_settings_.wind_speed * frame_delta_seconds_), kWindPeriod);
+                                              cloud_settings_.wind_speed * frame_delta_seconds_), VolumetricClouds::kPeriod);
         cloud_wind_offset_[1] = std::fmod(cloud_wind_offset_[1] + static_cast<double>(std::sin(wind_angle) *
-                                              cloud_settings_.wind_speed * frame_delta_seconds_), kWindPeriod);
+                                              cloud_settings_.wind_speed * frame_delta_seconds_), VolumetricClouds::kPeriod);
+        // El de la niebla (m/s), tambien acumulado.
+        fog_wind_offset_[0] += static_cast<double>(post_.fog_wind.x) * frame_delta_seconds_;
+        fog_wind_offset_[1] += static_cast<double>(post_.fog_wind.y) * frame_delta_seconds_;
+        fog_wind_offset_[2] += static_cast<double>(post_.fog_wind.z) * frame_delta_seconds_;
     }
 
     // Sonda de reflexion: el cubo nuevo entra fundiendose con el anterior.
@@ -6545,67 +6591,39 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     sky_push_.moon = toVec4(lights.sky.to_moon, kMoonIlluminance);
     // Color del cielo del componente Sky (degradado o tinte del sol).
     fillSkyColors(sky_push_, sky_colors_, lights.sky.to_sun);
+    // El cielo se ve desde donde esta la camara: a la altura de las nubes hay la
+    // mitad de aire encima. De 25 en 25 m (no se nota): asi, al andar, la LUT y el
+    // IBL siguen valiendo de un frame a otro (recordSkyLutPass).
+    if (!isolated()) {
+        const double altitude = static_cast<double>(camera_position_.y) + world_origin_[1];
+        sky_push_.sun_tint.w = static_cast<float>(std::clamp(std::floor(altitude / 25.0) * 0.025, 0.0, 60.0));
+    }
 
-    cloud_push_.to_light_time = toVec4(ibl_to_light_, static_cast<float>(cloud_time_));
-    cloud_push_.light_coverage = toVec4(ibl_light_radiance_, std::clamp(cloud_settings_.coverage, 0.0f, 1.0f));
-    // x = frame del ruido con que empieza cada rayo (0..63), o -1 para que
-    // no cambie. Que cambie solo vale si un filtro temporal lo promedia, y
-    // con menos de 64 pasos (palanca Clouds del presupuesto al minimo) ni el
-    // TAA lo tapa: sin filtro las nubes temblaban (con 32 pasos cambiaba de
-    // un frame a otro el 35 % de sus pixeles; banco --clouds --sky).
-    const bool cloud_noise_moves = temporal_filter && post_.cloud_steps >= 64;
-    // zw = origen del mundo (origen flotante) modulo 168 km: el ruido de forma
-    // se repite cada 24 km y el de detalle cada 3.5 km, asi que las nubes no
-    // saltan al desplazarse el mundo y el numero sigue siendo pequeno.
-    constexpr double kCloudPeriod = 168000.0;
-    cloud_push_.params = Vec4{cloud_noise_moves ? static_cast<float>(noise_frame_ % 64) : -1.0f,
-                              std::max(cloud_settings_.density, 0.0f),
-                              static_cast<float>(std::fmod(world_origin_[0] - cloud_wind_offset_[0], kCloudPeriod)),
-                              static_cast<float>(std::fmod(world_origin_[2] - cloud_wind_offset_[1], kCloudPeriod))};
+    // --- Nubes: lo de esta vista (VolumetricClouds) ---
     {
-        const float bottom = std::max(cloud_settings_.bottom, 50.0f);
-        const float wind_angle = cloud_settings_.wind_direction * (core::kPi / 180.0f);
-        // w: pasos maximos por rayo (palanca Clouds del presupuesto; de ellos
-        // salen los de la luz).
-        cloud_push_.layer = Vec4{bottom, bottom + std::max(cloud_settings_.thickness, 100.0f),
-                                 std::clamp(cloud_settings_.type, 0.0f, 1.0f),
-                                 static_cast<float>(std::clamp(post_.cloud_steps, 8, 128))};
-        // Las cimas van por delante con el viento (mas rapido en altura).
-        cloud_push_.wind = Vec4{std::cos(wind_angle), std::sin(wind_angle),
-                                std::min(cloud_settings_.wind_speed * 40.0f, 1500.0f), 0.0f};
-        // Mapa de sombra centrado en la camara, pegado a sus texeles (no tiembla).
-        const float texel = kCloudShadowExtent / static_cast<float>(kCloudShadowSize);
-        const Vec4 eye = camera_data.position;
-        const float cx = std::floor(eye.x / texel) * texel;
-        const float cz = std::floor(eye.z / texel) * texel;
+        VolumetricClouds::View view{};
+        view.to_light = ibl_to_light_;
+        view.light_radiance = ibl_light_radiance_;
+        view.to_sun = lights.sky.to_sun;
+        view.camera = core::Vec3{camera_data.position.x, camera_data.position.y, camera_data.position.z};
+        for (int axis = 0; axis < 3; ++axis) view.world_origin[axis] = world_origin_[axis];
+        view.wind_offset[0] = cloud_wind_offset_[0];
+        view.wind_offset[1] = cloud_wind_offset_[1];
         // Destello de un rayo dentro de las nubes (sistema de ambiente).
-        cloud_push_.flash = toVec4(precipitation_.flash_position, std::max(precipitation_.flash, 0.0f));
-        cloud_shadow_push_ = cloud_push_;
-        cloud_shadow_push_.wind.w = 1.0f;
-        // Su ruido no cambia nunca: un texel del mapa cubre 31 m de suelo y
-        // ningun filtro temporal tapa un parpadeo tan grande.
-        cloud_shadow_push_.params.x = -1.0f;
-        cloud_shadow_push_.shadow = Vec4{cx, cz, kCloudShadowExtent, std::clamp(cloud_settings_.shadow_strength, 0.0f, 1.0f)};
-        cloud_push_.shadow = cloud_shadow_push_.shadow;
-        const bool cloud_shadows = cloudsActive() && cloud_settings_.shadows && cloud_settings_.shadow_strength > 0.0f;
-        // El mapa se rehace cada frame, salvo en la vista principal con la
-        // palanca Clouds al maximo (cada N frames). La iluminacion lee el
-        // centro con el que se dibujo; otra vista (sonda, Render Texture, ojo
-        // de VR) lo dibuja desde su camara y la principal lo rehace despues.
-        if (!isolated() && !xr_view_frame_) {
-            const auto interval = static_cast<std::uint32_t>(std::max(post_.cloud_shadow_interval, 1));
-            cloud_shadow_redraw_ = !cloud_shadow_valid_ || ++cloud_shadow_age_ >= interval;
-            if (cloud_shadow_redraw_) {
-                cloud_shadow_age_ = 0;
-                cloud_shadow_drawn_ = cloud_shadow_push_.shadow;
-                cloud_shadow_valid_ = cloud_shadows;
-            }
-        } else {
-            cloud_shadow_redraw_ = true;
-            cloud_shadow_valid_ = false;
-            cloud_shadow_drawn_ = cloud_shadow_push_.shadow;
-        }
-        light_data.cloud_shadow = cloud_shadows ? cloud_shadow_drawn_ : Vec4{};
+        view.flash = toVec4(precipitation_.flash_position, std::max(precipitation_.flash, 0.0f));
+        view.aerial = light_data.fog_range.z;
+        view.delta = frame_delta_seconds_;
+        view.steps = post_.cloud_steps;
+        view.shadow_interval = post_.cloud_shadow_interval;
+        view.active = cloudsActive();
+        // El cielo nublado en todas direcciones: algo lo refleja, no solo da luz.
+        view.dome = rayTracingActive() || !water_pass_.empty();
+        view.isolated = isolated();
+        view.probe = capturing_;
+        view.second_eye = xrSecondEye();
+        light_data.cloud_shadow = clouds_.update(frame_index, cloud_settings_, view);
+        // La luz ambiente ya lleva las nubes: no hace falta agrisarla.
+        if (clouds_.lightsSky()) light_data.clouds.w = 0.0f;
         // Sin trazado de rayos: lo que tapa el cielo desde arriba. Uno que toca
         // redibujar (planSkyMap) se dibuja en este mismo frame, antes de la
         // iluminacion: tambien vale. (Antes, tras crearlo o mover el origen,
@@ -6666,8 +6684,18 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     if (!isolated()) {
         std::uint64_t hash = 1469598103934665603ull;
         const auto* bytes = reinterpret_cast<const std::uint8_t*>(&light_data);
-        for (std::size_t i = 0; i < offsetof(GpuLights, probes); ++i) {
-            hash = (hash ^ bytes[i]) * 1099511628211ull;
+        const auto add = [&](std::size_t from, std::size_t size) {
+            for (std::size_t i = from; i < from + size; ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
+        };
+        add(0, offsetof(GpuLights, probes));
+        // La niebla de la formula va dentro de la suma de caminos; la del
+        // volumen se pone encima y puede cambiar sin empezar de nuevo.
+        if (volumetricActive()) {
+            hash ^= 1;
+        } else {
+            add(offsetof(GpuLights, clouds) + sizeof(float), 2 * sizeof(float));
+            add(offsetof(GpuLights, fog_range), sizeof(core::Vec4));
+            add(offsetof(GpuLights, fog_color), sizeof(core::Vec4));
         }
         if (hash != path_tracing_lights_hash_) {
             path_tracing_lights_hash_ = hash;
@@ -6803,7 +6831,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                                                        return !d.per_submesh && d.cast_shadows;
                                                    }));
             if (animated) shadow_cache_used_frame_ = frame_count_;
-            const bool want = shadow_map_.canCacheStatic() &&
+            const bool want = shadow_map_.canCacheStatic() && !(shadow_memory_tight_ && shadow_map_.resolution() >= 4096) &&
                               (animated || (shadow_map_.hasStaticCache() && frame_count_ - shadow_cache_used_frame_ < 600));
             if (want != shadow_map_.hasStaticCache()) {
                 want_shadow_cache_ = want;
@@ -7082,6 +7110,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     if (local_shadow_maps_dirty_) applyLocalShadowMaps();
     if (shadow_cache_dirty_) applyShadowCache();
     if (texture_filtering_dirty_) applyTextureFiltering();
+    applyAirVolume();
     applyTransparents();  // v3-transparentes
     // En VR la segunda vista del editor (Escena y Juego a la vez) no se
     // dibuja: el casco necesita la GPU para llegar a sus Hz.
@@ -7923,9 +7952,9 @@ void VulkanRenderer::captureProbeFace(const scene::Scene& scene) {
 
     recordShadowPass(cmd, current_frame_);
     recordSkyLutPass(cmd);
-    recordCloudPass(cmd, current_frame_);
     recordGeometryPass(cmd, current_frame_);
     recordSsaoPass(cmd, current_frame_);
+    recordCloudPass(cmd, current_frame_);
     recordSsgiPass(cmd, current_frame_);
     recordSsrPass(cmd, current_frame_);
     recordLightingPass(cmd, current_frame_, probe_capture_);
@@ -8096,12 +8125,17 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     recordMorph(cmd, frame_index);
     // Escena de rayos: terreno esculpido, BLAS rehechas y la TLAS de este
     // frame (en la GPU, sin pararla).
-    if (ray_tracing_.sceneBuilt()) ray_tracing_.recordUpdates(cmd, frame_index);
+    if (ray_tracing_.sceneBuilt()) {
+        ray_tracing_.recordUpdates(cmd, frame_index,
+                                   [&](const char* part) { markPass(cmd, frame_index, part); });
+    }
+    markPass(cmd, frame_index, "Escena de rayos");
     // Hierba: las briznas visibles de este frame (compute). En las capturas
     // aisladas (sondas, Render Textures) no avanza el reloj del viento.
-    terrain_pass_.setGrassCrowns(foliage_pass_.origin(), foliage_pass_.species());
+    terrain_pass_.setGrassCrowns(foliage_pass_.origin(), foliage_pass_.canopySpecies());
     terrain_pass_.recordGrassCull(cmd, frame_index, camera_position_, camera_view_projection_,
                                   isolated() ? 0.0f : frame_delta_seconds_);
+    markPass(cmd, frame_index, "Recorte de plantas");
     // Voxeles: secciones rehechas (romper/poner bloques) y las visibles.
     if (voxel_pass_.recordUploads(cmd, frame_index)) {
         staticGeometryChanged();
@@ -8131,15 +8165,19 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     // Vegetacion: recorte y niveles de detalle en la GPU (antes de las sombras).
     foliage_pass_.recordCull(cmd, frame_index, camera_position_, camera_view_projection_, frame_delta_seconds_);
     if (!xrSecondEye()) recordFoliageShadowCull(cmd, frame_index, /*update_stats=*/!isolated());
+    markPass(cmd, frame_index, "Recorte de arboles");
     water_pass_.setLowQuality(liteLighting() || game_unlit_);  // F2-7: SSR del agua mas corto en Baja
     // Movil en Baja: agua sencilla (sin reflejos por pantalla, detalle fino, ondas ni causticas). UNLIT: tambien.
     water_pass_.setLowestQuality(mobile_level_ == 0 || game_unlit_);
     water_pass_.setCamera(camera_position_, -Vec3{camera_view_.m[0][2], camera_view_.m[1][2], camera_view_.m[2][2]},
-                          !isolated() && !xrSecondEye());
+                          camera_view_projection_, !isolated() && !xrSecondEye());
     water_pass_.prepare(frame_index);
     // Oceano FFT: el oleaje de este frame (compute + mipmaps), una vez por
     // frame; las vistas aisladas usan el ultimo.
-    if (!isolated() && !xrSecondEye() && !water_pass_.empty()) water_pass_.recordSimulation(cmd, frame_index);
+    if (!isolated() && !xrSecondEye() && !water_pass_.empty()) {
+        water_pass_.recordSimulation(cmd, frame_index);
+        markPass(cmd, frame_index, "Simulacion del agua");
+    }
     // Liquidos: los subpasos de este frame (compute; una vez por frame).
     if (!isolated() && !xrSecondEye()) fluid_pass_.recordSimulate(cmd, frame_index);
     // Todo lo de arriba (terreno, escena de rayos, hierba, vegetacion, oceano,
@@ -8168,14 +8206,16 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     if (!xrSecondEye()) {
         recordShadowPass(cmd, frame_index);
         markPass(cmd, frame_index, "Sombras (cascadas)");
+        if (!isolated()) {
+            terrain_pass_.recordPlantShadow(cmd, frame_index, skin_sets_[frame_index]);
+            markPass(cmd, frame_index, "Sombra de las plantas");
+        }
         recordFarShadows(cmd, frame_index);
         recordLocalShadowPass(cmd, frame_index);
         markPass(cmd, frame_index, "Sombras locales");
         recordSkyLutPass(cmd);
         markPass(cmd, frame_index, "Cielo + IBL");
     }
-    recordCloudPass(cmd, frame_index);
-    markPass(cmd, frame_index, "Nubes");
     fire_pass_.recordUpload(cmd, frame_index);  // mapa de quemado antes de la geometria
     if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Mapa de quemado");
     if (!water_pass_.empty() && !isolated() && !xrSecondEye()) {
@@ -8189,19 +8229,24 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
         markPass(cmd, frame_index, "Oclusion del cielo");
     }
     recordGeometryPass(cmd, frame_index);
+    recordWaterWet(cmd, frame_index);
     markPass(cmd, frame_index, "Geometria + culling");
     recordSsaoPass(cmd, frame_index);
     markPass(cmd, frame_index, "SSAO");
+    recordCloudPass(cmd, frame_index);
+    markPass(cmd, frame_index, "Nubes");
     recordSsgiPass(cmd, frame_index);
     markPass(cmd, frame_index, "GI");
     recordSsrPass(cmd, frame_index);
     markPass(cmd, frame_index, "Reflejos");
-    recordVolumetricPass(cmd, frame_index);
-    markPass(cmd, frame_index, "Volumetrica");
     recordRtShadowPass(cmd, frame_index);
     if (rt_shadows_this_frame_) markPass(cmd, frame_index, "Sombras por rayos");
     recordPathTraceRealtimePass(cmd, frame_index);
     if (rr_guides_this_frame_) markPass(cmd, frame_index, "Path tracing (tiempo real)");
+    // Detras de los rayos: con el path tracing en tiempo real, cuanto cielo ve
+    // el aire de un interior sale de lo que acaban de trazar.
+    recordVolumetricPass(cmd, frame_index);
+    markPass(cmd, frame_index, "Volumetrica");
     recordLightingPass(cmd, frame_index, scene_color_);
     markPass(cmd, frame_index, "Iluminacion");
     recordPathTracePass(cmd, frame_index);
@@ -9509,57 +9554,149 @@ void VulkanRenderer::recordSsaoPass(const vk::raii::CommandBuffer& cmd,
                                  nullptr);
 }
 
+// --- El volumen del aire (AirVolume.h) ---
+
+// Hasta donde llega (m): lo que pida la niebla por altura, el polvo y el mas
+// lejano de los volumenes de niebla (de 25 en 25 m: que el reparto de las
+// rebanadas no cambie en cada paso de la camara).
+float VulkanRenderer::airReach() const {
+    float reach = 0.0f;
+    if (post_.volumetric_density > 0.0f) reach = std::clamp(post_.volumetric_max_distance, 1.0f, 500.0f);
+    const float fog = std::clamp(post_.fog_volume_distance, 50.0f, 600.0f);
+    if (post_.fog_density > 0.0f) reach = std::max(reach, fog);
+    float volumes = 0.0f;
+    for (const FogVolume& v : fog_volumes_) {
+        if (v.density <= 0.0f) continue;
+        const auto axis = [&](int i) { return Vec3{v.world.m[i][0], v.world.m[i][1], v.world.m[i][2]}; };
+        const float extent = 0.87f * std::max({core::length(axis(0)), core::length(axis(1)), core::length(axis(2))});
+        volumes = std::max(volumes, core::length(axis(3) - camera_position_) + extent);
+    }
+    if (volumes > 0.0f) reach = std::max(reach, std::min(std::ceil(volumes / 25.0f) * 25.0f, fog));
+    return std::max(reach, 20.0f);
+}
+
+float VulkanRenderer::airSlices() const {
+    if (post_.volumetric_steps >= 32) return static_cast<float>(AirVolume::kSlices);
+    return post_.volumetric_steps >= 16 ? 64.0f : 40.0f;
+}
+
+// Lo crea la primera vez que hace falta y lo rehace si cambia la resolucion
+// interna. Con la GPU parada: los sets que lo leen se reescriben.
+void VulkanRenderer::applyAirVolume() {
+    if (!air_volume_.available() || !volumetricWanted() || air_volume_.fits(render_extent_)) return;
+    device_.waitIdle();
+    air_history_valid_ = false;
+    try {
+        air_volume_.ensure(device_, render_extent_);
+    } catch (const std::exception& e) {
+        std::cerr << "[Vulkan] Sin el volumen del aire: " << e.what() << " (queda la niebla analitica)\n";
+        air_volume_.giveUp();
+    }
+    updateLightingDescriptors();
+    if (device_.rayTracingSupported()) ray_tracing_.setAirVolume(device_, *air_volume_.sampler(), *air_volume_.view());
+    transparent_fog_.bindVolume(device_, air_volume_.sampler(), air_volume_.view());
+}
+
 void VulkanRenderer::recordVolumetricPass(const vk::raii::CommandBuffer& cmd,
                                           std::uint32_t frame_index) {
-    // Va despues del SSAO: la profundidad y las cascadas ya son texturas. Con
-    // la luz volumetrica apagada, o sin polvo ni volumenes de niebla, no se
-    // dibuja (lighting.frag y el agua no la leen: environment.y = 0).
+    // Va despues del SSAO y la GI: la profundidad y las cascadas ya son
+    // texturas. Con la luz volumetrica apagada, o sin niebla, polvo ni
+    // volumenes de niebla, no se calcula (nadie lo lee: environment.y = 0).
     if (!volumetricActive()) {
+        if (!isolated()) air_history_valid_ = false;
         return;
     }
-    pipelineBarrier(cmd, discardToAttachment(*volumetric_image_.handle()));
+    const auto lin = [](float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f); };
+    // Parte de una baldosa de ruido en la que cae una coordenada (0..1): el
+    // ruido va anclado al mundo, no al origen flotante.
+    const auto tile = [](double v) { return static_cast<float>(v - std::floor(v)); };
+    const double time = weather_time_;
 
-    // Volumenes de niebla locales: mundo -> local y el color en lineal. El
-    // rayo llega hasta el mas lejano (hasta 250 m).
+    // Volumenes de niebla locales: mundo -> local y el color en lineal.
     GpuFogVolumes fog{};
-    float fog_reach = 0.0f;
-    const Vec3 eye = camera_position_;
     for (const FogVolume& v : fog_volumes_) {
         if (fog.count[0] >= kMaxFogVolumes || v.density <= 0.0f) continue;
         GpuFogVolume& g = fog.volumes[fog.count[0]++];
         g.to_local = core::inverse(v.world);
-        const auto lin = [](float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f); };
         g.color_density = Vec4{lin(v.color.x), lin(v.color.y), lin(v.color.z), v.density};
+        // Cuatro grumos por baldosa: el grumo mide 1 / noise_scale metros.
+        const double tiles = std::max(v.noise_scale, 0.001f) * 0.25;
         g.params = Vec4{static_cast<float>(v.shape), std::clamp(v.edge_falloff, 0.0f, 1.0f),
-                        std::clamp(v.noise, 0.0f, 1.0f), std::max(v.noise_scale, 0.001f)};
-        const Vec3 center{v.world.m[3][0], v.world.m[3][1], v.world.m[3][2]};
-        const float extent = 0.87f * std::max({std::sqrt(v.world.m[0][0] * v.world.m[0][0] + v.world.m[0][1] * v.world.m[0][1] + v.world.m[0][2] * v.world.m[0][2]),
-                                               std::sqrt(v.world.m[1][0] * v.world.m[1][0] + v.world.m[1][1] * v.world.m[1][1] + v.world.m[1][2] * v.world.m[1][2]),
-                                               std::sqrt(v.world.m[2][0] * v.world.m[2][0] + v.world.m[2][1] * v.world.m[2][1] + v.world.m[2][2] * v.world.m[2][2])});
-        const Vec3 d{center.x - eye.x, center.y - eye.y, center.z - eye.z};
-        fog_reach = std::max(fog_reach, std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) + extent);
+                        std::clamp(v.noise, 0.0f, 1.0f), static_cast<float>(tiles)};
+        const auto side = [&](int i) { return core::length(Vec3{v.world.m[i][0], v.world.m[i][1], v.world.m[i][2]}); };
+        g.shape = Vec4{std::clamp(v.height_fade, 0.0f, 1.0f), std::min({side(0), side(1), side(2)}), 0.0f, 0.0f};
+        g.noise_offset = Vec4{tile(world_origin_[0] * tiles + 0.0275 * time), tile(world_origin_[1] * tiles + 0.0075 * time),
+                              tile(world_origin_[2] * tiles + 0.0175 * time), 0.0f};
     }
     fog_volume_buffers_[frame_index].write(&fog, sizeof(fog));
 
+    // El tramo con polvo lo elige el post-procesado (60 m por defecto).
     GpuVolumetricPush push{};
-    // Anisotropia 0.6: polvo y humo finos dispersan sobre todo hacia delante.
-    // 60 m: mas alla el mapa de sombras ya es grueso y el efecto no aporta
-    // (salvo para llegar a los volumenes de niebla).
-    // El tramo con polvo lo elige el post-procesado (60 m por defecto); el
-    // rayo llega ademas hasta los volumenes de niebla.
     const float dust_max = std::clamp(post_.volumetric_max_distance, 1.0f, 500.0f);
     const float dust_min = std::clamp(post_.volumetric_min_distance, 0.0f, dust_max - 0.5f);
-    push.params = Vec4{post_.volumetric_density, post_.volumetric_anisotropy, weather_time_,
-                       std::max(std::min(fog_reach, 250.0f), dust_max)};
+    push.params = Vec4{std::max(post_.volumetric_density, 0.0f), post_.volumetric_anisotropy, 0.0f, 0.0f};
+    // x = 1: el cielo que ve cada punto viene del path tracing en tiempo real
+    // (recordPathTraceRealtimePass), con el ruido de un camino por pixel.
     // y = 1: sin luces puntuales ni focos (palanca Volumetric al maximo: solo
     // el sol y el cielo; con muchas luces eran casi todo el coste).
-    push.quality = Vec4{static_cast<float>(std::clamp(post_.volumetric_steps, 8, 32)),
-                        post_.volumetric_local_lights ? 0.0f : 1.0f, dust_min, dust_max};
-    drawFullscreen(cmd, volumetric_pass_, &volumetric_sets_[frame_index], volumetric_image_,
-                   &push);
+    push.quality = Vec4{rr_guides_this_frame_ ? 1.0f : 0.0f, post_.volumetric_local_lights ? 0.0f : 1.0f, dust_min, dust_max};
 
-    pipelineBarrier(cmd, writtenToSampled(*volumetric_image_.handle()));
-    recordTransparentFroxels(cmd, frame_index, push);  // v3-transparentes: la misma luz en froxels
+    // --- Historia ---
+    // El peso de lo nuevo sale del tiempo, no de los frames: a 30 y a 60 por
+    // segundo la luz del aire tarda lo mismo en seguir a lo que se mueve.
+    const bool main_view = !isolated();
+    const bool history = main_view && air_history_valid_;
+    constexpr float kSettleSeconds = 0.16f;
+    const float dt = std::clamp(frame_delta_seconds_, 0.001f, 0.25f);
+    const float reach = airReach();
+    const float slices = airSlices();
+
+    GpuAirVolume air{};
+    air.previous_view_projection = air_previous_view_projection_;
+    air.previous_camera = toVec4(air_previous_camera_, history ? 1.0f : 0.0f);
+    air.grid = Vec4{reach, slices, air_previous_reach_, air_previous_slices_};
+    if (main_view) {
+        // Donde se mira dentro de cada celda: la sucesion R3 (Roberts, 2018),
+        // que reparte por igual cualquier tramo seguido de frames.
+        ++air_frame_;
+        const double n = static_cast<double>(air_frame_ % 65536u);
+        air.jitter = Vec4{tile(0.5 + n * 0.8191725133961645), tile(0.5 + n * 0.6710436067037893),
+                          tile(n * 0.5497004779019703), std::clamp(1.0f - std::exp(-dt / kSettleSeconds), 0.04f, 0.6f)};
+    }
+
+    // --- Niebla por altura ---
+    const float fog_min = std::max(post_.fog_min_distance, 0.0f);
+    const float fog_max = post_.fog_max_distance > 0.0f ? std::max(post_.fog_max_distance, fog_min) : 1.0e9f;
+    air.fog = Vec4{std::max(post_.fog_density, 0.0f), std::max(post_.fog_height_falloff, 0.0001f),
+                   static_cast<float>(static_cast<double>(post_.fog_base_height) - world_origin_[1]),
+                   std::clamp(post_.fog_sky, 0.0f, 1.0f)};
+    air.fog_span = Vec4{fog_min, fog_max, main_view ? 1.0f : 0.0f, 0.0f};
+    air.fog_color = Vec4{lin(post_.fog_color.x), lin(post_.fog_color.y), lin(post_.fog_color.z),
+                         std::clamp(post_.fog_anisotropy, 0.0f, 0.95f)};
+    // Una baldosa del ruido grande son ocho bancos, y la del fino la quinta
+    // parte; aplastados a la mitad (los bancos son mas anchos que altos).
+    constexpr double kFlat = 2.0;
+    const double large = 1.0 / (8.0 * std::clamp(post_.fog_bank_size, 1.0f, 5000.0f));
+    const double fine = large * 5.0;
+    air.banks = Vec4{std::clamp(post_.fog_banks, 0.0f, 1.0f), static_cast<float>(large), static_cast<float>(fine),
+                     static_cast<float>(kFlat)};
+    // El fino va un tercio mas deprisa: los jirones se deshacen y se rehacen.
+    const auto drifted = [&](int axis, double speed) { return world_origin_[axis] - speed * fog_wind_offset_[axis]; };
+    air.noise_large = Vec4{tile(drifted(0, 1.0) * large), tile(drifted(1, 1.0) * kFlat * large),
+                           tile(drifted(2, 1.0) * large), 0.0f};
+    air.noise_fine = Vec4{tile(drifted(2, 1.35) * fine), tile(drifted(1, 1.35) * kFlat * fine),
+                          tile(drifted(0, 1.35) * fine), 0.0f};  // (se lee con los ejes cambiados: zyx)
+    air.noise_dust = Vec4{tile(world_origin_[0] * 0.175 + 0.0175 * time), tile(world_origin_[1] * 0.175 + 0.005 * time),
+                          tile(world_origin_[2] * 0.175 + 0.0125 * time), 0.0f};
+
+    air_volume_.record(device_, cmd, frame_index, air, push, main_view);
+    if (main_view) {
+        air_previous_view_projection_ = camera_view_projection_;
+        air_previous_camera_ = camera_position_;
+        air_previous_reach_ = reach;
+        air_previous_slices_ = slices;
+        air_history_valid_ = true;
+    }
 }
 
 // Sombras por rayos de las luces locales (rt_shadows.comp): en cada pixel,
@@ -10235,6 +10372,57 @@ void VulkanRenderer::copySceneForTransparency(const vk::raii::CommandBuffer& cmd
 
 // Agua: sobre la imagen HDR (tras el vidrio), con la copia de lo que hay
 // detras para la refraccion y la profundidad de solo lectura.
+void VulkanRenderer::recordWaterWet(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
+    if (!water_pass_.wetAvailable() || isolated() || drawModeNow() != SceneDrawMode::Lit) return;
+    // La profundidad se lee y el color se multiplica encima. Despues todo queda
+    // como lo dejo la geometria (recordSsaoPass lo pasa a textura).
+    const auto depth_barrier = [&](vk::ImageLayout from, vk::ImageLayout to, vk::PipelineStageFlags2 src_stage,
+                                   vk::AccessFlags2 src_access, vk::PipelineStageFlags2 dst_stage, vk::AccessFlags2 dst_access) {
+        vk::ImageMemoryBarrier2 b{};
+        b.srcStageMask = src_stage;
+        b.srcAccessMask = src_access;
+        b.dstStageMask = dst_stage;
+        b.dstAccessMask = dst_access;
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.image = *gbuffer_.depth().handle();
+        b.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1};
+        return b;
+    };
+    using Stage = vk::PipelineStageFlagBits2;
+    using Access = vk::AccessFlagBits2;
+    const auto blend = [&](vk::Image image) {
+        return colorBarrier(image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eColorAttachmentOptimal,
+                            Stage::eColorAttachmentOutput, Access::eColorAttachmentWrite, Stage::eColorAttachmentOutput,
+                            Access::eColorAttachmentRead | Access::eColorAttachmentWrite);
+    };
+    pipelineBarrier(cmd, {depth_barrier(compat::depthAttachmentLayout(), compat::depthReadOnlyLayout(), Stage::eLateFragmentTests,
+                                        Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead),
+                          blend(*gbuffer_.albedo().handle()), blend(*gbuffer_.normal().handle())});
+    const vk::Extent2D extent = gbuffer_.extent();
+    std::array<vk::RenderingAttachmentInfo, 2> targets{};
+    targets[0].imageView = *gbuffer_.albedo().view();
+    targets[1].imageView = *gbuffer_.normal().view();
+    for (vk::RenderingAttachmentInfo& target : targets) {
+        target.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
+        target.loadOp = vk::AttachmentLoadOp::eLoad;
+        target.storeOp = vk::AttachmentStoreOp::eStore;
+    }
+    vk::RenderingInfo rendering_info{};
+    rendering_info.renderArea = vk::Rect2D{vk::Offset2D{0, 0}, extent};
+    rendering_info.layerCount = 1;
+    rendering_info.setColorAttachments(targets);
+    compat::beginRendering(cmd, rendering_info);
+    cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
+                                    0.0f, 1.0f});
+    cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, extent});
+    water_pass_.recordWet(cmd, frame_index, skin_sets_[frame_index], glass_sets_[frame_index]);
+    compat::endRendering(cmd);
+    pipelineBarrier(cmd, {depth_barrier(compat::depthReadOnlyLayout(), compat::depthAttachmentLayout(), Stage::eFragmentShader,
+                                        Access::eShaderSampledRead, Stage::eEarlyFragmentTests | Stage::eLateFragmentTests,
+                                        Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite)});
+}
+
 void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
     copySceneForTransparency(cmd);
     const vk::Extent2D extent = render_extent_;
@@ -10368,7 +10556,19 @@ void VulkanRenderer::recordPathTracePass(const vk::raii::CommandBuffer& cmd, std
 RayTracing::Push VulkanRenderer::pathTracePush(float samples, std::uint32_t bounces, bool trace) const {
     RayTracing::Push push{};
     // (La matriz no la usa el path tracing: su primer valor lleva el radio del sol.)
-    push.previous_view_projection.m[0][0] = path_tracing_sun_angle_ * 0.5f * std::numbers::pi_v<float> / 180.0f;
+    // Las demas columnas, la niebla (path_trace_common.glsl).
+    core::Mat4& extra = push.previous_view_projection;
+    extra.m[0][0] = path_tracing_sun_angle_ * 0.5f * std::numbers::pi_v<float> / 180.0f;
+    const auto column = [&](int i, const Vec4& v) {
+        extra.m[i][0] = v.x;
+        extra.m[i][1] = v.y;
+        extra.m[i][2] = v.z;
+        extra.m[i][3] = v.w;
+    };
+    column(1, Vec4{fog_lights_[0].x, fog_lights_[0].y, fog_lights_[0].z, volumetricActive() ? 1.0f : 0.0f});
+    column(2, Vec4{fog_lights_[1].x, fog_lights_[1].y, fog_lights_[1].z, fog_lights_[2].w});
+    // (La altura de la base ya va en la columna 2: aqui, cuanto tapa las nubes de arriba.)
+    column(3, Vec4{fog_lights_[2].x, fog_lights_[2].y, fog_lights_[2].z, fog_lights_[1].w});
     push.params = Vec4{static_cast<float>(path_tracing_samples_ + frame_count_ * 7919u % 65536u), samples,
                        static_cast<float>(bounces), trace ? 1.0f : 0.0f};
     return push;
@@ -10414,6 +10614,25 @@ void VulkanRenderer::recordPathTraceRealtimePass(const vk::raii::CommandBuffer& 
 
     ray_tracing_.record(cmd, frame_index, RayTracing::Pass::PathTrace, render_extent_,
                         pathTracePush(-static_cast<float>(path_tracing_realtime_samples_), path_tracing_realtime_bounces_, true));
+
+    // Si cada camino vio el cielo (el alfa) a gi_image_, a media resolucion:
+    // en este modo no hay GI, y sin ese dato el aire de una casa se iluminaba
+    // como el de la calle (volumetric_froxels.comp).
+    if (volumetricActive()) {
+        memoryBarrier(cmd, Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eBlit,
+                      Access::eTransferRead | Access::eTransferWrite);
+        const auto corner = [](const vk::Extent2D& e) {
+            return vk::Offset3D{static_cast<std::int32_t>(e.width), static_cast<std::int32_t>(e.height), 1};
+        };
+        vk::ImageBlit half{};
+        half.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+        half.dstSubresource = half.srcSubresource;
+        half.srcOffsets[1] = corner(ssr_image_.extent());
+        half.dstOffsets[1] = corner(gi_image_.extent());
+        cmd.blitImage(*ssr_image_.handle(), vk::ImageLayout::eGeneral, *gi_image_.handle(), vk::ImageLayout::eGeneral, half,
+                      vk::Filter::eLinear);
+        memoryBarrier(cmd, Stage::eBlit, Access::eTransferWrite, Stage::eComputeShader, Access::eShaderSampledRead);
+    }
 
     barriers.clear();
     for (const VulkanImage* image : guides) {
@@ -11041,8 +11260,18 @@ void VulkanRenderer::shiftOrigin(const core::Vec3& offset) {
     // Lo guardado del frame anterior esta en las coordenadas viejas (la
     // exposicion no: mover el origen no es un corte).
     const bool keep_exposure_reset = exposure_reset_pending_;
+    const bool keep_clouds = clouds_.historyValid();
+    // La del aire si vale: se busca por la vista anterior, que tambien se pasa a
+    // las coordenadas nuevas (y el ruido de los bancos va por el origen).
+    const bool keep_air_history = air_history_valid_;
+    air_previous_view_projection_ = air_previous_view_projection_ * to_old;
+    air_previous_camera_ = air_previous_camera_ - offset;
     invalidateHistory();
     exposure_reset_pending_ = keep_exposure_reset;
+    // La de las nubes si vale: se reproyecta con la matriz de arriba, y sin
+    // ella volverian a empezar (un parpadeo cada kilometro).
+    clouds_.shiftOrigin(keep_clouds);
+    air_history_valid_ = keep_air_history;
     cascades_valid_ = false;
     local_shadows_.invalidate();
     rain_map_ready_ = false;
@@ -11060,6 +11289,8 @@ void VulkanRenderer::invalidateHistory() {
     gi_filter_history_valid_ = false;
     rt_shadow_history_valid_ = false;
     rt_reflection_history_valid_ = false;
+    clouds_.invalidateHistory();
+    air_history_valid_ = false;
     xr_eye1_.taa_valid = xr_eye1_.gi_valid = false;  // el otro ojo
     xr_eye1_.rt_shadow_valid = xr_eye1_.rt_reflection_valid = false;
     // Corte de camara, cambio de vista o escena nueva: la exposicion no viene
@@ -11821,11 +12052,10 @@ void VulkanRenderer::updateModelMaterial(std::uint32_t model, std::uint32_t mate
     }
     // La escena de rayos (reflejos, GI, path tracing): su copia del material
     // (color, metal/rugosidad, emision, tiling), en el siguiente frame. Si
-    // cambio el recorte por alfa (otra geometria de la BLAS), se rehace
-    // (como los modelos editados: con su espera, rt_model_edit_pending_).
+    // cambio el recorte por alfa (otra geometria de la BLAS), entra otra vez
+    // (como los modelos editados).
     if (ray_tracing_.sceneBuilt() && !ray_tracing_.updateMaterial(model, material, skinned_models_[model])) {
-        if (!rt_model_edit_pending_) rt_model_edit_time_ = std::chrono::steady_clock::now();
-        rt_model_edit_pending_ = true;
+        rtModelChanged(model);
     }
 }
 
@@ -13311,27 +13541,8 @@ void VulkanRenderer::recordRainMap(const vk::raii::CommandBuffer& cmd,
 
 void VulkanRenderer::recordCloudPass(const vk::raii::CommandBuffer& cmd,
                                      std::uint32_t frame_index) {
-    // Sombra de las nubes sobre el suelo (antes que la iluminacion). En VR, una
-    // vez por frame: el segundo ojo usa la del primero. Con la palanca Clouds
-    // al maximo, cada pocos frames (updateUniforms decide): entre medias se
-    // queda como textura con lo de la ultima vez.
-    if (!xrSecondEye() && cloud_shadow_redraw_) {
-        pipelineBarrier(cmd, discardToAttachment(*cloud_shadow_image_.handle()));
-        if (cloudsActive() && cloud_settings_.shadows && cloud_settings_.shadow_strength > 0.0f) {
-            drawFullscreen(cmd, cloud_shadow_pass_, &clouds_sets_[frame_index], cloud_shadow_image_,
-                           &cloud_shadow_push_);
-        }
-        pipelineBarrier(cmd, writtenToSampled(*cloud_shadow_image_.handle()));
-    }
-
-    pipelineBarrier(cmd, discardToAttachment(*clouds_image_.handle()));
-    // Apagadas o sin cobertura no se dibujan (la iluminacion no las lee),
-    // pero la imagen queda igualmente como textura para el descriptor.
-    if (cloudsActive()) {
-        drawFullscreen(cmd, clouds_pass_, &clouds_sets_[frame_index], clouds_image_,
-                       &cloud_push_);
-    }
-    pipelineBarrier(cmd, writtenToSampled(*clouds_image_.handle()));
+    // Apagadas o sin cobertura no graba nada (la iluminacion no las lee).
+    clouds_.record(cmd, frame_index, gbuffer_.depth());
 }
 
 void VulkanRenderer::recordCameraFxPass(const vk::raii::CommandBuffer& cmd) {

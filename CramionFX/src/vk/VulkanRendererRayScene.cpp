@@ -175,6 +175,32 @@ std::vector<std::vector<std::uint8_t>> terrainAlbedo(const TerrainPass::RayTraci
     std::vector<std::uint8_t> base(static_cast<std::size_t>(size) * size * 4, 255);
     const std::uint32_t splat = s.splat_resolution;
     const std::uint32_t layers = std::max(s.layer_count, 1u);
+    // Sin repeticion: las manchas grandes del suelo (terrain_layers.glsl), en una
+    // rejilla de unos 2 m (la mas pequena mide 7) y bilineales entre medias.
+    std::uint32_t blotch_cells = 0;
+    std::vector<core::Vec3> blotches;
+    if (s.no_repeat) {
+        blotch_cells = std::clamp(static_cast<std::uint32_t>(s.size * 0.5f), 1u, size);
+        blotches.resize(static_cast<std::size_t>(blotch_cells + 1) * (blotch_cells + 1));
+        const float step = s.size / static_cast<float>(blotch_cells);
+        for (std::uint32_t y = 0; y <= blotch_cells; ++y) {
+            for (std::uint32_t x = 0; x <= blotch_cells; ++x) {
+                blotches[static_cast<std::size_t>(y) * (blotch_cells + 1) + x] =
+                    terrainMacro(static_cast<float>(x) * step + s.pattern_offset.x, static_cast<float>(y) * step + s.pattern_offset.y);
+            }
+        }
+    }
+    const auto blotchAt = [&](std::uint32_t x, std::uint32_t y) {
+        const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(size) * static_cast<float>(blotch_cells);
+        const float fy = (static_cast<float>(y) + 0.5f) / static_cast<float>(size) * static_cast<float>(blotch_cells);
+        const auto x0 = std::min(static_cast<std::uint32_t>(fx), blotch_cells - 1);
+        const auto y0 = std::min(static_cast<std::uint32_t>(fy), blotch_cells - 1);
+        const float tx = fx - static_cast<float>(x0);
+        const float ty = fy - static_cast<float>(y0);
+        const core::Vec3* row = blotches.data() + static_cast<std::size_t>(y0) * (blotch_cells + 1) + x0;
+        const core::Vec3* next = row + blotch_cells + 1;
+        return (row[0] * (1.0f - tx) + row[1] * tx) * (1.0f - ty) + (next[0] * (1.0f - tx) + next[1] * tx) * ty;
+    };
     for (std::uint32_t y = 0; y < size; ++y) {
         const auto sy = std::min(static_cast<std::uint32_t>((static_cast<float>(y) + 0.5f) / size * splat), splat - 1);
         for (std::uint32_t x = 0; x < size; ++x) {
@@ -195,7 +221,12 @@ std::vector<std::vector<std::uint8_t>> terrainAlbedo(const TerrainPass::RayTraci
                 total = 1.0f;
             }
             core::Vec3 color{};
-            for (std::uint32_t l = 0; l < layers; ++l) color = color + s.layer_color[l] * (weights[l] / total);
+            float variation = 0.0f;
+            for (std::uint32_t l = 0; l < layers; ++l) {
+                color = color + s.layer_color[l] * (weights[l] / total);
+                variation += s.layer_variation[l] * (weights[l] / total);
+            }
+            if (s.no_repeat && variation > 0.0f) color = terrainMacroColor(color, blotchAt(x, y), variation);
             // Donde crece la hierba de la GPU se ven sus briznas, mas oscuras que
             // la textura del suelo: con la textura, la luz rebotada del prado
             // salia verde lima en los troncos y paredes.
@@ -247,6 +278,13 @@ std::uint32_t terrainAlbedoSize(const TerrainPass::RayTracingSource& s) {
     return size;
 }
 
+// La capa de textura de un vertice de arbol y de que es: los realistas llevan las
+// dos cosas en el mismo numero (kTreeSurfaceStride); los clasicos, solo la capa.
+std::uint32_t treeLayer(const asset::TreeVertex& v) {
+    return static_cast<std::uint32_t>(v.layer + 0.5f) % static_cast<std::uint32_t>(asset::kTreeSurfaceStride);
+}
+int treeSurface(const asset::TreeVertex& v) { return static_cast<int>(v.layer + 0.5f) / asset::kTreeSurfaceStride; }
+
 bool leafLayer(std::uint32_t layer) {
     return layer == asset::kTreeLayerLeaves || layer == asset::kTreeLayerNeedles || layer == asset::kTreeLayerFrond ||
            layer == asset::kTreeLayerBirchLeaves || layer == asset::kTreeLayerWillowLeaves ||
@@ -271,11 +309,15 @@ RayTracing::ExtraMesh treeMesh(const asset::TreeMeshData& tree, std::uint32_t la
     mesh.triangle_materials.resize(triangles, 0);
     for (std::size_t t = 0; t < triangles; ++t) {
         const asset::TreeVertex& first = tree.vertices[tree.indices[t * 3]];
-        const auto layer = std::min(static_cast<std::uint32_t>(first.layer + 0.5f), layer_count - 1);
+        const auto layer = std::min(treeLayer(first), layer_count - 1);
         if (material_of_layer[layer] < 0) {
             material_of_layer[layer] = static_cast<std::int32_t>(mesh.materials.size());
             RayTracing::ExtraMaterial material;
-            material.alpha_masked = leafLayer(layer);
+            const int surface = treeSurface(first);
+            material.alpha_masked = surface == asset::kTreeSurfaceClassic
+                                        ? leafLayer(layer)
+                                        : surface == asset::kTreeSurfaceLeaf || surface == asset::kTreeSurfaceNeedles ||
+                                              surface == asset::kTreeSurfaceFrond;
             material.roughness = material.alpha_masked ? 0.6f : 0.85f;
             material.texture = static_cast<std::int32_t>(layer_texture_base + layer);
             mesh.materials.push_back(material);
@@ -397,13 +439,17 @@ void VulkanRenderer::buildRayTracingScene(const scene::Scene& scene) {
             texture.mip_count = foliage_pass_.albedoMips();
             extra.textures.push_back(texture);
         }
-        for (std::uint32_t s = 0; s < FoliagePass::kSpecies; ++s) {
-            const asset::TreeMeshData& tree = foliage_pass_.rayTracingMesh(s);
+        for (std::uint32_t t = 0; t < FoliagePass::kTrees; ++t) {
+            const asset::TreeMeshData& tree = foliage_pass_.rayTracingMesh(t);
             if (tree.indices.empty()) continue;
-            rt_species_extra_[s] = static_cast<std::int32_t>(extra.meshes.size());
+            rt_species_extra_[t] = static_cast<std::int32_t>(extra.meshes.size());
             extra.meshes.push_back(treeMesh(tree, layer_base, foliage_pass_.albedoLayers()));
         }
     }
+    // Las texturas de los arboles cambian con las especies: las que enlaza esta
+    // escena siguen vivas hasta que la GPU acabe con ella.
+    if (rt_tree_albedo_) device_.retireAfterGpu({std::move(rt_tree_albedo_)});
+    rt_tree_albedo_ = foliage_pass_.albedoOwner();
     rt_species_revision_ = foliage_pass_.speciesRevision();
 
     // Solo los modelos con instancias (las mismas que pasan a la TLAS en
@@ -421,22 +467,18 @@ void VulkanRenderer::buildRayTracingScene(const scene::Scene& scene) {
     }
     // Filas de sobra para los modelos que lleguen despues (streaming, variantes
     // nuevas): entran con addModel sin rehacerla. Solo si no caben se rehace.
-    const auto slots = static_cast<std::uint32_t>(models.size() + std::max<std::size_t>(256, models.size() / 2));
+    // (Una fila son 16 bytes: con 2048 caben los de un mapa grande mientras
+    // carga; con 256 se rehacia dos o tres veces antes de empezar a jugar.)
+    const auto slots = static_cast<std::uint32_t>(models.size() + std::max<std::size_t>(2048, models.size() / 2));
     ray_tracing_.build(device_, models, skinned_models_, ibl_probe_.irradianceBuffer(), extra, used, slots);
     rt_scene_used_ = std::move(used);
     rt_scene_evicted_ = model_evicted_;
     rt_scene_evicted_.resize(models.size(), false);
     rt_extra_base_ = slots;
     ray_traced_models_ = static_cast<std::uint32_t>(models.size());
-    ray_pinned_.assign(skinned_models_.size(), false);
-    // Las de la escena anterior: aun las pueden leer los frames en vuelo.
-    if (!ray_pinned_textures_.empty()) {
-        device_.retireAfterGpu(
-            std::vector<std::shared_ptr<const void>>(ray_pinned_textures_.begin(), ray_pinned_textures_.end()));
-        ray_pinned_textures_.clear();
-    }
     rt_scene_dirty_ = false;
     rt_model_edit_pending_ = false;
+    rt_changed_models_.clear();
     rt_scene_build_time_ = std::chrono::steady_clock::now();
     rt_trees_valid_ = false;
     path_tracing_reset_ = true;
@@ -446,8 +488,33 @@ void VulkanRenderer::buildRayTracingScene(const scene::Scene& scene) {
               << " ms\n";
 }
 
+void VulkanRenderer::rtModelChanged(std::uint32_t model) {
+    const auto now = std::chrono::steady_clock::now();
+    for (RtChangedModel& changed : rt_changed_models_) {
+        if (changed.model != model) continue;
+        changed.last = now;
+        return;
+    }
+    rt_changed_models_.push_back(RtChangedModel{model, now, now});
+}
+
 void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vector<RayTracing::Instance>& instances) {
     const auto now = std::chrono::steady_clock::now();
+    // --- Modelos que cambiaron de geometria: sueltan la vieja y entran otra vez
+    // aqui debajo como uno nuevo. Los pequenos, como mucho cuatro veces por
+    // segundo (una malla que cambia cada frame); los grandes, tras un segundo sin
+    // tocarlos (esculpir una malla de un millon de triangulos no la sube entera
+    // en cada pincelada). Antes cada uno rehacia todas las BLAS: 1 s parado. ---
+    if (ray_tracing_.sceneBuilt() && !rt_scene_dirty_ && !rt_changed_models_.empty()) {
+        std::erase_if(rt_changed_models_, [&](const RtChangedModel& changed) {
+            constexpr std::size_t kSmallIndices = 300000;  // 100 000 triangulos
+            const bool light = changed.model >= scene.models().size() || !scene.models()[changed.model] ||
+                               scene.models()[changed.model]->indices.size() <= kSmallIndices;
+            const bool due = light ? now - changed.first > std::chrono::milliseconds(250)
+                                   : now - changed.last > std::chrono::seconds(1);
+            return due && ray_tracing_.forgetModel(changed.model);
+        });
+    }
     // --- Modelos que entran (streaming, variantes nuevas, sin instancias al
     // construirla): solo los suyos, con addModel (su BLAS en el command buffer
     // de este frame). Antes cada uno pedia rehacer la escena entera (todas las
@@ -471,10 +538,7 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
             }
             if (!ray_tracing_.hasModel(m)) continue;  // (vacio: nada que trazar)
             added_triangles += scene.models()[m]->indices.size() / 3;
-            // Visto por los rayos: sus texturas se fijan si se aparta (pinRayTracedTextures).
             ray_traced_models_ = std::max(ray_traced_models_, m + 1);
-            if (ray_pinned_.size() <= m) ray_pinned_.resize(m + 1, false);
-            ray_pinned_[m] = false;
             if (m < rt_scene_evicted_.size()) rt_scene_evicted_[m] = false;
             path_tracing_reset_ = true;
         }
@@ -497,16 +561,17 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
     // Malla y color de cada terreno: en segundo plano (lo terminado entra en
     // la cache; lo que falte se lanza).
     updateRtTerrainCache(sources);
-    std::size_t usable = 0;
-    for (const auto& source : sources) usable += source.resolution >= 3 && source.splat_resolution >= 2 && source.size > 0.0f;
-    bool terrains_changed = usable != rt_terrains_.size();
-    for (std::size_t i = 0, k = 0; !terrains_changed && i < sources.size(); ++i) {
-        const auto& source = sources[i];
-        if (source.resolution < 3 || source.splat_resolution < 2 || source.size <= 0.0f) continue;
-        const RtTerrain& known = rt_terrains_[k++];
-        terrains_changed = known.id != source.id || known.resolution != source.resolution ||
-                           known.splat_resolution != source.splat_resolution;
-    }
+    // Los que entran o salen (world partition), en su hueco y sin rehacer nada
+    // (antes cada trozo que entraba rehacia todas las BLAS: 0,6 a 1,1 s parado
+    // en un mapa grande, al cruzar de uno a otro).
+    // Sin nada que trazar aun (una escena que solo tiene terreno): se monta en
+    // cuanto su malla y su color esten listos (lo comprueba el bucle de abajo).
+    const bool first_terrain =
+        !ray_tracing_.sceneBuilt() && std::any_of(sources.begin(), sources.end(), [](const auto& s) {
+            return s.resolution >= 3 && s.splat_resolution >= 2 && s.size > 0.0f;
+        });
+    bool terrains_changed =
+        first_terrain || (ray_tracing_.sceneBuilt() && !rt_scene_dirty_ && !placeRtTerrains(sources));
     // Solo se reconstruye cuando todos los terrenos tienen ya su malla y su
     // color (calculados en otro hilo): si no, la reconstruccion los dejaria
     // fuera y habria que repetirla (cada una es un tiron).
@@ -548,6 +613,7 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
 
     // --- Terrenos: esculpido o pintado en su sitio (como mucho 4 veces por
     // segundo), y su instancia ---
+    bool uploaded = false;  // uno por frame: cambiar el color de la hierba los toca todos a la vez
     for (RtTerrain& terrain : rt_terrains_) {
         const auto it = std::find_if(sources.begin(), sources.end(), [&](const auto& s) { return s.id == terrain.id; });
         if (it == sources.end()) continue;
@@ -575,7 +641,8 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
                     terrain.height_revision = cached->height_revision;
                     terrain.last_update = now;
                 }
-                if (!cached->albedo.empty() && cached->look_revision != terrain.look_revision) {
+                if (!uploaded && !cached->albedo.empty() && cached->look_revision != terrain.look_revision) {
+                    uploaded = true;
                     ray_tracing_.updateExtraTexture(terrain.texture, cached->albedo);
                     terrain.look_revision = cached->look_revision;
                     terrain.last_texture = now;
@@ -656,8 +723,8 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
         }
         for (const auto& [distance, i] : candidates) {
             const FoliageInstance& tree = trees[i];
-            const std::uint32_t species = std::min((tree.packed >> 18) & 3u, FoliagePass::kSpecies - 1);
-            if (rt_species_extra_[species] < 0) continue;
+            const std::uint32_t model = foliage_pass_.treeModel(FoliagePass::treeOf(tree));
+            if (rt_species_extra_[model] < 0) continue;
             const float yaw = static_cast<float>(tree.packed & 1023u) * (6.2831853f / 1024.0f);
             const float scale = 0.25f + static_cast<float>((tree.packed >> 10) & 255u) * (3.75f / 255.0f);
             const float c = std::cos(yaw) * scale;
@@ -673,7 +740,7 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
             transform.m[3][1] = tree.y - origin.y;
             transform.m[3][2] = tree.z - origin.z;
             rt_tree_instances_.push_back(RayTracing::Instance{
-                rt_extra_base_ + static_cast<std::uint32_t>(rt_species_extra_[species]), transform,
+                rt_extra_base_ + static_cast<std::uint32_t>(rt_species_extra_[model]), transform,
                 tree_mask});
         }
         // Instancias estaticas de la TLAS: solo cuando se vuelven a elegir (antes
@@ -681,6 +748,80 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
         // comparaban y copiaban enteras).
         ray_tracing_.setStaticInstances(rt_tree_instances_);
     }
+}
+
+bool VulkanRenderer::placeRtTerrains(const std::vector<TerrainPass::RayTracingSource>& sources) {
+    const auto usable = [](const TerrainPass::RayTracingSource& s) {
+        return s.resolution >= 3 && s.splat_resolution >= 2 && s.size > 0.0f;
+    };
+    // Un hueco esta libre cuando su terreno ya no esta (no tiene instancia).
+    const auto live = [&](std::uint32_t id) {
+        return std::any_of(sources.begin(), sources.end(), [&](const auto& s) { return s.id == id && usable(s); });
+    };
+    for (const TerrainPass::RayTracingSource& source : sources) {
+        if (!usable(source)) continue;
+        const auto known = std::find_if(rt_terrains_.begin(), rt_terrains_.end(),
+                                        [&](const RtTerrain& t) { return t.id == source.id; });
+        if (known != rt_terrains_.end() && known->resolution == source.resolution &&
+            known->splat_resolution == source.splat_resolution) {
+            continue;
+        }
+        const std::uint32_t cells = std::min(kTerrainMaxCells, source.resolution - 1);
+        const std::uint32_t texture_size = terrainAlbedoSize(source);
+        const auto cached = std::find_if(rt_terrain_cache_.begin(), rt_terrain_cache_.end(), [&](const RtTerrainCache& c) {
+            return c.id == source.id && c.cells == cells && c.texture_size == texture_size && !c.vertices.empty() &&
+                   !c.albedo.empty();
+        });
+        if (cached == rt_terrain_cache_.end()) {
+            if (!rt_async_terrain_) return false;
+            continue;  // aun calculandose en otro hilo: entra cuando este
+        }
+        const auto fits = [&](const RtTerrain& t) { return t.cells == cells && t.texture_size == texture_size; };
+        auto slot = known;
+        if (slot == rt_terrains_.end() || !fits(*slot)) {
+            slot = std::find_if(rt_terrains_.begin(), rt_terrains_.end(),
+                                [&](const RtTerrain& t) { return fits(t) && !live(t.id); });
+            if (known != rt_terrains_.end()) known->id = UINT32_MAX;  // (cambio de tamano: su hueco queda libre)
+        }
+        if (slot != rt_terrains_.end()) {
+            ray_tracing_.updateExtraVertices(slot->extra, cached->vertices, /*rebuild=*/true);
+            ray_tracing_.updateExtraTexture(slot->texture, cached->albedo);
+        } else {
+            RayTracing::ExtraMesh mesh;
+            mesh.vertices = cached->vertices;
+            mesh.indices = terrainIndices(cells);
+            RayTracing::ExtraMaterial material;
+            material.roughness = 0.9f;
+            mesh.materials.push_back(material);
+            mesh.updatable = true;
+            RayTracing::ExtraTexture texture;
+            texture.size = texture_size;
+            texture.mips = cached->albedo;
+            RtTerrain added;
+            const std::int32_t extra = ray_tracing_.addExtra(std::move(mesh), texture, added.texture);
+            if (extra < 0) return false;
+            added.extra = static_cast<std::uint32_t>(extra);
+            added.cells = cells;
+            added.texture_size = texture_size;
+            rt_terrains_.push_back(added);
+            slot = std::prev(rt_terrains_.end());
+        }
+        const auto now = std::chrono::steady_clock::now();
+        slot->id = source.id;
+        slot->resolution = source.resolution;
+        slot->splat_resolution = source.splat_resolution;
+        slot->height_revision = cached->height_revision;
+        slot->look_revision = cached->look_revision;
+        slot->last_update = now;
+        slot->last_texture = now;
+        path_tracing_reset_ = true;
+        if (VulkanDevice::debugLog()) {
+            std::cout << "[Vulkan] Escena de rayos: terreno " << source.id << " en el hueco " << slot->extra << " de "
+                      << rt_terrains_.size() << ", sin reconstruirla\n";
+        }
+        return true;  // uno por frame: son unos 20 MB de subida y su BLAS
+    }
+    return true;
 }
 
 void VulkanRenderer::updateRtTerrainCache(const std::vector<TerrainPass::RayTracingSource>& sources) {

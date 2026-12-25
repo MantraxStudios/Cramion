@@ -15,9 +15,9 @@ namespace cramion::ecs {
 namespace {
 cvar::CVar<int> g_fog_on_transparents(
     "render.FogOnTransparents", 0,
-    "Niebla en lo transparente (particulas, VFX, sprites, vidrio y agua): 0 como antes (solo el vidrio y el agua, "
-    "cada uno con la suya), 1 la niebla de altura/distancia de lo opaco en todo, 2 ademas la luz volumetrica en "
-    "froxels (en el modo compatible, como 1)",
+    "Niebla en lo transparente (particulas, VFX, sprites, vidrio y agua) cuando no hay luz volumetrica: 0 solo el "
+    "vidrio y el agua, cada uno con la suya; 1 y 2, la niebla de altura/distancia de lo opaco en todo. Con la luz "
+    "volumetrica encendida todos llevan siempre el mismo aire que lo opaco",
     cvar::Saved, 0, 2);
 cvar::CVar<bool> g_transparent_sort(
     "render.TransparentSort", false,

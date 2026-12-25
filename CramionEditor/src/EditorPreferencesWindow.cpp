@@ -61,8 +61,10 @@ std::filesystem::path preferencesFile() {
     return localDataFolder("Settings") / "EditorPreferences.ini";
 }
 
+// Las de cada modo, aparte: con pestanas y sin ellas no se entienden.
 std::filesystem::path layoutsFolder() {
-    const std::filesystem::path folder = localDataFolder("Settings") / "Layouts";
+    std::filesystem::path folder = localDataFolder("Settings") / "Layouts";
+    if (theme::docking()) folder /= uiModeName(theme::mode());
     std::error_code error;
     std::filesystem::create_directories(folder, error);
     return folder;
@@ -73,10 +75,10 @@ Preferences& current() {
     return preferences;
 }
 
-void save() {
-    if (!writeText(preferencesFile(), format(current()))) {
-        std::cout << "[Editor] AVISO: no se pudieron guardar las preferencias en " << dialogs::utf8(preferencesFile()) << "\n";
-    }
+bool save() {
+    if (writeText(preferencesFile(), format(current()))) return true;
+    std::cout << "[Editor] AVISO: no se pudieron guardar las preferencias en " << dialogs::utf8(preferencesFile()) << "\n";
+    return false;
 }
 
 std::vector<std::string> listLayouts() {
@@ -195,6 +197,7 @@ void EditorApp::applyInterfaceRequests() {
                 {"Consola", &EditorApp::show_console_},       {"ConfiguracionGrafica", &EditorApp::show_render_settings_},
                 {"Fisica", &EditorApp::show_physics_},        {"Juego", &EditorApp::show_game_},
                 {"Cinematica", &EditorApp::show_cinematic_},  {"Animacion", &EditorApp::show_animation_},
+                {"Ambiente", &EditorApp::show_environment_window_},
             };
             for (const auto& [name, open] : prefs::layoutWindows(text)) {
                 for (const LayoutWindow& w : kWindows) {
@@ -211,6 +214,12 @@ void EditorApp::applyInterfaceRequests() {
 
 void EditorApp::drawLayoutsMenu() {
     if (!ImGui::BeginMenu("Disposiciones")) return;
+    drawLayoutsItems();
+    ImGui::EndMenu();
+}
+
+// Las guardadas en este modo de la interfaz, y guardar la de ahora.
+void EditorApp::drawLayoutsItems() {
     EditorUxState& u = ux();
     const auto save_current = [&] {
         const std::string name = prefs::sanitizeLayoutName(u.layout_name);
@@ -224,6 +233,7 @@ void EditorApp::drawLayoutsMenu() {
             {"Consola", &EditorApp::show_console_},       {"ConfiguracionGrafica", &EditorApp::show_render_settings_},
             {"Fisica", &EditorApp::show_physics_},        {"Juego", &EditorApp::show_game_},
             {"Cinematica", &EditorApp::show_cinematic_},  {"Animacion", &EditorApp::show_animation_},
+            {"Ambiente", &EditorApp::show_environment_window_},
         };
         std::vector<std::pair<std::string, bool>> windows;
         for (const auto& [window, flag] : kWindows) windows.emplace_back(window, this->*flag);
@@ -262,7 +272,6 @@ void EditorApp::drawLayoutsMenu() {
     if (ImGui::Button("Guardar la actual") || enter) save_current();
     if (!u.layout_status.empty()) ImGui::TextDisabled("%s", u.layout_status.c_str());
     ImGui::TextDisabled("Clic derecho en una: sustituirla o borrarla.");
-    ImGui::EndMenu();
 }
 
 // -----------------------------------------------------------------------------
@@ -284,6 +293,9 @@ void EditorApp::drawPreferencesWindow() {
     bool changed = false;
     if (ImGui::BeginTabBar("##preferencias")) {
         if (ImGui::BeginTabItem("Interfaz")) {
+            theme::sectionHeader("Modo de la interfaz");
+            drawUiModeCards();  // Blender, Unreal o Unity (EditorUiModes.cpp)
+
             theme::sectionHeader("Escala de la interfaz");
             // Se aplica al soltar (cambiar la escala mientras se arrastra mueve el
             // propio control): mientras tanto el control lleva su propio valor.

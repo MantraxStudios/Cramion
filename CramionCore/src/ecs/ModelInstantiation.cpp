@@ -88,12 +88,22 @@ Entity createCamera(World& world, Entity parent) {
     return e;
 }
 
+void newSceneFog(PostProcessing& post) {
+    post.settings.fog_density = 0.011f;
+    post.settings.fog_height_falloff = 0.075f;
+    post.settings.fog_banks = 0.8f;
+    post.settings.fog_bank_size = 80.0f;
+    // El polvo es igual a cualquier altura: con el de fabrica, desde lo alto
+    // velaba tambien lo que sale de la niebla.
+    post.settings.volumetric_density = 0.0015f;
+}
+
 void populateDefaultScene(World& world) {
     createCamera(world);
     createLight(world, LightType::Directional);
     Entity environment = world.create("Entorno");
     environment.add<Sky>();
-    environment.add<PostProcessing>();
+    newSceneFog(environment.add<PostProcessing>());
 }
 
 }  // namespace cramion::ecs

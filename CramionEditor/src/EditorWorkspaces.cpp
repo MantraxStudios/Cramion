@@ -709,6 +709,10 @@ void EditorApp::drawWorkspaceBar() {
 // Unreal: el arbol a la izquierda, la vista en el centro y los detalles a la
 // derecha; abajo el Proyecto (para soltar modelos y prefabs) y la Consola.
 void EditorApp::buildPrefabLayout(unsigned int dockspace_id) {
+    if (theme::docking()) {
+        buildTabbedLayout(dockspace_id);  // la del modo, con los paneles de un prefab (EditorUiModes.cpp)
+        return;
+    }
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::DockBuilderRemoveNode(dockspace_id);
     ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);

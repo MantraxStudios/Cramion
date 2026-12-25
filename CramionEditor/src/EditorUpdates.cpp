@@ -25,8 +25,8 @@ namespace cramion::editor {
 
 namespace {
 
-constexpr ImU32 kAccent = theme::kAccent;  // tema: azul para la accion principal
-constexpr ImU32 kGreen = theme::kOk;
+const ImU32& kAccent = theme::kAccent;  // tema: la accion principal
+const ImU32& kGreen = theme::kOk;
 
 bool updateCheckDisabledByEnvironment() {
 #if defined(_WIN32)
@@ -137,6 +137,7 @@ std::vector<std::string> EditorApp::unsavedWorkSummary() const {
     if (scripts > 0) items.push_back(std::to_string(scripts) + " script(s) con cambios");
     if (animator_dirty_) items.emplace_back("El Animator Controller abierto");
     if (material_unsaved_) items.emplace_back("El material que se esta editando");
+    if (clipEditorDirty()) items.emplace_back("Los eventos y curvas del clip abierto");
     return items;
 }
 
@@ -160,8 +161,15 @@ bool EditorApp::saveEverythingForUpdate(std::string* error) {
     for (ScriptTab& tab : script_tabs_) {
         if (tab.text != tab.saved && !saveScript(tab)) fail("script " + tab.relative);
     }
-    // El editor de Visual Script ya no guarda solo (Compilar/Guardar): lo pendiente, ahora.
-    if (graphDoc(GraphKind::VisualScript).dirty) saveGraphDoc(GraphKind::VisualScript);
+    // Los editores de nodos (el de Visual Script no guarda solo; los demas, por
+    // si el cambio es de este momento), las maquinas de estados y los clips.
+    for (int i = 0; i < static_cast<int>(GraphKind::Count); ++i) {
+        const auto kind = static_cast<GraphKind>(i);
+        if (graphDoc(kind).dirty) saveGraphDoc(kind);
+    }
+    if (fsm_dirty_) saveStateMachineEditor();
+    std::string clip_error;
+    if (!saveClipEditor(&clip_error)) fail("los eventos del clip: " + clip_error);
     // Prefabs abiertos con cambios (como al cerrar el editor).
     std::vector<int> dirty_prefabs;
     for (const Workspace& ws : workspaces_) {

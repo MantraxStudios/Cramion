@@ -35,6 +35,11 @@ foreach(exe CramionEditor CramionPlayer CramionServer CramionMcp CramionScriptHo
          FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endforeach()
 file(COPY "${BIN_DIR}/shaders" "${BIN_DIR}/editor_icons" "${BIN_DIR}/sdk" "${BIN_DIR}/player_banner.png" DESTINATION "${stage}")
+if(EXISTS "${BIN_DIR}/suelos/FUENTES.txt")
+    file(COPY "${BIN_DIR}/suelos" DESTINATION "${stage}")  # las fotos del suelo (generador de terreno)
+else()
+    message(WARNING "Falta suelos/ (fotos del suelo): el generador de terreno usara sus texturas generadas.")
+endif()
 # FFmpeg de CRAMION_FFMPEG_ROOT (con pkg-config son las del sistema): sus .so
 # las copia la compilacion junto al editor.
 file(GLOB ffmpeg_libs "${BIN_DIR}/libavformat.so*" "${BIN_DIR}/libavcodec.so*" "${BIN_DIR}/libavutil.so*"
@@ -57,7 +62,7 @@ endif()
 file(MAKE_DIRECTORY "${stage}/docs")
 file(GLOB docs_pages "${SOURCE_DIR}/docs/*.html" "${SOURCE_DIR}/docs/.nojekyll")
 file(COPY ${docs_pages} DESTINATION "${stage}/docs")
-foreach(folder manual img store)
+foreach(folder manual img medios letra store)
     if(EXISTS "${SOURCE_DIR}/docs/${folder}")
         file(COPY "${SOURCE_DIR}/docs/${folder}" DESTINATION "${stage}/docs" PATTERN "*.mp4" EXCLUDE)
     endif()
@@ -84,7 +89,7 @@ Requisitos
 - Scripts de C++: clang++ instalado (clangd opcional, para el autocompletado).
 - Shaders propios (.crshader): libshaderc (paquete libshaderc1 o shaderc).
 
-No separes los ejecutables de las carpetas shaders/, editor_icons/ y sdk/.
+No separes los ejecutables de las carpetas shaders/, editor_icons/, suelos/ y sdk/.
 En Linux el motor no se actualiza solo: descarga el tar nuevo de la web.
 
 Documentacion: docs/manual/index.html y docs/index.html.

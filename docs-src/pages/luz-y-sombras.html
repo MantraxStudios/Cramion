@@ -1,0 +1,139 @@
+<p>
+  Una escena al aire libre necesita tres cosas: una <strong>Luz direccional</strong> (el sol), un <strong>Cielo</strong> y un
+  <strong>Post-procesado</strong>. La plantilla Vacío ya las trae. Esta página va de ponerlas bien; el detalle de cada
+  opción está en <a href="render.html">Render y rendimiento</a>.
+</p>
+<foto medio="monte-detras" alt="Un prado en sombra con árboles al sol y montes detrás">El prado está en sombra por un monte que queda a la espalda de la cámara. Desde la 3.2.0, lo que no sale en la imagen también tapa el sol.</foto>
+
+<h3 id="luz-exterior">Un exterior, paso a paso</h3>
+<ol>
+  <li>Elige <strong>Luz direccional</strong> en la Jerarquía y gírala. En <em>Rotación</em>, <strong>X</strong> es la altura del
+    sol: −90 es mediodía en punto, −50 (la de la plantilla) media mañana y −5 casi el ocaso. <strong>Y</strong> es de qué lado
+    viene. El cielo la sigue: no hay que mover nada más.</li>
+  <li>Elige <strong>Entorno</strong>. En la cabecera de su <a href="componentes-basicos.html#PostProcessing">Post-procesado</a>, pulsa
+    <strong>Presets</strong> y elige <strong>Fotorrealista</strong>. El color y la fuerza del sol pasan a salir de la
+    atmósfera: blanco a mediodía, dorado por la tarde y rojo al ponerse. Desde ese momento el color y la intensidad de la Luz
+    direccional ya no cuentan; su giro y sus sombras, sí.</li>
+  <li>En el <a href="componentes-entorno.html#Sky">Cielo</a>, ajusta <strong>Cobertura</strong>: 0,45 de fábrica, menos para un
+    día despejado. Si todo se ve gris y sin sombras marcadas, suele haber una nube delante del sol. Las nubes también alumbran:
+    con más cobertura, lo que está en sombra sale más claro. Ver <a href="nubes-y-niebla.html">Nubes y niebla</a>.</li>
+  <li>Dale distancia al paisaje con <strong>Perspectiva aérea</strong> (Post-procesado, grupo Luz física): 1 es un día muy limpio
+    (se ve a unos 80 km), 2 un día normal (unos 40) y 4 calima (unos 20).</li>
+</ol>
+<p>Para que pasen las horas solas, con su amanecer y su noche, usa <a href="ambiente.html">Ambiente y clima</a>.</p>
+
+<h3 id="luz-cascadas">Las cascadas: nitidez cerca o alcance</h3>
+<p>
+  El sol reparte su sombra en <strong>cuatro mapas</strong>, las cascadas: el primero cubre lo que tienes a los pies y es el más
+  fino; el cuarto llega a la <strong>distancia de sombras</strong>. Los cuatro tienen los mismos píxeles, así que alargar la
+  distancia cuesta casi lo mismo pero deja las sombras de cerca menos nítidas. Se ajusta en la Luz direccional, grupo
+  <strong>Cascadas (CSM)</strong>:
+</p>
+<table>
+  <thead><tr><th>Tu escena</th><th>Distancia de sombras</th><th>Qué más tocar</th></tr></thead>
+  <tbody>
+    <tr><td>Un interior o un patio</td><td>30 m</td><td>Nada: toda la nitidez se queda cerca.</td></tr>
+    <tr><td>Un personaje en tercera persona</td><td>0 (automática: 100 m)</td><td><em>Reparto</em> hacia 1 si quieres más detalle a sus pies.</td></tr>
+    <tr><td>Un gigante, una torre, un barco</td><td>150 a 200 m</td><td><em>Cascada 1 hasta</em>: los metros en los que se mueve el jugador, para que ahí siga fina.</td></tr>
+    <tr><td>Un valle visto desde arriba</td><td>0</td><td>De lo lejano se encargan las <a href="#luz-lejanas">sombras lejanas</a>.</td></tr>
+  </tbody>
+</table>
+<p>
+  Para verlo con números, abre <em>Ventana &gt; Configuración gráfica</em>, apartado <strong>Sombras</strong>.
+  <em>Ver cascadas</em> pinta cada una de un color en la escena, y <em>Mapas en uso</em> dice hasta dónde llega y cuánto mide su
+  píxel en el suelo: con un píxel de 3 cm no puede salir la sombra de un alambre. Si se nota la línea entre dos, sube
+  <em>Mezcla entre cascadas</em>.
+</p>
+<div class="note">La distancia que elija el jugador en <em>Configuración gráfica</em> manda sobre la de la luz. En automático, un PC
+modesto usa 60 m y uno medio, 80.</div>
+
+<h3 id="luz-lejanas">Sombras lejanas: hasta 8 km</h3>
+<foto medio="valle-ahora" alt="Un valle con montes, un camino y árboles, con sombra en las laderas">Las laderas y los árboles del fondo tienen su sombra. Están mucho más allá de las cascadas.</foto>
+<p>
+  Más allá de la cuarta cascada, el terreno, los árboles, las casas y los personajes grandes siguen dando sombra. Vienen
+  activadas (<em>Sombras lejanas</em>, en el mismo grupo) y se redibujan por turnos cuando te alejas o gira el sol, nunca dos
+  mapas en el mismo frame. <em>Sombras lejanas hasta</em> pone un límite; con 0 llegan hasta donde haya algo cargado.
+</p>
+<p>
+  Una escena hecha antes de la 3.2.0 se verá más oscura a lo lejos, y es lo correcto: esa parte recibía el sol aunque tuviera un
+  monte delante. Si contabas con esa luz, sube la luz ambiente o quita la casilla. El modo compatible y los móviles no las
+  tienen.
+</p>
+
+<h3 id="luz-lamparas">Lámparas, focos y antorchas</h3>
+<p><em>Añadir &gt; Luz &gt; Luz puntual</em> o <em>Foco</em>. Tres ajustes cambian más que la intensidad:</p>
+<ul>
+  <li><strong>Alcance</strong>: los metros hasta los que llega (18 de fábrica). Déjalo en lo justo: su sombra solo se rehace cuando
+    algo se mueve ahí dentro.</li>
+  <li><strong>Radio de la fuente</strong>: con sombras por rayos, una bombilla pequeña da una sombra nítida y una ventana, un
+    borde suave.</li>
+  <li><strong>Proyecta sombras</strong> y <strong>Fuerza de la sombra</strong>: 1 es la completa y 0,5, a medias.</li>
+</ul>
+<p>
+  Se dibujan a la vez <strong>32 puntuales y 8 focos</strong>, y con sombra, las 8 puntuales más cercanas y todos los focos. La
+  sombra de una luz quieta se guarda: solo se vuelve a dibujar si algo se mueve dentro de su alcance. Lo que está a menos de 20 cm de la
+  luz no le hace sombra: puedes meterla dentro de la bombilla.
+</p>
+<p>Este script hace temblar una antorcha. Arrástralo a un objeto con una Luz puntual:</p>
+<p class="file">Assets/Scripts/Antorcha.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Antorcha : public Script {
+public:
+    Property&lt;float&gt; brillo{this, "brillo", 12.0f, Tooltip("Intensidad cuando arde fuerte")};
+    Property&lt;float&gt; temblor{this, "temblor", 0.4f, Tooltip("0 = quieta"), Range(0, 1)};
+
+    void update(float dt) override;
+};</code></pre>
+<p class="file">Assets/Scripts/Antorcha.cpp</p>
+<pre><code class="language-cpp">#include "Antorcha.h"
+
+void Antorcha::update(float) {
+    // El ruido de Perlin va de 0 a 1 sin dar saltos.
+    // La x del objeto hace que dos antorchas no tiemblen a la vez.
+    const float ruido = Mathf::perlinNoise(Time::time() * 6.0f, entity().position().x);
+    entity().setField("Light", "intensity", brillo * (1.0f - temblor * ruido));
+}
+
+CRAMION_SCRIPT(Antorcha)</code></pre>
+
+<h3 id="luz-interior">Un interior</h3>
+<ul>
+  <li>El sol solo entra por las ventanas. Baja la <strong>Distancia de sombras</strong> a 30 m para que su recorte salga
+    nítido.</li>
+  <li><strong>Adaptación del ojo</strong> (Post-procesado, Luz física) decide si el cuarto se queda en penumbra: con 1 la exposición
+    lo aclara del todo; con 0,75, el valor del preset, queda más oscuro que la calle, como lo ve el ojo.</li>
+  <li>Para que la cueva o la casa tengan otro ambiente que la calle, pon <em>Añadir &gt; Volumen de post-procesado &gt; Caja</em>
+    alrededor.</li>
+  <li>La luz que rebota en las paredes puede ir <a href="iluminacion-horneada.html">horneada</a> (no cuesta nada al jugar) o
+    trazada, con el <a href="path-tracing.html">path tracing</a>. Los reflejos, con
+    <a href="sondas-reflexion.html">sondas de reflexión</a>.</li>
+</ul>
+
+<h3 id="luz-coste">Lo que cuesta</h3>
+<p>Medido en una RTX 4060 Ti a 1680 × 1050:</p>
+<table>
+  <thead><tr><th>Qué</th><th>GPU por frame</th></tr></thead>
+  <tbody>
+    <tr><td>Todas las sombras del sol en un valle con 1600 bosques</td><td>0,7 ms</td></tr>
+    <tr><td>Redibujar un mapa lejano (no pasa en todos los frames)</td><td>0,6 ms como mucho</td></tr>
+    <tr><td>Cascadas a 200 m en vez de a 100 m</td><td>Lo mismo</td></tr>
+    <tr><td>El preset Fotorrealista en un mundo de día, con nubes (a 1455 × 651)</td><td>El frame pasa de 11,3 a 11,8 ms</td></tr>
+  </tbody>
+</table>
+
+<h3 id="luz-problemas">Si algo no se ve bien</h3>
+<table>
+  <thead><tr><th>Lo que ves</th><th>Qué mirar</th></tr></thead>
+  <tbody>
+    <tr><td>Los bordes de las sombras tienen escalones</td><td>Baja la distancia de sombras o sube la resolución en <em>Configuración gráfica</em>. Mira el píxel de la cascada en <em>Mapas en uso</em>.</td></tr>
+    <tr><td>Una isla flotante o un monte alto no dan sombra</td><td><em>Altura de sombras (m)</em>, en el apartado Sombras: súbela hasta que los incluya.</td></tr>
+    <tr><td>El día sale gris y plano</td><td><em>Cobertura</em> de las nubes, en el Cielo.</td></tr>
+    <tr><td>Una lámpara se apaga cuando te alejas</td><td>Hay más de 32 puntuales (u 8 focos) y ganan las cercanas. Apaga por script las que no se ven.</td></tr>
+    <tr><td>Los árboles no dan sombra</td><td><em>Sombra de los árboles</em>, en el apartado Sombras, y la casilla del componente Vegetación.</td></tr>
+    <tr><td>Cambias el color del sol y no pasa nada</td><td><em>Sol físico</em> está puesto: lo decide la atmósfera. Quita la casilla para elegirlo tú.</td></tr>
+  </tbody>
+</table>
+<p>Siguiente paso, si tienes una RTX: <a href="path-tracing.html">jugar con path tracing</a>.</p>

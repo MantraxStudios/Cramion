@@ -131,13 +131,18 @@ constexpr Vec4 operator*(const Mat4& a, const Vec4& v) {
             a.m[0][3] * v.x + a.m[1][3] * v.y + a.m[2][3] * v.z + a.m[3][3] * v.w};
 }
 
-// Inversa general de una matriz 4x4 por cofactores. Se calcula una vez por
-// frame en la CPU (la camara) para no tener que invertir nada por pixel en el
-// shader de iluminacion.
-inline Mat4 inverse(const Mat4& matrix) {
+namespace detail {
+// Inversa general de una matriz 4x4 por cofactores, en doble precision: false
+// si es singular (sin inversa). Con float, la de la camara (view_projection)
+// perdia la cuenta lejos del origen del mundo: los cofactores restan numeros
+// del tamano de la distancia al origen y se dividen por un determinante minimo
+// (el plano cercano). A 2,5 km, hasta donde deja llegar el origen flotante, el
+// cielo se reproyectaba a 2 pixeles de su sitio.
+inline bool inverse(const Mat4& matrix, double (&out)[16]) {
     // Vista plana en orden por columnas, que es como se almacena Mat4.
-    const float* m = &matrix.m[0][0];
-    float inv[16];
+    double m[16];
+    for (int i = 0; i < 16; ++i) m[i] = static_cast<double>(matrix.m[i / 4][i % 4]);
+    double inv[16];
 
     inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] +
              m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
@@ -172,17 +177,38 @@ inline Mat4 inverse(const Mat4& matrix) {
     inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] +
               m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
 
-    const float determinant = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-    if (std::abs(determinant) < 1e-12f) {
-        return Mat4::identity();  // Matriz singular: no hay inversa.
-    }
+    const double determinant = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if (std::abs(determinant) < 1e-12) return false;
+    const double inv_determinant = 1.0 / determinant;
+    for (int i = 0; i < 16; ++i) out[i] = inv[i] * inv_determinant;
+    return true;
+}
+}  // namespace detail
 
-    const float inv_determinant = 1.0f / determinant;
-
+// Inversa general de una matriz 4x4 (la identidad si es singular). La de la
+// camara se calcula una vez por frame en la CPU para no tener que invertir nada
+// por pixel en el shader de iluminacion.
+inline Mat4 inverse(const Mat4& matrix) {
+    double inv[16];
+    if (!detail::inverse(matrix, inv)) return Mat4::identity();
     Mat4 result{};
-    float* out = &result.m[0][0];
-    for (int i = 0; i < 16; ++i) {
-        out[i] = inv[i] * inv_determinant;
+    for (int i = 0; i < 16; ++i) result.m[i / 4][i % 4] = static_cast<float>(inv[i]);
+    return result;
+}
+
+// `to` * inverse(`from`), sin pasar por float a medio camino: con dos camaras
+// parecidas (este frame y el anterior) el resultado es casi la identidad, pero
+// sale de restar numeros enormes. Identidad si `from` es singular.
+inline Mat4 reprojection(const Mat4& to, const Mat4& from) {
+    double inv[16];
+    if (!detail::inverse(from, inv)) return Mat4::identity();
+    Mat4 result{};
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            double sum = 0.0;
+            for (int k = 0; k < 4; ++k) sum += static_cast<double>(to.m[k][row]) * inv[col * 4 + k];
+            result.m[col][row] = static_cast<float>(sum);
+        }
     }
     return result;
 }

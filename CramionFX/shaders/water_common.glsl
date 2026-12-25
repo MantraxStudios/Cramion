@@ -2,7 +2,7 @@
 
 struct WaterBody {
     vec4 origin;   // xyz origen, w = giro en Y
-    vec4 extent;   // xy = medio tamano (lago), z = tipo (0 oceano, 1 lago, 2 rio)
+    vec4 extent;   // xy = medio tamano (lago) o m que se pisa con otro tramo en cada punta (rio), z = tipo (0 oceano, 1 lago, 2 rio), w = largo del rio (m)
     vec4 shallow;  // rgb dispersion, w = transparencia (m)
     vec4 deep;     // rgb color profundo, w = espuma
     vec4 waves;    // altura, longitud de onda, velocidad, crestas
@@ -12,27 +12,47 @@ struct WaterBody {
     vec4 under;    // rayos de sol, particulas, ondas interactivas, espuma de contacto
 };
 
-layout(set = 1, binding = 0) uniform WaterBuffer {
+// Las olas las usa tambien la simulacion de las ondas (water_ripples.comp, con WATER_WAVES_ONLY): alli los
+// datos van en su propio set y no hay camara ni nada que dibujar.
+#ifdef WATER_WAVES_ONLY
+#define WATER_DATA_AT set = 0, binding = 4
+#define WATER_OCEAN_AT set = 0, binding = 5
+#define WATER_SHORE_AT set = 0, binding = 6
+#else
+#define WATER_DATA_AT set = 1, binding = 0
+#define WATER_OCEAN_AT set = 1, binding = 2
+#define WATER_SHORE_AT set = 1, binding = 6
+#endif
+
+layout(WATER_DATA_AT) uniform WaterBuffer {
     vec4 time_count;     // x = tiempo, y = cuerpos, z = cuerpo con la camara dentro (-1), w = tiempo del oceano
     vec4 ripple;         // ondas interactivas: x = 1 si hay
     vec4 cascade_size;   // oceano FFT: lado de cada cascada (m); 0 = sin espectro
     vec4 cascade_slope;  // varianza de la pendiente de cada cascada
     vec4 ocean;          // x choppiness, y altura significativa, z niveles del clipmap, w calidad Baja (1)
-    vec4 ripple_window[2];  // ventana de cada nivel de ondas: xy = esquina (x, z), z = 1 / lado (m), w = celdas por lado
+    vec4 ripple_window[3];  // ventana de cada nivel de ondas (z = 0: parado): xy = esquina (x, z), z = 1 / lado (m), w = celdas por lado
     vec4 bed_window[3];     // ventana de cada capa del mapa del fondo: xy = esquina, z = 1 / lado (m), w = 1 si vale
     vec4 bed_plane[3];      // nivel del agua con que se hizo: altura = x * X + y * Z + z
     vec4 level;             // el agua de alrededor de la camara: el mismo plano, w = su cuerpo (-1 = ninguna)
     vec4 lens;              // camara a ras: x = distancia del cristal (m), y = 1 si cerca, z = metros sobre el agua, w = menisco (m)
-    vec4 shore;             // olas de orilla del oceano: x periodo (s), y altura (m), z pendiente de playa de referencia
+    vec4 shore;             // olas de orilla: x periodo (s), y altura (m), z variedad, w = su agua (-1 = no hay)
+    vec4 shore_more;        // x = fuerza de la rotura, yz = hacia donde va el oleaje
+    vec4 shore_window[2];   // los dos niveles del mapa de llegada (water_shore.glsl)
+    vec4 wash_window[2];    // la lamina de la arena desde arriba: xy = esquina desde el origen del agua, z = 1 / lado (m), w = 1 si vale
     vec4 breeze;            // rizado de lagos y rios: x capa y y escala del grande, z capa y w escala del pequeno
     vec4 breeze_gain;       // x, y = a cuanto se multiplica cada uno
     WaterBody bodies[16];
 } water;
 
+#ifndef WATER_WAVES_ONLY
 // Ondas de lo que se mueve por el agua (water_ripples.comp): r altura (m), gb pendiente (x, z), a espuma.
 layout(set = 1, binding = 1) uniform sampler2DArray ripple_map;
+#endif
 // Oceano FFT (water_fft.comp): una capa por cascada, con mipmaps.
-layout(set = 1, binding = 2) uniform sampler2DArray ocean_displacement;  // xyz desplazamiento, w espuma
+layout(WATER_OCEAN_AT) uniform sampler2DArray ocean_displacement;  // xyz desplazamiento, w espuma
+// Olas de orilla: cuanto tardan en llegar desde cada sitio y a donde (CramionCore, WaterShore.cpp).
+layout(WATER_SHORE_AT) uniform sampler2DArray shore_map;
+#ifndef WATER_WAVES_ONLY
 layout(set = 1, binding = 3) uniform sampler2DArray ocean_derivatives;   // dY/dx, dY/dz, dX/dx, dZ/dz
 // Mapa del fondo visto desde arriba (water_maps.comp), tres ventanas alrededor de la camara:
 // r = altura del fondo (o de lo solido) sobre el nivel del agua (m), g = distancia a lo que la
@@ -41,6 +61,8 @@ layout(set = 1, binding = 4) uniform sampler2DArray water_bed;
 // Espuma: r encaje (0..1 repartido por igual: con densidad d se ve la fraccion d), g burbujas,
 // b red de causticas, a ruido suave.
 layout(set = 1, binding = 5) uniform sampler2D foam_map;
+// La lamina que sube por la arena, ya calculada (water_wash.comp): tres capas por rejilla (shoreSheetAt).
+layout(set = 1, binding = 7) uniform sampler2DArray wash_map;
 
 layout(push_constant) uniform PushConstants {
     uint body;
@@ -49,6 +71,7 @@ layout(push_constant) uniform PushConstants {
     uint pad;
     vec4 origin;  // bloques: esquina de la seccion
 } push;
+#endif
 
 const float kWaterPi = 3.14159265358979;
 const float kOceanTexels = 128.0;
@@ -88,6 +111,20 @@ float bedSmooth(int layer, vec2 uv) {
     vec2 f = g - corner;
     vec4 b = textureGather(water_bed, vec3((corner + 1.0) / 512.0, float(layer)), 2);  // (0,1) (1,1) (1,0) (0,0)
     return mix(mix(b.w, b.z, f.x), mix(b.x, b.y, f.x), f.y);
+}
+
+// Hacia donde sube el suelo y cuanto (m por metro): lo que cambian esas mismas cuatro casillas, sin las caras de la malla.
+vec2 bedUphill(vec2 xz) {
+    vec2 uv;
+    for (int layer = 1; layer < 3; ++layer) {
+        if (!bedInside(layer, xz, 0.004, uv)) continue;
+        vec2 g = uv * 512.0 - 0.5;
+        vec2 corner = floor(g);
+        vec2 f = g - corner;
+        vec4 b = textureGather(water_bed, vec3((corner + 1.0) / 512.0, float(layer)), 2);  // (0,1) (1,1) (1,0) (0,0)
+        return -vec2(mix(b.z - b.w, b.y - b.x, f.y), mix(b.x - b.w, b.y - b.z, f.x)) * (water.bed_window[layer].z * 512.0);
+    }
+    return vec2(0.0);
 }
 
 // Hondura suave (m) en reposo en (x, z), para las olas; `rest` = nivel del agua alli. Negativa en tierra.
@@ -153,19 +190,24 @@ vec4 oceanShoal(float depth) {
     return x * inversesqrt(vec4(1.0) + x * x);
 }
 
+#ifndef WATER_WAVES_ONLY
 // --- Ondas de lo que se mueve ---
 // `spacing` = metros entre muestras de quien pregunta (la malla o el pixel).
 vec4 rippleAt(vec2 xz, float rest, float spacing) {
     if (water.ripple.x < 0.5 || abs(rest - waterPlane(water.level, xz)) > 0.75) return vec4(0.0);
     vec4 r = vec4(0.0);
-    for (int l = 0; l < 2; ++l) {
+    for (int l = 0; l < 3; ++l) {
         vec4 w = water.ripple_window[l];
+        if (w.z <= 0.0) continue;
         vec2 uv = (xz - w.xy) * w.z;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
-        r += textureLod(ripple_map, vec3(uv, float(l)), max(log2(max(spacing, 1e-4) * w.z * w.w), 0.0));
+        // Las olas de cada nivel se suman; la espuma es la misma en todos (cada uno, con su detalle).
+        vec4 here = textureLod(ripple_map, vec3(uv, float(l)), max(log2(max(spacing, 1e-4) * w.z * w.w), 0.0));
+        r = vec4(r.xyz + here.xyz, max(r.w, here.w));
     }
     return r;
 }
+#endif
 
 // --- Oceano FFT ---
 bool oceanAvailable() { return water.cascade_size.x > 0.0; }
@@ -226,75 +268,247 @@ float oceanBaseSpacing(float camera_height) {
 }
 
 // --- Olas de orilla ---
-// Donde el fondo sube despacio las olas largas se frenan, se ponen paralelas a
-// la orilla, crecen, rompen y suben por la arena. La fase sale solo de la
-// hondura (lo que tarda la ola en llegar con velocidad raiz(g h)) y el tamano
-// no pasa de 0,78 veces la hondura (rompe). MISMA cuenta en Water.cpp (shoreWave).
-struct ShoreWave {
-    float height;  // m
-    float slope;   // d altura / d hondura
-    float foam;    // densidad de espuma 0..1
-    float crest;   // 0..1: la cresta (luz que la atraviesa)
-    float front;   // 0..1: la ola llega ahora (el borde sube por la arena)
+// Como se arman, rompen y suben por la arena: la misma cuenta que la CPU (WaterShore.cpp).
+#include "water_shore.glsl"
+vec4 shoreTexel(int layer, int x, int y) {
+    return texelFetch(shore_map, ivec3(clamp(ivec2(x, y), ivec2(0), ivec2(kShoreCells - 1)), layer), 0);
+}
+// El cuerpo `body` las tiene?
+bool shoreHere(int body) { return water.shore.y > 0.004 && water.shore.w > -0.5 && int(water.shore.w + 0.5) == body; }
+// `grain` = metros que abarca quien pregunta (la malla o el pixel).
+ShoreSea shoreSea(float t, float lip, float grain) {
+    return ShoreSea(t, water.shore.x, water.shore.y, water.shore.z, water.shore_more.x, lip, grain, water.shore_more.yz);
+}
+ShoreSite shoreSiteAt(vec2 p) { return shoreSite(water.shore_window[0], water.shore_window[1], p); }
+// Solo cuanto mar abierto tiene delante (0..1), con cuatro lecturas.
+float shoreOpenAt(vec2 p) {
+    float open = 0.0;
+    float left = 1.0;
+    for (int l = 0; l < 2 && left > 0.0; ++l) {
+        vec4 w = water.shore_window[l];
+        if (w.w < 0.5) continue;
+        vec2 g = (p - w.xy) / w.z;
+        vec2 e = min(g, vec2(float(kShoreCells - 1)) - g);
+        float inside = smoothstep(2.0, l == 0 ? 18.0 : 12.0, min(e.x, e.y));
+        if (inside <= 0.0) continue;
+        ivec2 c = ivec2(floor(g));
+        vec2 f = g - vec2(c);
+        int layer = l * 2 + 1;
+        float here = mix(mix(shoreTexel(layer, c.x, c.y).y, shoreTexel(layer, c.x + 1, c.y).y, f.x),
+                         mix(shoreTexel(layer, c.x, c.y + 1).y, shoreTexel(layer, c.x + 1, c.y + 1).y, f.x), f.y);
+        open += here * inside * left;
+        left *= 1.0 - inside;
+    }
+    return clamp(open, 0.0, 1.0);
+}
+// Coordenadas (m) de la espuma del rodillo: van con la ola y ruedan hacia delante. Se miden por la cara de la ola (lo que
+// baja cuenta igual que lo que avanza): en planta, los bultos de la cara de delante salian estirados en dientes.
+vec2 shoreFroth(ShoreSite at, ShoreWave w) {
+    float fallen = max(w.size - w.height, 0.0) * mix(-0.3, 1.0, smoothstep(-0.2, 0.3, w.ahead / max(w.front, 0.01)));
+    return at.foot + at.toward * (w.ahead + fallen - 0.8 * w.age);
+}
+// Donde hay que mirar si la lamina moja la arena.
+bool shoreWashHere(ShoreSea sea, float up) { return up > -0.3 * sea.height - 0.05 && up < 2.6 * sea.height; }
+// La lamina de menos de este grosor (m) la pinta la arena (water_wet.frag); la de mas, la malla del agua. Entre los
+// dos se cruzan, asi que la orilla no depende de por donde se corten sus triangulos con los del terreno.
+const float kShoreThin = 0.008;
+const float kShoreThick = 0.035;
+
+#ifndef WATER_WAVES_ONLY
+// La lamina de la arena en `p` (m desde el origen del agua), como la deja water_wash.comp.
+struct ShoreSheet {
+    float over;   // m de agua sobre la arena (-0.05 = nada)
+    float wave;   // m de la ola de orilla
+    float film;   // 0..1: hay lamina
+    float foam;   // 0..1: la espuma que lleva
+    float left;   // 0..1: la que se queda en la arena
+    float mark;   // m sobre el nivel hasta donde esta mojada
+    float shine;  // 0..1: pelicula que aun brilla
+    float drag;   // m desde la orilla hasta el trozo de borde con que subio la espuma
+    vec2 toward;  // hacia tierra
+    float open;   // 0..1: cuanto mar abierto tiene delante (0 = aqui no llegan)
+    vec2 seed;    // de que ola es
 };
-ShoreWave shoreWave(vec2 p, float depth, vec2 gradient, float t, float period, float height, vec2 wind) {
-    ShoreWave w = ShoreWave(0.0, 0.0, 0.0, 0.0, 0.0);
-    float breaking = height / 0.78;  // hondura a la que rompe
-    if (height < 0.004 || depth > breaking * 5.0 || depth < -height * 0.6 - 0.05) return w;
-    float steep = length(gradient);
-    float mask = smoothstep(0.004, 0.016, steep) * (1.0 - smoothstep(0.35, 0.7, steep));
-    if (mask <= 0.0) return w;
-    vec2 to_shore = -gradient / max(steep, 1e-5);
-    mask *= mix(0.4, 1.0, clamp(dot(to_shore, wind) * 0.8 + 0.6, 0.0, 1.0));
-    mask *= 1.0 - smoothstep(breaking * 1.6, breaking * 5.0, depth);
-    float base = max(depth, 0.0) + 0.02 * height;
-    float travel = 2.0 * sqrt(base / 9.81) / water.shore.z;  // s hasta la orilla
-    float phase = (t + travel) / period + waterNoise(p * 0.035) * 1.1 + waterNoise(p * 0.13 + 7.3) * 0.22;
-    float id = floor(phase + 0.5);
-    float u = phase - id;  // < 0: la cresta aun no ha llegado; > 0: ya paso
-    // Cada ola, distinta (y distinta a lo largo de la playa).
-    float strength = mix(0.35, 1.2, waterNoise(p * 0.05 + vec2(id * 13.7, id * 5.1)));
-    float cap = 0.72 * max(depth, 0.0) + 0.09 * height + 0.01;
-    float target = height * strength;
-    float size = target * cap / (target + cap) * 1.35 * mask;
-    float broken = smoothstep(0.55, 1.05, target / max(cap, 1e-4));  // 1 = rompiendo
-    float front = mix(0.17, 0.045, broken);
-    float back = mix(0.20, 0.30, broken);
-    float s = u < 0.0 ? front : back;
-    float g = exp(-(u * u) / (s * s));
-    w.height = size * (g - 0.27);
-    w.slope = size * g * (-2.0 * u / (s * s)) * (1.0 / (sqrt(9.81 * max(base, 0.03)) * water.shore.z * period));
-    w.crest = g * mask * clamp(size / max(height, 1e-3) * 1.5, 0.0, 1.0);
-    w.front = exp(-(u - 0.04) * (u - 0.04) / 0.014) * mask;
-    // Espuma: el rodillo en la cresta y lo que deja detras, que se deshace en
-    // segundo y medio: agua clara hasta que llega la siguiente.
-    float since = (u < 0.0 ? 1.0 + u : u) * period;
-    float roller = u < 0.0 ? exp(-(u * u) / (front * front * 0.5)) : exp(-u * period / 0.45);
-    float trail = exp(-since / 1.5) * 0.66;
-    w.foam = broken * mask * clamp(strength * 1.15, 0.0, 1.0) * max(roller * 0.95, trail);
-    return w;
-}
-// Periodo y altura (m) de las olas de orilla de un cuerpo.
-vec2 shoreParams(WaterBody b, bool ocean) {
-    if (ocean) return water.shore.xy * vec2(1.0, b.extra.x);
-    return vec2(clamp(sqrt(2.0 * kWaterPi * max(b.waves.y, 0.1) / 9.81), 1.2, 6.0), b.waves.x * 0.45 * b.extra.x);
-}
-// Hacia donde baja el fondo (m por m).
-vec2 depthGradient(vec2 xz, float rest, float depth) {
-    float e = 0.75;
-    return vec2(waterDepthSmooth(xz + vec2(e, 0.0), rest) - depth, waterDepthSmooth(xz + vec2(0.0, e), rest) - depth) / e;
+ShoreSheet shoreSheetAt(vec2 p) {
+    const float kCells = 256.0;
+    vec4 a = vec4(0.0);
+    vec4 b = vec4(0.0);
+    vec2 toward = vec2(0.0);
+    float drag = 0.0;
+    float seed = 0.0;
+    float got = 0.0;
+    for (int l = 0; l < 2 && got < 1.0; ++l) {
+        vec4 w = water.wash_window[l];
+        if (w.w < 0.5) continue;
+        vec2 uv = (p - w.xy) * w.z;
+        vec2 e = min(uv, 1.0 - uv);
+        float part = smoothstep(0.01, 0.09, min(e.x, e.y)) * (1.0 - got);
+        if (part <= 0.0) continue;
+        float layer = float(l * 3);
+        a += part * textureLod(wash_map, vec3(uv, layer), 0.0);
+        b += part * textureLod(wash_map, vec3(uv, layer + 1.0), 0.0);
+        toward += part * textureLod(wash_map, vec3(uv, layer + 2.0), 0.0).xy;
+        if (got == 0.0) {
+            // El dibujo de la espuma es de una ola o de otra: solo se mezclan las casillas de la misma. (Entre dos salia un
+            // haz de rayas finas pegadas al borde.)
+            vec2 g = uv * kCells - 0.5;
+            vec2 corner = floor(g);
+            vec2 f = g - corner;
+            vec4 seeds = textureGather(wash_map, vec3((corner + 1.0) / kCells, layer + 2.0), 2);  // (0,1) (1,1) (1,0) (0,0)
+            vec4 drags = textureGather(wash_map, vec3((corner + 1.0) / kCells, layer + 1.0), 3);
+            vec4 share = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+            seed = f.x < 0.5 ? (f.y < 0.5 ? seeds.w : seeds.x) : (f.y < 0.5 ? seeds.z : seeds.y);
+            share *= vec4(lessThan(abs(seeds - seed), vec4(1e-4)));
+            drag = dot(share, drags) / max(dot(share, vec4(1.0)), 1e-4);
+        }
+        got += part;
+    }
+    if (got <= 0.0) return ShoreSheet(-0.05, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, vec2(1.0, 0.0), 0.0, vec2(0.0));
+    float open = length(toward);
+    return ShoreSheet(a.x - 0.05 * (1.0 - got), a.y, a.z, a.w, b.x, b.y / got, b.z, drag, open > 1e-4 ? toward / open : vec2(1.0, 0.0),
+                      clamp(open, 0.0, 1.0), vec2(seed, fract(seed * 57.31)));
 }
 
-// Causticas: la luz del sol que las olas concentran en el fondo (0 .. ~4):
-// dos redes que se mueven; brilla donde coinciden.
+// Causticas: la luz del sol que las olas concentran en el fondo (0 .. ~8, 1 de media):
+// dos redes de luz de verdad (hechas rayo a rayo) que se cruzan al moverse; donde
+// coinciden, brilla mas.
 // Las usan water.frag (el fondo visto a traves de la superficie) y
 // water_under.frag (lo que hay bajo el agua visto desde dentro).
-float caustic(vec2 p, float t) {
+// `soft` = nivel de detalle de la red (0 = rayas finas; cada unidad, el doble de anchas).
+float causticSoft(vec2 p, float t, float soft) {
     vec2 a = p * 0.23 + vec2(t * 0.021, t * 0.013);
     vec2 b = vec2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) * 0.31 - vec2(t * 0.017, -t * 0.024);
-    float c = min(textureLod(foam_map, a, 0.0).b, textureLod(foam_map, b, 0.0).b);
-    return c * c * 9.0;
+    return textureLod(foam_map, a, soft).b * textureLod(foam_map, b, soft).b * 10.0;
 }
+float caustic(vec2 p, float t) { return causticSoft(p, t, 0.0); }
+
+// --- Espuma ---
+// Nada de una imagen puesta encima: el agua se reparte en una rejilla de triangulos y cada vertice coge un trozo al
+// azar de la textura (girado) y a los pocos segundos otro, mientras los de al lado lo tapan. Ni se repite ni se queda
+// quieta: los hilos nacen, se corren y se deshacen.
+struct FoamCells {
+    vec3 weight;
+    vec2 from[3];  // el trozo de cada uno (en baldosas) ...
+    vec2 turn[3];  // ... y su giro (coseno, seno)
+};
+FoamCells foamCells(vec2 p, float side, float t) {
+    vec2 s = mat2(1.0, 0.0, -0.57735027, 1.15470054) * (p / side);
+    ivec2 base = ivec2(floor(s));
+    vec3 f = vec3(fract(s), 0.0);
+    f.z = 1.0 - f.x - f.y;
+    ivec2 at[3];
+    vec3 w;
+    if (f.z > 0.0) {
+        w = f.zyx;
+        at[0] = base;
+        at[1] = base + ivec2(0, 1);
+        at[2] = base + ivec2(1, 0);
+    } else {
+        w = vec3(-f.z, 1.0 - f.yx);
+        at[0] = base + ivec2(1, 1);
+        at[1] = base + ivec2(1, 0);
+        at[2] = base + ivec2(0, 1);
+    }
+    FoamCells c;
+    for (int i = 0; i < 3; ++i) {
+        float age = t / 6.5 + waterHash(at[i]);
+        int life = int(floor(age));
+        age -= float(life);
+        uint h = waterPcg(uint(at[i].x) ^ waterPcg(uint(at[i].y) ^ waterPcg(uint(life))));
+        c.from[i] = vec2(float(h & 0xFFFu), float((h >> 12u) & 0xFFFu)) * (1.0 / 4096.0);
+        c.turn[i] = normalize(vec2(float((h >> 24u) & 0xFu) - 7.5, float(h >> 28u) - 7.5));
+        w[i] *= smoothstep(0.0, 0.22, age) * (1.0 - smoothstep(0.78, 1.0, age)) + 1e-3;
+    }
+    // (los trozos se cruzan en una franja estrecha: casi todo el agua lee uno o dos, no tres)
+    w = w * w * w;
+    w = w * w;
+    c.weight = w / (w.x + w.y + w.z);
+    return c;
+}
+vec2 foamTurn(vec2 turn, vec2 v) { return vec2(turn.x * v.x - turn.y * v.y, turn.y * v.x + turn.x * v.y); }
+
+// Espuma con densidad `density` (0..1) en `p` (m, con el agua: quien llama lo arrastra): x = cuanto tapa,
+// y = grosor, z = relieve (> 0 mira al sol). La textura reparte sus valores por igual: el
+// umbral deja ver justo la fraccion `density`, primero los hilos gruesos y al
+// final toda. Alrededor de los hilos quedan burbujas sueltas, casi transparentes.
+// A lo lejos, donde el encaje no cabe en el pixel, queda su media: la densidad.
+// `to_sun` = hacia el sol en las coordenadas de `p`.
+vec3 foamLace(vec2 p, vec2 gx, vec2 gy, vec2 to_sun, float density) {
+    if (density < 0.004) return vec3(0.0);
+    float t = water.time_count.x;
+    // El pixel se estira hacia lo lejos: con su lado largo el encaje se volvia una mancha lisa a 20 m.
+    float across = length(gx);
+    float away = length(gy);
+    float pixel = pow(max(across, away), 0.35) * pow(max(min(across, away), 1e-5), 0.65);
+    const mat2 kTurn = mat2(0.6, 0.8, -0.8, 0.6);
+    // Donde hay mas y donde menos: dos ruidos de tamanos que no casan, que se mueven despacio y ademas retuercen los hilos.
+    const float kWide = 1.0 / 21.0;
+    const float kNarrow = 1.0 / 6.7;
+    float texels = log2(pixel * 512.0);
+    float wide = textureLod(foam_map, p * kWide + vec2(t * 0.0021, 0.0), max(texels + log2(kWide), 0.0)).a - 0.53;
+    float narrow = textureLod(foam_map, kTurn * p * kNarrow - vec2(0.0, t * 0.0067), max(texels + log2(kNarrow), 0.0)).a - 0.53;
+    // (en manchas: donde el ruido es bajo no queda ninguna, por poca que haya alrededor)
+    float patchy = max(0.55 + wide * 9.0 + narrow * 6.0, 0.0) * 1.25;
+    float local = 1.0 - pow(max(1.0 - min(density, 0.985), 0.0), max(patchy, density * density * 0.9));
+    float far = smoothstep(0.03, 0.16, pixel);
+    if (far >= 1.0 || local < 0.006) return vec3(local * smoothstep(0.0, 0.06, density), local * 0.6, 0.0);
+
+    const float kTile = 1.0 / 4.3;
+    vec2 q = p + vec2(wide * 2.4 + narrow * 0.45, narrow * 0.6 - wide * 1.9);
+    FoamCells cells = foamCells(q, 2.3, t);
+    vec2 fine = vec2(0.0);
+    float energy = 0.0;
+    int most = 0;
+    float heaviest = 0.0;
+    float most_value = 0.5;
+    for (int i = 0; i < 3; ++i) {
+        float w = cells.weight[i] - 0.05;  // (los que no llegan a contar, fuera sin saltos)
+        if (w <= 0.0) continue;
+        vec2 turn = cells.turn[i];
+        vec2 v = textureGrad(foam_map, foamTurn(turn, q) * kTile + cells.from[i], foamTurn(turn, gx) * kTile, foamTurn(turn, gy) * kTile).rg;
+        fine += w * (v - 0.5);
+        energy += w * w;
+        if (w > heaviest) {
+            heaviest = w;
+            most = i;
+            most_value = v.r;
+        }
+    }
+    fine = clamp(fine / sqrt(max(energy, 1e-4)) + 0.5, 0.0, 1.0);  // (mezclar quita contraste: se devuelve)
+
+    // De cerca, burbujas pequenas y bordes rotos: la misma textura, cinco
+    // veces mas menuda. Y el relieve: el escalon hacia el sol.
+    const mat2 kTurnBack = mat2(0.8, -0.6, 0.6, 0.8);
+    const float kTileClose = 1.0 / 0.83;
+    float close = 1.0 - smoothstep(0.003, 0.02, pixel);
+    vec2 small = vec2(0.5);
+    if (close > 0.0) {
+        small = textureLod(foam_map, kTurnBack * (q + fine * 0.6) * kTileClose, max(texels + log2(kTileClose), 0.0)).rg;
+    }
+    float relief = (small.g - 0.5) * 0.7 * close;
+    if (pixel < 0.05) {
+        vec2 turn = cells.turn[most];
+        float toward = textureLod(foam_map, foamTurn(turn, q + to_sun * (0.035 + pixel)) * kTile + cells.from[most], max(texels + log2(kTile), 0.0)).r;
+        relief += (most_value - toward) * 2.2 * (1.0 - smoothstep(0.03, 0.05, pixel));
+    }
+    relief = clamp(relief, -1.0, 1.0);
+    fine.r = clamp(fine.r + (small.r - 0.5) * 0.36 * close, 0.0, 1.0);
+    fine.g = mix(fine.g, fine.g * 0.3 + small.g * 0.7, close);
+
+    float inside = fine.r - (1.0 - local);  // > 0: dentro de un hilo
+    float blur = min(pixel * 6.0, 0.5);
+    float lace = smoothstep(-0.03 - blur * 0.5, 0.17 + blur * 0.5, inside);
+    float film = smoothstep(-0.34, 0.05, inside) * (0.05 + 0.27 * fine.g) * smoothstep(0.02, 0.2, local);
+    float thick = clamp(inside / max(local * 0.85, 0.16), 0.0, 1.0) * (0.35 + 0.65 * fine.g);
+    return vec3(mix(max(lace, film), local, far) * smoothstep(0.0, 0.06, density), mix(thick, local * 0.6, far), relief);
+}
+// La espuma de la lamina que sube por la arena: el dibujo va con ella (lo pintan igual la malla del agua y la arena).
+// Es mas menuda que la del mar: hilos de un par de dedos.
+vec3 shoreWashLace(vec2 p, ShoreSheet at, vec2 gx, vec2 gy, vec2 to_sun, float density) {
+    const float kFiner = 2.1;
+    return foamLace((p - at.toward * at.drag) * kFiner + at.seed * 211.0, gx * kFiner, gy * kFiner, to_sun, density);
+}
+#endif
 
 // Oleaje de lagos y rios: espectro JONSWAP muestreado en 24 ondas de
 // Gerstner. Longitudes de 2 a 0.06 veces la principal; la amplitud de cada una
@@ -352,12 +566,31 @@ bool insideLake(WaterBody b, vec2 xz, float margin) {
     return all(lessThanEqual(abs(lakeLocal(b, xz)), b.extent.xy + vec2(margin)));
 }
 
+#ifndef WATER_WAVES_ONLY
+// El agua mas baja en la que acaba esta: un rio, en un lago o en el mar; un lago, en el mar. x = m que le queda por encima
+// de ella en calma (1000 = ninguna) y y = su numero. Se cuenta con el nivel, no con las olas: lo que cambia de un agua a
+// otra no va y viene con cada una.
+vec2 lowerWater(int body, float rest, vec2 xz) {
+    vec2 low = vec2(1000.0, -1.0);
+    float type = water.bodies[body].extent.z;
+    int count = int(water.time_count.y + 0.5);
+    for (int i = 0; i < count; ++i) {
+        float other = water.bodies[i].extent.z;
+        if (i == body || other > type - 0.5) continue;
+        float above = rest - water.bodies[i].origin.y;
+        if (above < -3.0 || above >= low.x || (other > 0.5 && !insideLake(water.bodies[i], xz, 0.0))) continue;
+        low = vec2(above, float(i));
+    }
+    return low;
+}
+// Desde que altura (m) sobre ella ya es la misma agua.
+float lowerReach() { return 0.30 + 0.25 * water.ocean.y; }
+
 // Altura de la superficie del cuerpo en (x, z) del mundo, con todo lo que la
 // mueve (olas, fondo, orilla, ondas): la misma que dibuja water.vert.
-float waterSurfaceHeight(WaterBody b, vec2 xz, float t) {
+// `rest` = la altura del agua en calma alli, `body` = su numero.
+float waterSurfaceHeightAt(WaterBody b, int body, vec2 xz, float rest, float t) {
     int type = int(b.extent.z + 0.5);
-    bool here = int(water.level.w + 0.5) == int(push.body) && water.level.w > -0.5;
-    float rest = type == 2 && here ? waterPlane(water.level, xz) : (type >= 2 ? b.extra.z : b.origin.y);
     float ripple = rippleAt(xz, rest, 0.05).x;
     vec3 n;
     float j;
@@ -365,11 +598,9 @@ float waterSurfaceHeight(WaterBody b, vec2 xz, float t) {
     vec2 p = xz - b.origin.xz;
     float depth = type == 2 ? kDeepWater : waterDepthSmooth(xz, rest);
     float height = rest + ripple;
-    if (type != 2) {
-        vec2 params = shoreParams(b, type == 0);
-        if (depth < params.y * 7.0) {
-            height += shoreWave(p, depth, depthGradient(xz, rest, depth), t, params.x, params.y, vec2(cos(b.wind.x), sin(b.wind.x))).height;
-        }
+    if (shoreHere(body)) {
+        ShoreSite site = shoreSiteAt(p);
+        if (site.open > 0.0) height += shoreLevel(shoreSea(t, 0.0, 0.0), site);
     }
     if (type == 0 && oceanAvailable()) return height + oceanHeight(p, oceanShoal(depth));
     // La ola tambien desplaza en horizontal: se busca el punto que acaba
@@ -380,6 +611,15 @@ float waterSurfaceHeight(WaterBody b, vec2 xz, float t) {
     return height + gerstnerWaves(b, q, t, 0.0, depth, n, j).y;
 }
 
+// La del cuerpo que se dibuja (push.body).
+float waterSurfaceHeight(WaterBody b, vec2 xz, float t) {
+    int type = int(b.extent.z + 0.5);
+    bool here = int(water.level.w + 0.5) == int(push.body) && water.level.w > -0.5;
+    return waterSurfaceHeightAt(b, int(push.body), xz, type == 2 && here ? waterPlane(water.level, xz) : (type >= 2 ? b.extra.z : b.origin.y), t);
+}
+
+#include "depth_position.glsl"
+
 // --- La camara a medias ---
 // El objetivo no es un punto: es un cristal a unos centimetros (water.lens.x).
 // Cada pixel empieza a mirar donde su rayo sale del cristal, y ese punto esta
@@ -389,8 +629,7 @@ float waterSurfaceHeight(WaterBody b, vec2 xz, float t) {
 // linea del agua: los tres con la misma respuesta, y ningun pixel se queda sin.
 float lensAbove(WaterBody b, vec2 uv, float scene_z, float t) {
     if (water.lens.y < 0.5) return water.lens.z;
-    vec4 near = camera.inverse_view_projection * vec4(uv * 2.0 - 1.0, 0.0, 1.0);
-    vec3 to_near = near.xyz / near.w - camera.position.xyz;
+    vec3 to_near = offsetFromDepth(camera.view, camera.projection, uv * 2.0 - 1.0, 0.0);
     float near_z = max(-(mat3(camera.view) * to_near).z, 1e-5);
     vec3 point = camera.position.xyz + to_near * (max(min(water.lens.x, scene_z), near_z) / near_z);
     if (int(b.extent.z + 0.5) == 1 && !insideLake(b, point.xz, 0.02)) return 1.0;
@@ -442,6 +681,49 @@ float phaseHg(float cos_theta, float g) {
     return (1.0 - g2) / (4.0 * kWaterPi * pow(max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4), 1.5));
 }
 
+// Lo que se traga el agua mirando desde dentro, donde los tramos son largos: el
+// color que menos se pierde llega igual de lejos que visto desde fuera, y los
+// demas mueren bastante antes (en el mar, el rojo).
+vec3 insideExtinction(WaterBody b) {
+    vec3 lost = vec3(1.05) - clamp(b.shallow.rgb, 0.0, 1.0);
+    return waterExtinction(b) * pow(lost / max(min(lost.r, min(lost.g, lost.b)), 0.05), vec3(0.8));
+}
+
+// Lo que queda de la luz de fuera a `depth` metros de hondura.
+const float kWaterLightLoss = 0.35;  // parte de la extincion que pierde la luz al bajar (el resto solo cambia de direccion)
+vec3 waterLightLeft(vec3 extinction, float depth) { return exp(-extinction * kWaterLightLoss * max(depth, 0.0)); }
+
+// El sol dentro del agua: la superficie lo acerca a la vertical (Snell).
+vec3 sunInWater(vec3 to_sun) {
+    vec2 across = to_sun.xz / 1.333;
+    return vec3(across.x, sqrt(max(1.0 - dot(across, across), 0.0)), across.y);
+}
+
+// Luz que el agua manda hacia la camara mirando en `ray`: la del sol va sobre
+// todo hacia delante (brilla mirando hacia el) y la del cielo entra por el cono
+// de arriba (hacia abajo solo se ve la que vuelve: mucho mas oscuro). Con el sol
+// bajo entra poca, pero dorada: la raiz la deja verse.
+vec3 waterGlowSun(vec3 ray, vec3 sun_in_water, vec3 sun_radiance, float sun_height) {
+    float toward = dot(ray, sun_in_water);
+    return sun_radiance * (sqrt(sun_height) * 0.3 * 4.0 * kWaterPi * (0.9 * phaseHg(toward, 0.5) + 0.1 * phaseHg(toward, 0.85)));
+}
+vec3 waterGlowSky(vec3 ray, vec3 ambient) { return ambient * (4.0 * kWaterPi * phaseHg(ray.y, 0.4)); }
+
+// Lo que suma cada metro del rayo: a mas hondura, menos luz. `depth` = hondura
+// de donde sale el rayo.
+vec3 waterPath(vec3 extinction, float depth, vec3 ray, float distance) {
+    vec3 fades = extinction * (1.0 - kWaterLightLoss * ray.y);
+    return waterLightLeft(extinction, depth) * extinction * (vec3(1.0) - exp(-fades * distance)) / fades;
+}
+vec3 waterAlbedo(WaterBody b, vec3 extinction) { return mix(b.deep.rgb, b.shallow.rgb, 0.35) * waterExtinction(b) / extinction; }
+
+// El agua sin nada detras, en la direccion `ray`.
+vec3 waterFar(WaterBody b, vec3 ray, float depth, vec3 sun_direction, vec3 sun_radiance, vec3 ambient) {
+    vec3 extinction = insideExtinction(b);
+    return waterAlbedo(b, extinction) * waterPath(extinction, depth, ray, 1000.0) *
+           (waterGlowSun(ray, sunInWater(sun_direction), sun_radiance, clamp(sun_direction.y, 0.0, 1.0)) + waterGlowSky(ray, ambient));
+}
+
 // `scene` = lo que se ve al final del rayo, a `distance` metros de la camara.
 vec3 waterInside(WaterBody b, vec3 scene, vec3 ray, float distance, vec3 sun_direction, vec3 sun_radiance, vec3 ambient,
                  float t, int steps) {
@@ -453,48 +735,45 @@ vec3 waterInside(WaterBody b, vec3 scene, vec3 ray, float distance, vec3 sun_dir
         sun_radiance *= sky;
         ambient *= max(sky, 0.03);
     }
-    vec3 extinction = waterExtinction(b);
+    vec3 extinction = insideExtinction(b);
     // Nivel medio del agua (para la luz que baja): el rio y los bloques, el de la camara.
     float level = type >= 2 ? b.extra.z : b.origin.y;
 
     // --- Niebla del agua (absorcion + luz dispersada) ---
-    // Mas oscura cuanto mas hondo (la luz llega de arriba).
     float depth_below = max(-water.lens.z, 0.0);
-    vec3 in_scatter = waterInScatter(b, sun_radiance, sun_height, ambient, depth_below);
-    // Mirando hacia abajo la luz dispersada se oscurece (llega menos) y hacia
-    // arriba se aclara un poco (el brillo de la superficie).
-    in_scatter *= mix(0.55, 1.25, ray.y * 0.5 + 0.5);
-    vec3 transmittance = exp(-extinction * distance);
-    vec3 color = scene * transmittance + in_scatter * (vec3(1.0) - transmittance);
+    vec3 sun_in_water = sunInWater(sun_direction);
+    vec3 scattered = waterAlbedo(b, extinction) * waterPath(extinction, depth_below, ray, distance);
+    vec3 from_sun = scattered * waterGlowSun(ray, sun_in_water, sun_radiance, sun_height);
+    vec3 color = scene * exp(-extinction * distance) + scattered * waterGlowSky(ray, ambient);
 
-    if (steps < 1) return color;  // (encima va otra cosa: solo la niebla)
+    if (steps < 1) return color + from_sun;  // (encima va otra cosa: solo la niebla)
 
-    // --- Rayos de sol ---
+    // --- Rayos de sol: la luz del sol que se dispersa, a haces (los de las olas) y con la sombra de lo que hay encima ---
     // Las muestras van mas juntas cerca de la camara, de donde llega casi toda la luz
     // (al ritmo del color que menos se pierde): con pocas basta.
-    if (b.under.x > 0.0 && sun_direction.y > 0.02) {
+    if (sun_direction.y > 0.02) {
         float fade = max(min(extinction.r, min(extinction.g, extinction.b)), 0.02);
         float reach = 1.0 - exp(-fade * min(distance, 40.0));
         float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(floor(t * 60.0), 64.0),
                                                         vec2(0.06711056, 0.00583715))));
         vec3 shafts = vec3(0.0);
+        vec3 weights = vec3(1e-4);
         for (int i = 0; i < steps; ++i) {
             float along = -log(1.0 - (float(i) + jitter) / float(steps) * reach) / fade;
             vec3 p = camera.position.xyz + ray * along;
-            float below_surface = level - p.y;
-            if (below_surface <= 0.0) continue;
-            // Patron de las olas proyectado por el sol: haces paralelos a el.
-            vec2 entry = p.xz + sun_direction.xz / max(sun_direction.y, 0.2) * below_surface;
-            float pattern = 0.3 + 0.7 * clamp(caustic((entry - b.origin.xz) * 0.35, t * 0.7) * 0.35, 0.0, 1.0);
-            vec3 down = exp(-extinction * (below_surface / max(sun_direction.y, 0.2)));
-            vec3 back = exp((vec3(fade) - extinction) * along);
-            shafts += pattern * sunShadow(p) * down * back;
+            float below_surface = max(level - p.y, 0.0);
+            // Patron de las olas proyectado por el sol: haces paralelos a el. Se forman al
+            // bajar (justo bajo la superficie la luz aun no se ha juntado) y se borran en lo hondo.
+            vec2 entry = p.xz + sun_in_water.xz / sun_in_water.y * below_surface;
+            float focus = clamp(b.under.x * (1.0 - exp(-below_surface * 1.5)) * exp(-below_surface * 0.05), 0.0, 1.0);
+            float pattern = mix(1.0, min(caustic((entry - b.origin.xz) * 0.35, t * 0.7), 3.0) * 1.15, focus);
+            vec3 back = exp((vec3(fade) - extinction * (1.0 - kWaterLightLoss * ray.y)) * along);
+            shafts += pattern * sunShadow(p) * back;
+            weights += back;
         }
-        shafts *= reach / (fade * float(steps));
-        float phase = phaseHg(dot(ray, sun_direction), 0.6);
-        // Coeficiente de dispersion: lo que no absorbe el agua (su color).
-        vec3 scattering = clamp(b.shallow.rgb, 0.0, 1.0) * 0.12;
-        color += sun_radiance * scattering * shafts * phase * b.under.x * 4.0;
+        color += from_sun * shafts / weights;
+    } else {
+        color += from_sun;
     }
 
     // --- Particulas en suspension ---
@@ -519,16 +798,16 @@ vec3 waterInside(WaterBody b, vec3 scene, vec3 ray, float distance, vec3 sun_dir
             float along = dot(to_center, ray);
             if (along > 0.0 && along < distance) {
                 float off_ray = length(to_center - ray * along);
-                float radius = 0.004 * along + 0.002;
+                float radius = 0.0016 * along + 0.0012;
                 float twinkle = 0.6 + 0.4 * sin(t * (1.0 + h.y * 2.0) + h.z * 6.283);
                 motes += (1.0 - smoothstep(radius * 0.3, radius, off_ray)) * twinkle * exp(-along * 0.15);
             }
             cell *= 2.0;
         }
-        vec3 mote_light = waterInScatter(b, sun_radiance, sun_height, ambient, depth_below) * 3.0 +
-                          sun_radiance * sun_height * 0.05;
+        vec3 mote_light = (sun_radiance * sun_height * 0.10 + ambient * 0.12) * waterLightLeft(extinction, depth_below);
         color += mote_light * motes * b.under.y;
     }
     return color;
 }
 #endif
+#endif  // WATER_WAVES_ONLY

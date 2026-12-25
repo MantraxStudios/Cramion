@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "depth_position.glsl"
 
 // GI horneada (BakedGi.h): a media resolucion, como ssgi.frag, y con la misma
 // salida (rgb = luz rebotada lista para multiplicar por el albedo, a =
@@ -166,8 +169,7 @@ void main() {
         return;
     }
     vec2 uv = (vec2(pixel) + 0.5) / vec2(full_size);
-    vec4 world_h = camera.inverse_view_projection * vec4(uv * 2.0 - 1.0, depth, 1.0);
-    vec3 world = world_h.xyz / world_h.w;
+    vec3 world = camera.position.xyz + offsetFromDepth(camera.view, camera.projection, uv * 2.0 - 1.0, depth);
     vec3 normal = decodeNormal(texelFetch(g_normal, pixel, 0).rg);
     // Lightmap de superficie primero (mas detalle); si no cubre el punto, las sondas.
     vec4 surface;

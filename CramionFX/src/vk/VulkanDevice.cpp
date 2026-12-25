@@ -586,6 +586,8 @@ void VulkanDevice::createLogicalDevice() {
     // Una mezcla distinta en cada imagen de un pase (las siluetas de los arboles).
     independent_blend_supported_ = physical_device_.getFeatures().independentBlend == VK_TRUE;
     features.features.independentBlend = independent_blend_supported_ ? VK_TRUE : VK_FALSE;
+    // Dos salidas para mezclar una imagen (el agua: lo que tapa, aparte de la mascara reactiva).
+    features.features.dualSrcBlend = physical_device_.getFeatures().dualSrcBlend;
     // Arrays de cubos (las sondas de reflexion con caja, ReflectionProbe):
     // los usaba si la GPU los tiene, pero sin activarlos (error de validacion).
     features.features.imageCubeArray = physical_device_.getFeatures().imageCubeArray;
@@ -783,6 +785,7 @@ void VulkanDevice::createCompatLogicalDevice(const char* reason) {
     enabled.depthBiasClamp = base.depthBiasClamp;
     enabled.fillModeNonSolid = base.fillModeNonSolid;
     enabled.independentBlend = base.independentBlend;
+    enabled.dualSrcBlend = base.dualSrcBlend;
     independent_blend_supported_ = base.independentBlend == VK_TRUE;
     enabled.fragmentStoresAndAtomics = base.fragmentStoresAndAtomics;
     enabled.imageCubeArray = base.imageCubeArray;
@@ -914,6 +917,10 @@ void VulkanDevice::createAllocator(const VulkanInstance& instance) {
     // La version que se usa de verdad (la menor entre GPU e instancia); VMA
     // con 1.0 se apana sin las funciones *2.
     info.vulkanApiVersion = std::min<std::uint32_t>(api_version_, VK_API_VERSION_1_3);
+    // Bloques de 32 MB (VMA los hace de 256): un bloque solo se devuelve cuando esta
+    // vacio, y con el streaming quedaban a medias cientos de MB que nadie usaba. Lo
+    // que pesa 1 MB o mas va suelto (ownMemory).
+    info.preferredLargeHeapBlockSize = 32ull << 20;
     if (memory_budget_supported_ && api_version_ >= VK_API_VERSION_1_1) {
         info.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     }
@@ -924,6 +931,7 @@ void VulkanDevice::createAllocator(const VulkanInstance& instance) {
         throw std::runtime_error("No se pudo crear el asignador de memoria (VMA).");
     }
     allocator_ = allocator;
+    if (ray_tracing_supported_) createRayPools();
 
     // Anillo de staging: 64 MB en escritorio, 16 MB en el modo compatible
     // (moviles: la memoria es la misma que la del sistema).
@@ -934,6 +942,38 @@ void VulkanDevice::createAllocator(const VulkanInstance& instance) {
         // Sin anillo: cada lote usa su propio staging (como antes).
         std::cerr << "[Vulkan] Sin anillo de staging: " << e.what() << "\n";
         staging_ring_.reset();
+    }
+}
+
+bool VulkanDevice::ownMemory(vk::DeviceSize size) const {
+    if (size < kOwnMemoryBytes || allocator_ == nullptr) return false;
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
+    vmaGetHeapBudgets(allocator_, budgets.data());
+    std::uint64_t blocks = 0;
+    for (const VmaBudget& budget : budgets) blocks += budget.statistics.blockCount;
+    static const std::uint64_t limit = physical_device_.getProperties().limits.maxMemoryAllocationCount;
+    return blocks < limit / 2;
+}
+
+void VulkanDevice::createRayPools() {
+    VkBufferCreateInfo buffer{};
+    buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer.size = 65536;
+    buffer.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                   VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                   VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                   VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    VmaAllocationCreateInfo wanted{};
+    wanted.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    std::uint32_t type = 0;
+    if (vmaFindMemoryTypeIndexForBufferInfo(allocator_, &buffer, &wanted, &type) != VK_SUCCESS) return;
+    ray_memory_type_ = type;
+    for (VmaPool_T*& ray_pool : ray_pools_) {
+        VmaPoolCreateInfo info{};
+        info.memoryTypeIndex = type;
+        info.priority = kRayMemoryPriority;
+        VmaPool pool = nullptr;
+        if (vmaCreatePool(allocator_, &info, &pool) == VK_SUCCESS) ray_pool = pool;
     }
 }
 
@@ -949,7 +989,12 @@ void VulkanDevice::destroyAllocator() {
         std::cerr << "[Vulkan] Quedan " << stats.total.statistics.allocationCount
                   << " recursos sin liberar al cerrar el dispositivo (no se destruye el asignador)\n";
         allocator_ = nullptr;
+        ray_pools_[0] = ray_pools_[1] = nullptr;
         return;
+    }
+    for (VmaPool_T*& pool : ray_pools_) {
+        if (pool != nullptr) vmaDestroyPool(allocator_, pool);
+        pool = nullptr;
     }
     vmaDestroyAllocator(allocator_);
     allocator_ = nullptr;
@@ -1939,6 +1984,33 @@ bool VulkanDevice::videoMemory(std::uint64_t& used_bytes, std::uint64_t& budget_
         }
     }
     return budget_bytes > 0;
+}
+
+std::uint64_t VulkanDevice::reusableVideoMemory() const {
+    if (allocator_ == nullptr) return 0;
+    const VkPhysicalDeviceMemoryProperties* properties = nullptr;
+    vmaGetMemoryProperties(allocator_, &properties);
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
+    vmaGetHeapBudgets(allocator_, budgets.data());
+    // CRAMION_VRAM_DUMP=<archivo> (diagnostico): el mapa de la memoria, bloque a
+    // bloque con sus huecos (JSON de VMA), cada 10 s.
+    if (static const char* const dump = std::getenv("CRAMION_VRAM_DUMP"); dump != nullptr) {
+        static std::chrono::steady_clock::time_point last{};
+        if (const auto now = std::chrono::steady_clock::now(); now - last > std::chrono::seconds(10)) {
+            last = now;
+            char* text = nullptr;
+            vmaBuildStatsString(allocator_, &text, VK_TRUE);
+            if (text != nullptr) std::ofstream(dump, std::ios::binary) << text;
+            vmaFreeStatsString(allocator_, text);
+        }
+    }
+    std::uint64_t empty = 0;
+    for (std::uint32_t i = 0; properties != nullptr && i < properties->memoryHeapCount; ++i) {
+        if (!(properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+        const VmaStatistics& s = budgets[i].statistics;
+        if (s.blockBytes > s.allocationBytes) empty += s.blockBytes - s.allocationBytes;
+    }
+    return empty;
 }
 
 }  // namespace cramion::gfx

@@ -10,7 +10,7 @@ namespace {
 constexpr std::array<std::uint8_t, kLeverCount> kMaxLevel = {
     3,  // Lod
     3,  // ShadowDetail
-    3,  // Volumetric: 16 tramos sin rayos de luz, 8 tramos, sin luces locales
+    3,  // Volumetric: menos rebanadas (96, 64, 40) y sin rayos de luz; al final, sin luces locales
     1,  // ContactShadows
     1,  // Lighting
     1,  // Ssao
@@ -63,7 +63,9 @@ bool outputPass(const std::string& n) {
 // interna: el compute del principio (terreno, TLAS, hierba, oceano, liquidos;
 // antes se cobraba a las sombras), mapas de tamano fijo y subidas.
 bool fixedPass(const std::string& n) {
-    return n == "Preparacion (compute)" || n == "Oclusion del cielo" || n == "Cielo + IBL" || n == "Mapa de lluvia" ||
+    return n == "Preparacion (compute)" || n == "Escena de rayos" || n == "Rayos: subidas y terreno" ||
+           n == "Rayos: personajes" || n == "Recorte de plantas" ||
+           n == "Recorte de arboles" || n == "Simulacion del agua" || n == "Sombra de las plantas" || n == "Oclusion del cielo" || n == "Cielo + IBL" || n == "Mapa de lluvia" ||
            n == "Video (subidas)" || n == "UI en el mundo (texturas)";
 }
 
@@ -272,6 +274,7 @@ void FrameBudget::setTargetFps(float fps) {
 
 void FrameBudget::setStartLevels(HardwareTier tier) {
     start_levels_ = startLevelsFor(tier);
+    gentle_lod_ = tier == HardwareTier::High || tier == HardwareTier::Ultra;
     if (enabled_) levels_ = start_levels_;
     clampToCaps();
 }
@@ -376,8 +379,8 @@ float FrameBudget::estimateSaving(Lever lever, std::uint8_t level) const {
         case Lever::Lod: return 0.35f * (p.geometry + 0.5f * p.shadows);
         case Lever::ShadowDetail: return 0.35f * (p.shadows + p.local_shadows);
         case Lever::Volumetric:
-            if (level == 0) return 0.95f * p.shafts + 0.45f * p.volumetric;  // 32 -> 16 tramos, sin rayos de luz
-            if (level == 1) return 0.45f * p.volumetric;                     // 16 -> 8 tramos
+            if (level == 0) return 0.95f * p.shafts + 0.3f * p.volumetric;  // de 96 a 64 rebanadas, sin rayos de luz
+            if (level == 1) return 0.35f * p.volumetric;                    // de 64 a 40
             // Sin luces locales: con muchas luces era casi todo el coste (si
             // no hay ninguna, lo aprendido queda en 0 y no se vuelve a probar).
             return 0.5f * p.volumetric;
@@ -413,15 +416,16 @@ float FrameBudget::estimateSaving(Lever lever, std::uint8_t level) const {
 // Cuanto se nota bajar un paso desde `level` (mas alto = se nota mas).
 float FrameBudget::penalty(Lever lever, std::uint8_t level) const {
     switch (lever) {
-        case Lever::Lod: return 1.0f + 0.75f * level;
+        case Lever::Lod: return 1.0f + (gentle_lod_ ? 1.0f : 0.75f) * level;
         case Lever::ShadowDetail: return 1.0f + 0.75f * level;
-        case Lever::Volumetric: return 2.0f + 0.5f * level;  // 16 tramos, 8 tramos, sin el halo de las lamparas
+        case Lever::Volumetric: return 2.0f + 0.5f * level;  // 64 rebanadas, 40, sin el halo de las lamparas
         case Lever::ContactShadows: return 1.5f;
         case Lever::Lighting: return 1.6f;
         case Lever::Ssao: return 3.0f;
         case Lever::Reflections: return 3.0f;
         case Lever::Gi: return 4.0f;
-        case Lever::RenderScale: return 2.0f + 0.6f * level;
+        // Con DLSS o FSR 3, al 67 % se ve casi igual que a la nativa.
+        case Lever::RenderScale: return temporal_upscaler_ ? 1.1f + 0.5f * level : 2.0f + 0.6f * level;
         // Bokeh con algo mas de ruido (el TAA lo suaviza); despues sin
         // desenfoques, que se nota mas, pero menos que quitar la luz rebotada.
         case Lever::CameraFx: return level == 0 ? 1.8f : 3.0f;
@@ -457,12 +461,19 @@ bool FrameBudget::lowerOne() {
     int best = -1;
     float best_score = 0.0f;
     float best_saving = 0.0f;
+    // Con un escalador temporal la resolucion suele ser la mejor eleccion, pero
+    // solo da un paso cada 3 s: si se pasa por poco se espera a ese paso en vez
+    // de ir quitando mientras tanto cosas que se notan mas.
+    const bool wait_for_scale = temporal_upscaler_ && ema_ms_ <= targetMilliseconds() * 1.5f;
     for (std::size_t i = 0; i < kLeverCount; ++i) {
         const auto lever = static_cast<Lever>(i);
         const std::uint8_t level = levels_[i];
         if (level >= caps_[i]) continue;
         // La resolucion: un paso cada 3 s como mucho, y no si el suelo lo tapa.
-        if (lever == Lever::RenderScale && (!renderScaleRested() || !renderScaleStepUseful(level))) continue;
+        if (lever == Lever::RenderScale &&
+            ((!renderScaleRested() && !wait_for_scale) || !renderScaleStepUseful(level))) {
+            continue;
+        }
         const float learned = learned_[i][level];
         const float saving = learned >= 0.0f ? learned : estimateSaving(lever, level);
         if (saving < 0.05f) continue;  // no ahorra nada (p. ej. el usuario ya lo apago)
@@ -475,6 +486,7 @@ bool FrameBudget::lowerOne() {
     }
     if (best < 0) return false;
     const auto lever = static_cast<Lever>(best);
+    if (lever == Lever::RenderScale && !renderScaleRested()) return false;  // le toca a ella: se espera
     change(lever, static_cast<std::uint8_t>(levels_[static_cast<std::size_t>(best)] + 1), "Baja", best_saving);
     return true;
 }
@@ -662,12 +674,14 @@ void FrameBudget::update(float dt, float gpu_ms, const std::vector<GpuTiming>& p
 PostProcessSettings FrameBudget::apply(const PostProcessSettings& user) const {
     PostProcessSettings s = user;
     if (!enabled_) return s;
-    static constexpr float kLodFactor[] = {1.0f, 2.0f, 4.0f, 8.0f};
-    s.lod_pixel_error *= kLodFactor[std::min<std::uint8_t>(level(Lever::Lod), 3)];
-    // El polvo no se apaga (el usuario lo ve desaparecer y volver segun a
-    // donde mire): se dibuja con la mitad de tramos y sin los rayos en
-    // pantalla, despues con 8 tramos y al final sin las luces locales (solo
-    // el sol y el cielo: las farolas pierden el halo).
+    // Con 8 pixeles de error, a cuatro metros una cara ya no tenia rasgos. En
+    // una GPU de gama alta no pasa de 3,5: lo que falte lo ponen las demas.
+    static constexpr float kLodFactor[2][4] = {{1.0f, 2.0f, 4.0f, 8.0f}, {1.0f, 1.5f, 2.25f, 3.5f}};
+    s.lod_pixel_error *= kLodFactor[gentle_lod_ ? 1 : 0][std::min<std::uint8_t>(level(Lever::Lod), 3)];
+    // El aire no se apaga (el usuario lo ve desaparecer y volver segun a donde
+    // mire): se calcula con menos rebanadas (VulkanRenderer::airSlices) y sin
+    // los rayos en pantalla, despues con menos aun y al final sin las luces
+    // locales (solo el sol y el cielo: las farolas pierden el halo).
     const std::uint8_t volumetric = level(Lever::Volumetric);
     if (volumetric >= 1) {
         s.volumetric_steps = std::min(s.volumetric_steps, 16);

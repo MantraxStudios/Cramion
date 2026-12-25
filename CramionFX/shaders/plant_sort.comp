@@ -3,12 +3,14 @@
 
 // Plantas: de la lista revuelta de plant_cull.comp a una llamada de dibujo
 // por tipo, forma y nivel. Paso 0 (un grupo): los comandos, con el principio
-// de cada tramo (suma de los anteriores). Paso 1: cada planta, a su tramo.
+// de cada tramo (suma de los anteriores; cada hilo, unos cuantos). Paso 1: cada
+// planta, a su tramo.
 
 layout(local_size_x = 64) in;
 
 layout(push_constant) uniform SortPush {
     uint stage;
+    uint capacity;  // plantas que caben en la lista
 } pc;
 
 #define GRASS_SET 0
@@ -36,27 +38,38 @@ layout(std430, set = 0, binding = 4) readonly buffer Meshes {
     PlantMesh meshes[kPlantDraws];
 };
 
+shared uint part_sums[gl_WorkGroupSize.x];
+
 void main() {
-    uint capacity = uint(grass.plant_info.y);
+    uint capacity = pc.capacity;
     if (pc.stage == 0u) {
-        if (gl_GlobalInvocationID.x != 0u) return;
+        const uint each = (kPlantDraws + gl_WorkGroupSize.x - 1u) / gl_WorkGroupSize.x;
+        uint from = min(gl_LocalInvocationID.x * each, kPlantDraws);
+        uint to = min(from + each, kPlantDraws);
+        uint own = 0u;
+        for (uint i = from; i < to; ++i) own += draws.counts[i];
+        part_sums[gl_LocalInvocationID.x] = own;
+        memoryBarrierShared();
+        barrier();
         uint sum = 0u;
-        for (uint i = 0u; i < kPlantDraws; ++i) {
+        for (uint i = 0u; i < gl_LocalInvocationID.x; ++i) sum += part_sums[i];
+        for (uint i = from; i < to; ++i) {
             // (Si no cupieran todas, los tramos sobrantes se quedan en cero.)
-            uint count = min(draws.counts[i], capacity - min(sum, capacity));
+            uint asked = draws.counts[i];
+            uint count = min(asked, capacity - min(sum, capacity));
             draws.commands[i].index_count = meshes[i].index_count;
             draws.commands[i].instance_count = count;
             draws.commands[i].first_index = meshes[i].first_index;
             draws.commands[i].vertex_offset = meshes[i].vertex_offset;
-            draws.commands[i].first_instance = sum;
-            sum += count;
+            draws.commands[i].first_instance = min(sum, capacity);
+            sum += asked;
             draws.counts[i] = 0u;  // desde aqui, cuantas van puestas
         }
         return;
     }
     uint index = gl_GlobalInvocationID.x;
     if (index >= min(draws.total, capacity)) return;
-    uint draw = min(items[index].ids & 255u, kPlantDraws - 1u);
+    uint draw = min(items[index].ids & 4095u, kPlantDraws - 1u);
     uint slot = atomicAdd(draws.counts[draw], 1u);
     if (slot < draws.commands[draw].instance_count) order[draws.commands[draw].first_instance + slot] = index;
 }

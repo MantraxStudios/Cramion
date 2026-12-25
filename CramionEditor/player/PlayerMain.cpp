@@ -3706,6 +3706,11 @@ int runPlayer() {
                                       << b.gpu_ms << ")";
                         }
                     }
+                    // Los personajes animados que ven los rayos (al final).
+                    if (const auto rt = renderer.rayTracedCharacters(); rt.characters > 0) {
+                        std::cout << " | personajes en los rayos " << rt.characters << " (" << rt.refreshed
+                                  << " al dia en este frame, " << rt.triangles / 1000 << " mil triangulos)";
+                    }
                     std::cout << std::endl;
 #if defined(__ANDROID__)
                     printRenderTimings(frames);

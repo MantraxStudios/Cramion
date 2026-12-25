@@ -31,7 +31,8 @@ BackgroundPreferences& backgroundPreferences();
 void saveBackgroundPreferences();
 
 // Estado de la ventana principal respecto al usuario.
-enum class WindowPresence { Foreground, Background, Hidden };
+// Covered = tapada entera por la ventana de delante; Hidden = minimizada o en otro escritorio.
+enum class WindowPresence { Foreground, Background, Covered, Hidden };
 // `main_window` es el HWND de la ventana principal (void* para no meter
 // windows.h aqui); en Linux, el dm::NativeHandle (Display + ventana de X).
 WindowPresence windowPresence(const void* main_window);

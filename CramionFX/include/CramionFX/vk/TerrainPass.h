@@ -19,6 +19,8 @@
 //     tienen los terrenos con agujeros (los demas, sin imagen ni coste).
 //   - Capas triplanares y mezcla por altura: otra variante de la pipeline
 //     (constante de especializacion), solo para los terrenos que las usan.
+//   - Sin repeticion (terrain_layers.glsl): otra variante, la de fabrica. Las
+//     fotos de las capas no se pegan en baldosas, ni de cerca ni a lo lejos.
 //
 // Las subidas (alturas, pesos) se graban en el command buffer del frame, con
 // un staging fijo por frame en vuelo y un tope de bytes por frame (las
@@ -95,10 +97,22 @@ struct TerrainLayerDesc {
     bool height_from_alpha = false;
     float height_scale = 1.0f;   // contraste de la altura (alrededor de 0.5)
     float height_offset = 0.0f;  // sube o baja la capa entera
+    // Con TerrainDesc::no_repeat: 0 = en baldosas, 1 = trozos al azar del todo.
+    float no_repeat = 1.0f;
+    float strata = 0.35f;  // bancos horizontales en las paredes (capas triplanares)
+    // R = oclusion, G = rugosidad (por `roughness`), B = altura.
+    std::filesystem::path surface;
+    // Segunda version (otra foto del mismo suelo), alternada por zonas.
+    std::filesystem::path second_albedo;
+    std::filesystem::path second_normal;
+    std::filesystem::path second_surface;
+    float second_tiling = 0.0f;  // metros (0 = `tiling`)
+    float second_amount = 0.5f;  // parte del suelo que la lleva
+    float relief = 0.0f;         // metros de relieve de cerca (0 = plana)
 };
 
 // Una planta de la mezcla que crece entre la hierba (GrassDesc::plants).
-inline constexpr std::uint32_t kMaxGrassPlants = 16;
+inline constexpr std::uint32_t kMaxGrassPlants = 40;
 struct GrassPlant {
     int kind = 0;             // asset::PlantKind
     float weight = 1.0f;      // parte de la mezcla
@@ -107,7 +121,7 @@ struct GrassPlant {
     float patches = 0.5f;     // 0 = repartida, 1 = solo en corros
     float patch_size = 6.0f;  // lado de los corros (m)
     int layer = -1;           // capa del terreno donde crece (-1 = donde la hierba)
-    float moisture = 0.45f;   // humedad que le gusta (0 seco, 1 orilla)
+    float moisture = 0.45f;   // humedad que le gusta (0 seco, 1 orilla; < 0 = cualquiera)
     float max_slope = 45.0f;  // grados
     float min_height = -1.0e6f;  // altura del mundo donde crece (m)
     float max_height = 1.0e6f;
@@ -181,7 +195,21 @@ struct TerrainDesc {
     // vistas con esas capas en su culling mask lo dibujan (con su hierba) y
     // las luces con alguna en sus shadow_layers, su sombra. Por defecto la 0.
     std::uint32_t render_layers = 1u;
+    // Sin repeticion (terrain_layers.glsl) y sus manchas grandes (0 = ninguna).
+    bool no_repeat = true;
+    float variation = 1.0f;
+    bool close_relief = true;  // el relieve de cerca (TerrainLayerDesc::relief)
+    // Donde empieza este terreno en el dibujo del suelo (m): las teselas de uno
+    // grande siguen el mismo y no se nota donde acaba cada una.
+    core::Vec2 pattern_offset{0.0f, 0.0f};
 };
+
+// Las manchas grandes de tono y claridad del suelo sin repeticion, como las
+// pinta terrain_layers.glsl (x = claridad, y = calido, z = seco) en un punto
+// del dibujo (m), y un color (sRGB) con ellas. Para el color del terreno que
+// ven los rayos.
+core::Vec3 terrainMacro(float x, float z);
+core::Vec3 terrainMacroColor(const core::Vec3& color, const core::Vec3& macro, float strength);
 
 // Altura minima y maxima de cada trozo del arbol de LOD de un terreno: con ellas
 // un trozo se recorta por lo que ocupa de verdad y no por la altura maxima de
@@ -263,6 +291,10 @@ public:
     // Bytes subidos en el ultimo recordUploads y los que quedan en cola.
     std::size_t lastUploadBytes() const { return last_upload_bytes_; }
     std::size_t pendingUploadBytes() const;
+    // Calidad del suelo sin repeticion: -1 = la del nivel del hardware, 0 = una
+    // muestra por capa, 1 = completa, 2 = completa con el relieve de cerca. CVar
+    // render.terrain.GroundQuality.
+    void setGroundQuality(int quality) { ground_quality_ = quality; }
     // Texturas de las capas leidas en segundo plano (true, por defecto) o en
     // el momento (false, como antes). CVar render.terrain.AsyncLayers.
     void setAsyncLayers(bool async) { async_layers_ = async; }
@@ -354,9 +386,9 @@ public:
     // de recordGrassCull. Por defecto, el sol en lo alto (0, 1, 0).
     void setGrassLighting(const core::Vec3& to_sun);
     // La sombra de la hierba (Graphics.set("grass_shadows")): su auto-sombra
-    // del sol y la oclusion dentro del cesped (grass.frag). La hierba no esta
-    // en los mapas de sombra: esa es toda la sombra que hace. false = sin ella
-    // (la hierba entera a la luz; no cambia el coste).
+    // del sol y la oclusion dentro del cesped (grass.frag), y la sombra que las
+    // plantas y la hierba alta dan en todo lo demas (planPlantShadow). false =
+    // sin ellas.
     void setGrassShadows(bool enabled) { grass_shadows_ = enabled; }
     bool grassShadows() const { return grass_shadows_; }
     // Lo que aparta la hierba (objetos fisicos, personajes): xyz = centro, w = radio.
@@ -376,6 +408,30 @@ public:
     // terreno, que es mas caro.
     void recordGrassGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                             const vk::raii::DescriptorSet& frame_set) const;
+
+    // --- La sombra del sol de las plantas y la hierba alta (plant_shadow.glsl) ---
+    // Se reparten en la GPU cada frame: no estan en las cascadas ni en la escena
+    // de rayos. Tienen tres mapas de profundidad propios, uno dentro de otro
+    // alrededor de la camara. No los hay en el modo compatible.
+    //
+    // Con la vista principal, tras setGrassLighting, con la fence de este frame
+    // ya esperada y antes de escribir las luces y de recordGrassCull: decide el
+    // encuadre y que mapas se rehacen. `forward`: hacia donde mira la camara;
+    // `world_origin`: el origen flotante (si cambia, se rehacen todos);
+    // `strength`: cuanto oscurece la sombra del sol (0 = sin sombras).
+    void planPlantShadow(const core::Vec3& camera, const core::Vec3& forward, const std::array<double, 3>& world_origin,
+                         float strength);
+    // GpuLights::plant_shadow de la vista principal.
+    const std::array<core::Vec4, 6>& plantShadow() const { return plant_shadow_params_; }
+    // El array de tres mapas y su muestreador (compara). Al cambiar la revision
+    // hay que volver a escribir los descriptores; la imagen de antes vive hasta
+    // que ningun frame en vuelo la usa.
+    std::uint32_t plantShadowRevision() const { return plant_shadow_revision_; }
+    vk::ImageView plantShadowView() const;
+    vk::Sampler plantShadowSampler() const;
+    // Fuera de cualquier pase, tras recordGrassCull y antes de la iluminacion,
+    // siempre que se grabe la vista principal: rehace los que tocan.
+    void recordPlantShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set);
 
     // Firma de los trozos (y su LOD) que tocan el volumen de una luz local. Si
     // cambia, el mapa cacheado de esa luz ya no coincide con el terreno que ve
@@ -417,6 +473,10 @@ public:
         float grass_threshold = 0.25f;
         core::Vec3 grass_color{};      // sRGB: briznas vistas de arriba (base y punta)
         core::Vec3 grass_dry_color{};  // sRGB
+        // Manchas del suelo sin repeticion (terrainMacro): fuerza de cada capa.
+        bool no_repeat = false;
+        core::Vec2 pattern_offset{};
+        std::array<float, kMaxTerrainLayers> layer_variation{};
     };
     std::vector<RayTracingSource> rayTracingSources() const;
 
@@ -438,16 +498,11 @@ private:
         vk::raii::ImageView view{nullptr};
     };
     // Las texturas de las capas: compartidas por los terrenos con las mismas
-    // (las teselas de un TerrainGrid usan todas el mismo juego).
-    struct LayerSet {
-        ArrayTexture albedo;
-        ArrayTexture normal;
-        std::array<std::filesystem::path, kMaxTerrainLayers> albedo_paths{};  // las que se leyeron
-        std::array<std::filesystem::path, kMaxTerrainLayers> normal_paths{};
-        std::array<core::Vec3, kMaxTerrainLayers> average{};  // media de cada textura (sRGB)
-        // Alturas que se leyeron (van en el alfa del color de su capa).
-        std::array<std::filesystem::path, kMaxTerrainLayers> height_paths{};
-    };
+    // (las teselas de un TerrainGrid usan todas el mismo juego). En el .cpp.
+    struct LayerSet;
+    // Las del suelo sin repeticion: sus fotos a tamano grande, comprimidas y en
+    // la cache del usuario (TerrainPass.cpp).
+    struct GroundBuild;
     // Los buffers y las pipelines de la hierba (TerrainGrass.cpp).
     struct GrassSystem;
     // Lo que terrain.frag sabe de ella: grass_floor, grass_floor_color y meadow.
@@ -495,6 +550,10 @@ private:
         std::uint64_t look_revision = 0;
         std::uint64_t look_signature = 0;
         std::array<std::filesystem::path, kMaxTerrainLayers> height_paths{};  // las pedidas
+        // Las demas de cada capa (superficie y segunda version) y su modo: sin
+        // repeticion las fotos se cargan mas grandes.
+        std::array<std::filesystem::path, kMaxTerrainLayers * 4> more_paths{};
+        bool layers_no_repeat = false;
         // Agujeros: la mascara (R8) se crea con el primero. `holes_bound`: los
         // sets la tienen (si no, el binding 6 apunta a las alturas y no se lee).
         VulkanImage holes;
@@ -504,6 +563,7 @@ private:
         bool holes_needs_clear = false;  // imagen nueva: a cero en el siguiente recordUploads
         std::uint64_t holes_revision = 0;
         bool features = false;  // triplanar o mezcla por altura (otra variante de la pipeline)
+        bool no_repeat = false;  // sin repeticion (otra variante; ya lleva lo de `features`)
         bool desc_set = false;  // ya paso un setDesc (RM2-capas: layers_revision_)
     };
 
@@ -540,10 +600,10 @@ private:
     void selectChunks(Terrain& terrain, const core::Vec3& camera, const core::Mat4& view_projection);
     // Los parametros del terreno (GpuTerrainParams) en el buffer del hueco `frame`.
     void writeParams(Terrain& terrain, std::uint32_t frame);
-    // Pipelines del terreno: G-buffer (relleno o lineas) o sombra; `holes` y
-    // `features` son las variantes (terrain.frag, constantes 20 y 21; la
-    // sombra con agujeros lleva terrain_shadow.frag).
-    vk::raii::Pipeline createTerrainPipeline(bool shadow, bool wire, bool holes, bool features) const;
+    // Pipelines del terreno: G-buffer (relleno o lineas) o sombra; `holes`,
+    // `features` y `no_repeat` son las variantes (terrain.frag, constantes 20,
+    // 21 y 22; la sombra con agujeros lleva terrain_shadow.frag).
+    vk::raii::Pipeline createTerrainPipeline(bool shadow, bool wire, bool holes, bool features, bool no_repeat = false) const;
     // Las variantes que pide `terrain`, la primera vez (si fallan, la de siempre).
     void ensurePipelines(const Terrain& terrain);
     // `holes`: la que descarta los agujeros.
@@ -558,6 +618,11 @@ private:
                               std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
                               vk::Format depth_format);
     GrassFloor grassFloor(const TerrainDesc& desc) const;
+    // Los mapas de la sombra de las plantas (`resolution` de lado; 1 = los de
+    // cuando no hay nada que pintar, a plena luz).
+    void createPlantShadowMaps(std::uint32_t resolution);
+    // Altura del suelo en ese sitio, lo mas cerca de `y` que cabe en su trozo.
+    float groundNear(float x, float y, float z) const;
 
     const VulkanDevice* device_ = nullptr;
     std::uint32_t frames_ = 2;
@@ -567,11 +632,13 @@ private:
     vk::raii::Pipeline gbuffer_wire_pipeline_{nullptr};  // vista Wireframe del editor
     bool wireframe_ = false;
     vk::raii::Pipeline shadow_pipeline_{nullptr};
-    // Variantes: [agujeros | rasgos << 1 | lineas << 2] (la 0 y la 4 son las
-    // de arriba) y la sombra con agujeros. Se crean al pedirlas un terreno.
+    // Variantes: [agujeros | rasgos << 1 | lineas << 2 | sin repeticion << 3]
+    // (la 0 y la 4 son las de arriba) y la sombra con agujeros. Se crean al
+    // pedirlas un terreno.
+    static constexpr std::size_t kVariants = 16;
     std::vector<vk::raii::Pipeline> variants_;
     vk::raii::Pipeline shadow_holes_pipeline_{nullptr};
-    std::uint32_t variants_tried_ = 0;  // bit por variante (0..7) y 8 = sombra con agujeros
+    std::uint32_t variants_tried_ = 0;  // bit por variante (0..15) y 16 = sombra con agujeros
     std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats_{};
     vk::Format depth_format_ = vk::Format::eUndefined;
     vk::Format shadow_format_ = vk::Format::eUndefined;
@@ -605,7 +672,11 @@ private:
         std::atomic<int> state{0};                        // 0 leyendo, 1 enviado, 2 fallo
     };
     std::unordered_map<std::string, std::shared_ptr<PendingLayers>> pending_layers_;
+    // Los mismos juegos ya comprimidos y a su tamano (primer arranque): cuando
+    // estan en la GPU sustituyen a los reducidos con los que se empezo.
+    std::unordered_map<std::string, std::shared_ptr<PendingLayers>> upgrades_;
     bool async_layers_ = true;
+    int ground_quality_ = -1;  // setGroundQuality
     std::shared_ptr<LayerBc7Jobs> layer_bc7_;  // se crea con la primera peticion de capas
     // Lo quitado espera a que ningun frame en vuelo lo use (sin parar la GPU:
     // el streaming de teselas quita terrenos a menudo).
@@ -643,6 +714,11 @@ private:
     HardwareTier grass_tier_ = HardwareTier::High;
     core::Vec3 grass_to_sun_{0.0f, 1.0f, 0.0f};
     bool grass_shadows_ = true;  // setGrassShadows
+    // Sombra del sol de las plantas (planPlantShadow). Nulo en el modo compatible.
+    struct PlantShadowMaps;
+    std::shared_ptr<PlantShadowMaps> plant_shadow_;
+    std::array<core::Vec4, 6> plant_shadow_params_{};
+    std::uint32_t plant_shadow_revision_ = 0;
     float grass_seconds_ = 0.0f;
     float grass_previous_seconds_ = 0.0f;
 };

@@ -815,6 +815,9 @@ VulkanRenderer::ColorLutTexture* VulkanRenderer::uploadColorLut(const CubeLut& l
     vk::MemoryAllocateInfo allocate{};
     allocate.allocationSize = requirements.size;
     allocate.memoryTypeIndex = device_.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device_.memoryPrioritySupported()) allocate.pNext = &priority;
     texture->memory = vk::raii::DeviceMemory(device_.handle(), allocate);
     texture->image.bindMemory(*texture->memory, 0);
 

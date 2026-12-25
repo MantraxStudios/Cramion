@@ -286,6 +286,9 @@ struct Builder {
     // --- Escenas ---
     void environment(ecs::World& world) {
         ecs::populateDefaultScene(world);
+        if (ecs::Entity env = world.findByName("Entorno"); env.valid() && env.has<ecs::PostProcessing>()) {
+            env.get<ecs::PostProcessing>().settings = gfx::PostProcessSettings{};  // aire limpio
+        }
         if (ecs::Entity light = world.findByName("Luz direccional"); light.valid()) {
             light.setLocalEulerDegrees(Vec3{-55.0f, 35.0f, 0.0f});
         }

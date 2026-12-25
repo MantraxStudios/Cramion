@@ -96,7 +96,10 @@ void main() {
     }
     float same_side = dot(to_camera, grass.sun.xyz);
     float mu_v = max(dot(to_camera, ground), 0.03);
-    float tips = grassTips(same_side) * mix(1.0, 1.9, smoothstep(0.1, 0.8, -same_side));  // a contraluz, mas
+    // A contraluz, algo mas y del color de la hoja que atraviesa (con el doble, el
+    // prado de cerca salia blanquecino, y mas claro que el de lejos).
+    float through = smoothstep(0.1, 0.8, -same_side);
+    float tips = grassTips(same_side) * mix(1.0, 1.3, through);
     sun_t = tips * pow(sun_t, mix(0.3, 1.7, gap) * (1.0 - 0.7 * mu_v)) *
             mix(lit, 1.0, 0.35 * smoothstep(0.55, 1.0, t));
     // Lo que taparia la hierba que no se pinta: la luz media del prado.
@@ -130,6 +133,7 @@ void main() {
         color *= mix(1.05, 0.84, s * s) * (1.0 + (0.12 * rib + 0.045 * veins) * detail);
         if (!coarse) color *= 0.93 + 0.14 * grassNoise(vec2(t * 9.0 + v_blade.w * 40.0, side * 1.5 + v_blade.w * 11.0));
     }
+    color *= mix(vec3(1.0), vec3(1.0, 1.03, 0.82), through * t * min(sun_t / tips, 1.0));
     surface_sun_shadow = grassStoredSun(sun_t, color);
 
     // --- Modelo 7 (hierba): g = translucidez, b = direccion de la hebra,
@@ -140,7 +144,7 @@ void main() {
     strand = dot(strand, strand) > 1e-8 ? normalize(strand) : normalize(cross(across, n) + vec3(0.0, 1e-4, 0.0));
     float translucency = mix(0.6, 0.95, t) * mix(0.3, 1.0, min(sun_t / tips, 1.0));
     if (kind == kBladeSpike) translucency *= 0.6;
-    float shine = mix(0.3, 0.7, t) * (kind == kBladeGrass ? 1.0 : 0.6);
+    float shine = mix(0.2, 0.45, t) * (kind == kBladeGrass ? 1.0 : 0.6);
     surface_shading = vec4(7.0 / 255.0, translucency, shadingEncodeAngle(n, cross(strand, n)), shine);
     // Decals: los de la raiz de la brizna (la caja del suelo), mirando hacia
     // arriba: un circulo o una marca en el suelo tine la hierba que lo cubre
@@ -148,7 +152,10 @@ void main() {
     surface_decal_root = vec4(world_position - vec3(0.0, max(above, 0.0), 0.0), 1.0);
     // aa_normal = la cara sin redondear: el redondeo por pixel no debe subir
     // la rugosidad del antialiasing especular.
-    float roughness = mix(kind == kBladeGrass ? 0.58 : 0.75, 0.94, max(hidden, smoothstep(6.0, 30.0, view_distance)));
+    // Mate: la hoja tiene nervios y pelusa. Con 0.58, donde el viento la peinaba a
+    // contraluz el prado se ponia blanco a franjas (lejos ya era mate). La lluvia la
+    // baja y entonces si brilla.
+    float roughness = mix(kind == kBladeGrass ? 0.8 : 0.86, 0.94, max(hidden, smoothstep(6.0, 30.0, view_distance)));
     writeSurface(vec4(clamp(color, 0.0, 1.0), 1.0), n, n, vec3(0.0, 0.0, 1.0), face, 0.0, roughness, occlusion,
                  vec3(0.0), 0.03, world_position);
     writeVelocity(v_current_clip, v_previous_clip);

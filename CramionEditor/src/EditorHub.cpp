@@ -47,13 +47,13 @@ namespace {
 // Donaciones (PayPal): boton del Hub y tarjeta de Aprender.
 constexpr const char* kDonateUrl = "https://paypal.me/evan2025";
 
-// Colores del tema (Theme.h): rojo de acento sobre negros.
-constexpr ImU32 kAccent = theme::kAccent;
-constexpr ImU32 kCard = theme::kBg2;
-constexpr ImU32 kCardHover = theme::kBg3;
-constexpr ImU32 kCardBorder = theme::kBorder;
-constexpr ImU32 kSidebar = theme::kBg0;
-constexpr ImU32 kTextDim = theme::kTextDim;
+// Colores del tema (Theme.h). Referencias: dependen del modo de la interfaz.
+const ImU32& kAccent = theme::kAccent;
+const ImU32& kCard = theme::kBg2;
+const ImU32& kCardHover = theme::kBg3;
+const ImU32& kCardBorder = theme::kBorder;
+const ImU32& kSidebar = theme::kBg0;
+const ImU32& kTextDim = theme::kTextDim;
 
 ImU32 scaled(ImU32 color, float factor, int alpha = -1) {
     const float r = static_cast<float>(color & 0xFF) * factor;

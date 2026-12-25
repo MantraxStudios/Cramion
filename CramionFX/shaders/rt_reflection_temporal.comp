@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "depth_position.glsl"
 
 // Acumulacion temporal de los reflejos por rayos (rt_reflections.comp), a
 // resolucion completa (primer paso del filtro; despues rt_reflection_atrous).
@@ -211,8 +214,7 @@ void main() {
 
     // --- Donde estaba este punto de la superficie el frame anterior ---
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
-    vec4 world = camera.inverse_view_projection * vec4(uv * 2.0 - 1.0, depth, 1.0);
-    world /= world.w;
+    vec4 world = vec4(camera.position.xyz + offsetFromDepth(camera.view, camera.projection, uv * 2.0 - 1.0, depth), 1.0);
     vec4 previous_clip = push.previous_view_projection * world;
     bool moving;
     vec2 previous_uv = previousUv(pixel, size, world, previous_clip, moving);

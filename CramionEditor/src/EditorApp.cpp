@@ -103,6 +103,7 @@ EditorApp::EditorApp(dm::Window& window, gfx::VulkanRenderer& renderer, scene::S
             return info->path.is_absolute() ? info->path : database_->root() / info->path;
     });
     registerEditorSettings();  // antes del primer frame: ImGui lee su .ini ahi
+    setupDocking();            // paneles con pestanas (modos Unreal y Unity)
     physics_.addListener([this](const physics::PhysicsEvent& event) { onPhysicsEvent(event); });
     const std::filesystem::path documents = dialogs::documentsFolder();
     new_project_folder_ = dialogs::utf8(documents.empty() ? std::filesystem::current_path()
@@ -335,10 +336,34 @@ bool EditorApp::openProject(const std::filesystem::path& path, bool open_scene) 
     return true;
 }
 
-// La escena inicial del proyecto, o una nueva si no hay.
+void EditorApp::startAt(const char* scene, const char* camera) {
+    if (scene != nullptr) start_scene_ = Uuid::parse(scene);
+    start_camera_.clear();
+    while (camera != nullptr && *camera != '\0') {
+        char* end = nullptr;
+        const double value = std::strtod(camera, &end);
+        if (end == camera || !std::isfinite(value)) break;
+        start_camera_.push_back(value);
+        camera = *end == ',' ? end + 1 : end;
+        if (*end != ',') break;
+    }
+    if (start_camera_.size() != 5) start_camera_.clear();
+}
+
+// La escena inicial del proyecto (o la de --scene), o una nueva si no hay.
 void EditorApp::openStartupScene() {
     bool opened = false;
-    if (project_.startup_scene.valid()) {
+    const Uuid asked = std::exchange(start_scene_, Uuid{});
+    if (asked.valid()) {
+        if (const auto scene_info = database_->find(asked)) opened = openScene(scene_info->path);
+    }
+    if (opened && start_camera_.size() == 5) {
+        const std::vector<double>& c = start_camera_;
+        scene_.camera().setPosition(world_.local(ecs::DVec3{c[0], c[1], c[2]}));
+        scene_.camera().setRotation(static_cast<float>(c[3]), static_cast<float>(c[4]));
+    }
+    start_camera_.clear();
+    if (!opened && project_.startup_scene.valid()) {
         if (const auto scene_info = database_->find(project_.startup_scene)) {
             opened = openScene(scene_info->path);
         }
@@ -1514,7 +1539,9 @@ void EditorApp::drawUi(float delta_seconds) {
     }
     areas_drawn_frame_ = ImGui::GetFrameCount();
 
+    base_window_padding_ = ImGui::GetStyle().WindowPadding;
     drawMenuBar();
+    drawModeToolbar();  // Unreal y Unity (EditorUiModes.cpp)
     drawWorkspaceBar();
     drawStatusBar();
     const WorkspaceKind workspace = activeWorkspaceKind();
@@ -1769,7 +1796,13 @@ void EditorApp::syncWorld(float delta_seconds, bool secondary) {
 // Mundo y Fisica en sus pestanas verticales); abajo, el Proyecto (con
 // Estadisticas y Cinematica detras) y la Consola. El orden en cada area es
 // el de dibujo: el primero es el que se ve.
+//
+// Unreal y Unity: buildTabbedLayout (EditorUiModes.cpp).
 void EditorApp::buildDefaultLayout(unsigned int dockspace_id) {
+    if (theme::docking()) {
+        buildTabbedLayout(dockspace_id);
+        return;
+    }
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::DockBuilderRemoveNode(dockspace_id);
     ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
@@ -1807,12 +1840,18 @@ void EditorApp::drawMenuBar() {
     // y la escena a la derecha.
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, 7.0f));
     ImGui::PushStyleColor(ImGuiCol_MenuBarBg, theme::kBg0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     const bool menu_open = ImGui::BeginMainMenuBar();
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor();
     if (!menu_open) {
         ImGui::PopStyleVar();
         return;
     }
+    // Los menus de Unreal y los de Unity (UiMode.h): lo mismo con el nombre y
+    // en el sitio donde los busca quien viene de cada uno.
+    const UiMode ui_mode = theme::mode();
+    const bool tabs = theme::docking();
     caption_blockers_.clear();
     caption_height_ = ImGui::GetWindowHeight();
     drawCaptionLogo();
@@ -1885,20 +1924,41 @@ void EditorApp::drawMenuBar() {
         drawXrMenu();
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Añadir")) {
+    if (ui_mode == UiMode::Blender && ImGui::BeginMenu("Añadir")) {
         drawAddMenuItems();
         ImGui::EndMenu();
     }
+    if (ui_mode == UiMode::Unity) {
+        if (ImGui::BeginMenu("Assets")) {
+            drawAssetsMenuItems();
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("GameObject")) {
+            drawAddMenuItems();
+            ImGui::EndMenu();
+        }
+    }
     if (ImGui::BeginMenu("Ventana")) {
-        ImGui::MenuItem("Jerarquía", nullptr, &show_hierarchy_);
-        ImGui::MenuItem("Inspector", nullptr, &show_inspector_);
-        ImGui::MenuItem("Proyecto", nullptr, &show_project_);
-        ImGui::MenuItem("Estadísticas", nullptr, &show_statistics_);
+        drawUiModeMenu();  // Blender, Unreal o Unity (EditorUiModes.cpp)
+        ImGui::Separator();
+        // Con pestanas, los editores de las areas van arriba, con el nombre de
+        // su pestana; los demas, debajo.
+        if (tabs) {
+            drawAreaMenuItems();
+            ImGui::Separator();
+        }
+        const auto area = [tabs](const char* label, bool* open) {
+            if (!tabs) ImGui::MenuItem(label, nullptr, open);
+        };
+        area("Jerarquía", &show_hierarchy_);
+        area("Inspector", &show_inspector_);
+        area("Proyecto", &show_project_);
+        area("Estadísticas", &show_statistics_);
         ImGui::MenuItem("Insights (perfilador de CPU)", nullptr, &show_insights_);
         ImGui::MenuItem("Package Manager", nullptr, &show_package_manager_);
         ImGui::MenuItem("Accesibilidad", nullptr, &show_accessibility_);
-        ImGui::MenuItem("Consola", nullptr, &show_console_);
-        ImGui::MenuItem("Configuración gráfica", nullptr, &show_render_settings_);
+        area("Consola", &show_console_);
+        area("Configuración gráfica", &show_render_settings_);
         ImGui::MenuItem("Animator", nullptr, &show_animator_);
         ImGui::MenuItem("Clips de animación (eventos)", nullptr, &show_clip_editor_);
         if (ImGui::MenuItem("Máquina de estados", nullptr, show_state_machine_)) {
@@ -1908,7 +1968,7 @@ void EditorApp::drawMenuBar() {
         ImGui::MenuItem("Scripts (C++)", nullptr, &show_script_editor_);
         ImGui::MenuItem("Terminal (IA)", nullptr, &show_terminal_);
         ImGui::MenuItem("MCP (IA)", nullptr, &show_mcp_);
-        ImGui::MenuItem("Física", nullptr, &show_physics_);
+        area("Física", &show_physics_);
         ImGui::MenuItem("Mezclador de audio", nullptr, &show_audio_mixer_);
         ImGui::MenuItem("Navegación", nullptr, &show_navigation_window_);
         ImGui::MenuItem("Regiones cargadas (World Partition)", nullptr, &show_loaded_regions_);
@@ -1922,18 +1982,29 @@ void EditorApp::drawMenuBar() {
         drawPhysicsToolMenu();     // Iluminacion, Fracturar, Asistente de vehiculo
         ImGui::MenuItem("Generador de terreno", nullptr, &show_terrain_generator_);
         ImGui::MenuItem("Generador de casas y pueblos", nullptr, &show_house_generator_);
-        ImGui::MenuItem("Ambiente (clima y hora)", nullptr, &show_environment_window_);
-        ImGui::MenuItem("Juego", nullptr, &show_game_);
-        ImGui::MenuItem("Cinemática", nullptr, &show_cinematic_);
-        ImGui::MenuItem("Animación (Dope Sheet y Gráficas)", nullptr, &show_animation_);
+        area("Ambiente (clima y hora)", &show_environment_window_);
+        area("Juego", &show_game_);
+        area("Cinemática", &show_cinematic_);
+        area("Animación (Dope Sheet y Gráficas)", &show_animation_);
         ImGui::Separator();
-        if (ImGui::MenuItem("Restablecer diseño")) {
-            reset_layout_ = true;
-            show_hierarchy_ = show_inspector_ = show_project_ = show_statistics_ = show_console_ =
-                show_render_settings_ = show_physics_ = show_game_ = show_cinematic_ = show_animation_ = true;
-        }
+        if (ImGui::MenuItem("Restablecer diseño")) resetLayout();
         drawLayoutsMenu();  // disposiciones con nombre (EditorPreferencesWindow.cpp)
         ImGui::EndMenu();
+    }
+    if (ui_mode == UiMode::Unreal) {
+        if (ImGui::BeginMenu("Seleccionar")) {
+            drawSelectMenuItems();
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Actor")) {
+            if (ImGui::BeginMenu("Añadir")) {
+                drawAddMenuItems();
+                ImGui::EndMenu();
+            }
+            ImGui::Separator();
+            drawObjectMenuItems();
+            ImGui::EndMenu();
+        }
     }
     // Ayuda: el manual y la comunidad en el navegador.
     if (ImGui::BeginMenu("Ayuda")) {
@@ -1962,9 +2033,13 @@ void EditorApp::drawMenuBar() {
     caption_blockers_.push_back(ImVec4(0.0f, 0.0f, ImGui::GetCursorScreenPos().x, caption_height_));
 
     // Espacios de trabajo (Escena, prefabs, scripts, grafos) como las
-    // pestanas de Blender, hasta donde empieza el Play del centro.
+    // pestanas de Blender, hasta donde empieza el Play del centro. En Unreal y
+    // Unity el Play va en la barra de herramientas (drawModeToolbar): llegan
+    // hasta el selector de escena.
     const float window_width = ImGui::GetWindowWidth();
-    const float play_left = ImGui::GetWindowPos().x + window_width * 0.5f - 190.0f;
+    const float play_left = ImGui::GetWindowPos().x +
+                            (tabs ? window_width - 46.0f * 3.0f - std::clamp(window_width * 0.14f, 140.0f, 240.0f) - 24.0f
+                                  : window_width * 0.5f - 190.0f);
     {
         ImGui::SameLine(0.0f, 14.0f);
         const float tabs_start = ImGui::GetCursorScreenPos().x;
@@ -1974,10 +2049,12 @@ void EditorApp::drawMenuBar() {
     }
 
     ImGui::SetCursorPosY(0.0f);
-    ImGui::BeginGroup();
-    drawPlayControls();
-    ImGui::EndGroup();
-    caption_blockers_.push_back(ImVec4(ImGui::GetItemRectMin().x, 0.0f, ImGui::GetItemRectMax().x, caption_height_));
+    if (!tabs) {
+        ImGui::BeginGroup();
+        drawPlayControls();
+        ImGui::EndGroup();
+        caption_blockers_.push_back(ImVec4(ImGui::GetItemRectMin().x, 0.0f, ImGui::GetItemRectMax().x, caption_height_));
+    }
 
     // Como la barra superior de Blender: a la derecha, la escena (para
     // cambiar a otra del proyecto).
@@ -2154,14 +2231,19 @@ void EditorApp::drawStatusBar() {
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
                                    ImGuiWindowFlags_NoNavFocus;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::kBg0);
     const bool open = ImGui::BeginViewportSideBar("##statusbar", viewport, ImGuiDir_Down, height, flags);
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
     if (open) {
         ImGui::PushFont(nullptr, theme::smallFontSize());
-        // Como Blender: lo que hacen los botones del raton donde esta.
-        drawStatusHints();
+        if (theme::docking()) {
+            drawModeStatus();  // cajon de contenido y registro (Unreal) o la ultima linea (Unity)
+        } else {
+            // Como Blender: lo que hacen los botones del raton donde esta.
+            drawStatusHints();
+        }
         ImGui::SameLine(0.0f, 28.0f);
         std::string left;
         if (playing()) left = play_state_ == PlayState::Paused ? "En pausa" : "Jugando";
@@ -2303,6 +2385,7 @@ void EditorApp::drawHubTitleBar() {
 
 void EditorApp::drawModals() {
     drawNewBlueprintModal();  // "Nuevo Blueprint de actor" (EditorBlueprint.cpp)
+    drawUiModeDialog();       // cambiar de modo: pregunta, guarda y reinicia (EditorUiModes.cpp)
     drawSaveTemplateDialog();
     drawUpdateDialog();
     drawUpdateToast();

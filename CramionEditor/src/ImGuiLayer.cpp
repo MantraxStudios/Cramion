@@ -212,7 +212,7 @@ void ImGuiLayer::initialize(HWND hwnd, gfx::VulkanRenderer& renderer) {
 
 #if defined(_WIN32)
     // El diseño de los paneles se guarda junto al ejecutable.
-    ini_path_ = (gfx::shaders::directory().parent_path() / "CramionEditor.ini").string();
+    ini_path_ = (gfx::shaders::directory().parent_path() / uiModeIniFile(theme::mode())).string();
     io.IniFilename = ini_path_.c_str();
 
     const float dpi_scale = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
@@ -246,7 +246,7 @@ void ImGuiLayer::initialize(HWND hwnd, gfx::VulkanRenderer& renderer) {
     // Linux: sin backend de plataforma de ImGui; la entrada llega por
     // onEvent (eventos de la ventana X11 de CramionDM). El diseno de los
     // paneles se guarda junto al ejecutable, como en Windows.
-    ini_path_ = (gfx::shaders::directory().parent_path() / "CramionEditor.ini").string();
+    ini_path_ = (gfx::shaders::directory().parent_path() / uiModeIniFile(theme::mode())).string();
     io.IniFilename = ini_path_.c_str();
     io.BackendPlatformName = "cramion_x11";
     io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors;

@@ -1,0 +1,421 @@
+[
+ {
+  "version": "3.3",
+  "id": "novedades-33",
+  "fecha": "2026-12-25",
+  "titulo": "Nubes, niebla, mar y campo como en un render",
+  "puntos": [
+   "Nubes con volumen a la altura que quieras, de 0 a 12 000 metros: la cámara sube hasta ellas, las atraviesa y las ve desde arriba. También alumbran y se reflejan.",
+   "Niebla con cuerpo: rayos entre los árboles, sombras en el aire y bancos que arrastra el viento.",
+   "Todo lo que cruza el agua deja estela, y el agua moja la roca y la arena que toca.",
+   {
+    "si": "olas",
+    "texto": "Las olas de la orilla vienen en series, se arman, rompen y suben por la arena."
+   },
+   {
+    "si": "suelo",
+    "texto": "El suelo de los terrenos ya no se repite, y hay seis juegos de suelos de foto para elegir."
+   },
+   {
+    "si": "maleza",
+    "texto": "21 especies nuevas de arbustos y maleza, con volumen y sombra, y una casilla para cada una."
+   },
+   {
+    "si": "arboles",
+    "texto": "Árboles nuevos, con hojas y cortezas escaneadas: doce especies, y seis árboles distintos de cada una."
+   },
+   "El editor, como Blender, como Unreal o como Unity: eliges cómo se colocan las ventanas.",
+   "Mover algo por el agua es fluido a cualquier velocidad de imagen, y la ola llega hasta la piedra.",
+   "Las texturas ya no se quedan borrosas cuando se llena la memoria de vídeo, y las montañas lejanas ya no se manchan de negro con el trazado completo.",
+   "Cruzar un mapa grande con el trazado de rayos ya no para el juego."
+  ],
+  "enlace": "manual/novedades-24.html#v330",
+  "texto": "Qué trae la 3.3"
+ },
+ {
+  "version": "3.2",
+  "id": "novedades-32",
+  "fecha": "2026-12-24",
+  "titulo": "Luz de cine, agua y praderas de verdad",
+  "puntos": [
+   "El sol hace sombra en todo el paisaje, hasta 8 km, también con lo que queda fuera de la imagen.",
+   "Path tracing en tiempo real para jugar, con DLSS Ray Reconstruction en GPU RTX.",
+   "Agua con ondas de centímetros, olas que rompen en la orilla y la cámara a medias sin huecos.",
+   "Praderas con matas de muchos tamaños y 16 plantas que salen donde les toca."
+  ],
+  "enlace": "manual/novedades-24.html#v320",
+  "texto": "Qué trae la 3.2"
+ },
+ {
+  "version": "3.1.3",
+  "fecha": "2026-12-20",
+  "titulo": "El agua reacciona al jugador",
+  "puntos": [
+   "Los personajes con CharacterController salpican y dejan estela en ríos, lagos y el mar.",
+   "Cada agua elige qué capas la mueven."
+  ],
+  "enlace": "manual/novedades-24.html#v313",
+  "texto": "Qué trae la 3.1.3"
+ },
+ {
+  "version": "3.1.2",
+  "fecha": "2026-12-20",
+  "titulo": "Niebla y polvo con distancias, y preset Épico",
+  "puntos": [
+   "Distancias \"desde\" y \"hasta\" para el polvo y la niebla: lo cercano nítido, el horizonte velado.",
+   "La niebla ya no se llena de manchas negras con la GI encendida.",
+   "El terreno visto por debajo es una superficie, sin la rejilla de faldones."
+  ],
+  "enlace": "manual/novedades-24.html#v312",
+  "texto": "Qué trae la 3.1.2"
+ },
+ {
+  "version": "3.1.1",
+  "fecha": "2026-12-11",
+  "titulo": "Cambios de LOD sin parpadeo",
+  "puntos": [
+   "Los modelos ya no parpadean al acercarte o alejarte en las GPU con mesh shaders: cada cambio de nivel es un fundido.",
+   "Un modelo a la distancia justa de un cambio ya no salta de nivel en nivel.",
+   "Los personajes también funden al cambiar de nivel."
+  ],
+  "enlace": "manual/novedades-24.html#v311",
+  "texto": "Qué corrige la 3.1.1"
+ },
+ {
+  "version": "3.1",
+  "fecha": "2026-12-11",
+  "titulo": "C++ que recarga en segundos, escenas grandes más fluidas y juegos sin descomprimir",
+  "puntos": [
+   "Al cambiar un script de C++ solo se compila lo que cambió, en paralelo: segundos en vez de minutos.",
+   "Modo Depurar, «Adjuntar depurador» e Inspector en vivo de los Property en Play.",
+   "El hilo principal trabaja la mitad en escenas con miles de objetos.",
+   "Los juegos leen sus assets directamente del paquete: arrancan antes y ocupan menos."
+  ],
+  "enlace": "manual/novedades-24.html#v310",
+  "texto": "Qué trae la 3.1"
+ },
+ {
+  "version": "3.0.2",
+  "fecha": "2026-12-10",
+  "titulo": "El juego ya no se traba al abrir y DLSS sin pantalla negra",
+  "puntos": [
+   "Los juegos abren con una ventana de arranque: el banner, el nombre del juego y una barra de progreso que nunca se congela.",
+   "La escena carga en la mitad de tiempo y el juego aparece cuando ya va fluido.",
+   "DLSS ya no se va a negro cuando el presupuesto adaptativo baja la resolución."
+  ],
+  "enlace": "manual/novedades-24.html#v302",
+  "texto": "Qué corrige la 3.0.2"
+ },
+ {
+  "version": "3.0.1",
+  "fecha": "2026-12-06",
+  "titulo": "Nubes sin temblor y la cámara de la IA",
+  "puntos": [
+   "Las nubes ya no tiemblan sin TAA ni cuando el presupuesto adaptativo baja sus pasos.",
+   "La IA (MCP) captura desde su propia cámara: puedes seguir moviéndote por el editor mientras trabaja.",
+   "La web, la Store y el actualizador pasan a cramion.mantraxstudios.com."
+  ],
+  "enlace": "manual/novedades-24.html#v301",
+  "texto": "Qué corrige la 3.0.1"
+ },
+ {
+  "version": "3.0",
+  "fecha": "2026-12-06",
+  "titulo": "Scripts con corrutinas, mezclador de audio, red con RPC y render para juego",
+  "puntos": [
+   "Corrutinas, Time.timeScale, orden de ejecución estable y dibujo de depuración desde los scripts.",
+   "Mezclador de audio con efectos por bus y vúmetros, juntas de física completas y consultas con forma.",
+   "Animación de juego: capas con máscara, root motion, eventos, montages y formas de mezcla en la GPU.",
+   "Render: capas y Culling Mask, arma en primera persona, contornos, HDR10, Reflex y Anti-Lag 2, sondas con caja, GTAO y terreno con agujeros.",
+   "Interfaz de juego con giro, navegación con mando, máscaras y tweens; NavMesh horneada con enlaces y áreas; red con RPC, deltas y «Jugar en red».",
+   "Prefabs anidados y variantes, grafo de dependencias, selección por recuadro y atajos configurables, y actualizaciones firmadas."
+  ],
+  "enlace": "manual/novedades-24.html#v300",
+  "texto": "Qué trae la 3.0"
+ },
+ {
+  "version": "2.7.1",
+  "fecha": "2026-10-31",
+  "titulo": "Animación por claves y un repaso a fondo del trazado de rayos",
+  "puntos": [
+   "Animación por claves como en Blender: componente <code>KeyframeAnimation</code> y ventana Animación, con Dope Sheet y curvas Bézier.",
+   "Cambio de escena sin barra del motor: <code>Scene::loadAsync</code> carga en otro hilo mientras la escena actual sigue jugando, y <code>dontDestroyOnLoad</code>.",
+   "El cielo admite colores propios: degradado, colores de atardecer y de noche.",
+   "Repaso del trazado de rayos, de la luz volumétrica y de lo que cuesta la escena de rayos."
+  ],
+  "enlace": "manual/novedades-24.html",
+  "texto": "Las notas de versión"
+ },
+ {
+  "version": "2.6.3",
+  "fecha": "2026-10-21",
+  "titulo": "Efectos nítidos y que no desaparecen en combate",
+  "puntos": [
+   "VFX Graph, partículas, lluvia y sprites con el jitter del TAA y máscara reactiva (TAA propio y FSR 3): nítidos y sin estela.",
+   "Presupuesto de efectos por grupo, sin contar los terminados y con prioridad para el jugador local.",
+   "Ranuras de textura y mallas de partículas que se sueltan, con aviso en la consola y en el editor.",
+   "Recarga en caliente de .crvfx y texturas, compilación de C++ en segundo plano y MCP asíncrono."
+  ],
+  "enlace": "manual/novedades-24.html#v263",
+  "texto": "Qué trae la 2.6.3"
+ },
+ {
+  "version": "2.6.2",
+  "fecha": "2026-10-20",
+  "titulo": "Streaming sin tirones, luces sin tope y editor rápido con escenas grandes",
+  "puntos": [
+   "Streaming sin tirones: prefabs en segundo plano, árboles en otro hilo y escena de rayos incremental.",
+   "Presupuesto de VRAM con LRU y una sonda de reflexión que ya no para la CPU.",
+   "Luces locales sin tope por clústeres, transparentes iluminados, color de vértice y parámetros por instancia.",
+   "Editor: deshacer por diferencias, regiones cargadas de World Partition, recarga en caliente y autoguardado.",
+   "Mando en Windows y Linux, VFX Graph completo (cintas, luz por partícula, eventos en la GPU, mallas, distorsión y escalabilidad por tipo) y pool de objetos."
+  ],
+  "enlace": "manual/novedades-24.html#v262",
+  "texto": "Qué trae la 2.6.2"
+ },
+ {
+  "version": "2.5.1",
+  "fecha": "2026-10-19",
+  "titulo": "Lightmaps UV2, memoria con VMA y mundos grandes más rápidos",
+  "puntos": [
+   "Lightmaps UV2: UV automáticas con xatlas y un lightmapper propio con rebote y luces Horneadas.",
+   "Memoria de la GPU con VMA y subidas por lotes en una cola de transferencia, sin tirones.",
+   "Ciudades Static sin trabajo repetido: las sombras ya no se redibujan cuando entra o sale un objeto.",
+   "Vidrio con oclusión Hi-Z, luces por teselas, early-Z, LOD de personajes y texturas BC7.",
+   "UI: el clic ya no atraviesa la interfaz, campo de texto completo y 9-slice. Modo sin bordes y tope de FPS."
+  ],
+  "enlace": "manual/novedades-24.html#v251",
+  "texto": "Qué trae la 2.5.1"
+ },
+ {
+  "version": "2.4.13",
+  "fecha": "2026-10-15",
+  "titulo": "Cramion Store, Package Manager y horneado de luz con los modelos Static",
+  "puntos": [
+   "<a href=\"store/index.html\" class=\"enlace\">Cramion Store</a>: assets gratis de la comunidad, con cuenta propia para publicar los tuyos y sus versiones.",
+   "Package Manager en el editor, como el de Unity: instala, actualiza o vuelve a una versión anterior; las dependencias se instalan solas.",
+   "Formato propio <span class=\"fg\">.crwpack</span>, comprimido en todos los núcleos, y la herramienta <code>crwpack.exe</code>.",
+   "El horneado de luz vuelve a ver los modelos Static: antes una ciudad entera daba «Nada que hornear».",
+   "Ciudades enteras sin «demasiadas sondas», el vidrio deja pasar la luz y más herramientas arregladas (Fracturar, Blueprints, VFX)."
+  ],
+  "enlace": "manual/novedades-24.html#v2413",
+  "texto": "Qué trae la 2.4.13"
+ },
+ {
+  "version": "2.4.11",
+  "fecha": "2026-10-14",
+  "titulo": "Habitaciones al volver a entrar, reflejos de pantalla, exposición de día y trazado de rayos",
+  "puntos": [
+   "Al salir de una habitación y volver a entrar ya no se ve más oscura hasta que la luz vuelve de golpe: la sonda de reflexión recaptura al cambiar de habitación y recupera sola la de la habitación, con fundidos suaves.",
+   "Reflejos de pantalla (SSR) reescritos: trazado sobre una pirámide de profundidad, sin rayas, huecos ni estelas, y lo rugoso se ve borroso de verdad.",
+   "Los interiores de día ya no salen oscuros con el ajuste de noche de la exposición automática.",
+   "El trazado de rayos se enciende de verdad en el juego exportado, y sus reflejos ya no se arrastran al mover la cámara.",
+   "Más arreglos: luz volumétrica en interiores, reflejos del agua y el sol con Escena y Juego visibles a la vez."
+  ],
+  "enlace": "manual/novedades-24.html#v2411",
+  "texto": "Qué corrige la 2.4.11"
+ },
+ {
+  "version": "2.4.10",
+  "fecha": "2026-10-13",
+  "titulo": "Cambio de escena, «Ultra realista», VR, exposición automática y horneado de luz",
+  "puntos": [
+   "Al cambiar de escena, con <code>Scene.load</code> o al pulsar Stop, el terreno ya no aparece desplazado.",
+   "No quedan restos de la escena anterior: teselas, colliders, navegación, celdas ni vegetación. También en el juego y el servidor.",
+   "Nuevo tonemapper <span class=\"fg\">AgX Punchy</span>, aire más limpio y grano que no levanta los negros en «Ultra realista» y «Realista».",
+   "VR: TAA en cada ojo y el presupuesto ya no los baja de 0,87, nuevo ajuste <span class=\"fg\">Resolución VR</span> y reflejos, efectos y GI correctos con el casco.",
+   "La exposición automática ya no se clava en el máximo de noche y oscurece poco a poco al mirar una luz.",
+   "El aviso «no hay mallas estáticas» ya no sale por modelos animados, Static en el padre o terreno sin collider, y hay un nuevo modo <span class=\"fg\">Horneada</span> por luz, con luz directa y sombras suaves.",
+   "Si ya usabas uno de esos presets, vuelve a aplicarlo para ver el aspecto nuevo, y vuelve a hornear la luz."
+  ],
+  "enlace": "manual/novedades-24.html#v2410",
+  "texto": "Qué corrige la 2.4.10"
+ },
+ {
+  "version": "2.4.9",
+  "fecha": "2026-10-12",
+  "titulo": "Blueprints, WebSocket, hierba realista y un mundo que se carga en otros hilos",
+  "puntos": [
+   "Un Blueprint es un prefab con su Event Graph: se crea desde un modelo (doble clic), desde un prefab o vacío.",
+   "Pestaña propia: Componentes, Mi Blueprint, Detalles, Ventana gráfica, Event Graph y Resultados de compilación.",
+   "Reroutes, minimapa, comentarios, alinear, búsqueda sensible al contexto y conversión automática de tipos.",
+   "Deshacer y <span class=\"fg\">Compilar (F7)</span>; antes de Play se compilan y guardan los Blueprints con cambios.",
+   "Cliente WebSocket: <code>ws://</code> y <code>wss://</code> desde los scripts de C++ (<code>WsClient</code>) y el Visual Scripting (<em>On WebSocket</em>), en Windows, Linux y Android. Reconexión automática, heartbeat opcional y <code>wss://</code> con certificado obligatorio.",
+   "Hojas de hierba redondeadas con su propio sombreado (translucidez y brillo), auto-sombra dentro del césped y el suelo con el color de la hierba. Árboles con hojas mate, auto-sombra de la copa y sombras cercanas con la malla de detalle en Alto y Ultra.",
+   "Teselas del terreno leídas y cosidas fuera del hilo principal, que solo las integra con un presupuesto de milisegundos.",
+   "Colliders del terreno, navegación y subidas a la GPU en segundo plano.",
+   "Celdas del World Partition leídas, parseadas y escritas en otros hilos.",
+   "El servidor dedicado carga alrededor de cada jugador y del punto de aparición."
+  ],
+  "enlace": "manual/novedades-24.html#v249",
+  "texto": "Qué trae la 2.4.9"
+ },
+ {
+  "version": "2.3",
+  "id": "novedades-23",
+  "titulo": "Android en casi todos los móviles, gama baja más rápida y VR",
+  "puntos": [
+   "<span class=\"fg\">Android.</span> Modo compatible del render desde Vulkan 1.0 (Adreno, Mali, PowerVR y Xclipse), móviles de 32 bits y Android 8.0 o superior.",
+   "<span class=\"fg\">PC de gama baja.</span> Las sombras del sol ya no se redibujan si nada se mueve y lo apagado ya no cuesta. Bistro con el preset Bajo: de 5,24 a 1,66 ms de GPU.",
+   "<span class=\"fg\">Trazado de rayos sin hormigueo.</span> Con la imagen quieta, los píxeles que cambian pasan del 0,61 % al 0,03 %.",
+   "<span class=\"fg\">VR como en Unity.</span> Play on VR, una cámara por ojo, coger y lanzar con las manos, UI en el mundo y plantilla de VR."
+  ],
+  "enlace": "manual/exportar.html",
+  "texto": "Exportar a Android en la documentación",
+  "fecha": "2026-10-05"
+ },
+ {
+  "version": "2.2",
+  "id": "novedades-22",
+  "titulo": "Pies en el suelo rehechos, Insights y audio",
+  "puntos": [
+   "<span class=\"fg\">Pies en el suelo, rehechos.</span> Humanos y animales: los pies ya no flotan, en escaleras no se meten en los escalones, la cadera no salta al subir un escalón, las rodillas siempre se doblan hacia delante y en el aire el IK se aparta solo.",
+   "<span class=\"fg\">Insights.</span> Perfilador de CPU con árbol de zonas, percentiles del frame, tirones capturados solos y capturas <code>.crtrace</code> para Perfetto, también en el juego exportado.",
+   "<span class=\"fg\">Presupuestos automáticos.</span> LOD de animación, presupuesto de partículas y voces de audio virtuales.",
+   "<span class=\"fg\">Audio que se para.</span> Al dar Stop ya no siguen sonando la lluvia, el viento ni la reverberación, y pausar el Play pausa el audio.",
+   "<span class=\"fg\">Animación.</span> <code>crossFade</code> como el de Unity, FBX solo de animación y retargeting de BVH sin pies flotando."
+  ],
+  "enlace": "manual/esqueletos.html#ik",
+  "texto": "IK de pies en la documentación",
+  "fecha": "2026-10-03"
+ },
+ {
+  "version": "2.1",
+  "id": "novedades-21",
+  "titulo": "Grafos de nodos, 2D, scripts en C++ y luz realista (incluye la 2.0)",
+  "puntos": [
+   "<span class=\"fg\">Grafos de nodos para todo.</span> Shader Graph con vista previa, VFX Graph con partículas enteras en la GPU, Visual Scripting como los Blueprints con depuración en vivo, Behavior Trees con pizarra y diálogos ramificados.",
+   "<span class=\"fg\">2D.</span> Sprites y Sprite Editor, animación por fotogramas, tilemaps con Rule Tiles, luces 2D, física 2D propia y la plantilla Plataformas 2D.",
+   "<span class=\"fg\">Juego.</span> Partidas guardadas, localización con plurales, repeticiones y killcams, Motion Matching, destrucción con trozos de Voronoi y vehículos completos.",
+   "<span class=\"fg\">Iluminación horneada.</span> Luz rebotada en volúmenes de sondas: casi gratis en Android y en PCs sin trazado de rayos.",
+   "<span class=\"fg\">Flujo de trabajo.</span> Git dentro del editor, pruebas automáticas (Test Runner y <code>--run-tests</code>), Steam y recarga en caliente de C++ que conserva el estado.",
+   "<span class=\"fg\">De la 2.0: scripts en C++.</span> Propiedades en el Inspector, compilador incluido, IntelliSense de clangd y scripts aislados en otro proceso.",
+   "<span class=\"fg\">De la 2.0: luz y vegetación.</span> Terreno y árboles en los rayos, sombras del sol por rayos, AgX, autoenfoque, árboles y hierba realistas, streaming de modelos, modelado como ProBuilder y Character Controller."
+  ],
+  "enlace": "manual/shader-graph.html",
+  "texto": "Grafos de nodos en la documentación"
+ },
+ {
+  "version": "1.9",
+  "id": "novedades-19",
+  "titulo": "Fuego, líquidos, clima e IA",
+  "puntos": [
+   "<span class=\"fg\">Ambiente y clima.</span> Como Enviro Sky: clima con transiciones, hora y fecha con el sol y la luna reales, estaciones, viento, rayos con truenos, lluvia y nieve que se acumulan, y sonido ambiente.",
+   "<span class=\"fg\">Fuego.</span> Incendios que se propagan por la hierba y el bosque según el viento y la pendiente, con llamas y humo volumétricos.",
+   "<span class=\"fg\">Líquidos.</span> Agua, miel, lava, barro, sangre, aceite y ácido de partículas en la GPU que chocan, salpican y hacen flotar los objetos.",
+   "<span class=\"fg\">Océano FFT.</span> Oleaje como el de Crest, ríos con corriente y una vista bajo el agua nueva.",
+   "<span class=\"fg\">Máquinas de estados.</span> IA como los State Graphs de Bolt, en su propia pestaña y en vivo durante el Play. Y un editor renovado."
+  ],
+  "enlace": "manual/fuego.html",
+  "texto": "Fuego, líquidos y clima en la documentación",
+  "fecha": "2026-10-01"
+ },
+ {
+  "version": "1.8",
+  "id": "novedades-18",
+  "titulo": "Mundo procedural",
+  "puntos": [
+   "<span class=\"fg\">Generador de terreno.</span> Un mundo entero en un segundo: isla, archipiélago, continente, cordilleras o cañones, con erosión por lluvia, ríos que bajan hasta el mar, lagos, océano y 8 capas con texturas realistas.",
+   "<span class=\"fg\">Hierba en la GPU.</span> Millones de briznas con viento y translucidez que se apartan y se aplastan cuando pasa algo con física.",
+   "<span class=\"fg\">Árboles procedurales.</span> Pino, abeto, roble, abedul, palmera y sauce con tronco y ramas de verdad. Nunca crecen en el agua.",
+   "<span class=\"fg\">Casas y aldeas.</span> Cabañas de troncos, de tablas, casitas de piedra y casas de campo listas para el juego.",
+   "<span class=\"fg\">Bajo el agua en todas partes.</span> En el océano, los lagos y los ríos, solo donde de verdad hay agua."
+  ],
+  "enlace": "manual/mundo-procedural.html",
+  "texto": "Mundo procedural en la documentación",
+  "fecha": "2026-09-30"
+ },
+ {
+  "version": "1.7",
+  "id": "novedades-17",
+  "titulo": "Materiales de Disney",
+  "puntos": [
+   "<span class=\"fg\">Materiales de Disney.</span> El modelo de Burley (el de Unreal, Unity HDRP y el Principled BSDF de Blender): difuso de Burley en todos los materiales y un modelo por material.",
+   "<span class=\"fg\">Barniz.</span> Una capa brillante encima con su propio reflejo: coches, madera barnizada, fibra de carbono.",
+   "<span class=\"fg\">Tela.</span> Brillo suave en los bordes para ropa, terciopelo y musgo.",
+   "<span class=\"fg\">Piel y hojas.</span> Subsurface y translucidez: a contraluz la luz atraviesa las hojas y las orejas, según su grosor.",
+   "<span class=\"fg\">Metal cepillado.</span> Brillo y reflejos anisótropos con dirección.",
+   "<span class=\"fg\">Vidrio con refracción.</span> Índice de refracción, grosor, tinte y esmerilado por rugosidad."
+  ],
+  "enlace": "manual/materiales.html#disney",
+  "texto": "Los modelos en la documentación"
+ },
+ {
+  "version": "1.6",
+  "id": "novedades-16",
+  "titulo": "Relieve teselado y donaciones",
+  "puntos": [
+   "<span class=\"fg\">Relieve teselado.</span> Con un mapa de altura, el material puede partir la malla cerca de la cámara y subir cada vértice de verdad: silueta, sombras y oclusión reales, como el displacement de Unreal.",
+   "<span class=\"fg\">Auto-sombra del parallax.</span> Las piedras y grietas del relieve se hacen sombra entre ellas con el sol.",
+   "<span class=\"fg\">Parallax en los shaders propios.</span> Los <code>.crshader</code> con mapa de altura tienen el mismo relieve que el material estándar.",
+   "<span class=\"fg\">Donaciones.</span> Botón de PayPal en el Hub y en la web, para quien quiera apoyar el motor. Sigue siendo gratis."
+  ],
+  "enlace": "manual/materiales.html#relieve",
+  "texto": "Relieve en la documentación"
+ },
+ {
+  "version": "1.5",
+  "id": "novedades-15",
+  "titulo": "Licencia nueva",
+  "puntos": [
+   "<span class=\"fg\">Licencia nueva.</span> El editor sigue siendo gratis, y los juegos que hagas con él son tuyos: los vendes donde quieras, sin regalías. Lo que no se permite es vender, revender o resubir el motor.",
+   "<span class=\"fg\">Código fuente bajo licencia.</span> Ya no es público: se entrega con una licencia de código fuente que se pide por correo.",
+   "<span class=\"fg\">Para todas las versiones.</span> Desde el 30 de septiembre de 2026 la licencia nueva vale también para la 1.4 y las anteriores.",
+   "<span class=\"fg\">Créditos en orden.</span> El zip trae la licencia, la política de marca y las licencias de todas las librerías que usa."
+  ],
+  "enlace": "manual/licencia.html",
+  "texto": "Leer la licencia",
+  "fecha": "2026-09-30"
+ },
+ {
+  "version": "1.4",
+  "id": "novedades-14",
+  "titulo": "DataPacks y mesh shaders",
+  "puntos": [
+   "<span class=\"fg\">DataPacks.</span> Como los AssetBundles de Unity: escenas enteras u objetos con todo lo que usan en un <code>.datapack</code>, sin el ejecutable. Niveles descargables, DLC, mods o skins que el juego carga en marcha con <code>DataPack.loadScene</code> y <code>DataPack.instantiate</code>.",
+   "<span class=\"fg\">Empaquetar con un clic derecho.</span> Sobre un objeto de la Jerarquía, o una escena desde el menú Archivo, en segundo plano con barra de progreso.",
+   "<span class=\"fg\">Sombras por rayos para muchas luces.</span> Farolas, antorchas y focos con sombras trazadas y penumbra según el tamaño de la lámpara. ~0,5 ms con 16 luces.",
+   "<span class=\"fg\">Mesh shaders.</span> Sombras del sol y geometría por meshlets: de 56 a 61 FPS en una escena grande, con la misma imagen.",
+   "<span class=\"fg\">Opacity micromaps y SER.</span> El follaje recortado se resuelve en el hardware de rayos y el path tracing puede reordenar los hilos por material.",
+   "<span class=\"fg\">Play como Unity.</span> Elige si al dar Play se salta a la pestaña Juego o se queda en la vista actual.",
+   "<span class=\"fg\">IntelliSense.</span> DataPack, Screen, XR y lo que faltaba de Input, con su ayuda.",
+   "<span class=\"fg\">Corregido.</span> El plano lejano de la cámara, y el color de lo que alumbra una farola de noche."
+  ],
+  "enlace": "manual/datapacks.html",
+  "texto": "DataPacks en la documentación",
+  "fecha": "2026-09-30"
+ },
+ {
+  "version": "1.3",
+  "id": "novedades-13",
+  "titulo": "Noches realistas y terminal con IA",
+  "puntos": [
+   "<span class=\"fg\">Noches realistas.</span> Visión nocturna del ojo (efecto Purkinje), luna con mares y halo, estrellas de colores y la Vía Láctea.",
+   "<span class=\"fg\">Terminal con IA en el editor.</span> Consolas con pestañas y un botón que abre Claude Code ya conectado al editor por MCP. También PowerShell, CMD, Codex y Gemini.",
+   "<span class=\"fg\">Luces dentro de su lámpara.</span> Una luz dentro de la bombilla o del poste ya no queda tapada por ellos.",
+   "<span class=\"fg\">Sombras más rápidas.</span> En escenas con mucha hierba, de 39 a 58 FPS en Play.",
+   "<span class=\"fg\">AMD FSR 3.1 y NVIDIA DLSS 4</span> (inestables). Escalado temporal de los fabricantes.",
+   "<span class=\"fg\">Color más fiel.</span> Salida con la curva sRGB exacta: sombras profundas, no lavadas."
+  ],
+  "enlace": "",
+  "texto": "",
+  "fecha": "2026-09-29"
+ },
+ {
+  "version": "1.2",
+  "id": "novedades-12",
+  "titulo": "Realidad virtual, Android y telas",
+  "puntos": [
+   "<span class=\"fg\">Realidad virtual.</span> OpenXR con cualquier casco de PC: XR Origin con cámara y mandos, botones en Input Actions y <code>XR::</code> en C++.",
+   "<span class=\"fg\">Input Actions como Unreal.</span> Acciones Bool, float, Vec2 y Vec3 con muchas teclas, contextos, modificadores y triggers.",
+   "<span class=\"fg\">Telas y cuerpos blandos.</span> Cortinas y banderas que ondean con el viento; gelatinas y pelotas de goma.",
+   "<span class=\"fg\">IntelliSense completo.</span> Toda la API, tipos por tus variables y la firma de cada función.",
+   "<span class=\"fg\">Android.</span> Exporta a APK, AAB (Google Play) y OBB, con controles táctiles diseñados en el editor, mando y orientación.",
+   "<span class=\"fg\">Render.</span> Preset ultra realista, agua con espuma, sombras del sol con penumbra real, nubes con sus sombras, path tracing, motion blur y profundidad de campo.",
+   "<span class=\"fg\">Animación.</span> Transiciones inerciales como Unreal y pies bloqueados que no patinan."
+  ],
+  "enlace": "",
+  "texto": "",
+  "fecha": "2026-09-29"
+ }
+]

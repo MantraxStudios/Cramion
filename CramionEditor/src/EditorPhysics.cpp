@@ -740,22 +740,36 @@ void EditorApp::onPhysicsEvent(const physics::PhysicsEvent& event) {
     }
 }
 
-void EditorApp::drawPlayControls() {
+// Centrados en la barra de titulo (Blender) o, en la barra de herramientas de
+// los otros modos, con su alto (`bar_height`) y desde `left` (< 0: centrados).
+void EditorApp::drawPlayControls(float bar_height, float left) {
     if (!has_project_) return;
     multiplay_.poll();  // Jugar en red: lanza los jugadores cuando toca y quita los cerrados
     namespace bl = blender;
     // Mas bajos que la barra de titulo y centrados en ella: si ocupan toda
     // la altura quedan pegados a los bordes y parecen cortados.
-    const float bar = caption_height_ > 0.0f ? caption_height_ : ImGui::GetFrameHeight();
+    const float caption = caption_height_ > 0.0f ? caption_height_ : ImGui::GetFrameHeight();
+    const float bar = bar_height > 0.0f ? bar_height : caption;
     const float h = std::floor(std::max(bar - 8.0f, ImGui::GetFontSize() + 6.0f));
     const float button = std::floor(h * 1.3f);
     const float gap = 6.0f;  // entre grupos
     const float vr_width = playVrButtonWidth();
     const float options_width = std::floor(h * 0.8f);
     const float total = button * 3.0f + 2.0f + gap + vr_width + gap + options_width;
-    ImGui::SetCursorPos(ImVec2(std::floor((ImGui::GetWindowWidth() - total) * 0.5f), std::floor((bar - h) * 0.5f)));
+    const float x = left >= 0.0f ? left : std::floor((ImGui::GetWindowWidth() - total) * 0.5f);
+    const float row_y = std::floor((bar - h) * 0.5f);
+    ImGui::SetCursorPos(ImVec2(x, row_y));
+    // Todos a esa altura: detras de otro boton de la barra, SameLine volveria a
+    // la de la linea de ese boton.
+    const auto same_row = [row_y](float spacing) {
+        ImGui::SameLine(0.0f, spacing);
+        ImGui::SetCursorPosY(row_y);
+    };
     // Play, pausa y paso unidos, como los de la linea de tiempo de Blender;
     // el modo Play/Pausa en naranja (estado del editor, regla del tema).
+    // Unreal: el triangulo verde y el cuadrado rojo de Parar. Unity: el boton
+    // pulsado en azul (Play sigue siendo un triangulo; otro clic para).
+    const UiMode ui_mode = theme::mode();
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const auto play_button = [&](const char* id, bl::Glyph glyph, bool active, ImU32 color, ImDrawFlags corners,
                                  bool enabled) {
@@ -766,15 +780,24 @@ void EditorApp::drawPlayControls() {
         const bool hovered = ImGui::IsItemHovered() && enabled;
         const ImVec2 max(min.x + button, min.y + h);
         ImU32 bg = hovered ? theme::kBg4 : theme::kBg3;
+        ImU32 ink = active ? IM_COL32(14, 14, 16, 255) : IM_COL32(235, 235, 235, 255);
         if (active) bg = color;
+        if (ui_mode == UiMode::Unreal) {
+            bg = hovered ? theme::kBg4 : (active && glyph == bl::Glyph::Pause ? theme::kAccentActive : theme::kBg3);
+            ink = glyph == bl::Glyph::Play ? theme::kOk : (glyph == bl::Glyph::Stop ? theme::kRed : IM_COL32(235, 235, 235, 255));
+        } else if (ui_mode == UiMode::Unity) {
+            if (active) bg = theme::kAccent;
+            ink = IM_COL32(235, 235, 235, 255);
+        }
+        if (!enabled) ink = theme::kTextFaint;
         draw->AddRectFilled(min, max, bg, 4.0f, corners);
-        const ImU32 ink = !enabled ? theme::kTextFaint : (active ? IM_COL32(14, 14, 16, 255) : IM_COL32(235, 235, 235, 255));
         bl::drawGlyph(draw, glyph, ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f), h * 0.5f, ink);
         return pressed;
     };
     const bool playing_flat = (playing() && !play_vr_) || multiplay_.running();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(1.0f, ImGui::GetStyle().ItemSpacing.y));
-    const bool play_pressed = play_button("##play", playing_flat ? bl::Glyph::Stop : bl::Glyph::Play, playing_flat,
+    const bool stop_icon = playing_flat && ui_mode != UiMode::Unity;
+    const bool play_pressed = play_button("##play", stop_icon ? bl::Glyph::Stop : bl::Glyph::Play, playing_flat,
                                           theme::kYellow, ImDrawFlags_RoundCornersLeft, !xrConnecting());
     if (play_pressed) {
         if (multiplay_.running() && !playing()) {
@@ -787,24 +810,24 @@ void EditorApp::drawPlayControls() {
         }
     }
     ImGui::SetItemTooltip(playing() ? "Parar y restaurar la escena (Ctrl+P)" : "Play (Ctrl+P)");
-    ImGui::SameLine();
+    same_row(-1.0f);
     if (play_button("##pause", bl::Glyph::Pause, play_state_ == PlayState::Paused, theme::kYellowDeep,
                     ImDrawFlags_RoundCornersNone, true)) {
         togglePause();
     }
     ImGui::SetItemTooltip("Pausar / seguir (Ctrl+Mayus+P)");
-    ImGui::SameLine();
+    same_row(-1.0f);
     if (play_button("##step", bl::Glyph::StepForward, false, 0, ImDrawFlags_RoundCornersRight,
                     play_state_ == PlayState::Paused)) {
         ++step_requests_;
     }
     ImGui::SetItemTooltip("Un paso fijo de fisica (en pausa)");
     ImGui::PopStyleVar();
-    ImGui::SameLine(0.0f, gap);
+    same_row(gap);
     drawPlayVrButton(ImVec2(vr_width, h));  // al lado de Play: el juego en el casco (EditorXr.cpp)
 
     // Como el desplegable de Play de Unity (Play Focused / Unfocused).
-    ImGui::SameLine(0.0f, gap);
+    same_row(gap);
     {
         const ImVec2 min = ImGui::GetCursorScreenPos();
         const bool pressed = ImGui::InvisibleButton("##play_options", ImVec2(options_width, h));

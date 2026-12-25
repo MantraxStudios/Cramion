@@ -62,6 +62,9 @@ ReflectionProbe::Image ReflectionProbe::createImage(const VulkanDevice& device,
     allocate_info.allocationSize = requirements.size;
     allocate_info.memoryTypeIndex = device.findMemoryType(
         requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+    const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+    if (device.memoryPrioritySupported()) allocate_info.pNext = &priority;
     result.memory = vk::raii::DeviceMemory(device.handle(), allocate_info);
     result.image.bindMemory(*result.memory, 0);
     return result;

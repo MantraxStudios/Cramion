@@ -354,6 +354,11 @@ void ComponentRegistry::registerComponent(std::string name, std::string label,
                 bool field(const Meta& m, core::Vec3& v, Vec3Kind k) override { return mark(inner.field(m, v, k)); }
                 bool field(const Meta& m, core::Vec2& v, float s) override { return mark(inner.field(m, v, s)); }
                 bool enumeration(const Meta& m, int& v, std::span<const char* const> n) override { return mark(inner.enumeration(m, v, n)); }
+                bool choices(const Meta& m, int& v, std::span<const char* const> n) override { return mark(inner.choices(m, v, n)); }
+                bool toggleRow(const Meta& m, bool& on, const Meta& ma, float& a, const FloatRange& ra, const Meta& mb, float& b,
+                               const FloatRange& rb) override {
+                    return mark(inner.toggleRow(m, on, ma, a, ra, mb, b, rb));
+                }
                 bool asset(const Meta& m, assets::AssetRef& r, assets::AssetType t) override { return mark(inner.asset(m, r, t)); }
                 bool layerMask(const Meta& m, std::uint32_t& v) override { return mark(inner.layerMask(m, v)); }
                 bool entity(const Meta& m, Uuid& r) override { return mark(inner.entity(m, r)); }

@@ -384,6 +384,40 @@ void drawGlyph(ImDrawList* d, Glyph glyph, ImVec2 center, float size, ImU32 col)
             d->AddLine(f.p(-0.35f, -0.05f), f.p(0.7f, 0.6f), col, t);
             break;
         }
+        case Glyph::Save: {
+            // Disquete.
+            const ImVec2 body[5] = {f.p(-0.7f, -0.7f), f.p(0.4f, -0.7f), f.p(0.72f, -0.38f), f.p(0.72f, 0.7f), f.p(-0.7f, 0.7f)};
+            d->AddPolyline(body, 5, col, ImDrawFlags_Closed, t);
+            d->AddRectFilled(f.p(-0.36f, -0.66f), f.p(0.2f, -0.28f), col);
+            d->AddRect(f.p(-0.4f, 0.08f), f.p(0.42f, 0.7f), col, 0.0f, ImDrawFlags_None, t);
+            break;
+        }
+        case Glyph::Gear: {
+            for (int i = 0; i < 8; ++i) {
+                const float a = 6.2831853f * static_cast<float>(i) / 8.0f;
+                const float x = std::cos(a);
+                const float y = std::sin(a);
+                d->AddLine(f.p(x * 0.56f, y * 0.56f), f.p(x * 0.88f, y * 0.88f), col, h * 0.28f);
+            }
+            d->AddCircle(f.c, h * 0.48f, col, 24, h * 0.26f);
+            break;
+        }
+        case Glyph::Layers: {
+            // Tres hojas: la de arriba entera y las otras dos asomando.
+            d->AddQuadFilled(f.p(0.0f, -0.8f), f.p(0.8f, -0.38f), f.p(0.0f, 0.04f), f.p(-0.8f, -0.38f), col);
+            for (const float y : {0.02f, 0.4f}) {
+                const ImVec2 sheet[3] = {f.p(-0.8f, y), f.p(0.0f, y + 0.42f), f.p(0.8f, y)};
+                d->AddPolyline(sheet, 3, col, ImDrawFlags_None, t);
+            }
+            break;
+        }
+        case Glyph::Store: {
+            // Bolsa de la compra.
+            const ImVec2 bag[4] = {f.p(-0.62f, -0.3f), f.p(0.62f, -0.3f), f.p(0.74f, 0.76f), f.p(-0.74f, 0.76f)};
+            d->AddPolyline(bag, 4, col, ImDrawFlags_Closed, t);
+            arc(d, f, 0.0f, -0.3f, 0.32f, 3.1415927f, 6.2831853f, col, t);
+            break;
+        }
         case Glyph::Count: break;
     }
 }
@@ -535,7 +569,7 @@ NavigationResult navigationGizmo(const char* id, ImVec2 center, float radius, co
             }
         }
     }
-    static const ImU32 kColors[3] = {theme::kAxisX, theme::kAxisY, theme::kAxisZ};
+    const ImU32 kColors[3] = {theme::kAxisX, theme::kAxisY, theme::kAxisZ};
     static const char* const kNames[3] = {"X", "Y", "Z"};
     for (const Axis& axis : order) {
         const int k = axis.index % 3;

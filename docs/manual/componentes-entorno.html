@@ -11,22 +11,19 @@
     // Tema antes de pintar (sin parpadeo). Oscuro por defecto.
     try { const t = localStorage.getItem("cramion-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manual.css?v=ab13539204">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/glsl.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/bash.min.js"></script>
-  <script src="search.js"></script>
+  <link rel="canonical" href="https://cramion.mantraxstudios.com/manual/componentes-entorno.html">
+  <meta property="og:title" content="Entorno · Documentación de Cramion">
+  <meta property="og:description" content="Cielo, clima, terreno, agua y mundo de bloques.">
+  <meta property="og:image" content="https://cramion.mantraxstudios.com/medios/compartir.jpg">
+  <link rel="preload" href="../letra/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="manual.css?v=ba006b237b">
 </head>
 <body data-group="Componentes">
 
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.2</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.3</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -64,12 +61,15 @@
       <nav>
         <div class="sheet-head"><a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span></a><button id="menu-close" class="icon-btn" aria-label="Cerrar el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Inicio</p><a href="index.html">Introducción</a><a href="../index.html">Web de Cramion</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></svg>Primeros pasos</p><a href="novedades-24.html">Novedades</a><a href="primer-script.html">Tu primer script</a><a href="ciclo-de-vida.html">Ciclo de vida</a><a href="corrutinas.html">Corrutinas, tiempo y orden</a><a href="propiedades.html">Propiedades</a><a href="recarga.html">Recarga en caliente</a><a href="depurar-cpp.html">Depurar scripts de C++</a><a href="prefabs.html">Prefabs</a><a href="mcp.html">Conectar una IA (MCP)</a><a href="licencia.html">Licencia</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>API de C++</p><a href="scripts-cpp.html">Scripts en C++ y CVars</a><a href="cpp-script.html">Script y propiedades</a><a href="cpp-entity.html">Entity</a><a href="cpp-matematicas.html">Mathf, Vec3, Quat y Color</a><a href="cpp-scene.html">Scene</a><a href="cpp-input.html">Input</a><a href="cpp-physics.html">Physics</a><a href="cpp-time.html">Time</a><a href="cpp-debug.html">Debug</a><a href="cpp-api.html">Api (por nombre)</a><a href="cpp-cvars.html">CVars</a><a href="cpp-mesh.html">Mesh (mallas por código)</a><a href="cpp-statemachine.html">StateMachine</a><a href="cpp-assert.html">Assert</a><a href="cpp-audio.html">Audio</a><a href="cpp-base64.html">Base64</a><a href="cpp-behaviortree.html">BehaviorTree</a><a href="cpp-charactercontroller.html">CharacterController</a><a href="cpp-datapack.html">DataPack</a><a href="cpp-dialogue.html">Dialogue</a><a href="cpp-environment.html">Environment</a><a href="cpp-fire.html">Fire</a><a href="cpp-fluid.html">Fluid</a><a href="cpp-game.html">Game</a><a href="cpp-graphics.html">Graphics</a><a href="cpp-http.html">Http</a><a href="cpp-json.html">Json</a><a href="cpp-navigation.html">Navigation</a><a href="cpp-network.html">Network</a><a href="cpp-physics2d.html">Physics2D</a><a href="cpp-prefs.html">Prefs</a><a href="cpp-random.html">Random</a><a href="cpp-replay.html">Replay</a><a href="cpp-save.html">Save</a><a href="cpp-screen.html">Screen</a><a href="cpp-sky.html">Sky</a><a href="cpp-steam.html">Steam</a><a href="cpp-terrain.html">Terrain</a><a href="cpp-test.html">Test</a><a href="cpp-text.html">Text</a><a href="cpp-tween.html">Tween</a><a href="cpp-ui.html">UI</a><a href="cpp-voxel.html">Voxel</a><a href="cpp-weather.html">Weather</a><a href="cpp-websocket.html">WebSocket</a><a href="cpp-xr.html">XR</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>El editor</p><a href="editor-interfaz.html">Interfaz y pestañas</a><a href="editor-tema.html">Tema e Inspector</a><a href="editor-escena.html">Vista Escena y gizmos</a><a href="editor-jerarquia.html">Jerarquía e Inspector</a><a href="editor-proyecto.html">Proyecto e importación</a><a href="dependencias.html">Dependencias de assets</a><a href="editor-play.html">Play, deshacer y escenas</a><a href="insights.html">Insights y rendimiento</a><a href="editor-herramientas.html">Herramientas de mundo</a><a href="modelado.html">Modelado poligonal</a><a href="2d.html">2D</a><a href="mundo-procedural.html">Mundo procedural</a><a href="mundos-grandes.html">Mundos grandes (MMO)</a><a href="terreno-avanzado.html">Terreno: agujeros y capas</a><a href="ambiente.html">Ambiente y clima</a><a href="agua.html">Agua</a><a href="fuego.html">Fuego</a><a href="vfx-graph.html">VFX Graph</a><a href="liquidos.html">Líquidos</a><a href="destruccion.html">Destrucción</a><a href="vehiculos.html">Vehículos</a><a href="animacion-juego.html">Animación de juego</a><a href="motion-matching.html">Motion Matching</a><a href="replays.html">Repeticiones</a><a href="mezclador-audio.html">Mezclador de audio</a><a href="juntas.html">Juntas de física</a><a href="editor-ventanas.html">Ventanas de herramientas</a><a href="navegacion.html">Navegación</a><a href="maquinas-de-estados.html">Máquinas de estados</a><a href="visual-scripting.html">Visual Scripting</a><a href="blueprints.html">Blueprints de actor</a><a href="behavior-trees.html">Behavior Trees</a><a href="dialogos.html">Diálogos</a><a href="localizacion.html">Localización</a><a href="guardado.html">Partidas guardadas</a><a href="materiales.html">Materiales</a><a href="shader-graph.html">Shader Graph</a><a href="render-textures.html">Render Textures</a><a href="capas-render.html">Capas de render</a><a href="video.html">Vídeo</a><a href="render.html">Render y rendimiento</a><a href="iluminacion-horneada.html">Iluminación horneada</a><a href="sondas-reflexion.html">Sondas de reflexión</a><a href="exportar.html">Exportar y compilación</a><a href="memoria.html">Memoria en el móvil</a><a href="informes-de-cierre.html">Informes de cierre</a><a href="steam.html">Steam</a><a href="linux.html">Linux</a><a href="git.html">Control de versiones (Git)</a><a href="pruebas.html">Pruebas automáticas</a><a href="datapacks.html">DataPacks (bundles)</a><a href="paquetes.html">Cramion Store y paquetes</a><a href="plantillas.html">Plantillas</a><a href="mundo-dimensiones.html">Dimensiones del mundo de bloques</a><a href="mundo-estructuras.html">Estructuras del mundo de bloques</a><a href="atajos.html">Atajos de teclado</a><a href="actualizaciones.html">Actualizaciones</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h12l-2 4 2 4H5"/></svg>Empieza aquí</p><a href="instalar.html">Instalar Cramion</a><a href="primer-juego.html">Tu primer juego</a><a href="primer-script.html">Tu primer script</a><a href="plantillas.html">Plantillas</a><a href="novedades-24.html">Novedades</a><a href="actualizaciones.html">Actualizaciones</a><a href="licencia.html">Licencia</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>Programar en C++</p><a href="cpp-recetas.html">Recetas de C++</a><a href="ciclo-de-vida.html">Ciclo de vida</a><a href="corrutinas.html">Corrutinas, tiempo y orden</a><a href="propiedades.html">Propiedades</a><a href="recarga.html">Recarga en caliente</a><a href="depurar-cpp.html">Depurar scripts de C++</a><a href="prefabs.html">Prefabs</a><a href="input-actions.html">Input Actions</a><a href="http.html">Http y Json</a><a href="websocket.html">WebSocket (servidor propio)</a><a href="red.html">Network (multijugador)</a><a href="esqueletos.html">Esqueletos: IK, ragdoll y phys bones</a><a href="mallas.html">Mallas por código</a><a href="formas-de-mezcla.html">Formas de mezcla (morph targets)</a><a href="ui-juego.html">Interfaz del juego (UI 3.0)</a><a href="realidad-virtual.html">Realidad virtual (XR)</a><a href="mcp.html">Conectar una IA (MCP)</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-.9-.7-1.2-.7-2 0-.8.6-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>Luz y render</p><a href="luz-y-sombras.html">Luz y sombras</a><a href="path-tracing.html">Path tracing para jugar</a><a href="render.html">Render y rendimiento</a><a href="iluminacion-horneada.html">Iluminación horneada</a><a href="sondas-reflexion.html">Sondas de reflexión</a><a href="materiales.html">Materiales</a><a href="shader-graph.html">Shader Graph</a><a href="shaders.html">Shaders propios</a><a href="transparentes.html">Transparentes: niebla, orden y OIT</a><a href="color-vertice.html">Color de vértice y datos por instancia</a><a href="render-textures.html">Render Textures</a><a href="capas-render.html">Capas de render</a><a href="salida-imagen.html">Salida de imagen: HDR, baja latencia y LUT</a><a href="graphics.html">Graphics (opciones gráficas)</a><a href="video.html">Vídeo</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 6.5 11H9l-4 6h14l-4-6h2.5L12 3Z"/><path d="M12 17v4"/></svg>Mundo y naturaleza</p><a href="agua.html">Agua</a><a href="nubes-y-niebla.html">Nubes y niebla</a><a href="hierba-y-arboles.html">Hierba y árboles</a><a href="mundo-procedural.html">Mundo procedural</a><a href="terreno-avanzado.html">Terreno: agujeros y capas</a><a href="mundos-grandes.html">Mundos grandes (MMO)</a><a href="ambiente.html">Ambiente y clima</a><a href="fuego.html">Fuego</a><a href="liquidos.html">Líquidos</a><a href="vfx-graph.html">VFX Graph</a><a href="destruccion.html">Destrucción</a><a href="mundo-dimensiones.html">Dimensiones del mundo de bloques</a><a href="mundo-estructuras.html">Estructuras del mundo de bloques</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>El editor</p><a href="editor-interfaz.html">Interfaz y pestañas</a><a href="editor-tema.html">Tema e Inspector</a><a href="editor-escena.html">Vista Escena y gizmos</a><a href="editor-jerarquia.html">Jerarquía e Inspector</a><a href="editor-proyecto.html">Proyecto e importación</a><a href="editor-play.html">Play, deshacer y escenas</a><a href="editor-herramientas.html">Herramientas de mundo</a><a href="editor-ventanas.html">Ventanas de herramientas</a><a href="modelado.html">Modelado poligonal</a><a href="2d.html">2D</a><a href="dependencias.html">Dependencias de assets</a><a href="insights.html">Insights y rendimiento</a><a href="paquetes.html">Cramion Store y paquetes</a><a href="git.html">Control de versiones (Git)</a><a href="atajos.html">Atajos de teclado</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="11" rx="5.5"/><path d="M7 10.5v4M5 12.5h4"/><circle cx="16" cy="11.5" r="1"/><circle cx="18" cy="14" r="1"/></svg>Jugabilidad</p><a href="animacion-juego.html">Animación de juego</a><a href="motion-matching.html">Motion Matching</a><a href="vehiculos.html">Vehículos</a><a href="juntas.html">Juntas de física</a><a href="navegacion.html">Navegación</a><a href="maquinas-de-estados.html">Máquinas de estados</a><a href="behavior-trees.html">Behavior Trees</a><a href="visual-scripting.html">Visual Scripting</a><a href="blueprints.html">Blueprints de actor</a><a href="dialogos.html">Diálogos</a><a href="localizacion.html">Localización</a><a href="guardado.html">Partidas guardadas</a><a href="mezclador-audio.html">Mezclador de audio</a><a href="replays.html">Repeticiones</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8Z"/><path d="M3 4h18v4H3zM9.5 12h5"/></svg>Exportar y publicar</p><a href="publicar.html">Publicar tu juego</a><a href="rendimiento.html">Que tu juego vaya fluido</a><a href="exportar.html">Exportar y compilación</a><a href="pruebas.html">Pruebas automáticas</a><a href="memoria.html">Memoria en el móvil</a><a href="informes-de-cierre.html">Informes de cierre</a><a href="steam.html">Steam</a><a href="linux.html">Linux</a><a href="datapacks.html">DataPacks (bundles)</a></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></svg>Componentes</p><a href="componentes.html">Todos los componentes</a><a href="componentes-basicos.html">Transform y renderizado</a><a href="componentes-entorno.html" class="active" aria-current="page">Entorno</a><a href="componentes-fisica.html">Física</a><a href="componentes-efectos.html">Partículas y depuración</a><a href="componentes-animacion.html">Animación</a><a href="componentes-audio.html">Audio</a><a href="componentes-cinematicas.html">Cámaras y cinemáticas</a><a href="componentes-navegacion.html">Navegación</a><a href="componentes-ui.html">Interfaz (UI)</a><a href="componentes-scripting.html">Scripts y prefabs</a><a href="componentes-2d.html">2D</a><a href="componentes-iluminacion.html">Iluminación horneada</a><a href="componentes-vr.html">Realidad virtual</a><a href="componentes-mundo.html">Splines y mundos grandes</a><a href="componentes-ia.html">Multitudes</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>Guías de scripting</p><a href="input-actions.html">Input Actions</a><a href="red.html">Network (multijugador)</a><a href="http.html">Http y Json</a><a href="websocket.html">WebSocket (servidor propio)</a><a href="realidad-virtual.html">Realidad virtual (XR)</a><a href="esqueletos.html">Esqueletos: IK, ragdoll y phys bones</a><a href="mallas.html">Mallas por código</a><a href="formas-de-mezcla.html">Formas de mezcla (morph targets)</a><a href="ui-juego.html">Interfaz del juego (UI 3.0)</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-.9-.7-1.2-.7-2 0-.8.6-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>Gráficos</p><a href="shaders.html">Shaders propios</a><a href="graphics.html">Graphics (opciones gráficas)</a><a href="salida-imagen.html">Salida de imagen: HDR, baja latencia y LUT</a><a href="transparentes.html">Transparentes: niebla, orden y OIT</a><a href="color-vertice.html">Color de vértice y datos por instancia</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>API de C++</p><a href="scripts-cpp.html">Scripts en C++ y CVars</a><a href="cpp-script.html">Script y propiedades</a><a href="cpp-entity.html">Entity</a><a href="cpp-matematicas.html">Mathf, Vec3, Quat y Color</a><a href="cpp-scene.html">Scene</a><a href="cpp-input.html">Input</a><a href="cpp-physics.html">Physics</a><a href="cpp-time.html">Time</a><a href="cpp-debug.html">Debug</a><a href="cpp-api.html">Api (por nombre)</a><a href="cpp-cvars.html">CVars</a><a href="cpp-mesh.html">Mesh (mallas por código)</a><a href="cpp-statemachine.html">StateMachine</a><a href="cpp-assert.html">Assert</a><a href="cpp-audio.html">Audio</a><a href="cpp-base64.html">Base64</a><a href="cpp-behaviortree.html">BehaviorTree</a><a href="cpp-charactercontroller.html">CharacterController</a><a href="cpp-datapack.html">DataPack</a><a href="cpp-dialogue.html">Dialogue</a><a href="cpp-environment.html">Environment</a><a href="cpp-fire.html">Fire</a><a href="cpp-fluid.html">Fluid</a><a href="cpp-game.html">Game</a><a href="cpp-graphics.html">Graphics</a><a href="cpp-http.html">Http</a><a href="cpp-json.html">Json</a><a href="cpp-navigation.html">Navigation</a><a href="cpp-network.html">Network</a><a href="cpp-physics2d.html">Physics2D</a><a href="cpp-prefs.html">Prefs</a><a href="cpp-random.html">Random</a><a href="cpp-replay.html">Replay</a><a href="cpp-save.html">Save</a><a href="cpp-screen.html">Screen</a><a href="cpp-sky.html">Sky</a><a href="cpp-steam.html">Steam</a><a href="cpp-terrain.html">Terrain</a><a href="cpp-test.html">Test</a><a href="cpp-text.html">Text</a><a href="cpp-tween.html">Tween</a><a href="cpp-ui.html">UI</a><a href="cpp-voxel.html">Voxel</a><a href="cpp-weather.html">Weather</a><a href="cpp-websocket.html">WebSocket</a><a href="cpp-xr.html">XR</a></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>Ejemplos</p><a href="ejemplo-girar.html">Girar un objeto</a><a href="ejemplo-camara.html">Cámara que sigue al jugador</a><a href="ejemplo-jugador.html">Jugador con física</a><a href="ejemplo-disparo.html">Disparo con raycast</a><a href="ejemplo-monedas.html">Monedas y puntuación</a><a href="ejemplo-spawner.html">Generador de enemigos</a><a href="ejemplo-vehiculo.html">Conducir un vehículo</a><a href="ejemplo-menu.html">Menú, opciones y récord</a><a href="ejemplo-animacion.html">Animación de un personaje</a><a href="ejemplo-comunicacion.html">Scripts que se hablan</a><a href="ejemplo-ia.html">IA: patrullar y perseguir</a><a href="ejemplo-terreno.html">Terreno procedural con colisión</a><a href="ejemplo-efectos.html">Varios materiales y efectos</a><a href="ejemplo-olas.html">Olas: cambiar la malla cada frame</a></div>
         
       <div class="donate-card side-donate">
@@ -99,8 +99,9 @@
     <tr><td>Cobertura<br><code>cloud_coverage</code></td><td>numero</td><td>0,45</td><td>0 a 1</td><td>0 = despejado, 1 = cubierto (por zonas: hay claros y masas)</td></tr>
     <tr><td>Densidad<br><code>cloud_density</code></td><td>numero</td><td>1</td><td>0,05 a 3</td><td>Mas = nubes mas opacas y bases mas oscuras</td></tr>
     <tr><td>Tipo<br><code>cloud_type</code></td><td>numero</td><td>0,45</td><td>0 a 1</td><td>0 = estratos (capa baja y plana), 0.5 = cumulos, 1 = cumulonimbos (torres de tormenta)</td></tr>
-    <tr><td>Altura<br><code>cloud_height</code></td><td>numero</td><td>1500</td><td>200 a 6000</td><td>Base de las nubes sobre el suelo</td></tr>
-    <tr><td>Grosor<br><code>cloud_thickness</code></td><td>numero</td><td>2800</td><td>300 a 9000</td><td>Cuanto pueden crecer hacia arriba</td></tr>
+    <tr><td>Altura de la base (m)<br><code>cloud_height</code></td><td>numero</td><td>1500</td><td>0 a 12000</td><td>A que altitud empiezan. Baja (200 a 1500) = mar de nubes con las montanas asomando; alta (3000 a 12000) = nubes de altura. La camara puede subir, atravesarlas y verlas desde arriba</td></tr>
+    <tr><td>Grosor (m)<br><code>cloud_thickness</code></td><td>numero</td><td>2800</td><td>100 a 12000</td><td>Cuanto pueden crecer hacia arriba desde la base</td></tr>
+    <tr><td>Altura de la cima (m)<br><code>cloud_top</code></td><td>numero</td><td>4300</td><td>100 a 24000</td><td>Hasta donde llegan las torres: la base mas el grosor. Al cambiarla cambia el grosor (no se guarda en la escena)</td></tr>
     <tr><td>Viento<br><code>wind_speed</code></td><td>numero</td><td>10</td><td>0 a 60</td><td>Velocidad a la que se mueven</td></tr>
     <tr><td>Direccion del viento<br><code>wind_direction</code></td><td>numero</td><td>30</td><td>0 a 360</td><td></td></tr>
     <tr><td>Sombras en el suelo<br><code>cloud_shadows</code></td><td>si/no</td><td>si</td><td></td><td>Las nubes tapan el sol: sus sombras recorren el terreno</td></tr>
@@ -188,7 +189,7 @@
   </tbody>
 </table>
 <h3 id="FogVolume">Volumen de niebla <code>FogVolume</code></h3>
-<p>Niebla local (caja o esfera) con su densidad, color, borde suave y ruido, iluminada por el sol, el cielo y las luces con sus sombras. Necesita la luz volumetrica del post-proceso.</p>
+<p>Niebla local (caja o esfera, estirada con el Transform) con su densidad, color, borde suave, caida con la altura y grumos, iluminada por el sol, el cielo y las luces con sus sombras, y con la suya propia. Una esfera grande con ruido 1 y grumos de unos 20 m (escala 0,05) hace de nube baja. Necesita la luz volumetrica del post-proceso.</p>
 <table>
   <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
   <tbody>
@@ -196,9 +197,10 @@
     <tr><td>Forma<br><code>shape</code></td><td>opcion</td><td>Caja</td><td>Caja, Esfera</td><td>La caja mide 1 m (la esfera 1 m de diametro): se escala con el Transform</td></tr>
     <tr><td>Color<br><code>color</code></td><td>Color</td><td>(0,85; 0,88; 0,92)</td><td></td><td>Color de la luz que dispersa la niebla</td></tr>
     <tr><td>Densidad<br><code>density</code></td><td>numero</td><td>0,08</td><td>0 a 5</td><td>Cuanto tapa por metro (0.1: a 10 m tapa ~60 %)</td></tr>
-    <tr><td>Borde suave<br><code>edge_falloff</code></td><td>numero</td><td>0,35</td><td>0 a 1</td><td></td></tr>
-    <tr><td>Ruido<br><code>noise</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td>Grumos de niebla que derivan con el tiempo</td></tr>
-    <tr><td>Escala del ruido<br><code>noise_scale</code></td><td>numero</td><td>0,25</td><td>0,01 a 5</td><td></td></tr>
+    <tr><td>Borde suave<br><code>edge_falloff</code></td><td>numero</td><td>0,35</td><td>0 a 1</td><td>0 = borde duro, 1 = todo degradado hacia el centro</td></tr>
+    <tr><td>Cae con la altura<br><code>height_fade</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>0 = igual de espesa en toda la altura; 1 = casi toda abajo, como la niebla que se queda en el suelo</td></tr>
+    <tr><td>Ruido<br><code>noise</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td>Cuanto se rompe en grumos y jirones, que derivan despacio: 0 = lisa, 1 = muy rota</td></tr>
+    <tr><td>Escala del ruido<br><code>noise_scale</code></td><td>numero</td><td>0,25</td><td>0,01 a 5</td><td>Grumos por metro: 0.25 = de unos 4 m; 0.03 = de unos 30 m (una nube)</td></tr>
   </tbody>
 </table>
 <h3 id="Terrain">Terreno <code>Terrain</code></h3>
@@ -231,8 +233,20 @@
     <tr><td>&nbsp;&nbsp;&nbsp;Altura en el alfa<br><code>height_from_alpha</code></td><td>si/no</td><td>no</td><td></td><td>La altura sale del alfa de la textura</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Escala de la altura<br><code>height_scale</code></td><td>numero</td><td>1</td><td>0 a 4</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Desplazamiento de la altura<br><code>height_offset</code></td><td>numero</td><td>0</td><td>-1 a 1</td><td>Sube (+) o baja (-) la capa en la mezcla</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Sin repeticion (esta capa)<br><code>no_repeat</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>1 = trozos de la textura al azar (hierba, tierra, roca); 0 = en baldosas. Las capas que se llaman adoquinado, baldosas, ladrillo o tablas van en baldosas solas</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Estratos<br><code>strata</code></td><td>numero</td><td>0,35</td><td>0 a 1</td><td>Bancos horizontales en las paredes de una capa triplanar. 0 = sin ellos</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Mapa de superficie<br><code>surface_map</code></td><td>texto</td><td>(vacio)</td><td></td><td>Imagen con la oclusion (R), la rugosidad (G) y la altura (B) de la textura</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Relieve de cerca<br><code>relief</code></td><td>numero</td><td>0</td><td>0 a 0,5</td><td>Alto en metros de las piedras y los surcos de la textura. 0 = plana</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: textura<br><code>second_albedo</code></td><td>texto</td><td>(vacio)</td><td></td><td>Otra foto del mismo suelo: se alterna con la primera por zonas (con &quot;Sin repeticion&quot;)</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: normal map<br><code>second_normal</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: mapa de superficie<br><code>second_surface</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: repeticion<br><code>second_tiling</code></td><td>numero</td><td>0</td><td>0 a 1000</td><td>Metros que ocupa (0 = como la primera)</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: cantidad<br><code>second_amount</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td>Parte del suelo de la capa que la lleva</td></tr>
     <tr><td>Mezcla por altura<br><code>height_blend</code></td><td>si/no</td><td>no</td><td></td><td>Las capas se mezclan por su altura (mapa de altura o alfa de la textura): la roca asoma entre la hierba</td></tr>
     <tr><td>Contraste de la mezcla<br><code>blend_contrast</code></td><td>numero</td><td>0,6</td><td>0 a 1</td><td>0 = transicion suave, 1 = corte duro</td></tr>
+    <tr><td>Sin repeticion<br><code>no_repeat</code></td><td>si/no</td><td>si</td><td></td><td>Las texturas no se repiten en cuadricula, ni de cerca ni a lo lejos: cada trozo de suelo ensena una parte distinta, las paredes no se estiran y las capas se mezclan por su altura. Ver <a href="terreno-avanzado.html#sin-repeticion">Suelo sin repeticion</a></td></tr>
+    <tr><td>Manchas del suelo<br><code>variation</code></td><td>numero</td><td>1</td><td>0 a 2</td><td>Cambios grandes de tono y claridad (de 7 a 300 m). 0 = ninguno</td></tr>
+    <tr><td>Relieve de cerca<br><code>close_relief</code></td><td>si/no</td><td>si</td><td></td><td>Piedras y surcos con volumen y su sombra hasta 12 m de la camara, en las capas con &quot;Relieve de cerca (m)&quot;</td></tr>
   </tbody>
 </table>
 <h3 id="TerrainFlatten">Aplanar terreno <code>TerrainFlatten</code></h3>
@@ -285,8 +299,20 @@
     <tr><td>&nbsp;&nbsp;&nbsp;Altura en el alfa<br><code>height_from_alpha</code></td><td>si/no</td><td>no</td><td></td><td>La altura sale del alfa de la textura</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Escala de la altura<br><code>height_scale</code></td><td>numero</td><td>1</td><td>0 a 4</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Desplazamiento de la altura<br><code>height_offset</code></td><td>numero</td><td>0</td><td>-1 a 1</td><td>Sube (+) o baja (-) la capa en la mezcla</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Sin repeticion (esta capa)<br><code>no_repeat</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>1 = trozos de la textura al azar (hierba, tierra, roca); 0 = en baldosas. Las capas que se llaman adoquinado, baldosas, ladrillo o tablas van en baldosas solas</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Estratos<br><code>strata</code></td><td>numero</td><td>0,35</td><td>0 a 1</td><td>Bancos horizontales en las paredes de una capa triplanar. 0 = sin ellos</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Mapa de superficie<br><code>surface_map</code></td><td>texto</td><td>(vacio)</td><td></td><td>Imagen con la oclusion (R), la rugosidad (G) y la altura (B) de la textura</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Relieve de cerca<br><code>relief</code></td><td>numero</td><td>0</td><td>0 a 0,5</td><td>Alto en metros de las piedras y los surcos de la textura. 0 = plana</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: textura<br><code>second_albedo</code></td><td>texto</td><td>(vacio)</td><td></td><td>Otra foto del mismo suelo: se alterna con la primera por zonas (con &quot;Sin repeticion&quot;)</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: normal map<br><code>second_normal</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: mapa de superficie<br><code>second_surface</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: repeticion<br><code>second_tiling</code></td><td>numero</td><td>0</td><td>0 a 1000</td><td>Metros que ocupa (0 = como la primera)</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: cantidad<br><code>second_amount</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td>Parte del suelo de la capa que la lleva</td></tr>
     <tr><td>Mezcla por altura<br><code>height_blend</code></td><td>si/no</td><td>no</td><td></td><td>Las capas se mezclan por su altura (mapa de altura o alfa de la textura): la roca asoma entre la hierba</td></tr>
     <tr><td>Contraste de la mezcla<br><code>blend_contrast</code></td><td>numero</td><td>0,6</td><td>0 a 1</td><td>0 = transicion suave, 1 = corte duro</td></tr>
+    <tr><td>Sin repeticion<br><code>no_repeat</code></td><td>si/no</td><td>si</td><td></td><td>Las texturas no se repiten en cuadricula, ni de cerca ni a lo lejos: cada trozo de suelo ensena una parte distinta, las paredes no se estiran y las capas se mezclan por su altura. Ver <a href="terreno-avanzado.html#sin-repeticion">Suelo sin repeticion</a></td></tr>
+    <tr><td>Manchas del suelo<br><code>variation</code></td><td>numero</td><td>1</td><td>0 a 2</td><td>Cambios grandes de tono y claridad (de 7 a 300 m). 0 = ninguno</td></tr>
+    <tr><td>Relieve de cerca<br><code>close_relief</code></td><td>si/no</td><td>si</td><td></td><td>Piedras y surcos con volumen y su sombra hasta 12 m de la camara, en las capas con &quot;Relieve de cerca (m)&quot;</td></tr>
   </tbody>
 </table>
 <h3 id="WaterBody">Agua <code>WaterBody</code></h3>
@@ -316,7 +342,9 @@
     <tr><td>Ondulacion fina<br><code>detail</code></td><td>numero</td><td>1</td><td>0 a 3</td><td></td></tr>
     <tr><td>Espuma<br><code>foam</code></td><td>numero</td><td>1</td><td>0 a 3</td><td></td></tr>
     <tr><td>Espuma de orilla<br><code>shore_foam</code></td><td>numero</td><td>1,5</td><td>0 a 10</td><td></td></tr>
-    <tr><td>Olas en la playa<br><code>shore_waves</code></td><td>numero</td><td>1</td><td>0 a 3</td><td></td></tr>
+    <tr><td>Olas en la playa<br><code>shore_waves</code></td><td>numero</td><td>1</td><td>0 a 3</td><td>Tamano de las olas que llegan a la orilla: 1 = las de ese mar (de 0,3 a 0,9 m con el de fabrica), 3 = temporal, 0 = ninguna. Rompen segun la playa: se derraman en la tendida, vuelcan en la empinada</td></tr>
+    <tr><td>Variedad<br><code>shore_variety</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>1 = llegan en series, cada una de un tamano y con la cresta a trozos, como en la vida real; 0 = todas iguales</td></tr>
+    <tr><td>Fuerza de la rotura<br><code>shore_break</code></td><td>numero</td><td>1</td><td>0 a 2</td><td>Cuanto vuela el labio al volcar, y su espuma y salpicadura: 1 = como en la vida real, 0 = no rompen</td></tr>
     <tr><td>Causticas<br><code>caustics</code></td><td>numero</td><td>1</td><td>0 a 3</td><td></td></tr>
     <tr><td>Luz en las crestas<br><code>scattering</code></td><td>numero</td><td>1</td><td>0 a 3</td><td></td></tr>
     <tr><td>Duracion de la espuma<br><code>foam_persistence</code></td><td>numero</td><td>4</td><td>0,1 a 20</td><td>Segundos que tarda en deshacerse la de las crestas</td></tr>
@@ -328,6 +356,8 @@
     <tr><td>Capas que lo mueven<br><code>ripple_layers</code></td><td>capas de fisica</td><td>todas</td><td></td><td>Las entidades de estas capas (con collider, CharacterController, Rigidbody o agente de navegacion) hacen ondas y estelas al cruzar el agua, o son obstaculos para las ondas. Por defecto, todas</td></tr>
     <tr><td>Ondas al moverse<br><code>ripple_strength</code></td><td>numero</td><td>1</td><td>0 a 3</td><td>Cuanto mueve el agua lo que la cruza: 1 = como en la vida real (centimetros), 0 = nada</td></tr>
     <tr><td>Espuma en los objetos<br><code>contact_foam</code></td><td>numero</td><td>1</td><td>0 a 3</td><td>Espuma donde el agua que se mueve toca rocas, postes, muelles y cascos</td></tr>
+    <tr><td>Estela<br><code>wake_foam</code></td><td>numero</td><td>1</td><td>0 a 2</td><td>La espuma que deja detras lo que cruza el agua deprisa (una barca, una caja, un titan), como la de un barco: 0 = ninguna</td></tr>
+    <tr><td>Duracion de la estela<br><code>wake_seconds</code></td><td>numero</td><td>20</td><td>1 a 120</td><td>Segundos que tarda en borrarse: lo espeso se va antes y quedan los hilos</td></tr>
     <tr><td>Barcas sin agua dentro<br><code>dry_hulls</code></td><td>si/no</td><td>si</td><td></td><td>Dentro de lo que flota o corta la superficie con un hueco (una barca) no se dibuja el agua. Apagalo para que se inunde</td></tr>
     <tr><td colspan="5"><strong class="text-white">Puntos del rio (lista)</strong> <code>points</code> — Locales a la entidad</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Posicion<br><code>position</code></td><td>Vec3 (metros)</td><td>(0; 0; 0)</td><td></td><td></td></tr>
@@ -336,7 +366,7 @@
   </tbody>
 </table>
 <h3 id="Foliage">Vegetacion (bosque instanciado) <code>Foliage</code></h3>
-<p>Bosques de <strong>millones de arboles procedurales</strong> (pino, abeto, roble, abedul, palmera o sauce: tres especies por mezcla) sembrados en segundo plano sobre el terreno, evitando los rios, los lagos, las pendientes y los <em>claros</em>. Tronco y ramas de verdad, cortezas de crestas y de placas, borlas de agujas, racimos de hojas que se iluminan a contraluz, 3 LODs, culling en la GPU, sombras y viento. Ver <a href="mundo-procedural.html#arboles">Arboles procedurales</a>.</p>
+<p>Bosques de <strong>millones de arboles procedurales</strong> (doce especies, tres por mezcla, con hojas y cortezas de foto y hasta seis arboles distintos de cada una) sembrados en segundo plano sobre el terreno, evitando los rios, los lagos, las pendientes y los <em>claros</em>. Tronco y ramas de verdad, cortezas de crestas y de placas, borlas de agujas, racimos de hojas que se iluminan a contraluz, 3 LODs, culling en la GPU, sombras y viento. Ver <a href="mundo-procedural.html#arboles">Arboles procedurales</a>.</p>
 <table>
   <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
   <tbody>
@@ -362,9 +392,15 @@
     <tr><td>Sombras hasta<br><code>shadow_distance</code></td><td>numero</td><td>140</td><td>0 a 2000</td><td>Los arboles mas cerca que esto proyectan sombra. Con las sombras lejanas del sol, todos los que lo tapan</td></tr>
     <tr><td>Proyectan sombra<br><code>cast_shadows</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>
     <tr><td>Viento<br><code>wind</code></td><td>numero</td><td>1</td><td>0 a 5</td><td>Cuanto se mecen las copas (0 = quietos)</td></tr>
-    <tr><td>Especie 1<br><code>species1</code></td><td>opcion</td><td>Pino</td><td>Pino, Abeto, Roble, Abedul, Palmera, Sauce</td><td>Tipo de arbol del peso 1</td></tr>
-    <tr><td>Especie 2<br><code>species2</code></td><td>opcion</td><td>Roble</td><td>Pino, Abeto, Roble, Abedul, Palmera, Sauce</td><td>Tipo de arbol del peso 2</td></tr>
-    <tr><td>Especie 3<br><code>species3</code></td><td>opcion</td><td>Abedul</td><td>Pino, Abeto, Roble, Abedul, Palmera, Sauce</td><td>Tipo de arbol del peso 3</td></tr>
+    <tr><td>Aspecto<br><code>tree_look</code></td><td>opcion</td><td>Realista</td><td>Realista, Clasico</td><td>Realista: hojas y cortezas de foto, el porte de cada especie y arboles distintos. Clasico: los de antes (una para toda la vegetacion: la del bosque que manda)</td></tr>
+    <tr><td>Variedad<br><code>tree_variety</code></td><td>entero</td><td>6</td><td>1 a 6</td><td>Cuantos arboles distintos hay de cada especie: jovenes, viejos, inclinados, medio secos (1 = todos iguales)</td></tr>
+    <tr><td>Sequedad<br><code>dryness</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>Cuanto amarillean las hojas: 0 verdes, 0.5 de tierra seca, 1 agostadas. Cada bosque tiene la suya</td></tr>
+    <tr><td>Especie 1<br><code>species1</code></td><td>opcion</td><td>Pino</td><td>Pino, Abeto, Roble, Abedul, Palmera, Sauce, Encina, Olivo, Chopo, Cipres, Pino pinonero, Seco</td><td>Tipo de arbol del peso 1</td></tr>
+    <tr><td>Plantar la 1<br><code>species1_on</code></td><td>si/no</td><td>si</td><td></td><td>Apagada, sus arboles no salen y los demas siguen donde estaban</td></tr>
+    <tr><td>Especie 2<br><code>species2</code></td><td>opcion</td><td>Roble</td><td>Pino, Abeto, Roble, Abedul, Palmera, Sauce, Encina, Olivo, Chopo, Cipres, Pino pinonero, Seco</td><td>Tipo de arbol del peso 2</td></tr>
+    <tr><td>Plantar la 2<br><code>species2_on</code></td><td>si/no</td><td>si</td><td></td><td>Apagada, sus arboles no salen y los demas siguen donde estaban</td></tr>
+    <tr><td>Especie 3<br><code>species3</code></td><td>opcion</td><td>Abedul</td><td>Pino, Abeto, Roble, Abedul, Palmera, Sauce, Encina, Olivo, Chopo, Cipres, Pino pinonero, Seco</td><td>Tipo de arbol del peso 3</td></tr>
+    <tr><td>Plantar la 3<br><code>species3_on</code></td><td>si/no</td><td>si</td><td></td><td>Apagada, sus arboles no salen y los demas siguen donde estaban</td></tr>
     <tr><td>Semilla de los arboles<br><code>tree_seed</code></td><td>entero</td><td>1</td><td>0 a 100000</td><td>Otra forma de ramas y hojas</td></tr>
     <tr><td>Altura<br><code>tree_height</code></td><td>numero</td><td>1</td><td>0,3 a 3</td><td>Multiplica la altura de cada especie</td></tr>
     <tr><td>Hojas<br><code>leaf_density</code></td><td>numero</td><td>1</td><td>0,1 a 3</td><td>Cuantas hojas (1 = normal)</td></tr>
@@ -374,7 +410,7 @@
   </tbody>
 </table>
 <h3 id="Grass">Hierba (en un terreno) <code>Grass</code></h3>
-<p>Hierba y plantas en la GPU sobre la capa del terreno que se elija: briznas curvas en matas de muchos tamanos, con manchas de color, puntas secas, viento y luz que atraviesa la hoja, y entre ellas dieciseis plantas que hace el motor. Se <strong>apartan y se aplastan</strong> con los Rigidbody que pasan por encima. Mas lejos, el suelo sigue siendo prado. Va en la misma entidad que el Terrain. Ver <a href="mundo-procedural.html#hierba">Hierba y plantas (GPU)</a>.</p>
+<p>Hierba y plantas en la GPU sobre la capa del terreno que se elija: briznas curvas en matas de muchos tamanos, con manchas de color, puntas secas, viento y luz que atraviesa la hoja, y entre ellas 37 plantas que hace el motor: hierbas, flores, helechos, arbustos, zarzas y lo caido en el suelo, <strong>cada una con su casilla</strong>. Dan sombra. Se <strong>apartan y se aplastan</strong> con los Rigidbody que pasan por encima. Mas lejos, el suelo sigue siendo prado. Va en la misma entidad que el Terrain. Ver <a href="mundo-procedural.html#hierba">Hierba y plantas (GPU)</a>.</p>
 <table>
   <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
   <tbody>
@@ -398,20 +434,66 @@
     <tr><td>Interaccion<br><code>interaction</code></td><td>numero</td><td>1</td><td>0 a 3</td><td>Cuanto la apartan y aplastan los objetos fisicos y los personajes</td></tr>
     <tr><td>Maximo de briznas<br><code>max_blades</code></td><td>entero</td><td>3000000</td><td>10000 a 8000000</td><td>Tope de memoria de la GPU (20 bytes por brizna)</td></tr>
     <tr><td colspan="5"><strong class="text-white">Plantas</strong></td></tr>
-    <tr><td>Mezcla<br><code>plants_mix</code></td><td>opcion</td><td>Automatica</td><td>Automatica, Solo hierba, Prado, Monte seco, Bosque humedo, Ribera, Paramo, A medida</td><td>Las plantas que crecen entre la hierba. Automatica: segun sus colores. A medida: la lista de abajo (empieza con la mezcla que habia)</td></tr>
+    <tr><td>Mezcla<br><code>plants_mix</code></td><td>opcion</td><td>Automatica</td><td>Automatica, Solo hierba, Prado, Monte seco, Bosque humedo, Ribera, Paramo, A medida, Por especies</td><td>Las plantas que crecen entre la hierba. Automatica: segun sus colores. Por especies: las casillas de abajo. A medida: una lista con todos sus ajustes. Las dos empiezan con la mezcla que habia</td></tr>
     <tr><td>Plantas por m2<br><code>plant_density</code></td><td>numero</td><td>3</td><td>0 a 20</td><td>Donde todas crecen a gusto (0 = ninguna)</td></tr>
     <tr><td>Tamano<br><code>plant_size</code></td><td>numero</td><td>1</td><td>0,2 a 4</td><td>De todas las plantas</td></tr>
     <tr><td>Alcance<br><code>plant_distance</code></td><td>numero</td><td>1</td><td>0 a 3</td><td>Hasta donde se ven: 1 = lo normal de cada una (las grandes, unos 100 m)</td></tr>
     <tr><td>Humedad<br><code>moisture</code></td><td>numero</td><td>0,45</td><td>0 a 1</td><td>La general del terreno; en lo hondo y en las orillas de rios y lagos sube sola</td></tr>
-    <tr><td colspan="5"><strong class="text-white">Lista de plantas (lista)</strong> <code>plants</code> — Hasta 16. El peso es la parte de cada una en la mezcla</td></tr>
-    <tr><td>&nbsp;&nbsp;&nbsp;Planta<br><code>kind</code></td><td>opcion</td><td>Hierba corta</td><td>Hierba corta, Hierba alta con espiga, Mata seca, Trebol, Llanten (hoja ancha), Helecho, Junco, Totora, Margarita, Amapola, Boton de oro, Espliego, Cardo, Ortiga, Brezo, Arbustillo</td><td></td></tr>
+    <tr><td>Preparar con<br><code>species_preset</code></td><td>botones</td><td></td><td>Todas, Ninguna, Pradera, Bosque, Matorral mediterráneo, Ribera, Montaña, Seco</td><td>Enciende las especies de ese paisaje, y despues quita o pon las que quieras</td></tr>
+    <tr><td>Cantidad de todas<br><code>species_amount</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Multiplica la de cada especie (0 = ninguna)</td></tr>
+    <tr><td>Arbustos en corros<br><code>species_groves</code></td><td>numero</td><td>0.9</td><td>0 a 1</td><td>1 = en manchas de 10 a 40 m, con claros limpios entre medias; 0 = repartidos por igual</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Hierbas</strong></td></tr>
+    <tr><td>Hierba corta<br><code>species_hierba_corta</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 1,1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Matas bajas, por todo el prado</td></tr>
+    <tr><td>Hierba alta<br><code>species_hierba_alta</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 1,05; 0,95</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Con espiga: asoma del césped, en corros</td></tr>
+    <tr><td>Mata seca<br><code>species_mata_seca</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 0,21; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>De paja, en lo seco</td></tr>
+    <tr><td>Trébol<br><code>species_trebol</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 1,26; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Alfombras bajas, donde la hierba es corta</td></tr>
+    <tr><td>Llantén<br><code>species_llanten</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 1,26; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Rosetas de hoja ancha</td></tr>
+    <tr><td>Ortiga<br><code>species_ortiga</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 0,38; 0,9</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Rodales, en lo fértil y húmedo</td></tr>
+    <tr><td>Macolla alta<br><code>species_macolla</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Matas grandes de hierba, sueltas</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Flores</strong></td></tr>
+    <tr><td>Margarita<br><code>species_margarita</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 1,01; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Al sol, en corros</td></tr>
+    <tr><td>Amapola<br><code>species_amapola</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 0,42; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Al sol, en lo más seco</td></tr>
+    <tr><td>Botón de oro<br><code>species_boton_de_oro</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 0,8; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Al sol, en prados frescos</td></tr>
+    <tr><td>Espliego<br><code>species_espliego</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>En laderas secas</td></tr>
+    <tr><td>Cardo<br><code>species_cardo</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 0,52; 0,9</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Suelto, en lo seco</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Helechos y juncos</strong></td></tr>
+    <tr><td>Helecho<br><code>species_helecho</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Bajo los árboles y en lo húmedo</td></tr>
+    <tr><td>Junco<br><code>species_junco</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 0,19; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>En lo encharcado y junto al agua</td></tr>
+    <tr><td>Totora<br><code>species_totora</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>En la orilla, con el pie en el agua</td></tr>
+    <tr><td>Helecho grande<br><code>species_helecho_grande</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Hasta la cintura, en el bosque y su borde</td></tr>
+    <tr><td>Caña (carrizo)<br><code>species_cana</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Cañaveral, con el pie en el agua</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Arbustos</strong></td></tr>
+    <tr><td>Brezo<br><code>species_brezo</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Mata baja con flor, en laderas</td></tr>
+    <tr><td>Arbustillo<br><code>species_arbustillo</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 0,2; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Matas sueltas de hoja redonda o de retama</td></tr>
+    <tr><td>Boj y lentisco<br><code>species_boj</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Redondo y tupido, de hoja pequeña. Al borde del bosque</td></tr>
+    <tr><td>Jara<br><code>species_jara</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Con flor blanca, en lo seco y al sol</td></tr>
+    <tr><td>Retama<br><code>species_retama</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Ramas verdes con flor amarilla, junto a los caminos</td></tr>
+    <tr><td>Aulaga (tojo)<br><code>species_aulaga</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Pinchos y flor amarilla, en laderas</td></tr>
+    <tr><td>Espino<br><code>species_espino</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>El más alto, con bayas. Al borde del bosque</td></tr>
+    <tr><td>Romero<br><code>species_romero</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Ramas derechas de hoja fina, en lo más seco</td></tr>
+    <tr><td>Brezo alto<br><code>species_brezo_alto</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>En barrancos y al borde del bosque</td></tr>
+    <tr><td>Sauce de ribera<br><code>species_sauce</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Varas largas junto al agua</td></tr>
+    <tr><td>Brote de árbol<br><code>species_brote</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Árboles jovenes, cerca de los grandes</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Zarzas y trepadoras</strong></td></tr>
+    <tr><td>Zarza<br><code>species_zarza</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Cañas en arco que se cruzan, con moras. Lindes, caminos y barrancos</td></tr>
+    <tr><td>Hiedra<br><code>species_hiedra</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Por el suelo, bajo los árboles</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Caído en el suelo</strong></td></tr>
+    <tr><td>Ramas secas<br><code>species_ramas</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Bajo los árboles</td></tr>
+    <tr><td>Ramitas<br><code>species_ramitas</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Bajo los árboles</td></tr>
+    <tr><td>Hojarasca<br><code>species_hojarasca</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Hojas caídas, bajo los árboles y en lo hondo</td></tr>
+    <tr><td>Piñas<br><code>species_pinas</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Bajo los árboles</td></tr>
+    <tr><td>Setas<br><code>species_setas</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>En corros, en la sombra húmeda</td></tr>
+    <tr><td>Piedras sueltas<br><code>species_piedras</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Medio enterradas; más, en lindes y barrancos</td></tr>
+    <tr><td>Guijarros<br><code>species_guijarros</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>no; 1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Rodales de cantos, junto a los caminos y el agua</td></tr>
+    <tr><td colspan="5"><strong class="text-white">Lista de plantas (lista)</strong> <code>plants</code> — Hasta 40. El peso es la parte de cada una en la mezcla</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Planta<br><code>kind</code></td><td>opcion</td><td>Hierba corta</td><td>Hierba corta, Hierba alta con espiga, Mata seca, Trebol, Llanten (hoja ancha), Helecho, Junco, Totora, Margarita, Amapola, Boton de oro, Espliego, Cardo, Ortiga, Brezo, Arbustillo, Boj y lentisco, Jara, Retama, Aulaga (tojo), Espino, Romero, Brezo alto, Sauce de ribera, Brote de arbol, Zarza, Hiedra, Helecho grande, Cana (carrizo), Macolla alta, Ramas secas, Ramitas, Hojarasca, Pinas, Setas, Piedras sueltas, Guijarros</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Peso<br><code>weight</code></td><td>numero</td><td>1</td><td>0 a 100</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Tamano<br><code>size</code></td><td>numero</td><td>1</td><td>0,2 a 4</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Tinte<br><code>tint</code></td><td>Color</td><td>(1; 1; 1)</td><td></td><td>Multiplica su color</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;En corros<br><code>patches</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td>0 = repartida, 1 = solo en grupos</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Tamano del corro<br><code>patch_size</code></td><td>numero</td><td>6</td><td>0,5 a 100</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Capa<br><code>layer</code></td><td>entero</td><td>-1</td><td>-1 a 7</td><td>Capa del terreno donde crece (-1 = donde la hierba)</td></tr>
-    <tr><td>&nbsp;&nbsp;&nbsp;Humedad<br><code>moisture</code></td><td>numero</td><td>0,45</td><td>0 a 1</td><td>La que prefiere: 0 = lo seco, 1 = la orilla</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Humedad<br><code>moisture</code></td><td>numero</td><td>0,45</td><td>-1 a 1</td><td>La que prefiere: 0 = lo seco, 1 = la orilla, -1 = le da igual</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Pendiente maxima<br><code>max_slope</code></td><td>numero</td><td>45</td><td>1 a 89</td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Altura minima<br><code>min_height</code></td><td>numero</td><td>-1e+06</td><td>-10000 a 10000</td><td>Altura del mundo</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Altura maxima<br><code>max_height</code></td><td>numero</td><td>1e+06</td><td>-10000 a 10000</td><td>Altura del mundo</td></tr>
@@ -499,7 +581,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.2. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.3. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -512,8 +594,10 @@
 
   <script>
     // Solo el codigo con lenguaje (los arboles de carpetas y la salida quedan tal cual).
-    hljs.configure({ cssSelector: 'pre code[class*="language-"]' });
-    hljs.highlightAll();
+    if (window.hljs) {
+      hljs.configure({ cssSelector: 'pre code[class*="language-"]' });
+      hljs.highlightAll();
+    }
     const ICON_COPY = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>', ICON_CHECK = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
 
     // Tema claro / oscuro.
@@ -609,10 +693,18 @@
     const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     const ICON_PAGE = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>', ICON_HASH = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>', ICON_CODE = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>';
     let hits = [], sel = 0;
-    const suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8);
+    // El indice pesa mas que la pagina: se baja al ir a buscar (al acercar el raton o al abrir el buscador).
+    let suggested = [], indexing = null;
+    const loadIndex = () => indexing ??= new Promise((ok, fail) => {
+      const s = document.createElement("script");
+      s.src = "search.js?v=12abdd68a3"; s.onload = ok; s.onerror = fail;
+      document.head.append(s);
+    }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
+      .catch(() => { indexing = null; });
     const render = () => {
       const q = input.value.trim();
       const list = q ? hits : suggested;
+      if (!window.CRAMION_SEARCH) { box.innerHTML = '<p class="none">Cargando el índice...</p>'; return; }
       if (!list.length) { box.innerHTML = '<p class="none">Sin resultados para "' + esc(q) + '".</p>'; return; }
       box.innerHTML = (q ? "" : '<p class="heading">Páginas</p>') + list.map((h, i) => `
         <a href="${h.u}" class="${i === sel ? "sel" : ""}">
@@ -622,15 +714,18 @@
         </a>`).join("");
       box.querySelector("a.sel")?.scrollIntoView({ block: "nearest" });
     };
-    const openSearch = () => { cmd.hidden = false; document.body.style.overflow = "hidden"; sel = 0; render(); setTimeout(() => input.focus(), 0); };
+    const openSearch = () => { cmd.hidden = false; document.body.style.overflow = "hidden"; sel = 0; render(); setTimeout(() => input.focus(), 0); loadIndex().then(find); };
     const closeSearch = () => { cmd.hidden = true; document.body.style.overflow = ""; input.value = ""; hits = []; };
-    document.getElementById("search-open").addEventListener("click", openSearch);
+    const opener = document.getElementById("search-open");
+    opener.addEventListener("click", openSearch);
+    opener.addEventListener("pointerenter", loadIndex, { once: true });
     cmd.addEventListener("click", ev => { if (ev.target === cmd) closeSearch(); });
-    input.addEventListener("input", () => {
+    const find = () => {
+      if (!window.CRAMION_SEARCH) { render(); return; }
       const q = norm(input.value.trim());
       sel = 0;
       if (!q) { hits = []; render(); return; }
-      const words = q.split(/\s+/);
+      const words = q.split(/\s+/).filter((w, i, l) => l.length < 2 || !/^(a|al|con|de|del|el|en|la|las|los|para|por|un|una|y)$/.test(w));
       hits = window.CRAMION_SEARCH
         .map(e => {
           const t = norm(e.t), all = t + " " + norm(e.g) + " " + norm(e.d || "");
@@ -640,7 +735,8 @@
         })
         .filter(Boolean).sort((a, b) => a.score - b.score).slice(0, 20).map(x => x.e);
       render();
-    });
+    };
+    input.addEventListener("input", find);
     input.addEventListener("keydown", ev => {
       const list = input.value.trim() ? hits : suggested;
       if (ev.key === "ArrowDown") { sel = Math.min(sel + 1, list.length - 1); render(); ev.preventDefault(); }
@@ -649,7 +745,7 @@
     });
     document.addEventListener("keydown", ev => {
       const typing = /INPUT|TEXTAREA/.test(document.activeElement.tagName);
-      if ((ev.key === "k" && (ev.ctrlKey || ev.metaKey)) || (ev.key === "/" && !typing)) { ev.preventDefault(); cmd.hidden ? openSearch() : closeSearch(); }
+      if ((ev.key.toLowerCase() === "k" && (ev.ctrlKey || ev.metaKey)) || (ev.key === "/" && !typing)) { ev.preventDefault(); cmd.hidden ? openSearch() : closeSearch(); }
       if (ev.key === "Escape") { if (!cmd.hidden) closeSearch(); setMenu(false); }
     });
   </script>

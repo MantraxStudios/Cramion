@@ -125,6 +125,7 @@ void TerrainGrid::reflect(ecs::PropertyVisitor& v) {
             height_blend);
     v.field({"blend_contrast", "Contraste de la mezcla", "0 = transicion suave, 1 = corte duro"}, blend_contrast,
             FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+    reflectTerrainGround(v, no_repeat, variation, close_relief);
 }
 
 void registerTerrainGridComponent() {
@@ -152,6 +153,9 @@ void applyGridSettings(const TerrainGrid& grid, Terrain& tile) {
     tile.lod_distance = grid.lod_distance;
     tile.height_blend = grid.height_blend;
     tile.blend_contrast = grid.blend_contrast;
+    tile.no_repeat = grid.no_repeat;
+    tile.variation = grid.variation;
+    tile.close_relief = grid.close_relief;
 }
 
 // -----------------------------------------------------------------------------

@@ -23,15 +23,45 @@
     <tr><td>Relieve</td><td>Escala de las formas, montañas, crestas afiladas, colinas, deformación (<em>domain warping</em>), mesetas y costa irregular.</td></tr>
     <tr><td>Erosión</td><td>Lluvia (gotas que excavan cauces y dejan sedimentos), su fuerza, y desmoronamiento de las laderas por encima del ángulo de reposo.</td></tr>
     <tr><td>Agua</td><td>Océano, número de ríos (nacen arriba y bajan siguiendo el terreno hasta el mar), su anchura y profundidad, y lagos en las cuencas.</td></tr>
-    <tr><td>Capas</td><td>8 capas pintadas por reglas (hierba, hierba seca, tierra, roca, arena, grava, nieve y barro) con texturas PBR procedurales en <code>Assets/Terrains/Texturas</code>; franja de playa, pendiente de la roca, cota de la nieve.</td></tr>
-    <tr><td>Vegetación</td><td>Hierba en la GPU (briznas por m²) y árboles (por hectárea).</td></tr>
+    <tr><td>Suelo</td><td>De qué está hecho: seis juegos de ocho fotos, con su miniatura, y cada capa cambiable. Ver <a href="#suelo">Suelo de foto</a>.</td></tr>
+    <tr><td>Reparto de las capas</td><td>Dónde va cada una: franja de playa, pendiente de la roca, cota de la nieve, manchas de la segunda capa y arena mojada en la orilla. Las reglas ponen además las piedras sueltas al pie de las paredes y el barro en los llanos húmedos.</td></tr>
+    <tr><td>Vegetación</td><td>Hierba en la GPU (briznas por m²) y árboles (por hectárea), con la mezcla del paisaje: bosque mixto, alta montaña, monte mediterráneo, ribera, colinas con cipreses, costa cálida, tierra quemada o a medida.</td></tr>
+    <tr><td>Maleza y plantas</td><td>Cada especie con su casilla, su cantidad y su tamaño, o una mezcla de un clic (Pradera, Bosque, Matorral mediterráneo, Ribera, Montaña, Seco). <em>Aplicar solo las plantas</em> las cambia en el terreno que ya tienes, sin rehacerlo.</td></tr>
     <tr><td>Aldea</td><td>Número de casas procedurales (0 = sin aldea). Ver <a href="#casas">Casas y cabañas</a>.</td></tr>
   </tbody>
 </table>
 <p>
   La cámara del editor y la del juego alargan su distancia de dibujado para ver el mundo entero. Por MCP:
-  <code>generate_terrain</code> (mismos parámetros, más <code>houses</code>) y <code>ground_height</code> para saber la
-  altura del suelo en un punto.
+  <code>generate_terrain</code> (mismos parámetros, más <code>houses</code>, <code>plants</code>, <code>species</code> y <code>tree_mix</code>),
+  <code>terrain_plants</code> para ver y cambiar las plantas de un terreno, y <code>ground_height</code> para saber la altura del
+  suelo en un punto.
+</p>
+
+<h3 id="suelo">Suelo de foto</h3>
+<foto medio="suelos-seis" alt="Seis terrenos, cada uno con un juego de suelos">Por filas: Templado, Mediterráneo seco y Montaña y nieve; Volcánico, Desierto y Costa.</foto>
+<p>
+  El apartado <strong>Suelo</strong> del generador elige las ocho capas de una vez. Son fotos de suelo de verdad, de dominio
+  público, con su relieve y su altura; el generador copia al proyecto solo las del juego elegido
+  (<code>Assets/Terrains/Suelos</code>).
+</p>
+<table>
+  <thead><tr><th>Juego</th><th>Qué lleva</th></tr></thead>
+  <tbody>
+    <tr><td>Templado</td><td>Prado, hojarasca, tierra con piedras y roca gris con musgo.</td></tr>
+    <tr><td>Mediterráneo seco</td><td>Hierba agostada, matorral con ramas, tierra clara y roca caliza.</td></tr>
+    <tr><td>Montaña y nieve</td><td>Pasto ralo, lajas sueltas, pedreras, roca gris y nieve.</td></tr>
+    <tr><td>Volcánico</td><td>Ceniza, escoria, coladas de roca negra y arena oscura. Sin hierba.</td></tr>
+    <tr><td>Desierto</td><td>Arena, llanos de tierra con piedras y paredes de arenisca. Sin hierba ni nieve.</td></tr>
+    <tr><td>Costa</td><td>Hierba de costa, dunas, cantos rodados, roca clara y arena mojada en la orilla.</td></tr>
+  </tbody>
+</table>
+<p>
+  Debajo están las ocho capas: en cada una se cambia la foto por otra de la biblioteca, y también la de su
+  <em>segunda versión</em>, que se alterna con la primera por zonas para que un llano grande no sea siempre igual. La hierba
+  en 3D toma los colores del juego, para que case con el suelo de debajo. Después de generar todo se puede tocar en la lista
+  de capas del <code>Terrain</code>. Por MCP: el parámetro <code>ground</code> de <code>generate_terrain</code>
+  (<code>templado</code>, <code>mediterraneo</code>, <code>montana</code>, <code>volcanico</code>, <code>desierto</code> o
+  <code>costa</code>). Cómo se evita que se repita: <a href="terreno-avanzado.html#sin-repeticion">Suelo sin repetición</a>.
 </p>
 
 <h3 id="hierba">Hierba y plantas (GPU)</h3>
@@ -55,9 +85,24 @@
 </p>
 <h4 id="plantas">Plantas entre la hierba</h4>
 <p>
-  El motor hace <strong>dieciséis plantas</strong>, sin modelos de fuera: hierba corta, hierba alta con espiga, mata seca,
-  trébol, llantén, helecho, junco, totora, margarita, amapola, botón de oro, espliego, cardo, ortiga, brezo y arbustillo.
-  Cada una tiene tres formas y tres niveles de detalle. Se eligen en el grupo <strong>Plantas</strong> del componente:
+  El motor hace <strong>37 plantas</strong>, sin modelos de fuera, y todas dan sombra. Cada una tiene tres formas, con su tamaño,
+  su giro y su tono propios, y tres o cuatro niveles de detalle que se funden al alejarse. Los arbustos son geometría: tronco,
+  ramas, ramitas y hojas de verdad de cerca, y de lejos una mata con la misma silueta, el mismo color y la misma luz.
+</p>
+<table>
+  <thead><tr><th>Grupo</th><th>Especies</th></tr></thead>
+  <tbody>
+    <tr><td>Hierbas</td><td>Hierba corta, hierba alta con espiga, mata seca, macolla alta, trébol, llantén.</td></tr>
+    <tr><td>Flores</td><td>Margarita, amapola, botón de oro, espliego, cardo, ortiga, brezo.</td></tr>
+    <tr><td>Helechos y juncos</td><td>Helecho, helecho grande, junco, totora, caña.</td></tr>
+    <tr><td>Arbustos</td><td>Arbustillo, boj y lentisco, jara, retama, aulaga, espino, romero, brezo alto, sauce de ribera, brote de árbol.</td></tr>
+    <tr><td>Zarzas y trepadoras</td><td>Zarza, hiedra.</td></tr>
+    <tr><td>Caído en el suelo</td><td>Ramas secas, ramitas, hojarasca, piñas, setas, piedras sueltas, guijarros.</td></tr>
+  </tbody>
+</table>
+<p>
+  En el grupo <strong>Plantas</strong> del componente se elige una <em>Mezcla</em> hecha o <strong>Por especies</strong>, con una
+  casilla para cada una:
 </p>
 <table>
   <thead><tr><th>Mezcla</th><th>Qué lleva</th></tr></thead>
@@ -69,42 +114,56 @@
     <tr><td>Bosque húmedo</td><td>Helechos, trébol, llantén, ortigas y arbustillos.</td></tr>
     <tr><td>Ribera</td><td>Juncos, totoras, hierba alta, botones de oro y ortigas.</td></tr>
     <tr><td>Páramo</td><td>Matas secas, brezo, hierba alta, margaritas, cardos y algún junco.</td></tr>
-    <tr><td>A medida</td><td>Tu lista, de hasta 16. Empieza con la mezcla que había puesta.</td></tr>
+    <tr><td>Por especies</td><td>Enciende y apaga cada una, con su cantidad y su tamaño. Un clic la prepara: <em>Todas</em>, <em>Ninguna</em>, <em>Pradera</em>, <em>Bosque</em>, <em>Matorral mediterráneo</em>, <em>Ribera</em>, <em>Montaña</em> o <em>Seco</em>. Es la de los terrenos nuevos.</td></tr>
+    <tr><td>A medida</td><td>Tu lista, de hasta 40, con el color, la capa y la altura de cada una. Empieza con la mezcla que había puesta.</td></tr>
   </tbody>
 </table>
+<p>
+  Las escenas de antes se ven igual: su mezcla no cambia y las especies nuevas están apagadas hasta que las enciendas.
+</p>
 <p>
   Dentro de la mezcla, <strong>cada planta crece donde le toca</strong>: en corros, en su capa, hasta cierta pendiente y
   entre dos alturas, y según la humedad. La humedad general se pone en el componente y sube sola en lo hondo, en las orillas
   de ríos, lagos y mar y a la sombra de los árboles. Por eso los helechos salen bajo los árboles, los juncos y las totoras
-  en la orilla, y las flores y los cardos al sol.
+  en la orilla, y las flores y los cardos al sol. Los arbustos y las zarzas forman corros con claros en medio, y no invaden
+  los caminos: donde el terreno no tiene pintada su capa no crece nada.
 </p>
 <p>
-  <strong>Reacciona a la física</strong>: los objetos con <code>Rigidbody</code> no estático (y un collider) a menos de
-  120 m de la cámara apartan y aplastan la hierba y las plantas; cuentan los 32 más cercanos.
+  <strong>Reacciona a la física</strong>: los objetos con <code>Rigidbody</code> no estático y los personajes con
+  <code>CharacterController</code> a menos de 120 m de la cámara apartan y aplastan la hierba y las plantas; cuentan los 32 más
+  cercanos.
 </p>
 <p>
   <strong>Calidad</strong>: las distancias y la densidad son las del perfil Alto. En Medio y Bajo hay menos briznas y llegan
   menos lejos; lo que falta lo pinta el suelo, así que se ve la misma pradera con menos detalle.
 </p>
-<div class="shots">
-  <figure><img src="../img/mundo-hierba.jpg" alt="Hierba de cerca" loading="lazy"><figcaption>Hierba a ras de suelo</figcaption></figure>
-  <figure><img src="../img/mundo-bosque.jpg" alt="Bosque procedural" loading="lazy"><figcaption>Árboles procedurales con corteza de placas y racimos de hojas</figcaption></figure>
-</div>
-<div class="shots">
-  <figure><img src="../img/v20-lago.jpg" alt="Lago entre abedules y robles con hierba en matas" loading="lazy"><figcaption>Hierba en matas, abedules y robles (2.0)</figcaption></figure>
-  <figure><img src="../img/v20-especies.jpg" alt="Abetos, sauce y palmeras procedurales" loading="lazy"><figcaption>Abetos densos y sauce a contraluz (2.0)</figcaption></figure>
-</div>
+<foto medio="prado" alt="Un prado al sol de la mañana, con un árbol, torres de roca entre la bruma y nubes sueltas">Hierba en matas de muchos tamaños, con sus claros y sus arbustos sueltos.</foto>
 
 <h3 id="arboles">Árboles procedurales</h3>
+<foto medio="doce-especies" alt="Las doce especies de árbol del motor, cada una en su foto">Por filas: encina, pino, seco y roble; abeto, olivo, chopo y ciprés; pino piñonero, abedul, sauce y palmera.</foto>
 <p>
   El componente <strong class="text-white">Foliage</strong> (<em>Vegetación</em>) reparte árboles por el terreno según la
-  altura y la pendiente, y los dibuja instanciados con <em>culling</em> en la GPU. Cada árbol se genera como un SpeedTree
-  sencillo: tronco y ramas de verdad (hasta tres niveles, filotaxia de 137,5°, gravedad, fototropismo y torsión), racimos
-  de hojas con translucidez y normales esféricas para que la copa se ilumine como un volumen, y tres LOD del mismo
-  esqueleto.
+  altura y la pendiente, y los dibuja instanciados con <em>culling</em> en la GPU. Los árboles los hace el motor al abrir la
+  escena, y tienen dos aspectos: <strong>Realista</strong>, el de fábrica, y <strong>Clásico</strong>, el de antes de la 3.3.
 </p>
 <p>
-  <strong>Texturas procedurales</strong> (generadas al abrir, en paralelo, ~1 s): <em>roble</em> con crestas largas que se
+  En el <strong>realista</strong> las ramas crecen buscando la luz: la copa se reparte en masas, cada brote tira de la rama que
+  tiene más cerca y el grosor de cada una sale de las que lleva detrás. El abeto, el ciprés y la palmera siguen las reglas de su
+  especie. De cada una hay hasta seis individuos (adulto, joven, viejo, ancho, medio seco e inclinado) y doce especies en total.
+</p>
+<p>
+  Las hojas y las cortezas son <strong>escaneadas</strong>, de dominio público, montadas en ramitas con la hoja a su tamaño: 10 cm
+  las del roble y 4 las de la encina. Cada árbol guarda cuánto cielo llega a cada punto de su copa, así que por dentro es más
+  oscuro que por fuera, y el musgo sale en las raíces y por la cara norte del tronco. Hay cinco niveles de detalle del mismo
+  esqueleto, que se funden al cambiar para que no se vea el salto.
+</p>
+<p>
+  El <strong>clásico</strong> es un SpeedTree sencillo: tronco y ramas de verdad (hasta tres niveles, filotaxia de 137,5°, gravedad,
+  fototropismo y torsión), racimos de hojas con translucidez y normales esféricas para que la copa se ilumine como un volumen, y
+  tres LOD del mismo esqueleto.
+</p>
+<p>
+  <strong>Texturas procedurales del clásico</strong> (generadas al abrir, en paralelo, ~1 s): <em>roble</em> con crestas largas que se
   separan y se juntan, surcos en V y alguna grieta y liquen; <em>pino</em> con placas gruesas separadas por fisuras
   rojizas y escamas por capas; abedul blanco con lenticelas; ramitas de roble, abedul y sauce; <em>borlas de agujas</em>
   del pino y ramas planas del abeto (silueta triangular, densa). De cerca, cada borla del pino son <strong>siete brotes
@@ -119,8 +178,9 @@
   vistas desde abajo ya no son siluetas negras.
 </p>
 <p>
-  En <em>Especies</em> se elige qué árbol es cada una de las 3 especies de la mezcla (pino, abeto, roble, abedul, palmera o
-  sauce) y su semilla, altura, cantidad de hojas y de ramas y lo torcidos que son. <strong>No crecen en el agua</strong>:
+  En <em>Especies</em> se elige qué árbol es cada una de las 3 especies de la mezcla (pino, abeto, roble, abedul, palmera,
+  sauce, encina, olivo, chopo, ciprés, pino piñonero o seco) y su semilla, altura, cantidad de hojas y de ramas y lo torcidos que
+  son. <strong>No crecen en el agua</strong>:
   se quitan del cauce de los ríos (y su orilla) y de lo que queda bajo el nivel de los lagos, ni dentro de las casas de las
   aldeas (claros).
 </p>

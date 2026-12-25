@@ -1,10 +1,5 @@
-// Luz volumetrica: lo comun de volumetric.frag (la pasada a media
-// resolucion) y volumetric_froxels.comp (el volumen de la niebla de lo
-// transparente, Cramion 3.0): las luces, las sombras, el polvo, los volumenes
-// de niebla y la fase. Ver la explicacion en volumetric.frag.
-//
-// Con VOLUMETRIC_FROXELS definido, las push constants llevan ademas el
-// reparto de las rebanadas (GpuFroxelPush).
+// El aire iluminado (volumetric_froxels.comp): la camara, las luces y sus
+// sombras. Que hay en el aire, en air_medium.glsl.
 
 // Deben coincidir con lighting.frag (y scene::kMax...).
 const int kMaxPointLights = 32;
@@ -33,18 +28,32 @@ layout(set = 0, binding = 0) uniform CameraBuffer {
     mat4 view_projection;
     mat4 inverse_view_projection;
     vec4 position;
+    mat4 unjittered_view_projection;
+    mat4 previous_view_projection;
+    vec4 jitter;  // xy = desplazamiento del TAA (en NDC)
 } camera;
 
-// El principio de GpuLights (lighting.frag), hasta las luces locales.
+// El principio de GpuLights (lighting.frag), hasta el tinte del cielo.
 layout(set = 0, binding = 1) uniform LightBuffer {
     vec4 sun_direction_intensity;  // xyz = direccion de los rayos, w = intensidad
     vec4 sun_color_ambient;        // rgb = color del sol
     vec4 ambient_color;
-    vec4 sky_sun;
+    vec4 sky_sun;                  // w = luz de dia (0..1)
     vec4 sky_moon;
-    ivec4 counts;                  // x = puntuales, y = focos
+    ivec4 counts;                  // x = puntuales, y = focos, w = 1 con GI (gi_map)
     PointLightGpu points[kMaxPointLights];
     SpotLightGpu spots[kMaxSpotLights];
+    vec4 probes[2];
+    vec4 clouds;                   // x = 1 si hay nubes, w = cuanto cubren
+    vec4 environment;              // x = 1 si el cielo es una foto (HDR)
+    vec4 rain;
+    vec4 flood;
+    vec4 cloud_shadow;             // xy = centro del mapa de sombra de las nubes (x, z), z = lado (m; 0 = no)
+    vec4 rt_shadows;               // z = destello de un rayo
+    vec4 sky_map;
+    vec4 sky_map_depth;
+    vec4 probe_trust;
+    vec4 sky_tint;                 // w = peso del degradado del Sky (0 = cielo fisico)
 } lights;
 
 layout(set = 0, binding = 2) uniform ShadowBuffer {
@@ -82,12 +91,14 @@ layout(set = 0, binding = 8) readonly buffer Irradiance {
 
 // Volumenes de niebla locales (GpuFogVolumes): cajas o esferas con su
 // densidad, color, borde suave y ruido (niebla de un pantano, humo en una
-// habitacion, vaho en una cueva).
+// habitacion, vaho en una cueva, una nube suelta).
 const int kMaxFogVolumes = 16;
 struct FogVolumeGpu {
     mat4 to_local;        // mundo -> local (caja [-0.5, 0.5]^3, esfera de radio 0.5)
     vec4 color_density;   // rgb = albedo lineal, a = densidad (1/m)
-    vec4 params;          // x = forma (0 caja, 1 esfera), y = borde, z = ruido, w = escala del ruido
+    vec4 params;          // x = forma (0 caja, 1 esfera), y = borde, z = ruido, w = baldosas del ruido por metro
+    vec4 shape;           // x = cuanto cae con la altura (0..1), y = lo que mide por dentro (m)
+    vec4 noise_offset;    // xyz = desplazamiento del ruido (0..1: origen del mundo y viento)
 };
 layout(set = 0, binding = 9) uniform FogVolumeBuffer {
     ivec4 count;
@@ -95,23 +106,16 @@ layout(set = 0, binding = 9) uniform FogVolumeBuffer {
 } fog_volumes;
 
 layout(push_constant) uniform PushConstants {
-    // x = densidad del polvo (1/m), y = anisotropia (g de Henyey-Greenstein),
-    // z = segundos (deriva del polvo), w = distancia maxima (m)
+    // x = densidad del polvo (1/m), y = anisotropia del polvo (g de
+    // Henyey-Greenstein), z, w = libres
     vec4 params;
-    // x = tramos por rayo (8-32; el presupuesto adaptativo baja a 16 y a 8),
-    // y = 1 sin luces locales (solo el sol y el cielo: el ultimo nivel del
-    // presupuesto; con muchas luces eran casi todo el coste),
-    // z, w = tramo del rayo con polvo (m desde la camara: desde, hasta)
+    // x = libre, y = 1 sin luces locales (solo el sol y el cielo: el ultimo
+    // nivel del presupuesto), z, w = tramo del rayo con polvo (m desde la
+    // camara: desde, hasta)
     vec4 quality;
-#ifdef VOLUMETRIC_FROXELS
-    // x = cerca (m), y = log(lejos / cerca), z = rebanadas (TransparentFog.h)
-    vec4 froxels;
-#endif
 } push;
 
-
 const float kPi = 3.14159265;
-const int kSteps = 32;  // maximo (push.quality.x elige)
 // Fraccion isotropa de la fase.
 const float kIsotropicMix = 0.25;
 // Cuanto de la luz del cielo dispersa el polvo (1 = todo; menos porque el
@@ -137,58 +141,6 @@ vec3 viewFromDepth(vec2 uv, float depth) {
     float w = camera.projection[3][3] - camera.projection[2][3] * z;
     return vec3((ndc.x * w + camera.projection[2][0] * z - camera.projection[3][0]) / camera.projection[0][0],
                 (ndc.y * w + camera.projection[2][1] * z - camera.projection[3][1]) / camera.projection[1][1], -z);
-}
-
-// Matriz de Bayer 4x4: cada pixel de la ventana tiene un desplazamiento
-// distinto (lighting.frag promedia la ventana).
-float bayer4(ivec2 p) {
-    const float kBayer[16] = float[](0.0, 8.0, 2.0, 10.0,
-                                     12.0, 4.0, 14.0, 6.0,
-                                     3.0, 11.0, 1.0, 9.0,
-                                     15.0, 7.0, 13.0, 5.0);
-    return (kBayer[(p.y & 3) * 4 + (p.x & 3)] + 0.5) / 16.0;
-}
-
-// `cosine`: entre la direccion en que viaja la luz y la que sale hacia la
-// camara (1 = sigue recta: dispersion hacia delante).
-float henyeyGreenstein(float cosine, float g) {
-    float g2 = g * g;
-    return (1.0 - g2) / (4.0 * kPi * pow(max(1.0 + g2 - 2.0 * g * cosine, 1e-4), 1.5));
-}
-
-float phaseFunction(float cosine) {
-    return mix(henyeyGreenstein(cosine, push.params.y), 1.0 / (4.0 * kPi), kIsotropicMix);
-}
-
-// --- Polvo: ruido de valor 3D, que deriva despacio ---
-float hash13(vec3 p) {
-    p = fract(p * 0.1031);
-    p += dot(p, p.zyx + 31.32);
-    return fract((p.x + p.y) * p.z);
-}
-
-float valueNoise(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-    vec3 u = f * f * (3.0 - 2.0 * f);
-    float n000 = hash13(i);
-    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
-    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
-    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
-    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
-    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
-    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
-    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
-    return mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
-               mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);
-}
-
-// Densidad relativa del polvo (media ~1): nubes suaves de ~1.5 m que se
-// desplazan con una corriente de aire lenta.
-float dust(vec3 p, float time) {
-    vec3 drift = vec3(0.07, 0.02, 0.05) * time;
-    float n = valueNoise(p * 0.7 + drift) * 0.65 + valueNoise(p * 1.9 - drift * 1.7) * 0.35;
-    return 0.35 + 1.3 * n;
 }
 
 // --- Sol ---
@@ -251,13 +203,6 @@ float sunVisibility(float t) {
 
 // --- Luces locales ---
 
-// Igual que lighting.frag: 1/d^2 con corte suave al llegar al alcance.
-float attenuation(float distance_to_light, float range) {
-    float ratio = distance_to_light / max(range, 0.0001);
-    float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
-    return (window * window) / (distance_to_light * distance_to_light + 1.0);
-}
-
 int shadowSlot(float encoded) {
     return int(floor(encoded + 0.5));
 }
@@ -315,90 +260,60 @@ vec2 sphereSegment(vec3 origin, vec3 direction, vec3 center, float radius, float
     return vec2(max(-b - s, 0.0), min(-b + s, max_t));
 }
 
-// Luz de la puntual `l` que llega a p, ya por su fase hacia la camara.
-vec3 pointIncoming(int l, vec3 p, vec3 direction) {
+// Media de 1 / (d^2 + 1) entre las distancias t0 y t1 del rayo a una luz que
+// pasa a `closest` metros de el, con el punto mas cercano en `center`: exacta
+// (arco tangente). Con una muestra por rebanada, la que caia junto a la
+// lampara contaba por toda la rebanada y el halo temblaba.
+float attenuationMean(float t0, float t1, float center, float closest2) {
+    float w = sqrt(closest2 + 1.0);
+    float a = (t0 - center) / w;
+    float b = (t1 - center) / w;
+    return (atan(b) - atan(a)) * w / max((t1 - t0) * w * w, 1e-6);
+}
+
+// Apagado al llegar al alcance (como attenuation() de lighting.frag, sin el
+// 1/d^2, que va aparte).
+float rangeWindow(float distance_to_light, float range) {
+    float ratio = distance_to_light / max(range, 0.0001);
+    float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+    return window * window;
+}
+
+// Luz de la puntual `l` en p, sin el 1/d^2 (attenuationMean). `cosine` = 1
+// mirando hacia la lampara.
+vec3 pointLight(int l, vec3 p, vec3 direction, out float cosine) {
     vec3 from_light = p - lights.points[l].position_range.xyz;
     float d = length(from_light);
     // La luz viaja de la lampara al punto y de ahi a la camara (-direction).
-    float phase = phaseFunction(dot(from_light / max(d, 1e-4), -direction));
+    cosine = dot(from_light / max(d, 1e-4), -direction);
+    float window = rangeWindow(d, lights.points[l].position_range.w);
+    if (window <= 0.0) return vec3(0.0);
     float visibility = 1.0;
     int slot = shadowSlot(lights.points[l].shadow.x);
     if (slot >= 0 && local_shadows.params.z > 0.0) {
         visibility = pointVisibility(slot, lights.points[l].position_range.xyz, p);
     }
-    return lights.points[l].color_intensity.rgb *
-           (lights.points[l].color_intensity.a * attenuation(d, lights.points[l].position_range.w) * phase * visibility);
+    return lights.points[l].color_intensity.rgb * (lights.points[l].color_intensity.a * window * visibility);
 }
 
 // Igual para el foco `l` (con su cono).
-vec3 spotIncoming(int l, vec3 p, vec3 direction) {
+vec3 spotLight(int l, vec3 p, vec3 direction, out float cosine) {
     vec3 from_light = p - lights.spots[l].position_range.xyz;
     float d = length(from_light);
     vec3 travel = from_light / max(d, 1e-4);
+    cosine = dot(travel, -direction);
     // Cono: 1 dentro del angulo interior, 0 fuera del exterior.
     float cone_cos = dot(travel, normalize(lights.spots[l].direction_intensity.xyz));
     float inner_cos = lights.spots[l].color_inner.a;
     float outer_cos = lights.spots[l].outer_shadow.x;
     float cone = clamp((cone_cos - outer_cos) / max(inner_cos - outer_cos, 0.0001), 0.0, 1.0);
-    if (cone <= 0.0) {
-        return vec3(0.0);
-    }
-    float phase = phaseFunction(dot(travel, -direction));
+    float window = rangeWindow(d, lights.spots[l].position_range.w);
+    if (cone * window <= 0.0) return vec3(0.0);
     float visibility = 1.0;
     int slot = shadowSlot(lights.spots[l].outer_shadow.y);
     if (slot >= 0 && local_shadows.params.z > 0.0) {
         visibility = spotVisibility(slot, p);
     }
     return lights.spots[l].color_inner.rgb *
-           (lights.spots[l].direction_intensity.w * cone * cone * attenuation(d, lights.spots[l].position_range.w) *
-            phase * visibility);
+           (lights.spots[l].direction_intensity.w * cone * cone * window * visibility);
 }
-
-// Integral (en metros) de la luz de una local en el trozo [a, b] del rayo:
-// submuestras cada ~1 m (hasta kLocalSamples). Antes la luz local se miraba
-// solo en el punto del paso grande y se multiplicaba por todo el paso: con
-// el rayo hasta unos arboles a 200 m (pasos de 6 m o mas), la muestra que
-// caia junto a la linterna, donde mas brilla, contaba como 6 m de aire
-// iluminado y todo lo del fondo se llenaba de niebla gris o blanca.
-const int kLocalSamples = 4;
-const float kLocalSampleSpacing = 1.0;
-
-// Cuanto polvo hay a la distancia t de la camara (0..1): solo en el tramo
-// [desde, hasta] del post-procesado, con cada borde fundido en un 10% del
-// tramo (sin un plano de corte visible). Desde 0: sin borde cercano.
-float dustWindow(float t) {
-    float near_d = push.quality.z;
-    float far_d = push.quality.w;
-    float fade = max((far_d - near_d) * 0.1, 0.25);
-    float w = 1.0 - smoothstep(far_d - fade, far_d, t);
-    if (near_d > 0.0) w *= smoothstep(near_d, near_d + fade, t);
-    return w;
-}
-
-// Densidad de los volumenes de niebla en p; `albedo_sigma` suma su color
-// por su densidad (la dispersion con color).
-float fogVolumeDensity(vec3 p, float time, out vec3 albedo_sigma) {
-    albedo_sigma = vec3(0.0);
-    float total = 0.0;
-    int count = min(fog_volumes.count.x, kMaxFogVolumes);
-    for (int i = 0; i < count; ++i) {
-        vec3 local = (fog_volumes.volumes[i].to_local * vec4(p, 1.0)).xyz;
-        vec4 prm = fog_volumes.volumes[i].params;
-        // 0 en el centro, 1 en el borde (caja: el eje mas cercano al borde).
-        float edge = prm.x > 0.5 ? length(local) * 2.0 : max(abs(local.x), max(abs(local.y), abs(local.z))) * 2.0;
-        if (edge >= 1.0) continue;
-        float soft = max(prm.y, 1e-3);
-        float w = clamp((1.0 - edge) / soft, 0.0, 1.0);
-        w = w * w * (3.0 - 2.0 * w);
-        if (prm.z > 0.0) {
-            vec3 drift = vec3(0.11, 0.03, 0.07) * time;
-            float n = valueNoise(p * prm.w + drift) * 0.6 + valueNoise(p * prm.w * 2.7 - drift) * 0.4;
-            w *= mix(1.0, smoothstep(0.25, 0.75, n) * 1.6, prm.z);
-        }
-        float sigma = fog_volumes.volumes[i].color_density.a * w;
-        total += sigma;
-        albedo_sigma += fog_volumes.volumes[i].color_density.rgb * sigma;
-    }
-    return total;
-}
-

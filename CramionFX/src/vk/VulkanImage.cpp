@@ -3,6 +3,8 @@
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanDevice.h"
 
+#include <cstdlib>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 
@@ -45,6 +47,12 @@ void VulkanImage::create(const VulkanDevice& device, vk::Extent2D extent, vk::Fo
 
     memory_ = vk::raii::DeviceMemory(device.handle(), allocate_info);
     memory_ticket_ = GpuMemoryTicket(GpuMemoryKind::Image, requirements.size);
+    // Diagnostico: CRAMION_IMAGE_LOG=1 apunta en el registro cada destino de render de 4 MB o mas.
+    static const bool log_images = std::getenv("CRAMION_IMAGE_LOG") != nullptr;
+    if (log_images && requirements.size >= (4ull << 20)) {
+        std::cout << "[Imagen] " << (requirements.size >> 20) << " MB " << extent.width << "x" << extent.height << "x" << layers << " "
+                  << vk::to_string(format) << " " << (name != nullptr ? name : "-") << std::endl;
+    }
     image_.bindMemory(*memory_, 0);
 
     vk::ImageViewCreateInfo view_info{};

@@ -5,6 +5,7 @@
 
 #include <vk_mem_alloc.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -54,9 +55,15 @@ void VulkanBuffer::create(const VulkanDevice& device, vk::DeviceSize size,
     const bool host_visible = static_cast<bool>(properties & vk::MemoryPropertyFlagBits::eHostVisible);
     VmaAllocationCreateInfo allocation_info{};
     allocation_info.usage = VMA_MEMORY_USAGE_UNKNOWN;
-    allocation_info.priority = VulkanDevice::kMemoryPriority;
+    // Lo que escribe la propia GPU en cada frame (briznas, plantas, listas de
+    // dibujado) sale de la VRAM despues que las mallas y las texturas.
+    constexpr vk::BufferUsageFlags kLoaded = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer |
+                                             vk::BufferUsageFlagBits::eIndexBuffer;
+    const bool gpu_work = !host_visible && (usage & vk::BufferUsageFlagBits::eStorageBuffer) && !(usage & kLoaded);
+    allocation_info.priority = gpu_work ? 1.0f : VulkanDevice::kMemoryPriority;
     allocation_info.requiredFlags = static_cast<VkMemoryPropertyFlags>(properties);
     if (host_visible) allocation_info.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    else if (device.ownMemory(size)) allocation_info.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     // Buffers que la CPU escribe cada frame y la GPU lee (clusteres, huesos,
     // uniformes, instancias): mejor en la VRAM visible desde la CPU (ReBAR /
     // BAR de 256 MB) que en la RAM del sistema, donde cada lectura del shader
@@ -90,6 +97,9 @@ void VulkanBuffer::create(const VulkanDevice& device, vk::DeviceSize size,
         vmaFreeMemory(device.allocator(), allocation);
         throw std::runtime_error("No se pudo enlazar la memoria de un buffer.");
     }
+    // Diagnostico (CRAMION_VRAM_DUMP): su uso, en el mapa de la memoria.
+    static const bool named = std::getenv("CRAMION_VRAM_DUMP") != nullptr;
+    if (named) vmaSetAllocationName(device.allocator(), allocation, vk::to_string(usage).c_str());
     device_ = &device;
     allocation_ = allocation;
     memory_ticket_ = GpuMemoryTicket(host_visible ? GpuMemoryKind::Staging : GpuMemoryKind::Buffer, info.size);

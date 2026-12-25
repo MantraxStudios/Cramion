@@ -1,9 +1,104 @@
+<foto medio="agua-muelle" alt="Dos barcas y dos cajas de madera flotan junto a un muelle, con el sol de frente y la espuma de una ola en primer plano">Cajas y barcas que flotan de verdad junto a un muelle. Cada una se mece con la ola que tiene debajo.</foto>
 <p>
-  El componente <a href="componentes-entorno.html#WaterBody"><code>WaterBody</code></a> dibuja agua procedural (sin
-  texturas) en tres formas: <strong>Oceano</strong>, <strong>Lago</strong> y <strong>Rio</strong>. Todas tienen
-  reflejos, refracción con absorción por color, espuma, cáusticas, flotación con Jolt y una vista bajo el agua. Se crean
-  desde <em>GameObject &gt; Líquidos</em> (Océano / playa, Lago, Río) o con <em>generate_terrain</em> (la isla trae océano, un río y lagos).
+  Con un solo componente, <a href="componentes-entorno.html#WaterBody"><code>WaterBody</code></a>, haces el <strong>mar</strong>, un
+  <strong>lago</strong> o un <strong>río</strong>. Trae las olas, la espuma, los reflejos y la vista bajo el agua, y lo que tiene
+  física flota. No hace falta ninguna textura.
 </p>
+
+<h3 id="agua-empezar">Pon agua en tu escena</h3>
+<table>
+  <thead><tr><th>Quieres</th><th>Menú</th><th>Y después</th></tr></thead>
+  <tbody>
+    <tr><td>Un mar con playa</td><td><em>Añadir &gt; Agua &gt; Océano / playa</em></td><td>Sale a la altura 0 y llega al horizonte. Con <a href="editor-herramientas.html#terreno">el pincel del terreno</a>, baja una orilla por debajo de 0: ahí tienes la playa.</td></tr>
+    <tr><td>Un lago</td><td><em>Añadir &gt; Agua &gt; Lago</em></td><td>Es un rectángulo. Hunde el terreno y sube el lago hasta la altura que quieras: la orilla la dibuja el propio terreno.</td></tr>
+    <tr><td>Un río</td><td><em>Añadir &gt; Agua &gt; Río</em></td><td>Arrastra sus puntos en la Escena. <kbd>Mayús</kbd> + clic añade uno y <kbd>Ctrl</kbd> + clic lo quita. Luego pulsa <strong>Poner el rio sobre el terreno</strong>.</td></tr>
+  </tbody>
+</table>
+<p>
+  Arriba del componente hay cuatro botones para no empezar de cero: <strong>Mar calmo</strong>, <strong>Tormenta</strong>,
+  <strong>Lago</strong> y <strong>Pantano</strong>. Cambian el aspecto y dejan como estaban el tamaño y los puntos.
+</p>
+
+<h3 id="agua-olas">Cómo de grandes son las olas</h3>
+<p>
+  En el mar, pon <strong>Viento</strong> y olvídate del resto: la altura y la longitud de las olas salen solas, como en un mar de
+  verdad. Con el <em>Fetch</em> de fábrica (300 km de agua por delante):
+</p>
+<table>
+  <thead><tr><th>Viento</th><th>Altura de las olas</th><th>De cresta a cresta</th></tr></thead>
+  <tbody>
+    <tr><td>5 m/s, brisa</td><td>0,7 m</td><td>22 m</td></tr>
+    <tr><td>8 m/s</td><td>1,8 m</td><td>56 m</td></tr>
+    <tr><td>10 m/s, viento fresco</td><td>2,8 m</td><td>88 m</td></tr>
+    <tr><td>15 m/s</td><td>5,3 m</td><td>155 m</td></tr>
+    <tr><td>20 m/s, temporal</td><td>6,9 m</td><td>189 m</td></tr>
+  </tbody>
+</table>
+<p>
+  Con <em>Viento</em> a 0 mandan <em>Altura de ola</em> y <em>Longitud de onda</em>, puestas a mano. Para una bahía tranquila, baja
+  el <em>Fetch</em>: menos agua por delante, olas más pequeñas con el mismo viento.
+</p>
+
+<h3 id="agua-flotar">Que algo flote</h3>
+<ol>
+  <li>Ponle un <strong>Rigidbody</strong> y un collider. Ya flota: se mece con la ola que tiene debajo.</li>
+  <li>Ajusta la <strong>masa</strong>. Una caja ligera va con más de medio cuerpo fuera; una muy pesada, con siete décimas dentro.
+    Nada se hunde solo por pesar.</li>
+  <li>Si quieres que se hunda, baja el <em>Empuje</em> del agua o quítale <em>Flotación</em>. Vale para todo lo que caiga en
+    ella.</li>
+</ol>
+<foto medio="agua-barca" alt="Una barca de madera flotando, sin agua dentro y con el reflejo del casco">Dentro de una barca no se dibuja el agua, y las ondas chocan con el casco.</foto>
+<p>
+  Este script lleva la barca con <kbd>W</kbd>, <kbd>A</kbd>, <kbd>S</kbd> y <kbd>D</kbd> o con el mando. Empuja con la física, así
+  que las olas la siguen moviendo mientras navega.
+</p>
+<p class="file">Assets/Scripts/Barca.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Barca : public Script {
+public:
+    Property&lt;float&gt; empuje{this, "empuje", 4.0f, Tooltip("En m/s²"), Range(0, 20)};
+    Property&lt;float&gt; giro{this, "giro", 40.0f, Tooltip("Grados por segundo"), Range(0, 180)};
+
+    void fixedUpdate(float dt) override;
+};</code></pre>
+<p class="file">Assets/Scripts/Barca.cpp</p>
+<pre><code class="language-cpp">#include "Barca.h"
+
+void Barca::fixedUpdate(float) {
+    Vec3 proa = entity().forward();
+    proa.y = 0.0f;   // empuja en horizontal aunque cabecee
+    const float motor = empuje * Input::axis("Vertical");
+    entity().addForce(proa.normalized() * motor, ForceMode::Acceleration);
+
+    // El balanceo es cosa del agua: el timón solo cambia el giro sobre la vertical.
+    Vec3 vuelta = entity().angularVelocity();
+    vuelta.y = -giro * Mathf::deg2rad * Input::axis("Horizontal");
+    entity().setAngularVelocity(vuelta);
+}
+
+CRAMION_SCRIPT(Barca)</code></pre>
+<p>
+  La proa es el lado <code>-Z</code> del modelo. Si tu barca está hecha mirando a otro lado, mete el modelo dentro de un objeto
+  vacío, gíralo ahí y pon el Rigidbody y el script en el de fuera.
+</p>
+
+<h3 id="agua-coste">Cuánto cuesta</h3>
+<p>Medido en una RTX 4060 Ti a 1680 × 1050, en calidad Alta y con el editor abierto:</p>
+<table>
+  <thead><tr><th>Agua</th><th>GPU por frame</th></tr></thead>
+  <tbody>
+    <tr><td>Río</td><td>0,87 ms</td></tr>
+    <tr><td>Lago</td><td>1,19 ms</td></tr>
+    <tr><td>Piscina</td><td>1,44 ms</td></tr>
+    <tr><td>Mar abierto</td><td>1,72 ms</td></tr>
+    <tr><td>Rocas y muelle de cerca</td><td>1,77 ms</td></tr>
+    <tr><td>Playa</td><td>2,12 ms</td></tr>
+  </tbody>
+</table>
+<p>En calidad Baja, la playa se queda en 1,09 ms. Lo que sigue explica cada parte y todos sus ajustes.</p>
 
 <h3 id="oceano">Océano: oleaje FFT</h3>
 <p>
@@ -14,8 +109,7 @@
 </p>
 <ul>
   <li><strong>Viento</strong> (<code>wind_speed</code>, m/s) y <strong>Fetch</strong> (<code>fetch</code>, km): con viento
-    mayor que 0 la altura y la longitud de las olas se calculan solas (un mar de 10 m/s con 300 km de fetch da olas de
-    ~2 m). Con viento 0 se usan <em>Altura de ola</em> y <em>Longitud de onda</em> a mano.</li>
+    mayor que 0 la altura y la longitud de las olas se calculan solas (<a href="#agua-olas">la tabla de arriba</a>). Con viento 0 se usan <em>Altura de ola</em> y <em>Longitud de onda</em> a mano.</li>
   <li><strong>Dirección del viento</strong> y <strong>Dispersión</strong>: hacia dónde van las olas y cuánto se abren.</li>
   <li><strong>Mar de fondo</strong> (<code>swell_height</code>, <code>swell_wavelength</code>,
     <code>swell_direction</code>): olas largas y ordenadas que llegan de una tormenta lejana, en otra dirección.</li>
@@ -41,9 +135,9 @@
   <li><strong>Color profundo</strong>: el del agua honda.</li>
   <li><strong>Luz en las crestas</strong> (<code>scattering</code>): el brillo verde turquesa de las olas a contraluz
     (la luz del sol que atraviesa la cresta).</li>
-  <li><strong>Olas en la playa</strong> (<code>shore_waves</code>): las olas se achican con la profundidad de verdad
-    (terreno, bloques y objetos), se levantan al llegar a poca agua, rompen y mueren en la arena. 1 = la altura que le
-    toca por el oleaje; 0 = sin rompientes.</li>
+  <li><strong>Olas en la playa</strong> (<code>shore_waves</code>), <strong>Variedad</strong> (<code>shore_variety</code>)
+    y <strong>Fuerza de la rotura</strong> (<code>shore_break</code>): las que llegan a la orilla. Tienen
+    <a href="#olas-playa">su apartado</a>.</li>
   <li><strong>Espuma de orilla</strong> (<code>shore_foam</code>, metros): 0 = la orilla sin espuma; desde medio metro,
     toda. En lo que corta la superficie (rocas, postes, cascos) es el ancho de la orla, con un tope de medio metro. Un
     agua quieta no hace espuma en sus orillas, aunque este valor sea alto.</li>
@@ -51,6 +145,43 @@
     burbujas, se deshace en pocos segundos y se la lleva el agua. Entre ola y ola queda agua clara.</li>
   <li><strong>Cáusticas</strong>: la luz que las olas concentran en el fondo.</li>
   <li><strong>Rugosidad</strong>, <strong>Refracción</strong> y <strong>Ondulación fina</strong>.</li>
+</ul>
+<foto medio="roca-mojada" alt="Una roca en el mar, oscura y mojada por abajo, con el fondo de arena visible bajo el agua clara">Lo que toca el agua queda mojado: la roca, el muro y la arena se ven más oscuros y brillantes hasta donde llega la ola, con el borde irregular, y oscuros y mates por debajo.</foto>
+
+<h3 id="olas-playa">Olas de orilla</h3>
+<foto medio="olas-rompe" alt="Una ola rompe a lo largo de una playa de arena, con el agua turquesa y dos figuras en la orilla">La cresta se curva con la costa. Detrás, la arena mojada y la espuma de la ola anterior.</foto>
+<p>
+  Mar adentro son bajas y anchas. Al perder fondo se frenan, se juntan, crecen y se afilan; rompen, siguen como un
+  rodillo de agua blanca más bajo que la ola y suben por la arena en una lámina fina que vuelve despacio. El motor mide
+  el suelo de verdad (terreno, bloques y objetos) y con él calcula cuánto tarda una ola en llegar desde cada sitio: por
+  eso se curvan con la costa, llegan algo de lado y rodean las rocas. No hay que pintar nada: basta un mar con playa.
+</p>
+<ul>
+  <li><strong>Olas en la playa</strong> (<code>shore_waves</code>, 0 a 3): su tamaño. 1 = las que le tocan a ese mar
+    (con el oleaje de fábrica, de 0,3 a 0,9 m); 3 = temporal; 0 = ninguna: se queda el oleaje de siempre.</li>
+  <li><strong>Variedad</strong> (<code>shore_variety</code>, 0 a 1): llegan en series de cinco a diez, con una o dos
+    grandes y ratos más tranquilos. Cada cresta sube, baja y se acaba a lo largo de la playa. Con 0 son todas iguales.</li>
+  <li><strong>Fuerza de la rotura</strong> (<code>shore_break</code>, 0 a 2): cuánto vuela el labio al volcar, con su
+    espuma y su salpicadura. Con 0 llegan sin romper.</li>
+</ul>
+<p>Cómo rompen lo decide la pendiente de la playa, no un ajuste:</p>
+<table>
+  <thead><tr><th>Playa</th><th>Qué hace la ola</th></tr></thead>
+  <tbody>
+    <tr><td>Tendida (1 a 3 grados)</td><td>Se derrama por la cresta y llega muy rota; la lámina sube metros por la arena.</td></tr>
+    <tr><td>Normal (4 a 8 grados)</td><td>El labio vuela, deja un hueco debajo y cae.</td></tr>
+    <tr><td>Muy empinada (más de 15 grados)</td><td>Sube y baja sin romper.</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li>La <strong>altura</strong> sale del viento, del <em>Fetch</em> y del <em>Mar de fondo</em>. El tiempo entre olas (de
+    6 a 11 segundos), del viento y del <em>Fetch</em>: con más de los dos llegan más separadas y más largas.</li>
+  <li>La <strong>arena mojada</strong> queda más oscura hasta donde llegó la última subida y se seca en medio minuto.
+    Solo brilla donde aún hay lámina.</li>
+  <li><strong>Flotar y nadar</strong> usan la misma ola que se ve, sin el labio que vuela.
+    <code>Water::height</code> también.</li>
+  <li>Se calculan a menos de un kilómetro de la cámara. Más lejos se ve el oleaje de siempre.</li>
+  <li>En un móvil en calidad Baja llegan igual, sin la lámina fina de la arena ni la salpicadura.</li>
 </ul>
 
 <h3 id="lagos">Lagos</h3>
@@ -90,8 +221,8 @@
 
 <h3 id="interaccion">Interacción</h3>
 <p>
-  Todo lo que tiene collider, Rigidbody, CharacterController (el jugador) o agente de navegación y cruza la superficie
-  mueve el agua. Las ondas son de centímetros, como en la vida real: unos 2 cm al andar, 5 al correr y 9 al caer desde
+  Todo lo que cruza la superficie mueve el agua: lo que tiene collider, Rigidbody, CharacterController (el jugador) o agente
+  de navegación, y lo que se mueve sin nada de eso. Las ondas son de centímetros, como en la vida real: unos 2 cm al andar, 5 al correr y 9 al caer desde
   2 m. Dependen de lo que ocupa el cuerpo y de su velocidad. Se abren, se frenan y se apagan. Se ven por el brillo y por
   un poco de espuma, no porque el agua salte.
 </p>
@@ -118,14 +249,42 @@
       <td>Cuánto mueve el agua lo que la cruza. 1 = como en la vida real. 0 = nada.</td></tr>
     <tr><td>Espuma en los objetos</td><td><code>contact_foam</code></td><td>1</td><td>0 a 3</td>
       <td>Espuma donde el agua que se mueve toca rocas, postes, muelles y cascos.</td></tr>
+    <tr><td>Estela</td><td><code>wake_foam</code></td><td>1</td><td>0 a 2</td>
+      <td>La espuma que deja detrás lo que cruza el agua deprisa. 0 = ninguna.</td></tr>
+    <tr><td>Duración de la estela</td><td><code>wake_seconds</code></td><td>20</td><td>1 a 120</td>
+      <td>Segundos que tarda en borrarse.</td></tr>
     <tr><td>Barcas sin agua dentro</td><td><code>dry_hulls</code></td><td>Sí</td><td>Sí o no</td>
       <td>No dibuja el agua en el hueco de una barca. Quítalo para que se vea inundada.</td></tr>
   </tbody>
 </table>
 <p>
-  Las tres están en el grupo <strong>Física</strong> del componente. <strong>Capas que lo mueven</strong>
+  Las cinco están en el grupo <strong>Física</strong> del componente. <strong>Capas que lo mueven</strong>
   (<code>ripple_layers</code>) sigue igual: solo las entidades de esas capas mueven esa agua. Por defecto, todas. Sirve
   para que, por ejemplo, el jugador y los enemigos dejen estela, pero no los disparos.
+</p>
+
+<h3 id="estela">Estelas</h3>
+<foto medio="estela" alt="Una barca de madera cruza el mar y deja detrás una estela de espuma">Una barca a la carrera. La espuma se queda en su sitio y se va deshaciendo a manchas.</foto>
+<p>
+  Lo que cruza el agua deprisa deja su rastro, como un barco:
+</p>
+<ul>
+  <li><strong>La espuma</strong> que revuelve detrás. Se queda en su sitio, hace remolinos, se ensancha y se deshace a
+    manchas: lo espeso se va antes y al final quedan hilos.</li>
+  <li><strong>Las olas en V</strong> a los lados, más altas cuanto más ancho es el casco y más rápido va: unos 15 cm en una
+    barca de 5 m a 4,5 m/s. Si van empinadas, llevan espuma en la cresta.</li>
+  <li><strong>Agua lisa</strong> por donde ha pasado, que se nota un rato después de irse la espuma.</li>
+</ul>
+<p>
+  No hay que poner nada: vale para lo que mueve la física, un script, una animación o el agente de navegación. Una barca de
+  5 m empieza a dejar estela a 1,5 m/s; una caja, antes; una persona, muy poca. Lo que se mueve <strong>sin
+  collider</strong> cuenta también, con el tamaño de lo que se ve a ras de agua, y un barco de muchas piezas es un solo casco
+  si se mueve su padre. Lo que está quieto en un río deja la suya, porque es el agua la que pasa.
+</p>
+<p>
+  Se ajusta en el grupo <strong>Física</strong> del agua: <em>Estela</em> (<code>wake_foam</code>, 0 a 2; 0 la quita) y
+  <em>Duración de la estela</em> (<code>wake_seconds</code>, de 1 a 120 s; 20 de fábrica). La estela se ve hasta a 150 m de la
+  cámara. En calidad Baja llega a 38 m.
 </p>
 
 <h3 id="rendimiento">Rendimiento</h3>

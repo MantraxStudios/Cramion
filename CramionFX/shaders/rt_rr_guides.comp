@@ -95,7 +95,9 @@ void main() {
 
     vec3 f0 = disneyF0(model, albedo, normal_sample.a, metallic);
     vec3 specular = envBrdfApprox2(f0, roughness * roughness, dot(normal, view));
-    vec3 diffuse = albedo * (1.0 - metallic);
+    // (En hojas y briznas, tambien lo que las atraviesa: path_trace_common.glsl.)
+    float through = shadingThickness(model) < 0.2 ? shadingTranslucency(model) * 0.5 : 0.0;
+    vec3 diffuse = (albedo + translucencyColor(model, albedo) * through) * (1.0 - metallic);
     if (model.model == kShadingUnlit) {
         // Sin luz: su color es el del material, no hay nada que limpiar.
         diffuse = albedo;

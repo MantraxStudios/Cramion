@@ -19,10 +19,15 @@ void FogVolume::reflect(ecs::PropertyVisitor& v) {
     v.field({"color", "Color", "Color de la luz que dispersa la niebla"}, color, ecs::Vec3Kind::Color);
     v.field({"density", "Densidad", "Cuanto tapa por metro (0.1: a 10 m tapa ~60 %)"}, density,
             ecs::FloatRange{0.0f, 5.0f, 0.001f, "%.3f"});
-    v.field({"edge_falloff", "Borde suave"}, edge_falloff, ecs::FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
-    v.field({"noise", "Ruido", "Grumos de niebla que derivan con el tiempo"}, noise,
+    v.field({"edge_falloff", "Borde suave", "0 = borde duro, 1 = todo degradado hacia el centro"}, edge_falloff,
             ecs::FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
-    v.field({"noise_scale", "Escala del ruido"}, noise_scale, ecs::FloatRange{0.01f, 5.0f, 0.01f, "%.2f"});
+    v.field({"height_fade", "Cae con la altura", "0 = igual de espesa en toda la altura; 1 = casi toda abajo, como la "
+                                                 "niebla que se queda en el suelo"},
+            height_fade, ecs::FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+    v.field({"noise", "Ruido", "Cuanto se rompe en grumos y jirones, que derivan despacio: 0 = lisa, 1 = muy rota"}, noise,
+            ecs::FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+    v.field({"noise_scale", "Escala del ruido", "Grumos por metro: 0.25 = de unos 4 m; 0.03 = de unos 30 m (una nube)"},
+            noise_scale, ecs::FloatRange{0.01f, 5.0f, 0.01f, "%.2f"});
 }
 
 void registerFogVolumeComponents() {
@@ -48,6 +53,7 @@ void syncFogVolumes(ecs::World& world, gfx::VulkanRenderer& renderer, const core
         v.edge_falloff = f.edge_falloff;
         v.noise = f.noise;
         v.noise_scale = f.noise_scale;
+        v.height_fade = f.height_fade;
         const core::Vec3 c{v.world.m[3][0], v.world.m[3][1], v.world.m[3][2]};
         items.push_back(Item{core::length(c - eye), v});
     }

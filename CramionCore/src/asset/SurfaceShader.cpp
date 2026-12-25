@@ -460,7 +460,8 @@ property range brillo = 0.0 (0, 5)
 property float velocidad = 1.0
 
 // Lo que ve la superficie: s.albedo, s.alpha, s.normal, s.metallic,
-// s.roughness, s.occlusion, s.emission (se pueden cambiar) y s.uv,
+// s.roughness, s.occlusion, s.translucency (0..1: la luz que atraviesa una
+// hoja o una tela), s.emission (se pueden cambiar) y s.uv,
 // s.worldPosition, s.vertexNormal, s.viewDirection (solo lectura).
 // Tambien TIME (segundos), DELTA_TIME, CAMERA_POSITION, fresnel(s, p) y ruido:
 // noise(), fbm(), gradientNoise(), simplexNoise(), fbmNoise(p, octavas),

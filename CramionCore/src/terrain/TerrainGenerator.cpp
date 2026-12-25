@@ -848,6 +848,45 @@ void paintLayers(const GenSettings& s, const Grid& g, const std::vector<float>& 
     Grid riv{n, river_mask};
     Grid lak{n, lake_mask};
 
+    // Grados de pendiente en un punto de la rejilla de alturas.
+    const auto slopeAt = [&](float gx, float gy) {
+        const float hx = g.bilinear(gx + 1.0f, gy) - g.bilinear(gx - 1.0f, gy);
+        const float hy2 = g.bilinear(gx, gy + 1.0f) - g.bilinear(gx, gy - 1.0f);
+        return std::atan(std::sqrt(hx * hx + hy2 * hy2) * s.height / (2.0f * cell)) * 180.0f / kPi;
+    };
+    // Las manchas de la segunda capa: donde esta mas seco, mas alto y lo dice el
+    // ruido. Son corros con su borde (no una mezcla palida por todas partes) y el
+    // corte sale de la parte del suelo que se pide.
+    std::vector<float> dryness(static_cast<std::size_t>(sr) * static_cast<std::size_t>(sr), 0.0f);
+    parallelFor(sr, [&](int sy) {
+        for (int sx = 0; sx < sr; ++sx) {
+            const float u = (static_cast<float>(sx) + 0.5f) / static_cast<float>(sr);
+            const float v = (static_cast<float>(sy) + 0.5f) / static_cast<float>(sr);
+            const float gx = u * static_cast<float>(n - 1);
+            const float gy = v * static_cast<float>(n - 1);
+            const int ix = std::clamp(static_cast<int>(gx + 0.5f), 0, n - 1);
+            const int iy = std::clamp(static_cast<int>(gy + 0.5f), 0, n - 1);
+            const float wet = std::log(hy.accumulation[static_cast<std::size_t>(iy) * n + ix]) / max_log_acc;
+            const float altitude = std::clamp((g.bilinear(gx, gy) - s.sea_level) * s.height / std::max(land_range, 1.0f), -0.05f, 1.0f);
+            dryness[static_cast<std::size_t>(sy) * sr + sx] =
+                fbm(u * s.size * 0.012f, v * s.size * 0.012f, seed + 1U, 4) * 0.5f - wet * 0.3f + altitude * 0.25f +
+                fbm(u * s.size * 0.06f, v * s.size * 0.06f, seed + 2U, 3) * 0.15f + (altitude < 0.0f ? -10.0f : 0.0f);
+        }
+    });
+    float dry_cut = 1e6f;
+    if (s.dry_grass > 0.001f) {
+        std::vector<float> land;
+        land.reserve(dryness.size());
+        for (const float d : dryness) {
+            if (d > -5.0f) land.push_back(d);
+        }
+        if (!land.empty()) {
+            const auto at = static_cast<std::size_t>((1.0f - std::clamp(s.dry_grass, 0.0f, 1.0f)) * static_cast<float>(land.size() - 1));
+            std::nth_element(land.begin(), land.begin() + static_cast<std::ptrdiff_t>(at), land.end());
+            dry_cut = land[at];
+        }
+    }
+
     parallelFor(sr, [&](int sy) {
         for (int sx = 0; sx < sr; ++sx) {
             const float u = (static_cast<float>(sx) + 0.5f) / static_cast<float>(sr);
@@ -891,20 +930,38 @@ void paintLayers(const GenSettings& s, const Grid& g, const std::vector<float>& 
             // Grava: sedimentos de la erosion y el lecho de los rios.
             // (Solo en los cauces por los que corre el agua: las llanuras de
             // sedimentos de verdad estan cubiertas de hierba.)
-            const float gravel = std::clamp(deposit * 0.5f - 0.1f, 0.0f, 1.0f) * smoothstep(0.55f, 0.8f, wet) *
-                                     (1.0f - rock) +
-                                 river * 0.8f;
-            // Barro: orillas y zonas por las que pasa mucha agua, abajo.
-            const float mud = std::clamp(river * 1.5f - 0.3f, 0.0f, 1.0f) * 0.6f + lake * 0.8f +
-                              smoothstep(0.62f, 0.8f, wet) * smoothstep(60.0f, 5.0f, above) * 0.5f;
+            float gravel = std::clamp(deposit * 0.5f - 0.1f, 0.0f, 1.0f) * smoothstep(0.55f, 0.8f, wet) *
+                               (1.0f - rock) +
+                           river * 0.8f;
+            // Y las piedras que caen al pie de las paredes: ladera arriba, a 12 y a
+            // 28 m, hay roca.
+            const float across = std::sqrt(hx * hx + hy2 * hy2);
+            if (slope > 13.0f && rock < 0.95f && across > 1e-7f) {
+                const float ux = hx / across / cell;
+                const float uy = hy2 / across / cell;
+                const float wall = std::max(smoothstep(s.rock_slope - 3.0f, s.rock_slope + 7.0f, slopeAt(gx + ux * 12.0f, gy + uy * 12.0f)),
+                                            smoothstep(s.rock_slope - 3.0f, s.rock_slope + 7.0f, slopeAt(gx + ux * 28.0f, gy + uy * 28.0f)) *
+                                                0.75f);
+                gravel += smoothstep(0.3f, 0.6f, wall + (fine - 0.5f) * 0.9f) * smoothstep(13.0f, 20.0f, slope) * (1.0f - rock) * 0.9f;
+            }
+            // Barro: orillas y zonas por las que pasa mucha agua, abajo y en llano.
+            float mud = std::clamp(river * 1.5f - 0.3f, 0.0f, 1.0f) * 0.6f + lake * 0.8f +
+                        smoothstep(0.76f, 0.88f, wet + (fine - 0.5f) * 0.12f) * smoothstep(60.0f, 5.0f, above) *
+                            (1.0f - smoothstep(6.0f, 12.0f, slope)) * 0.7f;
+            // O la arena que moja el mar: hasta medio metro sobre el agua y su fondo.
+            const float shore = sea && s.wet_shore ? smoothstep(0.75f, 0.35f, above + (fine - 0.5f) * 0.7f) *
+                                                         (1.0f - smoothstep(22.0f, 34.0f, slope))
+                                                   : 0.0f;
+            if (s.wet_shore) mud = std::max(lake * 0.8f, shore);
             // Tierra: laderas medias y claros.
             // (La vegetacion aguanta hasta ~35 grados: la tierra asoma cerca
             // de la roca, no en cualquier ladera.)
-            const float dirt = smoothstep(s.rock_slope - 12.0f, s.rock_slope - 2.0f, slope) * (1.0f - rock) * 0.8f +
-                               smoothstep(0.78f, 0.92f, patch) * 0.35f;
-            // Hierba seca: manchas en lo seco y lo alto.
-            const float dry = s.dry_grass * smoothstep(0.45f, 0.75f, 1.0f - wet * 0.6f + (patch - 0.5f)) *
-                              (0.5f + 0.5f * smoothstep(0.1f * land_range, 0.5f * land_range, above));
+            const float bare = fbm(wx * 0.035f, wz * 0.035f, seed + 5U, 3) * 0.5f + 0.5f + (fine - 0.5f) * 0.25f;
+            const float dirt = std::max(smoothstep(s.rock_slope - 12.0f, s.rock_slope - 2.0f, slope + (fine - 0.5f) * 9.0f) * (1.0f - rock) * 0.9f,
+                                        smoothstep(0.66f, 0.72f, bare) * 0.85f);
+            // La segunda capa: sus corros (con algo de la primera dentro: la
+            // hierba en 3D sale rala y amarilla, no se corta de golpe).
+            const float dry = 0.64f * smoothstep(dry_cut - 0.03f, dry_cut + 0.03f, dryness[static_cast<std::size_t>(sy) * sr + sx]);
 
             w[kGenLayerRock] = rock;
             w[kGenLayerSnow] = snow;
@@ -914,11 +971,14 @@ void paintLayers(const GenSettings& s, const Grid& g, const std::vector<float>& 
             w[kGenLayerDirt] = dirt;
             w[kGenLayerDryGrass] = dry;
             // Cada capa tapa a las de "debajo" en este orden (de mas a menos
-            // dominante): nieve, roca, arena, grava, barro, tierra, seca, hierba.
+            // dominante): nieve, roca, arena, grava, barro, tierra, seca, hierba (la
+            // arena mojada, encima de la seca).
             std::array<float, 8> final_w{};
             float remaining = 1.0f;
-            for (int layer : {kGenLayerSnow, kGenLayerRock, kGenLayerSand, kGenLayerGravel, kGenLayerMud,
-                              kGenLayerDirt, kGenLayerDryGrass}) {
+            const std::array<int, 7> order = {kGenLayerSnow, kGenLayerRock, s.wet_shore ? kGenLayerMud : kGenLayerSand,
+                                              s.wet_shore ? kGenLayerSand : kGenLayerGravel,
+                                              s.wet_shore ? kGenLayerGravel : kGenLayerMud, kGenLayerDirt, kGenLayerDryGrass};
+            for (const int layer : order) {
                 const float take = std::clamp(w[static_cast<std::size_t>(layer)], 0.0f, 1.0f) * remaining;
                 final_w[static_cast<std::size_t>(layer)] = take;
                 remaining -= take;

@@ -236,6 +236,8 @@ KindRules rulesFor(TreeKind kind) {
             r.leaf_layer = kTreeLayerFrond; r.bark_layer = kTreeLayerPalmBark; r.bark_tile = 0.5f;
             r.flare = 0.5f; r.buttress = 0.0f; r.roots = 0; r.moss = 0.05f; r.translucency = 0.65f;
             break;
+        default:  // (las demas, con las reglas de su parecida: classicSpecies)
+            break;
     }
     return r;
 }
@@ -2491,6 +2493,12 @@ const char* treeKindName(TreeKind kind) {
         case TreeKind::Birch: return "Abedul";
         case TreeKind::Palm: return "Palmera";
         case TreeKind::Willow: return "Sauce";
+        case TreeKind::HolmOak: return "Encina";
+        case TreeKind::Olive: return "Olivo";
+        case TreeKind::Poplar: return "Chopo";
+        case TreeKind::Cypress: return "Cipres";
+        case TreeKind::StonePine: return "Pino pinonero";
+        case TreeKind::Dead: return "Seco";
     }
     return "Roble";
 }
@@ -2499,10 +2507,57 @@ bool TreeSpecies::operator==(const TreeSpecies& o) const {
     return kind == o.kind && seed == o.seed && height == o.height && leaf_density == o.leaf_density &&
            leaf_size == o.leaf_size && branch_density == o.branch_density && gnarl == o.gnarl &&
            leaf_color.x == o.leaf_color.x && leaf_color.y == o.leaf_color.y && leaf_color.z == o.leaf_color.z &&
-           bark_color.x == o.bark_color.x && bark_color.y == o.bark_color.y && bark_color.z == o.bark_color.z;
+           bark_color.x == o.bark_color.x && bark_color.y == o.bark_color.y && bark_color.z == o.bark_color.z &&
+           look == o.look && individuals == o.individuals;
 }
 
-TreeSpecies treePreset(TreeKind kind) {
+namespace {
+
+// El clasico solo sabe hacer seis especies: las demas, con la que mas se les parece
+// (solo se ven asi donde no puede ir el aspecto realista: moviles).
+TreeSpecies classicSpecies(const TreeSpecies& species) {
+    TreeSpecies s = species;
+    switch (species.kind) {
+        case TreeKind::HolmOak: s.kind = TreeKind::Oak; s.leaf_color = {0.72f, 0.82f, 0.86f}; break;
+        case TreeKind::Olive: s.kind = TreeKind::Oak; s.leaf_color = {1.05f, 1.0f, 1.35f}; break;
+        case TreeKind::Poplar: s.kind = TreeKind::Birch; s.bark_color = {0.7f, 0.68f, 0.6f}; break;
+        case TreeKind::Cypress: s.kind = TreeKind::Fir; break;
+        case TreeKind::StonePine: s.kind = TreeKind::Pine; break;
+        case TreeKind::Dead: s.kind = TreeKind::Oak; s.leaf_density = 0.0f; break;
+        default: break;
+    }
+    return s;
+}
+
+// Metros de cada especie con el aspecto realista (la punta del adulto). Sus hojas van en el
+// paquete con lo que refleja una de verdad (roble: 0.05 de rojo, 0.09 de verde y 0.03 de
+// azul, en lineal): aqui no se tinen.
+TreeSpecies realisticPreset(TreeKind kind) {
+    TreeSpecies s;
+    s.kind = kind;
+    s.look = TreeLook::Realistic;
+    s.individuals = kTreeIndividuals;
+    switch (kind) {
+        case TreeKind::Pine: s.height = 18.0f; s.bark_color = {0.90f, 0.90f, 0.91f}; break;
+        case TreeKind::Fir: s.height = 18.0f; break;
+        case TreeKind::Oak: s.height = 16.0f; break;
+        case TreeKind::Birch: s.height = 16.5f; break;
+        case TreeKind::Palm: s.height = 10.5f; break;
+        case TreeKind::Willow: s.height = 11.5f; break;
+        case TreeKind::HolmOak: s.height = 9.5f; break;
+        case TreeKind::Olive: s.height = 6.5f; break;
+        case TreeKind::Poplar: s.height = 21.0f; break;
+        case TreeKind::Cypress: s.height = 13.0f; break;
+        case TreeKind::StonePine: s.height = 14.0f; s.bark_color = {0.94f, 0.92f, 0.90f}; break;
+        case TreeKind::Dead: s.height = 10.0f; s.bark_color = {1.05f, 1.17f, 1.26f}; break;
+    }
+    return s;
+}
+
+}  // namespace
+
+TreeSpecies treePreset(TreeKind kind, TreeLook look) {
+    if (look == TreeLook::Realistic) return realisticPreset(kind);
     TreeSpecies s;
     s.kind = kind;
     switch (kind) {
@@ -2524,17 +2579,25 @@ TreeSpecies treePreset(TreeKind kind) {
         case TreeKind::Willow:
             s.height = 10.0f; s.leaf_color = {1.0f, 1.0f, 1.0f}; s.bark_color = {0.85f, 0.85f, 0.82f};
             break;
+        case TreeKind::HolmOak: s.height = 7.0f; break;
+        case TreeKind::Olive: s.height = 5.0f; break;
+        case TreeKind::Poplar: s.height = 16.0f; break;
+        case TreeKind::Cypress: s.height = 11.0f; break;
+        case TreeKind::StonePine: s.height = 13.0f; break;
+        case TreeKind::Dead: s.height = 8.0f; break;
     }
     return s;
 }
 
-TreeMeshData buildTree(const TreeSpecies& species, int lod) {
+TreeMeshData buildTree(const TreeSpecies& any_species, int lod) {
+    const TreeSpecies species = classicSpecies(any_species);
     Builder builder(species, std::clamp(lod, 0, 2));
     builder.build();
     return std::move(builder.mesh);
 }
 
-TreeMeshData buildTreeRays(const TreeSpecies& species) {
+TreeMeshData buildTreeRays(const TreeSpecies& any_species) {
+    const TreeSpecies species = classicSpecies(any_species);
     Builder builder(species, 1);
     builder.rays = true;
     builder.build();

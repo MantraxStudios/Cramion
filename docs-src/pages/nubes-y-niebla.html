@@ -1,0 +1,140 @@
+<foto medio="nubes-gargantas" alt="Gargantas de roca roja bajo un cielo de nubes blancas con la base gris">Nubes de un día normal. Se dan sombra unas a otras y alumbran la roca.</foto>
+<p>
+  Las nubes y la niebla son <strong>volúmenes</strong>: el sol entra en ellas, rebota dentro y les da sombra. Las nubes están en el
+  <a href="componentes-entorno.html#Sky">Cielo</a> y la niebla, en el
+  <a href="componentes-basicos.html#PostProcessing">Post-procesado</a>. En una escena nueva las dos vienen puestas: aquí va cómo
+  cambiarlas. El detalle de cada ajuste está en <a href="render.html#nubes">Render y rendimiento</a>.
+</p>
+
+<h3 id="nubes-cielo">Elige el cielo</h3>
+<p>Elige el objeto que tiene el <strong>Cielo</strong> y cambia estos tres valores:</p>
+<table>
+  <thead><tr><th>Quieres</th><th>Cobertura</th><th>Tipo</th><th>Altura de la base</th></tr></thead>
+  <tbody>
+    <tr><td>Buen tiempo, con nubes sueltas</td><td>0,2 a 0,3</td><td>0,45</td><td>1500 a 3000 m</td></tr>
+    <tr><td>Nubes y claros</td><td>0,35 a 0,4</td><td>0,45</td><td>1500 a 3000 m</td></tr>
+    <tr><td>Un día gris y liso</td><td>más de 0,5</td><td>0</td><td>1500 m</td></tr>
+    <tr><td>Torres de tormenta</td><td>más de 0,5</td><td>1</td><td>1500 m</td></tr>
+    <tr><td>Un mar de nubes a los pies de una montaña</td><td>más de 0,5</td><td>0,45</td><td>200 a 1500 m, por debajo de la cumbre</td></tr>
+  </tbody>
+</table>
+<p>
+  <strong>Grosor</strong> es lo que pueden crecer hacia arriba y <strong>Densidad</strong>, lo opacas que son. El
+  <strong>Viento</strong> las mueve. La hora no hay que tocarla: a contraluz se les enciende el borde y al atardecer la base se pone
+  dorada o rojiza.
+</p>
+
+<h3 id="nubes-subir">Sube hasta ellas</h3>
+<foto medio="nubes-encima" alt="Un mar de nubes visto desde arriba, con un claro por el que se ve el agua">Por encima de la capa, con el agua entre los claros.</foto>
+<p>
+  La cámara puede entrar en la capa, atravesarla y salir por arriba. Una ladera se mete en la nube a su distancia y la cumbre asoma.
+  Conforme subes, el azul se oscurece y el horizonte queda más limpio.
+</p>
+<p>
+  Solo hay que mirar una cosa: el <strong>Plano lejano</strong> de la <a href="componentes-basicos.html#Camera">cámara</a>. El suelo y
+  el mar se acaban ahí, así que desde muy arriba se les ve el borde si se queda corto. De fábrica son 2000 m.
+</p>
+
+<h3 id="nubes-luz">Su sombra y su luz</h3>
+<foto medio="nubes-noche" alt="De noche, un titán con un farol por cabeza alumbra una arena de ruinas bajo nubes a la luz de la luna">De noche las alumbra la luna. El Sereno, titán de TITAN OF FURY.</foto>
+<ul>
+  <li>Con <strong>Sombras en el suelo</strong>, las nubes tapan el sol y su sombra recorre el terreno y el mar. Lo que queda por encima
+    de la capa sigue al sol: una cumbre brilla y el valle está a la sombra.</li>
+  <li>La luz del cielo es la del cielo con sus nubes. Con la mitad cubierta, lo que está en sombra se ve más claro y menos azul.</li>
+  <li>El agua, los espejos y todo lo que brilla las reflejan, también las que no salen en pantalla.</li>
+</ul>
+
+<h3 id="nubes-script">Que se nuble poco a poco</h3>
+<p>
+  Si la escena tiene <a href="ambiente.html">Ambiente</a>, basta con <code>Weather::set("Cloudy", 120)</code>: el tiempo cambia en dos
+  minutos. Sin él, pon este script en el objeto del Cielo:
+</p>
+<p class="file">Assets/Scripts/Nublarse.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Nublarse : public Script {
+public:
+    Property&lt;float&gt; hasta{this, "hasta", 0.6f, Tooltip("Cobertura al terminar"), Range(0, 1)};
+    Property&lt;float&gt; minutos{this, "minutos", 2.0f, Range(0.1f, 30)};
+
+    void start() override;
+    void update(float dt) override;
+
+private:
+    float cobertura_ = 0.0f;
+    float porSegundo_ = 0.0f;
+};</code></pre>
+<p class="file">Assets/Scripts/Nublarse.cpp</p>
+<pre><code class="language-cpp">#include "Nublarse.h"
+
+void Nublarse::start() {
+    cobertura_ = entity().getFloat("Sky", "cloud_coverage");
+    porSegundo_ = Mathf::abs(hasta.get() - cobertura_) / (minutos.get() * 60.0f);
+}
+
+void Nublarse::update(float dt) {
+    if (cobertura_ == hasta.get()) return;   // ya está
+    cobertura_ = Mathf::moveTowards(cobertura_, hasta.get(), porSegundo_ * dt);
+    entity().setFloat("Sky", "cloud_coverage", cobertura_);
+}
+
+CRAMION_SCRIPT(Nublarse)</code></pre>
+
+<h3 id="niebla">Pon niebla</h3>
+<foto medio="niebla-ahora" alt="Un claro del bosque con niebla: el sol abre rayos entre los árboles">Con el sol bajo y delante de la cámara se ven los rayos, y la sombra del árbol en el aire.</foto>
+<ol>
+  <li>En el <strong>Post-procesado</strong>, grupo <em>Efectos</em>, comprueba que <strong>Luz volumétrica</strong> está puesta. Sin
+    ella la niebla es un color liso.</li>
+  <li>Pon <strong>Niebla: altura de la base (m)</strong> a la altura del fondo de tu valle o del agua. Es lo primero que hay que tocar:
+    si tu mapa está a 40 m, una niebla con la base a 0 casi no se ve.</li>
+  <li>Elige cuánta con <strong>Niebla</strong>: 0,002 es una bruma, 0,011 la de un valle por la mañana y con 0,02 se ve a unos 150 m.</li>
+  <li><strong>Niebla: caída con la altura</strong> dice hasta dónde sube. Con 0,02 son unos 50 m; con 0,075, unos 13, y las copas de los
+    árboles salen por encima.</li>
+  <li><strong>Niebla: bancos</strong> la rompe: 0 es lisa, 0,8 deja zonas espesas y zonas claras. El <strong>tamaño de los
+    bancos</strong> va con el sitio: 10 m para un claro del bosque, 40 para un prado, 200 para un valle.</li>
+  <li>Gira el sol hasta que quede bajo y delante de la cámara. Ahí es donde se ven los rayos.</li>
+</ol>
+<p>
+  Los valores de una mañana en un valle, de una noche de terror y del polvo dentro de una casa están en
+  <a href="render.html#niebla-recetas">Tres recetas</a>.
+</p>
+<foto medio="niebla-bosque" alt="Niebla baja en un bosque visto desde lo alto, con las copas por encima">Niebla baja, rota en bancos. Las copas asoman y el suelo se ve en los claros.</foto>
+
+<h3 id="niebla-sitio">Niebla en un solo sitio</h3>
+<p>
+  Para el vapor de una charca o el humo de una sala usa <em>Añadir &gt; Volumen de niebla</em>. Es una caja o una esfera que se estira
+  con el Transform, y lleva la misma luz y las mismas sombras. Con <strong>Cae con la altura</strong> a 1 se queda pegada al suelo. Una
+  esfera grande con <strong>Ruido</strong> a 1 y <strong>Escala del ruido</strong> a 0,05 hace de nube baja. Todos sus ajustes, en
+  <a href="componentes-entorno.html#FogVolume">Volumen de niebla</a>.
+</p>
+
+<h3 id="nubes-coste">Cuánto cuesta</h3>
+<p>Medido en una RTX 4060 Ti, las nubes a 1707 × 960 y la niebla a 1600 × 900:</p>
+<table>
+  <thead><tr><th>Qué</th><th>GPU por frame</th></tr></thead>
+  <tbody>
+    <tr><td>Pocas nubes (cobertura 0,3)</td><td>0,8 ms</td></tr>
+    <tr><td>Medio cielo cubierto (cobertura 0,45)</td><td>1,1 a 1,3 ms</td></tr>
+    <tr><td>Niebla de día</td><td>0,4 a 0,7 ms</td></tr>
+    <tr><td>Niebla de noche, con varias farolas</td><td>unos 2 ms</td></tr>
+  </tbody>
+</table>
+<p>
+  Si el <a href="rendimiento.html">presupuesto adaptativo</a> necesita tiempo, la niebla no se apaga: se calcula con menos detalle.
+</p>
+
+<h3 id="nubes-problemas">Si algo no sale como esperabas</h3>
+<table>
+  <thead><tr><th>Lo que ves</th><th>Qué mirar</th></tr></thead>
+  <tbody>
+    <tr><td>No hay nubes</td><td>La casilla <em>Nubes volumétricas</em> del Cielo. Y si has puesto una foto de cielo (<em>Usar el HDR</em>), la foto las sustituye.</td></tr>
+    <tr><td>Cambias la cobertura y no pasa nada</td><td>La escena tiene Ambiente: la cobertura, la densidad, el tipo y el viento los pone el clima. La altura y el grosor siguen siendo los del Cielo.</td></tr>
+    <tr><td>La niebla no se ve, o lo tapa todo</td><td><em>Niebla: altura de la base</em>. Por debajo de esa altura se espesa y por encima se aclara.</td></tr>
+    <tr><td>La niebla es lisa y no tiene rayos</td><td><em>Luz volumétrica</em> y <em>Niebla: bancos</em>. En los móviles es siempre lisa.</td></tr>
+    <tr><td>La niebla de una escena antigua tiene ahora bancos</td><td>Es de la 3.3. Con <em>Niebla: bancos</em> a 0 vuelve a ser lisa.</td></tr>
+    <tr><td>Desde arriba se ve dónde se acaba el suelo</td><td><em>Plano lejano</em> de la cámara.</td></tr>
+  </tbody>
+</table>
+<p>Lo siguiente: <a href="luz-y-sombras.html">poner bien el sol</a> o <a href="agua.html">llenar el valle de agua</a>.</p>

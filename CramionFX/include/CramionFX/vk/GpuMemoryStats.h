@@ -51,6 +51,7 @@ public:
         }
         return *this;
     }
+    std::uint64_t bytes() const { return bytes_; }
     void release() {
         if (bytes_ == 0) return;
         gpuMemoryCounters()[static_cast<std::size_t>(kind_)].fetch_sub(bytes_, std::memory_order_relaxed);

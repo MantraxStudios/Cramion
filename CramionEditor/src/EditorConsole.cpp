@@ -36,14 +36,17 @@ namespace cramion::editor {
 
 namespace {
 
-constexpr ImU32 kLevelColors[console::kLevelCount] = {theme::kTextDim, theme::kYellow, theme::kRed};
+ImU32 levelColor(int level) {
+    const ImU32 colors[console::kLevelCount] = {theme::kTextDim, theme::kYellow, theme::kRed};
+    return colors[level];
+}
 constexpr const char* kLevelNames[console::kLevelCount] = {"Info", "Avisos", "Errores"};
 
 // Boton de un nivel: su color, cuantas lineas tiene y si se ven.
 bool levelToggle(const char* id, int level, std::size_t count, bool& on) {
     char text[64];
     std::snprintf(text, sizeof(text), "%s %zu###%s", kLevelNames[level], count, id);
-    const ImU32 color = kLevelColors[level];
+    const ImU32 color = levelColor(level);
     ImGui::PushStyleColor(ImGuiCol_Button, on ? theme::withAlpha(color, 64) : theme::kBg3);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? theme::withAlpha(color, 100) : theme::kBg4);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(color, 140));
@@ -184,8 +187,8 @@ void EditorApp::drawConsoleContents() {
             // Avisos y errores: fondo tenue y una marca a la izquierda (como antes).
             const ImVec2 max(at.x + width, at.y + line_height);
             if (level > 0) {
-                draw->AddRectFilled(at, ImVec2(std::max(max.x, visible_right), max.y), theme::withAlpha(kLevelColors[level], 18));
-                draw->AddRectFilled(at, ImVec2(at.x + 3.0f, max.y), kLevelColors[level]);
+                draw->AddRectFilled(at, ImVec2(std::max(max.x, visible_right), max.y), theme::withAlpha(levelColor(level), 18));
+                draw->AddRectFilled(at, ImVec2(at.x + 3.0f, max.y), levelColor(level));
             }
             float x = at.x + 8.0f;
             if (p.console_time) {

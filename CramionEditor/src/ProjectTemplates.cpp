@@ -1700,6 +1700,7 @@ void buildOpenWorld(project::ProjectInfo& project) {
 
     // Niebla de mundo abierto: fina y alta (se ve la isla entera desde lo alto).
     if (ecs::Entity env = b.world.findByName("Entorno"); env.valid() && env.has<ecs::PostProcessing>()) {
+        env.get<ecs::PostProcessing>().settings = gfx::PostProcessSettings{};
         env.get<ecs::PostProcessing>().settings.fog_density = 0.00022f;
         env.get<ecs::PostProcessing>().settings.fog_height_falloff = 0.0035f;
     }
@@ -2253,6 +2254,10 @@ void buildPlatformer2D(project::ProjectInfo& project) {
     Builder b(project);
     b.world.setSceneUuid(Uuid::generate());
     ecs::populateDefaultScene(b.world);
+    // En 2D la niebla de una escena nueva velaria los sprites.
+    if (ecs::Entity env = b.world.findByName("Entorno"); env.valid() && env.has<ecs::PostProcessing>()) {
+        env.get<ecs::PostProcessing>().settings = gfx::PostProcessSettings{};
+    }
     b.scripts(template21::kPlatformer2D);
 
     // --- Imagenes (pixel art de 16 px, 16 pixeles por unidad) ---

@@ -7,8 +7,10 @@
 #include "EditorApp.h"
 
 #include "Dialogs.h"
+#include "PropertyInspector.h"
 
 #include <CramionCore/terrain/TerrainGenerator.h>
+#include <CramionCore/terrain/TerrainGrid.h>
 #include <CramionCore/water/Water.h>
 
 #include <imgui.h>
@@ -27,6 +29,7 @@ namespace {
 
 constexpr const char* kGroupName = "Mundo generado";
 constexpr const char* kTextureFolder = "Terrains/Texturas";
+constexpr const char* kGroundFolder = "Terrains/Suelos";  // las fotos de la biblioteca que usa el proyecto
 
 // Valores de partida de cada forma (lo que se toca al elegirla).
 void applyShapePreset(terrain::GenSettings& s, terrain::GenShape shape) {
@@ -155,13 +158,19 @@ void EditorApp::drawTerrainGeneratorWindow() {
         slider("Profundidad de los ríos", &s.river_depth, 0.3f, 3.0f, "%.2f", nullptr);
         ImGui::Checkbox("Lagos en las cuencas", &s.lakes);
     }
-    if (ImGui::CollapsingHeader("Capas")) {
-        ImGui::Checkbox("Texturas realistas (procedurales)", &terrain_gen_textures_);
-        ImGui::SetItemTooltip("Color y normal map de las 8 capas en Assets/%s (se crean una vez).", kTextureFolder);
+    if (ImGui::CollapsingHeader("Suelo", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Checkbox("Fotos del suelo", &terrain_gen_textures_);
+        ImGui::SetItemTooltip("Las fotos que use el juego de suelos se copian a Assets/%s. Apagado: solo colores.", kGroundFolder);
+        drawTerrainGroundSection();
+    }
+    if (ImGui::CollapsingHeader("Reparto de las capas")) {
         slider("Playa (m)", &s.beach_width, 0.0f, 40.0f, "%.1f", "Franja de arena sobre el mar.");
         slider("Roca desde (°)", &s.rock_slope, 15.0f, 60.0f, "%.0f", "Pendiente a partir de la que asoma la roca.");
         slider("Nieve desde", &s.snow_line, 0.2f, 1.0f, "%.2f", "Altura (0..1 sobre el mar) donde empieza la nieve. 1 = sin nieve.");
-        slider("Hierba seca", &s.dry_grass, 0.0f, 1.0f, "%.2f", nullptr);
+        slider("Segunda capa", &s.dry_grass, 0.0f, 1.0f, "%.2f",
+               "Parte del suelo con corros de la segunda capa (hierba seca, matorral, ceniza con piedras...).");
+        ImGui::Checkbox("Arena mojada en la orilla", &s.wet_shore);
+        ImGui::SetItemTooltip("La última capa va en la franja que moja el mar, no en los charcos.");
     }
     if (ImGui::CollapsingHeader("Vegetación")) {
         ImGui::Checkbox("Hierba (GPU)", &terrain_gen_grass_);
@@ -172,6 +181,24 @@ void EditorApp::drawTerrainGeneratorWindow() {
         ImGui::Checkbox("Árboles", &terrain_gen_trees_);
         if (terrain_gen_trees_) {
             slider("Árboles por hectárea", &terrain_gen_tree_density_, 5.0f, 800.0f, "%.0f", nullptr);
+            drawTerrainGenTrees();
+        }
+    }
+    if (ImGui::CollapsingHeader("Maleza y plantas")) {
+        ImGui::TextWrapped("Lo que crece entre la hierba: matas, flores, arbustos, zarzas y lo caído bajo los árboles. Cada especie "
+                           "busca su sitio (bosque, lindes, barrancos, agua) y deja libres los caminos.");
+        ImGui::BeginDisabled(!terrain_gen_grass_);
+        ImGuiPropertyVisitor visitor(database_.get(), &world_);
+        terrain_gen_plants_.reflectSpecies(visitor);
+        ImGui::EndDisabled();
+        if (!terrain_gen_grass_) ImGui::TextDisabled("Necesita la hierba (Vegetación > Hierba).");
+        const ecs::Entity target = plantsTerrain();
+        ImGui::BeginDisabled(!target.valid() || playing());
+        if (ImGui::Button("Aplicar solo las plantas", ImVec2(-1.0f, 0.0f))) applyTerrainPlants(target);
+        ImGui::EndDisabled();
+        if (target.valid()) {
+            ImGui::SetItemTooltip("Las cambia en \"%s\" sin rehacer el terreno. Elige otro en la Jerarquía para cambiar el suyo.",
+                                  target.name().c_str());
         }
     }
     if (ImGui::CollapsingHeader("Pueblo medieval")) {
@@ -213,6 +240,9 @@ void EditorApp::startTerrainGeneration() {
     job->settings = terrain_gen_;
     job->textures = terrain_gen_textures_;
     job->texture_folder = dialogs::utf8(project_.assetsFolder() / dialogs::fromUtf8(kTextureFolder));
+    job->ground = terrain_gen_ground_;
+    job->ground_library = dialogs::utf8(groundLibrary());
+    job->ground_folder = dialogs::utf8(project_.assetsFolder() / dialogs::fromUtf8(kGroundFolder));
     TerrainGenJob* raw = job.get();
     job->thread = std::thread([raw]() {
         raw->result = std::make_unique<terrain::GenResult>();
@@ -225,8 +255,13 @@ void EditorApp::startTerrainGeneration() {
         raw->ok = terrain::generateTerrain(raw->settings, *raw->result, [&](float t, const char* stage) {
             return report(t * 0.92f, stage);
         });
-        // Las texturas de las capas: una vez por proyecto.
-        if (raw->ok && raw->textures && !terrain::generatorTexturesCurrent(raw->texture_folder)) {
+        // Las fotos del juego de suelos (las que no esten ya en el proyecto).
+        if (raw->ok && raw->textures && !raw->ground_library.empty()) {
+            report(0.93f, "Fotos del suelo");
+            raw->ground_ready = terrain::copyGroundTextures(raw->ground, raw->ground_library, raw->ground_folder);
+        }
+        // Sin la biblioteca, las texturas generadas: una vez por proyecto.
+        if (raw->ok && raw->textures && !raw->ground_ready && !terrain::generatorTexturesCurrent(raw->texture_folder)) {
             report(0.93f, "Texturas de las capas");
             terrain::writeGeneratorTextures(raw->texture_folder, 1024, 7);
         }
@@ -234,6 +269,44 @@ void EditorApp::startTerrainGeneration() {
         raw->done = true;
     });
     terrain_gen_job_ = std::move(job);
+}
+
+ecs::Entity EditorApp::plantsTerrain() {
+    const auto ground = [](ecs::Entity e) {
+        // Una tesela de un mundo grande: la hierba es la de su malla de terrenos.
+        if (e.valid() && e.has<terrain::Terrain>() && e.parent().valid() && e.parent().has<terrain::TerrainGrid>()) e = e.parent();
+        return e.valid() && (e.has<terrain::Terrain>() || e.has<terrain::TerrainGrid>()) ? e : ecs::Entity{};
+    };
+    for (const ecs::Entity e : selectedEntities()) {
+        if (const ecs::Entity found = ground(e); found.valid()) return found;
+    }
+    const ecs::Entity group = world_.findByName(kGroupName);
+    ecs::Entity best;
+    world_.forEachDepthFirst([&](ecs::Entity e) {
+        const ecs::Entity found = ground(e);
+        if (!found.valid()) return;
+        const bool generated = group.valid() && found.parent() == group;
+        if (!best.valid() || (generated && !(best.parent() == group))) best = found;
+    });
+    return best;
+}
+
+void EditorApp::applyTerrainPlants(ecs::Entity terrain) {
+    if (!terrain.valid()) return;
+    if (!terrain.has<foliage::Grass>()) {
+        foliage::Grass& fresh = terrain.add<foliage::Grass>();
+        const ecs::Entity group = world_.findByName(kGroupName);
+        if (group.valid() && terrain.parent() == group) {
+            fresh.layer = terrain::kGenLayerGrass;
+            fresh.dry_layer = terrain::kGenLayerDryGrass;
+        }
+    }
+    foliage::Grass& grass = terrain.get<foliage::Grass>();
+    grass.mix = foliage::GrassMix::Species;
+    grass.species = terrain_gen_plants_.species;
+    grass.species_amount = terrain_gen_plants_.species_amount;
+    grass.species_groves = terrain_gen_plants_.species_groves;
+    commit();
 }
 
 void EditorApp::applyGeneratedTerrain(terrain::GenResult& result) {
@@ -254,7 +327,14 @@ void EditorApp::applyGeneratedTerrain(terrain::GenResult& result) {
     comp.height = s.height;
     comp.resolution = s.resolution;
     comp.splat_resolution = static_cast<int>(result.data.splatResolution());
-    comp.layers = terrain::generatorLayers(textures ? kTextureFolder : "");
+    const terrain::GroundSet& ground = terrain_gen_job_ ? terrain_gen_job_->ground : terrain_gen_ground_;
+    const bool photos = textures && (terrain_gen_job_ ? terrain_gen_job_->ground_ready
+                                                      : terrain::copyGroundTextures(ground, dialogs::utf8(groundLibrary()),
+                                                                                    dialogs::utf8(project_.assetsFolder() / kGroundFolder)));
+    comp.layers = textures && !photos ? terrain::generatorLayers(kTextureFolder)
+                                      : terrain::groundLayers(ground, photos ? kGroundFolder : "");
+    comp.height_blend = true;  // las piedras asoman entre la hierba, no se funden
+    comp.blend_contrast = 0.5f;
     comp.lod_distance = 2.0f;
     ecs::Entity terrain_entity = world_.create("Terreno", group);
     terrain_entity.setWorldPosition(result.origin);
@@ -271,7 +351,14 @@ void EditorApp::applyGeneratedTerrain(terrain::GenResult& result) {
         foliage::Grass& grass = terrain_entity.add<foliage::Grass>();
         grass.layer = terrain::kGenLayerGrass;
         grass.dry_layer = terrain::kGenLayerDryGrass;
-        grass.density = terrain_gen_grass_density_;
+        grass.density = terrain_gen_grass_density_ * ground.grass_amount;
+        grass.base_color = ground.grass_base;
+        grass.tip_color = ground.grass_tip;
+        grass.dry_color = ground.grass_dry;
+        grass.mix = foliage::GrassMix::Species;
+        grass.species = terrain_gen_plants_.species;
+        grass.species_amount = terrain_gen_plants_.species_amount;
+        grass.species_groves = terrain_gen_plants_.species_groves;
     }
 
     // --- Agua ---
@@ -314,6 +401,7 @@ void EditorApp::applyGeneratedTerrain(terrain::GenResult& result) {
         f.max_height = (s.snow_line * (1.0f - s.sea_level) * s.height) * 0.9f;
         f.max_slope = std::min(s.rock_slope - 4.0f, 34.0f);
         f.max_instances = 6000000;
+        applyTerrainGenTrees(f);
     }
 
     // --- Aldea (casas procedurales, fuera del agua) ---

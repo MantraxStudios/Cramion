@@ -8,6 +8,7 @@
 #include <CramionFX/asset/ImageFile.h>
 
 #include <CramionCore/terrain/TerrainGenerator.h>
+#include <CramionCore/terrain/TerrainGrid.h>
 #include <CramionCore/environment/Environment.h>
 #include <CramionCore/cvar/CVar.h>
 #include <CramionCore/profiling/Profiler.h>
@@ -374,7 +375,7 @@ const std::vector<ToolDef>& toolDefs() {
         d.push_back({"ground_height", "Altura del suelo (terreno o lo que haya) en un punto x, z del mundo: para colocar camaras u objetos encima. x, z e y son LOCALES al origen flotante (absoluta = origen + local); con absolute=true x, z se dan absolutas y la respuesta trae tambien y_absolute. La respuesta incluye el origen.",
                      {{"x", prop("number", "X del mundo (local salvo absolute=true)")}, {"z", prop("number", "Z del mundo (local salvo absolute=true)")},
                       {"absolute", absoluteProp()}}, {"x", "z"}});
-        d.push_back({"fluid_create", "Crea liquidos de particulas (GameObject > Efectos > Liquidos): faucet (grifo de agua), block (bloque de agua que cae), honey (chorro de miel), lava (chorro de lava), world (Mundo de liquidos: dominio y ajustes), drain (desague) o tank (tanque de demostracion con un cubo que flota). Crea un FluidWorld si no hay (con 'Simular en el editor').",
+        d.push_back({"fluid_create", "Crea liquidos de particulas (Añadir > Efectos > Liquidos): faucet (grifo de agua), block (bloque de agua que cae), honey (chorro de miel), lava (chorro de lava), world (Mundo de liquidos: dominio y ajustes), drain (desague) o tank (tanque de demostracion con un cubo que flota). Crea un FluidWorld si no hay (con 'Simular en el editor').",
                      {{"kind", prop("string", "faucet, block, honey, lava, world, drain o tank")}, {"position", vec3Prop("Donde (sin: delante de la camara)")},
                       {"fluid", prop("string", "Tipo del emisor: water, oil, honey, lava, mud, blood, acid, custom")},
                       {"emitter_fields", prop("object", "Campos del FluidEmitter {\"speed\": 3, \"nozzle_radius\": 0.1, \"shape\": \"Caja (se llena)\", ...}")},
@@ -436,9 +437,20 @@ const std::vector<ToolDef>& toolDefs() {
                       {"erosion", prop("number", "0..2 lluvia")}, {"erosion_strength", prop("number", "0..1")}, {"thermal", prop("number", "0..1")},
                       {"ocean", prop("boolean", "Mar alrededor")}, {"rivers", prop("integer", "Rios principales")}, {"lakes", prop("boolean", "Lagos")},
                       {"beach_width", prop("number", "Metros de playa")}, {"snow_line", prop("number", "0..1 altura de la nieve")},
-                      {"textures", prop("boolean", "Texturas procedurales de las capas (true)")},
+                      {"textures", prop("boolean", "Fotos del suelo en las capas (true)")},
+                      {"ground", prop("string", "Juego de suelos: templado, mediterraneo, montana, volcanico, desierto o costa")},
                       {"trees", prop("boolean", "Arboles (true)")}, {"tree_density", prop("number", "Arboles por hectarea (120)")},
-                      {"grass", prop("boolean", "Hierba en la GPU (true)")}, {"grass_density", prop("number", "Briznas por m2 (500)")}}, {}});
+                      {"tree_mix", prop("string", "Mezcla de arboles: mixto (pino, roble, abedul), montana, mediterraneo, ribera, huerta, costa o seco")},
+                      {"grass", prop("boolean", "Hierba en la GPU (true)")}, {"grass_density", prop("number", "Briznas por m2 (500)")},
+                      {"plants", prop("string", "Mezcla de plantas y arbustos: todas, ninguna, pradera, bosque, matorral mediterraneo, ribera, montana o seco (sin decirla, la de fabrica)")},
+                      {"plants_amount", prop("number", "Cantidad de todas las plantas (1)")},
+                      {"species", prop("object", "Especies una a una, encima de la mezcla, como en terrain_plants: {\"zarza\": false, \"boj\": 1.5}")}}, {}});
+        d.push_back({"terrain_plants", "Las plantas, arbustos y maleza de un terreno (componente Grass), especie a especie. Sin preset, amount ni species devuelve la lista: clave, nombre, grupo y si esta encendida, con su cantidad y su tamano. Con ellos las cambia sin rehacer el terreno, y devuelve como quedan.",
+                     {{"entity", prop("string", "El terreno (por defecto, el elegido o el del mundo generado)")},
+                      {"preset", prop("string", "Prepara un paisaje entero: todas, ninguna, pradera, bosque, matorral mediterraneo, ribera, montana, seco o nuevo (la de un terreno nuevo)")},
+                      {"species", prop("object", "Las que cambian, por su clave o su nombre; las demas se quedan como estan. true o false la enciende o la apaga, un numero es su cantidad (1 = lo normal, 0 = apagada) y {\"on\": true, \"amount\": 1.2, \"size\": 0.8} todo a la vez. Tambien una lista de nombres para encenderlas")},
+                      {"amount", prop("number", "Cantidad de todas a la vez (1)")},
+                      {"groves", prop("number", "Arbustos en corros: 1 = en manchas de 10 a 40 m con claros limpios, 0 = repartidos por igual (0.9)")}}, {}});
         d.push_back({"create_model", "Crea un modelo 3D a partir de texto OBJ (y opcionalmente MTL) y lo importa como asset.",
                      {{"name", prop("string", "Nombre del modelo")}, {"obj", prop("string", "Contenido del .obj (v, vt, vn, f...)")}, {"mtl", prop("string", "Contenido del .mtl (opcional)")}}, {"name", "obj"}});
         d.push_back({"instantiate", "Pone en la escena un modelo, prefab o cielo del proyecto.",
@@ -703,6 +715,71 @@ private:
     void needProject() const {
         if (!a.has_project_) throw ToolError("No hay proyecto abierto: usa list_projects y open_project (o create_project).");
     }
+    // Las plantas de un terreno: la mezcla entera (`preset_key`), la cantidad de
+    // todas (`amount_key`) y las de "species", por su clave o su nombre.
+    void changePlants(foliage::Grass& plants, const json& args, const char* preset_key, const char* amount_key) const {
+        foliage::Grass now = plants;
+        if (args.contains(preset_key)) {
+            const std::string wanted = arg(args, preset_key);
+            if (wanted == "nuevo" || wanted == "new") {
+                now.prepare(foliage::GrassPreset::None);
+                now.species = foliage::newTerrainSpecies();
+            } else {
+                const auto preset = foliage::findGrassPreset(wanted);
+                if (!preset) throw ToolError("mezcla desconocida: " + wanted + " (todas, ninguna, pradera, bosque, matorral mediterraneo, ribera, montana, seco o nuevo)");
+                now.prepare(*preset);
+            }
+        }
+        const auto kindOf = [](const std::string& wanted) {
+            if (const auto kind = foliage::findGrassSpecies(wanted)) return *kind;
+            std::string all;
+            for (const asset::PlantKind kind : foliage::grassSpeciesOrder()) {
+                all += (all.empty() ? "" : ", ") + std::string(foliage::grassSpeciesInfo(kind).key);
+            }
+            throw ToolError("especie desconocida: " + wanted + " (hay: " + all + ")");
+        };
+        if (args.contains("species")) {
+            const json& list = args["species"];
+            if (list.is_array()) {
+                for (const json& one : list) {
+                    if (!one.is_string()) throw ToolError("species: una lista de nombres o un objeto");
+                    now.setSpecies(kindOf(one.get<std::string>()), true);
+                }
+            } else if (list.is_object()) {
+                for (const auto& [key, value] : list.items()) {
+                    const asset::PlantKind kind = kindOf(key);
+                    foliage::GrassSpecies s = now.speciesState(kind);
+                    if (value.is_boolean()) {
+                        s.on = value.get<bool>();
+                    } else if (value.is_number()) {
+                        s.on = value.get<float>() > 0.0f;
+                        if (s.on) s.amount = std::min(value.get<float>(), 5.0f);
+                    } else if (value.is_object()) {
+                        s.on = value.value("on", true);
+                        s.amount = std::clamp(value.value("amount", s.amount), 0.0f, 5.0f);
+                        s.size = std::clamp(value.value("size", s.size), 0.2f, 3.0f);
+                    } else {
+                        throw ToolError("species." + key + ": true, false, un numero o {on, amount, size}");
+                    }
+                    now.setSpecies(kind, s);
+                }
+            } else {
+                throw ToolError("species: una lista de nombres o un objeto");
+            }
+        }
+        if (args.contains(amount_key) && args[amount_key].is_number()) {
+            if (now.mix != foliage::GrassMix::Species) {
+                now.species = now.speciesInUse();
+                now.mix = foliage::GrassMix::Species;
+            }
+            now.species_amount = std::clamp(args[amount_key].get<float>(), 0.0f, 4.0f);
+        }
+        if (args.contains("groves") && args["groves"].is_number()) {
+            now.species_groves = std::clamp(args["groves"].get<float>(), 0.0f, 1.0f);
+        }
+        plants = now;
+    }
+
     std::string arg(const json& args, const char* key, const std::string& fallback = {}) const {
         const auto it = args.find(key);
         return it != args.end() && it->is_string() ? it->get<std::string>() : fallback;
@@ -959,6 +1036,7 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
     if (name == "editor_state") {
         json j;
         j["engine"] = "Cramion";
+        j["ui_mode"] = uiModeId(theme::mode());  // como se ven las ventanas: blender, unreal o unity
         j["project_open"] = a.has_project_;
         if (a.has_project_) {
             j["project"] = a.project_.name;
@@ -2470,6 +2548,35 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         }
         return j;
     }
+    if (name == "terrain_plants") {
+        ecs::Entity e = args.contains("entity") ? entity(arg(args, "entity")) : a.plantsTerrain();
+        if (!e.valid()) throw ToolError("no hay ningun terreno en la escena");
+        if (!e.has<terrain::Terrain>() && !e.has<terrain::TerrainGrid>()) throw ToolError("'" + e.name() + "' no es un terreno");
+        if (args.contains("preset") || args.contains("species") || args.contains("amount") || args.contains("groves")) {
+            foliage::Grass plants;
+            if (const foliage::Grass* own = e.tryGet<foliage::Grass>()) plants = *own;
+            else plants.prepare(foliage::GrassPreset::None);
+            changePlants(plants, args, "preset", "amount");  // (con un nombre malo no cambia nada)
+            if (!e.has<foliage::Grass>()) e.add<foliage::Grass>();
+            e.get<foliage::Grass>() = plants;
+            a.commit();
+        }
+        const foliage::Grass* grass = e.tryGet<foliage::Grass>();
+        json species = json::array();
+        const foliage::GrassSpeciesSet states = grass != nullptr ? grass->speciesInUse() : foliage::GrassSpeciesSet{};
+        for (const asset::PlantKind kind : foliage::grassSpeciesOrder()) {
+            const foliage::GrassSpeciesInfo& info = foliage::grassSpeciesInfo(kind);
+            const foliage::GrassSpecies& s = states[static_cast<std::size_t>(kind)];
+            species.push_back(json{{"key", info.key}, {"name", info.label}, {"group", info.group}, {"on", s.on},
+                                   {"amount", s.amount}, {"size", s.size}});
+        }
+        json out{{"entity", e.name()}, {"has_grass", grass != nullptr}, {"species", species}};
+        if (grass != nullptr) {
+            out["amount"] = grass->mix == foliage::GrassMix::Species ? grass->species_amount : 1.0f;
+            out["groves"] = grass->species_groves;
+        }
+        return out;
+    }
     if (name == "generate_terrain") {
         if (a.playing()) throw ToolError("para el modo Play antes de generar");
         if (a.terrain_gen_job_) throw ToolError("ya se esta generando un terreno");
@@ -2510,18 +2617,28 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         gs.lakes = args.value("lakes", gs.lakes);
         if (args.contains("rivers") && args["rivers"].is_number_integer()) gs.rivers = std::clamp(args["rivers"].get<int>(), 0, 20);
         a.terrain_gen_ = gs;
+        if (args.contains("ground")) {
+            const terrain::GroundSet* set = terrain::findGroundSet(arg(args, "ground"));
+            if (set == nullptr) throw ToolError("juego de suelos desconocido: " + arg(args, "ground"));
+            a.chooseGroundSet(*set);
+            gs = a.terrain_gen_;
+        }
         a.terrain_gen_textures_ = args.value("textures", a.terrain_gen_textures_);
         a.terrain_gen_trees_ = args.value("trees", a.terrain_gen_trees_);
         number("tree_density", a.terrain_gen_tree_density_, 1.0f, 2000.0f);
+        if (args.contains("tree_mix") && args["tree_mix"].is_string() && !a.setTerrainGenTreeMix(args["tree_mix"].get<std::string>())) {
+            throw ToolError("tree_mix: mixto, montana, mediterraneo, ribera, huerta, costa o seco");
+        }
         a.terrain_gen_grass_ = args.value("grass", a.terrain_gen_grass_);
         number("grass_density", a.terrain_gen_grass_density_, 1.0f, 2000.0f);
+        changePlants(a.terrain_gen_plants_, args, "plants", "plants_amount");
         if (args.contains("houses") && args["houses"].is_number_integer()) {
             a.terrain_gen_houses_ = std::clamp(args["houses"].get<int>(), 0, 60);
         }
         terrain::GenResult result;
         if (!terrain::generateTerrain(gs, result)) throw ToolError("no se pudo generar");
         const std::filesystem::path textures = a.project_.assetsFolder() / "Terrains" / "Texturas";
-        if (a.terrain_gen_textures_ && !terrain::generatorTexturesCurrent(dialogs::utf8(textures))) {
+        if (a.terrain_gen_textures_ && a.groundLibrary().empty() && !terrain::generatorTexturesCurrent(dialogs::utf8(textures))) {
             terrain::writeGeneratorTextures(dialogs::utf8(textures), 1024, 7);
         }
         const double seconds = result.seconds;

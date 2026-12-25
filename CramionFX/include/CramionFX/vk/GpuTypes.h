@@ -91,8 +91,9 @@ struct GpuLights {
     // reflejos fuera de pantalla. Igual que GpuWeather.params y .flood.
     core::Vec4 rain{};   // x = humedad, y = charcos, z = segundos
     core::Vec4 flood{};  // xy = centro (x, z), zw = radios (0 = sin agua)
-    // Sombra de las nubes (lighting.frag, binding 23): xy = centro del mapa
-    // (x, z de la escena), z = lado (m; 0 = sin sombras), w = fuerza.
+    // Sombra de las nubes (VolumetricClouds; lighting.frag, binding 23): xy =
+    // centro de los dos mapas (x, z de la escena), z = lado del cercano (m;
+    // 0 = sin sombras), w = lado del lejano.
     core::Vec4 cloud_shadow{};
     // Sombras por rayos de las luces locales (rt_shadows.comp): x = 1 si la
     // mascara de este frame vale. y = vision nocturna, z = destello de un
@@ -118,6 +119,7 @@ struct GpuLights {
     // muy grande = sin limite). z = perspectiva aerea (Luz fisica del
     // post-procesado, aerial_perspective.glsl; 0 = no). lighting.frag,
     // water.frag y transparent_fog.glsl (vidrio, .crshader transparentes).
+    // w = altura de la base (m, en las coordenadas de la escena de ahora).
     core::Vec4 fog_range{0.0f, 1.0e9f, 0.0f, 0.0f};
     // Luces puntuales por teselas (solo lighting.frag): la imagen, a la
     // resolucion interna, en light_tiles[2] x light_tiles[3] teselas de
@@ -134,6 +136,15 @@ struct GpuLights {
     // water.frag (ReflectionProbeTests compara sus offsets con los de aqui).
     std::uint32_t placed_info[4]{};
     GpuPlacedProbe placed[kMaxActivePlacedProbes]{};
+    // Volumen del aire (AirVolume.h; lighting.frag): x = alcance (m), y =
+    // rebanadas en uso, z = 1 si lleva la niebla por altura (la formula solo
+    // pone la de mas alla del alcance).
+    core::Vec4 air_volume{};
+    // rgb = color de la niebla por altura (lineal).
+    core::Vec4 fog_color{1.0f, 1.0f, 1.0f, 0.0f};
+    // Los tres mapas de la sombra del sol de las plantas y la hierba alta
+    // (TerrainPass::planPlantShadow, plant_shadow.glsl). [0].w = 0: no hay.
+    core::Vec4 plant_shadow[6]{};
 };
 static_assert(kMaxLightTiles % 4 == 0, "point_tiles va en uvec4 en lighting.frag");
 
@@ -524,42 +535,29 @@ struct GpuLightmapRecord {
 };
 static_assert(sizeof(GpuLightmapRecord) == 64, "GpuLightmapRecord debe coincidir con lightmap_common.glsl y glass.frag");
 
-// Constante de push de las nubes volumetricas (clouds.frag).
-// Constante de push de la luz volumetrica (volumetric.frag).
-// Volumenes de niebla locales (volumetric.frag, binding 9). Caja: lo local
-// en [-0.5, 0.5]^3; esfera: radio 0.5 en local.
+// Volumenes de niebla locales (volumetric_froxels.comp, binding 9). Caja: lo
+// local en [-0.5, 0.5]^3; esfera: radio 0.5 en local.
 inline constexpr int kMaxFogVolumes = 16;
 struct GpuFogVolume {
     core::Mat4 to_local = core::Mat4::identity();  // mundo -> local del volumen
     core::Vec4 color_density{1.0f, 1.0f, 1.0f, 0.0f};  // rgb = albedo (lineal), a = densidad (1/m)
-    core::Vec4 params{};  // x = forma (0 caja, 1 esfera), y = borde suave (0..1), z = ruido (0..1), w = escala del ruido (1/m)
+    core::Vec4 params{};  // x = forma (0 caja, 1 esfera), y = borde suave (0..1), z = ruido (0..1), w = baldosas del ruido por metro
+    core::Vec4 shape{};   // x = cuanto cae con la altura (0..1), y = lo que mide por su lado mas corto (m)
+    core::Vec4 noise_offset{};  // xyz = desplazamiento del ruido (0..1): origen del mundo y deriva
 };
 struct GpuFogVolumes {
     std::int32_t count[4] = {0, 0, 0, 0};
     GpuFogVolume volumes[kMaxFogVolumes]{};
 };
 
+// Constante de push del aire (volumetric_froxels.comp): el polvo.
 struct GpuVolumetricPush {
-    // x = densidad del polvo (1/m), y = anisotropia (g de Henyey-Greenstein),
-    // z = segundos (deriva del polvo), w = distancia maxima del rayo (m).
+    // x = densidad del polvo (1/m), y = anisotropia (g de Henyey-Greenstein).
     core::Vec4 params{};
-    // x = tramos por rayo (8-32), y = 1 sin luces locales (solo el sol y el cielo),
-    // z, w = tramo con polvo (m desde la camara: desde, hasta).
-    core::Vec4 quality{32.0f, 0.0f, 0.0f, 0.0f};
+    // y = 1 sin luces locales (solo el sol y el cielo), z, w = tramo con polvo
+    // (m desde la camara: desde, hasta).
+    core::Vec4 quality{};
 };
-
-struct GpuCloudPush {
-    core::Vec4 to_light_time{};   // xyz = hacia la luz direccional, w = segundos
-    core::Vec4 light_coverage{};  // rgb = su radiancia, a = cobertura (0..1)
-    core::Vec4 params{};          // x = numero de frame, y = densidad, zw = origen del mundo + viento xz (mod 168 km)
-    // x = base (m), y = cima (m), z = tipo (0 estratos .. 1 cumulonimbos),
-    // w = pasos maximos por rayo (0 = 128; los de la luz salen de ahi)
-    core::Vec4 layer{};
-    core::Vec4 wind{};            // xy = direccion del viento (x, z), z = inclinacion con la altura (m), w = 1 mapa de sombra
-    core::Vec4 shadow{};          // xy = centro del mapa de sombra (x, z de la escena), z = lado (m), w = fuerza
-    core::Vec4 flash{};           // rayo (ambiente): xyz = donde cayo (mundo), w = brillo del destello
-};
-static_assert(sizeof(GpuCloudPush) == 112, "GpuCloudPush debe coincidir con clouds.frag");
 
 // Constante de push de la LUT del cielo (sky_lut.frag).
 struct GpuSkyPush {
@@ -569,7 +567,7 @@ struct GpuSkyPush {
     // del degradado, z = paradas (0 = cenit/horizonte/suelo en colors[0..2]),
     // w = brillo del halo del sol.
     core::Vec4 custom{};
-    core::Vec4 sun_tint{1.0f, 1.0f, 1.0f, 0.0f};  // rgb = tinte lineal del halo
+    core::Vec4 sun_tint{1.0f, 1.0f, 1.0f, 0.0f};  // rgb = tinte lineal del halo, w = altura de la camara (km)
     // Hasta 8 colores en media precision: el i, en colors[i / 2] (.xy si es
     // par, .zw si es impar): packHalf2x16(r, g), packHalf2x16(b, altura en grados).
     std::uint32_t colors[16]{};

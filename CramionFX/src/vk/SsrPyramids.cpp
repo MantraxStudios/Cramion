@@ -138,6 +138,9 @@ void SsrPyramids::resize(const VulkanDevice& device, const VulkanImage& depth) {
         allocate_info.allocationSize = requirements.size;
         allocate_info.memoryTypeIndex =
             device.findMemoryType(requirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
+        // Se usa en cada frame: con la memoria de video llena, lo ultimo que puede salir.
+        const vk::MemoryPriorityAllocateInfoEXT priority{1.0f};
+        if (device.memoryPrioritySupported()) allocate_info.pNext = &priority;
         memory = vk::raii::DeviceMemory(device.handle(), allocate_info);
         ticket = GpuMemoryTicket(GpuMemoryKind::Image, requirements.size);
         image.bindMemory(*memory, 0);

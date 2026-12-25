@@ -10,6 +10,7 @@ layout(push_constant) uniform FoliagePush {
     vec4 params;  // x segundos, y sombra (0/1), z viento, w mapa lejano (0/1)
     vec4 offset;
     vec4 sun;
+    vec4 look;
 } push;
 
 layout(location = 5) in vec3 v_uv_layer;

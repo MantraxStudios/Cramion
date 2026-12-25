@@ -176,7 +176,6 @@ void main() {
     int write_layer = 1 - read_layer;
     if (push.mode == 0u) {
         vec3 f = fuse(p, kUnknown);
-        // Lo solido pesa como tierra: las olas grandes se achican junto a una roca.
         float depth = clamp(-f.x, -6.0, 60.0);
         imageStore(scratch, ivec3(p, 0), vec4(f.y > 0.5 ? vec2(p) : vec2(-1.0), depth, f.z));
         return;
@@ -201,13 +200,16 @@ void main() {
         imageStore(scratch, ivec3(p, write_layer), vec4(best, here.zw));
     } else if (push.mode < 4u) {
         ivec2 axis = push.mode == 2u ? ivec2(1, 0) : ivec2(0, 1);
+        // Lo que asoma como una pared (una roca, un poste, un acantilado) no es fondo: la ola
+        // llega entera hasta el y choca (water_ripples.comp). Solo donde no hay otra cosa, tierra.
         float sum = 0.0;
         float weight = 0.0;
         float sigma = float(push.step_size) * 0.5;
         for (int i = -push.step_size; i <= push.step_size; ++i) {
             ivec2 q = clamp(p + axis * i, ivec2(0), ivec2(kSize - 1));
-            float w = exp(-float(i * i) / (2.0 * sigma * sigma));
-            sum += imageLoad(scratch, ivec3(q, read_layer)).z * w;
+            vec4 there = imageLoad(scratch, ivec3(q, read_layer));
+            float w = exp(-float(i * i) / (2.0 * sigma * sigma)) * (there.xy == vec2(q) ? 0.02 : 1.0);
+            sum += there.z * w;
             weight += w;
         }
         imageStore(scratch, ivec3(p, write_layer), vec4(here.xy, sum / weight, here.w));

@@ -17,6 +17,11 @@ const int kPlantSpiny = 10;
 const int kPlantSerrate = 11;
 const int kPlantNeedle = 12;
 const int kPlantCluster = 13;
+const int kPlantIvy = 14;
+const int kPlantRock = 15;
+const int kPlantDeadLeaf = 16;
+const int kPlantCap = 17;
+const int kPlantClusterFirst = 32;  // + capa de buildPlantCluster: ramitas con su dibujo
 
 float plantHash(vec2 p) {
     vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
@@ -68,7 +73,8 @@ float plantCut(int material, vec2 uv, float seed) {
     if (material == kPlantFrondCard) {
         float w = v * 15.0 - side * 1.5;
         float gap = plantTeeth(w + 0.5);
-        float inside = 0.86 * (1.0 - 0.72 * side * side) - gap;
+        // (Casi se tocan junto al nervio: con huecos finos, a dos pasos se veia medio transparente.)
+        float inside = 1.02 * (1.0 - 0.6 * side * side * side) - gap;
         return max(inside, 0.045 - side);
     }
     if (material == kPlantSpiny) {
@@ -89,6 +95,21 @@ float plantCut(int material, vec2 uv, float seed) {
     }
     if (material == kPlantCluster) {
         return plantClusterLeaf(vec2(uv.x, v * 2.0 - 1.0), seed).x;
+    }
+    if (material == kPlantIvy) {
+        // Cinco puntas: la de delante, dos a los lados y dos atras, con el rabillo entre ellas.
+        vec2 p = vec2(uv.x, v * 2.0 - 0.9);
+        float around = abs(atan(p.x, p.y));
+        float tip = 0.98 * pow(max(cos(around), 0.0), 2.2);
+        float wing = 0.93 * pow(max(cos((around - 1.12) * 1.25), 0.0), 2.6);
+        float heel = 0.72 * pow(max(cos((around - 2.2) * 1.3), 0.0), 2.4);
+        return max(max(max(tip, wing), heel), 0.42) * (around > 2.85 ? 0.55 : 1.0) - length(p);
+    }
+    if (material == kPlantDeadLeaf) {
+        // Hoja caida: su contorno, algun mordisco y el rabillo.
+        float body = pow(max(sin(3.14159265 * pow(clamp(v, 0.0, 1.0), 0.8)), 0.0), 0.75) *
+                     (1.0 - 0.25 * smoothstep(0.55, 0.9, plantNoise(vec2(uv.x * 3.0 + seed * 41.0, v * 6.0))));
+        return max(body - side, v < 0.16 ? 0.09 - side : -1.0);
     }
     return 1.0;
 }
@@ -148,6 +169,41 @@ vec3 plantColor(int material, vec2 uv, float seed, vec3 color, float detail, out
         float tone = plantHash(vec2(leaf.y, seed * 53.0));
         color *= (0.74 + 0.46 * tone) * (0.72 + 0.28 * smoothstep(0.0, 0.5, leaf.x));
         bump = vec2(leaf.z * 0.45 + (tone - 0.5) * 0.9, (plantHash(vec2(leaf.y, seed * 17.0)) - 0.5) * 0.9);
+        shine = 0.05;
+    } else if (material == kPlantIvy) {
+        // Los nervios, del rabillo a cada punta, claros sobre una hoja oscura.
+        vec2 p = vec2(u, v * 2.0 - 0.35);
+        float around = abs(atan(p.x, p.y));
+        float far = length(p);
+        float veins = 1.0 - smoothstep(0.012, 0.05, min(min(around, abs(around - 0.72)), abs(around - 1.35)) * far + 0.012 * far);
+        color *= 0.88 + 0.24 * blotch;
+        color = mix(color, color * 1.55 + vec3(0.04, 0.045, 0.02), veins * mix(0.3, 0.62, detail));
+        bump = vec2(u * 0.35, (v - 0.5) * 0.25);
+        shine = 0.1;
+    } else if (material == kPlantRock) {
+        // Piedra: manchas grandes, grano y algo de liquen por arriba.
+        vec2 p = vec2(u * 3.1 + seed * 23.0, v * 4.3 + seed * 7.0);
+        float large = plantNoise(p) * 0.6 + plantNoise(p * 2.3 + 5.1) * 0.4;
+        float grain = plantNoise(p * 9.0) * 0.55 + plantNoise(p * 23.0) * 0.45;
+        color *= 0.80 + 0.32 * large + 0.22 * (grain - 0.5) * detail;
+        float lichen = smoothstep(0.60, 0.74, plantNoise(p * 1.7 + 31.0)) * smoothstep(0.65, 0.25, v);
+        color = mix(color, color * vec3(0.98, 1.04, 0.86) + vec3(0.05, 0.055, 0.03), 0.6 * lichen);
+        bump = vec2(large - 0.5 + (grain - 0.5) * 0.7 * detail, plantNoise(p * 2.0 + 17.0) - 0.5) * 0.55;
+    } else if (material == kPlantDeadLeaf) {
+        float rib = 1.0 - smoothstep(0.015, 0.05, side);
+        float t = plantTeeth(v * 6.0 - side * 1.2 + (u > 0.0 ? 0.5 : 0.0));
+        float lateral = smoothstep(0.86, 0.99, t) * (1.0 - side * 0.6);
+        color *= 0.78 + 0.42 * blotch;
+        color *= mix(1.0, 0.82, smoothstep(0.55, 1.0, side));
+        color = mix(color, color * 0.7, clamp(rib * 0.7 + lateral * 0.35 * detail, 0.0, 1.0));
+        float spots = smoothstep(0.68, 0.8, plantNoise(vec2(u * 6.0 + seed * 17.0, v * 11.0 + seed * 3.0)));
+        color *= 1.0 - 0.35 * spots * detail;
+        bump = vec2(u * 0.3 + rib * u * 4.0 * detail, (t - 0.5) * 0.25 * detail);
+        shine = 0.05;
+    } else if (material == kPlantCap) {
+        float fibres = plantNoise(vec2(u * 11.0 + seed * 9.0, v * 11.0)) * 0.6 + plantNoise(vec2(u * 29.0, v * 29.0 + seed * 9.0)) * 0.4;
+        color *= 0.88 + 0.24 * mix(0.5, fibres, detail) * (0.6 + 0.8 * blotch);
+        bump = vec2(fibres - 0.5, blotch - 0.5) * (0.25 * detail);
         shine = 0.05;
     } else {
         // Hojas anchas: nervio central y laterales que salen hacia la punta.

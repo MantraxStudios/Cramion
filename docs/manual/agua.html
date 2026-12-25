@@ -4,29 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agua · Documentación de Cramion</title>
-  <meta name="description" content="Océano FFT, lagos, ríos y la vista bajo el agua.">
+  <meta name="description" content="Mar, lagos y ríos paso a paso: qué olas da cada viento, cosas que flotan, una barca que se conduce, el coste y todos los ajustes.">
   <meta name="theme-color" content="#232323">
   <link rel="icon" href="../img/icon.png">
   <script>
     // Tema antes de pintar (sin parpadeo). Oscuro por defecto.
     try { const t = localStorage.getItem("cramion-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manual.css?v=ab13539204">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/glsl.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/bash.min.js"></script>
-  <script src="search.js"></script>
+  <link rel="canonical" href="https://cramion.mantraxstudios.com/manual/agua.html">
+  <meta property="og:title" content="Agua · Documentación de Cramion">
+  <meta property="og:description" content="Mar, lagos y ríos paso a paso: qué olas da cada viento, cosas que flotan, una barca que se conduce, el coste y todos los ajustes.">
+  <meta property="og:image" content="https://cramion.mantraxstudios.com/medios/compartir.jpg">
+  <link rel="preload" href="../letra/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="manual.css?v=ba006b237b">
 </head>
-<body data-group="El editor">
+<body data-group="Mundo y naturaleza">
 
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.2</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v3.3</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -64,12 +61,15 @@
       <nav>
         <div class="sheet-head"><a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span></a><button id="menu-close" class="icon-btn" aria-label="Cerrar el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Inicio</p><a href="index.html">Introducción</a><a href="../index.html">Web de Cramion</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></svg>Primeros pasos</p><a href="novedades-24.html">Novedades</a><a href="primer-script.html">Tu primer script</a><a href="ciclo-de-vida.html">Ciclo de vida</a><a href="corrutinas.html">Corrutinas, tiempo y orden</a><a href="propiedades.html">Propiedades</a><a href="recarga.html">Recarga en caliente</a><a href="depurar-cpp.html">Depurar scripts de C++</a><a href="prefabs.html">Prefabs</a><a href="mcp.html">Conectar una IA (MCP)</a><a href="licencia.html">Licencia</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>API de C++</p><a href="scripts-cpp.html">Scripts en C++ y CVars</a><a href="cpp-script.html">Script y propiedades</a><a href="cpp-entity.html">Entity</a><a href="cpp-matematicas.html">Mathf, Vec3, Quat y Color</a><a href="cpp-scene.html">Scene</a><a href="cpp-input.html">Input</a><a href="cpp-physics.html">Physics</a><a href="cpp-time.html">Time</a><a href="cpp-debug.html">Debug</a><a href="cpp-api.html">Api (por nombre)</a><a href="cpp-cvars.html">CVars</a><a href="cpp-mesh.html">Mesh (mallas por código)</a><a href="cpp-statemachine.html">StateMachine</a><a href="cpp-assert.html">Assert</a><a href="cpp-audio.html">Audio</a><a href="cpp-base64.html">Base64</a><a href="cpp-behaviortree.html">BehaviorTree</a><a href="cpp-charactercontroller.html">CharacterController</a><a href="cpp-datapack.html">DataPack</a><a href="cpp-dialogue.html">Dialogue</a><a href="cpp-environment.html">Environment</a><a href="cpp-fire.html">Fire</a><a href="cpp-fluid.html">Fluid</a><a href="cpp-game.html">Game</a><a href="cpp-graphics.html">Graphics</a><a href="cpp-http.html">Http</a><a href="cpp-json.html">Json</a><a href="cpp-navigation.html">Navigation</a><a href="cpp-network.html">Network</a><a href="cpp-physics2d.html">Physics2D</a><a href="cpp-prefs.html">Prefs</a><a href="cpp-random.html">Random</a><a href="cpp-replay.html">Replay</a><a href="cpp-save.html">Save</a><a href="cpp-screen.html">Screen</a><a href="cpp-sky.html">Sky</a><a href="cpp-steam.html">Steam</a><a href="cpp-terrain.html">Terrain</a><a href="cpp-test.html">Test</a><a href="cpp-text.html">Text</a><a href="cpp-tween.html">Tween</a><a href="cpp-ui.html">UI</a><a href="cpp-voxel.html">Voxel</a><a href="cpp-weather.html">Weather</a><a href="cpp-websocket.html">WebSocket</a><a href="cpp-xr.html">XR</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>El editor</p><a href="editor-interfaz.html">Interfaz y pestañas</a><a href="editor-tema.html">Tema e Inspector</a><a href="editor-escena.html">Vista Escena y gizmos</a><a href="editor-jerarquia.html">Jerarquía e Inspector</a><a href="editor-proyecto.html">Proyecto e importación</a><a href="dependencias.html">Dependencias de assets</a><a href="editor-play.html">Play, deshacer y escenas</a><a href="insights.html">Insights y rendimiento</a><a href="editor-herramientas.html">Herramientas de mundo</a><a href="modelado.html">Modelado poligonal</a><a href="2d.html">2D</a><a href="mundo-procedural.html">Mundo procedural</a><a href="mundos-grandes.html">Mundos grandes (MMO)</a><a href="terreno-avanzado.html">Terreno: agujeros y capas</a><a href="ambiente.html">Ambiente y clima</a><a href="agua.html" class="active" aria-current="page">Agua</a><a href="fuego.html">Fuego</a><a href="vfx-graph.html">VFX Graph</a><a href="liquidos.html">Líquidos</a><a href="destruccion.html">Destrucción</a><a href="vehiculos.html">Vehículos</a><a href="animacion-juego.html">Animación de juego</a><a href="motion-matching.html">Motion Matching</a><a href="replays.html">Repeticiones</a><a href="mezclador-audio.html">Mezclador de audio</a><a href="juntas.html">Juntas de física</a><a href="editor-ventanas.html">Ventanas de herramientas</a><a href="navegacion.html">Navegación</a><a href="maquinas-de-estados.html">Máquinas de estados</a><a href="visual-scripting.html">Visual Scripting</a><a href="blueprints.html">Blueprints de actor</a><a href="behavior-trees.html">Behavior Trees</a><a href="dialogos.html">Diálogos</a><a href="localizacion.html">Localización</a><a href="guardado.html">Partidas guardadas</a><a href="materiales.html">Materiales</a><a href="shader-graph.html">Shader Graph</a><a href="render-textures.html">Render Textures</a><a href="capas-render.html">Capas de render</a><a href="video.html">Vídeo</a><a href="render.html">Render y rendimiento</a><a href="iluminacion-horneada.html">Iluminación horneada</a><a href="sondas-reflexion.html">Sondas de reflexión</a><a href="exportar.html">Exportar y compilación</a><a href="memoria.html">Memoria en el móvil</a><a href="informes-de-cierre.html">Informes de cierre</a><a href="steam.html">Steam</a><a href="linux.html">Linux</a><a href="git.html">Control de versiones (Git)</a><a href="pruebas.html">Pruebas automáticas</a><a href="datapacks.html">DataPacks (bundles)</a><a href="paquetes.html">Cramion Store y paquetes</a><a href="plantillas.html">Plantillas</a><a href="mundo-dimensiones.html">Dimensiones del mundo de bloques</a><a href="mundo-estructuras.html">Estructuras del mundo de bloques</a><a href="atajos.html">Atajos de teclado</a><a href="actualizaciones.html">Actualizaciones</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h12l-2 4 2 4H5"/></svg>Empieza aquí</p><a href="instalar.html">Instalar Cramion</a><a href="primer-juego.html">Tu primer juego</a><a href="primer-script.html">Tu primer script</a><a href="plantillas.html">Plantillas</a><a href="novedades-24.html">Novedades</a><a href="actualizaciones.html">Actualizaciones</a><a href="licencia.html">Licencia</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>Programar en C++</p><a href="cpp-recetas.html">Recetas de C++</a><a href="ciclo-de-vida.html">Ciclo de vida</a><a href="corrutinas.html">Corrutinas, tiempo y orden</a><a href="propiedades.html">Propiedades</a><a href="recarga.html">Recarga en caliente</a><a href="depurar-cpp.html">Depurar scripts de C++</a><a href="prefabs.html">Prefabs</a><a href="input-actions.html">Input Actions</a><a href="http.html">Http y Json</a><a href="websocket.html">WebSocket (servidor propio)</a><a href="red.html">Network (multijugador)</a><a href="esqueletos.html">Esqueletos: IK, ragdoll y phys bones</a><a href="mallas.html">Mallas por código</a><a href="formas-de-mezcla.html">Formas de mezcla (morph targets)</a><a href="ui-juego.html">Interfaz del juego (UI 3.0)</a><a href="realidad-virtual.html">Realidad virtual (XR)</a><a href="mcp.html">Conectar una IA (MCP)</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-.9-.7-1.2-.7-2 0-.8.6-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>Luz y render</p><a href="luz-y-sombras.html">Luz y sombras</a><a href="path-tracing.html">Path tracing para jugar</a><a href="render.html">Render y rendimiento</a><a href="iluminacion-horneada.html">Iluminación horneada</a><a href="sondas-reflexion.html">Sondas de reflexión</a><a href="materiales.html">Materiales</a><a href="shader-graph.html">Shader Graph</a><a href="shaders.html">Shaders propios</a><a href="transparentes.html">Transparentes: niebla, orden y OIT</a><a href="color-vertice.html">Color de vértice y datos por instancia</a><a href="render-textures.html">Render Textures</a><a href="capas-render.html">Capas de render</a><a href="salida-imagen.html">Salida de imagen: HDR, baja latencia y LUT</a><a href="graphics.html">Graphics (opciones gráficas)</a><a href="video.html">Vídeo</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 6.5 11H9l-4 6h14l-4-6h2.5L12 3Z"/><path d="M12 17v4"/></svg>Mundo y naturaleza</p><a href="agua.html" class="active" aria-current="page">Agua</a><a href="nubes-y-niebla.html">Nubes y niebla</a><a href="hierba-y-arboles.html">Hierba y árboles</a><a href="mundo-procedural.html">Mundo procedural</a><a href="terreno-avanzado.html">Terreno: agujeros y capas</a><a href="mundos-grandes.html">Mundos grandes (MMO)</a><a href="ambiente.html">Ambiente y clima</a><a href="fuego.html">Fuego</a><a href="liquidos.html">Líquidos</a><a href="vfx-graph.html">VFX Graph</a><a href="destruccion.html">Destrucción</a><a href="mundo-dimensiones.html">Dimensiones del mundo de bloques</a><a href="mundo-estructuras.html">Estructuras del mundo de bloques</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>El editor</p><a href="editor-interfaz.html">Interfaz y pestañas</a><a href="editor-tema.html">Tema e Inspector</a><a href="editor-escena.html">Vista Escena y gizmos</a><a href="editor-jerarquia.html">Jerarquía e Inspector</a><a href="editor-proyecto.html">Proyecto e importación</a><a href="editor-play.html">Play, deshacer y escenas</a><a href="editor-herramientas.html">Herramientas de mundo</a><a href="editor-ventanas.html">Ventanas de herramientas</a><a href="modelado.html">Modelado poligonal</a><a href="2d.html">2D</a><a href="dependencias.html">Dependencias de assets</a><a href="insights.html">Insights y rendimiento</a><a href="paquetes.html">Cramion Store y paquetes</a><a href="git.html">Control de versiones (Git)</a><a href="atajos.html">Atajos de teclado</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="11" rx="5.5"/><path d="M7 10.5v4M5 12.5h4"/><circle cx="16" cy="11.5" r="1"/><circle cx="18" cy="14" r="1"/></svg>Jugabilidad</p><a href="animacion-juego.html">Animación de juego</a><a href="motion-matching.html">Motion Matching</a><a href="vehiculos.html">Vehículos</a><a href="juntas.html">Juntas de física</a><a href="navegacion.html">Navegación</a><a href="maquinas-de-estados.html">Máquinas de estados</a><a href="behavior-trees.html">Behavior Trees</a><a href="visual-scripting.html">Visual Scripting</a><a href="blueprints.html">Blueprints de actor</a><a href="dialogos.html">Diálogos</a><a href="localizacion.html">Localización</a><a href="guardado.html">Partidas guardadas</a><a href="mezclador-audio.html">Mezclador de audio</a><a href="replays.html">Repeticiones</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8Z"/><path d="M3 4h18v4H3zM9.5 12h5"/></svg>Exportar y publicar</p><a href="publicar.html">Publicar tu juego</a><a href="rendimiento.html">Que tu juego vaya fluido</a><a href="exportar.html">Exportar y compilación</a><a href="pruebas.html">Pruebas automáticas</a><a href="memoria.html">Memoria en el móvil</a><a href="informes-de-cierre.html">Informes de cierre</a><a href="steam.html">Steam</a><a href="linux.html">Linux</a><a href="datapacks.html">DataPacks (bundles)</a></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></svg>Componentes</p><a href="componentes.html">Todos los componentes</a><a href="componentes-basicos.html">Transform y renderizado</a><a href="componentes-entorno.html">Entorno</a><a href="componentes-fisica.html">Física</a><a href="componentes-efectos.html">Partículas y depuración</a><a href="componentes-animacion.html">Animación</a><a href="componentes-audio.html">Audio</a><a href="componentes-cinematicas.html">Cámaras y cinemáticas</a><a href="componentes-navegacion.html">Navegación</a><a href="componentes-ui.html">Interfaz (UI)</a><a href="componentes-scripting.html">Scripts y prefabs</a><a href="componentes-2d.html">2D</a><a href="componentes-iluminacion.html">Iluminación horneada</a><a href="componentes-vr.html">Realidad virtual</a><a href="componentes-mundo.html">Splines y mundos grandes</a><a href="componentes-ia.html">Multitudes</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>Guías de scripting</p><a href="input-actions.html">Input Actions</a><a href="red.html">Network (multijugador)</a><a href="http.html">Http y Json</a><a href="websocket.html">WebSocket (servidor propio)</a><a href="realidad-virtual.html">Realidad virtual (XR)</a><a href="esqueletos.html">Esqueletos: IK, ragdoll y phys bones</a><a href="mallas.html">Mallas por código</a><a href="formas-de-mezcla.html">Formas de mezcla (morph targets)</a><a href="ui-juego.html">Interfaz del juego (UI 3.0)</a></div>
-        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.5-1.5 0-.9-.7-1.2-.7-2 0-.8.6-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>Gráficos</p><a href="shaders.html">Shaders propios</a><a href="graphics.html">Graphics (opciones gráficas)</a><a href="salida-imagen.html">Salida de imagen: HDR, baja latencia y LUT</a><a href="transparentes.html">Transparentes: niebla, orden y OIT</a><a href="color-vertice.html">Color de vértice y datos por instancia</a></div>
+        <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>API de C++</p><a href="scripts-cpp.html">Scripts en C++ y CVars</a><a href="cpp-script.html">Script y propiedades</a><a href="cpp-entity.html">Entity</a><a href="cpp-matematicas.html">Mathf, Vec3, Quat y Color</a><a href="cpp-scene.html">Scene</a><a href="cpp-input.html">Input</a><a href="cpp-physics.html">Physics</a><a href="cpp-time.html">Time</a><a href="cpp-debug.html">Debug</a><a href="cpp-api.html">Api (por nombre)</a><a href="cpp-cvars.html">CVars</a><a href="cpp-mesh.html">Mesh (mallas por código)</a><a href="cpp-statemachine.html">StateMachine</a><a href="cpp-assert.html">Assert</a><a href="cpp-audio.html">Audio</a><a href="cpp-base64.html">Base64</a><a href="cpp-behaviortree.html">BehaviorTree</a><a href="cpp-charactercontroller.html">CharacterController</a><a href="cpp-datapack.html">DataPack</a><a href="cpp-dialogue.html">Dialogue</a><a href="cpp-environment.html">Environment</a><a href="cpp-fire.html">Fire</a><a href="cpp-fluid.html">Fluid</a><a href="cpp-game.html">Game</a><a href="cpp-graphics.html">Graphics</a><a href="cpp-http.html">Http</a><a href="cpp-json.html">Json</a><a href="cpp-navigation.html">Navigation</a><a href="cpp-network.html">Network</a><a href="cpp-physics2d.html">Physics2D</a><a href="cpp-prefs.html">Prefs</a><a href="cpp-random.html">Random</a><a href="cpp-replay.html">Replay</a><a href="cpp-save.html">Save</a><a href="cpp-screen.html">Screen</a><a href="cpp-sky.html">Sky</a><a href="cpp-steam.html">Steam</a><a href="cpp-terrain.html">Terrain</a><a href="cpp-test.html">Test</a><a href="cpp-text.html">Text</a><a href="cpp-tween.html">Tween</a><a href="cpp-ui.html">UI</a><a href="cpp-voxel.html">Voxel</a><a href="cpp-weather.html">Weather</a><a href="cpp-websocket.html">WebSocket</a><a href="cpp-xr.html">XR</a></div>
         <div class="group"><p class="group-title"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>Ejemplos</p><a href="ejemplo-girar.html">Girar un objeto</a><a href="ejemplo-camara.html">Cámara que sigue al jugador</a><a href="ejemplo-jugador.html">Jugador con física</a><a href="ejemplo-disparo.html">Disparo con raycast</a><a href="ejemplo-monedas.html">Monedas y puntuación</a><a href="ejemplo-spawner.html">Generador de enemigos</a><a href="ejemplo-vehiculo.html">Conducir un vehículo</a><a href="ejemplo-menu.html">Menú, opciones y récord</a><a href="ejemplo-animacion.html">Animación de un personaje</a><a href="ejemplo-comunicacion.html">Scripts que se hablan</a><a href="ejemplo-ia.html">IA: patrullar y perseguir</a><a href="ejemplo-terreno.html">Terreno procedural con colisión</a><a href="ejemplo-efectos.html">Varios materiales y efectos</a><a href="ejemplo-olas.html">Olas: cambiar la malla cada frame</a></div>
         
       <div class="donate-card side-donate">
@@ -82,17 +82,112 @@
 
     <main class="doc">
       <div class="doc-inner">
-        <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>El editor</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Agua</span></nav>
+        <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>Mundo y naturaleza</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Agua</span></nav>
         <h1>Agua</h1>
-        <p class="lede">Océano FFT, lagos, ríos y la vista bajo el agua.</p>
+        <p class="lede">Mar, lagos y ríos paso a paso: qué olas da cada viento, cosas que flotan, una barca que se conduce, el coste y todos los ajustes.</p>
         <details class="toc-inline"><summary>En esta página <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><nav class="onpage"></nav></details>
         <div class="body">
+<figure class="foto"><img src="../medios/agua-muelle-1120.webp" srcset="../medios/agua-muelle-640.webp 640w, ../medios/agua-muelle-1120.webp 1120w, ../medios/agua-muelle-1680.webp 1680w" sizes="(max-width: 860px) calc(100vw - 32px), 800px" width="1680" height="928" alt="Dos barcas y dos cajas de madera flotan junto a un muelle, con el sol de frente y la espuma de una ola en primer plano" decoding="async"><figcaption>Cajas y barcas que flotan de verdad junto a un muelle. Cada una se mece con la ola que tiene debajo.</figcaption></figure>
 <p>
-  El componente <a href="componentes-entorno.html#WaterBody"><code>WaterBody</code></a> dibuja agua procedural (sin
-  texturas) en tres formas: <strong>Oceano</strong>, <strong>Lago</strong> y <strong>Rio</strong>. Todas tienen
-  reflejos, refracción con absorción por color, espuma, cáusticas, flotación con Jolt y una vista bajo el agua. Se crean
-  desde <em>GameObject &gt; Líquidos</em> (Océano / playa, Lago, Río) o con <em>generate_terrain</em> (la isla trae océano, un río y lagos).
+  Con un solo componente, <a href="componentes-entorno.html#WaterBody"><code>WaterBody</code></a>, haces el <strong>mar</strong>, un
+  <strong>lago</strong> o un <strong>río</strong>. Trae las olas, la espuma, los reflejos y la vista bajo el agua, y lo que tiene
+  física flota. No hace falta ninguna textura.
 </p>
+
+<h3 id="agua-empezar">Pon agua en tu escena</h3>
+<table>
+  <thead><tr><th>Quieres</th><th>Menú</th><th>Y después</th></tr></thead>
+  <tbody>
+    <tr><td>Un mar con playa</td><td><em>Añadir &gt; Agua &gt; Océano / playa</em></td><td>Sale a la altura 0 y llega al horizonte. Con <a href="editor-herramientas.html#terreno">el pincel del terreno</a>, baja una orilla por debajo de 0: ahí tienes la playa.</td></tr>
+    <tr><td>Un lago</td><td><em>Añadir &gt; Agua &gt; Lago</em></td><td>Es un rectángulo. Hunde el terreno y sube el lago hasta la altura que quieras: la orilla la dibuja el propio terreno.</td></tr>
+    <tr><td>Un río</td><td><em>Añadir &gt; Agua &gt; Río</em></td><td>Arrastra sus puntos en la Escena. <kbd>Mayús</kbd> + clic añade uno y <kbd>Ctrl</kbd> + clic lo quita. Luego pulsa <strong>Poner el rio sobre el terreno</strong>.</td></tr>
+  </tbody>
+</table>
+<p>
+  Arriba del componente hay cuatro botones para no empezar de cero: <strong>Mar calmo</strong>, <strong>Tormenta</strong>,
+  <strong>Lago</strong> y <strong>Pantano</strong>. Cambian el aspecto y dejan como estaban el tamaño y los puntos.
+</p>
+
+<h3 id="agua-olas">Cómo de grandes son las olas</h3>
+<p>
+  En el mar, pon <strong>Viento</strong> y olvídate del resto: la altura y la longitud de las olas salen solas, como en un mar de
+  verdad. Con el <em>Fetch</em> de fábrica (300 km de agua por delante):
+</p>
+<table>
+  <thead><tr><th>Viento</th><th>Altura de las olas</th><th>De cresta a cresta</th></tr></thead>
+  <tbody>
+    <tr><td>5 m/s, brisa</td><td>0,7 m</td><td>22 m</td></tr>
+    <tr><td>8 m/s</td><td>1,8 m</td><td>56 m</td></tr>
+    <tr><td>10 m/s, viento fresco</td><td>2,8 m</td><td>88 m</td></tr>
+    <tr><td>15 m/s</td><td>5,3 m</td><td>155 m</td></tr>
+    <tr><td>20 m/s, temporal</td><td>6,9 m</td><td>189 m</td></tr>
+  </tbody>
+</table>
+<p>
+  Con <em>Viento</em> a 0 mandan <em>Altura de ola</em> y <em>Longitud de onda</em>, puestas a mano. Para una bahía tranquila, baja
+  el <em>Fetch</em>: menos agua por delante, olas más pequeñas con el mismo viento.
+</p>
+
+<h3 id="agua-flotar">Que algo flote</h3>
+<ol>
+  <li>Ponle un <strong>Rigidbody</strong> y un collider. Ya flota: se mece con la ola que tiene debajo.</li>
+  <li>Ajusta la <strong>masa</strong>. Una caja ligera va con más de medio cuerpo fuera; una muy pesada, con siete décimas dentro.
+    Nada se hunde solo por pesar.</li>
+  <li>Si quieres que se hunda, baja el <em>Empuje</em> del agua o quítale <em>Flotación</em>. Vale para todo lo que caiga en
+    ella.</li>
+</ol>
+<figure class="foto"><img src="../medios/agua-barca-1120.webp" srcset="../medios/agua-barca-640.webp 640w, ../medios/agua-barca-1120.webp 1120w, ../medios/agua-barca-1680.webp 1680w" sizes="(max-width: 860px) calc(100vw - 32px), 800px" width="1680" height="928" alt="Una barca de madera flotando, sin agua dentro y con el reflejo del casco" loading="lazy" decoding="async"><figcaption>Dentro de una barca no se dibuja el agua, y las ondas chocan con el casco.</figcaption></figure>
+<p>
+  Este script lleva la barca con <kbd>W</kbd>, <kbd>A</kbd>, <kbd>S</kbd> y <kbd>D</kbd> o con el mando. Empuja con la física, así
+  que las olas la siguen moviendo mientras navega.
+</p>
+<p class="file">Assets/Scripts/Barca.h</p>
+<pre><code class="language-cpp">#pragma once
+#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class Barca : public Script {
+public:
+    Property&lt;float&gt; empuje{this, "empuje", 4.0f, Tooltip("En m/s²"), Range(0, 20)};
+    Property&lt;float&gt; giro{this, "giro", 40.0f, Tooltip("Grados por segundo"), Range(0, 180)};
+
+    void fixedUpdate(float dt) override;
+};</code></pre>
+<p class="file">Assets/Scripts/Barca.cpp</p>
+<pre><code class="language-cpp">#include "Barca.h"
+
+void Barca::fixedUpdate(float) {
+    Vec3 proa = entity().forward();
+    proa.y = 0.0f;   // empuja en horizontal aunque cabecee
+    const float motor = empuje * Input::axis("Vertical");
+    entity().addForce(proa.normalized() * motor, ForceMode::Acceleration);
+
+    // El balanceo es cosa del agua: el timón solo cambia el giro sobre la vertical.
+    Vec3 vuelta = entity().angularVelocity();
+    vuelta.y = -giro * Mathf::deg2rad * Input::axis("Horizontal");
+    entity().setAngularVelocity(vuelta);
+}
+
+CRAMION_SCRIPT(Barca)</code></pre>
+<p>
+  La proa es el lado <code>-Z</code> del modelo. Si tu barca está hecha mirando a otro lado, mete el modelo dentro de un objeto
+  vacío, gíralo ahí y pon el Rigidbody y el script en el de fuera.
+</p>
+
+<h3 id="agua-coste">Cuánto cuesta</h3>
+<p>Medido en una RTX 4060 Ti a 1680 × 1050, en calidad Alta y con el editor abierto:</p>
+<table>
+  <thead><tr><th>Agua</th><th>GPU por frame</th></tr></thead>
+  <tbody>
+    <tr><td>Río</td><td>0,87 ms</td></tr>
+    <tr><td>Lago</td><td>1,19 ms</td></tr>
+    <tr><td>Piscina</td><td>1,44 ms</td></tr>
+    <tr><td>Mar abierto</td><td>1,72 ms</td></tr>
+    <tr><td>Rocas y muelle de cerca</td><td>1,77 ms</td></tr>
+    <tr><td>Playa</td><td>2,12 ms</td></tr>
+  </tbody>
+</table>
+<p>En calidad Baja, la playa se queda en 1,09 ms. Lo que sigue explica cada parte y todos sus ajustes.</p>
 
 <h3 id="oceano">Océano: oleaje FFT</h3>
 <p>
@@ -103,8 +198,7 @@
 </p>
 <ul>
   <li><strong>Viento</strong> (<code>wind_speed</code>, m/s) y <strong>Fetch</strong> (<code>fetch</code>, km): con viento
-    mayor que 0 la altura y la longitud de las olas se calculan solas (un mar de 10 m/s con 300 km de fetch da olas de
-    ~2 m). Con viento 0 se usan <em>Altura de ola</em> y <em>Longitud de onda</em> a mano.</li>
+    mayor que 0 la altura y la longitud de las olas se calculan solas (<a href="#agua-olas">la tabla de arriba</a>). Con viento 0 se usan <em>Altura de ola</em> y <em>Longitud de onda</em> a mano.</li>
   <li><strong>Dirección del viento</strong> y <strong>Dispersión</strong>: hacia dónde van las olas y cuánto se abren.</li>
   <li><strong>Mar de fondo</strong> (<code>swell_height</code>, <code>swell_wavelength</code>,
     <code>swell_direction</code>): olas largas y ordenadas que llegan de una tormenta lejana, en otra dirección.</li>
@@ -130,9 +224,9 @@
   <li><strong>Color profundo</strong>: el del agua honda.</li>
   <li><strong>Luz en las crestas</strong> (<code>scattering</code>): el brillo verde turquesa de las olas a contraluz
     (la luz del sol que atraviesa la cresta).</li>
-  <li><strong>Olas en la playa</strong> (<code>shore_waves</code>): las olas se achican con la profundidad de verdad
-    (terreno, bloques y objetos), se levantan al llegar a poca agua, rompen y mueren en la arena. 1 = la altura que le
-    toca por el oleaje; 0 = sin rompientes.</li>
+  <li><strong>Olas en la playa</strong> (<code>shore_waves</code>), <strong>Variedad</strong> (<code>shore_variety</code>)
+    y <strong>Fuerza de la rotura</strong> (<code>shore_break</code>): las que llegan a la orilla. Tienen
+    <a href="#olas-playa">su apartado</a>.</li>
   <li><strong>Espuma de orilla</strong> (<code>shore_foam</code>, metros): 0 = la orilla sin espuma; desde medio metro,
     toda. En lo que corta la superficie (rocas, postes, cascos) es el ancho de la orla, con un tope de medio metro. Un
     agua quieta no hace espuma en sus orillas, aunque este valor sea alto.</li>
@@ -140,6 +234,43 @@
     burbujas, se deshace en pocos segundos y se la lleva el agua. Entre ola y ola queda agua clara.</li>
   <li><strong>Cáusticas</strong>: la luz que las olas concentran en el fondo.</li>
   <li><strong>Rugosidad</strong>, <strong>Refracción</strong> y <strong>Ondulación fina</strong>.</li>
+</ul>
+<figure class="foto"><img src="../medios/roca-mojada-1120.webp" srcset="../medios/roca-mojada-640.webp 640w, ../medios/roca-mojada-1120.webp 1120w" sizes="(max-width: 860px) calc(100vw - 32px), 800px" width="1120" height="630" alt="Una roca en el mar, oscura y mojada por abajo, con el fondo de arena visible bajo el agua clara" loading="lazy" decoding="async"><figcaption>Lo que toca el agua queda mojado: la roca, el muro y la arena se ven más oscuros y brillantes hasta donde llega la ola, con el borde irregular, y oscuros y mates por debajo.</figcaption></figure>
+
+<h3 id="olas-playa">Olas de orilla</h3>
+<figure class="foto"><img src="../medios/olas-rompe-1120.webp" srcset="../medios/olas-rompe-640.webp 640w, ../medios/olas-rompe-1120.webp 1120w, ../medios/olas-rompe-1680.webp 1584w" sizes="(max-width: 860px) calc(100vw - 32px), 800px" width="1584" height="710" alt="Una ola rompe a lo largo de una playa de arena, con el agua turquesa y dos figuras en la orilla" loading="lazy" decoding="async"><figcaption>La cresta se curva con la costa. Detrás, la arena mojada y la espuma de la ola anterior.</figcaption></figure>
+<p>
+  Mar adentro son bajas y anchas. Al perder fondo se frenan, se juntan, crecen y se afilan; rompen, siguen como un
+  rodillo de agua blanca más bajo que la ola y suben por la arena en una lámina fina que vuelve despacio. El motor mide
+  el suelo de verdad (terreno, bloques y objetos) y con él calcula cuánto tarda una ola en llegar desde cada sitio: por
+  eso se curvan con la costa, llegan algo de lado y rodean las rocas. No hay que pintar nada: basta un mar con playa.
+</p>
+<ul>
+  <li><strong>Olas en la playa</strong> (<code>shore_waves</code>, 0 a 3): su tamaño. 1 = las que le tocan a ese mar
+    (con el oleaje de fábrica, de 0,3 a 0,9 m); 3 = temporal; 0 = ninguna: se queda el oleaje de siempre.</li>
+  <li><strong>Variedad</strong> (<code>shore_variety</code>, 0 a 1): llegan en series de cinco a diez, con una o dos
+    grandes y ratos más tranquilos. Cada cresta sube, baja y se acaba a lo largo de la playa. Con 0 son todas iguales.</li>
+  <li><strong>Fuerza de la rotura</strong> (<code>shore_break</code>, 0 a 2): cuánto vuela el labio al volcar, con su
+    espuma y su salpicadura. Con 0 llegan sin romper.</li>
+</ul>
+<p>Cómo rompen lo decide la pendiente de la playa, no un ajuste:</p>
+<table>
+  <thead><tr><th>Playa</th><th>Qué hace la ola</th></tr></thead>
+  <tbody>
+    <tr><td>Tendida (1 a 3 grados)</td><td>Se derrama por la cresta y llega muy rota; la lámina sube metros por la arena.</td></tr>
+    <tr><td>Normal (4 a 8 grados)</td><td>El labio vuela, deja un hueco debajo y cae.</td></tr>
+    <tr><td>Muy empinada (más de 15 grados)</td><td>Sube y baja sin romper.</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li>La <strong>altura</strong> sale del viento, del <em>Fetch</em> y del <em>Mar de fondo</em>. El tiempo entre olas (de
+    6 a 11 segundos), del viento y del <em>Fetch</em>: con más de los dos llegan más separadas y más largas.</li>
+  <li>La <strong>arena mojada</strong> queda más oscura hasta donde llegó la última subida y se seca en medio minuto.
+    Solo brilla donde aún hay lámina.</li>
+  <li><strong>Flotar y nadar</strong> usan la misma ola que se ve, sin el labio que vuela.
+    <code>Water::height</code> también.</li>
+  <li>Se calculan a menos de un kilómetro de la cámara. Más lejos se ve el oleaje de siempre.</li>
+  <li>En un móvil en calidad Baja llegan igual, sin la lámina fina de la arena ni la salpicadura.</li>
 </ul>
 
 <h3 id="lagos">Lagos</h3>
@@ -179,8 +310,8 @@
 
 <h3 id="interaccion">Interacción</h3>
 <p>
-  Todo lo que tiene collider, Rigidbody, CharacterController (el jugador) o agente de navegación y cruza la superficie
-  mueve el agua. Las ondas son de centímetros, como en la vida real: unos 2 cm al andar, 5 al correr y 9 al caer desde
+  Todo lo que cruza la superficie mueve el agua: lo que tiene collider, Rigidbody, CharacterController (el jugador) o agente
+  de navegación, y lo que se mueve sin nada de eso. Las ondas son de centímetros, como en la vida real: unos 2 cm al andar, 5 al correr y 9 al caer desde
   2 m. Dependen de lo que ocupa el cuerpo y de su velocidad. Se abren, se frenan y se apagan. Se ven por el brillo y por
   un poco de espuma, no porque el agua salte.
 </p>
@@ -207,14 +338,42 @@
       <td>Cuánto mueve el agua lo que la cruza. 1 = como en la vida real. 0 = nada.</td></tr>
     <tr><td>Espuma en los objetos</td><td><code>contact_foam</code></td><td>1</td><td>0 a 3</td>
       <td>Espuma donde el agua que se mueve toca rocas, postes, muelles y cascos.</td></tr>
+    <tr><td>Estela</td><td><code>wake_foam</code></td><td>1</td><td>0 a 2</td>
+      <td>La espuma que deja detrás lo que cruza el agua deprisa. 0 = ninguna.</td></tr>
+    <tr><td>Duración de la estela</td><td><code>wake_seconds</code></td><td>20</td><td>1 a 120</td>
+      <td>Segundos que tarda en borrarse.</td></tr>
     <tr><td>Barcas sin agua dentro</td><td><code>dry_hulls</code></td><td>Sí</td><td>Sí o no</td>
       <td>No dibuja el agua en el hueco de una barca. Quítalo para que se vea inundada.</td></tr>
   </tbody>
 </table>
 <p>
-  Las tres están en el grupo <strong>Física</strong> del componente. <strong>Capas que lo mueven</strong>
+  Las cinco están en el grupo <strong>Física</strong> del componente. <strong>Capas que lo mueven</strong>
   (<code>ripple_layers</code>) sigue igual: solo las entidades de esas capas mueven esa agua. Por defecto, todas. Sirve
   para que, por ejemplo, el jugador y los enemigos dejen estela, pero no los disparos.
+</p>
+
+<h3 id="estela">Estelas</h3>
+<figure class="foto"><img src="../medios/estela-1120.webp" srcset="../medios/estela-640.webp 640w, ../medios/estela-1120.webp 1120w, ../medios/estela-1680.webp 1600w" sizes="(max-width: 860px) calc(100vw - 32px), 800px" width="1600" height="900" alt="Una barca de madera cruza el mar y deja detrás una estela de espuma" loading="lazy" decoding="async"><figcaption>Una barca a la carrera. La espuma se queda en su sitio y se va deshaciendo a manchas.</figcaption></figure>
+<p>
+  Lo que cruza el agua deprisa deja su rastro, como un barco:
+</p>
+<ul>
+  <li><strong>La espuma</strong> que revuelve detrás. Se queda en su sitio, hace remolinos, se ensancha y se deshace a
+    manchas: lo espeso se va antes y al final quedan hilos.</li>
+  <li><strong>Las olas en V</strong> a los lados, más altas cuanto más ancho es el casco y más rápido va: unos 15 cm en una
+    barca de 5 m a 4,5 m/s. Si van empinadas, llevan espuma en la cresta.</li>
+  <li><strong>Agua lisa</strong> por donde ha pasado, que se nota un rato después de irse la espuma.</li>
+</ul>
+<p>
+  No hay que poner nada: vale para lo que mueve la física, un script, una animación o el agente de navegación. Una barca de
+  5 m empieza a dejar estela a 1,5 m/s; una caja, antes; una persona, muy poca. Lo que se mueve <strong>sin
+  collider</strong> cuenta también, con el tamaño de lo que se ve a ras de agua, y un barco de muchas piezas es un solo casco
+  si se mueve su padre. Lo que está quieto en un río deja la suya, porque es el agua la que pasa.
+</p>
+<p>
+  Se ajusta en el grupo <strong>Física</strong> del agua: <em>Estela</em> (<code>wake_foam</code>, 0 a 2; 0 la quita) y
+  <em>Duración de la estela</em> (<code>wake_seconds</code>, de 1 a 120 s; 20 de fábrica). La estela se ve hasta a 150 m de la
+  cámara. En calidad Baja llega a 38 m.
 </p>
 
 <h3 id="rendimiento">Rendimiento</h3>
@@ -228,7 +387,7 @@
   En la más baja de los móviles no hay ondas ni reflejos de la pantalla.
 </p>
         </div>
-        <nav class="pager" aria-label="Paginación"><a href="ambiente.html"><span>← Anterior</span><b>Ambiente y clima</b></a><a class="next" href="fuego.html"><span>Siguiente →</span><b>Fuego</b></a></nav>
+        <nav class="pager" aria-label="Paginación"><a href="video.html"><span>← Anterior</span><b>Vídeo</b></a><a class="next" href="nubes-y-niebla.html"><span>Siguiente →</span><b>Nubes y niebla</b></a></nav>
         <div class="help"><span>¿Algo no queda claro o falta algo? Pregunta en el
           <a href="https://discord.gg/zG7rSsUGEz" target="_blank" rel="noopener">Discord</a>.</span>
           <a href="https://paypal.me/evan2025" target="_blank" rel="noopener" class="btn btn-outline btn-sm"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></svg>Apoyar el proyecto</a></div>
@@ -250,7 +409,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.2. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 3.3. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -260,11 +419,13 @@
       </nav>
     </div>
   </footer>
-
+  <script src="codigo.js?v=0e85ed3e56"></script>
   <script>
     // Solo el codigo con lenguaje (los arboles de carpetas y la salida quedan tal cual).
-    hljs.configure({ cssSelector: 'pre code[class*="language-"]' });
-    hljs.highlightAll();
+    if (window.hljs) {
+      hljs.configure({ cssSelector: 'pre code[class*="language-"]' });
+      hljs.highlightAll();
+    }
     const ICON_COPY = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>', ICON_CHECK = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
 
     // Tema claro / oscuro.
@@ -360,10 +521,18 @@
     const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     const ICON_PAGE = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>', ICON_HASH = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>', ICON_CODE = '<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/></svg>';
     let hits = [], sel = 0;
-    const suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8);
+    // El indice pesa mas que la pagina: se baja al ir a buscar (al acercar el raton o al abrir el buscador).
+    let suggested = [], indexing = null;
+    const loadIndex = () => indexing ??= new Promise((ok, fail) => {
+      const s = document.createElement("script");
+      s.src = "search.js?v=12abdd68a3"; s.onload = ok; s.onerror = fail;
+      document.head.append(s);
+    }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
+      .catch(() => { indexing = null; });
     const render = () => {
       const q = input.value.trim();
       const list = q ? hits : suggested;
+      if (!window.CRAMION_SEARCH) { box.innerHTML = '<p class="none">Cargando el índice...</p>'; return; }
       if (!list.length) { box.innerHTML = '<p class="none">Sin resultados para "' + esc(q) + '".</p>'; return; }
       box.innerHTML = (q ? "" : '<p class="heading">Páginas</p>') + list.map((h, i) => `
         <a href="${h.u}" class="${i === sel ? "sel" : ""}">
@@ -373,15 +542,18 @@
         </a>`).join("");
       box.querySelector("a.sel")?.scrollIntoView({ block: "nearest" });
     };
-    const openSearch = () => { cmd.hidden = false; document.body.style.overflow = "hidden"; sel = 0; render(); setTimeout(() => input.focus(), 0); };
+    const openSearch = () => { cmd.hidden = false; document.body.style.overflow = "hidden"; sel = 0; render(); setTimeout(() => input.focus(), 0); loadIndex().then(find); };
     const closeSearch = () => { cmd.hidden = true; document.body.style.overflow = ""; input.value = ""; hits = []; };
-    document.getElementById("search-open").addEventListener("click", openSearch);
+    const opener = document.getElementById("search-open");
+    opener.addEventListener("click", openSearch);
+    opener.addEventListener("pointerenter", loadIndex, { once: true });
     cmd.addEventListener("click", ev => { if (ev.target === cmd) closeSearch(); });
-    input.addEventListener("input", () => {
+    const find = () => {
+      if (!window.CRAMION_SEARCH) { render(); return; }
       const q = norm(input.value.trim());
       sel = 0;
       if (!q) { hits = []; render(); return; }
-      const words = q.split(/\s+/);
+      const words = q.split(/\s+/).filter((w, i, l) => l.length < 2 || !/^(a|al|con|de|del|el|en|la|las|los|para|por|un|una|y)$/.test(w));
       hits = window.CRAMION_SEARCH
         .map(e => {
           const t = norm(e.t), all = t + " " + norm(e.g) + " " + norm(e.d || "");
@@ -391,7 +563,8 @@
         })
         .filter(Boolean).sort((a, b) => a.score - b.score).slice(0, 20).map(x => x.e);
       render();
-    });
+    };
+    input.addEventListener("input", find);
     input.addEventListener("keydown", ev => {
       const list = input.value.trim() ? hits : suggested;
       if (ev.key === "ArrowDown") { sel = Math.min(sel + 1, list.length - 1); render(); ev.preventDefault(); }
@@ -400,7 +573,7 @@
     });
     document.addEventListener("keydown", ev => {
       const typing = /INPUT|TEXTAREA/.test(document.activeElement.tagName);
-      if ((ev.key === "k" && (ev.ctrlKey || ev.metaKey)) || (ev.key === "/" && !typing)) { ev.preventDefault(); cmd.hidden ? openSearch() : closeSearch(); }
+      if ((ev.key.toLowerCase() === "k" && (ev.ctrlKey || ev.metaKey)) || (ev.key === "/" && !typing)) { ev.preventDefault(); cmd.hidden ? openSearch() : closeSearch(); }
       if (ev.key === "Escape") { if (!cmd.hidden) closeSearch(); setMenu(false); }
     });
   </script>

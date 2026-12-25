@@ -343,6 +343,7 @@ void main() {
     s.occlusion = mix(1.0, texture(occlusion_map, v_uv).r, push.material.z);
     s.emission = toLinear(texture(emissive_map, v_uv).rgb) * push.emissive.rgb;
     s.refraction = 0.0;
+    s.translucency = 0.0;  // (solo cuenta en lo opaco)
     s.uv = v_uv;
     s.worldPosition = v_world_position;
     s.vertexNormal = n;

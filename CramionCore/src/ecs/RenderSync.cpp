@@ -25,6 +25,7 @@
 #include "CramionCore/gameplay/Accessibility.h"
 #include "CramionCore/environment/FogVolume.h"
 #include "CramionCore/lighting/ReflectionProbes.h"
+#include "CramionCore/terrain/GroundLibrary.h"
 #include "CramionCore/terrain/TerrainGrid.h"
 #include "CramionCore/terrain/TerrainTools.h"
 #include "RenderSyncTransparents.h"  // v3-transparentes
@@ -320,6 +321,10 @@ cvar::CVar<bool> g_async_terrain_layers("render.terrain.AsyncLayers", true,
                                         "Leer y subir las texturas de las capas del terreno en otro hilo "
                                         "(apagado: al momento, como antes)",
                                         cvar::Saved);
+cvar::CVar<int> g_ground_quality("render.terrain.GroundQuality", -1,
+                                 "Suelo sin repeticion: -1 = segun la tarjeta grafica, 0 = una muestra por capa (la mas "
+                                 "barata), 1 = completo, 2 = completo con el relieve de cerca",
+                                 cvar::Saved, -1, 2);
 cvar::CVar<bool> g_rt_async_terrain("render.rt.AsyncTerrain", true,
                                     "Trazado de rayos: vertices y color del terreno en otro hilo (apagado: en el "
                                     "principal, como antes)",
@@ -1297,6 +1302,7 @@ asset::ModelData RenderSync::buildVariant(const asset::ModelData& base, const st
     v.nodes = base.nodes;
     v.bones = base.bones;
     v.animations = base.animations;
+    v.blend_shapes = base.blend_shapes;  // sin ellas, lo que lleva .crmat no movia sus formas
     // Sus LODs y UV de lightmap: sin ellos todo objeto con .crmat se dibujaba
     // siempre con la malla completa. Ademas, con los mismos indices la GPU
     // comparte vertices e indices con el original (SkinnedModel).
@@ -2872,7 +2878,7 @@ void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float de
         p.wind = core::Vec4{body->wind_direction * kRad, body->wind_spread * kRad, body->flow_speed, body->detail};
         p.look = core::Vec4{body->roughness, body->refraction, body->caustics, body->shore_foam};
         p.extra = core::Vec4{body->shore_waves, body->scattering, 0.0f, 0.0f};
-        p.under = core::Vec4{body->god_rays, body->particles, 0.0f, body->contact_foam};
+        p.under = core::Vec4{body->god_rays, body->particles, body->wake_seconds, body->contact_foam};
         // Oceano FFT: el espectro del primero (el mismo que usa la flotacion).
         if (body->type == water::WaterType::Ocean && ocean_spectrum == nullptr) {
             ocean_spectrum = water::oceanSpectrum(*body);
@@ -2982,13 +2988,10 @@ void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float de
         bodies.push_back(std::move(desc));
     });
     rivers_ = std::move(seen);
+    joinRivers(water_bodies, bodies);
     renderer.setWaterBodies(bodies, water::waterTime(), underwater);
     gfx::WaterFieldDesc field;
-    // Olas de orilla: el periodo y la altura con que llega el oleaje del oceano.
-    if (ocean_spectrum != nullptr) {
-        const core::Vec2 shore = water::oceanShore(ocean_spectrum->significant_height, ocean_spectrum->peak_wavelength);
-        field.shore = core::Vec4{shore.x, shore.y, water::kShoreSlope, 0.0f};
-    } else if (!bodies.empty() || water::blockWater().surface) {
+    if (ocean_spectrum == nullptr && (!bodies.empty() || water::blockWater().surface)) {
         // Sin oceano, el rizado de lagos, rios y bloques sale de una brisa.
         static const water::WaterBody breeze = [] {
             water::WaterBody b;
@@ -3078,15 +3081,108 @@ void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float de
                 gfx::WaterGroundLevel{level.heights.data(), level.corner_x, level.corner_z, level.version};
         }
     }
+
+    // --- Olas de orilla ---
+    // Las de una sola agua: el primer oceano que las tenga o, si no, la de alrededor de la camara.
+    int surf = -1;
+    for (std::size_t i = 0; i < water_bodies.size() && surf < 0; ++i) {
+        if (water_bodies[i].body->type == water::WaterType::Ocean && water_bodies[i].body->shore_waves > 0.0f) surf = static_cast<int>(i);
+    }
+    if (surf < 0 && nearest >= 0 && water_bodies[static_cast<std::size_t>(nearest)].body->type == water::WaterType::Lake) surf = nearest;
+    const water::ShoreSea sea = surf >= 0 ? water::shoreSea(*water_bodies[static_cast<std::size_t>(surf)].body) : water::ShoreSea{};
+    if (sea.height > 0.0f) {
+        const Vec3 origin = transformPoint(water_bodies[static_cast<std::size_t>(surf)].matrix, Vec3{});
+        if (main_view) water::updateShore(origin, sea);
+        field.shore = core::Vec4{sea.period, sea.height, sea.variety, static_cast<float>(surf)};
+        field.shore_more = core::Vec4{sea.power, sea.wind.x, sea.wind.y, 0.0f};
+        field.shore_origin = core::Vec2{origin.x, origin.z};
+        if (const std::shared_ptr<const water::ShoreMap> map = water::shoreMap(); map != nullptr && std::abs(map->origin.y - origin.y) < 0.25f) {
+            static_assert(water::ShoreMap::kLevels == static_cast<int>(gfx::kWaterShoreLevels) &&
+                              water::ShoreLevel::kSize == static_cast<int>(gfx::kWaterShoreSize),
+                          "el mapa de llegada, igual en la CPU y la GPU");
+            constexpr std::size_t kTexels = std::size_t{8} * gfx::kWaterShoreSize * gfx::kWaterShoreSize;
+            constexpr std::size_t kBlocks = std::size_t{gfx::kWaterShoreBlocks} * gfx::kWaterShoreBlocks;  // (detras, en que bloques hay orilla)
+            for (std::size_t l = 0; l < gfx::kWaterShoreLevels; ++l) {
+                const std::shared_ptr<const water::ShoreLevel>& level = map->levels[l];
+                if (level == nullptr || !level->waves) continue;
+                field.shore_map[l] = gfx::WaterShoreLevel{level, level->texels.data(),
+                                                          core::Vec4{level->corner.x, level->corner.y, level->cell, 1.0f}, level->version,
+                                                          level->texels.size() == kTexels + kBlocks ? level->texels.data() + kTexels : nullptr};
+            }
+        }
+    } else if (main_view) {
+        water::clearShore();
+    }
     gatherRipples(world, delta_seconds, camera_position, around, field);
     renderer.setWaterField(std::move(field));
+}
+
+// Donde un tramo de rio empieza (o acaba) dentro de otro, los dos estan casi a la misma altura: el que se dibuja despues
+// aparece poco a poco, para que no se vea un agua encima de otra ni un corte. Solo se mide cuando cambia alguno.
+void RenderSync::joinRivers(const std::vector<RippleWater>& waters, std::vector<gfx::WaterBodyDesc>& bodies) {
+    // Cuantos metros de `mine`, desde una punta, van por dentro de `other`.
+    const auto overlap = [](const water::RiverLine& mine, bool from_end, const water::RiverLine& other) {
+        constexpr float kLongest = 90.0f;
+        float reached = 0.0f;
+        const std::size_t count = mine.samples.size();
+        if (count < 2 || other.samples.size() < 2) return reached;
+        for (std::size_t k = 0; k < count; ++k) {
+            const water::RiverSample& s = mine.samples[from_end ? count - 1 - k : k];
+            if (!other.mayContain(s.position)) break;
+            float nearest = std::numeric_limits<float>::max();
+            const water::RiverSample* there = nullptr;
+            for (const water::RiverSample& o : other.samples) {
+                const float dx = s.position.x - o.position.x;
+                const float dz = s.position.z - o.position.z;
+                const float d = dx * dx + dz * dz;
+                if (d >= nearest) continue;
+                nearest = d;
+                there = &o;
+            }
+            // (mas alla de su punta ya no hay otro rio)
+            const float past = (s.position.x - there->position.x) * there->tangent.x + (s.position.z - there->position.z) * there->tangent.z;
+            const bool beyond = (there == &other.samples.back() && past > 0.6f) || (there == &other.samples.front() && past < -0.6f);
+            if (beyond || nearest > 0.2f * there->width * there->width || std::abs(s.position.y - there->position.y) > 0.8f) break;
+            reached = std::abs(s.distance - mine.samples[from_end ? count - 1 : 0].distance);
+            if (reached > kLongest) break;
+        }
+        return reached;
+    };
+    std::vector<std::pair<std::uint64_t, std::size_t>> rivers;  // su firma y su sitio en `bodies`
+    std::uint64_t key = 1469598103934665603ull;
+    for (std::size_t i = 0; i < waters.size() && i < bodies.size(); ++i) {
+        if (waters[i].line == nullptr) continue;
+        rivers.emplace_back(waters[i].line->hash, i);
+        key = (key ^ waters[i].line->hash) * 1099511628211ull;
+    }
+    if (key != river_joints_key_) {
+        river_joints_key_ = key;
+        river_joints_.assign(rivers.size(), core::Vec4{});
+        for (std::size_t a = 0; a < rivers.size(); ++a) {
+            const water::RiverLine& mine = *waters[rivers[a].second].line;
+            core::Vec4& joint = river_joints_[a];
+            joint.w = mine.samples.empty() ? 0.0f : mine.samples.back().distance;
+            for (std::size_t b = 0; b < a; ++b) {
+                joint.x = std::max(joint.x, overlap(mine, false, *waters[rivers[b].second].line));
+                joint.y = std::max(joint.y, overlap(mine, true, *waters[rivers[b].second].line));
+            }
+        }
+    }
+    for (std::size_t a = 0; a < rivers.size(); ++a) {
+        core::Vec4& extent = bodies[rivers[a].second].params.extent;
+        extent.x = river_joints_[a].x;
+        extent.y = river_joints_[a].y;
+        extent.w = river_joints_[a].w;
+    }
 }
 
 // Ondas: todo lo que tiene collider (o Rigidbody, o es un agente de
 // navegacion, o un CharacterController: el jugador) y cruza la superficie del
 // agua de alrededor de la camara, si su capa esta en las `ripple_layers` de esa
 // agua. Da igual como se mueva: fisica, script, animacion o el gizmo del
-// editor. Cuanta agua aparta lo dice water::rippleSource (centimetros, por lo
+// editor; y lo que se mueve sin collider, con la caja de lo que se ve (un barco
+// de muchas piezas que lleva un script es un solo cuerpo). Lo que va deprisa
+// deja ademas su estela. Cuanta agua aparta lo dice water::rippleSource (centimetros, por lo
 // que ocupa y su velocidad); las ondas las mueve la GPU, y chocan con lo que se
 // dibuja (water_maps.comp), no con sus colliders. En un rio lo quieto tambien
 // deja estela: el agua pasa por el.
@@ -3107,31 +3203,35 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
     // del editor el jugador nunca dejaba ondas.
     if (field.body < 0 || field.distance > kHullReach) {
         if (delta_seconds > 0.0f) {
+            ripple_versions_.clear();
             ripple_previous_.clear();
-            ripple_clock_ = 0.0f;
-            ripple_elapsed_ = 0.0f;
         }
         return;
     }
+    // Cada frame simula justo lo que ha durado, repartido en pasos de 1/60 s como
+    // mucho. A pasos fijos, a 144 FPS mas de la mitad de los frames no tenian ninguno
+    // (el cuerpo seguia y su onda se quedaba) y a 45 iban de uno en uno o de dos en
+    // dos: a tirones.
     if (delta_seconds > 0.0f) {
-        ripple_clock_ = std::min(ripple_clock_ + delta_seconds, 4.0f * kStep);  // un frame muy lento no las dispara
-        ripple_elapsed_ += delta_seconds;
-        field.steps = static_cast<std::uint32_t>(ripple_clock_ / kStep + 1e-3f);
-        ripple_clock_ = std::max(ripple_clock_ - static_cast<float>(field.steps) * kStep, 0.0f);
+        const float lasted = std::min(delta_seconds, 4.0f * kStep);  // un frame muy lento no las dispara
+        field.steps = std::clamp(static_cast<std::uint32_t>(std::ceil(lasted / kStep - 0.05f)), 1u, 4u);
+        field.step_seconds = lasted / static_cast<float>(field.steps);
     }
-    const float seconds = ripple_elapsed_;  // desde el paso anterior
+    const float seconds = std::max(delta_seconds, 0.0f);
     const bool stepping = field.steps > 0;
     const water::WaterBody* body = water.body;
     const water::BlockWater& blocks = water::blockWater();
     const std::uint32_t layers = body != nullptr ? body->ripple_layers : 0xFFFFFFFFu;
     const float strength = body != nullptr ? body->ripple_strength : 1.0f;
     const bool dry_hulls = body == nullptr || body->dry_hulls;
+    const float wake_foam = body != nullptr ? std::max(body->wake_foam, 0.0f) : 1.0f;
+    field.wake_seconds = body != nullptr ? std::max(body->wake_seconds, 0.5f) : 20.0f;
     // Cuanto pueden levantar las olas la superficie sobre el nivel en reposo.
     float waves = 0.2f;
     if (body != nullptr) {
         waves += 1.6f * body->wave_height;
         if (body->type == water::WaterType::Ocean) {
-            waves += 1.6f * water::oceanSpectrum(*body)->significant_height + body->swell_height + field.shore.y * body->shore_waves;
+            waves += 1.6f * water::oceanSpectrum(*body)->significant_height + body->swell_height + field.shore.y;
         }
     }
     const auto rest_level = [&](const Vec3& p) { return field.level.x * p.x + field.level.y * p.z + field.level.z; };
@@ -3174,6 +3274,27 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
             at = node != nullptr ? node->parent : entt::null;
         }
         return root;
+    };
+    // Sin cuerpo que lo lleve: con lo que lo mueve (el padre mas alto que tambien ha cambiado de sitio).
+    ripple_versions_now_.clear();
+    const auto moved_now = [&](entt::entity h) {
+        const Transform* t = pool_find(transform_pool, h);
+        if (t == nullptr) return false;
+        ripple_versions_now_.try_emplace(h, t->version);
+        const auto before = ripple_versions_.find(h);
+        return before != ripple_versions_.end() && before->second != t->version;
+    };
+    const auto owner_of = [&](entt::entity h) {
+        entt::entity top = root_of(h);
+        if (body_pool.contains(top) || is_character(top)) return top;
+        const Hierarchy* node = pool_find(hierarchy_pool, top);
+        for (entt::entity at = node != nullptr ? node->parent : entt::null; at != entt::null && registry.valid(at);) {
+            if (!moved_now(at)) break;
+            top = at;
+            const Hierarchy* above = pool_find(hierarchy_pool, at);
+            at = above != nullptr ? above->parent : entt::null;
+        }
+        return top;
     };
 
     // Caja local (en el espacio de la entidad) de su forma de colision.
@@ -3310,14 +3431,8 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
     groups.clear();
     ripple_group_of_.clear();
     std::size_t near_count = 0;
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (nearby[i] == 0) continue;
-        const entt::entity h = candidates[i];
-        if (is_trigger(h) || !active_in_hierarchy(h)) continue;
-        ++near_count;
-        const entt::entity root = root_of(h);
+    const auto add_part = [&](entt::entity h, entt::entity root) {
         const bool character = is_character(root);
-        if (character && h != root) continue;  // un personaje: solo su capsula
         const auto [slot, fresh] = ripple_group_of_.try_emplace(root, static_cast<std::uint32_t>(groups.size()));
         if (fresh) {
             RippleGroup g;
@@ -3336,7 +3451,7 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
         Vec3 mx{};
         bool round = false;
         const bool own_shape = local_shape(h, mn, mx, round);
-        if (!own_shape && !g.fallback) continue;  // ya tiene formas de verdad
+        if (!own_shape && !g.fallback) return;  // ya tiene formas de verdad
         if (own_shape && g.fallback) {
             g.fallback = false;
             g.min_u = g.min_v = g.bottom = 1e30f;
@@ -3360,6 +3475,50 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
             g.bottom = std::min(g.bottom, corner.y);
             g.top = std::max(g.top, corner.y);
         }
+    };
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (nearby[i] == 0) continue;
+        const entt::entity h = candidates[i];
+        if (is_trigger(h) || !active_in_hierarchy(h)) continue;
+        ++near_count;
+        const entt::entity root = owner_of(h);
+        if (is_character(root) && h != root) continue;  // un personaje: solo su capsula
+        add_part(h, root);
+    }
+    // Y lo que se mueve sin collider: solo lo que toca la superficie (del barco, el casco; no las velas).
+    const std::size_t shaped = groups.size();
+    // (Sigue contando unos frames despues del ultimo cambio: un script a 50 Hz no lo mueve en todos.)
+    for (std::size_t i = 0; stepping && i < actor_moved_.size() && i < actor_entities_.size(); ++i) {
+        if (actor_moved_[i] == 0) continue;
+        --actor_moved_[i];
+        const entt::entity h = actor_entities_[i];
+        if (h == entt::null || !registry.valid(h)) continue;
+        if (body_pool.contains(h) || box_pool.contains(h) || sphere_pool.contains(h) || capsule_pool.contains(h) || mesh_pool.contains(h) ||
+            wheel_pool.contains(h) || is_character(h)) {
+            continue;
+        }
+        Vec3 mn{};
+        Vec3 mx{};
+        const Transform* transform = pool_find(transform_pool, h);
+        if (transform == nullptr || transform->dirty || !actorLocalBounds(static_cast<std::uint32_t>(i), mn, mx)) continue;
+        const Mat4& m = transform->world_matrix;
+        const Vec3 center = transformPoint(m, (mn + mx) * 0.5f);
+        const Vec3 half = (mx - mn) * 0.5f;
+        const auto reach_along = [&](int axis) {
+            return std::abs((&half.x)[0] * m.m[0][axis]) + std::abs((&half.x)[1] * m.m[1][axis]) + std::abs((&half.x)[2] * m.m[2][axis]);
+        };
+        const float level = rest_level(center);
+        const float tall = reach_along(1);
+        if (std::max(reach_along(0), reach_along(2)) > kMaxSource || std::abs(center.x - camera_position.x) > kHullReach ||
+            std::abs(center.z - camera_position.z) > kHullReach || center.y - tall > level + waves || center.y + tall < level - waves - 1.0f) {
+            continue;
+        }
+        const entt::entity root = owner_of(h);
+        // (de un personaje cuenta su capsula, y de un cuerpo con colliders, sus colliders)
+        const auto group = ripple_group_of_.find(root);
+        if (is_character(root) || (group != ripple_group_of_.end() && group->second < shaped && !groups[group->second].fallback)) continue;
+        ++near_count;
+        add_part(h, root);
     }
 
     // --- Lo que aparta cada uno ---
@@ -3415,11 +3574,19 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
                 const float dz = center.z - previous->second.center.z;
                 moved = std::sqrt(dx * dx + dz * dz);
                 now.walked = previous->second.walked + moved;
+                // Lo que avanza por el agua: en un rio, a lo quieto le llega la corriente.
+                const float swept_x = dx - field.drift.x * seconds;
+                const float swept_z = dz - field.drift.y * seconds;
+                const float swept = std::sqrt(swept_x * swept_x + swept_z * swept_z);
+                // Lo que mueve el raton en el editor, o un script que solo mueve a 50 Hz,
+                // avanza a golpes: sin la media, cada golpe daba el suyo al agua.
+                const float blend = 1.0f - std::exp(-seconds / 0.08f);
+                now.pace = previous->second.pace + (swept / std::max(seconds, 1e-4f) - previous->second.pace) * blend;
             }
             positions[g.root] = now;
             const float speed = known ? core::length(center - previous->second.center) / std::max(seconds, 1e-4f) : 1000.0f;
             // Mas de 30 m/s es un teletransporte, no movimiento.
-            if (known && speed < 30.0f && big < kMaxSource && away < kRippleReach) {
+            if (known && speed < 30.0f && big < kMaxSource && away < (big > 0.7f ? kHullReach : kRippleReach)) {
                 water::RippleBody moving;
                 // Desde el agua: en un rio, lo quieto avanza contra la corriente.
                 moving.from = core::Vec2{previous->second.center.x + field.drift.x * seconds,
@@ -3431,12 +3598,14 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
                 moving.submerged_before = previous->second.submerged;
                 moving.submerged = now.submerged;
                 moving.seconds = seconds;
+                moving.speed = now.pace;
                 moving.walker = g.walker;
                 moving.walked = now.walked;
                 // Hundido del todo, cuanto mas hondo menos se nota arriba.
                 const float deep = std::max(level - g.top, 0.0f);
                 const water::RippleSource s = water::rippleSource(moving, strength * std::exp(-deep / (0.6f * small + 0.1f)));
-                if (s.draft > 0.0004f || std::abs(s.sink) > 0.0004f || s.foam > 0.01f) {
+                const float wake = std::min(s.wake * wake_foam, 1.0f);
+                if (s.draft > 0.0004f || std::abs(s.sink) > 0.0004f || s.foam > 0.01f || wake > 0.01f) {
                     gfx::WaterRippleSource out;
                     out.from = s.from;
                     out.to = s.to;
@@ -3446,6 +3615,8 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
                     out.draft = s.draft;
                     out.sink = s.sink;
                     out.foam = s.foam;
+                    out.wake = wake;
+                    out.long_waves = s.long_waves;
                     out.coarse = s.coarse;
                     sources.emplace_back(away, out);
                 }
@@ -3502,7 +3673,7 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
         // Las de este paso pasan a ser las anteriores; las viejas se vacian en
         // el proximo (sin soltar su memoria).
         std::swap(ripple_previous_, positions);
-        ripple_elapsed_ = 0.0f;
+        std::swap(ripple_versions_, ripple_versions_now_);
     }
 }
 
@@ -3841,8 +4012,9 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
         ++forest_count;
         const core::Vec3 p = e.worldPosition();
         const float values[] = {f.area, f.density, f.pine, f.oak, f.birch, f.min_scale, f.max_scale, f.min_height,
-                                f.max_height, f.max_slope, p.x, p.y, p.z};
-        const int ints[] = {f.seed, f.max_instances, f.on_terrain ? 1 : 0};
+                                f.max_height, f.max_slope, p.x, p.y, p.z, f.dryness};
+        const int ints[] = {f.seed, f.max_instances, f.on_terrain ? 1 : 0, f.look, f.variety,
+                            (f.species1_on ? 1 : 0) | (f.species2_on ? 2 : 0) | (f.species3_on ? 4 : 0)};
         const std::uint32_t id = entt::to_integral(handle);
         mix_input(&id, sizeof(id));
         mix_input(values, sizeof(values));
@@ -3987,9 +4159,10 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
         const core::Vec3 p = e.worldPosition() + world_origin;
         // Solo lo que cambia la siembra (no las distancias de dibujo).
         const float values[] = {f.area, f.density, f.pine, f.oak, f.birch, f.min_scale, f.max_scale, f.min_height,
-                                f.max_height, f.max_slope, p.x, p.y, p.z};
+                                f.max_height, f.max_slope, p.x, p.y, p.z, f.dryness};
         hash_bytes(values, sizeof(values));
-        const int ints[] = {f.seed, f.max_instances, f.on_terrain ? 1 : 0};
+        const int ints[] = {f.seed, f.max_instances, f.on_terrain ? 1 : 0, f.look, f.variety,
+                            (f.species1_on ? 1 : 0) | (f.species2_on ? 2 : 0) | (f.species3_on ? 4 : 0)};
         hash_bytes(ints, sizeof(ints));
         std::uint64_t forest_key = 1469598103934665603ull;
         mix_into(forest_key, values, sizeof(values));
@@ -4224,8 +4397,14 @@ std::uint64_t layersHash(const std::vector<terrain::TerrainLayer>& layers) {
         bytes(values, sizeof(values));
         // Triplanar y altura (TERRENO 3.0).
         bytes(l.height_map.data(), l.height_map.size());
+        // Superficie y segunda version (suelo sin repeticion).
+        for (const std::string* path : {&l.surface_map, &l.second_albedo, &l.second_normal, &l.second_surface}) {
+            bytes("|", 1);
+            bytes(path->data(), path->size());
+        }
         const float extra[] = {l.triplanar ? 1.0f : 0.0f, l.triplanar_sharpness, l.height_from_alpha ? 1.0f : 0.0f,
-                               l.height_scale, l.height_offset};
+                               l.height_scale, l.height_offset, l.no_repeat, l.strata, l.second_tiling, l.second_amount,
+                               l.relief};
         bytes(extra, sizeof(extra));
     }
     return h;
@@ -4245,6 +4424,7 @@ void RenderSync::syncTerrains(World& world, gfx::VulkanRenderer& renderer, const
     terrain_gpu_stats_ = TerrainGpuStats{};
     renderer.setGrassPoolSize(static_cast<std::uint32_t>(std::max(g_grass_pool.get(), 0)));
     renderer.setTerrainAsyncLayers(g_async_terrain_layers.get());
+    renderer.setTerrainGroundQuality(g_ground_quality.get());
     renderer.setRayTracingAsyncTerrain(g_rt_async_terrain.get());
     renderer.setTaaTuning(g_taa_frame_weight.get(), g_taa_reactive_weight.get(), g_taa_reactive_strength.get());
     // Preparaciones abandonadas: se sueltan cuando su copia termino (sin
@@ -4388,11 +4568,30 @@ void RenderSync::syncTerrains(World& world, gfx::VulkanRenderer& renderer, const
                     l.height_from_alpha = layer.height_from_alpha;
                     l.height_scale = layer.height_scale;
                     l.height_offset = layer.height_offset;
+                    l.no_repeat = terrain::groundKeepsPattern(layer) ? 0.0f : layer.no_repeat;  // (un adoquinado, en su sitio)
+                    l.strata = layer.strata;
+                    const auto image = [&](const std::string& path) {
+                        return path.empty() ? std::filesystem::path{} : assets_.database().root() / std::filesystem::path(path);
+                    };
+                    l.surface = image(layer.surface_map);
+                    l.second_albedo = image(layer.second_albedo);
+                    l.second_normal = image(layer.second_normal);
+                    l.second_surface = image(layer.second_surface);
+                    l.second_tiling = layer.second_tiling;
+                    l.second_amount = layer.second_amount;
+                    l.relief = layer.relief;
                     desc.layers.push_back(std::move(l));
                 }
             }
             desc.height_blend = comp.height_blend;
             desc.blend_contrast = comp.blend_contrast;
+            desc.no_repeat = comp.no_repeat;
+            desc.variation = comp.variation;
+            desc.close_relief = comp.close_relief;
+            // Las teselas de una rejilla siguen el mismo dibujo: sin costuras.
+            const terrain::TerrainTile* tile = e.tryGet<terrain::TerrainTile>();
+            desc.pattern_offset = tile != nullptr ? core::Vec2{static_cast<float>(tile->x) * desc.size, static_cast<float>(tile->z) * desc.size}
+                                                  : core::Vec2{0.0f, 0.0f};
             // Hierba: el componente en la misma entidad.
             const foliage::Grass* grass = e.tryGet<foliage::Grass>();
             desc.grass = grass != nullptr ? grass->desc() : gfx::GrassDesc{};
@@ -5428,6 +5627,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         const Transform* transform = cacheable ? own_transform : nullptr;
         const std::uint64_t transform_version = transform != nullptr ? transform->version : ~0ull;
         if (transform == nullptr || state.bounds_version != transform_version) {
+            if (transform != nullptr && state.bounds_version != ~0ull) actor_moved_[actor_slot] = kMovedFrames;
             const anim::Aabb& box = model_bounds_[*model];
             const Vec3 center = (box.min + box.max) * 0.5f;
             state.bounds_center = transformPoint(world_matrix, center);
@@ -5518,6 +5718,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         // (al final estan todos; updateSockets y entityForActor saltan los nulos).
         actor_entities_.assign(total, static_cast<entt::entity>(entt::null));
         actor_models_.assign(total, 0u);
+        if (actor_moved_.size() != total) actor_moved_.assign(total, 0);
         // 0: en serie y en su orden; 1: en paralelo; 2: en paralelo con la pose
         // de reposo buscada antes; 3: en serie al final (su matriz de mundo
         // estaba sin calcular).
@@ -5846,7 +6047,7 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
         clouds.coverage = std::clamp(sky->cloud_coverage, 0.0f, 1.0f);
         clouds.density = std::max(sky->cloud_density, 0.0f);
         clouds.type = std::clamp(sky->cloud_type, 0.0f, 1.0f);
-        clouds.bottom = std::max(sky->cloud_height, 50.0f);
+        clouds.bottom = std::max(sky->cloud_height, 0.0f);
         clouds.thickness = std::max(sky->cloud_thickness, 100.0f);
         clouds.wind_speed = std::max(sky->wind_speed, 0.0f);
         clouds.wind_direction = sky->wind_direction;

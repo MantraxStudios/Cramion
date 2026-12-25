@@ -63,6 +63,7 @@ Preferences parse(std::string_view text) {
         const std::string_view key = trim(line.substr(0, eq));
         const std::string_view value = trim(line.substr(eq + 1));
         if (key == "EscalaInterfaz") readFloat(value, 0.5f, 3.0f, p.ui_scale);
+        else if (key == "ModoInterfaz") parseUiMode(value, p.ui_mode);
         else if (key == "RecuadroModo") readInt(value, 0, 2, p.box_mode);
         else if (key == "RecuadroRaiz") readBool(value, p.box_roots);
         else if (key == "AjusteVerticeRadio") readFloat(value, 4.0f, 200.0f, p.vertex_snap_radius);
@@ -83,6 +84,7 @@ std::string format(const Preferences& p) {
     std::snprintf(radius, sizeof(radius), "%.0f", static_cast<double>(p.vertex_snap_radius));
     std::string out = "# Preferencias del editor de Cramion en este PC (Editar > Preferencias)\n";
     out += "EscalaInterfaz=" + std::string(scale) + "\n";
+    out += "ModoInterfaz=" + std::string(uiModeId(p.ui_mode)) + "\n";
     out += "RecuadroModo=" + std::to_string(p.box_mode) + "\n";
     out += "RecuadroRaiz=" + std::string(p.box_roots ? "1" : "0") + "\n";
     out += "AjusteVerticeRadio=" + std::string(radius) + "\n";
@@ -95,7 +97,12 @@ std::string format(const Preferences& p) {
     return out;
 }
 
-std::string layoutSections(std::string_view ini) {
+namespace {
+
+// Las secciones ("[Tipo][Nombre]" y sus lineas) que cumplen `wanted`, que
+// recibe la linea de su cabecera. Lo que va antes de la primera, fuera.
+template <class Wanted>
+std::string sections(std::string_view ini, const Wanted& wanted) {
     std::string out;
     bool keep = false;
     while (!ini.empty()) {
@@ -103,14 +110,31 @@ std::string layoutSections(std::string_view ini) {
         std::string_view line = ini.substr(0, end);
         ini = end == std::string_view::npos ? std::string_view() : ini.substr(end + 1);
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        if (!line.empty() && line.front() == '[') {
-            // "[Tipo][Nombre]": solo las ventanas y el acoplado.
-            keep = line.starts_with("[Window][") || line.starts_with("[Docking][");
-        }
+        if (!line.empty() && line.front() == '[') keep = wanted(line);
         if (!keep) continue;
         out += line;
         out += '\n';
     }
+    return out;
+}
+
+bool isLayoutSection(std::string_view header) {
+    return header.starts_with("[Window][") || header.starts_with("[Docking][");
+}
+
+bool isModeSection(std::string_view header) {
+    return isLayoutSection(header) || header.starts_with("[CramionVentanas][");
+}
+
+}  // namespace
+
+std::string layoutSections(std::string_view ini) {
+    return sections(ini, isLayoutSection);
+}
+
+std::string iniForMode(std::string_view current, std::string_view target) {
+    std::string out = sections(current, [](std::string_view header) { return !isModeSection(header); });
+    out += sections(target, isModeSection);
     return out;
 }
 

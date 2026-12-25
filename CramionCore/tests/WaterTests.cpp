@@ -8,9 +8,11 @@
 #include "CramionCore/physics/PhysicsSystem.h"
 #include "CramionCore/water/Ripples.h"
 #include "CramionCore/water/WaterGround.h"
+#include "CramionCore/water/WaterShore.h"
 #include "CramionCore/water/Water.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -303,7 +305,76 @@ void testRipples() {
     jump.to = core::Vec2{40.0f, 0.0f};
     jump.submerged = 3.0f;
     const RippleSource capped = rippleSource(jump);
-    check(capped.draft <= 0.13f * 0.5f * 1.36f && std::abs(capped.sink) < 0.05f, "ni un tiron enorme pasa del tope");
+    // (una caja de 1 m aparta como mucho 12 cm; una persona, 6)
+    check(capped.draft <= 0.12f && std::abs(capped.sink) < 0.05f, "ni un tiron enorme pasa del tope");
+    jump.walker = true;
+    jump.half_u = 0.35f;
+    check(rippleSource(jump).draft <= 0.13f * 0.35f * 1.36f, "y el de una persona, menos");
+}
+
+// La estela: nada quieto ni despacio, mucha con velocidad, antes en lo corto que en lo largo, y
+// se borra poco a poco (lo espeso, primero).
+void testWakes() {
+    std::printf("Estelas\n");
+    const auto wake = [](float half_u, float half_v, float speed, bool walker = false, float strength = 1.0f) {
+        RippleBody body;
+        body.half_u = half_u;
+        body.half_v = half_v;
+        body.submerged = body.submerged_before = 0.4f;
+        body.to = core::Vec2{speed / 60.0f, 0.0f};
+        body.walker = walker;
+        return rippleSource(body, strength);
+    };
+    check(wake(2.5f, 0.9f, 0.0f).wake == 0.0f, "una barca quieta no deja estela");
+    check(wake(2.5f, 0.9f, 0.6f).wake < 0.02f, "ni despacio");
+    check(wake(2.5f, 0.9f, 3.0f).wake > 0.5f, "a 3 m/s, si");
+    check(wake(2.5f, 0.9f, 5.0f).wake > 0.95f, "y a 5 m/s, toda");
+    check(wake(0.5f, 0.5f, 1.5f).wake > wake(2.5f, 0.9f, 1.5f).wake, "una caja la hace antes que una barca larga");
+    check(wake(0.35f, -1.0f, 1.4f, true).wake < 0.5f, "quien anda por el agua deja poca");
+    check(wake(2.5f, 0.9f, 5.0f, false, 0.0f).wake == 0.0f, "con las ondas a 0, ninguna");
+    check(wake(2.5f, 0.9f, 4.5f).long_waves > 0.4f && wake(0.35f, -1.0f, 4.5f, true).long_waves == 0.0f, "las olas largas, solo lo grande");
+    check(std::abs(wakeLeft(1.0f, 0.0f, 20.0f) - 1.0f) < 1e-4f, "recien hecha, entera");
+    const float soon = wakeLeft(1.0f, 5.0f, 20.0f);
+    const float later = wakeLeft(1.0f, 20.0f, 20.0f);
+    const float gone = wakeLeft(1.0f, 60.0f, 20.0f);
+    check(soon > 0.4f && soon < 0.65f, "a los 5 s queda la mitad");
+    check(later > 0.1f && later < 0.25f && gone < 0.05f, "a los 20 s, hilos; al minuto, nada");
+    check(wakeLeft(1.0f, 10.0f, 40.0f) > wakeLeft(1.0f, 10.0f, 10.0f), "con mas duracion aguanta mas");
+}
+
+// Una barca de 5 x 1,8 m a 4,5 m/s: abre una V de olas a los lados, delante no llega nada y
+// hacia los dos lados es igual.
+void testKelvinWake() {
+    std::printf("La V de una barca\n");
+    RippleSimulation sim(192, RippleSimulation::kCoarseCell);
+    constexpr float kSpeed = 4.5f;
+    constexpr int kSteps = 270;
+    float x = -14.0f;
+    for (int i = 0; i < kSteps; ++i) {
+        RippleBody body;
+        body.half_u = 2.5f;
+        body.half_v = 0.9f;
+        body.submerged = body.submerged_before = 0.4f;
+        body.from = core::Vec2{x, 0.0f};
+        x += kSpeed / 60.0f;
+        body.to = core::Vec2{x, 0.0f};
+        sim.update(Vec3{0.0f, 2.0f, 0.0f}, 1.0f / 60.0f, {rippleSource(body)});
+    }
+    float side = 0.0f;   // a los lados, por detras de la proa
+    float ahead = 0.0f;  // a 5 m de la proa
+    float uneven = 0.0f;
+    for (int i = 0; i < 60; ++i) {
+        const float back = static_cast<float>(i) * 0.2f;
+        const float left = sim.heightAt(x - back, 3.5f);
+        const float right = sim.heightAt(x - back, -3.5f);
+        side = std::max(side, std::abs(left));
+        uneven = std::max(uneven, std::abs(left - right));
+        ahead = std::max(ahead, std::abs(sim.heightAt(x + 7.5f, static_cast<float>(i - 30) * 0.2f)));
+    }
+    std::printf("  (a 3,5 m del centro, olas de %.1f cm; 5 m por delante, %.1f cm)\n", side * 100.0f, ahead * 100.0f);
+    check(side > 0.07f && side < 0.4f, "a los lados se abren olas que se ven (de 7 a 40 cm)");
+    check(ahead < 0.2f * side, "por delante el agua sigue en calma");
+    check(uneven < 0.15f * side, "y son iguales a los dos lados");
 }
 
 // Un muro quieto que atraviesa el agua: detras no llegan las ondas (salvo lo
@@ -352,6 +423,39 @@ void testRippleObstacles() {
 }
 
 // El fondo: con el, las olas se achican, y en la playa hay olas de orilla.
+// Una ola que llega de fuera choca con un muro: delante crece (rebota), detras queda
+// abrigo, y en mar abierto no cambia nada.
+void testIncomingWave() {
+    std::printf("\n[La ola que choca con lo solido]\n");
+    const float k = 2.0f * 3.14159265f / 3.0f;  // olas de 3 m y 20 cm de alto, hacia +x
+    const auto wave = [k](float x, float, float t) { return 0.10f * std::sin(k * x - std::sqrt(9.81f * k) * t); };
+    RippleObstacle wall;
+    wall.x = 2.0f;
+    wall.half_u = 0.8f;
+    wall.half_v = 6.0f;
+    const auto run = [&](bool with_wall) {
+        RippleSimulation sim(128, RippleSimulation::kCoarseCell);
+        sim.incoming = wave;
+        const std::vector<RippleObstacle> obstacles = with_wall ? std::vector<RippleObstacle>{wall} : std::vector<RippleObstacle>{};
+        std::array<float, 3> top{};  // la mayor altura del agua entera: pegada al muro, a 3 m por delante y detras
+        for (int i = 1; i <= 60 * 9; ++i) {
+            sim.update(Vec3{0.0f, 0.0f, 0.0f}, 1.0f / 60.0f, {}, obstacles);
+            if (i < 60 * 5) continue;
+            const float t = static_cast<float>(i) / 60.0f;
+            const float at[3] = {0.95f, -1.8f, 3.3f};
+            for (std::size_t n = 0; n < 3; ++n) top[n] = std::max(top[n], std::abs(wave(at[n], 0.0f, t) + sim.heightAt(at[n], 0.0f)));
+        }
+        return top;
+    };
+    const std::array<float, 3> open = run(false);
+    const std::array<float, 3> walled = run(true);
+    std::printf("  mar abierto %.3f %.3f %.3f m, con el muro %.3f (pegada) %.3f (delante) %.3f (detras)\n", open[0], open[1], open[2],
+                walled[0], walled[1], walled[2]);
+    check(std::abs(open[0] - 0.10f) < 0.005f && std::abs(open[2] - 0.10f) < 0.005f, "sin nada en medio la ola pasa igual");
+    check(walled[0] > 0.13f && walled[0] < 0.30f, "contra el muro la ola sube mas que en mar abierto");
+    check(walled[2] < 0.075f, "detras del muro hay abrigo");
+}
+
 void testGround() {
     std::printf("El fondo\n");
     // Una playa: el suelo sube 1 m cada 15 hacia +Z; la orilla (nivel 0), en z = 0.
@@ -389,6 +493,7 @@ void testGround() {
     updateGround(Vec3{0.0f, 2.0f, -10.0f}, 3, beach);
     const WaterBody ocean = oceanPreset();
     const core::Mat4 at_origin = core::Mat4::identity();
+    updateShore(Vec3{}, shoreSea(ocean), true);
     float deep = 0.0f;
     float shallow = 0.0f;
     float inland = 0.0f;
@@ -402,8 +507,163 @@ void testGround() {
     std::printf("  (olas: a 40 m de hondo %.2f m, con 27 cm de agua %.2f m, 12 m tierra adentro %.2f m)\n", deep, shallow, inland);
     check(shallow < deep * 0.6f && shallow < 0.35f, "con poca agua, olas pequenas");
     check(inland < 0.12f, "no pasan por encima de la tierra");
+    clearShore();
     clearGround();
     check(depthAt(0.0f, 0.0f, 0.0f) == kDeepWater, "vacio, otra vez hondo");
+}
+
+// Las olas que llegan a la playa: el mapa de llegada y la forma de cada una (la misma cuenta que se dibuja).
+void testShore() {
+    std::printf("Olas de orilla\n");
+    clearShore();
+    clearGround();
+    // El suelo sube 1 m cada 15 hacia +Z; la orilla, en z = 0.
+    const auto beach = [](float, float z, float& height) {
+        height = z / 15.0f;
+        return true;
+    };
+    for (int i = 0; i < 12; ++i) updateGround(Vec3{0.0f, 2.0f, -10.0f}, 21, beach);
+    ShoreSea sea;
+    sea.period = 7.0f;
+    sea.height = 1.0f;
+    sea.wind = core::Vec2{0.25f, 0.968f};
+    updateShore(Vec3{}, sea, true);
+    const std::shared_ptr<const ShoreMap> map = shoreMap();
+    const bool ready = map != nullptr && map->levels[0] != nullptr && map->levels[0]->waves;
+    check(ready, "en la playa hay mapa de llegada");
+    if (!ready) return;
+
+    // Lo que tarda una ola desde 2 m de hondura: la integral de 1 / raiz(g h).
+    const ShoreLevel& near_level = *map->levels[0];
+    const auto cell = [&](float x, float z) {
+        const int cx = static_cast<int>(std::lround((x - near_level.corner.x) / near_level.cell));
+        const int cz = static_cast<int>(std::lround((z - near_level.corner.y) / near_level.cell));
+        return static_cast<std::size_t>(cz) * ShoreLevel::kSize + static_cast<std::size_t>(cx);
+    };
+    const core::Vec4 from = near_level.arrival[cell(0.0f, -30.0f)];
+    const float expected = 2.0f * 15.0f / std::sqrt(9.81f) * (std::sqrt(2.1f) - std::sqrt(0.1f));
+    std::printf("  (desde 2 m de hondura tarda %.1f s; llega %.1f m a un lado y %.1f delante, con pendiente %.3f)\n", from.x, from.y, from.z, from.w);
+    check(std::abs(from.x - expected) < 0.6f, "llega cuando le deja el fondo");
+    check(std::abs(from.z - 30.0f) < 1.0f && std::abs(from.w - 1.0f / 15.0f) < 0.012f, "a la orilla, con la pendiente de esa playa");
+    check(near_level.depth[cell(0.0f, -30.0f)].y > 0.8f, "y viene de mar abierto");
+    const auto coast = [&](float x, float z) {
+        const std::size_t c = cell(x, z);  // (16 x 16 bloques de 16 celdas, detras de las dos capas)
+        return near_level.texels[std::size_t{8} * ShoreLevel::kSize * ShoreLevel::kSize + c / ShoreLevel::kSize / 16 * 16 + c % ShoreLevel::kSize / 16] != 0;
+    };
+    check(coast(0.0f, -6.0f) && !coast(0.0f, -230.0f) && !coast(0.0f, 110.0f), "y se sabe en que trozos del mapa hay orilla");
+
+    // Sin escalones: ni a lo largo de la ola ni de un instante al siguiente. (En tierra se mira lo que asoma: la
+    // lamina acaba por debajo de la arena, y ahi ya no cuenta.)
+    const auto seen = [&](core::Vec2 p, float t) { return std::max(shoreHeight(*map, sea, p, t), p.y / 15.0f); };
+    float step = 0.0f;
+    float jump = 0.0f;
+    for (int k = 0; k < 40; ++k) {
+        const float t = 100.0f + static_cast<float>(k) * 3.37f;
+        const float x = static_cast<float>(k % 9) * 7.3f - 30.0f;
+        float before = seen(core::Vec2{x, -60.0f}, t);
+        for (float z = -59.99f; z < 5.0f; z += 0.01f) {
+            const float here = seen(core::Vec2{x, z}, t);
+            if (std::abs(here - before) > step) step = std::abs(here - before);
+            before = here;
+        }
+    }
+    for (int k = 0; k < 12; ++k) {
+        const core::Vec2 p{static_cast<float>(k) * 9.0f - 50.0f, -2.0f * static_cast<float>(k)};
+        float before = shoreHeight(*map, sea, p, 200.0f);
+        for (float t = 200.005f; t < 260.0f; t += 0.005f) {
+            const float here = shoreHeight(*map, sea, p, t);
+            jump = std::max(jump, std::abs(here - before));
+            before = here;
+        }
+    }
+    std::printf("  (en 1 cm sube como mucho %.1f cm; en 5 ms, %.1f cm)\n", step * 100.0f, jump * 100.0f);
+    check(step < 0.05f && jump < 0.08f, "la superficie es seguida, sin escalones entre una ola y la siguiente");
+
+    // Cada una de un tamano: las crestas que pasan por un sitio con metro y medio de agua en media hora.
+    std::vector<float> crests;
+    std::vector<float> gaps;
+    float last_crest = -1.0f;
+    float a = 0.0f;
+    float b = 0.0f;
+    for (float t = 0.0f; t < 1800.0f; t += 0.05f) {
+        const float c = shoreHeight(*map, sea, core::Vec2{0.0f, -22.5f}, t);
+        if (b > a && b >= c && b > 0.05f) {
+            crests.push_back(b);
+            if (last_crest > 0.0f) gaps.push_back(t - last_crest);
+            last_crest = t;
+        }
+        a = b;
+        b = c;
+    }
+    float mean = 0.0f;
+    float tallest = 0.0f;
+    for (float h : crests) {
+        mean += h;
+        tallest = std::max(tallest, h);
+    }
+    mean /= static_cast<float>(std::max<std::size_t>(crests.size(), 1));
+    std::vector<float> sorted = crests;
+    std::sort(sorted.begin(), sorted.end());
+    const float middle = sorted.empty() ? 0.0f : sorted[sorted.size() / 2];
+    const auto [least, most] = std::minmax_element(gaps.begin(), gaps.end());
+    std::printf("  (%zu olas en media hora: media %.2f m, la mitad por debajo de %.2f, la mayor %.2f; de %.1f a %.1f s entre dos)\n", crests.size(),
+                mean, middle, tallest, gaps.empty() ? 0.0f : *least, gaps.empty() ? 0.0f : *most);
+    check(crests.size() > 150 && crests.size() < 330, "llega una cada siete segundos, mas o menos");
+    check(tallest > mean * 1.6f && middle < mean * 1.1f, "muchas medianas y de vez en cuando una grande");
+    check(!gaps.empty() && *most > *least * 1.5f, "y no a intervalos exactos");
+
+    // La cresta no es una pared recta: a lo largo de la playa sube y baja.
+    float low = 10.0f;
+    float high = 0.0f;
+    for (float x = -80.0f; x <= 80.0f; x += 4.0f) {
+        float top = 0.0f;
+        for (float t = 300.0f; t < 307.0f; t += 0.1f) top = std::max(top, shoreHeight(*map, sea, core::Vec2{x, -22.5f}, t));
+        low = std::min(low, top);
+        high = std::max(high, top);
+    }
+    std::printf("  (la misma ola, a lo largo de 160 m: de %.2f a %.2f m)\n", low, high);
+    check(high > low * 1.5f, "la misma ola sube y baja a lo largo de la playa");
+
+    // Rompe perdiendo altura, y la lamina sube por la arena y se vuelve.
+    float outside = 0.0f;
+    float inside = 0.0f;
+    float up_the_sand = 0.0f;
+    int covered = 0;
+    for (float t = 0.0f; t < 400.0f; t += 0.1f) {
+        outside = std::max(outside, shoreHeight(*map, sea, core::Vec2{0.0f, -21.0f}, t));
+        inside = std::max(inside, shoreHeight(*map, sea, core::Vec2{0.0f, -4.0f}, t));
+        for (float z = 0.5f; z < 20.0f; z += 0.5f) {
+            const float thick = shoreHeight(*map, sea, core::Vec2{0.0f, z}, t) - z / 15.0f;
+            if (thick > 0.0f) up_the_sand = std::max(up_the_sand, z);
+            if (z == 3.0f && thick > 0.0f) ++covered;  // (20 cm sobre el nivel: a un tercio de lo que suben las grandes)
+        }
+    }
+    std::printf("  (de %.2f m con 1,4 m de agua a %.2f m con 27 cm; sube %.1f m por la arena; a 3 m de la orilla hay agua el %.0f %% del rato)\n",
+                outside, inside, up_the_sand, static_cast<float>(covered) / 40.0f);
+    check(inside < outside * 0.8f, "rota, va perdiendo altura");
+    check(up_the_sand > 1.5f && up_the_sand < 14.0f, "la lamina sube por la arena");
+    check(covered > 400 && covered < 3400, "y se retira");
+
+    // Sin olas de orilla no se suma nada, y las del lago solo si se piden.
+    ShoreSea none = sea;
+    none.height = 0.0f;
+    check(shoreHeight(*map, none, core::Vec2{0.0f, -10.0f}, 5.0f) == 0.0f, "con el tamano a cero, nada");
+    check(shoreSea(lakePreset()).height == 0.0f && shoreSea(oceanPreset()).height > 0.2f, "de fabrica, el mar las lleva y el lago no");
+
+    // Un valle 20 m por encima del mar con el suelo cargado solo alrededor: donde se acaba el suelo no empieza el mar.
+    clearShore();
+    clearGround();
+    const auto valley = [](float x, float z, float& height) {
+        height = 20.0f;
+        return std::abs(x) < 150.0f && std::abs(z) < 150.0f;
+    };
+    for (int i = 0; i < 12; ++i) updateGround(Vec3{0.0f, 22.0f, 0.0f}, 21, valley);
+    updateShore(Vec3{}, sea, true);
+    const std::shared_ptr<const ShoreMap> inland = shoreMap();
+    check(inland != nullptr && inland->levels[0] != nullptr && inland->levels[1] != nullptr && !inland->levels[0]->waves && !inland->levels[1]->waves,
+          "tierra adentro no hay orilla donde acaba el suelo cargado");
+    clearShore();
+    clearGround();
 }
 
 // Lo que flota se mece, no bota: una caja que cae al agua se queda quieta pronto.
@@ -587,8 +847,12 @@ int main() {
     testScene();
     testBuoyancy();
     testRipples();
+    testWakes();
+    testKelvinWake();
     testRippleObstacles();
+    testIncomingWave();
     testGround();
+    testShore();
     testCalmFloat();
     testFloatsByWeight();
     testRiverFoam();

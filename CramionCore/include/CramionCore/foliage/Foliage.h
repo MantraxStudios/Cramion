@@ -11,17 +11,23 @@
 //     celda sale de la densidad), en un punto al azar de ella.
 //   - Sobre el terreno que haya debajo (su altura), sin pasar de la pendiente
 //     maxima ni bajar de la altura minima (el mar, la playa).
-//   - Tres especies (pino, roble y abedul) mezcladas con los pesos dados, con
-//     giro, escala y tono al azar. Misma semilla = mismo bosque.
+//   - Tres especies (de doce) mezcladas con los pesos dados, con giro, escala y
+//     tono al azar. Misma semilla = mismo bosque.
+//   - De cada especie hay hasta seis individuos distintos (variety): jovenes,
+//     viejos, inclinados, uno medio seco... repartidos por la semilla.
 
 #include "CramionCore/ecs/Reflection.h"
 #include "CramionCore/terrain/Terrain.h"
 
+#include <CramionFX/asset/PlantGenerator.h>
 #include <CramionFX/vk/FoliagePass.h>
 #include <CramionFX/vk/TerrainPass.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 namespace cramion::foliage {
@@ -78,9 +84,16 @@ struct Foliage {
 
     // Especies (arboles procedurales): tipo de cada una de las 3 (pesos de
     // arriba: pine/oak/birch = especie 1/2/3) y como son.
-    int species1 = 0;   // asset::TreeKind (0 pino, 1 abeto, 2 roble, 3 abedul, 4 palmera, 5 sauce)
+    int species1 = 0;   // asset::TreeKind (0 pino, 1 abeto, 2 roble, 3 abedul, 4 palmera, 5 sauce, 6 encina...)
     int species2 = 2;
     int species3 = 3;
+    // Apagada, sus arboles no salen (los de las otras no se mueven de sitio).
+    bool species1_on = true;
+    bool species2_on = true;
+    bool species3_on = true;
+    int look = 0;       // asset::TreeLook (0 realista: hojas y cortezas escaneadas; 1 clasico: los de antes de la 3.3)
+    int variety = 6;    // individuos distintos de cada especie (1 = todos iguales); en el realista
+    float dryness = 0.0f;  // cuanto amarillean las hojas de este bosque (0..1); en el realista
     int tree_seed = 1;
     float tree_height = 1.0f;     // multiplica la altura de fabrica
     float leaf_density = 1.0f;
@@ -102,9 +115,46 @@ enum class GrassMix : int {
     Riverside,      // ribera: juncos, totora, hierba alta
     Moor,           // paramo: matas, brezo, juncos en lo hondo, pocas flores
     Custom,         // la lista `plants`
+    Species,        // especie a especie: las encendidas en `species`
 };
-// Las plantas de una mezcla (vacia con None y Custom).
+// Las plantas de una mezcla (vacia con None, Custom y Species).
 std::vector<gfx::GrassPlant> grassMixPlants(GrassMix mix);
+
+// --- Especie a especie ---
+
+// Una especie en un terreno: si crece, cuanta (1 = lo normal en ella) y de que tamano.
+struct GrassSpecies {
+    bool on = false;
+    float amount = 1.0f;
+    float size = 1.0f;
+    bool operator==(const GrassSpecies&) const = default;
+};
+// Una por cada asset::PlantKind, en su orden.
+using GrassSpeciesSet = std::array<GrassSpecies, asset::kPlantKindCount>;
+
+// Como se llama y donde se ensena cada una. `key` es su nombre en la escena, en
+// los guiones y en el MCP: "boj" son los campos species_boj, species_boj_amount
+// y species_boj_size.
+struct GrassSpeciesInfo {
+    const char* key;
+    const char* label;
+    const char* group;
+    const char* help;
+};
+const GrassSpeciesInfo& grassSpeciesInfo(asset::PlantKind kind);
+// Todas, por grupos (Hierbas, Flores, Helechos y juncos, Arbustos...): el orden del Inspector.
+const std::array<asset::PlantKind, asset::kPlantKindCount>& grassSpeciesOrder();
+// Por su clave o su nombre, sin distinguir mayusculas ni acentos.
+std::optional<asset::PlantKind> findGrassSpecies(std::string_view name);
+
+// Mezclas hechas para empezar (los botones del Inspector y del generador de terreno).
+enum class GrassPreset : int { All = 0, None, Meadow, Forest, Mediterranean, Riverside, Mountain, Dry };
+inline constexpr std::array<const char*, 8> kGrassPresetNames = {
+    "Todas", "Ninguna", "Pradera", "Bosque", "Matorral mediterr\u00e1neo", "Ribera", "Monta\u00f1a", "Seco"};
+GrassSpeciesSet grassPreset(GrassPreset preset);
+std::optional<GrassPreset> findGrassPreset(std::string_view name);  // sin distinguir mayusculas ni acentos
+// La de un terreno nuevo: de todo un poco, cada cosa en su sitio y sin llenarlo.
+GrassSpeciesSet newTerrainSpecies();
 
 // Hierba (en la misma entidad que un Terreno): millones de briznas generadas
 // en la GPU alrededor de la camara donde el terreno tiene su capa de hierba.
@@ -140,10 +190,25 @@ struct Grass {
     float plant_distance = 1.0f;  // escala de hasta donde se ven
     float moisture = 0.45f;       // humedad general (0 seco, 1 encharcado)
     std::vector<gfx::GrassPlant> plants;  // solo con GrassMix::Custom
+    GrassSpeciesSet species{};            // solo con GrassMix::Species
+    float species_amount = 1.0f;          // cantidad de todas a la vez
+    float species_groves = 0.9f;          // los arbustos: 1 = en manchas con claros limpios, 0 = repartidos
+
+    // Encender, apagar o cambiar una especie, y saber como esta. Con otra mezcla
+    // puesta, el terreno pasa a "Por especies" con las que ya tenia.
+    void setSpecies(asset::PlantKind kind, bool on);
+    void setSpecies(asset::PlantKind kind, const GrassSpecies& state);
+    GrassSpecies speciesState(asset::PlantKind kind) const { return speciesInUse()[static_cast<std::size_t>(kind)]; }
+    GrassSpeciesSet speciesInUse() const;
+    void prepare(GrassPreset preset);  // y pasa a "Por especies"
 
     void reflect(ecs::PropertyVisitor& v);
+    // Solo sus plantas: los botones de mezclas y las casillas (tambien las del
+    // generador de terreno). true si se cambio o se leyo alguna.
+    bool reflectSpecies(ecs::PropertyVisitor& v);
     gfx::GrassDesc desc() const;
-    // La mezcla que toca (Automatic, ya decidida) y sus plantas.
+    // La mezcla que toca (Automatic, ya decidida) y sus plantas. Con Species, su
+    // peso son las plantas por m2 de cada una.
     GrassMix resolvedMix() const;
     std::vector<gfx::GrassPlant> plantsInUse() const;
 };

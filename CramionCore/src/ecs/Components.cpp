@@ -11,6 +11,30 @@
 
 namespace cramion::ecs {
 
+std::string plainName(std::string_view text) {
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c == 0xC3 && i + 1 < text.size()) {  // UTF-8: de U+00C0 a U+00FF
+            const auto d = static_cast<unsigned char>(static_cast<unsigned char>(text[++i]) | 0x20u);
+            if (d >= 0xA0 && d <= 0xA5) out += 'a';
+            else if (d >= 0xA8 && d <= 0xAB) out += 'e';
+            else if (d >= 0xAC && d <= 0xAF) out += 'i';
+            else if (d == 0xB1) out += 'n';
+            else if (d >= 0xB2 && d <= 0xB6) out += 'o';
+            else if (d >= 0xB9 && d <= 0xBC) out += 'u';
+            continue;
+        }
+        if (c == '_' || c == '-' || c == ' ') {
+            if (!out.empty() && out.back() != ' ') out += ' ';
+        } else {
+            out += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
 // -----------------------------------------------------------------------------
 // Transform
 // -----------------------------------------------------------------------------
@@ -255,10 +279,21 @@ void Sky::reflect(PropertyVisitor& v) {
                 FloatRange{0.05f, 3.0f, 0.01f, "%.2f", true});
         v.field({"cloud_type", "Tipo", "0 = estratos (capa baja y plana), 0.5 = cumulos, 1 = cumulonimbos (torres de tormenta)"},
                 cloud_type, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
-        v.field({"cloud_height", "Altura", "Base de las nubes sobre el suelo"}, cloud_height,
-                FloatRange{200.0f, 6000.0f, 10.0f, "%.0f m"});
-        v.field({"cloud_thickness", "Grosor", "Cuanto pueden crecer hacia arriba"}, cloud_thickness,
-                FloatRange{300.0f, 9000.0f, 10.0f, "%.0f m"});
+        v.field({"cloud_height", "Altura de la base (m)",
+                 "A que altitud empiezan. Baja (200 a 1500) = mar de nubes con las montanas asomando; alta (3000 a 12000) "
+                 "= nubes de altura. La camara puede subir, atravesarlas y verlas desde arriba"},
+                cloud_height, FloatRange{0.0f, 12000.0f, 10.0f, "%.0f m"});
+        v.field({"cloud_thickness", "Grosor (m)", "Cuanto pueden crecer hacia arriba desde la base"}, cloud_thickness,
+                FloatRange{100.0f, 12000.0f, 10.0f, "%.0f m"});
+        // La cima que resulta. No se guarda: es la base mas el grosor.
+        if (!v.wantsAllFields()) {
+            float top = cloud_height + cloud_thickness;
+            if (v.field({"cloud_top", "Altura de la cima (m)",
+                         "Hasta donde llegan las torres: la base mas el grosor. Al cambiarla cambia el grosor"},
+                        top, FloatRange{100.0f, 24000.0f, 10.0f, "%.0f m"})) {
+                cloud_thickness = std::clamp(top - cloud_height, 100.0f, 12000.0f);
+            }
+        }
         v.field({"wind_speed", "Viento", "Velocidad a la que se mueven"}, wind_speed,
                 FloatRange{0.0f, 60.0f, 0.1f, "%.1f m/s"});
         v.field({"wind_direction", "Direccion del viento"}, wind_direction, FloatRange{0.0f, 360.0f, 1.0f, "%.0f grados"});
@@ -525,11 +560,12 @@ void blendPostProcess(gfx::PostProcessSettings& o, const gfx::PostProcessSetting
         b(o.contact_shadows, v.contact_shadows);
         f(o.contact_shadow_length, v.contact_shadow_length);
         f(o.contact_shadow_distance, v.contact_shadow_distance);
-        // La luz volumetrica se funde por su densidad.
+        // La luz volumetrica se funde por la densidad del polvo; encendida sin
+        // polvo tambien vale (ilumina la niebla y los volumenes de niebla).
         const float from = o.volumetric_light ? o.volumetric_density : 0.0f;
         const float to = v.volumetric_light ? v.volumetric_density : 0.0f;
         o.volumetric_density = lerpf(from, to, t);
-        o.volumetric_light = o.volumetric_density > 0.0f;
+        o.volumetric_light = (o.volumetric_light && t < 1.0f) || (v.volumetric_light && t > 0.0f);
         f(o.volumetric_anisotropy, v.volumetric_anisotropy);
         f(o.volumetric_min_distance, v.volumetric_min_distance);
         f(o.volumetric_max_distance, v.volumetric_max_distance);
@@ -543,6 +579,14 @@ void blendPostProcess(gfx::PostProcessSettings& o, const gfx::PostProcessSetting
         } else if (t >= 0.5f) {
             o.fog_max_distance = v.fog_max_distance;
         }
+        f(o.fog_base_height, v.fog_base_height);
+        f(o.fog_banks, v.fog_banks);
+        f(o.fog_bank_size, v.fog_bank_size);
+        c(o.fog_wind, v.fog_wind);
+        c(o.fog_color, v.fog_color);
+        f(o.fog_anisotropy, v.fog_anisotropy);
+        f(o.fog_sky, v.fog_sky);
+        f(o.fog_volume_distance, v.fog_volume_distance);
     }
     if (mask & kPostPerformance) {
         b(o.lods, v.lods);
@@ -1009,11 +1053,17 @@ void PostProcessing::reflect(PropertyVisitor& v) {
                 s.volumetric_max_distance = std::min(s.volumetric_min_distance + 1.0f, 500.0f);
             }
         }
-        v.field({"fog_density", "Niebla", "Densidad de la niebla por altura a nivel 0 (1/m). 0.0018 = bruma de un "
-                                          "escenario pequeno; 0.0002 = mundo abierto (se ve a kilometros); 0 = sin niebla"},
+        v.field({"fog_density", "Niebla", "Densidad de la niebla a la altura de su base (1/m). 0.0002 = mundo abierto (se "
+                                          "ve a kilometros); 0.0018 = bruma; 0.02 = niebla espesa (se ve a unos 150 m); "
+                                          "0 = sin niebla. Con la luz volumetrica encendida la iluminan el sol y las "
+                                          "lamparas, con sus sombras y sus rayos"},
                 s.fog_density, FloatRange{0.0f, 0.05f, 0.0001f, "%.4f /m"});
-        v.field({"fog_height_falloff", "Niebla: caida con la altura", "Lo rapido que se aclara al subir (1/m): mas = "
-                                                                     "solo a ras de suelo"},
+        v.field({"fog_base_height", "Niebla: altura de la base (m)",
+                 "Altura del mundo a la que tiene esa densidad: pon la del fondo del valle o la del agua. Por debajo se "
+                 "espesa (hondonadas) y por encima se aclara"},
+                s.fog_base_height, FloatRange{-2000.0f, 5000.0f, 0.5f, "%.1f m"});
+        v.field({"fog_height_falloff", "Niebla: caida con la altura",
+                 "Lo rapido que se aclara al subir (1/m): 0.02 = sube unos 50 m; 0.1 = unos 10 m, a ras de suelo"},
                 s.fog_height_falloff, FloatRange{0.0001f, 1.0f, 0.001f, "%.3f /m"});
         v.field({"fog_min_distance", "Niebla: desde (m)",
                  "La niebla empieza a acumularse a esta distancia de la camara: lo cercano queda nitido y el "
@@ -1022,6 +1072,32 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.field({"fog_max_distance", "Niebla: hasta (m)",
                  "Deja de acumularse mas alla (lo de mas lejos no se vela mas). 0 = sin limite"},
                 s.fog_max_distance, FloatRange{0.0f, 20000.0f, 10.0f, "%.0f m"});
+        v.field({"fog_color", "Niebla: color", "Color de las gotas: blanco = el del sol y el cielo de cada hora. Un tono "
+                                               "suave basta (polvo, humo, pantano)"},
+                s.fog_color, Vec3Kind::Color);
+        if (all || (s.volumetric_light && s.fog_density > 0.0f)) {
+            v.field({"fog_banks", "Niebla: bancos",
+                     "Cuanto se rompe en bancos y jirones: 0 = lisa; 0.5 = zonas mas y menos espesas; 1 = bancos sueltos "
+                     "con aire limpio en medio. No cambia cuanta niebla hay en total. Necesita la luz volumetrica"},
+                    s.fog_banks, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+            v.field({"fog_bank_size", "Niebla: tamano de los bancos (m)",
+                     "Lo que mide un banco de lado a lado: 10 = un claro del bosque; 40 = un prado; 200 = un valle"},
+                    s.fog_bank_size, FloatRange{2.0f, 1000.0f, 1.0f, "%.0f m"});
+            v.field({"fog_wind", "Niebla: viento (m/s)", "Hacia donde la arrastra y lo deprisa que va. 1 o 2 m/s = brisa"},
+                    s.fog_wind, Vec3Kind::Position);
+            v.field({"fog_anisotropy", "Niebla: hacia donde dispersa",
+                     "0 = por igual; 0.7 = gotas de verdad: brilla mirando hacia el sol y las lamparas, y de espaldas "
+                     "queda azulada"},
+                    s.fog_anisotropy, FloatRange{0.0f, 0.95f, 0.01f, "%.2f", true});
+            v.field({"fog_sky", "Niebla: cuanto tapa el cielo",
+                     "El horizonte lo tapa siempre. Esto es para el cielo de arriba: 0 = limpio, 1 = lo que tapa de "
+                     "verdad (dentro de una niebla espesa no se ve)"},
+                    s.fog_sky, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+            v.field({"fog_volume_distance", "Niebla: volumen hasta (m)",
+                     "Hasta donde es un volumen con bancos, sombras y rayos. Mas alla sigue la misma niebla, lisa. Mas "
+                     "corto = mas detalle cerca; no cambia el coste"},
+                    s.fog_volume_distance, FloatRange{50.0f, 600.0f, 5.0f, "%.0f m"});
+        }
         v.endGroup();
     }
 

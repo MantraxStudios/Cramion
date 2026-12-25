@@ -1,0 +1,137 @@
+<foto medio="valle" alt="Un camino de tierra entre la hierba, árboles junto a un río y un acantilado al fondo">Hierba, árboles, agua, nubes y sombras en la misma imagen. Cada cosa cuesta algo, y se puede medir.</foto>
+<p>
+  Para ir a 60 FPS, el juego tiene 16,7 milisegundos (ms) para cada imagen. Para ir a 30, tiene 33,3. Antes de quitar nada, mira
+  en qué se van.
+</p>
+
+<h3 id="fluido-mirar">1. Mira qué lo frena</h3>
+<ol>
+  <li>En <em>Ventana &gt; Configuración gráfica</em>, apaga <strong>VSync</strong> mientras mides. Con él, los FPS no
+    pasan de los de tu pantalla.</li>
+  <li>Abre <em>Ventana &gt; Estadísticas</em>, dale a Play y ponte donde el juego va peor.</li>
+  <li>Compara los dos tiempos de arriba: el del <strong>frame</strong> y el de la <strong>GPU</strong>.</li>
+</ol>
+<table>
+  <thead><tr><th>Si ves</th><th>Lo frena</th><th>Sigue en</th></tr></thead>
+  <tbody>
+    <tr><td>La GPU tarda casi lo mismo que el frame</td><td>La tarjeta gráfica</td><td><a href="#fluido-gpu">Paso 2</a></td></tr>
+    <tr><td>La GPU tarda bastante menos</td><td>El procesador</td><td><a href="#fluido-cpu">Paso 3</a></td></tr>
+    <tr><td>Va bien, pero a veces da un salto</td><td>Un tirón</td><td><a href="#fluido-tirones">Paso 4</a></td></tr>
+  </tbody>
+</table>
+<p>
+  El editor también gasta: el dato bueno es el del juego exportado. Cada 5 segundos apunta sus FPS, la GPU, el procesador y lo que
+  más tarda en <code>%LOCALAPPDATA%\Cramion\Logs\MiJuego.log</code>. Pídele ese archivo a quien te diga que le va lento.
+</p>
+
+<h3 id="fluido-gpu">2. Si es la tarjeta gráfica</h3>
+<p>En Estadísticas, cada parte de la imagen sale con sus ms. Empieza por la más larga:</p>
+<table>
+  <thead><tr><th>Pasada</th><th>Qué es</th><th>Prueba primero</th></tr></thead>
+  <tbody>
+    <tr><td><code>Sombras (cascadas)</code><br><code>Sombras lejanas</code></td><td>La sombra del sol</td><td>En Configuración gráfica, menos resolución de <em>Sombras</em>. Quita <em>Proyecta sombras</em> a lo pequeño.</td></tr>
+    <tr><td><code>Sombras locales</code></td><td>Lámparas y focos con sombra</td><td>Déjala solo en las importantes, y mejor si no se mueven.</td></tr>
+    <tr><td><code>Geometria + culling</code></td><td>Modelos, terreno, hierba y árboles</td><td>Clic derecho en el modelo: <em>Reimportar (combinar mallas)</em>, si tiene cientos de piezas. Menos <em>Distancia</em> en la hierba.</td></tr>
+    <tr><td><code>Agua</code></td><td>Mar, ríos y lagos</td><td>Mira <a href="agua.html#agua-coste">cuánto cuesta cada agua</a>.</td></tr>
+    <tr><td><code>Nubes</code></td><td>Las del cielo</td><td>En Sky, quita <em>Nubes volumetricas</em>.</td></tr>
+    <tr><td><code>SSAO</code>, <code>GI</code>, <code>Reflejos</code>, <code>Volumetrica</code></td><td>Efectos de luz</td><td>Cada uno tiene su casilla en Post Processing. Apágalos de uno en uno y mira cuánto baja.</td></tr>
+    <tr><td><code>Sombras por rayos</code><br><code>Path tracing (tiempo real)</code></td><td>Trazado de rayos</td><td>Déjalo como <a href="path-tracing.html#pt-menu">opción del menú</a>.</td></tr>
+  </tbody>
+</table>
+<p>
+  Si casi todas bajan al hacer más pequeña la ventana, lo que pesa es la resolución. En Configuración gráfica, pon
+  <em>Resolución</em> en Calidad (67 %).
+</p>
+<p>Para hacerte una idea, esto es lo que hemos medido en una RTX 4060 Ti a 1680 × 1050:</p>
+<table>
+  <thead><tr><th>Qué</th><th>GPU por imagen</th></tr></thead>
+  <tbody>
+    <tr><td>Un río</td><td>0,87 ms</td></tr>
+    <tr><td>Una playa con olas</td><td>2,12 ms</td></tr>
+    <tr><td>Las sombras del sol en un valle con 1600 bosques repartidos</td><td>0,7 ms</td></tr>
+    <tr><td>Las sombras del sol en un pinar cerrado</td><td>4,7 ms</td></tr>
+    <tr><td>La imagen entera de ese valle con path tracing y 60 FPS de objetivo</td><td>9,5 ms</td></tr>
+  </tbody>
+</table>
+
+<h3 id="fluido-cpu">3. Si es el procesador</h3>
+<p>Abre <em>Ventana &gt; Insights</em>, pulsa <strong>Medir</strong> y busca la zona con más <em>tiempo propio</em>:</p>
+<table>
+  <thead><tr><th>Zona</th><th>Qué es</th><th>Prueba primero</th></tr></thead>
+  <tbody>
+    <tr><td><code>Scripts C++</code></td><td>Tu código</td><td>No lo hagas todo en cada <code>update</code>: con <code>co_await waitSeconds(0.2f)</code> un enemigo piensa cinco veces por segundo.</td></tr>
+    <tr><td><code>Fisica</code></td><td>Cuerpos y choques</td><td>Lo que nunca se mueve, sin Rigidbody: así no entra en cada paso.</td></tr>
+    <tr><td><code>Poses de animacion</code></td><td>Personajes animados</td><td>Los lejanos ya se animan menos veces solos. Si no basta, menos a la vez.</td></tr>
+    <tr><td><code>Render (CPU)</code></td><td>Preparar lo que se dibuja</td><td>Marca <strong>Static</strong> lo que no se mueve: al exportar se junta en menos piezas.</td></tr>
+  </tbody>
+</table>
+<p>
+  Tus scripts van en un proceso aparte, así que cada llamada al motor cuesta un poco. Una no se nota; miles por imagen, sí. Si
+  necesitas las posiciones de muchos objetos, pídelas de una vez. Con mil objetos nos salió casi cuatro veces más rápido: 0,06 ms en
+  vez de 0,23.
+</p>
+<pre><code class="language-cpp">// Una llamada por enemigo:
+for (Entity e : enemigos) mirar(e, e.position());
+
+// Una sola para todos:
+const std::vector&lt;Vec3&gt; sitios = Scene::getPositions(enemigos);
+for (std::size_t i = 0; i &lt; enemigos.size(); ++i) mirar(enemigos[i], sitios[i]);</code></pre>
+
+<h3 id="fluido-tirones">4. Si da tirones</h3>
+<p>
+  Cuando una imagen tarda más de 50 ms, la Consola te dice por qué: <code>[Insights] Tiron de 485 ms (sobre todo RenderSync: 478
+  ms)</code>. Si es porque creas muchas cosas de golpe, haz las copias al empezar y reutilízalas:
+</p>
+<p class="file">Assets/Scripts/Soltador.cpp</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+// Suelta copias de un prefab sin crear ni destruir nada durante el juego.
+class Soltador : public Script {
+public:
+    Property&lt;std::string&gt; prefab{this, "prefab", "Prefabs/Caja", Tooltip("Dentro de Assets")};
+    Property&lt;float&gt; cada{this, "cada", 0.25f, Tooltip("Segundos entre una y otra")};
+    Property&lt;float&gt; duran{this, "duran", 3.0f, Tooltip("Segundos hasta guardarla")};
+
+    void start() override {
+        Scene::pool(prefab.get(), 16);   // 16 copias, hechas poco a poco
+        startCoroutine(soltar());
+    }
+
+private:
+    Task&lt;&gt; soltar() {
+        while (true) {
+            co_await waitSeconds(cada);
+            Entity copia = Scene::acquire(prefab.get(), entity().position());
+            if (copia) startCoroutine(guardar(copia));
+        }
+    }
+    Task&lt;&gt; guardar(Entity copia) {
+        co_await waitSeconds(duran);
+        Scene::release(copia);   // en vez de Scene::destroy
+    }
+};
+
+CRAMION_SCRIPT(Soltador)</code></pre>
+<p>
+  Sirve igual para balas, enemigos o chispas. En el script de la copia, pon a cero lo suyo en <code>onEnable</code>: se llama cada
+  vez que sale. <code>start</code>, solo la primera.
+</p>
+<div class="note">
+  Si el registro dice <code>[Entidades] 5200 (+180 en 5 s); las que mas: Bala x900</code>, un script crea cosas y no las borra.
+  Te está diciendo cuáles.
+</div>
+
+<h3 id="fluido-solo">Lo que ya hace Cramion por ti</h3>
+<ul>
+  <li><strong>De lejos, menos detalle.</strong> Los modelos se simplifican, las animaciones van a menos veces por segundo y lo
+    diminuto no se dibuja.</li>
+  <li><strong>Lo tapado no se dibuja.</strong></li>
+  <li><strong>El juego exportado se ajusta a cada PC.</strong> Si no llega a los FPS, baja lo que menos se nota. Tú puedes probarlo
+    con <em>Optimización adaptativa</em>, en Configuración gráfica.</li>
+  <li><strong>Hasta 32 sonidos a la vez.</strong> Los que menos se oyen se callan y vuelven por donde tocaba.</li>
+</ul>
+<p>
+  Más consejos, en <a href="render.html#optimizar">Render</a>. Todo lo del perfilador, en <a href="insights.html">Insights</a>. Y si
+  haces un juego de móvil, mira <a href="memoria.html">Memoria</a>.
+</p>

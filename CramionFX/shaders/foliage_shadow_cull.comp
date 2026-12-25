@@ -9,7 +9,7 @@
 // todos los mapas iba la lista entera.
 //
 // Un hilo por arbol, que lo prueba en cada mapa que se dibuja este frame y lo
-// apunta en su lista (por mapa y especie): la de los que se dibujan con su malla,
+// apunta en su lista (por mapa y arbol): la de los que se dibujan con su malla,
 // o la de los que ponen su silueta (FoliageSilhouettes) y el tronco. Las dos
 // comparten sitio: la primera crece desde el principio y la segunda desde el
 // final (baja su first_instance).
@@ -32,12 +32,13 @@ struct DrawCommand {
     uint first_instance;  // inicio de la lista en `visible`
 };
 layout(std430, set = 0, binding = 2) buffer ShadowCommands {
-    uint used[24];           // cuantos van en cada lista doble: mapa * 3 + especie
-    DrawCommand commands[];  // (mapa * 3 + especie) * 2 + (0 malla, 1 tronco); detras, las siluetas (mapa * 3 + especie)
+    uint capacity[kFoliageTrees];  // sitio de cada arbol en cada mapa
+    uint used[8 * kFoliageTrees];  // cuantos van en cada lista doble: mapa * 18 + arbol
+    DrawCommand commands[];  // (mapa * 18 + arbol) * 2 + (0 malla, 1 tronco); detras, las siluetas (mapa * 18 + arbol)
 };
-// Por especie (a escala 1): x = y del centro sobre el pie, y = radio.
+// Por arbol (a escala 1): x = y del centro sobre el pie, y = radio.
 layout(std430, set = 0, binding = 3) readonly buffer SpeciesBounds {
-    vec4 species_bounds[3];
+    vec4 species_bounds[kFoliageTrees];
 };
 struct ShadowView {
     mat4 light;
@@ -53,23 +54,22 @@ layout(std430, set = 0, binding = 4) readonly buffer ShadowViews {
     ShadowView views[];
 };
 
-const uint kSilhouettes = 48u;  // FoliagePass: ShadowCommands
+const uint kSilhouettes = 16u * kFoliageTrees;  // FoliagePass: ShadowCommands
 
 layout(push_constant) uniform ShadowCullPush {
     vec4 camera;     // xyz posicion
     vec4 offset;     // xyz origen flotante (se resta a las instancias)
     uvec4 counts;    // x instancias, y mapas de este frame
-    uvec4 capacity;  // sitio de cada especie en cada mapa
 } push;
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= push.counts.x) return;
     FoliageInstance inst = instances[i];
-    uint species = min(foliageSpecies(inst.packed), 2u);
+    uint tree = foliageTree(inst.packed);
     float scale = foliageScale(inst.packed);
-    vec3 center = inst.position - push.offset.xyz + vec3(0.0, species_bounds[species].x * scale, 0.0);
-    float radius = species_bounds[species].y * scale;
+    vec3 center = inst.position - push.offset.xyz + vec3(0.0, species_bounds[tree].x * scale, 0.0);
+    float radius = species_bounds[tree].y * scale;
     float distance_to_camera = length(center - push.camera.xyz);
 
     for (uint v = 0u; v < push.counts.y; ++v) {
@@ -104,8 +104,8 @@ void main() {
             if (!shades) continue;
         }
 
-        uint pair = uint(limits.w + 0.5) * 3u + species;
-        if (atomicAdd(used[pair], 1u) >= push.capacity[species]) continue;  // no caben mas
+        uint pair = uint(limits.w + 0.5) * kFoliageTrees + tree;
+        if (atomicAdd(used[pair], 1u) >= capacity[tree]) continue;  // no caben mas
         uint list = pair * 2u;
         uint slot;
         // La malla es para la copa que se ve de cerca: sus hojas se dan sombra

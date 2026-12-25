@@ -1,0 +1,78 @@
+<foto medio="editor-blender" alt="El editor de Cramion con la vista de juego, la jerarquía y la ventana de configuración gráfica">El editor: la escena a la izquierda, los objetos y sus propiedades a la derecha y los archivos abajo.</foto>
+<p>
+  Cramion es una carpeta: se descarga, se descomprime y se abre. No hay instalador ni cuenta que crear, y trae dentro el
+  compilador de C++, así que no necesitas Visual Studio.
+</p>
+
+<h3 id="instalar-requisitos">Qué necesitas</h3>
+<table>
+  <thead><tr><th>Para</th><th>Hace falta</th></tr></thead>
+  <tbody>
+    <tr><td>Abrir el editor</td><td>Windows 10 u 11 de 64 bits y una tarjeta gráfica con <strong>Vulkan 1.3</strong>, con su driver al día.</td></tr>
+    <tr><td>Sombras y reflejos por rayos</td><td>Una GPU con trazado de rayos por hardware.</td></tr>
+    <tr><td><a href="path-tracing.html">Path tracing para jugar</a></td><td>Una NVIDIA RTX con el driver 580 o más nuevo.</td></tr>
+    <tr><td>Espacio en disco</td><td>Unos 800 MB para el motor, más tus proyectos.</td></tr>
+  </tbody>
+</table>
+<p>
+  ¿Linux? El último paquete publicado para Linux es el de la <strong>2.6.3</strong>: está en <a href="../index.html#descargar">Descargar</a>, y cómo se usa, en <a href="linux.html">Linux</a>.
+</p>
+
+<h3 id="instalar-pasos">Paso a paso</h3>
+<ol>
+  <li>Descarga <strong>Cramion-win64.zip</strong> ({{tamano}}) desde la <a href="../index.html">web de Cramion</a>. Es la única
+    descarga oficial.</li>
+  <li>Descomprímelo entero en una carpeta tuya, por ejemplo <code>C:\Cramion</code>. No abras el editor desde dentro del zip.</li>
+  <li>Abre <strong>CramionEditor.exe</strong>. La primera vez tarda más: prepara los shaders para tu tarjeta.</li>
+</ol>
+<div class="note">Los <code>.exe</code> todavía no llevan firma de Windows, así que puede salir el aviso «Windows protegió su
+PC». Si el zip es el de la web oficial, pulsa <em>Más información</em> y <em>Ejecutar de todas formas</em>.</div>
+<p>Si quieres comprobar la descarga, la versión publica al lado su <code>.sha256</code>. En PowerShell:</p>
+<pre><code class="language-powershell">Get-FileHash .\Cramion-win64.zip -Algorithm SHA256</code></pre>
+
+<h3 id="instalar-hub">El Hub: crea tu primer proyecto</h3>
+<p>
+  Al abrir el editor sin proyecto sale el <strong>Hub</strong>. A la izquierda están <em>Proyectos</em>, <em>Nuevo proyecto</em>,
+  <em>Actualizaciones</em> y <em>Aprender</em>. En <em>Nuevo proyecto</em>, elige una plantilla, escribe el nombre y la ubicación y
+  pulsa <strong>Crear proyecto</strong>. Para empezar:
+</p>
+<ul>
+  <li><strong>Vacío</strong>: cielo, sol, cámara y suelo. Es la de <a href="primer-juego.html">Tu primer juego</a>.</li>
+  <li><strong>Tercera persona</strong>: un personaje que corre, salta y recoge monedas. Ábrela, dale a Play y cambia cosas.</li>
+  <li><strong>IA y navegación</strong>: guardias que patrullan y te persiguen.</li>
+  <li><strong>Mundo de bloques</strong>, <strong>Coches</strong>, <strong>Online</strong> o <strong>Plataformas 2D</strong>, si ya sabes qué
+    juego quieres. Están todas en <a href="plantillas.html">Plantillas</a>.</li>
+</ul>
+
+<h3 id="instalar-moverse">Moverte por el editor</h3>
+<table>
+  <thead><tr><th>Para</th><th>Pulsa</th></tr></thead>
+  <tbody>
+    <tr><td>Volar por la escena</td><td>Botón derecho y <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>. <kbd>Espacio</kbd> sube, <kbd>Ctrl</kbd> baja y <kbd>Mayús</kbd> va cuatro veces más rápido.</td></tr>
+    <tr><td>Ir a un objeto</td><td>Elígelo y pulsa <kbd>F</kbd></td></tr>
+    <tr><td>Jugar y parar</td><td><kbd>Ctrl</kbd> + <kbd>P</kbd></td></tr>
+    <tr><td>Pausar</td><td><kbd>Ctrl</kbd> + <kbd>Mayús</kbd> + <kbd>P</kbd></td></tr>
+    <tr><td>Duplicar</td><td><kbd>Ctrl</kbd> + <kbd>D</kbd></td></tr>
+    <tr><td>Cambiar el nombre</td><td><kbd>F2</kbd></td></tr>
+  </tbody>
+</table>
+<p>Los demás, en <a href="atajos.html">Atajos de teclado</a>. Qué hay en cada panel, en <a href="editor-interfaz.html">Interfaz y pestañas</a>.</p>
+
+<h3 id="instalar-problemas">Si no arranca</h3>
+<table>
+  <thead><tr><th>Lo que pasa</th><th>Qué hacer</th></tr></thead>
+  <tbody>
+    <tr><td>Falta <code>MSVCP140.dll</code> o <code>VCRUNTIME140.dll</code></td><td>Vienen en el zip: comprueba que lo descomprimiste entero. Si sigue, instala el <a href="https://aka.ms/vs/17/release/vc_redist.x64.exe">redistribuible de Visual C++</a> de Microsoft.</td></tr>
+    <tr><td>Falta <code>vulkan-1.dll</code> o no encuentra una GPU con Vulkan 1.3</td><td>Actualiza el driver de la tarjeta desde la web de NVIDIA, AMD o Intel.</td></tr>
+    <tr><td>Se abre sin iconos o sin imagen</td><td>El <code>.exe</code> no puede separarse de las carpetas <code>shaders</code> y <code>editor_icons</code>. Si lo quieres en el escritorio, crea un acceso directo.</td></tr>
+    <tr><td>Se cierra solo</td><td>Mira el registro en <code>%LOCALAPPDATA%\Cramion\Logs</code> y pásalo por <a href="https://discord.gg/zG7rSsUGEz">Discord</a>. Más, en <a href="informes-de-cierre.html">Informes de cierre</a>.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="instalar-actualizar">Actualizar y desinstalar</h3>
+<p>
+  El editor avisa cuando hay versión nueva, o búscala en <em>Ayuda &gt; Buscar actualizaciones</em>: guarda lo abierto, instala y
+  vuelve a abrir tu proyecto (<a href="actualizaciones.html">cómo funciona</a>). Para quitarlo, borra su carpeta; tus ajustes
+  están aparte, en <code>%LOCALAPPDATA%\Cramion</code>. Tus proyectos no se tocan en ninguno de los dos casos.
+</p>
+<p>Ya lo tienes. Ahora, <a href="primer-juego.html">haz tu primer juego</a>.</p>

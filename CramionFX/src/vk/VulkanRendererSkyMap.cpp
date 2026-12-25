@@ -80,6 +80,9 @@ std::uint64_t vramTargetPercent() {
     return percent;
 }
 constexpr std::uint64_t kVramRelaxedPercent = 60;
+// Hasta donde se puede subir el detalle de las texturas (por encima del objetivo: lo que
+// llena la pantalla vale mas que guardar lo que no se ve).
+std::uint64_t vramRaisePercent() { return std::min<std::uint64_t>(92, vramTargetPercent() + 12); }
 // Con presion: lo que lleve al menos esto sin verse ya puede salir.
 constexpr float kPressureIdleSeconds = 1.0f;
 
@@ -237,16 +240,6 @@ void VulkanRenderer::recordSkyMap(const vk::raii::CommandBuffer& cmd, std::uint3
     sky_map_drawn_ = true;
 }
 
-void VulkanRenderer::pinRayTracedTextures(std::uint32_t index) {
-    // Solo la version que vio la escena de rayos (la primera que se aparta
-    // desde que se construyo): las siguientes no las lee nadie.
-    if (index >= ray_traced_models_ || index >= ray_pinned_.size() || ray_pinned_[index]) return;
-    if (index >= skinned_models_.size()) return;
-    ray_pinned_[index] = true;
-    const std::vector<std::shared_ptr<VulkanTexture>>& textures = skinned_models_[index].textures();
-    ray_pinned_textures_.insert(ray_pinned_textures_.end(), textures.begin(), textures.end());
-}
-
 std::uint32_t VulkanRenderer::evictedModelCount() const {
     return static_cast<std::uint32_t>(std::count(model_evicted_.begin(), model_evicted_.end(), true));
 }
@@ -254,8 +247,7 @@ std::uint32_t VulkanRenderer::evictedModelCount() const {
 void VulkanRenderer::evictModel(std::uint32_t index) {
     if (!modelResident(index)) return;
     if (model_evicted_.size() < skinned_models_.size()) model_evicted_.resize(skinned_models_.size(), false);
-    // Los frames en vuelo aun pueden usarlo; la escena de rayos, sus texturas.
-    pinRayTracedTextures(index);
+    // Los frames en vuelo aun pueden usarlo (la escena de rayos tiene las suyas).
     retired_models_.push_back(RetiredModel{std::move(skinned_models_[index]), kMaxFramesInFlight + 1});
     skinned_models_[index] = SkinnedModel{};
     model_evicted_[index] = true;
@@ -400,29 +392,44 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
     // cuanta VRAM queda. La VRAM se mira cada medio segundo (no es gratis).
     static auto report_at = now;
     static auto vram_at = now - std::chrono::seconds(1);
-    static std::uint64_t vram_used = 0, vram_budget = 0;
+    static std::uint64_t vram_used = 0, vram_budget = 0, vram_empty = 0;
+    static bool vram_crowded = false;
     static int restores = 0, texture_uploads = 0, evictions = 0;
     if (now - vram_at > std::chrono::milliseconds(500)) {
         vram_at = now;
         if (!device_.videoMemory(vram_used, vram_budget)) vram_used = vram_budget = 0;
+        // Pegado al tope del sistema (con huecos y todo): el driver ya empieza a sacar
+        // cosas a la memoria del PC.
+        vram_crowded = vram_used > vram_budget / 100 * 97;
+        // Ni asi cabe: el mapa de sombras del sol cede sitio (con el objetivo de pruebas, en proporcion).
+        watchShadowMemory(vram_used, vram_budget / kVramTargetPercent * vramTargetPercent(), vram_crowded);
+        // Los huecos que dejo lo que se fue (dentro de los bloques del asignador) cuentan
+        // como usados, pero lo siguiente cabe en ellos (casi todo: tres cuartos). Sin
+        // restarlos, la VRAM parecia llena para siempre y no volvia a subir el detalle.
+        vram_empty = std::min(vram_used, device_.reusableVideoMemory() / 4 * 3);
+        vram_used -= vram_empty;
     }
     // Presion de VRAM (ver kVramTargetPercent). vram_used se rebaja con lo que
     // se va expulsando (estimado) hasta la siguiente medida: sin eso, en el
     // medio segundo hasta medir otra vez saldria todo.
     const std::uint64_t vram_target = vram_budget / 100 * vramTargetPercent();
-    const bool vram_pressure = model_streaming_ && vram_budget > 0 && vram_used > vram_target;
+    const bool vram_pressure = model_streaming_ && vram_budget > 0 && (vram_used > vram_target || vram_crowded);
     const bool vram_relaxed = vram_budget > 0 && !vram_pressure &&
                               vram_used < vram_budget / 100 * std::min(kVramRelaxedPercent, vramTargetPercent());
-    // Casi sin VRAM: el streaming de texturas no sube detalle (solo baja).
-    const bool vram_full = vram_budget > 0 && vram_used > vram_budget / 100 * 85;
+    const std::uint64_t vram_raise = vram_budget / 100 * vramRaisePercent();
+    // Lo que solo ven ya los rayos (modelos fuera de la GPU) no necesita sus mips grandes.
+    ray_tracing_.setIdleTextureSize(vram_budget == 0 || vram_relaxed ? 0u : vram_pressure ? 256u : 512u);
     if (now - report_at > std::chrono::seconds(2)) {
         if (restores + texture_uploads + evictions > 0) {
+            const RayTracing::TextureUse rays = ray_tracing_.textureUse();
             std::cout << "[Streaming] 2 s: " << restores << " modelos vueltos, " << texture_uploads
                       << " cambios de detalle de texturas, " << evictions << " fuera; en hilos " << model_jobs_.size()
-                      << ", retirados " << retired_models_.size() << ", texturas fijadas por RT "
-                      << ray_pinned_textures_.size()
-                      << "; VRAM " << vram_used / (1024 * 1024) << " de " << vram_budget / (1024 * 1024) << " MB"
-                      << (vram_full ? " (LLENA: no se sube detalle)" : "")
+                      << ", retirados " << retired_models_.size() << ", texturas de los rayos " << rays.count
+                      << " (solo suyas " << rays.only_rays << ", " << rays.only_rays_bytes / (1024 * 1024)
+                      << " MB; achicadas " << rays.reduced << ")"
+                      << "; VRAM " << vram_used / (1024 * 1024) << " de " << vram_budget / (1024 * 1024)
+                      << " MB y " << vram_empty / (1024 * 1024) << " en huecos"
+                      << (vram_crowded ? " (LLENA)" : "") << ", detalle entre " << texture_pixel_scale_
                       << " [texturas " << gpuMemoryBytes(GpuMemoryKind::Texture) / (1024 * 1024) << " MB, imagenes "
                       << gpuMemoryBytes(GpuMemoryKind::Image) / (1024 * 1024) << " MB, buffers "
                       << gpuMemoryBytes(GpuMemoryKind::Buffer) / (1024 * 1024) << " MB, CPU-visibles "
@@ -455,13 +462,42 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
         ++(restore ? restores : texture_uploads);
     }
 
+    if (model_lod_retry_.size() < count) model_lod_retry_.resize(count, now);
+    // Si algo grande no cabe, todos piden un poco menos (lo pequeno en pantalla baja y
+    // deja sitio); con VRAM de sobra, poco a poco, otra vez lo que les toca.
+    if (now - texture_scale_at_ > std::chrono::milliseconds(500)) {
+        texture_scale_at_ = now;
+        // Cada vez que se pide mas y no cabe se espera el doble antes de volver a probar
+        // (3 .. 48 s): parado, el detalle se queda quieto en lo que cabe. Al moverse, de nuevo pronto.
+        const core::Vec3 camera = scene.camera().position();
+        if (core::length(camera - texture_hold_camera_) > 8.0f) {
+            texture_hold_camera_ = camera;
+            texture_hold_ = 0.0f;
+        }
+        if (texture_blocked_ && texture_lowering_ > 0) {
+            // Aun hay quien tiene que bajar: que deje su sitio antes de pedir menos a todos.
+            texture_hold_until_ = std::max(texture_hold_until_, now + std::chrono::seconds(2));
+        } else if (texture_blocked_) {
+            texture_pixel_scale_ = std::min(texture_pixel_scale_ * 1.15f, 8.0f);
+            if (now >= texture_hold_until_) texture_hold_ = std::clamp(texture_hold_ * 2.0f, 3.0f, 48.0f);
+            texture_hold_until_ = now + std::chrono::milliseconds(static_cast<int>(texture_hold_ * 1000.0f));
+        } else if (texture_pixel_scale_ > 1.0f && now >= texture_hold_until_ && !vram_crowded &&
+                   vram_used < vram_raise / 100 * 95) {
+            // (Con mucho sitio, mas deprisa.)
+            texture_pixel_scale_ =
+                std::max(texture_pixel_scale_ / (vram_used < vram_raise / 100 * 85 ? 1.15f : 1.05f), 1.0f);
+        }
+        texture_blocked_ = false;
+    }
     const auto wanted_lod = [&](float pixels) {
-        const int lod = pixels >= 400.0f ? 0 : pixels >= 150.0f ? 1 : pixels >= 50.0f ? 2 : 3;
+        const float seen = pixels / texture_pixel_scale_;
+        const int lod = seen >= 400.0f ? 0 : seen >= 150.0f ? 1 : seen >= 50.0f ? 2 : 3;
         return std::clamp(lod + texture_lod_bias_, 0, 3);
     };
     // Dos hilos a la vez como mucho: el resto espera su turno (los mas
     // grandes en pantalla antes).
     constexpr std::size_t kMaxJobs = 2;
+    constexpr std::size_t kMaxLowerJobs = 4;  // con los que bajan de detalle (ceden sitio)
 
     // Vuelven los que se ven, con el detalle de texturas que ya piden.
     // Un modelo "solo base de variantes" (Scene::variantBaseOnly) sin el
@@ -488,10 +524,15 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
     // Streaming de texturas por mips: el detalle que pide cada modelo por lo
     // que mide en pantalla. Mas detalle: ya (los mas grandes antes); menos:
     // tras 3 s pidiendolo.
-    if (texture_streaming_ && model_jobs_.size() < kMaxJobs) {
+    if (texture_streaming_ && model_jobs_.size() < kMaxLowerJobs) {
         int best = -1;
         float best_pixels = -1.0f;
         int best_lod = 0;
+        int lower = -1;  // el que mas espera bajando (cede sitio)
+        int lower_lod = 0;
+        texture_lowering_ = 0;
+        // Sin sitio, menos detalle en cuanto lo pide; con sitio, tras un rato (ir y volver no cuesta nada).
+        const float lower_wait = vram_pressure || texture_pixel_scale_ > 1.0f ? 0.5f : 3.0f;
         for (std::uint32_t i = 0; i < count; ++i) {
             if (model_evicted_[i] || skinned_models_[i].submeshes().empty() || modelJobPending(i)) continue;
             // Sin texturas propias el detalle de texturas no cambia nada:
@@ -504,26 +545,54 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
             const int want = wanted_lod(pixels);
             if (want >= current) {
                 if (want == current) model_lod_since_[i] = now;
-                // (Con presion de VRAM, menos detalle en cuanto lo pide.)
+                if (want > current) ++texture_lowering_;
                 if (want > current &&
-                    std::chrono::duration<float>(now - model_lod_since_[i]).count() > (vram_pressure ? 0.5f : 3.0f) &&
-                    best < 0) {
-                    best = static_cast<int>(i);
-                    best_lod = want;
+                    std::chrono::duration<float>(now - model_lod_since_[i]).count() > lower_wait &&
+                    (lower < 0 || model_lod_since_[i] < model_lod_since_[static_cast<std::size_t>(lower)])) {
+                    lower = static_cast<int>(i);
+                    lower_lod = want;
                 }
                 continue;
             }
             model_lod_since_[i] = now;
-            if (vram_full) continue;
+            if (now < model_lod_retry_[i]) continue;  // no cupo hace nada
             if (pixels > best_pixels) {  // le falta detalle: el mas grande primero
                 best_pixels = pixels;
                 best = static_cast<int>(i);
                 best_lod = want;
             }
         }
-        if (best >= 0) {
-            launchModelJob(scene, static_cast<std::uint32_t>(best), best_lod, false);
-            model_lod_since_[static_cast<std::size_t>(best)] = now;
+        if (best >= 0 && model_jobs_.size() < kMaxJobs) {
+            // Todo lo que pide si cabe; si no, un paso menos. Si no cabe ni eso, que cedan
+            // los demas (texture_pixel_scale_) y se vuelve a probar.
+            const auto index = static_cast<std::uint32_t>(best);
+            const SkinnedModel& model = skinned_models_[index];
+            const bool rays = ray_tracing_.hasModel(index);
+            bool fits = false;
+            int lod = best_lod;
+            for (; lod < model.textureLod() && !fits; ++lod) {
+                const std::int64_t cost = model.textureLodCost(device_, *scene.models()[index], lod, rays);
+                // Pegado al tope del sistema solo entra lo que cabe en los huecos que ya son nuestros.
+                fits = vram_budget == 0 || cost <= 0 ||
+                       ((!vram_crowded || static_cast<std::uint64_t>(cost) <= vram_empty) &&
+                        vram_used + static_cast<std::uint64_t>(cost) <= vram_raise);
+                if (!fits) continue;
+                if (cost > 0) {
+                    vram_used += static_cast<std::uint64_t>(cost);
+                    vram_empty -= std::min(vram_empty, static_cast<std::uint64_t>(cost));
+                }
+                launchModelJob(scene, index, lod, false);
+                model_lod_since_[index] = now;
+            }
+            if (!fits || lod - 1 > best_lod) {
+                texture_blocked_ = true;
+                model_lod_retry_[index] = now + std::chrono::milliseconds(fits ? 1500 : 700);
+            }
+        }
+        // Bajar no cuesta (es una copia en la GPU, SkinnedModel::create): a la vez.
+        if (lower >= 0 && model_jobs_.size() < kMaxLowerJobs) {
+            launchModelJob(scene, static_cast<std::uint32_t>(lower), lower_lod, false);
+            model_lod_since_[static_cast<std::size_t>(lower)] = now;
         }
     }
     // Salen los que llevan un rato sin verse (como mucho 8 por frame). Sin el
@@ -551,7 +620,8 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
     // IdleSeconds. Lo visible no sale nunca (kPressureIdleSeconds sin verse).
     // Antes no habia presupuesto: con mas variedad que VRAM, el driver
     // paginaba en silencio (tirones de cientos de ms, riesgo de DeviceLost).
-    if (vram_pressure && vram_used > vram_target && evicted < 8) {
+    const std::uint32_t evict_limit = vram_used > vram_target ? 8u : 2u;  // (solo pegado al tope: despacio)
+    if (vram_pressure && evicted < evict_limit) {
         std::vector<std::pair<std::chrono::steady_clock::time_point, std::uint32_t>> lru;
         for (std::uint32_t i = 0; i < count; ++i) {
             if (!evictable(i)) continue;
@@ -560,7 +630,7 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
         }
         std::sort(lru.begin(), lru.end());
         for (const auto& [seen, i] : lru) {
-            if (evicted >= 8 || vram_used <= vram_target) break;
+            if (evicted >= evict_limit || (vram_used <= vram_target && !vram_crowded)) break;
             const std::uint64_t freed = modelGpuBytes(*scene.models()[i], skinned_models_[i].textureLod());
             evictModel(i);
             vram_used -= std::min(vram_used, freed);

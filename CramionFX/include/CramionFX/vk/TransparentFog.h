@@ -2,7 +2,6 @@
 #define CRAMION_VK_TRANSPARENT_FOG_H
 
 #include "CramionFX/core/Math.h"
-#include "CramionFX/vk/ComputePass.h"
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanCommon.h"
 
@@ -26,14 +25,12 @@ class VulkanDevice;
 //              como leer el volumen de froxels.
 //   binding 1  irradiancia del cielo (UBO, 9 vec4: el buffer de IblProbe):
 //              el color de la niebla es el de lo opaco (luz media del cielo).
-//   binding 2  volumen de froxels (sampler3D, rgb = luz dispersada, a =
-//              transmitancia desde la camara). No existe en el modo
+//   binding 2  volumen del aire (sampler3D, AirVolume.h: niebla, polvo y
+//              volumenes de niebla ya iluminados). No existe en el modo
 //              compatible: alli solo la niebla analitica.
-//
-// El volumen (volumetric_froxels.comp) integra la misma luz volumetrica que
-// volumetric.frag en kFroxelWidth x kFroxelHeight columnas de pantalla y
-// kFroxelSlices rebanadas exponenciales; cada texel guarda la integral desde
-// la camara hasta el borde lejano de su rebanada.
+//   binding 3  nubes volumetricas de la vista (VolumetricClouds::result): una
+//              particula dentro de una nube se vela con ella.
+//   binding 4  su sombra. Tampoco en el modo compatible.
 //
 // Cada pasada crea su propia copia del layout del set (createSetLayout): dos
 // layouts definidos igual son compatibles, asi las pasadas no dependen del
@@ -44,49 +41,39 @@ struct GpuTransparentFog {
     // Vista-proyeccion del frame (con jitter) invertida: el punto del mundo
     // de cada fragmento a partir de gl_FragCoord.
     core::Mat4 inverse_view_projection = core::Mat4::identity();
-    core::Vec4 camera{};      // xyz = posicion, w = modo (0 apagada, 1 analitica, 2 analitica + froxels)
+    core::Vec4 camera{};      // xyz = posicion, w = modo (0 apagada, 1 analitica, 2 + volumen del aire)
     core::Vec4 fog{};         // x = densidad, y = caida con la altura, z = altura base, w = 1 vista sin niebla
-    core::Vec4 sun{};         // xyz = hacia el sol (el del cielo)
-    core::Vec4 sun_halo{};    // rgb = halo hacia el sol (lineal, por intensidad, 0.35 y su altura)
+    core::Vec4 sun{};         // xyz = hacia el sol (el del cielo), w = desde donde se acumula la niebla (m)
+    core::Vec4 sun_halo{};    // rgb = halo hacia el sol (lineal, por intensidad, 0.35 y su altura), w = hasta donde (m)
     core::Vec4 night{};       // rgb = minimo nocturno (ambiente lineal * intensidad * 0.05)
     core::Vec4 screen{};      // xy = 1 / tamano de render, zw = tamano
-    core::Vec4 froxels{};     // x = cerca (m), y = lejos (m), z = 1 / log(lejos / cerca), w = rebanadas
-    core::Vec4 volumetric{};  // x = 1 si el volumen de froxels vale en esta vista
+    core::Vec4 froxels{};     // x = alcance del volumen (m), y = rebanadas, z = 1 si lleva la niebla por altura
+    // x = 1 si el volumen vale en esta vista; y = nubes: 0 no hay, si no lo mas
+    // cerca que puede haber una (m) + 1; zw = jitter del TAA en uv.
+    core::Vec4 volumetric{};
+    core::Vec4 tint{1.0f, 1.0f, 1.0f, 0.0f};  // rgb = color de la niebla (lineal), w = cuanto tapa las nubes de arriba
+    core::Vec4 forward{};     // xyz = hacia donde mira la camara, w = 1 ortografica (rayos paralelos)
 };
-static_assert(sizeof(GpuTransparentFog) == 64 + 8 * 16, "GpuTransparentFog debe seguir el layout std140");
-
-// Push constants de volumetric_froxels.comp: las de volumetric.frag
-// (GpuVolumetricPush) y el reparto de las rebanadas.
-struct GpuFroxelPush {
-    core::Vec4 params{};   // como GpuVolumetricPush::params
-    core::Vec4 quality{};  // como GpuVolumetricPush::quality
-    core::Vec4 froxels{};  // x = cerca (m), y = log(lejos / cerca), z = rebanadas
-};
-static_assert(sizeof(GpuFroxelPush) <= 128, "GpuFroxelPush: 128 bytes como mucho");
+static_assert(sizeof(GpuTransparentFog) == 64 + 10 * 16, "GpuTransparentFog debe seguir el layout std140");
 
 // Modos de render.FogOnTransparents.
 enum class TransparentFogMode : int {
     Off = 0,       // como antes: el vidrio y el agua con su niebla, el resto sin ella
     Analytic = 1,  // niebla de altura/distancia comun en todo lo transparente
-    Froxels = 2,   // + la luz volumetrica en froxels (no en el modo compatible)
+    Froxels = 2,   // + el volumen del aire (no en el modo compatible)
 };
 
 class TransparentFog {
 public:
-    static constexpr std::uint32_t kFroxelWidth = 160;
-    static constexpr std::uint32_t kFroxelHeight = 90;
-    static constexpr std::uint32_t kFroxelSlices = 64;
-    static constexpr float kFroxelNear = 0.25f;  // m (la primera rebanada acaba en cerca * (lejos/cerca)^(1/64))
-    static constexpr float kFroxelFar = 250.0f;  // m: el rayo de volumetric.frag llega como mucho a 250 m
-    static constexpr vk::Format kFroxelFormat = vk::Format::eR16G16B16A16Sfloat;
     static constexpr std::uint32_t kFogBinding = 0;
     static constexpr std::uint32_t kSkyBinding = 1;
     static constexpr std::uint32_t kFroxelBinding = 2;
-    // Bindings del compute de froxels: los 10 de volumetric.frag + el volumen.
-    static constexpr std::uint32_t kFroxelImageBinding = 10;
+    static constexpr std::uint32_t kCloudBinding = 3;
+    static constexpr std::uint32_t kCloudShadowBinding = 4;
 
-    // Bindings del set: 2 en el modo compatible (sin froxels), 3 si no.
-    static std::uint32_t bindingCount(bool compat) { return compat ? 2u : 3u; }
+    // Bindings del set: 3 en el modo compatible (sin volumen ni sombra de las
+    // nubes: una textura mas por pasada, dentro del minimo de 16), 5 si no.
+    static std::uint32_t bindingCount(bool compat) { return compat ? 3u : 5u; }
     static vk::raii::DescriptorSetLayout createSetLayout(const VulkanDevice& device);
 
     void create(const VulkanDevice& device, std::uint32_t frames_in_flight);
@@ -103,40 +90,21 @@ public:
     // los sets. Con la GPU parada (al crear o rehacer la sonda).
     void bindSky(const VulkanDevice& device, vk::Buffer irradiance);
 
-    // --- Volumen de froxels (solo fuera del modo compatible) ---
-    // Lo crea la primera vez que se pide (7 MB): hasta entonces el binding 2
-    // apunta a un volumen vacio de 1x1x1. Rehace los sets: con la GPU parada.
-    bool ensureFroxels(const VulkanDevice& device);
-    bool froxelsReady() const { return froxel_ready_; }
-    // Integra el volumen: copia los bindings 0-9 del set de volumetric.frag de
-    // este frame (las mismas luces, sombras y volumenes de niebla) y lanza el
-    // compute. Deja el volumen listo para los fragment shaders.
-    void recordFroxels(const VulkanDevice& device, const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
-                       vk::DescriptorSet volumetric_set, const GpuFroxelPush& push) const;
+    // Las nubes de la vista y su sombra (arrays, en General) en todos los sets:
+    // al crear o rehacer sus imagenes, con la GPU parada.
+    void bindClouds(const VulkanDevice& device, const vk::raii::Sampler& sampler, vk::ImageView clouds,
+                    vk::ImageView shadow) const;
+
+    // El volumen del aire (AirVolume::view, en layout General) en todos los
+    // sets. Con la GPU parada (al crearlo o cambiar de tamano).
+    void bindVolume(const VulkanDevice& device, const vk::raii::Sampler& sampler, const vk::raii::ImageView& view);
 
 private:
-    struct Volume {
-        vk::raii::DeviceMemory memory{nullptr};
-        vk::raii::Image image{nullptr};
-        vk::raii::ImageView view{nullptr};
-    };
-    Volume createVolume(const VulkanDevice& device, std::uint32_t width, std::uint32_t height,
-                        std::uint32_t depth) const;
-    void writeVolumeDescriptors(const VulkanDevice& device) const;
-
     bool compat_ = false;
     vk::raii::DescriptorSetLayout set_layout_{nullptr};
     vk::raii::DescriptorPool pool_{nullptr};
     std::vector<vk::raii::DescriptorSet> sets_;
     std::vector<VulkanBuffer> buffers_;
-    vk::raii::Sampler sampler_{nullptr};
-    Volume empty_volume_;
-    Volume froxels_;
-    bool froxel_ready_ = false;
-    // Compute de los froxels: su propio set por frame (bindings 0-10).
-    ComputePass froxel_pass_;
-    vk::raii::DescriptorPool froxel_pool_{nullptr};
-    std::vector<vk::raii::DescriptorSet> froxel_sets_;
 };
 
 }  // namespace cramion::gfx

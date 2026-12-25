@@ -37,9 +37,11 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 10) uniform sampler2D g_shading;
 
 const int kSlots = 4;
-// Como LocalLightShadows::kNearPlane: lo que esta a menos de 20 cm de la luz
-// (su bombilla, el poste de la farola) no tapa.
+// Como LocalLightShadows::nearPlane: lo que esta a menos de 20 cm de la luz
+// (su bombilla, el poste de la farola) no tapa. En una luz pequena, menos (la
+// decima parte de su alcance): una brasa dentro de un pecho atravesaba la piel.
 const float kNearPlane = 0.2;
+float nearPlane(float range) { return clamp(range * 0.1, 0.02, kNearPlane); }
 // El sol ocupa un hueco mas con este numero de luz (lighting.frag: kRtSunId).
 // Va primero: es la luz que mas aporta de dia. Un rayo hacia un punto al azar
 // de su disco (0.53 grados): sombra nitida al pie de las cosas y que se
@@ -260,7 +262,8 @@ void main() {
 
         vec3 ray = target - origin;
         float length_to_target = length(ray);
-        float max_distance = length_to_target - max(kNearPlane, radius);
+        float light_range = spot ? lights.spots[id - kMaxPointLights].position_range.w : lights.points[id].position_range.w;
+        float max_distance = length_to_target - max(nearPlane(light_range), radius);
         float hit = -1.0;
         if (max_distance > 0.0) {
             // Luz con capas con sombra propias (RM2-capas): sin lo que las capas de

@@ -1,5 +1,143 @@
 # Cambios
 
+## 3.3.0
+
+**Nubes, niebla, mar y campo como en un render de Blender.** Las nubes son volúmenes con la luz rebotando dentro, a la altura que quieras, y se puede subir hasta ellas. La niebla tiene cuerpo, bancos y rayos de sol. Lo que cruza el agua deja estela, y las olas se arman, rompen y se deshacen en la arena. El suelo no se repite, los arbustos tienen volumen y sombra, y los árboles son nuevos. No cambia ningún formato y las escenas de antes cargan igual; el suelo y los árboles se ven distintos (ver *Cambios a tener en cuenta*).
+
+### El editor
+- **Tres modos de ventanas: Blender, Unreal y Unity.** El de Blender es el de siempre, con un editor por área y sin pestañas. Los otros dos tienen paneles con pestañas que se arrastran y se acoplan, con la disposición, los menús, la barra de herramientas, los nombres y los colores de cada uno. Se elige en *Ventana > Modo de la interfaz* o en *Editar > Preferencias > Interfaz*.
+- **Al cambiar de modo pregunta antes.** Dice qué hay sin guardar, guarda todo, se cierra y se reabre en la misma escena con la cámara donde estaba. No deja cambiar mientras compila scripts, importa o exporta.
+- **Cada modo recuerda sus ventanas** (`CramionEditor.ini`, `CramionEditor_unreal.ini` y `CramionEditor_unity.ini`) y sus disposiciones guardadas. La rejilla, las tablas y los demás ajustes son los mismos en los tres.
+- **Si un modo no llega a abrirse, el editor vuelve solo al de Blender** la vez siguiente y lo dice.
+- **Al volver al editor, la imagen está como la dejaste.** En segundo plano va a 10 FPS, la gráfica baja de reloj y la calidad automática lo tomaba por una gráfica floja: lo bajaba todo y al volver se veía unos segundos en baja.
+- **Opciones nuevas al abrir el editor**: `--ui-mode blender|unreal|unity`, `--scene <uuid>`, `--camera x,y,z,yaw,pitch` y `--wait-pid <pid>`. Por MCP, `editor_state` trae `ui_mode`.
+
+### Nubes
+- **Nubes nuevas, como las de Cycles.** Cúmulos con forma de coliflor, base plana y oscura, cima blanca y borde encendido a contraluz. Cada nube se da sombra a sí misma y a las de al lado, y el relieve se lee también en la cara que no toca el sol. La luz pasa por dentro de la nube con muchos rebotes, así que la panza sale azul grisácea, como en un render, y no de un gris plano.
+- **Con poca cobertura, cúmulos sueltos de buen tiempo.** Más anchos que altos, con la base plana y casi a la misma altura, la orilla rota en jirones que dejan ver el cielo, y alguno grande con muchos pequeños alrededor.
+- **A la altura que quieras.** En el componente Cielo, *Altura de la base (m)* va de 0 a 12 000 m y *Grosor (m)* de 100 a 12 000 m. *Altura de la cima (m)* dice hasta dónde llegan las torres y también se puede cambiar.
+- **Se puede subir a ellas.** La cámara entra en la capa, la atraviesa y la ve desde arriba. Una montaña se mete en las nubes y la cumbre asoma por encima; el suelo y el mar se ven entre los claros. Antes las nubes eran un fondo: quedaban siempre detrás de todo.
+- **Cada nube tiene la base a una altura algo distinta** y las del fondo se funden con la bruma, sin una línea donde se acaban.
+- **También delante del agua, el vidrio y las partículas**, y con el trazado completo. La sombra de las nubes cae ahora sobre el mar.
+- **El agua y los espejos reflejan el cielo con sus nubes**, también el que no se ve en pantalla. Antes ahí salía el cielo despejado y en el agua cercana quedaban manchas de otro color.
+- **Las nubes también alumbran.** La luz que llega del cielo es la del cielo con sus nubes, no la de un cielo despejado: en un día nublado las sombras dejan de ser azul tinta y se aclaran (a la sombra de una piedra llega alrededor de un 50 % más de luz con cobertura 0,4). Pasa igual en los reflejos, en la espuma y con el trazado completo.
+- **El atardecer las pinta**: la base se queda dorada o rojiza y la cima, más clara, como cuando el sol ya solo alcanza lo alto.
+- **La sombra en el suelo tiene en cuenta la altura**: una cumbre que asoma por encima de las nubes está al sol y el valle de debajo, a la sombra.
+- **Las cimas ya no van y vienen con cada racha de viento.**
+- **Las escenas de antes cargan igual.** Con el mismo número de cobertura tapan más o menos la misma parte de cielo: por debajo de 0,25 sale alguna nube más, y entre 0,35 y 0,5 queda algún claro más.
+
+### Niebla
+- **Niebla con volumen, como la de Blender Cycles.** Tiene cuerpo y la luz entra en ella: rayos entre los árboles, la sombra de una roca en el aire, un halo suave en cada farola y el haz que entra por una ventana. Antes la niebla era un color liso puesto encima de la imagen.
+- **Es irregular y se mueve.** Se rompe en bancos y jirones que arrastra el viento, se espesa en las hondonadas y las copas de los árboles salen por encima. Eliges cuánto se rompe (*Niebla: bancos*), lo que mide cada banco y el viento.
+- **El color de cada hora.** Cálida cerca del sol, azulada de espaldas a él, dorada al atardecer y azul con la luna.
+- **A la altura de tu mapa.** *Niebla: altura de la base (m)* dice dónde está el fondo del valle o el agua. Antes se contaba siempre desde la altura 0.
+- **También delante del agua, el vidrio y las partículas.**
+- **El volumen de niebla** (`FogVolume`) lleva la misma luz, se hace sombra a sí mismo y puede quedarse pegado al suelo con *Cae con la altura*.
+- **Una escena nueva ya trae niebla baja en bancos.** Las plantillas 2D y de mundo abierto siguen con el aire de antes.
+- **Al abrir una escena guardada se ve igual de lejos que antes**, porque su densidad y su caída no cambian. Lo que cambia es que esa niebla ahora tiene luz, sombras y bancos suaves. Con *Niebla: bancos* a 0 vuelve a ser lisa.
+
+### Agua
+- **Todo lo que cruza el agua deja estela, como un barco.** Detrás queda la espuma, que hace remolinos, se ensancha y se deshace a manchas; a los lados se abren las olas en V, con su cresta de espuma si van empinadas. El agua revuelta se queda lisa un buen rato. En *Agua > Física*: *Estela* (cuánta espuma) y *Duración de la estela* (20 s de fábrica).
+- **Llega lejos.** La estela de una barca se ve a 150 m de la cámara. Antes la espuma se cortaba a cinco metros y duraba dos segundos.
+- **También sin collider.** Un barco hecho de muchas piezas que mueve un script o una animación cuenta como un solo casco y hace sus olas. Y lo que está quieto en un río, por el que pasa la corriente, vuelve a dejar la suya.
+- **Una barca abre olas de su tamaño** (unos 15 cm a 4,5 m/s). Una persona mueve lo mismo que antes.
+- **El mar de lejos ya no es un espejo.** Refleja lo que refleja un mar con olas, así que se ve azul hasta el horizonte y no del color del cielo, y el sol deja un camino ancho de brillos.
+- **Rachas de viento**: manchas más rizadas y más lisas que corren por la superficie. De cerca, el agua lleva un rizado más fino.
+- **Espuma nueva.** El dibujo sale de arrastrar burbujas con un agua revuelta: hilos que se rompen y huecos de todos los tamaños. Se sigue viendo el encaje a 40 m.
+- **Cáusticas nuevas**, hechas desviando la luz rayo a rayo. Juntan la luz en las rayas y la quitan de los huecos, así que el fondo ya no sale más claro dentro del agua que fuera.
+
+### Playas y olas
+- **Las olas de la orilla se arman, rompen y suben por la arena.** Vienen anchas de mar adentro, se frenan y se juntan al perder fondo, se afilan y rompen: se derraman en una playa tendida, vuelcan con su labio en una más empinada y suben sin romper en una muy empinada. Antes era un bulto que avanzaba.
+- **Vienen en series**, cada ola de su tamaño, con ratos más tranquilos. La cresta sube y baja a lo largo, se curva con la costa y rompe antes por un lado que por otro.
+- **La espuma nace donde rompe la ola.** Sale densa, se abre en encaje, se estira con el agua que vuelve y se deshace. Ninguna ola repite el dibujo de otra.
+- **El agua y la arena se funden.** El borde lo decide el agua que hay en cada píxel, no el cruce de dos mallas: ya no se ven dos láminas una encima de otra ni triángulos oscuros en la arena casi llana.
+- **La arena se queda mojada**, más oscura y brillante, y se seca en medio minuto con el borde suave.
+- **El color del mar sale del fondo**: arena, verdoso y turquesa, según lo que la luz anda dentro del agua. Donde rompe, va turbia de arena. Un río que llega al mar es una sola agua con él.
+- **Se flota en la misma ola que se ve**: `Water::height`, las sondas y el nado usan la misma cuenta.
+- **Tres ajustes** en el agua de tipo océano y lago: *Olas en la playa* (`shore_waves`: 0 apagadas y sin coste, 1 una playa normal, 3 temporal), *Variedad* (`shore_variety`) y *Fuerza de la rotura* (`shore_break`).
+
+### Arbustos, maleza y sombra de las plantas
+- **Las plantas y la hierba alta dan sombra del sol**: en el suelo, en las rocas y en los personajes, y también entre ellas. Los arbustos ya no dejan pasar la luz. Se quita con `grass_shadows` (Graphics).
+- **21 especies nuevas hechas por el motor**, sin modelos de fuera. Arbustos: boj y lentisco, jara, retama, aulaga, espino, romero, brezo alto, sauce de ribera y brote de árbol. Zarza e hiedra. Helecho grande, caña y macolla alta. Y lo caído en el suelo: ramas secas, ramitas, hojarasca, piñas, setas, piedras y guijarros. Con las de antes son 37.
+- **Los arbustos son geometría**, no recortes planos: de cerca, tronco, ramas, ramitas y hojas. De lejos, una mata con la misma silueta, el mismo color y la misma luz. Cada especie tiene tres formas, y cada mata su tamaño, su giro y su tono.
+- **Las matas ya no salen negras** y el césped ya no se pone blanco a contraluz.
+- **El matorral crece en corros**: manchas de 10 a 40 metros con claros limpios entre medias, más largas en el borde del bosque. Se regula con *Arbustos en corros* (`species_groves`: 1 en manchas, 0 repartidos por igual).
+- **Los arbustos toman el tono del prado**: verde oliva en una hierba dorada, verdes en una fresca.
+- **Una casilla para cada especie** en el componente Hierba, con *Mezcla* en **Por especies**: se enciende o se apaga, y lleva su cantidad y su tamaño. Un clic prepara un paisaje entero: Pradera, Bosque, Matorral mediterráneo, Ribera, Montaña, Seco, Todas o Ninguna.
+- **Generar terreno** tiene una sección *Maleza y plantas* con las mismas casillas, y el botón *Aplicar solo las plantas*, que las cambia sin rehacer el terreno.
+- **Desde un script de C++ y por MCP**: `setField("Grass", "species_boj", true)`, `species_boj_amount`, `species_boj_size` y `species_preset`. Herramienta nueva `terrain_plants`; `generate_terrain` acepta `plants` y `species`.
+- **Coste** en una RTX 4060 Ti, a 1600×900 con trazado completo y DLSS: la sombra, unos 0,27 ms; los arbustos y la maleza, entre 0,2 y 0,7 ms en un campo normal y hasta 1,1 ms metido en el matorral más cerrado. La memoria la ocupan solo las especies encendidas, menos de 50 MB con todas.
+
+### Suelo de los terrenos
+- **El suelo ya no se repite.** Las texturas no se pegan en baldosas: cada trozo enseña una parte distinta de la foto, girada y corrida, y las piedras quedan enteras en las juntas. De lejos la foto se usa más grande, así que un monte tiene piedra que mirar y no una cuadrícula. Las paredes se pintan de lado, sin estirarse, y las de roca llevan estratos. Las capas se mezclan por su altura, con el borde roto, y hay manchas de tono de 7 a 300 m.
+- **Suelos de foto.** *Generar terreno* tiene un apartado **Suelo** con seis juegos de ocho capas: Templado, Mediterráneo seco, Montaña y nieve, Volcánico, Desierto y Costa. Cada capa alterna dos fotos por zonas y se cambia por cualquiera de las 28 de la biblioteca (dominio público). En un terreno que ya existe, el botón *Biblioteca…* de cada capa hace lo mismo.
+- **Relieve de cerca.** Hasta 12 m de la cámara, las piedras y los surcos tienen volumen y se dan sombra.
+- **Un llano mirando al sol ya no sale casi blanco**: la tierra, la arena y la roca se iluminan como superficies ásperas.
+- **Ajustes** en `Terrain` y `TerrainGrid`: *Sin repetición* (`no_repeat`), *Manchas del suelo* (`variation`) y *Relieve de cerca* (`close_relief`). Consola: `render.terrain.GroundQuality`.
+
+### Árboles
+- **Árboles nuevos.** Todas las especies se han rehecho con hojas y cortezas escaneadas de árboles de verdad, con el porte de cada una: ramas que se ven dentro de la copa, huecos por los que pasa el cielo, bordes irregulares, raíces que entran en el suelo, musgo por la cara norte y ramas secas.
+- **Doce especies**: pino, abeto, roble, abedul, palmera, sauce y, nuevas, encina, olivo, chopo, ciprés, pino piñonero y árbol seco.
+- **Ninguno repetido.** Cada especie tiene seis árboles distintos, uno de ellos viejo y medio seco, y cada uno sale con su tono de verde. *Sequedad* (`dryness`) amarillea un bosque entero, del verde fresco al pajizo del final del verano.
+- **De lejos, con luz.** Las copas lejanas son masas con sol y sombra, y el paso de un nivel de detalle a otro se funde.
+- **Interruptores.** Cada especie se puede apagar sin que las demás se muevan de sitio. Con *Aspecto* en **Clásico** los árboles son exactamente los de antes.
+- **Cuestan menos que los de antes**: en un bosque cerrado, a 1600×900 en una RTX 4060 Ti, alrededor de 1 ms menos por fotograma.
+- **Generar terreno** los planta con mezclas preparadas (monte mediterráneo, ribera, costa cálida…).
+
+### Cielo, agua y física
+- **El cielo cambia al subir.** Se calcula desde la altura de la cámara: junto a las nubes queda la mitad de aire encima, así que el azul es más oscuro y el horizonte, más limpio. A ras de suelo sale igual que antes.
+- **Las nubes, la niebla y el mar se funden en el horizonte.** Cada uno lleva el aire que hay hasta él. Desde muy alto ya no sale una raya donde se acaba el mar.
+- **El agua moja lo que toca.** La roca, el muro y la arena quedan más oscuros y brillantes hasta donde llega la ola, con el borde irregular; por debajo de la superficie, oscuros y mates.
+- **Un cuerpo dormido que se mueve desde un script vuelve a avisar de sus choques.** Al dormirse, su contacto se guardaba y nadie lo quitaba al recolocarlo: no daba `CollisionExit`, y su siguiente golpe contra el mismo objeto tampoco daba `CollisionEnter`. Prueba nueva en `CramionPhysicsTests`.
+- **Las formas (blend shapes) se mueven también en los modelos con material propio.** Con un `.crmat` puesto, `setBlendShape` no hacía nada.
+- **Las montañas lejanas ya no se manchan de negro con el trazado completo.** De lejos la cámara dibuja el terreno simplificado y los rayos lo tienen entero: arrancaban metros por dentro de la ladera y chocaban con ella. Ahora arrancan de donde de verdad está.
+- **Un personaje con muchas formas ya no gasta de más en las sombras.** Su esfera crecía con la suma de todas a la vez, decenas de metros en un modelo con cincuenta, y se dibujaba en todas las cascadas. Ahora solo cuentan las que tienen peso.
+- **Al importar un glTF, los vértices iguales de huesos distintos ya no se cosen.** Se unían mirando el sitio, la normal y las UV, y se quedaban con los pesos del primero: lo que se toca y luego se separa salía con triángulos estirados. Vuelve a importar el modelo si te pasaba.
+- **El agua ya no cierra el juego en los móviles sin *dynamic rendering*.**
+
+### Memoria de vídeo y materiales
+- **Las texturas ya no se quedan borrosas cuando se llena la memoria de vídeo.** Con el trazado de rayos encendido, cada cambio de detalle dejaba viva la versión vieja de la textura, y los huecos del asignador contaban como ocupados. El motor creía que no quedaba sitio, bajaba el detalle de todo y ya no lo subía. Ahora la escena de rayos y la cámara comparten una sola copia de cada imagen, la que deja de usarse se suelta al momento, y el detalle vuelve a subir solo. En un mundo grande con todo encendido se liberan varios cientos de MB.
+- **El reparto se asienta en segundos.** Antes de pedir menos detalle a todos espera a que bajen los que ya lo han pedido, y bajar tiene sus propios hilos: no hace cola detrás de lo que sube. Cuando algo no cabe, tarda cada vez más en volver a pedirlo, hasta que la cámara se mueve.
+- **Las hojas lejanas ya no salen blancas a contraluz** con el trazado completo. De lejos una hoja mide menos que un píxel, y su brillo se repartía como si fuera un espejo.
+- **Cruzar un mapa grande con el trazado de rayos ya no para el juego.** Cada vez que entraba o salía una tesela de terreno, o que una malla hecha por código dejaba su sitio a otra, se rehacía la escena de rayos entera: en un mapa con 1 400 modelos, de 2 a 5 segundos parado. Ahora entra solo lo que cambia, una pieza por fotograma. En ese mapa el peor fotograma del cruce pasa de 4 000 a 30 ms.
+- **Los personajes entran en los rayos solo cuando se mueven.** Con el trazado de rayos, cada personaje rehacía sus triángulos en todos los fotogramas, también quieto. Ahora se rehacen los que han cambiado, y los lejanos por turnos.
+- **Con la memoria de vídeo llena, el juego ya no se arrastra.** Lo que la gráfica usa en cada fotograma es lo último en irse, las mallas y texturas grandes devuelven su memoria en cuanto se sueltan, y si aun así no cabe, las sombras del sol bajan solas a 4096 (a 6144 ocupan 720 MB) y ese sitio va a las texturas. El registro lo avisa; se olvida al cambiar de escena o de ajustes.
+- **Lo que leen los rayos ya no se va de la tarjeta gráfica.** Con la memoria de vídeo llena, Windows podía sacar justo la escena de rayos, y la luz rebotada pasaba de 1,5 a más de 40 ms. Ahora va en su propio almacén con prioridad, y las texturas grandes devuelven su memoria en cuanto se sueltan.
+- **Una escena con terreno y sin ningún modelo también tiene rayos.**
+- **La calidad automática cuida la imagen.** Con DLSS, FSR 3 o el TAA del motor, cuando faltan FPS baja antes la resolución interna que los modelos, los reflejos o la luz rebotada. En una GPU de gama alta el detalle de los modelos ya no baja tanto que a cuatro metros una cara se quede sin rasgos.
+- **El perfilador separa lo que cuesta la escena de rayos** en subidas y terreno, personajes y lista de objetos.
+- **`s.translucency` en los sombreadores de superficie**: cuánta luz deja pasar una lámina fina (hojas, espigas, telas). La cara que da la espalda al sol se ilumina con lo que entra por la otra, como en el follaje del motor. Antes un sombreador propio salía siempre opaco, dijera lo que dijera el material.
+
+### Cambios a tener en cuenta
+- **Los terrenos que ya existían cambian de aspecto aunque no se toque nada**: *Sin repetición* viene encendida para todos. Son las mismas texturas, colocadas y mezcladas de otra manera; no cambian la forma, los choques ni los archivos. Para dejarlo como estaba, se apaga en el `Terrain` o en el `TerrainGrid`. Un dibujo que tenga que ir en baldosas (adoquines, losas, ladrillo, tablas) sigue igual si la capa o su imagen se llaman así; si no, *Sin repetición (esta capa)* a 0.
+- **Los árboles también**: pasan al aspecto Realista. Con *Aspecto* en Clásico vuelven los de antes.
+- **La maleza nueva está apagada en las escenas guardadas**: se ven con sus mismas plantas, ahora con sombra.
+- **Las playas con olas** (`shore_waves` por encima de 0) rompen de otra manera y mojan más arena.
+
+## 3.2.1
+
+**El agua se adapta a lo que toca, y el trazado completo queda limpio en mundos grandes.** Arreglos de la 3.2.0; no cambia ningún formato ni hay que tocar nada en los proyectos.
+
+- **Ya no hay paredes que parpadean en negro lejos del centro del mapa.** Con el trazado completo, a más de un kilómetro y medio del origen del mundo los rayos salían de dentro de las paredes: la posición de cada píxel se sacaba con la inversa de la cámara entera, y a esas distancias se iba hasta 60 cm de su sitio, cada fotograma hacia un lado. Ahora se mide desde la cámara (`depth_position.glsl`) y lo que mide el mundo no entra en la cuenta. Lo usan también las sombras, la luz rebotada y los reflejos por rayos, la luz horneada, el agua y las nubes.
+- **La luz atraviesa la hierba y las hojas en el path tracing**, igual que con los rayos normales: el sol por detrás las enciende, en vez de dejarlas grises y apagadas. Ray Reconstruction recibe el color de lo que las atraviesa, así que tampoco las limpia hasta dejarlas pardas.
+- **Un prado a contraluz ya no queda blanco.** El brillo rasante de la brizna subía hasta espejo; ahora, hasta lo que deja su rugosidad, y manda el verde de la luz que la atraviesa. Con el sol a favor no cambia.
+- **Las nubes y las estrellas no se emborronan lejos del centro.** Al reproyectar el cielo de un fotograma al siguiente se perdían 2 píxeles de media a 3 km. `core::inverse` calcula ahora en doble precisión, y `core::reprojection` une dos cámaras sin pasar por números enormes.
+- **El editor se cierra al momento aunque una IA le esté preguntando algo.** Una petición del MCP que llegaba justo al cerrar dejaba el proceso vivo y sin ventana hasta 2 minutos, esperando una respuesta que ya nadie iba a dar. Ahora recibe un 503. Prueba nueva: `CramionMcpServerTests`.
+
+### Agua
+- **La ola llega hasta la piedra.** Alrededor de una roca, un poste o un muro el agua se quedaba quieta mientras la ola pasaba: el mapa del fondo contaba la roca como si fuera la orilla. Ahora el fondo es solo el terreno, y la ola choca contra el objeto, sube por la cara que le da, lo rodea y deja espuma donde golpea. `water_ripples.comp` lo calcula con la misma ola que se ve; la CPU (`water::RippleField`), igual.
+- **Mover algo por el agua es fluido a cualquier velocidad de imagen.** Las ondas avanzaban a golpes de 1/60 s: a 144 FPS, más de la mitad de los fotogramas no las movían, y a 45 unos avanzaban uno y otros dos. Ahora cada fotograma avanza lo que ha durado.
+- **Una barca levanta su ola de proa** y deja espuma a lo largo del casco y en la estela, según lo rápido que va. También una caja o cualquier cosa ancha que se mueva por el agua.
+- **Lo que está medio sumergido no se parte en trozos.** La refracción acorta su desvío hasta lo que de verdad hay detrás del agua: un poste o una pierna ya no salen repetidos alrededor de sí mismos.
+- **La sombra bajo el agua es suave**, repartida por lo hondo, y no una mancha azul de tinta en la superficie.
+- **Bajo el agua**: el dibujo de la luz en el fondo es más fino y se pierde con la distancia, y con la cámara a medias la línea del agua queda lisa.
+- **Las olas de la orilla no dan un escalón** al pasar de una a la siguiente.
+
+### Editor y mundo
+- **La cámara llega a las nubes.** Al pasar de 2 km de altura, el mundo se volvía a centrar y la cámara regresaba abajo. Ahora se sube hasta 16 km.
+- **Una luz pequeña hace sombra de lo que tiene cerca.** Con menos de 2 m de alcance, lo que estaba a menos de 20 cm no tapaba: la brasa de un farol o la de un pecho atravesaba la pared. Vale para los mapas y para los rayos.
+- **El editor sigue trabajando tapado por otra ventana** si una IA lo está usando o está cargando. Minimizado sigue sin dibujar.
+
 ## 3.2.0
 
 **Luz de cine, agua y praderas de verdad.** El sol hace sombra en todo el paisaje, hasta 8 km, y también con lo que no sale en la imagen; las cascadas se ajustan desde la luz. El **path tracing** ya sirve para jugar en las GPU RTX, con DLSS Ray Reconstruction. El **agua** es nueva: ondas de centímetros que chocan y rebotan, olas que se achican con el fondo y rompen en la orilla, espuma de encaje y la cámara a medias sin huecos. La **hierba** es una pradera, con matas de muchos tamaños y 16 plantas. Además, cortezas y abetos nuevos, una sección de **Luz física** con el preset **Fotorrealista** (apagada por defecto) y niveles de detalle hechos a mano. Las escenas, prefabs, `.crdata` y juegos de antes cargan igual; lo que cambia de aspecto está en *Cambios a tener en cuenta*.

@@ -102,6 +102,7 @@ public:
     bool asset(const ecs::Meta&, assets::AssetRef&, assets::AssetType) override { return false; }
     bool entity(const ecs::Meta&, Uuid&) override { return false; }
     bool layerMask(const ecs::Meta&, std::uint32_t&) override { return false; }
+    bool choices(const ecs::Meta&, int&, std::span<const char* const>) override { return false; }  // no es un valor
     bool beginList(const ecs::Meta& meta, std::size_t&) override {
         stack_.emplace_back(meta.key);
         labels_.emplace_back(meta.label);
@@ -399,6 +400,7 @@ public:
     bool field(const ecs::Meta&, Vec3& v, ecs::Vec3Kind) override { return has(&v.x) || has(&v.y) || has(&v.z); }
     bool field(const ecs::Meta&, Vec2& v, float) override { return has(&v.x) || has(&v.y); }
     bool enumeration(const ecs::Meta&, int& v, std::span<const char* const>) override { return has(&v); }
+    bool choices(const ecs::Meta&, int&, std::span<const char* const>) override { return false; }
     bool asset(const ecs::Meta&, assets::AssetRef&, assets::AssetType) override { return false; }
     bool entity(const ecs::Meta&, Uuid&) override { return false; }
     bool layerMask(const ecs::Meta&, std::uint32_t&) override { return false; }

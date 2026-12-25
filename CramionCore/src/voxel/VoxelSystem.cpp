@@ -1241,7 +1241,7 @@ struct VoxelSystem::Impl {
                              look.steepness};
         p.wind = core::Vec4{look.wind_direction * kRad, look.wind_spread * kRad, 1.2f, look.detail};
         p.look = core::Vec4{look.roughness, look.refraction, look.caustics, std::min(look.shore_foam, 0.4f)};
-        p.under = core::Vec4{look.god_rays, look.particles, 0.0f, look.contact_foam * 0.6f};
+        p.under = core::Vec4{look.god_rays, look.particles, look.wake_seconds, look.contact_foam * 0.6f};
         bool inside = false;
         float surface = 0.0f, sky = 1.0f;
         if (active && has_viewer) {

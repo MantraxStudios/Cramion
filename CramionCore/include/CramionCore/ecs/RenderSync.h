@@ -610,6 +610,9 @@ private:
         std::shared_ptr<const water::RiverLine> line;
     };
     std::unordered_map<entt::entity, RiverMesh> rivers_;
+    // Donde se pisan los tramos: metros desde el principio y desde el final, y su largo (w), por orden.
+    std::vector<core::Vec4> river_joints_;
+    std::uint64_t river_joints_key_ = 0;
     // Cinematica inversa: humanoide de cada modelo (sus huesos y ejes).
     struct HumanoidInfo {
         humanoid::Map map;
@@ -714,10 +717,9 @@ private:
         core::Vec3 center{};
         float submerged = 0.0f;
         float walked = 0.0f;  // m andados (el ritmo de los pasos)
+        float pace = 0.0f;    // m/s en planta y respecto al agua, media de la ultima decima de segundo
     };
     std::unordered_map<entt::entity, RippleState> ripple_previous_;
-    float ripple_clock_ = 0.0f;    // s por simular
-    float ripple_elapsed_ = 0.0f;  // s desde el ultimo paso
     // Agua de este frame (rio: con su linea en cache). Sin cuerpo: la de bloques.
     struct RippleWater {
         const water::WaterBody* body = nullptr;
@@ -729,6 +731,7 @@ private:
     // La mas cercana a la camara: la del mapa del fondo y las ondas.
     entt::entity water_near_ = entt::null;
     bool water_near_blocks_ = false;
+    void joinRivers(const std::vector<RippleWater>& waters, std::vector<gfx::WaterBodyDesc>& bodies);
     void gatherRipples(World& world, float delta_seconds, const core::Vec3& camera_position, const RippleWater& water,
                        gfx::WaterFieldDesc& field);
     // Contenedores de gatherRipples: se vacian y se reutilizan (antes se
@@ -749,6 +752,13 @@ private:
     std::unordered_map<entt::entity, std::uint32_t> ripple_group_of_;
     // Entidades candidatas (de varias vistas, ordenadas y sin repetidos).
     std::vector<entt::entity> ripple_candidates_;
+    // Lo que se mueve sin collider tambien deja ondas: que actores han cambiado de sitio hace poco
+    // (uno por hueco: los frames que le quedan) y la version del Transform de quien los lleva, para
+    // saber si va con el.
+    static constexpr std::uint8_t kMovedFrames = 60;
+    std::vector<std::uint8_t> actor_moved_;
+    std::unordered_map<entt::entity, std::uint64_t> ripple_versions_;
+    std::unordered_map<entt::entity, std::uint64_t> ripple_versions_now_;
     std::uint64_t river_version_ = 0;
     void destroyTerrains();
 
