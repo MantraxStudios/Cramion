@@ -1,0 +1,30 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Paso 4: se quita de la velocidad lo que comprime el aire (el gradiente de la
+// presion por el hueco de cada cara). Cada celda toca solo sus tres caras.
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+#include "fire_volume.glsl"
+
+void main() {
+    FireVolumeGpu v = FIRE_VOLUME;
+    ivec3 cell = ivec3(gl_GlobalInvocationID);
+    ivec3 n = v.grid.xyz;
+    if (any(greaterThanEqual(cell, n))) return;
+    bool tiled = fireFlag(v, kFireTiled);
+    int index = cell.x + n.x * (cell.y + n.y * cell.z);
+    int count = n.x * n.y * n.z;
+    float here = solverRead(index);
+    uint own = solver.data[2 * count + index];
+    vec4 value = imageLoad(velocity_next, cell);
+    for (int axis = 0; axis < 3; ++axis) {
+        ivec3 q = cell;
+        q[axis] -= 1;
+        if (tiled && axis != 1 && q[axis] < 0) q[axis] = n[axis] - 1;
+        float other = q[axis] >= 0 ? solverRead(q.x + n.x * (q.y + n.y * q.z)) : 0.0;
+        value[axis] -= float((own >> (8 * axis)) & 255u) * (1.0 / 255.0) * (here - other);
+    }
+    imageStore(velocity_next, cell, value);
+}

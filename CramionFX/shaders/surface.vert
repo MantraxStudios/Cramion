@@ -111,6 +111,8 @@ vec4 cramionInstanceData(uint i) {
 #define INSTANCE_DATA(i) cramionInstanceData(uint(i))
 #endif
 
+#include "psx_common.glsl"
+
 #define CRAMION_VERTEX_STAGE 1
 #include "surface_common.glsl"
 #include "surface_user.glsl"
@@ -192,6 +194,14 @@ void main() {
     previous_world.xyz = previous_vertex.position;
 #endif
     v_previous_clip = camera.previous_view_projection * previous_world;
+
+    // Pipeline PSX (psx_common.glsl), como skinned.vert: la luz del vertice
+    // donde iba la velocidad y la UV x w en el hueco de la tangente.
+    if (kPsx) {
+        psxVertexLight(world_position.xyz, normal, false, v_current_clip, v_previous_clip);
+        gl_Position = psxSnap(gl_Position);
+        v_tangent = vec4(uv * gl_Position.w, 0.0, 0.0);
+    }
 
     // Lightmap: su UV2 y el hueco de la instancia (el de su matriz en el
     // buffer de huesos: ahi esta su registro, lightmap_common.glsl).

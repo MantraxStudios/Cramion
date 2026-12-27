@@ -16,6 +16,14 @@ const float kCloudInfinite = 6.0e4;  // km: mas alla no hay limite
 
 // Lo que hay de una nube (light, transmittance) hasta `distance_km`. `reach_km` es
 // hasta donde llego su rayo: ahi sale la nube entera, sin salto.
+// Donde acaba lo que ha visto un rayo (km), con lo que se guarda de el: lo que haya mas
+// alla no lo cambia. (Con una extincion constante, el 95 % de la luz sale de tres veces
+// la distancia media, contada desde donde empieza.)
+float cloudBack(float through, vec2 weighted) {
+    vec2 at = weighted / max(1.0 - through, 1.0e-3);
+    return at.x + 3.0 * max(at.y - at.x, 0.0);
+}
+
 vec4 cloudUntil(vec4 cloud, vec2 weighted, float distance_km, float reach_km) {
     float opacity = 1.0 - cloud.a;
     if (opacity < 0.002) return cloud;
@@ -73,16 +81,65 @@ vec4 cloudLayer(sampler2DArray map, vec2 uv, float distance_to_point) {
     return cloudLayer(map, uv, distance_to_point, mean);
 }
 
-// Cuanta luz del sol llega a un punto a traves de la capa (cloud_shadow.comp).
-// `area` = lights.cloud_shadow: xy = centro de los mapas (x, z), z = lado del
-// cercano (0 = sin sombras), w = lado del lejano. El punto se lleva a y = 0 por
-// el rayo del sol (el mapa guarda ese mismo rayo) y se mira a que altura entra
-// la luz en la nube: lo que asoma por encima esta al sol.
+// --- La sombra del humo de los fuegos (fire_shadow.comp) ---
+// Una capa mas del mapa, con una casilla para cada uno de los cuatro que mas se
+// notan. Cada casilla mira desde el sol: r = lo que pasa por todo el humo, g = por
+// donde entra la luz (m hacia el sol desde el centro), b = extincion media (1/m). Su
+// primera fila dice donde esta: 0 = centro (a trozos de 16 m; w del primero = cuantas
+// casillas hay), 1 = lo que falta, 2 = medio lado de la casilla y medio fondo.
+const int kSmokeShadowLayer = 4;
+const int kSmokeShadowTile = 256;
+const float kSmokeShadowHalf = 125.0;  // texeles del centro al borde del humo
+
+ivec2 smokeShadowCorner(int tile) { return ivec2(tile & 1, tile >> 1) * kSmokeShadowTile; }
+
+void smokeShadowBasis(vec3 to_sun, out vec3 across, out vec3 up) {
+    across = normalize(cross(abs(to_sun.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), to_sun));
+    up = cross(to_sun, across);
+}
+
+#if !defined(CRAMION_COMPAT) && !defined(CLOUD_LAYER_NO_FIRE)
+float smokeSunlight(sampler2DArray map, vec3 world_position, vec3 to_sun) {
+    vec3 across;
+    vec3 up;
+    smokeShadowBasis(to_sun, across, up);
+    float light = 1.0;
+    int count = 1;
+    for (int i = 0; i < min(count, 4); ++i) {
+        ivec2 corner = smokeShadowCorner(i);
+        vec4 coarse = texelFetch(map, ivec3(corner, kSmokeShadowLayer), 0);
+        if (i == 0) count = int(coarse.w + 0.5);
+        if (count == 0) break;
+        vec3 rest = texelFetch(map, ivec3(corner + ivec2(1, 0), kSmokeShadowLayer), 0).xyz;
+        vec3 reach = texelFetch(map, ivec3(corner + ivec2(2, 0), kSmokeShadowLayer), 0).xyz;
+        vec3 d = (world_position - coarse.xyz) - rest;
+        float s = dot(d, to_sun);
+        vec2 at = vec2(dot(d, across), dot(d, up)) / max(reach.xy, vec2(1.0e-3));
+        if (s >= reach.z || max(abs(at.x), abs(at.y)) >= 1.0) continue;
+        vec2 uv = (vec2(corner) + 0.5 * float(kSmokeShadowTile) + at * kSmokeShadowHalf) / vec2(textureSize(map, 0).xy);
+        vec4 smoke = textureLod(map, vec3(uv, float(kSmokeShadowLayer)), 0.0);
+        light *= max(smoke.r, exp(-smoke.b * max(smoke.g - s, 0.0)));
+    }
+    return light;
+}
+#endif
+
+// Cuanta luz del sol llega a un punto a traves de la capa (cloud_shadow.comp) y del
+// humo de los fuegos. `area` = lights.cloud_shadow: xy = centro de los mapas (x, z),
+// z = lado del cercano (0 = sin sombras de nubes), w = lado del lejano (negativo: hay
+// humo que da sombra). El punto se lleva a y = 0 por el rayo del sol (el mapa guarda
+// ese mismo rayo) y se mira a que altura entra la luz en la nube: lo que asoma por
+// encima esta al sol.
 float cloudSunlight(sampler2DArray map, vec4 area, vec3 world_position, vec3 to_sun) {
-    if (area.z <= 0.0 || to_sun.y <= 0.02) return 1.0;
+    float smoke = 1.0;
+#if !defined(CRAMION_COMPAT) && !defined(CLOUD_LAYER_NO_FIRE)
+    if (area.w < 0.0) smoke = smokeSunlight(map, world_position, to_sun);
+#endif
+    area.w = abs(area.w);
+    if (area.z <= 0.0 || to_sun.y <= 0.02) return smoke;
     vec2 ground = world_position.xz - to_sun.xz * (world_position.y / to_sun.y) - area.xy;
     float reach = max(abs(ground.x), abs(ground.y));
-    if (reach >= area.w * 0.5) return 1.0;
+    if (reach >= area.w * 0.5) return smoke;
     float far_part = smoothstep(0.40, 0.48, reach / area.z);
     vec2 light = vec2(1.0);
     if (far_part < 1.0) {
@@ -93,7 +150,7 @@ float cloudSunlight(sampler2DArray map, vec4 area, vec3 world_position, vec3 to_
         vec4 s = textureLod(map, vec3(ground / area.w + 0.5, 1.0), 0.0);
         light.y = max(s.r, exp(-s.b * max(s.g - world_position.y, 0.0)));
     }
-    return mix(mix(light.x, light.y, far_part), 1.0, smoothstep(0.42, 0.5, reach / area.w));
+    return smoke * mix(mix(light.x, light.y, far_part), 1.0, smoothstep(0.42, 0.5, reach / area.w));
 }
 
 // --- El cielo nublado en todas direcciones (cloud_dome.comp) ---

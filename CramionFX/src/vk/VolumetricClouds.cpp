@@ -221,7 +221,8 @@ void VolumetricClouds::create(const VulkanDevice& device, std::uint32_t frames_i
         buffer.write(&empty, sizeof(empty));
     }
 
-    const std::uint32_t layers = dome ? 4u : 2u;
+    // (La ultima, la sombra del humo de los fuegos: FireVolumes.)
+    const std::uint32_t layers = dome ? kSmokeShadowLayer + 1u : 2u;
     shadow_.create(device, vk::Extent2D{kShadowSize, kShadowSize}, kFormat,
                    vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
                        vk::ImageUsageFlagBits::eTransferDst,
@@ -235,6 +236,8 @@ void VolumetricClouds::create(const VulkanDevice& device, std::uint32_t frames_i
         if (dome) {
             cmd.clearColorImage(*shadow_.handle(), kLayout, vk::ClearColorValue{0.0f, 0.0f, 0.0f, 1.0f},
                                 vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 2, 2});
+            cmd.clearColorImage(*shadow_.handle(), kLayout, vk::ClearColorValue{1.0f, 0.0f, 0.0f, 0.0f},
+                                vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, kSmokeShadowLayer, 1});
         }
         pipelineBarrier(cmd, imageBarrier(*shadow_.handle(), kLayout, kLayout, Stage::eTransfer, Access::eTransferWrite,
                                           Stage::eAllCommands, Access::eShaderSampledRead));

@@ -1,8 +1,30 @@
 <p>
-  Lo nuevo de cada versión, de la 3.3 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 4.0 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v400">4.0: dos motores en uno</h3>
+<ul>
+  <li><strong>Pipeline PSX.</strong> La misma escena con el aspecto de la primera PlayStation, y se cambia con el realista sin parar el
+    juego: desde el editor, un script o la consola. Tiene 26 mandos, un tope de triángulos por modelo, su propio post-procesado y ocho
+    presets. Ver <a href="pipeline-psx.html">Pipeline PSX</a>.</li>
+  <li><strong>Geometría virtualizada.</strong> Mallas de millones de triángulos sin preparar nada: cada trozo elige su detalle en la gráfica,
+    fino de cerca y simple a lo lejos. Viene encendida y se apaga con <code>virtual_geometry</code>. Ver
+    <a href="graphics.html#opciones">las opciones de gráficos</a>.</li>
+  <li><strong>El vidrio y la pintura reflejan la escena de verdad</strong>, también lo que hay detrás de la cámara. Con trazado de
+    rayos. Ver <a href="materiales.html">Materiales</a>.</li>
+  <li><strong>Las cosas tocan el suelo.</strong> Vuelve la sombra fina del contacto con la luz rebotada por rayos. Ver
+    <a href="render.html">Render</a>.</li>
+  <li><strong>Fuego y humo con volumen</strong>, simulados en la gráfica: el componente <code>FireVolume</code> trae hogueras, antorchas,
+    chimeneas, humo, un coche ardiendo y explosiones. Alumbran, hacen sombra y se reflejan.</li>
+  <li><strong>Agua con color natural.</strong> El color sale de lo que lleva: ocho aguas hechas, del torrente al lago glaciar.</li>
+  <li><strong>Bosques de hasta ocho especies a la vez</strong>, y los árboles lejanos cuestan una parte de lo que costaban.</li>
+  <li><strong>De cerca, todo el detalle.</strong> Los personajes que tienes delante se animan a todos los frames y las texturas salen
+    nítidas con DLSS y FSR.</li>
+  <li><strong>Plantillas nuevas</strong>: acción en primera persona, acción en tercera persona y un valle de bosque de 2 × 2 km. Las 13 de antes
+    se van. Ver <a href="plantillas.html">Plantillas</a>.</li>
+</ul>
 
 <h3 id="v330">3.3: nubes, niebla, mar y campo como en un render</h3>
 <ul>

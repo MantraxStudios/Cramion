@@ -3,11 +3,15 @@
 
 #include "CramionCore/ecs/MathUtil.h"
 #include "CramionCore/ecs/Outline.h"
+#include "CramionCore/ecs/RenderPipelineSettings.h"
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/environment/Environment.h"
 #include "SerializerInternal.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <functional>
 
 namespace cramion::ecs {
 
@@ -598,6 +602,61 @@ void blendPostProcess(gfx::PostProcessSettings& o, const gfx::PostProcessSetting
         f(o.aerial_perspective, v.aerial_perspective);
         f(o.exposure_adaptation, v.exposure_adaptation);
     }
+    // --- Pipeline PSX ---
+    gfx::PsxPostSettings& p = o.psx;
+    const gfx::PsxPostSettings& q = v.psx;
+    if (mask & kPostPsxColor) {
+        b(p.scene_grading, q.scene_grading);
+        f(p.brightness, q.brightness);
+        f(p.contrast, q.contrast);
+        f(p.saturation, q.saturation);
+        f(p.gamma, q.gamma);
+        c(p.tint, q.tint);
+        f(p.duotone, q.duotone);
+        c(p.duotone_dark, q.duotone_dark);
+        c(p.duotone_light, q.duotone_light);
+        f(p.bloom, q.bloom);
+        f(p.bloom_threshold, q.bloom_threshold);
+        f(p.vignette, q.vignette);
+        c(p.vignette_color, q.vignette_color);
+    }
+    if (mask & kPostPsxImage) {
+        f(p.noise, q.noise);
+        f(p.fringe, q.fringe);
+        f(p.vhs, q.vhs);
+        b(p.interlace, q.interlace);
+        if (flip) p.frame_rate = q.frame_rate;
+        f(p.ghosting, q.ghosting);
+        f(p.wave, q.wave);
+        f(p.wave_length, q.wave_length);
+        f(p.wave_speed, q.wave_speed);
+    }
+    if (mask & kPostPsxFade) {
+        p.mosaic = static_cast<std::int32_t>(std::lround(lerpf(static_cast<float>(p.mosaic), static_cast<float>(q.mosaic), t)));
+        f(p.fade, q.fade);
+        c(p.fade_color, q.fade_color);
+    }
+    if (mask & kPostPsxAir) {
+        // La niebla de la escena entra y sale poco a poco sobre la del proyecto
+        // (own_fog_weight) y sus numeros son los de quien la tiene: mezclarlos con
+        // los de un volumen sin niebla propia la moveria al entrar.
+        const float from = p.own_fog ? p.own_fog_weight : 0.0f;
+        const float to = q.own_fog ? 1.0f : 0.0f;
+        const float weight = lerpf(from, to, t);
+        const float share = weight > 1e-4f ? to * t / weight : 0.0f;
+        const auto sky = [](const gfx::PsxPostSettings& s) {
+            return s.fog_sky_weight >= 0.0f ? s.fog_sky_weight : s.fog_sky_color ? 1.0f : 0.0f;
+        };
+        p.fog_sky_weight = lerpf(sky(p), sky(q), share);
+        p.fog_sky_color = p.fog_sky_weight >= 0.5f;
+        p.fog = lerpf(p.fog, q.fog, share);
+        p.fog_start = lerpf(p.fog_start, q.fog_start, share);
+        p.fog_end = lerpf(p.fog_end, q.fog_end, share);
+        p.fog_color = lerpv(p.fog_color, q.fog_color, share);
+        p.own_fog_weight = weight;
+        p.own_fog = weight > 1e-4f;
+        f(p.ambient, q.ambient);
+    }
 }
 
 void ProceduralAnimation::reflect(PropertyVisitor& v) {
@@ -815,6 +874,94 @@ void Ragdoll::reflect(PropertyVisitor& v) {
               });
 }
 
+// Las secciones del pipeline PSX (gfx::PsxPostSettings).
+static void psxPostGroups(PropertyVisitor& v, gfx::PsxPostSettings& p,
+                          const std::function<void(std::uint32_t, const char*)>& override_field) {
+    const bool all = v.wantsAllFields();
+    const FloatRange amount{0.0f, 1.0f, 0.01f, "%.2f", true};
+
+    if (v.beginGroup("PSX: color")) {
+        override_field(kPostPsxColor, "override_psx_color");
+        v.field({"psx_scene_grading", "Sumar la gradacion del realista",
+                 "Ademas de lo de aqui, la gradacion de color, la LUT y la vineta de esta escena con el pipeline realista. Sin "
+                 "esto, el PSX solo usa lo suyo (la exposicion y el tonemapping son siempre los de la escena)"},
+                p.scene_grading);
+        v.field({"psx_brightness", "Brillo"}, p.brightness, FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
+        v.field({"psx_contrast", "Contraste"}, p.contrast, FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
+        v.field({"psx_saturation", "Saturacion", "0 = grises"}, p.saturation, FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
+        v.field({"psx_gamma", "Gamma", "Los tonos medios: mas de 1, mas claros"}, p.gamma,
+                FloatRange{0.3f, 3.0f, 0.01f, "%.2f", true});
+        v.field({"psx_tint", "Tinte", "Multiplica la imagen"}, p.tint, Vec3Kind::Color);
+        v.field({"psx_duotone", "A dos tintas",
+                 "La imagen en grises, entre el color oscuro y el claro de abajo: un recuerdo, una foto vieja, una pantalla de "
+                 "fosforo"},
+                p.duotone, amount);
+        if (all || p.duotone > 0.0f) {
+            v.field({"psx_duotone_dark", "Tinta oscura"}, p.duotone_dark, Vec3Kind::Color);
+            v.field({"psx_duotone_light", "Tinta clara"}, p.duotone_light, Vec3Kind::Color);
+        }
+        v.field({"psx_bloom", "Resplandor", "Lo brillante se sale de su sitio, en pixeles gordos"}, p.bloom, amount);
+        if (all || p.bloom > 0.0f) {
+            v.field({"psx_bloom_threshold", "Resplandor desde", "Lo claro que tiene que ser para brillar"}, p.bloom_threshold, amount);
+        }
+        v.field({"psx_vignette", "Vineta", "Con pocos bits sale a escalones, con su trama"}, p.vignette, amount);
+        if (all || p.vignette > 0.0f) v.field({"psx_vignette_color", "Color de la vineta"}, p.vignette_color, Vec3Kind::Color);
+        v.endGroup();
+    }
+
+    if (v.beginGroup("PSX: imagen y movimiento")) {
+        override_field(kPostPsxImage, "override_psx_image");
+        v.field({"psx_frame_rate", "Imagenes por segundo",
+                 "0 = todas. Los juegos de entonces iban a 20 o 30: la imagen se queda quieta entre una y otra. El juego y su "
+                 "interfaz siguen a su ritmo. En la vista de juego (o la de Escena si es la unica abierta)"},
+                p.frame_rate, 0, 60);
+        v.field({"psx_ghosting", "Estela", "Lo que queda de la imagen anterior: rastros al moverse"}, p.ghosting,
+                FloatRange{0.0f, 0.95f, 0.01f, "%.2f", true});
+        v.field({"psx_interlace", "Entrelazado", "Cada imagen solo renueva la mitad de las lineas, como el modo de 480"}, p.interlace);
+        v.field({"psx_noise", "Ruido", "Por pixel de la imagen, no de la pantalla"}, p.noise, amount);
+        v.field({"psx_fringe", "Separar colores", "Lo que se apartan el rojo y el azul, en pixeles de una imagen de 240 lineas"}, p.fringe,
+                FloatRange{0.0f, 8.0f, 0.05f, "%.2f px", true});
+        v.field({"psx_vhs", "Cinta de video", "Lineas que bailan, color corrido, ruido de cabezal y rayas de la cinta gastada"}, p.vhs,
+                amount);
+        v.field({"psx_wave", "Ondas", "Cada linea se corre de lado: bajo el agua, calor, mareo"}, p.wave,
+                FloatRange{0.0f, 32.0f, 0.1f, "%.1f px", true});
+        if (all || p.wave > 0.0f) {
+            v.field({"psx_wave_length", "Largo de la onda"}, p.wave_length, FloatRange{2.0f, 480.0f, 1.0f, "%.0f lineas", true});
+            v.field({"psx_wave_speed", "Velocidad de la onda"}, p.wave_speed, FloatRange{-4.0f, 4.0f, 0.01f, "%.2f /s", true});
+        }
+        v.endGroup();
+    }
+
+    if (v.beginGroup("PSX: transiciones")) {
+        override_field(kPostPsxFade, "override_psx_fade");
+        v.field({"psx_fade", "Fundido", "0 = la imagen; 1 = todo del color de abajo. Para los cambios de escena, desde un script"}, p.fade,
+                amount);
+        if (all || p.fade > 0.0f) v.field({"psx_fade_color", "Color del fundido"}, p.fade_color, Vec3Kind::Color);
+        v.field({"psx_mosaic", "Mosaico", "Lado de los cuadros, en pixeles de una imagen de 240 lineas (1 = sin mosaico)"}, p.mosaic, 1, 64);
+        v.endGroup();
+    }
+
+    if (v.beginGroup("PSX: niebla y ambiente")) {
+        override_field(kPostPsxAir, "override_psx_air");
+        v.field({"psx_own_fog", "Niebla propia",
+                 "Esta escena (o este volumen) lleva su niebla en vez de la del proyecto: un pueblo cerrado, una cueva, un pasillo "
+                 "a oscuras. Lo que tapa del todo no se dibuja"},
+                p.own_fog);
+        if (all || p.own_fog) {
+            v.field({"psx_fog", "Niebla: cantidad"}, p.fog, amount);
+            v.field({"psx_fog_start", "Niebla: desde"}, p.fog_start, FloatRange{0.0f, 5000.0f, 0.1f, "%.1f m"});
+            v.field({"psx_fog_end", "Niebla: hasta"}, p.fog_end, FloatRange{0.0f, 5000.0f, 0.1f, "%.1f m"});
+            v.field({"psx_fog_sky_color", "Niebla: del color del cielo",
+                     "En cada direccion, el del cielo que tiene detras. Sin esto, del color de abajo, que tapa tambien el cielo"},
+                    p.fog_sky_color);
+            if (all || !p.fog_sky_color) v.field({"psx_fog_color", "Niebla: color"}, p.fog_color, Vec3Kind::Color);
+        }
+        v.field({"psx_ambient", "Luz del ambiente", "Multiplica la del proyecto: 0 = solo las luces y el sol"}, p.ambient,
+                FloatRange{0.0f, 4.0f, 0.01f, "%.2f", true});
+        v.endGroup();
+    }
+}
+
 void PostProcessing::reflect(PropertyVisitor& v) {
     gfx::PostProcessSettings& s = settings;
     const bool all = v.wantsAllFields();
@@ -850,6 +997,13 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.field({key, "Sobrescribir", "Este volumen cambia esta seccion; si no, sale de los globales"}, on);
         overrides = on ? (overrides | bit) : (overrides & ~bit);
     };
+    // Cada pipeline tiene su post-procesado: el Inspector ensena el del que se
+    // esta usando, que el otro no cambia nada en el. Se guardan los dos.
+    const bool one = v.currentPipelineOnly();
+    const bool psx_now = renderPipeline() == gfx::RenderPipeline::Psx;
+    const bool realistic = !one || !psx_now;
+    const bool psx = !one || psx_now;
+    const bool graded = realistic || s.psx.scene_grading;
 
     if (v.beginGroup("Exposicion")) {
         override_field(kPostExposure, "override_exposure");
@@ -888,7 +1042,9 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.endGroup();
     }
 
-    if (v.beginGroup("Bloom")) {
+    if (psx) psxPostGroups(v, s.psx, override_field);
+
+    if (realistic && v.beginGroup("Bloom")) {
         override_field(kPostBloom, "override_bloom");
         v.field({"bloom", "Activado"}, s.bloom);
         if (all || s.bloom) {
@@ -903,7 +1059,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.endGroup();
     }
 
-    if (v.beginGroup("Gradacion de color")) {
+    if (graded && v.beginGroup("Gradacion de color")) {
         override_field(kPostColor, "override_color");
         v.field({"temperature", "Temperatura"}, s.temperature,
                 FloatRange{-100.0f, 100.0f, 0.5f, "%.0f", true});
@@ -927,7 +1083,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.endGroup();
     }
 
-    if (v.beginGroup("Vineta")) {
+    if (graded && v.beginGroup("Vineta")) {
         override_field(kPostVignette, "override_vignette");
         v.field({"vignette", "Activada"}, s.vignette);
         if (all || s.vignette) {
@@ -940,7 +1096,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.endGroup();
     }
 
-    if (v.beginGroup("Lente")) {
+    if (realistic && v.beginGroup("Lente")) {
         override_field(kPostLens, "override_lens");
         v.field({"chromatic_aberration", "Aberracion cromatica"}, s.chromatic_aberration,
                 FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
@@ -953,7 +1109,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.endGroup();
     }
 
-    if (v.beginGroup("Motion blur")) {
+    if (realistic && v.beginGroup("Motion blur")) {
         override_field(kPostMotionBlur, "override_motion_blur");
         v.field({"motion_blur", "Activado", "Rastro de lo que se mueve (camara y objetos) mientras el obturador esta abierto"},
                 s.motion_blur);
@@ -967,7 +1123,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.endGroup();
     }
 
-    if (v.beginGroup("Profundidad de campo")) {
+    if (realistic && v.beginGroup("Profundidad de campo")) {
         override_field(kPostDepthOfField, "override_depth_of_field");
         v.field({"depth_of_field", "Activada", "Desenfoque de lo que esta fuera de la distancia de enfoque (bokeh), "
                                                "como una camara real"},
@@ -992,7 +1148,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.endGroup();
     }
 
-    if (v.beginGroup("Rayos de luz")) {
+    if (realistic && v.beginGroup("Rayos de luz")) {
         override_field(kPostLightShafts, "override_light_shafts");
         v.field({"light_shafts", "Activados"}, s.light_shafts);
         if (all || s.light_shafts) {
@@ -1002,7 +1158,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.endGroup();
     }
 
-    if (v.beginGroup("Antialiasing")) {
+    if (realistic && v.beginGroup("Antialiasing")) {
         override_field(kPostAntialiasing, "override_antialiasing");
         v.field({"fxaa", "FXAA"}, s.fxaa);
         v.field({"sharpen", "Nitidez", "Enfoque adaptativo al contraste (tipo AMD CAS) tras el antialiasing; 0 = nada"},
@@ -1010,7 +1166,7 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.endGroup();
     }
 
-    if (v.beginGroup("Efectos")) {
+    if (realistic && v.beginGroup("Efectos")) {
         override_field(kPostEffects, "override_effects");
         v.field({"ambient_occlusion", "Oclusion ambiental (SSAO)"}, s.ambient_occlusion);
         v.field({"global_illumination", "Luz rebotada (GI)"}, s.global_illumination);

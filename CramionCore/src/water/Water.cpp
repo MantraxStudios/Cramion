@@ -91,10 +91,25 @@ void WaterBody::reflect(ecs::PropertyVisitor& v) {
         if (!all) v.endGroup();
     }
     if (all || v.beginGroup("Aspecto")) {
-        v.field({"shallow_color", "Color (dispersion)"}, shallow_color, Vec3Kind::Color);
-        v.field({"deep_color", "Color profundo"}, deep_color, Vec3Kind::Color);
-        v.field({"clarity", "Transparencia", "Metros hasta que el fondo casi no se ve"}, clarity,
-                FloatRange{0.1f, 60.0f, 0.05f, "%.2f m"});
+        v.field({"natural_color", "Color natural",
+                 "El color sale de lo que lleva el agua, con sus medidas de verdad: ambar donde cubre poco y casi negra "
+                 "donde cubre en un rio de bosque, verde en un lago, cafe con leche en una riada. Apagado, los colores de abajo"},
+                natural_color);
+        if (all || natural_color) {
+            v.field({"tannin", "Taninos",
+                     "Lo que sueltan las hojas y la turba (1/m a 440 nm): 0,1 un torrente, de 2 a 4 un rio de bosque, 10 el rio Negro"},
+                    tannin, FloatRange{0.0f, 20.0f, 0.01f, "%.2f"});
+            v.field({"sediment", "Sedimento", "Barro en suspension (g/m3): 1 un torrente, 20 un rio ancho, 500 una riada"},
+                    sediment, FloatRange{0.0f, 2000.0f, 0.1f, "%.1f g/m3"});
+            v.field({"algae", "Algas", "Clorofila (mg/m3): 0,2 un lago alpino, 5 un rio ancho, 40 un estanque verde"}, algae,
+                    FloatRange{0.0f, 200.0f, 0.05f, "%.2f mg/m3"});
+        }
+        if (all || !natural_color) {
+            v.field({"shallow_color", "Color (dispersion)"}, shallow_color, Vec3Kind::Color);
+            v.field({"deep_color", "Color profundo"}, deep_color, Vec3Kind::Color);
+            v.field({"clarity", "Transparencia", "Metros hasta que el fondo casi no se ve"}, clarity,
+                    FloatRange{0.1f, 60.0f, 0.05f, "%.2f m"});
+        }
         v.field({"roughness", "Rugosidad"}, roughness, FloatRange{0.0f, 0.5f, 0.005f, "%.3f", true});
         v.field({"refraction", "Refraccion"}, refraction, FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
         v.field({"detail", "Ondulacion fina"}, detail, FloatRange{0.0f, 3.0f, 0.01f, "%.2f", true});
@@ -213,6 +228,12 @@ WaterBody lakePreset() {
     b.shallow_color = Vec3{0.12f, 0.36f, 0.30f};
     b.deep_color = Vec3{0.010f, 0.045f, 0.045f};
     b.clarity = 3.5f;
+    // Un lago templado: algo de hoja, de barro y de algas.
+    b.natural_color = true;
+    b.tannin = 0.5f;
+    b.sediment = 1.5f;
+    b.algae = 2.5f;
+    b.scattering = 0.3f;  // su ola es baja: no hay cresta que brille
     b.roughness = 0.03f;
     b.shore_foam = 0.6f;
     b.shore_waves = 0.0f;
@@ -230,6 +251,12 @@ WaterBody riverPreset() {
     b.shallow_color = Vec3{0.20f, 0.36f, 0.26f};
     b.deep_color = Vec3{0.030f, 0.050f, 0.030f};
     b.clarity = 1.8f;
+    // Un rio de bosque (naturalWaterAt: "bosque").
+    b.natural_color = true;
+    b.tannin = 2.6f;
+    b.sediment = 2.5f;
+    b.algae = 1.0f;
+    b.scattering = 0.15f;
     b.roughness = 0.05f;
     b.shore_foam = 0.8f;
     b.shore_waves = 0.0f;

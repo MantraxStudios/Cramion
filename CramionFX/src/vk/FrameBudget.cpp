@@ -19,6 +19,7 @@ constexpr std::array<std::uint8_t, kLeverCount> kMaxLevel = {
     5,  // RenderScale
     2,  // CameraFx: la mitad de muestras, sin profundidad de campo ni motion blur
     2,  // Clouds: 64 pasos, 32 pasos
+    2,  // Fire: uno y dos escalones menos de detalle
 };
 
 constexpr std::array<float, 6> kRenderScales = {1.0f, 0.87f, 0.77f, 0.67f, 0.58f, 0.5f};
@@ -66,7 +67,7 @@ bool fixedPass(const std::string& n) {
     return n == "Preparacion (compute)" || n == "Escena de rayos" || n == "Rayos: subidas y terreno" ||
            n == "Rayos: personajes" || n == "Recorte de plantas" ||
            n == "Recorte de arboles" || n == "Simulacion del agua" || n == "Sombra de las plantas" || n == "Oclusion del cielo" || n == "Cielo + IBL" || n == "Mapa de lluvia" ||
-           n == "Video (subidas)" || n == "UI en el mundo (texturas)";
+           n == "Video (subidas)" || n == "UI en el mundo (texturas)" || n == "Fuego: simulacion" || n == "Fuego: luz";
 }
 
 }  // namespace
@@ -184,6 +185,8 @@ GraphicsSettings shippedGraphics(const GraphicsSettings& project, HardwareTier t
     if ((tier == HardwareTier::Low || tier == HardwareTier::Medium) && !(g.texture_lod_bias >= 0.0f)) {
         g.texture_lod_bias = 0.0f;
     }
+    // Gama baja: sin las lecturas de mas del detalle de cerca.
+    if (tier == HardwareTier::Low) g.texture_detail = 0.0f;
     return g;
 }
 
@@ -344,6 +347,7 @@ const char* FrameBudget::leverName(Lever lever) {
         case Lever::RenderScale: return "Resolucion interna";
         case Lever::CameraFx: return "Desenfoque de cámara";
         case Lever::Clouds: return "Nubes volumétricas";
+        case Lever::Fire: return "Fuego y humo";
         case Lever::Count: break;
     }
     return "?";
@@ -408,6 +412,8 @@ float FrameBudget::estimateSaving(Lever lever, std::uint8_t level) const {
         // cada 4 frames. El rayo acaba antes donde la nube ya tapa todo, asi
         // que no baja en proporcion a los pasos.
         case Lever::Clouds: return (level == 0 ? 0.5f : 0.6f) * p.clouds;
+        // De 64 a 40 celdas de ancho y de 40 a 24; los rayos, de 110 pasos a 72 y a 48.
+        case Lever::Fire: return 0.4f * p.fire;
         case Lever::Count: break;
     }
     return 0.0f;
@@ -430,6 +436,7 @@ float FrameBudget::penalty(Lever lever, std::uint8_t level) const {
         // desenfoques, que se nota mas, pero menos que quitar la luz rebotada.
         case Lever::CameraFx: return level == 0 ? 1.8f : 3.0f;
         case Lever::Clouds: return level == 0 ? 1.5f : 2.5f;
+        case Lever::Fire: return level == 0 ? 1.7f : 2.6f;
         case Lever::Count: break;
     }
     return 1.0f;
@@ -560,6 +567,7 @@ void FrameBudget::update(float dt, float gpu_ms, const std::vector<GpuTiming>& p
         else if (n == "Nubes") now.clouds += ms;
         else if (n == "Motion blur + profundidad de campo") now.camera_fx += ms;
         else if (n == "Oclusion del cielo") now.sky_map += ms;
+        else if (n.starts_with("Fuego")) now.fire += ms;
         if (outputPass(n)) now.output += ms;
         if (fixedPass(n)) now.fixed += ms;
     }
@@ -617,6 +625,7 @@ void FrameBudget::update(float dt, float gpu_ms, const std::vector<GpuTiming>& p
         blend(passes_.output, now.output);
         blend(passes_.fixed, now.fixed);
         blend(passes_.sky_map, now.sky_map);
+        blend(passes_.fire, now.fire);
         ema_ms_ = smooth(ema_ms_, gpu_ms, dt, 0.25f);
         ++samples_since_seed_;
     }
@@ -711,6 +720,8 @@ PostProcessSettings FrameBudget::apply(const PostProcessSettings& user) const {
         s.cloud_steps = std::min(s.cloud_steps, 32);
         s.cloud_shadow_interval = std::max(s.cloud_shadow_interval, 4);
     }
+    // Fuego: al cambiar de rejilla se lleva lo que ya habia, sin salto.
+    s.fire_quality = std::max(s.fire_quality - static_cast<int>(level(Lever::Fire)), 0);
     return s;
 }
 

@@ -90,7 +90,11 @@ public:
     void recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
                     std::uint32_t phase, bool occlusion) const;
     // Piramide Hi-Z a partir del depth buffer (ya en DepthReadOnlyOptimal).
-    void recordHiZ(const vk::raii::CommandBuffer& cmd) const;
+    // `force`: aunque este culling no tenga clusteres (la usa otro).
+    void recordHiZ(const vk::raii::CommandBuffer& cmd, bool force = false) const;
+    // La piramide (siempre en layout General), para la geometria virtualizada.
+    vk::ImageView hizView() const { return *hiz_view_; }
+    vk::Sampler hizSampler() const { return *hiz_sampler_; }
 
     // Estadisticas de la ultima vez que se uso este hueco de frame (la fence
     // de ese frame debe estar esperada).
@@ -117,6 +121,7 @@ private:
                        std::uint32_t frame_index);
 
     bool created_ = false;
+    bool task_reads_hiz_ = false;  // hay mesh shaders: la piramide se lee tambien desde un task shader
     // Frames (bit por hueco) cuyos sets aun apuntan a los buffers de antes
     // del ultimo crecimiento: se reescriben en su setClusters.
     std::uint32_t sets_dirty_ = 0;

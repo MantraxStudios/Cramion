@@ -10,12 +10,13 @@ namespace cramion::gfx {
 vk::raii::DescriptorSetLayout TransparentFog::createSetLayout(const VulkanDevice& device) {
     const auto stage = vk::ShaderStageFlagBits::eFragment;
     // Primero los del modo compatible (bindingCount).
-    const std::array<vk::DescriptorSetLayoutBinding, 5> bindings = {{
+    const std::array<vk::DescriptorSetLayoutBinding, 6> bindings = {{
         {kFogBinding, vk::DescriptorType::eUniformBuffer, 1, stage},
         {kSkyBinding, vk::DescriptorType::eUniformBuffer, 1, stage},
         {kCloudBinding, vk::DescriptorType::eCombinedImageSampler, 1, stage},
         {kFroxelBinding, vk::DescriptorType::eCombinedImageSampler, 1, stage},
         {kCloudShadowBinding, vk::DescriptorType::eCombinedImageSampler, 1, stage},
+        {kFireBinding, vk::DescriptorType::eCombinedImageSampler, 1, stage},
     }};
     vk::DescriptorSetLayoutCreateInfo info{};
     info.bindingCount = bindingCount(device.compatMode());
@@ -30,7 +31,7 @@ void TransparentFog::create(const VulkanDevice& device, std::uint32_t frames_in_
 
     const std::array<vk::DescriptorPoolSize, 2> sizes = {{
         {vk::DescriptorType::eUniformBuffer, 2 * frames_in_flight},
-        {vk::DescriptorType::eCombinedImageSampler, (compat_ ? 1 : 3) * frames_in_flight},
+        {vk::DescriptorType::eCombinedImageSampler, (compat_ ? 1 : 4) * frames_in_flight},
     }};
     vk::DescriptorPoolCreateInfo pool_info{};
     pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
@@ -106,6 +107,17 @@ void TransparentFog::bindClouds(const VulkanDevice& device, const vk::raii::Samp
         const vk::ArrayProxy<const vk::WriteDescriptorSet> used(compat_ ? 1u : 2u, writes.data());
         device.handle().updateDescriptorSets(used, nullptr);
     }
+}
+
+void TransparentFog::bindFire(const VulkanDevice& device, std::uint32_t frame, vk::Sampler sampler, vk::ImageView fire) const {
+    if (compat_ || frame >= sets_.size()) return;
+    const vk::DescriptorImageInfo info{sampler, fire, vk::ImageLayout::eGeneral};
+    vk::WriteDescriptorSet write{};
+    write.dstSet = *sets_[frame];
+    write.dstBinding = kFireBinding;
+    write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
+    write.setImageInfo(info);
+    device.handle().updateDescriptorSets(write, nullptr);
 }
 
 void TransparentFog::bindVolume(const VulkanDevice& device, const vk::raii::Sampler& sampler,

@@ -1,0 +1,142 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Paso 3: la presion que hace que el aire no se comprima (multimalla). En cada
+// nivel, suma de w (p_vecina - p) = b, con w lo abierta que esta cada cara y p = 0
+// fuera de la caja. push.info.y dice que toca:
+//   0 suavizar las celdas de un color (rojo-negro)   1 lo que falta, al nivel grueso
+//   2 lo del nivel grueso, sumado aqui                3 el hueco de las caras del nivel siguiente
+//   4 empezar un nivel grueso desde cero (su primer color)
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+#include "fire_volume.glsl"
+
+ivec3 n;
+int base;
+int count;
+bool tiled;
+float edge;  // lo que pesan las caras del borde en este nivel
+
+int at(ivec3 c) { return c.x + n.x * (c.y + n.y * c.z); }
+
+// Los seis vecinos: lo que pesan y su suma.
+void gather(ivec3 c, out float weight, out float sum) {
+    int index = at(c);
+    uint own = solver.data[base + 2 * count + index];
+    weight = 0.0;
+    sum = 0.0;
+    for (int axis = 0; axis < 3; ++axis) {
+        // Cara de menos: es la suya.
+        float w = float((own >> (8 * axis)) & 255u) * (1.0 / 255.0);
+        ivec3 q = c;
+        q[axis] -= 1;
+        if (tiled && axis != 1 && q[axis] < 0) q[axis] = n[axis] - 1;
+        weight += q[axis] >= 0 ? w : w * edge;
+        if (q[axis] >= 0) sum += w * solverRead(base + at(q));
+        // Cara de mas: la guarda el vecino (en el borde esta abierta).
+        q = c;
+        q[axis] += 1;
+        if (tiled && axis != 1 && q[axis] >= n[axis]) q[axis] = 0;
+        if (q[axis] < n[axis]) {
+            int other = at(q);
+            w = float((solver.data[base + 2 * count + other] >> (8 * axis)) & 255u) * (1.0 / 255.0);
+            weight += w;
+            sum += w * solverRead(base + other);
+        } else {
+            // El borde de una celda maciza esta cerrado.
+            weight += edge * float(own >> 24) * (1.0 / 255.0);
+        }
+    }
+}
+
+void main() {
+    ivec3 fine = volumes[push.info.x].grid.xyz;
+    tiled = (volumes[push.info.x].grid.w & kFireTiled) != 0;
+    int level = push.info.z;
+    n = fireLevelSize(fine, level);
+    base = fireLevelOffset(fine, level);
+    count = n.x * n.y * n.z;
+    edge = solverEdge(level);
+    ivec3 cell = ivec3(gl_GlobalInvocationID);
+    int mode = push.info.y;
+
+    if (mode == 0) {
+        // Media rejilla: solo las de este color.
+        cell.x = cell.x * 2 + ((cell.y + cell.z + push.info.w) & 1);
+        if (any(greaterThanEqual(cell, n))) return;
+        float weight;
+        float sum;
+        gather(cell, weight, sum);
+        int index = at(cell);
+        solverWrite(base + index, weight > 1.0e-3 ? (sum - solverRead(base + count + index)) / weight : 0.0);
+        return;
+    }
+    if (any(greaterThanEqual(cell, n))) return;
+    int index = at(cell);
+    if (mode == 1 || mode == 3) {
+        // `cell` es del nivel grueso; se lee el fino de debajo.
+        ivec3 coarse_n = n;
+        int coarse_base = base;
+        int coarse_count = count;
+        n = fireLevelSize(fine, level - 1);
+        base = fireLevelOffset(fine, level - 1);
+        count = n.x * n.y * n.z;
+        edge = solverEdge(level - 1);
+        if (mode == 1) {
+            float total = 0.0;
+            for (int i = 0; i < 8; ++i) {
+                ivec3 q = cell * 2 + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+                float weight;
+                float sum;
+                gather(q, weight, sum);
+                int other = at(q);
+                if (weight > 1.0e-3) total += solverRead(base + count + other) - (sum - weight * solverRead(base + other));
+            }
+            float right = 0.5 * total;
+            solverWrite(coarse_base + coarse_count + index, right);
+            solverWrite(coarse_base + index, 0.0);
+        } else {
+            uint packed_faces = 0u;
+            for (int axis = 0; axis < 3; ++axis) {
+                float open = 0.0;
+                for (int i = 0; i < 4; ++i) {
+                    ivec3 q = cell * 2;
+                    q[(axis + 1) % 3] += i & 1;
+                    q[(axis + 2) % 3] += i >> 1;
+                    open += float((solver.data[base + 2 * count + at(q)] >> (8 * axis)) & 255u);
+                }
+                packed_faces |= uint(open * 0.25 + 0.5) << (8 * axis);
+            }
+            float room = 0.0;
+            for (int i = 0; i < 8; ++i) {
+                ivec3 q = cell * 2 + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+                room += float(solver.data[base + 2 * count + at(q)] >> 24);
+            }
+            packed_faces |= uint(room * 0.125 + 0.5) << 24;
+            solver.data[coarse_base + 2 * coarse_count + index] = packed_faces;
+        }
+        return;
+    }
+    if (mode == 2) {
+        // Sumar la correccion del nivel grueso, interpolada.
+        if ((solver.data[base + 2 * count + index] >> 24) == 0u) return;
+        ivec3 cn = fireLevelSize(fine, level + 1);
+        int cb = fireLevelOffset(fine, level + 1);
+        ivec3 near_cell = cell >> 1;
+        ivec3 side = (cell & 1) * 2 - 1;
+        float value = 0.0;
+        for (int i = 0; i < 8; ++i) {
+            bvec3 far = bvec3((i & 1) != 0, (i & 2) != 0, (i & 4) != 0);
+            ivec3 q = near_cell + side * ivec3(far);
+            if (tiled) q.xz = (q.xz + cn.xz) % cn.xz;
+            float w = (far.x ? 0.25 : 0.75) * (far.y ? 0.25 : 0.75) * (far.z ? 0.25 : 0.75);
+            // Fuera, 0 (la presion del aire libre); bajo el suelo, como la de encima.
+            if (q.y < 0 && (volumes[push.info.x].grid.w & kFireFloor) != 0) q.y = 0;
+            if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, cn))) continue;
+            value += w * solverRead(cb + q.x + cn.x * (q.y + cn.y * q.z));
+        }
+        solverWrite(base + index, solverRead(base + index) + value);
+        return;
+    }
+}

@@ -12,7 +12,7 @@ namespace cramion::gfx {
 
 void VulkanImage::create(const VulkanDevice& device, vk::Extent2D extent, vk::Format format,
                          vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect,
-                         std::uint32_t layers, vk::Format view_format, const char* name) {
+                         std::uint32_t layers, vk::Format view_format, const char* name, std::uint32_t mips) {
     if (extent.width == 0 || extent.height == 0) {
         throw std::runtime_error("No se puede crear una imagen de area 0.");
     }
@@ -23,7 +23,7 @@ void VulkanImage::create(const VulkanDevice& device, vk::Extent2D extent, vk::Fo
     image_info.imageType = vk::ImageType::e2D;
     image_info.format = format;
     image_info.extent = vk::Extent3D{extent.width, extent.height, 1};
-    image_info.mipLevels = 1;
+    image_info.mipLevels = mips;
     image_info.arrayLayers = layers;
     image_info.samples = vk::SampleCountFlagBits::e1;
     image_info.tiling = vk::ImageTiling::eOptimal;
@@ -59,7 +59,7 @@ void VulkanImage::create(const VulkanDevice& device, vk::Extent2D extent, vk::Fo
     view_info.image = *image_;
     view_info.viewType = (layers > 1) ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D;
     view_info.format = other_view ? view_format : format;
-    view_info.subresourceRange = vk::ImageSubresourceRange{aspect, 0, 1, 0, layers};
+    view_info.subresourceRange = vk::ImageSubresourceRange{aspect, 0, mips, 0, layers};
 
     view_ = vk::raii::ImageView(device.handle(), view_info);
     // Puede ser destino de render (framebuffers del modo compatible).
@@ -82,6 +82,7 @@ void VulkanImage::create(const VulkanDevice& device, vk::Extent2D extent, vk::Fo
     extent_ = extent;
     aspect_ = aspect;
     layers_ = layers;
+    mips_ = mips;
     if (name != nullptr) setName(device, name);
 }
 

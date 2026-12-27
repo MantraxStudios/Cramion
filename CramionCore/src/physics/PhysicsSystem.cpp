@@ -2329,6 +2329,9 @@ struct PhysicsSystem::Impl {
         for (const entt::entity handle : w.registry().view<Vehicle>()) {
             const auto eit = entries.find(handle);
             if (eit == entries.end() || eit->second.type != BodyType::Dynamic || eit->second.solid.IsInvalid()) continue;
+            // Con los seis ejes congelados el cuerpo es cinematico: sin masa que
+            // apoyar en las ruedas (Jolt leeria un puntero nulo). Se queda quieto.
+            if (system->GetBodyInterface().GetMotionType(eit->second.solid) != JPH::EMotionType::Dynamic) continue;
             const ecs::Entity e = w.wrap(handle);
             if (!e.activeInHierarchy()) continue;
             const Vehicle& vehicle = e.get<Vehicle>();

@@ -9,6 +9,7 @@
 
 #include "CramionCore/foliage/Foliage.h"
 #include "CramionCore/fire/Fire.h"
+#include "CramionCore/fire/FireVolume.h"
 #include "CramionCore/asset/RenderTextureAsset.h"
 
 #include "CramionCore/ecs/Rigging.h"
@@ -16,12 +17,14 @@
 #include "CramionCore/anim/IK.h"
 #include "CramionCore/ecs/MathUtil.h"
 #include "CramionCore/ecs/RenderLayers.h"
+#include "CramionCore/ecs/RenderPipelineSettings.h"
 #include "CramionCore/navigation/Navigation.h"
 #include "CramionCore/physics/PhysicsComponents.h"
 #include "CramionCore/net/NetworkObject.h"
 #include "CramionCore/vfx/VisualEffect.h"
 #include "CramionCore/spline/Spline.h"
 #include "CramionCore/water/WaterGround.h"
+#include "CramionCore/water/WaterOptics.h"
 #include "CramionCore/gameplay/Accessibility.h"
 #include "CramionCore/environment/FogVolume.h"
 #include "CramionCore/lighting/ReflectionProbes.h"
@@ -156,6 +159,16 @@ cvar::CVar<int> g_output_hdr("render.output.Hdr", -1,
                              "Salida HDR: -1 el ajuste grafico, 0 SDR, 1 automatica (HDR10 o scRGB), 2 HDR10, 3 scRGB "
                              "(si la pantalla no la ofrece, SDR)",
                              cvar::None, -1, 3);
+// Geometria virtualizada (VirtualGeometry.h): -1 / 0 = lo que diga el ajuste grafico
+// (Graphics.set("virtual_geometry" / "virtual_pixel_error")).
+cvar::CVar<int> g_virtual_geometry("render.virtual.Enabled", -1,
+                                   "Geometria virtualizada (en las mallas grandes cada trozo elige su detalle): -1 el "
+                                   "ajuste grafico, 0 apagada (los LODs de siempre), 1 activada. Necesita mesh shaders",
+                                   cvar::None, -1, 1);
+cvar::CVar<float> g_virtual_pixel_error("render.virtual.PixelError", 0.0f,
+                                        "Geometria virtualizada: pixeles que puede desviarse la malla dibujada "
+                                        "(0.25..8); 0 = el ajuste grafico. Mas alto, menos triangulos",
+                                        cvar::None, 0.0f, 8.0f);
 cvar::CVar<int> g_debug_skip("render.debug.Skip", 0,
                              "Pruebas: lo que no se dibuja (mascara: 1 voxeles, 2 actores animados, 4 iluminacion, "
                              "8 escenario, 16 terreno, 32 vegetacion, 64 agua/vidrio, 128 particulas/VFX)");
@@ -210,6 +223,13 @@ cvar::CVar<bool> g_ao_gtao("render.ao.Gtao", false,
                            "del SSAO, desde el nivel Medio (en Bajo sigue el SSAO; en el movil, una version ligera sin normales "
                            "dobladas)",
                            cvar::Saved);
+// La de contacto, con la GI por rayos (alli no hay SSAO ni GTAO).
+cvar::CVar<float> g_ao_contact("render.ao.Contact", 1.0f,
+                               "Con la luz rebotada por rayos, oclusion de contacto: oscurece las grietas y donde las cosas "
+                               "tocan el suelo, que es mas fino de lo que ven esos rayos (0 = sin ella)",
+                               cvar::Saved, 0.0f, 1.0f);
+cvar::CVar<float> g_ao_contact_radius("render.ao.ContactRadius", 0.25f, "Hasta donde llega la oclusion de contacto (m)",
+                                      cvar::Saved, 0.05f, 1.0f);
 // Render Textures (camaras con Target Texture): cada una es otro frame entero
 // (dos portales eran 3 frames por frame). 0 = automatico segun el nivel de la
 // GPU (gfx::renderTextureIntervalFor).
@@ -253,7 +273,9 @@ cvar::CVar<float> g_cpu_release_seconds("render.streaming.CpuReleaseSeconds", 30
 // LOD de animacion (roadmap CR-CROWD-004): los personajes lejanos o que no se
 // ven no se animan cada frame. El tiempo que se salta se acumula y se aplica
 // en el siguiente frame evaluado (no se desincronizan); los frames de cada
-// objeto se reparten para no animar todos a la vez.
+// objeto se reparten para no animar todos a la vez. Cada cuantos, lo que se
+// notaria en pantalla (anim::animationInterval); los metros de Near, Mid y Far
+// son topes. Entre medias se ven poses intermedias: nada va a tirones.
 cvar::CVar<bool> g_anim_lod("anim.lod.Enabled", true,
                             "Animar menos a menudo lo lejano y lo que no se ve (cerca: cada frame)", cvar::Saved);
 cvar::CVar<bool> g_anim_parallel("anim.ParallelPoses", true,
@@ -267,14 +289,22 @@ cvar::CVar<bool> g_finish_parallel("anim.ParallelActors", true,
                                    cvar::Saved);
 cvar::CVar<float> g_anim_lod_near("anim.lod.Near", 15.0f, "Hasta esta distancia (m) se anima cada frame",
                                   cvar::Saved, 1.0f, 1000.0f);
-cvar::CVar<float> g_anim_lod_mid("anim.lod.Mid", 30.0f, "Hasta esta distancia, uno de cada 2 frames", cvar::Saved,
-                                 1.0f, 2000.0f);
+cvar::CVar<float> g_anim_lod_mid("anim.lod.Mid", 30.0f, "Hasta esta distancia, como mucho uno de cada 2 frames",
+                                 cvar::Saved, 1.0f, 2000.0f);
 cvar::CVar<float> g_anim_lod_far("anim.lod.Far", 60.0f,
-                                 "Hasta esta distancia, uno de cada 4 frames; mas lejos, uno de cada 8", cvar::Saved,
-                                 1.0f, 5000.0f);
+                                 "Hasta esta distancia, como mucho uno de cada 4 frames; mas lejos, uno de cada 8",
+                                 cvar::Saved, 1.0f, 5000.0f);
 cvar::CVar<int> g_anim_lod_offscreen("anim.lod.Offscreen", 6,
-                                     "Cada cuantos frames se anima lo que esta detras de la camara (1 = siempre)",
+                                     "Cada cuantos frames, como mucho, se anima lo que esta detras de la camara "
+                                     "(1 = siempre; nunca menos de 10 poses por segundo)",
                                      cvar::Saved, 1, 60);
+cvar::CVar<float> g_anim_lod_error("anim.lod.PixelError", 0.5f,
+                                   "Lo que puede apartarse en pantalla (pixeles) la pose de un personaje lejano de la "
+                                   "de verdad: con menos, se anima mas a menudo",
+                                   cvar::Saved, 0.05f, 8.0f);
+cvar::CVar<bool> g_anim_lod_between("anim.lod.Interpolate", true,
+                                    "Entre dos poses de un personaje lejano, las intermedias (apagado: va a saltos)",
+                                    cvar::Saved);
 
 // Streaming de terrenos a la GPU: las teselas nuevas se preparan en otro hilo
 // (imagenes y copia sin esperar a la GPU) y se adoptan en el principal con un
@@ -307,6 +337,10 @@ cvar::CVar<bool> g_async_foliage_upload("render.foliage.AsyncUpload", true,
                                         "Subir la vegetacion sembrada sin parar la GPU (se cambia al terminar de subir); "
                                         "apagado: se sube en el frame, como antes",
                                         cvar::Saved);
+cvar::CVar<bool> g_foliage_impostors("render.foliage.Impostors", true,
+                                     "Los arboles realistas lejanos, con un rectangulo que guarda su color, su relieve y su "
+                                     "profundidad desde 36 vistas (FoliageImpostors); apagado: con su malla lejana, como antes",
+                                     cvar::Saved);
 // Los interruptores de CramionFX (no depende de las CVars de CramionCore):
 // se registran aqui y se pasan al renderizador en syncTerrains. El editor y el
 // player aplican stream.UploadMBPerFrame (setTerrainUploadBudget) por nombre.
@@ -391,6 +425,7 @@ void copyFactors(asset::MaterialData& to, const asset::MaterialData& from) {
     to.tessellation = from.tessellation;
     to.tessellation_density = from.tessellation_density;
     to.parallax_shadows = from.parallax_shadows;
+    to.close_detail = from.close_detail;
     to.shading_model = from.shading_model;
     to.specular_tint = from.specular_tint;
     to.clearcoat = from.clearcoat;
@@ -2184,7 +2219,9 @@ void RenderSync::applyInverseKinematics(World& world, Entity entity, const Inver
         if (!id.valid()) return false;
         const Entity t = world.find(id);
         if (!t.valid() || !t.activeInHierarchy()) return false;
-        const Mat4 m = to_model * t.worldMatrix();
+        Mat4 where = t.worldMatrix();
+        carriedByBone(entity, t, pose, data, where);
+        const Mat4 m = to_model * where;
         Vec3 s{};
         Quat r{};
         decomposeMatrix(m, position, r, s);
@@ -2375,15 +2412,14 @@ void RenderSync::applyInverseKinematics(World& world, Entity entity, const Inver
         Vec3 target{};
         Quat rotation{};
         if (!map.valid || l.weight <= 0.0f || !goal_of(l.target, l.use_position, l.position, target, &rotation)) {
-            smooth.limb_valid[index] = false;
+            smooth.limb[index].valid = false;
             return;
         }
-        // Cambiar de objetivo lleva la mano alli en un momento, no de golpe.
-        const Vec3 wanted = transformPoint(world_matrix, target);
-        if (!smooth.limb_valid[index]) smooth.limb[index] = wanted;
-        smooth.limb[index] = smooth.limb[index] + (wanted - smooth.limb[index]) * follow(kLimbRate);
-        smooth.limb_valid[index] = true;
-        target = point_to_model(smooth.limb[index]);
+        // Cambiar de objetivo lleva la mano alli en un momento, no de golpe;
+        // si el objetivo solo se mueve, la mano va con el.
+        const std::uint64_t key = l.use_position ? 1u : static_cast<std::uint64_t>(std::hash<Uuid>{}(l.target));
+        target = ik::followGoal(smooth.limb[index], key, target, transformPoint(world_matrix, target), follow(kLimbRate),
+                                delta_seconds);
         Vec3 hint{};
         const bool has_hint = target_of(l.hint, hint, nullptr);
         ik::twoBone(pose, node(upper), node(lower), node(end), target, has_hint ? &hint : nullptr, l.weight, &bend);
@@ -2872,8 +2908,9 @@ void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float de
         gfx::GpuWaterBody& p = desc.params;
         p.origin = core::Vec4{origin.x, origin.y, origin.z, std::atan2(-m.m[0][2], m.m[0][0])};
         p.extent = core::Vec4{body->size.x * 0.5f, body->size.y * 0.5f, static_cast<float>(body->type), 0.0f};
-        p.shallow = core::Vec4{body->shallow_color.x, body->shallow_color.y, body->shallow_color.z, body->clarity};
-        p.deep = core::Vec4{body->deep_color.x, body->deep_color.y, body->deep_color.z, body->foam};
+        const water::WaterOptics optics = water::waterOptics(*body);
+        p.shallow = core::Vec4{optics.shallow.x, optics.shallow.y, optics.shallow.z, optics.clarity};
+        p.deep = core::Vec4{optics.deep.x, optics.deep.y, optics.deep.z, body->foam};
         p.waves = core::Vec4{body->wave_height, body->wavelength, body->wave_speed, body->steepness};
         p.wind = core::Vec4{body->wind_direction * kRad, body->wind_spread * kRad, body->flow_speed, body->detail};
         p.look = core::Vec4{body->roughness, body->refraction, body->caustics, body->shore_foam};
@@ -3712,6 +3749,16 @@ void RenderSync::sync(World& world, scene::Scene& scene, gfx::VulkanRenderer& re
     }
     // La animacion la lleva el componente Animator, no scene.update().
     scene.setAnimateActors(false);
+    if (options.apply_main_camera) {
+        // La camara del juego, desde ya: el ritmo de las animaciones, los
+        // terrenos, la hierba y la niebla se deciden con ella. Antes se ponia
+        // al final y, en el editor, todo eso miraba desde la camara de la
+        // Escena: con esa lejos, el personaje delante de la camara del juego se
+        // animaba 1 de cada 8 frames. (Al final se pone otra vez, con lo que se
+        // haya movido y su temblor.)
+        gameCameraView(world, scene.camera(), /*shake=*/false);
+    }
+    gatherLodViews(world, scene, renderer, options);
     syncActors(world, scene, renderer, delta_seconds);
     environment_delta_ = delta_seconds;
     {
@@ -3849,18 +3896,65 @@ void RenderSync::refreshRenderTextures() {
     }
 }
 
-int RenderSync::animationLodInterval(const Entity& e, const scene::Scene& scene) const {
-    const scene::Camera& camera = scene.camera();
-    const Vec3 to = e.worldPosition() - camera.position();
-    const float distance = core::length(to);
-    // Detras de la camara (con margen para lo que esta justo al lado).
-    if (distance > 4.0f && core::dot(to * (1.0f / distance), camera.forward()) < -0.25f) {
-        return std::max(g_anim_lod_offscreen.get(), 1);
+void RenderSync::gatherLodViews(World& world, const scene::Scene& scene, const gfx::VulkanRenderer& renderer,
+                                const Options& options) {
+    lod_views_.clear();
+    const auto add = [&](const scene::Camera& camera, float height) {
+        anim::LodView view;
+        view.position = camera.position();
+        view.forward = camera.forward();
+        view.orthographic = camera.orthographic();
+        // (En la imagen que se ve, no en la interna del escalador.)
+        view.pixels_per_meter = std::abs(camera.projection().m[1][1]) * 0.5f * std::max(height, 1.0f);
+        lod_views_.push_back(view);
+    };
+    const float height = static_cast<float>(renderer.sceneExtent().height);
+    add(scene.camera(), height);
+    if (options.other_view != nullptr) add(*options.other_view, height);
+    // Las camaras que dibujan en una Render Texture (espejos, camaras de seguridad).
+    forEachActiveWith<Camera>(world, [&](Entity e) {
+        const Camera* camera = e.tryGet<Camera>();
+        if (camera == nullptr || !camera->target_texture.valid() || lod_views_.size() >= 8) return;
+        const std::int32_t id = renderTextureFor(camera->target_texture.uuid);
+        if (id < 0) return;
+        scene::Camera view = scene.camera();
+        view.setPosition(e.worldPosition());
+        view.setOrientation(e.forward(), e.up());
+        view.setFovY(camera->fov * kDegToRad);
+        view.setOrthographic(camera->orthographic, camera->ortho_size);
+        add(view, static_cast<float>(renderer.renderTextureExtent(id).height));
+    });
+}
+
+bool RenderSync::animationDue(const Entity& e, AnimationState& state, int& interval) {
+    interval = 1;
+    LodGroup* group = nullptr;
+    if (state.lod_group != entt::null) {
+        group = &lod_groups_[state.lod_group];
+        if (group->frame == frame_) {  // ya lo decidio otra pieza suya
+            interval = group->interval;
+            return group->due;
+        }
+        if (group->frame + 1 < frame_) group->pace.reset();  // llevaba un rato sin dibujarse
+        group->frame = frame_;
     }
-    if (distance <= g_anim_lod_near.get()) return 1;
-    if (distance <= g_anim_lod_mid.get()) return 2;
-    if (distance <= g_anim_lod_far.get()) return 4;
-    return 8;
+    if (state.bounds_radius > 0.0f) {
+        anim::AnimationLodSettings settings;
+        settings.near_distance = g_anim_lod_near.get();
+        settings.mid_distance = g_anim_lod_mid.get();
+        settings.far_distance = g_anim_lod_far.get();
+        settings.offscreen_frames = g_anim_lod_offscreen.get();
+        settings.pixel_error = g_anim_lod_error.get();
+        interval = anim::animationInterval(lod_views_.data(), lod_views_.size(), state.bounds_center,
+                                           state.bounds_radius, lod_frame_seconds_, settings);
+    }
+    const bool due = (group != nullptr ? group->pace : state.lod_pace)
+                         .step(interval, static_cast<std::uint32_t>(entt::to_integral(e.handle())));
+    if (group != nullptr) {
+        group->interval = interval;
+        group->due = due;
+    }
+    return due;
 }
 
 void RenderSync::renderCameraTextures(World& world, scene::Scene& scene, gfx::VulkanRenderer& renderer) {
@@ -3965,6 +4059,7 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
         bool no_ground = false;  // hay terrenos, pero ninguno bajo el bosque: no crece nada
         std::uint64_t key = 1469598103934665603ull;  // firma propia (cache por bosque)
         std::shared_ptr<const std::vector<gfx::FoliageInstance>> cached;  // ya sembrado antes
+        foliage::TreeSlots::Map slots{0, 1, 2};  // el hueco de cada una de sus especies
     };
     const auto mix_into = [](std::uint64_t& h, const void* data, std::size_t size) {
         const auto* p = static_cast<const unsigned char*>(data);
@@ -3972,17 +4067,20 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
     };
     std::vector<Job> forests;
     const foliage::Foliage* first = nullptr;  // el primero activo de la vista (orden inestable)
-    const foliage::Foliage* owner = nullptr;  // el que decide las especies (estable)
+    const foliage::Foliage* owner = nullptr;  // el que decide los ajustes (estable)
     entt::entity first_handle = entt::null;
     if (foliage_species_generation_ != world.sceneGeneration()) {
         foliage_species_generation_ = world.sceneGeneration();
         foliage_species_owner_ = entt::null;
+        foliage_slots_.restart();
+        foliage_slots_key_ = 0;
     }
     // Coordenadas absolutas (sin el origen flotante): desplazar el mundo no
     // cambia la firma ni obliga a sembrar otra vez.
     const core::Vec3 world_origin{static_cast<float>(world.origin().x), static_cast<float>(world.origin().y),
                                   static_cast<float>(world.origin().z)};
     renderer.setFoliageOrigin(world_origin);
+    renderer.setFoliageImpostors(g_foliage_impostors.get());
 
     // Firma barata de las entradas, antes de nada: los parametros y la
     // posicion de cada bosque, el agua (riverHash, la forma de cada lago) y la
@@ -3992,6 +4090,7 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
     // terrenos de cada bosque con sus shared_ptr...).
     std::uint64_t input = 1469598103934665603ull;
     const auto mix_input = [&](const void* data, std::size_t size) { mix_into(input, data, size); };
+    std::uint64_t species_key = 1469598103934665603ull;  // y la de lo que decide las especies
     std::size_t forest_count = 0;
     {
         const std::uint64_t head[] = {world.sceneGeneration(), static_cast<std::uint64_t>(
@@ -4019,6 +4118,13 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
         mix_input(&id, sizeof(id));
         mix_input(values, sizeof(values));
         mix_input(ints, sizeof(ints));
+        const std::array<bool, foliage::Foliage::kSpecies> planted = f.plantedSpecies();
+        const int kinds[] = {f.species1, f.species2, f.species3, f.look, f.variety, f.tree_seed,
+                             (planted[0] ? 1 : 0) | (planted[1] ? 2 : 0) | (planted[2] ? 4 : 0)};
+        const float shape[] = {f.tree_height, f.leaf_density, f.branch_density, f.gnarl};
+        mix_into(species_key, &id, sizeof(id));
+        mix_into(species_key, kinds, sizeof(kinds));
+        mix_into(species_key, shape, sizeof(shape));
         for (const foliage::FoliageClearing& c : f.clearings) {
             const float cv[] = {c.center.x, c.center.z, c.radius};
             mix_input(cv, sizeof(cv));
@@ -4058,20 +4164,19 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
         }
     }
 
-    // Especies y ajustes: del bosque "dueño" mientras siga activo. Si se va
+    // Ajustes: los del bosque "dueño" mientras siga activo. Si se va
     // (su celda sale), se adopta otro con las mismas especies; si no hay
-    // ninguno igual y quedan varios, se conservan las de ahora (no se rehacen
-    // los arboles por streaming). Con un solo bosque durante 2 s (el editor) o al cambiar
-    // de escena se adopta el que haya.
+    // ninguno igual y quedan varios, se conservan los de ahora (no cambian
+    // las distancias ni el viento por streaming). Con un solo bosque durante 2 s (el
+    // editor) o al cambiar de escena se adopta el que haya.
     if (owner == nullptr && first != nullptr) {
-        const std::array<asset::TreeSpecies, gfx::FoliagePass::kSpecies>& current = renderer.foliageSpecies();
         const bool had_owner = foliage_species_owner_ != entt::null;
         for (const entt::entity handle : world.registry().view<foliage::Foliage>()) {
             if (!had_owner) break;
             const Entity e = world.wrap(handle);
             if (!e.activeInHierarchy()) continue;
             const foliage::Foliage& f = e.get<foliage::Foliage>();
-            if (f.species() == current) {
+            if (f.species() == foliage_owner_species_) {
                 owner = &f;
                 foliage_species_owner_ = handle;
                 break;
@@ -4101,8 +4206,33 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
         environment::applyToFoliage(environment_frame_, foliage_settings);  // viento del ambiente
         renderer.setFoliageSettings(foliage_settings);
         renderer.setFoliageLayers(owner->render_layers);  // capas de render (RM2-capas)
-        renderer.setFoliageSpecies(owner->species());  // en segundo plano si cambian (sin waitIdle)
+        foliage_owner_species_ = owner->species();
     }
+    // Las especies: las de cada bosque, en su hueco (TreeSlots). Solo se reparten de nuevo
+    // si cambia alguna, o entra o sale un bosque.
+    mix_into(species_key, &foliage_species_owner_, sizeof(foliage_species_owner_));
+    static_assert(foliage::Foliage::kSpecies == foliage::TreeSlots::kPerForest);
+    if (forest_count > 0 && species_key != foliage_slots_key_) {
+        foliage_slots_key_ = species_key;
+        const asset::TreeLook look = foliage_owner_species_.front().look;  // uno para toda la vegetacion
+        std::vector<foliage::TreeSlots::Forest> all;
+        for (const entt::entity handle : world.registry().view<foliage::Foliage>()) {
+            const Entity e = world.wrap(handle);
+            if (!e.activeInHierarchy()) continue;
+            const foliage::Foliage& f = e.get<foliage::Foliage>();
+            foliage::TreeSlots::Forest forest{entt::to_integral(handle), f.species(look), f.plantedSpecies(),
+                                              static_cast<std::uint32_t>(std::max(f.tree_seed, 0))};
+            if (&f == owner) {
+                forest.planted.fill(true);  // el que manda, las tres: sus huecos son 0, 1 y 2
+                all.insert(all.begin(), forest);
+            } else {
+                all.push_back(forest);
+            }
+        }
+        if (foliage_slots_.assign(all)) ++foliage_slots_serial_;
+    }
+    mix_input(&foliage_slots_serial_, sizeof(foliage_slots_serial_));
+    if (forest_count > 0) renderer.setFoliageSpecies(foliage_slots_.species());  // en segundo plano si cambian (sin waitIdle)
 
     // Termino una siembra: a la GPU (sin parar la GPU: se cambia al subirse).
     if (foliage_job_ && foliage_job_->done() && foliage_job_generation_ != world.sceneGeneration()) {
@@ -4177,7 +4307,10 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
         // siembra va en absolutas: tal cual. Antes se les sumaba el origen y,
         // lejos del 0, los claros de caminos y pueblos quedaban corridos
         // (arboles en los caminos).
-        forests.push_back({f, p, {}, false, forest_key, nullptr});
+        // (Sus huecos no entran en su firma propia: la siembra guardada vale para todos.)
+        const foliage::TreeSlots::Map slots = foliage_slots_.of(entt::to_integral(handle));
+        hash_bytes(slots.data(), sizeof(slots));
+        forests.push_back({f, p, {}, false, forest_key, nullptr, slots});
     }
     // El agua de la escena (rios y lagos): alli no crecen arboles. La lista
     // solo se rehace si cambia su firma (la forma de cada rio, cada lago y el
@@ -4337,6 +4470,7 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
                 std::vector<gfx::FoliageInstance>& all = *result;
                 for (const Job& job : forests) {
                     if (job.no_ground) continue;  // como antes: ningun terreno debajo, ningun arbol
+                    const std::size_t from = all.size();
                     if (job.cached) {
                         all.insert(all.end(), job.cached->begin(), job.cached->end());
                     } else {
@@ -4345,6 +4479,7 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
                         fresh->emplace_back(job.key, std::make_shared<const std::vector<gfx::FoliageInstance>>(
                                                          std::move(r.instances)));
                     }
+                    foliage::remapSpecies(std::span(all).subspan(from), job.slots);
                     if (all.size() >= gfx::FoliagePass::kMaxInstances) break;
                 }
             },
@@ -4777,6 +4912,13 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                             float delta_seconds) {
     CR_PROFILE_SCOPE("Actores y animacion");
     anim_lod_evaluated_ = anim_lod_skipped_ = 0;
+    if (delta_seconds > 0.0f) {
+        lod_frame_seconds_ = lod_frame_seconds_ > 0.0f ? lod_frame_seconds_ + (delta_seconds - lod_frame_seconds_) * 0.1f
+                                                       : delta_seconds;
+    }
+    if (frame_ % 256 == 0) {
+        std::erase_if(lod_groups_, [&](const auto& group) { return group.second.frame + 256 < frame_; });
+    }
     variant_waiting_ = false;
     variant_build_ms_ = 0.0f;
     bool added = false;
@@ -4792,7 +4934,10 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     renderer.setDynamicProbes(g_dynamic_probes.get(), static_cast<std::uint32_t>(g_probes_per_frame.get()));
     renderer.setDebugSkip(static_cast<std::uint32_t>(std::max(g_debug_skip.get(), 0)));
     renderer.setGameUnlit(g_game_unlit.get());  // UNLIT
+    renderer.setPsxSettings(psxSettings());
+    renderer.setRenderPipeline(renderPipeline());
     renderer.setOutputOverrides(g_output_low_latency.get(), g_output_hdr.get());  // SALIDA
+    renderer.setVirtualGeometryOverrides(g_virtual_geometry.get(), g_virtual_pixel_error.get());
     renderer.setMobileActorDistance(g_mobile_actor_distance.get());  // NOCHE-PERF
     renderer.setActorDetail(g_actor_detail.get());  // MALLAS-DETALLE
     renderer.setVoxelPlantDistance(g_plant_distance.get());
@@ -4807,6 +4952,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         renderer.setReflectionProbeLimits(probe_limits);
         renderer.setPlacedProbesEnabled(g_probe_placed.get());
         renderer.setGtaoEnabled(g_ao_gtao.get());
+        renderer.setContactOcclusion(g_ao_contact.get(), g_ao_contact_radius.get());
     }
     syncTransparentSettings(renderer);  // v3-transparentes (RenderSyncTransparents.cpp)
     // Shaders de superficie compilados en segundo plano: sus materiales se rehacen.
@@ -5024,25 +5170,32 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         state.seen = frame_;
 
         // LOD de animacion: lejos o detras de la camara no se evalua cada frame
-        // (la pose del frame anterior se queda) y el tiempo se acumula.
+        // (se ven las poses de entre medias) y el tiempo se acumula.
         float anim_dt = delta_seconds;
         bool lod_skip = false;
+        bool lod_paced = false;
         if (g_anim_lod.get() && delta_seconds > 0.0f && data.nodes.size() > 1 && data.bones.size() > 1 &&
             motion_component == nullptr && cloth == nullptr && soft == nullptr) {
             const RigComponents lod_rig = cachedRig(e, state);
             if (lod_rig.physbones == nullptr && lod_rig.ragdoll == nullptr) {
-                const int interval = animationLodInterval(e, scene);
+                lod_paced = true;
+                int interval = 1;
+                const bool due = animationDue(e, state, interval);
                 state.lod_dt += delta_seconds;
-                const std::uint64_t slot = frame_ + static_cast<std::uint64_t>(entt::to_integral(e.handle()));
-                if (interval > 1 && slot % static_cast<std::uint64_t>(interval) != 0) {
-                    lod_skip = true;
-                } else {
+                if (due || !state.lod_posed) {
                     anim_dt = std::min(state.lod_dt, 0.25f);
                     state.lod_dt = 0.0f;
+                    // (Las matrices de su animador son aun las de la pose anterior.)
+                    state.lod_blend.begin(state.animator.boneMatrices(),
+                                          state.lod_posed && g_anim_lod_between.get() ? interval : 1);
+                } else {
+                    lod_skip = true;
+                    state.lod_blend.advance();
                 }
             }
             lod_skip ? ++anim_lod_skipped_ : ++anim_lod_evaluated_;
         }
+        if (!lod_paced && delta_seconds > 0.0f) state.lod_blend.reset();
 
         bool animating = false;
         bool posed = false;  // la pose de este frame ya se evaluo (o se evaluara en paralelo)
@@ -5614,7 +5767,15 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
             // El mismo objeto en el mismo hueco y sin animar: sus huesos ya estan.
             const bool same_slot = same_model && actor_slot < previous_entities_.size() &&
                                    previous_entities_[actor_slot] == e.handle();
-            if (!same_slot || animating || state.animated) actor.animator.copyBonesFrom(state.animator);
+            if (state.lod_blend.blending()) {
+                // Lejos, entre dos poses: la intermedia. (Con esqueleto, nunca en
+                // paralelo: lod_bones_ es de este hilo.)
+                state.lod_blend.apply(state.animator.boneMatrices(), lod_bones_);
+                actor.animator.copyBonesFrom(state.animator, lod_bones_);
+            } else if (!same_slot || animating || state.animated || state.lod_blend.active()) {
+                actor.animator.copyBonesFrom(state.animator);
+            }
+            if (!lod_skip) state.lod_posed = true;
             actor_rest_[actor_slot] = 0;
         }
         actor.model = *model;
@@ -5960,7 +6121,16 @@ void RenderSync::syncLightsAndEnvironment(World& world, scene::Scene& scene,
         std::vector<gfx::FireZone> fire_zones;
         std::vector<scene::PointLight> fire_lights;
         fire::collectFireRender(world, fire_seconds, fire_zones, fire_lights);
+        // Los fuegos y humos simulados (FireVolume): sus cajas, lo que tienen cerca y su luz.
+        std::vector<gfx::FireVolumeDesc> fire_volumes;
+        fire::collectFireVolumes(world, renderer, scene.camera().position(),
+                                 [this](Entity e, Vec3& low, Vec3& high) {
+                                     const int actor = actorIndex(e);
+                                     return actor >= 0 && actorLocalBounds(static_cast<std::uint32_t>(actor), low, high);
+                                 },
+                                 fire_volumes, fire_zones, fire_lights);
         renderer.setFireZones(fire_zones);
+        renderer.setFireVolumes(std::move(fire_volumes));
         lights.points.insert(lights.points.end(), fire_lights.begin(), fire_lights.end());
     }
 

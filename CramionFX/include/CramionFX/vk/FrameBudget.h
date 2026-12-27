@@ -119,6 +119,9 @@ enum class Lever : std::uint8_t {
     // Nubes volumetricas: 64 pasos (4 hacia el sol) y despues 32 (2), con la
     // sombra de las nubes cada 4 frames.
     Clouds,
+    // Fuego y humo simulados: rejillas mas gruesas, menos fuegos con la suya y menos
+    // pasos por rayo (uno y dos escalones de fire_quality).
+    Fire,
     Count,
 };
 inline constexpr std::size_t kLeverCount = static_cast<std::size_t>(Lever::Count);
@@ -265,7 +268,7 @@ private:
     struct PassCosts {
         float geometry = 0, shadows = 0, local_shadows = 0, volumetric = 0, shafts = 0, lighting = 0,
               ssao = 0, reflections = 0, gi = 0, total = 0, camera_fx = 0, clouds = 0, output = 0, fixed = 0,
-              sky_map = 0;
+              sky_map = 0, fire = 0;
     } passes_;
 
     // Cambio en observacion: se mide lo que de verdad ahorro (o costo).

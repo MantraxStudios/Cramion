@@ -1,0 +1,45 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+#extension GL_GOOGLE_include_directive : require
+
+// Geometria virtualizada, sombras del sol: los triangulos de un cluster, solo
+// profundidad (sin fragment shader).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 64, max_primitives = 124) out;
+
+#include "virtual_common.glsl"
+#define VIRTUAL_MODEL_SET 0
+#include "virtual_vertices.glsl"
+
+layout(std430, set = 0, binding = 1) readonly buffer VirtualClusters { VCluster clusters[]; };
+
+layout(push_constant) uniform PushConstants {
+    mat4 model_view_projection;
+    vec4 light_direction;
+    uint first_node;
+    uint flags;
+    uint pad0;
+    uint pad1;
+} push;
+
+struct Payload {
+    uint first_cluster;
+    uint mask;
+};
+taskPayloadSharedEXT Payload payload;
+
+void main() {
+    VCluster cluster = clusters[payload.first_cluster + nthBit(payload.mask, gl_WorkGroupID.x)];
+    uint vertex_count = clusterVertices(cluster.counts);
+    uint triangle_count = clusterTriangles(cluster.counts);
+    SetMeshOutputsEXT(vertex_count, triangle_count);
+    uint v = gl_LocalInvocationIndex;
+    if (v < vertex_count) {
+        vec3 position = vertexPosition(cluster_vertices[cluster.vertex_offset + v]);
+        gl_MeshVerticesEXT[v].gl_Position = push.model_view_projection * vec4(position, 1.0);
+    }
+    for (uint t = gl_LocalInvocationIndex; t < triangle_count; t += 64u) {
+        gl_PrimitiveTriangleIndicesEXT[t] = clusterTriangle(cluster.triangle_offset, t);
+    }
+}

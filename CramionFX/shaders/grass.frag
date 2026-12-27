@@ -42,7 +42,22 @@ layout(location = 7) flat in vec4 v_blade;
 const float kPi = 3.14159265;
 #include "disney_brdf.glsl"  // solo shadingEncodeAngle
 
+// Pipeline PSX (psx_common.glsl): el color de la brizna con la luz del suelo.
+void psxSurface() {
+    vec3 ground = vec3(v_blade.x, 0.0, v_blade.y);
+    ground.y = sqrt(max(1.0 - dot(ground.xz, ground.xz), 0.05));
+    ground = normalize(ground);
+    surface_psx_light = v_current_clip;
+    writeSurface(vec4(v_color.rgb, 1.0), ground, ground, vec3(0.0, 0.0, 1.0), ground, 0.0, 1.0,
+                 mix(0.55, 1.0, clamp(v_position.w, 0.0, 1.0)), vec3(0.0), 0.0, v_position.xyz);
+    writeVelocity(v_current_clip, v_previous_clip);
+}
+
 void main() {
+    if (kPsx) {
+        psxSurface();
+        return;
+    }
     vec3 world_position = v_position.xyz;
     float t = v_position.w;
     float side = clamp(v_normal.w, -1.0, 1.0);

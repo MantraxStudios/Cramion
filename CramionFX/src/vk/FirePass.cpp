@@ -76,9 +76,11 @@ vk::ImageMemoryBarrier2 layerBarrier(vk::Image image, vk::ImageLayout from, vk::
     return b;
 }
 
-// Quien lee los mapas: la geometria (vertices de la hierba, fragmentos) y fire.frag.
-constexpr vk::PipelineStageFlags2 kReaders =
-    vk::PipelineStageFlagBits2::eVertexShader | vk::PipelineStageFlagBits2::eFragmentShader;
+// Quien lee los mapas: la geometria (vertices de la hierba, fragmentos), fire.frag y la
+// simulacion de los incendios (FireVolumes).
+constexpr vk::PipelineStageFlags2 kReaders = vk::PipelineStageFlagBits2::eVertexShader |
+                                             vk::PipelineStageFlagBits2::eFragmentShader |
+                                             vk::PipelineStageFlagBits2::eComputeShader;
 
 }  // namespace
 
@@ -312,7 +314,7 @@ std::array<Vec4, kFireZoneSlots> FirePass::zoneRects() const {
     for (std::uint32_t i = 0; i < kFireZoneSlots; ++i) {
         const Slot& s = slots_[i];
         // Solo cuando lo de la GPU es de esta zona (se sube antes de la geometria).
-        if (!s.active || s.uploaded_resolution != s.zone.resolution) continue;
+        if (!s.active || s.uploaded_resolution != s.zone.resolution || s.zone.scale < 1.0f) continue;
         out[i] = Vec4{s.zone.origin.x, s.zone.origin.z, s.zone.size,
                       static_cast<float>(s.zone.resolution) / static_cast<float>(kFireMapSize)};
     }
@@ -391,21 +393,22 @@ void FirePass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, v
         if (!s.active || s.uploaded_resolution != s.zone.resolution) continue;
         const FireZone& z = s.zone;
         ++count;
-        const float top = z.ground_max + std::max(z.smoke_height, z.flame_height * 1.6f) + 2.0f;
+        const float scale = std::clamp(z.scale, 0.02f, 1.0f);
+        const float top = z.ground_max + std::max(z.smoke_height, z.flame_height * 1.6f) + 2.0f * scale;
         // El humo se va con el viento mientras sube: la caja se alarga hacia alli.
         const float rise = std::max(z.smoke_rise, 0.2f);
         const float drift_x = z.wind.x * (z.smoke_height / rise);
         const float drift_z = z.wind.y * (z.smoke_height / rise);
-        const float pad = z.smoke_height * 0.35f + 4.0f;  // la columna se ensancha
+        const float pad = z.smoke_height * 0.35f + 4.0f * scale;  // la columna se ensancha
         const float x0 = z.origin.x, z0 = z.origin.z, x1 = z.origin.x + z.size, z1 = z.origin.z + z.size;
-        data.box_min[i] = Vec4{std::min(x0, x0 + drift_x) - pad, z.ground_min - 1.0f, std::min(z0, z0 + drift_z) - pad, 1.0f};
+        data.box_min[i] = Vec4{std::min(x0, x0 + drift_x) - pad, z.ground_min - scale, std::min(z0, z0 + drift_z) - pad, 1.0f};
         data.box_max[i] = Vec4{std::max(x1, x1 + drift_x) + pad, top, std::max(z1, z1 + drift_z) + pad, z.origin.y};
         data.rect[i] = Vec4{z.origin.x, z.origin.z, z.size,
                             static_cast<float>(z.resolution) / static_cast<float>(kFireMapSize)};
-        data.flame[i] = Vec4{std::max(z.flame_height, 0.1f), std::max(z.flame_intensity, 0.0f),
-                             std::max(z.smoke_height, 1.0f), std::max(z.smoke_density, 0.0f)};
+        data.flame[i] = Vec4{std::max(z.flame_height, 0.1f * scale), std::max(z.flame_intensity, 0.0f),
+                             std::max(z.smoke_height, scale), std::max(z.smoke_density, 0.0f)};
         data.wind[i] = Vec4{z.wind.x, z.wind.y, rise, z.size / static_cast<float>(std::max(z.resolution, 1u))};
-        data.smoke_color[i] = Vec4{z.smoke_color.x, z.smoke_color.y, z.smoke_color.z, 0.0f};
+        data.smoke_color[i] = Vec4{z.smoke_color.x, z.smoke_color.y, z.smoke_color.z, scale};
     }
     if (count == 0) return;
     data.sun_direction = Vec4{lighting.to_sun.x, lighting.to_sun.y, lighting.to_sun.z, 0.0f};

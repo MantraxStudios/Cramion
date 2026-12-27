@@ -1,0 +1,78 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Geometria virtualizada: recorte por nodos (los clusteres de un grupo, unos
+// 2000 triangulos). Los que quedan van a la lista de su lote y el task shader
+// (virtual_gbuffer.task) afina cluster a cluster.
+//
+//   Fase 0: los nodos candidatos de cada actor (la CPU ya quito los que nunca
+//     harian falta a su distancia). Los que tapaba lo que se dibujo en el frame
+//     anterior (su piramide Hi-Z) se apartan.
+//   Fase 1: los apartados (tambien los clusteres sueltos que aparto el task
+//     shader), contra la piramide de lo que ya se ha dibujado en este frame: lo
+//     que se acaba de descubrir se dibuja ahora, sin un frame de retraso.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#include "virtual_common.glsl"
+#define VIRTUAL_SCENE_SET 0
+#include "virtual_scene.glsl"
+
+layout(std430, set = 1, binding = 4) readonly buffer VirtualNodes { VNode nodes[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint phase;
+    uint first;      // fase 0: primer tramo; fase 1: primer hueco del modelo en la lista
+    uint late_args;  // fase 1: su contador
+    uint pad;
+} push;
+
+void main() {
+    VEntry entry;
+    if (push.phase == 0u) {
+        VChunk chunk = chunks[push.first + gl_WorkGroupID.x];
+        if (gl_LocalInvocationIndex >= chunk.count) return;
+        entry = VEntry(chunk.draw, chunk.first_node + gl_LocalInvocationIndex, 0xFFFFFFFFu);
+    } else {
+        if (gl_GlobalInvocationID.x >= args[push.late_args].w) return;
+        entry = readEntry(vview.late_region + push.first + gl_GlobalInvocationID.x);
+    }
+    VDraw draw = draws[entry.draw];
+    VNode node = nodes[entry.node];
+
+    vec3 center = toWorld(draw, node.center_min_error.xyz);
+    vec3 x = toWorldDirection(draw, vec3(node.extent_parent_error.x, 0.0, 0.0));
+    vec3 y = toWorldDirection(draw, vec3(0.0, node.extent_parent_error.y, 0.0));
+    vec3 z = toWorldDirection(draw, vec3(0.0, 0.0, node.extent_parent_error.z));
+
+    if (push.phase == 0u) {
+        // Basta con algo mas simple que todo el nodo. (Con un pelo de margen: quien
+        // decide de verdad, para todos por igual, es el task shader.)
+        if (groupIsEnough(node.extent_parent_error.w * 1.0002, node.lod_sphere, draw, vview.lod_camera, vview.detail,
+                          vview.perspective)) {
+            return;
+        }
+        // Y ninguno de sus clusteres basta: hace falta mas detalle. Las esferas de
+        // los grupos de los que salieron estan dentro de la de este.
+        float size = node.center_min_error.w * draw.scale * vview.detail;
+        float farthest = vview.lod_camera.w;
+        if (vview.perspective != 0.0) {
+            farthest = max(farthest, distance(toWorld(draw, node.lod_sphere.xyz), vview.lod_camera.xyz) +
+                                         node.lod_sphere.w * draw.scale);
+        }
+        if (size > farthest * 1.0002) return;
+        if (!boxInView(center, x, y, z)) return;
+        if ((vview.flags & kViewPreviousHiz) != 0u && boxOccluded(vview.hiz_view_projection, center, x, y, z)) {
+            pushLate(draw, entry);
+            return;
+        }
+    } else if (boxOccluded(vview.view_projection, center, x, y, z)) {
+        atomicAdd(vstats[kStatNodesOccluded], 1u);
+        return;
+    }
+
+    uint batch_args = draw.batch + (push.phase != 0u ? vview.draw_args_stride : 0u);
+    uint slot = atomicAdd(args[batch_args].x, 1u);
+    writeEntry((push.phase != 0u ? vview.second_region : 0u) + draw.list_first + slot, entry);
+    atomicAdd(vstats[kStatNodes], 1u);
+}

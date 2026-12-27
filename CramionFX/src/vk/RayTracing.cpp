@@ -385,6 +385,13 @@ struct RayTracing::Resources {
         // vertices (antes, un buffer nuevo de hasta 8 MB en cada cambio).
         std::uint32_t refits = 0;
         std::array<DeviceBuffer, kMaxFramesInFlight> upload;
+        // Las fotos de su suelo (setGround): sus filas de rt_materials, justo
+        // detras de la suya (UINT32_MAX: no es un terreno), sus huecos de
+        // texture_infos (color y normal de cada capa) y quien las tiene vivas.
+        std::uint32_t ground_rows = UINT32_MAX;
+        std::uint32_t ground_slots = UINT32_MAX;
+        const void* ground_owner = nullptr;
+        std::shared_ptr<const void> ground_views;
     };
     std::vector<ExtraModel> extra_models;
     // Filas de rt_models para mallas extra: las de build y estas de sobra, para
@@ -877,7 +884,7 @@ struct RayTracing::Resources {
     std::vector<vk::raii::DescriptorSet> frame_sets;  // [frame * kPassCount + pase]
     std::vector<vk::raii::DescriptorSet> scene_sets;  // uno
     vk::raii::PipelineLayout pipeline_layout{nullptr};
-    std::array<vk::raii::Pipeline, kPassCount> pipelines{nullptr, nullptr, nullptr, nullptr, nullptr};
+    std::array<vk::raii::Pipeline, kPassCount> pipelines{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     // Sondas dinamicas (rt_probes.comp): sets frame + escena + el del renderizador.
     vk::raii::PipelineLayout probe_pipeline_layout{nullptr};
     vk::raii::Pipeline probe_pipeline{nullptr};
@@ -1028,13 +1035,29 @@ struct RayTracing::Resources {
 
         const std::array<const char*, kPassCount> shaders = {"rt_gi.comp.spv", "rt_reflections.comp.spv",
                                                              "rt_cache_resolve.comp.spv", "path_trace.comp.spv",
-                                                             "rt_shadows.comp.spv"};
+                                                             "rt_shadows.comp.spv", "rt_reflections.comp.spv",
+                                                             "rt_reflections.comp.spv"};
+        // kGlass (0) o kCoat (1) de rt_reflections.comp.
+        const vk::Bool32 on = VK_TRUE;
+        const vk::SpecializationMapEntry glass_entry{0, 0, sizeof(on)};
+        const vk::SpecializationMapEntry coat_entry{1, 0, sizeof(on)};
+        const auto turnOn = [&on](const vk::SpecializationMapEntry& entry) {
+            vk::SpecializationInfo info{};
+            info.setMapEntries(entry);
+            info.dataSize = sizeof(on);
+            info.pData = &on;
+            return info;
+        };
+        const vk::SpecializationInfo glass_info = turnOn(glass_entry);
+        const vk::SpecializationInfo coat_info = turnOn(coat_entry);
         for (std::size_t i = 0; i < shaders.size(); ++i) {
             const vk::raii::ShaderModule module = shaders::loadModule(device, shaders[i]);
             vk::ComputePipelineCreateInfo pipeline_info{};
             pipeline_info.stage.stage = vk::ShaderStageFlagBits::eCompute;
             pipeline_info.stage.module = *module;
             pipeline_info.stage.pName = "main";
+            if (i == static_cast<std::size_t>(Pass::GlassReflections)) pipeline_info.stage.pSpecializationInfo = &glass_info;
+            if (i == static_cast<std::size_t>(Pass::CoatReflections)) pipeline_info.stage.pSpecializationInfo = &coat_info;
             pipeline_info.layout = *pipeline_layout;
             pipelines[i] = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline_info);
         }
@@ -1715,6 +1738,15 @@ struct RayTracing::Resources {
         });
         staging.destroy();
         return t;
+    }
+
+    // La fila de una capa del suelo sin foto (rt_common.glsl, groundPhoto).
+    static RtMaterial groundRow(std::uint32_t white) {
+        RtMaterial row{};
+        row.albedo_texture = white;
+        row.metallic_roughness_texture = white;
+        row.emissive_texture = white;
+        return row;
     }
 
     // Vista 2D UNORM de una capa de la imagen de otro pase (la imagen debe
@@ -2401,6 +2433,10 @@ void RayTracing::build(const VulkanDevice& device,
                 rt.flags = m.alpha_masked ? 1u : 0u;
                 materials.push_back(rt);
             }
+            if (mesh.ground && mesh.materials.size() == 1) {
+                info.ground_rows = static_cast<std::uint32_t>(materials.size());
+                materials.insert(materials.end(), kGroundLayers, Resources::groundRow(white_index));
+            }
             const std::size_t triangles = mesh.indices.size() / 3;
             for (const bool masked : {false, true}) {
                 GeometryRange range{};
@@ -2972,11 +3008,15 @@ std::int32_t RayTracing::addExtra(ExtraMesh mesh, const ExtraTexture& texture, s
     rt.metallic_roughness_texture = r.white_index;
     rt.emissive_texture = r.white_index;
     pending.materials.push_back(rt);
-    r.material_cpu.resize(r.material_used);
-    r.material_cpu.push_back(rt);
-    ++r.material_used;
-
     Resources::ExtraModel info;
+    if (mesh.ground) {
+        info.ground_rows = r.material_used + 1;
+        pending.materials.insert(pending.materials.end(), kGroundLayers, Resources::groundRow(r.white_index));
+    }
+    r.material_cpu.resize(r.material_used);
+    r.material_cpu.insert(r.material_cpu.end(), pending.materials.begin(), pending.materials.end());
+    r.material_used += static_cast<std::uint32_t>(pending.materials.size());
+
     info.model = model;
     info.vertex_base = r.vertex_used;
     info.vertex_count = static_cast<std::uint32_t>(mesh.vertices.size());
@@ -3031,6 +3071,88 @@ void RayTracing::updateExtraTexture(std::uint32_t texture_index, std::vector<std
         }
     }
     r.pending_textures.push_back(Resources::PendingTexture{texture_index, std::move(mips)});
+}
+
+void RayTracing::setGround(std::uint32_t extra_index, const GroundPhotos& photos) {
+    if (!sceneBuilt()) return;
+    Resources& r = *resources_;
+    if (extra_index >= r.extra_models.size()) return;
+    Resources::ExtraModel& e = r.extra_models[extra_index];
+    if (e.ground_rows == UINT32_MAX || e.ground_rows + kGroundLayers > r.material_cpu.size()) return;
+    constexpr std::uint32_t kSlots = 2 * kGroundLayers;
+    bool usable = photos.owner && photos.color && photos.size > 0.0f;
+    if (usable && e.ground_slots == UINT32_MAX) {
+        if (r.texture_infos.size() + kSlots > r.max_textures) {
+            usable = false;  // sin sitio: se queda su color medio
+        } else {
+            e.ground_slots = static_cast<std::uint32_t>(r.texture_infos.size());
+            r.texture_infos.resize(r.texture_infos.size() + kSlots,
+                                   vk::DescriptorImageInfo{*r.texture_sampler, *r.white.view,
+                                                           vk::ImageLayout::eShaderReadOnlyOptimal});
+            r.slot_textures.resize(r.texture_infos.size());
+            r.texture_count = static_cast<std::uint32_t>(r.texture_infos.size());
+        }
+    }
+    if (usable && e.ground_owner != photos.owner.get()) {
+        // Otras imagenes (las capas llegan del disco despues que el terreno): sus
+        // vistas, en los mismos huecos; las de antes, cuando acabe la GPU.
+        struct Views {
+            std::shared_ptr<const void> owner;
+            std::vector<vk::raii::ImageView> views;
+        };
+        auto fresh = std::make_shared<Views>();
+        fresh->owner = photos.owner;
+        fresh->views.reserve(kSlots);
+        for (std::uint32_t i = 0; i < kSlots; ++i) {
+            const bool relief = i % 2 == 1;
+            const vk::Image image = relief ? photos.normal : photos.color;
+            const std::uint32_t slot = e.ground_slots + i;
+            if (image) {
+                ExtraTexture source;
+                source.image = image;
+                source.format = relief ? photos.normal_format : photos.color_format;
+                source.layer = i / 2;
+                source.mip_count = relief ? photos.normal_mips : photos.color_mips;
+                fresh->views.push_back(std::move(Resources::createLayerView(*r.device, source).view));
+                r.texture_infos[slot].imageView = *fresh->views.back();
+            } else {
+                r.texture_infos[slot].imageView = *r.white.view;
+            }
+            for (std::vector<std::uint32_t>& list : r.changed_slots) list.push_back(slot);
+        }
+        if (e.ground_views) r.device->retireAfterGpu({std::move(e.ground_views)});
+        e.ground_views = std::move(fresh);
+        e.ground_owner = photos.owner.get();
+    }
+
+    const std::uint32_t own = e.ground_rows - 1;
+    RtMaterial& ground = r.material_cpu[own];
+    ground.flags &= ~2u;
+    ground.params.z = photos.size;
+    ground.params.w = photos.height;
+    for (std::uint32_t i = 0; i < kGroundLayers; ++i) {
+        RtMaterial& row = r.material_cpu[e.ground_rows + i];
+        row = Resources::groundRow(r.white_index);
+        const GroundLayer& layer = photos.layers[i];
+        if (!usable || layer.metres <= 0.0f) continue;
+        row.base_color = core::Vec4{layer.mean.x, layer.mean.y, layer.mean.z, 1.0f / layer.metres};
+        row.emissive = core::Vec4{layer.tint.x, layer.tint.y, layer.tint.z, layer.relief};
+        row.albedo_texture = e.ground_slots + 2 * i;
+        row.metallic_roughness_texture = e.ground_slots + 2 * i + 1;
+        ground.flags |= 2u;
+    }
+    // Aun sin subir (addExtra en este mismo frame): van con el.
+    for (Resources::PendingModel& pending : r.pending_models) {
+        if (pending.extra != extra_index) continue;
+        std::copy_n(r.material_cpu.begin() + own, pending.materials.size(), pending.materials.begin());
+        return;
+    }
+    for (std::uint32_t i = own; i <= own + kGroundLayers; ++i) {
+        if (std::find(r.pending_material_writes.begin(), r.pending_material_writes.end(), i) ==
+            r.pending_material_writes.end()) {
+            r.pending_material_writes.push_back(i);
+        }
+    }
 }
 
 namespace {
@@ -3638,6 +3760,34 @@ void RayTracing::updateFrameSet(const VulkanDevice& device, std::uint32_t frame_
         device.handle().updateDescriptorSets(writes, nullptr);
     }
     r.writeVoxelSets(frame_index);
+}
+
+void RayTracing::setGlass(const VulkanDevice& device, const GlassInputs& inputs) {
+    if (resources_ == nullptr) return;
+    const vk::DescriptorImageInfo surface{inputs.sampler, inputs.surface, vk::ImageLayout::eShaderReadOnlyOptimal};
+    const vk::DescriptorImageInfo depth{inputs.sampler, inputs.depth, compat::depthReadOnlyLayout()};
+    const vk::DescriptorImageInfo scene{inputs.scene_sampler, inputs.scene, vk::ImageLayout::eShaderReadOnlyOptimal};
+    const vk::DescriptorImageInfo output{nullptr, inputs.output, vk::ImageLayout::eGeneral};
+    // (En los huecos del albedo y el material del G-buffer, que ese pase no lee.)
+    const std::array<std::pair<std::uint32_t, const vk::DescriptorImageInfo*>, 4> images = {
+        {{3, &scene}, {4, &output}, {7, &surface}, {8, &depth}}};
+    std::vector<vk::WriteDescriptorSet> writes;
+    for (std::uint32_t frame = 0; frame < kMaxFramesInFlight; ++frame) {
+        for (const auto& [binding, info] : images) {
+            vk::WriteDescriptorSet write{};
+            write.dstSet = *resources_->frame_sets[frame * kPassCount + static_cast<std::uint32_t>(Pass::GlassReflections)];
+            write.dstBinding = binding;
+            write.descriptorCount = 1;
+            write.descriptorType = binding == 4 ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eCombinedImageSampler;
+            write.pImageInfo = info;
+            writes.push_back(write);
+            // El barniz: el G-buffer de siempre, con esta salida.
+            if (binding != 4) continue;
+            write.dstSet = *resources_->frame_sets[frame * kPassCount + static_cast<std::uint32_t>(Pass::CoatReflections)];
+            writes.push_back(write);
+        }
+    }
+    device.handle().updateDescriptorSets(writes, nullptr);
 }
 
 void RayTracing::setVoxelGrid(vk::Buffer info, vk::Buffer cells) {

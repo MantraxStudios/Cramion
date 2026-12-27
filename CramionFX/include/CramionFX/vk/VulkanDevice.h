@@ -285,6 +285,8 @@ public:
     // ¿Se activo depthClamp? La pasada de sombras lo usa para no perder los
     // objetos que quedan por delante del plano cercano de una cascada.
     bool depthClampSupported() const { return depth_clamp_supported_; }
+    // Un tope al sesgo de profundidad por pendiente (vkCmdSetDepthBias).
+    bool depthBiasClampSupported() const { return depth_bias_clamp_supported_; }
     // Una mezcla distinta en cada imagen de un mismo pase.
     bool independentBlendSupported() const { return independent_blend_supported_; }
     // vkCmdDrawIndexedIndirectCount y varios comandos por llamada (no en
@@ -390,6 +392,7 @@ private:
     QueueFamilyIndices queue_families_{};
     vk::Format depth_format_ = vk::Format::eUndefined;
     bool depth_clamp_supported_ = false;
+    bool depth_bias_clamp_supported_ = false;
     bool independent_blend_supported_ = true;
     bool indirect_count_supported_ = true;
     bool draw_indirect_first_instance_ = true;
@@ -423,7 +426,7 @@ private:
     vk::raii::PipelineCache pipeline_cache_{nullptr};
     std::filesystem::path pipeline_cache_file_;
     bool pipeline_cache_trimmed_ = false;  // trimPipelineCache: al guardar, junto con la del disco
-    mutable std::uint32_t pipelines_created_ = 0;
+    mutable std::atomic<std::uint32_t> pipelines_created_{0};  // (tambien crean otros hilos)
     std::function<void(std::uint32_t)> pipeline_callback_;
 
     // --- Envios sin espera (submitAsync). Al final: se destruyen antes que

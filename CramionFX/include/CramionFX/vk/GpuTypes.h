@@ -71,7 +71,9 @@ struct GpuLights {
 
     std::int32_t point_count = 0;
     std::int32_t spot_count = 0;
-    std::int32_t ssao_enabled = 1;  // 0 = ignorar la oclusion de pantalla
+    // 0 = ignorar la oclusion de pantalla, 1 = SSAO, 2 = GTAO con la normal
+    // doblada, 3 = solo la de contacto (con la GI por rayos).
+    std::int32_t ssao_enabled = 1;
     std::int32_t gi_enabled = 1;    // 0 = sin luz rebotada (SSGI)
 
     GpuPointLight points[scene::kMaxPointLights]{};
@@ -138,7 +140,8 @@ struct GpuLights {
     GpuPlacedProbe placed[kMaxActivePlacedProbes]{};
     // Volumen del aire (AirVolume.h; lighting.frag): x = alcance (m), y =
     // rebanadas en uso, z = 1 si lleva la niebla por altura (la formula solo
-    // pone la de mas alla del alcance).
+    // pone la de mas alla del alcance). w = 1 si el barniz lleva este frame sus
+    // reflejos por rayos (lighting.frag, binding 34).
     core::Vec4 air_volume{};
     // rgb = color de la niebla por altura (lineal).
     core::Vec4 fog_color{1.0f, 1.0f, 1.0f, 0.0f};
@@ -239,6 +242,10 @@ struct GpuSkinnedPush {
     // hueco de sus huesos; lodFadeDiscard (lightmap_common.glsl) le da la
     // parte complementaria de la trama.
     static constexpr std::uint32_t kFlagLodFadeOut = 1u << 17;
+    // Bits 18-21: detalle de cerca del material (close_detail.glsl), en
+    // octavos: 0 = nada, 8 = el normal, 15 = casi el doble.
+    static constexpr std::uint32_t kCloseDetailShift = 18;
+    static constexpr std::uint32_t kCloseDetailMask = 0xFu << kCloseDetailShift;
 };
 
 // Escalado temporal / TAA (taa.frag).
@@ -329,6 +336,15 @@ struct GpuBloomPush {
     core::Vec2 source_texel{};  // 1 / resolucion de la imagen que se lee
     float first_level = 0.0f;   // bajada: 1 = promedio de Karis
     float radius = 1.0f;        // subida: separacion del filtro de tienda
+};
+
+// Oclusion por horizontes (gtao.frag).
+struct GpuGtaoPush {
+    core::Vec2 texel{};    // 1 / resolucion
+    float frame = 0.0f;    // semilla del patron temporal (0 = fijo)
+    float radius = 0.6f;   // m
+    float power = 2.2f;    // contraste (el "FinalValuePower" de XeGTAO)
+    float amount = 1.0f;   // cuanto se nota (0..1)
 };
 
 // Ajustes de la composicion final (composite.frag), un uniform buffer por
@@ -506,6 +522,9 @@ struct GpuWeather {
     // depuracion (1 irradiancia, 2 visibilidad del sol, 3 UV2/densidad).
     // (PLAN-LIGHTMAPS 2.5 lo ponia en decal_info.yzw, que ya usa el parallax.)
     core::Vec4 lightmap{};
+    // Detalle de cerca de los modelos (close_detail.glsl): x = fuerza (0 =
+    // apagado), y = sesgo de mips del sampler de los materiales.
+    core::Vec4 detail{};
 };
 static_assert(sizeof(GpuWeather) <= 16384, "GpuWeather: uniform buffer de 16 KB como mucho (minimo de Vulkan)");
 inline constexpr std::uint32_t kMaxFireZones = 4;
@@ -658,6 +677,52 @@ struct GpuLocalShadows {
     // z = intensidad de la sombra (0 = sin sombras), w = error de los LOD de
     // la camara en metros por metro de distancia (sesgo del receptor).
     core::Vec4 params{};
+};
+
+// Pipeline PSX (RenderPipeline.h): el uniform de shaders/psx_common.glsl.
+struct GpuPsxLight {
+    core::Vec4 position{};   // xyz = mundo, w = alcance (m)
+    core::Vec4 color{};      // rgb = color x intensidad (lineal), w = 1: no ilumina los voxeles
+    core::Vec4 direction{};  // foco: xyz = hacia donde apunta, w = coseno del angulo interior
+    core::Vec4 cone{};       // x = coseno del exterior (-2 = puntual), y = exponente de la caida lineal (0 = la fisica)
+};
+
+struct GpuPsx {
+    // Las que mas alumbran cerca de la camara. Por vertice: cada una cuesta en todos.
+    static constexpr std::uint32_t kMaxLights = 32;
+    core::Vec4 grid{};       // xy = pasos de la rejilla por unidad de NDC, z = mapeo afin, w = tope de lo que se tuerce
+    core::Vec4 texels{};     // x = lado maximo, y = niveles por canal, z = 1: mips de lejos, w = sesgo de esos mips
+    core::Vec4 sun{};        // xyz = hacia el sol, w = cuanto cuenta su sombra
+    core::Vec4 fog{};        // x = desde, y = hasta (m), z = cantidad, w = cuanto es del color del cielo (0..1)
+    core::Vec4 fog_color{};  // rgb = color de la niebla (lineal), w = luz del ambiente
+    // Orden sin Z-buffer: x = metros de cada hueco (0 = Z-buffer). La profundidad
+    // de la proyeccion es y + z / w en perspectiva e y * d + z en ortografica (w = 1).
+    core::Vec4 depth{};
+    core::Vec4 fixed_point{};  // rejilla del espacio de la camara, en unidades de recorte: x, y, w; w = 1: hay
+    core::Vec4 forward{};      // metros hacia delante de un punto del mundo: dot(xyz, p) + w
+    std::uint32_t info[4] = {0, 0, 0, 0};  // x = luces, y = luz: 0 por vertice, 1 por pixel, 2 caras planas
+    GpuPsxLight lights[kMaxLights]{};
+};
+static_assert(sizeof(GpuPsx) == 9 * 16 + 64 * GpuPsx::kMaxLights, "GpuPsx debe coincidir con psx_common.glsl");
+
+// Push constant de psx_post.frag (PsxPostSettings).
+struct GpuPsxPostPush {
+    core::Vec4 size{};    // xy = imagen virtual (pixeles), z = segundos, w = semilla del ruido
+    core::Vec4 grade{};   // brillo, contraste, saturacion, 1 / gamma
+    core::Vec4 color{};   // x = a dos tintas, y = resplandor, z = desde donde brilla, w = vineta
+    core::Vec4 image{};   // x = ruido, y = separacion de colores (pixeles), z = estela
+    core::Vec4 wave{};    // x = pixeles, y = 1 / lineas de una onda, z = fase (vueltas), w = lado del mosaico
+    std::uint32_t inks[4] = {};   // RGBA8: tinte, tinta oscura, tinta clara, vineta
+    std::uint32_t lines[4] = {};  // x = entrelazado (0 no; 1 y 2, las lineas pares o las impares)
+};
+static_assert(sizeof(GpuPsxPostPush) <= 128, "Cabe en lo que garantiza Vulkan");
+
+// Push constant de psx_present.frag.
+struct GpuPsxPresentPush {
+    core::Vec4 size{};  // xy = imagen virtual, zw = ventana (pixeles)
+    core::Vec4 look{};  // x = bits por canal (8 = todos), y = trama, z = cinta de video, w = segundos
+    core::Vec4 tube{};  // televisor: x = cristal curvo, y = lineas de barrido, z = fosforo, w = color corrido
+    core::Vec4 fade{};  // rgb = color del fundido, w = cuanto
 };
 
 static_assert(scene::kShadowCascadeCount == 4,

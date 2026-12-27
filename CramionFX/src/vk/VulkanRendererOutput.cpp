@@ -640,7 +640,8 @@ bool VulkanRenderer::hdrGainWanted() const {
     // se ve (la tapa la UI, que va al papel): sin el pase ni la copia.
     // (Revision) Sin margen por encima del papel (maximo <= papel) la salida
     // no aplica la ganancia (hdr_output.frag, peak > 1.001): tampoco el pase.
-    return hdrOutputReady() && presenting_ && !mirror_only_ && xr_eye_target_ < 0 && render_texture_target_ < 0 &&
+    // PSX: sin ella (sus pixeles no pasan del papel, y el mapa no lleva la trama).
+    return hdrOutputReady() && !psx() && presenting_ && !mirror_only_ && xr_eye_target_ < 0 && render_texture_target_ < 0 &&
            !view_images_used_ && *hdr_gain_pass_.pipeline() && hdr_gain_.isValid() &&
            hdrPeakRatio(graphics_.hdr_max_nits, graphics_.hdr_paper_white) > 1.001f;
 }

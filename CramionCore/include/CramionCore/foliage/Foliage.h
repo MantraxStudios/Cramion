@@ -12,7 +12,8 @@
 //   - Sobre el terreno que haya debajo (su altura), sin pasar de la pendiente
 //     maxima ni bajar de la altura minima (el mar, la playa).
 //   - Tres especies (de doce) mezcladas con los pesos dados, con giro, escala y
-//     tono al azar. Misma semilla = mismo bosque.
+//     tono al azar. Misma semilla = mismo bosque. Cada bosque tiene las suyas, hasta
+//     ocho distintas a la vez en toda la escena (TreeSlots).
 //   - De cada especie hay hasta seis individuos distintos (variety): jovenes,
 //     viejos, inclinados, uno medio seco... repartidos por la semilla.
 
@@ -78,8 +79,8 @@ struct Foliage {
     bool cast_shadows = true;
     float wind = 1.0f;
     // Capas de render (RM2-capas): la vegetacion se dibuja (y hace sombra) por
-    // ellas, como un MeshRenderer. Una para toda: la del bosque cuyas especies
-    // se dibujan. Por defecto la 0.
+    // ellas, como un MeshRenderer. Una para toda: la del bosque que manda (el que
+    // tambien da las distancias, el viento y el aspecto). Por defecto la 0.
     std::uint32_t render_layers = 1u;
 
     // Especies (arboles procedurales): tipo de cada una de las 3 (pesos de
@@ -100,9 +101,16 @@ struct Foliage {
     float branch_density = 1.0f;
     float gnarl = 1.0f;
 
+    static constexpr std::size_t kSpecies = 3;  // las que trae un bosque
+
     void reflect(ecs::PropertyVisitor& v);
     gfx::FoliageSettings settings() const;
-    std::array<asset::TreeSpecies, gfx::FoliagePass::kSpecies> species() const;
+    asset::TreeLook treeLook() const { return look == 1 ? asset::TreeLook::Classic : asset::TreeLook::Realistic; }
+    // Las suyas, con el aspecto de toda la vegetacion.
+    std::array<asset::TreeSpecies, kSpecies> species(asset::TreeLook tree_look) const;
+    std::array<asset::TreeSpecies, kSpecies> species() const { return species(treeLook()); }
+    // Cuales salen: encendidas y con peso.
+    std::array<bool, kSpecies> plantedSpecies() const;
 };
 
 // Las plantas que crecen entre la hierba: una mezcla hecha o la propia.
@@ -193,6 +201,11 @@ struct Grass {
     GrassSpeciesSet species{};            // solo con GrassMix::Species
     float species_amount = 1.0f;          // cantidad de todas a la vez
     float species_groves = 0.9f;          // los arbustos: 1 = en manchas con claros limpios, 0 = repartidos
+    // Las piedras y los guijarros sueltos, en su propia capa del terreno: los
+    // cantos de una playa de rio (-1 = donde la hierba). Y su color, que
+    // multiplica el gris de fabrica: el de la foto del suelo donde estan.
+    int stone_layer = -1;
+    core::Vec3 stone_tint{1.0f, 1.0f, 1.0f};
 
     // Encender, apagar o cambiar una especie, y saber como esta. Con otra mezcla
     // puesta, el terreno pasa a "Por especies" con las que ya tenia.

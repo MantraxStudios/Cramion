@@ -1,0 +1,80 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// La sombra del humo: cuanto sol pasa por el volumen en cada rayo paralelo a el. Va en
+// una casilla de la capa `kSmokeShadowLayer` del mapa de sombra de las nubes, y la lee
+// cloudSunlight() (cloud_layer.glsl): el suelo, las cosas, el agua, lo transparente, la
+// niebla y el trazado de rayos la tienen sin saber que hay un fuego.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "fire_volume.glsl"
+#define CLOUD_LAYER_NO_FIRE
+#include "cloud_layer.glsl"
+layout(set = 1, binding = 16, rgba16f) uniform writeonly image2DArray smoke_shadow_out;
+
+// `info`: x = volumen, y = casilla, z = cuantas hay.
+void main() {
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(texel, ivec2(kSmokeShadowTile)))) return;
+    ivec3 place = ivec3(smokeShadowCorner(push.info.y) + texel, kSmokeShadowLayer);
+    FireVolumeGpu v = FIRE_VOLUME;
+    vec3 to_sun = fire.to_sun.xyz;
+    vec3 across;
+    vec3 up;
+    smokeShadowBasis(to_sun, across, up);
+    vec3 half_size = 0.5 * v.box_size.xyz;
+    vec3 middle = v.box_min.xyz + half_size;
+    vec3 reach = vec3(dot(abs(across), half_size), dot(abs(up), half_size), dot(abs(to_sun), half_size));
+    if (texel.y == 0 && texel.x < 3) {
+        // Donde esta (en dos partes: con medio numero no cabe la posicion exacta).
+        vec3 coarse = floor(middle / 16.0) * 16.0;
+        vec4 data = texel.x == 0 ? vec4(coarse, float(push.info.z)) : (texel.x == 1 ? vec4(middle - coarse, 1.0) : vec4(reach, 1.0));
+        imageStore(smoke_shadow_out, place, data);
+        return;
+    }
+    vec4 clear = vec4(1.0, reach.z, 0.0, 1.0);
+    vec2 at = (vec2(texel) + 0.5 - 0.5 * float(kSmokeShadowTile)) / kSmokeShadowHalf;
+    if (any(greaterThanEqual(abs(at), vec2(0.995)))) {
+        imageStore(smoke_shadow_out, place, clear);
+        return;
+    }
+    vec3 from = middle + across * (at.x * reach.x) + up * (at.y * reach.y);
+    vec3 inverse_sun = 1.0 / (to_sun + vec3(lessThan(abs(to_sun), vec3(1.0e-6))) * 1.0e-6);
+    vec3 a = (v.box_min.xyz - from) * inverse_sun;
+    vec3 b = (v.box_min.xyz + v.box_size.xyz - from) * inverse_sun;
+    vec3 low = min(a, b);
+    vec3 high = max(a, b);
+    float first = min(high.x, min(high.y, high.z));   // por donde entra la luz
+    float last = max(low.x, max(low.y, low.z));
+    if (first <= last) {
+        imageStore(smoke_shadow_out, place, clear);
+        return;
+    }
+    float h = v.box_min.w;
+    vec3 size = vec3(v.grid.xyz);
+    float stride = max(h, (first - last) / 44.0);
+    vec3 origin = (from - v.box_min.xyz) / h;
+    vec3 toward = to_sun / h;
+    float tau = 0.0;
+    float enter = last;
+    float leave = first;
+    for (float s = first - 0.5 * stride; s > last; s -= stride) {
+        vec3 g = origin + toward * s;
+        vec4 here = textureLod(scalars_in, clamp(g * 2.0, vec3(0.5), size * 2.0 - 0.5) / (size * 2.0), 0.0);
+        // El humo, sin la neblina que se comen los bultos; la llama apenas da sombra.
+        float smoke = fireThinned(here.g, v.detail.x) * fireKept(v, g, size) * v.smoke.w;
+        float extinction = smoke + 0.12 * v.heat.x * v.fade.z * smoothstep(0.03, 0.26, here.b);
+        if (extinction < 1.0e-3) continue;
+        if (tau <= 0.0) enter = s + 0.5 * stride;
+        leave = s - 0.5 * stride;
+        // (Mucha de la luz que choca con el humo sigue hacia delante.)
+        tau += 0.72 * extinction * stride;
+        if (tau > 12.0) break;
+    }
+    if (tau <= 0.0) {
+        imageStore(smoke_shadow_out, place, clear);
+        return;
+    }
+    imageStore(smoke_shadow_out, place, vec4(exp(-tau), enter, tau / max(enter - leave, 0.5 * h), 1.0));
+}

@@ -202,11 +202,13 @@ void EditorApp::drawAspectMenu(std::uint32_t slot) {
 // Que se ve de los lightmaps (contenido de su menu).
 void EditorApp::drawLightmapViewItems() {
     static const char* const kViews[] = {"Ninguna (el modo de arriba)", "Lightmap (irradiancia)", "Visibilidad del sol",
-                                         "UV de lightmap (densidad)", "Color de vértice"};
-    for (int i = 0; i < 5; ++i) {
+                                         "UV de lightmap (densidad)", "Color de vértice", "Geometría virtualizada: clústeres",
+                                         "Geometría virtualizada: niveles"};
+    for (int i = 0; i < 7; ++i) {
+        if (i >= 5 && !renderer_.virtualGeometrySupported()) break;
         if (ImGui::RadioButton(kViews[i], lightmap_debug_view_ == i)) lightmap_debug_view_ = i;
     }
-    ImGui::TextDisabled("Magenta oscuro: sin lightmap (lo iluminan las sondas)\no sin color de vértice.");
+    ImGui::TextDisabled("Magenta oscuro: sin lightmap (lo iluminan las sondas),\nsin color de vértice o sin virtualizar.");
 }
 
 // Las capas de render de la vista Escena (contenido de su menu).

@@ -148,6 +148,7 @@ public:
         : database_(database), world_(world) {}
 
     bool wantsAllFields() const override { return false; }
+    bool currentPipelineOnly() const override { return true; }
     bool beginGroup(const char* label, bool default_open) override;
     void endGroup() override;
 

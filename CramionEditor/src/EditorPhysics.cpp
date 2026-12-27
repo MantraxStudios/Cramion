@@ -14,6 +14,7 @@
 
 #include <CramionCore/spline/Spline.h>
 #include <CramionCore/cvar/CVar.h>
+#include <CramionCore/ecs/RenderPipelineSettings.h>
 #include <CramionCore/lighting/ReflectionProbes.h>
 #include <CramionCore/profiling/Profiler.h>
 #include <CramionCore/scripting/DebugDraw.h>
@@ -229,7 +230,8 @@ void EditorApp::enterPlay() {
                                   renderer_.rayTracingEnabled(), renderer_.reflectionProbeEnabled(),
                                   renderer_.occlusionCullingEnabled(), renderer_.cascadeDebug(),
                                   renderer_.pathTracingRealtimeEnabled(), renderer_.pathTracingRealtimeBounces(),
-                                  renderer_.pathTracingSunAngle(), renderer_.pathTracingRealtimeSamples()};
+                                  renderer_.pathTracingSunAngle(), renderer_.pathTracingRealtimeSamples(),
+                                  ecs::renderPipeline(), ecs::psxSettings()};
     // Mundo fisico nuevo: velocidades iniciales, sin contactos viejos.
     physics_.stop();
     particles_.clear();
@@ -238,9 +240,10 @@ void EditorApp::enterPlay() {
     // World Partition: lo lejano sale del mundo antes de crear la fisica. Las
     // celdas en disco ya estan en el mundo (se cargan al abrir la escena).
     world_partition_.setSceneFile(scene_path_, true);
-    world_partition_.begin(world_, scene_.camera().position());
+    const Vec3 start_eye = viewerCamera(/*starting=*/true).position();
+    world_partition_.begin(world_, start_eye);
     // El terreno bajo el jugador antes de la fisica (no cae al vacio).
-    loadTerrainAround(world_, terrain_streamer_, terrain_store_, scene_.camera().position());
+    loadTerrainAround(world_, terrain_streamer_, terrain_store_, start_eye);
     physics_.start(world_);
     // La colision de las teselas se hace en otro hilo: lista antes del primer paso.
     physics_.flushPendingTerrain();
@@ -256,6 +259,7 @@ void EditorApp::enterPlay() {
     // audiofis: el Play empieza con el Mezclador (y su instantanea de inicio),
     // como el juego exportado, no con lo que dejo un "Probar".
     applyAudioMixer(true);
+    if (self_test_step_ > 0) audio_.setBusMute(audio::mixer::kMaster, true);  // --selftest: en silencio
     audio_.start(world_);
     // Video despues del audio (sus voces de stream van por el).
     video_.start(world_);
@@ -386,6 +390,8 @@ void EditorApp::exitPlay() {
         renderer_.setPathTracingRealtimeBounces(play_graphics_->path_tracing_realtime_bounces);
         renderer_.setPathTracingRealtimeSamples(play_graphics_->path_tracing_realtime_samples);
         renderer_.setPathTracingSunAngle(play_graphics_->path_tracing_sun_angle);
+        ecs::setRenderPipeline(play_graphics_->pipeline);
+        ecs::setPsxSettings(play_graphics_->psx);
         play_graphics_.reset();
     }
     // Scene.load cargo la iluminacion horneada de otro nivel: vuelve la de la escena.
@@ -503,8 +509,9 @@ void EditorApp::updateScriptsAndAudio(float delta_seconds, int physics_steps) {
         // Celdas en disco del nivel nuevo: no estan en el mundo (como en el
         // juego, begin las registra descargadas y las lee al acercarse).
         world_partition_.setSceneFile(next, false);
-        world_partition_.begin(world_, scene_.camera().position());
-        loadTerrainAround(world_, terrain_streamer_, terrain_store_, scene_.camera().position());
+        const Vec3 level_eye = viewerCamera(/*starting=*/true).position();
+        world_partition_.begin(world_, level_eye);
+        loadTerrainAround(world_, terrain_streamer_, terrain_store_, level_eye);
         physics_.start(world_);
         physics_.flushPendingTerrain();  // colision de las teselas del nivel nuevo, ya
         effectsEnterPlay();  // fisica 2D del nivel nuevo
@@ -550,8 +557,9 @@ void EditorApp::updateScriptsAndAudio(float delta_seconds, int physics_steps) {
             loadSceneNavigation(next);
             play_lighting_changed_ = true;
             world_partition_.setSceneFile(next, false);
-            world_partition_.begin(world_, scene_.camera().position());
-            loadTerrainAround(world_, terrain_streamer_, terrain_store_, scene_.camera().position());
+            const Vec3 level_eye = viewerCamera(/*starting=*/true).position();
+            world_partition_.begin(world_, level_eye);
+            loadTerrainAround(world_, terrain_streamer_, terrain_store_, level_eye);
             physics_.start(world_);
             physics_.flushPendingTerrain();
             effectsEnterPlay();
@@ -608,7 +616,8 @@ void EditorApp::updatePhysics(float delta_seconds) {
     console_events_skipped_ = 0;
     physics_.setRecordQueries(gizmo_queries_);
     const float fixed = physics_settings_.fixed_step;
-    particles_.setViewer(scene_.camera().position(), scene_.camera().forward());  // presupuesto de particulas
+    const scene::Camera viewer = viewerCamera();
+    particles_.setViewer(viewer.position(), viewer.forward());  // presupuesto de particulas
     switch (play_state_) {
         case PlayState::Playing: {
             play_time_ += delta_seconds;
@@ -670,7 +679,7 @@ void EditorApp::updatePhysics(float delta_seconds) {
             break;
         }
     }
-    renderer_.setParticles(particles_.drawList(scene_.camera().position()));
+    renderer_.setParticles(particles_.drawList(viewerCamera().position()));
     // Debug.drawLine/drawSphere/drawText... de los scripts: en Play, en las
     // vistas de Escena y Juego (setEditor, al empezar). Sin nada, ni se toca.
     {
@@ -698,8 +707,9 @@ void EditorApp::updatePhysics(float delta_seconds) {
     updateEditorRegions();        // regiones cargadas del World Partition (fuera de Play)
     if (play_state_ == PlayState::Playing) {
         spline::updateSplineFollowers(world_, delta_seconds);
-        world_partition_.update(world_, scene_.camera().position());  // celdas cerca del jugador
-        crowds_.update(world_, delta_seconds, scene_.camera().position());
+        const Vec3 eye = viewerCamera().position();
+        world_partition_.update(world_, eye);  // celdas cerca del jugador
+        crowds_.update(world_, delta_seconds, eye);
     }
     if (console_events_skipped_ > 0) {
         std::cout << "[Fisica] ... y " << console_events_skipped_ << " eventos mas en este frame (ventana Fisica > Eventos)\n";

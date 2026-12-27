@@ -18,10 +18,12 @@
 // vistas de lado son espejos.
 //
 // El reflejo sale, por orden de preferencia:
-//   1. de la propia imagen de este frame (copia sin vidrio): se sigue el
+//   1. de un rayo contra la escena real, en la luna que se ve delante de cada
+//      pixel (glass_surface.frag y rt_reflections.comp; con trazado de rayos);
+//   2. de la propia imagen de este frame (copia sin vidrio): se sigue el
 //      rayo reflejado por el depth buffer, como el SSR;
-//   2. de la sonda de reflexion (la escena vista desde cerca);
-//   3. del entorno (IBL).
+//   3. de la sonda de reflexion (la escena vista desde cerca);
+//   4. del entorno (IBL).
 // Y se suma el brillo del sol en el cristal, con su sombra.
 //
 // Transmision (modelo de Disney 2015, material con modelo "Transmision"): el
@@ -150,6 +152,10 @@ layout(set = 2, binding = 8) uniform samplerCube reflection_probe_1;
 layout(set = 2, binding = 12) uniform samplerCubeArray placed_probe_cubes;
 #define PLACED_PROBE_ARRAY placed_probe_cubes
 #include "placed_probes.glsl"
+// El reflejo por rayos de la luna de delante (a = distancia; 0 = sin trazar) y
+// la profundidad de esa luna.
+layout(set = 2, binding = 13) uniform sampler2D traced_reflection;
+layout(set = 2, binding = 14) uniform sampler2D traced_depth;
 #else
 // Modo compatible: la unica sonda colocada del frame (placed[0]), con su cubo
 // en el hueco de la sonda de la camara, como el binding 18 de la iluminacion
@@ -184,10 +190,9 @@ layout(location = 0) out vec4 out_color;
 
 const float kPi = 3.14159265;
 const float kGlassF0 = 0.04;
-const int kShadingTransmission = 5;  // disney_brdf.glsl: modelos 0-4, este es del vidrio
 float glass_f0 = kGlassF0;
-// Vidrio de ventana: casi liso (un poco de polvo y ondulacion).
-const float kGlassRoughness = 0.04;
+#include "glass_normal.glsl"
+#include "glass_traced.glsl"
 const float kMaxRadiance = 30.0;
 // Misma escala de la emision que skinned.frag (lo emisivo opaco).
 const float kEmissiveIntensity = 6.0;
@@ -506,67 +511,47 @@ vec4 shadeTransparent(uint blend, bool unlit, vec2 uv) {
     return vec4(color, blend == kBlendAdditive ? 1.0 : 1.0 - alpha);
 }
 
-void main() {
-    // Transparentes que no son vidrio (mezcla alfa o aditiva, o sin luz).
-    uint blend = (push.pick_id >> 4u) & 3u;
-    bool unlit = (push.pick_id & kShadingUnlitBit) != 0u;
-    vec2 surface_uv = v_uv * material_uv.xy + material_uv.zw;
-    if (blend != kBlendGlass || unlit) {
-        out_color = shadeTransparent(blend, unlit, surface_uv);
-        // Niebla: tapa lo que no deja pasar (a = lo que pasa de detras).
-        out_color.rgb = applyTransparentFog(out_color.rgb, 1.0 - out_color.a, v_world_position);
-        return;
+#define CRAMION_PSX_FRAGMENT 1
+#include "psx_common.glsl"
+
+// Pipeline PSX (psx_common.glsl): la textura sin filtrar y la mezcla de la
+// consola (la mitad de lo de detras, o sumar), con la luz del punto y la niebla
+// recta. El vidrio, sin reflejos: un velo de su tinte.
+vec4 psxTransparent(uint blend, bool unlit) {
+    vec2 uv = v_uv * material_uv.xy + material_uv.zw;
+    vec2 uv_dx = dFdx(uv);
+    vec2 uv_dy = dFdy(uv);
+    vec4 albedo = psxTexture(albedo_map, uv, uv_dx, uv_dy);
+    vec3 color = toLinear(psxColor(albedo.rgb)) * push.base_color.rgb;
+    float alpha = blend == kBlendGlass ? 0.5 : albedo.a * push.base_color.a;
+    if (!unlit) {
+        vec3 normal = normalize(v_normal);
+        vec3 to_camera = camera.position.xyz - v_world_position;
+        if (dot(normal, to_camera) < 0.0) normal = -normal;
+        vec4 front;
+        vec4 back;
+        psxLight(v_world_position, normal, false, front, back);
+        vec3 sun = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w;
+        float shadow = psx.sun.w > 0.0 ? sunShadow(v_world_position, normal) : 1.0;
+        // (Una lamina deja pasar la luz: tambien se ilumina por detras.)
+        color *= textureLod(environment_map, normal, 5.0).rgb * psx.fog_color.w + front.rgb + 0.5 * back.rgb +
+                 sun * ((front.a + 0.5 * back.a) * mix(1.0, shadow, psx.sun.w));
     }
-    // Emision del vidrio (una pantalla, un letrero): se suma a lo que refleja.
-    vec3 glass_emission = toLinear(texture(emissive_map, surface_uv).rgb) * push.emissive.rgb * kEmissiveIntensity *
-                          unpackHalf2x16(instance_records[v_instance_slot].info.z).x;
+    vec3 emission = toLinear(psxTexture(emissive_map, uv, uv_dx, uv_dy).rgb) * push.emissive.rgb * kEmissiveIntensity *
+                    unpackHalf2x16(instance_records[v_instance_slot].info.z).x;
+    vec3 ray = v_world_position - camera.position.xyz;
+    float distance_to_camera = length(ray);
+    ray /= max(distance_to_camera, 0.0001);
+    float fog = clamp((distance_to_camera - psx.fog.x) / max(psx.fog.y - psx.fog.x, 0.001), 0.0, 1.0) * psx.fog.z;
+    vec3 fog_color = transparentStraightColor(environment_map, ray);
+    // Lo aditivo solo suma: con la niebla se apaga, no se pinta de su color.
+    if (blend == kBlendAdditive) return vec4((color * alpha + emission) * (1.0 - fog), 1.0);
+    return vec4(mix(color * alpha + emission, fog_color * alpha, fog), 1.0 - alpha);
+}
 
-    // Tinte del vidrio (casi siempre blanco): el factor es lineal, la
-    // textura sRGB.
-    vec3 tint = toLinear(texture(albedo_map, v_uv * material_uv.xy + material_uv.zw).rgb) * push.base_color.rgb;
-
-    vec3 to_camera = camera.position.xyz - v_world_position;
-    vec3 view_direction = normalize(to_camera);
-    // El vidrio es una lamina: se ve igual por las dos caras. Con su normal
-    // map (como skinned.frag): vidrio ondulado, escarchado o con gotas
-    // desvia el reflejo, el brillo del sol y lo refractado.
-    vec3 geometric_normal = normalize(v_normal);
-    vec3 normal = geometric_normal;
-    vec3 glass_tangent = v_tangent.xyz - geometric_normal * dot(geometric_normal, v_tangent.xyz);
-    if (dot(glass_tangent, glass_tangent) > 1e-8) {
-        glass_tangent = normalize(glass_tangent);
-        vec3 glass_bitangent = cross(geometric_normal, glass_tangent) * (v_tangent.w < 0.0 ? -1.0 : 1.0);
-        vec2 xy = texture(normal_map, surface_uv).xy * 2.0 - 1.0;
-        vec3 tangent_normal = vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
-        float scale = push.material.w;
-        tangent_normal.y = scale >= 0.0 ? -tangent_normal.y : tangent_normal.y;
-        tangent_normal.xy *= abs(scale);
-        normal = normalize(mat3(glass_tangent, glass_bitangent, geometric_normal) * tangent_normal);
-    }
-    if (dot(geometric_normal, view_direction) < 0.0) {
-        normal = -normal;
-    }
-    float n_dot_v = max(dot(normal, view_direction), 1e-4);
-
-    // Transmision de Disney: IOR (1..2.5), grosor (0..0.2 m) y rugosidad.
-    bool transmission = int(push.pick_id & 0xFu) == kShadingTransmission;
-    float ior = 1.5;
-    float thickness = 0.0;
-    float roughness = kGlassRoughness;
-    if (transmission) {
-        ior = 1.0 + float((push.pick_id >> 8u) & 0xFFu) / 255.0 * 1.5;
-        thickness = float((push.pick_id >> 16u) & 0xFFu) / 255.0 * 0.2;
-        roughness = clamp(push.material.y, 0.02, 1.0);
-        float f = (ior - 1.0) / (ior + 1.0);
-        glass_f0 = f * f;
-    }
-
-    float reflectance = slabReflectance(n_dot_v);
-    float transmittance = 1.0 - reflectance;
-
-    // --- Reflejo ---
+// Lo que refleja sin trazado de rayos: la pantalla y, donde no llega, la sonda.
+vec3 untracedReflection(vec3 view_position, vec3 view_direction, vec3 normal, float roughness) {
     vec3 reflected = reflect(-view_direction, normal);
-    vec3 view_position = (camera.view * vec4(v_world_position, 1.0)).xyz;
     vec3 view_normal = normalize(mat3(camera.view) * normal);
     vec3 view_ray = normalize(mat3(camera.view) * reflected);
     vec3 origin = view_position + view_normal * (0.01 + 0.002 * -view_position.z);
@@ -595,7 +580,68 @@ void main() {
     // modo compatible, la unica del frame).
     vec4 placed = placedProbeReflection(v_world_position, reflected, lod);
     fallback = fallback * (1.0 - placed.a) + placed.rgb;
-    vec3 reflection = mix(min(fallback, vec3(kMaxRadiance)), screen.rgb, screen.a);
+    return mix(min(fallback, vec3(kMaxRadiance)), screen.rgb, screen.a);
+}
+
+void main() {
+    if (kPsx) {
+        out_color = psxTransparent((push.pick_id >> 4u) & 3u, (push.pick_id & kShadingUnlitBit) != 0u);
+        return;
+    }
+    // Transparentes que no son vidrio (mezcla alfa o aditiva, o sin luz).
+    uint blend = (push.pick_id >> 4u) & 3u;
+    bool unlit = (push.pick_id & kShadingUnlitBit) != 0u;
+    vec2 surface_uv = v_uv * material_uv.xy + material_uv.zw;
+    if (blend != kBlendGlass || unlit) {
+        out_color = shadeTransparent(blend, unlit, surface_uv);
+        // Niebla: tapa lo que no deja pasar (a = lo que pasa de detras).
+        out_color.rgb = applyTransparentFog(out_color.rgb, 1.0 - out_color.a, v_world_position);
+        return;
+    }
+    // Emision del vidrio (una pantalla, un letrero): se suma a lo que refleja.
+    vec3 glass_emission = toLinear(texture(emissive_map, surface_uv).rgb) * push.emissive.rgb * kEmissiveIntensity *
+                          unpackHalf2x16(instance_records[v_instance_slot].info.z).x;
+
+    // Tinte del vidrio (casi siempre blanco): el factor es lineal, la
+    // textura sRGB.
+    vec3 tint = toLinear(texture(albedo_map, v_uv * material_uv.xy + material_uv.zw).rgb) * push.base_color.rgb;
+
+    vec3 to_camera = camera.position.xyz - v_world_position;
+    vec3 view_direction = normalize(to_camera);
+    // Su normal desvia el reflejo, el brillo del sol y lo refractado.
+    vec3 normal = glassNormal(surface_uv, view_direction);
+    float n_dot_v = max(dot(normal, view_direction), 1e-4);
+
+    // Transmision de Disney: IOR (1..2.5), grosor (0..0.2 m) y rugosidad.
+    bool transmission = int(push.pick_id & 0xFu) == kShadingTransmission;
+    float ior = 1.5;
+    float thickness = 0.0;
+    float roughness = glassRoughness(push.pick_id, push.material.y);
+    if (transmission) {
+        ior = 1.0 + float((push.pick_id >> 8u) & 0xFFu) / 255.0 * 1.5;
+        thickness = float((push.pick_id >> 16u) & 0xFFu) / 255.0 * 0.2;
+        float f = (ior - 1.0) / (ior + 1.0);
+        glass_f0 = f * f;
+    }
+
+    float reflectance = slabReflectance(n_dot_v);
+    float transmittance = 1.0 - reflectance;
+
+    // --- Reflejo ---
+    vec3 view_position = (camera.view * vec4(v_world_position, 1.0)).xyz;
+    vec4 traced = vec4(0.0);
+#ifndef CRAMION_COMPAT
+    if (roughness <= kTracedGlassRoughness) {
+        traced = texelFetch(traced_reflection, ivec2(gl_FragCoord.xy), 0);
+        if (traced.a > 0.0) {
+            // Solo si es esta la luna de delante (con lo que da de si la
+            // profundidad: la cara de atras de un cristal grueso ya es otra).
+            float front = linearDepth(texelFetch(traced_depth, ivec2(gl_FragCoord.xy), 0).r);
+            if (abs(front - linearDepth(gl_FragCoord.z)) > 1e-4 + (1e-4 + 2e-6 * front) * front) traced = vec4(0.0);
+        }
+    }
+#endif
+    vec3 reflection = traced.a > 0.0 ? traced.rgb : untracedReflection(view_position, view_direction, normal, roughness);
 
     // --- Brillo del sol en el cristal ---
     // La radiancia del sol reflejada en el cristal casi liso: el lobulo GGX

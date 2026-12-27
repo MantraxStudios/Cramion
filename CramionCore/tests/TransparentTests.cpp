@@ -341,10 +341,10 @@ int main() {
 
     std::printf("Niebla de lo transparente\n");
     {
-        check(sizeof(gfx::GpuTransparentFog) == 224, "GpuTransparentFog: 224 bytes (std140)");
+        check(sizeof(gfx::GpuTransparentFog) == 256, "GpuTransparentFog: 256 bytes (std140)");
         check(sizeof(gfx::GpuAirVolume) == 224, "GpuAirVolume: 224 bytes (std140)");
-        check(gfx::TransparentFog::bindingCount(true) == 3 && gfx::TransparentFog::bindingCount(false) == 5,
-              "modo compatible: con las nubes, sin el volumen del aire ni su sombra");
+        check(gfx::TransparentFog::bindingCount(true) == 3 && gfx::TransparentFog::bindingCount(false) == 6,
+              "modo compatible: con las nubes, sin el volumen del aire, su sombra ni el fuego simulado");
         // Reparto de las rebanadas (airUntil de air_volume.glsl): el borde
         // lejano de la rebanada k, a alcance * ((k + 1) / rebanadas)^2 metros,
         // cae en el centro de su texel; y son mas gruesas cuanto mas lejos.

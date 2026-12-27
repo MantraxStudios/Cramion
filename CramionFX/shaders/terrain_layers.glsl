@@ -122,6 +122,52 @@ float groundSecond(vec2 world, float amount, float pixel, float salt) {
     return smoothstep(-0.1, 0.1, zone + (amount - 0.5) * 1.5);
 }
 
+#ifndef CRAMION_COMPAT
+// Que parte del relieve de la capa se levanta: con todo, los costados de las
+// piedras, que la foto no trae, salian peinados hacia abajo.
+const float kReliefDepth = 0.6;
+
+// Relieve de cerca: el sitio donde la mirada da con las piedras de la foto. `at`
+// es el punto en el plano medio y `toward`, lo que se corre el dibujo hacia la
+// camara por unidad de altura. Se baja desde lo mas alto hasta tocar el suelo,
+// sin dar mas pasos que texeles recorre, y se afina entre los dos ultimos. (Con
+// dos tanteos y nada mas, a ras de suelo las piedras salian estiradas.)
+// xy = el punto, z = su altura (-0,5..0,5).
+vec3 groundReliefHit(vec2 at, vec2 toward, float slice, float lod) {
+    float texels = length(toward) * terrain.ground_look.z * exp2(-lod);
+    int steps = int(clamp(ceil(texels * 0.7), 3.0, 22.0));
+    float part = 1.0 / float(steps);
+    float level = 0.5;
+    float above = 0.0;  // lo que le faltaba para tocar en el paso de antes
+    for (int i = 0; i <= steps; ++i) {
+        float gap = level + 0.5 - textureLod(layer_albedo, vec3(at + toward * level, slice), lod).a;
+        if (gap <= 0.0) {
+            float back = part * gap / min(gap - above, -1e-4);
+            float finer = level + back + 0.5 - textureLod(layer_albedo, vec3(at + toward * (level + back), slice), lod).a;
+            // Una vuelta mas de la secante, en el lado donde quede el cruce.
+            level += finer > 0.0 ? back * gap / min(gap - finer, -1e-4) : back + (part - back) * finer / min(finer - above, -1e-4);
+            break;
+        }
+        above = gap;
+        level -= part;
+    }
+    level = clamp(level, -0.5, 0.5);
+    return vec3(at + toward * level, level);
+}
+
+// Lo que tapan del sol las piedras de alrededor (0..1) en ese sitio. `to_sun`:
+// como `toward`, hacia el sol.
+float groundReliefShade(vec3 hit, vec2 to_sun, float slice, float lod) {
+    float over = 0.0;
+    float left = 0.5 - hit.z;
+    for (int i = 1; i <= 6; ++i) {
+        float up = left * float(i) * float(i) / 36.0;
+        over = max(over, textureLod(layer_albedo, vec3(hit.xy + to_sun * up, slice), lod).a - 0.5 - hit.z - up);
+    }
+    return smoothstep(0.02, 0.16, over);
+}
+#endif
+
 // Todas las capas presentes: color, normal en el espacio del terreno (t, b, n,
 // como el camino de siempre), rugosidad, metal, oclusion y la parte del sol que
 // quitan las piedras de cerca.
@@ -210,11 +256,11 @@ void terrainLayersNoRepeat(vec3 p, vec3 p_dx, vec3 p_dy, vec3 to_eye, vec3 n, ve
     float to_x = smoothstep(-0.08, 0.08, m.x - m.z);
     sun_left = 1.0;
     // Relieve de cerca: lo que se corre el suelo por metro de altura, hacia la
-    // camara (xy) y hacia el sol (zw). Se apaga entre 8 y 12 m.
+    // camara (xy) y hacia el sol (zw). Se apaga entre 10 y 16 m.
 #ifndef CRAMION_COMPAT
     vec4 lean = vec4(0.0);
     float eye = length(to_eye);
-    float close = terrain.ground_look.x * (1.0 - smoothstep(8.0, 12.0, eye));
+    float close = terrain.ground_look.x * (1.0 - smoothstep(10.0, 16.0, eye));
     if (close > 0.0) {
         vec3 sun = terrain.meadow[3].xyz;
         lean = vec4(to_eye.xz / max(to_eye.y, 0.3 * eye), sun.y > 0.05 ? sun.xz / max(sun.y, 0.25) : vec2(0.0)) * close;
@@ -341,24 +387,24 @@ void terrainLayersNoRepeat(vec3 p, vec3 p_dx, vec3 p_dy, vec3 to_eye, vec3 n, ve
                     vec2 gy = turn * uv_dy;
 #ifndef CRAMION_COMPAT
                     if (c == 0 && close > 0.0 && lg.z > 0.0 && face == 0 && scale < 0.5 && w > 0.3) {
-                        // La mirada entra en el relieve antes o despues que en el
-                        // plano: dos tanteos (el segundo, desde donde cae el primero).
-                        vec2 toward = turn * (lean.xy * (lg.z * k));
-                        float height = textureGrad(layer_albedo, vec3(at, float(slice)), gx, gy).a - 0.5;
-                        if (h == 0) height = mix(height, textureGrad(layer_albedo, vec3(at + toward * height, float(slice)), gx, gy).a - 0.5, 0.6);
-                        at += toward * height;
+                        // (El mip del relieve, entre el lado largo y el corto del pixel.)
+                        float lod = max(log2(terrain.ground_look.z * sqrt(max(length(gx) * length(gy), 1e-16))), 0.0);
+                        vec3 hit = groundReliefHit(at, turn * (lean.xy * (lg.z * kReliefDepth * k)), float(slice), lod);
+                        at = hit.xy;
                         // Y hacia el sol, si algo sobresale mas que el rayo.
                         if (tap > 0.5 && lean.z + lean.w != 0.0) {
-                            vec2 to_sun = turn * (lean.zw * (lg.z * k));
-                            float over = textureGrad(layer_albedo, vec3(at + to_sun * 0.14, float(slice)), gx, gy).a - 0.64;
-                            over = max(over, textureGrad(layer_albedo, vec3(at + to_sun * 0.36, float(slice)), gx, gy).a - 0.86) - height;
-                            shade = smoothstep(0.0, 0.22, over) * smoothstep(0.5, 0.8, tap);
+                            shade = groundReliefShade(hit, turn * (lean.zw * (lg.z * kReliefDepth * k)), float(slice), lod) *
+                                    smoothstep(0.5, 0.8, tap);
                         }
                     }
 #endif
                     vec4 seen = textureGrad(layer_albedo, vec3(at, float(slice)), gx, gy);
-                    // En la junta manda lo que mas sobresale.
+                    // En la junta manda lo que mas sobresale; de cerca, del todo: las
+                    // piedras de un trozo tapan las del otro y no se transparentan.
                     float u = part * tap * (0.15 + seen.a * seen.a);
+#ifndef CRAMION_COMPAT
+                    u *= exp2(14.0 * close * (seen.a - 0.5));
+#endif
                     float counts = grain ? 0.0 : u;
                     if (grain) u = part * sqrt(s.power);
                     s.mean += mean * counts;

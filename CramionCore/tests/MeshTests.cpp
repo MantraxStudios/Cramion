@@ -29,14 +29,18 @@
 #include "CramionCore/asset/MaterialAsset.h"
 #include "CramionCore/ui/UI.h"
 
+#include <CramionFX/asset/CloseDetail.h>
 #include <CramionFX/asset/ImageFile.h>
+#include <CramionFX/asset/MeshLimit.h>
 #include <CramionFX/asset/Model.h>
 #include <CramionFX/asset/ModelCache.h>
 #include <CramionFX/asset/ObjLoader.h>
 #include <sstream>
 #include <CramionFX/vk/FrameBudget.h>
 #include <CramionFX/vk/GraphicsSettings.h>
+#include <CramionFX/vk/SkinnedModel.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <array>
@@ -1673,6 +1677,126 @@ void testLods() {
 
 // Presupuesto adaptativo con una GPU simulada: cada pasada cuesta segun las
 // palancas, como en el motor.
+// Una esfera de `rings` x `rings` caras dobles, con sus UV y un hueso (con un
+// agujero minusculo en cada polo: ahi cada cara tendria su propio vertice y el
+// simplificador no los puede mover).
+void addBall(asset::ModelData& model, Vec3 center, float radius, int rings, std::uint32_t material, std::uint32_t joint) {
+    const auto base = static_cast<std::uint32_t>(model.vertices.size());
+    for (int y = 0; y <= rings; ++y) {
+        for (int x = 0; x <= rings; ++x) {
+            const float u = static_cast<float>(x) / static_cast<float>(rings), v = static_cast<float>(y) / static_cast<float>(rings);
+            const float a = u * 6.2831853f, b = 0.01f + v * 3.1215927f;
+            asset::SkinnedVertex vertex{};
+            vertex.normal = Vec3{std::sin(b) * std::cos(a), std::cos(b), std::sin(b) * std::sin(a)};
+            vertex.position = center + vertex.normal * radius;
+            vertex.uv = {u, v};
+            vertex.joints[0] = joint;
+            vertex.weights[0] = 1.0f;
+            model.vertices.push_back(vertex);
+        }
+    }
+    asset::SubMesh submesh{};
+    submesh.first_index = static_cast<std::uint32_t>(model.indices.size());
+    submesh.material = material;
+    const auto row = static_cast<std::uint32_t>(rings + 1);
+    for (std::uint32_t y = 0; y < static_cast<std::uint32_t>(rings); ++y) {
+        for (std::uint32_t x = 0; x < static_cast<std::uint32_t>(rings); ++x) {
+            const std::uint32_t a = base + y * row + x;
+            for (const std::uint32_t i : {a, a + row, a + 1, a + 1, a + row, a + row + 1}) model.indices.push_back(i);
+        }
+    }
+    submesh.index_count = static_cast<std::uint32_t>(model.indices.size()) - submesh.first_index;
+    model.submeshes.push_back(submesh);
+}
+
+void testTriangleLimit() {
+    std::printf("\nTope de triangulos por modelo (pipeline PSX)\n");
+    // Un cuerpo de 80000 triangulos, unos ojos de 5000 y un vidrio, con dos
+    // brazos muy juntos que van a huesos distintos.
+    asset::ModelData model{};
+    model.name = "tope";
+    model.bones.resize(3);
+    for (int i = 0; i < 3; ++i) model.bones[i].offset.m[3][0] = i == 0 ? 0.0f : i == 1 ? -1.3f : -1.62f;
+    model.materials.resize(4);
+    addBall(model, Vec3{0, 0, 0}, 1.0f, 200, 0, 0);
+    addBall(model, Vec3{0.3f, 0.5f, 0.85f}, 0.08f, 50, 1, 0);
+    addBall(model, Vec3{0, 0, 0}, 1.2f, 20, 2, 0);
+    addBall(model, Vec3{1.3f, 0, 0}, 0.15f, 80, 3, 1);
+    addBall(model, Vec3{1.62f, 0, 0}, 0.15f, 80, 3, 2);
+    asset::clusterSubmeshes(model);
+    asset::generateLods(model);
+    const asset::MeshLimitSource source = asset::meshLimitSource(model, {0, 0, 2, 0});
+    check(asset::opaqueTriangles(source) == 80000 + 5000 + 2 * 12800, "cuenta los triangulos sin lo transparente");
+
+    for (const std::size_t limit : {500u, 200u, 2000u}) {
+        const auto start = std::chrono::steady_clock::now();
+        const asset::LimitedMesh mesh = asset::limitTriangles(source, limit);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::size_t per_material[4] = {};
+        bool in_range = !mesh.indices.empty(), boxes = true, arms_apart = true;
+        Vec3 low{1e9f, 1e9f, 1e9f}, high{-1e9f, -1e9f, -1e9f};
+        for (const asset::SubMesh& submesh : mesh.submeshes) {
+            in_range = in_range && submesh.first_index + submesh.index_count <= mesh.indices.size() && submesh.material < 4;
+            boxes = boxes && submesh.bounds_min.x <= submesh.bounds_max.x;
+            for (std::uint32_t i = submesh.first_index; in_range && i < submesh.first_index + submesh.index_count; i += 3) {
+                ++per_material[submesh.material];
+                const std::vector<asset::SkinnedVertex>& v = model.vertices.get();
+                for (int k = 0; k < 3; ++k) {
+                    in_range = in_range && mesh.indices[i + k] < v.size();
+                    if (!in_range) break;
+                    const Vec3& p = v[mesh.indices[i + k]].position;
+                    if (submesh.material == 0) {
+                        low = Vec3{std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+                        high = Vec3{std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+                    }
+                    arms_apart = arms_apart && v[mesh.indices[i + k]].joints[0] == v[mesh.indices[i]].joints[0];
+                }
+            }
+        }
+        std::printf("    tope %zu: %zu triangulos (cuerpo %zu, ojos %zu, brazos %zu) en %.1f ms\n", limit, mesh.triangles,
+                    per_material[0], per_material[1], per_material[3], ms);
+        check(mesh.triangles <= limit * 11 / 10 && mesh.triangles >= limit / 2, "el tope se cumple (y se aprovecha)");
+        check(in_range && boxes, "los indices y las cajas valen");
+        check(per_material[0] >= 20 && per_material[1] >= 2 && per_material[3] >= 4 && per_material[2] == 0,
+              "cada material conserva lo suyo; lo transparente no entra");
+        check(low.x < -0.9f && low.y < -0.9f && low.z < -0.9f && high.x > 0.9f && high.y > 0.9f && high.z > 0.9f,
+              "el cuerpo conserva su tamano");
+        check(arms_apart, "no suelda lo que mueven huesos distintos");
+    }
+    check(asset::limitTriangles(source, 0).indices.empty() && asset::limitTriangles(source, 1000000).indices.empty(),
+          "sin tope, o si ya cabe, no hace nada");
+
+    // Una copa de 3000 hojas sueltas: clarea por igual, no se queda en nada.
+    asset::ModelData leaves{};
+    leaves.bones.resize(1);
+    leaves.materials.resize(1);
+    for (std::uint32_t leaf = 0; leaf < 3000; ++leaf) {
+        const float a = static_cast<float>(leaf) * 2.399963f, r = std::sqrt(static_cast<float>(leaf) / 3000.0f) * 4.0f;
+        for (int k = 0; k < 4; ++k) {
+            asset::SkinnedVertex v{};
+            v.position = Vec3{std::cos(a) * r + (k & 1 ? 0.2f : 0.0f), static_cast<float>(leaf % 17) * 0.2f + (k & 2 ? 0.2f : 0.0f),
+                              std::sin(a) * r};
+            v.normal = Vec3{0, 0, 1};
+            v.weights[0] = 1.0f;
+            leaves.vertices.push_back(v);
+        }
+        for (const std::uint32_t i : {0u, 2u, 1u, 1u, 2u, 3u}) leaves.indices.push_back(leaf * 4 + i);
+    }
+    asset::SubMesh crown{};
+    crown.index_count = static_cast<std::uint32_t>(leaves.indices.size());
+    leaves.submeshes = {crown};
+    const asset::LimitedMesh thinned = asset::limitTriangles(asset::meshLimitSource(leaves, {1}), 600);
+    int quadrants[4] = {};
+    for (std::size_t i = 0; i + 2 < thinned.indices.size(); i += 6) {
+        const Vec3& p = leaves.vertices[thinned.indices[i]].position;
+        ++quadrants[(p.x > 0.0f ? 1 : 0) + (p.z > 0.0f ? 2 : 0)];
+    }
+    std::printf("    hojas: %zu triangulos de 6000 (%d %d %d %d por cuadrante)\n", thinned.triangles, quadrants[0], quadrants[1],
+                quadrants[2], quadrants[3]);
+    check(thinned.triangles <= 660 && thinned.triangles >= 540, "las hojas llegan al tope");
+    check(*std::min_element(quadrants, quadrants + 4) * 2 > *std::max_element(quadrants, quadrants + 4), "y se reparten por toda la copa");
+}
+
 void testFrameBudget() {
     std::printf("\nPresupuesto adaptativo\n");
     using gfx::Lever;
@@ -2218,6 +2342,64 @@ void testTinyObjects() {
     check(a && b && c && d, "histeresis: se oculta por debajo de t y vuelve por encima de 1.25 t");
 }
 
+// La imagen del detalle de cerca (CloseDetail.h): con la media en el centro de
+// cada canal (en los mips pequenos no queda nada, y de lejos no se nota) y sin
+// costura al repetirse. Y la fuerza del material, en sus bits.
+void testCloseDetail() {
+    std::printf("\nDetalle de cerca: la imagen y la fuerza del material\n");
+    const std::uint32_t size = asset::kCloseDetailSize;
+    const std::vector<std::uint8_t> image = asset::closeDetailImage();
+    check(image.size() == static_cast<std::size_t>(size) * size * 4u, "512 x 512 RGBA8");
+    if (image.size() != static_cast<std::size_t>(size) * size * 4u) return;
+    const auto at = [&](std::uint32_t x, std::uint32_t y, int c) {
+        return static_cast<double>(image[(static_cast<std::size_t>(y) * size + x) * 4u + static_cast<std::size_t>(c)]) / 255.0;
+    };
+    double worst_mean = 0.0;
+    double least_spread = 1.0;
+    double worst_seam = 0.0;
+    for (int c = 0; c < 4; ++c) {
+        double sum = 0.0;
+        double squares = 0.0;
+        double inside = 0.0;
+        double seam = 0.0;
+        for (std::uint32_t y = 0; y < size; ++y) {
+            for (std::uint32_t x = 0; x < size; ++x) {
+                const double v = at(x, y, c);
+                sum += v;
+                squares += (v - 0.5) * (v - 0.5);
+                if (x > 0) inside += std::abs(v - at(x - 1, y, c));
+            }
+            seam += std::abs(at(0, y, c) - at(size - 1, y, c)) + std::abs(at(y, 0, c) - at(y, size - 1, c));
+        }
+        const double count = static_cast<double>(size) * size;
+        worst_mean = std::max(worst_mean, std::abs(sum / count - 0.5));
+        least_spread = std::min(least_spread, std::sqrt(squares / count));
+        inside /= static_cast<double>(size) * (size - 1);
+        seam /= 2.0 * size;
+        worst_seam = std::max(worst_seam, seam / inside);
+    }
+    std::printf("    media a %.4f del centro, desviacion %.3f, costura %.2f veces un paso normal\n", worst_mean, least_spread,
+                worst_seam);
+    check(worst_mean < 0.004, "la media de cada canal es 0.5");
+    check(least_spread > 0.14 && least_spread < 0.18, "una desviacion ocupa un sexto del rango");
+    check(worst_seam < 1.25, "sin costura al repetirse");
+
+    asset::MaterialData material;
+    const auto bits = [&](float strength) {
+        material.close_detail = strength;
+        return (gfx::SkinnedModel::reliefFlags(gfx::GpuSkinnedPush::kFlagSpecularMap, material, false, true) &
+                gfx::GpuSkinnedPush::kCloseDetailMask) >>
+               gfx::GpuSkinnedPush::kCloseDetailShift;
+    };
+    check(bits(1.0f) == 8u && bits(0.0f) == 0u && bits(5.0f) == 15u && bits(-1.0f) == 0u,
+          "la fuerza del material va en octavos: 1 = 8, 0 = 0 y con tope");
+    material.close_detail = 1.0f;
+    const std::uint32_t tall = gfx::SkinnedModel::reliefFlags(~0u, material, true, false);
+    check((tall & gfx::GpuSkinnedPush::kFlagHeightMap) != 0 &&
+              ((tall & gfx::GpuSkinnedPush::kCloseDetailMask) >> gfx::GpuSkinnedPush::kCloseDetailShift) == 8u,
+          "con mapa de alturas, los dos");
+}
+
 // Juego exportado: los ajustes del visor del editor (Graphics.ini del
 // proyecto) adaptados al PC del jugador, salvo con la casilla de bloqueo.
 void testShippedGraphics() {
@@ -2236,6 +2418,7 @@ void testShippedGraphics() {
     check(low.adaptive && low.target_fps == 60.0f && low.shadow_resolution == 1536 && low.texture_max_size == 2048 &&
               low.texture_filtering == 4 && low.texture_lod_bias == 0.0f,
           "{0, 240, 6144, 16384, 16, -1} en Bajo a 60 Hz da {1, 60, 1536, 2048, 4, 0}");
+    check(low.texture_detail == 0.0f && project.texture_detail == 1.0f, "en Bajo, sin el detalle de cerca");
     const gfx::GraphicsSettings locked = gfx::shippedGraphics(project, gfx::HardwareTier::Low, 60.0f, true);
     check(locked == project && !locked.adaptive, "con el bloqueo, tal cual (adaptive sigue en 0)");
     const gfx::GraphicsSettings fast = gfx::shippedGraphics(project, gfx::HardwareTier::Ultra, 240.0f, false);
@@ -2366,8 +2549,9 @@ void testVrResolution() {
           "sin escalar no hay sesgo");
     check(std::fabs(gfx::upscaleMipBias(0.5f, gfx::Upscaler::Taa) + 1.0f) < 1e-4f &&
               std::fabs(gfx::upscaleMipBias(0.5f, gfx::Upscaler::Fsr1) + 0.5f) < 1e-4f &&
-              gfx::upscaleMipBias(0.25f, gfx::Upscaler::Dlss) == -1.0f,
-          "sesgo log2(interna/salida), la mitad con FSR 1, como mucho -1");
+              std::fabs(gfx::upscaleMipBias(1.0f / 3.0f, gfx::Upscaler::Dlss) + 1.585f) < 1e-3f &&
+              gfx::upscaleMipBias(0.1f, gfx::Upscaler::Dlss) == -2.0f,
+          "sesgo log2(interna/salida), la mitad con FSR 1, entero en Ultra rendimiento y como mucho -2");
 }
 
 int main() {
@@ -2378,10 +2562,12 @@ int main() {
     testRenderScaleFloor();
     testTinyObjects();
     testShippedGraphics();
+    testCloseDetail();
     testPassMarks();
     testRenderTextureInterval();
     testVrResolution();
     testLods();
+    testTriangleLimit();
     testPrimitives();
     testEditing();
     testApiAndPhysics();

@@ -5,11 +5,13 @@
 #include <CramionFX/core/Vfs.h>
 
 #include <CramionCore/cvar/CVar.h>
+#include <CramionCore/ecs/RenderPipelineSettings.h>
 #include <CramionCore/lighting/ReflectionProbes.h>
 #include <CramionCore/vfx/VisualEffect.h>
 #include <CramionFX/scene/FoliageShadow.h>
 #include <CramionFX/vk/FrameBudget.h>
 #include <CramionFX/vk/GraphicsSettings.h>
+#include <CramionFX/vk/RenderPipeline.h>
 #include <CramionFX/vk/VulkanRenderer.h>
 
 #include <algorithm>
@@ -18,6 +20,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <set>
 #include <utility>
 #include <vector>
@@ -59,6 +62,27 @@ void setGameUnlitWanted(gfx::VulkanRenderer& renderer, bool unlit) {
     renderer.setGameUnlit(unlit);  // ya (sin esperar al frame siguiente)
 }
 
+// El pipeline de dibujo y los mandos del PSX: tambien en CVars (render.Pipeline,
+// render.psx.*). Aqui se pasan ya al renderizador, sin esperar al frame siguiente.
+void applyRenderPipeline(gfx::VulkanRenderer& renderer) {
+    renderer.setPsxSettings(ecs::psxSettings());
+    renderer.setRenderPipeline(ecs::renderPipeline());
+}
+
+// El aspecto como texto, clave por clave ("pipeline", "psx_lines"...): lo que va en el .ini.
+std::map<std::string, std::string> pipelineEntries() {
+    std::map<std::string, std::string> entries;
+    entries["pipeline"] = gfx::renderPipelineName(ecs::renderPipeline());
+    for (const ecs::PsxKnob& knob : ecs::psxKnobs()) entries[knob.key] = knob.value->toString();
+    return entries;
+}
+
+// El del proyecto, para guardar en el del jugador solo lo que cambio (saveGraphicsIni).
+std::map<std::string, std::string>& projectPipelineEntries() {
+    static std::map<std::string, std::string> entries;
+    return entries;
+}
+
 // Nombres de los enums en la API (en el orden del enum).
 constexpr std::array<const char*, 5> kUpscalerNames = {"off", "taa", "fsr1", "fsr3", "dlss"};
 // SALIDA: baja latencia y salida HDR (indices de gfx::LowLatencyMode y gfx::HdrOutput).
@@ -86,6 +110,12 @@ constexpr std::array<SizeLevel, 5> kShadowLevels = {{{"auto", "auto", 0},
                                                      {"medium", "media", 2048},
                                                      {"high", "alta", 4096},
                                                      {"ultra", "ultra", 6144}}};
+// Fuego y humo por nombre: VulkanRenderer::setFireQuality (-1 = segun el PC, 0 = sin simular).
+constexpr std::array<SizeLevel, 5> kFireLevels = {{{"auto", "auto", -1},
+                                                   {"low", "baja", 0},
+                                                   {"medium", "media", 1},
+                                                   {"high", "alta", 2},
+                                                   {"ultra", "ultra", 3}}};
 // Filtrado anisotropico por nombre: muestras (0 = segun el PC, 1 = apagado).
 constexpr std::array<SizeLevel, 6> kFilteringLevels = {{{"auto", "auto", 0},
                                                         {"off", "no", 1},
@@ -175,8 +205,21 @@ bool asText(const GraphicsValue& v, std::string& out) {
 // -----------------------------------------------------------------------------
 
 int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& renderer, GraphicsIniSource source) {
+    // El aspecto lo dice el proyecto: sin decirlo, el realista (no el del proyecto
+    // que estuviera abierto antes).
+    if (source == GraphicsIniSource::Project) {
+        ecs::setRenderPipeline(gfx::RenderPipeline::Realistic);
+        ecs::setPsxSettings(gfx::PsxSettings{});
+    }
+    const auto finish_pipeline = [&] {
+        applyRenderPipeline(renderer);
+        if (source == GraphicsIniSource::Project) projectPipelineEntries() = pipelineEntries();
+    };
     vfs::ifstream in(file);
-    if (!in) return 0;
+    if (!in) {
+        finish_pipeline();
+        return 0;
+    }
     // Primero todo (la version puede ir en cualquier linea) y despues se aplica.
     std::vector<std::pair<std::string, std::string>> entries;
     int version = 1;
@@ -213,7 +256,11 @@ int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& rend
         if (key == "texture_max_size") g.texture_max_size = std::clamp(static_cast<int>(value), 0, 16384);
         if (key == "texture_filtering") g.texture_filtering = std::clamp(static_cast<int>(value), 0, 16);
         if (key == "texture_lod_bias" && std::isfinite(value)) g.texture_lod_bias = std::clamp(value, -1.0f, 2.0f);
+        if (key == "texture_detail" && std::isfinite(value)) g.texture_detail = std::clamp(value, 0.0f, 2.0f);
         if (key == "vr_render_scale" && std::isfinite(value)) g.vr_render_scale = std::clamp(value, 0.5f, 1.0f);
+        // (Los ini de antes no las traen: encendida, a 1 pixel.)
+        if (key == "virtual_geometry") g.virtual_geometry = value != 0.0f;
+        if (key == "virtual_pixel_error" && std::isfinite(value)) g.virtual_pixel_error = std::clamp(value, 0.25f, 8.0f);
         // SALIDA (los ini de antes no las traen: apagadas).
         if (key == "low_latency") g.low_latency = static_cast<gfx::LowLatencyMode>(std::clamp(static_cast<int>(value), 0, 2));
         if (key == "hdr_output") g.hdr_output = static_cast<gfx::HdrOutput>(std::clamp(static_cast<int>(value), 0, 3));
@@ -233,6 +280,8 @@ int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& rend
         if (key == "path_tracing_sun_angle" && std::isfinite(value)) renderer.setPathTracingSunAngle(value);
         if (key == "reflection_probe") renderer.setReflectionProbeEnabled(value != 0.0f);
         if (key == "sky_occlusion") renderer.setSkyOcclusionEnabled(value != 0.0f);
+        // (Los ini de antes no la traen: segun el PC.)
+        if (key == "fire_quality" && std::isfinite(value)) renderer.setFireQuality(static_cast<int>(value));
         if (key == "occlusion_culling") renderer.setOcclusionCullingEnabled(value != 0.0f);
         // Sombras de la vegetacion (los ini de antes no las traen: como siempre).
         if (key == "grass_shadows") renderer.setGrassShadowsEnabled(value != 0.0f);
@@ -244,6 +293,12 @@ int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& rend
         // 1 = completa, 2 = ligera (sin sombras suaves de contacto del sol,
         // sin oclusion del cielo desde arriba ni sombras de contacto).
         if (key == "draw_mode") setGameUnlitWanted(renderer, value != 0.0f);  // UNLIT: 0 lit, 1 unlit
+        if (key == "pipeline") {
+            gfx::RenderPipeline pipeline = gfx::RenderPipeline::Realistic;
+            if (gfx::renderPipelineFromName(lower(text), pipeline)) ecs::setRenderPipeline(pipeline);
+        } else if (const ecs::PsxKnob* knob = ecs::findPsxKnob(key)) {
+            knob->value->fromString(text);
+        }
         if (key == "lighting_quality") {
             const int q = static_cast<int>(value);
             if (q == 1) renderer.setLiteLightingForced(false);
@@ -252,10 +307,11 @@ int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& rend
         }
     }
     renderer.setGraphicsSettings(g);
+    finish_pipeline();
     return version;
 }
 
-bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRenderer& renderer) {
+bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRenderer& renderer, GraphicsIniSource source) {
     std::error_code error;
     std::filesystem::create_directories(file.parent_path(), error);
     std::ofstream out(file, std::ios::trunc);
@@ -276,7 +332,10 @@ bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRendere
     out << "texture_max_size=" << g.texture_max_size << "\n";
     out << "texture_filtering=" << g.texture_filtering << "\n";
     out << "texture_lod_bias=" << g.texture_lod_bias << "\n";
+    out << "texture_detail=" << g.texture_detail << "\n";
     out << "vr_render_scale=" << g.vr_render_scale << "\n";
+    out << "virtual_geometry=" << (g.virtual_geometry ? 1 : 0) << "\n";
+    out << "virtual_pixel_error=" << g.virtual_pixel_error << "\n";
     out << "low_latency=" << static_cast<int>(g.low_latency) << "\n";  // SALIDA
     out << "hdr_output=" << static_cast<int>(g.hdr_output) << "\n";
     out << "hdr_paper_white=" << g.hdr_paper_white << "\n";
@@ -290,6 +349,7 @@ bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRendere
     out << "path_tracing_sun_angle=" << renderer.pathTracingSunAngle() << "\n";
     out << "reflection_probe=" << (renderer.reflectionProbeEnabled() ? 1 : 0) << "\n";
     out << "sky_occlusion=" << (renderer.skyOcclusionEnabled() ? 1 : 0) << "\n";
+    out << "fire_quality=" << renderer.fireQuality() << "\n";
     out << "occlusion_culling=" << (renderer.occlusionCullingEnabled() ? 1 : 0) << "\n";
     out << "grass_shadows=" << (renderer.grassShadowsEnabled() ? 1 : 0) << "\n";
     out << "foliage_shadows=" << (renderer.foliageShadowsEnabled() ? 1 : 0) << "\n";
@@ -297,6 +357,12 @@ bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRendere
     out << "lighting_quality=" << (renderer.liteLightingForced() < 0 ? 0 : renderer.liteLightingForced() == 0 ? 1 : 2)
         << "\n";
     out << "draw_mode=" << (gameUnlitWanted() ? 1 : 0) << "\n";  // UNLIT
+    const std::map<std::string, std::string>& inherited = projectPipelineEntries();
+    for (const auto& [key, text] : pipelineEntries()) {
+        const auto project = inherited.find(key);
+        if (source == GraphicsIniSource::Player && project != inherited.end() && project->second == text) continue;
+        out << key << "=" << text << "\n";
+    }
     return static_cast<bool>(out);
 }
 
@@ -362,6 +428,8 @@ void applyQualityPreset(gfx::VulkanRenderer& renderer, int level) {
     if (renderer.rayTracingSupported()) renderer.setRayTracingEnabled(level == 3);
     // VFX Graph: la mezcla Distorsion, apagada en Baja (vfx::vfxDistortionForQuality).
     renderer.vfx().setDistortionQuality(level >= 1);
+    // Fuego y humo: en Baja, sin simular (el dibujo de siempre).
+    renderer.setFireQuality(level);
     renderer.setGraphicsSettings(g);
     // Efectos: la tabla de escalabilidad por tipo de esa calidad (vfx.quality manda si es >= 0).
     vfx::setQualityPreset(level);
@@ -991,6 +1059,9 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
     add("texture_lod_bias", number(g.texture_lod_bias),
         "Sesgo de los mipmaps (-1..2): negativo = texturas mas nitidas (y mas parpadeo de lejos), positivo = "
         "mas suaves y menos ancho de banda. 0 = normal. Se aplica al momento");
+    add("texture_detail", number(g.texture_detail),
+        "Detalle de cerca (0..2): donde una textura se ve ampliada, nitidez, grano y relieve mas finos que sus "
+        "texeles. 0 = apagado, 1 = normal. Se aplica al momento");
     // Iluminacion y rendimiento del render
     add("ray_tracing", renderer_.rayTracingEnabled(), "Trazado de rayos por hardware (GI, reflejos y sombras de las luces locales)");
     add("path_tracing_realtime", renderer_.pathTracingRealtimeEnabled(),
@@ -1007,7 +1078,21 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
     add("reflection_probe", renderer_.reflectionProbeEnabled(), "Sonda de reflexion del entorno");
     add("sky_occlusion", renderer_.skyOcclusionEnabled(),
         "Oclusion del cielo vista desde arriba (sin trazado de rayos): bajo los arboles y los tejados llega menos cielo");
+    add("fire_quality", levelOf(kFireLevels, renderer_.fireQuality()),
+        "Fuego y humo (Fire y FireVolume): auto (segun el PC), low (sin simular: el dibujo de siempre), medium, high o "
+        "ultra (simulados en la GPU, cada vez con mas detalle y mas fuegos a la vez). Se aplica al momento",
+        levelNames(kFireLevels));
+    add("fire_simulated", renderer_.fireSimulated(),
+        "El fuego y el humo se estan simulando (false en los moviles, en low y sin la GPU que hace falta) (lectura)", {}, false);
     add("occlusion_culling", renderer_.occlusionCullingEnabled(), "No dibujar lo que queda tapado (GPU)");
+    add("virtual_geometry", g.virtual_geometry,
+        "Geometria virtualizada: en las mallas opacas de muchos triangulos cada trozo elige su detalle por su cuenta, sin "
+        "saltos ni grietas. Necesita mesh shaders (virtual_geometry_supported); sin ellos, los LODs de siempre");
+    add("virtual_pixel_error", number(g.virtual_pixel_error),
+        "Geometria virtualizada: pixeles que puede desviarse la malla que se dibuja (0.25..8; 1 = no se nota). Mas alto, "
+        "menos triangulos. El presupuesto adaptativo lo sube si hace falta");
+    add("virtual_geometry_supported", renderer_.virtualGeometrySupported(),
+        "La GPU admite la geometria virtualizada (lectura)", {}, false);
     // Sombras de la vegetacion por separado (encima de lo de cada componente).
     add("grass_shadows", renderer_.grassShadowsEnabled(),
         "Sombra de la hierba y las plantas (Grass): la del sol dentro del cesped y la que las plantas y la hierba "
@@ -1031,6 +1116,20 @@ std::vector<GraphicsOption> RendererGraphicsHost::options() const {
         "de contacto del sol, sin oclusion del cielo desde arriba ni sombras de contacto; mas barata en GPU "
         "integradas). Se aplica al momento",
         {"auto", "full", "lite"});
+    // Pipeline de dibujo y los mandos del PSX (RenderPipelineSettings.h)
+    add("pipeline", std::string(gfx::renderPipelineName(ecs::renderPipeline())),
+        "Pipeline de dibujo: realistic (el normal) o psx (el aspecto de una consola de 1994 sobre la misma escena: "
+        "pocas lineas, vertices que tiemblan, texturas sin filtrar y torcidas, luz por vertice, 15 bits con trama y "
+        "niebla). Se cambia en marcha, sin recargar nada; sus mandos son los psx_*. CVar render.Pipeline",
+        {"realistic", "psx"});
+    for (const ecs::PsxKnob& knob : ecs::psxKnobs()) {
+        const std::string text = knob.value->toString();
+        GraphicsValue value = text;
+        if (knob.value->type() == cvar::Type::Bool) value = text == "true";
+        else if (knob.value->type() != cvar::Type::String) value = std::strtod(text.c_str(), nullptr);
+        const std::string description = "PSX: " + knob.value->description() + ". CVar " + knob.value->name();
+        add(knob.key, std::move(value), description.c_str());
+    }
     // UNLIT
     add("draw_mode", std::string(gameUnlitWanted() ? "unlit" : "lit"),
         "Modo de dibujo: lit (normal) o unlit (equipos de gama ultra baja: el color de los materiales con una luz "
@@ -1244,6 +1343,14 @@ bool RendererGraphicsHost::set(const std::string& key, const GraphicsValue& valu
         if (!need_number(0.0, 512.0)) return false;
         g.shadow_height = n <= 0.0 ? 0.0f : std::clamp(static_cast<float>(n), 64.0f, 512.0f);
         settings_changed = true;
+    } else if (key == "virtual_geometry") {
+        if (!need_bool()) return false;
+        g.virtual_geometry = flag;
+        settings_changed = true;
+    } else if (key == "virtual_pixel_error") {
+        if (!need_number(0.25, 8.0)) return false;
+        g.virtual_pixel_error = static_cast<float>(n);
+        settings_changed = true;
     } else if (key == "shadow_quality") {
         if (!need_choice(levelNames(kShadowLevels))) return false;
         int size = 0;
@@ -1282,6 +1389,10 @@ bool RendererGraphicsHost::set(const std::string& key, const GraphicsValue& valu
     } else if (key == "texture_lod_bias") {
         if (!need_number(-1.0, 2.0)) return false;
         g.texture_lod_bias = static_cast<float>(n);
+        settings_changed = true;
+    } else if (key == "texture_detail") {
+        if (!need_number(0.0, 2.0)) return false;
+        g.texture_detail = static_cast<float>(n);
         settings_changed = true;
     } else if (key == "shadows") {
         if (!need_bool()) return false;
@@ -1333,6 +1444,40 @@ bool RendererGraphicsHost::set(const std::string& key, const GraphicsValue& valu
         }
         // Convive con las calidades rapidas (no las cambia): la calidad elegida no pasa a Personalizada.
         return true;
+    } else if (key == "pipeline") {
+        if (!need_choice({"realistic", "psx"})) return false;
+        gfx::RenderPipeline pipeline = gfx::RenderPipeline::Realistic;
+        if (!gfx::renderPipelineFromName(lower(text), pipeline)) return bad_choice({"realistic", "psx"});
+        ecs::setRenderPipeline(pipeline);
+        applyRenderPipeline(renderer_);
+        return true;  // (como draw_mode: la calidad elegida sigue siendo la misma)
+    } else if (const ecs::PsxKnob* knob = ecs::findPsxKnob(key)) {
+        if (knob->value->type() == cvar::Type::Bool) {
+            if (!need_bool()) return false;
+            text = flag ? "true" : "false";
+        } else if (knob->value->type() == cvar::Type::String) {
+            float color[3] = {};
+            if (!asText(value, text) || (knob->color && !ecs::parseHexColor(text, color))) {
+                error = "debe ser un color como \"#5A616B\"";
+                return false;
+            }
+        } else {
+            if (!need_number(knob->value->rangeMin(), knob->value->rangeMax())) return false;
+            text = cvar::detail::formatNumber(n, knob->value->type() == cvar::Type::Int);
+        }
+        if (!knob->value->fromString(text, &error)) return false;
+        applyRenderPipeline(renderer_);
+        return true;
+    } else if (key == "fire_quality") {
+        int level = -1;
+        if (std::holds_alternative<double>(value)) {
+            if (!need_number(-1.0, 3.0)) return false;
+            level = static_cast<int>(n);
+        } else {
+            if (!need_choice(levelNames(kFireLevels))) return false;
+            if (!sizeOfLevel(kFireLevels, text, level)) return bad_choice(levelNames(kFireLevels));
+        }
+        renderer_.setFireQuality(level);
     } else if (key == "occlusion_culling") {
         if (!need_bool()) return false;
         renderer_.setOcclusionCullingEnabled(flag);

@@ -1,0 +1,66 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// La luz que da la llama y lo que tapa el humo, en cuatro tamanos de celda: con
+// ellos cada punto recoge de un vistazo la luz de todo lo que arde alrededor
+// (fire_light.comp). Un solo pase: los cuatro salen de la memoria del grupo.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+
+#include "fire_volume.glsl"
+
+shared vec4 s_glow[8][8][8];
+
+void main() {
+    FireVolumeGpu v = FIRE_VOLUME;
+    ivec3 cell = ivec3(gl_GlobalInvocationID);
+    ivec3 local = ivec3(gl_LocalInvocationID);
+    vec4 value = vec4(0.0);
+    if (all(lessThan(cell, v.grid.xyz))) {
+        vec4 mean = vec4(0.0);
+        vec4 light = vec4(0.0);
+        for (int i = 0; i < 8; ++i) {
+            vec4 here = texelFetch(scalars_in, cell * 2 + ivec3(i & 1, (i >> 1) & 1, i >> 2), 0);
+            vec4 flame = fireFlame(v, here.b, here.r);
+            light += vec4(flame.rgb * flame.a, flame.a + here.g * v.smoke.w);
+        }
+        value = light * 0.125;
+        if (fireFlag(v, kFireZone)) {
+            // Las llamas de un incendio van aparte (la alfombra), pero su luz tambien
+            // alumbra el humo: la media de lo que arde en esta celda.
+            float h = v.box_min.w;
+            vec3 world = v.box_min.xyz + (vec3(cell) + 0.5) * h;
+            float above = world.y - fireZoneGround(v, world.xz);
+            float part = clamp(min(above + 0.5 * h, 0.8 * v.zone.w) - max(above - 0.5 * h, 0.0), 0.0, h) / h;
+            if (part > 0.0) {
+                vec4 flame = fireFlame(v, 0.35, 0.9);
+                value.rgb += flame.rgb * (flame.a * 0.30 * part * fireZoneMean(v, world.xz, h).g);
+            }
+        }
+        imageStore(glow_out[0], cell, value);
+    }
+    s_glow[local.x][local.y][local.z] = value;
+    memoryBarrierShared();
+    barrier();
+    for (int level = 1; level < 4; ++level) {
+        int stride = 1 << level;
+        int half_stride = stride >> 1;
+        if (all(equal(local & (stride - 1), ivec3(0)))) {
+            vec4 total = vec4(0.0);
+            for (int i = 0; i < 8; ++i) {
+                ivec3 q = local + half_stride * ivec3(i & 1, (i >> 1) & 1, i >> 2);
+                total += s_glow[q.x][q.y][q.z];
+            }
+            total *= 0.125;
+            s_glow[local.x][local.y][local.z] = total;
+            ivec3 out_cell = cell >> level;
+            if (all(lessThan(out_cell, v.grid.xyz >> level))) {
+                if (level == 1) imageStore(glow_out[1], out_cell, total);
+                if (level == 2) imageStore(glow_out[2], out_cell, total);
+                if (level == 3) imageStore(glow_out[3], out_cell, total);
+            }
+        }
+        memoryBarrierShared();
+        barrier();
+    }
+}

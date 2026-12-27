@@ -5,6 +5,7 @@
 
 #include "CramionCore/environment/Environment.h"
 #include "CramionCore/fire/Fire.h"
+#include "CramionCore/fire/FireVolume.h"
 #include "CramionCore/fluid/Fluid.h"
 #include "CramionCore/terrain/Terrain.h"
 #include "CramionCore/voxel/Voxel.h"
@@ -59,6 +60,19 @@ void testFire() {
           "Fire.burnedFraction y burningArea");
     const json r = t.bridge({{"fn", "Fire.ignite"}, {"args", {json{{"$v", {0, 0, 0}}}, 2}}});
     check(r["ok"] == true && r["result"] == 1, "Fire.ignite por el puente");
+
+    // Los fuegos simulados (FireVolume).
+    const auto count = [&] { return t.world.registry().view<fire::FireVolume>().size(); };
+    const Value campfire = t.call("Fire.spawn", {Value(std::string("hoguera")), Value(Vec3{2, 0, 3}), Value(1.5)});
+    check(count() == 1 && campfire.isEntity(), "Fire.spawn crea un FireVolume");
+    check(t.call("Fire.isPlaying", {campfire}).truthy(), "Fire.spawn lo deja encendido");
+    t.call("Fire.stop", {campfire});
+    check(!t.call("Fire.isPlaying", {campfire}).truthy(), "Fire.stop lo apaga");
+    t.call("Fire.play", {campfire});
+    check(t.call("Fire.isPlaying", {campfire}).truthy(), "Fire.play lo vuelve a encender");
+    check(t.call("Fire.explode", {Value(Vec3{0, 1, 0})}).isEntity() && count() == 2, "Fire.explode crea una explosion");
+    check(t.call("Fire.spawn", {Value(std::string("no existe")), Value(Vec3{0, 0, 0})}).isNil() && count() == 2,
+          "Fire.spawn con un nombre que no hay: nada");
 }
 
 void testWeather() {

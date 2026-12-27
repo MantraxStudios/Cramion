@@ -13,6 +13,7 @@
 #include <CramionCore/cvar/CVar.h>
 #include <CramionCore/profiling/Profiler.h>
 #include <CramionCore/ecs/AnimatorController.h>
+#include <CramionCore/ecs/RenderPipelineSettings.h>
 
 #include "CramionCore/project/DataPack.h"
 
@@ -97,6 +98,27 @@ std::uint64_t vramMb(const gfx::VulkanRenderer& renderer, bool used) {
     std::uint64_t b = 0;
     if (!renderer.device().videoMemory(u, b)) return 0;
     return (used ? u : b) >> 20;
+}
+
+// Geometria virtualizada (performance_stats): lo que dibujo la vista hace un par de
+// frames y lo que ocupan sus jerarquias.
+json virtualGeometryJson(const gfx::VulkanRenderer& renderer) {
+    const gfx::VulkanRenderer::VirtualGeometryStats s = renderer.virtualGeometryStats();
+    return json{{"supported", renderer.virtualGeometrySupported()},
+                {"enabled", renderer.virtualGeometryEnabled()},
+                {"source_triangles", s.view.source_triangles},
+                {"drawn_triangles", s.view.triangles},
+                {"instances", s.view.instances},
+                {"clusters", s.view.clusters},
+                {"clusters_occluded", s.view.clusters_occluded},
+                {"nodes", s.view.nodes},
+                {"nodes_tested", s.view.candidates},
+                {"nodes_occluded", s.view.nodes_occluded},
+                {"meshes", s.meshes},
+                {"mesh_triangles", s.mesh_triangles},
+                {"hierarchy_mb", static_cast<double>(s.mesh_bytes) / (1024.0 * 1024.0)},
+                {"source_mb", static_cast<double>(s.source_bytes) / (1024.0 * 1024.0)},
+                {"pending", s.pending}};
 }
 
 // Estado del presupuesto adaptativo (performance_stats, graphics_settings).
@@ -321,6 +343,7 @@ const std::vector<ToolDef>& toolDefs() {
                       {"relief", prop("string", "Uso del mapa de alturas: parallax (por defecto) o tessellation (la malla sube de verdad: silueta y sombras)")},
                       {"tessellation_density", prop("number", "Teselacion maxima por borde, 1..64 (16 por defecto)")},
                       {"parallax_shadows", prop("boolean", "Auto-sombra del relieve hacia el sol (true por defecto)")},
+                      {"close_detail", prop("number", "Detalle de cerca: grano y relieve finos donde la textura se ve ampliada, 0 (nada) .. 1.875 (1 por defecto)")},
                       {"shading", prop("string", "Modelo de Disney: standard, clearcoat (barniz), cloth (tela), subsurface (piel/cera/hojas), anisotropic (metal cepillado), transmission (vidrio con refraccion; con transparent), hair (pelo en hair cards)")},
                       {"specular_tint", prop("number", "0..1: el brillo toma el tono del color")},
                       {"clearcoat", prop("number", "0..1 barniz")}, {"clearcoat_roughness", prop("number", "0..1 rugosidad del barniz")},
@@ -346,17 +369,22 @@ const std::vector<ToolDef>& toolDefs() {
                      {{"models", prop("array", "Modelos (ruta, nombre o UUID)")}, {"folder", prop("string", "Carpeta dentro de Assets")}}, {}});
         d.push_back({"reimport_model", "Reimporta un modelo desde su archivo original combinando sus piezas por material (una palmera con cada hoja suelta pasa a tronco + hojas) y rehace sus instancias en la escena. En segundo plano: mira get_console.",
                      {{"asset", prop("string", "Ruta, nombre o UUID del modelo")}}, {"asset"}});
-        d.push_back({"graphics_settings", "Lee o cambia la configuracion grafica: presupuesto adaptativo (adaptive, target_fps) y resolucion del mapa de sombras (0 = segun el hardware). Devuelve el estado del presupuesto.",
-                     {{"adaptive", prop("boolean", "Optimizacion adaptativa")}, {"target_fps", prop("number", "FPS objetivo")},
+        d.push_back({"graphics_settings", "Lee o cambia la configuracion grafica: pipeline de dibujo (realista o PSX), presupuesto adaptativo (adaptive, target_fps) y resolucion del mapa de sombras (0 = segun el hardware). Devuelve el estado del presupuesto.",
+                     {{"pipeline", prop("string", "Pipeline de dibujo: realistic o psx (el aspecto de una consola de 1994 sobre la misma escena). Se cambia en marcha")},
+                      {"psx", prop("object", "Mandos del pipeline PSX, de todo el proyecto: {lines, color_bits, dither; triangles (maximo por modelo, 0 = todos), vertex_snap y fixed_point (temblor en pantalla, px, y en el espacio, m), depth_sort (sin Z-buffer: m de cada hueco de orden, 0 = con el), draw_distance; texture_size, affine, texture_mips; vertex_lighting, flat_shading, lights, shadows, ambient; fog, fog_start, fog_end, fog_sky_color, fog_color (\"#RRGGBB\"); crt, crt_curve, crt_scanlines, crt_phosphor, crt_bleed}. Lo de cada escena (color, ruido, VHS, fundidos, niebla propia) son los campos psx_* del componente PostProcessing (set_component)")},
+                      {"adaptive", prop("boolean", "Optimizacion adaptativa")}, {"target_fps", prop("number", "FPS objetivo")},
                       {"upscaler", prop("string", "Escalador: off, taa, fsr1, fsr3 (AMD FSR 3.1, INESTABLE) o dlss (NVIDIA DLSS 4, INESTABLE)")},
                       {"resolution", prop("string", "Resolucion interna: native (DLAA/Native AA), quality, balanced, performance, ultra_performance")},
                       {"sharpness", prop("number", "Nitidez RCAS tras el escalado (0..1)")},
                       {"shadow_resolution", prop("number", "Resolucion por cascada (0 = auto)")},
                       {"shadow_distance", prop("number", "Metros de las cascadas del sol (40-1000; 0 = la de la luz de la escena, csm_distance, o segun el PC)")},
                       {"far_shadows", prop("boolean", "Sombras lejanas: mas alla de las cascadas")},
+                      {"virtual_geometry", prop("boolean", "Geometria virtualizada: en las mallas grandes cada trozo elige su detalle (necesita mesh shaders)")},
+                      {"virtual_pixel_error", prop("number", "Geometria virtualizada: pixeles que puede desviarse la malla (0.25..8; 1 = no se nota)")},
                       {"texture_max_size", prop("number", "Lado maximo de las texturas (0 = auto)")},
                       {"texture_filtering", prop("number", "Filtrado anisotropico de las texturas: 0 = auto (segun el PC), 1 = apagado, 2, 4, 8 o 16")},
                       {"texture_lod_bias", prop("number", "Sesgo de los mipmaps (-1..2): negativo = mas nitidas, positivo = mas suaves")},
+                      {"texture_detail", prop("number", "Detalle de cerca de las texturas ampliadas (0..2; 1 = normal, 0 = apagado)")},
                       {"path_tracing", prop("boolean", "Path tracing en la vista Escena (necesita trazado de rayos)")},
                       {"path_tracing_bounces", prop("number", "Rebotes del path tracing (1-16)")},
                       {"path_tracing_samples", prop("number", "Muestras maximas por pixel del path tracing")},
@@ -396,7 +424,14 @@ const std::vector<ToolDef>& toolDefs() {
         d.push_back({"fire_extinguish", "Apaga el fuego en un circulo (mundo) o todo con all=true. reset=true ademas borra lo quemado (vuelve a empezar).",
                      {{"position", vec3Prop("Centro (mundo)")}, {"radius", prop("number", "Radio en m (10)")},
                       {"all", prop("boolean", "Todas las zonas")}, {"reset", prop("boolean", "Reiniciar las zonas (nada quemado)")}}, {}});
-        d.push_back({"fire_state", "Estado de los incendios: por zona celdas en llamas, con brasas, quemadas, area en llamas, fraccion quemada, viento y segundos simulados; con position, calor y quemado en ese punto.",
+        d.push_back({"fire_volume_create", "Crea un fuego o humo volumetrico simulado en la GPU (componente FireVolume): hoguera, antorcha, chimenea, humo de chimenea, humo negro, coche ardiendo o explosion. La llama alumbra y parpadea, el humo da sombra, el viento lo tumba y rodea los objetos con Collider. Sin position: delante de la camara. 'fields' ajusta el componente (flame_height, smoke, smoke_color, flame_color, wind_speed, duration, loop...). Con 'entity' se le pone a un objeto que ya existe (una antorcha en la mano, un coche).",
+                     {{"preset", prop("string", "Hoguera, Antorcha, Chimenea, Humo de chimenea, Humo negro, Coche ardiendo o Explosion")},
+                      {"position", vec3Prop("Base del fuego (la explosion, su centro)")}, {"on_ground", prop("boolean", "Posarlo en el terreno (true)")},
+                      {"scale", prop("number", "Agranda el fuego entero (1)")}, {"entity", prop("string", "Objeto al que ponerselo (nombre o uuid)")},
+                      {"fields", prop("object", "Campos del componente FireVolume")}}, {"preset"}});
+        d.push_back({"fire_volume_control", "Enciende, apaga o reinicia un fuego simulado (FireVolume).",
+                     {{"entity", prop("string", "Nombre o uuid")}, {"action", prop("string", "play, stop, clear (sin dejar humo) o restart")}}, {"entity", "action"}});
+        d.push_back({"fire_state", "Estado de los fuegos. zones: por incendio, celdas en llamas, con brasas, quemadas, area en llamas, fraccion quemada, viento y segundos simulados. volumes: hogueras, humos y explosiones (encendido, segundos, luz que dan). gpu: celdas, memoria y cuantos se simulan. Con position, calor y quemado en ese punto.",
                      {{"position", vec3Prop("Punto a consultar (opcional)")}}, {}});
         d.push_back({"generate_house", "Crea una casa procedural realista con interior amueblado (Ventana > Generador de casas y pueblos): 14 materiales PBR compartidos con relieve, MeshCollider, la puerta aparte (hijo 'Puerta', gira en Y, BoxCollider ajustado a su malla), luz en el hogar y el terreno aplanado bajo su caja (componente TerrainFlatten). Con 'village' crea una aldea/pueblo de N casas en el terreno (reemplaza 'Aldea').",
                      {{"style", prop("string", "log (troncos), timber (tablas), stone (piedra), farm (casa de campo), halftimbered (entramado medieval, 2-3 plantas) o thatched (cabana de paja)")},
@@ -553,7 +588,7 @@ const std::vector<ToolDef>& toolDefs() {
                      {{"mode", prop("string", "realtime o baked")},
                       {"persist", prop("boolean", "Guardar el modo en el .crbake (por defecto no)")},
                       {"exposure", prop("number", "Exposicion manual fija mientras se compara (0 = la automatica)")},
-                      {"debug_view", prop("string", "Vista de la escena: lightmap, sun_visibility, uv2, vertex_color o none")}}, {}});
+                      {"debug_view", prop("string", "Vista de la escena: lightmap, sun_visibility, uv2, vertex_color, virtual_clusters o virtual_levels (geometria virtualizada) o none")}}, {}});
         d.push_back({"generate_lightmap_uvs", "Genera las UV de lightmap (xatlas) de los objetos Static sin hornear y las aplica (vista uv2). Corre en segundo plano: mira lighting_state.uv_generation (parts, cache_hits, charts, utilization, ignored_triangles_percent, max_layout_size, seconds).",
                      {{"texels_per_meter", prop("number", "Densidad (20)")}}, {}});
         d.push_back({"bake_reflection_probes", "Hornea las Reflection Probe (componente ReflectionProbeBox: caja de influencia con fundido, prioridad y proyeccion de caja) de la escena abierta: un cubo por sonda desde su posicion con la escena como se ve ahora, prefiltrado por rugosidad y guardado en <escena>.crrefl (lo cargan el editor y el juego). Sin entity, todas. Espera a la GPU; con trazado de rayos se hornea por rasterizacion. Devuelve baked, failed, total, file, error y probes (cada una con su caja, si esta horneada y si se movio desde el horneado: stale).",
@@ -840,6 +875,25 @@ private:
         }
         j["components"] = components;
         return j;
+    }
+
+    // Como va un fuego simulado.
+    json fireVolumeJson(ecs::Entity e) const {
+        const fire::FireVolume& f = e.get<fire::FireVolume>();
+        const fire::FireVolumeInfo i = fire::info(e);
+        return json{{"entity", e.name()},
+                    {"uuid", e.uuid().toString()},
+                    {"position", vec(e.worldPosition())},
+                    {"enabled", f.enabled},
+                    {"playing", i.playing},
+                    {"finished", i.finished},
+                    {"seconds", i.time},
+                    {"level", i.level},
+                    {"flame_height", f.flame_height},
+                    {"smoke_height", f.smoke_height},
+                    {"light_intensity", i.light_intensity},
+                    {"light_position", vec(i.light_position)},
+                    {"simulate_in_editor", f.simulate_in_editor}};
     }
 
     json tree(ecs::Entity e, int depth, int& budget) const {
@@ -2010,6 +2064,7 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         if (arg(args, "relief") == "tessellation") m.relief = assets::ReliefMode::Tessellation;
         m.tessellation_density = std::clamp(args.value("tessellation_density", m.tessellation_density), 1.0f, 64.0f);
         m.parallax_shadows = args.value("parallax_shadows", m.parallax_shadows);
+        m.close_detail = std::clamp(args.value("close_detail", m.close_detail), 0.0f, 1.875f);
         if (args.contains("shading")) m.shading = assets::shadingModelFromKey(arg(args, "shading"));
         const auto unit = [&](const char* key, float& value, float lo, float hi) {
             if (args.contains(key) && args[key].is_number()) value = std::clamp(args[key].get<float>(), lo, hi);
@@ -2180,6 +2235,11 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
             changed = true;
         }
         if (args.contains("far_shadows")) { g.far_shadows = args["far_shadows"].get<bool>(); changed = true; }
+        if (args.contains("virtual_geometry")) { g.virtual_geometry = args["virtual_geometry"].get<bool>(); changed = true; }
+        if (args.contains("virtual_pixel_error")) {
+            g.virtual_pixel_error = std::clamp(args["virtual_pixel_error"].get<float>(), 0.25f, 8.0f);
+            changed = true;
+        }
         if (args.contains("texture_max_size")) { g.texture_max_size = args["texture_max_size"].get<int>(); changed = true; }
         if (args.contains("texture_filtering")) {
             int samples = std::clamp(args["texture_filtering"].get<int>(), 0, 16);
@@ -2193,6 +2253,31 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         }
         if (args.contains("texture_lod_bias")) {
             g.texture_lod_bias = std::clamp(args["texture_lod_bias"].get<float>(), -1.0f, 2.0f);
+            changed = true;
+        }
+        if (args.contains("texture_detail")) {
+            g.texture_detail = std::clamp(args["texture_detail"].get<float>(), 0.0f, 2.0f);
+            changed = true;
+        }
+        if (args.contains("pipeline")) {
+            gfx::RenderPipeline pipeline = gfx::RenderPipeline::Realistic;
+            if (!gfx::renderPipelineFromName(arg(args, "pipeline"), pipeline)) throw ToolError("pipeline: realistic o psx");
+            ecs::setRenderPipeline(pipeline);
+            changed = true;
+        }
+        if (args.contains("psx")) {
+            for (const auto& [key, value] : args["psx"].items()) {
+                const ecs::PsxKnob* knob = ecs::findPsxKnob("psx_" + key);
+                if (knob == nullptr) {
+                    std::string known;
+                    for (const ecs::PsxKnob& k : ecs::psxKnobs()) known += (known.empty() ? "" : ", ") + std::string(k.key + 4);
+                    throw ToolError("psx: no existe '" + key + "'; hay: " + known);
+                }
+                std::string error;
+                if (!knob->value->fromString(value.is_string() ? value.get<std::string>() : value.dump(), &error)) {
+                    throw ToolError("psx." + key + ": " + error);
+                }
+            }
             changed = true;
         }
         if (changed) {
@@ -2225,6 +2310,11 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
             a.renderer_.setPathTracingSunAngle(args["path_tracing_sun_angle"].get<float>());
         }
         json j = budgetJson(a.renderer_);
+        j["pipeline"] = gfx::renderPipelineName(ecs::renderPipeline());
+        for (const ecs::PsxKnob& knob : ecs::psxKnobs()) {
+            const std::string text = knob.value->toString();
+            j["psx"][knob.key + 4] = knob.value->type() == cvar::Type::String ? json(text) : json::parse(text, nullptr, false);
+        }
         j["path_tracing_realtime"] = json{{"enabled", a.renderer_.pathTracingRealtimeEnabled()},
                                           {"active", a.renderer_.pathTracingRealtimeActive()},
                                           {"supported", a.renderer_.pathTracingRealtimeSupported()},
@@ -2242,6 +2332,9 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         j["shadow_resolution_setting"] = g.shadow_resolution;
         j["shadow_distance_setting"] = g.shadow_distance;
         j["far_shadows"] = g.far_shadows;
+        j["virtual_geometry"] = g.virtual_geometry;
+        j["virtual_geometry_supported"] = a.renderer_.virtualGeometrySupported();
+        j["virtual_pixel_error"] = g.virtual_pixel_error;
         {
             json maps = json::array();
             for (std::uint32_t i = 0; i < scene::kShadowCascadeCount; ++i) {
@@ -2258,6 +2351,7 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         j["texture_filtering"] = a.renderer_.textureFiltering().anisotropy;
         j["texture_filtering_max"] = a.renderer_.maxTextureAnisotropy();
         j["texture_lod_bias"] = g.texture_lod_bias;
+        j["texture_detail"] = g.texture_detail;
         {
             static constexpr const char* kNames[] = {"off", "taa", "fsr1", "fsr3", "dlss"};
             const vk::Extent2D render = a.renderer_.renderExtent();
@@ -2329,6 +2423,7 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
                     {"shadow_draw_calls", a.renderer_.shadowDrawCalls()},
                     {"lod_triangles", a.renderer_.lodTriangles()},
                     {"lod_actors", a.renderer_.lodActors()},
+                    {"virtual_geometry", virtualGeometryJson(a.renderer_)},
                     {"culled_small_actors", a.renderer_.culledSmallActors()},
                     {"shadow_resolution", a.renderer_.shadowResolution()},
                     {"render_extent", json::array({a.renderer_.renderExtent().width, a.renderer_.renderExtent().height})},
@@ -2489,6 +2584,52 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
         j["simulate_in_editor"] = f.simulate_in_editor;
         return j;
     }
+    if (name == "fire_volume_create") {
+        const std::string wanted = args.value("preset", std::string{});
+        const gfx::FirePreset preset = fire::firePresetNamed(wanted);
+        if (preset == gfx::FirePreset::Count) {
+            throw ToolError("no hay ningun fuego '" + wanted + "' (Hoguera, Antorcha, Chimenea, Humo de chimenea, Humo negro, Coche ardiendo, Explosion)");
+        }
+        const float scale = std::clamp(args.value("scale", 1.0f), 0.05f, 50.0f);
+        ecs::Entity e;
+        if (args.contains("entity")) {
+            e = entity(arg(args, "entity"));
+            fire::FireVolume& f = e.has<fire::FireVolume>() ? e.get<fire::FireVolume>() : e.add<fire::FireVolume>();
+            f.prepare(preset);
+        } else if (args.contains("position")) {
+            Vec3 p = readVec(args, "position", {});
+            float ground = 0.0f;
+            const bool on_floor = preset != gfx::FirePreset::Torch && preset != gfx::FirePreset::ChimneySmoke;
+            if (args.value("on_ground", on_floor) && a.groundHeightAt(p.x, p.z, ground)) p.y = ground;
+            e = a.createFireVolumeEntity(preset, &p, scale);
+        } else {
+            e = a.createFireVolumeEntity(preset, nullptr, scale);
+        }
+        if (!e.valid()) throw ToolError("no se pudo crear");
+        if (args.contains("fields")) applyComponents(e, json{{"FireVolume", args["fields"]}});
+        a.commit();
+        json j = summary(e);
+        j["fire"] = fireVolumeJson(e);
+        return j;
+    }
+    if (name == "fire_volume_control") {
+        const ecs::Entity e = entity(arg(args, "entity"));
+        if (!e.has<fire::FireVolume>()) throw ToolError("'" + e.name() + "' no tiene FireVolume (fire_volume_create)");
+        const std::string action = args.value("action", std::string{});
+        if (action == "play") {
+            fire::play(e);
+        } else if (action == "stop") {
+            fire::stop(e);
+        } else if (action == "clear") {
+            fire::stop(e, true);
+        } else if (action == "restart") {
+            fire::stop(e, true);
+            fire::play(e);
+        } else {
+            throw ToolError("action: play, stop, clear o restart");
+        }
+        return fireVolumeJson(e);
+    }
     if (name == "fire_ignite") {
         const Vec3 p = readVec(args, "position", {});
         const float radius = std::max(args.value("radius", 2.0f), 0.1f);
@@ -2540,7 +2681,15 @@ json McpTools::call(const std::string& name, const json& args, bool& image, std:
                                  {"wind", json::array({st.wind.x, st.wind.y})},
                                  {"seconds", st.simulated_seconds}});
         }
-        json j{{"zones", zones}, {"playing", a.playing()}};
+        json volumes = json::array();
+        for (const entt::entity h : a.world_.registry().view<fire::FireVolume>()) {
+            const ecs::Entity e = a.world_.wrap(h);
+            volumes.push_back(fireVolumeJson(e));
+        }
+        json j{{"zones", zones}, {"volumes", volumes}, {"playing", a.playing()}};
+        const gfx::FireVolumes::Stats& gpu = a.renderer_.fireVolumeStats();
+        j["gpu"] = json{{"supported", a.renderer_.fireVolumesSupported()}, {"visible", gpu.drawn}, {"simulated", gpu.simulated},
+                        {"cells", gpu.cells}, {"memory_mb", static_cast<double>(gpu.memory_bytes) / (1024.0 * 1024.0)}};
         if (args.contains("position")) {
             const Vec3 p = readVec(args, "position", {});
             j["heat"] = fire::heatAt(a.world_, p);

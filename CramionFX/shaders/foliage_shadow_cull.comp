@@ -33,8 +33,8 @@ struct DrawCommand {
 };
 layout(std430, set = 0, binding = 2) buffer ShadowCommands {
     uint capacity[kFoliageTrees];  // sitio de cada arbol en cada mapa
-    uint used[8 * kFoliageTrees];  // cuantos van en cada lista doble: mapa * 18 + arbol
-    DrawCommand commands[];  // (mapa * 18 + arbol) * 2 + (0 malla, 1 tronco); detras, las siluetas (mapa * 18 + arbol)
+    uint used[8 * kFoliageTrees];  // cuantos van en cada lista doble: mapa * kFoliageTrees + arbol
+    DrawCommand commands[];  // (mapa * kFoliageTrees + arbol) * 2 + (0 malla, 1 tronco); detras, las siluetas (sin el * 2)
 };
 // Por arbol (a escala 1): x = y del centro sobre el pie, y = radio.
 layout(std430, set = 0, binding = 3) readonly buffer SpeciesBounds {

@@ -1,5 +1,22 @@
 [
  {
+  "version": "4.0",
+  "id": "novedades-40",
+  "fecha": "2026-12-26",
+  "titulo": "Dos motores en uno: realista y como la primera PlayStation",
+  "puntos": [
+   "Pipeline PSX: la misma escena con el aspecto de la primera PlayStation, y se cambia con el juego en marcha. 26 mandos, tope de triángulos y su propio post-procesado.",
+   "Geometría virtualizada: mallas de millones de triángulos sin preparar nada; cada trozo elige su detalle.",
+   "Los cristales y la pintura de un coche reflejan la escena de verdad, con trazado de rayos.",
+   "Fuego y humo con volumen, simulados en la gráfica: alumbran, hacen sombra y los mueve el viento.",
+   "El agua tiene el color de lo que lleva, del torrente al lago glaciar.",
+   "Bosques de hasta ocho especies a la vez, y árboles lejanos que cuestan una parte de lo que costaban.",
+   "Plantillas nuevas: primera persona, tercera persona y un valle de bosque de 2 × 2 km."
+  ],
+  "enlace": "manual/novedades-24.html#v400",
+  "texto": "Qué trae la 4.0"
+ },
+ {
   "version": "3.3",
   "id": "novedades-33",
   "fecha": "2026-12-25",

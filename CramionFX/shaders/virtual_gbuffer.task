@@ -1,0 +1,116 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+#extension GL_GOOGLE_include_directive : require
+
+// Geometria virtualizada, G-buffer: un grupo por nodo visible (virtual_cull.comp)
+// y un hilo por cluster. Cada uno decide si es el detalle que toca (basta con el
+// grupo del que salio y no con el suyo), si cae en el campo de vision, si mira
+// hacia atras (solo en mallas cerradas) y si lo tapa algo.
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+#include "virtual_common.glsl"
+#define VIRTUAL_SCENE_SET 3
+#include "virtual_scene.glsl"
+
+layout(std430, set = 2, binding = 1) readonly buffer VirtualClusters { VCluster clusters[]; };
+layout(std430, set = 2, binding = 4) readonly buffer VirtualNodes { VNode nodes[]; };
+
+// Mismo tamano y orden que GpuSkinnedPush (skinned.frag): donde el raster lleva
+// la matriz del modelo va el lote.
+layout(push_constant) uniform PushConstants {
+    uvec4 batch;  // x = primer hueco del lote en la lista, y = fase
+    uvec4 unused0;
+    uvec4 unused1;
+    uvec4 unused2;
+    vec4 base_color;
+    vec4 emissive;
+    vec4 material;
+    uint bone_offset;
+    float reflectance;
+    uint pick_id;
+    uint flags;
+} push;
+
+struct Payload {
+    uint draw;
+    uint node;
+    uint first_cluster;
+    uint mask;
+};
+taskPayloadSharedEXT Payload payload;
+
+shared uint visible_mask;
+shared uint late_mask;
+shared uint triangle_count;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        visible_mask = 0u;
+        late_mask = 0u;
+        triangle_count = 0u;
+    }
+    barrier();
+
+    VEntry entry = readEntry(push.batch.x + gl_WorkGroupID.x);
+    VDraw draw = draws[entry.draw];
+    VNode node = nodes[entry.node];
+    uint i = gl_LocalInvocationIndex;
+    bool second = push.batch.y != 0u;
+
+    if (i < node.cluster_count && (entry.mask & (1u << i)) != 0u) {
+        VCluster cluster = clusters[node.first_cluster + i];
+        // (La segunda fase repite la decision de la primera: los mismos datos.)
+        bool keep = !groupIsEnough(node.extent_parent_error.w, node.lod_sphere, draw, vview.lod_camera, vview.detail,
+                                   vview.perspective);
+        keep = keep && (cluster.extent_error.w == 0.0 ||
+                        groupIsEnough(cluster.extent_error.w, cluster.lod_sphere, draw, vview.lod_camera, vview.detail,
+                                      vview.perspective));
+        vec3 center = toWorld(draw, cluster.center_radius.xyz);
+        float radius = cluster.center_radius.w * draw.scale;
+        keep = keep && sphereInView(center, radius);
+        if (keep && (draw.flags & kDrawCone) != 0u) {
+            vec4 cone = unpackSnorm4x8(cluster.cone);
+            if (cone.w < 1.0) {
+                vec3 axis = normalize(toWorldDirection(draw, cone.xyz));
+                vec3 to = vview.camera.w != 0.0 ? center - vview.camera.xyz : vview.camera.xyz;
+                float reach = vview.camera.w != 0.0 ? radius : 0.0;
+                keep = dot(to, axis) < cone.w * length(to) + reach;
+            }
+        }
+        if (keep) {
+            bool occluded = false;
+            if (second || (vview.flags & kViewPreviousHiz) != 0u) {
+                vec3 x = toWorldDirection(draw, vec3(cluster.extent_error.x, 0.0, 0.0));
+                vec3 y = toWorldDirection(draw, vec3(0.0, cluster.extent_error.y, 0.0));
+                vec3 z = toWorldDirection(draw, vec3(0.0, 0.0, cluster.extent_error.z));
+                occluded = boxOccluded(second ? vview.view_projection : vview.hiz_view_projection, center, x, y, z);
+            }
+            if (occluded) {
+                atomicOr(late_mask, 1u << i);
+            } else {
+                atomicOr(visible_mask, 1u << i);
+                atomicAdd(triangle_count, clusterTriangles(cluster.counts));
+            }
+        }
+    }
+    barrier();
+
+    uint count = uint(bitCount(visible_mask));
+    if (i == 0u) {
+        if (late_mask != 0u) {
+            if (second) atomicAdd(vstats[kStatClustersOccluded], uint(bitCount(late_mask)));
+            else pushLate(draw, VEntry(entry.draw, entry.node, late_mask));
+        }
+        if (count != 0u) {
+            atomicAdd(vstats[kStatClusters], count);
+            atomicAdd(vstats[kStatTriangles], triangle_count);
+            if (second) atomicAdd(vstats[kStatLateClusters], count);
+        }
+    }
+    payload.draw = entry.draw;
+    payload.node = entry.node;
+    payload.first_cluster = node.first_cluster;
+    payload.mask = visible_mask;
+    EmitMeshTasksEXT(count, 1u, 1u);
+}

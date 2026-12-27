@@ -85,6 +85,10 @@ class VoxelPass {
 public:
     // Dibujar el G-buffer en lineas (vista Wireframe del editor).
     void setWireframe(bool wireframe) { wireframe_ = wireframe; }
+    // Pipeline PSX (RenderPipeline.h): el G-buffer con su version (opaca y con
+    // recorte), que se crea la primera vez.
+    void setPsx(bool psx);
+    void preparePsx();  // la crea, si no estaba (en otro hilo si aqui no se usa)
     static constexpr std::uint32_t kMaxQuadsPerSection = 32768;
 
     void create(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& frame_layout,
@@ -244,7 +248,8 @@ private:
     };
 
     void createPipelines(const VulkanDevice& device, std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
-                         vk::Format depth_format, vk::Format shadow_format);
+                         vk::Format depth_format, vk::Format shadow_format,
+                         bool psx = false);
     Allocation allocate(std::uint64_t bytes);
     void release(const Allocation& allocation);
     void retire(const Allocation& allocation);
@@ -308,6 +313,12 @@ private:
     // TESELADO: caras opacas cercanas con relieve teselado (sin discard), y en lineas (vista Wireframe).
     vk::raii::Pipeline gbuffer_tess_pipeline_{nullptr};
     vk::raii::Pipeline gbuffer_tess_wire_pipeline_{nullptr};
+    vk::raii::Pipeline psx_pipeline_{nullptr};
+    vk::raii::Pipeline psx_opaque_pipeline_{nullptr};
+    bool psx_ = false;
+    bool psx_tried_ = false;
+    std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats_{};  // (para crearlas despues)
+    vk::Format depth_format_ = vk::Format::eUndefined;
     // Capas con algun texel recortado (alfa < 128): sus caras van a los grupos 8-15.
     std::vector<std::uint8_t> layer_cutout_;
     bool wireframe_ = false;

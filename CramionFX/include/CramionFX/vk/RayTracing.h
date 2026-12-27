@@ -122,6 +122,8 @@ public:
         std::vector<ExtraMaterial> materials;
         // Sus vertices se pueden reescribir despues (updateExtraVertices).
         bool updatable = false;
+        // Un terreno: con sitio para las fotos de su suelo (setGround).
+        bool ground = false;
     };
     // Textura de una malla extra: datos propios (RGBA8 con sus mips, el
     // primero el mayor; cuadrada) o una capa de un array de otro pase (se crea
@@ -133,6 +135,29 @@ public:
         vk::Format format = vk::Format::eUndefined;
         std::uint32_t layer = 0;
         std::uint32_t mip_count = 1;
+    };
+    // Las fotos del suelo de un terreno, para los reflejos nitidos. Los rayos
+    // ven su color horneado (un texel por metro) y con eso una ladera en la
+    // chapa de un coche o en un charco es una mancha lisa: encima se pone la
+    // foto de la capa que manda en ese sitio (rt_common.glsl, groundPhoto).
+    static constexpr std::uint32_t kGroundLayers = 8;
+    struct GroundLayer {
+        float metres = 0.0f;  // lo que mide la foto en el suelo (0 = capa sin foto)
+        core::Vec3 mean{};    // su media (sRGB)
+        core::Vec3 tint{1.0f, 1.0f, 1.0f};
+        float relief = 0.0f;  // fuerza de su normal map (0 = no trae)
+    };
+    struct GroundPhotos {
+        std::shared_ptr<const void> owner;  // el dueno de las imagenes: siguen vivas mientras las vean los rayos
+        vk::Image color{};                  // un array: una foto por capa
+        vk::Image normal{};
+        vk::Format color_format = vk::Format::eUndefined;
+        vk::Format normal_format = vk::Format::eUndefined;
+        std::uint32_t color_mips = 1;
+        std::uint32_t normal_mips = 1;
+        std::array<GroundLayer, kGroundLayers> layers{};
+        float size = 0.0f;    // lado del terreno (m): la UV de su malla va de 0 a 1
+        float height = 0.0f;  // altura de su origen
     };
     struct ExtraScene {
         std::vector<ExtraMesh> meshes;
@@ -168,15 +193,27 @@ public:
     // Debe coincidir con el bloque de push constants de rt_common.glsl.
     struct Push {
         core::Mat4 previous_view_projection = core::Mat4::identity();
-        core::Vec4 params{};  // x = numero de frame, y = hay frame anterior valido
+        core::Vec4 params{};  // x = numero de frame, y = hay frame anterior valido (z, segun el pase)
     };
 
     // CacheResolve: la cache de radiancia en el mundo (rt_cache_resolve.comp),
     // despues de la GI; se lanza con cacheResolveExtent(). PathTrace: el path
     // tracing (path_trace.comp) a resolucion completa.
     // Shadows: sombras del sol y de las luces locales (rt_shadows.comp) a resolucion completa.
-    enum class Pass : std::uint32_t { Gi = 0, Reflections = 1, CacheResolve = 2, PathTrace = 3, Shadows = 4 };
-    static constexpr std::uint32_t kPassCount = 5;
+    // GlassReflections: los reflejos del vidrio (rt_reflections.comp con kGlass), con
+    // lo que lee de setGlass; params.z = nivel minimo de la imagen de la pantalla.
+    enum class Pass : std::uint32_t {
+        Gi = 0,
+        Reflections = 1,
+        CacheResolve = 2,
+        PathTrace = 3,
+        Shadows = 4,
+        GlassReflections = 5,
+        // Los del barniz de lo opaco (kCoat), en la misma imagen y antes: los lee la
+        // iluminacion, y el vidrio la escribe despues.
+        CoatReflections = 6
+    };
+    static constexpr std::uint32_t kPassCount = 7;
     // Entradas de la cache (debe coincidir con kCacheSize de rt_common.glsl).
     static constexpr std::uint32_t kCacheEntries = 1u << 19;
     static vk::Extent2D cacheResolveExtent() { return vk::Extent2D{1024, kCacheEntries / 1024}; }
@@ -248,6 +285,9 @@ public:
     // trozo de terreno en el mismo hueco), su BLAS se construye entera.
     void updateExtraVertices(std::uint32_t extra_index, std::vector<Vertex> vertices, bool rebuild = false);
     void updateExtraTexture(std::uint32_t texture_index, std::vector<std::vector<std::uint8_t>> mips);
+    // Las fotos del suelo de una malla extra con `ground` (o sus tintes, si ya
+    // las tiene). Sin parar la GPU: cada set las ve en su siguiente uso.
+    void setGround(std::uint32_t extra_index, const GroundPhotos& photos);
     // Una malla extra `updatable` mas (un solo material opaco, con su textura
     // propia) sin rehacer la escena: sus datos al final de los buffers y su
     // BLAS en el siguiente recordUpdates, como addModel. Devuelve su indice (y
@@ -300,6 +340,17 @@ public:
     void setPlantShadow(const VulkanDevice& device, std::uint32_t frame_index, vk::Sampler sampler, vk::ImageView map);
     void updateFrameSet(const VulkanDevice& device, std::uint32_t frame_index,
                         const FrameInputs& inputs);
+    // Lo suyo del pase GlassReflections, en todos los frames y despues de
+    // updateFrameSet (que lo pisa). Con la GPU parada.
+    struct GlassInputs {
+        vk::ImageView surface;  // la luna de delante: normal y rugosidad (glass_surface.frag)
+        vk::ImageView depth;    // su profundidad
+        vk::ImageView scene;    // la imagen de este frame sin el vidrio, con mips
+        vk::ImageView output;   // storage RGBA16F
+        vk::Sampler sampler;
+        vk::Sampler scene_sampler;
+    };
+    void setGlass(const VulkanDevice& device, const GlassInputs& inputs);
     // Ocupacion de los voxeles (VoxelOccupancy: etiquetas y celdas) que ven
     // todos los rayos (set 0, bindings 11 y 12). Nulos = sin bloques. Los sets
     // de cada frame se reescriben en su siguiente recordUpdates.

@@ -22,11 +22,13 @@
 #include "CramionCore/ecs/AnimatorController.h"
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/environment/Environment.h"
+#include "CramionCore/foliage/TreeSlots.h"
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/terrain/Terrain.h"
 #include "CramionCore/anim/Humanoid.h"
 #include "CramionCore/anim/Procedural.h"
 #include "CramionCore/anim/Creature.h"
+#include "CramionCore/anim/AnimationLod.h"
 #include "CramionCore/anim/PhysBones.h"
 #include "CramionCore/water/Ripples.h"
 #include "CramionCore/water/Water.h"
@@ -78,6 +80,10 @@ public:
         // Dibujar las camaras con Target Texture (Render Textures). La segunda
         // vista del editor no (ya lo hizo la principal este frame).
         bool render_textures = true;
+        // Otra camara que tambien se dibuja este frame (el editor, con la Escena
+        // y el Juego a la vista a la vez): las animaciones van al ritmo que pida
+        // la que las ve mas cerca.
+        const scene::Camera* other_view = nullptr;
     };
 
     explicit RenderSync(assets::AssetManager& assets) : assets_(assets) {}
@@ -357,8 +363,7 @@ private:
         // humanoide primero (si se apoyan) y luego las cadenas con suelo.
         ik::GroundState ground;
         std::uint64_t ground_key = 0;  // que patas son (si cambian, se empieza de cero)
-        bool limb_valid[4] = {false, false, false, false};
-        core::Vec3 limb[4]{};          // objetivo de cada mano y pie (mundo)
+        ik::GoalFollow limb[4];        // objetivo de cada mano y pie
         // Pies bloqueados (humanoide).
         struct FootLock {
             bool has_last = false;
@@ -389,8 +394,15 @@ private:
         IKSmoothing ik;
         // Transiciones inerciales (controlador y cambios de clip).
         anim::Inertializer inertial;
-        // LOD de animacion (anim.lod.*): tiempo de los frames que no se evaluaron.
+        // LOD de animacion (anim.lod.*): tiempo de los frames que no se evaluaron,
+        // a que frame le toca, las poses de entre medias y si ya tuvo alguna.
         float lod_dt = 0.0f;
+        anim::AnimationPace lod_pace;
+        anim::PoseBlend lod_blend;
+        bool lod_posed = false;
+        // Las piezas de un mismo modelo van a la vez (si no, se despegan): su
+        // padre, o nulo si va por su cuenta. Con rig_structure.
+        entt::entity lod_group = entt::null;
         // Sin nada que lo anime (rigido, sin Animator con clips ni controlador,
         // sin tela ni Motion Matching): no se crea su Animator (un edificio no
         // lo necesita). Sus huesos son la pose de reposo del modelo
@@ -448,9 +460,27 @@ private:
     // variante). Si no, y tiene variantes, es "solo base de variantes"
     // (Scene::setVariantBaseOnly): el renderizador no lo sube.
     std::vector<std::uint8_t> model_direct_use_;
-    // Cada cuantos frames se anima un objeto segun su distancia a la camara y
-    // si esta delante (1 = todos).
-    int animationLodInterval(const Entity& e, const scene::Scene& scene) const;
+    // Las vistas que se dibujan este frame (la del juego o la del editor, la
+    // otra del editor y las Render Textures): con ellas se decide cada cuantos
+    // frames se anima cada personaje (anim::animationInterval).
+    void gatherLodViews(World& world, const scene::Scene& scene, const gfx::VulkanRenderer& renderer,
+                        const Options& options);
+    std::vector<anim::LodView> lod_views_;
+    float lod_frame_seconds_ = 0.0f;  // lo que dura un frame (media)
+    // Toca evaluar la pose de `e` en este frame. `interval`: cada cuantos va.
+    bool animationDue(const Entity& e, AnimationState& state, int& interval);
+    // Lo decidido para las piezas de un modelo (la primera que pasa decide).
+    struct LodGroup {
+        std::uint64_t frame = 0;
+        anim::AnimationPace pace;
+        int interval = 1;
+        bool due = true;
+    };
+    std::unordered_map<entt::entity, LodGroup> lod_groups_;
+    std::vector<core::Mat4> lod_bones_;
+    // Un nodo del esqueleto como se esta viendo (con las poses intermedias): lo
+    // que cuelga de un hueso va con el.
+    static core::Mat4 shownGlobal(AnimationState& state, int node);
     std::size_t anim_lod_evaluated_ = 0;
     std::size_t anim_lod_skipped_ = 0;
     struct ClipKey {
@@ -707,6 +737,10 @@ private:
     std::unordered_map<entt::entity, SocketBone> socket_bones_;
     int socketBone(entt::entity socket, const asset::ModelData& data, const std::string& bone);
     void updateSockets(World& world, scene::Scene& scene);
+    // Donde esta `target` (mundo) si cuelga de un hueso de este mismo personaje, con la pose de este frame: el
+    // guardamanos del arma que lleva en la otra mano. updateSockets lo deja donde estaba el hueso el frame anterior.
+    bool carriedByBone(Entity entity, Entity target, const ik::Pose& pose, const asset::ModelData& data,
+                       core::Mat4& out) const;
     void applyInverseKinematics(World& world, Entity entity, const InverseKinematics& ik, anim::Animator& animator,
                                 const asset::ModelData& data, std::uint32_t model, IKSmoothing& smooth,
                                 float delta_seconds);
@@ -807,11 +841,17 @@ private:
     std::shared_ptr<ForestFresh> foliage_fresh_;  // lo que siembra el job en marcha (para la cache)
     std::uint64_t foliage_seed_serial_ = 0;
     std::uint64_t foliage_cache_generation_ = 0;  // World::sceneGeneration de la cache
-    // El bosque que decide las especies y los ajustes de toda la vegetacion.
-    // Fijo mientras siga activo: antes era el primero de la vista de EnTT, que
+    // Las especies de todos los bosques, cada una en su hueco de la tarjeta grafica.
+    // `serial` sube cuando cambia el reparto; `key`: con que especies se hizo.
+    foliage::TreeSlots foliage_slots_;
+    std::uint64_t foliage_slots_serial_ = 0;
+    std::uint64_t foliage_slots_key_ = 0;
+    // El bosque que decide los ajustes de toda la vegetacion (distancias, viento, capas
+    // y aspecto). Fijo mientras siga activo: antes era el primero de la vista de EnTT, que
     // cambia con cada celda que entra o sale (rehacia los arboles y cambiaba
     // la forma de todos los del mapa al hacer streaming).
     entt::entity foliage_species_owner_ = entt::null;
+    std::array<asset::TreeSpecies, foliage::TreeSlots::kPerForest> foliage_owner_species_{};  // las suyas
     std::uint64_t foliage_species_generation_ = 0;
     // Sin dueño y con un solo bosque activo distinto: se adopta solo si sigue
     // solo un rato (el editor, o el ultimo que queda). Con streaming el primer

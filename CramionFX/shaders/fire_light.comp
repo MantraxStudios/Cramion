@@ -1,0 +1,155 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// La luz dentro del humo, celda a celda: cuanto humo hay hasta el sol (y si algo
+// de la escena lo tapa), el cielo que se ve por cada lado, el resplandor de la
+// llama (por dentro y desde abajo) y las lamparas cercanas. El rayo que dibuja
+// (fire_trace.comp) solo la lee.
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+#include "fire_volume.glsl"
+
+const int kShadowCascadeCount = 4;
+layout(set = 1, binding = 7) uniform ShadowBuffer {
+    mat4 light_view_projection[kShadowCascadeCount];
+    vec4 split_distances;
+    vec4 texel_world_sizes;
+    vec4 params;  // x = resolucion, y = intensidad de la sombra
+    mat4 far_view_projection[4];
+    vec4 far_texels;
+    vec4 far_params;
+} shadows;
+layout(set = 1, binding = 8) uniform sampler2DArrayShadow shadow_map;
+#define FAR_SHADOW_MAP shadow_map
+#include "far_shadows.glsl"
+layout(set = 1, binding = 9) uniform sampler2DArray cloud_shadow_map;
+#define CLOUD_LAYER_NO_FIRE
+#include "cloud_layer.glsl"
+layout(set = 1, binding = 10) readonly buffer Irradiance { vec4 coefficients[9]; } irradiance_sh;
+
+vec3 skyLight(vec3 n) {
+    vec3 result = irradiance_sh.coefficients[0].rgb * 0.282095;
+    result += irradiance_sh.coefficients[1].rgb * 0.488603 * n.y;
+    result += irradiance_sh.coefficients[2].rgb * 0.488603 * n.z;
+    result += irradiance_sh.coefficients[3].rgb * 0.488603 * n.x;
+    result += irradiance_sh.coefficients[4].rgb * 1.092548 * n.x * n.y;
+    result += irradiance_sh.coefficients[5].rgb * 1.092548 * n.y * n.z;
+    result += irradiance_sh.coefficients[6].rgb * 0.315392 * (3.0 * n.z * n.z - 1.0);
+    result += irradiance_sh.coefficients[7].rgb * 1.092548 * n.x * n.z;
+    result += irradiance_sh.coefficients[8].rgb * 0.546274 * (n.x * n.x - n.y * n.y);
+    return max(result, vec3(0.0));
+}
+
+// 1 si al punto le llega el sol (las cascadas; fuera de todas, las lejanas).
+float sceneSun(vec3 world) {
+    float view_depth = -(camera.view * vec4(world, 1.0)).z;
+    int cascade = kShadowCascadeCount;
+    for (int i = 0; i < kShadowCascadeCount; ++i) {
+        if (view_depth < shadows.split_distances[i]) {
+            cascade = i;
+            break;
+        }
+    }
+    for (; cascade < kShadowCascadeCount; ++cascade) {
+        vec4 clip = shadows.light_view_projection[cascade] * vec4(world, 1.0);
+        vec3 p = clip.xyz / clip.w;
+        vec2 uv = p.xy * 0.5 + 0.5;
+        if (p.z > 1.0 || p.z < 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
+        float lit = texture(shadow_map, vec4(uv, float(cascade), p.z));
+        return mix(1.0, withFarSunShadow(lit, view_depth, world), shadows.params.y);
+    }
+    return mix(1.0, farSunShadow(world), shadows.params.y);
+}
+
+void main() {
+    FireVolumeGpu v = FIRE_VOLUME;
+    ivec3 cell = ivec3(gl_GlobalInvocationID);
+    ivec3 n = v.grid.xyz;
+    if (any(greaterThanEqual(cell, n))) return;
+    // La mitad de las celdas en cada cuadro (`info.z` = 1: ya hay luz de antes).
+    if (push.info.z != 0 && ((cell.x + cell.y + cell.z + push.info.w) & 1) != 0) return;
+    bool tiled = fireFlag(v, kFireTiled);
+    vec3 size = vec3(n);
+    float h = v.box_min.w;
+    vec3 g = vec3(cell) + 0.5;
+    vec3 uvw = g / size;
+
+    // Sin nada cerca, nadie va a leer esta celda.
+    if (textureLod(glow_in, uvw, 1.0).a <= 1.0e-5 && textureLod(glow_in, uvw, 2.0).a <= 1.0e-5) {
+        imageStore(light_out, cell, vec4(0.0, 0.0, 0.0, 0.0));
+        return;
+    }
+    vec3 world = v.box_min.xyz + g * h;
+    float shift = fract(dot(vec3(cell), vec3(0.7548777, 0.5698403, 0.4323021)) + fire.sun.w * 0.61803399);
+
+    // --- Hasta el sol ---
+    float tau = 0.0;
+    if (dot(fire.sun.rgb, vec3(1.0)) > 1.0e-4) {
+        vec3 toward = fire.to_sun.xyz / h;  // celdas por metro
+        float along = 0.35 * h;
+        float stride = 0.8 * h;
+        for (int i = 0; i < 18; ++i) {
+            float t = along + stride * (0.25 + 0.5 * shift);
+            vec3 p = g + toward * t;
+            if (fireOutside(p, size, tiled)) break;
+            float level = clamp(log2(stride / h), 0.0, 3.0);
+            tau += textureLod(glow_in, fireWrap(p, size, tiled), level).a * stride;
+            along += stride;
+            stride *= 1.22;
+            if (tau > 30.0) break;
+        }
+        float lit = sceneSun(world) * cloudSunlight(cloud_shadow_map, fire.cloud_shadow, world, fire.to_sun.xyz);
+        tau += -3.0 * log(max(lit, 1.0e-6));
+    }
+
+    // --- De todas partes: seis conos ---
+    const vec3 kCones[6] = vec3[6](vec3(0.0, 1.0, 0.0), vec3(0.0, -1.0, 0.0), vec3(1.0, 0.0, 0.0),
+                                   vec3(-1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0));
+    float turn = 6.2831853 * shift;
+    vec2 spin = vec2(cos(turn), sin(turn));
+    vec3 around = vec3(0.0);
+    for (int i = 0; i < 6; ++i) {
+        vec3 direction = kCones[i];
+        // (Los de los lados giran con la celda y el cuadro: no se ven las seis direcciones.)
+        if (i > 1) direction = normalize(vec3(direction.x * spin.x - direction.z * spin.y, 0.18, direction.x * spin.y + direction.z * spin.x));
+        float seen = 1.0;
+        vec3 light = vec3(0.0);
+        float t = 0.6 * h;
+        float stride = 1.1 * h;
+        for (int k = 0; k < 6; ++k) {
+            float middle = t + 0.5 * stride;
+            vec3 p = g + direction * (middle / h);
+            if (fireOutside(p, size, tiled)) break;
+            vec4 glow = textureLod(glow_in, fireWrap(p, size, tiled), clamp(log2(middle * 1.1 / h), 0.0, 3.0));
+            // (Casi toda la luz que choca con el humo sigue hacia delante: tapa menos de lo que parece.)
+            float through = exp(-0.65 * glow.a * stride);
+            light += seen * glow.rgb * (glow.a > 1.0e-4 ? (1.0 - through) / (0.65 * glow.a) : stride);
+            seen *= through;
+            t += stride;
+            stride *= 1.75;
+        }
+        vec3 beyond = direction.y < -0.5 ? fire.ground.rgb : skyLight(direction) * fire.ground.w;
+        around += light + beyond * seen;
+    }
+    around *= 1.0 / 6.0;
+
+    // --- Las lamparas de la escena ---
+    // (La de su propia llama no: su resplandor ya esta contado arriba.)
+    float own = v.emit.x > 0.0 ? 0.9 / v.flow.z + max(v.source_size.x, v.source_size.z) : 0.0;
+    for (int i = 0; i < fire.counts.x; ++i) {
+        vec3 to = fire.light_position[i].xyz - world;
+        if (fireFlag(v, kFireZone)) {
+            vec3 at = fire.light_position[i].xyz;
+            if (all(greaterThan(at.xz, v.zone.xy)) && all(lessThan(at.xz, v.zone.xy + v.zone.z)) && at.y - fireZoneGround(v, at.xz) < 2.0 * v.zone.w) continue;
+        } else if (distance(fire.light_position[i].xyz, v.source.xyz + vec3(0.0, 0.4 / v.flow.z, 0.0)) < own) {
+            continue;
+        }
+        float reach = fire.light_position[i].w;
+        float d2 = dot(to, to);
+        if (d2 >= reach * reach) continue;
+        float window = 1.0 - (d2 * d2) / (reach * reach * reach * reach);
+        around += fire.light_color[i].rgb * (window * window / max(d2, 0.25));
+    }
+    imageStore(light_out, cell, vec4(min(around, vec3(30000.0)), min(tau, 200.0)));
+}

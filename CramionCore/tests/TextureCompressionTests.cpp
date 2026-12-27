@@ -5,6 +5,8 @@
 //   - Los mips del color se promedian en espacio lineal.
 //   - Claves portables (el juego exportado): la misma con otra carpeta del
 //     proyecto, y la cache de solo lectura no escribe nada nuevo.
+//   - Los mips que pide cada modelo (TextureDetail.h): ni uno menos de los que
+//     muestrea la GPU.
 //   - prepareExportTexture deja la textura en la cache del editor y devuelve
 //     la clave que buscara el juego.
 
@@ -12,7 +14,9 @@
 #include <CramionFX/asset/ImageFile.h>
 #include <CramionFX/asset/Model.h>
 #include <CramionFX/asset/TextureCompression.h>
+#include <CramionFX/asset/TextureDetail.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -107,9 +111,142 @@ std::size_t ddsCount(const std::filesystem::path& folder) {
     return n;
 }
 
+// Un cuadrado de `side` m partido en `cells` x `cells`, con `repeat` vueltas de
+// la textura de lado a lado y `materials` materiales en franjas.
+asset::ModelData quad(float side, float repeat, int cells = 8, std::uint32_t texture_side = 2048) {
+    asset::ModelData model;
+    model.name = "Pared";
+    std::vector<asset::SkinnedVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    for (int y = 0; y <= cells; ++y) {
+        for (int x = 0; x <= cells; ++x) {
+            asset::SkinnedVertex v{};
+            const float u = static_cast<float>(x) / static_cast<float>(cells);
+            const float w = static_cast<float>(y) / static_cast<float>(cells);
+            v.position = core::Vec3{(u - 0.5f) * side, (w - 0.5f) * side, 0.0f};
+            v.normal = core::Vec3{0.0f, 0.0f, 1.0f};
+            v.uv = core::Vec2{u * repeat, w * repeat};
+            vertices.push_back(v);
+        }
+    }
+    const auto row = static_cast<std::uint32_t>(cells + 1);
+    for (std::uint32_t y = 0; y < static_cast<std::uint32_t>(cells); ++y) {
+        for (std::uint32_t x = 0; x < static_cast<std::uint32_t>(cells); ++x) {
+            const std::uint32_t i = y * row + x;
+            for (const std::uint32_t k : {i, i + 1, i + row, i + 1, i + row + 1, i + row}) indices.push_back(k);
+        }
+    }
+    asset::SubMesh submesh{};
+    submesh.index_count = static_cast<std::uint32_t>(indices.size());
+    model.vertices = vertices;
+    model.indices = indices;
+    model.submeshes = {submesh};
+    asset::TextureData texture;
+    texture.width = texture.height = texture_side;
+    model.textures = {texture};
+    asset::MaterialData material;
+    material.albedo_texture = 0;
+    model.materials = {material};
+    return model;
+}
+
+std::vector<asset::TextureSize> sizesOf(const asset::ModelData& model) {
+    std::vector<asset::TextureSize> sizes;
+    for (const asset::TextureData& texture : model.textures) sizes.push_back(asset::textureSize(texture));
+    return sizes;
+}
+
+void testTextureDetail() {
+    std::cout << "Mips que pide cada modelo: texeles contra pixeles\n";
+    // 2048 texeles en 2 m = 1024 por metro; el radio de la caja es 1,414 m.
+    const asset::ModelData wall = quad(2.0f, 1.0f);
+    const asset::TextureDetail detail = asset::textureDetail(wall, sizesOf(wall));
+    check(std::fabs(detail.texels / detail.radius - 1024.0f) < 2.0f, "2048 px en 2 m: 1024 texeles por metro");
+    const asset::ModelData tiled = quad(2.0f, 4.0f);
+    check(std::fabs(asset::textureDetail(tiled, sizesOf(tiled)).texels / detail.texels - 4.0f) < 0.02f,
+          "repetida 4 veces, 4 veces mas texeles");
+    asset::ModelData tiling = quad(2.0f, 1.0f);
+    tiling.materials[0].uv_scale = core::Vec2{4.0f, 4.0f};
+    check(std::fabs(asset::textureDetail(tiling, sizesOf(tiling)).texels / detail.texels - 4.0f) < 0.02f,
+          "y con el tiling del material, igual");
+    // La misma malla en centimetros: los mismos texeles en su radio.
+    asset::ModelData centimeters = quad(200.0f, 1.0f);
+    check(std::fabs(asset::textureDetail(centimeters, sizesOf(centimeters)).texels / detail.texels - 1.0f) < 0.01f,
+          "no depende de las unidades del modelo");
+
+    // El mip que elige la GPU, a la misma distancia: nunca se quita uno que use.
+    bool never_blurry = true;
+    bool saves = false;
+    for (float distance = 0.5f; distance < 300.0f; distance *= 1.07f) {
+        const float pixels_per_meter = 935.0f / distance;  // 1080p, 60 grados
+        const int lod = asset::textureLodFor(detail.texels, detail.radius * pixels_per_meter);
+        const float gpu = std::max(std::log2(1024.0f / pixels_per_meter), 0.0f);
+        never_blurry = never_blurry && static_cast<float>(lod) <= gpu + 1e-3f;
+        saves = saves || (lod >= 3 && static_cast<float>(lod) > gpu - 1.0f);
+    }
+    check(never_blurry, "a ninguna distancia le falta el mip que muestrea la GPU");
+    check(saves, "y de lejos se quitan los que sobran");
+
+    // El caso que se veia mal: un personaje (atlas de 2K sobre 1,8 m) a 4 m con
+    // DLSS Rendimiento en 1080p. Antes media 109 pixeles internos: un cuarto.
+    {
+        const float need = 1.0f * 874.0f / (4.0f - 1.0f);  // salida 1009 px de alto
+        const float texels = 900.0f;                       // ~900 texeles por metro
+        check(asset::textureLodFor(texels, need) <= 1, "un personaje a 4 m no baja de la mitad (antes, un cuarto)");
+        check(asset::textureLodFor(texels, 874.0f / 1.2f) == 0, "y a 2 m, entera");
+    }
+    // Una taza de 10 cm con una textura de 2K, a medio metro.
+    {
+        const asset::ModelData cup = quad(0.1f, 1.0f);
+        const asset::TextureDetail d = asset::textureDetail(cup, sizesOf(cup));
+        const int lod = asset::textureLodFor(d.texels, d.radius * 935.0f / 0.45f);
+        check(lod == 3 && 0.1f * 935.0f / 0.45f < 2048.0f / 8.0f, "un objeto pequeno, los mips que caben en sus pixeles");
+    }
+
+    // Texturas de distinto tamano en la misma malla: cada una pierde las suyas.
+    asset::ModelData mixed = quad(2.0f, 1.0f, 8, 4096);
+    asset::TextureData small;
+    small.width = small.height = 512;
+    mixed.textures.push_back(small);
+    mixed.materials[0].normal_texture = 1;
+    const asset::TextureDetail both = asset::textureDetail(mixed, sizesOf(mixed));
+    check(both.keep[0] == 0 && both.keep[1] == 3 && both.level(0, 3) == 3 && both.level(1, 3) == 0 && both.level(1, 5) == 2,
+          "una de 512 junto a una de 4K empieza a perder mips 3 niveles despues");
+    // Una paleta (toda la UV en un punto) no se toca: con menos mips se mezclan sus colores.
+    asset::ModelData palette = quad(2.0f, 0.0f, 8, 64);
+    const asset::TextureDetail flat = asset::textureDetail(palette, sizesOf(palette));
+    check(flat.texels == 0.0f && asset::textureLodFor(flat.texels, 1.0f) == 0, "una paleta de colores siempre va entera");
+    // Un par de triangulos con la UV muy estirada no obligan a guardarla entera.
+    asset::ModelData stretched = quad(2.0f, 1.0f);
+    std::vector<asset::SkinnedVertex> vertices = stretched.vertices.get();
+    vertices[0].uv = vertices[1].uv;
+    stretched.vertices = vertices;
+    check(std::fabs(asset::textureDetail(stretched, sizesOf(stretched)).texels / detail.texels - 1.0f) < 0.05f,
+          "un triangulo estirado no cambia la cuenta");
+    // Un .crshader pone sus propias UV: no se sabe, como mucho lo de siempre.
+    asset::ModelData custom = quad(2.0f, 40.0f);
+    custom.materials[0].surface_shader = 0;
+    check(asset::textureLodFor(asset::textureDetail(custom, sizesOf(custom)).texels, 401.0f) == 0,
+          "con un shader propio, entera desde 400 pixeles");
+
+    // La caja: una pared de 100 m de la que se esta a 30 no se tiene encima.
+    const core::Mat4 at = core::translate(core::Vec3{0.0f, 0.0f, -30.0f});
+    check(std::fabs(asset::boxSurfaceDistance(at, core::Vec3{-50.0f, 0.0f, -0.5f}, core::Vec3{50.0f, 6.0f, 0.5f},
+                                              core::Vec3{0.0f, 1.7f, 0.0f}) - 29.5f) < 1e-3f,
+          "la distancia a una pared larga es a su cara, no a su esfera");
+    check(asset::boxSurfaceDistance(core::Mat4::identity(), core::Vec3{-1.0f}, core::Vec3{1.0f}, core::Vec3{0.5f}) == 0.0f,
+          "dentro de la caja, cero");
+
+    // Con la VRAM justa cede mas lo pequeno.
+    check(asset::textureLodShare(0.02f) == 1.0f && asset::textureLodShare(1.0f) < 0.34f &&
+              asset::textureLodShare(0.3f) < asset::textureLodShare(0.15f),
+          "sin memoria, lo pequeno en pantalla cede entero y lo de delante un tercio");
+}
+
 }  // namespace
 
 int main() {
+    testTextureDetail();
     const std::filesystem::path root = std::filesystem::temp_directory_path() / "cramion_texture_tests";
     std::filesystem::remove_all(root);
     const std::filesystem::path assets = root / "Proyecto" / "Assets";

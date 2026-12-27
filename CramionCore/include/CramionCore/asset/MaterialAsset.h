@@ -72,6 +72,9 @@ struct MaterialAsset {
     ReliefMode relief = ReliefMode::Parallax;
     float tessellation_density = 16.0f;  // teselacion maxima por borde (1..64)
     bool parallax_shadows = true;        // el relieve se sombrea a si mismo (sol)
+    // Detalle de cerca: donde la textura se ve ampliada, nitidez, grano y
+    // relieve mas finos que sus texeles (0 = nada, 1 = normal, hasta 1.875).
+    float close_detail = 1.0f;
 
     // Modelo de Disney y sus parametros (0..1 salvo donde se indica).
     ShadingModel shading = ShadingModel::Standard;

@@ -10,6 +10,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdlib>
+#include <iostream>
 #include <optional>
 
 namespace cramion::gfx {
@@ -200,6 +201,9 @@ void VoxelPass::destroy() {
     gbuffer_opaque_lite_pipeline_ = nullptr;
     gbuffer_tess_pipeline_ = nullptr;
     gbuffer_tess_wire_pipeline_ = nullptr;
+    psx_pipeline_ = nullptr;
+    psx_opaque_pipeline_ = nullptr;
+    psx_ = psx_tried_ = false;
     sampler_ = nullptr;
     pool_ = nullptr;
     layout_ = nullptr;
@@ -213,8 +217,28 @@ void VoxelPass::destroy() {
     device_ = nullptr;
 }
 
+void VoxelPass::setPsx(bool psx) {
+    psx_ = psx;
+    if (psx) preparePsx();
+}
+
+void VoxelPass::preparePsx() {
+    if (psx_tried_ || device_ == nullptr) return;
+    psx_tried_ = true;
+    try {
+        const compat::SpecializationScope scope(compat::kPsxConstant);
+        createPipelines(*device_, gbuffer_formats_, depth_format_, vk::Format::eUndefined, /*psx=*/true);
+    } catch (const std::exception& e) {
+        std::cerr << "[Voxeles] Sin la version PSX de los bloques: " << e.what() << "\n";
+    }
+}
+
 void VoxelPass::createPipelines(const VulkanDevice& device, std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
-                                vk::Format depth_format, vk::Format shadow_format) {
+                                vk::Format depth_format, vk::Format shadow_format, bool psx) {
+    if (!psx) {
+        gbuffer_formats_ = gbuffer_formats;
+        depth_format_ = depth_format;
+    }
     const vk::raii::ShaderModule vertex = shaders::loadModule(device, "voxel.vert.spv");
     const vk::raii::ShaderModule fragment = shaders::loadModule(device, "voxel.frag.spv");
     const vk::raii::ShaderModule shadow_fragment = shaders::loadModule(device, "voxel_shadow.frag.spv");
@@ -275,8 +299,8 @@ void VoxelPass::createPipelines(const VulkanDevice& device, std::array<vk::Forma
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
         info.layout = *layout_;
-        gbuffer_pipeline_ = compat::makeGraphicsPipeline(device, info);
-        if (device.fillModeNonSolidSupported()) {
+        if (!psx) gbuffer_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        if (!psx && device.fillModeNonSolidSupported()) {
             raster.polygonMode = vk::PolygonMode::eLine;
             gbuffer_wire_pipeline_ = compat::makeGraphicsPipeline(device, info);
             raster.polygonMode = vk::PolygonMode::eFill;
@@ -297,6 +321,11 @@ void VoxelPass::createPipelines(const VulkanDevice& device, std::array<vk::Forma
             info.setStages(variant_stages);
             return compat::makeGraphicsPipeline(device, info);
         };
+        if (psx) {  // (setPsx: solo estas dos)
+            psx_pipeline_ = variant(false, false);
+            psx_opaque_pipeline_ = variant(false, true);
+            return;
+        }
         gbuffer_lite_pipeline_ = variant(true, false);
         gbuffer_opaque_pipeline_ = variant(false, true);
         gbuffer_opaque_lite_pipeline_ = variant(true, true);
@@ -1008,6 +1037,13 @@ void VoxelPass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t 
     cmd.bindIndexBuffer(*quad_indices_.handle(), 0, vk::IndexType::eUint32);
     drawn_quads_ = drawn_far_quads_ = drawn_tess_quads_ = 0;
     draw_calls_ = 0;
+    if (psx_ && !wire && *psx_pipeline_ && *psx_opaque_pipeline_) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *psx_opaque_pipeline_);
+        drawSections(cmd, visible_keys_, nullptr, nullptr, false, 0);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *psx_pipeline_);
+        drawSections(cmd, visible_keys_, nullptr, nullptr, false, 1);
+        return;
+    }
     if (tess) {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, wire ? *gbuffer_tess_wire_pipeline_ : *gbuffer_tess_pipeline_);
         drawSections(cmd, visible_keys_, nullptr, nullptr, false, 0, 1);

@@ -21,6 +21,7 @@
 
 #include "Dialogs.h"
 #include "ProjectTemplates.h"
+#include "TemplateBuilder.h"
 
 #include <CramionUpdater/NotesView.h>
 
@@ -213,210 +214,27 @@ void EditorApp::drawTemplateArt(ImDrawList* draw, ImVec2 a, ImVec2 b, const Proj
             draw->AddLine(ImVec2(a.x, horizon), ImVec2(b.x, horizon), scaled(accent, 1.5f, 160), 1.5f);
             break;
         }
-        case TemplateArt::ThirdPerson: {
-            perspectiveGrid(draw, a, b, horizon, scaled(accent, 1.1f, 80));
-            // Escalera de bloques.
-            const ImU32 orange = IM_COL32(242, 140, 40, 255);
-            const ImU32 blue = IM_COL32(40, 128, 235, 255);
-            for (int i = 0; i < 4; ++i) {
-                const float x = 0.52f + 0.1f * static_cast<float>(i);
-                const float top = 0.72f - 0.1f * static_cast<float>(i);
-                draw->AddRectFilled(P(x, top), P(x + 0.1f, 0.86f), i % 2 == 0 ? orange : blue, 2.0f);
-                draw->AddRectFilled(P(x, top), P(x + 0.1f, top + 0.025f), IM_COL32(255, 255, 255, 60));
-            }
-            // Personaje (capsula) y su visor.
-            const ImVec2 body_a = P(0.24f, 0.46f);
-            const ImVec2 body_b = P(0.33f, 0.84f);
-            draw->AddRectFilled(ImVec2(body_a.x + 2, body_b.y - 4), ImVec2(body_b.x + 8, body_b.y + 4), IM_COL32(0, 0, 0, 70),
-                                6.0f);
-            draw->AddRectFilled(body_a, body_b, IM_COL32(26, 184, 242, 255), (body_b.x - body_a.x) * 0.5f);
-            draw->AddRectFilled(P(0.25f, 0.53f), P(0.32f, 0.58f), IM_COL32(15, 18, 24, 255), 3.0f);
-            // Monedas.
-            for (int i = 0; i < 3; ++i) {
-                const ImVec2 c = P(0.58f + 0.1f * static_cast<float>(i), 0.62f - 0.1f * static_cast<float>(i) - 0.08f);
-                draw->AddCircleFilled(c, h * 0.035f, IM_COL32(255, 200, 60, 255), 16);
-                draw->AddCircle(c, h * 0.035f, IM_COL32(255, 240, 180, 255), 16, 1.5f);
-            }
-            break;
-        }
-        case TemplateArt::Navigation: {
-            // Vista cenital: laberinto, malla verde, camino y guardias.
-            draw->AddRectFilled(P(0.08f, 0.1f), P(0.92f, 0.9f), IM_COL32(40, 200, 90, 45), 4.0f);
-            const ImU32 wall = IM_COL32(210, 205, 195, 255);
-            draw->AddRectFilled(P(0.08f, 0.1f), P(0.92f, 0.14f), wall);
-            draw->AddRectFilled(P(0.08f, 0.86f), P(0.92f, 0.9f), wall);
-            draw->AddRectFilled(P(0.08f, 0.1f), P(0.11f, 0.9f), wall);
-            draw->AddRectFilled(P(0.89f, 0.1f), P(0.92f, 0.9f), wall);
-            draw->AddRectFilled(P(0.30f, 0.14f), P(0.33f, 0.62f), wall);
-            draw->AddRectFilled(P(0.52f, 0.38f), P(0.55f, 0.86f), wall);
-            draw->AddRectFilled(P(0.70f, 0.14f), P(0.73f, 0.55f), wall);
-            const ImVec2 path[] = {P(0.18f, 0.78f), P(0.18f, 0.30f), P(0.42f, 0.22f), P(0.44f, 0.72f),
-                                   P(0.63f, 0.74f), P(0.63f, 0.28f), P(0.80f, 0.22f)};
-            for (int i = 0; i + 1 < 7; ++i) {
-                // Discontinuo: el camino que calcula la IA.
-                const ImVec2 p0 = path[i], p1 = path[i + 1];
-                const float len = std::hypot(p1.x - p0.x, p1.y - p0.y);
-                for (float s = 0.0f; s < len; s += 8.0f) {
-                    const float t0 = s / len, t1 = std::min((s + 4.0f) / len, 1.0f);
-                    draw->AddLine(ImVec2(p0.x + (p1.x - p0.x) * t0, p0.y + (p1.y - p0.y) * t0),
-                                  ImVec2(p0.x + (p1.x - p0.x) * t1, p0.y + (p1.y - p0.y) * t1),
-                                  IM_COL32(255, 225, 60, 255), 2.0f);
-                }
-            }
-            draw->AddCircleFilled(P(0.18f, 0.78f), h * 0.04f, IM_COL32(26, 184, 242, 255), 16);
-            for (const ImVec2 g : {P(0.42f, 0.5f), P(0.78f, 0.7f), P(0.22f, 0.22f)}) {
-                draw->AddCircleFilled(g, h * 0.09f, IM_COL32(230, 50, 45, 45), 20);
-                draw->AddCircleFilled(g, h * 0.04f, IM_COL32(230, 50, 45, 255), 16);
-            }
-            const ImVec2 goal = P(0.80f, 0.22f);
-            const float r = h * 0.05f;
-            draw->AddQuadFilled(ImVec2(goal.x, goal.y - r), ImVec2(goal.x + r, goal.y), ImVec2(goal.x, goal.y + r),
-                                ImVec2(goal.x - r, goal.y), IM_COL32(80, 255, 120, 255));
-            break;
-        }
-        case TemplateArt::Voxel: {
-            // Un monton de bloques (cesped y tierra) en perspectiva isometrica.
-            draw->AddCircleFilled(P(0.82f, 0.2f), h * 0.08f, IM_COL32(255, 230, 150, 230), 24);
-            const float s = h * 0.13f;
-            const auto block = [&](float gx, float gy, float gz, ImU32 top, ImU32 left, ImU32 right) {
-                const ImVec2 c(a.x + w * 0.46f + (gx - gz) * s * 0.87f, a.y + h * 0.62f + (gx + gz) * s * 0.5f - gy * s);
-                const ImVec2 t0(c.x, c.y - s), t1(c.x + s * 0.87f, c.y - s * 0.5f), t2(c.x, c.y), t3(c.x - s * 0.87f, c.y - s * 0.5f);
-                draw->AddQuadFilled(t0, t1, t2, t3, top);
-                draw->AddQuadFilled(t3, t2, ImVec2(t2.x, t2.y + s), ImVec2(t3.x, t3.y + s), left);
-                draw->AddQuadFilled(t2, t1, ImVec2(t1.x, t1.y + s), ImVec2(t2.x, t2.y + s), right);
-            };
-            const ImU32 grass = IM_COL32(110, 190, 70, 255), dirt_l = IM_COL32(120, 84, 52, 255), dirt_r = IM_COL32(96, 66, 40, 255);
-            const ImU32 stone = IM_COL32(150, 150, 155, 255), stone_l = IM_COL32(118, 118, 124, 255), stone_r = IM_COL32(98, 98, 104, 255);
-            for (int gz = -2; gz <= 1; ++gz) {
-                for (int gx = -2; gx <= 1; ++gx) {
-                    const bool hill = gx == 0 && gz == -1;
-                    block(static_cast<float>(gx), 0.0f, static_cast<float>(gz), grass, dirt_l, dirt_r);
-                    if (hill) block(static_cast<float>(gx), 1.0f, static_cast<float>(gz), stone, stone_l, stone_r);
-                }
-            }
-            break;
-        }
-        case TemplateArt::Mmo: {
-            // Barras de vida y mana, la barra de habilidades y un enemigo con su marca.
-            perspectiveGrid(draw, a, b, horizon, scaled(accent, 1.1f, 70));
-            draw->AddRectFilled(P(0.05f, 0.08f), P(0.38f, 0.14f), IM_COL32(40, 12, 12, 220), 3.0f);
-            draw->AddRectFilled(P(0.05f, 0.08f), P(0.30f, 0.14f), IM_COL32(220, 50, 45, 255), 3.0f);
-            draw->AddRectFilled(P(0.05f, 0.16f), P(0.38f, 0.21f), IM_COL32(12, 18, 45, 220), 3.0f);
-            draw->AddRectFilled(P(0.05f, 0.16f), P(0.24f, 0.21f), IM_COL32(60, 110, 240, 255), 3.0f);
-            for (int i = 0; i < 5; ++i) {
-                const float x = 0.26f + 0.1f * static_cast<float>(i);
-                draw->AddRectFilled(P(x, 0.84f), P(x + 0.085f, 0.95f), IM_COL32(28, 30, 38, 235), 3.0f);
-                draw->AddRectFilled(P(x + 0.01f, 0.855f), P(x + 0.075f, 0.935f),
-                                    i == 1 ? IM_COL32(240, 120, 40, 255) : scaled(accent, 1.2f), 2.0f);
-            }
-            // Heroe y enemigo con su barra.
-            draw->AddRectFilled(P(0.30f, 0.44f), P(0.37f, 0.76f), IM_COL32(26, 184, 242, 255), w * 0.035f);
-            draw->AddRectFilled(P(0.62f, 0.52f), P(0.72f, 0.76f), IM_COL32(90, 160, 60, 255), w * 0.04f);
-            draw->AddRectFilled(P(0.61f, 0.45f), P(0.73f, 0.48f), IM_COL32(40, 12, 12, 230));
-            draw->AddRectFilled(P(0.61f, 0.45f), P(0.69f, 0.48f), IM_COL32(230, 45, 40, 255));
-            centeredText(draw, h * 0.16f, P(0.84f, 0.36f), IM_COL32(255, 215, 60, 255), "!");
-            break;
-        }
-        case TemplateArt::Creatures: {
-            // Un perro de huesos (lineas y articulaciones) sobre un escalon,
-            // la cola curvada y la pelota que mira.
-            perspectiveGrid(draw, a, b, horizon, scaled(accent, 1.1f, 70));
-            draw->AddRectFilled(P(0.52f, 0.70f), P(0.80f, 0.80f), IM_COL32(150, 105, 60, 255), 2.0f);
-            const ImU32 bone = IM_COL32(235, 225, 210, 255);
-            const ImU32 joint = scaled(accent, 1.3f);
-            const float t = w * 0.012f;
-            const ImVec2 hip = P(0.36f, 0.46f), chest = P(0.62f, 0.44f), neck = P(0.70f, 0.32f), head = P(0.78f, 0.28f);
-            const ImVec2 legs[4][3] = {{hip, P(0.33f, 0.60f), P(0.34f, 0.80f)},
-                                       {P(0.40f, 0.47f), P(0.43f, 0.62f), P(0.41f, 0.80f)},
-                                       {chest, P(0.62f, 0.58f), P(0.62f, 0.70f)},
-                                       {P(0.66f, 0.45f), P(0.69f, 0.58f), P(0.70f, 0.70f)}};
-            draw->AddLine(hip, chest, bone, t * 1.4f);
-            draw->AddLine(chest, neck, bone, t);
-            draw->AddLine(neck, head, bone, t);
-            for (const auto& leg : legs) {
-                draw->AddLine(leg[0], leg[1], bone, t);
-                draw->AddLine(leg[1], leg[2], bone, t);
-                draw->AddCircleFilled(leg[1], t * 1.2f, joint);
-                draw->AddCircleFilled(leg[2], t * 1.2f, joint);
-            }
-            draw->AddBezierCubic(hip, P(0.26f, 0.40f), P(0.22f, 0.30f), P(0.25f, 0.24f), IM_COL32(120, 255, 150, 255), t);
-            for (const ImVec2& p : {hip, chest, neck, head}) draw->AddCircleFilled(p, t * 1.5f, joint);
-            draw->AddCircleFilled(P(0.88f, 0.16f), h * 0.05f, IM_COL32(255, 205, 50, 255));
-            draw->AddLine(head, P(0.88f, 0.16f), IM_COL32(255, 120, 200, 160), t * 0.6f);
-            break;
-        }
-        case TemplateArt::ThirdPersonPro: {
-            // Figura corriendo por una escalera, con los pies marcados (IK) y
-            // lineas de velocidad.
-            perspectiveGrid(draw, a, b, horizon, scaled(accent, 1.1f, 70));
-            for (int i = 0; i < 5; ++i) {
-                const float x = 0.50f + 0.08f * static_cast<float>(i);
-                const float top = 0.80f - 0.06f * static_cast<float>(i);
-                draw->AddRectFilled(P(x, top), P(x + 0.08f, 0.88f), i % 2 == 0 ? IM_COL32(150, 105, 60, 255) : IM_COL32(242, 140, 40, 255));
-            }
-            const ImU32 body = IM_COL32(245, 245, 250, 255);
-            const float t = w * 0.014f;
-            const ImVec2 head = P(0.36f, 0.26f), neck = P(0.355f, 0.33f), hip = P(0.33f, 0.55f);
-            const ImVec2 knee_a = P(0.40f, 0.65f), foot_a = P(0.44f, 0.80f), knee_b = P(0.28f, 0.68f), foot_b = P(0.21f, 0.76f);
-            const ImVec2 elbow_a = P(0.30f, 0.42f), hand_a = P(0.26f, 0.50f), elbow_b = P(0.42f, 0.40f), hand_b = P(0.46f, 0.32f);
-            draw->AddCircleFilled(head, h * 0.055f, body, 20);
-            draw->AddLine(neck, hip, body, t * 1.3f);
-            draw->AddLine(hip, knee_a, body, t);
-            draw->AddLine(knee_a, foot_a, body, t);
-            draw->AddLine(hip, knee_b, body, t);
-            draw->AddLine(knee_b, foot_b, body, t);
-            draw->AddLine(neck, elbow_a, body, t);
-            draw->AddLine(elbow_a, hand_a, body, t);
-            draw->AddLine(neck, elbow_b, body, t);
-            draw->AddLine(elbow_b, hand_b, body, t);
-            for (const ImVec2& f : {foot_a, foot_b}) draw->AddCircle(f, h * 0.04f, IM_COL32(120, 255, 150, 255), 16, 2.0f);
-            for (int i = 0; i < 3; ++i) {
-                const float y = 0.36f + 0.1f * static_cast<float>(i);
-                draw->AddLine(P(0.06f, y), P(0.18f - 0.03f * static_cast<float>(i), y), scaled(accent, 1.4f, 200), 2.0f);
-            }
-            break;
-        }
-        case TemplateArt::OpenWorld: {
-            // Isla en el mar con un bosque de pinos y montanas.
-            draw->AddRectFilledMultiColor(ImVec2(a.x, horizon), b, IM_COL32(20, 70, 110, 255), IM_COL32(20, 70, 110, 255),
-                                          IM_COL32(10, 40, 70, 255), IM_COL32(10, 40, 70, 255));
-            draw->AddTriangleFilled(P(0.30f, 0.46f), P(0.52f, 0.12f), P(0.74f, 0.46f), IM_COL32(120, 120, 125, 255));
-            draw->AddTriangleFilled(P(0.45f, 0.22f), P(0.52f, 0.12f), P(0.59f, 0.22f), IM_COL32(240, 240, 245, 255));
-            draw->AddRectFilled(P(0.08f, 0.44f), P(0.92f, 0.52f), IM_COL32(200, 185, 130, 255), h * 0.04f);
-            for (int i = 0; i < 16; ++i) {
-                const float x = 0.12f + 0.05f * static_cast<float>(i);
-                const float s2 = 0.05f + 0.02f * static_cast<float>((i * 7) % 3);
-                draw->AddTriangleFilled(P(x - s2 * 0.5f, 0.46f), P(x, 0.46f - s2 * 2.2f), P(x + s2 * 0.5f, 0.46f),
-                                        IM_COL32(30, 90 + (i * 13) % 50, 45, 255));
-            }
-            break;
-        }
-        case TemplateArt::Online: {
-            // Tres jugadores unidos por lineas de red alrededor de un balon.
-            perspectiveGrid(draw, a, b, horizon, scaled(accent, 1.1f, 70));
-            const ImVec2 nodes[] = {P(0.22f, 0.40f), P(0.78f, 0.36f), P(0.50f, 0.78f)};
-            const ImU32 colors[] = {IM_COL32(40, 128, 235, 255), IM_COL32(230, 50, 45, 255), IM_COL32(60, 200, 90, 255)};
-            for (int i = 0; i < 3; ++i) {
-                for (int j = i + 1; j < 3; ++j) draw->AddLine(nodes[i], nodes[j], IM_COL32(120, 200, 255, 150), 2.0f);
-            }
-            for (int i = 0; i < 3; ++i) {
-                draw->AddCircleFilled(nodes[i], h * 0.13f, IM_COL32(0, 0, 0, 60), 24);
-                draw->AddRectFilled(ImVec2(nodes[i].x - h * 0.05f, nodes[i].y - h * 0.11f), ImVec2(nodes[i].x + h * 0.05f, nodes[i].y + h * 0.09f),
-                                    colors[i], h * 0.05f);
-            }
-            draw->AddCircleFilled(P(0.52f, 0.52f), h * 0.05f, IM_COL32(245, 245, 245, 255), 20);
-            // Globo de chat.
-            draw->AddRectFilled(P(0.62f, 0.10f), P(0.92f, 0.24f), IM_COL32(255, 255, 255, 220), 6.0f);
-            for (int k = 0; k < 3; ++k) {
-                draw->AddCircleFilled(P(0.70f + 0.07f * static_cast<float>(k), 0.17f), h * 0.018f, scaled(accent, 0.8f));
-            }
-            break;
-        }
         case TemplateArt::User: {
             perspectiveGrid(draw, a, b, horizon, scaled(accent, 1.1f, 70));
             draw->AddRectFilled(P(0.36f, 0.26f), P(0.5f, 0.34f), scaled(accent, 1.3f), 4.0f);
             draw->AddRectFilled(P(0.36f, 0.31f), P(0.64f, 0.72f), scaled(accent, 1.1f), 6.0f);
             centeredText(draw, h * 0.22f, P(0.5f, 0.52f), IM_COL32(255, 255, 255, 235), initials(t.name).c_str());
+            break;
+        }
+        case TemplateArt::Photo: {
+            // Una captura de la propia plantilla, recortada para llenar la tarjeta.
+            ImVec2 size{};
+            const std::filesystem::path cover = templates::resource(t.id, "portada.jpg");
+            const ImTextureID texture = cover.empty() ? ImTextureID{} : imgui_.image(cover, &size);
+            if (texture == ImTextureID{} || size.x < 1.0f || size.y < 1.0f || w < 1.0f || h < 1.0f) {
+                perspectiveGrid(draw, a, b, horizon, scaled(accent, 1.1f, 90));
+                centeredText(draw, h * 0.22f, P(0.5f, 0.42f), IM_COL32(255, 255, 255, 235), initials(t.name).c_str());
+                break;
+            }
+            const float image = size.x / size.y;
+            const float card = w / h;
+            const ImVec2 cut = image > card ? ImVec2((1.0f - card / image) * 0.5f, 0.0f) : ImVec2(0.0f, (1.0f - image / card) * 0.5f);
+            draw->AddImage(texture, a, b, cut, ImVec2(1.0f - cut.x, 1.0f - cut.y));
             break;
         }
     }
@@ -447,10 +265,6 @@ void EditorApp::drawHub() {
     if (hub_folder_pick_ && hub_folder_pick_->done) {
         if (!hub_folder_pick_->result.empty()) new_project_folder_ = dialogs::utf8(hub_folder_pick_->result);
         hub_folder_pick_.reset();
-    }
-    if (hub_pack_pick_ && hub_pack_pick_->done) {
-        if (!hub_pack_pick_->result.empty()) hub_pack_path_ = dialogs::utf8(hub_pack_pick_->result);
-        hub_pack_pick_.reset();
     }
     if (show_new_project_) {  // (atajos antiguos: abren la pagina)
         hub_page_ = 1;
@@ -925,29 +739,6 @@ void EditorApp::drawHubNewProject() {
             ImGui::TextUnformatted(f.c_str());
             ImGui::PopTextWrapPos();
         }
-        // Tercera persona avanzada: el Locomotion Pack de Mixamo del usuario.
-        if (t.id == "third_person_pro") {
-            if (hub_pack_path_.empty() && !t.folder.empty()) hub_pack_path_ = dialogs::utf8(t.folder);
-            ImGui::Dummy(ImVec2(0.0f, 6.0f));
-            ImGui::TextUnformatted("Locomotion Pack (.zip o carpeta)");
-            ImGui::SetNextItemWidth(-40.0f);
-            ImGui::InputText("##pack", &hub_pack_path_);
-            ImGui::SameLine();
-            ImGui::BeginDisabled(hub_pack_pick_ != nullptr);
-            if (ImGui::Button("...##pack", ImVec2(32.0f, 0.0f))) hub_pack_pick_ = dialogs::pickFolderAsync(dialogs::fromUtf8(hub_pack_path_));
-            ImGui::EndDisabled();
-            std::error_code pack_error;
-            const bool found = !hub_pack_path_.empty() && std::filesystem::exists(dialogs::fromUtf8(hub_pack_path_), pack_error);
-            ImGui::PushTextWrapPos(0.0f);
-            if (found) {
-                ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.5f, 1.0f), "Se importara al crear el proyecto (unos segundos).");
-            } else {
-                ImGui::TextColored(theme::vec(theme::kYellow),
-                                   "Descargalo gratis de mixamo.com: Packs > Locomotion Pack, formato FBX con skin. "
-                                   "Dejalo en Descargas o elige aqui su carpeta.");
-            }
-            ImGui::PopTextWrapPos();
-        }
     }
 
     ImGui::Dummy(ImVec2(0.0f, 8.0f));
@@ -993,10 +784,8 @@ void EditorApp::createProjectFromHub() {
     if (hub_templates_.empty() || new_project_name_.empty()) return;
     const ProjectTemplate& t = hub_templates_[static_cast<std::size_t>(std::clamp(hub_template_, 0, static_cast<int>(hub_templates_.size()) - 1))];
     try {
-        ProjectTemplate chosen = t;
-        if (chosen.id == "third_person_pro" && !hub_pack_path_.empty()) chosen.folder = dialogs::fromUtf8(hub_pack_path_);
         const project::ProjectInfo info =
-            createProjectFromTemplate(chosen, dialogs::fromUtf8(new_project_folder_), new_project_name_);
+            createProjectFromTemplate(t, dialogs::fromUtf8(new_project_folder_), new_project_name_);
         std::cout << "[Hub] Proyecto \"" << info.name << "\" creado con la plantilla " << t.name << "\n";
         hub_error_.clear();
         hub_page_ = 0;

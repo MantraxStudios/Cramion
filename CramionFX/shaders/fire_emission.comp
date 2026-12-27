@@ -1,0 +1,54 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Cuanta luz da la llama en total y donde esta: la CPU la lee unos cuadros despues
+// y pone ahi la luz que alumbra la escena (FireVolumes::emission). Asi parpadea y se
+// mueve a la vez que la llama que se ve. Se suma el nivel mas grueso del resplandor
+// (fire_glow.comp).
+
+layout(local_size_x = 64) in;
+
+#include "fire_volume.glsl"
+
+// Por rejilla: rgb = luz que sale (radiancia por m2), w = libre; xyz = centro (m, desde
+// la esquina de la caja), w = tamano (m).
+layout(std430, set = 1, binding = 15) writeonly buffer FireEmission { vec4 emission[]; };
+
+shared vec4 s_light[64];
+shared vec4 s_place[64];
+
+void main() {
+    FireVolumeGpu v = FIRE_VOLUME;
+    ivec3 n = max(v.grid.xyz >> 3, ivec3(1));
+    float cell = v.box_min.w * 8.0;
+    int count = n.x * n.y * n.z;
+    int self = int(gl_LocalInvocationID.x);
+    vec4 light = vec4(0.0);
+    vec4 place = vec4(0.0);
+    for (int i = self; i < count; i += 64) {
+        ivec3 p = ivec3(i % n.x, (i / n.x) % n.y, i / (n.x * n.y));
+        vec4 glow = texelFetch(glow_in, p, 3);
+        // El humo de alrededor se queda una parte.
+        vec3 out_light = glow.rgb / (1.0 + 0.35 * glow.a * cell);
+        float weight = dot(out_light, vec3(0.2126, 0.7152, 0.0722));
+        vec3 at = (vec3(p) + 0.5) * cell;
+        light.rgb += out_light;
+        place += vec4(at * weight, weight);
+        light.a += dot(at, at) * weight;
+    }
+    s_light[self] = light;
+    s_place[self] = place;
+    memoryBarrierShared();
+    barrier();
+    if (self != 0) return;
+    for (int i = 1; i < 64; ++i) {
+        light += s_light[i];
+        place += s_place[i];
+    }
+    float weight = max(place.w, 1.0e-6);
+    vec3 middle = place.xyz / weight;
+    float spread = sqrt(max(light.a / weight - dot(middle, middle), 0.0));
+    int at = 2 * push.info.w;
+    emission[at] = vec4(light.rgb * (cell * cell * cell), 1.0);
+    emission[at + 1] = vec4(middle, spread);
+}

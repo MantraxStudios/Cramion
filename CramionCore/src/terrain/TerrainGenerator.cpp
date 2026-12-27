@@ -1256,6 +1256,32 @@ bool writeGeneratorTextures(const std::string& folder, int size, std::uint32_t s
     return ok;
 }
 
+float erodeHeights(std::vector<float>& heights, int resolution, const ErosionSettings& settings,
+                   std::vector<float>* deposits) {
+    if (deposits != nullptr) deposits->assign(heights.size(), 0.0f);
+    if (resolution < 16 || heights.size() != static_cast<std::size_t>(resolution) * static_cast<std::size_t>(resolution)) return 0.0f;
+    GenSettings s;
+    s.seed = settings.seed;
+    s.size = std::max(settings.size, 1.0f);
+    s.height = std::max(settings.height, 0.1f);
+    s.resolution = resolution;
+    s.erosion = std::clamp(settings.water, 0.0f, 4.0f);
+    s.erosion_strength = std::clamp(settings.strength, 0.0f, 1.0f);
+    s.thermal = std::clamp(settings.thermal, 0.0f, 1.0f);
+    s.talus = std::clamp(settings.talus, 5.0f, 85.0f);
+    Grid g;
+    g.n = resolution;
+    g.h = std::move(heights);
+    std::vector<float> left(g.h.size(), 0.0f);
+    bool cancelled = false;
+    if (s.thermal > 0.0f) thermalErosion(s, g, static_cast<int>(2.0f + s.thermal * 20.0f));
+    const float moved = hydraulicErosion(s, g, left, {}, 0.0f, 1.0f, cancelled);
+    if (s.thermal > 0.0f) thermalErosion(s, g, static_cast<int>(1.0f + s.thermal * 6.0f));
+    heights = std::move(g.h);
+    if (deposits != nullptr) *deposits = std::move(left);
+    return moved;
+}
+
 bool generateTerrain(const GenSettings& settings, GenResult& result, const GenProgress& progress) {
     const auto started = std::chrono::steady_clock::now();
     GenSettings s = settings;

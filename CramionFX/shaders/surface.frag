@@ -69,7 +69,7 @@ void main() {
     vec3 t = v_tangent.xyz - n * dot(n, v_tangent.xyz);
     vec3 normal = n;
     mat3 tbn = mat3(vec3(1, 0, 0), vec3(0, 1, 0), n);
-    bool has_tangent = dot(t, t) > 1e-8;
+    bool has_tangent = !kPsx && dot(t, t) > 1e-8;  // (en el PSX la tangente trae la UV x w: sin relieve)
     vec3 b = vec3(0.0);
     if (has_tangent) {
         t = normalize(t);
@@ -83,14 +83,14 @@ void main() {
     vec2 uv_dy = dFdy(v_uv);
     vec3 pos_dx = dFdx(v_world_position);
     vec3 pos_dy = dFdy(v_world_position);
-    vec2 uv = v_uv;
+    vec2 uv = kPsx ? psxUv(v_uv, v_tangent.xy * gl_FragCoord.w) : v_uv;
     if ((push.flags & kFlagHeightMap) != 0u && has_tangent) {
         uv = applyParallax(occlusion_map, vec4(0.0, 1.0, 0.0, 0.0), push.emissive.w,
                            (push.flags & kFlagParallaxShadow) != 0u, v_uv, uv_dx, uv_dy, pos_dx, pos_dy,
                            v_world_position, t, b, n, surface_sun_shadow);
     }
 
-    vec4 albedo = textureGrad(albedo_map, uv, uv_dx, uv_dy) *
+    vec4 albedo = surfaceTexture(albedo_map, uv, uv_dx, uv_dy) *
                   vec4(pow(max(push.base_color.rgb, vec3(0.0)), vec3(1.0 / 2.2)), push.base_color.a);
 
     // Normal map.
@@ -109,7 +109,8 @@ void main() {
         tbn[2] = -tbn[2];
     }
 
-    vec4 metallic_roughness = textureGrad(metallic_roughness_map, uv, uv_dx, uv_dy);
+    vec4 metallic_roughness = surfaceTexture(metallic_roughness_map, uv, uv_dx, uv_dy);
+    if (kPsx) surface_psx_light = gl_FrontFacing ? v_current_clip : v_previous_clip;
 
     Surface s;
     s.albedo = albedo.rgb;
@@ -117,8 +118,8 @@ void main() {
     s.normal = normal;
     s.metallic = clamp(push.material.x * metallic_roughness.b, 0.0, 1.0);
     s.roughness = clamp(push.material.y * metallic_roughness.g, 0.0, 1.0);
-    s.occlusion = mix(1.0, textureGrad(occlusion_map, uv, uv_dx, uv_dy).r, push.material.z);
-    s.emission = toLinear(textureGrad(emissive_map, uv, uv_dx, uv_dy).rgb) * push.emissive.rgb;
+    s.occlusion = mix(1.0, surfaceTexture(occlusion_map, uv, uv_dx, uv_dy).r, push.material.z);
+    s.emission = toLinear(surfaceTexture(emissive_map, uv, uv_dx, uv_dy).rgb) * push.emissive.rgb;
     s.refraction = 0.0;  // (en el G-buffer no hay escena que desviar)
     s.translucency = 0.0;
     s.uv = uv;
@@ -158,6 +159,7 @@ void main() {
     // GpuSkinnedPush::kFlagVertexColor).
     if ((push.flags & (1u << 7)) != 0u) surface_vertex_color = v_color;
     surface_receive_decals = instanceReceivesDecals();
+    if (kPsx) surface_psx_face = psxFace(v_world_position, n);
     writeSurface(vec4(clamp(s.albedo, 0.0, 1.0), s.alpha), n, final_normal, tangent_normal, n,
                  clamp(s.metallic, 0.0, 1.0), clamp(s.roughness, 0.04, 1.0), clamp(s.occlusion, 0.0, 1.0),
                  max(s.emission, vec3(0.0)) * kEmissiveIntensity, push.reflectance, v_world_position);

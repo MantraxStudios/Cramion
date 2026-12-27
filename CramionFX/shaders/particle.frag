@@ -32,7 +32,7 @@ void main() {
         discard;
     }
     float falloff = 1.0 - r2;
-    float alpha = v_color.a * falloff * falloff;
+    float alpha = v_color.a * falloff * falloff * transparentFogKeep();
     if (alpha <= 0.002) {
         discard;
     }

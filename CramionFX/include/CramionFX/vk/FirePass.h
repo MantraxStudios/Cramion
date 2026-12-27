@@ -55,6 +55,10 @@ struct FireZone {
     float smoke_rise = 3.0f;         // m/s
     core::Vec3 smoke_color{0.11f, 0.105f, 0.1f};
     core::Vec2 wind{};               // m/s (x, z)
+    float delta = -1.0f;             // s de juego desde el cuadro anterior (negativo: los del reloj)
+    // Un fuego pequeno (FireVolume sin simular): el mismo dibujo a esa escala. No quema
+    // el suelo ni las plantas.
+    float scale = 1.0f;
 };
 
 // Luz de la escena para el humo.
@@ -78,6 +82,7 @@ public:
 
     // Mapa de quemado de la geometria (array de kFireZoneSlots capas).
     const vk::raii::ImageView& mapView() const { return map_.view(); }
+    const vk::raii::ImageView& heightView() const { return height_.view(); }
     const vk::raii::Sampler& mapSampler() const { return map_sampler_; }
 
     // Sube lo que cambio (antes de la pasada de geometria, fuera de un render pass).

@@ -7,13 +7,18 @@
     <tr><td><code>Value burnedFraction(...)</code></td><td>0..1 de lo que podia arder Devuelve: numero</td></tr>
     <tr><td><code>Value burningArea(...)</code></td><td>m2 en llamas Devuelve: numero</td></tr>
     <tr><td><code>Value charAt(posicion)</code></td><td>lo mismo que burnedAt Devuelve: numero</td></tr>
+    <tr><td><code>Value explode(posicion, escala)</code></td><td>una explosion con su bola de fuego y su humo (solo se ve: no empuja ni hace dano) Devuelve: objeto de la escena</td></tr>
     <tr><td><code>Value extinguish(posicion, radio)</code></td><td>apaga el fuego en el circulo Devuelve: numero</td></tr>
     <tr><td><code>Value extinguishAll(...)</code></td><td>apaga todo</td></tr>
     <tr><td><code>Value heatAt(posicion)</code></td><td>calor 0..1 Devuelve: numero</td></tr>
     <tr><td><code>Value ignite(posicion, radio)</code></td><td>enciende fuego en las zonas Fuego que tocan el circulo (devuelve cuantas) Devuelve: numero</td></tr>
     <tr><td><code>Value isActive(...)</code></td><td>hay algo ardiendo? Devuelve: bool</td></tr>
     <tr><td><code>Value isBurning(posicion)</code></td><td>hay llamas ahi? Devuelve: bool</td></tr>
+    <tr><td><code>Value isPlaying(objeto)</code></td><td>esta encendido su FireVolume? Devuelve: bool</td></tr>
+    <tr><td><code>Value play(objeto)</code></td><td>enciende su FireVolume</td></tr>
     <tr><td><code>Value reset(...)</code></td><td>vuelve a empezar: nada quemado (y se reenciende si &#x27;Encender al empezar&#x27;)</td></tr>
+    <tr><td><code>Value spawn(texto, posicion, escala, segundos)</code></td><td>crea un fuego simulado (Hoguera, Antorcha, Chimenea, Humo de chimenea, Humo negro, Coche ardiendo, Explosion); con segundos, se apaga y se borra solo Devuelve: objeto de la escena</td></tr>
     <tr><td><code>Value stats(...)</code></td><td>{burningCells, burnedFraction, burningArea, seconds...} Devuelve: objeto</td></tr>
+    <tr><td><code>Value stop(objeto, de_golpe)</code></td><td>apaga su FireVolume; el humo que queda se deshace solo (o desaparece ya, con de_golpe)</td></tr>
   </tbody>
 </table>

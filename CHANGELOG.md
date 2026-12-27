@@ -1,5 +1,78 @@
 # Cambios
 
+## 4.0.0
+
+**Dos motores en uno: el realista, un paso más allá, y uno nuevo con el aspecto de la primera PlayStation, que se cambia con el juego en marcha.** Mallas de millones de triángulos sin preparar nada, cristales y pintura que reflejan la escena, fuego y humo con volumen, agua con el color de un río y plantillas nuevas.
+
+### Pipeline PSX
+- **La misma escena, como en una consola de 1994.** 240 líneas con los píxeles bien marcados, vértices que caen en la rejilla y tiemblan, texturas sin filtrar que se tuercen, luz por vértice, 32 768 colores con su trama y una niebla recta que tapa lo lejano. Sirve con lo que ya tienes: modelos, personajes animados, terreno, hierba, árboles, agua, mundos de bloques, partículas y shaders propios. No hay que rehacer ni un material.
+- **Se cambia en marcha**, sin recargar la escena, los modelos ni las texturas, y al volver el realista queda como estaba. En el editor, con el botón de la cabecera de la vista Escena; desde un script, con `Graphics::set("pipeline", "psx")`; en la consola, con `render.Pipeline`; y por MCP, con `graphics_settings`. Ni la primera vez se para el juego: sus shaders se compilan en segundo plano y el cambio llega cuando están.
+- **26 mandos para la técnica**: líneas, bits de color, trama, texturas torcidas y su tamaño, luz por vértice o caras planas, luces a la vez, sombras, niebla y un televisor de tubo con cada parte aparte. Están en *Configuración gráfica > Pipeline*, en `Graphics` (`psx_*`) y en la consola (`render.psx.*`). La interfaz del juego va siempre a la resolución de la ventana.
+- **Un tope de triángulos por modelo** (`psx_triangles`). Pones 500 y un personaje de cien mil se dibuja con 500, con sus animaciones y sin tocar el archivo. Se simplifican solos en segundo plano.
+- **Los fallos de verdad de la consola, si los quieres**: sin Z-buffer (los polígonos se ordenan enteros por huecos de profundidad y algunos asoman donde no deben), punto fijo en el espacio (lo cercano baila más que lo lejano) y distancia de dibujo.
+- **Su propio post-procesado.** El componente PostProcessing enseña otras opciones en PSX, hechas sobre la imagen de 240 líneas: color, dos tintas, resplandor, viñeta, ruido, cinta de vídeo, entrelazado, estela, ondas, 20 o 30 imágenes por segundo, fundidos, mosaico y una niebla de cada escena. Son de cada escena y se mezclan con volúmenes, y trae ocho presets. Desde un script, `Graphics::setPost`.
+- **Cuesta muy poco**: la escena que en el realista tarda 4,4 ms de GPU tarda 0,3 ms (RTX 4060 Ti, 1280 × 720). Lo que tapa la niebla no se dibuja: en un valle con cientos de miles de árboles, 1,9 ms. El realista cuesta lo mismo que antes.
+- **Página nueva en el manual**: [Pipeline PSX](docs/manual/pipeline-psx.html), con un script para cambiarlo con una tecla y tres puntos de partida.
+
+### Geometría virtualizada
+- **Mallas de millones de triángulos sin preparar nada.** Cada trozo de un modelo elige su detalle por su cuenta según lo grande que se ve: fino donde lo miras de cerca y simple detrás o a lo lejos, sin grietas entre trozos y sin saltos al acercarse. Vale para mallas quietas y opacas desde 20 000 triángulos.
+- **También en las sombras del sol**, con el detalle que pide cada mapa de sombras y sin las motas de luz que a veces quedaban dentro.
+- **Se prepara sola en segundo plano** la primera vez y se guarda en la caché del proyecto. Mientras tanto se ve con los LODs de siempre.
+- **Se puede apagar y ajustar**: `virtual_geometry` y `virtual_pixel_error` en los gráficos del proyecto, y `render.virtual.Enabled` y `render.virtual.PixelError` en la consola.
+- **Dos vistas para verla por dentro**, *Geometría virtualizada: clústeres* y *niveles*, y sus números en las Estadísticas.
+- **Tus LODs mandan.** Un modelo con `_LOD1`, `_LOD2`… o con los LODs en *Off* o *Manual* al importar se dibuja como antes. Igual los personajes, lo transparente, lo recortado por alfa, el modo PSX, el móvil y las gráficas sin mesh shaders.
+
+### Fuego y humo
+- **Fuego y humo con volumen, simulados en la gráfica.** Las llamas suben, se rompen y acaban en punta; el humo se enrosca, sube en coliflor y lo mueve el viento. Rodean lo que tienen delante, alumbran a su alrededor y el humo hace sombra.
+- **Componente nuevo, `FireVolume`**, con fuegos hechos: hoguera, antorcha, chimenea, humo de chimenea, humo negro, coche ardiendo, explosión y más. Se maneja también desde los scripts.
+- **Los incendios del componente Fire** los usan: arden y humean con ese mismo volumen.
+- **Se reflejan** en el suelo mojado y en el agua.
+- **Con su calidad**: `fire_quality` (`auto`, `low`, `medium`, `high`...) en los gráficos del proyecto. La automática la baja si la gráfica no llega.
+
+### Bosques
+- **Hasta ocho especies de árboles a la vez.** Cada bosque lleva las suyas; antes todos salían con los árboles del que mandaba.
+- **Los árboles lejanos cuestan una parte de lo que costaban.** Cada uno se dibuja como una imagen con volumen, hecha con su propia malla, que recibe la luz, la sombra y la niebla como la de verdad. En un valle con cuarenta mil árboles a la vista el frame baja de 41 a 20 ms (RTX 4060 Ti, 1584 × 861).
+
+### De cerca, todo el detalle
+- **Los personajes que tienes delante se animan a todos los frames.** El LOD de animación contaba los metros hasta la cámara de la Escena, también en Play y en el juego: un enemigo pegado a ti podía ir a 15 poses por segundo. Ahora decide lo que se notaría en pantalla (medio píxel, `anim.lod.PixelError`) y con la cámara de verdad.
+- **Y los lejanos ya no van a saltos**: entre dos poses se ven las intermedias (`anim.lod.Interpolate`).
+- **Las texturas de cerca salen nítidas con DLSS y FSR.** El detalle se elegía con la resolución interna y no con la de la pantalla, así que con el escalado llegaban un nivel o dos más borrosas. Ahora cada modelo sube los mips que se ven, según los texeles que caen en cada píxel de la imagen final.
+- **Si falta memoria de vídeo, pierde detalle lo lejano.** Antes bajaba todo por igual, también lo que tenías delante. Un modelo recién llegado entra ya con el suyo.
+- **Muy de cerca, una textura ya no es una mancha.** Donde se queda corta, el modelo gana nitidez, grano y relieve finos, con la fuerza que tiene su propio dibujo en ese sitio. Se ajusta en general (`texture_detail`) y por material (*De cerca*).
+- **El suelo de cerca no se estira.** Las piedras y los surcos se recorren de verdad con la mirada: a ras de suelo, la grava se veía chorreada. Cuesta entre 0,2 y 0,4 ms más en el peor sitio y llega 4 m más lejos.
+- **El terreno, las partículas y los contornos** también miran a la cámara del juego y no a la de la Escena.
+
+### Agua con el color de verdad
+- **Color natural**: el agua sale del color de lo que lleva. Con taninos, sedimento y algas, y las medidas de laboratorio de cómo absorbe y dispersa la luz cada uno, un río de bosque es ámbar sobre las piedras de la orilla y casi negro en las pozas, sin elegir un color. Hay ocho aguas hechas: torrente, río de bosque, río negro, río ancho, riada, lago alpino, lago glaciar y estanque. Los ríos y lagos nuevos lo traen puesto; los de tus escenas no cambian hasta que marques la casilla.
+- **Reflejos de un río, sin puntos sueltos.** El agua refleja la orilla estirada y suave, según lo rizada que esté. Antes algún rayo pasaba entre las hojas y ponía una mota de cielo en mitad del bosque.
+
+### Luz
+- **El vidrio refleja la escena de verdad.** Con el trazado de rayos, la luna que tienes delante lanza su propio rayo: un parabrisas refleja el monte que está detrás de la cámara, no un cielo liso. Funciona también con el path tracing.
+- **Y la pintura de un coche.** La capa de barniz de un material solo reflejaba el cielo; ahora refleja la carretera, las rocas y los edificios. Sin rayos, usa las sondas de reflexión.
+- **Las cosas tocan el suelo.** Con la luz rebotada por rayos faltaba la sombra fina del contacto (unos pies, una caja, la junta de una pared) y todo flotaba un poco. Ahora la lleva (`render.ao.Contact`).
+- **El suelo se ve en los reflejos como es**, con su foto y su relieve, y no como una mancha de un solo color.
+- **La exposición automática llega siempre al mismo sitio.** Se paraba en cuanto estaba cerca, así que la misma escena quedaba algo más clara u oscura según lo que hubieras mirado antes.
+- **El preset Fotorrealista del post-procesado tiene aire limpio.** El polvo que llevaba dejaba la visibilidad en unos cinco kilómetros y lavaba las sombras. En un valle con sol, el contraste de la imagen pasa de 2,8 a 5,1 pasos de luz; una foto parecida tiene 6,2.
+- **Nubes de más o de menos** (`extra_clouds`) en el componente Ambiente: se suma a las que trae cada clima. Un día despejado con unos cúmulos sueltos, sin cambiar de clima.
+
+### Suelos y plantas
+- **Las piedras y los guijarros pueden ir en su propia capa del terreno** (*Capa de las piedras*, en el componente Hierba): una playa de cantos con piedras de verdad encima de la foto, y del color que digas.
+- **Las piedras y las ramas caídas reciben el sol como lo que son.** Se les aplicaba la luz de la hierba y salían casi negras.
+
+### Plantillas nuevas
+- **Las 13 plantillas de antes se van; queda *Vacío*.** Los proyectos que hiciste con ellas no cambian.
+- **Mundo: valle del río.** Un valle de bosque de 2 × 2 km para recorrerlo a pie, tallado por su río: playas de cantos en las curvas, pozas donde se nada, laderas con cientos de miles de árboles y rocas escaneadas. Con hora, clima, sonido y un vuelo de cámara río abajo.
+- **Acción en primera persona.** Un asalto completo a una nave industrial, con patio, nave y sala de control. Fusil y pistola con mira, retroceso, recarga con y sin bala en la recámara, casquillos, fogonazo con su luz, trazadoras y marcas según la superficie.
+- **Acción en tercera persona.** Un patio de contenedores al atardecer. Cámara al hombro que no atraviesa paredes, piernas y torso por separado con IK de manos y pies, voltereta y coberturas desde las que asomarse.
+- Las dos comparten enemigos que patrullan, buscan cobertura y caen como muñecos, refuerzos, interfaz, objetivos, pausa con ajustes y final con resumen. Cada proyecto lleva sus créditos en `Assets/Creditos.txt`.
+- **Se abren ya con DLSS** (o TAA donde no lo hay) y 60 FPS de objetivo.
+
+### Arreglos
+- **Un vehículo con las seis congelaciones puestas ya no cierra el juego.** Se queda quieto, como pide.
+- **El metal del arma en primera persona ya no sale negro.**
+- **Con IK, la mano que agarra un arma ya no se queda atrás al andar.**
+- `UIDropdown` tiene su propia **Fuente**, como el texto.
+
 ## 3.3.0
 
 **Nubes, niebla, mar y campo como en un render de Blender.** Las nubes son volúmenes con la luz rebotando dentro, a la altura que quieras, y se puede subir hasta ellas. La niebla tiene cuerpo, bancos y rayos de sol. Lo que cruza el agua deja estela, y las olas se arman, rompen y se deshacen en la arena. El suelo no se repite, los arbustos tienen volumen y sombra, y los árboles son nuevos. No cambia ningún formato y las escenas de antes cargan igual; el suelo y los árboles se ven distintos (ver *Cambios a tener en cuenta*).

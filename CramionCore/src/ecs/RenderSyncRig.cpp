@@ -44,6 +44,22 @@ std::vector<Entity> sameModelChain(Entity e) {
     return chain;
 }
 
+// Un modelo importado en piezas (cuerpo, ropa, pelo: un hijo por malla) se
+// anima entero en el mismo frame: su padre, si tiene otra pieza del mismo
+// modelo. Nulo: va por su cuenta (varios enemigos iguales bajo una carpeta son
+// la misma pieza, no son un grupo).
+entt::entity pieceGroup(const Entity& e, const MeshRenderer* own) {
+    const Entity parent = e.parent();
+    if (own == nullptr || !parent.valid()) return entt::null;
+    std::size_t looked = 0;
+    for (const entt::entity child : parent.children()) {
+        if (++looked > 64) break;
+        const MeshRenderer* other = child != e.handle() ? e.world()->wrap(child).tryGet<MeshRenderer>() : nullptr;
+        if (other != nullptr && other->part != own->part && other->model.uuid == own->model.uuid) return parent.handle();
+    }
+    return entt::null;
+}
+
 template <typename T>
 T* findUp(const std::vector<Entity>& chain, Entity* owner) {
     for (const Entity& e : chain) {
@@ -130,6 +146,7 @@ RenderSync::RigComponents RenderSync::cachedRig(Entity e, AnimationState& state)
         state.rig_structure = world.structureVersion();
         state.rig_model = own_model;
         const std::vector<Entity> chain = sameModelChain(e);
+        state.lod_group = pieceGroup(e, own);
         Entity owner;
         const auto ownerOf = [&](bool found) { return found ? owner.handle() : entt::null; };
         state.rig_ik = ownerOf(findUp<InverseKinematics>(chain, &owner) != nullptr);
@@ -590,7 +607,7 @@ void RenderSync::updateSockets(World& world, scene::Scene& scene) {
         const asset::ModelData* data = animator.model();
         const int node = data != nullptr ? socketBone(h, *data, socket.bone) : -1;
         if (node < 0 || static_cast<std::size_t>(node) >= animator.globals().size()) continue;
-        const Mat4 bone_world = source.worldMatrix() * animator.globals()[static_cast<std::size_t>(node)];
+        const Mat4 bone_world = source.worldMatrix() * shownGlobal(animations_[source.handle()], node);
         // Su escala en el mundo: la de su padre por la suya, como cualquier hijo. Antes era s.localScale() tal cual y,
         // bajo un padre escalado, setWorldMatrix la dividia cada frame por la del padre: el objeto encogia hasta
         // desaparecer (el hacha en la mano de un personaje con escala 1,03 dejaba de verse en unos segundos).
@@ -628,6 +645,28 @@ void RenderSync::updateSockets(World& world, scene::Scene& scene) {
     }
 }
 
+bool RenderSync::carriedByBone(Entity entity, Entity target, const ik::Pose& pose, const asset::ModelData& data,
+                               Mat4& out) const {
+    for (Entity a = target; a.valid() && a.handle() != entity.handle(); a = a.parent()) {
+        const BoneSocket* socket = a.tryGet<BoneSocket>();
+        if (socket == nullptr || socket->mode != SocketMode::Follow || socket->bone.empty()) continue;
+        const auto source = socket_sources_.find(a.handle());
+        if (source == socket_sources_.end() || source->second != entity.handle()) return false;
+        const int node = findBone(data, socket->bone);
+        if (node < 0 || static_cast<std::size_t>(node) >= pose.global->size()) return false;
+        const Mat4 before = a.worldMatrix();
+        Vec3 t{};
+        Quat r{};
+        Vec3 scale{1.0f, 1.0f, 1.0f};
+        decomposeMatrix(before, t, r, scale);
+        const Mat4 now = withoutScale(entity.worldMatrix() * (*pose.global)[static_cast<std::size_t>(node)]) *
+                         core::composeTrs(socket->position, quatFromEulerDegrees(socket->rotation), scale);
+        out = now * core::inverse(before) * target.worldMatrix();
+        return true;
+    }
+    return false;
+}
+
 // --- Consultas (scripts, editor) ---------------------------------------------------
 
 bool RenderSync::boneWorld(World& world, Entity e, const std::string& bone, Mat4& out) {
@@ -636,8 +675,24 @@ bool RenderSync::boneWorld(World& world, Entity e, const std::string& bone, Mat4
     anim::Animator& animator = stateAnimator(animations_[source.handle()]);
     const int node = findBone(*animator.model(), bone);
     if (node < 0 || static_cast<std::size_t>(node) >= animator.globals().size()) return false;
-    out = source.worldMatrix() * animator.globals()[static_cast<std::size_t>(node)];
+    out = source.worldMatrix() * shownGlobal(animations_[source.handle()], node);
     return true;
+}
+
+Mat4 RenderSync::shownGlobal(AnimationState& state, int node) {
+    const Mat4 posed = state.animator.globals()[static_cast<std::size_t>(node)];
+    if (!state.lod_blend.blending()) return posed;
+    // Entre dos poses (animacion lejana): lo que se ha apartado el hueso del que
+    // cuelga este nodo de la pose evaluada, tambien para el nodo.
+    const asset::ModelData* data = state.animator.model();
+    if (data == nullptr) return posed;
+    const std::vector<Mat4>& bones = state.animator.boneMatrices();
+    for (int n = node; n >= 0; n = data->nodes[static_cast<std::size_t>(n)].parent) {
+        for (std::size_t b = 0; b < data->bones.size() && b < bones.size(); ++b) {
+            if (data->bones[b].node == n) return state.lod_blend.bone(bones, b) * core::inverse(bones[b]) * posed;
+        }
+    }
+    return posed;
 }
 
 bool RenderSync::skeletonPose(World& world, Entity e, SkeletonPose& out) {

@@ -499,6 +499,11 @@ void EditorApp::drawMaterialEditor(const Uuid& uuid) {
         if (materialTextureSlot("Bump (mapa)", m.bump_map)) changed = structural = true;
         ImGui::SetItemTooltip("Gris de relieve fino: se convierte en normal map (solo si no hay normal map).");
     }
+    ImGui::SetNextItemWidth(-90.0f);
+    changed |= ImGui::SliderFloat("De cerca", &m.close_detail, 0.0f, 1.875f, "%.2f");
+    ImGui::SetItemTooltip("Detalle de cerca: donde la textura se ve ampliada, nitidez, grano y relieve más finos\n"
+                          "que sus texeles. 1 = normal, 0 = tal cual (carteles, dibujos). Con las texturas de\n"
+                          "menos de 256 píxeles no hace nada.");
 
     // --- Emision ---
     ImGui::SeparatorText("Emisión");

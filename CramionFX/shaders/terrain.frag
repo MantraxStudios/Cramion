@@ -245,7 +245,61 @@ void terrainLayersPlus(vec3 p, vec3 p_dx, vec3 p_dy, vec2 pattern_xz, vec3 n, ve
 
 #include "terrain_layers.glsl"
 
+// Pipeline PSX (psx_common.glsl): cada capa con su textura sin filtrar y su
+// mapeo afin, mezcladas por su peso, y la luz del vertice. Sin segunda escala,
+// relieve ni el prado pintado de lejos.
+void psxSurface() {
+    bool hole = false;
+    if (kTerrainHoles && terrain.surface_flags.x > 0.5) {
+        hole = terrainHoleDiscard(hole_mask, v_uv, v_skirt, dFdx(v_uv), dFdy(v_uv), terrain.info.y);
+    }
+    vec2 pattern_xz = v_world_position.xz - terrain.origin_size.xz;
+    vec2 pattern_dx = dFdx(pattern_xz);
+    vec2 pattern_dy = dFdy(pattern_xz);
+    vec2 affine_xz = v_previous_clip.xy * gl_FragCoord.w;
+    vec3 n = vec3(v_previous_clip.z, 0.0, v_previous_clip.w);
+    n.y = sqrt(max(1.0 - dot(n.xz, n.xz), 0.0025));
+    n = normalize(n);
+
+    vec4 w0 = texture(splat0, v_uv);
+    vec4 w1 = texture(splat1, v_uv);
+    float weights[8] = float[](w0.r, w0.g, w0.b, w0.a, w1.r, w1.g, w1.b, w1.a);
+    int layers = clamp(int(terrain.info.w), 1, 8);
+    float total = 0.0;
+    for (int i = 0; i < layers; ++i) total += weights[i];
+    if (total < 1e-4) {
+        weights[0] = 1.0;
+        total = 1.0;
+    }
+    vec3 albedo = vec3(0.0);
+    float used = 0.0;
+    for (int i = 0; i < layers; ++i) {
+        float w = weights[i] / total;
+        if (w < 0.02) continue;
+        float tiling = max(terrain.layer_params[i].x, 1e-3);
+        vec3 color = vec3(1.0);
+        if (terrain.layer_tint[i].a > 0.5) {
+            vec2 uv = psxUv(pattern_xz / tiling, affine_xz / tiling);
+            color = psxTexture(layer_albedo, vec3(uv, float(i)), pattern_dx / tiling, pattern_dy / tiling).rgb;
+        }
+        albedo += color * terrain.layer_tint[i].rgb * w;
+        used += w;
+    }
+    albedo /= max(used, 1e-4);
+
+    surface_psx_light = v_current_clip;
+    surface_psx_face = psxFace(v_world_position, n);
+    writeSurface(vec4(clamp(albedo, 0.0, 1.0), 1.0), n, n, vec3(0.0, 0.0, 1.0), n, 0.0, 1.0, 1.0, vec3(0.0), 0.0,
+                 v_world_position);
+    writeVelocity(v_current_clip, v_previous_clip);
+    if (kTerrainHoles && hole) discard;
+}
+
 void main() {
+    if (kPsx) {
+        psxSurface();
+        return;
+    }
     // Agujeros: se decide aqui (las derivadas, en flujo uniforme) y se
     // descarta al final: un discard antes dejaria sin derivadas a los vecinos
     // del cuadro 2x2, y writeSurface las usa.

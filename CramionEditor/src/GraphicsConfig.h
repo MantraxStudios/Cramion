@@ -43,8 +43,11 @@ enum class GraphicsIniSource { Project, Player };
 // del visor del editor heredado del proyecto, no una eleccion del jugador.
 int loadGraphicsIni(const std::filesystem::path& file, gfx::VulkanRenderer& renderer,
                     GraphicsIniSource source = GraphicsIniSource::Project);
-// Escribe la configuracion actual del renderizador (con version=).
-bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRenderer& renderer);
+// Escribe la configuracion actual del renderizador (con version=). En el del
+// jugador, el pipeline y los mandos del PSX solo si no son los del proyecto: si
+// una version nueva del juego cambia de aspecto, el que no lo toco la sigue.
+bool saveGraphicsIni(const std::filesystem::path& file, const gfx::VulkanRenderer& renderer,
+                     GraphicsIniSource source = GraphicsIniSource::Project);
 
 // Calidades rapidas: 0 Baja, 1 Media, 2 Alta, 3 Ultra.
 const std::vector<std::string>& qualityPresetNames();

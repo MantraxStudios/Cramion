@@ -40,9 +40,14 @@ constexpr float kSlope = 0.25f;
 constexpr float kHighlightLuminance = 4.0f;
 constexpr float kHighlightWeight = 0.5f;
 
-// Estabilidad: zona muerta (no persigue diferencias minimas) y tope de EV
-// por segundo (sin bombeo brusco al mover la cabeza en VR).
-constexpr float kDeadband = 0.05f;
+// Estabilidad: a menos de kSettle EV del objetivo se acerca cada vez mas
+// despacio (no persigue el ruido de la medida), hasta kSettleSpeed de su
+// velocidad, pero no se para: con una zona muerta la exposicion se quedaba
+// donde llegara y la misma vista salia hasta 0,1 EV distinta segun por donde
+// se viniera. Y tope de EV por segundo (sin bombeo brusco al mover la cabeza
+// en VR).
+constexpr float kSettle = 0.05f;
+constexpr float kSettleSpeed = 0.25f;
 constexpr float kMaxEvPerSecond = 4.0f;
 
 inline float binLogLuminance(int bin) {
@@ -115,7 +120,7 @@ inline float adapt(float current, float target, float delta_seconds, float speed
                    bool initialized, bool reset = false) {
     if (!initialized || reset || !std::isfinite(current)) return target;
     const float diff = target - current;
-    const float error = diff - std::clamp(diff, -kDeadband, kDeadband);
+    const float error = diff * std::clamp(std::abs(diff) / kSettle, kSettleSpeed, 1.0f);
     const float speed = target < current ? speed_up : speed_down;
     const float max_step = kMaxEvPerSecond * delta_seconds;
     const float step = std::clamp(error * (1.0f - std::exp(-delta_seconds * speed)), -max_step, max_step);

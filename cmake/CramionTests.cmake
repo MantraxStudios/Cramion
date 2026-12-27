@@ -127,6 +127,7 @@ function(cramion_register_tests)
     cramion_test(CramionSceneChangeTests)
     cramion_test(CramionSceneLoadTests)
     cramion_test(CramionMeshTests)
+    cramion_test(CramionClusterTests)             # geometria virtualizada
     cramion_test(CramionModelingTests)
     cramion_test(CramionCppScriptTests LABELS lentos TIMEOUT 900)  # compila scripts de C++ con clang
     cramion_test(CramionVoxelTests LABELS lentos TIMEOUT 900)
@@ -144,6 +145,8 @@ function(cramion_register_tests)
     cramion_test(CramionAssetGraphTests)          # ASSETS: grafo de dependencias, exportar lo usado, borrado seguro
     # Cramion 3.1 (v31-*).
     cramion_test(CramionHilosTests)               # v31-hilos: lo repartido entre hilos da lo mismo que en serie
+    # Cramion 3.4.
+    cramion_test(CramionFireTests)                # fuego y humo simulados: ajustes, cuentas y componente
 
     # --- CramionCore/tests/native: una por modulo de la API de scripting ---
     file(GLOB api_tests "${CMAKE_SOURCE_DIR}/CramionCore/tests/native/*Tests.cpp")
@@ -184,6 +187,9 @@ function(cramion_register_tests)
     cramion_test(cramion_stereo_check NAME GpuStereoCheck LABELS gpu TIMEOUT 300)
     cramion_test(cramion_render_bench NAME GpuRenderBench LABELS gpu
                  ARGS --frames 30 --warmup 10 --lite TIMEOUT 300)
+    cramion_test(cramion_render_bench NAME GpuFireVolume LABELS gpu
+                 ARGS --fire hoguera --fire-test --warmup 200 --frames 10 --noise-frames 0 --adaptive 0 --width 1280 --height 720
+                 TIMEOUT 300)
 
     # --- Fuzzing (CRAMION_FUZZ): cada objetivo con su corpus semilla unos
     # segundos, como prueba de humo (las pasadas largas, a mano). ---

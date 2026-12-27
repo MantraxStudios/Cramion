@@ -30,9 +30,37 @@ namespace cramion::gfx {
 namespace {
 
 constexpr std::uint32_t kPatchCells = 32;      // celdas por lado de un trozo
-constexpr std::uint32_t kLayerSize = 512;      // texturas de capa (se reescalan)
+// Lado de las texturas de capa del suelo con baldosas (se reescalan). A 512, una
+// que se repite cada 4 m son 128 texeles por metro: borrosa a los pies.
+#if defined(__ANDROID__)
+constexpr std::uint32_t kLayerSize = 512;
+#else
+constexpr std::uint32_t kLayerSize = 1024;
+#endif
+constexpr std::uint32_t kQuickGroundSize = 512;  // las del suelo sin repeticion mientras se comprimen las buenas
 constexpr std::uint32_t kMaxTerrainSlices = 16;  // laminas del array de texturas (terrain.frag)
-constexpr std::uint32_t kGroundColorSize = 1536;  // lado de las fotos del suelo sin repeticion (GroundBuild)
+// Lado maximo de las fotos del suelo sin repeticion (GroundBuild): el color y el
+// detalle (normales y superficie), segun la gama.
+struct GroundSides {
+    std::uint32_t color;
+    std::uint32_t detail;
+};
+constexpr GroundSides groundSidesFor(HardwareTier tier) {
+    switch (tier) {
+        case HardwareTier::Low: return {1024, 512};
+        case HardwareTier::Medium: return {1536, 1024};
+        case HardwareTier::High: return {2048, 1536};
+        case HardwareTier::Ultra: return {2048, 2048};
+    }
+    return {1536, 1024};
+}
+// El mayor lado que se hace sin pasar de la foto ni del tope.
+constexpr std::uint32_t groundSide(std::uint32_t source, std::uint32_t largest) {
+    for (const std::uint32_t side : {2048u, 1536u, 1024u}) {
+        if (side <= largest && source >= side) return side;
+    }
+    return kQuickGroundSize;
+}
 constexpr vk::Format kHeightFormat = vk::Format::eR32Sfloat;
 constexpr vk::Format kSplatFormat = vk::Format::eR8G8B8A8Unorm;
 constexpr vk::Format kLayerFormat = vk::Format::eR8G8B8A8Unorm;
@@ -141,6 +169,8 @@ constexpr std::uint32_t kLayerKeepFrames = 600;
 
 // Lo que leen las imagenes del terreno: vertices, fragmentos y el compute de
 // la hierba.
+// Las fotos de las capas las leen el terreno y los rayos (RayTracing::setGround).
+constexpr vk::PipelineStageFlags2 kLayerReadStages = vk::PipelineStageFlagBits2::eAllCommands;
 constexpr vk::PipelineStageFlags2 kTerrainReadStages = vk::PipelineStageFlagBits2::eVertexShader |
                                                        vk::PipelineStageFlagBits2::eFragmentShader |
                                                        vk::PipelineStageFlagBits2::eComputeShader;
@@ -402,6 +432,9 @@ void TerrainPass::destroy() {
     variants_.clear();
     shadow_holes_pipeline_ = nullptr;
     variants_tried_ = 0;
+    for (vk::raii::Pipeline& pipeline : psx_pipelines_) pipeline = nullptr;
+    psx_tried_ = {};
+    psx_ = false;
     repeat_sampler_ = nullptr;
     clamp_sampler_ = nullptr;
     pools_.clear();
@@ -519,6 +552,10 @@ vk::raii::Pipeline TerrainPass::createTerrainPipeline(bool shadow, bool wire, bo
 
 void TerrainPass::ensurePipelines(const Terrain& terrain) {
     const bool holes = holesReady(terrain);
+    if (psx_) {
+        preparePsx(0);
+        if (holes) preparePsx(1);
+    }
     const std::uint32_t features = terrain.no_repeat ? 8u : (terrain.features ? 2u : 0u);
     if ((!holes && features == 0) || device_ == nullptr || variants_.size() != kVariants) return;
     const auto make = [&](std::uint32_t bit) {
@@ -549,6 +586,10 @@ void TerrainPass::ensurePipelines(const Terrain& terrain) {
 
 vk::Pipeline TerrainPass::gbufferPipelineFor(const Terrain& terrain, bool holes) const {
     const bool wire = wireframe_ && *gbuffer_wire_pipeline_;
+    if (psx_ && !wire) {
+        if (holes && *psx_pipelines_[1]) return *psx_pipelines_[1];
+        if (*psx_pipelines_[0]) return *psx_pipelines_[0];
+    }
     const std::uint32_t key = (holes ? 1u : 0u) | (terrain.no_repeat ? 8u : (terrain.features ? 2u : 0u));
     if (key != 0 && variants_.size() == kVariants) {
         const vk::raii::Pipeline& variant = variants_[key | (wire ? 4u : 0u)];
@@ -915,7 +956,7 @@ void TerrainPass::setDesc(std::uint32_t id, const TerrainDesc& desc) {
 namespace {
 
 // --- Capas del terreno en BC7 (asset::compressBc7Layers, cache del usuario) ---
-// 8 capas de 512 de color y 8 de normales: 24 MB en RGBA8, 6 MB en BC7. Los
+// 8 capas de 1024 de color y 8 de normales: 90 MB en RGBA8, 22 MB en BC7. Los
 // mips de la CPU son la media de 2x2, lo mismo que el blit lineal que hace la
 // GPU en el camino RGBA8.
 asset::MipLayers boxMipChains(const std::vector<std::vector<std::uint8_t>>& level0) {
@@ -962,6 +1003,8 @@ std::shared_ptr<GpuTicket> TerrainPass::createArrayTexture(const VulkanDevice& d
     const auto count = static_cast<std::uint32_t>(layers.size());
     const std::uint32_t mips = static_cast<std::uint32_t>(std::bit_width(kLayerSize));
     texture = ArrayTexture{};
+    texture.format = bc7 != nullptr ? compressed_format : kLayerFormat;
+    texture.mips = mips;
     if (bc7 != nullptr) {
         // Ya comprimidas, con sus mips: solo una copia (BC7, o ETC2 en el movil).
         vk::ImageCreateInfo info{};
@@ -1017,8 +1060,7 @@ std::shared_ptr<GpuTicket> TerrainPass::createArrayTexture(const VulkanDevice& d
                 cmd.copyBufferToImage(source, image, vk::ImageLayout::eTransferDstOptimal, regions);
                 barrier(cmd, image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                         vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite,
-                        vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead, 0, mips,
-                        count);
+                        kLayerReadStages, vk::AccessFlagBits2::eShaderSampledRead, 0, mips, count);
             },
             {staging, std::move(owner)});
         vk::ImageViewCreateInfo view{};
@@ -1091,14 +1133,12 @@ std::shared_ptr<GpuTicket> TerrainPass::createArrayTexture(const VulkanDevice& d
                               blit, vk::Filter::eLinear);
                 barrier(cmd, image, vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                         vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferRead,
-                        vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead, level - 1,
-                        1, count);
+                        kLayerReadStages, vk::AccessFlagBits2::eShaderSampledRead, level - 1, 1, count);
                 size = next;
             }
             barrier(cmd, image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                     vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite,
-                    vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead, mips - 1, 1,
-                    count);
+                    kLayerReadStages, vk::AccessFlagBits2::eShaderSampledRead, mips - 1, 1, count);
         },
         {staging, std::move(owner)});
 
@@ -1253,15 +1293,15 @@ std::shared_ptr<TerrainPass::LayerSet> TerrainPass::buildLayerSet(const VulkanDe
 // Las fotos del suelo sin repeticion
 // -----------------------------------------------------------------------------
 
-// Una lamina por capa y otra por cada segunda version, de hasta 1536 pixeles de
-// color y 1024 de detalle (asset::GroundSlice), en BC7. La primera vez se empieza
+// Una lamina por capa y otra por cada segunda version, de hasta 2048 pixeles
+// (groundSidesFor; asset::GroundSlice), en BC7. La primera vez se empieza
 // con las fotos reducidas a 512 (medio segundo) y, mientras, un hilo comprime las
 // buenas y las deja en la cache del usuario; al estar en la GPU se cambian solas.
 struct TerrainPass::GroundBuild {
     std::array<asset::GroundSliceFiles, kMaxTerrainSlices> files;
     std::array<int, kMaxTerrainLayers> second{-1, -1, -1, -1, -1, -1, -1, -1};
     std::uint32_t count = kMaxTerrainLayers;
-    std::uint32_t largest = kGroundColorSize;  // lado maximo del color (menos con la calidad baja)
+    GroundSides largest{1536, 1024};  // lado maximo, segun la gama
 
     explicit GroundBuild(const Terrain& terrain, HardwareTier tier) {
         for (std::uint32_t i = 0; i < kMaxTerrainLayers; ++i) {
@@ -1272,12 +1312,12 @@ struct TerrainPass::GroundBuild {
             files[count++] = asset::GroundSliceFiles{terrain.more_paths[i * 4 + 1], terrain.more_paths[i * 4 + 2],
                                                      terrain.more_paths[i * 4 + 3], {}};
         }
-        if (tier == HardwareTier::Low) largest = 1024;
+        largest = groundSidesFor(tier);
     }
 
     // (Otra que la del camino de siempre: las mismas fotos, a otro tamano.)
     std::string key() const {
-        std::string out = "suelo" + std::to_string(largest) + "|";
+        std::string out = "suelo" + std::to_string(largest.color) + "x" + std::to_string(largest.detail) + "|";
         for (std::uint32_t i = 0; i < count; ++i) {
             const asset::GroundSliceFiles& f = files[i];
             out += f.color.string() + "|" + f.normal.string() + "|" + f.surface.string() + "|" + f.height.string() + "|";
@@ -1300,9 +1340,8 @@ struct TerrainPass::GroundBuild {
             most.color = std::max(most.color, side.color);
             most.detail = std::max(most.detail, side.detail);
         }
-        color = most.color >= kGroundColorSize ? kGroundColorSize : (most.color >= 1024 ? 1024 : kLayerSize);
-        color = std::min(color, largest);
-        detail = most.detail >= 1024 && largest > 1024 ? 1024 : kLayerSize;
+        color = groundSide(most.color, largest.color);
+        detail = groundSide(most.detail, largest.detail);
     }
 
     static std::shared_ptr<GpuTicket> createArray(const VulkanDevice& device, ArrayTexture& texture, std::uint32_t side,
@@ -1312,6 +1351,8 @@ struct TerrainPass::GroundBuild {
         const std::uint32_t mips = asset::groundMipCount(side);
         const vk::Format format = compressed ? vk::Format::eBc7UnormBlock : kLayerFormat;
         texture = ArrayTexture{};
+        texture.format = format;
+        texture.mips = mips;
         vk::ImageCreateInfo info{};
         info.imageType = vk::ImageType::e2D;
         info.format = format;
@@ -1362,7 +1403,7 @@ struct TerrainPass::GroundBuild {
                 cmd.copyBufferToImage(source, image, vk::ImageLayout::eTransferDstOptimal, regions);
                 barrier(cmd, image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                         vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite,
-                        vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead, 0, mips, count);
+                        kLayerReadStages, vk::AccessFlagBits2::eShaderSampledRead, 0, mips, count);
             },
             {staging, std::move(owner)});
         vk::ImageViewCreateInfo view{};
@@ -1414,8 +1455,8 @@ struct TerrainPass::GroundBuild {
         const auto seconds = [&started] {
             return std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
         };
-        std::uint32_t color_side = kLayerSize;
-        std::uint32_t detail_side = kLayerSize;
+        std::uint32_t color_side = kQuickGroundSize;
+        std::uint32_t detail_side = kQuickGroundSize;
         const bool bc7 = device.textureCompressionBcSupported();
         if (bc7) sides(color_side, detail_side);
         std::vector<asset::GroundSlice> slices(count);
@@ -1431,7 +1472,7 @@ struct TerrainPass::GroundBuild {
         const bool ready = bc7 && std::all_of(cached.begin(), cached.end(), [](char c) { return c != 0; });
         if (!ready) {
             slices.assign(count, {});
-            parallel(workers, [&](std::uint32_t i) { slices[i] = asset::loadGroundSlice(files[i], kLayerSize, kLayerSize); });
+            parallel(workers, [&](std::uint32_t i) { slices[i] = asset::loadGroundSlice(files[i], kQuickGroundSize, kQuickGroundSize); });
         }
         std::vector<std::shared_ptr<GpuTicket>> tickets;
         now->set = upload(device, slices, tickets);
@@ -1876,6 +1917,21 @@ std::vector<TerrainPass::RayTracingSource> TerrainPass::rayTracingSources() cons
             }
             s.layer_color[i] = core::Vec3{base.x * tint.x, base.y * tint.y, base.z * tint.z};
             s.layer_variation[i] = i < t.desc.layers.size() ? t.desc.variation * t.desc.layers[i].no_repeat : 0.0f;
+            if (!t.layer_set || i >= t.desc.layers.size() || t.layer_set->albedo_paths[i].empty()) continue;
+            RayTracingSource::Photo& photo = s.layer_photos[i];
+            photo.metres = std::max(t.desc.layers[i].tiling, 0.01f);
+            photo.mean = t.layer_set->average[i];
+            photo.tint = tint;
+            photo.relief = t.layer_set->normal_paths[i].empty() ? 0.0f : t.desc.layers[i].normal_strength;
+        }
+        if (t.layer_set) {
+            s.photos = t.layer_set;
+            s.photo_color = *t.layer_set->albedo.image;
+            s.photo_normal = *t.layer_set->normal.image;
+            s.photo_color_format = t.layer_set->albedo.format;
+            s.photo_normal_format = t.layer_set->normal.format;
+            s.photo_color_mips = t.layer_set->albedo.mips;
+            s.photo_normal_mips = t.layer_set->normal.mips;
         }
         s.no_repeat = t.no_repeat;
         s.pattern_offset = t.desc.pattern_offset;

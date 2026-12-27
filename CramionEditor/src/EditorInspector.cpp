@@ -10,6 +10,7 @@
 #include "Theme.h"
 
 #include <CramionCore/ecs/ComponentPresets.h>
+#include <CramionCore/ecs/RenderPipelineSettings.h>
 
 #include <imgui.h>
 #include <imgui_stdlib.h>
@@ -84,7 +85,7 @@ std::optional<Icon> componentIcon(const std::string& name) {
     if (name == "Vehicle") return Icon::Rigidbody;
     if (name == "WheelCollider") return Icon::ColliderCapsule;
     if (name == "WaterBody") return Icon::FogVolume;
-    if (name == "Fire") return Icon::ParticleSystem;
+    if (name == "Fire" || name == "FireVolume") return Icon::ParticleSystem;
     if (name == "VoxelWorld") return Icon::Terrain;
     return std::nullopt;
 }
@@ -732,6 +733,7 @@ void EditorApp::drawInspectorContents() {
             if (type.name == "WorldPartition") drawWorldPartitionInspector(entity);
             if (type.name == "PartitionObject") drawPartitionObjectInspector(entity);
             if (type.name == "Fire") drawFireInspector(entity);
+            if (type.name == "FireVolume") drawFireVolumeInspector(entity);
             if (type.name == "Environment") drawEnvironmentInspector(entity);
             if (type.name == "NavMeshBounds") drawNavMeshBoundsInspector(entity);
             if (type.name == "NavAgent" || type.name == "NavModifier" || type.name == "NavMeshLink") {
@@ -869,7 +871,10 @@ void EditorApp::drawComponentPresets(const std::string& component, const std::ve
     };
     bool builtin_title = false;
     bool project_title = false;
+    // (Del post-procesado, los del pipeline con el que se dibuja.)
+    const bool psx = ecs::renderPipeline() == gfx::RenderPipeline::Psx;
     for (const ecs::ComponentPreset& preset : presets) {
+        if (preset.builtin && component == "PostProcessing" && preset.psx != psx) continue;
         if (preset.builtin && !builtin_title) {
             ImGui::SeparatorText("De fábrica");
             builtin_title = true;

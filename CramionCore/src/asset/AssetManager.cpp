@@ -417,6 +417,7 @@ std::shared_ptr<ModelAsset> AssetManager::readModel(const Uuid& uuid, const std:
             // LODs automaticos (solo en memoria): los estaticos pesados se
             // dibujan simplificados cuando la diferencia no se ve. No con
             // LODs a mano ni con el ajuste Off/Manual del modelo.
+            if (lod_info.mode != ModelLodMode::Auto) part.automatic_detail = false;
             if (!manual_lods[part_index] && lod_info.mode == ModelLodMode::Auto) asset::generateLods(part);
             // Texturas incrustadas: se decodifican aqui (en paralelo).
             // Solo esqueleto y animaciones (paquetes de clips): se leen para extraerlos.

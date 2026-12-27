@@ -407,8 +407,47 @@ void pipelineBarrier(const vk::raii::CommandBuffer& cmd, const vk::DependencyInf
                         images);
 }
 
+namespace {
+constexpr std::uint32_t kNoConstant = ~0u;
+thread_local std::uint32_t scope_constant = kNoConstant;  // SpecializationScope
+}  // namespace
+
+SpecializationScope::SpecializationScope(std::uint32_t constant_id) { scope_constant = constant_id; }
+SpecializationScope::~SpecializationScope() { scope_constant = kNoConstant; }
+
 vk::raii::Pipeline makeGraphicsPipeline(const VulkanDevice& device, vk::GraphicsPipelineCreateInfo info,
                                         const char* name) {
+    // SpecializationScope: las etapas, con las constantes que ya tuvieran y la
+    // del ambito detras.
+    std::vector<vk::PipelineShaderStageCreateInfo> scoped_stages;
+    struct ScopedConstants {
+        vk::SpecializationInfo info{};
+        std::vector<vk::SpecializationMapEntry> entries;
+        std::vector<std::uint8_t> data;
+    };
+    std::vector<ScopedConstants> scoped;
+    if (scope_constant != kNoConstant && info.pStages != nullptr) {
+        scoped_stages.assign(info.pStages, info.pStages + info.stageCount);
+        scoped.resize(scoped_stages.size());
+        for (std::size_t i = 0; i < scoped_stages.size(); ++i) {
+            ScopedConstants& own = scoped[i];
+            if (const vk::SpecializationInfo* before = scoped_stages[i].pSpecializationInfo; before != nullptr) {
+                own.entries.assign(before->pMapEntries, before->pMapEntries + before->mapEntryCount);
+                const auto* bytes = static_cast<const std::uint8_t*>(before->pData);
+                own.data.assign(bytes, bytes + before->dataSize);
+            }
+            own.data.resize((own.data.size() + 3u) & ~std::size_t{3});
+            own.entries.push_back({scope_constant, static_cast<std::uint32_t>(own.data.size()), sizeof(VkBool32)});
+            const VkBool32 on = VK_TRUE;
+            const auto* on_bytes = reinterpret_cast<const std::uint8_t*>(&on);
+            own.data.insert(own.data.end(), on_bytes, on_bytes + sizeof(on));
+            own.info.setMapEntries(own.entries);
+            own.info.dataSize = own.data.size();
+            own.info.pData = own.data.data();
+            scoped_stages[i].pSpecializationInfo = &own.info;
+        }
+        info.setStages(scoped_stages);
+    }
     // Sin nombre: el de sus shaders ("skinned.vert + skinned.frag", sin el
     // .spv), para RenderDoc y Nsight. Solo con VK_EXT_debug_utils (si no, ni
     // se calcula).

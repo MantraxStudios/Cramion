@@ -1,0 +1,8 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// El dibujo de un fuego o un humo con su propia simulacion (fire_trace_body.glsl).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "fire_trace_body.glsl"

@@ -27,6 +27,7 @@
 #include "ExportPack.h"
 #include "SystemUtil.h"
 
+#include <CramionCore/ecs/RenderPipelineSettings.h>
 #include <CramionCore/ecs/SceneSerializer.h>
 #include <CramionCore/asset/SurfaceShader.h>
 #include <CramionCore/ecs/StaticBatching.h>
@@ -496,7 +497,13 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
     if (android) job->android_input.pack = job->pack_file;
     job->game_folder = game;
     job->scene_name = dialogs::utf8(first_scene.filename());
-    job->static_batching = export_static_batching_;
+    // El tope de triangulos del PSX es por modelo: un lote con media escena se
+    // quedaria en unos cientos.
+    const bool limited_models = ecs::psxSettings().triangles > 0;
+    job->static_batching = export_static_batching_ && !limited_models;
+    if (export_static_batching_ && limited_models) {
+        std::cout << "[Exportar] Sin combinar las mallas estaticas: el pipeline PSX lleva un tope de triangulos por modelo\n";
+    }
     job->assets_root = project_.assetsFolder();
     job->batch_cache = project_.libraryFolder() / "ExportCache" / "StaticBatches";
     // Las texturas van comprimidas en el paquete (no a Android: casi ningun
@@ -808,7 +815,8 @@ void EditorApp::drawExportProgress() {
             saveBuildConfigsNow();
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            ImGui::SetTooltip("Las mallas de los objetos marcados Static se combinan en un lote por escena:\n"
+            ImGui::SetTooltip("Las mallas de los objetos marcados Static se combinan en un lote por escena\n"
+                              "(no, si el pipeline PSX lleva un tope de triangulos por modelo):\n"
                               "una llamada de dibujo por material, con el culling por zonas intacto.\n"
                               "El proyecto no cambia: solo la copia que va al juego.");
         }

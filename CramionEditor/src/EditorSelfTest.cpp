@@ -6,6 +6,7 @@
 #include "EditorApp.h"
 
 #include "Dialogs.h"
+#include "TemplateBuilder.h"
 
 #include <CramionFX/asset/ImageFile.h>
 #include <imgui.h>
@@ -221,8 +222,51 @@ void EditorApp::runSelfTestStep() {
         return;
     }
     int& f = self_test_failures_;
+    // Un proyecto recien creado con una de las plantillas integradas, ya abierto.
+    const auto open_template = [&](const char* id, const char* name) {
+        ProjectTemplate chosen;
+        for (const ProjectTemplate& t : availableTemplates()) {
+            if (t.id == id) chosen = t;
+        }
+        std::error_code error;
+        std::filesystem::remove_all(self_test_folder_ / name, error);
+        const project::ProjectInfo made = createProjectFromTemplate(chosen, self_test_folder_, name);
+        const bool opened = openProject(made.folder);
+        project::removeRecentProject(made.file);  // que no quede en los recientes del usuario
+        return opened;
+    };
+    // Aun compilando los scripts (Play entra al acabar), importando texturas o
+    // subiendo modelos: el paso se repite.
+    static int loading_tries = 0;
+    const auto still_loading = [&](bool wants_play) {
+        const bool busy = (wants_play && !playing()) || renderer_.uploadedModelCount() < scene_.models().size() ||
+                          sync_->materialVariantsPending() || !textureImportStatus().empty();
+        if (!busy || (wants_play && !cpp_scripts_.errors().empty()) || ++loading_tries > 1200) {
+            loading_tries = 0;
+            return false;
+        }
+        self_test_wait_ = 15;
+        return true;
+    };
     switch (self_test_step_) {
         case 1: {  // Proyecto nuevo (como el Hub) y abrirlo.
+            // Antes, las tarjetas de las plantillas: las de foto, con su portada.
+            static bool hub_shown = false;
+            if (!hub_shown) {
+                hub_shown = true;
+                hub_page_ = 1;
+                self_test_wait_ = 90;
+                return;
+            }
+            captureWindow(window_.handle(), std::filesystem::temp_directory_path() / "cramion_selftest_hub.png");
+            for (const ProjectTemplate& t : availableTemplates()) {
+                if (t.art != TemplateArt::Photo) continue;
+                ImVec2 size{};
+                const std::filesystem::path cover = templates::resource(t.id, "portada.jpg");
+                check(!cover.empty() && imgui_.image(cover, &size) != ImTextureID{} && size.x >= 640.0f,
+                      ("la plantilla " + t.id + " tiene su portada").c_str(), f);
+            }
+            hub_page_ = 0;
             std::error_code error;
             const std::filesystem::path root = self_test_folder_ / "SelfTest";
             std::filesystem::remove_all(root, error);
@@ -1104,66 +1148,44 @@ void EditorApp::runSelfTestStep() {
             self_test_wait_ = 30;
             break;
         }
-        case 46: {  // La plantilla "Mundo de bloques": crearla desde el Hub y jugarla.
-            ProjectTemplate voxel_template;
-            for (const ProjectTemplate& t : availableTemplates()) {
-                if (t.id == "voxel") voxel_template = t;
-            }
-            std::error_code error;
-            std::filesystem::remove_all(self_test_folder_ / "Bloques", error);
-            const project::ProjectInfo created = createProjectFromTemplate(voxel_template, self_test_folder_, "Bloques");
-            check(openProject(created.folder), "crear y abrir un proyecto con la plantilla Mundo de bloques", f);
+        case 46: {  // La plantilla de accion en primera persona: crearla desde el Hub y jugarla.
+            check(open_template("fps", "Nave"), "crear y abrir un proyecto con la plantilla de primera persona", f);
             show_game_ = true;
             enterPlay();
-            self_test_wait_ = 600;  // el mundo se genera y las texturas de los bloques se crean
+            self_test_wait_ = 240;
             break;
         }
         case 47: {
-            // Un inventario y un estado para ver la interfaz completa (sin mover el raton real).
-            std::string out;
-            const bool ok = scripts_.run(R"(
-                local J = Scene.find('Main Camera'):getScript()
-                J:dar('oak_log', 12); J:dar('cobblestone', 30); J:dar('pico_madera', 1); J:dar('torch', 16)
-                J:dar('manzana', 3); J:dar('glass', 8); J:dar('palo', 5)
-                J.vida = 13; J.hambre = 15; J.relojNombre = 2
-                J:pintarTodo()
-            )", &out);
-            check(ok && scripts_.errors().empty(), "el juego de la plantilla corre en el editor sin errores", f);
+            if (still_loading(true)) return;
+            const ecs::Entity player = world_.findByName("Jugador");
+            const ecs::Entity ammo = world_.findByName("Balas");
+            for (const scripting::ScriptError& e : cpp_scripts_.errors()) std::cout << "[SelfTest] " << e.file << ":" << e.line << " " << e.message << std::endl;
+            check(playing() && player.valid() && ammo.valid() && ammo.has<ui::Text>() && ammo.get<ui::Text>().text == "30" && cpp_scripts_.errors().empty(),
+                  "el juego de la plantilla corre en el editor sin errores", f);
+            if (player.valid()) cpp_scripts_.sendMessage(player, "Inmune", "true");
             self_test_wait_ = 60;
             break;
         }
         case 48: {
-            captureWindow(window_.handle(), std::filesystem::temp_directory_path() / "cramion_selftest_bloques_hud.png");
-            std::string out;
-            scripts_.run("local J = Scene.find('Main Camera'):getScript(); J.ui.inventario.active = true; J.mesaCerca = true; J:pintarTodo()",
-                         &out);
-            self_test_wait_ = 30;
+            captureWindow(window_.handle(), std::filesystem::temp_directory_path() / "cramion_selftest_fps.png");
+            const ecs::Entity player = world_.findByName("Jugador");
+            if (player.valid()) {
+                cpp_scripts_.sendMessage(player, "Inmune", "false");
+                cpp_scripts_.sendMessage(player, "Herir", "40");
+                cpp_scripts_.sendMessage(player, "Inmune", "true");
+            }
+            self_test_wait_ = 20;
             break;
         }
         case 49: {
-            captureWindow(window_.handle(), std::filesystem::temp_directory_path() / "cramion_selftest_bloques_inventario.png");
-            // Contorno, grietas, chispas y un objeto suelto sobre el bloque que se mira.
-            std::string out;
-            const bool ok = scripts_.run(R"(
-                local J = Scene.find('Main Camera'):getScript()
-                J.ui.inventario.active = false
-                J.muerto = true  -- sin logica de juego: la escena se queda quieta para la foto
-                J.pitch = -50
-                J:colocarCamara()
-                local g = Voxel.raycast(J.entity.position, J.entity.forward, 6)
-                if not g then return "sin bloque" end
-                J.contorno.position = g.block + Vec3(0.5, 0.5, 0.5); J.contorno.active = true
-                J.grietas.mesh = J.etapas[6]; J.grietas.position = g.block + Vec3(0.5, 0.5, 0.5); J.grietas.active = true
-                J:chispear(g.block + Vec3(1, 0, 0), Voxel.blockInfo(g.id))
-                J:soltarObjeto('cobblestone', 1, g.block + Vec3(-0.5, 1.2, 0.5))
-                return "ok"
-            )", &out);
-            check(ok && out == "ok", "contorno, grietas y chispas sobre un bloque", f);
+            captureWindow(window_.handle(), std::filesystem::temp_directory_path() / "cramion_selftest_fps_herido.png");
+            const ecs::Entity life = world_.findByName("Vida numero");
+            check(life.valid() && life.has<ui::Text>() && std::atoi(life.get<ui::Text>().text.c_str()) < 100 && cpp_scripts_.errors().empty(),
+                  "un golpe le quita vida y la interfaz lo dice, sin errores", f);
             self_test_wait_ = 6;
             break;
         }
         case 50: {
-            captureWindow(window_.handle(), std::filesystem::temp_directory_path() / "cramion_selftest_bloques_romper.png");
             exitPlay();
             self_test_wait_ = 30;
             break;
@@ -1429,57 +1451,31 @@ void vertex(inout Vertex v) {
             self_test_wait_ = 5;
             break;
         }
-        // --- Plantilla MMO RPG: crearla, jugarla y capturar su interfaz ---
+        // --- Plantilla de accion en tercera persona: crearla, jugarla y capturarla ---
         case 64: {
-            ProjectTemplate mmo_template;
-            for (const ProjectTemplate& t : availableTemplates()) {
-                if (t.id == "mmo") mmo_template = t;
-            }
-            std::error_code error;
-            std::filesystem::remove_all(self_test_folder_ / "Reinos", error);
-            const project::ProjectInfo created = createProjectFromTemplate(mmo_template, self_test_folder_, "Reinos");
-            check(openProject(created.folder), "crear y abrir un proyecto con la plantilla MMO RPG", f);
+            check(open_template("tps", "Terminal"), "crear y abrir un proyecto con la plantilla de tercera persona", f);
             show_game_ = true;
             enterPlay();
-            self_test_wait_ = 400;  // la malla de navegacion de todo el mapa
+            self_test_wait_ = 240;
             break;
         }
         case 65: {
-            // El heroe junto a un lobo y la primera habilidad (el boton de la barra).
-            const ecs::Entity wolf = world_.findByName("Lobo 2");
+            if (still_loading(true)) return;
             const ecs::Entity hero = world_.findByName("Jugador");
-            const ecs::Entity skill = world_.findByName("UI_Hab 1");
-            if (wolf.valid() && hero.valid()) {
-                const Vec3 p = wolf.worldPosition() + Vec3{3.0f, 0.6f, 2.0f};
-                char code[160];
-                std::snprintf(code, sizeof(code), "Scene.find('Jugador').position = Vec3(%.2f, %.2f, %.2f)", static_cast<double>(p.x),
-                              static_cast<double>(p.y), static_cast<double>(p.z));
-                std::string out;
-                scripts_.run(code, &out);
-                if (skill.valid()) cpp_scripts_.sendMessage(hero, "OnHabilidad", cpp_scripts_.entityJson(skill));
-            }
-            check(hero.valid() && wolf.valid() && cpp_scripts_.errors().empty() && scripts_.errors().empty(),
-                  "el MMO corre en el editor sin errores", f);
-            self_test_wait_ = 90;
+            const ecs::Entity ammo = world_.findByName("Balas");
+            check(playing() && hero.valid() && ammo.valid() && cpp_scripts_.errors().empty() && scripts_.errors().empty(),
+                  "la tercera persona corre en el editor sin errores", f);
+            if (hero.valid()) cpp_scripts_.sendMessage(hero, "Inmune", "true");
+            self_test_wait_ = 60;
             break;
         }
         case 66: {
-            captureWindow(window_.handle(), std::filesystem::temp_directory_path() / "cramion_selftest_mmo_combate.png");
-            // Junto al mercader (la tienda se abre con E).
-            if (const ecs::Entity merchant = world_.findByName("Mercader Tomas"); merchant.valid()) {
-                const Vec3 p = merchant.worldPosition() + Vec3{0.0f, 0.2f, 2.0f};
-                char code[160];
-                std::snprintf(code, sizeof(code), "Scene.find('Jugador').position = Vec3(%.2f, %.2f, %.2f)", static_cast<double>(p.x),
-                              static_cast<double>(p.y), static_cast<double>(p.z));
-                std::string out;
-                scripts_.run(code, &out);
-            }
+            captureWindow(window_.handle(), std::filesystem::temp_directory_path() / "cramion_selftest_tps.png");
             self_test_wait_ = 20;
             break;
         }
         case 67: {
-            captureWindow(window_.handle(), std::filesystem::temp_directory_path() / "cramion_selftest_mmo_tienda.png");
-            check(scripts_.errors().empty() && cpp_scripts_.errors().empty(), "sin errores en los scripts junto a la tienda", f);
+            check(scripts_.errors().empty() && cpp_scripts_.errors().empty(), "sin errores en los scripts tras un rato de juego", f);
             exitPlay();
             self_test_wait_ = 5;
             break;
@@ -1490,15 +1486,16 @@ void vertex(inout Vertex v) {
         // diferencia se dispara.
         case 68:
         case 71: {
+            if (still_loading(false)) return;
             const bool far_view = self_test_step_ == 68;
-            const Vec3 target{-68.0f, 1.0f, -40.0f};  // el Bosque Gris de la plantilla MMO
+            const Vec3 target{0.0f, 1.0f, -14.0f};  // el patio de la plantilla de tercera persona
             scene_.placeCamera(target + (far_view ? Vec3{0.0f, 22.0f, 34.0f} : Vec3{0.0f, 3.0f, 5.0f}), target);
             focus_scene_ = true;
             preferred_view_ = kSceneSlot;
             for (const entt::entity h : world_.registry().view<ecs::PostProcessing>()) {
                 world_.wrap(h).get<ecs::PostProcessing>().settings.contact_shadows = true;
             }
-            self_test_wait_ = 60;
+            self_test_wait_ = 120;
             break;
         }
         case 69:

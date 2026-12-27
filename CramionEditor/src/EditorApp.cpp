@@ -1721,6 +1721,12 @@ void EditorApp::reportFrame(float total_ms, float window_ms, float imgui_ms, flo
     frame_streaming_ms_ = 0.0f;
 }
 
+scene::Camera EditorApp::viewerCamera(bool starting) {
+    scene::Camera view = scene_.camera();
+    if (sync_ && (starting || (playing() && game_view_visible_))) sync_->gameCameraView(world_, view);
+    return view;
+}
+
 void EditorApp::syncWorld(float delta_seconds, bool secondary) {
     if (!has_project_ || !sync_ || projectLoading()) {
         return;
@@ -1753,9 +1759,9 @@ void EditorApp::syncWorld(float delta_seconds, bool secondary) {
     }
     renderer_.setViewSlot(view);
     renderer_.setEditorHelpersEnabled(!game);
-    // Vistas de los lightmaps (SceneDrawMode 4..6) y del color de vertice (7)
-    // encima del modo de la vista.
-    renderer_.setSceneDrawMode(lightmap_debug_view_ > 0 ? static_cast<gfx::SceneDrawMode>(3 + std::clamp(lightmap_debug_view_, 1, 4))
+    // Vistas de los lightmaps (SceneDrawMode 4..6), del color de vertice (7) y de la
+    // geometria virtualizada (8 y 9) encima del modo de la vista.
+    renderer_.setSceneDrawMode(lightmap_debug_view_ > 0 ? static_cast<gfx::SceneDrawMode>(3 + std::clamp(lightmap_debug_view_, 1, 6))
                                                         : static_cast<gfx::SceneDrawMode>(scene_draw_mode_));
     if (!secondary && (view != last_render_view_ || (game && cinematics_.cutThisFrame()))) {
         renderer_.invalidateHistory();
@@ -1769,6 +1775,10 @@ void EditorApp::syncWorld(float delta_seconds, bool secondary) {
     ecs::RenderSync::Options options;
     options.apply_main_camera = game;
     options.render_textures = !secondary;
+    // La otra vista, si tambien esta a la vista: las animaciones, al ritmo de la
+    // que las tenga mas cerca (las dos se dibujan con la misma pose).
+    scene::Camera other = scene_.camera();
+    if (wantsSecondaryView() && (game || sync_->gameCameraView(world_, other))) options.other_view = &other;
     // La segunda vista no avanza animaciones ni agua (ya lo hace la principal).
     // Animaciones con Time.timeScale en Play (1 = el delta de siempre).
     const float anim_delta = play_state_ == PlayState::Playing && gametime::scale() != 1.0f
@@ -2178,7 +2188,7 @@ void EditorApp::drawAddMenuItems() {
     if (ImGui::MenuItem("Vegetación (bosque)")) createFoliageEntity();
     if (ImGui::MenuItem("Mundo de bloques")) createVoxelWorldEntity();
     if (ImGui::MenuItem("Ambiente (clima y hora)")) createEnvironmentEntity();
-    if (ImGui::MenuItem("Fuego (incendio)")) createFireEntity();
+    drawFireMenu();
     if (ImGui::MenuItem("Volumen de niebla")) createFogVolumeEntity();
     if (ImGui::BeginMenu("Spline")) {
         if (ImGui::MenuItem("Carretera")) createSplineObject(0);
@@ -2463,6 +2473,18 @@ void EditorApp::drawStatistics(float delta_seconds) {
                 renderer_.occludedSubmeshes(), renderer_.shadowSubmeshes());
     ImGui::Text("Con LOD: %llu triángulos de escenarios  |  %u objetos simplificados",
                 static_cast<unsigned long long>(renderer_.lodTriangles()), renderer_.lodActors());
+    if (const gfx::VulkanRenderer::VirtualGeometryStats vs = renderer_.virtualGeometryStats(); vs.meshes > 0 || vs.pending > 0) {
+        ImGui::Text("Geometría virtualizada: %.2f M triángulos dibujados de %.1f M  |  %u objetos, %u clústeres (tapados %u)",
+                    static_cast<double>(vs.view.triangles) / 1.0e6, static_cast<double>(vs.view.source_triangles) / 1.0e6,
+                    vs.view.instances, vs.view.clusters, vs.view.clusters_occluded);
+        ImGui::Text("  %u mallas de %.1f M triángulos: %.0f MB de jerarquías (%.0f MB la geometría original)", vs.meshes,
+                    static_cast<double>(vs.mesh_triangles) / 1.0e6, static_cast<double>(vs.mesh_bytes) / (1024.0 * 1024.0),
+                    static_cast<double>(vs.source_bytes) / (1024.0 * 1024.0));
+        if (vs.pending > 0) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("  preparando %zu...", vs.pending);
+        }
+    }
     ImGui::Text("Lotes de material (llamadas de escenario) %u  |  llamadas de sombras %u  |  modelos con materiales propios %zu",
                 renderer_.batchCount(), renderer_.shadowDrawCalls(),
                 sync_ ? sync_->variantCount() : std::size_t{0});
@@ -2590,6 +2612,7 @@ void EditorApp::drawRenderSettings() {
         return;
     }
     gfx::VulkanRenderer& r = renderer_;
+    drawPipelineSettings();
     drawGraphicsSettings();
     const auto toggle = [&](const char* label, bool value, void (gfx::VulkanRenderer::*setter)(bool)) {
         bool v = value;
@@ -2723,6 +2746,26 @@ void EditorApp::drawRenderSettings() {
     ImGui::SeparatorText("Rendimiento");
     toggle("Occlusion culling (GPU)", r.occlusionCullingEnabled(),
            &gfx::VulkanRenderer::setOcclusionCullingEnabled);
+    if (r.virtualGeometrySupported()) {
+        gfx::GraphicsSettings g = r.graphicsSettings();
+        if (ImGui::Checkbox("Geometría virtualizada", &g.virtual_geometry)) {
+            r.setGraphicsSettings(g);
+            saveGraphicsSettings();
+        }
+        ImGui::SetItemTooltip("En las mallas opacas de muchos triángulos cada trozo elige su detalle por su cuenta: sin saltos,\n"
+                              "sin grietas y con millones de triángulos. Apagada, los LODs de siempre.");
+        if (g.virtual_geometry) {
+            ImGui::SetNextItemWidth(-150.0f);
+            if (ImGui::SliderFloat("Error (píxeles)", &g.virtual_pixel_error, 0.25f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic)) {
+                g.virtual_pixel_error = std::clamp(g.virtual_pixel_error, 0.25f, 8.0f);
+                r.setGraphicsSettings(g);
+            }
+            ImGui::SetItemTooltip("Lo que puede desviarse en pantalla la malla que se dibuja. Con 1 no se nota.");
+            if (ImGui::IsItemDeactivatedAfterEdit()) saveGraphicsSettings();
+        }
+    } else {
+        ImGui::TextDisabled("Geometría virtualizada: la GPU no lo admite (mesh shaders)");
+    }
     cvarSection("Streaming (memoria de video)", "render.streaming.",
                 {{"render.streaming.GpuResidency", "Sacar de la VRAM lo que no se ve"},
                  {"render.streaming.MinPixels", "Tamaño mínimo (px)"},
@@ -2738,9 +2781,11 @@ void EditorApp::drawRenderSettings() {
     cvarSection("Animación lejana (LOD)", "anim.lod.",
                 {{"anim.lod.Enabled", "Animar menos lo lejano"},
                  {"anim.lod.Near", "Cada frame hasta (m)"},
-                 {"anim.lod.Mid", "1 de cada 2 hasta (m)"},
-                 {"anim.lod.Far", "1 de cada 4 hasta (m)"},
-                 {"anim.lod.Offscreen", "Fuera de pantalla (frames)"}});
+                 {"anim.lod.Mid", "Como mucho 1 de cada 2 hasta (m)"},
+                 {"anim.lod.Far", "Como mucho 1 de cada 4 hasta (m)"},
+                 {"anim.lod.Offscreen", "Fuera de pantalla (frames)"},
+                 {"anim.lod.PixelError", "Error permitido (px)"},
+                 {"anim.lod.Interpolate", "Poses intermedias"}});
     cvarSection("Partículas", "fx.particles.",
                 {{"fx.particles.Budget", "Máximo de partículas"},
                  {"fx.particles.CullDistance", "Distancia de dibujo (m)"},
@@ -2750,7 +2795,9 @@ void EditorApp::drawRenderSettings() {
         std::vector<cvar::CVarBase*> other;
         for (cvar::CVarBase* c : cvar::Registry::instance().all()) {
             const std::string& n = c->name();
-            if (n.rfind("render.", 0) == 0 && n.rfind("render.streaming.", 0) != 0 && n.rfind("render.gi.", 0) != 0) {
+            // (Los del pipeline tienen su seccion arriba, drawPipelineSettings.)
+            if (n.rfind("render.", 0) == 0 && n.rfind("render.streaming.", 0) != 0 && n.rfind("render.gi.", 0) != 0 &&
+                n != "render.Pipeline" && n.rfind("render.psx.", 0) != 0) {
                 other.push_back(c);
             }
         }
@@ -3118,6 +3165,11 @@ void EditorApp::drawGraphicsSettings() {
             }
             ImGui::SetItemTooltip("Volver a 0 (normal).");
         }
+        ImGui::SetNextItemWidth(-90.0f);
+        changed |= ImGui::SliderFloat("De cerca", &g.texture_detail, 0.0f, 2.0f, "%.2f");
+        ImGui::SetItemTooltip("Detalle de cerca: cuando la cámara se acerca y a una textura se le acaban los texeles,\n"
+                              "nitidez, grano y relieve más finos en vez de una superficie borrosa.\n"
+                              "0 = apagado, 1 = normal. Cada material tiene además el suyo.");
         const gfx::TextureFiltering active = r.textureFiltering();
         ImGui::TextDisabled("En uso: %s, sesgo %+.2f  |  máximo de la GPU %ux",
                             active.anisotropy > 1.0f ? (std::to_string(static_cast<int>(active.anisotropy)) + "x").c_str()

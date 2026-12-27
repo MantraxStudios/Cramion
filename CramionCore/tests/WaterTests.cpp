@@ -8,6 +8,7 @@
 #include "CramionCore/physics/PhysicsSystem.h"
 #include "CramionCore/water/Ripples.h"
 #include "CramionCore/water/WaterGround.h"
+#include "CramionCore/water/WaterOptics.h"
 #include "CramionCore/water/WaterShore.h"
 #include "CramionCore/water/Water.h"
 
@@ -144,6 +145,71 @@ void testLakeAndRiver() {
     check(riverHash(moved, identity) != cached.hash, "la firma cambia con el rio");
 }
 
+// Lo que se ve de un fondo a traves de `depth` metros de agua, como lo calcula
+// el sombreador (water.frag), con el sol alto.
+core::Vec3 seenThrough(const WaterOptics& o, const core::Vec3& bed, float depth) {
+    const auto one = [&](float shallow, float deep, float floor) {
+        const float left = std::exp(-(1.05f - shallow) * 2.3f / o.clarity * depth);
+        return floor * left + deep * 0.5f * (1.0f - left);
+    };
+    return {one(o.shallow.x, o.deep.x, bed.x), one(o.shallow.y, o.deep.y, bed.y), one(o.shallow.z, o.deep.z, bed.z)};
+}
+
+void testNaturalColor() {
+    std::printf("Color natural\n");
+    const auto content = [](const char* id) { return naturalWater(findNaturalWater(id)->content); };
+    // El sombreador recibe otra vez la misma extincion.
+    bool same = true;
+    bool valid = true;
+    for (int i = 0; i < kNaturalWaterCount; ++i) {
+        const WaterOptics o = naturalWater(naturalWaterAt(i).content);
+        const core::Vec3 back{(1.05f - o.shallow.x) * 2.3f / o.clarity, (1.05f - o.shallow.y) * 2.3f / o.clarity,
+                              (1.05f - o.shallow.z) * 2.3f / o.clarity};
+        const float top = std::max({o.extinction.x, o.extinction.y, o.extinction.z});
+        // (lo que apenas se absorbe tiene un suelo: el shallow no pasa de 1)
+        for (const auto& [a, b] : {std::pair{back.x, o.extinction.x}, std::pair{back.y, o.extinction.y}, std::pair{back.z, o.extinction.z}}) {
+            same = same && std::abs(a - std::max(b, top * 0.05f / 1.05f)) < 0.02f * std::max(b, top * 0.05f);
+        }
+        for (const float v : {o.shallow.x, o.shallow.y, o.shallow.z, o.deep.x, o.deep.y, o.deep.z}) valid = valid && v >= 0.0f && v <= 1.0f;
+    }
+    check(same, "el sombreador recupera la extincion que sale de la formula");
+    check(valid, "todos los colores, entre 0 y 1");
+
+    const core::Vec3 pebbles{0.25f, 0.20f, 0.13f};
+    const WaterOptics forest = content("bosque");
+    const core::Vec3 shallow = seenThrough(forest, pebbles, 0.55f);
+    check(shallow.x > shallow.y && shallow.y > 3.0f * shallow.z && shallow.y / shallow.x > 0.6f, "rio de bosque: ambar donde cubre poco");
+    const core::Vec3 deep = seenThrough(forest, pebbles, 6.0f);
+    check(deep.x < 0.03f && deep.y < 0.03f && deep.z < 0.01f, "y casi negro donde cubre");
+    const core::Vec3 alpine = seenThrough(content("alpino"), pebbles, 12.0f);
+    check(alpine.z > alpine.x && alpine.y > alpine.x, "lago alpino: azul");
+    const WaterOptics silt = content("glaciar");
+    check(silt.reflectance.z > silt.reflectance.x && silt.reflectance.y > silt.reflectance.x && silt.reflectance.y > 0.04f,
+          "lago glaciar: turquesa y claro");
+    const WaterOptics flood = content("riada");
+    check(flood.reflectance.x > flood.reflectance.y && flood.reflectance.y > flood.reflectance.z && flood.reflectance.x > 0.12f &&
+              flood.clarity < 0.3f,
+          "riada: cafe con leche y sin fondo");
+    const WaterOptics pond = content("estanque");
+    check(pond.reflectance.y > pond.reflectance.x && pond.reflectance.y > 2.0f * pond.reflectance.z, "estanque: verde");
+    // Mas de lo que se lleva la luz, menos fondo.
+    check(naturalWater({4.0f, 2.0f, 1.0f}).clarity < naturalWater({1.0f, 2.0f, 1.0f}).clarity &&
+              naturalWater({1.0f, 50.0f, 1.0f}).clarity < naturalWater({1.0f, 2.0f, 1.0f}).clarity,
+          "mas taninos o mas barro, se ve menos");
+    const WaterOptics broken = naturalWater({std::nanf(""), -5.0f, 1e30f});
+    check(std::isfinite(broken.clarity) && std::isfinite(broken.deep.x) && broken.clarity > 0.0f, "un valor roto no rompe el agua");
+
+    // Las escenas de antes no traen el campo: siguen con sus tres colores.
+    WaterBody old;
+    old.shallow_color = {0.2f, 0.3f, 0.4f};
+    old.deep_color = {0.01f, 0.02f, 0.03f};
+    old.clarity = 3.0f;
+    const WaterOptics manual = waterOptics(old);
+    check(!old.natural_color && manual.shallow.x == 0.2f && manual.deep.z == 0.03f && manual.clarity == 3.0f, "a mano: los de siempre");
+    check(riverPreset().natural_color && lakePreset().natural_color && !oceanPreset().natural_color && !voxelSeaPreset().natural_color,
+          "rio y lago nuevos, con el natural; los mares, con el suyo");
+}
+
 void testScene() {
     std::printf("Componente\n");
     registerWaterComponents();
@@ -152,6 +218,7 @@ void testScene() {
     WaterBody& body = e.add<WaterBody>();
     body = riverPreset();
     body.clarity = 2.5f;
+    body.tannin = 7.5f;
     check(body.ripple_layers == 0xFFFFFFFFu, "por defecto, todas las capas mueven el agua");
     body.ripple_layers = 0b101u;
     ecs::World copy;
@@ -160,6 +227,8 @@ void testScene() {
     check(c.valid() && c.has<WaterBody>() && c.get<WaterBody>().type == WaterType::River &&
               c.get<WaterBody>().points.size() == body.points.size() && c.get<WaterBody>().clarity == 2.5f,
           "el agua (con los puntos del rio) en la escena");
+    check(c.valid() && c.has<WaterBody>() && c.get<WaterBody>().natural_color && c.get<WaterBody>().tannin == 7.5f,
+          "su color natural, tambien");
     check(c.valid() && c.has<WaterBody>() && c.get<WaterBody>().ripple_layers == 0b101u,
           "las capas que mueven el agua se guardan");
 }
@@ -844,6 +913,7 @@ int main() {
     testWaves();
     testOceanShape();
     testLakeAndRiver();
+    testNaturalColor();
     testScene();
     testBuoyancy();
     testRipples();

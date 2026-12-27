@@ -1835,7 +1835,7 @@ int runPlayer() {
         graphics_host.setWindowState(static_cast<editor::WindowMode>(window_mode), window_width, window_height);
         graphics_host.setFpsLimit(editor::readFpsLimit(player_graphics));  // tope de FPS del jugador (0 = sin tope)
         graphics_host.setSaver([&](std::string& error) {
-            if (!editor::saveGraphicsIni(player_graphics, renderer)) {
+            if (!editor::saveGraphicsIni(player_graphics, renderer, editor::GraphicsIniSource::Player)) {
                 error = "no se pudo escribir " + player_graphics.string();
                 return false;
             }
@@ -2271,7 +2271,9 @@ int runPlayer() {
                         sync.sync(world, scene, renderer, 0.0f, sync_options);
                     } while (renderer.uploadedModelCount() < scene.models().size() &&
                              std::chrono::steady_clock::now() - upload_start < std::chrono::milliseconds(250));
-                    if (renderer.uploadedModelCount() < scene.models().size()) break;
+                    // (Y las mallas con el tope de triangulos del PSX: si no, los
+                    // primeros segundos se veian enteras.)
+                    if (renderer.uploadedModelCount() < scene.models().size() || renderer.psxMeshesPending()) break;
                     renderer.setLoadingBoost(false);
                     load_mark("Modelos en la GPU");
                     load.stage = Stage::Systems;
@@ -3627,6 +3629,15 @@ int runPlayer() {
                                   << vs.drawn_quads << " quads dibujados (lejanos " << vs.drawn_far_quads << ") en "
                                   << vs.draw_calls << " llamadas; en memoria " << (vs.quads - vs.far_quads) << " quads (sin los lejanos) por " << vs.block_faces << " caras de bloque"
                                   << "; teselados " << vs.tessellated_quads << "\n";  // TESELADO
+                    }
+                    // Geometria virtualizada (aparte, por lo mismo).
+                    if (const gfx::VulkanRenderer::VirtualGeometryStats vg = renderer.virtualGeometryStats(); vg.meshes > 0) {
+                        std::cout << "[Geometria virtual] " << vg.view.triangles << " triangulos dibujados de "
+                                  << vg.view.source_triangles << " (" << vg.view.instances << " objetos, " << vg.view.clusters
+                                  << " clusteres, " << vg.view.clusters_occluded << " tapados); " << vg.meshes << " mallas, "
+                                  << (vg.mesh_bytes >> 20) << " MB";
+                        if (vg.pending > 0) std::cout << "; preparando " << vg.pending;
+                        std::cout << "\n";
                     }
                     std::cout << "[Rendimiento] " << static_cast<int>(std::lround(perf_frames / perf_seconds))
                               << " FPS | GPU " << renderer.gpuProfiler().totalMilliseconds() << " ms (media "

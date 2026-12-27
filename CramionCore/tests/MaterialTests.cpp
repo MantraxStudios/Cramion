@@ -22,6 +22,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -81,6 +83,25 @@ void testAsset() {
 
     // Solo factores: misma estructura (se cambia en vivo). Textura o tiling: otra.
     const std::uint64_t base = assets::materialStructureHash(m);
+    {
+        // El detalle de cerca: se guarda solo si no es el de siempre.
+        assets::MaterialAsset poster = m;
+        assets::MaterialAsset read;
+        const auto poster_path = std::filesystem::temp_directory_path() / "cramion_cartel.crmat";
+        poster.close_detail = 0.0f;
+        check(assets::saveMaterial(poster, poster_path) && assets::loadMaterial(poster_path, read) &&
+                  read.close_detail == 0.0f && assets::toMaterialData(read, "cartel").close_detail == 0.0f,
+              "close_detail se guarda y llega al renderizador");
+        poster.close_detail = 1.0f;
+        std::string text;
+        if (assets::saveMaterial(poster, poster_path)) {
+            std::ifstream in(poster_path, std::ios::binary);
+            text.assign(std::istreambuf_iterator<char>(in), {});
+        }
+        check(!text.empty() && text.find("close_detail") == std::string::npos, "con el valor de siempre, el .crmat no cambia");
+        std::error_code ignored;
+        std::filesystem::remove(poster_path, ignored);
+    }
     assets::MaterialAsset factors = m;
     factors.base_color.x = 1.0f;
     factors.roughness = 0.9f;

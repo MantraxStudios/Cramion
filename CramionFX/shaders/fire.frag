@@ -36,7 +36,7 @@ layout(set = 0, binding = 1) uniform FireBuffer {
     vec4 rect[4];         // xy = esquina minima (x, z), z = lado (m), w = parte del mapa usada
     vec4 flame[4];        // x = altura de las llamas, y = intensidad, z = altura del humo, w = densidad
     vec4 wind[4];         // xy = viento (m/s), z = subida del humo (m/s), w = celda (m)
-    vec4 smoke_color[4];  // rgb
+    vec4 smoke_color[4];  // rgb, w = escala (1 = un incendio; menos, un FireVolume sin simular)
     vec4 sun_direction;   // xyz = hacia el sol
     vec4 sun_color;       // rgb = color x intensidad
     vec4 ambient;         // rgb = luz del cielo
@@ -117,7 +117,7 @@ vec2 smokeDrift(float hg, float smoke_h, vec2 wind, float rise) {
 // Humo (sin ruido) a una altura sobre el suelo: para la sombra hacia el sol.
 float smokeCoarse(int z, vec3 p, float ground, float smoke_h, vec2 wind, float rise) {
     float hg = p.y - ground;
-    if (hg < 0.3 || hg > smoke_h) return 0.0;
+    if (hg < 0.3 * fire.smoke_color[z].w || hg > smoke_h) return 0.0;
     vec4 s = mapAt(z, p.xz - smokeDrift(hg, smoke_h, wind, rise));
     float h01 = hg / smoke_h;
     return mix(s.b, s.a, smoothstep(0.0, 0.5, h01)) * pow(1.0 - h01, 1.2);
@@ -132,7 +132,9 @@ void march(int z, vec3 ro, vec3 rd, float t_start, float t_end, float jitter, in
     vec2 wind = fire.wind[z].xy;
     float rise = max(fire.wind[z].z, 0.2);
     float cell = fire.wind[z].w;
-    float seconds = fire.params.x;
+    // Un fuego pequeno es el mismo dibujo encogido (y sus lenguas, mas rapidas).
+    float k = fire.smoke_color[z].w;
+    float seconds = fire.params.x / sqrt(k);
     vec3 to_sun = fire.sun_direction.xyz;
     vec3 sun = fire.sun_color.rgb;
     vec3 sky = fire.ambient.rgb;
@@ -144,7 +146,7 @@ void march(int z, vec3 ro, vec3 rd, float t_start, float t_end, float jitter, in
     float phase = mix(1.0, hg_phase, 0.6);
 
     float segment = t_end - t_start;
-    float coarse = clamp(segment / 48.0, 0.5, 10.0);
+    float coarse = clamp(segment / 48.0, 0.5 * k, 10.0);
     float t = t_start + coarse * jitter;
     float flame_top = flame_h * 1.25;
     for (int i = 0; i < kMaxSteps; ++i) {
@@ -156,31 +158,31 @@ void march(int z, vec3 ro, vec3 rd, float t_start, float t_end, float jitter, in
         float hg = p.y - ground;
         float ds = coarse;
         // Lejos, pasos finos mas largos (las llamas ocupan menos pixeles).
-        float fine = max(0.28 * max(1.0, t / 35.0), cell * 0.35);
+        float fine = max(0.28 * max(k, t / 35.0), cell * 0.35);
 
         // --- Llamas ---
-        if (hg < flame_top && hg > -0.6) {
+        if (hg < flame_top && hg > -0.6 * k) {
             vec2 lean = wind * (max(hg, 0.0) * 0.05);
             vec4 m = mapAt(z, p.xz - lean);
             float heat = m.g;
             if (heat > 0.015) {
                 ds = fine;
                 // Cada mata de llamas con su altura (no un muro parejo).
-                float column = noise3(vec3(p.xz * 0.35, seconds * 0.35));
+                float column = noise3(vec3(p.xz * (0.35 / k), seconds * 0.35));
                 float local_h = flame_h * (0.3 + 0.7 * heat) * (0.45 + 0.9 * column);
                 float y = max(hg, 0.0) / local_h;
-                vec3 q = vec3(p.x, hg, p.z);
+                vec3 q = vec3(p.x, hg, p.z) / k;
                 float n = noise3(q * vec3(0.5, 0.32, 0.5) - vec3(0.0, seconds * 1.5, 0.0)) * 0.62 +
                           noise3(q * vec3(1.5, 0.95, 1.5) - vec3(0.0, seconds * 3.4, 0.0)) * 0.38;
                 // Lenguas: huecos entre llamas que suben con ellas.
-                float tongue = noise3(vec3(p.x * 0.9, hg * 0.35 - seconds * 2.2, p.z * 0.9));
+                float tongue = noise3(vec3(q.x * 0.9, q.y * 0.35 - seconds * 2.2, q.z * 0.9));
                 tongue = smoothstep(0.32, 0.68, tongue + 0.25 * (1.0 - y));
                 float flame = clamp(heat * 1.3 - y * (0.45 + 1.0 * n) - (n - 0.5) * 0.45, 0.0, 1.0) * tongue;
                 if (flame > 0.0) {
                     float temperature = clamp(flame * (1.15 - 0.55 * y), 0.0, 1.0);
                     vec3 emission = blackbody(temperature) * (temperature * temperature * 6.0 + 0.4 * temperature) *
                                     intensity;
-                    float sigma = flame * 0.6 + 0.02;
+                    float sigma = (flame * 0.6 + 0.02) / k;
                     float step_t = exp(-sigma * ds);
                     radiance += transmittance * emission * (1.0 - step_t) / sigma;
                     transmittance *= step_t;
@@ -197,32 +199,33 @@ void march(int z, vec3 ro, vec3 rd, float t_start, float t_end, float jitter, in
         }
 
         // --- Humo ---
-        if (hg > 0.3 && hg < smoke_h) {
+        if (hg > 0.3 * k && hg < smoke_h) {
             float h01 = hg / smoke_h;
             vec2 source = p.xz - smokeDrift(hg, smoke_h, wind, rise);
             // Columna irregular: el punto de origen se tuerce con la altura.
-            vec2 warp = vec2(noise3(vec3(p.xz * 0.04, hg * 0.05 + 3.1)), noise3(vec3(p.zx * 0.04, hg * 0.05 + 9.7))) - 0.5;
-            source += warp * (2.0 + hg * 0.6);
+            vec3 low = vec3(p.xz * 0.04, hg * 0.05) / k;
+            vec2 warp = vec2(noise3(vec3(low.xy, low.z + 3.1)), noise3(vec3(low.yx, low.z + 9.7))) - 0.5;
+            source += warp * (2.0 * k + hg * 0.6);
             vec4 s = mapAt(z, source);
             float smoke = mix(s.b, s.a, smoothstep(0.0, 0.5, h01));
             if (smoke > 0.003) {
-                vec3 q = p * 0.055 - vec3(wind.x, rise * 1.2, wind.y) * (seconds * 0.055);
+                vec3 q = (p * 0.055 - vec3(wind.x, rise * 1.2, wind.y) * (fire.params.x * 0.055)) / k;
                 float n = noise3(q) * 0.58 + noise3(q * 2.63 + 7.1) * 0.29 + noise3(q * 6.1 + 3.7) * 0.13;
                 float shape = smoothstep(0.0, 1.0, clamp(n * 2.4 - 1.0 + smoke * 0.5, 0.0, 1.0));
-                float d = smoke * density * shape * smoothstep(0.3, 2.5, hg) * pow(1.0 - h01, 1.2);
+                float d = smoke * density * shape * smoothstep(0.3 * k, 2.5 * k, hg) * pow(1.0 - h01, 1.2);
                 if (d > 0.0005) {
-                    float sigma = d * 0.3;
+                    float sigma = d * 0.3 / k;
                     // Sombra hacia el sol (tres pasos largos sin ruido).
                     float toward = 0.0;
                     if (to_sun.y > -0.05) {
-                        for (int k = 1; k <= 3; ++k) {
-                            vec3 sp = p + to_sun * (float(k) * float(k) * 3.0);
-                            toward += smokeCoarse(z, sp, ground, smoke_h, wind, rise) * float(k) * 3.0;
+                        for (int s = 1; s <= 3; ++s) {
+                            vec3 sp = p + to_sun * (float(s) * float(s) * 3.0 * k);
+                            toward += smokeCoarse(z, sp, ground, smoke_h, wind, rise) * float(s) * 3.0;
                         }
                     }
                     float sun_t = exp(-toward * density * 0.3 * 0.7);
                     // Resplandor del fuego de debajo (de noche, el humo naranja).
-                    float glow_amount = (s.g * 1.5 + s.a * 0.2) * exp(-hg / (flame_h * 1.5 + 3.0));
+                    float glow_amount = (s.g * 1.5 + s.a * 0.2) * exp(-hg / (flame_h * 1.5 + 3.0 * k));
                     vec3 glow = vec3(1.0, 0.36, 0.07) * glow_amount * intensity * 0.9;
                     vec3 lit = smoke_albedo * (sun * sun_t * phase + sky * (0.7 + 0.3 * h01)) + glow;
                     float step_t = exp(-sigma * ds);
@@ -231,7 +234,7 @@ void march(int z, vec3 ro, vec3 rd, float t_start, float t_end, float jitter, in
                 }
             }
         }
-        t += max(ds, 0.05);
+        t += max(ds, 0.05 * k);
     }
 }
 

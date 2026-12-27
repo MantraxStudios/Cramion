@@ -13,7 +13,9 @@
 //
 // Al aplicar se vuelve primero a los valores por defecto (no quedan restos del
 // preset anterior) y se respetan los campos propios de la entidad: en un
-// volumen de post-procesado su forma, tamano, prioridad y peso.
+// volumen de post-procesado su forma, tamano, prioridad y peso. El
+// post-procesado del pipeline realista y el del PSX son dos juegos aparte: un
+// preset que solo trae campos de uno deja el otro como estaba.
 
 #include "CramionCore/ecs/World.h"
 
@@ -29,6 +31,7 @@ struct ComponentPreset {
     std::string fields;       // objeto JSON {"campo": valor}
     std::string description;  // de fabrica: para que sirve
     bool builtin = false;
+    bool psx = false;            // de fabrica: es del post-procesado del pipeline PSX
     std::filesystem::path file;  // del proyecto: su .crpreset
 };
 

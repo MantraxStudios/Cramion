@@ -30,6 +30,12 @@ class VulkanImage;
 // SSR y la GI leen el frame anterior de su camara. En VR estereo la escriben
 // los dos ojos: cada ojo lee la del otro, reproyectada con la vista-
 // proyeccion guardada con ella.
+// Los mips 1..levels-1 de una imagen de color, cada uno la media 2x2 del
+// anterior. El 0 tiene que estar en TransferDst (recien copiado) y los demas
+// tambien o sin definir; al terminar, todos como textura para `readers`.
+void recordMipChain(const vk::raii::CommandBuffer& cmd, vk::Image image, vk::Extent2D extent, std::uint32_t levels,
+                    vk::PipelineStageFlags2 readers);
+
 class SsrPyramids {
 public:
     void create(const VulkanDevice& device);

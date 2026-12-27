@@ -1,0 +1,44 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// La imagen del fuego, cuatro veces menor y lisa: por ella se siguen sus reflejos
+// (fire_mirror.glsl) sin que cada hebra de la llama los lleve a otro sitio. La capa 1 va ya
+// dividida: x = donde empieza, y = a que distancia esta (km), z = cuanto tapa. (Una llama fina
+// tapa tan poco que dividir despues, con lo que guarda un numero de 16 bits, daria saltos.)
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "fire_volume.glsl"
+
+layout(set = 1, binding = 13) uniform sampler2DArray history;  // ya es el resultado de este cuadro
+layout(set = 1, binding = 19, rgba16f) uniform writeonly image2DArray soft_image;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(soft_image).xy;
+    if (any(greaterThanEqual(p, size))) return;
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    // (Cada lectura, cuatro texeles; en total, unos tres de esta imagen con el peso en el medio.)
+    vec2 one = 2.0 / fire.sizes.zw;
+    vec4 seen = vec4(0.0);
+    vec2 weighted = vec2(0.0);
+    float covered = 0.0;
+    float total = 0.0;
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            float w = exp(-0.35 * float(x * x + y * y));
+            vec2 at = uv + vec2(x, y) * one;
+            vec4 c = textureLod(history, vec3(at, 0.0), 0.0);
+            seen += c * w;
+            total += w;
+            // (Donde no hay nada, tampoco hay distancia.)
+            float opacity = 1.0 - c.a;
+            if (opacity > 0.0) {
+                weighted += textureLod(history, vec3(at, 1.0), 0.0).xy * w;
+                covered += opacity * w;
+            }
+        }
+    }
+    imageStore(soft_image, ivec3(p, 0), seen / total);
+    imageStore(soft_image, ivec3(p, 1), vec4(weighted / max(covered, 1.0e-4), covered / total, 0.0));
+}

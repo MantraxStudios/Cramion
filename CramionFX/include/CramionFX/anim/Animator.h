@@ -174,6 +174,14 @@ public:
         shape_animated_ = other.shape_animated_;
     }
 
+    // Como copyBonesFrom, con las matrices ya mezcladas (las poses intermedias
+    // de lo lejano, anim::PoseBlend).
+    void copyBonesFrom(const Animator& other, const std::vector<core::Mat4>& bones) {
+        bone_matrices_ = bones;
+        shape_weights_ = other.shape_weights_;
+        shape_animated_ = other.shape_animated_;
+    }
+
     // --- Formas de mezcla (morph targets) ---
     // Peso de cada forma del modelo tras la ultima evaluacion: el de las
     // pistas (AnimationClip::blend_tracks) de los clips que suenan, mezclado

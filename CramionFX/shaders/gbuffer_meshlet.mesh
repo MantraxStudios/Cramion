@@ -69,6 +69,7 @@ layout(std430, set = 1, binding = 11) readonly buffer VertexColors {
     uint vertex_colors[];
 };
 layout(location = 10) out vec4 v_color[];
+layout(location = 11) out vec3 v_local_position[];
 const uint kFlagLightmap = 1u << 6;
 
 void main() {
@@ -100,6 +101,7 @@ void main() {
         v_tangent[v] = vec4(to_world * tangent.xyz, tangent.w);
         v_uv[v] = vertexUv(vertex);
         v_world_position[v] = world_position.xyz;
+        v_local_position[v] = position;
         gl_MeshVerticesEXT[v].gl_Position =
             ((push.flags & 2u) != 0u ? camera.unjittered_view_projection : camera.view_projection) * world_position;
 

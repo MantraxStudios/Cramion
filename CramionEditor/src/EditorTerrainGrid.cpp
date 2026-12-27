@@ -77,7 +77,7 @@ void EditorApp::updateTerrainStreaming() {
         if (!cvar::detail::parseNumber(upload_mb->toString(), mb)) mb = 16.0;
         renderer_.setTerrainUploadBudget(static_cast<std::size_t>(std::max(mb, 0.25) * 1024.0 * 1024.0));
     }
-    terrain_streamer_.update(world_, terrain_store_, scene_.camera().position(), playing(), !playing());
+    terrain_streamer_.update(world_, terrain_store_, viewerCamera().position(), playing(), !playing());
     frame_streaming_ms_ +=
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
 }

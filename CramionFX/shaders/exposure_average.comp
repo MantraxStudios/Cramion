@@ -78,7 +78,8 @@ const float kKnee = 0.75;
 const float kSlope = 0.25;
 const float kHighlightLuminance = 4.0;
 const float kHighlightWeight = 0.5;
-const float kDeadband = 0.05;
+const float kSettle = 0.05;
+const float kSettleSpeed = 0.25;
 const float kMaxEvPerSecond = 4.0;
 
 shared uint bins[256];
@@ -160,11 +161,12 @@ void main() {
     if (state.initialized < 0.5 || push.reset > 0.5 || isnan(current) || isinf(current)) {
         current = target;
     } else {
-        // Exposicion que baja = la escena se ha vuelto mas brillante. Zona
-        // muerta pequena (no persigue el ruido) y tope de EV por segundo (sin
-        // bombeo al girar la cabeza delante de una luz).
+        // Exposicion que baja = la escena se ha vuelto mas brillante. Junto al
+        // objetivo, despacio (no persigue el ruido) pero sin pararse: la misma
+        // vista acaba siempre igual, se venga de donde se venga. Y tope de EV
+        // por segundo (sin bombeo al girar la cabeza delante de una luz).
         float diff = target - current;
-        float error = diff - clamp(diff, -kDeadband, kDeadband);
+        float error = diff * clamp(abs(diff) / kSettle, kSettleSpeed, 1.0);
         float speed = target < current ? push.speed_up : push.speed_down;
         float max_step = kMaxEvPerSecond * push.delta_seconds;
         current += clamp(error * (1.0 - exp(-push.delta_seconds * speed)), -max_step, max_step);

@@ -1,0 +1,249 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Del dibujo de un arbol desde sus rumbos (foliage_impostor_bake, varias muestras por
+// texel) a los bloques comprimidos del atlas de impostores. Tres pasos (mode.x):
+//   0  reune las muestras de cada texel (el color, sin el fondo; la normal, en los
+//      ejes de su vista);
+//   1  cada nivel, del anterior;
+//   2  comprime un nivel: color y cobertura en BC7 (modo 6) y normal, luz y
+//      profundidad en BC5. Los texeles sin arbol toman lo de su alrededor (niveles
+//      mas pequenos): si no, al filtrar saldria un borde negro.
+
+#include "foliage_impostor_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D baked_color;   // rgb lineal, a = hay arbol
+layout(set = 0, binding = 1) uniform sampler2D baked_normal;  // xyz (ejes del arbol) * 0.5 + 0.5, a oclusion
+layout(set = 0, binding = 2) uniform sampler2D baked_light;   // r translucidez, g hoja
+layout(set = 0, binding = 3) uniform sampler2D baked_depth;   // 0.5 - 0.5 x (metros hacia quien mira / alcance)
+
+// Sumas ya divididas por las muestras: todo va multiplicado por la cobertura (color.a).
+struct Texel {
+    vec4 color;
+    vec4 normal;  // xyz ejes de la vista, w oclusion
+    vec4 light;   // x translucidez, y hoja, z profundidad
+};
+layout(std430, set = 0, binding = 4) buffer Texels {
+    Texel texels[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer Blocks {
+    uvec4 blocks[];
+};
+
+layout(push_constant) uniform PackPush {
+    uvec4 mode;   // x paso, y nivel, z primer bloque del nivel, w bloques de cada textura
+    vec4 row;     // x altura de la fila (radianes)
+} push;
+
+const int kSamples = 4;  // FoliageImpostors::kSamples, por lado
+const int kLevels = 6;   // los del atlas y dos mas, para rellenar
+const ivec2 kRowSize = ivec2(kImpostorTile) * ivec2(kImpostorYaws, 1);
+
+int levelStart(int level) {
+    int start = 0;
+    for (int l = 0; l < level; ++l) start += (kRowSize.x >> l) * (kRowSize.y >> l);
+    return start;
+}
+int texelAt(int level, ivec2 p) { return levelStart(level) + p.y * (kRowSize.x >> level) + p.x; }
+
+void gather(ivec2 p) {
+    float azimuth = float(p.x / int(kImpostorTile.x)) * kImpostorYawStep;
+    ImpostorView view = impostorView(azimuth, push.row.x, 1.0, 1.0);
+    Texel sum = Texel(vec4(0.0), vec4(0.0), vec4(0.0));
+    for (int y = 0; y < kSamples; ++y) {
+        for (int x = 0; x < kSamples; ++x) {
+            ivec2 s = p * kSamples + ivec2(x, y);
+            vec4 color = texelFetch(baked_color, s, 0);
+            if (color.a < 0.5) continue;
+            vec4 normal = texelFetch(baked_normal, s, 0);
+            vec2 light = texelFetch(baked_light, s, 0).rg;
+            vec3 n = normal.xyz * 2.0 - 1.0;
+            sum.color += vec4(color.rgb, 1.0);
+            sum.normal += vec4(dot(n, view.right), dot(n, view.up), dot(n, view.toward), normal.a);
+            sum.light += vec4(light, 1.0 - texelFetch(baked_depth, s, 0).r, 0.0);
+        }
+    }
+    const float share = 1.0 / float(kSamples * kSamples);
+    texels[texelAt(0, p)] = Texel(sum.color * share, sum.normal * share, sum.light * share);
+}
+
+void halve(int level, ivec2 p) {
+    Texel sum = Texel(vec4(0.0), vec4(0.0), vec4(0.0));
+    for (int i = 0; i < 4; ++i) {
+        Texel t = texels[texelAt(level - 1, p * 2 + ivec2(i & 1, i >> 1))];
+        sum.color += t.color;
+        sum.normal += t.normal;
+        sum.light += t.light;
+    }
+    texels[texelAt(level, p)] = Texel(sum.color * 0.25, sum.normal * 0.25, sum.light * 0.25);
+}
+
+void put(inout uvec4 block, uint at, uint count, uint value) {
+    uint word = at >> 5u, bit = at & 31u;
+    block[word] |= value << bit;
+    if (bit + count > 32u) block[word + 1u] |= value >> (32u - bit);
+}
+
+vec4 g_color[16];
+float g_a[16];
+float g_b[16];
+
+// Un extremo en 7 bits por canal y uno comun.
+uvec4 quantize(vec4 end, out uint shared_bit) {
+    uvec4 best = uvec4(0u);
+    float least = 1e9;
+    shared_bit = 0u;
+    for (uint p = 0u; p < 2u; ++p) {
+        uvec4 q = uvec4(clamp(floor((end * 255.0 - float(p)) * 0.5 + 0.5), 0.0, 127.0));
+        vec4 off = vec4(q * 2u + p) / 255.0 - end;
+        float error = dot(off, off);
+        if (error < least) {
+            least = error;
+            best = q;
+            shared_bit = p;
+        }
+    }
+    return best;
+}
+
+// BC7, modo 6: un par de extremos RGBA y 16 pasos entre ellos.
+uvec4 encodeBc7() {
+    vec4 mean = vec4(0.0), low = vec4(1.0), high = vec4(0.0);
+    for (int i = 0; i < 16; ++i) {
+        mean += g_color[i];
+        low = min(low, g_color[i]);
+        high = max(high, g_color[i]);
+    }
+    mean /= 16.0;
+    // La direccion en la que mas cambia el bloque (potencias de su covarianza).
+    mat4 covariance = mat4(0.0);
+    for (int i = 0; i < 16; ++i) {
+        vec4 d = g_color[i] - mean;
+        covariance += outerProduct(d, d);
+    }
+    vec4 axis = high - low;
+    for (int i = 0; i < 8; ++i) {
+        vec4 next = covariance * axis;
+        float most = max(max(abs(next.x), abs(next.y)), max(abs(next.z), abs(next.w)));
+        if (most < 1e-9) break;
+        axis = next / most;
+    }
+    float size = dot(axis, axis);
+    axis = size > 1e-12 ? axis * inversesqrt(size) : vec4(0.0);
+    float first = 0.0, last = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        float t = dot(g_color[i] - mean, axis);
+        first = min(first, t);
+        last = max(last, t);
+    }
+    uint p0, p1;
+    uvec4 q0 = quantize(clamp(mean + axis * first, 0.0, 1.0), p0);
+    uvec4 q1 = quantize(clamp(mean + axis * last, 0.0, 1.0), p1);
+    vec4 e0 = vec4(q0 * 2u + p0) / 255.0;
+    vec4 along = vec4(q1 * 2u + p1) / 255.0 - e0;
+    float length2 = max(dot(along, along), 1e-9);
+    uint index[16];
+    for (int i = 0; i < 16; ++i) index[i] = uint(clamp(dot(g_color[i] - e0, along) / length2, 0.0, 1.0) * 15.0 + 0.5);
+    if (index[0] > 7u) {  // el primero va en 3 bits: se cambian los extremos
+        uvec4 q = q0;
+        q0 = q1;
+        q1 = q;
+        uint p = p0;
+        p0 = p1;
+        p1 = p;
+        for (int i = 0; i < 16; ++i) index[i] = 15u - index[i];
+    }
+    uvec4 block = uvec4(0u);
+    put(block, 0u, 7u, 0x40u);
+    uint at = 7u;
+    for (int c = 0; c < 4; ++c) {
+        put(block, at, 7u, q0[c]);
+        put(block, at + 7u, 7u, q1[c]);
+        at += 14u;
+    }
+    put(block, 63u, 1u, p0);
+    put(block, 64u, 1u, p1);
+    put(block, 65u, 3u, index[0]);
+    for (uint i = 1u; i < 16u; ++i) put(block, 64u + i * 4u, 4u, index[i]);
+    return block;
+}
+
+// BC4: dos extremos de 8 bits y ocho pasos.
+void encodeBc4(float v[16], uint at, inout uvec4 block) {
+    float low = 1.0, high = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        low = min(low, v[i]);
+        high = max(high, v[i]);
+    }
+    uint r0 = uint(clamp(high, 0.0, 1.0) * 255.0 + 0.5);
+    uint r1 = uint(clamp(low, 0.0, 1.0) * 255.0 + 0.5);
+    put(block, at, 8u, r0);
+    put(block, at + 8u, 8u, r1);
+    if (r0 <= r1) return;  // (todos con el primero)
+    for (uint i = 0u; i < 16u; ++i) {
+        float t = clamp((float(r0) - v[i] * 255.0) / float(r0 - r1), 0.0, 1.0);
+        uint k = uint(t * 7.0 + 0.5);
+        put(block, at + 16u + i * 3u, 3u, k == 0u ? 0u : (k == 7u ? 1u : k + 1u));
+    }
+}
+
+uvec4 encodeBc5() {
+    uvec4 block = uvec4(0u);
+    encodeBc4(g_a, 0u, block);
+    encodeBc4(g_b, 64u, block);
+    return block;
+}
+
+void encode(int level, ivec2 b) {
+    vec3 normals[16];
+    vec4 lights[16];
+    for (int i = 0; i < 16; ++i) {
+        ivec2 p = b * 4 + ivec2(i & 3, i >> 2);
+        Texel t = texels[texelAt(level, p)];
+        float cover = t.color.a;
+        for (int l = level + 1; l < kLevels && t.color.a < 0.03; ++l) {
+            p >>= 1;
+            Texel wider = texels[texelAt(l, p)];
+            if (wider.color.a > t.color.a) t = wider;
+        }
+        float a = max(t.color.a, 1e-4);
+        g_color[i] = vec4(pow(clamp(t.color.rgb / a, 0.0, 1.0), vec3(1.0 / 2.2)), cover);
+        vec3 n = t.normal.xyz / a;
+        normals[i] = dot(n, n) > 1e-6 ? normalize(n) : vec3(0.0, 0.0, 1.0);
+        lights[i] = vec4(t.normal.w / a, t.light.xyz / a);
+    }
+    uint block = push.mode.z + uint(b.y * (kRowSize.x >> (level + 2)) + b.x);
+    blocks[block] = encodeBc7();
+    for (int i = 0; i < 16; ++i) {
+        vec2 e = impostorEncodeNormal(normals[i]);
+        g_a[i] = e.x;
+        g_b[i] = e.y;
+    }
+    blocks[block + push.mode.w] = encodeBc5();
+    for (int i = 0; i < 16; ++i) {
+        g_a[i] = lights[i].x;  // oclusion
+        g_b[i] = lights[i].y;  // translucidez
+    }
+    blocks[block + push.mode.w * 2u] = encodeBc5();
+    for (int i = 0; i < 16; ++i) {
+        g_a[i] = lights[i].w;  // profundidad
+        g_b[i] = lights[i].z;  // hoja
+    }
+    blocks[block + push.mode.w * 3u] = encodeBc5();
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int level = int(push.mode.y);
+    ivec2 size = kRowSize >> (push.mode.x == 2u ? level + 2 : level);
+    if (any(greaterThanEqual(p, size))) return;
+    if (push.mode.x == 0u) {
+        gather(p);
+    } else if (push.mode.x == 1u) {
+        halve(level, p);
+    } else {
+        encode(level, p);
+    }
+}

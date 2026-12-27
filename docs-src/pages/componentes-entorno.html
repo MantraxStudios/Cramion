@@ -61,6 +61,7 @@
     <tr><td colspan="5"><strong class="text-white">Clima</strong></td></tr>
     <tr><td>Clima<br><code>weather</code></td><td>opcion</td><td>Despejado</td><td>Despejado, Nubes, Cubierto, Niebla, Llovizna, Lluvia, Tormenta, Nevada ligera, Nieve, Ventisca, Tormenta de arena</td><td>Al cambiarlo pasa a el poco a poco (Transicion)</td></tr>
     <tr><td>Transicion<br><code>transition_time</code></td><td>numero</td><td>8</td><td>0 a 300</td><td>Segundos que tarda en pasar de un clima a otro</td></tr>
+    <tr><td>Nubes de mas o de menos<br><code>extra_clouds</code></td><td>numero</td><td>0</td><td>-1 a 1</td><td>Se suma a las que trae el clima: 0,15 pone unos cumulos en un dia despejado</td></tr>
     <tr><td>Clima al azar<br><code>random_weather</code></td><td>si/no</td><td>no</td><td></td><td>Cambia solo, con probabilidades segun la estacion</td></tr>
     <tr><td>Duracion minima<br><code>min_duration</code></td><td>numero</td><td>120</td><td>5 a 3600</td><td></td></tr>
     <tr><td>Duracion maxima<br><code>max_duration</code></td><td>numero</td><td>360</td><td>5 a 7200</td><td></td></tr>
@@ -245,6 +246,10 @@
     <tr><td>Longitud del mar de fondo<br><code>swell_wavelength</code></td><td>numero</td><td>120</td><td>20 a 600</td><td></td></tr>
     <tr><td>Direccion del mar de fondo<br><code>swell_direction</code></td><td>numero</td><td>0</td><td>-180 a 180</td><td></td></tr>
     <tr><td>Corriente<br><code>flow_speed</code></td><td>numero</td><td>1,5</td><td>0 a 10</td><td></td></tr>
+    <tr><td>Color natural<br><code>natural_color</code></td><td>si/no</td><td>no (si en los rios y lagos nuevos)</td><td></td><td>El color sale de lo que lleva el agua (ver <a href="agua.html#agua-natural">Agua</a>); los tres colores de abajo no cuentan</td></tr>
+    <tr><td>Taninos<br><code>tannin</code></td><td>numero</td><td>2,6</td><td>0 a 20</td><td>Lo que tiñen las hojas: ambar y rojizo</td></tr>
+    <tr><td>Sedimento<br><code>sediment</code></td><td>numero</td><td>2,5</td><td>0 a 2000</td><td>Barro en suspension (g/m3)</td></tr>
+    <tr><td>Algas<br><code>algae</code></td><td>numero</td><td>1</td><td>0 a 200</td><td>Clorofila (mg/m3)</td></tr>
     <tr><td>Color (dispersion)<br><code>shallow_color</code></td><td>Color</td><td>(0,1; 0,42; 0,38)</td><td></td><td></td></tr>
     <tr><td>Color profundo<br><code>deep_color</code></td><td>Color</td><td>(0,012; 0,055; 0,075)</td><td></td><td></td></tr>
     <tr><td>Transparencia<br><code>clarity</code></td><td>numero</td><td>4</td><td>0,1 a 60</td><td>Metros hasta que el fondo casi no se ve</td></tr>
@@ -353,6 +358,8 @@
     <tr><td>Preparar con<br><code>species_preset</code></td><td>botones</td><td></td><td>Todas, Ninguna, Pradera, Bosque, Matorral mediterráneo, Ribera, Montaña, Seco</td><td>Enciende las especies de ese paisaje, y despues quita o pon las que quieras</td></tr>
     <tr><td>Cantidad de todas<br><code>species_amount</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Multiplica la de cada especie (0 = ninguna)</td></tr>
     <tr><td>Arbustos en corros<br><code>species_groves</code></td><td>numero</td><td>0.9</td><td>0 a 1</td><td>1 = en manchas de 10 a 40 m, con claros limpios entre medias; 0 = repartidos por igual</td></tr>
+    <tr><td>Capa de las piedras<br><code>stone_layer</code></td><td>entero</td><td>-1</td><td>-1 a 7</td><td>Capa del terreno con piedras y guijarros sueltos, si los hay: la grava de una playa (-1 = donde la hierba)</td></tr>
+    <tr><td>Color de las piedras<br><code>stone_tint</code></td><td>color</td><td>1, 1, 1</td><td></td><td>Multiplica su gris: ponlo como el suelo donde estan</td></tr>
     <tr><td colspan="5"><strong class="text-white">Hierbas</strong></td></tr>
     <tr><td>Hierba corta<br><code>species_hierba_corta</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 1,1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Matas bajas, por todo el prado</td></tr>
     <tr><td>Hierba alta<br><code>species_hierba_alta</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 1,05; 0,95</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Con espiga: asoma del césped, en corros</td></tr>

@@ -2,6 +2,7 @@
 #define CRAMION_VK_SKINNED_MODEL_H
 
 #include "CramionFX/asset/Model.h"
+#include "CramionFX/asset/TextureDetail.h"
 #include "CramionFX/core/Math.h"
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanCommon.h"
@@ -89,9 +90,14 @@ public:
     // transferencia si la GPU la tiene). `wait_for_gpu`: esperar aqui a que
     // termine (como antes); false = no bloquear y mirar uploadReady() antes de
     // dibujarlo (hilos del streaming).
+    // `texel_need` > 0: el detalle sale de ahi (los pixeles que mide su radio en
+    // pantalla, asset::textureLodFor), con `texture_lod` como tope: para los que
+    // aun no se han subido y no se sabe cuantos texeles tienen.
     void create(const VulkanDevice& device, const asset::ModelData& model, const SkinnedPass& pass, int texture_lod = 0,
-                bool wait_for_gpu = true);
+                bool wait_for_gpu = true, float texel_need = 0.0f);
     int textureLod() const { return texture_lod_; }
+    // Los texeles de sus texturas, su caja y su radio (asset::textureDetail).
+    const asset::TextureDetail& textureDetail() const { return texture_detail_; }
     // Lo que cambiaria la VRAM (bytes, aprox.) al pasar sus texturas al detalle `lod`: lo
     // nuevo (nada si otro modelo ya tiene esa imagen a ese detalle) menos lo suyo que
     // quedaria libre. `rays`: la escena de rayos tiene tambien sus texturas.
@@ -119,7 +125,14 @@ public:
     void destroy();
 
     const VulkanBuffer& vertices() const { return vertices_ ? *vertices_ : emptyBuffer(); }
-    const VulkanBuffer& indices() const { return indices_ ? *indices_ : emptyBuffer(); }
+    // El mismo, compartido (nulo sin geometria): la geometria virtualizada lee esos
+    // vertices y lo mantiene vivo.
+    const std::shared_ptr<VulkanBuffer>& sharedVertices() const { return vertices_; }
+    // Los del modelo y sus LODs. El nivel recortado (setLimited) tiene los suyos.
+    const VulkanBuffer& indices(std::uint32_t lod = 0) const {
+        if (lod > lods_.size() && limited_indices_) return *limited_indices_;
+        return indices_ ? *indices_ : emptyBuffer();
+    }
     std::uint32_t indexCount() const { return index_count_; }
 
     const std::vector<asset::SubMesh>& submeshes() const { return submeshes_; }
@@ -134,11 +147,21 @@ public:
     std::uint32_t lodCount() const { return static_cast<std::uint32_t>(lods_.size()) + 1; }
     const std::vector<Lod>& lods() const { return lods_; }
     const std::vector<asset::SubMesh>& lodSubmeshes(std::uint32_t lod) const {
-        return lod == 0 ? submeshes_ : lods_[lod - 1].submeshes;
+        return lod == 0 ? submeshes_ : lodLevel(lod).submeshes;
     }
     std::uint32_t lodSubmeshGroup(std::uint32_t lod, std::uint32_t submesh) const {
-        return lod == 0 ? submesh_groups_[submesh] : lods_[lod - 1].groups[submesh];
+        return lod == 0 ? submesh_groups_[submesh] : lodLevel(lod).groups[submesh];
     }
+
+    // --- Un nivel de mas, con tope de triangulos (pipeline PSX) ---
+    // La malla de asset::limitTriangles, con sus indices ya copiados a la GPU:
+    // un nivel detras de los LODs (limitedLod()), que se dibuja como ellos pero
+    // con otro buffer de indices (indices(lod)) y sin meshlets. Nulo = quitarlo.
+    // Devuelve el que habia (para retirarlo cuando la GPU acabe con el).
+    std::shared_ptr<VulkanBuffer> setLimited(std::shared_ptr<VulkanBuffer> indices,
+                                             std::vector<asset::SubMesh> submeshes);
+    bool hasLimited() const { return limited_indices_ != nullptr; }
+    std::uint32_t limitedLod() const { return lodCount(); }
 
     // Sin animaciones: la pose no cambia y las cajas de las submallas valen.
     bool rigid() const { return rigid_; }
@@ -233,6 +256,8 @@ private:
     void buildMeshlets(const VulkanDevice& device, const asset::ModelData& model, const SkinnedPass& pass,
                        UploadBatch& batch);
     static const VulkanBuffer& emptyBuffer();
+    // lod >= 1: un LOD, o el nivel recortado.
+    const Lod& lodLevel(std::uint32_t lod) const { return lod <= lods_.size() ? lods_[lod - 1] : limited_; }
 
     // Fin de las copias del modelo (nulo: ya terminaron). Se suelta al
     // comprobarlo (mutable: uploadReady es const).
@@ -251,6 +276,8 @@ private:
 
     std::vector<asset::SubMesh> submeshes_;
     std::vector<Lod> lods_;
+    std::shared_ptr<VulkanBuffer> limited_indices_;  // nulo: sin nivel recortado
+    Lod limited_;
     std::vector<Material> materials_;
     std::vector<DrawGroup> draw_groups_;
     std::vector<std::uint32_t> submesh_groups_;
@@ -263,6 +290,8 @@ private:
     // en la GPU (cache por contenido en SkinnedModel.cpp).
     std::vector<std::shared_ptr<VulkanTexture>> textures_;
     int texture_lod_ = 0;
+    asset::TextureDetail texture_detail_;
+    std::vector<int> texture_levels_;  // los que se quitaron a cada una
     std::size_t white_index_ = 0;
     std::size_t black_index_ = 0;
     std::vector<RenderTextureRef> render_texture_refs_;

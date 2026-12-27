@@ -666,7 +666,12 @@ enum PostOverride : std::uint32_t {
     kPostMotionBlur = 1u << 10,
     kPostDepthOfField = 1u << 11,
     kPostPhysical = 1u << 12,  // Luz fisica: sol y cielo fisicos, perspectiva aerea, adaptacion
-    kPostAll = (1u << 13) - 1u,
+    // Las del pipeline PSX (gfx::PsxPostSettings).
+    kPostPsxColor = 1u << 13,
+    kPostPsxImage = 1u << 14,  // la senal y el movimiento
+    kPostPsxFade = 1u << 15,   // las transiciones
+    kPostPsxAir = 1u << 16,    // la niebla y el ambiente
+    kPostAll = (1u << 17) - 1u,
 };
 
 struct PostProcessing {

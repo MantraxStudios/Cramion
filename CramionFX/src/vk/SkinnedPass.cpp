@@ -174,9 +174,21 @@ void SkinnedPass::create(const VulkanDevice& device, const GBuffer& gbuffer,
     frame_bindings[kDecalBufferBinding].descriptorType = vk::DescriptorType::eStorageBuffer;
     frame_bindings[kDecalBufferBinding].descriptorCount = 1;
     frame_bindings[kDecalBufferBinding].stageFlags = vk::ShaderStageFlagBits::eFragment;
+    // El pipeline PSX (GpuPsx, psx_common.glsl): la rejilla, la niebla y las
+    // luces de los vertices. Solo lo leen sus pipelines.
+    frame_bindings[kPsxBinding].binding = kPsxBinding;
+    frame_bindings[kPsxBinding].descriptorType = vk::DescriptorType::eUniformBuffer;
+    frame_bindings[kPsxBinding].descriptorCount = 1;
+    frame_bindings[kPsxBinding].stageFlags = both;
+    // Detalle de cerca (CloseDetail.h): el relieve fino de lo que se ve ampliado.
+    frame_bindings[kCloseDetailBinding].binding = kCloseDetailBinding;
+    frame_bindings[kCloseDetailBinding].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+    frame_bindings[kCloseDetailBinding].descriptorCount = 1;
+    frame_bindings[kCloseDetailBinding].stageFlags = vk::ShaderStageFlagBits::eFragment;
 
     vk::DescriptorSetLayoutCreateInfo frame_layout_info{};
-    frame_layout_info.setBindings(frame_bindings);
+    frame_layout_info.bindingCount = frameBindingCount();
+    frame_layout_info.pBindings = frame_bindings.data();
     frame_set_layout_ = vk::raii::DescriptorSetLayout(device.handle(), frame_layout_info);
 
     // --- Set 1: las texturas PBR del material ---
@@ -228,7 +240,8 @@ void SkinnedPass::create(const VulkanDevice& device, const GBuffer& gbuffer,
     material_set_layout_ = vk::raii::DescriptorSetLayout(device.handle(), material_layout_info);
     {
         // Geometria (set 0 + set 1) y vidrio (+ sus texturas: los bindings 3.. del set 2).
-        std::vector<vk::DescriptorSetLayoutBinding> geometry(frame_bindings.begin(), frame_bindings.end());
+        std::vector<vk::DescriptorSetLayoutBinding> geometry(frame_bindings.begin(),
+                                                             frame_bindings.begin() + frameBindingCount());
         geometry.insert(geometry.end(), material_bindings.begin(), material_bindings.end());
         checkCompatBudget("la geometria", geometry, 0);
         checkCompatBudget("el vidrio", geometry, glassBindingCount() > 3 ? glassBindingCount() - 3 : 0);
@@ -365,6 +378,48 @@ void SkinnedPass::createGeometryPipeline(const VulkanDevice& device, const GBuff
         const vk::raii::ShaderModule wire_module = shaders::loadModule(device, "wire.frag.spv");
         wire_overlay_pipeline_ = buildGeometryPipeline(device, vertex_module, wire_module, GeometryVariant::WireOverlay);
     }
+}
+
+void SkinnedPass::preparePsx(const VulkanDevice& device, int part) {
+    const auto index = static_cast<std::size_t>(part);
+    if (psx_tried_[index] || !*geometry_layout_) return;
+    psx_tried_[index] = true;
+    PsxPipelines& made = psx_pipelines_;
+    try {
+        const compat::SpecializationScope scope(compat::kPsxConstant);
+        if (part == 0) {
+            const vk::raii::ShaderModule vertex_module = shaders::loadModule(device, "skinned.vert.spv");
+            const vk::raii::ShaderModule fragment_module = shaders::loadModule(device, "skinned.frag.spv");
+            made.geometry = buildGeometryPipeline(device, vertex_module, fragment_module);
+            made.opaque = buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Fill, nullptr, nullptr,
+                                                /*alpha_cutout=*/false);
+            if (*wire_overlay_pipeline_) {
+                const vk::raii::ShaderModule wire_module = shaders::loadModule(device, "wire.frag.spv");
+                made.wire_overlay = buildGeometryPipeline(device, vertex_module, wire_module, GeometryVariant::WireOverlay);
+            }
+        } else if (part == 1) {
+            made.glass = buildGlassPipeline(device, hdr_format_, gbuffer_depth_format_);
+        } else {
+            made.pick = createOutlinePipeline(device, gbuffer_depth_format_, true, /*pick=*/true);
+            for (int visible = 0; visible < 2; ++visible) {
+                made.outline[visible] = createOutlinePipeline(device, gbuffer_depth_format_, visible != 0);
+                made.game_outline[visible] = createOutlinePipeline(device, gbuffer_depth_format_, visible != 0, false, /*game=*/true);
+            }
+        }
+        psx_ready_[index] = true;
+    } catch (const std::exception& e) {
+        std::cerr << "[Vulkan] Sin el pipeline PSX de los modelos: " << e.what() << "\n";
+    }
+}
+
+bool SkinnedPass::setPsx(const VulkanDevice& device, bool psx) {
+    bool ready = psx;
+    for (int part = 0; psx && part < kPsxParts; ++part) {
+        preparePsx(device, part);
+        ready = ready && psx_ready_[static_cast<std::size_t>(part)];
+    }
+    psx_ = ready;
+    return psx_ == psx;
 }
 
 vk::raii::Pipeline SkinnedPass::createSurfacePipeline(const VulkanDevice& device,
@@ -584,7 +639,7 @@ void SkinnedPass::createGlassPipeline(const VulkanDevice& device, vk::Format col
         Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
         Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
         Type::eCombinedImageSampler, Type::eStorageBuffer,        Type::eStorageBuffer,
-        Type::eCombinedImageSampler};
+        Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler};
     std::array<vk::DescriptorSetLayoutBinding, kGlassBindingCount> glass_bindings{};
     for (std::uint32_t i = 0; i < kGlassBindingCount; ++i) {
         glass_bindings[i].binding = i;
@@ -609,9 +664,19 @@ void SkinnedPass::createGlassPipeline(const VulkanDevice& device, vk::Format col
     layout_info.setSetLayouts(set_layouts);
     layout_info.setPushConstantRanges(push_range);
     glass_layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
+    glass_pipeline_ = buildGlassPipeline(device, color_format, depth_format);
+}
 
+void SkinnedPass::ensureGlassSurfacePipeline(const VulkanDevice& device) {
+    if (*glass_surface_pipeline_ != nullptr || *glass_layout_ == nullptr) return;
+    glass_surface_pipeline_ = buildGlassPipeline(device, kGlassSurfaceFormat, gbuffer_depth_format_, true);
+}
+
+vk::raii::Pipeline SkinnedPass::buildGlassPipeline(const VulkanDevice& device, vk::Format color_format,
+                                                   vk::Format depth_format, bool surface) const {
     const vk::raii::ShaderModule vertex_module = shaders::loadModule(device, "skinned.vert.spv");
-    const vk::raii::ShaderModule fragment_module = shaders::loadModule(device, "glass.frag.spv");
+    const vk::raii::ShaderModule fragment_module =
+        shaders::loadModule(device, surface ? "glass_surface.frag.spv" : "glass.frag.spv");
     const std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {
         stage(vk::ShaderStageFlagBits::eVertex, vertex_module),
         stage(vk::ShaderStageFlagBits::eFragment, fragment_module)};
@@ -639,10 +704,11 @@ void SkinnedPass::createGlassPipeline(const VulkanDevice& device, vk::Format col
     multisample.rasterizationSamples = vk::SampleCountFlagBits::e1;
 
     // Prueba contra lo opaco, sin escribir: el depth del G-buffer sigue
-    // siendo el de las superficies que ilumino la pasada diferida.
+    // siendo el de las superficies que ilumino la pasada diferida. (La luna de
+    // delante, en uno suyo.)
     vk::PipelineDepthStencilStateCreateInfo depth_stencil{};
     depth_stencil.depthTestEnable = VK_TRUE;
-    depth_stencil.depthWriteEnable = VK_FALSE;
+    depth_stencil.depthWriteEnable = surface ? VK_TRUE : VK_FALSE;
     depth_stencil.depthCompareOp = vk::CompareOp::eLessOrEqual;
 
     // resultado = reflejo + destino * transmitancia (alfa del shader). El alfa
@@ -658,6 +724,10 @@ void SkinnedPass::createGlassPipeline(const VulkanDevice& device, vk::Format col
     blend_attachment.colorWriteMask = vk::ColorComponentFlagBits::eR |
                                       vk::ColorComponentFlagBits::eG |
                                       vk::ColorComponentFlagBits::eB;
+    if (surface) {
+        blend_attachment.blendEnable = VK_FALSE;
+        blend_attachment.colorWriteMask |= vk::ColorComponentFlagBits::eA;
+    }
 
     vk::PipelineColorBlendStateCreateInfo color_blend{};
     color_blend.setAttachments(blend_attachment);
@@ -684,7 +754,7 @@ void SkinnedPass::createGlassPipeline(const VulkanDevice& device, vk::Format col
     pipeline_info.pDynamicState = &dynamic_state;
     pipeline_info.layout = *glass_layout_;
 
-    glass_pipeline_ = compat::makeGraphicsPipeline(device, pipeline_info);
+    return compat::makeGraphicsPipeline(device, pipeline_info);
 }
 
 vk::raii::Pipeline SkinnedPass::createOutlinePipeline(const VulkanDevice& device,
@@ -1029,6 +1099,9 @@ vk::raii::Pipeline SkinnedPass::createMeshGeometryPipeline(const VulkanDevice& d
 }
 
 void SkinnedPass::destroy() {
+    psx_pipelines_ = PsxPipelines{};
+    psx_ = false;
+    psx_tried_ = psx_ready_ = {};
     for (vk::raii::Pipeline& pipeline : shadow_tess_pipelines_) pipeline = nullptr;
     geometry_tess_pipeline_ = nullptr;
     mesh_geometry_pipeline_ = nullptr;
@@ -1043,6 +1116,7 @@ void SkinnedPass::destroy() {
     game_outline_visible_pipeline_ = nullptr;
     outline_silhouette_pipeline_ = nullptr;
     glass_pipeline_ = nullptr;
+    glass_surface_pipeline_ = nullptr;
     glass_layout_ = nullptr;
     glass_set_layout_ = nullptr;
     fog_layout_ = nullptr;
@@ -1107,6 +1181,10 @@ void SkinnedPass::createMorphPipeline(const VulkanDevice& device) {
         std::cerr << "[Vulkan] Formas de mezcla: sin morph.comp (" << e.what() << "); se aplican en la CPU\n";
         morph_pipeline_ = nullptr;
     }
+}
+
+std::uint32_t SkinnedPass::frameBindingCount() {
+    return compat::lite() ? kCloseDetailBinding : kFrameBindingCount;
 }
 
 std::uint32_t SkinnedPass::materialBindingCount() {

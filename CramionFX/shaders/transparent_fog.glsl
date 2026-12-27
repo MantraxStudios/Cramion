@@ -80,6 +80,13 @@ vec3 applyTransparentAerial(vec3 color, float coverage, vec3 world_position) {
 
 // Aplica la niebla al color que se suma (rgb) segun cuanto tapa (coverage).
 vec3 applyTransparentFog(vec3 color, float coverage, vec3 world_position) {
+    if (transparentFogStraight()) {  // pipeline PSX
+        vec3 to_point = world_position - camera.position.xyz;
+        float distance_to_point = max(length(to_point), 1e-4);
+        float straight = transparentStraightFog(distance_to_point);
+        vec3 tone = transparentStraightColor(environment_map, to_point / distance_to_point);
+        return mix(color, tone * clamp(coverage, 0.0, 1.0), straight);
+    }
     if (transparentFogMode() > 0) {
         return applyTransparentAerial(fogTransparentAt(color, coverage, world_position), coverage, world_position);
     }

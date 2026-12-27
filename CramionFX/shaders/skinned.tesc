@@ -44,6 +44,10 @@ layout(location = 7) in vec2 in_lightmap_uv[];
 layout(location = 8) in uint in_lightmap_slot[];
 layout(location = 9) in uint in_instance_slot[];
 layout(location = 10) in vec4 in_color[];
+#ifndef CRAMION_COMPAT
+layout(location = 11) in vec3 in_local_position[];
+layout(location = 11) out vec3 out_local_position[];
+#endif
 
 layout(location = 0) out vec3 out_normal[];
 layout(location = 1) out vec2 out_uv[];
@@ -91,6 +95,9 @@ void main() {
     out_lightmap_slot[gl_InvocationID] = in_lightmap_slot[gl_InvocationID];
     out_instance_slot[gl_InvocationID] = in_instance_slot[gl_InvocationID];
     out_color[gl_InvocationID] = in_color[gl_InvocationID];
+#ifndef CRAMION_COMPAT
+    out_local_position[gl_InvocationID] = in_local_position[gl_InvocationID];
+#endif
 
     if (gl_InvocationID == 0) {
         if (outsideView()) {

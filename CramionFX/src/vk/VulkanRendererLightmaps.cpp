@@ -186,6 +186,9 @@ int VulkanRenderer::lightmapDebugView() const {
         case SceneDrawMode::SunVisibility: return 2;
         case SceneDrawMode::LightmapUv: return 3;
         case SceneDrawMode::VertexColor: return 4;  // (gbuffer_surface.glsl)
+        // El mesh shader deja el color del cluster donde va el de vertice.
+        case SceneDrawMode::VirtualClusters: return 4;
+        case SceneDrawMode::VirtualLevels: return 4;
         default: return 0;
     }
 }

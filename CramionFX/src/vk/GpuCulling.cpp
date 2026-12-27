@@ -49,6 +49,7 @@ void memoryBarrier(const vk::raii::CommandBuffer& cmd, vk::PipelineStageFlags2 s
 void GpuCulling::create(const VulkanDevice& device) {
     destroy();
     clear_commands_ = !device.indirectCountSupported();
+    task_reads_hiz_ = device.meshShaderSupported();
 
     using Type = vk::DescriptorType;
     const std::array<Type, 7> cull_bindings = {
@@ -508,17 +509,19 @@ void GpuCulling::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t fr
                   Access::eIndirectCommandRead | Access::eShaderRead | Access::eHostRead);
 }
 
-void GpuCulling::recordHiZ(const vk::raii::CommandBuffer& cmd) const {
+void GpuCulling::recordHiZ(const vk::raii::CommandBuffer& cmd, bool force) const {
     if (!created_) return;
     using Stage = vk::PipelineStageFlagBits2;
     using Access = vk::AccessFlagBits2;
-    if (cluster_count_ == 0) {
+    if (cluster_count_ == 0 && !force) {
         return;
     }
 
-    // La piramide la leyo el culling (de este frame o del anterior).
-    memoryBarrier(cmd, Stage::eComputeShader, Access::eShaderRead, Stage::eComputeShader,
-                  Access::eShaderWrite);
+    // La piramide la leyo el culling (de este frame o del anterior) y, con geometria
+    // virtualizada, su task shader (tambien el del frame anterior, aunque en este no
+    // quede ninguna a la vista).
+    memoryBarrier(cmd, task_reads_hiz_ ? Stage::eComputeShader | Stage::eTaskShaderEXT : vk::PipelineStageFlags2{Stage::eComputeShader},
+                  Access::eShaderRead, Stage::eComputeShader, Access::eShaderWrite);
 
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *hiz_pass_.pipeline());
     for (std::uint32_t level = 0; level < hiz_levels_; ++level) {

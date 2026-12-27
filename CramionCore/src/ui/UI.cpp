@@ -378,6 +378,7 @@ void Dropdown::reflect(ecs::PropertyVisitor& v) {
     v.field({"highlight", "Resaltado"}, highlight, Vec3Kind::Color);
     v.field({"corner_radius", "Esquinas"}, corner_radius, FloatRange{0.0f, 100.0f, 0.5f, "%.1f"});
     v.field({"max_visible", "Opciones visibles"}, max_visible, 1, 50);
+    v.field({"font", "Fuente", "Archivo .ttf u .otf de Assets (vacio = la del motor)"}, font);
     targetFields(v, target, on_change, "on_change", "Al cambiar", "function X:OnCalidad(indice) (desde 1; el texto en self.entity.dropdownText)");
 }
 
@@ -2012,6 +2013,7 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
             label.type = UiDrawCommand::Type::Text;
             label.rect = UiRect{r.x + 10.0f * s, r.y, r.w - 10.0f * s - r.h, r.h};
             label.font_size = d->font_size * s * gameplay::accessibility().text_scale;
+            label.font = d->font;
             label.h_align = 0;
             label.text = d->value >= 0 && d->value < static_cast<int>(d->options.size())
                              ? d->options[static_cast<std::size_t>(d->value)]
@@ -2060,6 +2062,7 @@ void UiSystem::buildDraw(ecs::World& world, const std::vector<Laid>& laid, const
                     t.rect = UiRect{ir.x + 10.0f * s, ir.y, ir.w - 20.0f * s, ir.h};
                     t.text = d->options[static_cast<std::size_t>(i)];
                     t.font_size = d->font_size * s * gameplay::accessibility().text_scale;
+                    t.font = d->font;
                     t.h_align = 0;
                     t.color = rgba(d->text_color, 1.0f);
                     t.entity = l.entity;

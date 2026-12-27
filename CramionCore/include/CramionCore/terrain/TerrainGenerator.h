@@ -105,6 +105,25 @@ using GenProgress = std::function<bool(float progress, const char* stage)>;
 // Genera todo. false si se cancelo.
 bool generateTerrain(const GenSettings& settings, GenResult& result, const GenProgress& progress = {});
 
+// La erosion del generador sobre un relieve propio (un mapa de alturas de fuera,
+// uno tallado por codigo): lo que se desmorona y lo que se lleva la lluvia, con
+// sus barrancos y sus abanicos. `heights`: resolution x resolution, de 0 a 1.
+// Lo que una gota recorre son 40 celdas: para que haya valles y no solo surcos,
+// primero en pequeno (513) y despues, ampliado, en grande.
+struct ErosionSettings {
+    float size = 1024.0f;    // m por lado
+    float height = 200.0f;   // m que vale un 1
+    float water = 0.7f;      // gotas de lluvia (0 = ninguna, 1 = muchas)
+    float strength = 0.5f;   // cuanto arranca cada una
+    float thermal = 0.35f;   // desmoronamiento de las laderas
+    float talus = 38.0f;     // grados desde los que se desmorona
+    std::uint32_t seed = 1;
+};
+// Devuelve los m3 que se movieron. `deposits` (opcional): lo que dejo el agua en
+// cada punto, de 0 a 1 como las alturas (alli va la grava).
+float erodeHeights(std::vector<float>& heights, int resolution, const ErosionSettings& settings,
+                   std::vector<float>* deposits = nullptr);
+
 // Las 8 capas del generador (hierba, hierba seca, tierra, roca, arena, grava,
 // nieve, barro) con sus colores, repeticion y rugosidad. `texture_folder`
 // (dentro de Assets, vacio = solo color): ahi van las texturas generadas.

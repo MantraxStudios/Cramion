@@ -98,12 +98,12 @@ std::vector<std::uint8_t> halveRgba(const std::uint8_t* src, std::uint32_t w, st
     return out;
 }
 
-// Crea una textura RGBA8 sin sus `lod` mips mas grandes (no baja de 32 px).
+// Crea una textura RGBA8 sin sus `lod` mips mas grandes (no baja de kMinTextureLodSide).
 void createRgbaLod(VulkanTexture& out, const VulkanDevice& device, std::uint32_t w, std::uint32_t h,
                    const std::uint8_t* pixels, int lod, UploadBatch& batch) {
     std::vector<std::uint8_t> current;
     const std::uint8_t* src = pixels;
-    for (int i = 0; i < lod && std::min(w, h) >= 64; ++i) {
+    for (int i = 0; i < lod && std::min(w, h) >= 2 * asset::kMinTextureLodSide; ++i) {
         std::uint32_t nw = 0, nh = 0;
         current = halveRgba(src, w, h, nw, nh);
         src = current.data();
@@ -508,7 +508,11 @@ std::uint32_t SkinnedModel::shadingBits(const asset::MaterialData& material) {
 std::uint32_t SkinnedModel::reliefFlags(std::uint32_t flags, const asset::MaterialData& material, bool has_height,
                                         bool tessellation) {
     flags &= ~(GpuSkinnedPush::kFlagHeightMap | GpuSkinnedPush::kFlagTessellation |
-               GpuSkinnedPush::kFlagParallaxShadow | GpuSkinnedPush::kTessFactorMask);
+               GpuSkinnedPush::kFlagParallaxShadow | GpuSkinnedPush::kTessFactorMask |
+               GpuSkinnedPush::kCloseDetailMask);
+    // (El detalle de cerca lo tienen todos, con mapa de alturas o sin el.)
+    flags |= static_cast<std::uint32_t>(std::clamp(material.close_detail * 8.0f + 0.5f, 0.0f, 15.0f))
+             << GpuSkinnedPush::kCloseDetailShift;
     if (!has_height) return flags;
     if (material.tessellation && tessellation) {
         const auto factor = static_cast<std::uint32_t>(std::clamp(material.tessellation_density, 1.0f, 64.0f) + 0.5f);
@@ -521,9 +525,14 @@ std::uint32_t SkinnedModel::reliefFlags(std::uint32_t flags, const asset::Materi
 }
 
 void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& model,
-                          const SkinnedPass& pass, int texture_lod, bool wait_for_gpu) {
+                          const SkinnedPass& pass, int texture_lod, bool wait_for_gpu, float texel_need) {
     destroy();
-    texture_lod_ = std::clamp(texture_lod, 0, 4);
+    std::vector<asset::TextureSize> texture_sizes;
+    texture_sizes.reserve(model.textures.size());
+    for (const asset::TextureData& texture : model.textures) texture_sizes.push_back(asset::textureSize(texture));
+    texture_detail_ = asset::textureDetail(model, texture_sizes);
+    if (texel_need > 0.0f) texture_lod = std::min(texture_lod, asset::textureLodFor(texture_detail_.texels, texel_need));
+    texture_lod_ = std::clamp(texture_lod, 0, asset::kMaxTextureLod);
 
     // Un lote para todo el modelo: antes cada buffer y cada textura esperaba
     // a la GPU por separado (un modelo con 30 texturas, ~32 esperas).
@@ -640,12 +649,13 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
     // vez: antes cada casa de un pueblo llevaba su copia de todas y la VRAM
     // se llenaba (decenas de modelos x cientos de MB).
     textures_.reserve(model.textures.size() + 3);
-    const int lod = texture_lod_;
     std::vector<bool> lazy_alpha(model.textures.size(), false);
     for (std::size_t t = 0; t < model.textures.size(); ++t) {
         const asset::TextureData& stored = model.textures[t];
         const bool lazy = asset::isLazyTexture(stored);
         const std::uint64_t image_key = lazy ? lazyTextureKey(stored, &device) : textureKey(stored, &device);
+        const int lod = texture_detail_.level(t, texture_lod_);  // (cada una, los que le sobran)
+        texture_levels_.push_back(lod);
         const std::uint64_t key = textureLodKey(image_key, lod);
         textures_.push_back(sharedTexture(key, *batch, [&](VulkanTexture& out) {
             // Menos detalle que una version que ya esta en la GPU (el streaming la baja al
@@ -657,7 +667,8 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
                 if (!source) continue;
                 std::uint32_t skip = 0;
                 std::uint32_t side = std::min(source->width(), source->height());
-                while (skip < static_cast<std::uint32_t>(lod - bigger) && skip + 1 < source->mipLevels() && side >= 64) {
+                while (skip < static_cast<std::uint32_t>(lod - bigger) && skip + 1 < source->mipLevels() &&
+                       side >= 2 * asset::kMinTextureLodSide) {
                     side /= 2;
                     ++skip;
                 }
@@ -686,6 +697,7 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
                 g_lazy_alpha[key] = alpha;
             }
             const asset::TextureData& texture = lazy ? decoded : stored;
+            if (lazy) asset::rememberTextureSize(stored, asset::TextureSize{texture.width, texture.height});
             if (texture.format == asset::TextureFormat::Rgba8) {
                 createRgbaLod(out, device, texture.width, texture.height, texture.pixels.data(), lod, *batch);
             } else if (texture.format == asset::TextureFormat::Astc4x4 ? !device.textureCompressionAstcSupported()
@@ -701,13 +713,13 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
                 createRgbaLod(out, device, texture.width, texture.height, rgba.data(), lod, *batch);
             } else {
                 // Comprimida con mips: se salta los `lod` mas grandes (si
-                // tiene; sin bajar de 16 px).
+                // tiene; sin bajar de kMinTextureLodSide).
                 std::uint32_t w = texture.width;
                 std::uint32_t h = texture.height;
                 std::uint32_t mips = texture.mip_levels;
                 std::size_t offset = 0;
                 const std::uint32_t block = asset::blockBytes(texture.format);
-                for (int i = 0; i < lod && mips > 1 && std::min(w, h) >= 32; ++i) {
+                for (int i = 0; i < lod && mips > 1 && std::min(w, h) >= 2 * asset::kMinTextureLodSide; ++i) {
                     offset += static_cast<std::size_t>(std::max((w + 3) / 4, 1u)) * std::max((h + 3) / 4, 1u) * block;
                     w = std::max(w / 2, 1u);
                     h = std::max(h / 2, 1u);
@@ -745,6 +757,15 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
             sharedTexture(key, *batch, [&](VulkanTexture& out) { out.create(device, 1, 1, texel.data(), *batch); }));
         return textures_.size() - 1;
     };
+    // Las que se han leido por primera vez: con su tamano de verdad.
+    bool sizes_known = true;
+    for (std::size_t t = 0; t < texture_sizes.size(); ++t) {
+        if (texture_sizes[t].width != 0) continue;
+        texture_sizes[t] = asset::textureSize(model.textures[t]);
+        sizes_known = false;
+    }
+    if (!sizes_known) texture_detail_ = asset::textureDetail(model, texture_sizes);
+
     const std::size_t white_index = add_texel(255, 255, 255);
     // (0.5, 0.5, 1) en espacio tangente = la normal de la malla sin cambios.
     const std::size_t flat_normal_index = add_texel(128, 128, 255);
@@ -981,9 +1002,12 @@ std::int64_t SkinnedModel::textureLodCost(const VulkanDevice& device, const asse
         }
         const auto now = static_cast<std::int64_t>(current->bytes());
         const asset::TextureData& stored = model.textures[t];
+        const int from = t < texture_levels_.size() ? texture_levels_[t] : texture_lod_;
+        const int to = texture_detail_.level(t, lod);
+        if (from == to) continue;  // esta se queda como esta
         const bool shared = asset::isLazyTexture(stored) &&
-                            readyTexture(textureLodKey(lazyTextureKey(stored, &device), lod)) != nullptr;
-        if (!shared) change += lod < texture_lod_ ? now << (2 * (texture_lod_ - lod)) : now >> (2 * (lod - texture_lod_));
+                            readyTexture(textureLodKey(lazyTextureKey(stored, &device), to)) != nullptr;
+        if (!shared) change += to < from ? now << (2 * (from - to)) : now >> (2 * (to - from));
         // La de ahora se va si solo la usa este modelo (y, con rayos, su escena).
         if (current.use_count() <= (rays ? 2 : 1)) change -= now;
     }
@@ -1180,14 +1204,34 @@ void SkinnedModel::destroy() {
     pool_ = nullptr;
     uv_buffer_.reset();
     textures_.clear();
+    texture_detail_ = {};
+    texture_levels_.clear();
     materials_.clear();
     submeshes_.clear();
     lods_.clear();
+    limited_indices_.reset();
+    limited_ = {};
     indices_.reset();
     vertices_.reset();
     lightmap_uvs_.reset();
     vertex_colors_.reset();
     index_count_ = 0;
+}
+
+std::shared_ptr<VulkanBuffer> SkinnedModel::setLimited(std::shared_ptr<VulkanBuffer> indices,
+                                                       std::vector<asset::SubMesh> submeshes) {
+    std::shared_ptr<VulkanBuffer> before = std::exchange(limited_indices_, std::move(indices));
+    limited_ = {};
+    if (!limited_indices_) return before;
+    limited_.submeshes = std::move(submeshes);
+    limited_.groups.reserve(limited_.submeshes.size());
+    for (const asset::SubMesh& submesh : limited_.submeshes) {
+        const auto group = std::find_if(draw_groups_.begin(), draw_groups_.end(),
+                                        [&](const DrawGroup& g) { return g.material == submesh.material; });
+        limited_.groups.push_back(group == draw_groups_.end() ? kNoGroup
+                                                              : static_cast<std::uint32_t>(group - draw_groups_.begin()));
+    }
+    return before;
 }
 
 const VulkanBuffer& SkinnedModel::emptyBuffer() {

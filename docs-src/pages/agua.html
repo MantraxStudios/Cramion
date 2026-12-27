@@ -128,6 +128,32 @@ CRAMION_SCRIPT(Barca)</code></pre>
   cascadas grandes), así que un barco sube y baja con la ola que se ve.
 </p>
 
+<h3 id="agua-natural">El color de un río de verdad</h3>
+<p>
+  El agua limpia es azul. Un río tiene otro color por lo que lleva: los <strong>taninos</strong> de las hojas, que tiñen como el
+  té; el <strong>sedimento</strong>, que la enturbia; y las <strong>algas</strong>, que la ponen verde. Con <em>Color natural</em>
+  dices cuánto hay de cada cosa y el motor calcula el resto con las medidas de laboratorio de cómo absorben y dispersan la luz: por
+  eso el mismo río sale ámbar sobre las piedras de la orilla y casi negro en las pozas, sin elegir un solo color.
+</p>
+<p>Los ríos y lagos nuevos lo traen puesto. En los de antes, marca <em>Color natural</em> y elige una de estas aguas:</p>
+<table>
+  <thead><tr><th>Agua</th><th>Taninos (1/m)</th><th>Sedimento (g/m³)</th><th>Algas (mg/m³)</th><th>Cómo se ve</th></tr></thead>
+  <tbody>
+    <tr><td>Torrente de montaña</td><td>0,15</td><td>0,8</td><td>0,2</td><td>Limpia: el fondo a varios metros, verde azulada en las pozas.</td></tr>
+    <tr><td>Río de bosque</td><td>2,6</td><td>2,5</td><td>1</td><td>Ámbar en la orilla, casi negra donde cubre.</td></tr>
+    <tr><td>Río negro</td><td>9</td><td>2</td><td>0,5</td><td>Té rojizo y un espejo oscuro.</td></tr>
+    <tr><td>Río ancho</td><td>1,1</td><td>14</td><td>9</td><td>Verde pardo; el fondo se pierde a un metro.</td></tr>
+    <tr><td>Riada</td><td>2</td><td>420</td><td>2</td><td>Café con leche, sin fondo.</td></tr>
+    <tr><td>Lago alpino</td><td>0,03</td><td>0,25</td><td>0,15</td><td>La más clara: azul.</td></tr>
+    <tr><td>Lago glaciar</td><td>0,03</td><td>7</td><td>0,1</td><td>Turquesa lechoso.</td></tr>
+    <tr><td>Estanque verde</td><td>1,6</td><td>6</td><td>45</td><td>Verde espeso.</td></tr>
+  </tbody>
+</table>
+<p>
+  Los tres valores son campos del componente (<code>tannin</code>, <code>sediment</code> y <code>algae</code>), así que un script
+  puede enturbiar el río cuando llueve. Sin <em>Color natural</em> mandan los colores de abajo.
+</p>
+
 <h3 id="aspecto">Aspecto</h3>
 <ul>
   <li><strong>Color (dispersión)</strong> y <strong>Transparencia</strong>: el color que sobrevive dentro del agua y los

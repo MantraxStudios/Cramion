@@ -62,6 +62,10 @@ Icon EditorApp::entityIcon(const ecs::Entity& e, ImU32& tint) const {
         tint = IM_COL32(80, 180, 255, 255);
         return Icon::FogVolume;
     }
+    if (e.has<fire::Fire>() || e.has<fire::FireVolume>()) {
+        tint = IM_COL32(255, 140, 50, 255);
+        return Icon::ParticleSystem;
+    }
     if (e.has<cinema::VirtualCamera>()) {
         tint = IM_COL32(120, 190, 255, 255);
         return Icon::Camera;
@@ -156,7 +160,7 @@ void EditorApp::drawHierarchyContents(ecs::Entity root_filter) {
         if (ImGui::MenuItem("Terreno grande (teselas)")) createTerrainGridEntity();
         if (ImGui::MenuItem("Vegetación (bosque)")) createFoliageEntity();
         if (ImGui::MenuItem("Mundo de bloques")) createVoxelWorldEntity();
-        if (ImGui::MenuItem("Fuego (incendio)")) createFireEntity();
+        drawFireMenu();
         if (ImGui::MenuItem("Volumen de niebla")) createFogVolumeEntity();
         if (ImGui::BeginMenu("Spline")) {
             if (ImGui::MenuItem("Carretera")) createSplineObject(0);
@@ -297,7 +301,7 @@ void EditorApp::drawHierarchyContents(ecs::Entity root_filter) {
         if (ImGui::MenuItem("Terreno grande (teselas)")) createTerrainGridEntity();
         if (ImGui::MenuItem("Vegetación (bosque)")) createFoliageEntity();
         if (ImGui::MenuItem("Mundo de bloques")) createVoxelWorldEntity();
-        if (ImGui::MenuItem("Fuego (incendio)")) createFireEntity();
+        drawFireMenu();
         if (ImGui::MenuItem("Volumen de niebla")) createFogVolumeEntity();
         if (ImGui::BeginMenu("Spline")) {
             if (ImGui::MenuItem("Carretera")) createSplineObject(0);
@@ -634,7 +638,7 @@ void EditorApp::drawHierarchyRow(const HierarchyRow& row, bool scroll_to) {
         if (ImGui::MenuItem("Terreno")) createTerrainEntity();
         if (ImGui::MenuItem("Terreno grande (teselas)")) createTerrainGridEntity();
         if (ImGui::MenuItem("Mundo de bloques")) createVoxelWorldEntity();
-        if (ImGui::MenuItem("Fuego (incendio)")) createFireEntity();
+        drawFireMenu();
         if (ImGui::MenuItem("Volumen de niebla")) createFogVolumeEntity();
         if (ImGui::BeginMenu("Spline")) {
             if (ImGui::MenuItem("Carretera")) createSplineObject(0);

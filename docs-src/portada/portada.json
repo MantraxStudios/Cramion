@@ -1,12 +1,12 @@
 {
  "version": {
-  "numero": "3.3.0",
-  "corta": "3.3",
-  "fecha": "2026-12-25",
-  "bytes": 334215804,
-  "sha256": "8bed3152045d58b4d8f3d06904d6a1065c77cdc932ff2b8de4c00854c9a5355d",
+  "numero": "4.0.0",
+  "corta": "4.0",
+  "fecha": "2026-12-26",
+  "bytes": 520245479,
+  "sha256": "7345d9163cc1779619594fca75febf59703b77a6d70e664a17d5760cde946be8",
   "windows": "https://github.com/MantraxStudios/Cramion/releases/latest/download/Cramion-win64.zip",
-  "notas": "https://github.com/MantraxStudios/Cramion/releases/tag/v3.3.0",
+  "notas": "https://github.com/MantraxStudios/Cramion/releases/tag/v4.0.0",
   "linux": "https://github.com/MantraxStudios/Cramion/releases/download/v2.6.3/Cramion-linux64.tar.gz",
   "linux_numero": "2.6.3",
   "api": "https://api.github.com/repos/MantraxStudios/Cramion/releases/latest"

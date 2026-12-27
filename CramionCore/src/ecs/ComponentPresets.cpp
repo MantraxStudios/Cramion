@@ -33,6 +33,49 @@ ComponentPreset post(const char* name, const char* description, json fields) {
     return p;
 }
 
+// Los del post-procesado del pipeline PSX (gfx::PsxPostSettings).
+bool psxField(const std::string& key) { return key.rfind("psx_", 0) == 0 || key.rfind("override_psx_", 0) == 0; }
+
+ComponentPreset psxPost(const char* name, const char* description, json fields) {
+    for (const char* key : {"override_psx_color", "override_psx_image", "override_psx_fade", "override_psx_air"}) fields[key] = true;
+    ComponentPreset p;
+    p.name = name;
+    p.component = "PostProcessing";
+    p.description = description;
+    p.fields = fields.dump();
+    p.builtin = true;
+    p.psx = true;
+    return p;
+}
+
+void psxPresets(std::vector<ComponentPreset>& out) {
+    out.push_back(psxPost("PSX: por defecto", "La imagen de la consola sin nada encima", json::object()));
+    out.push_back(psxPost("PSX: pueblo con niebla",
+                          "Niebla gris y cerrada a pocos metros, colores apagados y algo de ruido: el terror de entonces",
+                          {{"psx_own_fog", true}, {"psx_fog_start", 2.0}, {"psx_fog_end", 24.0}, {"psx_fog_sky_color", false},
+                           {"psx_fog_color", {0.55, 0.57, 0.58}}, {"psx_saturation", 0.6}, {"psx_contrast", 1.05},
+                           {"psx_noise", 0.14}, {"psx_vignette", 0.25}}));
+    out.push_back(psxPost("PSX: a oscuras",
+                          "Fuera de las luces no se ve nada: niebla negra, casi sin ambiente y verde apagado. Para llevar linterna",
+                          {{"psx_own_fog", true}, {"psx_fog_start", 1.0}, {"psx_fog_end", 14.0}, {"psx_fog_sky_color", false},
+                           {"psx_fog_color", {0.0, 0.0, 0.0}}, {"psx_ambient", 0.25}, {"psx_saturation", 0.55},
+                           {"psx_tint", {0.86, 0.95, 0.88}}, {"psx_noise", 0.2}, {"psx_vignette", 0.55}, {"psx_frame_rate", 20}}));
+    out.push_back(psxPost("PSX: cinta de video", "Grabado de la tele: lineas que bailan, color corrido y rayas de la cinta",
+                          {{"psx_vhs", 0.75}, {"psx_fringe", 0.6}, {"psx_noise", 0.1}, {"psx_saturation", 0.9}, {"psx_contrast", 0.95}}));
+    out.push_back(psxPost("PSX: recuerdo", "Sepia a dos tintas, con resplandor y estela: escenas del pasado",
+                          {{"psx_duotone", 0.9}, {"psx_duotone_dark", {0.09, 0.05, 0.03}}, {"psx_duotone_light", {1.0, 0.88, 0.66}},
+                           {"psx_bloom", 0.35}, {"psx_bloom_threshold", 0.55}, {"psx_ghosting", 0.45}, {"psx_vignette", 0.5},
+                           {"psx_noise", 0.08}}));
+    out.push_back(psxPost("PSX: bajo el agua", "La imagen ondea, azul verdosa, y lo lejano se pierde enseguida",
+                          {{"psx_wave", 2.5}, {"psx_wave_length", 60.0}, {"psx_wave_speed", 0.35}, {"psx_tint", {0.62, 0.9, 1.0}},
+                           {"psx_own_fog", true}, {"psx_fog_start", 0.0}, {"psx_fog_end", 30.0}, {"psx_fog_sky_color", false},
+                           {"psx_fog_color", {0.05, 0.22, 0.28}}, {"psx_bloom", 0.25}, {"psx_ghosting", 0.3}}));
+    out.push_back(psxPost("PSX: arcade", "Colores vivos y limpios, como la demo de una tienda",
+                          {{"psx_saturation", 1.3}, {"psx_contrast", 1.12}, {"psx_brightness", 1.06}}));
+    out.push_back(psxPost("PSX: fosforo verde", "Un monitor de una sola tinta", {{"psx_duotone", 1.0}, {"psx_duotone_dark", {0.0, 0.05, 0.02}},
+                          {"psx_duotone_light", {0.55, 1.0, 0.45}}, {"psx_contrast", 1.15}, {"psx_bloom", 0.2}, {"psx_interlace", true}}));
+}
+
 std::vector<ComponentPreset> postProcessingPresets() {
     std::vector<ComponentPreset> out;
     out.push_back(post("Por defecto", "Los valores de fabrica del motor", json::object()));
@@ -76,6 +119,9 @@ std::vector<ComponentPreset> postProcessingPresets() {
     // la lente casi invisible. La luz fisica apenas cuesta (la perspectiva
     // aerea es analitica y el sol se calcula una vez por frame en la CPU),
     // pero sin la foto HDR se dibujan las nubes volumetricas del Sky.
+    // El aire, el de un dia limpio (se ve a ~80 km) y con poco polvo: con el de
+    // calima (0,0008 por metro son ~5 km de visibilidad) lo oscuro salia diez
+    // veces mas claro que en una foto y la imagen, plana.
     out.push_back(post("Fotorrealista",
                        "Luz fisica: sol y cielo de la misma atmosfera (el color y la fuerza del sol cambian con la "
                        "hora como en la realidad), perspectiva aerea, adaptacion del ojo parcial y AgX sin "
@@ -91,9 +137,9 @@ std::vector<ComponentPreset> postProcessingPresets() {
                         {"motion_blur_intensity", 0.5}, {"motion_blur_max", 0.04}, {"light_shafts", true},
                         {"light_shaft_intensity", 0.6}, {"ambient_occlusion", true}, {"global_illumination", true},
                         {"reflections", true}, {"contact_shadows", true}, {"contact_shadow_length", 0.75},
-                        {"volumetric_light", true}, {"volumetric_density", 0.0008}, {"volumetric_anisotropy", 0.7},
+                        {"volumetric_light", true}, {"volumetric_density", 0.00015}, {"volumetric_anisotropy", 0.7},
                         {"fog_density", 0.0}, {"physical_sun", true}, {"physical_sky", true},
-                        {"aerial_perspective", 1.5}, {"exposure_adaptation", 0.75}, {"override_physical", true}}));
+                        {"aerial_perspective", 1.0}, {"exposure_adaptation", 0.75}, {"override_physical", true}}));
     out.push_back(post("Cinematografico", "ACES, sombras verdeazuladas y luces calidas, grano, bokeh y destellos",
                        {{"tonemapper", "ACES"}, {"contrast", 1.15}, {"saturation", 0.95}, {"vibrance", 0.15},
                         {"temperature", 8.0}, {"lift", {0.0, 0.012, 0.025}}, {"gain", {1.03, 1.0, 0.95}},
@@ -166,6 +212,7 @@ std::vector<ComponentPreset> postProcessingPresets() {
     out.push_back(post("Blanco y negro", "Pelicula en blanco y negro con contraste y grano",
                        {{"saturation", 0.0}, {"vibrance", 0.0}, {"contrast", 1.3}, {"film_grain", 0.3},
                         {"vignette", true}, {"vignette_intensity", 0.45}}));
+    psxPresets(out);
     return out;
 }
 
@@ -307,6 +354,7 @@ bool applyPreset(World& world, Entity entity, const ComponentPreset& preset, std
     }
     // Lo propio de la entidad se conserva; el resto vuelve a los valores por
     // defecto antes de aplicar el preset.
+    for (const std::string& key : presetExcludedFields(preset.component)) fields.erase(key);
     json kept = json::object();
     if (type->has(world, entity.handle())) {
         const json current = json::parse(componentToJson(world, entity, preset.component), nullptr, false);
@@ -314,11 +362,20 @@ bool applyPreset(World& world, Entity entity, const ComponentPreset& preset, std
             for (const std::string& key : presetExcludedFields(preset.component)) {
                 if (const auto it = current.find(key); it != current.end()) kept[key] = *it;
             }
+            if (preset.component == "PostProcessing") {
+                // El post-procesado del otro pipeline, como estaba (tambien con un
+                // preset guardado antes de que lo hubiera).
+                bool psx = false;
+                bool realistic = false;
+                for (const auto& item : fields.items()) (psxField(item.key()) ? psx : realistic) = true;
+                for (const auto& item : current.items()) {
+                    if (psxField(item.key()) ? !psx : !realistic) kept[item.key()] = item.value();
+                }
+            }
         }
         type->remove(world, entity.handle());
     }
     type->add(world, entity.handle());
-    for (const std::string& key : presetExcludedFields(preset.component)) fields.erase(key);
     fields.update(kept);
     return componentFromJson(world, entity, preset.component, fields.dump(), error);
 }

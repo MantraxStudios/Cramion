@@ -25,6 +25,7 @@ layout(set = 0, binding = 0) uniform CameraBuffer {
 } camera;
 
 #include "foliage_common.glsl"
+#include "psx_common.glsl"
 
 layout(std430, set = 1, binding = 0) readonly buffer Instances {
     FoliageInstance instances[];
@@ -218,4 +219,14 @@ void main() {
     v_previous_clip = camera.previous_view_projection * vec4(previous_world, 1.0);
     gl_Position = push.params.y > 0.5 ? push.light_view_projection * vec4(world, 1.0)
                                       : camera.view_projection * vec4(world, 1.0);
+    // Pipeline PSX (psx_common.glsl): la luz del vertice donde iba la velocidad
+    // y, en la del frame anterior, la UV x w. Las hojas, las dos caras igual y
+    // con algo de la que entra por detras: la copa no se queda negra.
+    if (kPsx && push.params.y < 0.5) {
+        vec4 behind;
+        psxVertexLight(world, v_normal, false, v_current_clip, behind);
+        if (leaf) v_current_clip += behind * 0.45;
+        gl_Position = psxSnap(gl_Position);
+        v_previous_clip = vec4(in_uv * gl_Position.w, 0.0, 0.0);
+    }
 }

@@ -6,6 +6,7 @@
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/environment/Environment.h"
 #include "CramionCore/fire/Fire.h"
+#include "CramionCore/fire/FireVolume.h"
 #include "CramionCore/fluid/Fluid.h"
 #include "CramionCore/terrain/Terrain.h"
 #include "CramionCore/terrain/TerrainGrid.h"
@@ -30,7 +31,7 @@ using core::Vec3;
 
 // --- Fire ---
 // Incendios de las zonas de fuego (fire/Fire.h). Posiciones en el mundo; el
-// radio en metros.
+// radio en metros. Y las hogueras, humos y explosiones (fire/FireVolume.h).
 void registerFire(Runtime& rt) {
     api::NativeApi& n = rt.native;
     n.function("Fire.ignite", [&rt](api::Call& c) -> api::Value {
@@ -90,6 +91,43 @@ void registerFire(Runtime& rt) {
         out.set("windZ", st.wind.y);
         return out;
     }, {"", "{burningCells, burnedFraction, burningArea, seconds...}", "objeto"});
+
+    // Fuegos y humos simulados (componente FireVolume).
+    n.function("Fire.spawn", [&rt](api::Call& c) -> api::Value {
+        const std::string name = c.string(0);
+        const Vec3 position = c.vec3(1);
+        const auto scale = static_cast<float>(c.number(2, 1.0));
+        const auto seconds = static_cast<float>(c.number(3, 0.0));
+        const gfx::FirePreset preset = fire::firePresetNamed(name);
+        if (preset == gfx::FirePreset::Count) {
+            rt.write(1, "Fire.spawn: no hay ningun fuego '" + name + "' (Hoguera, Antorcha, Chimenea, Humo de chimenea, "
+                        "Humo negro, Coche ardiendo, Explosion)");
+            return {};
+        }
+        if (rt.world == nullptr) return {};
+        return rt.entityValue(fire::spawn(*rt.world, preset, position, scale, seconds));
+    }, {"\"Hoguera\", posicion, escala, segundos",
+        "crea un fuego simulado (Hoguera, Antorcha, Chimenea, Humo de chimenea, Humo negro, Coche ardiendo, Explosion); con segundos, "
+        "se apaga y se borra solo",
+        "objeto de la escena"});
+    n.function("Fire.explode", [&rt](api::Call& c) -> api::Value {
+        const Vec3 position = c.vec3(0);
+        const auto scale = static_cast<float>(c.number(1, 1.0));
+        if (rt.world == nullptr) return {};
+        return rt.entityValue(fire::spawn(*rt.world, gfx::FirePreset::Explosion, position, scale));
+    }, {"posicion, escala", "una explosion con su bola de fuego y su humo (solo se ve: no empuja ni hace dano)",
+        "objeto de la escena"});
+    n.function("Fire.play", [&rt](api::Call& c) {
+        fire::play(rt.entityArg(c, 0));
+        return api::Value{};
+    }, {"objeto", "enciende su FireVolume"});
+    n.function("Fire.stop", [&rt](api::Call& c) {
+        fire::stop(rt.entityArg(c, 0), c.boolean(1, false));
+        return api::Value{};
+    }, {"objeto, de_golpe", "apaga su FireVolume; el humo que queda se deshace solo (o desaparece ya, con de_golpe)"});
+    n.function("Fire.isPlaying", [&rt](api::Call& c) -> api::Value {
+        return fire::isPlaying(rt.entityArg(c, 0));
+    }, {"objeto", "esta encendido su FireVolume?", "bool"});
 }
 
 // --- Weather (alias Environment) ---

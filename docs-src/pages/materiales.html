@@ -25,6 +25,7 @@
     <tr><td><code>Emisión</code></td><td>Color que brilla solo (luces, pantallas) con su intensidad y mapa. Con bloom se ve el resplandor.</td></tr>
     <tr><td><em>Render Texture</em></td><td>En el hueco de Color o de Emisión se puede soltar una <a href="render-textures.html">Render Texture</a> (<code>.crrt</code>): el material enseña lo que ve una cámara (pantallas, espejos, minimapas).</td></tr>
     <tr><td><code>Tiling</code> / <code>Offset</code></td><td>Repetición y desplazamiento de las texturas.</td></tr>
+    <tr><td><code>De cerca</code><br><code>close_detail</code></td><td>Nitidez, grano y relieve finos donde la textura se ve ampliada (la cámara muy cerca). 1 = lo normal, 0 = nada, hasta 1,875. Bájalo en lo pulido y en los dibujos con letras; súbelo en piedra, corteza o cemento. El ajuste general es <code>texture_detail</code> (<a href="graphics.html#texturas">Graphics</a>). El terreno, el pipeline PSX y los móviles no lo usan.</td></tr>
     <tr><td><code>Color de vértice</code></td><td>El color por vértice del modelo (si lo trae: FBX, glTF, OBJ o mallas por código) multiplica el color base. Ver <a href="color-vertice.html">Color de vértice y datos por instancia</a>; el <code>MeshRenderer</code> tiene la misma casilla para un solo objeto.</td></tr>
   </tbody>
 </table>
@@ -54,7 +55,7 @@
   <tbody>
     <tr><td><strong>Estándar</strong></td><td><em>Tinte especular</em></td><td>Casi todo.</td></tr>
     <tr><td><strong>Barniz</strong> (clearcoat)</td><td><em>Barniz</em>, <em>Rugosidad barniz</em>, tinte especular</td>
-      <td>Una segunda capa brillante encima, con su propio reflejo: pintura de coche, madera barnizada, fibra de carbono.</td></tr>
+      <td>Una segunda capa brillante encima, con su propio reflejo: pintura de coche, madera barnizada, fibra de carbono. Con el trazado de rayos, la capa de encima refleja la escena de verdad, nítida, y la de debajo sigue con su rugosidad.</td></tr>
     <tr><td><strong>Tela</strong> (sheen)</td><td><em>Sheen</em>, <em>Tinte sheen</em>, tinte especular</td>
       <td>Brillo suave en los bordes: tela, terciopelo, polvo, musgo.</td></tr>
     <tr><td><strong>Piel / cera</strong> (subsurface)</td><td><em>Subsurface</em>, <em>Translucidez</em>, <em>Grosor</em></td>

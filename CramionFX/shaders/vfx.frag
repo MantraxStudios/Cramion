@@ -247,6 +247,11 @@ void main() {
         }
     }
 
+    // (PSX: la niebla del color del cielo las desvanece.)
+    float fog_keep = transparentFogKeep();
+    color.a *= fog_keep;
+    rest_alpha *= fog_keep;
+
     vec3 rgb = color.rgb * max(instances[slot].output0.w, 0.0);
     if ((instances[slot].flags.z & VFX_LIT) != 0u) {
         if (frame.ambient.w > 0.5) {

@@ -36,6 +36,7 @@ layout(set = 0, binding = 0) uniform CameraBuffer {
     mat4 unjittered_view_projection;
     mat4 previous_view_projection;
     vec4 jitter;
+    uvec4 motion;  // w = rango de profundidad del arma en primera persona (bits de un float, 0 = no hay)
 } camera;
 
 layout(set = 0, binding = 1) uniform sampler2D g_depth;
@@ -111,7 +112,7 @@ struct RtMaterial {
     uint albedo_texture;
     uint metallic_roughness_texture;
     uint emissive_texture;
-    uint flags;      // 1 = recortado por alfa
+    uint flags;      // 1 = recortado por alfa, 2 = terreno con las fotos de su suelo (groundPhoto)
     vec4 uv_transform;  // tiling de las UV: xy = repeticion, zw = desplazamiento
 };
 
@@ -200,6 +201,8 @@ vec3 decodeNormal(vec2 e) {
 vec3 gbufferGeometricNormal(ivec2 pixel, vec3 position, vec3 fallback) {
     ivec2 size = textureSize(g_depth, 0);
     float center_depth = texelFetch(g_depth, pixel, 0).r;
+    // Arma en primera persona: su profundidad esta comprimida (lighting.frag).
+    if (center_depth < uintBitsToFloat(camera.motion.w)) return fallback;
     float center_z = linearDepth(center_depth);
     vec3 center = viewOffsetFromDepth((vec2(pixel) + 0.5) / vec2(size), center_depth);
     vec3 axes[2];
@@ -328,6 +331,7 @@ struct RtHit {
     float distance;
     vec3 direction;  // del rayo que llego
     bool front_face;  // el rayo llego por delante (antes de girar la normal hacia el)
+    float uv_scale;   // log2 de las UV que caben en un metro de la cara (textureLevel)
 };
 
 void fillHit(uint model, uint geometry, uint primitive, vec2 barycentrics, float t, mat4x3 world_to_object,
@@ -370,6 +374,7 @@ bool voxelHitBefore(vec3 origin, vec3 direction, float max_distance, uint mask, 
     hit.front_face = t > 0.0;
     hit.material = kVoxelMaterial | code;
     hit.uv = vec2(0.0);
+    hit.uv_scale = 0.0;
     return true;
 }
 
@@ -441,6 +446,71 @@ void fillHit(uint model, uint geometry, uint primitive, vec2 barycentrics, float
     hit.material = rtMaterial(model, triangle);
     hit.uv = rtTiledUv(vec2(a.u, a.v) * w.x + vec2(b.u, b.v) * w.y + vec2(c.u, c.v) * w.z,
                        rt_materials[hit.material]);
+    // Area en UV entre area en el mundo (el producto vectorial se transforma con
+    // la inversa traspuesta por el determinante).
+    vec2 tiling = rt_materials[hit.material].uv_transform.xy;
+    vec2 along = (vec2(b.u, b.v) - vec2(a.u, a.v)) * tiling;
+    vec2 aside = (vec2(c.u, c.v) - vec2(a.u, a.v)) * tiling;
+    vec3 across = cross(vec3(b.px - a.px, b.py - a.py, b.pz - a.pz), vec3(c.px - a.px, c.py - a.py, c.pz - a.pz)) *
+                  mat3(world_to_object) / max(abs(determinant(mat3(world_to_object))), 1e-20);
+    hit.uv_scale = 0.5 * log2(max(abs(along.x * aside.y - along.y * aside.x), 1e-12) / max(length(across), 1e-12));
+}
+
+// Lo que mide en el impacto el haz del pixel (m): lo pone quien traza un reflejo.
+// Con el, cada textura se lee en su mip justo (Akenine-Moller et al., "Texture
+// Level of Detail Strategies for Real-Time Ray Tracing", 2019) y el suelo lleva
+// sus fotos. 0 = luz rebotada: el mip que pida el rayo y su color medio.
+float rt_width = 0.0;
+// Nivel minimo de la imagen de la pantalla donde cae el rayo (rt_reflections.comp
+// con kGlass: su copia trae mips al dia). Con ellos se filtra lo que abarca el haz
+// alli; < 0 = sin mips, la imagen a su resolucion.
+float rt_screen_level = -1.0;
+
+float textureLevel(uint texture_index, RtHit hit, float lod) {
+    if (rt_width <= 0.0) return lod;
+    vec2 side = vec2(textureSize(rt_textures[nonuniformEXT(texture_index)], 0));
+    return max(0.5 * log2(side.x * side.y) + hit.uv_scale + log2(rt_width), 0.0);
+}
+
+// El suelo de cerca, en lo que ve un reflejo. El color horneado de un terreno es
+// un texel por metro: una ladera en la chapa de un coche salia como una mancha
+// lisa, como si estuviera pintado de dos colores. Encima va la foto de la capa
+// que manda en ese sitio (su numero, en el alfa) a la escala que toque, como
+// terrain_layers.glsl pero de una lectura. `drawn`: sRGB; `n`: con su relieve.
+const uint kGroundPhotos = 2u;
+
+void groundPhoto(RtHit hit, RtMaterial ground, inout vec3 drawn, inout vec3 n) {
+    if (rt_width <= 0.0 || (ground.flags & kGroundPhotos) == 0u) return;
+    ivec2 side = textureSize(rt_textures[nonuniformEXT(ground.albedo_texture)], 0);
+    vec3 p = vec3(hit.uv.x * ground.params.z, hit.position.y - ground.params.w, hit.uv.y * ground.params.z);
+    // (El borde entre dos capas, roto: sin esto serian cuadros de un metro.)
+    vec2 ragged = vec2(sin(p.x * 2.1 + p.z * 5.3) + sin(p.z * 3.7 - p.x * 1.3), sin(p.z * 2.3 - p.x * 4.9) + sin(p.x * 3.1 + p.z * 1.7)) * 0.3;
+    ivec2 texel = clamp(ivec2(hit.uv * vec2(side) + ragged), ivec2(0), side - 1);
+    float top = texelFetch(rt_textures[nonuniformEXT(ground.albedo_texture)], texel, 0).a;
+    RtMaterial photo = rt_materials[hit.material + 1u + uint(top * 7.97)];
+    float per_metre = photo.base_color.a;
+    if (per_metre <= 0.0) return;
+    // De arriba o de lado, como la pinta el terreno.
+    vec3 m = abs(hit.normal);
+    int face = m.y > 0.75 ? 0 : (m.x > m.z ? 1 : 2);
+    vec2 uv = face == 0 ? p.xz : (face == 1 ? vec2(p.z, -p.y) : vec2(p.x, -p.y));
+    float level = floor(clamp(0.5 * log2(max(rt_width * per_metre * (face == 0 ? 1.0 : 2.2), 1e-6) * 60.0) + 1.5, 0.0, 3.0));
+    float k = per_metre * exp2(-2.0 * level);
+    float size = float(textureSize(rt_textures[nonuniformEXT(photo.albedo_texture)], 0).x);
+    vec3 apart = textureLod(rt_textures[nonuniformEXT(photo.albedo_texture)], uv * k, log2(max(rt_width * k * size, 1.0))).rgb -
+                 photo.base_color.rgb;
+    // (Ampliada: el dibujo, con poco color.)
+    if (level > 0.5) apart = mix(vec3(dot(apart, vec3(0.3, 0.59, 0.11))), apart, face == 0 ? 0.4 : 0.7);
+    drawn = clamp(drawn + apart * photo.emissive.rgb, 0.0, 1.0);
+    if (photo.emissive.a > 0.0) {
+        size = float(textureSize(rt_textures[nonuniformEXT(photo.metallic_roughness_texture)], 0).x);
+        vec2 xy = textureLod(rt_textures[nonuniformEXT(photo.metallic_roughness_texture)], uv * k,
+                             log2(max(rt_width * k * size, 1.0))).xy * 2.0 - 1.0;
+        vec2 g = vec2(-xy.x, xy.y) / max(sqrt(max(1.0 - dot(xy, xy), 0.0)), 0.25) * photo.emissive.a *
+                 exp2(level * (face == 0 ? -0.7 : -0.25));
+        vec3 slope = face == 0 ? vec3(g.x, 0.0, g.y) : (face == 1 ? vec3(0.0, -g.y, g.x) : vec3(g.x, -g.y, 0.0));
+        n = normalize(n - (slope - n * dot(n, slope)));
+    }
 }
 
 // true si nada tapa el segmento (rayo de sombra: basta el primer impacto).
@@ -600,12 +670,27 @@ vec3 hitRadiance(RtHit hit, float lod, bool from_screen) {
             ivec2 size = textureSize(g_depth, 0);
             ivec2 texel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
             float scene_depth = linearDepth(texelFetch(g_depth, texel, 0).r);
-            if (abs(scene_depth - clip.w) < 0.02 * clip.w + 0.05) {
+            float apart = abs(scene_depth - clip.w);
+            float slack = 0.02 * clip.w + 0.05;
+            bool seen = apart < slack;
+            // El terreno de los rayos es mas basto que el que se dibuja y va por
+            // debajo (VulkanRendererRayScene.cpp): hasta un tercio de su celda, si
+            // la cara mira hacia el mismo lado.
+            if (!seen && !isVoxelHit(hit) && (rt_materials[hit.material].flags & kGroundPhotos) != 0u) {
+                seen = apart < slack + min(rt_materials[hit.material].params.z / 1500.0, 0.8) &&
+                       dot(decodeNormal(texelFetch(g_normal, texel, 0).rg), hit.normal) > 0.6;
+            }
+            if (seen) {
                 vec4 previous_clip = push.previous_view_projection * vec4(hit.position, 1.0);
                 vec2 previous_uv = previous_clip.xy / previous_clip.w * 0.5 + 0.5;
                 if (previous_clip.w > 0.0 && all(greaterThanEqual(previous_uv, vec2(0.0))) &&
                     all(lessThanEqual(previous_uv, vec2(1.0)))) {
-                    return min(textureLod(previous_color, previous_uv, 0.0).rgb,
+                    float level = 0.0;
+                    if (rt_screen_level >= 0.0) {
+                        float texel_size = 2.0 * clip.w / (abs(camera.projection[1][1]) * float(size.y));
+                        level = max(rt_screen_level, log2(max(rt_width / texel_size, 1.0)));
+                    }
+                    return min(textureLod(previous_color, previous_uv, level).rgb,
                                vec3(kMaxRadiance));
                 }
             }
@@ -617,6 +702,8 @@ vec3 hitRadiance(RtHit hit, float lod, bool from_screen) {
     bool voxel_hit = isVoxelHit(hit);
     RtMaterial material;
     vec3 albedo;
+    vec3 n = hit.normal;
+    vec3 relief = n;  // con el de la foto del suelo: solo para el sol
     if (voxel_hit) {
         material.base_color = vec4(1.0);
         material.emissive = vec4(0.0);
@@ -629,17 +716,19 @@ vec3 hitRadiance(RtHit hit, float lod, bool from_screen) {
         albedo = voxelAlbedo(hit.material & 255u);
     } else {
         material = rt_materials[hit.material];
-        albedo = toLinear(textureLod(rt_textures[nonuniformEXT(material.albedo_texture)], hit.uv, lod).rgb) *
-                 material.base_color.rgb;
+        vec3 drawn = textureLod(rt_textures[nonuniformEXT(material.albedo_texture)], hit.uv,
+                                textureLevel(material.albedo_texture, hit, lod)).rgb;
+        groundPhoto(hit, material, drawn, relief);
+        albedo = toLinear(drawn) * material.base_color.rgb;
     }
-    vec3 n = hit.normal;
     vec3 origin = hit.position + n * 0.02;
     // Metalicidad y rugosidad de una sola lectura, y ninguna si el material
     // no es metalico y no hay agua (la rugosidad solo la usa la lluvia): con
     // factor 0 la textura no cambia nada.
     bool wet_surface = (lights.rain.x > 0.0 || lights.rain.y > 0.0 || lights.flood.z > 0.0) && n.y > 0.3;
     vec4 metal_rough = (material.params.x > 0.0 || wet_surface) && !voxel_hit
-                           ? textureLod(rt_textures[nonuniformEXT(material.metallic_roughness_texture)], hit.uv, lod)
+                           ? textureLod(rt_textures[nonuniformEXT(material.metallic_roughness_texture)], hit.uv,
+                                        textureLevel(material.metallic_roughness_texture, hit, lod))
                            : vec4(1.0);
     float metallic = clamp(material.params.x * metal_rough.b, 0.0, 1.0);
 
@@ -689,13 +778,14 @@ vec3 hitRadiance(RtHit hit, float lod, bool from_screen) {
     // La emision solo si el material emite (factor 0: la textura no importa).
     vec3 radiance = vec3(0.0);
     if (any(greaterThan(material.emissive.rgb, vec3(0.0)))) {
-        radiance = toLinear(textureLod(rt_textures[nonuniformEXT(material.emissive_texture)], hit.uv, lod).rgb) *
+        radiance = toLinear(textureLod(rt_textures[nonuniformEXT(material.emissive_texture)], hit.uv,
+                                       textureLevel(material.emissive_texture, hit, lod)).rgb) *
                    material.emissive.rgb * kEmissiveIntensity;
     }
 
     // Sol (o luna), con sombra.
     vec3 to_light = -normalize(lights.sun_direction_intensity.xyz);
-    float n_dot_l = dot(n, to_light);
+    float n_dot_l = dot(relief, to_light);
     // ambient_color.w: fuerza de la sombra del sol (0 = sin sombra).
     if (n_dot_l > 0.0) {
         float visibility = lights.ambient_color.w <= 0.0 || unoccluded(origin, to_light, 10000.0)

@@ -151,6 +151,7 @@ bool loadMaterial(const std::filesystem::path& path, MaterialAsset& out, std::st
     if (const auto shadows = j.find("parallax_shadows"); shadows != j.end() && shadows->is_boolean()) {
         m.parallax_shadows = shadows->get<bool>();
     }
+    m.close_detail = std::clamp(number(j, "close_detail", m.close_detail), 0.0f, 1.875f);
     m.shading = shadingModelFromKey(text(j, "shading"));
     m.specular_tint = std::clamp(number(j, "specular_tint", m.specular_tint), 0.0f, 1.0f);
     m.clearcoat = std::clamp(number(j, "clearcoat", m.clearcoat), 0.0f, 1.0f);
@@ -208,6 +209,7 @@ bool saveMaterial(MaterialAsset& m, const std::filesystem::path& path, std::stri
     j["relief"] = m.relief == ReliefMode::Tessellation ? "tessellation" : "parallax";
     j["tessellation_density"] = m.tessellation_density;
     j["parallax_shadows"] = m.parallax_shadows;
+    if (m.close_detail != 1.0f) j["close_detail"] = m.close_detail;
     j["shading"] = shadingModelKey(m.shading);
     j["specular_tint"] = m.specular_tint;
     j["clearcoat"] = m.clearcoat;
@@ -321,6 +323,7 @@ asset::MaterialData toMaterialData(const MaterialAsset& m, const std::string& na
     d.tessellation = m.relief == ReliefMode::Tessellation;
     d.tessellation_density = m.tessellation_density;
     d.parallax_shadows = m.parallax_shadows;
+    d.close_detail = m.close_detail;
     d.shading_model = static_cast<int>(m.shading);
     d.specular_tint = m.specular_tint;
     d.clearcoat = m.clearcoat;

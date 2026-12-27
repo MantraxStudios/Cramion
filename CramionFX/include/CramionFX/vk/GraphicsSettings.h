@@ -68,10 +68,21 @@ struct GraphicsSettings {
     // Sesgo de los mips (-1..2): negativo = texturas mas nitidas (y mas
     // parpadeo de lejos), positivo = mas suaves. Se aplica al momento.
     float texture_lod_bias = 0.0f;
+    // Detalle de cerca (close_detail.glsl): donde una textura se ve ampliada,
+    // nitidez, grano y relieve mas finos que sus texeles. 0 = apagado, 1 =
+    // normal, 2 = el doble. Se aplica al momento.
+    float texture_detail = 1.0f;
     // VR: resolucion de cada ojo respecto a la que recomienda el casco
     // (0.5..1). Con el casco en marcha sustituye a la calidad del escalador
     // de escritorio (los presets Baja/Media/Alta no bajan los ojos).
     float vr_render_scale = 1.0f;
+    // Geometria virtualizada (VirtualGeometry.h): en las mallas grandes cada trozo
+    // elige su detalle por su cuenta, sin saltos ni grietas. Sin mesh shaders (o en
+    // movil) no cambia nada: se usan los LODs de siempre.
+    bool virtual_geometry = true;
+    // Lo que puede desviarse en pantalla la malla que se dibuja, en pixeles
+    // (0.25..8). El presupuesto adaptativo y la gama lo escalan como a los LODs.
+    float virtual_pixel_error = 1.0f;
     // --- Salida de imagen (DisplayOutput.h); apagado = como siempre ---
     // Baja latencia: NVIDIA Reflex (VK_NV_low_latency2), AMD Anti-Lag 2
     // (VK_AMD_anti_lag) o, si no, esperar a la presentacion (present_wait)
@@ -135,11 +146,12 @@ inline float desktopVramScaleCap(std::uint64_t vram_mb, std::uint32_t width, std
 }
 
 // Sesgo de mips al dibujar por debajo de la resolucion de salida (lo que
-// recomiendan FSR y DLSS): log2(interna / salida), entre -1 y 0. Con FSR 1
-// (espacial, sin jitter) la mitad: el sesgo entero daba parpadeo.
+// recomiendan FSR y DLSS): log2(interna / salida), entre -2 y 0 (Ultra
+// rendimiento, a un tercio, son -1,6). Con FSR 1 (espacial, sin jitter) la
+// mitad: el sesgo entero daba parpadeo.
 inline float upscaleMipBias(float render_over_output, Upscaler upscaler) {
     if (upscaler == Upscaler::Off || !(render_over_output > 0.0f) || render_over_output >= 0.999f) return 0.0f;
-    float bias = std::clamp(std::log2(render_over_output), -1.0f, 0.0f);
+    float bias = std::clamp(std::log2(render_over_output), -2.0f, 0.0f);
     if (upscaler == Upscaler::Fsr1) bias *= 0.5f;
     return bias;
 }

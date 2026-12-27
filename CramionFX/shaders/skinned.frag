@@ -61,6 +61,9 @@ layout(location = 2) in vec4 v_tangent;
 layout(location = 3) in vec3 v_world_position;
 layout(location = 4) in vec4 v_current_clip;
 layout(location = 5) in vec4 v_previous_clip;
+#ifndef CRAMION_COMPAT
+layout(location = 11) in vec3 v_local_position;  // (en el objeto, sin animar)
+#endif
 
 
 // Los materiales emisivos de un modelo (pantallas, luces del casco) se
@@ -89,8 +92,48 @@ const float kPi = 3.14159265;
 #include "disney_brdf.glsl"
 
 #include "parallax_common.glsl"
+#include "close_detail.glsl"
+
+// Detalle de cerca del material (GpuSkinnedPush::kCloseDetailShift): 8 = 1.
+const uint kCloseDetailShift = 18u;
+
+// Pipeline PSX (psx_common.glsl): el color sin filtrar con mapeo afin y la luz
+// del vertice. Sin relieve, metal ni reflejos: la consola no los tenia.
+void psxSurface() {
+    vec3 n = normalize(v_normal);
+    vec2 uv = v_uv * material_uv.xy + material_uv.zw;
+    vec2 uv_dx = dFdx(uv);
+    vec2 uv_dy = dFdy(uv);
+    uv = psxUv(uv, v_tangent.xy * gl_FragCoord.w * material_uv.xy + material_uv.zw);
+
+    vec4 albedo = psxTexture(albedo_map, uv, uv_dx, uv_dy) * vec4(toSrgb(push.base_color.rgb), push.base_color.a);
+    vec4 instance_tint = instanceTint();
+    vec3 linear_factor = instance_tint.rgb;
+    if ((push.pick_id & kShadingVertexColorBit) != 0u || instanceVertexColor()) linear_factor *= v_color.rgb;
+    albedo.rgb *= toSrgb(linear_factor);
+    bool cut_out = albedo.a < 0.5 || instanceDissolve(instance_tint.a, gl_FragCoord.xy, vec2(0.0)) ||
+                   lodFadeDiscard(gl_FragCoord.xy, vec2(0.0), (push.flags & kFlagLodFadeOut) != 0u);
+
+    surface_psx_light = gl_FrontFacing ? v_current_clip : v_previous_clip;
+    if (!gl_FrontFacing) n = -n;
+    surface_psx_face = psxFace(v_world_position, n);
+    float occlusion = mix(1.0, psxTexture(occlusion_map, uv, uv_dx, uv_dy).r, push.material.z);
+    vec3 emissive = toLinear(psxTexture(emissive_map, uv, uv_dx, uv_dy).rgb) * push.emissive.rgb *
+                    kEmissiveIntensity * instanceEmission();
+    surface_shading = vec4(float(push.pick_id & 0xFu) / 255.0, 0.0, 0.0, 0.0);  // (solo cuenta si es Unlit)
+
+    setupLightmap(v_world_position, camera.position.xyz);
+    surface_receive_decals = instanceReceivesDecals();
+    writeSurface(albedo, n, n, vec3(0.0, 0.0, 1.0), n, 0.0, 1.0, occlusion, emissive, 0.0, v_world_position);
+    writeVelocity(v_current_clip, v_previous_clip);
+    if (kAlphaCutout && cut_out) discard;
+}
 
 void main() {
+    if (kPsx) {
+        psxSurface();
+        return;
+    }
     // --- Base tangente-bitangente-normal ---
     // Interpolada (ortonormalizada con Gram-Schmidt); w de la tangente da el
     // sentido de la bitangente.
@@ -123,8 +166,21 @@ void main() {
     // multiplicar. Si no, lighting.frag lo elevaba a 2.2 otra vez y los
     // materiales sin textura salian mas oscuros y saturados (y distintos de
     // los mismos materiales vistos por los rayos, rt_common.glsl).
-    vec4 albedo = textureGrad(albedo_map, uv, uv_dx, uv_dy) *
-                  vec4(pow(max(push.base_color.rgb, vec3(0.0)), vec3(1.0 / 2.2)), push.base_color.a);
+    vec4 albedo = textureGrad(albedo_map, uv, uv_dx, uv_dy);
+#ifndef CRAMION_COMPAT
+    // De cerca, donde la textura se queda sin texeles: nitidez, grano y relieve
+    // finos. (La escala, la de la mas fina de las dos texturas.)
+    CloseDetail close = closeDetail(vec2(max(textureSize(albedo_map, 0), textureSize(normal_map, 0))), uv_dx, uv_dy,
+                                    v_local_position, dFdx(v_local_position), dFdy(v_local_position), pos_dx, pos_dy, n,
+                                    float((push.flags >> kCloseDetailShift) & 15u) / 8.0);
+    float close_roughness = 0.0;
+    float close_relief = 0.0;  // lo que cambia el normal map de un texel al siguiente
+    if (close.amount > 0.0) {
+        close_roughness = clamp(push.material.y * textureGrad(metallic_roughness_map, uv, uv_dx, uv_dy).g, 0.0, 1.0);
+        albedo.rgb = closeDetailColor(close, albedo_map, uv, albedo.rgb, close_roughness);
+    }
+#endif
+    albedo *= vec4(pow(max(push.base_color.rgb, vec3(0.0)), vec3(1.0 / 2.2)), push.base_color.a);
 
     // Parametros por instancia (tinte del color base; la opacidad, abajo) y
     // color de vertice si el material lo pide (bit 7 del modelo de
@@ -163,9 +219,18 @@ void main() {
         float scale = push.material.w;
         tangent_normal.y = scale >= 0.0 ? -tangent_normal.y : tangent_normal.y;
         tangent_normal.xy *= abs(scale);
+#ifndef CRAMION_COMPAT
+        if (close.amount > 0.0) {
+            vec2 flip = vec2(1.0, scale >= 0.0 ? -1.0 : 1.0) * abs(scale);
+            tangent_normal.xy += closeDetailNormal(close, normal_map, uv, xy, close_relief) * flip;
+        }
+#endif
         normal = normalize(mat3(t, b, n) * tangent_normal);
         tangent_normal = normalize(tangent_normal);
     }
+#ifndef CRAMION_COMPAT
+    if (close.amount > 0.0) normal = normalize(normal - close.slope * closeDetailRelief(close, close_relief, close_roughness));
+#endif
     // Caras vistas por detras (mallas de una sola cara): la normal mira a la
     // camara.
     if (!gl_FrontFacing) {
@@ -180,6 +245,10 @@ void main() {
     vec4 metallic_roughness = textureGrad(metallic_roughness_map, uv, uv_dx, uv_dy);
     float metallic = clamp(push.material.x * metallic_roughness.b, 0.0, 1.0);
     float roughness = clamp(push.material.y * metallic_roughness.g, 0.04, 1.0);
+#ifndef CRAMION_COMPAT
+    // El brillo tampoco es igual en toda la superficie.
+    if (close.amount > 0.0) roughness = clamp(roughness * (1.0 + close.wide * 0.06 * min(close.amount, 1.5)), 0.04, 1.0);
+#endif
     float occlusion = mix(1.0, textureGrad(occlusion_map, uv, uv_dx, uv_dy).r, push.material.z);
     // Mapa specular (el de Unreal): 0.5 = la reflectancia del material.
     float reflectance = push.reflectance;

@@ -69,6 +69,10 @@ public:
     // Escribe (serializa) en lugar de leer o editar: una lista opcional vacia
     // se puede omitir (no anade claves nuevas a las escenas que no la usan).
     virtual bool writer() const { return false; }
+    // Solo lo que cuenta con el pipeline de dibujo de ahora: el post-procesado
+    // del realista o el del PSX, no los dos. Es del Inspector; lo que se guarda,
+    // las animaciones y los scripts ven siempre los dos.
+    virtual bool currentPipelineOnly() const { return false; }
 
     // Grupo con cabecera (Bloom, Vineta...). Devuelve si hay que visitar su
     // contenido (la UI puede tenerlo plegado). Siempre emparejado con

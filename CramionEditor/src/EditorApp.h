@@ -838,6 +838,11 @@ private:
     void exitPlay();
     void togglePause();
     bool playing() const { return play_state_ != PlayState::Edit; }
+    // Desde donde se mira: en Play con la vista Juego a la vista, la camara del
+    // juego; si no, la de la Escena. Con ella deciden lo que hay cerca las
+    // particulas, las multitudes, el World Partition y las teselas del terreno.
+    // `starting`: al darle a Play (aun no se esta jugando).
+    scene::Camera viewerCamera(bool starting = false);
     void updatePhysics(float delta_seconds);
     void onPhysicsEvent(const physics::PhysicsEvent& event);
     // Navegacion (EditorNavigation.cpp).
@@ -1213,6 +1218,10 @@ private:
 
     // --- Fuego (EditorFire.cpp) ---
     ecs::Entity createFireEntity(const core::Vec3* position = nullptr);
+    // Hoguera, antorcha, humo, explosion... (FireVolume). Sin posicion: delante de la camara.
+    ecs::Entity createFireVolumeEntity(gfx::FirePreset preset, const core::Vec3* position = nullptr, float scale = 1.0f);
+    void drawFireMenu();  // submenu "Fuego y humo" (GameObject, Jerarquia)
+    void drawFireVolumeInspector(ecs::Entity entity);
     void drawFireInspector(ecs::Entity entity);
     bool drawFireTool();  // contorno de la zona y "Encender con clic"; true si se queda el clic
     bool fire_click_ignite_ = false;
@@ -2575,6 +2584,11 @@ private:
     std::uint32_t scene_layer_custom_ = 0xFFFFFFFFu;
     std::uint32_t sceneLayerPreviewMask();
     void drawPathTracingButton();
+    // Realista o PSX (EditorPipeline.cpp): el menu de la cabecera de la Escena y
+    // la seccion de la ventana de graficos.
+    void drawPipelineMenu();
+    void drawPipelineSettings();
+    void selectPipeline(gfx::RenderPipeline pipeline);
     std::uint32_t view_desired_[2][2] = {{0, 0}, {0, 0}};  // tamano de render que pide cada vista este frame
     std::uint32_t pending_view_[2] = {0, 0};
     float pending_view_time_ = 0.0f;
@@ -2685,7 +2699,8 @@ private:
     std::string generateLightmapUvsJson(const std::string& args_json);
     void startLightmapUvGeneration(float texels_per_meter);
     // Vista de depuracion de los lightmaps en la vista Escena: 0 ninguna,
-    // 1 irradiancia, 2 visibilidad del sol, 3 UV de lightmap.
+    // 1 irradiancia, 2 visibilidad del sol, 3 UV de lightmap, 4 color de vertice,
+    // 5 y 6 geometria virtualizada (clusteres y niveles).
     int lightmap_debug_view_ = 0;
     std::string lightingStateJson();
     // Sondas de reflexion colocadas (EditorReflectionProbes.cpp): el estado y
@@ -2732,6 +2747,8 @@ private:
         std::uint32_t path_tracing_realtime_bounces = 3;
         float path_tracing_sun_angle = 0.53f;
         std::uint32_t path_tracing_realtime_samples = 1;
+        gfx::RenderPipeline pipeline = gfx::RenderPipeline::Realistic;
+        gfx::PsxSettings psx;
     };
     std::optional<PlayGraphics> play_graphics_;
     int step_requests_ = 0;         // "Paso" en pausa
@@ -2816,9 +2833,6 @@ private:
     bool hub_templates_loaded_ = false;
     std::shared_ptr<dialogs::AsyncFolderPick> hub_open_pick_;
     std::shared_ptr<dialogs::AsyncFolderPick> hub_folder_pick_;
-    // Tercera persona avanzada: donde esta el Locomotion Pack (zip o carpeta).
-    std::string hub_pack_path_;
-    std::shared_ptr<dialogs::AsyncFolderPick> hub_pack_pick_;
     int hub_sort_ = 0;         // 0 recientes, 1 nombre
     bool hub_list_view_ = false;
 

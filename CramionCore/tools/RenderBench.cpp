@@ -20,9 +20,24 @@
 //                        [--bc-test] [--orbit] [--animated archivo]
 //                        [--shadow-res N] [--tier low|medium|high|ultra]
 //                        [--freeze-budget] [--sky] [--cloud-steps N] [--rt-check]
-//                        [--lod-zoom [--skinned]]
+//                        [--lod-zoom [--skinned]] [--virtual 0|1] [--pixel-error E]
 //                        [--ptrt] [--pt] [--bounces N] [--sun-angle grados]
 //                        [--camera x,y,z,tx,ty,tz]
+//                        [--psx [--psx-lines N] [--psx-fog desde,hasta] [--psx-crt X]]
+//                        [--switch N]
+//
+// --psx dibuja con el pipeline PSX (RenderPipeline.h) y --switch N cambia N veces
+// entre el realista y el PSX en marcha: cuenta el peor frame de cada cambio y
+// comprueba que la imagen de cada uno vuelve a ser la misma. Codigo 7 si no.
+//                        [--fire hoguera|antorcha|chimenea|humo|negro|coche|explosion|incendio]
+//                        [--fire-wind m/s] [--fire-shots n,s] [--fire-check n]
+//                        [--fire-set ajuste=valor,...] [--fire-count n] [--fire-quality 0..3]
+//                        [--fire-test] [--fire-floor rugosidad] [--fire-freeze]
+//
+// --fire pone un fuego simulado de los de fabrica (FireVolumes) en el centro de una
+// escena de exterior con una pared, una caja, una bola y unos postes, y anade su
+// luz; "Fuego" dice cuantas celdas y cuanta memoria usa. --fire-shots guarda n
+// capturas cada s segundos de juego (fuego_00.png...): como cambia.
 //
 // --ptrt enciende el path tracing en tiempo real (DLSS Ray Reconstruction en
 // vez de DLSS; "Path tracing:" dice si esta en marcha o por que no) y --pt el de
@@ -39,7 +54,9 @@
 // que con LODs no son del modelo). Codigo 5 si algun frame tiene mas del 2 %
 // (el modelo parpadea al cambiar de nivel).
 // Con --skinned la esfera es un personaje (dos huesos): el camino de los
-// animados (drawCpuActors) en vez de los lotes de la GPU.
+// animados (drawCpuActors) en vez de los lotes de la GPU. Sin el, la esfera va
+// por la geometria virtualizada si la GPU la admite; con --virtual 0, por los
+// LODs de siempre (con sus fundidos). --pixel-error, el error que se le deja.
 //
 // --rt-check prueba lo que usa la camara propia del MCP en el editor
 // (screenshot): dibuja la escena desde otra camara en una Render Texture,
@@ -99,6 +116,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -163,8 +181,24 @@ struct Options {
     bool pt = false;            // --pt: path tracing de referencia (acumula)
     int bounces = 0;            // --bounces (0 = los del motor)
     float sun_angle = 0.0f;     // --sun-angle: grados (0 = el del motor)
+    int virtual_geometry = -1;  // --virtual: geometria virtualizada (-1 = la del motor)
+    float pixel_error = 0.0f;   // --pixel-error: el suyo (0 = el del motor)
+    std::string fire;           // --fire: un fuego de fabrica en el centro (hoguera, antorcha, chimenea, humo, negro, coche, explosion) o un incendio
+    float fire_wind = 0.0f;     // --fire-wind: m/s hacia +X
+    std::string fire_set;       // --fire-set turbulence=2,soot=0.1...: cambia ajustes del fuego
+    int fire_check = 0;         // --fire-check n: medias de n lecturas de la rejilla, por alturas
+    int fire_count = 1;         // --fire-count n: cuantos, uno al lado de otro
+    int fire_quality = -2;      // --fire-quality: VulkanRenderer::setFireQuality (0 = sin simular)
+    float fire_floor = 0.85f;   // --fire-floor: rugosidad del suelo (0.08 = asfalto mojado: la llama se refleja)
+    bool fire_freeze = false;   // --fire-freeze: tras el calentamiento, el fuego se para (el ruido temporal es solo el de los rayos)
+    bool fire_test = false;     // --fire-test: comprueba la simulacion con lo que se sabe de los fuegos de verdad (GpuFireVolume)
+    int fire_shots = 0;         // --fire-shots n,s: n capturas cada s segundos de juego (en --out)
+    float fire_every = 0.5f;
     bool has_camera = false;    // --camera: posicion y objetivo
     float camera[6] = {};
+    bool psx = false;           // --psx: pipeline PSX
+    gfx::PsxSettings psx_settings;
+    int switches = 0;           // --switch: cambios de pipeline en marcha
 };
 
 Options parse(int argc, char** argv) {
@@ -214,14 +248,35 @@ Options parse(int argc, char** argv) {
         else if (a == "--cloud-steps") o.cloud_steps = std::atoi(next().c_str());
         else if (a == "--lod-zoom") o.lod_zoom = true;
         else if (a == "--skinned") o.skinned = true;
+        else if (a == "--virtual") o.virtual_geometry = std::atoi(next().c_str());
+        else if (a == "--pixel-error") o.pixel_error = static_cast<float>(std::atof(next().c_str()));
         else if (a == "--ptrt") o.ptrt = true;
         else if (a == "--pt") o.pt = true;
         else if (a == "--bounces") o.bounces = std::clamp(std::atoi(next().c_str()), 1, 16);
         else if (a == "--sun-angle") o.sun_angle = static_cast<float>(std::atof(next().c_str()));
+        else if (a == "--fire") o.fire = next();
+        else if (a == "--fire-wind") o.fire_wind = static_cast<float>(std::atof(next().c_str()));
+        else if (a == "--fire-set") o.fire_set = next();
+        else if (a == "--fire-check") o.fire_check = std::max(0, std::atoi(next().c_str()));
+        else if (a == "--fire-count") o.fire_count = std::clamp(std::atoi(next().c_str()), 1, 24);
+        else if (a == "--fire-quality") o.fire_quality = std::clamp(std::atoi(next().c_str()), -1, 3);
+        else if (a == "--fire-test") o.fire_test = true;
+        else if (a == "--fire-freeze") o.fire_freeze = true;
+        else if (a == "--fire-floor") o.fire_floor = std::clamp(static_cast<float>(std::atof(next().c_str())), 0.02f, 1.0f);
+        else if (a == "--fire-shots") {
+            if (std::sscanf(next().c_str(), "%d,%f", &o.fire_shots, &o.fire_every) < 1) o.fire_shots = 0;
+        }
         else if (a == "--camera") {
             o.has_camera = std::sscanf(next().c_str(), "%f,%f,%f,%f,%f,%f", &o.camera[0], &o.camera[1], &o.camera[2],
                                        &o.camera[3], &o.camera[4], &o.camera[5]) == 6;
         }
+        else if (a == "--psx") o.psx = true;
+        else if (a == "--psx-lines") o.psx_settings.lines = std::atoi(next().c_str());
+        else if (a == "--psx-crt") o.psx_settings.crt = static_cast<float>(std::atof(next().c_str()));
+        else if (a == "--psx-fog") {
+            std::sscanf(next().c_str(), "%f,%f", &o.psx_settings.fog_start, &o.psx_settings.fog_end);
+        }
+        else if (a == "--switch") o.switches = std::max(1, std::atoi(next().c_str()));
         else std::cerr << "Opcion desconocida: " << a << "\n";
     }
     return o;
@@ -312,6 +367,265 @@ asset::ModelData sphere(float radius, int segments, int rings, const core::Vec4&
     }
     return b.finish(name, color, roughness, metallic);
 }
+
+// Un tronco de `a` a `b`, mas fino en la punta y con la corteza irregular.
+asset::ModelData trunk(const core::Vec3& a, const core::Vec3& b, float radius, const core::Vec4& color, const std::string& name) {
+    MeshBuilder m;
+    constexpr int kSides = 20;
+    constexpr int kRings = 14;
+    const core::Vec3 axis = core::normalize(b - a);
+    const core::Vec3 u = core::normalize(core::cross(std::abs(axis.y) < 0.9f ? core::Vec3{0.0f, 1.0f, 0.0f} : core::Vec3{1.0f, 0.0f, 0.0f}, axis));
+    const core::Vec3 v = core::cross(axis, u);
+    const auto rough = [&](float turn, float along) {
+        return radius * (1.0f - 0.25f * along) * (1.0f + 0.07f * std::sin(5.0f * turn + 9.0f * along) + 0.05f * std::sin(11.0f * turn - 17.0f * along + a.x * 40.0f));
+    };
+    for (int r = 0; r <= kRings; ++r) {
+        const float along = static_cast<float>(r) / kRings;
+        for (int s = 0; s <= kSides; ++s) {
+            const float turn = 2.0f * kPi * static_cast<float>(s % kSides) / kSides;
+            const core::Vec3 out = u * std::cos(turn) + v * std::sin(turn);
+            m.vertex(a + (b - a) * along + out * rough(turn, along), out, {static_cast<float>(s) / kSides, along});
+        }
+    }
+    const int stride = kSides + 1;
+    for (int r = 0; r < kRings; ++r) {
+        for (int s = 0; s < kSides; ++s) {
+            const auto i0 = static_cast<std::uint32_t>(r * stride + s);
+            const auto i1 = static_cast<std::uint32_t>((r + 1) * stride + s);
+            m.quad(i0, i0 + 1, i1 + 1, i1);
+        }
+    }
+    for (const float along : {0.0f, 1.0f}) {
+        const core::Vec3 out = along > 0.5f ? axis : axis * -1.0f;
+        const std::uint32_t middle = m.vertex(a + (b - a) * along, out, {0.5f, 0.5f});
+        std::vector<std::uint32_t> rim;
+        for (int s = 0; s < kSides; ++s) {
+            const float turn = 2.0f * kPi * static_cast<float>(s) / kSides;
+            rim.push_back(m.vertex(a + (b - a) * along + (u * std::cos(turn) + v * std::sin(turn)) * rough(turn, along), out, {0.5f, 0.5f}));
+        }
+        for (int s = 0; s < kSides; ++s) {
+            const std::uint32_t p = rim[static_cast<std::size_t>(s)];
+            const std::uint32_t q = rim[static_cast<std::size_t>((s + 1) % kSides)];
+            for (const std::uint32_t i : {middle, along > 0.5f ? p : q, along > 0.5f ? q : p}) m.model.indices.push_back(i);
+        }
+    }
+    return m.finish(name, color, 0.9f, 0.0f);
+}
+
+struct Trunk {
+    core::Vec3 a{}, b{};
+    float radius = 0.05f;
+};
+// La lena de la hoguera de --fire (y sus obstaculos).
+std::vector<Trunk> campfireWood() {
+    std::vector<Trunk> wood;
+    for (int i = 0; i < 6; ++i) {
+        const float turn = 2.0f * kPi * (static_cast<float>(i) + 0.25f * std::sin(static_cast<float>(i) * 2.7f)) / 6.0f;
+        const float out = 0.40f + 0.05f * std::sin(static_cast<float>(i) * 4.1f);
+        const core::Vec3 foot{out * std::cos(turn), 0.035f, out * std::sin(turn)};
+        const float lean = turn + 2.6f;
+        const core::Vec3 tip{0.09f * std::cos(lean), 0.40f + 0.06f * std::sin(static_cast<float>(i) * 1.9f), 0.09f * std::sin(lean)};
+        wood.push_back({foot, tip, 0.045f + 0.012f * std::sin(static_cast<float>(i) * 3.3f)});
+    }
+    wood.push_back({core::Vec3{-0.36f, 0.06f, 0.10f}, core::Vec3{0.33f, 0.07f, 0.17f}, 0.06f});
+    wood.push_back({core::Vec3{-0.12f, 0.055f, -0.34f}, core::Vec3{0.10f, 0.06f, 0.30f}, 0.05f});
+    return wood;
+}
+
+// Un numero de --fire-set.
+float fireSetting(const Options& options, const std::string& name, float fallback) {
+    const std::string all = "," + options.fire_set;
+    const std::size_t at = all.find("," + name + "=");
+    return at == std::string::npos ? fallback : static_cast<float>(std::atof(all.c_str() + at + name.size() + 2));
+}
+
+// Un incendio quieto (--fire incendio), como los del componente Fire: un frente que avanza
+// en anillo, abierto por un lado, y dentro lo que ya ha ardido, que humea.
+gfx::FireZone benchZone(const Options& options) {
+    constexpr int kCells = 240;
+    constexpr float kSide = 60.0f;
+    const float radius = fireSetting(options, "radius", 11.0f);
+    const float thick = fireSetting(options, "thick", 5.0f);
+    const float hill = fireSetting(options, "hill", 0.0f);
+    static std::shared_ptr<const std::vector<std::uint8_t>> cells;
+    static std::shared_ptr<const std::vector<float>> heights;
+    if (!cells) {
+        const auto count = static_cast<std::size_t>(kCells) * kCells;
+        std::vector<float> heat(count);
+        std::vector<float> smoke(count);
+        std::vector<float> burnt(count);
+        auto ground = std::make_shared<std::vector<float>>(count);
+        for (int row = 0; row < kCells; ++row) {
+            for (int col = 0; col < kCells; ++col) {
+                const float x = (static_cast<float>(col) + 0.5f) * kSide / kCells - 0.5f * kSide;
+                const float z = (static_cast<float>(row) + 0.5f) * kSide / kCells - 0.5f * kSide;
+                const float turn = std::atan2(z, x);
+                const float edge = radius * (1.0f + 0.13f * std::sin(3.0f * turn + 0.7f) + 0.07f * std::sin(7.0f * turn + 2.1f) + 0.04f * std::sin(17.0f * turn));
+                const float inside = edge - std::sqrt(x * x + z * z);  // m por detras del frente
+                const auto i = static_cast<std::size_t>(row) * kCells + static_cast<std::size_t>(col);
+                const float patch = 0.75f + 0.25f * std::sin(1.3f * x + 0.8f * std::sin(0.9f * z)) * std::sin(1.1f * z + 0.4f);
+                const float open = std::clamp(0.5f + 1.4f * std::sin(turn + 0.4f), 0.0f, 1.0f);
+                const float front = std::clamp(inside / 0.6f, 0.0f, 1.0f) * std::clamp((thick - inside) / (0.6f * thick), 0.0f, 1.0f);
+                heat[i] = front * patch * open;
+                burnt[i] = std::clamp(inside / 1.5f, 0.0f, 1.0f);
+                smoke[i] = std::max(heat[i], inside > 0.0f ? 0.25f * open : 0.0f);
+                (*ground)[i] = hill * std::sin(0.11f * x) * std::cos(0.09f * z);
+            }
+        }
+        auto bytes = std::make_shared<std::vector<std::uint8_t>>(count * 4);
+        const auto byte = [](float v) { return static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+        for (std::size_t i = 0; i < count; ++i) {
+            (*bytes)[4 * i] = byte(burnt[i]);
+            (*bytes)[4 * i + 1] = byte(heat[i]);
+            (*bytes)[4 * i + 2] = byte(smoke[i]);
+            (*bytes)[4 * i + 3] = byte(smoke[i]);
+        }
+        cells = std::move(bytes);
+        heights = std::move(ground);
+    }
+    gfx::FireZone zone;
+    zone.origin = core::Vec3{-0.5f * kSide, 0.0f, -0.5f * kSide};
+    zone.size = kSide;
+    zone.resolution = kCells;
+    zone.cells = cells;
+    zone.heights = heights;
+    zone.ground_min = -std::abs(hill);
+    zone.ground_max = std::abs(hill);
+    zone.flame_height = fireSetting(options, "tall", 3.0f);
+    zone.flame_intensity = fireSetting(options, "flame_intensity", 1.0f);
+    zone.smoke_height = fireSetting(options, "smoke_height", 55.0f);
+    zone.smoke_density = fireSetting(options, "smoke_density", 1.0f);
+    zone.smoke_rise = fireSetting(options, "smoke_rise", 3.5f);
+    const float shade = fireSetting(options, "smoke_color", 0.40f);
+    zone.smoke_color = core::Vec3{1.05f * shade, shade, 0.95f * shade};
+    zone.wind = core::Vec2{options.fire_wind, 0.0f};
+    return zone;
+}
+
+// --- El fuego de --fire ---
+gfx::FireVolumeDesc benchFire(const Options& options) {
+    static constexpr std::array<const char*, 7> kNames = {"hoguera", "antorcha", "chimenea", "humo", "negro", "coche", "explosion"};
+    auto kind = gfx::FirePreset::Campfire;
+    for (std::size_t i = 0; i < kNames.size(); ++i) {
+        if (options.fire == kNames[i]) kind = static_cast<gfx::FirePreset>(i);
+    }
+    gfx::FireVolumeDesc d = gfx::FireVolumes::preset(kind);
+    d.id = 1;
+    if (options.fire == "incendio") {
+        d.size = core::Vec3{16.0f, 24.0f, 16.0f};  // (solo para la escena: va con setFireZones)
+        return d;
+    }
+    d.wind = core::Vec3{options.fire_wind, 0.0f, 0.0f};
+    if (kind == gfx::FirePreset::Campfire) {
+        for (const Trunk& t : campfireWood()) {
+            gfx::FireShape& s = d.shapes.emplace_back();
+            s.type = gfx::FireShape::Type::Capsule;
+            s.a = t.a;
+            s.b = t.b;
+            s.radius = 0.85f * t.radius;
+        }
+    }
+    if (kind == gfx::FirePreset::Torch) d.position = core::Vec3{0.0f, 1.7f, 0.0f};
+    if (kind == gfx::FirePreset::ChimneySmoke) d.position = core::Vec3{0.0f, 5.0f, 0.0f};
+    if (kind == gfx::FirePreset::Car) d.position = core::Vec3{0.0f, 0.5f, 0.0f};
+    if (kind == gfx::FirePreset::Explosion) d.position = core::Vec3{0.0f, 1.0f, 0.0f};
+    const std::pair<const char*, float*> numbers[] = {
+        {"flame", &d.flame}, {"smoke_source", &d.smoke_source}, {"smoke_heat", &d.smoke_heat}, {"exit_speed", &d.exit_speed},
+        {"blast", &d.blast}, {"tall", &d.flame_height}, {"flame_intensity", &d.flame_intensity}, {"flame_opacity", &d.flame_opacity},
+        {"flame_temperature", &d.flame_temperature}, {"flame_life", &d.flame_life}, {"expansion", &d.expansion}, {"soot", &d.soot},
+        {"smoke_density", &d.smoke_density}, {"smoke_life", &d.smoke_life}, {"ember", &d.ember}, {"buoyancy", &d.buoyancy},
+        {"cooling", &d.cooling}, {"turbulence", &d.turbulence}, {"swirl", &d.swirl}, {"detail", &d.detail}, {"quality", &d.quality},
+        {"width", &d.size.x}, {"height", &d.size.y}, {"depth", &d.size.z}, {"radius", &d.source_size.x}, {"thick", &d.source_size.y},
+        {"radius_z", &d.source_size.z}, {"smoke_color", &d.smoke_color.x}};
+    for (std::size_t from = 0; from < options.fire_set.size();) {
+        const std::size_t end = std::min(options.fire_set.find(',', from), options.fire_set.size());
+        const std::string item = options.fire_set.substr(from, end - from);
+        const std::size_t equal = item.find('=');
+        for (const auto& [name, value] : numbers) {
+            if (equal != std::string::npos && item.compare(0, equal, name) == 0) *value = static_cast<float>(std::atof(item.c_str() + equal + 1));
+        }
+        if (item.rfind("smoke_color", 0) == 0) d.smoke_color.y = d.smoke_color.z = d.smoke_color.x;
+        if (item.rfind("width", 0) == 0) d.size.z = d.size.x;
+        if (item.rfind("radius=", 0) == 0) d.source_size.z = d.source_size.x;
+        from = end + 1;
+    }
+    gfx::FireVolumes::fitWind(d);  // el viento se lleva el humo: la caja va con el
+    return d;
+}
+
+// Lo que hay en la rejilla del fuego, por alturas: con que comparar las medidas de
+// fuegos de verdad (la altura de la llama y a que velocidad sube).
+struct FireProfile {
+    static constexpr int kRows = 14;
+    std::array<double, kRows> speed{}, peak{}, heat{}, flame{}, smoke{}, area{};
+    double flame_height = 0.0, flame_most = 0.0, sideways = 0.0, leak = 0.0, moved = 0.0;
+    int samples = 0;
+
+    void add(const gfx::FireVolumes::Snapshot& s) {
+        const int nx = s.cells[0], ny = s.cells[1], nz = s.cells[2];
+        const auto face = [&](int x, int y, int z) -> const core::Vec4& {
+            return s.velocity[static_cast<std::size_t>(x + nx * (y + ny * z))];
+        };
+        double top = 0.0, error = 0.0, flow = 0.0;
+        for (int z = 1; z + 1 < nz; ++z) {
+            for (int y = 0; y + 1 < ny; ++y) {
+                for (int x = 1; x + 1 < nx; ++x) {
+                    const core::Vec4& v = face(x, y, z);
+                    const double out = face(x + 1, y, z).x - v.x + face(x, y + 1, z).y - v.y + face(x, y, z + 1).z - v.z;
+                    error += std::abs(out);
+                    flow += std::abs(v.x) + std::abs(v.y) + std::abs(v.z);
+                    const int row = std::min(y * kRows / ny, kRows - 1);
+                    peak[static_cast<std::size_t>(row)] = std::max(peak[static_cast<std::size_t>(row)], static_cast<double>(v.y));
+                }
+            }
+        }
+        leak += error / std::max(flow, 1e-9);
+        moved += flow / (3.0 * nx * ny * nz);
+        double sum_x = 0.0, sum = 0.0;
+        std::array<double, kRows> hot{}, hot_speed{};
+        const double fine = 0.5 * s.cell;
+        const int fx = nx * 2, fy = ny * 2, fz = nz * 2;
+        for (int z = 0; z < fz; ++z) {
+            for (int y = 0; y < fy; ++y) {
+                for (int x = 0; x < fx; ++x) {
+                    const core::Vec4& c = s.scalars[static_cast<std::size_t>(x + fx * (y + fy * z))];
+                    const auto row = static_cast<std::size_t>(std::min(y * kRows / fy, kRows - 1));
+                    heat[row] = std::max(heat[row], static_cast<double>(c.x));
+                    flame[row] = std::max(flame[row], static_cast<double>(c.z));
+                    smoke[row] += c.y * fine * fine * fine;
+                    if (c.x > 0.2f) {
+                        hot[row] += c.x;
+                        hot_speed[row] += c.x * face(x / 2, y / 2, z / 2).y;
+                    }
+                    if (c.z > 0.12f) {
+                        top = std::max(top, (y + 1) * fine);
+                        area[row] += fine * fine * fine;
+                        sum_x += (x + 0.5) * fine - 0.5 * nx * s.cell;
+                        sum += 1.0;
+                    }
+                }
+            }
+        }
+        for (std::size_t r = 0; r < kRows; ++r) speed[r] += hot[r] > 0.0 ? hot_speed[r] / hot[r] : 0.0;
+        flame_height += top;
+        flame_most = std::max(flame_most, top);
+        sideways += sum > 0.0 ? std::abs(sum_x / sum) : 0.0;
+        ++samples;
+    }
+    void print(float height) const {
+        const double n = std::max(samples, 1);
+        std::cout << "Rejilla del fuego (" << samples << " lecturas): llama de " << flame_height / n << " m de media, " << flame_most
+                  << " m como mucho; se aparta " << sideways / n << " m; divergencia " << 100.0 * leak / n << " % del caudal; velocidad media "
+                  << moved / n << " m/s\n    altura  sube(m/s)  maxima  calor  llama  humo(m3)  volumen de llama(l)\n";
+        for (int r = kRows - 1; r >= 0; --r) {
+            const auto i = static_cast<std::size_t>(r);
+            char line[160];
+            std::snprintf(line, sizeof(line), "    %6.2f  %9.2f  %6.2f  %5.2f  %5.2f  %8.4f  %8.2f\n", (r + 0.5) * height / kRows, speed[i] / n, peak[i],
+                          heat[i], flame[i], smoke[i] / n, 1000.0 * area[i] / n);
+            std::cout << line;
+        }
+    }
+};
 
 struct NoiseStats {
     double mean = 0.0;     // diferencia media por pixel (0..255)
@@ -724,8 +1038,17 @@ int runLodZoom(dm::Window& window, gfx::VulkanRenderer& renderer, const Options&
         renderer.setPostProcess(post);
     };
 
-    // --- Prueba: la distancia del primer cambio de nivel, alejandose ---
+    // La jerarquia de la geometria virtualizada se construye en segundo plano.
     set_lods(true);
+    frame(distance_at(0));
+    for (int i = 0; i < 1800 && renderer.virtualGeometryStats().pending > 0; ++i) frame(distance_at(0));
+    const bool clusters = renderer.virtualGeometryStats().meshes > 0;
+    if (clusters) {
+        std::cout << "Geometria virtualizada: cada trozo de la esfera elige su detalle (sin fundidos)\n";
+        switch_distance = 9.0f;  // (no hay un cambio de nivel del modelo: a media distancia)
+    }
+
+    // --- Prueba: la distancia del primer cambio de nivel, alejandose ---
     for (int i = 0; i < 60; ++i) frame(distance_at(0));
     for (int i = 0; i < kSteps && switch_distance == 0.0f; ++i) {
         frame(distance_at(i));
@@ -733,7 +1056,7 @@ int runLodZoom(dm::Window& window, gfx::VulkanRenderer& renderer, const Options&
     }
     const int total_frames = switch_distance > 0.0f ? kFrames + kOscillation : kFrames;
     if (switch_distance > 0.0f) {
-        std::cout << "Primer cambio de nivel a " << std::setprecision(3) << switch_distance
+        std::cout << (clusters ? "Vaiven a " : "Primer cambio de nivel a ") << std::setprecision(3) << switch_distance
                   << " m: despues del recorrido, " << kOscillation << " frames entre "
                   << switch_distance * std::exp(-0.25f) << " y " << switch_distance * std::exp(0.25f) << " m\n";
     }
@@ -771,7 +1094,14 @@ int runLodZoom(dm::Window& window, gfx::VulkanRenderer& renderer, const Options&
     double oscillation_worst = 0.0;
     int oscillation_bad = 0;
     int oscillation_fades = 0;
-    std::uint64_t last_triangles = renderer.lodTriangles();
+    // Lo dibujado: con la geometria virtualizada, lo que cuenta la GPU (de hace un
+    // frame o dos: aun con la camara de la entrada).
+    const auto drawn_triangles = [&] {
+        return clusters ? renderer.virtualGeometryStats().view.triangles : renderer.lodTriangles();
+    };
+    std::uint64_t last_triangles = drawn_triangles();
+    std::uint64_t fewest = last_triangles;
+    std::uint64_t most = last_triangles;
     std::size_t last_fading = renderer.lodFadeCount();
     asset::ImageRgba8 worst_image;
     std::vector<std::uint8_t> worst_holes;
@@ -794,10 +1124,13 @@ int runLodZoom(dm::Window& window, gfx::VulkanRenderer& renderer, const Options&
         // Un cambio de los triangulos dibujados (escenario): empieza o termina
         // un fundido. Los personajes no cuentan ahi: para ellos, los fundidos.
         const bool oscillating = i >= kFrames;
-        const std::uint64_t triangles = renderer.lodTriangles();
+        const std::uint64_t triangles = drawn_triangles();
+        fewest = std::min(fewest, triangles);
+        most = std::max(most, triangles);
         if (triangles != last_triangles) {
             ++changes;
-            if (changes <= 24 && !oscillating) {
+            // (Con la geometria virtualizada cambia algo en casi todos los frames.)
+            if ((clusters ? i % 40 == 0 : changes <= 24) && !oscillating) {
                 std::cout << "  frame " << std::setw(3) << i << "  " << std::setw(6) << std::setprecision(2)
                           << distance_at(i) << " m  triangulos " << std::setw(6) << last_triangles << " -> "
                           << std::setw(6) << triangles << "  huecos " << std::setprecision(2) << ratio * 100.0
@@ -844,6 +1177,7 @@ int runLodZoom(dm::Window& window, gfx::VulkanRenderer& renderer, const Options&
               << worst * 100.0 << " %";
     if (worst_frame >= 0) std::cout << " (frame " << worst_frame << ", " << distance_at(worst_frame) << " m)";
     std::cout << ", frames con mas del 2 %: " << bad_frames << " -> " << (bad_frames == 0 ? "OK" : "FALLA") << "\n";
+    if (clusters) std::cout << "Triangulos dibujados: de " << most << " a " << fewest << "\n";
     if (!options.out.empty() && !worst_image.pixels.empty()) {
         std::filesystem::create_directories(options.out);
         asset::saveImagePng(options.out / "lod_peor.png", worst_image);
@@ -905,6 +1239,8 @@ int main(int argc, char** argv) {
         graphics.vsync = false;
         graphics.adaptive = options.adaptive || options.budget_level >= 0;
         if (options.shadow_res > 0) graphics.shadow_resolution = options.shadow_res;
+        if (options.virtual_geometry >= 0) graphics.virtual_geometry = options.virtual_geometry != 0;
+        if (options.pixel_error > 0.0f) graphics.virtual_pixel_error = options.pixel_error;
         if (options.upscaler == "taa") graphics.upscaler = gfx::Upscaler::Taa;
         else if (options.upscaler == "fsr1") graphics.upscaler = gfx::Upscaler::Fsr1;
         else if (options.upscaler == "fsr3") graphics.upscaler = gfx::Upscaler::Fsr3;
@@ -939,6 +1275,8 @@ int main(int argc, char** argv) {
             renderer.setPathTracingEnabled(true);
         }
         if (options.lite >= 0) renderer.setLiteLightingForced(options.lite != 0);
+        renderer.setPsxSettings(options.psx_settings);
+        if (options.psx) renderer.setRenderPipeline(gfx::RenderPipeline::Psx, true);
         if (options.lod_zoom) {
             const int code = runLodZoom(window, renderer, options);
             renderer.waitIdle();
@@ -979,6 +1317,45 @@ int main(int argc, char** argv) {
             if (demo_entry->environment != nullptr && renderer.loadEnvironment(assets_root / demo_entry->environment)) {
                 scene.setFixedSun(renderer.environmentSunDirection());
             }
+        } else if (!options.fire.empty()) {
+        const float r = std::max(benchFire(options).size.x * 0.5f, 1.2f);  // todo a la medida del fuego
+        const core::Vec4 ground = options.fire_floor < 0.4f ? core::Vec4{0.05f, 0.05f, 0.052f, 1.0f} : core::Vec4{0.42f, 0.38f, 0.33f, 1.0f};
+        add(box({150.0f, 0.05f, 150.0f}, ground, options.fire_floor, 0.0f, "Suelo"),
+            core::translate(core::Vec3{0.0f, -0.05f, 0.0f}));
+        add(box({2.2f * r, 0.9f * r, 0.08f * r}, {0.62f, 0.60f, 0.57f, 1.0f}, 0.8f, 0.0f, "Pared"),
+            core::translate(core::Vec3{-0.6f * r, 0.9f * r, -2.2f * r}));
+        add(box({0.28f * r, 0.28f * r, 0.28f * r}, {0.65f, 0.32f, 0.22f, 1.0f}, 0.6f, 0.0f, "Caja"),
+            core::translate(core::Vec3{1.35f * r, 0.28f * r, 0.35f * r}));
+        add(sphere(0.32f * r, 48, 24, {0.75f, 0.75f, 0.78f, 1.0f}, 0.35f, 0.0f, "Bola"),
+            core::translate(core::Vec3{-1.25f * r, 0.32f * r, 0.45f * r}));
+        if (options.fire == "hoguera") {
+            for (const Trunk& t : campfireWood()) {
+                add(trunk(t.a, t.b, t.radius, {0.10f, 0.075f, 0.055f, 1.0f}, "Tronco"), core::Mat4::identity());
+            }
+            for (int i = 0; i < 13; ++i) {
+                const float turn = 2.0f * kPi * static_cast<float>(i) / 13.0f;
+                const float stone = 0.075f + 0.022f * std::sin(static_cast<float>(i) * 5.1f);
+                add(sphere(stone, 24, 12, {0.24f, 0.23f, 0.22f, 1.0f}, 0.85f, 0.0f, "Piedra"),
+                    core::translate(core::Vec3{0.60f * std::cos(turn), 0.55f * stone, 0.60f * std::sin(turn)}));
+            }
+        } else if (options.fire == "antorcha") {
+            add(trunk({0.0f, 1.68f, 0.0f}, {0.03f, 0.55f, 0.05f}, 0.035f, {0.16f, 0.10f, 0.06f, 1.0f}, "Mango"), core::Mat4::identity());
+        } else if (options.fire == "humo") {
+            add(box({0.45f, 2.4f, 0.45f}, {0.45f, 0.20f, 0.14f, 1.0f}, 0.85f, 0.0f, "Chimenea"), core::translate(core::Vec3{0.0f, 2.4f, 0.0f}));
+        } else if (options.fire == "coche") {
+            add(box({0.85f, 0.32f, 2.1f}, {0.06f, 0.06f, 0.065f, 1.0f}, 0.45f, 0.3f, "Carroceria"), core::translate(core::Vec3{0.0f, 0.62f, 0.0f}));
+            add(box({0.70f, 0.25f, 1.05f}, {0.05f, 0.05f, 0.05f, 1.0f}, 0.5f, 0.2f, "Techo"), core::translate(core::Vec3{0.0f, 1.18f, -0.15f}));
+            for (int i = 0; i < 4; ++i) {
+                const float x = (i & 1) != 0 ? 0.78f : -0.78f;
+                const float z = (i & 2) != 0 ? 1.25f : -1.25f;
+                add(trunk({x - 0.11f, 0.32f, z}, {x + 0.11f, 0.32f, z}, 0.33f, {0.03f, 0.03f, 0.03f, 1.0f}, "Rueda"), core::Mat4::identity());
+            }
+        }
+        // (El poste del medio taparia lo que se mira: solo los de los lados.)
+        for (int i = 0; i < 3; i += 2) {
+            add(box({0.03f * r, 1.1f * r, 0.03f * r}, {0.25f, 0.24f, 0.23f, 1.0f}, 0.6f, 0.0f, "Poste"),
+                core::translate(core::Vec3{(-0.9f + 0.9f * static_cast<float>(i)) * r, 1.1f * r, (0.8f - 0.75f * static_cast<float>(i)) * r}));
+        }
         } else if (options.far_scene) {
         add(box({150.0f, 0.05f, 150.0f}, {0.55f, 0.55f, 0.52f, 1.0f}, 0.6f, 0.0f, "Suelo"),
             core::translate(core::Vec3{0.0f, -0.05f, -100.0f}));
@@ -1034,17 +1411,22 @@ int main(int argc, char** argv) {
         scene.placeCamera(core::Vec3{0.4f, 2.1f, 6.2f}, core::Vec3{0.0f, 0.8f, 0.0f});
         }
         if (demo_entry != nullptr) scene.placeCamera(demo_entry->camera, demo_entry->target);
+        const core::Vec3 fire_size = options.fire.empty() ? core::Vec3{} : benchFire(options).size;
+        const core::Vec3 fire_place = options.fire.empty() ? core::Vec3{} : benchFire(options).position;
         const core::Vec3 camera_home = options.has_camera
                                            ? core::Vec3{options.camera[0], options.camera[1], options.camera[2]}
+                                       : !options.fire.empty()
+                                           ? core::Vec3{0.25f * fire_size.x, fire_place.y + 0.35f * fire_size.y, 0.25f * fire_size.y + 1.1f * fire_size.x}
                                        : demo_entry != nullptr ? demo_entry->camera
                                        : options.far_scene          ? core::Vec3{0.0f, 1.8f, 8.0f}
                                                               : core::Vec3{0.4f, 2.1f, 6.2f};
         const core::Vec3 camera_target = options.has_camera
                                              ? core::Vec3{options.camera[3], options.camera[4], options.camera[5]}
+                                         : !options.fire.empty() ? core::Vec3{0.0f, fire_place.y + 0.22f * fire_size.y, 0.0f}
                                          : demo_entry != nullptr ? demo_entry->target
                                          : options.far_scene          ? core::Vec3{0.0f, 0.6f, -40.0f}
                                                                 : core::Vec3{0.0f, 0.8f, 0.0f};
-        if (options.has_camera) scene.placeCamera(camera_home, camera_target);
+        if (options.has_camera || !options.fire.empty()) scene.placeCamera(camera_home, camera_target);
         if (options.flashlight) {
             scene::SpotLight flashlight;
             flashlight.position = camera_home + core::Vec3{0.3f, -0.3f, 0.0f};
@@ -1097,6 +1479,12 @@ int main(int argc, char** argv) {
 
         const dm::Input input;
         int orbit_frame = 0;
+        int fire_frame = 0;
+        bool fire_off = false;
+        float fire_delta = 1.0f / 60.0f;  // s de juego por cuadro del fuego (0 = parado)
+        std::vector<gfx::FireVolumes::Lamp> fire_light(static_cast<std::size_t>(options.fire_count));
+        if (options.fire_quality >= -1) renderer.setFireQuality(options.fire_quality);
+        const std::size_t own_points = scene.lights().points.size();
         const auto frame = [&]() {
             window.pumpEvents();
             renderer.applyPendingResize();
@@ -1110,9 +1498,76 @@ int main(int argc, char** argv) {
                                   camera_target);
             }
             scene.update(input, 1.0f / 60.0f);
+            if (options.fire == "incendio") {
+                gfx::FireZone zone = benchZone(options);
+                zone.delta = fire_delta;
+                renderer.setFireZones({zone});
+                // Sus luces, como las del componente Fire.
+                scene.lights().points.resize(own_points);
+                const float seconds = static_cast<float>(++fire_frame) / 60.0f;
+                for (int i = 0; i < 4; ++i) {
+                    const float k = 1.731f * static_cast<float>(i);
+                    const float turn = 0.3f + 0.85f * static_cast<float>(i);
+                    scene::PointLight lamp;
+                    lamp.position = core::Vec3{9.0f * std::cos(turn), 0.8f * zone.flame_height, 9.0f * std::sin(turn)};
+                    lamp.color = core::Vec3{1.0f, 0.45f, 0.14f};
+                    lamp.intensity = 24.0f * (0.85f + 0.12f * std::sin(seconds * 9.1f + k));
+                    lamp.range = 28.0f;
+                    lamp.source_radius = 0.5f;
+                    scene.lights().points.push_back(lamp);
+                }
+            } else if (fire_off) {
+                scene.lights().points.resize(own_points);
+                renderer.setFireVolumes({});
+            } else if (!options.fire.empty()) {
+                gfx::FireVolumeDesc fire = benchFire(options);
+                fire.delta = fire_delta;
+                if (options.fire == "explosion") {
+                    // Una cada cinco segundos.
+                    const float t = std::fmod(static_cast<float>(fire_frame) / 60.0f, 5.0f);
+                    fire.flame = t < 0.10f ? 1.0f : 0.0f;
+                    fire.blast = t < 0.32f ? fire.blast : 0.0f;
+                }
+                ++fire_frame;
+                scene.lights().points.resize(own_points);
+                std::vector<gfx::FireVolumeDesc> fires;
+                for (int n = 0; n < options.fire_count; ++n) {
+                    gfx::FireVolumeDesc& one = fires.emplace_back(fire);
+                    one.id = static_cast<std::uint64_t>(n) + 1;
+                    one.seed = 0.37f * static_cast<float>(n);
+                    const core::Vec3 aside{(static_cast<float>(n) - 0.5f * static_cast<float>(options.fire_count - 1)) * 1.1f * fire.size.x, 0.0f, 0.0f};
+                    one.position = one.position + aside;
+                    for (gfx::FireShape& s : one.shapes) {
+                        s.a = s.a + aside;
+                        s.b = s.b + aside;
+                    }
+                    // La luz de la llama, como la pone el componente FireVolume.
+                    scene::PointLight lamp;
+                    gfx::FireVolumes::Emission emission;
+                    const bool known = renderer.fireVolumeEmission(one.id, emission);
+                    if (gfx::FireVolumes::lamp(known ? &emission : nullptr, one, static_cast<float>(fire_frame) / 60.0f, 1.0f / 60.0f,
+                                               fire_light[static_cast<std::size_t>(n)], lamp)) {
+                        scene.lights().points.push_back(lamp);
+                    }
+                }
+                renderer.setFireVolumes(std::move(fires));
+            }
             renderer.drawFrame(scene);
         };
-        for (int i = 0; i < options.warmup; ++i) frame();
+        // Con geometria virtualizada, el calentamiento empieza con las jerarquias listas.
+        // (Sin mallas grandes, ni un frame de mas: la misma imagen, ruido incluido.)
+        int warm = std::min(options.warmup, 1);
+        for (int i = 0; i < warm; ++i) frame();
+        if (renderer.virtualGeometryStats().pending > 0) {
+            for (int i = 0; i < 6000 && renderer.virtualGeometryStats().pending > 0; ++i) frame();
+            warm = 0;
+        }
+        for (int i = warm; i < options.warmup; ++i) frame();
+        if (options.fire_freeze) {
+            fire_delta = 0.0f;
+            renderer.setFrameDeltaOverride(0.0f);
+            for (int i = 0; i < 30; ++i) frame();
+        }
 
         // --- Tiempos ---
         std::map<std::string, double> pass_ms;
@@ -1141,6 +1596,7 @@ int main(int argc, char** argv) {
 
         std::cout << std::fixed << std::setprecision(3);
         std::cout << "GPU: " << renderer.device().name() << "\n";
+        std::cout << "Pipeline: " << gfx::renderPipelineName(renderer.renderPipeline()) << "\n";
         std::cout << "Resolucion interna: " << renderer.renderExtent().width << "x" << renderer.renderExtent().height
                   << ", RT " << (renderer.rayTracingActive() ? "si" : "no") << "\n";
         std::cout << "Frame (pared): " << cpu_ms << " ms, GPU media " << (gpu_samples ? gpu_total / gpu_samples : 0.0)
@@ -1160,6 +1616,111 @@ int main(int argc, char** argv) {
         for (const std::string& name : order) {
             std::cout << "  " << std::setw(34) << std::left << name << std::right << std::setw(8)
                       << (gpu_samples ? pass_ms[name] / gpu_samples : 0.0) << " ms\n";
+        }
+
+        if (!options.fire.empty()) {
+            const gfx::FireVolumes::Stats& stats = renderer.fireVolumeStats();
+            std::cout << "Fuego: " << stats.drawn << " a la vista, " << stats.simulated << " simulados, " << stats.cells
+                      << " celdas, " << static_cast<double>(stats.memory_bytes) / (1024.0 * 1024.0) << " MB, " << stats.steps
+                      << " pasos en el ultimo cuadro; exposicion " << renderer.currentExposure() << "\n";
+            if (options.fire_check > 0) {
+                FireProfile profile;
+                gfx::FireVolumes::Snapshot grid;
+                // (Los de un incendio los pone FireVolumes: el primero y su alfombra de llamas.)
+                const std::uint64_t id = options.fire != "incendio"                        ? 1
+                                         : fireSetting(options, "carpet", 0.0f) > 0.0f ? 1ull << 63
+                                                                                       : (1ull << 62) + 1;
+                for (int i = 0; i < options.fire_check; ++i) {
+                    for (int k = 0; k < 9; ++k) frame();
+                    if (renderer.readFireVolume(id, grid)) profile.add(grid);
+                }
+                profile.print(static_cast<float>(grid.cells[1]) * grid.cell);
+                if (!options.out.empty()) {
+                    // La ultima, entera: 3 enteros, la celda y los vec4 de velocidad y de lo que se ve.
+                    std::filesystem::create_directories(options.out);
+                    std::ofstream raw(options.out / "rejilla.bin", std::ios::binary);
+                    raw.write(reinterpret_cast<const char*>(grid.cells.data()), sizeof(grid.cells));
+                    raw.write(reinterpret_cast<const char*>(&grid.cell), sizeof(grid.cell));
+                    for (const std::vector<core::Vec4>* part : {&grid.velocity, &grid.scalars, &grid.light}) {
+                        raw.write(reinterpret_cast<const char*>(part->data()), static_cast<std::streamsize>(part->size() * sizeof(core::Vec4)));
+                    }
+                }
+            }
+            for (int shot = 0; shot < options.fire_shots && !options.out.empty(); ++shot) {
+                for (int i = 0; i < std::max(static_cast<int>(options.fire_every * 60.0f), 1); ++i) frame();
+                asset::ImageRgba8 image;
+                if (!renderer.readSceneImage(image)) continue;
+                std::filesystem::create_directories(options.out);
+                char name[32];
+                std::snprintf(name, sizeof(name), "fuego_%02d.png", shot);
+                asset::saveImagePng(options.out / name, image);
+            }
+        }
+        // --- Cambio de pipeline en marcha ---
+        bool switch_failed = false;
+        if (options.switches > 0) {
+            constexpr std::array<gfx::RenderPipeline, 2> kPipelines = {gfx::RenderPipeline::Realistic, gfx::RenderPipeline::Psx};
+            const auto difference = [](const asset::ImageRgba8& a, const asset::ImageRgba8& b) {
+                if (a.pixels.empty() || a.pixels.size() != b.pixels.size()) return 255.0;
+                double sum = 0.0;
+                for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+                    sum += std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i]));
+                }
+                return sum / static_cast<double>(a.pixels.size());
+            };
+            std::array<asset::ImageRgba8, 2> first;
+            std::array<asset::ImageRgba8, 2> last;
+            std::array<std::string, 2> size;
+            for (int i = 0; i <= options.switches; ++i) {
+                const std::size_t current = static_cast<std::size_t>((options.psx ? 1 : 0) + i) % 2;
+                // Como en un juego: se pide en cada frame y, mientras sus shaders se
+                // compilan en segundo plano, se sigue dibujando con el de antes.
+                double worst = 0.0;
+                int waited = 0;
+                const auto asked = std::chrono::steady_clock::now();
+                double ready_ms = 0.0;
+                for (int f = 0; f < std::max(options.warmup, 8);) {
+                    const auto began = std::chrono::steady_clock::now();
+                    renderer.setRenderPipeline(kPipelines[current]);
+                    if (renderer.renderPipelinePending()) {
+                        ++waited;
+                    } else if (f++ == 0) {
+                        ready_ms = std::chrono::duration<double, std::milli>(began - asked).count();
+                        // La primera tambien sale de un corte, como las demas.
+                        if (i == 0) renderer.invalidateHistory();
+                    }
+                    frame();
+                    worst = std::max(worst, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
+                }
+                asset::ImageRgba8 image;
+                renderer.readSceneImage(image);
+                size[current] = std::to_string(renderer.renderExtent().width) + "x" + std::to_string(renderer.renderExtent().height);
+                std::cout << "Cambio " << i << ": " << gfx::renderPipelineName(kPipelines[current]) << " (" << size[current]
+                          << "), peor frame " << worst << " ms, " << waited << " frames con el de antes (" << ready_ms << " ms)\n";
+                if (first[current].pixels.empty()) first[current] = image;
+                last[current] = std::move(image);
+            }
+            const double realistic = difference(first[0], last[0]);
+            const double psx = difference(first[1], last[1]);
+            const double between = difference(last[0], last[1]);
+            switch_failed = realistic > 1.0 || psx > 1.0 || between < 1.0;
+            std::cout << "Tras " << options.switches << " cambios: el realista difiere " << realistic << " /255 del primero, el PSX "
+                      << psx << "; entre los dos, " << between << " -> " << (switch_failed ? "FALLA" : "OK") << "\n";
+            if (!options.out.empty()) {
+                std::filesystem::create_directories(options.out);
+                for (std::size_t p = 0; p < 2; ++p) {
+                    if (last[p].pixels.empty()) continue;
+                    const std::string name = std::string("cambio_") + gfx::renderPipelineName(kPipelines[p]);
+                    asset::saveImagePng(options.out / (name + "_antes.png"), first[p]);
+                    asset::saveImagePng(options.out / (name + ".png"), last[p]);
+                }
+            }
+        }
+        if (const auto stats = renderer.virtualGeometryStats(); stats.meshes > 0) {
+            std::cout << "Geometria virtualizada: " << stats.view.triangles << " triangulos dibujados de "
+                      << stats.view.source_triangles << ", " << stats.view.instances << " objetos, " << stats.view.clusters
+                      << " clusteres (" << stats.view.clusters_occluded << " tapados), " << (stats.mesh_bytes >> 20)
+                      << " MB de jerarquias\n";
         }
 
         // --- En movimiento: la luz da vueltas y la camara se desplaza ---
@@ -1286,11 +1847,77 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        // --- La simulacion del fuego, contra lo que se mide en los de verdad ---
+        int fire_failures = 0;
+        if (options.fire_test && options.fire == "hoguera") {
+            const auto check = [&](bool good, const std::string& what) {
+                std::cout << (good ? "  ok   " : "  FALLO ") << what << "\n";
+                if (!good) ++fire_failures;
+            };
+            const auto fire_passes = [&] {
+                double ms = 0.0;
+                for (const gfx::GpuTiming& t : renderer.gpuProfiler().lastTimings()) {
+                    if (t.name.starts_with("Fuego")) ms += t.milliseconds;
+                }
+                return ms;
+            };
+            std::cout << "Prueba del fuego simulado\n";
+            FireProfile profile;
+            gfx::FireVolumes::Snapshot grid;
+            bool finite = true;
+            for (int i = 0; i < 24; ++i) {
+                for (int k = 0; k < 7; ++k) frame();
+                if (!renderer.readFireVolume(1, grid)) continue;
+                profile.add(grid);
+                for (const core::Vec4& v : grid.velocity) finite = finite && std::isfinite(v.x + v.y + v.z);
+                for (const core::Vec4& v : grid.scalars) finite = finite && std::isfinite(v.x + v.y + v.z + v.w) && v.x >= 0.0f && v.y >= 0.0f;
+            }
+            const double tall = benchFire(options).flame_height;
+            const double n = std::max(profile.samples, 1);
+            const double fastest = *std::ranges::max_element(profile.peak);
+            const double leak = 100.0 * profile.leak / n;
+            char text[200];
+            check(profile.samples == 24 && renderer.fireSimulated(), "se simula y se puede leer");
+            check(finite, "todo son numeros");
+            std::snprintf(text, sizeof(text), "la llama mide lo que se pide: %.2f m de media (se piden %.2f)", profile.flame_height / n, tall);
+            check(profile.flame_height / n > 0.6 * tall && profile.flame_height / n < 1.7 * tall, text);
+            // El gas de una llama sube a unos 6,8 x raiz(altura) m/s (McCaffrey); al borde, menos.
+            const double real = 6.8 * std::sqrt(tall);
+            std::snprintf(text, sizeof(text), "sube como una de verdad: %.1f m/s en el centro (una de esa altura, hasta %.1f)", fastest, real);
+            check(fastest > 0.3 * real && fastest < 1.5 * real, text);
+            std::snprintf(text, sizeof(text), "el aire no se pierde: divergencia del %.2f %% del caudal", leak);
+            check(leak < 2.0, text);
+            gfx::FireVolumes::Emission light;
+            check(renderer.fireVolumeEmission(1, light) && light.color.x > light.color.z && light.position.y > 0.1f && light.position.y < 2.0f * static_cast<float>(tall),
+                  "alumbra, calida y desde la llama");
+            check(fire_passes() > 0.0 && renderer.fireVolumeStats().drawn == 1, "se dibuja");
+            // Sin fuego en la escena no queda nada: ni pasadas ni memoria.
+            fire_off = true;
+            for (int i = 0; i < 12; ++i) frame();
+            check(fire_passes() == 0.0, "sin fuego, ninguna pasada en la GPU");
+            // (Se suelta a los seis segundos: aqui, diez de golpe.)
+            renderer.setFrameDeltaOverride(0.5f);
+            for (int i = 0; i < 20; ++i) frame();
+            renderer.setFrameDeltaOverride(-1.0f);
+            check(renderer.fireVolumeStats().memory_bytes == 0 && !renderer.readFireVolume(1, grid), "y su memoria se suelta");
+            fire_off = false;
+            // Sin simular (calidad Baja): el dibujo de siempre.
+            renderer.setFireQuality(0);
+            for (int i = 0; i < 4; ++i) frame();
+            check(!renderer.fireSimulated() && renderer.fireVolumeStats().simulated == 0, "en Baja no se simula");
+            renderer.setFireQuality(-1);
+            for (int i = 0; i < 30; ++i) frame();
+            check(renderer.fireSimulated() && renderer.fireVolumeStats().simulated == 1, "y al subir la calidad, otra vez");
+            std::cout << (fire_failures == 0 ? "Fuego simulado: bien\n" : "Fuego simulado: MAL\n");
+        }
+
         const bool ptrt_active = renderer.pathTracingRealtimeActive();
         renderer.waitIdle();
         renderer.shutdown();
         window.destroy();
+        if (fire_failures > 0) return 7;
         if (black) return 4;
+        if (switch_failed) return 7;
         if (options.ptrt && !ptrt_active) return 6;
     } catch (const std::exception& error) {
         std::cerr << "Error: " << error.what() << "\n";

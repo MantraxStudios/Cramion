@@ -1,0 +1,72 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// El nivel mas grueso de la presion (unos cientos de celdas) resuelto entero en un
+// solo grupo de trabajo: muchas pasadas rojo-negro en su memoria compartida, sin
+// una barrera de la GPU por cada una.
+
+layout(local_size_x = 128) in;
+
+#include "fire_volume.glsl"
+
+const int kMaxCells = 1200;
+const int kSweeps = 18;
+
+shared float s_pressure[kMaxCells];
+shared float s_right[kMaxCells];
+shared uint s_open[kMaxCells];
+
+void main() {
+    ivec3 fine = volumes[push.info.x].grid.xyz;
+    bool tiled = (volumes[push.info.x].grid.w & kFireTiled) != 0;
+    int level = push.info.z;
+    ivec3 n = fireLevelSize(fine, level);
+    int base = fireLevelOffset(fine, level);
+    int count = min(n.x * n.y * n.z, kMaxCells);
+    int me = int(gl_LocalInvocationID.x);
+    int layer = n.x * n.y;
+    float edge = solverEdge(level);
+
+    for (int i = me; i < count; i += 128) {
+        s_pressure[i] = 0.0;
+        s_right[i] = solverRead(base + count + i);
+        s_open[i] = solver.data[base + 2 * count + i];
+    }
+    barrier();
+    memoryBarrierShared();
+    for (int sweep = 0; sweep < 2 * kSweeps; ++sweep) {
+        int color = sweep & 1;
+        for (int i = me; i < count; i += 128) {
+            ivec3 c = ivec3(i % n.x, (i / n.x) % n.y, i / layer);
+            if (((c.x + c.y + c.z) & 1) != color) continue;
+            uint own = s_open[i];
+            float weight = 0.0;
+            float sum = 0.0;
+            for (int axis = 0; axis < 3; ++axis) {
+                int stride = axis == 0 ? 1 : (axis == 1 ? n.x : layer);
+                bool around = tiled && axis != 1;
+                float w = float((own >> (8 * axis)) & 255u) * (1.0 / 255.0);
+                weight += c[axis] > 0 || around ? w : w * edge;
+                if (c[axis] > 0) {
+                    sum += w * s_pressure[i - stride];
+                } else if (around) {
+                    sum += w * s_pressure[i + stride * (n[axis] - 1)];
+                }
+                if (c[axis] < n[axis] - 1 || around) {
+                    int other = c[axis] < n[axis] - 1 ? i + stride : i - stride * (n[axis] - 1);
+                    w = float((s_open[other] >> (8 * axis)) & 255u) * (1.0 / 255.0);
+                    weight += w;
+                    sum += w * s_pressure[other];
+                } else {
+                    weight += edge * float(own >> 24) * (1.0 / 255.0);
+                }
+            }
+            // Sobrerrelajado: converge en la mitad de pasadas.
+            float solved = weight > 1.0e-3 ? (sum - s_right[i]) / weight : 0.0;
+            s_pressure[i] += 1.35 * (solved - s_pressure[i]);
+        }
+        barrier();
+        memoryBarrierShared();
+    }
+    for (int i = me; i < count; i += 128) solverWrite(base + i, s_pressure[i]);
+}

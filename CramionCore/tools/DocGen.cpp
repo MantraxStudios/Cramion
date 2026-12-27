@@ -413,6 +413,12 @@ const std::map<std::string, std::string>& intros() {
         {"FogVolume", "Niebla local (caja o esfera, estirada con el Transform) con su densidad, color, borde suave, caida con la "
                       "altura y grumos, iluminada por el sol, el cielo y las luces con sus sombras, y con la suya propia. Una "
                       "esfera grande con ruido 1 y grumos de unos 20 m hace de nube baja. Necesita la luz volumetrica del post-proceso."},
+        {"FireVolume", "Fuego y humo simulados: hoguera, antorcha, chimenea, humo negro, coche ardiendo o explosion (<em>Ajustes de "
+                       "fabrica</em>). La GPU mueve el aire de su caja: la llama sube y se rompe, el humo rueda, el viento lo tumba y "
+                       "rodea los objetos con Collider. Alumbra la escena con lo que de verdad brilla la llama y su humo da sombra. "
+                       "Desde C++: <code>Fire::spawn(\"Hoguera\", posicion)</code>, <code>Fire::explode(posicion)</code>, "
+                       "<code>Fire::play</code>, <code>Fire::stop</code>. Para un incendio que se propaga, el componente "
+                       "<a href=\"fuego.html\">Fuego</a>."},
         {"CrowdSpawner", "Crea en Play muchas copias de un prefab en la navmesh y las mueve (deambular, recorrer puntos, seguir "
                          "u huir), repartiendo las decisiones entre frames y ocultando las lejanas."},
         {"CrowdAgent", "Lo pone el Crowd Spawner en cada agente que crea."},

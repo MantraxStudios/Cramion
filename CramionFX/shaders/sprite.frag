@@ -39,7 +39,7 @@ void main() {
     if (v_params.y > 0.0 && texel.a < v_params.y) {
         discard;
     }
-    float alpha = texel.a * v_color.a;
+    float alpha = texel.a * v_color.a * transparentFogKeep();
     if (alpha <= 0.002) {
         discard;
     }

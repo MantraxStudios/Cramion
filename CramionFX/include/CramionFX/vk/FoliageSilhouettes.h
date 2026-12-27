@@ -32,14 +32,14 @@ class VulkanDevice;
 // especies o saltar el sol, y de pocas en pocas mientras gira poco a poco.
 //
 // Los arboles clasicos llevan una copa por especie en 16 rumbos; los realistas, una
-// por individuo (hasta 18) en 8: caben mas arboles distintos en la misma memoria.
+// por individuo (hasta 48, con ocho especies) en 8. Solo ocupan las que hay en la escena.
 class FoliageSilhouettes {
 public:
     static constexpr std::uint32_t kYaws = 16;     // rumbos de los clasicos (FoliageInstance::make)
     static constexpr std::uint32_t kRealYaws = 8;  // y de los realistas
     static constexpr std::uint32_t kSize = 384;
     static constexpr std::uint32_t kRealSize = 256;
-    static constexpr std::uint32_t kMaxCrowns = 18;
+    static constexpr std::uint32_t kMaxCrowns = 48;  // (un bit por copa: 64 como mucho)
     static constexpr std::uint32_t kMaxLayers = kMaxCrowns * kRealYaws;
     static constexpr std::uint32_t kMips = 6;
 
@@ -78,7 +78,7 @@ public:
     // `used`: un bit por copa con algun arbol (las demas no se hacen).
     void update(const vk::raii::CommandBuffer& cmd, const core::Vec3& to_sun, std::uint64_t revision,
                 const VulkanBuffer& vertices, const VulkanBuffer& indices, std::span<const Mesh> meshes,
-                std::uint32_t used, const vk::raii::DescriptorSet& tree_set);
+                std::uint64_t used, const vk::raii::DescriptorSet& tree_set);
 
     // Dentro del pase de un mapa de sombras. Despues, el que llama dibuja seis
     // indices (0 1 2 2 1 3) por arbol. `push`: el bloque de FoliagePass.
@@ -112,7 +112,7 @@ private:
         vk::raii::DescriptorPool pool{nullptr};
         vk::raii::DescriptorSet set{nullptr};
     };
-    // Con el primer arbol (28 a 38 MB que las escenas sin arboles no gastan).
+    // Con el primer arbol (28 a 38 MB con tres especies, que las escenas sin arboles no gastan).
     void createImages();
     void createImage(Target& target, vk::Format format, const char* name);
 
@@ -131,7 +131,7 @@ private:
     std::uint32_t yaws_ = kYaws;
     std::uint32_t size_ = kSize;
     std::array<Frame, kMaxLayers> frames_{};
-    std::uint32_t baked_crowns_ = 0;  // un bit por copa hecha
+    std::uint64_t baked_crowns_ = 0;  // un bit por copa hecha
     bool baked_ = false;
     std::uint64_t baked_revision_ = 0;
 };

@@ -1,0 +1,9 @@
+LO PROPIO DE LA PLANTILLA EN PRIMERA PERSONA
+
+BRAZOS  (Modelos/Armas/BrazosFusil y BrazosPistola)
+  Manos y brazos: a partir de "Human Base Meshes", de Blender Studio y la
+  comunidad de Blender. https://www.blender.org/download/demo-files/  -  CC0
+  Guantes, mangas, esqueleto, texturas y animaciones: hechos para CramionEngine.
+
+NIVEL "NAVE 7"
+  Modelado por codigo para CramionEngine, con texturas de Poly Haven (CC0).

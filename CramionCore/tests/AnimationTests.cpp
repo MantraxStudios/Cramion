@@ -1,5 +1,6 @@
 // Humanoides (deteccion y retargeting) y cinematica inversa.
 
+#include "CramionCore/anim/AnimationLod.h"
 #include "CramionCore/anim/FootPlacement.h"
 #include "CramionCore/anim/Inertialization.h"
 #include "CramionCore/anim/Humanoid.h"
@@ -362,6 +363,44 @@ void testIK() {
     const float angle = std::acos(std::clamp(facing.z, -1.0f, 1.0f)) * 180.0f / core::kPi;
     std::printf("    (giro de la cabeza: %.1f grados)\n", angle);
     check(std::abs(angle - 30.0f) < 0.5f && facing.x > 0.0f, "la cabeza gira hacia el objetivo hasta 30 grados");
+}
+
+// La mano en algo que se mueve: con el arma que lleva el personaje, al agarrar otra cosa y con un objetivo fijo.
+void testGoalFollow() {
+    std::printf("La mano sigue a su objetivo\n");
+    const float dt = 1.0f / 60.0f;
+    const float follow = 1.0f - std::exp(-12.0f * dt);
+    // El personaje anda a 4 m/s con el arma: su guardamanos sube y baja 3 cm.
+    ik::GoalFollow state;
+    float worst = 0.0f;
+    Vec3 body{};
+    for (int i = 0; i < 60; ++i) {
+        body = body + Vec3{0.0f, 0.0f, -4.0f * dt};
+        const Vec3 grip{0.1f, 1.4f + 0.03f * std::sin(static_cast<float>(i) * 0.4f), -0.4f};
+        worst = std::max(worst, core::length(ik::followGoal(state, 7, grip, grip + body, follow, dt) - grip));
+    }
+    std::printf("    (andando, la mano a %.4f m del guardamanos)\n", worst);
+    check(worst < 1e-4f, "andando con el arma, la mano no se queda atras");
+
+    // Otro objetivo (un asidero a 0,5 m): sale de donde estaba y llega en menos de medio segundo.
+    const Vec3 from = state.model;
+    const Vec3 other{0.5f, 1.2f, -0.3f};
+    const float first = core::length(ik::followGoal(state, 8, other, other + body, follow, dt) - from);
+    check(first < 0.12f, "al cambiar de objetivo no salta de golpe");
+    Vec3 hand{};
+    for (int i = 0; i < 30; ++i) hand = ik::followGoal(state, 8, other, other + body, follow, dt);
+    check(core::length(hand - other) < 0.005f, "y llega en medio segundo");
+
+    // El mismo objetivo, de golpe en otro sitio: tampoco salta.
+    const Vec3 jumped = other + Vec3{0.0f, 0.6f, 0.0f};
+    check(core::length(ik::followGoal(state, 8, jumped, jumped + body, follow, dt) - other) < 0.12f,
+          "un objetivo que salta de sitio se alcanza en un momento");
+    for (int i = 0; i < 60; ++i) ik::followGoal(state, 8, jumped, jumped + body, follow, dt);
+
+    // Un pomo quieto en el mundo mientras el cuerpo se aparta de golpe: la mano no lo suelta.
+    const Vec3 knob = jumped + body;
+    const Vec3 moved = jumped + Vec3{0.3f, 0.0f, 0.0f};
+    check(core::length(ik::followGoal(state, 8, moved, knob, follow, dt) - moved) < 1e-4f, "un objetivo quieto en el mundo no se suelta");
 }
 
 }  // namespace
@@ -2155,6 +2194,106 @@ void testRootMotionPauseAndLod() {
     check(std::abs(step.seconds - 0.05f) < 1e-6f, "sin segundos apuntados, los del frame (como antes)");
 }
 
+void testAnimationPacing() {
+    std::printf("\nRitmo de las animaciones: por lo que se nota en pantalla\n");
+    constexpr float kFps60 = 1.0f / 60.0f;
+    anim::AnimationLodSettings settings;
+    // 1080p, 60 grados de vision vertical: 935 px mide 1 m a 1 m.
+    anim::LodView view;
+    view.pixels_per_meter = 935.0f;
+    const auto interval = [&](float distance, float radius, float seconds, const anim::LodView& v) {
+        return anim::animationInterval(&v, 1, Vec3{0.0f, 0.0f, -distance}, radius, seconds, settings);
+    };
+    check(interval(4.0f, 1.0f, kFps60, view) == 1 && interval(15.0f, 1.0f, kFps60, view) == 1,
+          "a 4 y a 15 m, una pose por frame");
+    check(interval(20.0f, 1.0f, kFps60, view) <= 2 && interval(40.0f, 1.0f, kFps60, view) <= 4 &&
+              interval(200.0f, 1.0f, kFps60, view) == 8,
+          "mas lejos, a menudo mientras se note; a 200 m, una de cada 8");
+    std::printf("        (20 m: cada %d, 40 m: cada %d, 60 m: cada %d)\\n", interval(20.0f, 1.0f, kFps60, view),
+                interval(40.0f, 1.0f, kFps60, view), interval(60.0f, 1.0f, kFps60, view));
+    // En ningun sitio de delante se aparta mas de medio pixel de la pose de verdad.
+    bool below = true;
+    for (float distance = 2.0f; distance < 400.0f; distance *= 1.1f) {
+        const int frames = interval(distance, 1.0f, kFps60, view);
+        const float seconds = static_cast<float>(frames) * kFps60;
+        const float error = frames == 1 ? 0.0f : 35.0f * seconds * seconds / 8.0f * anim::pixelsPerMeter(view, Vec3{0, 0, -distance}, 1.0f);
+        below = below && error <= settings.pixel_error * 1.02f;
+    }
+    check(below, "de 2 a 400 m la pose no se aparta mas de medio pixel de la de verdad");
+    check(interval(35.0f, 12.0f, kFps60, view) <= 2 && interval(25.0f, 12.0f, kFps60, view) == 1,
+          "un gigante de 12 m de radio cuenta desde su superficie, no desde su centro");
+    anim::LodView scope = view;
+    scope.pixels_per_meter = 935.0f * 8.0f;  // mira telescopica x8
+    check(interval(50.0f, 1.0f, kFps60, scope) == 1 && interval(50.0f, 1.0f, kFps60, view) > 1,
+          "con una mira x8, el que esta a 50 m se anima en cada frame");
+    check(interval(50.0f, 1.0f, 1.0f / 30.0f, view) <= interval(50.0f, 1.0f, kFps60, view),
+          "a 30 FPS no se salta mas frames que a 60 (antes: 7 poses por segundo)");
+    check(interval(-20.0f, 1.0f, kFps60, view) == 6 && interval(-20.0f, 1.0f, 1.0f / 30.0f, view) == 3,
+          "detras de la camara, 10 poses por segundo como poco");
+    const anim::LodView two[2] = {{Vec3{0.0f, 0.0f, 500.0f}, Vec3{0.0f, 0.0f, -1.0f}, 935.0f, false}, view};
+    check(anim::animationInterval(two, 2, Vec3{0.0f, 0.0f, -5.0f}, 1.0f, kFps60, settings) == 1,
+          "con dos vistas manda la que lo tiene cerca (la del editor, lejos, no cuenta)");
+    check(anim::animationInterval(nullptr, 0, Vec3{}, 1.0f, kFps60, settings) == 1, "sin vistas, siempre");
+
+    // El turno: cada `interval` frames justos, y repartidos.
+    int posed = 0;
+    int longest = 0;
+    int since = 0;
+    anim::AnimationPace pace;
+    for (int f = 0; f < 80; ++f) {
+        ++since;
+        if (pace.step(4, 7)) {
+            ++posed;
+            longest = std::max(longest, since);
+            since = 0;
+        }
+    }
+    check(posed >= 20 && posed <= 21 && longest <= 4, "a uno de cada 4: 20 poses en 80 frames y nunca mas de 4 entre dos");
+    int busiest = 0;
+    std::vector<anim::AnimationPace> crowd(64);
+    for (int f = 0; f < 40; ++f) {
+        int now = 0;
+        for (std::uint32_t i = 0; i < crowd.size(); ++i) now += crowd[i].step(8, i) ? 1 : 0;
+        if (f > 0) busiest = std::max(busiest, now);
+    }
+    check(busiest <= 12, "64 a uno de cada 8: ningun frame evalua muchos mas que la media (8)");
+    anim::AnimationPace closer;
+    for (int f = 0; f < 5; ++f) closer.step(8, 0);
+    check(closer.step(1, 0) && closer.step(1, 0), "al acercarse se anima desde ese mismo frame");
+
+    // Lo que se ve entre dos poses: sin saltos, a paso constante.
+    const auto pose = [](float x) {
+        core::Mat4 m = core::Mat4::identity();
+        m.m[3][0] = x;
+        return std::vector<core::Mat4>{m};
+    };
+    anim::PoseBlend blend;
+    std::vector<core::Mat4> evaluated = pose(0.0f);
+    std::vector<core::Mat4> shown;
+    std::vector<float> seen;
+    // Un hueso que avanza 1 por frame, evaluado cada 4.
+    for (int f = 1; f <= 24; ++f) {
+        if ((f - 1) % 4 == 0) {
+            blend.begin(evaluated, 4);
+            evaluated = pose(static_cast<float>(f));
+        } else {
+            blend.advance();
+        }
+        blend.apply(evaluated, shown);
+        seen.push_back(shown[0].m[3][0]);
+        if (std::abs(blend.bone(evaluated, 0).m[3][0] - shown[0].m[3][0]) > 1e-5f) seen.back() = -1000.0f;
+    }
+    bool even = true;
+    for (std::size_t i = 9; i < seen.size(); ++i) even = even && std::abs(seen[i] - seen[i - 1] - 1.0f) < 1e-4f;
+    check(even, "evaluado cada 4 frames se mueve en todos y a paso constante (3 frames por detras)");
+    const float before = seen.back();
+    blend.begin(evaluated, 1);
+    evaluated = pose(25.0f);
+    blend.apply(evaluated, shown);
+    check(!blend.blending() && shown[0].m[3][0] == 25.0f && shown[0].m[3][0] - before < 5.0f,
+          "de cerca se ve la pose evaluada tal cual");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2162,6 +2301,7 @@ int main(int argc, char** argv) {
     testDetection();
     testRetarget();
     testIK();
+    testGoalFollow();
     testSprings();
     testLegs();
     testChainAndCreature();
@@ -2182,6 +2322,7 @@ int main(int argc, char** argv) {
     testMetaReloadAndMasks();
     testDataPackClipMeta();
     testRootMotionPauseAndLod();
+    testAnimationPacing();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

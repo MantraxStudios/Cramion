@@ -2,6 +2,7 @@
 
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/ecs/World.h"
+#include "CramionCore/fire/FireVolume.h"
 #include "CramionCore/terrain/Terrain.h"
 #include "CramionCore/terrain/TerrainTools.h"
 #include "CramionCore/water/Water.h"
@@ -10,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <string>
+#include <utility>
 
 namespace cramion::fire {
 
@@ -117,6 +119,7 @@ struct FireState {
     bool visible = false;  // hay algo que dibujar
 
     float accumulator = 0.0f;
+    float unseen = 0.0f;  // s de juego que aun no ha visto el renderizador
     std::uint64_t tick = 0;
     Vec2 wind{};
 
@@ -234,6 +237,7 @@ void registerFireComponents() {
     if (registry.find("Fire") == nullptr) {
         registry.registerComponent<Fire>("Fire", "Fuego (incendio que se propaga)", "Entorno");
     }
+    registerFireVolumeComponents();
 }
 
 // -----------------------------------------------------------------------------
@@ -731,6 +735,7 @@ FireState& ensureState(Fire& f, entt::entity owner) {
 }  // namespace
 
 void updateFires(ecs::World& world, float delta_seconds, FireMode mode, terrain::TerrainStore* terrains) {
+    updateFireVolumes(world, delta_seconds, mode);  // hogueras, antorchas, explosiones (FireVolume.h)
     auto view = world.registry().view<Fire>();
     if (view.begin() == view.end()) return;
     Environment env;
@@ -817,6 +822,7 @@ void updateFires(ecs::World& world, float delta_seconds, FireMode mode, terrain:
         s.pending.clear();
 
         if (mode != FireMode::Paused && delta_seconds > 0.0f) {
+            s.unseen = std::min(s.unseen + delta_seconds, 0.25f);
             s.accumulator += std::min(delta_seconds, 0.5f);
             int steps = 0;
             while (s.accumulator >= kStep && steps < kMaxStepsPerFrame) {
@@ -849,7 +855,7 @@ void collectFireRender(ecs::World& world, float seconds, std::vector<gfx::FireZo
             !e.activeInHierarchy()) {
             continue;
         }
-        const FireState& s = *f.state;
+        FireState& s = *f.state;
         if (!s.visible || zones.size() >= gfx::kFireZoneSlots) continue;
         const Vec3 p = e.worldPosition();
         gfx::FireZone z;
@@ -867,6 +873,7 @@ void collectFireRender(ecs::World& world, float seconds, std::vector<gfx::FireZo
         z.smoke_rise = f.smoke_rise;
         z.smoke_color = f.smoke_color;
         z.wind = s.wind;
+        z.delta = std::exchange(s.unseen, 0.0f);
         zones.push_back(z);
         // Luces que parpadean (dos senos sin relacion + un temblor rapido).
         for (std::size_t i = 0; i < s.clusters.size(); ++i) {
@@ -966,9 +973,10 @@ float sampleZones(ecs::World& world, const Vec3& position, Fn&& value) {
 }  // namespace
 
 float heatAt(ecs::World& world, const Vec3& position) {
-    return sampleZones(world, position, [](const FireState& s, std::size_t i) {
+    const float spreading = sampleZones(world, position, [](const FireState& s, std::size_t i) {
         return s.fuel[i] > 0.0f ? s.heat[i] : s.heat[i] * 0.5f;
     });
+    return std::max(spreading, flameHeatAt(world, position));
 }
 
 float charAt(ecs::World& world, const Vec3& position) {

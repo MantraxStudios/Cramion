@@ -335,7 +335,8 @@ void EditorApp::stepProjectLoad() {
             // Falta algo: modelos sin subir o variantes de material esperando
             // a sus texturas (se leen en hilos).
             const auto busy = [&] {
-                return renderer_.uploadedModelCount() < scene_.models().size() || sync_->materialVariantsPending();
+                return renderer_.uploadedModelCount() < scene_.models().size() || sync_->materialVariantsPending() ||
+                       renderer_.psxMeshesPending();
             };
             // (Con la subida en hilos cada sincronizacion vuelve enseguida: un
             // respiro entre una y otra deja la CPU a esos hilos.)
@@ -354,7 +355,7 @@ void EditorApp::stepProjectLoad() {
             if (load.frames < 3) break;
             const bool pending = asset_manager_->loadsInFlight() > 0 ||
                                  renderer_.uploadedModelCount() < scene_.models().size() ||
-                                 sync_->materialVariantsPending();
+                                 sync_->materialVariantsPending() || renderer_.psxMeshesPending();
             const float elapsed =
                 std::chrono::duration<float>(std::chrono::steady_clock::now() - load.started).count();
             if (pending && elapsed < 600.0f) break;  // (por si algo no llega nunca)

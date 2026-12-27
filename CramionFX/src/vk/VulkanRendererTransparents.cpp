@@ -197,6 +197,14 @@ void VulkanRenderer::updateTransparentFog(std::uint32_t frame_index, const GpuCa
     const float height = static_cast<float>(std::max(render_extent_.height, 1u));
     fog.screen = core::Vec4{1.0f / width, 1.0f / height, width, height};
     fog.froxels = lights.air_volume;
+    fog.froxels.w = 0.0f;
+    if (fire_nearest_ >= 0.0f) {
+        // (Entero: desde donde hay; decimales: hasta donde, transparentFireRange.)
+        const float nearest = std::floor(std::min(fire_nearest_, 60000.0f));
+        const float ratio = std::max(1000.0f * fire_volumes_.reach(), 1.0f) / std::max(nearest, 0.5f);
+        fog.froxels.w = nearest + 1.0f + std::clamp(std::log2(std::max(ratio, 1.0f)) / 16.0f, 0.0f, 0.98f);
+    }
+    if (fire_volumes_.ready()) transparent_fog_.bindFire(device_, frame_index, fire_volumes_.sampler(), fire_volumes_.result());
     // Las nubes: lo que queda mas cerca que la capa no las lee.
     float nearest_cloud = 0.0f;
     if (lights.clouds.x > 0.5f) {
@@ -205,12 +213,16 @@ void VulkanRenderer::updateTransparentFog(std::uint32_t frame_index, const GpuCa
         const float top = bottom + std::max(cloud_settings_.thickness, 100.0f);
         nearest_cloud = 1.0f + std::max({bottom - altitude, altitude - top, 0.0f});
     }
-    fog.volumetric = core::Vec4{in_volume ? 1.0f : 0.0f, nearest_cloud, camera.jitter.x * 0.5f,
+    // (Mas de medio: el volumen vale. Con fuego, lo que se pase de 1, o lo negativo, es lo mas
+    // clara que sale una llama: transparentFireTop.)
+    const float film_top = fire_nearest_ >= 0.0f ? std::max(fire_volumes_.filmTop(), 0.0f) : 0.0f;
+    fog.volumetric = core::Vec4{in_volume ? 1.0f + film_top : -film_top, nearest_cloud, camera.jitter.x * 0.5f,
                                 camera.jitter.y * 0.5f};
     fog.tint = lights.fog_color;
     // Con camara ortografica la distancia es la profundidad (rayos paralelos).
     fog.forward = core::Vec4{-camera.view.m[0][2], -camera.view.m[1][2], -camera.view.m[2][2],
                              camera.projection.m[2][3] == 0.0f ? 1.0f : 0.0f};
+    psxTransparentFog(fog);
     transparent_fog_.write(frame_index, fog);
 }
 

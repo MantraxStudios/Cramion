@@ -32,6 +32,7 @@ layout(set = 0, binding = 3) uniform WeatherBuffer {
     vec4 fire_zones[4];
 } weather;
 #include "fire_burn.glsl"
+#include "psx_common.glsl"
 
 layout(std430, set = 1, binding = 1) readonly buffer Instances {
     PlantInstance items[];
@@ -124,4 +125,10 @@ void main() {
     gl_Position = camera.view_projection * vec4(world, 1.0);
     v_current_clip = camera.unjittered_view_projection * vec4(world, 1.0);
     v_previous_clip = camera.previous_view_projection * vec4(item.position + before, 1.0);
+    // Pipeline PSX (psx_common.glsl): la luz del suelo que pisa, por vertice.
+    if (kPsx) {
+        vec4 behind;
+        psxVertexLight(world, ground, false, v_current_clip, behind);
+        gl_Position = psxSnap(gl_Position);
+    }
 }

@@ -117,6 +117,19 @@ layout(location = 6) out vec4 v_previous_clip;
 layout(location = 7) out vec3 v_to_camera;
 layout(location = 8) out vec2 v_box_uv;  // vertices finos: uv desde la posicion (voxel.frag la usa con fract)
 
+#include "psx_common.glsl"
+
+// Pipeline PSX (psx_common.glsl): la luz del vertice donde iba la velocidad y,
+// en la del frame anterior, la UV x w. Las plantas (cara 6), con la luz de lo
+// que mira hacia arriba, como en voxel.frag.
+void psxVertex(vec3 world, uint face, vec2 uv) {
+    if (!kPsx || push.shadow != 0u) return;
+    vec4 behind;
+    psxVertexLight(world, face >= 6u ? vec3(0.0, 1.0, 0.0) : kFaceNormal[face], true, v_current_clip, behind);
+    gl_Position = psxSnap(gl_Position);
+    v_previous_clip = vec4(uv * gl_Position.w, 0.0, 0.0);
+}
+
 // Terreno lejano (VoxelPass::setFarSection): columnas coloreadas de 2^n
 // bloques. Color sRGB y rugosidad por vertice (v_tint y v_light.y). Se empuja
 // un poco hacia atras a lo largo del rayo de la camara (misma posicion en
@@ -141,6 +154,7 @@ void farVertex(uint a, uint b) {
     v_current_clip = camera.unjittered_view_projection * vec4(pushed, 1.0);
     v_previous_clip = camera.previous_view_projection * vec4(pushed, 1.0);
     gl_Position = push.shadow != 0u ? push.light_view_projection * vec4(world, 1.0) : camera.view_projection * vec4(pushed, 1.0);
+    psxVertex(world, face, v_uv);
 }
 
 void main() {
@@ -221,4 +235,5 @@ void main() {
     v_previous_clip = camera.previous_view_projection * vec4(previous_world, 1.0);
     gl_Position = push.shadow != 0u ? push.light_view_projection * vec4(shadowCaster(world, face, fine), 1.0)
                                     : camera.view_projection * vec4(world, 1.0);
+    psxVertex(world, face, fine || planar ? v_box_uv : uv);
 }

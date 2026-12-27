@@ -1,0 +1,168 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Junta los rayos de este cuadro con los anteriores, llevados a donde estan ahora
+// la llama y el humo (se mueven solos y con la camara). La llama cambia deprisa: la
+// historia es corta y se cine a lo que hay alrededor en este cuadro.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "fire_volume.glsl"
+#include "fire_depth.glsl"
+#define CLOUD_LAYER_NO_FIRE
+#include "cloud_layer.glsl"
+
+layout(set = 1, binding = 12) uniform sampler2DArray traced;
+layout(set = 1, binding = 13) uniform sampler2DArray history;
+layout(set = 1, binding = 14, rgba16f) uniform writeonly image2DArray result_image;
+
+vec3 compress(vec3 c) { return c / (1.0 + dot(c, vec3(0.2126, 0.7152, 0.0722))); }
+vec3 expand(vec3 c) { return c / max(1.0 - dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.01); }
+
+// Los rayos de dos texeles valen lo mismo si llegan igual de lejos (o pasan los dos de
+// todo el fuego: `push.shift.x`, km): si no, uno de los dos tiene algo delante.
+bool sameReach(float a, float b) {
+    a = min(a, push.shift.x);
+    b = min(b, push.shift.x);
+    return abs(a - b) <= 0.05 * max(a, b);
+}
+// ... o si lo que ha visto uno mas largo acaba antes de `limit`, o si uno mas corto acaba
+// en un humo que ya no deja pasar nada: da igual lo que haya detras.
+bool sameRay(vec4 seen, vec4 info, float limit) {
+    return sameReach(info.z, limit) || (info.z > limit ? limit > cloudBack(seen.a, info.xy) : seen.a < 0.04);
+}
+
+vec4 sampleHistory(vec2 uv) {
+    vec2 size = fire.sizes.zw;
+    vec2 position = uv * size;
+    vec2 center = floor(position - 0.5) + 0.5;
+    vec2 f = position - center;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 tc12 = (center + w2 / w12) / size;
+    vec2 tc0 = (center - 1.0) / size;
+    vec2 tc3 = (center + 2.0) / size;
+    vec4 sum = textureLod(history, vec3(tc12.x, tc0.y, 0.0), 0.0) * (w12.x * w0.y) +
+               textureLod(history, vec3(tc0.x, tc12.y, 0.0), 0.0) * (w0.x * w12.y) +
+               textureLod(history, vec3(tc12.x, tc12.y, 0.0), 0.0) * (w12.x * w12.y) +
+               textureLod(history, vec3(tc3.x, tc12.y, 0.0), 0.0) * (w3.x * w12.y) +
+               textureLod(history, vec3(tc12.x, tc3.y, 0.0), 0.0) * (w12.x * w3.y);
+    float weight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    sum /= weight;
+    return vec4(max(sum.rgb, vec3(0.0)), clamp(sum.a, 0.0, 1.0));
+}
+
+void main() {
+    if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), push.rect.zw))) return;
+    ivec2 p = push.rect.xy + ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = ivec2(fire.sizes.zw);
+    if (any(greaterThanEqual(p, size))) return;
+    int rays = int(fire.pattern.z);
+    ivec2 block = fireBlock();
+    ivec2 last = ivec2(fire.sizes.xy) - 1;
+    // El rayo mas cercano. Fuera de lo trazado en este cuadro no hay nada.
+    ivec2 cell = p / block;
+    if (rays == 2) {
+        cell.x = (p.x - fireTexel(ivec2(0, p.y)).x + 1) / 2;
+    } else if (rays == 4) {
+        cell = (p - ivec2(fire.pattern.xy) + 1) / 2;
+    }
+    cell = clamp(cell, ivec2(0), last);
+    if (any(lessThan(cell, push.step.xy)) || any(greaterThanEqual(cell, ivec2(push.step.zw)))) {
+        imageStore(result_image, ivec3(p, 0), vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(result_image, ivec3(p, 1), vec4(0.0, 0.0, 6.5e4, 0.0));
+        return;
+    }
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    float limit = min(sceneLimit(uv) * 0.001, 6.5e4);
+
+    // Los rayos de alrededor, por lo cerca que pasan del centro del texel. Los que llegan a
+    // otra cosa (al otro lado del borde de un tronco) solo cuentan si no hay ninguno mejor.
+    vec2 aim = fireAim();
+    float narrow = rays == 1 ? 2.2 : (rays == 2 ? 1.5 : 1.1);
+    float close = 0.0;  // lo que vale el mas cercano: cuanto cuenta este cuadro
+    vec4 color = vec4(0.0);
+    vec2 weighted = vec2(0.0);
+    float total = 0.0;
+    float reach = 0.0;
+    // Entre que valores puede estar la historia: la media y la desviacion de los de alrededor,
+    // por su distancia. (Con el menor y el mayor de una ventana cuadrada, lo que ya no esta
+    // se va a cuadros.)
+    vec4 sum = vec4(0.0);
+    vec4 squares = vec4(0.0);
+    float count = 0.0;
+    vec3 moved = vec3(0.0);
+    vec4 own = vec4(0.0);
+    ivec2 first_cell = ivec2(push.step.xy);
+    ivec2 last_cell = ivec2(push.step.zw) - 1;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 q = clamp(cell + ivec2(x, y), first_cell, last_cell);
+            vec4 c = texelFetch(traced, ivec3(q, 0), 0);
+            vec4 info = texelFetch(traced, ivec3(q, 1), 0);
+            moved += texelFetch(traced, ivec3(q, 2), 0).xyz;
+            vec4 k = vec4(compress(c.rgb), c.a);
+            vec2 away = vec2(fireTexel(q) - p) + aim;
+            bool same = sameRay(c, info, limit);
+            float w = exp(-dot(away, away) * narrow) * (same ? 1.0 : 1.0e-3);
+            close = max(close, w);
+            color += k * w;
+            weighted += info.xy * w;
+            reach += min(info.z, 6.0e4) * w;
+            total += w;
+            if (same) {
+                float wide = exp(-dot(away, away) * (rays == 1 ? 0.8 : (rays == 2 ? 0.4 : 0.2)));
+                sum += k * wide;
+                squares += k * k * wide;
+                count += wide;
+            }
+            if (x == 0 && y == 0) own = k;
+        }
+    }
+    color /= total;
+    weighted /= total;
+    if (count <= 0.0) {
+        // Algo mas fino que los rayos: de los de alrededor, lo que queda delante.
+        vec4 cut = cloudUntil(vec4(expand(color.rgb), color.a), weighted, limit, reach / total);
+        color = vec4(compress(cut.rgb), cut.a);
+        weighted *= (1.0 - cut.a) / max(1.0 - own.a, 1.0e-3);
+        weighted = min(weighted, vec2(limit * (1.0 - cut.a)));
+        sum = color;
+        squares = color * color;
+        count = 1.0;
+    }
+    float age = 1.0;
+    if (fire.pattern.w > 0.5) {
+        vec2 before = uv - (moved.z > 1.0e-4 ? moved.xy / moved.z : vec2(0.0));
+        if (all(greaterThan(before, vec2(0.0))) && all(lessThan(before, vec2(1.0)))) {
+            vec4 past_info = textureLod(history, vec3(before, 1.0), 0.0);
+            vec4 past = sampleHistory(before);
+            // Lo que se veia detras era otra cosa (se ha quitado algo de delante).
+            if (past_info.w > 0.0 && (past.a > 0.99 || sameRay(past, past_info, limit))) {
+                vec4 k = vec4(compress(past.rgb), past.a);
+                vec4 middle = sum / count;
+                vec4 spread = sqrt(max(squares / count - middle * middle, vec4(0.0)));
+                vec4 room = spread * 1.4 + 0.004;
+                vec4 held = clamp(k, middle - room, middle + room);
+                float wrong = clamp(length(held - k) * 3.0, 0.0, 1.0);
+                float past_age = min(past_info.w, mix(14.0, 2.5, wrong));
+                // Lo encendido cambia mas deprisa que el humo.
+                float bright = dot(middle.rgb, vec3(0.2126, 0.7152, 0.0722));
+                past_age = min(past_age, mix(14.0, 2.5, smoothstep(0.45, 0.85, bright)));
+                float blend = close / (past_age + close);
+                // Las distancias, por lo que tapa cada cosa en su momento: si no, donde la llama
+                // se acaba de ir saldrian de lejos (y con ellas, su reflejo y su niebla).
+                float covered = mix(1.0 - textureLod(history, vec3(before, 0.0), 0.0).a, 1.0 - color.a, blend);
+                weighted = mix(past_info.xy, weighted, blend);
+                color = mix(held, color, blend);
+                weighted *= (1.0 - color.a) / max(covered, 1.0e-3);
+                age = past_age + close;
+            }
+        }
+    }
+    imageStore(result_image, ivec3(p, 0), vec4(expand(color.rgb), color.a));
+    imageStore(result_image, ivec3(p, 1), vec4(weighted, limit, age));
+}

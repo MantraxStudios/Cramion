@@ -255,7 +255,7 @@ void packing() {
     check(offsetof(gfx::GpuLights, probes) == 6 * 16 + 32 * 48 + 8 * 64, "lo de antes no se mueve (probes)");
     gfx::GpuLights fresh{};
     check(fresh.placed_info[0] == 0, "por defecto, ninguna sonda colocada (como antes)");
-    check(sizeof(gfx::GpuBloomPush) == 16, "push del GTAO: 16 bytes (de 128)");
+    check(sizeof(gfx::GpuGtaoPush) == 24, "push del GTAO: 24 bytes (de 128)");
 }
 
 void file() {

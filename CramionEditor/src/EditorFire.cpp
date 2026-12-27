@@ -1,6 +1,7 @@
-// Fuego en el editor: crear una zona de fuego (GameObject > Fuego), su
+// Fuego en el editor: crear una zona de fuego (GameObject > Fuego y humo), su
 // estado y botones en el Inspector (encender, apagar, reiniciar) y en la
-// Escena el contorno de la zona y "Encender con clic".
+// Escena el contorno de la zona y "Encender con clic". Y los fuegos y humos
+// simulados (FireVolume): hoguera, antorcha, humo, explosion...
 
 #include "EditorApp.h"
 
@@ -43,6 +44,67 @@ ecs::Entity EditorApp::createFireEntity(const Vec3* position) {
     revealInHierarchy(entity.uuid());
     commit();
     return entity;
+}
+
+void EditorApp::drawFireMenu() {
+    if (!ImGui::BeginMenu("Fuego y humo")) return;
+    for (int i = 0; i < static_cast<int>(gfx::FirePreset::Count); ++i) {
+        const auto preset = static_cast<gfx::FirePreset>(i);
+        if (ImGui::MenuItem(fire::firePresetName(preset))) createFireVolumeEntity(preset);
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Incendio (se propaga)")) createFireEntity();
+    ImGui::EndMenu();
+}
+
+ecs::Entity EditorApp::createFireVolumeEntity(gfx::FirePreset preset, const Vec3* position, float scale) {
+    Vec3 p{};
+    if (position != nullptr) {
+        p = *position;
+    } else {
+        // Delante de la camara, a una distancia a la que se vea entero.
+        const Vec3 eye = scene_.camera().position();
+        Vec3 forward = scene_.camera().forward();
+        forward.y = 0.0f;
+        const float len = core::length(forward);
+        forward = len > 1e-4f ? forward * (1.0f / len) : Vec3{0.0f, 0.0f, -1.0f};
+        const gfx::FireVolumeDesc d = gfx::FireVolumes::preset(preset);
+        p = eye + forward * std::clamp(1.1f * d.size.y * scale, 2.5f, 40.0f);
+        float ground = 0.0f;
+        p.y = groundHeightAt(p.x, p.z, ground) ? ground : eye.y - 1.5f;
+        // Lo que no va en el suelo, a la altura a la que suele estar.
+        if (preset == gfx::FirePreset::Torch) p.y += 1.6f;
+        if (preset == gfx::FirePreset::ChimneySmoke) p.y += 4.0f;
+    }
+    // Ni se borra ni se apaga solo: es un objeto de la escena.
+    ecs::Entity entity = fire::spawn(world_, preset, p, scale);
+    entity.get<fire::FireVolume>().destroy_when_done = false;
+    selectOnly(entity.uuid());
+    revealInHierarchy(entity.uuid());
+    commit();
+    return entity;
+}
+
+void EditorApp::drawFireVolumeInspector(ecs::Entity entity) {
+    fire::FireVolume* f = entity.tryGet<fire::FireVolume>();
+    if (f == nullptr) return;
+    const fire::FireVolumeInfo info = fire::info(entity);
+    if (!info.started) {
+        ImGui::TextDisabled(playing() ? "Apagado" : "Arde en Play (o marca \"Ver en el editor\")");
+    } else if (info.finished) {
+        ImGui::TextDisabled("Se acabó");
+    } else {
+        ImGui::TextDisabled("%s  ·  %.1f s", info.playing ? "Arde" : "Se deshace el humo", info.time);
+    }
+    const float half = (ImGui::GetContentRegionAvail().x - 4.0f) / 2.0f;
+    if (ImGui::Button(info.started && !info.finished ? "Volver a encender" : "Encender", ImVec2(half, 0.0f))) {
+        fire::stop(entity, true);
+        fire::play(entity);
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::BeginDisabled(!info.playing);
+    if (ImGui::Button("Apagar", ImVec2(half, 0.0f))) fire::stop(entity);
+    ImGui::EndDisabled();
 }
 
 void EditorApp::drawFireInspector(ecs::Entity entity) {

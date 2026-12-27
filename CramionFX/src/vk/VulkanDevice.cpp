@@ -560,6 +560,7 @@ void VulkanDevice::createLogicalDevice() {
     // simplemente prescinde de el.
     depth_clamp_supported_ =
         physical_device_.getFeatures().depthClamp == VK_TRUE;
+    depth_bias_clamp_supported_ = physical_device_.getFeatures().depthBiasClamp == VK_TRUE;
 
     // Texturas comprimidas por bloques (BC1-BC7, las de los DDS): todas las
     // GPU de escritorio las tienen.
@@ -568,6 +569,7 @@ void VulkanDevice::createLogicalDevice() {
 
     auto& features = chain.get<vk::PhysicalDeviceFeatures2>();
     features.features.depthClamp = depth_clamp_supported_ ? VK_TRUE : VK_FALSE;
+    features.features.depthBiasClamp = depth_bias_clamp_supported_ ? VK_TRUE : VK_FALSE;
     features.features.textureCompressionBC =
         texture_compression_bc_supported_ ? VK_TRUE : VK_FALSE;
     // ASTC LDR y ETC2 (las de movil): solo si la GPU las tiene (las texturas
@@ -802,6 +804,7 @@ void VulkanDevice::createCompatLogicalDevice(const char* reason) {
     enabled.textureCompressionASTC_LDR = base.textureCompressionASTC_LDR;
     enabled.textureCompressionETC2 = base.textureCompressionETC2;
     depth_clamp_supported_ = base.depthClamp == VK_TRUE;
+    depth_bias_clamp_supported_ = base.depthBiasClamp == VK_TRUE;
     texture_compression_bc_supported_ = base.textureCompressionBC == VK_TRUE;
     fill_mode_non_solid_supported_ = base.fillModeNonSolid == VK_TRUE;
     tessellation_supported_ = false;
@@ -1965,6 +1968,7 @@ void VulkanDevice::shutdown() {
     device_name_.clear();
     depth_format_ = vk::Format::eUndefined;
     depth_clamp_supported_ = false;
+    depth_bias_clamp_supported_ = false;
     api_version_ = 0;
 }
 

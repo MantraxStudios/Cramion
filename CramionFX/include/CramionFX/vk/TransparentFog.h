@@ -47,14 +47,17 @@ struct GpuTransparentFog {
     core::Vec4 sun_halo{};    // rgb = halo hacia el sol (lineal, por intensidad, 0.35 y su altura), w = hasta donde (m)
     core::Vec4 night{};       // rgb = minimo nocturno (ambiente lineal * intensidad * 0.05)
     core::Vec4 screen{};      // xy = 1 / tamano de render, zw = tamano
-    core::Vec4 froxels{};     // x = alcance del volumen (m), y = rebanadas, z = 1 si lleva la niebla por altura
+    core::Vec4 froxels{};     // x = alcance del volumen (m), y = rebanadas, z = 1 si lleva la niebla por altura, w = fuego: 0 no hay, si no lo mas cerca (m) + 1
     // x = 1 si el volumen vale en esta vista; y = nubes: 0 no hay, si no lo mas
     // cerca que puede haber una (m) + 1; zw = jitter del TAA en uv.
     core::Vec4 volumetric{};
     core::Vec4 tint{1.0f, 1.0f, 1.0f, 0.0f};  // rgb = color de la niebla (lineal), w = cuanto tapa las nubes de arriba
     core::Vec4 forward{};     // xyz = hacia donde mira la camara, w = 1 ortografica (rayos paralelos)
+    // Pipeline PSX (RenderPipeline.h): su niebla recta, en lugar de todo lo de arriba.
+    core::Vec4 straight{};        // x = desde (m), y = hasta (m), z = cuanta, w = 1 si manda esta
+    core::Vec4 straight_color{};  // rgb = su color (lineal), w = 1 si es el del cielo
 };
-static_assert(sizeof(GpuTransparentFog) == 64 + 10 * 16, "GpuTransparentFog debe seguir el layout std140");
+static_assert(sizeof(GpuTransparentFog) == 64 + 12 * 16, "GpuTransparentFog debe seguir el layout std140");
 
 // Modos de render.FogOnTransparents.
 enum class TransparentFogMode : int {
@@ -70,10 +73,11 @@ public:
     static constexpr std::uint32_t kFroxelBinding = 2;
     static constexpr std::uint32_t kCloudBinding = 3;
     static constexpr std::uint32_t kCloudShadowBinding = 4;
+    static constexpr std::uint32_t kFireBinding = 5;
 
-    // Bindings del set: 3 en el modo compatible (sin volumen ni sombra de las
-    // nubes: una textura mas por pasada, dentro del minimo de 16), 5 si no.
-    static std::uint32_t bindingCount(bool compat) { return compat ? 3u : 5u; }
+    // Bindings del set: 3 en el modo compatible (sin volumen, sombra de las nubes
+    // ni fuego: una textura mas por pasada, dentro del minimo de 16), 6 si no.
+    static std::uint32_t bindingCount(bool compat) { return compat ? 3u : 6u; }
     static vk::raii::DescriptorSetLayout createSetLayout(const VulkanDevice& device);
 
     void create(const VulkanDevice& device, std::uint32_t frames_in_flight);
@@ -94,6 +98,11 @@ public:
     // al crear o rehacer sus imagenes, con la GPU parada.
     void bindClouds(const VulkanDevice& device, const vk::raii::Sampler& sampler, vk::ImageView clouds,
                     vk::ImageView shadow) const;
+
+    // El fuego y el humo de la vista (FireVolumes::result, en layout General) en el
+    // set de un cuadro que ya no use la GPU: sus imagenes se crean y se rehacen con
+    // el primer fuego, sin parar nada.
+    void bindFire(const VulkanDevice& device, std::uint32_t frame, vk::Sampler sampler, vk::ImageView fire) const;
 
     // El volumen del aire (AirVolume::view, en layout General) en todos los
     // sets. Con la GPU parada (al crearlo o cambiar de tamano).

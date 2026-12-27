@@ -19,6 +19,16 @@
 // rugosidad, mucho menos ruido por rayo.
 //
 // Salida (igual que ssr.frag): rgb = luz reflejada, a = confianza.
+//
+// Con kGlass, los del vidrio: la superficie es la luna de delante de cada pixel
+// (glass_surface.frag) y lo que se ve en pantalla sale de la imagen de ESTE
+// frame, ya iluminada, sin el vidrio.
+layout(constant_id = 0) const bool kGlass = false;
+// Con kCoat, los de la capa de barniz de lo opaco (clearcoat: la laca de un coche):
+// el espejo de la laca, con su rugosidad; lo de debajo lleva la suya en el pase
+// normal. Un rayo recto no trae ruido, asi que no pasa por los filtros.
+layout(constant_id = 1) const bool kCoat = false;
+const bool kMirror = kGlass || kCoat;
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -26,6 +36,20 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 // Las nubes de alrededor: el cubo del entorno no las lleva (cloud_dome.comp).
 layout(set = 0, binding = 13) uniform sampler2DArray cloud_shadow_map;
 #include "cloud_layer.glsl"
+// kGlass (en estos huecos los reflejos de lo opaco no leen nada).
+layout(set = 0, binding = 7) uniform sampler2D glass_surface;
+layout(set = 0, binding = 8) uniform sampler2D glass_depth;
+// kCoat: el modelo de sombreado del G-buffer (r = modelo, g = barniz, b = su rugosidad).
+layout(set = 0, binding = 10) uniform sampler2D g_shading;
+const int kShadingClearcoat = 1;  // disney_brdf.glsl
+
+float surfaceDepth(ivec2 pixel) {
+    return kGlass ? texelFetch(glass_depth, pixel, 0).r : texelFetch(g_depth, pixel, 0).r;
+}
+
+vec4 surfaceNormal(ivec2 pixel) {
+    return kGlass ? texelFetch(glass_surface, pixel, 0) : texelFetch(g_normal, pixel, 0);
+}
 
 const float kMaxRoughness = 0.65;
 const float kMaxDistance = 1000.0;
@@ -52,6 +76,27 @@ vec3 sampleGgxVisibleNormal(vec3 view, float alpha, vec2 u) {
     return normalize(vec3(alpha * h.x, alpha * h.y, max(h.z, 1e-6)));
 }
 
+// Lo que cambia la normal de un pixel al de al lado (rad): un espejo plano deja
+// el haz del pixel como iba y la chapa curva de un coche lo abre mucho (cada pixel
+// ve un trozo grande de lo que refleja; sin contarlo, hojas y piedras salian como
+// ruido). De cada eje, el lado que menos cambia: una arista no es una curva.
+float normalSpread(ivec2 pixel, ivec2 size, vec3 normal, float depth) {
+    float own = linearDepth(depth);
+    float widest = 0.0;
+    for (int axis = 0; axis < 2; ++axis) {
+        ivec2 toward = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
+        float least = 2.0;
+        for (int side = -1; side <= 1; side += 2) {
+            ivec2 other = pixel + toward * side;
+            if (any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, size))) continue;
+            if (abs(linearDepth(surfaceDepth(other)) - own) > 0.02 * own) continue;
+            least = min(least, distance(decodeNormal(surfaceNormal(other).rg), normal));
+        }
+        if (least < 2.0) widest = max(widest, least);
+    }
+    return min(widest, 0.5);
+}
+
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = imageSize(output_image);
@@ -59,9 +104,14 @@ void main() {
         return;
     }
 
-    float depth = texelFetch(g_depth, pixel, 0).r;
-    vec4 normal_sample = texelFetch(g_normal, pixel, 0);
+    float depth = surfaceDepth(pixel);
+    vec4 normal_sample = surfaceNormal(pixel);
     float roughness = normal_sample.b;
+    if (kCoat) {
+        vec4 shading = texelFetch(g_shading, pixel, 0);
+        bool coat = int(shading.r * 255.0 + 0.5) == kShadingClearcoat && shading.g > 0.01;
+        roughness = coat ? shading.b : 1.0;
+    }
     if (depth >= 1.0 || roughness > kMaxRoughness) {
         imageStore(output_image, pixel, vec4(0.0));
         return;
@@ -76,8 +126,10 @@ void main() {
 
     // Direccion reflejada: espejo, o una muestra del lobulo GGX (normales
     // visibles, en la base de la normal de sombreado).
+    // (El del vidrio y el de la laca no pasan por ningun filtro: siempre el espejo;
+    // lo que abre su rugosidad lo pone el ancho del haz.)
     vec3 direction = reflect(-view_direction, normal);
-    if (roughness > 0.05) {
+    if (roughness > 0.05 && !kMirror) {
         vec3 up = abs(normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
         vec3 tangent = normalize(cross(up, normal));
         vec3 bitangent = cross(normal, tangent);
@@ -102,7 +154,7 @@ void main() {
     }
 
     // El origen, separado a lo largo de la cara real (no del normal map).
-    vec3 geometric = gbufferGeometricNormal(pixel, position, normal);
+    vec3 geometric = kGlass ? normal : gbufferGeometricNormal(pixel, position, normal);
     vec3 origin = position + geometric * gbufferRayBias(distance_to_camera, 0.01);
     origin = voxelLiftOrigin(origin, geometric);  // TESELADO: el relieve hundido no se tapa a si mismo
     // Que el rayo no salga hacia dentro de la cara real (normal map muy
@@ -119,16 +171,24 @@ void main() {
     float hit_distance = kMaxDistance;
     if (traceRay(origin, direction, kMaxDistance, hit)) {
         hit_distance = hit.distance;
-        // Texturas mas borrosas lejos y en superficies rugosas.
-        float lod = clamp(log2(1.0 + hit.distance * (0.05 + roughness)), 0.0, 6.0);
-        color = hitRadiance(hit, lod, true);
+        // Lo que mide el haz al llegar: el pixel, lo que lo abre la curva de la
+        // superficie y media rugosidad (la otra media la ponen los rayos); un poco
+        // menos de lo exacto, como el sesgo de los mips de la imagen.
+        float pixel_angle = distance(worldFromDepth(uv + vec2(0.0, 1.0 / float(size.y)), depth), position) /
+                            max(distance_to_camera, 0.01);
+        float opens = pixel_angle + 2.0 * normalSpread(pixel, size, normal, depth) + 0.5 * roughness * roughness;
+        rt_width = 0.7 * (pixel_angle * distance_to_camera + opens * hit.distance) *
+                   inversesqrt(max(abs(dot(direction, hit.normal)), 0.05));
+        if (kGlass) rt_screen_level = push.params.z;
+        color = hitRadiance(hit, 0.0, true);
     } else {
         // Cielo (y suelo lejano) del IBL. La direccion ya es una muestra del
         // lobulo (GGX) y los filtros la promedian: el mip de la rugosidad
         // entera emborronaba dos veces (reflejos mas borrosos que el IBL con
         // el que se mezclan). Un desenfoque de un tercio de la rugosidad
-        // quita ruido y ensancha el lobulo apenas un 6 %.
-        color = textureLod(environment_map, direction, roughness * kEnvironmentMaxLod * 0.35).rgb;
+        // quita ruido y ensancha el lobulo apenas un 6 %. (El del vidrio y el de la
+        // laca no son una muestra sino el espejo: su mip entero.)
+        color = textureLod(environment_map, direction, roughness * kEnvironmentMaxLod * (kMirror ? 1.0 : 0.35)).rgb;
         if (lights.clouds.x > 0.5 && direction.y > 0.0) {
             // (Justo en el horizonte empieza el suelo del cubo: sin escalon.)
             vec4 seen = cloudDome(cloud_shadow_map, position, direction, 0.6 * smoothstep(0.15, 0.65, roughness));

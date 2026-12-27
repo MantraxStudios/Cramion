@@ -259,6 +259,13 @@ class TerrainPass {
 public:
     // Dibujar el G-buffer en lineas (vista Wireframe del editor).
     void setWireframe(bool wireframe) { wireframe_ = wireframe; }
+    // Pipeline PSX (RenderPipeline.h): el suelo, la hierba y las plantas con su
+    // version, que se crea la primera vez. Antes de prepare().
+    void setPsx(bool psx);
+    // Crea las de una parte (0 = el suelo, 1 = el suelo con huecos, 2 = la hierba y
+    // las plantas), si no estaban; en otro hilo si aqui no se dibuja con el PSX.
+    static constexpr int kPsxParts = 3;
+    void preparePsx(int part);
     // `frame_layout`: el set 0 de la geometria (camara, lluvia, clima,
     // decals), que el terreno comparte con los modelos.
     void create(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& frame_layout,
@@ -477,6 +484,22 @@ public:
         bool no_repeat = false;
         core::Vec2 pattern_offset{};
         std::array<float, kMaxTerrainLayers> layer_variation{};
+        // Las fotos de las capas (dos arrays, una lamina por capa) para los
+        // reflejos nitidos (RayTracing::setGround), y quien las tiene vivas.
+        std::shared_ptr<const void> photos;
+        vk::Image photo_color{};
+        vk::Image photo_normal{};
+        vk::Format photo_color_format = vk::Format::eUndefined;
+        vk::Format photo_normal_format = vk::Format::eUndefined;
+        std::uint32_t photo_color_mips = 1;
+        std::uint32_t photo_normal_mips = 1;
+        struct Photo {
+            float metres = 0.0f;  // lo que mide en el suelo (0 = capa sin foto)
+            core::Vec3 mean{};    // su media (sRGB)
+            core::Vec3 tint{1.0f, 1.0f, 1.0f};
+            float relief = 0.0f;  // fuerza de su normal map (0 = no trae)
+        };
+        std::array<Photo, kMaxTerrainLayers> layer_photos{};
     };
     std::vector<RayTracingSource> rayTracingSources() const;
 
@@ -496,6 +519,8 @@ private:
         vk::raii::DeviceMemory memory{nullptr};
         vk::raii::Image image{nullptr};
         vk::raii::ImageView view{nullptr};
+        vk::Format format = vk::Format::eUndefined;
+        std::uint32_t mips = 1;
     };
     // Las texturas de las capas: compartidas por los terrenos con las mismas
     // (las teselas de un TerrainGrid usan todas el mismo juego). En el .cpp.
@@ -639,6 +664,10 @@ private:
     std::vector<vk::raii::Pipeline> variants_;
     vk::raii::Pipeline shadow_holes_pipeline_{nullptr};
     std::uint32_t variants_tried_ = 0;  // bit por variante (0..15) y 16 = sombra con agujeros
+    // Las del pipeline PSX: sin y con agujeros (lo demas no lo usa).
+    std::array<vk::raii::Pipeline, 2> psx_pipelines_{nullptr, nullptr};
+    std::array<bool, kPsxParts> psx_tried_{};  // (uno por hilo: sin bits compartidos)
+    bool psx_ = false;
     std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats_{};
     vk::Format depth_format_ = vk::Format::eUndefined;
     vk::Format shadow_format_ = vk::Format::eUndefined;
@@ -706,7 +735,7 @@ private:
     std::vector<GrassWater> grass_water_;
     void updateGrassCanopy(const core::Vec3& camera);
     std::shared_ptr<const std::vector<FoliageInstance>> grass_trees_;
-    std::array<float, 4> grass_crowns_{};  // radio de la copa de cada especie, a escala 1 (m)
+    std::array<float, 8> grass_crowns_{};  // radio de la copa de cada especie (FoliagePass::kSpecies), a escala 1 (m)
     core::Vec3 grass_canopy_origin_{0.0f, 0.0f, 0.0f};
     core::Vec2 grass_canopy_corner_{0.0f, 0.0f};
     std::vector<std::uint32_t> grass_canopy_cells_;  // un byte por celda; vacia: no hay arboles cerca

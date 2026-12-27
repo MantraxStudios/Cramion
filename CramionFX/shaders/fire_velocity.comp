@@ -1,0 +1,130 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Paso 1 del fuego simulado: la velocidad se lleva a si misma (Catmull-Rom hacia
+// atras) y se le suman las fuerzas: lo caliente sube, el viento arrastra, los
+// remolinos no se apagan (confinamiento de la vorticidad) y la turbulencia que la
+// rejilla no llega a ver. De paso, que hueco dejan los obstaculos en cada cara.
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+#include "fire_volume.glsl"
+
+// Obstaculo mas cercano a un punto: su distancia (m) y su velocidad.
+float solidAt(FireVolumeGpu v, vec3 world, out vec3 speed) {
+    float nearest = 1.0e6;
+    speed = vec3(0.0);
+    if (fireFlag(v, kFireFloor)) nearest = world.y - v.box_size.w;
+    if (fireFlag(v, kFireZone)) nearest = min(nearest, world.y - fireZoneGround(v, world.xz));
+    for (int i = 0; i < v.extra.y; ++i) {
+        FireShapeGpu s = shapes[v.extra.x + i];
+        float d = fireShapeDistance(s, world);
+        if (d < nearest) {
+            nearest = d;
+            speed = s.velocity.xyz;
+        }
+    }
+    return nearest;
+}
+
+void main() {
+    FireVolumeGpu v = FIRE_VOLUME;
+    ivec3 cell = ivec3(gl_GlobalInvocationID);
+    ivec3 n = v.grid.xyz;
+    if (any(greaterThanEqual(cell, n))) return;
+    bool tiled = fireFlag(v, kFireTiled);
+    vec3 size = vec3(n);
+    float h = v.box_min.w;
+    float dt = push.step.x;
+    float courant = dt / h;
+    vec3 middle = vec3(cell) + 0.5;
+
+    // Confinamiento de la vorticidad, en el centro de la celda.
+    vec3 swirl = vec3(0.0);
+    {
+        vec3 texel = middle;
+        float right = textureLod(curl_in, fireWrap(texel + vec3(1, 0, 0), size, tiled), 0.0).w;
+        float left = textureLod(curl_in, fireWrap(texel - vec3(1, 0, 0), size, tiled), 0.0).w;
+        float up = textureLod(curl_in, fireWrap(texel + vec3(0, 1, 0), size, tiled), 0.0).w;
+        float down = textureLod(curl_in, fireWrap(texel - vec3(0, 1, 0), size, tiled), 0.0).w;
+        float front = textureLod(curl_in, fireWrap(texel + vec3(0, 0, 1), size, tiled), 0.0).w;
+        float back = textureLod(curl_in, fireWrap(texel - vec3(0, 0, 1), size, tiled), 0.0).w;
+        vec3 slope = vec3(right - left, up - down, front - back);
+        float steep = length(slope);
+        if (steep > 1.0e-4) {
+            vec3 curl = textureLod(curl_in, fireWrap(texel, size, tiled), 0.0).xyz;
+            // Tanto mas fuerte cuanto mas gira: los remolinos aguantan lo que duran los de
+            // verdad, y sin pasarse de una fraccion de lo que ya giran por paso.
+            float spin = length(curl);
+            swirl = cross(slope / steep, curl) * (h * min(v.motion.z * spin, 0.25 / max(dt, 1.0e-4)));
+        }
+    }
+
+    vec3 result;
+    uint open = 0u;
+    float free_space = 0.0;
+    for (int axis = 0; axis < 3; ++axis) {
+        vec3 toward = vec3(axis == 0, axis == 1, axis == 2);
+        vec3 g = middle - 0.5 * toward;  // el centro de la cara
+        vec3 world = v.box_min.xyz + g * h;
+        vec3 wind = fireWind(v, world.y);
+
+        vec4 here = textureLod(scalars_in, fireWrap(g * 2.0, size * 2.0, tiled), 0.0);
+        float active_air = clamp(here.r * 2.0 + here.g * 1.5, 0.0, 1.0);
+        // De donde viene lo que hay ahora aqui (punto medio). Donde no se ve nada basta
+        // con la lectura de siempre.
+        float value = tiled ? 0.0 : wind[axis];
+        if (push.shift.w > 0.5) {
+            vec3 speed = fireVelocity(g, size, tiled);
+            speed = fireVelocity(g - 0.5 * courant * speed, size, tiled);
+            vec3 from = g - courant * speed + push.shift.xyz / h;
+            if (!fireOutside(from, size, tiled)) {
+                value = active_air > 0.0 ? fireSharp(velocity_in, from + 0.5 * toward, size, tiled)[axis]
+                                         : textureLod(velocity_in, fireWrap(from + 0.5 * toward, size, tiled), 0.0)[axis];
+            } else if (from.y < 0.0) {
+                value = 0.0;
+            }
+        }
+
+        // Lo caliente pesa menos que el aire; el humo denso y frio, algo mas.
+        if (axis == 1) value += dt * (v.motion.x * here.r - 0.35 * min(here.g, 1.0) * v.motion.x * 0.05);
+        // El viento: el aire libre lo coge enseguida; lo que arde, menos.
+        float drag = v.motion.y * mix(1.0, 0.25, active_air);
+        if (axis != 1 || !fireFlag(v, kFireFloor)) value += (wind[axis] - value) * (1.0 - exp(-drag * dt));
+        // Turbulencia pequena: empujones que suben con la llama y cambian.
+        if (v.motion.w > 0.0 && active_air > 0.01) {
+            // Empujones de dos tamanos que suben a la mitad de velocidad que la llama.
+            vec3 q = (world - (v.wind.xyz + vec3(0.0, 0.5 * v.flow.x, 0.0)) * push.step.y) * v.burn.z + v.wind.w * vec3(7.3, 3.1, 5.7);
+            q = axis == 0 ? q : (axis == 1 ? q.yzx + vec3(0.37, 0.71, 0.13) : q.zxy + vec3(0.83, 0.29, 0.57));
+            // (En una caja que se repite, el ruido tambien.)
+            float kick = fireNoise(q) + 0.7 * fireNoise(q * (tiled ? 3.0 : 2.63) + vec3(0.19, 0.43, 0.77));
+            value += dt * v.motion.w * kick * active_air * (axis == 1 ? 0.6 : 1.0);
+        }
+        value += dt * swirl[axis];
+
+        // La fuente empuja hacia arriba lo que sale de ella.
+        if (axis == 1 && v.emit.w > 0.0) {
+            float inside = fireSourceShape(v, world) * v.emit.x;
+            value = max(value, v.emit.w * inside);
+        }
+
+        // Obstaculos: el caudal de cada cara es lo que deja pasar el hueco mas lo
+        // que empuja el obstaculo al moverse.
+        vec3 solid_speed;
+        float distance_out = solidAt(v, world, solid_speed);
+        float hole = clamp(distance_out / h + 0.5, 0.0, 1.0);
+        if (cell[axis] == 0 && axis == 1 && fireFlag(v, kFireFloor)) hole = 0.0;
+        if (hole < 0.08) hole = 0.0;
+        value = mix(solid_speed[axis], value, hole);
+        open |= uint(hole * 255.0 + 0.5) << (8 * axis);
+        // Nada va mas deprisa que unas celdas por paso (la llegada de una explosion).
+        result[axis] = clamp(value, -6.0 / courant, 6.0 / courant);
+    }
+
+    vec3 ignored;
+    free_space = clamp(solidAt(v, v.box_min.xyz + middle * h, ignored) / h + 0.5, 0.0, 1.0);
+    open |= uint(free_space * 255.0 + 0.5) << 24;
+    imageStore(velocity_next, cell, vec4(result, free_space));
+    int count = n.x * n.y * n.z;
+    solver.data[2 * count + cell.x + n.x * (cell.y + n.y * cell.z)] = open;
+}

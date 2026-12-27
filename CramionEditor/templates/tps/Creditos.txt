@@ -1,0 +1,8 @@
+LO PROPIO DE LA PLANTILLA EN TERCERA PERSONA
+
+PROTAGONISTA  (Modelos/Personajes/Heroe)
+  Militar de la biblioteca Microsoft Rocketbox (licencia MIT, ver arriba),
+  adaptado: esqueleto reducido, texturas rehechas y material nuevo.
+
+NIVEL "TERMINAL SUR"
+  Modelado por codigo para CramionEngine, con texturas de Poly Haven (CC0).

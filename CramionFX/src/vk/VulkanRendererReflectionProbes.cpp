@@ -62,6 +62,11 @@ bool VulkanRenderer::gtaoActive() const {
     return hardware_.tier != HardwareTier::Low && ssaoFormat() == kGtaoFormat;
 }
 
+bool VulkanRenderer::contactOcclusionNow() const {
+    return contact_ao_ > 0.0f && !device_.compatMode() && hardware_.tier != HardwareTier::Low &&
+           ssaoFormat() == kGtaoFormat && *gtao_pass_.pipeline() != VK_NULL_HANDLE && rayTracedGiActive();
+}
+
 void VulkanRenderer::fillPlacedProbes(GpuLights& light_data, const core::Vec3& eye, std::uint32_t frame_index) {
     light_data.placed_info[0] = 0;
     // Mientras se hornea una, ninguna: la captura no se ve a si misma (ni a
@@ -215,6 +220,7 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
     }
     if (!reflection_probe_.placedSupported()) return fail("la GPU no admite arrays de cubos (imageCubeArray)");
     if (game_unlit_) return fail("en el modo Unlit no se capturan sondas");
+    if (psx()) return fail("en el pipeline PSX no se capturan sondas: cambia al realista (Graficos > Pipeline) y vuelve a probar");
     if (!scene_history_valid_ || !local_shadow_layout_ready_ || render_extent_.width == 0 ||
         render_extent_.height == 0) {
         return fail("aun no se ha dibujado ningun frame (abre la vista de la escena y vuelve a probar)");

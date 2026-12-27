@@ -285,7 +285,7 @@ void EditorApp::updateEffects(float delta_seconds) {
     const float vfx_dt = play_state_ == PlayState::Paused ? 0.0f : delta_seconds;
     // La camara: distancia y vista de los efectos con tipo o caja fija.
     {
-        const scene::Camera& camera = scene_.camera();
+        const scene::Camera camera = viewerCamera();
         vfx_.setCamera(camera.position(), camera.projection() * camera.view());
     }
     // Suelo bajo los emisores (bloques "Sobre el terreno" / "Suelo sin la vista").
@@ -297,7 +297,8 @@ void EditorApp::updateEffects(float delta_seconds) {
                                       : play_state_ == PlayState::Paused ? twod::System2D::Mode::Paused
                                                                          : twod::System2D::Mode::Edit;
     twod_.update(world_, delta_seconds, mode);
-    renderer_.setSprites(twod_.drawList(world_, scene_.camera().position(), scene_.camera().forward()));
+    const scene::Camera sprite_view = viewerCamera();
+    renderer_.setSprites(twod_.drawList(world_, sprite_view.position(), sprite_view.forward()));
 
     // Repeticiones (despues de los scripts)
     if (play_state_ == PlayState::Playing) replay_.update(world_, delta_seconds);

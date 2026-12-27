@@ -162,10 +162,14 @@ void Foliage::reflect(ecs::PropertyVisitor& v) {
                 render_layers);
 }
 
-std::array<asset::TreeSpecies, gfx::FoliagePass::kSpecies> Foliage::species() const {
-    std::array<asset::TreeSpecies, gfx::FoliagePass::kSpecies> out{};
+std::array<bool, Foliage::kSpecies> Foliage::plantedSpecies() const {
+    const bool none = std::max(pine, 0.0f) + std::max(oak, 0.0f) + std::max(birch, 0.0f) <= 0.0f;  // (todos de la 1)
+    return {species1_on && (none || pine > 0.0f), species2_on && oak > 0.0f, species3_on && birch > 0.0f};
+}
+
+std::array<asset::TreeSpecies, Foliage::kSpecies> Foliage::species(asset::TreeLook tree_look) const {
+    std::array<asset::TreeSpecies, kSpecies> out{};
     const int kinds[3] = {species1, species2, species3};
-    const asset::TreeLook tree_look = look == 1 ? asset::TreeLook::Classic : asset::TreeLook::Realistic;
     for (int i = 0; i < 3; ++i) {
         asset::TreeSpecies s =
             asset::treePreset(static_cast<asset::TreeKind>(std::clamp(kinds[i], 0, asset::kTreeKindCount - 1)), tree_look);
@@ -741,6 +745,15 @@ std::vector<gfx::GrassPlant> Grass::plantsInUse() const {
             p.patch_size = habit.patch_size;
             p.moisture = habit.moisture;
             p.max_slope = habit.max_slope;
+            if (kind == asset::PlantKind::Stones || kind == asset::PlantKind::Pebbles) {
+                p.layer = stone_layer;
+                p.tint = stone_tint;
+                if (stone_layer >= 0) {
+                    // Entre la hierba hay alguna; en un pedregal, muchas, y en la orilla y en lo seco igual.
+                    p.weight *= kind == asset::PlantKind::Stones ? 14.0f : 8.0f;
+                    p.moisture = -1.0f;
+                }
+            }
             out.push_back(p);
         }
         return out;
@@ -882,6 +895,11 @@ bool Grass::reflectSpecies(ecs::PropertyVisitor& v) {
         v.field({"species_groves", "Arbustos en corros",
                  "1 = en manchas de 10 a 40 m, con claros limpios entre medias; 0 = repartidos por igual"},
                 species_groves, ecs::FloatRange{0.0f, 1.0f, 0.01f, "%.2f"});
+        v.field({"stone_layer", "Capa de las piedras",
+                 "Capa del terreno con piedras y guijarros sueltos, si los hay: la grava de una playa (-1 = donde la hierba)"},
+                stone_layer, -1, 7);
+        v.field({"stone_tint", "Color de las piedras", "Multiplica su gris: ponlo como el suelo donde estan"}, stone_tint,
+                ecs::Vec3Kind::Color);
     }
     // Con otra mezcla puesta se ven las que lleva; al tocar una, pasa a "Por especies".
     GrassSpeciesSet shown = speciesInUse();

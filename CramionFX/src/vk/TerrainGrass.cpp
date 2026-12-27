@@ -34,6 +34,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <utility>
@@ -593,6 +594,10 @@ struct TerrainPass::GrassSystem {
     vk::raii::Pipeline draw{nullptr};
     vk::raii::Pipeline plant_draw{nullptr};
     vk::raii::Pipeline plant_shadow{nullptr};  // nula en el modo compatible: sin sombra de las plantas
+    // Las del pipeline PSX (TerrainPass::setPsx) y como se hacen.
+    vk::raii::Pipeline psx_draw{nullptr};
+    vk::raii::Pipeline psx_plant_draw{nullptr};
+    std::function<void(GrassSystem&)> create_psx;
     VulkanBuffer indices;  // los de una brizna del mayor numero de tramos
     std::shared_ptr<Meshes> meshes;
     std::vector<std::unique_ptr<Field>> fields;
@@ -755,7 +760,8 @@ void TerrainPass::createGrassPipelines(const VulkanDevice& device, const vk::rai
     s.draw_layout = make_layout({*frame_layout, *s.set_layout}, vertex_stage, sizeof(std::uint32_t));
     s.plant_draw_layout = make_layout({*frame_layout, *s.plant_set_layout}, vertex_stage, 0);
     // `shadow`: solo la profundidad, desde el sol.
-    const auto make_draw = [&](const char* vertex_shader, const char* fragment_shader,
+    const auto make_draw = [&device, vertex_stage, gbuffer_formats, depth_format](
+                               const char* vertex_shader, const char* fragment_shader,
                                const vk::PipelineVertexInputStateCreateInfo& vertex_input,
                                const vk::raii::PipelineLayout& layout, bool shadow = false) {
         const vk::raii::ShaderModule vertex = shaders::loadModule(device, vertex_shader);
@@ -811,11 +817,11 @@ void TerrainPass::createGrassPipelines(const VulkanDevice& device, const vk::rai
         info.layout = *layout;
         return compat::makeGraphicsPipeline(device, info);
     };
-    {
+    const auto make_blades = [make_draw](const GrassSystem& system) {
         const vk::PipelineVertexInputStateCreateInfo none{};  // sin vertices: salen del indice
-        s.draw = make_draw("grass.vert.spv", "grass.frag.spv", none, s.draw_layout);
-    }
-    {
+        return make_draw("grass.vert.spv", "grass.frag.spv", none, system.draw_layout);
+    };
+    const auto make_plants = [make_draw](const GrassSystem& system, bool shadow) {
         const vk::VertexInputBindingDescription binding{0, sizeof(asset::PlantVertex), vk::VertexInputRate::eVertex};
         const std::array<vk::VertexInputAttributeDescription, 6> attributes = {{
             {0, 0, vk::Format::eR32G32B32Sfloat, offsetof(asset::PlantVertex, px)},
@@ -828,12 +834,20 @@ void TerrainPass::createGrassPipelines(const VulkanDevice& device, const vk::rai
         vk::PipelineVertexInputStateCreateInfo input{};
         input.setVertexBindingDescriptions(binding);
         input.setVertexAttributeDescriptions(attributes);
-        s.plant_draw = make_draw("plant.vert.spv", "plant.frag.spv", input, s.plant_draw_layout);
-        if (plant_shadow_) {
-            s.plant_shadow_layout = make_layout({*frame_layout, *s.plant_set_layout}, vertex_stage, sizeof(std::uint32_t));
-            s.plant_shadow = make_draw("plant_shadow.vert.spv", "plant_shadow.frag.spv", input, s.plant_shadow_layout, true);
-        }
+        return shadow ? make_draw("plant_shadow.vert.spv", "plant_shadow.frag.spv", input, system.plant_shadow_layout, true)
+                      : make_draw("plant.vert.spv", "plant.frag.spv", input, system.plant_draw_layout);
+    };
+    s.draw = make_blades(s);
+    s.plant_draw = make_plants(s, false);
+    if (plant_shadow_) {
+        s.plant_shadow_layout = make_layout({*frame_layout, *s.plant_set_layout}, vertex_stage, sizeof(std::uint32_t));
+        s.plant_shadow = make_plants(s, true);
     }
+    s.create_psx = [make_blades, make_plants](GrassSystem& system) {
+        const compat::SpecializationScope scope(compat::kPsxConstant);
+        system.psx_draw = make_blades(system);
+        system.psx_plant_draw = make_plants(system, false);
+    };
 
     // Los triangulos de una brizna: los del cuadro r son (2r, 2r+1, 2r+2) y
     // (2r+1, 2r+3, 2r+2); el de la punta es el primero del cuadro siguiente,
@@ -1223,7 +1237,8 @@ void TerrainPass::setGrassTrees(std::shared_ptr<const std::vector<FoliageInstanc
 void TerrainPass::setGrassCrowns(const core::Vec3& origin, std::span<const asset::TreeSpecies> species) {
     // Radio de la copa en alturas del arbol: pino, abeto, roble, abedul, palmera, sauce.
     static constexpr std::array<float, asset::kTreeKindCount> kCrown = {0.2f, 0.2f, 0.4f, 0.22f, 0.2f, 0.42f};
-    std::array<float, 4> crowns{};
+    std::array<float, FoliagePass::kSpecies> crowns{};
+    static_assert(sizeof(crowns) == sizeof(grass_crowns_));
     for (std::size_t i = 0; i < std::min(crowns.size(), species.size()); ++i) {
         const int kind = std::clamp(static_cast<int>(species[i].kind), 0, asset::kTreeKindCount - 1);
         crowns[i] = species[i].height * kCrown[static_cast<std::size_t>(kind)];
@@ -1253,7 +1268,7 @@ void TerrainPass::updateGrassCanopy(const core::Vec3& camera) {
         const float z = tree.z - corner_z;
         if (x < -24.0f || z < -24.0f || x > kSize + 24.0f || z > kSize + 24.0f) continue;
         const float scale = 0.25f + static_cast<float>((tree.packed >> 10) & 255u) / 255.0f * 3.75f;
-        const float radius = std::clamp(grass_crowns_[(tree.packed >> 18) & 3u] * scale, 0.0f, 16.0f);
+        const float radius = std::clamp(grass_crowns_[tree.species()] * scale, 0.0f, 16.0f);
         if (radius < 0.5f) continue;
         const float reach = radius * 1.25f;
         const int x0 = std::max(static_cast<int>(std::floor((x - reach) / kCanopyCell)), 0);
@@ -1883,6 +1898,27 @@ void TerrainPass::recordPlantShadow(const vk::raii::CommandBuffer& cmd, std::uin
     }
 }
 
+void TerrainPass::setPsx(bool psx) {
+    psx_ = psx;
+    if (psx) preparePsx(2);
+}
+
+void TerrainPass::preparePsx(int part) {
+    const auto index = static_cast<std::size_t>(part);
+    if (psx_tried_[index] || device_ == nullptr || (part == 2 && !grass_)) return;
+    psx_tried_[index] = true;
+    try {
+        if (part == 2) {
+            grass_->create_psx(*grass_);
+        } else {
+            const compat::SpecializationScope scope(compat::kPsxConstant);
+            psx_pipelines_[index] = createTerrainPipeline(false, false, part == 1, false);
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "[TerrainPass] Sin la version PSX " << (part == 2 ? "de la hierba: " : "del terreno: ") << e.what() << '\n';
+    }
+}
+
 void TerrainPass::recordGrassGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
                                      const vk::raii::DescriptorSet& frame_set) const {
     if (!grass_) return;
@@ -1896,7 +1932,7 @@ void TerrainPass::recordGrassGBuffer(const vk::raii::CommandBuffer& cmd, std::ui
     for (const auto& field : s.fields) {
         if (!seen(*field) || !field->has_plants) continue;
         if (!bound) {
-            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *s.plant_draw);
+            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, psx_ && *s.psx_plant_draw ? *s.psx_plant_draw : *s.plant_draw);
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *s.plant_draw_layout, 0, *frame_set, nullptr);
             bound = true;
         }
@@ -1907,7 +1943,7 @@ void TerrainPass::recordGrassGBuffer(const vk::raii::CommandBuffer& cmd, std::ui
     for (const auto& field : s.fields) {
         if (!seen(*field)) continue;
         if (!bound) {
-            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *s.draw);
+            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, psx_ && *s.psx_draw ? *s.psx_draw : *s.draw);
             cmd.bindIndexBuffer(*s.indices.handle(), 0, vk::IndexType::eUint16);
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *s.draw_layout, 0, *frame_set, nullptr);
             bound = true;

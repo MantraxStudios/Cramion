@@ -1,0 +1,43 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Paso 2: cuanto aire sobra o falta en cada celda (el lado derecho de la presion).
+// Donde arde la llama el gas se expande: empuja a lo de al lado.
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+#include "fire_volume.glsl"
+
+void main() {
+    FireVolumeGpu v = FIRE_VOLUME;
+    ivec3 cell = ivec3(gl_GlobalInvocationID);
+    ivec3 n = v.grid.xyz;
+    if (any(greaterThanEqual(cell, n))) return;
+    bool tiled = fireFlag(v, kFireTiled);
+    float h = v.box_min.w;
+
+    vec3 low = imageLoad(velocity_next, cell).xyz;
+    vec3 high = low;  // en los lados abiertos sale lo mismo que entra
+    for (int axis = 0; axis < 3; ++axis) {
+        ivec3 q = cell;
+        q[axis] += 1;
+        if (tiled && axis != 1) q[axis] %= n[axis];
+        if (q[axis] < n[axis]) high[axis] = imageLoad(velocity_next, q)[axis];
+    }
+    float divergence = high.x - low.x + high.y - low.y + high.z - low.z;
+
+    vec3 g = vec3(cell) + 0.5;
+    vec4 here = textureLod(scalars_in, g / vec3(n), 0.0);
+    float burning = smoothstep(0.05, 0.6, here.b);
+    float expand = v.burn.x * burning * here.r;
+    if (v.burn.w > 0.0) {
+        // La bola de fuego crece desde dentro, toda a la vez, e irregular: una
+        // explosion no es una esfera.
+        vec3 world = v.box_min.xyz + g * h;
+        float rough = 1.0 + 0.8 * fireNoise((world - v.source.xyz) * (0.16 / max(v.source_size.x, 0.05)) + v.wind.w * vec3(3.7, 9.1, 5.3));
+        expand += v.burn.w * max(smoothstep(0.35, 0.85, here.b), fireSourceShape(v, world)) * clamp(rough, 0.1, 2.0);
+    }
+    int index = cell.x + n.x * (cell.y + n.y * cell.z);
+    int count = n.x * n.y * n.z;
+    solverWrite(count + index, divergence - expand * h);
+}

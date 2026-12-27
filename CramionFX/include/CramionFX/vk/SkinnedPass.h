@@ -101,8 +101,13 @@ public:
     // Propiedades (vec4) de un material con shader propio.
     static constexpr std::uint32_t kSurfaceParamCount = static_cast<std::uint32_t>(asset::kSurfaceParamCount);
     // Set 0: 0..6 de siempre, 7 = atlas de lightmaps, 8 = sus registros, 9 =
-    // los decals (GpuDecalBuffer; el 4 es su atlas).
-    static constexpr std::uint32_t kFrameBindingCount = 10;
+    // los decals (GpuDecalBuffer; el 4 es su atlas), 10 = el pipeline PSX
+    // (GpuPsx), 11 = el detalle de cerca (el ultimo: el modo compatible no lo
+    // tiene, frameBindingCount).
+    static constexpr std::uint32_t kFrameBindingCount = 12;
+    static std::uint32_t frameBindingCount();
+    static constexpr std::uint32_t kCloseDetailBinding = 11;
+    static constexpr std::uint32_t kPsxBinding = 10;
     static constexpr std::uint32_t kDecalBufferBinding = 9;
     // Set 1: las UV de lightmap del modelo (storage buffer, vertices y mesh shader).
     static constexpr std::uint32_t kLightmapUvBinding = 10;  // (el 9 es el tiling del material: kMaterialUvBinding)
@@ -126,18 +131,33 @@ public:
     // comparar handles no basta para saber si un set es de antes).
     std::uint64_t samplerRevision() const { return sampler_revision_; }
 
-    const vk::raii::Pipeline& geometryPipeline() const { return geometry_pipeline_; }
+    // --- Pipeline PSX (RenderPipeline.h) ---
+    // Con `psx`, las pipelines de aqui abajo (geometria, lineas encima, vidrio,
+    // contornos y picking) son su version, que se crea la primera vez. Todas a
+    // la vez: con los vertices en la rejilla, la que no lo estuviera no casaria
+    // con la profundidad de las demas. false si no se pudieron crear.
+    bool setPsx(const VulkanDevice& device, bool psx);
+    // Crea las de una parte (0..kPsxParts - 1), si no estaban. Las partes, cada una
+    // en su hilo si se quiere, mientras aqui no se dibuje con el PSX.
+    static constexpr int kPsxParts = 3;
+    void preparePsx(const VulkanDevice& device, int part);
+    bool psx() const { return psx_; }
+
+    const vk::raii::Pipeline& geometryPipeline() const { return psx_ ? psx_pipelines_.geometry : geometry_pipeline_; }
     // La misma sin el recorte por alfa (skinned.frag sin discard: early-Z),
     // para los materiales opacos. La de siempre si no se pudo crear.
     const vk::raii::Pipeline& geometryOpaquePipeline() const {
+        if (psx_) return psx_pipelines_.opaque;
         return *geometry_opaque_pipeline_ ? geometry_opaque_pipeline_ : geometry_pipeline_;
     }
     // Ligeras (movil en Baja): skinned.frag con kSurfaceLite (gbuffer_surface.glsl:
     // sin lluvia, nieve, fuego ni otono). Las de siempre si no se pudieron crear.
     const vk::raii::Pipeline& geometryLitePipeline() const {
+        if (psx_) return psx_pipelines_.geometry;
         return *geometry_lite_pipeline_ ? geometry_lite_pipeline_ : geometry_pipeline_;
     }
     const vk::raii::Pipeline& geometryOpaqueLitePipeline() const {
+        if (psx_) return psx_pipelines_.opaque;
         return *geometry_opaque_lite_pipeline_ ? geometry_opaque_lite_pipeline_ : geometryOpaquePipeline();
     }
     // Wireframe: la misma geometria en lineas (G-buffer). Sin soporte de la
@@ -146,7 +166,9 @@ public:
         return *geometry_wire_pipeline_ ? geometry_wire_pipeline_ : geometry_pipeline_;
     }
     // Lit + Wireframe: lineas negras encima de la imagen HDR ya iluminada.
-    const vk::raii::Pipeline& wireOverlayPipeline() const { return wire_overlay_pipeline_; }
+    const vk::raii::Pipeline& wireOverlayPipeline() const {
+        return psx_ ? psx_pipelines_.wire_overlay : wire_overlay_pipeline_;
+    }
     // Pipeline de un shader de superficie del usuario (surface.vert/.frag con
     // su codigo, ya en SPIR-V): el mismo layout y estado que la geometria.
     // `transparent` (domain transparent, surface_forward.frag): el layout y el
@@ -214,14 +236,23 @@ public:
     // 10 y 11 las luces por clusteres (light_clusters.glsl; no en el modo
     // compatible, que se queda en los 8 primeros), 12 el array de cubos de las
     // sondas de reflexion colocadas (placed_probes.glsl; lo escribe
-    // VulkanRenderer::writePlacedProbeDescriptors). En el modo compatible el 7
-    // es la unica sonda colocada del frame (VulkanRenderer::bindCompatPlacedProbe).
-    static constexpr std::uint32_t kGlassBindingCount = 13;
+    // VulkanRenderer::writePlacedProbeDescriptors), 13 y 14 el reflejo por
+    // rayos de la luna de delante y su profundidad (VulkanRendererGlass.cpp).
+    // En el modo compatible el 7 es la unica sonda colocada del frame
+    // (VulkanRenderer::bindCompatPlacedProbe).
+    static constexpr std::uint32_t kGlassBindingCount = 15;
     static constexpr std::uint32_t kGlassClusterBinding = 10;
     static constexpr std::uint32_t kGlassPlacedProbeBinding = 12;
     static constexpr std::uint32_t kGlassSinglePlacedProbeBinding = 7;
+    static constexpr std::uint32_t kGlassTracedBinding = 13;
     const vk::raii::DescriptorSetLayout& glassSetLayout() const { return glass_set_layout_; }
-    const vk::raii::Pipeline& glassPipeline() const { return glass_pipeline_; }
+    const vk::raii::Pipeline& glassPipeline() const { return psx_ ? psx_pipelines_.glass : glass_pipeline_; }
+    // La luna de delante de cada pixel (glass_surface.frag), de donde salen los
+    // rayos de su reflejo. Con el layout del vidrio; se crea la primera vez que
+    // hace falta (solo con trazado de rayos).
+    static constexpr vk::Format kGlassSurfaceFormat = vk::Format::eR16G16B16A16Sfloat;
+    void ensureGlassSurfacePipeline(const VulkanDevice& device);
+    const vk::raii::Pipeline& glassSurfacePipeline() const { return glass_surface_pipeline_; }
 
     // Mascara del contorno de seleccion (outline_mask.frag, formato
     // kOutlineMaskFormat), con el layout de la geometria: `visible_only` =
@@ -230,11 +261,13 @@ public:
     // escribirlo).
     static constexpr vk::Format kOutlineMaskFormat = vk::Format::eR8G8Unorm;
     const vk::raii::Pipeline& outlineMaskPipeline(bool visible_only) const {
+        if (psx_) return psx_pipelines_.outline[visible_only ? 1 : 0];
         return visible_only ? outline_visible_pipeline_ : outline_silhouette_pipeline_;
     }
     // Contornos de juego (game_outline_mask.frag): igual, pero cada objeto
     // escribe pick_id / 255 (su estilo + 1) en vez de 1 (RM-capas).
     const vk::raii::Pipeline& gameOutlineMaskPipeline(bool visible_only) const {
+        if (psx_) return psx_pipelines_.game_outline[visible_only ? 1 : 0];
         return visible_only ? game_outline_visible_pipeline_ : game_outline_silhouette_pipeline_;
     }
     const vk::raii::PipelineLayout& glassLayout() const { return glass_layout_; }
@@ -243,7 +276,7 @@ public:
     // imagen kPickFormat donde el objeto es lo que se ve (prueba "menor o
     // igual" contra el depth del G-buffer, con la misma cuenta de vertices).
     static constexpr vk::Format kPickFormat = vk::Format::eR32Uint;
-    const vk::raii::Pipeline& pickPipeline() const { return pick_pipeline_; }
+    const vk::raii::Pipeline& pickPipeline() const { return psx_ ? psx_pipelines_.pick : pick_pipeline_; }
 
     // --- Formas de mezcla (morph.comp) ---
     // Compute que deforma los vertices de una instancia con sus pesos
@@ -276,6 +309,10 @@ private:
                                              bool alpha_cutout = true, bool lite = false) const;
     void createGlassPipeline(const VulkanDevice& device, vk::Format color_format,
                              vk::Format depth_format);
+    // La pipeline del vidrio, con el layout ya creado. `surface`: la que solo
+    // guarda la luna de delante (glass_surface.frag), con su profundidad.
+    vk::raii::Pipeline buildGlassPipeline(const VulkanDevice& device, vk::Format color_format,
+                                          vk::Format depth_format, bool surface = false) const;
     vk::raii::Pipeline createOutlinePipeline(const VulkanDevice& device, vk::Format depth_format,
                                              bool visible_only, bool pick = false, bool game = false) const;
     vk::raii::Pipeline createShadowPipeline(const VulkanDevice& device, vk::Format depth_format,
@@ -330,12 +367,27 @@ private:
     vk::raii::DescriptorSetLayout glass_set_layout_{nullptr};
     vk::raii::PipelineLayout glass_layout_{nullptr};
     vk::raii::Pipeline glass_pipeline_{nullptr};
+    vk::raii::Pipeline glass_surface_pipeline_{nullptr};
 
     vk::raii::Pipeline outline_silhouette_pipeline_{nullptr};
     vk::raii::Pipeline outline_visible_pipeline_{nullptr};
     vk::raii::Pipeline pick_pipeline_{nullptr};
     vk::raii::Pipeline game_outline_silhouette_pipeline_{nullptr};
     vk::raii::Pipeline game_outline_visible_pipeline_{nullptr};
+    // Las del pipeline PSX (setPsx).
+    struct PsxPipelines {
+        vk::raii::Pipeline geometry{nullptr};  // con recorte por alfa
+        vk::raii::Pipeline opaque{nullptr};
+        vk::raii::Pipeline wire_overlay{nullptr};  // nula sin lineas en la GPU
+        vk::raii::Pipeline glass{nullptr};
+        vk::raii::Pipeline pick{nullptr};
+        std::array<vk::raii::Pipeline, 2> outline{nullptr, nullptr};       // silueta entera, solo lo visible
+        std::array<vk::raii::Pipeline, 2> game_outline{nullptr, nullptr};  // (igual)
+    };
+    PsxPipelines psx_pipelines_;
+    bool psx_ = false;
+    std::array<bool, kPsxParts> psx_tried_{};  // (uno por hilo: sin bits compartidos)
+    std::array<bool, kPsxParts> psx_ready_{};
     // Cramion 3.0 (v3-transparentes): set 3 del layout del vidrio y de los
     // .crshader transparentes, la niebla de lo transparente (TransparentFog).
     vk::raii::DescriptorSetLayout fog_layout_{nullptr};

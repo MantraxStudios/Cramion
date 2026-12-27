@@ -5,7 +5,10 @@
 // el componente PostProcessing de CramionCore (como el Volume de Unity).
 
 #include "CramionFX/core/Math.h"
+#include "CramionFX/vk/RenderPipeline.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -21,6 +24,119 @@ enum class Tonemapper : std::int32_t {
     // AgX + look "Punchy" suave y exposicion igualada a ACES: fotografico.
     AgxPunchy = 4,
 };
+
+// El post-procesado propio del pipeline PSX (RenderPipeline.h): lo que lleva la
+// escena cuando se dibuja con el, en lugar de la gradacion, la vineta, el bloom
+// y la lente del realista. De fabrica no cambia nada. Va en la imagen de pocas
+// lineas y antes de los bits y la trama (shaders/psx_post.frag): un degradado
+// sale a bandas y el ruido, en pixeles gordos, como salian entonces.
+//
+// La exposicion y el tonemapping son los de la escena en los dos pipelines, y
+// los mandos de la tecnica (lineas, temblor, triangulos, televisor...) son del
+// proyecto: PsxSettings.
+//
+// Lo que se mide en pixeles y en lineas es de una imagen de 240 lineas: con mas,
+// se ve igual de grande.
+struct PsxPostSettings {
+    // --- Color ---
+    // Sumar tambien la gradacion, la LUT y la vineta del realista.
+    bool scene_grading = false;
+    float brightness = 1.0f;  // 1 = sin cambio
+    float contrast = 1.0f;
+    float saturation = 1.0f;  // 0 = grises
+    float gamma = 1.0f;       // mas = medios mas claros
+    core::Vec3 tint{1.0f, 1.0f, 1.0f};
+    // A dos tintas: la imagen en grises, entre estos dos colores (sRGB).
+    float duotone = 0.0f;
+    core::Vec3 duotone_dark{0.07f, 0.05f, 0.04f};
+    core::Vec3 duotone_light{0.93f, 0.85f, 0.66f};
+    // Resplandor de lo brillante.
+    float bloom = 0.0f;
+    float bloom_threshold = 0.65f;
+    float vignette = 0.0f;
+    core::Vec3 vignette_color{0.0f, 0.0f, 0.0f};
+
+    // --- Senal ---
+    float noise = 0.0f;     // ruido por pixel de la imagen
+    float fringe = 0.0f;    // cuanto se separan el rojo y el azul (pixeles)
+    float vhs = 0.0f;       // cinta de video: lineas que bailan, color corrido y ruido de cabezal
+    bool interlace = false; // cada imagen solo renueva la mitad de las lineas
+    // --- Movimiento ---
+    // Imagenes por segundo (0 = todas): la imagen se queda quieta entre una y
+    // otra; el juego y su interfaz siguen a su ritmo.
+    std::int32_t frame_rate = 0;
+    // Estela: lo que queda de la imagen anterior al cabo de 1/30 s.
+    float ghosting = 0.0f;
+    // Ondas: cada linea se corre de lado (bajo el agua, calor, mareo).
+    float wave = 0.0f;           // pixeles
+    float wave_length = 40.0f;   // lineas de una onda
+    float wave_speed = 0.5f;     // ondas por segundo
+    // --- Transiciones (para los scripts: Graphics::setPost) ---
+    std::int32_t mosaic = 1;     // lado de los cuadros, en pixeles (1 = sin mosaico)
+    float fade = 0.0f;           // 0 = la imagen, 1 = todo del color de abajo
+    core::Vec3 fade_color{0.0f, 0.0f, 0.0f};
+
+    // --- Niebla y ambiente de la escena ---
+    // En vez de los del proyecto (PsxSettings).
+    bool own_fog = false;
+    float fog = 1.0f;
+    float fog_start = 5.0f;
+    float fog_end = 40.0f;
+    bool fog_sky_color = false;
+    core::Vec3 fog_color{0.35f, 0.38f, 0.42f};  // sRGB
+    float ambient = 1.0f;  // multiplica la luz del ambiente del proyecto
+    // Al mezclar volumenes (los pone blendPostProcess, no se guardan): cuanto
+    // cuenta la niebla propia frente a la del proyecto, y cuanto es del color
+    // del cielo (0..1; menos de 0 = lo que diga fog_sky_color).
+    float own_fog_weight = 1.0f;
+    float fog_sky_weight = -1.0f;
+};
+
+// La niebla y el ambiente con los que se dibuja: los del proyecto
+// (PsxSettings), los de la escena o, a medio camino entre dos volumenes, la
+// mezcla de los dos.
+struct PsxAir {
+    float amount = 0.0f;  // 0..1
+    float start = 0.0f;   // m
+    float end = 1.0f;
+    float sky = 1.0f;     // cuanto es del color del cielo (0..1)
+    core::Vec3 color{};   // el suyo, lineal
+    float ambient = 1.0f;
+};
+inline PsxAir psxAir(const PsxSettings& project, const PsxPostSettings& scene) {
+    const auto linear = [](float value) { return std::pow(std::max(value, 0.0f), 2.2f); };
+    const auto finite = [](float value, float fallback) { return value == value ? value : fallback; };
+    PsxAir air;
+    air.amount = project.fog;
+    air.start = project.fog_start;
+    air.end = project.fog_end;
+    air.sky = project.fog_sky_color ? 1.0f : 0.0f;
+    air.color = core::Vec3{linear(project.fog_color[0]), linear(project.fog_color[1]), linear(project.fog_color[2])};
+    air.ambient = project.ambient * std::clamp(finite(scene.ambient, 1.0f), 0.0f, 16.0f);
+    const float weight = scene.own_fog ? std::clamp(finite(scene.own_fog_weight, 1.0f), 0.0f, 1.0f) : 0.0f;
+    if (weight > 0.0f) {
+        const auto blend = [weight](float from, float to) { return from + (to - from) * weight; };
+        const float start = std::clamp(finite(scene.fog_start, 5.0f), 0.0f, 100000.0f);
+        air.amount = blend(air.amount, std::clamp(finite(scene.fog, 1.0f), 0.0f, 1.0f));
+        air.start = blend(air.start, start);
+        air.end = blend(air.end, std::max(finite(scene.fog_end, 40.0f), start + 0.1f));
+        const float sky = finite(scene.fog_sky_weight, -1.0f);
+        air.sky = blend(air.sky, sky < 0.0f ? (scene.fog_sky_color ? 1.0f : 0.0f) : std::min(sky, 1.0f));
+        air.color = core::Vec3{blend(air.color.x, linear(scene.fog_color.x)), blend(air.color.y, linear(scene.fog_color.y)),
+                               blend(air.color.z, linear(scene.fog_color.z))};
+    }
+    air.end = std::max(air.end, air.start + 0.1f);
+    return air;
+}
+
+// true si psx_post.frag dejaria la imagen como esta y no hace falta. (La cinta
+// de video y el fundido no cuentan: van en el pase final, psx_present.frag.)
+inline bool psxPostNeutral(const PsxPostSettings& p) {
+    return p.brightness == 1.0f && p.contrast == 1.0f && p.saturation == 1.0f && p.gamma == 1.0f && p.tint.x == 1.0f &&
+           p.tint.y == 1.0f && p.tint.z == 1.0f && p.duotone <= 0.0f && p.bloom <= 0.0f && p.vignette <= 0.0f &&
+           p.noise <= 0.0f && p.fringe <= 0.0f && !p.interlace && p.frame_rate <= 0 && p.ghosting <= 0.0f && p.wave <= 0.0f &&
+           p.mosaic <= 1;
+}
 
 // Todo lo configurable del post-proceso y de los efectos de pantalla. Los
 // valores por defecto son los que el motor usaba hasta ahora (asi la imagen
@@ -212,6 +328,12 @@ struct PostProcessSettings {
     // mapa de sombra.
     int cloud_steps = 128;
     int cloud_shadow_interval = 1;
+    // Fuego y humo (VulkanRenderer::setFireQuality). Simulados (FireVolumes) o, con
+    // false, el dibujo de siempre (FirePass): el modo compatible, la calidad Baja...
+    bool fire_simulated = true;
+    // Simulados: 0 lo minimo .. 3 ultra. Celdas de la rejilla, cuantos fuegos con la
+    // suya y pasos por rayo.
+    int fire_quality = 2;
 
     // --- Rendimiento ---
     // LODs automaticos: cada objeto estatico se dibuja (tambien en las
@@ -219,6 +341,9 @@ struct PostProcessSettings {
     // `lod_pixel_error` pixeles. Mas alto = mas rapido y menos detalle lejos.
     bool lods = true;
     float lod_pixel_error = 1.0f;
+
+    // --- Pipeline PSX ---
+    PsxPostSettings psx;
 };
 
 }  // namespace cramion::gfx

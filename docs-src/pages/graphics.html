@@ -40,7 +40,12 @@ Graphics::save();                       // el juego lo recuerda la próxima vez<
 <table>
   <thead><tr><th>Clave</th><th>Valores</th><th>Qué hace</th></tr></thead>
   <tbody>
-    <tr><td><code>upscaler</code></td><td><code>"off"</code>, <code>"taa"</code>, <code>"fsr1"</code></td><td>Escalado y antialiasing: resolución nativa + FXAA, TAA (temporal) o AMD FSR 1.</td></tr>
+    <tr><td><code>pipeline</code></td><td><code>"realistic"</code>, <code>"psx"</code></td><td>Con qué <a href="pipeline-psx.html">pipeline</a> se dibuja la escena. Cambia en el frame siguiente, sin recargar nada.</td></tr>
+    <tr><td><code>virtual_geometry</code></td><td>true / false</td><td>Geometría virtualizada: cada trozo de una malla grande elige su detalle. De fábrica, encendida. Al momento.</td></tr>
+    <tr><td><code>virtual_pixel_error</code></td><td>0.25 .. 8</td><td>Cuántos píxeles puede separarse la malla dibujada de la original: 1 = no se nota; más = menos triángulos. La calidad automática lo sube si hace falta. Al momento.</td></tr>
+    <tr><td><code>fire_quality</code></td><td><code>auto</code> o un nivel</td><td>Detalle del fuego y el humo con volumen (<code>FireVolume</code>). La automática lo baja si la gráfica no llega.</td></tr>
+    <tr><td><code>psx_lines</code>, <code>psx_fog_end</code>, <code>psx_crt</code>...</td><td>según el mando</td><td>Los 16 <a href="pipeline-psx.html#psx-mandos">mandos del PSX</a>.</td></tr>
+    <tr><td><code>upscaler</code></td><td><code>"off"</code>, <code>"taa"</code>, <code>"fsr1"</code>, <code>"fsr3"</code>, <code>"dlss"</code></td><td>Escalado y antialiasing: resolución nativa + FXAA, TAA (temporal), AMD FSR 1, AMD FSR 3.1 o NVIDIA DLSS. Si la tarjeta no admite el elegido, se usa TAA (<code>upscaler_active</code> dice cuál va).</td></tr>
     <tr><td><code>resolution</code></td><td><code>"native"</code>, <code>"quality"</code>, <code>"balanced"</code>, <code>"performance"</code>, <code>"ultra_performance"</code>, <code>"custom"</code></td><td>Resolución interna con TAA o FSR: 100 %, 67 %, 58 %, 50 %, 33 % o la de <code>resolution_scale</code>.</td></tr>
     <tr><td><code>resolution_scale</code></td><td>0.25 .. 1</td><td>Escala de la resolución interna. Cambiarla pasa a <code>resolution = "custom"</code> (y a TAA si no había escalado).</td></tr>
     <tr><td><code>sharpness</code></td><td>0 .. 1</td><td>Nitidez (AMD RCAS) después del escalado.</td></tr>
@@ -56,6 +61,7 @@ Graphics::save();                       // el juego lo recuerda la próxima vez<
     <tr><td><code>texture_max_size</code></td><td>0, 64 .. 16384</td><td>Lo mismo en píxeles (0 = según el PC).</td></tr>
     <tr><td><code>texture_filtering</code></td><td><code>"auto"</code>, <code>"off"</code>, <code>"2x"</code>, <code>"4x"</code>, <code>"8x"</code>, <code>"16x"</code> (o 0, 1 .. 16)</td><td>Filtrado anisotrópico de las texturas: suelos, carreteras y paredes vistos en ángulo nítidos en vez de borrosos. <code>auto</code> = según el PC (4x en Bajo, 8x en Medio, 16x en Alto y Ultra); se limita al máximo de la GPU (<code>texture_filtering_max</code>). Se aplica al momento.</td></tr>
     <tr><td><code>texture_lod_bias</code></td><td>-1 .. 2</td><td>Sesgo de los mipmaps: negativo = más nítidas (y más parpadeo de lejos), positivo = más suaves. 0 = normal. Se aplica al momento.</td></tr>
+    <tr><td><code>texture_detail</code></td><td>0 .. 2</td><td>Detalle de cerca de los modelos: donde una textura se ve ampliada, nitidez, grano y relieve finos en vez de una mancha borrosa. 1 = normal, 0 = apagado (así va en las gráficas flojas). Se aplica al momento.</td></tr>
     <tr><td><code>ray_tracing</code></td><td>true / false</td><td>GI, reflejos y sombras del sol y de las luces con trazado de rayos (si la GPU lo admite: <code>ray_tracing_supported</code>). Apagado no ocupa memoria.</td></tr>
     <tr><td><code>path_tracing_realtime</code></td><td>true / false</td><td><a href="render.html#path-tracing-juego">Path tracing en tiempo real</a>: toda la luz trazada, con DLSS Ray Reconstruction. Solo en GPU RTX con el driver 580 o más nuevo (<code>path_tracing_realtime_supported</code>); en las demás no cambia nada y <code>path_tracing_realtime_status</code> dice por qué.</td></tr>
     <tr><td><code>path_tracing_realtime_bounces</code></td><td>1 .. 8</td><td>Rebotes de la luz (por defecto 3).</td></tr>
@@ -99,10 +105,14 @@ Graphics::save();                       // el juego lo recuerda la próxima vez<
 
 <h3 id="texturas">Texturas: calidad, filtrado anisotrópico y mipmaps</h3>
 <p>
-  Tres opciones controlan cómo se ven las texturas. La <strong>calidad</strong> (<code>texture_quality</code>) es el lado máximo
+  Cuatro opciones controlan cómo se ven las texturas. La <strong>calidad</strong> (<code>texture_quality</code>) es el lado máximo
   con el que se suben (memoria de vídeo) y vale para lo que se carga después. El <strong>filtrado anisotrópico</strong>
   (<code>texture_filtering</code>) quita el borroso de los suelos y las paredes vistos en ángulo, y el <strong>sesgo de los
   mipmaps</strong> (<code>texture_lod_bias</code>) elige entre nitidez y estabilidad de lejos; estas dos se aplican al momento.
+  El <strong>detalle de cerca</strong> (<code>texture_detail</code>) entra cuando la cámara se acerca tanto que la textura se
+  queda corta: le devuelve nitidez y le pone grano y relieve finos, con la fuerza que tiene su propio dibujo en ese sitio (una
+  piedra gana mucho; un plástico liso, casi nada). Cada material puede llevar más, menos o ninguno
+  (<a href="materiales.html">De cerca</a>).
   En el editor están en <a href="render.html">Ajustes de render</a> &gt; Gráficos &gt; <em>Texturas</em>.
 </p>
 <pre><code class="language-cpp">// Un desplegable por opción, con los valores que da el motor.

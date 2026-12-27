@@ -62,6 +62,7 @@ layout(set = 0, binding = 0) uniform CameraBuffer {
     mat4 previous_view_projection;
     vec4 jitter;
     uvec4 motion;  // z = 1: vista principal (el alfa es la mascara reactiva del TAA)
+                   // w = rango de profundidad del arma en primera persona (bits de un float, 0 = no hay)
 } camera;
 
 layout(set = 0, binding = 1) uniform sampler2D g_albedo;
@@ -229,6 +230,9 @@ layout(set = 0, binding = 31) uniform samplerCubeArray placed_probe_cubes;
 // Sombra del sol de las plantas y la hierba alta: no estan en las cascadas ni
 // en la escena de rayos (TerrainPass::recordGrassShadow).
 layout(set = 0, binding = 32) uniform sampler2DArrayShadow plant_shadow_map;
+// El reflejo de la capa de barniz por rayos (rt_reflections.comp, kCoat): rgb y, en
+// a, la distancia a lo reflejado (0 = sin trazar). Vale con lights.air_volume.w = 1.
+layout(set = 0, binding = 34) uniform sampler2D coat_reflection;
 #include "plant_shadow.glsl"
 #endif
 
@@ -1318,6 +1322,10 @@ float bentSpecularOcclusion(vec3 bent, vec3 reflected, float ao, float roughness
 vec3 geometricNormal(float depth, vec3 world_position, vec3 view_direction) {
     ivec2 size = textureSize(g_depth, 0);
     ivec2 pixel = ivec2(gl_FragCoord.xy);
+    // El arma en primera persona lleva la profundidad comprimida: de ella sale
+    // una lamina pegada a la camara, no su forma, y el horizonte de los reflejos
+    // dejaba el metal en negro.
+    if (depth < uintBitsToFloat(camera.motion.w)) return vec3(0.0);
     float center_z = linearDepth(depth);
 
     vec3 axes[2];
@@ -1874,7 +1882,88 @@ void unlitMain() {
     out_color = vec4(color, camera.motion.z == 1u ? 0.0 : surface_distance);
 }
 
-#if defined(CRAMION_LIGHTING_UNLIT)
+#if defined(CRAMION_LIGHTING_PSX)
+#define PSX_BINDING 33
+#include "psx_common.glsl"
+
+// Pipeline PSX (RenderPipeline::Psx; LightingPass::psxPipeline, lighting_psx.frag).
+// La geometria ya trae la luz de su vertice: las luces locales sumadas a la
+// emision y el coseno del sol donde iba la rugosidad (writeSurface). Aqui se
+// junta con lo que es de toda la escena: el ambiente del cielo, el sol con su
+// sombra, los lightmaps (en la emision) y la niebla. Sin especular, reflejos,
+// GI ni oclusion de pantalla. Misma salida que main().
+//
+// La niebla es la recta de la consola, de `desde` a `hasta` metros. Del color
+// del cielo en esa direccion, lo lejano se funde con lo que tiene detras y no
+// se ve donde se acaba el mundo; con un color propio, tapa tambien el cielo.
+void psxMain() {
+    const ivec2 frag_pixel = ivec2(gl_FragCoord.xy);
+    float depth = texelFetch(g_depth, frag_pixel, 0).r;
+    float seen = depth;
+#ifndef CRAMION_COMPAT
+    // Orden sin Z-buffer: el bufer guarda huecos; la suya, en el modelo de
+    // sombreado (gbuffer_surface.glsl).
+    if (psx.depth.x > 0.0 && depth < 1.0) {
+        uint stored = packUnorm4x8(texelFetch(g_shading, frag_pixel, 0));
+        if (stored != 0u) seen = uintBitsToFloat(stored);
+    }
+#endif
+    vec3 world_position = worldFromDepth(v_uv, seen);
+    vec3 from_camera = world_position - camera.position.xyz;
+    float distance_to_camera = length(from_camera);
+    vec3 ray = from_camera / max(distance_to_camera, 0.0001);
+    float sky_fog = clamp(psx.fog.w, 0.0, 1.0);
+    vec3 fog_color = psx.fog_color.rgb;
+    if (sky_fog > 0.0) fog_color = mix(fog_color, skyColor(normalize(vec3(ray.x, max(ray.y, 0.01), ray.z)), false), sky_fog);
+    vec3 color;
+    float surface_distance = kProbeSkyDistance;
+    if (depth >= 1.0) {
+        color = skyColor(ray, true);
+        color = mix(color, fog_color, mix(psx.fog.z, smoothstep(0.0, -0.02, ray.y), sky_fog));
+    } else {
+        vec4 normal_sample = texelFetch(g_normal, frag_pixel, 0);
+        vec4 albedo_sample = texelFetch(g_albedo, frag_pixel, 0);
+        vec4 material_sample = texelFetch(g_material, frag_pixel, 0);
+        vec3 normal = decodeNormal(normal_sample.rg);
+        float sun_cosine = normal_sample.b;
+        bool lightmapped = material_sample.a < 0.0;
+        float packed_a = lightmapped ? -material_sample.a - 0.5 : material_sample.a;
+        float sun_visible = 1.0 - floor(packed_a * 0.5) / 31.0;
+        vec3 albedo = toLinear(albedo_sample.rgb);
+        float ao = albedo_sample.a;
+
+        // Con la luz horneada, el lightmap (en la emision) ya trae el cielo.
+        vec3 night_fill = toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a * (1.0 - lights.sky_sun.w) * 0.25;
+        vec3 ambient = lightmapped && lights.probe_trust.z > 0.5 ? vec3(0.0) : max(irradianceSh(normal), vec3(0.0)) + night_fill;
+        color = albedo * ambient * (ao * psx.fog_color.w);
+
+        vec3 sun_radiance = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w;
+        int baked_sun = int(lights.sky_map_depth.w + 0.5);
+        if (baked_sun == 1 || (baked_sun == 2 && lightmapped)) sun_radiance = vec3(0.0);
+        if (sun_cosine > 0.0 && dot(sun_radiance, sun_radiance) > 0.0) {
+            float shadow = 1.0;
+            if (psx.sun.w > 0.0 && shadows.params.y > 0.0) {
+                int cascade_index = 0;
+                shadow = mix(1.0, shadowFactor(world_position, normal, sun_cosine, true, cascade_index),
+                             shadows.params.y * psx.sun.w);
+            }
+            color += albedo * sun_radiance * (sun_cosine * shadow * sun_visible * mix(0.6, 1.0, ao));
+        }
+        color += material_sample.rgb;
+
+        float fog = clamp((distance_to_camera - psx.fog.x) / max(psx.fog.y - psx.fog.x, 0.001), 0.0, 1.0) * psx.fog.z;
+        color = mix(color, fog_color, fog);
+        surface_distance = distance_to_camera;
+    }
+    color = min(mix(color, vec3(0.0), isnan(color)), vec3(65504.0));
+    out_color = vec4(color, camera.motion.z == 1u ? 0.0 : surface_distance);
+}
+
+// lighting_psx.frag: solo la iluminacion del pipeline PSX.
+void main() {
+    psxMain();
+}
+#elif defined(CRAMION_LIGHTING_UNLIT)
 // lighting_unlit.frag: solo la iluminacion del modo Unlit (UNLIT).
 void main() {
     unlitMain();
@@ -2047,6 +2136,43 @@ vec3 tracedSurface(ivec2 pixel, float depth, vec3 world_position, out float surf
 }
 #endif
 
+// Lo que refleja una superficie donde ni los rayos ni la pantalla lo saben: las
+// sondas colocadas (con caja), la de la camara y el cielo. Donde las colocadas
+// cubren del todo, ni la de la camara ni el cielo; en su fundido, se mezclan.
+vec3 surroundingsReflection(vec3 world_position, vec3 reflected, float roughness, float sky_visibility) {
+    float lod = roughness * kEnvironmentMaxLod;
+    vec4 placed = placedProbeReflection(world_position, reflected, lod);
+    vec3 light = vec3(0.0);
+    if (placed.a < 0.999) {
+        light = skyReflection(world_position, reflected, roughness) * sky_visibility;
+        // Cada cubo con su peso: el del fundido por la confianza en el (la CPU la
+        // baja si la camara se ha ido a donde ese cubo no ve: una sonda capturada
+        // en otra habitacion no vale aqui).
+        float weight_0 = lights.probes[0].w * lights.probe_trust.x;
+        float weight_1 = 0.0;
+#ifndef CRAMION_COMPAT
+        weight_1 = lights.probes[1].w * lights.probe_trust.y;
+#endif
+        float probe_weight = weight_0 + weight_1;
+        if (probe_weight > 0.001) {
+            vec3 probe_light = vec3(0.0);
+            if (weight_0 > 0.001) {
+                vec3 d = probeDirection(reflection_probe_0, lights.probes[0].xyz, world_position, reflected);
+                probe_light += textureLod(reflection_probe_0, d, lod).rgb * weight_0;
+            }
+#ifndef CRAMION_COMPAT
+            if (weight_1 > 0.001) {
+                vec3 d = probeDirection(reflection_probe_1, lights.probes[1].xyz, world_position, reflected);
+                probe_light += textureLod(reflection_probe_1, d, lod).rgb * weight_1;
+            }
+#endif
+            // La parte sin sonda de confianza se queda con el cielo.
+            light = mix(light, probe_light / probe_weight, min(probe_weight, 1.0));
+        }
+    }
+    return light * (1.0 - placed.a) + placed.rgb;
+}
+
 void main() {
     if (kMobile) {
         mobileMain();
@@ -2136,6 +2262,13 @@ void main() {
         else if (lights.counts.z == 2) {
             ssao = blurredGtao(normal, bent_normal);
             gtao = true;
+        } else if (lights.counts.z == 3) {
+            // Con la GI por rayos, solo el contacto: a media resolucion y con su
+            // filtro, la luz rebotada no llega a las grietas ni al borde de los pies
+            // en el suelo (VulkanRenderer::contactOcclusionNow). El cielo que ve cada
+            // punto ya lo dicen los rayos: sin normal doblada.
+            vec3 unused;
+            ssao = blurredGtao(normal, unused);
         }
 #endif
         float ao = albedo_sample.a * ssao;
@@ -2279,41 +2412,7 @@ void main() {
         vec4 ssr = texelFetch(ssr_map, ivec2(gl_FragCoord.xy), 0);
         vec3 reflected_light = ssr.rgb;
         if (ssr.a < 1.0) {
-            // Sondas colocadas (con caja): donde cubren del todo, ni la sonda
-            // de la camara ni el cielo; en su fundido, se mezclan con ellos.
-            vec4 placed = placedProbeReflection(world_position, reflected, roughness * kEnvironmentMaxLod);
-            vec3 fallback = vec3(0.0);
-            if (placed.a < 0.999) {
-                fallback = skyReflection(world_position, reflected, roughness) * sky_visibility;
-                // Cada cubo con su peso: el del fundido por la confianza en el (la
-                // CPU la baja si la camara se ha ido a donde ese cubo no ve: una
-                // sonda capturada en otra habitacion no vale aqui).
-                float weight_0 = lights.probes[0].w * lights.probe_trust.x;
-                float weight_1 = 0.0;
-#ifndef CRAMION_COMPAT
-                weight_1 = lights.probes[1].w * lights.probe_trust.y;
-#endif
-                float probe_weight = weight_0 + weight_1;
-                if (probe_weight > 0.001) {
-                    float lod = roughness * kEnvironmentMaxLod;
-                    vec3 probe_light = vec3(0.0);
-                    if (weight_0 > 0.001) {
-                        vec3 d = probeDirection(reflection_probe_0, lights.probes[0].xyz,
-                                                world_position, reflected);
-                        probe_light += textureLod(reflection_probe_0, d, lod).rgb * weight_0;
-                    }
-#ifndef CRAMION_COMPAT
-                    if (weight_1 > 0.001) {
-                        vec3 d = probeDirection(reflection_probe_1, lights.probes[1].xyz,
-                                                world_position, reflected);
-                        probe_light += textureLod(reflection_probe_1, d, lod).rgb * weight_1;
-                    }
-#endif
-                    // La parte sin sonda de confianza se queda con el cielo.
-                    fallback = mix(fallback, probe_light / probe_weight, min(probe_weight, 1.0));
-                }
-            }
-            fallback = fallback * (1.0 - placed.a) + placed.rgb;
+            vec3 fallback = surroundingsReflection(world_position, reflected, roughness, sky_visibility);
             reflected_light = mix(fallback * specular_ao, ssr.rgb, ssr.a);
         }
         vec3 specular_ibl = reflected_light * (f0 * brdf.x + brdf.y) * energy;
@@ -2337,9 +2436,22 @@ void main() {
         if (surface_model.model == kShadingClearcoat && surface_model.params.x > 0.0) {
             float coat_fresnel = (0.04 + 0.96 * schlickWeight(n_dot_v)) * surface_model.params.x;
             vec3 coat_reflected = reflect(-view_direction, normal);
-            vec3 coat_light = skyReflection(world_position, coat_reflected, surface_model.params.y) * sky_visibility;
+            vec4 traced = vec4(0.0);
+#ifndef CRAMION_COMPAT
+            if (lights.air_volume.w > 0.5) traced = texelFetch(coat_reflection, frag_pixel, 0);
+#endif
+            // Lo que ve la laca, por rayos; sin ellos, las sondas y el cielo (antes
+            // solo el cielo: un coche no reflejaba nada de lo que tenia alrededor).
+            vec3 coat_light = traced.a > 0.0 ? traced.rgb
+                                             : surroundingsReflection(world_position, coat_reflected,
+                                                                      surface_model.params.y, sky_visibility) * specular_ao;
             float coat_horizon = min(1.0 + dot(coat_reflected, geometric_normal), 1.0);
-            color = color * (1.0 - coat_fresnel) + coat_light * coat_fresnel * coat_horizon * coat_horizon * specular_ao;
+            vec3 coat = coat_light * coat_fresnel * coat_horizon * coat_horizon;
+            color = color * (1.0 - coat_fresnel) + coat;
+            if (traced.a > 0.0) {
+                reflection_luma += dot(coat, vec3(0.2126, 0.7152, 0.0722)) *
+                                   (1.0 - smoothstep(0.1, 0.4, surface_model.params.y));
+            }
         }
 
         // --- Sombras por rayos (si el pase corrio): 1 = luces locales, 2 = sol ---

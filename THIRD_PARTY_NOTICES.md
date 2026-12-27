@@ -57,6 +57,23 @@ Las 28 fotos de la biblioteca de suelos (`suelos/`, junto al editor) son de domi
 
 The 28 photos of the ground library (`suelos/`, next to the editor) are in the public domain under Creative Commons CC0 1.0. No attribution is needed in your game. `suelos/FUENTES.txt` lists the source and author of each one and what was changed (size, tone, brightness and maps packed into one file).
 
+## Plantillas del editor (modelos, animaciones, texturas y sonidos)
+
+Van en `plantillas/`, junto al editor, y en los proyectos que se crean con ellas. Cada proyecto lleva sus créditos en `Assets/Creditos.txt`: consérvalo si publicas un juego con estos recursos (lo piden MIT, CC BY y OFL).
+
+They ship in `plantillas/`, next to the editor, and in the projects created from them. Each project carries its credits in `Assets/Creditos.txt`: keep it if you publish a game that uses these assets (MIT, CC BY and OFL require it).
+
+| Recurso | Origen | Licencia |
+|---|---|---|
+| Soldados; andar, trotar y correr | Microsoft Rocketbox (https://github.com/microsoft/Microsoft-Rocketbox) | MIT |
+| Andar de lado y hacia atrás | The 100STYLE Dataset, Ian Mason (https://www.ianxmason.com/100style/) | CC BY 4.0 |
+| Salto y voltereta | Universal Animation Library, Quaternius (https://quaternius.com) | CC0-1.0 |
+| Manos y brazos en primera persona | Human Base Meshes, Blender Studio (https://www.blender.org) | CC0-1.0 |
+| Objetos, pistola, rocas y texturas | Poly Haven (https://polyhaven.com) | CC0-1.0 |
+| Disparos | The Free Firearm Sound Library | CC0-1.0 |
+| Pasos, recargas, golpes y ambiente | OpenGameArt (https://opengameart.org; autores en `Creditos.txt`) | CC0-1.0 |
+| Letra de la interfaz | Barlow Condensed | OFL-1.1 |
+
 ## WebXR Input Profiles
 
 La malla de los mandos de Meta Quest 3 (Touch Plus) integrada en el motor sale de `@webxr-input-profiles/assets` 1.0. La licencia no da permiso para usar las marcas de los fabricantes (Meta, Quest).

@@ -51,6 +51,7 @@ void farFragment() {
         float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         hidden = hidden || noise < fade;
     }
+    surface_psx_light = v_current_clip;  // (solo la lee el pipeline PSX)
     uint face = v_face_layer.x & 7u;
     bool water = (v_face_layer.x & 32u) != 0u;
     vec3 n = kFaceNormal[face];
@@ -96,7 +97,7 @@ void main() {
     vec2 duv_dx = dFdx(world_uv ? v_box_uv : v_uv);
     vec2 duv_dy = dFdy(world_uv ? v_box_uv : v_uv);
 
-    bool lowest = (push.style & 8u) != 0u;
+    bool lowest = kPsx || (push.style & 8u) != 0u;  // (el PSX: sin relieve ni volteos, y sus propias lecturas)
     // VARIACION: la misma textura en todos los bloques dibujaba una cuadricula (la misma grieta en cada piedra).
     // Cada bloque voltea su textura segun un hash de su celda: en los lados solo en horizontal (lo de arriba sigue
     // arriba: hierba, troncos, ladrillos), arriba / abajo en los dos ejes (sin girar: los tablones no cambian de eje).
@@ -117,7 +118,7 @@ void main() {
 
     bool flat_style = (push.style & 1u) != 0u;
     // bit 2: sin relieve (movil en Baja y Media: hasta 13 lecturas de textura por pixel)
-    bool no_parallax = (push.style & 4u) != 0u;
+    bool no_parallax = kPsx || (push.style & 4u) != 0u;
     // bit 3: lo minimo (movil en Baja): sin normal map (la normal de la cara) y
     // lecturas con derivadas implicitas donde se puede (textureGrad va a un
     // cuarto de velocidad en muchas GPU de movil). (lowest: arriba, antes de la VARIACION)
@@ -155,8 +156,10 @@ void main() {
 
     // Lo minimo: la uv continua (sin fract; el sampler repite) con derivadas implicitas.
     vec2 continuous_uv = world_uv ? v_box_uv : v_uv;
-    vec4 albedo = lowest ? texture(albedo_map, vec3(continuous_uv, layer))
-                         : textureGrad(albedo_map, vec3(uv, layer), duv_dx, duv_dy);
+    if (kPsx) continuous_uv = psxUv(continuous_uv, v_previous_clip.xy * gl_FragCoord.w);
+    vec4 albedo = kPsx     ? psxTexture(albedo_map, vec3(continuous_uv, layer), duv_dx, duv_dy)
+                  : lowest ? texture(albedo_map, vec3(continuous_uv, layer))
+                           : textureGrad(albedo_map, vec3(uv, layer), duv_dx, duv_dy);
     // Recorte con borde nitido a cualquier distancia (las hojas no se
     // deshacen con los mipmaps).
     float coverage = (albedo.a - 0.5) / max(length(vec2(dFdx(albedo.a), dFdy(albedo.a))), 1e-4) + 0.5;
@@ -178,8 +181,9 @@ void main() {
     }
 
     vec4 nt = lowest ? vec4(0.5, 0.5, 1.0, 1.0) : textureGrad(normal_map, vec3(uv, layer), duv_dx, duv_dy);
-    vec4 material = lowest ? texture(material_map, vec3(continuous_uv, layer))
-                           : textureGrad(material_map, vec3(uv, layer), duv_dx, duv_dy);
+    vec4 material = kPsx     ? psxTexture(material_map, vec3(continuous_uv, layer), duv_dx, duv_dy)
+                    : lowest ? texture(material_map, vec3(continuous_uv, layer))
+                             : textureGrad(material_map, vec3(uv, layer), duv_dx, duv_dy);
     vec2 xy = nt.xy * 2.0 - 1.0;
     xy *= flip;  // VARIACION: la normal sigue al volteo de la textura
     vec3 tangent_normal = vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
@@ -210,6 +214,8 @@ void main() {
     // no usa b ni a): lighting.frag no les suma las luces de los bloques
     // (PointLight::skip_voxels), cuya luz ya va arriba en `emissive`.
     surface_shading = vec4(0.0, 0.0, 1.0, 1.0);
+    surface_psx_light = v_current_clip;
+    surface_psx_voxel = true;
     writeSurface(vec4(clamp(albedo.rgb, 0.0, 1.0), 1.0), n, normal, tangent_normal, n, material.g,
                  clamp(material.r, 0.04, 1.0), occlusion, emissive, material.a * 0.08, v_world_position);
     writeVelocity(v_current_clip, v_previous_clip);

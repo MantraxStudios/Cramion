@@ -17,9 +17,17 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **3.3.0** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **4.0.0** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 4.0
+
+**Pipeline PSX**: la misma escena con el aspecto de la primera PlayStation, y se cambia con el realista sin parar el juego. 26 mandos, tope de triángulos por modelo y su propio post-procesado. Ver [Pipeline PSX](docs/manual/pipeline-psx.html).
+
+**Geometría virtualizada**: mallas de millones de triángulos sin preparar nada; cada trozo elige su detalle en la gráfica. **Reflejos por rayos en cristales y en la pintura** de un coche, y sombra fina donde las cosas tocan el suelo. **Fuego y humo con volumen**, simulados en la gráfica. **Agua con el color de un río**, bosques de hasta ocho especies y árboles lejanos mucho más baratos.
+
+**Plantillas nuevas**: acción en primera persona, acción en tercera persona y un valle de bosque de 2 × 2 km. Ver [Plantillas](docs/manual/plantillas.html).
 
 ## Novedades de la 3.3
 
@@ -645,7 +653,7 @@ Editor de proyectos al estilo de Unity sobre **CramionCore** (ECS, assets con UU
 
 **Partículas.** Componente **Particle System** (Efectos): emisión continua y ráfagas, formas cono/esfera/caja/punto, vida, velocidad, gravedad, rozamiento, tamaño y color a lo largo de la vida (HDR: brillan con el bloom), mezcla transparente o aditiva y módulo de **Colisión**: chocan con los colliders filtrando por máscara de capas, rebotan, pierden velocidad o vida y envían eventos **ParticleCollision**. Con el emisor seleccionado se ve una vista previa sin darle a Play.
 
-**Plantillas del Hub.** Al crear un proyecto se elige plantilla, como en Unreal y Unity: **Vacío**, **Tercera persona** (personaje con Rigidbody, cámara orbital, plataformas y monedas), **IA y navegación** (guardias con NavAgent que patrullan y persiguen) y **Mundo de bloques** (el juego de supervivencia de abajo). Todas se pueden jugar con Play nada más crearlas. **Archivo > Guardar proyecto como plantilla** crea las tuyas (`%LOCALAPPDATA%\Cramion\Templates`).
+**Plantillas del Hub.** Al crear un proyecto se elige plantilla: **Vacío**, **Acción en primera persona**, **Acción en tercera persona** o **Mundo: valle del río**. Las tuyas salen en *Mis plantillas*. Ver [Plantillas](docs/manual/plantillas.html).
 
 **Navegación (NavMesh).** Como en Unreal: **Añadir > Navegación > Volumen de NavMesh** y dentro se genera sola la malla de navegación (Recast/Detour) a partir de los colliders y terrenos; se ve en verde (tecla **P**) y se rehace en tiempo real por baldosas al mover, crear o borrar colliders. **NavAgent** camina por ella esquivando a otros agentes; **NavModifier** bloquea o encarece zonas. Desde un script: `entity().moveTo(p)`, `stopMoving`, `isMoving`, `remainingDistance` y `Navigation::findPath/projectPoint/randomPoint/raycast`.
 

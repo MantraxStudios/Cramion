@@ -18,6 +18,7 @@
 #include "CramionFX/vk/SpritePass.h"
 #include "CramionFX/vk/WorldUiPass.h"
 #include "CramionFX/vk/FirePass.h"
+#include "CramionFX/vk/FireVolumes.h"
 #include "CramionFX/vk/PrecipitationPass.h"
 #include "CramionFX/vk/TerrainPass.h"
 #include "CramionFX/vk/VoxelPass.h"
@@ -38,11 +39,13 @@
 #include "CramionFX/vk/PostProcessPass.h"
 #include "CramionFX/vk/RayTracing.h"
 #include "CramionFX/vk/ReflectionProbe.h"
+#include "CramionFX/vk/RenderPipeline.h"
 #include "CramionFX/vk/ShadowMap.h"
 #include "CramionFX/vk/SsrPyramids.h"
 #include "CramionFX/vk/SkinnedModel.h"
 #include "CramionFX/vk/SkinnedPass.h"
 #include "CramionFX/vk/TextureFiltering.h"
+#include "CramionFX/vk/VirtualGeometry.h"
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanCommon.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -150,6 +153,11 @@ enum class SceneDrawMode : int {
     // El color de vertice de los modelos (sin luz; magenta oscuro = el modelo
     // no lo trae): la misma tuberia que las vistas de los lightmaps.
     VertexColor = 7,
+    // Geometria virtualizada: un color por cluster, o por nivel de detalle (del
+    // rojo, la malla original, al azul y al violeta, lo mas simple). Lo demas, con
+    // su color de vertice (magenta oscuro si no tiene).
+    VirtualClusters = 8,
+    VirtualLevels = 9,
 };
 
 // Color del cielo (componente Sky, sin HDR). Colores en sRGB 0..1; el
@@ -252,6 +260,9 @@ public:
     // los de despues aun no se dibujan. Para subir lo nuevo poco a poco con
     // uploadModel(scene, uploadedModelCount()).
     std::uint32_t uploadedModelCount() const { return static_cast<std::uint32_t>(skinned_models_.size()); }
+    // Pipeline PSX con tope de triangulos: aun faltan modelos por recortar (se
+    // ven enteros hasta entonces). Una pantalla de carga puede esperarlos.
+    bool psxMeshesPending() const { return !psx_mesh_jobs_.empty(); }
 
     // --- Streaming de la memoria de video (residencia de los modelos) ---
     // Un modelo cuyas instancias llevan `idle_seconds` midiendo menos de
@@ -511,8 +522,8 @@ public:
         // Modo compatible (VulkanCompat.h): su iluminacion no tiene luz
         // volumetrica (16 texturas por shader), asi que no se calcula.
         if (device_.compatMode()) p.volumetric_light = false;
-        if (game_unlit_) {
-            // UNLIT: nada de lo que la iluminacion minima no lee ni de los efectos caros de pantalla.
+        if (simpleLighting()) {
+            // UNLIT, PSX: nada de lo que su iluminacion no lee ni de los efectos caros de pantalla.
             p.ambient_occlusion = false;
             p.global_illumination = false;
             p.reflections = false;
@@ -525,6 +536,22 @@ public:
             p.depth_of_field = false;
             p.chromatic_aberration = 0.0f;
             p.film_grain = 0.0f;
+        }
+        if (psx()) {
+            // El PSX lleva su propio post-procesado (PsxPostSettings): del
+            // realista quedan la exposicion y el tono, y lo demas si se pide.
+            p.lens_distortion = 0.0f;
+            if (!p.psx.scene_grading) {
+                const PostProcessSettings plain;
+                p.temperature = p.tint = p.vibrance = 0.0f;
+                p.contrast = p.saturation = 1.0f;
+                p.color_filter = plain.color_filter;
+                p.lift = plain.lift;
+                p.gamma = plain.gamma;
+                p.gain = plain.gain;
+                p.color_lut_intensity = 0.0f;  // (la LUT sigue cargada para la vuelta)
+                p.vignette = false;
+            }
         }
         if (mobile_level_ < 0 || mobile_level_ >= 3) return p;
         p.motion_blur = false;
@@ -574,6 +601,24 @@ public:
     // menos los modos de depuracion de la vista Escena del editor (Unlit, Wireframe, lightmaps).
     void setGameUnlit(bool unlit);
     bool gameUnlit() const { return game_unlit_; }
+    // Con que pipeline se dibuja la escena (RenderPipeline.h): el realista de
+    // siempre o el PSX. En marcha y al momento, sin recargar la escena, los
+    // modelos ni las texturas; en el PSX no se calcula lo que no ensena (GI,
+    // rayos, reflejos, oclusion, TAA, bloom...) y al volver sigue con los
+    // ajustes que tenia. Vale para todas las vistas (en el casco, con la
+    // resolucion del ojo). Los modos de depuracion de la vista Escena (Unlit,
+    // Wireframe, lightmaps) se dibujan como siempre. VulkanRendererPsx.cpp.
+    // La primera vez que se pide el PSX sus shaders se compilan en segundo plano y,
+    // hasta que estan (con el controlador frio, un par de segundos), se sigue
+    // dibujando con el realista: el juego no se para. Con `wait` (o antes del
+    // primer frame) se espera a que esten.
+    void setRenderPipeline(RenderPipeline pipeline, bool wait = false);
+    // Con el que se dibuja ahora, y si el que se pidio todavia se esta preparando.
+    RenderPipeline renderPipeline() const { return pipeline_; }
+    bool renderPipelinePending() const { return wanted_pipeline_ != pipeline_; }
+    // Los mandos del PSX (con sus limites, clampPsxSettings). Tambien en marcha.
+    void setPsxSettings(const PsxSettings& settings);
+    const PsxSettings& psxSettings() const { return psx_; }
     bool liteLighting() const {
         if (lite_lighting_forced_ >= 0) return lite_lighting_forced_ != 0;
         return !budget_suspended_ && budget_.enabled() && budget_.level(Lever::Lighting) > 0;
@@ -699,7 +744,27 @@ public:
     void setParticles(ParticleDrawList particles) { particles_ = std::move(particles); }
     // Zonas de fuego (fire::Fire): mapas de calor, quemado y humo de la
     // simulacion (hasta kFireZoneSlots). Vacio = sin fuego.
-    void setFireZones(const std::vector<FireZone>& zones) { fire_pass_.setZones(zones); }
+    void setFireZones(const std::vector<FireZone>& zones) {
+        fire_pass_.setZones(zones);
+        if (fireSimulated()) fire_volumes_.setZones(zones);
+    }
+    // Fuegos y humos simulados (fire::FireVolume) de este cuadro. Vacio = coste cero.
+    void setFireVolumes(std::vector<FireVolumeDesc> volumes) {
+        if (fireSimulated()) fire_volumes_.setVolumes(std::move(volumes));
+    }
+    // Calidad del fuego y el humo: -1 = segun el PC (Bajo 0, Medio 1, Alto 2, Ultra 3),
+    // 0 = sin simular, el dibujo de siempre (FirePass), 1..3 = simulados, cada vez con mas
+    // detalle y mas fuegos a la vez. El presupuesto adaptativo baja desde ahi.
+    void setFireQuality(int level);
+    int fireQuality() const { return fire_quality_; }
+    // El de este cuadro se simula (en el modo compatible, nunca).
+    bool fireSimulated() const { return fire_volumes_.ready() && post_.fire_simulated; }
+    bool fireVolumesSupported() const { return fire_volumes_.ready(); }
+    const FireVolumes::Stats& fireVolumeStats() const { return fire_volumes_.stats(); }
+    // La luz que da la llama de uno (antes de setFireVolumes: es la del cuadro anterior).
+    bool fireVolumeEmission(std::uint64_t id, FireVolumes::Emission& out) const { return fire_volumes_.emission(id, out); }
+    // Copia de la rejilla de un fuego (pruebas): espera a la GPU.
+    bool readFireVolume(std::uint64_t id, FireVolumes::Snapshot& out) const { return fire_volumes_.snapshot(id, out); }
     const ParticleDrawList& particles() const { return particles_; }
     // Sprites y tilemaps 2D (SpriteGeometry.h): cuadrados con textura sobre
     // la imagen HDR, en el orden dado. Se sustituyen enteros cada frame.
@@ -818,12 +883,14 @@ public:
     bool rayTracingSupported() const { return device_.rayTracingSupported(); }
     // Se esta trazando de verdad este frame (soportado, activado y listo).
     bool rayTracingActive() const {
-        return rt_enabled_ && !game_unlit_ && device_.rayTracingSupported() && ray_tracing_.ready();  // UNLIT
+        return rt_enabled_ && !simpleLighting() && device_.rayTracingSupported() && ray_tracing_.ready();  // UNLIT, PSX
     }
     // Hace falta la escena de rayos (trazado o path tracing pedidos). Si no,
     // no se construye nada: ni BLAS, ni TLAS, ni cache.
+    // En el pipeline PSX, tampoco: la que hubiera se queda un rato sin
+    // actualizar (updateActors), por si se vuelve al realista.
     bool rayTracingWanted() const {
-        return (rt_enabled_ || path_tracing_ || pathTracingRealtimeWanted()) && device_.rayTracingSupported();
+        return !psx() && (rt_enabled_ || path_tracing_ || pathTracingRealtimeWanted()) && device_.rayTracingSupported();
     }
 
     // Path tracing (como el de Unreal): la imagen de referencia con luz
@@ -837,7 +904,7 @@ public:
     }
     bool pathTracingEnabled() const { return path_tracing_; }
     bool pathTracingActive() const {
-        return path_tracing_ && !game_unlit_ && device_.rayTracingSupported() && ray_tracing_.ready();  // UNLIT
+        return path_tracing_ && !simpleLighting() && device_.rayTracingSupported() && ray_tracing_.ready();  // UNLIT, PSX
     }
 
     // Path tracing EN TIEMPO REAL, para jugar: la luz de cada pixel (sol,
@@ -855,7 +922,7 @@ public:
     }
     bool pathTracingRealtimeWanted() const { return path_tracing_realtime_ && pathTracingRealtimeSupported(); }
     bool pathTracingRealtimeActive() const {
-        return pathTracingRealtimeWanted() && rr_ready_ && !path_tracing_ && !game_unlit_ && ray_tracing_.ready();
+        return pathTracingRealtimeWanted() && rr_ready_ && !path_tracing_ && !simpleLighting() && ray_tracing_.ready();
     }
     std::string pathTracingRealtimeStatus() const;
     // Rebotes en tiempo real (aparte de los de la referencia): cada uno son dos
@@ -887,7 +954,7 @@ public:
     // la sonda (la formula de siempre) ni en las iluminaciones sin aire (Unlit,
     // movil en Baja: solo ponen la formula).
     bool volumetricWanted() const {
-        if (!post_.volumetric_light || capturing_ || unlitLightingNow() || mobile_level_ == 0) return false;
+        if (!post_.volumetric_light || capturing_ || unlitLightingNow() || psx() || mobile_level_ == 0) return false;
         if (post_.volumetric_density > 0.0f || post_.fog_density > 0.0f) return true;
         return std::any_of(fog_volumes_.begin(), fog_volumes_.end(), [](const FogVolume& v) { return v.density > 0.0f; });
     }
@@ -927,6 +994,23 @@ public:
     // de vision, tambien en la GPU.
     void setOcclusionCullingEnabled(bool enabled) { occlusion_culling_enabled_ = enabled; }
     bool occlusionCullingEnabled() const { return occlusion_culling_enabled_; }
+
+    // --- Geometria virtualizada (VulkanRendererVirtual.cpp, VirtualGeometry.h) ---
+    // Las CVars render.virtual.Enabled (-1 = el ajuste grafico, 0 / 1) y
+    // render.virtual.PixelError (0 = el ajuste grafico).
+    void setVirtualGeometryOverrides(int enabled, float pixel_error);
+    // La GPU la admite (mesh shaders) / ademas esta encendida.
+    bool virtualGeometrySupported() const { return virtual_geometry_.created(); }
+    bool virtualGeometryEnabled() const;
+    struct VirtualGeometryStats {
+        VirtualGeometry::Stats view;       // la vista principal, hace uno o dos frames
+        std::uint32_t meshes = 0;          // jerarquias en la GPU
+        std::uint64_t mesh_triangles = 0;  // los de sus mallas originales
+        std::uint64_t mesh_bytes = 0;      // lo que ocupan las jerarquias
+        std::uint64_t source_bytes = 0;    // y los vertices e indices originales
+        std::size_t pending = 0;           // por construir o subir
+    };
+    VirtualGeometryStats virtualGeometryStats() const;
 
     // Mapa de entorno HDR (el cielo fotografiado de la escena, p. ej. el de
     // Bistro). Sustituye al cielo fisico en el fondo, la niebla, el IBL y los
@@ -1081,6 +1165,14 @@ public:
     // modo compatible, una version ligera (1 corte, sin normal doblada) que
     // se lee como el SSAO. Con GI por rayos no hay ninguno de los dos.
     void setGtaoEnabled(bool enabled) { gtao_requested_ = enabled; }
+    // Oclusion de contacto con la GI por rayos (gtao.frag de radio corto): la luz
+    // rebotada va a media resolucion y con filtro, y se pierde lo que oscurece el
+    // borde de los pies en el suelo, las grietas y las juntas. `amount` 0 = sin ella.
+    void setContactOcclusion(float amount, float radius) {
+        contact_ao_ = std::clamp(amount, 0.0f, 1.0f);
+        contact_ao_radius_ = std::clamp(radius, 0.05f, 1.0f);
+    }
+    bool contactOcclusionNow() const;
     bool gtaoEnabled() const { return gtao_requested_; }
     bool gtaoActive() const;
     // Oclusion del cielo vista desde arriba (sin trazado de rayos): el
@@ -1342,13 +1434,13 @@ public:
     // La sombra de la hierba (Graphics.set("grass_shadows"), TerrainPass::setGrassShadows).
     void setGrassShadowsEnabled(bool enabled) { terrain_pass_.setGrassShadows(enabled); }
     bool grassShadowsEnabled() const { return terrain_pass_.grassShadows(); }
-    void setFoliageSpecies(const std::array<asset::TreeSpecies, FoliagePass::kSpecies>& species) {
-        foliage_pass_.setSpecies(species);
-    }
+    // Las especies de toda la escena, hasta FoliagePass::kSpecies (la de cada arbol es su
+    // sitio en la lista: FoliageInstance::species).
+    void setFoliageSpecies(const std::vector<asset::TreeSpecies>& species) { foliage_pass_.setSpecies(species); }
     // Las especies que se dibujan ahora (las pendientes aun no cuentan).
-    const std::array<asset::TreeSpecies, FoliagePass::kSpecies>& foliageSpecies() const {
-        return foliage_pass_.species();
-    }
+    const std::vector<asset::TreeSpecies>& foliageSpecies() const { return foliage_pass_.species(); }
+    // Los arboles lejanos con su impostor (FoliageImpostors) en vez de su malla.
+    void setFoliageImpostors(bool on) { foliage_pass_.setImpostors(on); }
     // Origen del mundo (origen flotante): las instancias van en coordenadas absolutas.
     void setFoliageOrigin(const core::Vec3& origin) { foliage_pass_.setOrigin(origin); }
     const FoliageSettings& foliageSettings() const { return foliage_pass_.settings(); }
@@ -1755,7 +1847,8 @@ private:
     void recordWaterPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     // Copia la imagen HDR (lo que hay detras) a glass_source_ y deja la
     // profundidad lista para probarse: la leen el vidrio y el agua.
-    void copySceneForTransparency(const vk::raii::CommandBuffer& cmd);
+    // `with_mips`: tambien sus mips (los conos de reflejo del agua).
+    void copySceneForTransparency(const vk::raii::CommandBuffer& cmd, bool with_mips = false);
     void updateGlassDescriptors();
     void recordSkyLutPass(const vk::raii::CommandBuffer& cmd);
     // Mapa de lluvia (la escena vista desde arriba). Una vez: el escenario no
@@ -1787,6 +1880,9 @@ private:
     void recordFluidPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     // VFX Graph (VulkanRendererVfx.cpp): simulacion en la GPU y dibujo sobre la HDR.
     void recordVfxPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    void updateFireVolumes(std::uint32_t frame_index, const GpuCamera& camera, const GpuLights& lights);  // VulkanRendererFire.cpp
+    void recordFireComposite(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    PostProcessSettings firePost(PostProcessSettings s) const;  // con la calidad del fuego que toca
     void recordFirePass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     // Lluvia, nieve, polvo, salpicaduras y rayos (sistema de ambiente).
     void recordPrecipitationPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
@@ -1808,7 +1904,8 @@ private:
     // composicion.
     VulkanImage scene_color_{};
     // Copia de scene_color_ antes del vidrio: lo que el vidrio refleja (no
-    // puede leer la imagen en la que esta dibujando).
+    // puede leer la imagen en la que esta dibujando). Con mips, que solo se
+    // rellenan (y se leen) para el agua.
     VulkanImage glass_source_{};
     VulkanImage water_depth_{};  // profundidad del agua: la de la escena + las olas
     // Resultado de la composicion (tono + gamma); lo lee el FXAA.
@@ -1971,6 +2068,7 @@ private:
     std::array<std::filesystem::path, kMaxDecalTextures> decal_texture_paths_;
     DecalAtlas decal_atlas_;
     VulkanTexture decal_white_;
+    VulkanTexture close_detail_;
     vk::raii::Sampler decal_sampler_{nullptr};
     // Los decals de cada hueco de frame (GpuDecalBuffer, binding 9 del set de
     // la geometria) y lo que se junta en la CPU (sin reservar cada frame).
@@ -1985,6 +2083,10 @@ private:
     // los frames (al crear, con la GPU parada); si no, solo el de ese hueco
     // (con su fence esperada).
     void writeDecalTextureDescriptors(int frame = -1);
+    // Detalle de cerca de los modelos (CloseDetail.h): su imagen y el binding
+    // de cada frame (se reescribe con cada sampler nuevo, con la GPU parada).
+    void createCloseDetail();
+    void writeCloseDetailDescriptors();
     // Huecos de frame (bit por hueco) cuyo set aun no tiene las texturas de
     // decal de ahora: drawFrame los escribe al esperar su fence (sin waitIdle
     // al cargar una textura de decal).
@@ -2053,6 +2155,8 @@ private:
     // GTAO: misma disposicion que ssao_pass_ (usa ssao_sets_), con push constants.
     FullscreenPass gtao_pass_{};
     bool gtao_requested_ = false;
+    float contact_ao_ = 1.0f;
+    float contact_ao_radius_ = 0.25f;  // m
     // Formato de la imagen del SSAO: RGBA16F donde puede ir el GTAO (guarda la
     // normal doblada en ba); RG16F, como antes, en el modo compatible y en
     // gama baja (solo SSAO: sin el doble de memoria y ancho de banda). El
@@ -2156,6 +2260,26 @@ private:
     // pide otra vez; la siguiente le hace BLAS aunque ya no se dibuje.
     std::vector<bool> rt_scene_used_;
     std::vector<float> model_pixels_;
+    // Para elegir los mips de sus texturas (asset::TextureDetail): los pixeles de
+    // salida que mide el radio de cada modelo a la distancia de su punto mas
+    // cercano (la mayor de sus instancias y vistas de este frame) y, de los que
+    // alguna vez se subieron, los texeles de sus texturas en ese radio y su caja.
+    std::vector<float> model_texel_need_;
+    struct ModelTexels {
+        float texels = -1.0f;  // -1 = no se sabe
+        core::Vec3 box_min{};
+        core::Vec3 box_max{};
+        bool rigid = false;  // la caja vale (un solo hueso)
+    };
+    std::vector<ModelTexels> model_texels_;
+    // Pixeles de salida que mide 1 m a 1 m de la camara (el sesgo de mips del
+    // usuario incluido).
+    float texelPixelsPerMeter(const scene::Camera& camera) const;
+    float texelNeed(const scene::Actor& actor, const core::Vec3& eye, float pixels_per_meter, bool orthographic) const;
+    // El detalle de las texturas de un modelo que pide `need` pixeles.
+    int wantedTextureLod(std::uint32_t model, float need) const;
+    // La ultima medida de la VRAM (streamModels, cada medio segundo): hay de sobra.
+    bool vram_relaxed_ = false;
     bool texture_streaming_ = true;
     int texture_lod_bias_ = 0;
     // Con la VRAM justa, lo que se ve cada modelo se divide por esto para elegir su
@@ -2198,8 +2322,9 @@ private:
     // terminan y lo que traian se tira (seria de los datos de antes).
     std::shared_ptr<bool> model_jobs_alive_ = std::make_shared<bool>(true);
     bool modelJobPending(std::uint32_t index) const;
+    // `texel_need` > 0: no se sabe aun que texturas tiene (SkinnedModel::create).
     void launchModelJob(const scene::Scene& scene, std::uint32_t index, int texture_lod, bool restore,
-                        bool append = false);
+                        bool append = false, float texel_need = 0.0f);
     // Espera a los hilos de los modelos [first, last) y tira lo que traian.
     void finishModelJobs(std::uint32_t first = 0, std::uint32_t last = UINT32_MAX);
     // Suelta todos los modelos de la GPU (otra escena).
@@ -2255,6 +2380,10 @@ private:
         std::uint32_t texture = 0;  // textura extra (su color)
         std::uint64_t height_revision = 0;
         std::uint64_t look_revision = 0;
+        // Las fotos de su suelo que ya ven los rayos (RayTracing::setGround).
+        const void* photos = nullptr;
+        std::uint64_t photos_revision = 0;
+        float photos_height = 0.0f;
         std::chrono::steady_clock::time_point last_update{};
         std::chrono::steady_clock::time_point last_texture{};
     };
@@ -2392,6 +2521,11 @@ private:
         // la culling mask de la camara quita): una captura con otra mascara
         // (sonda con capas propias) decide con esto y con `layers`.
         bool actor_shadows_only = false;
+        // Geometria virtualizada (VulkanRendererVirtual.cpp): la camara (y, aparte,
+        // las cascadas del sol) dibuja sus materiales opacos cluster a cluster. Los
+        // demas materiales, las luces locales y los rayos siguen con `lod`.
+        bool virtual_drawn = false;
+        bool virtual_shadow = false;
     };
     // Una instancia con formas de mezcla de este frame (VulkanRendererMorph.cpp).
     struct MorphInstance {
@@ -2467,6 +2601,9 @@ private:
         bool mesh = false;    // por mesh shaders (gbuffer_meshlet.*): comandos en formato meshlet
         bool closed = false;  // malla cerrada: el task shader descarta por cono
         bool dissolve = false;  // algun actor del lote con opacidad por instancia < 1
+        // Nivel del cluster que lo creo: de que buffer salen los indices (todos
+        // los de un modelo llevan el recortado del PSX, o ninguno).
+        std::uint32_t lod = 0;
         // v31-hilos: la caja en el mundo de todos sus clusteres. Entera fuera
         // de la vista, cull.comp no emite ninguno: drawGpuClusters ni lo graba.
         core::Aabb bounds{};
@@ -2622,6 +2759,61 @@ private:
     std::vector<core::Aabb> submesh_bounds_;
     // Culling en GPU de los clusteres de escenario.
     GpuCulling gpu_culling_{};
+    // --- Geometria virtualizada (VulkanRendererVirtual.cpp) ---
+    VirtualGeometry virtual_geometry_;
+    int virtual_override_ = -1;
+    float virtual_error_override_ = 0.0f;
+    // Lo que se sabe de cada modelo (mismos indices que skinned_models_).
+    struct VirtualModel {
+        bool known = false;          // ya mirado con `revision`
+        std::uint32_t revision = 0;  // modelRevision()
+        std::vector<std::uint8_t> opaque;   // por material: podia entrar al mirarlo
+        std::weak_ptr<VulkanBuffer> vertices;  // los del modelo al mirarlo
+        std::vector<std::uint32_t> used;    // materiales de sus submallas
+        bool wanted = false;                // por pedir, a partir de `since`
+        std::chrono::steady_clock::time_point since{};
+        std::shared_ptr<VirtualMeshRequest> request;
+        std::shared_ptr<VirtualModelSet> set;
+        // De este frame: que materiales van asi (los de la jerarquia y los del modelo).
+        std::vector<std::uint8_t> drawn;
+        std::vector<std::uint8_t> by_material;
+        bool any = false;
+        bool all = false;  // todos los que usa: el camino de siempre no tiene nada que hacer
+    };
+    std::vector<VirtualModel> virtual_models_;
+    std::vector<VirtualGeometry::Instance> virtual_instances_;  // los de actor_draws_ con virtual_drawn
+    std::vector<std::uint32_t> virtual_shadow_scratch_;
+    core::Vec3 virtual_lod_camera_{};  // VR: la cabeza (los dos ojos, el mismo detalle)
+    float camera_near_any_ = 0.1f;     // plano cercano de la vista que se graba (tambien aisladas)
+    // La camara con que se hizo la piramide Hi-Z que hay (vista principal).
+    core::Mat4 hiz_view_projection_ = core::Mat4::identity();
+    bool hiz_ready_ = false;
+    VirtualGeometry::Stats virtual_view_stats_{};
+    float virtualPixelError() const;
+    // El material se puede dibujar asi (opaco, con el shader estandar y sin teselar).
+    bool virtualMaterial(const SkinnedModel::Material& material) const;
+    // En serie, al empezar updateActors: pide las jerarquias que faltan, recoge las que
+    // ya estan y decide que materiales de cada modelo van asi este frame.
+    void updateVirtualModels(const scene::Scene& scene);
+    void examineVirtualModel(std::uint32_t index);
+    void dropVirtualModel(VirtualModel& state);
+    void releaseVirtualModels();
+    bool virtualModel(std::uint32_t model) const { return model < virtual_models_.size() && virtual_models_[model].any; }
+    bool virtualMaterialOf(std::uint32_t model, std::uint32_t material) const {
+        const std::vector<std::uint8_t>& list = virtual_models_[model].by_material;
+        return material < list.size() && list[material] != 0;
+    }
+    // Los actores de actor_draws_ que van asi, con sus matrices de este frame.
+    void collectVirtualDraws();
+    bool prepareVirtualView(std::uint32_t frame_index, bool occlusion);
+    void drawVirtualGeometry(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, std::uint32_t phase);
+    // Los de virtual_shadow_scratch_ en una cascada (o nivel lejano) del sol.
+    void recordVirtualShadows(const vk::raii::CommandBuffer& cmd, const core::Mat4& light_view_projection,
+                              float texel_world_size);
+    // La matriz con que las pasadas de comprobacion (picking, contornos) dibujan un actor
+    // sobre la profundidad del G-buffer: la malla de alli no es la suya, asi que se acerca
+    // a la camara lo que las dos pueden separarse.
+    core::Mat4 depthTestTransform(const ActorDraw& draw) const;
     GpuProfiler gpu_profiler_{};
     double fence_wait_total_ms_ = 0.0;
     double gpu_total_ms_ = 0.0;
@@ -2658,7 +2850,8 @@ private:
     const vk::raii::Pipeline* mesh_pipeline_override_ = nullptr;  // pasada de lineas encima
     // Material con relieve teselado que la GPU puede teselar.
     bool tessellatedMaterial(const SkinnedModel::Material& material) const {
-        return skinned_pass_.tessellationEnabled() && (material.shader_flags & GpuSkinnedPush::kFlagTessellation) != 0;
+        return !psx() && skinned_pass_.tessellationEnabled() &&
+               (material.shader_flags & GpuSkinnedPush::kFlagTessellation) != 0;
     }
     const vk::raii::Pipeline& meshGeometryPipeline() const {
         if (mesh_pipeline_override_ != nullptr) return *mesh_pipeline_override_;
@@ -2840,6 +3033,9 @@ private:
     ParticlePass particle_pass_{};
     SpriteDrawList sprites_;
     SpritePass sprite_pass_{};
+    FireVolumes fire_volumes_{};   // fuego y humo simulados (no en el modo compatible)
+    float fire_nearest_ = -1.0f;   // m: lo mas cerca que hay fuego en esta vista (< 0 = no hay)
+    int fire_quality_ = -1;        // setFireQuality
     FirePass fire_pass_{};
     FireLighting fire_lighting_{};  // sol y cielo de este frame (updateUniforms)
     PrecipitationSettings precipitation_{};
@@ -3046,6 +3242,17 @@ private:
     // la estandar).
     std::vector<std::uint8_t> surface_transparent_;
     std::vector<std::array<vk::raii::Pipeline, 2>> surface_shadow_pipelines_;
+    // Por id: su version para el pipeline PSX, que se crea al usarla (hace falta
+    // guardar su codigo), y la que toca a esta vista.
+    struct PsxSurface {
+        std::vector<std::uint32_t> vertex;    // SPIR-V
+        std::vector<std::uint32_t> fragment;  // SPIR-V
+        bool transparent = false;
+        bool tried = false;
+        vk::raii::Pipeline pipeline{nullptr};
+    };
+    std::vector<PsxSurface> psx_surfaces_;
+    vk::Pipeline surfacePipeline(std::int32_t shader);
     // Ultimo frame que dibujo la sombra de un vertex(): mientras sigan en la
     // escena las cascadas no se saltan su turno (como el viento de la
     // vegetacion), porque esa sombra se mueve sin cambiar ningun transform.
@@ -3356,6 +3563,7 @@ private:
     GraphicsSettings graphics_{};       // en uso (con la escala del presupuesto)
     GraphicsSettings user_graphics_{};  // los del usuario
     void applyEffectiveGraphics();
+    void installGraphics(const GraphicsSettings& settings);
     std::uint32_t desiredShadowResolution() const;
     std::uint32_t desiredTextureSize() const;
     HardwareProfile hardware_{};
@@ -3448,6 +3656,7 @@ private:
     // desenfoque de movimiento, auto-exposicion): la cadena corta.
     bool earlyPostChain() const;
     void recordEarlyPostChain(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    void recordEarlyComposite(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     void recordCompositeTo(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, const VulkanImage& target,
                            const vk::raii::DescriptorSet& set);
     void computeRenderExtent();
@@ -3458,8 +3667,107 @@ private:
     float sun_shadow_strength_ = 1.0f;
     bool sunShadows() const { return shadowsOn() && sun_shadows_; }
     // UNLIT: sombras de verdad en este modo (en Unlit ni cascadas ni luces locales).
-    bool shadowsOn() const { return shadows_enabled_ && !game_unlit_; }
+    bool shadowsOn() const { return shadows_enabled_ && !game_unlit_ && (!psx() || psx_.shadows); }
     bool game_unlit_ = false;  // UNLIT (setGameUnlit)
+    // --- Pipeline PSX (VulkanRendererPsx.cpp) ---
+    RenderPipeline pipeline_ = RenderPipeline::Realistic;
+    RenderPipeline wanted_pipeline_ = RenderPipeline::Realistic;  // el pedido (setRenderPipeline)
+    PsxSettings psx_{};
+    bool psx() const { return pipeline_ == RenderPipeline::Psx; }
+    // Esta vista lleva el aspecto PSX (los modos de depuracion, no).
+    bool psxNow() const {
+        const SceneDrawMode mode = drawModeNow();
+        return psx() && (mode == SceneDrawMode::Lit || mode == SceneDrawMode::LitWireframe) && lightmapDebugView() == 0;
+    }
+    // Una iluminacion sencilla (Unlit o PSX): sobra lo que solo lee la realista.
+    bool simpleLighting() const { return game_unlit_ || psx(); }
+    GraphicsSettings psxGraphics() const;
+    vk::Extent2D psxRenderExtent() const;
+    void watchPsxResolution();
+    void createPsxBuffers();
+    void destroyPsx();
+    // Las pipelines del PSX que se estan compilando en otros hilos.
+    struct PsxWarmup {
+        std::atomic<std::uint32_t> left{0};  // tareas sin terminar
+        struct Surface {                     // un .crshader (PsxSurface) con su codigo
+            std::size_t index = 0;
+            std::vector<std::uint32_t> vertex;
+            std::vector<std::uint32_t> fragment;
+            bool transparent = false;
+            vk::raii::Pipeline pipeline{nullptr};
+        };
+        std::vector<Surface> surfaces;
+    };
+    std::shared_ptr<PsxWarmup> psx_warmup_;
+    bool psx_prepared_ = false;
+    bool preparePsx(bool wait);
+    void createPsxPresentPass();
+    bool ensurePsxPresent();
+    void writePsxPresentDescriptor();
+    void writePsxFrameDescriptor(std::uint32_t frame_index);
+    void selectPipeline();
+    void updatePsx(const scene::Camera& camera, const scene::LightSet& lights, const GpuLights& light_data,
+                   std::uint32_t frame_index);
+    void psxTransparentFog(GpuTransparentFog& fog) const;
+    // Metros que se ven (0 = todos), por su niebla o por la distancia de dibujo:
+    // la camara recorta ahi.
+    float psxReach() const;
+    void recordPsxPost(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    // Tope de triangulos por modelo (PsxSettings::triangles). La malla recortada
+    // (asset::limitTriangles) se hace en los hilos de streaming y se le pone a su
+    // SkinnedModel como un nivel mas (setLimited); mientras llega, se ve la
+    // entera. Se guardan al volver al realista (unos KB cada una): regresar al
+    // PSX es inmediato.
+    struct PsxMesh {
+        core::SharedVector<std::uint32_t> of;   // de que geometria salio
+        std::vector<std::uint8_t> kinds;        // y con que materiales (asset::MeshLimitSource)
+        std::uint32_t limit = 0;                // 0: aun no hay
+        std::shared_ptr<VulkanBuffer> indices;  // nulo: el modelo no pasa del tope
+        std::vector<asset::SubMesh> submeshes;
+    };
+    struct PsxMeshJob;
+    std::vector<PsxMesh> psx_meshes_;  // por modelo
+    std::vector<std::shared_ptr<PsxMeshJob>> psx_mesh_jobs_;
+    std::uint32_t psx_mesh_limit_ = 0;  // el tope de los trabajos, y desde cuando se pide
+    std::chrono::steady_clock::time_point psx_mesh_asked_{};
+    void updatePsxMeshes(const scene::Scene& scene);
+    void clearPsxMeshes();
+    bool psxLimited(const SkinnedModel& model) const {
+        return model.hasLimited() && psx_.triangles > 0 && psxNow();
+    }
+    std::vector<VulkanBuffer> psx_buffers_;  // GpuPsx, por frame en vuelo
+    std::vector<std::pair<float, GpuPsxLight>> psx_lights_;  // (cuanto alumbra, luz): las de este frame
+    // La salida (psx_present.frag): la imagen virtual a la ventana. Sus sets: 0
+    // = la compuesta, 1.. = las de abajo.
+    FullscreenPass psx_present_pass_{};
+    vk::raii::DescriptorPool psx_present_pool_{nullptr};
+    std::vector<vk::raii::DescriptorSet> psx_present_sets_;
+    bool psx_present_tried_ = false;
+    bool psx_present_ready_ = false;
+    // Su post-procesado (psx_post.frag, PsxPostSettings), que se crea al
+    // usarlo. Dos imagenes para la vista principal, que se turnan (la estela y
+    // el entrelazado leen la de antes), y otra para las demas vistas.
+    static constexpr std::size_t kPsxOtherView = 2;
+    void createPsxPostPass();
+    bool ensurePsxPost(const vk::raii::CommandBuffer& cmd);
+    void releasePsxPostImages();
+    // La imagen que toca ensenar (indice de psx_present_sets_).
+    std::size_t recordPsxGrade(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    FullscreenPass psx_post_pass_{};
+    std::array<VulkanImage, 3> psx_post_images_{};
+    vk::raii::DescriptorPool psx_post_pool_{nullptr};
+    std::vector<vk::raii::DescriptorSet> psx_post_sets_;  // el que escribe cada imagen
+    bool psx_post_tried_ = false;
+    bool psx_post_ready_ = false;
+    int psx_post_last_ = -1;           // la ultima de la vista principal (-1 = ninguna: sin historia)
+    std::uint64_t psx_post_frame_ = 0;  // y cuando se hizo
+    float psx_post_age_ = 0.0f;        // segundos desde entonces
+    float psx_wave_phase_ = 0.0f;      // vueltas de las ondas
+    std::uint32_t psx_field_ = 0;      // que mitad de las lineas toca (entrelazado)
+    // Ultimo frame con una vista en PSX, y si las imagenes estan a la resolucion
+    // de la ventana porque hace rato que no hay ninguna (watchPsxResolution).
+    std::uint64_t psx_drawn_frame_ = 0;
+    bool psx_full_resolution_ = false;
     // UNLIT: este dibujo usa la iluminacion minima (no en los modos de depuracion de la vista Escena).
     bool unlitLightingNow() const { return game_unlit_ && drawModeNow() == SceneDrawMode::Lit && lightmapDebugView() == 0; }
     // Las cascadas del sol tienen quien las lea. Con el sol horneado entero
@@ -3481,7 +3789,7 @@ private:
     // fotografiado y con algo de cobertura (a 0 el rayo recorria la capa para
     // nada).
     bool cloudsActive() const {
-        return clouds_enabled_ && clouds_allowed_ && !game_unlit_ && !environmentActive() &&  // UNLIT
+        return clouds_enabled_ && clouds_allowed_ && !simpleLighting() && !environmentActive() &&  // UNLIT, PSX
                cloud_settings_.coverage > 0.0f;
     }
     int mobile_level_ = -1;
@@ -3670,8 +3978,33 @@ private:
     std::vector<GlassDraw> glass_draws_;  // de atras adelante (prepareGlassDraws)
     bool glass_indirect_ = false;         // con la oclusion de la GPU (glass_cull.comp)
     bool prepareGlassDraws(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    // `surface`: solo las lunas que llevan rayos, para guardar la de delante
+    // (glass_surface.frag; el renderizado abierto es el de sus destinos).
     void drawGlassRange(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, std::uint32_t first,
-                        std::uint32_t count);
+                        std::uint32_t count, bool surface = false);
+    // --- Reflejos del vidrio por rayos (VulkanRendererGlass.cpp) ---
+    // La luna que se ve delante en cada pixel traza su reflejo contra la escena
+    // real; las de detras y todo lo demas, como sin rayos. Los destinos solo
+    // ocupan (20 bytes por pixel) cuando hay vidrio y rayos: si no, 1 x 1.
+    VulkanImage glass_surface_{};
+    VulkanImage glass_depth_{};
+    VulkanImage glass_reflection_{};
+    bool glass_rays_wanted_ = false;       // hay vidrio que los lleva (prepareGlassDraws)
+    bool glass_reflection_zero_ = true;    // la imagen esta a ceros: nadie la usa
+    bool glassRaysNow() const;             // esta vista los traza
+    bool rayTracedGlass(const SkinnedModel::Material& material) const;
+    bool rayTracedGlass(const GlassDraw& glass) const;
+    vk::Extent2D glassTargetsExtent() const;
+    void createGlassTargets();             // (con la GPU parada)
+    void writeGlassTargets();              // en los sets del vidrio y de los rayos
+    void applyGlassTargets();              // al empezar el frame: crear o soltar
+    void recordGlassReflections(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    // Los del barniz de lo opaco (clearcoat: la laca de un coche), en
+    // glass_reflection_ antes de iluminar: el vidrio la reescribe despues.
+    bool coat_rays_wanted_ = false;   // hay un material con barniz
+    bool coat_rays_planned_ = false;  // las luces de este frame dicen que valen
+    bool coatRaysNow() const;
+    bool recordCoatReflections(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     float glassDrawDistance(const GlassDraw& glass, const TransparentSortKey& key) const;
     // VFX en dos tiempos (VulkanRendererVfx.cpp): vista, prepare y simulacion.
     bool prepareVfxDraws(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);

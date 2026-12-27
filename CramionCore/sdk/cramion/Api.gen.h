@@ -810,6 +810,13 @@ template <typename T0 = Value>
 inline Value charAt(const T0& posicion = {}) {
     return detail::api("Fire.charAt", Values{Value(posicion)});
 }
+/// Fire.explode(posicion, escala)
+/// una explosion con su bola de fuego y su humo (solo se ve: no empuja ni hace dano)
+/// Devuelve: objeto de la escena
+template <typename T0 = Value, typename T1 = Value>
+inline Value explode(const T0& posicion = {}, const T1& escala = {}) {
+    return detail::api("Fire.explode", Values{Value(posicion), Value(escala)});
+}
 /// Fire.extinguish(posicion, radio)
 /// apaga el fuego en el circulo
 /// Devuelve: numero
@@ -851,11 +858,31 @@ template <typename T0 = Value>
 inline Value isBurning(const T0& posicion = {}) {
     return detail::api("Fire.isBurning", Values{Value(posicion)});
 }
+/// Fire.isPlaying(objeto)
+/// esta encendido su FireVolume?
+/// Devuelve: bool
+template <typename T0 = Value>
+inline Value isPlaying(const T0& objeto = {}) {
+    return detail::api("Fire.isPlaying", Values{Value(objeto)});
+}
+/// Fire.play(objeto)
+/// enciende su FireVolume
+template <typename T0 = Value>
+inline Value play(const T0& objeto = {}) {
+    return detail::api("Fire.play", Values{Value(objeto)});
+}
 /// Fire.reset()
 /// vuelve a empezar: nada quemado (y se reenciende si 'Encender al empezar')
 template <typename... Mas>
 inline Value reset(Mas&&... mas) {
     return detail::api("Fire.reset", Values{Value(std::forward<Mas>(mas))...});
+}
+/// Fire.spawn("Hoguera", posicion, escala, segundos)
+/// crea un fuego simulado (Hoguera, Antorcha, Chimenea, Humo de chimenea, Humo negro, Coche ardiendo, Explosion); con segundos, se apaga y se borra solo
+/// Devuelve: objeto de la escena
+template <typename T0 = Value, typename T1 = Value, typename T2 = Value, typename T3 = Value>
+inline Value spawn(const T0& texto = {}, const T1& posicion = {}, const T2& escala = {}, const T3& segundos = {}) {
+    return detail::api("Fire.spawn", Values{Value(texto), Value(posicion), Value(escala), Value(segundos)});
 }
 /// Fire.stats()
 /// {burningCells, burnedFraction, burningArea, seconds...}
@@ -863,6 +890,12 @@ inline Value reset(Mas&&... mas) {
 template <typename... Mas>
 inline Value stats(Mas&&... mas) {
     return detail::api("Fire.stats", Values{Value(std::forward<Mas>(mas))...});
+}
+/// Fire.stop(objeto, de_golpe)
+/// apaga su FireVolume; el humo que queda se deshace solo (o desaparece ya, con de_golpe)
+template <typename T0 = Value, typename T1 = Value>
+inline Value stop(const T0& objeto = {}, const T1& de_golpe = {}) {
+    return detail::api("Fire.stop", Values{Value(objeto), Value(de_golpe)});
 }
 }  // namespace Fire
 

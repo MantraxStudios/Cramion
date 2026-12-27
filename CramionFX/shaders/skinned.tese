@@ -65,6 +65,10 @@ layout(location = 7) out vec2 v_lightmap_uv;
 layout(location = 8) flat out uint v_lightmap_slot;
 layout(location = 9) flat out uint v_instance_slot;
 layout(location = 10) out vec4 v_color;
+#ifndef CRAMION_COMPAT
+layout(location = 11) in vec3 in_local_position[];
+layout(location = 11) out vec3 v_local_position;
+#endif
 
 void main() {
     vec3 w = gl_TessCoord;
@@ -99,4 +103,7 @@ void main() {
     v_lightmap_slot = in_lightmap_slot[0];
     v_instance_slot = in_instance_slot[0];
     v_color = w.x * in_color[0] + w.y * in_color[1] + w.z * in_color[2];
+#ifndef CRAMION_COMPAT
+    v_local_position = w.x * in_local_position[0] + w.y * in_local_position[1] + w.z * in_local_position[2];
+#endif
 }

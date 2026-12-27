@@ -88,6 +88,20 @@ void pipelineBarrier(const vk::raii::CommandBuffer& cmd, const vk::DependencyInf
 vk::raii::Pipeline makeGraphicsPipeline(const VulkanDevice& device, vk::GraphicsPipelineCreateInfo info,
                                         const char* name = nullptr);
 
+// Mientras vive, los pipelines que crea este hilo llevan ademas la constante
+// booleana `constant_id` a true en todas sus etapas (las que ya tuvieran se
+// quedan). Con ella cada pasada hace su version PSX (kPsx, psx_common.glsl)
+// con el mismo codigo que la de siempre. No se anidan.
+class SpecializationScope {
+public:
+    explicit SpecializationScope(std::uint32_t constant_id);
+    ~SpecializationScope();
+    SpecializationScope(const SpecializationScope&) = delete;
+    SpecializationScope& operator=(const SpecializationScope&) = delete;
+};
+// constant_id de kPsx en psx_common.glsl.
+inline constexpr std::uint32_t kPsxConstant = 30;
+
 // Render pass compatible con estos formatos (para librerias que no saben de
 // dynamic rendering, como el backend de ImGui). VK_NULL_HANDLE con dynamic
 // rendering nativo.

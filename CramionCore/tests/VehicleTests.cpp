@@ -72,6 +72,25 @@ int main() {
     physics.setVehicleInput(car, 0.0f, 0.0f, 1.0f, 0.0f);
     for (int i = 0; i < 240; ++i) physics.update(world, 1.0f / 60.0f);
     check(physics.vehicleState(car).speed_kmh < 3.0f, "el freno lo para");
+
+    // Todos los ejes congelados en Play (un coche de exposicion): se queda donde
+    // esta, sin ruedas que calcular, y al soltarlo vuelve a rodar.
+    const auto freeze = [&](bool on) {
+        physics::Rigidbody& body = car.get<physics::Rigidbody>();
+        body.lock_position_x = body.lock_position_y = body.lock_position_z = on;
+        body.lock_rotation_x = body.lock_rotation_y = body.lock_rotation_z = on;
+    };
+    freeze(true);
+    const Vec3 parked = car.worldPosition();
+    physics.setVehicleInput(car, 1.0f, 0.0f, 0.0f, 0.0f);
+    for (int i = 0; i < 60; ++i) physics.update(world, 1.0f / 60.0f);
+    check(core::length(car.worldPosition() - parked) < 0.01f, "congelado del todo, no se mueve");
+    freeze(false);
+    for (int i = 0; i < 30; ++i) physics.update(world, 1.0f / 60.0f);
+    physics.setVehicleInput(car, 1.0f, 0.0f, 0.0f, 0.0f);
+    for (int i = 0; i < 180; ++i) physics.update(world, 1.0f / 60.0f);
+    state = physics.vehicleState(car);
+    check(state.valid && state.wheels_on_ground == 4 && core::length(car.worldPosition() - parked) > 2.0f, "y suelto, vuelve a rodar");
     physics.stop();
     std::printf("\n%d fallos\n", failures);
     return failures == 0 ? 0 : 1;

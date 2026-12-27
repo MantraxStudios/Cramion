@@ -92,7 +92,7 @@ constexpr float kPressureIdleSeconds = 1.0f;
 std::uint64_t modelGpuBytes(const asset::ModelData& model, int texture_lod) {
     std::uint64_t bytes = static_cast<std::uint64_t>(model.vertices.size()) * sizeof(asset::SkinnedVertex) +
                           (static_cast<std::uint64_t>(model.indices.size()) + model.lod_indices.size()) * 4u;
-    const int lod = std::clamp(texture_lod, 0, 3);
+    const int lod = std::clamp(texture_lod, 0, asset::kMaxTextureLod);
     for (const asset::TextureData& texture : model.textures) {
         std::uint64_t size = texture.pixels.size();
         if (texture.format == asset::TextureFormat::Rgba8) size += size / 3;  // los mips de la GPU
@@ -107,7 +107,7 @@ bool VulkanRenderer::skyMapWanted() const {
     const SceneDrawMode mode = drawModeNow();
     // Con la iluminacion ligera (lighting.frag, kLite) no se lee: se dibujaba
     // igual, y es el camino de las GPU de gama baja (sin rayos).
-    return sky_occlusion_enabled_ && !game_unlit_ && !rayTracingActive() && !liteLighting() &&  // UNLIT
+    return sky_occlusion_enabled_ && !simpleLighting() && !rayTracingActive() && !liteLighting() &&  // UNLIT, PSX
            mode != SceneDrawMode::Unlit &&
            mode != SceneDrawMode::Wireframe && *sky_map_scene_.handle() != nullptr;
 }
@@ -305,7 +305,7 @@ void VulkanRenderer::reuploadModelAsync(const scene::Scene& scene, std::uint32_t
 }
 
 void VulkanRenderer::launchModelJob(const scene::Scene& scene, std::uint32_t index, int texture_lod, bool restore,
-                                    bool append) {
+                                    bool append, float texel_need) {
     if (index >= scene.models().size()) return;
     // Antes de que la escena cambie o quite un modelo, el hilo que lo lee
     // termina (y lo suyo se tira). weak_ptr: la escena puede durar mas que el
@@ -326,7 +326,7 @@ void VulkanRenderer::launchModelJob(const scene::Scene& scene, std::uint32_t ind
     // lote termina (modelJobReady).
     auto state = std::make_shared<ModelJobState>();
     job.state = state;
-    device_.runStreamingTask([this, state, data, texture_lod]() {
+    device_.runStreamingTask([this, state, data, texture_lod, texel_need]() {
         {
             const std::lock_guard lock(state->mutex);
             if (state->stage == ModelJobState::Stage::Cancelled) return;  // la escena cambio: no tocar `data`
@@ -335,7 +335,7 @@ void VulkanRenderer::launchModelJob(const scene::Scene& scene, std::uint32_t ind
         std::unique_ptr<SkinnedModel> model;
         try {
             model = std::make_unique<SkinnedModel>();
-            model->create(device_, *data, skinned_pass_, texture_lod, false);
+            model->create(device_, *data, skinned_pass_, texture_lod, false, texel_need);
         } catch (const std::exception& e) {
             std::cerr << "[Streaming] No se pudo subir un modelo: " << e.what() << "\n";
             model.reset();
@@ -384,7 +384,47 @@ void VulkanRenderer::finishModelJobs(std::uint32_t first, std::uint32_t last) {
 // dibujaba), sus mallas y texturas salen de la GPU; en cuanto una instancia
 // se acerca, vuelve a subirse desde la copia de la CPU en otro hilo y entra
 // cuando esta lista. El detalle de las texturas cambia igual: el modelo se
-// rehace en otro hilo y mientras tanto se ve el de antes.
+// rehace en otro hilo y mientras tanto se ve el de antes. Que mips necesita
+// cada uno no sale de lo grande que se ve sino de contar texeles contra
+// pixeles, como hace la GPU al elegir el mip (asset/TextureDetail.h).
+
+float VulkanRenderer::texelPixelsPerMeter(const scene::Camera& camera) const {
+    // A la resolucion de salida: el sesgo de mips de los escaladores ya pide los
+    // de esa imagen, y asi el presupuesto puede bajar la interna sin que las
+    // texturas entren y salgan. Una Render Texture, a la suya.
+    std::uint32_t height = std::max(render_extent_.height, 1u);
+    if (render_texture_target_ < 0) height = std::max(height, outputExtent().height);
+    const float bias = std::isfinite(user_graphics_.texture_lod_bias)
+                           ? std::clamp(user_graphics_.texture_lod_bias, -1.0f, 2.0f)
+                           : 0.0f;
+    return std::abs(camera.projection().m[1][1]) * 0.5f * static_cast<float>(height) * std::exp2(-bias);
+}
+
+float VulkanRenderer::texelNeed(const scene::Actor& actor, const core::Vec3& eye, float pixels_per_meter,
+                                bool orthographic) const {
+    if (orthographic) return actor.bounds_radius * pixels_per_meter;
+    float nearest = core::length(actor.bounds_center - eye) - actor.bounds_radius;
+    // Cerca de su esfera o dentro: la de una pared larga o una casa abarca mucho
+    // aire. Con su caja se sabe a cuanto esta de verdad.
+    if (nearest < actor.bounds_radius * 0.5f && actor.model < model_texels_.size() && model_texels_[actor.model].rigid) {
+        const ModelTexels& model = model_texels_[actor.model];
+        const std::vector<core::Mat4>& bones = actor.animator.boneMatrices();
+        nearest = std::max(nearest, asset::boxSurfaceDistance(bones.empty() ? actor.transform : actor.transform * bones[0],
+                                                              model.box_min, model.box_max, eye));
+    }
+    return actor.bounds_radius * pixels_per_meter / std::max(nearest, 0.2f);
+}
+
+int VulkanRenderer::wantedTextureLod(std::uint32_t model, float need) const {
+    const float texels = model < model_texels_.size() ? model_texels_[model].texels : -1.0f;
+    if (texels < 0.0f) return 2;
+    if (texels == 0.0f) return 0;  // una paleta: con menos mips se mezclan sus colores
+    // Con la VRAM justa, cada uno cede segun lo grande que se ve.
+    const float pixels = model < model_pixels_.size() ? model_pixels_[model] : 0.0f;
+    const float coverage = pixels / (0.5f * static_cast<float>(std::max(render_extent_.height, 1u)));
+    const float share = texture_pixel_scale_ > 1.0f ? std::pow(texture_pixel_scale_, asset::textureLodShare(coverage)) : 1.0f;
+    return std::clamp(asset::textureLodFor(texels, need / share) + texture_lod_bias_, 0, asset::kMaxTextureLod);
+}
 
 void VulkanRenderer::streamModels(const scene::Scene& scene) {
     const auto now = std::chrono::steady_clock::now();
@@ -416,7 +456,13 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
     const bool vram_pressure = model_streaming_ && vram_budget > 0 && (vram_used > vram_target || vram_crowded);
     const bool vram_relaxed = vram_budget > 0 && !vram_pressure &&
                               vram_used < vram_budget / 100 * std::min(kVramRelaxedPercent, vramTargetPercent());
+    vram_relaxed_ = vram_relaxed;
     const std::uint64_t vram_raise = vram_budget / 100 * vramRaisePercent();
+    // Lo que se tiene delante puede apurar mas mientras las texturas no pasen de
+    // su parte (un quinto): con otro programa ocupando la GPU, los destinos y las
+    // mallas la llenaban solos y las texturas se quedaban a un octavo para siempre.
+    const std::uint64_t vram_raise_near =
+        gpuMemoryBytes(GpuMemoryKind::Texture) < vram_budget / 5 ? std::max(vram_raise, vram_budget / 100 * 96) : vram_raise;
     // Lo que solo ven ya los rayos (modelos fuera de la GPU) no necesita sus mips grandes.
     ray_tracing_.setIdleTextureSize(vram_budget == 0 || vram_relaxed ? 0u : vram_pressure ? 256u : 512u);
     if (now - report_at > std::chrono::seconds(2)) {
@@ -478,7 +524,7 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
             // Aun hay quien tiene que bajar: que deje su sitio antes de pedir menos a todos.
             texture_hold_until_ = std::max(texture_hold_until_, now + std::chrono::seconds(2));
         } else if (texture_blocked_) {
-            texture_pixel_scale_ = std::min(texture_pixel_scale_ * 1.15f, 8.0f);
+            texture_pixel_scale_ = std::min(texture_pixel_scale_ * 1.15f, 16.0f);
             if (now >= texture_hold_until_) texture_hold_ = std::clamp(texture_hold_ * 2.0f, 3.0f, 48.0f);
             texture_hold_until_ = now + std::chrono::milliseconds(static_cast<int>(texture_hold_ * 1000.0f));
         } else if (texture_pixel_scale_ > 1.0f && now >= texture_hold_until_ && !vram_crowded &&
@@ -489,14 +535,12 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
         }
         texture_blocked_ = false;
     }
-    const auto wanted_lod = [&](float pixels) {
-        const float seen = pixels / texture_pixel_scale_;
-        const int lod = seen >= 400.0f ? 0 : seen >= 150.0f ? 1 : seen >= 50.0f ? 2 : 3;
-        return std::clamp(lod + texture_lod_bias_, 0, 3);
-    };
-    // Dos hilos a la vez como mucho: el resto espera su turno (los mas
-    // grandes en pantalla antes).
-    constexpr std::size_t kMaxJobs = 2;
+    const auto need_of = [&](std::uint32_t i) { return i < model_texel_need_.size() ? model_texel_need_[i] : 0.0f; };
+    // Con sitio de sobra se pide un poco antes de que haga falta: al acercarse,
+    // el mip ya esta cuando la GPU lo quiere.
+    const float ahead = vram_relaxed && texture_pixel_scale_ <= 1.0f ? 1.3f : 1.0f;
+    // Pocos hilos a la vez: el resto espera su turno (los que mas se notan antes).
+    const std::size_t kMaxJobs = vram_crowded ? 2 : 3;
     constexpr std::size_t kMaxLowerJobs = 4;  // con los que bajan de detalle (ceden sitio)
 
     // Vuelven los que se ven, con el detalle de texturas que ya piden.
@@ -518,21 +562,28 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
     std::sort(wanted.begin(), wanted.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& [pixels, index] : wanted) {
         if (model_jobs_.size() >= kMaxJobs) break;
-        launchModelJob(scene, index, texture_streaming_ ? wanted_lod(pixels) : 0, true);
+        if (!texture_streaming_) {
+            launchModelJob(scene, index, 0, true);
+        } else if (index < model_texels_.size() && model_texels_[index].texels >= 0.0f) {
+            launchModelJob(scene, index, wantedTextureLod(index, need_of(index) * ahead), true);
+        } else {  // nunca se ha subido: lo decide al leerlo
+            launchModelJob(scene, index, vram_relaxed ? asset::kMaxTextureLod : 2, true, false,
+                           vram_relaxed ? std::max(need_of(index), 1e-3f) : 0.0f);
+        }
     }
 
-    // Streaming de texturas por mips: el detalle que pide cada modelo por lo
-    // que mide en pantalla. Mas detalle: ya (los mas grandes antes); menos:
-    // tras 3 s pidiendolo.
+    // Streaming de texturas por mips: el detalle que pide cada modelo. Mas
+    // detalle: ya (los que mas se notan antes); menos: tras un rato pidiendolo.
     if (texture_streaming_ && model_jobs_.size() < kMaxLowerJobs) {
         int best = -1;
-        float best_pixels = -1.0f;
+        float best_score = -1.0f;
         int best_lod = 0;
         int lower = -1;  // el que mas espera bajando (cede sitio)
         int lower_lod = 0;
         texture_lowering_ = 0;
-        // Sin sitio, menos detalle en cuanto lo pide; con sitio, tras un rato (ir y volver no cuesta nada).
-        const float lower_wait = vram_pressure || texture_pixel_scale_ > 1.0f ? 0.5f : 3.0f;
+        // Sin sitio, menos detalle en cuanto lo pide; con sitio, tras un rato (ir y volver no
+        // cuesta nada); de sobra, bastante despues: al volver aun esta entera.
+        const float lower_wait = vram_pressure || texture_pixel_scale_ > 1.0f ? 0.5f : vram_relaxed ? 20.0f : 4.0f;
         for (std::uint32_t i = 0; i < count; ++i) {
             if (model_evicted_[i] || skinned_models_[i].submeshes().empty() || modelJobPending(i)) continue;
             // Sin texturas propias el detalle de texturas no cambia nada:
@@ -540,9 +591,11 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
             // tamano al acercarse o alejarse solo costaba y cambiaba su
             // version (los fundidos de LOD y las cajas guardadas la miran).
             if (scene.models()[i]->textures.empty()) continue;
-            const float pixels = i < model_pixels_.size() ? model_pixels_[i] : 0.0f;
             const int current = skinned_models_[i].textureLod();
-            const int want = wanted_lod(pixels);
+            const float need = need_of(i) * ahead;
+            int want = wantedTextureLod(i, need);
+            // Para bajar, con un cuarto de nivel de margen: en el borde no va y viene.
+            if (want > current) want = std::max(current, wantedTextureLod(i, need * 1.2f));
             if (want >= current) {
                 if (want == current) model_lod_since_[i] = now;
                 if (want > current) ++texture_lowering_;
@@ -556,8 +609,10 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
             }
             model_lod_since_[i] = now;
             if (now < model_lod_retry_[i]) continue;  // no cupo hace nada
-            if (pixels > best_pixels) {  // le falta detalle: el mas grande primero
-                best_pixels = pixels;
+            // Le falta detalle: primero el que se ve mas grande y mas le falta.
+            const float score = (i < model_pixels_.size() ? model_pixels_[i] : 0.0f) * static_cast<float>(current - want);
+            if (score > best_score) {
+                best_score = score;
                 best = static_cast<int>(i);
                 best_lod = want;
             }
@@ -568,6 +623,10 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
             const auto index = static_cast<std::uint32_t>(best);
             const SkinnedModel& model = skinned_models_[index];
             const bool rays = ray_tracing_.hasModel(index);
+            // (Un cuarto de media pantalla ya es "lo que se tiene delante".)
+            const bool close_up = index < model_pixels_.size() &&
+                                  model_pixels_[index] > 0.125f * static_cast<float>(render_extent_.height);
+            const std::uint64_t raise = close_up ? vram_raise_near : vram_raise;
             bool fits = false;
             int lod = best_lod;
             for (; lod < model.textureLod() && !fits; ++lod) {
@@ -575,7 +634,7 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
                 // Pegado al tope del sistema solo entra lo que cabe en los huecos que ya son nuestros.
                 fits = vram_budget == 0 || cost <= 0 ||
                        ((!vram_crowded || static_cast<std::uint64_t>(cost) <= vram_empty) &&
-                        vram_used + static_cast<std::uint64_t>(cost) <= vram_raise);
+                        vram_used + static_cast<std::uint64_t>(cost) <= raise);
                 if (!fits) continue;
                 if (cost > 0) {
                     vram_used += static_cast<std::uint64_t>(cost);

@@ -472,6 +472,8 @@ void testPhotorealPreset() {
           "AgX sin gradacion encima");
     check(s.bloom && approx(s.bloom_threshold, 0.0f) && s.bloom_intensity <= 0.05f, "bloom de lente (umbral 0, poco)");
     check(approx(s.fog_density, 0.0f), "sin niebla: la pone la perspectiva aerea");
+    // El aire de los primeros 60 m no vela lo oscuro (menos de un 2 %).
+    check(s.volumetric_density * 60.0f < 0.02f && s.aerial_perspective <= 1.0f, "aire limpio: el negro sigue negro");
     // Por defecto todo apagado (las escenas de antes no cambian).
     const gfx::PostProcessSettings defaults{};
     check(!defaults.physical_sun && !defaults.physical_sky && defaults.aerial_perspective == 0.0f &&
@@ -605,7 +607,23 @@ void testAutoExposureMetering() {
     check(approx(ae::adapt(INFINITY, 1.0f, 0.016f, 3.0f, 1.2f, true), 1.0f), "estado infinito: salta al objetivo");
     check(approx(ae::adapt(-2.0f, 1.0f, 0.016f, 3.0f, 1.2f, true, true), 1.0f), "corte de camara: sin transicion");
     check(approx(ae::adapt(-2.0f, 1.0f, 0.016f, 3.0f, 1.2f, false), 1.0f), "primer frame: sin transicion");
-    check(approx(ae::adapt(1.0f, 1.03f, 0.016f, 3.0f, 1.2f, true), 1.0f, 1e-6f), "zona muerta: no persigue 0.03 EV");
+    // Junto al objetivo va despacio, pero llega: se venga de donde se venga, la
+    // misma vista acaba con la misma exposicion.
+    float from_dark = -2.0f, from_light = 3.0f;
+    for (int i = 0; i < 60 * 15; ++i) {
+        from_dark = ae::adapt(from_dark, 0.4f, 1.0f / 60.0f, 3.0f, 1.2f, true);
+        from_light = ae::adapt(from_light, 0.4f, 1.0f / 60.0f, 3.0f, 1.2f, true);
+    }
+    check(std::abs(from_dark - from_light) < 0.004f && approx(from_dark, 0.4f, 0.004f), "la misma exposicion venga de donde venga");
+    // Y el ruido de la medida (0,03 EV de un frame a otro) no la hace temblar.
+    float steady = 0.4f, off = 0.0f, tremble = 0.0f;
+    for (int i = 0; i < 600; ++i) {
+        const float before = steady;
+        steady = ae::adapt(steady, 0.4f + (i % 2 == 0 ? 0.03f : -0.03f), 1.0f / 60.0f, 3.0f, 1.2f, true);
+        tremble = std::max(tremble, std::abs(steady - before));
+        off = std::max(off, std::abs(steady - 0.4f));
+    }
+    check(tremble < 0.001f && off < 0.01f, "el ruido de la medida no la hace temblar");
     const float step = ae::adapt(2.0f, -4.0f, 0.1f, 20.0f, 1.2f, true) - 2.0f;
     check(step < 0.0f && step >= -ae::kMaxEvPerSecond * 0.1f - 1e-4f, "tope de EV por segundo");
     const float up = ae::adapt(0.0f, 2.0f, 0.016f, 3.0f, 1.2f, true);

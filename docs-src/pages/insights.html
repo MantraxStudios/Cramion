@@ -128,7 +128,9 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
 <table>
   <thead><tr><th>CVar</th><th>Por defecto</th><th>Qué hace</th></tr></thead>
   <tbody>
-    <tr><td><code>anim.lod.Enabled</code></td><td>sí</td><td>LOD de animación: los personajes lejanos se animan menos veces por segundo (cada frame hasta <code>anim.lod.Near</code> m, 1 de 2 hasta <code>Mid</code>, 1 de 4 hasta <code>Far</code>, 1 de 8 más lejos y <code>Offscreen</code> detrás de la cámara). Los que tienen ragdoll, tela o motion matching van siempre a tiempo.</td></tr>
+    <tr><td><code>anim.lod.Enabled</code></td><td>sí</td><td>LOD de animación: los personajes lejanos se animan menos veces por segundo. Cuántas, lo dice lo que se notaría en pantalla (<code>anim.lod.PixelError</code>); <code>Near</code>, <code>Mid</code>, <code>Far</code> y <code>Offscreen</code> son el tope: como mucho 1 de 2 frames hasta <code>Mid</code> metros, 1 de 4 hasta <code>Far</code>, 1 de 8 más lejos. Los que tienen ragdoll, tela o motion matching van siempre a tiempo.</td></tr>
+    <tr><td><code>anim.lod.PixelError</code></td><td>0,5</td><td>Los píxeles que puede apartarse la pose de la de verdad. Con menos, se anima más a menudo. Un personaje grande en pantalla va siempre a todos los frames, esté a los metros que esté.</td></tr>
+    <tr><td><code>anim.lod.Interpolate</code></td><td>sí</td><td>Entre dos poses se ven las intermedias, así que a lo lejos nadie se mueve a saltos.</td></tr>
     <tr><td><code>fx.particles.Budget</code></td><td>30000</td><td>Partículas vivas como mucho en toda la escena: al acercarse al límite los emisores emiten menos, y nunca se pasa.</td></tr>
     <tr><td><code>fx.particles.CullDistance</code></td><td>120 m</td><td>Más lejos los emisores no emiten.</td></tr>
     <tr><td><code>fx.particles.CollisionDistance</code></td><td>40 m</td><td>Más lejos (o detrás de la cámara) las partículas no chocan con la física.</td></tr>

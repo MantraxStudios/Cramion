@@ -61,6 +61,12 @@ struct WaterBody {
     float swell_direction = 0.0f;  // grados (0 = +X)
 
     // --- Aspecto ---
+    // El color, de lo que lleva el agua (WaterOptics.h) en vez de los tres de
+    // abajo. Las escenas de antes no lo traen: siguen con sus colores.
+    bool natural_color = false;
+    float tannin = 2.6f;           // 1/m a 440 nm: lo que sueltan las hojas (ambar)
+    float sediment = 2.5f;         // g/m3 en suspension (barro)
+    float algae = 1.0f;            // mg/m3 de clorofila (verde)
     core::Vec3 shallow_color{0.10f, 0.42f, 0.38f};  // dispersion (lo que tine el agua)
     core::Vec3 deep_color{0.012f, 0.055f, 0.075f};   // color del agua profunda
     float clarity = 4.0f;          // metros hasta que el fondo casi no se ve

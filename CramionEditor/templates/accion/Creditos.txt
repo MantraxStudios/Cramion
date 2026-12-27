@@ -1,0 +1,84 @@
+DE DONDE SALE CADA COSA (plantillas de accion de CramionEngine)
+
+Todo se puede usar y repartir en juegos comerciales. Si publicas un juego con
+estos recursos, conserva este archivo o copia en tus creditos los apartados
+"Personajes" y "Animaciones": sus licencias piden que se nombre a los autores.
+Lo demas es CC0 (dominio publico) y no pide nada.
+
+PERSONAJES  (Modelos/Personajes)
+  Militares de la biblioteca Microsoft Rocketbox, adaptados: esqueleto reducido,
+  texturas rehechas y material nuevo.
+  https://github.com/microsoft/Microsoft-Rocketbox  -  licencia MIT
+
+    MIT License
+
+    Copyright (c) 2020 Microsoft
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+ANIMACIONES  (Animaciones)
+  - Andar, trotar y correr hacia delante: de Microsoft Rocketbox (MIT, arriba).
+  - Andar hacia atras y de lado: The 100STYLE Dataset - Ian Mason (estilos Rushed
+    y LegsApart). https://ianxmason.github.io/100style
+    Creative Commons Attribution 4.0
+    https://creativecommons.org/licenses/by/4.0/  -  modificados: pasados a otro
+    esqueleto, recortados en bucle y con las manos en el fusil.
+  - Salto y voltereta: "Universal Animation Library", de Quaternius.
+    https://quaternius.com  -  CC0
+  - Lo demas (posturas con el fusil, recargas, cubrirse): hecho para CramionEngine.
+
+OBJETOS  (Modelos/Props, menos los Kit_*)
+  Poly Haven, https://polyhaven.com  -  CC0. Con menos poligonos y texturas de 1K;
+  la lona del coche, aclarada. Cada archivo conserva el nombre que tiene alli
+  ("ammo_box", "drill_press_01"...); gate_*, crane_* y ducto_recto son piezas de
+  "large_iron_gate", "overhead_crane" y "modular_airduct_rectangular_01".
+
+OBJETOS Kit_*, FUSIL, VAINAS, FOGONAZOS Y EL NIVEL
+  Modelados por codigo para CramionEngine (tools/plantillas). El fusil es
+  inventado: ni marcas ni modelos reales.
+
+PISTOLA
+  "service_pistol", de Poly Haven  -  CC0. Sin los textos que llevaba grabados.
+
+TEXTURAS
+  - Texturas/Nivel: Poly Haven, CC0, retocadas y mezcladas.
+  - Texturas/Calcos, Texturas/Efectos e Interfaz: hechas para CramionEngine. Los
+    rotulos de los calcos estan escritos con Allerta Stencil, Share Tech Mono y
+    Barlow Condensed (letras con SIL Open Font License 1.1).
+
+LETRA  (Interfaz/Fuentes)
+  Barlow Condensed, de The Barlow Project Authors.
+  https://github.com/jpt/barlow  -  SIL Open Font License 1.1 (OFL.txt, al lado)
+
+SONIDOS  (Sonidos): mezclas hechas para CramionEngine a partir de grabaciones CC0
+  - Disparos: "The Free Firearm Sound Library", de Ben Jaszczak, Brian Nelson,
+    Kevin Heras y Matthew Nanney.
+    https://opengameart.org/content/the-free-firearm-sound-library
+  - De https://opengameart.org:
+      "100 CC0 SFX", "100 CC0 SFX #2", "100 CC0 metal and wood SFX" y
+      "75 CC0 breaking / falling / hit sfx", de rubberduck
+      "2 Gun Reloads", de StarNinjas
+      "Gun Reload Sound Effects", de BMacZero
+      "Gun reload sounds", de SpringySpringo
+      "Handgun Reload Sound Effect", de zer0_sol
+      "Different steps on wood, stone, leaves, gravel and mud", de TinyWorlds
+      "Fantozzi's Footsteps (Grass/Sand & Stone)", de qubodup
+      "Heartbeat sounds", de bart
+      "windy ambient noise", de Some Weirdo
+  - Lo que falta (golpes graves, silbidos de bala, zumbidos, avisos): sintetizado.

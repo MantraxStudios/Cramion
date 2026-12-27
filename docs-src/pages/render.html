@@ -8,6 +8,10 @@
   Todo esto se puede cambiar también desde un script (un menú de opciones del juego) con el namespace
   <a href="graphics.html">Graphics</a>.
 </p>
+<p>
+  Para un juego con el aspecto de una consola de los noventa hay otro pipeline, que se cambia por este en marcha: el
+  <a href="pipeline-psx.html">PSX</a>.
+</p>
 
 <h3 id="ajustes">Ajustes de render</h3>
 <table>
@@ -214,8 +218,14 @@
   defecto es el <strong>SSAO</strong> (16 muestras en una semiesfera). Con la CVar <code>render.ao.Gtao</code> se usa en su
   lugar el <strong>GTAO</strong> (por horizontes, como XeGTAO): no oscurece las superficies planas ni vistas de refilón y da la
   <em>normal doblada</em> (por dónde llega la luz), con la que el cielo ilumina mejor los rincones y los reflejos se tapan en
-  los huecos. Va desde el nivel Medio; en un PC de gama baja sigue el SSAO, y con la GI por rayos no hay ninguno de los dos.
+  los huecos. Va desde el nivel Medio; en un PC de gama baja sigue el SSAO.
   Con TAA o escalado temporal su patrón cambia cada frame y se acumula.
+</p>
+<p>
+  Con la <strong>GI por rayos</strong> no hace falta ninguno de los dos, pero sí el <strong>contacto</strong>: esos rayos van a
+  media resolución y pasan por un filtro, así que no llegan al borde de unos pies en el suelo ni a una junta, y las cosas parecen
+  flotar. Ahí el GTAO se queda solo con lo que está a menos de 25 cm. Se ajusta con <code>render.ao.Contact</code> (0 a 1) y
+  <code>render.ao.ContactRadius</code> (metros). Con el path tracing no se calcula: lo resuelven sus rayos.
 </p>
 <p>
   En el <strong>modo compatible</strong> (Android, Vulkan 1.0) hay una versión ligera: un corte con 4 pasos a cada lado (8
@@ -501,6 +511,9 @@ Graphics::setPost("fog_banks", 0.85);</code></pre>
     —todas sus instancias más pequeñas que <code>render.streaming.MinPixels</code> (medio píxel) en pantalla— libera sus
     mallas y texturas de la GPU y vuelve solo en cuanto se acerca. En un mundo grande, lo que queda lejos no ocupa VRAM.
     <code>Graphics::get("models_evicted")</code> dice cuántos están fuera.</li>
+  <li><strong>Texturas</strong>: cada modelo tiene en la GPU los mips que se ven. Se cuenta cuántos texeles caen en cada píxel de
+    la pantalla en su punto más cercano, así que lo que tienes delante lleva todo su detalle también con DLSS o FSR. Si la memoria
+    se llena, lo primero que lo pierde es lo lejano.</li>
 </ul>
 <p>
   Todo se ajusta con las CVars <code>render.streaming.*</code> (<em>Ventana &gt; Variables (CVars) y memoria</em>, la

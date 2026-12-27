@@ -417,8 +417,12 @@ add_executable(CramionCoreTests
     "${CMAKE_CURRENT_SOURCE_DIR}/src/environment/Environment.cpp"
     # Components.cpp registra KeyframeAnimation (reflect).
     "${CMAKE_CURRENT_SOURCE_DIR}/src/anim/Keyframes.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/anim/AnimationLod.cpp"
     # Components.cpp registra Outline (reflect; RM-capas).
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ecs/Outline.cpp"
+    # Components.cpp ensena las opciones del pipeline que se usa.
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ecs/RenderPipelineSettings.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/cvar/CVar.cpp"
 )
 target_include_directories(CramionCoreTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(CramionCoreTests PRIVATE Cramion::FX EnTT::EnTT nlohmann_json::nlohmann_json)
@@ -435,6 +439,11 @@ target_compile_options(CramionPhysicsTests PRIVATE -Wall -Wextra)
 add_executable(CramionFeatures21Tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/Features21Tests.cpp")
 target_link_libraries(CramionFeatures21Tests PRIVATE Cramion::Core)
 target_compile_options(CramionFeatures21Tests PRIVATE -Wall -Wextra)
+
+# --- Pruebas del fuego y el humo simulados (consola, sin GPU) ---
+add_executable(CramionFireTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/FireTests.cpp")
+target_link_libraries(CramionFireTests PRIVATE Cramion::Core)
+target_compile_options(CramionFireTests PRIVATE -Wall -Wextra)
 
 # --- Pruebas de las optimizaciones del roadmap (Insights, particulas, scripting) ---
 add_executable(CramionOptimizationTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/OptimizationTests.cpp")
@@ -547,6 +556,14 @@ add_executable(CramionOutputTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/OutputTests
 target_link_libraries(CramionOutputTests PRIVATE Cramion::Core)
 target_compile_options(CramionOutputTests PRIVATE -Wall -Wextra)
 
+# --- Pruebas del cambio de pipeline (realista / PSX) y sus mandos (consola, sin GPU) ---
+add_executable(CramionRenderPipelineTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/RenderPipelineTests.cpp")
+target_link_libraries(CramionRenderPipelineTests PRIVATE Cramion::Core)
+target_compile_options(CramionRenderPipelineTests PRIVATE -Wall -Wextra)
+# Lee los fuentes de los shaders (las constantes que repiten).
+target_compile_definitions(CramionRenderPipelineTests PRIVATE
+    CRAMION_SHADER_DIR="${CMAKE_SOURCE_DIR}/CramionFX/shaders")
+
 # --- Pruebas de las sondas de reflexion colocadas y el empaquetado de la luz (consola, sin GPU) ---
 add_executable(CramionReflectionProbeTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/ReflectionProbeTests.cpp")
 target_link_libraries(CramionReflectionProbeTests PRIVATE Cramion::Core)
@@ -608,6 +625,12 @@ target_compile_options(CramionSceneLoadTests PRIVATE -Wall -Wextra)
 add_executable(CramionMeshTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/MeshTests.cpp")
 target_link_libraries(CramionMeshTests PRIVATE Cramion::Core)
 target_compile_options(CramionMeshTests PRIVATE -Wall -Wextra)
+
+# --- Pruebas de la geometria virtualizada (consola): la jerarquia de clusteres,
+# sus cortes sin grietas, el error y la cache ---
+add_executable(CramionClusterTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/ClusterTests.cpp")
+target_link_libraries(CramionClusterTests PRIVATE Cramion::Core)
+target_compile_options(CramionClusterTests PRIVATE -Wall -Wextra)
 
 # --- Pruebas del cargador de FBX con ufbx y de las formas de mezcla (consola).
 # Con carpetas como argumentos, paridad assimp/ufbx de sus .fbx ---
@@ -714,6 +737,15 @@ add_executable(cramion_render_bench "${CMAKE_CURRENT_SOURCE_DIR}/tools/RenderBen
 target_link_libraries(cramion_render_bench PRIVATE Cramion::FX)
 set_target_properties(cramion_render_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bench")
 cramionfx_deploy(cramion_render_bench)
+
+# Herramienta: banco de la geometria virtualizada (VirtualGeometry.h): muchas
+# copias de una roca de millones de triangulos, con y sin jerarquia de clusteres,
+# contra la malla completa; saltos de detalle con la camara en marcha (--flight) y
+# huecos (--holes). Junto al otro banco (los mismos shaders).
+add_executable(cramion_virtual_bench "${CMAKE_CURRENT_SOURCE_DIR}/tools/VirtualGeometryBench.cpp")
+target_link_libraries(cramion_virtual_bench PRIVATE Cramion::FX)
+set_target_properties(cramion_virtual_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bench")
+cramionfx_deploy(cramion_virtual_bench)
 
 # Herramienta: banco de pruebas del streaming por prefabs (ventana invisible):
 # instancia, activa/desactiva y destruye celdas de un proyecto (por defecto las

@@ -17,6 +17,7 @@
 #include <CramionFX/asset/Model.h>
 #include <CramionFX/core/Math.h>
 
+#include <cstdint>
 #include <vector>
 
 namespace cramion::ik {
@@ -50,6 +51,22 @@ core::Quat nodeRotation(const Pose& pose, int node);
 // blando solo frena lo que se estira de mas). false si no es una cadena valida.
 bool twoBone(const Pose& pose, int upper, int mid, int end, const core::Vec3& target, const core::Vec3* pole,
              float weight, const core::Vec3* bend_hint = nullptr);
+
+// El objetivo de una mano o un pie, sin retraso: se sigue tal cual. Solo si
+// cambia de objeto (`key`) o salta de sitio va alli en un momento: lo que falta
+// para llegar se gasta poco a poco. Amortiguarlo en el mundo dejaba la mano 30 cm
+// por detras del guardamanos del arma al andar.
+struct GoalFollow {
+    bool valid = false;
+    std::uint64_t key = 0;
+    core::Vec3 model{};    // donde estaba el objetivo el frame anterior (modelo)
+    core::Vec3 world{};    // y en el mundo
+    core::Vec3 pending{};  // lo que falta para llegar (modelo)
+};
+// Donde poner la mano este frame (modelo). `follow` 0..1: la parte de lo que
+// falta que se recorre en este frame.
+core::Vec3 followGoal(GoalFollow& state, std::uint64_t key, const core::Vec3& model, const core::Vec3& world,
+                      float follow, float delta_seconds);
 
 // Cadena de varios huesos (patas de animal de 3 segmentos, cuellos, colas,
 // tentaculos): `joints` va del de arriba al extremo, cada uno hijo del

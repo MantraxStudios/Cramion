@@ -566,6 +566,7 @@ std::size_t setManualLods(ModelData& model, const std::vector<const ModelData*>&
     }
 
     if (!model.lods.empty()) {
+        model.automatic_detail = false;
         std::cout << "[Modelo] " << model.name << ": " << model.lods.size() << " LODs a mano (" << base_triangles;
         for (const MeshLod& lod : model.lods) {
             std::size_t triangles = 0;

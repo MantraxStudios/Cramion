@@ -241,11 +241,14 @@ std::vector<std::vector<std::uint8_t>> terrainAlbedo(const TerrainPass::RayTraci
                 const core::Vec3 blades = s.grass_color * (1.0f - dry) + s.grass_dry_color * dry;
                 color = color * (1.0f - coverage * 0.9f) + blades * (coverage * 0.9f);
             }
+            // La capa que manda, en el alfa (solo se lee sin filtrar, del mip 0):
+            // su foto es la que ponen encima los reflejos nitidos (groundPhoto).
+            const auto top = static_cast<std::uint32_t>(std::max_element(weights, weights + layers) - weights);
             std::uint8_t* out = base.data() + (static_cast<std::size_t>(y) * size + x) * 4;
             out[0] = static_cast<std::uint8_t>(std::clamp(color.x, 0.0f, 1.0f) * 255.0f + 0.5f);
             out[1] = static_cast<std::uint8_t>(std::clamp(color.y, 0.0f, 1.0f) * 255.0f + 0.5f);
             out[2] = static_cast<std::uint8_t>(std::clamp(color.z, 0.0f, 1.0f) * 255.0f + 0.5f);
-            out[3] = 255;
+            out[3] = static_cast<std::uint8_t>(top * 32 + 16);
         }
     }
     mips.push_back(std::move(base));
@@ -270,6 +273,26 @@ std::vector<std::vector<std::uint8_t>> terrainAlbedo(const TerrainPass::RayTraci
         level = next;
     }
     return mips;
+}
+
+// Las fotos del suelo, para los reflejos nitidos.
+RayTracing::GroundPhotos groundPhotos(const TerrainPass::RayTracingSource& s) {
+    static_assert(kMaxTerrainLayers == RayTracing::kGroundLayers);
+    RayTracing::GroundPhotos photos;
+    photos.owner = s.photos;
+    photos.color = s.photo_color;
+    photos.normal = s.photo_normal;
+    photos.color_format = s.photo_color_format;
+    photos.normal_format = s.photo_normal_format;
+    photos.color_mips = s.photo_color_mips;
+    photos.normal_mips = s.photo_normal_mips;
+    photos.size = s.size;
+    photos.height = s.origin.y;
+    for (std::uint32_t i = 0; i < kMaxTerrainLayers; ++i) {
+        const TerrainPass::RayTracingSource::Photo& photo = s.layer_photos[i];
+        photos.layers[i] = RayTracing::GroundLayer{photo.metres, photo.mean, photo.tint, photo.relief};
+    }
+    return photos;
 }
 
 std::uint32_t terrainAlbedoSize(const TerrainPass::RayTracingSource& s) {
@@ -419,6 +442,7 @@ void VulkanRenderer::buildRayTracingScene(const scene::Scene& scene) {
         material.texture = static_cast<std::int32_t>(terrain.texture);
         mesh.materials.push_back(material);
         mesh.updatable = true;
+        mesh.ground = true;
         extra.meshes.push_back(std::move(mesh));
 
         RayTracing::ExtraTexture texture;
@@ -483,7 +507,7 @@ void VulkanRenderer::buildRayTracingScene(const scene::Scene& scene) {
     rt_trees_valid_ = false;
     path_tracing_reset_ = true;
     std::cout << "[Vulkan] Escena de rayos: " << models.size() << " modelos, " << rt_terrains_.size() << " terreno(s), "
-              << (foliage_pass_.albedoLayers() > 0 ? FoliagePass::kSpecies : 0u) << " especies de arboles en "
+              << (foliage_pass_.albedoLayers() > 0 ? foliage_pass_.species().size() : 0u) << " especies de arboles en "
               << std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count()
               << " ms\n";
 }
@@ -660,6 +684,15 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
                 terrain.last_texture = now;
             }
         }
+        // Las fotos de su suelo: las capas llegan del disco despues que el terreno.
+        if (source.photos.get() != terrain.photos || source.look_revision != terrain.photos_revision ||
+            source.origin.y != terrain.photos_height) {
+            ray_tracing_.setGround(terrain.extra, groundPhotos(source));
+            terrain.photos = source.photos.get();
+            terrain.photos_revision = source.look_revision;
+            terrain.photos_height = source.origin.y;
+            path_tracing_reset_ = true;
+        }
         if (source.visible) {
             instances.push_back(RayTracing::Instance{
                 rt_extra_base_ + terrain.extra, core::translate(source.origin),
@@ -794,6 +827,7 @@ bool VulkanRenderer::placeRtTerrains(const std::vector<TerrainPass::RayTracingSo
             material.roughness = 0.9f;
             mesh.materials.push_back(material);
             mesh.updatable = true;
+            mesh.ground = true;
             RayTracing::ExtraTexture texture;
             texture.size = texture_size;
             texture.mips = cached->albedo;
@@ -812,6 +846,7 @@ bool VulkanRenderer::placeRtTerrains(const std::vector<TerrainPass::RayTracingSo
         slot->splat_resolution = source.splat_resolution;
         slot->height_revision = cached->height_revision;
         slot->look_revision = cached->look_revision;
+        slot->photos_revision = 0;  // (el hueco pudo ser de otro terreno)
         slot->last_update = now;
         slot->last_texture = now;
         path_tracing_reset_ = true;

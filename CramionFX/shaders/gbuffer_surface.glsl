@@ -42,6 +42,9 @@ layout(set = 0, binding = 3) uniform WeatherBuffer {
     // irradiancia; y = fuerza de la sombra horneada del sol; z = vista de
     // depuracion (1 irradiancia, 2 visibilidad del sol, 3 UV2/densidad).
     vec4 lightmap;
+    // Detalle de cerca (close_detail.glsl): x = fuerza (0 = apagado), y = sesgo
+    // de mips del sampler de los materiales.
+    vec4 detail;
 } weather;
 // Atlas de las imagenes de los decals (DecalAtlas.h): capa = imagen (color,
 // normal, ORM o emision). Una sola textura tambien en el modo compatible y la
@@ -75,6 +78,30 @@ vec4 surface_shading = vec4(0.0);
 // antialiasing especular. Con todo eso el shader necesitaba tantos registros
 // que una GPU de movil lo corria con pocos hilos a la vez.
 layout(constant_id = 9) const bool kSurfaceLite = false;
+
+// Pipeline PSX (kPsx, constante 30): luz por vertice, mapeo afin y texturas sin
+// filtrar. Quien lo incluye pone la luz de su vertice en surface_psx_light
+// (rgb = luces locales, a = coseno del sol, ya de la cara que se ve) y
+// writeSurface la escribe donde la espera psxMain (lighting_body.glsl).
+#define CRAMION_PSX_FRAGMENT 1
+#include "psx_common.glsl"
+vec4 surface_psx_light = vec4(0.0);
+bool surface_psx_voxel = false;  // es un bloque: las luces con skip_voxels no le llegan
+// Caras planas: la normal de su triangulo, antes de recortar nada (0 = va con la
+// suya: las hojas y la hierba). Hacia el lado de `n`.
+vec3 surface_psx_face = vec3(0.0);
+vec3 psxFace(vec3 position, vec3 n) {
+    if (psx.info.y < 2u) return vec3(0.0);
+    vec3 face = cross(dFdx(position), dFdy(position));
+    float size = dot(face, face);
+    if (size < 1e-20) return vec3(0.0);
+    face *= inversesqrt(size);
+    return dot(face, n) < 0.0 ? -face : face;
+}
+// Una textura del material: la lectura de siempre o, en el PSX, la suya.
+vec4 surfaceTexture(sampler2D map, vec2 uv, vec2 dx, vec2 dy) {
+    return kPsx ? psxTexture(map, uv, dx, dy) : textureGrad(map, uv, dx, dy);
+}
 
 // false: el objeto no recibe decals (MeshRenderer.receive_decals: los
 // personajes bajo el indicador de un area). Lo pone quien incluye antes de
@@ -126,6 +153,10 @@ vec3 multiBounceAoSurface(float ao, vec3 albedo) {
 // (inf) y el motion blur/TAA/escaladores los convertian en NaN. Va a cero y,
 // por si acaso, acotado (mas de 16 pantallas no significa nada).
 void writeVelocity(vec4 current_clip, vec4 previous_clip) {
+    if (kPsx) {  // (en esos varyings va la luz del vertice)
+        out_velocity = vec2(0.0);
+        return;
+    }
     if (current_clip.w <= 1e-6 || previous_clip.w <= 1e-6) {
         out_velocity = vec2(0.0);
         return;
@@ -522,8 +553,30 @@ void writeSurface(vec4 albedo, vec3 n, vec3 normal, vec3 tangent_normal, vec3 aa
     }
     if (lightmap_debug > 0 && !lightmapped) emissive = vec3(0.0);
 
+    // --- Pipeline PSX: la luz del vertice, ya puesta sobre el color ---
+    // Las luces locales van con la emision y el coseno del sol en el sitio de la
+    // rugosidad: psxMain solo le pone la sombra. Lo Unlit (modelo 8), su color
+    // como emision, que es lo que hace lighting.frag con el.
+    if (kPsx) {
+        vec4 light = surface_psx_light;
+        if (psx.info.y != 0u) {
+            vec4 other_side;
+            if (dot(surface_psx_face, surface_psx_face) > 0.0) normal = surface_psx_face;
+            psxLight(world_position, normal, surface_psx_voxel, light, other_side);
+        }
+        albedo.rgb = psxColor(albedo.rgb);
+        bool unlit = int(surface_shading.r * 255.0 + 0.5) == 8;
+        emissive += toLinear(albedo.rgb) * (unlit ? vec3(1.0) : light.rgb);
+        if (unlit) albedo.rgb = vec3(0.0);
+        roughness = light.a;
+        metallic = 0.0;
+        // Sin Z-buffer, la profundidad del bufer va a huecos: la de verdad, en
+        // los 32 bits del modelo de sombreado, que aqui no se usan.
+        surface_shading = psx.depth.x > 0.0 ? unpackUnorm4x8(floatBitsToUint(psxTrueDepth(world_position))) : vec4(0.0);
+    }
+
     // --- Antialiasing especular (Tokuyoshi 2019) ---
-    if (!kSurfaceLite) {
+    if (!kSurfaceLite && !kPsx) {
         vec3 du = dFdx(aa_normal);
         vec3 dv = dFdy(aa_normal);
         float variance = kSpecularAaVariance * (dot(du, du) + dot(dv, dv));

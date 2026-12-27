@@ -41,7 +41,7 @@ void main() {
     // (Los arboles solo se giran en estos rumbos: FoliageInstance::make.) Una por
     // individuo en los realistas; en los clasicos, por especie.
     uint yaws = uint(push.look.y + 0.5);
-    uint crown = push.look.x > 0.5 ? foliageTree(inst.packed) : min(foliageSpecies(inst.packed), 2u);
+    uint crown = push.look.x > 0.5 ? foliageTree(inst.packed) : foliageSpecies(inst.packed);
     uint layer = crown * yaws + (inst.packed & 1023u) / (1024u / yaws);
     Silhouette silhouette = silhouettes[layer];
     vec2 corner = vec2(float(gl_VertexIndex & 1), float((gl_VertexIndex >> 1) & 1));

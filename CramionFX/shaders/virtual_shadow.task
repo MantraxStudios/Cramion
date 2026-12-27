@@ -1,0 +1,70 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+#extension GL_GOOGLE_include_directive : require
+
+// Geometria virtualizada, sombras del sol: un grupo por nodo candidato del actor
+// y un hilo por cluster. En una cascada todos los texeles miden lo mismo: el
+// error que se puede dejar es un numero fijo (no depende de la camara), asi que
+// la sombra no cambia de detalle al moverse. Y ese error es solo el de la forma: las
+// normales y las texturas no se ven en ella. Todo en el espacio del modelo.
+//
+// Como shadow_meshlet.task: solo se miran x e y (el depth clamp deja que lo de
+// delante del plano cercano proyecte) y lo que mira hacia donde van los rayos se
+// quita solo en mallas cerradas.
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+#include "virtual_common.glsl"
+
+layout(std430, set = 0, binding = 1) readonly buffer VirtualClusters { VCluster clusters[]; };
+layout(std430, set = 0, binding = 4) readonly buffer VirtualNodes { VNode nodes[]; };
+layout(std430, set = 0, binding = 5) readonly buffer VirtualShadowNodes { uint shadow_nodes[]; };
+
+layout(push_constant) uniform PushConstants {
+    mat4 model_view_projection;
+    vec4 light_direction;  // hacia donde van los rayos, en el espacio del modelo; w = error que se admite
+    uint first_node;       // en shadow_nodes
+    uint flags;            // bit 0: descartar lo que mira hacia atras
+    uint pad0;
+    uint pad1;
+} push;
+
+struct Payload {
+    uint first_cluster;
+    uint mask;
+};
+taskPayloadSharedEXT Payload payload;
+
+shared uint visible_mask;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) visible_mask = 0u;
+    barrier();
+
+    VNode node = nodes[shadow_nodes[push.first_node + gl_WorkGroupID.x]];
+    uint i = gl_LocalInvocationIndex;
+    float allowed = push.light_direction.w;
+    if (i < node.cluster_count && nodeParentShape(node) > allowed && nodeMinShape(node) <= allowed) {
+        VCluster cluster = clusters[node.first_cluster + i];
+        bool keep = clusterShape(cluster) <= allowed;
+        if (keep) {
+            mat4 m = push.model_view_projection;
+            vec3 row_x = vec3(m[0][0], m[1][0], m[2][0]);
+            vec3 row_y = vec3(m[0][1], m[1][1], m[2][1]);
+            vec4 clip = m * vec4(cluster.center_radius.xyz, 1.0);
+            // La caja en la direccion de cada lado del rectangulo de la luz.
+            float rx = dot(abs(row_x), cluster.extent_error.xyz);
+            float ry = dot(abs(row_y), cluster.extent_error.xyz);
+            keep = abs(clip.x) <= clip.w + rx && abs(clip.y) <= clip.w + ry;
+        }
+        if (keep && (push.flags & 1u) != 0u) {
+            vec4 cone = unpackSnorm4x8(cluster.cone);
+            keep = cone.w >= 1.0 || dot(push.light_direction.xyz, normalize(cone.xyz)) < cone.w;
+        }
+        if (keep) atomicOr(visible_mask, 1u << i);
+    }
+    barrier();
+    payload.first_cluster = node.first_cluster;
+    payload.mask = visible_mask;
+    EmitMeshTasksEXT(uint(bitCount(visible_mask)), 1u, 1u);
+}

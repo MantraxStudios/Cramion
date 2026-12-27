@@ -254,6 +254,7 @@ struct Dropdown {
     core::Vec3 highlight{0.20f, 0.45f, 0.90f};
     float corner_radius = 6.0f;
     int max_visible = 6;  // opciones a la vez en la lista (el resto con la rueda)
+    std::string font;     // .ttf / .otf en Assets (vacia = la del motor)
     Uuid target{};
     std::string on_change;  // function X:OnCalidad(indice)  (desde 1; texto: entity.dropdownText)
     // En ejecucion

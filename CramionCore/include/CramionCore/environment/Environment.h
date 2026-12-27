@@ -159,6 +159,7 @@ struct Environment {
     // --- Clima ---
     WeatherPreset weather = WeatherPreset::Clear;
     float transition_time = 8.0f;     // s al cambiar de clima
+    float extra_clouds = 0.0f;        // se suma a la cobertura del clima (-1..1): un dia claro con cumulos
     bool random_weather = false;
     float min_duration = 120.0f;      // s que dura cada clima al azar
     float max_duration = 360.0f;

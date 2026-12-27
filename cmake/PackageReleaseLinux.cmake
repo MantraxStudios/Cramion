@@ -40,6 +40,12 @@ if(EXISTS "${BIN_DIR}/suelos/FUENTES.txt")
 else()
     message(WARNING "Falta suelos/ (fotos del suelo): el generador de terreno usara sus texturas generadas.")
 endif()
+# Plantillas del Hub: sus scripts, modelos, texturas y sonidos.
+if(EXISTS "${BIN_DIR}/plantillas")
+    file(COPY "${BIN_DIR}/plantillas" DESTINATION "${stage}")
+else()
+    message(WARNING "Falta plantillas/: el Hub solo podra crear proyectos vacios.")
+endif()
 # FFmpeg de CRAMION_FFMPEG_ROOT (con pkg-config son las del sistema): sus .so
 # las copia la compilacion junto al editor.
 file(GLOB ffmpeg_libs "${BIN_DIR}/libavformat.so*" "${BIN_DIR}/libavcodec.so*" "${BIN_DIR}/libavutil.so*"
@@ -89,7 +95,7 @@ Requisitos
 - Scripts de C++: clang++ instalado (clangd opcional, para el autocompletado).
 - Shaders propios (.crshader): libshaderc (paquete libshaderc1 o shaderc).
 
-No separes los ejecutables de las carpetas shaders/, editor_icons/, suelos/ y sdk/.
+No separes los ejecutables de las carpetas shaders/, editor_icons/, suelos/, plantillas/ y sdk/.
 En Linux el motor no se actualiza solo: descarga el tar nuevo de la web.
 
 Documentacion: docs/manual/index.html y docs/index.html.

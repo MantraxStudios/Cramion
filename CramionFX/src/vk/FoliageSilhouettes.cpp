@@ -295,7 +295,11 @@ void FoliageSilhouettes::destroy() {
 }
 
 void FoliageSilhouettes::setCrowns(std::vector<Crown> crowns, std::uint32_t yaws, std::uint32_t size) {
-    if (crowns.size() * yaws > kMaxLayers) crowns.resize(kMaxLayers / yaws);
+    // Las copas que no quepan se quedan sin silueta (va su malla).
+    static_assert(kMaxCrowns <= 64);
+    std::uint32_t most = kMaxLayers;
+    if (device_ != nullptr) most = std::min(most, device_->physicalDevice().getProperties().limits.maxImageArrayLayers);
+    if (crowns.size() * yaws > most) crowns.resize(most / yaws);
     const std::uint32_t before = layers();
     const std::uint32_t before_size = size_;
     crowns_ = std::move(crowns);
@@ -371,10 +375,11 @@ void FoliageSilhouettes::bake(const vk::raii::CommandBuffer& cmd, std::uint32_t 
 
 void FoliageSilhouettes::update(const vk::raii::CommandBuffer& cmd, const Vec3& to_sun, std::uint64_t revision,
                                 const VulkanBuffer& vertices, const VulkanBuffer& indices, std::span<const Mesh> meshes,
-                                std::uint32_t used, const vk::raii::DescriptorSet& tree_set) {
+                                std::uint64_t used, const vk::raii::DescriptorSet& tree_set) {
     using Stage = vk::PipelineStageFlagBits2;
     using Access = vk::AccessFlagBits2;
     if (*draw_pipeline_ == nullptr || layers() == 0 || meshes.size() < crowns_.size()) return;
+    if (crowns_.size() < 64) used &= (std::uint64_t{1} << crowns_.size()) - 1;
     // Cuales tocan: todas si cambiaron las especies o el sol salto (cinco grados),
     // y si gira poco a poco, las que mas se apartan (de un grado en adelante).
     constexpr float kTurn = 0.99985f;

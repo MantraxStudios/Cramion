@@ -36,12 +36,15 @@ layout(set = 0, binding = 0) uniform CameraBuffer {
 layout(set = 0, binding = 1) uniform sampler2D g_depth;
 layout(set = 0, binding = 2) uniform sampler2D g_normal;
 
-// GpuBloomPush: texel = 1 / tamano, frame = semilla del patron temporal
-// (0 = fijo), radius = radio del efecto (m).
+// GpuGtaoPush: texel = 1 / tamano, frame = semilla del patron temporal
+// (0 = fijo), radius = radio del efecto (m), power = contraste, amount = cuanto
+// se nota (la de contacto con la GI por rayos: radio corto y sin contraste).
 layout(push_constant) uniform Push {
     vec2 texel;
     float frame;
     float radius;
+    float power;
+    float amount;
 } push;
 
 layout(location = 0) in vec2 v_uv;
@@ -59,10 +62,8 @@ const int kSliceCount = 1;
 const int kSliceCount = 2;
 #endif
 const int kStepsPerSide = 4;
-// XeGTAO: falloff del ultimo 61,5 % del radio (lo lejano pesa menos) y la
-// potencia final (mas contraste, como su "FinalValuePower").
+// XeGTAO: falloff del ultimo 61,5 % del radio (lo lejano pesa menos).
 const float kFalloffRange = 0.615;
-const float kFinalPower = 2.2;
 // Pixeles minimos del primer paso: el propio pixel no se tapa a si mismo.
 const float kMinPixels = 1.3;
 // De lejos el radio ocupa pocos pixeles y ya no aporta (como ssao.frag).
@@ -251,8 +252,8 @@ void main() {
     }
 
     visibility = clamp(visibility / float(kSliceCount), 0.0, 1.0);
-    visibility = max(pow(visibility, kFinalPower), 0.03);
-    visibility = mix(visibility, 1.0, smoothstep(kFadeStart, kFadeEnd, view_depth));
+    visibility = max(pow(visibility, push.power), 0.03);
+    visibility = mix(1.0, visibility, push.amount * (1.0 - smoothstep(kFadeStart, kFadeEnd, view_depth)));
 
 #ifdef CRAMION_COMPAT
     writeAo(visibility, view_depth, world_normal);

@@ -8,139 +8,57 @@
   <thead><tr><th>Plantilla</th><th>Qué trae</th></tr></thead>
   <tbody>
     <tr><td><code>Vacío</code></td><td>Cielo físico, sol, cámara, un suelo con collider y post-procesado global.</td></tr>
-    <tr><td><code>Tercera persona</code></td><td>Un personaje con Rigidbody que corre (Shift) y salta (Espacio), cámara orbital (clic derecho y rueda), plataformas, rampas y monedas con marcador.</td></tr>
-    <tr><td><code>Tercera persona avanzada</code></td><td>Un personaje de Mixamo con las animaciones del Locomotion Pack: Blend Tree 2D, apuntar y moverse de lado, giros en el sitio, salto sincronizado, IK de pies, mirada y manos. Ver abajo.</td></tr>
-    <tr><td><code>IA y navegación</code></td><td>Un laberinto con NavMesh y guardias con NavAgent que patrullan y persiguen si te ven; llegar a la meta gana.</td></tr>
-    <tr><td><code>Mundo de bloques</code></td><td>Supervivencia como Minecraft: mundo infinito con biomas, cuevas, árboles y mar; romper, recoger, inventario de 36 huecos, 13 recetas, vida, hambre, aire, muerte y guardado.</td></tr>
-    <tr><td><code>MMO RPG</code></td><td>Un rol online en miniatura. Ver abajo.</td></tr>
-    <tr><td><code>Criaturas</code></td><td>IK de animales, Phys Bones y ragdoll con un perro y un maniquí. Ver abajo.</td></tr>
-    <tr><td><code>Online (multijugador)</code></td><td>Una arena por red: crear partida o unirse por IP, chat, marcador, monedas, balón con porterías y eventos. Ver abajo.</td></tr>
-    <tr><td><code>Mundo abierto (rendimiento)</code></td><td>Isla de 8 × 8 km con océano y unos 2 millones de árboles para medir el rendimiento. Ver abajo.</td></tr>
-    <tr><td><code>IA con máquinas de estados</code></td><td>Enemigos con la máquina <code>Enemigo.crfsm</code> (patrullar, perseguir, atacar, huir y volver); el script de C++ <code>Enemigo.cpp</code> hace cada estado. <code>F</code> para golpear.</td></tr>
-    <tr><td><code>Plataformas 2D</code></td><td>Pixel art: tilemap con Rule Tiles y Tilemap Collider 2D, jugador con Rigidbody 2D y Sprite Animator, 7 monedas con trigger 2D y cámara ortográfica que lo sigue. <code>A</code>/<code>D</code> o flechas y <code>Espacio</code>. Ver <a href="2d.html">2D</a>.</td></tr>
-    <tr><td><code>Realidad virtual (VR)</code></td><td>Como la VR Template de Unity: el Jugador VR con física, objetos que se cogen y se lanzan con las manos (XR Grabbable), una linterna con punto de agarre y un panel de UI en el mundo que se usa con el rayo y el gatillo, con su script de C++ (<code>MenuVR</code>). Ver <a href="realidad-virtual.html#plantilla">Realidad virtual</a>.</td></tr>
-    <tr><td><code>Coches</code></td><td>Un coche con Vehicle y 4 Wheel Collider en una pista con rampas y conos: motor con cambio automático, tracción trasera, cámara de persecución y velocímetro. <code>W</code>/<code>S</code>, <code>A</code>/<code>D</code>, <code>Espacio</code> freno de mano, <code>R</code> volver a la salida. Ver <a href="vehiculos.html">Vehículos</a>.</td></tr>
+    <tr><td><code>Acción en primera persona</code></td><td>Un asalto a una nave industrial: fusil y pistola, enemigos que se cubren, objetivos, pausa y final.</td></tr>
+    <tr><td><code>Acción en tercera persona</code></td><td>Un patio de contenedores al atardecer: cámara al hombro, coberturas, voltereta y los mismos enemigos.</td></tr>
+    <tr><td><code>Mundo: valle del río</code></td><td>Un valle de bosque de 2 × 2 km para recorrerlo a pie, con su río, sus playas de cantos, hora, clima y un vuelo de cámara.</td></tr>
+  </tbody>
+</table>
+<p>
+  Se abren con DLSS (o TAA donde no lo hay), la luz por rayos si tu gráfica la tiene y 60 FPS de objetivo. Los modelos, las fotos y
+  los sonidos son de uso libre; de dónde sale cada uno está en <code>Assets/Creditos.txt</code> del proyecto.
+</p>
+
+<h3 id="primera-persona">Acción en primera persona</h3>
+<p>
+  Llega a la sala de control de la Nave 7, descarga los datos y sal por la verja del patio antes de que te corten el paso.
+</p>
+<table>
+  <thead><tr><th>Tecla</th><th>Acción</th></tr></thead>
+  <tbody>
+    <tr><td>W A S D, Mayús</td><td>Moverse, correr</td></tr>
+    <tr><td>Ctrl o C</td><td>Agacharse; corriendo, deslizarse</td></tr>
+    <tr><td>Espacio</td><td>Saltar</td></tr>
+    <tr><td>Clic izquierdo, clic derecho</td><td>Disparar, apuntar por la mira</td></tr>
+    <tr><td>R, B</td><td>Recargar, automático o tiro a tiro</td></tr>
+    <tr><td>1, 2 o rueda</td><td>Cambiar de arma</td></tr>
+    <tr><td>E, Esc</td><td>Usar, pausa</td></tr>
   </tbody>
 </table>
 
-<h3 id="tercera-avanzada">Tercera persona avanzada (Mixamo)</h3>
+<h3 id="tercera-persona">Acción en tercera persona</h3>
 <p>
-  Usa <strong>tu</strong> <em>Locomotion Pack</em> de Mixamo (gratis, pero su licencia no deja repartirlo con el motor):
-  en <a href="https://www.mixamo.com">mixamo.com</a> elige <em>Packs &gt; Locomotion Pack</em>, formato FBX con skin, y
-  déjalo en <strong>Descargas</strong> (el <code>.zip</code> o la carpeta). El Hub lo encuentra solo; si está en otro
-  sitio, indica su carpeta en el campo <em>Locomotion Pack</em>. Al crear el proyecto se importa en unos segundos:
+  Apaga los tres generadores del patio y escapa por la verja norte cuando suene la sirena. Se maneja como la de primera persona,
+  con estos cambios:
 </p>
-<ul>
-  <li>El personaje en <code>Models/Locomotion</code> (en metros: el FBX va en centímetros y se convierte).</li>
-  <li>Cada animación a un clip <code>.cranim</code> en <code>Animations/Locomotion</code>, <strong>en el sitio</strong> (sin el avance de la cadera: lo mueve el script) y <strong>medida</strong>: lo que avanza por segundo, lo que gira y cuándo despega y aterriza el salto. Con eso los pies no patinan.</li>
-  <li><code>Personaje.cranimator</code>: un <a href="editor-ventanas.html#animator">Blend Tree 2D</a> (parado, andar, correr, de lado andando y corriendo, y de espaldas con el clip de andar al revés), el salto y cuatro giros en el sitio.</li>
-</ul>
 <table>
-  <thead><tr><th>Script</th><th>Contiene</th></tr></thead>
+  <thead><tr><th>Tecla</th><th>Acción</th></tr></thead>
   <tbody>
-    <tr><td><code>Personaje.cpp</code>, <code>.h</code></td><td>El controlador: WASD relativo a la cámara, correr con energía, <strong>escalones</strong> y rampas sin saltar, pegado al suelo al bajar, salto que despega en el fotograma de la animación y dura lo que dure la física, <strong>apuntar</strong> (clic derecho: el cuerpo sigue a la cámara y se mueve de lado o de espaldas), <strong>giros de 90 y 180 grados en el sitio</strong>, IK de <strong>pies</strong>, <strong>mirada</strong> (a lo interesante o a donde apuntas) y <strong>mano</strong> (E en una palanca: la agarra y la baja).</td></tr>
-    <tr><td><code>CamaraOrbital.cpp</code>, <code>.h</code></td><td>Cámara con brazo de muelle que no atraviesa paredes, al hombro al apuntar y con el campo de visión según corras o apuntes. Clic captura el ratón y Esc lo suelta.</td></tr>
-    <tr><td><code>Palanca.cpp</code>, <code>Cristal.cpp</code>, <code>Interfaz.cpp</code></td><td>Palancas que abren compuertas, 7 cristales que recoger, energía, avisos y la depuración (F1: estado y los valores X/Y del Animator).</td></tr>
+    <tr><td>Alt izquierdo</td><td>Rodar (en lugar del deslizamiento)</td></tr>
+    <tr><td>F</td><td>Pegarse a la cobertura; apuntando, se asoma</td></tr>
+    <tr><td>Q</td><td>Cambiar de hombro</td></tr>
   </tbody>
 </table>
 <p>
-  Las velocidades medidas llegan como propiedades del script (<code>velAndar</code>, <code>velCorrer</code>,
-  <code>despegue</code>...): si cambias de animaciones, cambia esos números en el Inspector.
+  Lleva una sola arma. La cámara se ajusta en <code>JugadorTps.cpp</code>: distancia, distancia al apuntar, hombro y campo de visión. El
+  personaje usa la máquina de estados <code>Animaciones</code>, con las piernas en una capa y el torso en otra: puedes cambiar el modelo por
+  otro humanoide y conservar los clips.
 </p>
 
-<h3 id="mmo">MMO RPG</h3>
+<h3 id="mundo">Mundo: valle del río</h3>
 <p>
-  Un pueblo (Villa Alba) con misiones y tienda, el Bosque Gris con lobos, un campamento goblin con chamanes y la guarida
-  del <strong>Rey Goblin</strong>. <strong>Todos los sistemas son scripts de C++</strong> en <code>Assets/Scripts</code>:
+  Terreno esculpido por el río, laderas con cientos de miles de árboles de verdad, rocas escaneadas y agua con el color de lo que
+  lleva. Sirve de punto de partida para un juego de exploración y para ver qué da el motor en un exterior.
 </p>
-<table>
-  <thead><tr><th>Script</th><th>Contiene</th></tr></thead>
-  <tbody>
-    <tr><td><code>Heroe.cpp</code>, <code>.h</code></td><td>Movimiento, estadísticas y 10 niveles, objetivo, habilidades, inventario, equipo, tienda, 5 misiones con diálogos, botín, chat, minimapa, muerte y guardado. Las tablas <code>kItems</code>, <code>kMisiones</code> y <code>kHabilidades</code> del principio son los datos del juego: añade objetos, misiones o habilidades ahí.</td></tr>
-    <tr><td><code>Enemigo.cpp</code>, <code>.h</code></td><td>La IA (patrulla, aggro, leash, ataque a distancia del chamán, pisotón en área del jefe), muerte, botín y reaparición. Tabla <code>kTipos</code> con sus estadísticas.</td></tr>
-    <tr><td><code>Bot.cpp</code>, <code>.h</code></td><td>Otros "jugadores" simulados: pasean, cazan, mueren, reaparecen y hablan por el chat.</td></tr>
-    <tr><td><code>NPC.cpp</code>, <code>.h</code></td><td>Personajes del pueblo: miran al jugador y muestran su marca (amarilla = misión nueva, azul = para entregar).</td></tr>
-  </tbody>
-</table>
-<table>
-  <thead><tr><th>Control</th><th>Acción</th></tr></thead>
-  <tbody>
-    <tr><td><code>WASD</code>, <code>Shift</code>, <code>Espacio</code></td><td>Moverse, correr, saltar.</td></tr>
-    <tr><td>Clic derecho + ratón, rueda</td><td>Girar y acercar la cámara.</td></tr>
-    <tr><td><code>Tab</code> / clic izquierdo</td><td>Siguiente enemigo / el enemigo al que miras.</td></tr>
-    <tr><td><code>1</code> - <code>6</code></td><td>Golpe, Bola de fuego (se lanza en 1,4 s; moverse la interrumpe), Curar (nivel 2), Torbellino en área (nivel 3), poción de vida y de maná.</td></tr>
-    <tr><td><code>E</code></td><td>Hablar con un personaje (misiones, entregar, comerciar).</td></tr>
-    <tr><td><code>I</code>, <code>C</code>, <code>L</code>, <code>H</code></td><td>Inventario (clic: usar, equipar o vender), personaje, diario de misiones, ayuda.</td></tr>
-    <tr><td><code>Escape</code>, <code>F9</code></td><td>Cerrar paneles o quitar el objetivo; borrar la partida guardada.</td></tr>
-  </tbody>
-</table>
-<p>La partida (nivel, experiencia, oro, inventario, equipo y misiones) se guarda sola en <code>Prefs</code>.</p>
-
-<h3 id="criaturas">Criaturas: IK, ragdoll y phys bones</h3>
-<p>
-  Un <strong>perro</strong> recorre un circuito con escaleras, una rampa y piedras: cada pata (3 huesos) se apoya en el
-  suelo con el <a href="esqueletos.html#ik">IK</a> y el cuerpo se inclina en la rampa; la cola y las orejas son
-  <a href="esqueletos.html#physbones">Phys Bones</a> con un collider en el cuerpo; lleva un sombrero enganchado a la
-  cabeza con un <a href="esqueletos.html#sockets">Bone Socket</a> y la cabeza sigue a una pelota. Un <strong>maniquí</strong>
-  humanoide apoya un pie en un escalón, mueve su coleta y sigue la pelota. Los dos modelos (con esqueleto, malla y
-  animaciones) se generan al crear el proyecto, en <code>Models/</code>.
-</p>
-<table>
-  <thead><tr><th>Tecla</th><th>Qué hace</th></tr></thead>
-  <tbody>
-    <tr><td><code>R</code></td><td>Ragdoll del perro (cae de lado); otra vez R se levanta. <code>Espacio</code>: otro empujón.</td></tr>
-    <tr><td><code>F</code></td><td>Tira al maniquí empujándolo desde la cámara; se levanta solo a los 4 s (o con <code>G</code>).</td></tr>
-    <tr><td><code>B</code></td><td>Ver los huesos del perro (en la vista Escena).</td></tr>
-    <tr><td><code>I</code> / <code>P</code></td><td>Encender y apagar el IK y los Phys Bones para comparar.</td></tr>
-  </tbody>
-</table>
-<p>Scripts: <code>Perro.cpp</code>, <code>Maniqui.cpp</code>, <code>Pelota.cpp</code> y <code>Controles.cpp</code>.</p>
-
-<h3 id="online">Online (multijugador)</h3>
-<p>
-  Un juego multijugador completo, <strong>todo en C++</strong> con la API <a href="red.html">Network</a>. Al darle a Play sale
-  un menú: escribe tu nombre y pulsa <em>Crear partida</em> (eres el servidor y también juegas) o escribe la IP de quien la
-  creó y pulsa <em>Unirse</em>. Para probarlo en un solo PC: crea la partida en el editor y únete a <code>127.0.0.1</code>
-  desde el juego exportado o desde otro editor.
-</p>
-<ul>
-  <li><strong>Jugadores sincronizados</strong>: el servidor crea el personaje de cada uno con <code>Network::spawn</code> y un color propio; cada uno mueve el suyo (<code>entity().isMine()</code>) y ve a los demás moverse suavizados. Quien entra tarde ve todo como está.</li>
-  <li><strong>Chat</strong> (escribe en el campo del chat y pulsa Enter) con el nombre de cada jugador y avisos de quién entra y sale.</li>
-  <li><strong>Marcador</strong> con puntos y ping; gana la ronda quien llega antes a los puntos para ganar y empieza otra.</li>
-  <li><strong>Objetos del servidor</strong>: monedas, un balón y cajas con física que simula el servidor. <code>F</code> patea lo que tengas cerca; meter el balón en una portería da puntos.</li>
-  <li><strong>Eventos</strong> cada cierto tiempo: lluvia de monedas o monedas dobles.</li>
-  <li>El servidor decide los puntos: un cliente no puede dárselos a sí mismo.</li>
-</ul>
-<table>
-  <thead><tr><th>Script</th><th>Contiene</th></tr></thead>
-  <tbody>
-    <tr><td><code>Red.cpp</code></td><td>El juego: menú, partida, jugadores, chat, marcador, monedas, balón, goles y eventos. Sus propiedades (puerto, jugadores máximos, puntos para ganar, monedas, segundos entre eventos) se cambian en el Inspector.</td></tr>
-    <tr><td><code>JugadorRed.cpp</code></td><td>El personaje: lo mueve su dueño (<code>WASD</code>, <code>Shift</code>, <code>Espacio</code>) y la cámara le sigue.</td></tr>
-    <tr><td><code>MonedaRed.cpp</code></td><td>Las monedas: giran en cada pantalla y el servidor decide quién las coge.</td></tr>
-  </tbody>
-</table>
-
-<h3 id="mundo-abierto">Mundo abierto (rendimiento)</h3>
-<p>
-  Una <strong>isla de 8 × 8 km</strong> con relieve, playas, rocas y nieve en las cumbres, rodeada de <strong>océano</strong>
-  con oleaje, y unos <strong>2 millones de árboles</strong> (pinos, robles y abedules) con el componente
-  <a href="editor-herramientas.html#vegetacion">Vegetación</a>. Se recorre con un personaje en tercera persona
-  (<code>WASD</code>, <code>Shift</code>, <code>Espacio</code>, clic derecho para girar la cámara). Sirve para medir el
-  motor en tu equipo: el panel de arriba dice los FPS (media, mínimo y máximo), los ms de CPU y GPU, los árboles dibujados y
-  los triángulos.
-</p>
-<table>
-  <thead><tr><th>Tecla</th><th>Qué hace</th></tr></thead>
-  <tbody>
-    <tr><td><code>1</code> - <code>4</code></td><td>Calidad Baja, Media, Alta o Ultra.</td></tr>
-    <tr><td><code>N</code> / <code>M</code></td><td>La mitad o el doble de árboles (se vuelven a sembrar en segundo plano).</td></tr>
-    <tr><td><code>J</code> / <code>L</code></td><td>Menos o más distancia de dibujo de los árboles.</td></tr>
-    <tr><td><code>K</code>, <code>V</code></td><td>Sombras de los árboles sí/no; viento sí/no.</td></tr>
-    <tr><td><code>T</code></td><td>Subir alto para ver el bosque entero, o volver al suelo.</td></tr>
-    <tr><td><code>H</code></td><td>Ocultar o mostrar el panel.</td></tr>
-  </tbody>
-</table>
-<p>Scripts: <code>Jugador.cpp</code>, <code>CamaraTercera.cpp</code> y <code>Rendimiento.cpp</code>. La niebla de la escena es la de mundo abierto (ver <a href="render.html#mundo-abierto">Render</a>).</p>
 
 <h3 id="usuario">Tus plantillas</h3>
 <p>

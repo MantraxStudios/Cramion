@@ -616,6 +616,9 @@ void Environment::reflect(ecs::PropertyVisitor& v) {
                        std::span<const char* const>(kPresetLabels));
         v.field({"transition_time", "Transicion", "Segundos que tarda en pasar de un clima a otro"}, transition_time,
                 FloatRange{0.0f, 300.0f, 0.1f, "%.1f s"});
+        v.field({"extra_clouds", "Nubes de mas o de menos",
+                 "Se suma a las que trae el clima: 0.15 pone unos cumulos en un dia despejado; -0.2 abre claros en uno nublado"},
+                extra_clouds, FloatRange{-1.0f, 1.0f, 0.01f, "%.2f"});
         v.field({"random_weather", "Clima al azar", "Cambia solo, con probabilidades segun la estacion"}, random_weather);
         if (all || random_weather) {
             v.field({"min_duration", "Duracion minima"}, min_duration, FloatRange{5.0f, 3600.0f, 1.0f, "%.0f s"});
@@ -821,7 +824,7 @@ EnvironmentFrame applyEnvironment(ecs::World& world, scene::Scene& scene, gfx::V
         clouds.shadows = sky->cloud_shadows;
         clouds.shadow_strength = std::clamp(sky->cloud_shadow_strength, 0.0f, 1.0f);
     }
-    clouds.coverage = std::clamp(s.cloud_coverage, 0.0f, 1.0f);
+    clouds.coverage = std::clamp(s.cloud_coverage + env->extra_clouds, 0.0f, 1.0f);
     clouds.density = std::max(s.cloud_density, 0.05f);
     clouds.type = std::clamp(s.cloud_type, 0.0f, 1.0f);
     // Las torres de tormenta crecen mas.

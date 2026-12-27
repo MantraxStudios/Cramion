@@ -393,9 +393,12 @@ Surface hitSurface(RtHit hit, float lod) {
     s.position = hit.position;
     s.normal = hit.normal;
     s.geometric = hit.normal;
-    s.albedo = toLinear(textureLod(rt_textures[nonuniformEXT(material.albedo_texture)], hit.uv, lod).rgb) *
-               material.base_color.rgb;
-    vec4 mr = textureLod(rt_textures[nonuniformEXT(material.metallic_roughness_texture)], hit.uv, lod);
+    vec3 drawn = textureLod(rt_textures[nonuniformEXT(material.albedo_texture)], hit.uv,
+                            textureLevel(material.albedo_texture, hit, lod)).rgb;
+    groundPhoto(hit, material, drawn, s.normal);
+    s.albedo = toLinear(drawn) * material.base_color.rgb;
+    vec4 mr = textureLod(rt_textures[nonuniformEXT(material.metallic_roughness_texture)], hit.uv,
+                         textureLevel(material.metallic_roughness_texture, hit, lod));
     s.metallic = clamp(material.params.x * mr.b, 0.0, 1.0);
     s.roughness = clamp(material.params.y * mr.g, 0.04, 1.0);
     s.reflectance = 0.04;
@@ -403,7 +406,8 @@ Surface hitSurface(RtHit hit, float lod) {
     s.model = standardShading();
     s.emission = vec3(0.0);
     if (any(greaterThan(material.emissive.rgb, vec3(0.0)))) {  // sin emision, la textura no importa
-        s.emission = toLinear(textureLod(rt_textures[nonuniformEXT(material.emissive_texture)], hit.uv, lod).rgb) *
+        s.emission = toLinear(textureLod(rt_textures[nonuniformEXT(material.emissive_texture)], hit.uv,
+                                         textureLevel(material.emissive_texture, hit, lod)).rgb) *
                      material.emissive.rgb * kEmissiveIntensity;
     }
     return s;
@@ -582,6 +586,7 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
         // borroso. Un casco pulido visto por el rebote de un muro no aporta
         // nada que se distinga, y era de donde salian los puntos blancos.
         float widest = 1e9;
+        float travelled = distance(first.position, camera.position.xyz);
 
         for (int bounce = 0; bounce <= max_bounces; ++bounce) {
             vec3 direct = directLight(s, v);
@@ -646,8 +651,15 @@ void pathTracePixel(ivec2 pixel, ivec2 size) {
                 radiance += sky * min(1.0, kFireflyClamp / max(luminance(sky), 1e-4));
                 break;
             }
-            s = hitSurface(hit, bounce == 0 ? 1.0 : 3.0);
+            // Lo que mide el haz al llegar: el pixel y lo que se abre el rebote menos
+            // apretado (un reflejo nitido ve las fotos del suelo; uno difuso, su media).
+            travelled += hit.distance;
+            rt_width = 0.0012 * travelled + hit.distance * min(0.35 * inversesqrt(max(widest, 1e-3)), 0.6);
+            s = hitSurface(hit, 0.0);
             v = -direction;
+            // (El relieve de la foto del suelo puede mirar de espaldas al rayo.)
+            float facing = dot(s.normal, v);
+            if (facing < 0.01) s.normal = normalize(s.normal + v * (0.01 - facing));
             if (widest < 1.0) {  // (Cycles: alfa minimo = raiz(1 - pdf) / 2)
                 s.roughness = max(s.roughness, sqrt(0.5 * sqrt(1.0 - widest)));
             }

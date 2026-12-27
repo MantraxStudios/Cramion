@@ -126,7 +126,7 @@ void VulkanRenderer::recordWaterField(const vk::raii::CommandBuffer& cmd, std::u
             cmd.pushConstants<GpuSkinnedShadowPush>(*skinned_pass_.shadowLayout(), skinned_pass_.shadowPushStages(), 0, push);
             if (draw.model != bound_model || draw.morph != UINT32_MAX) {
                 bindActorVertices(cmd, frame_index, draw, model);
-                cmd.bindIndexBuffer(*model.indices().handle(), 0, vk::IndexType::eUint32);
+                cmd.bindIndexBuffer(*model.indices(draw.lod).handle(), 0, vk::IndexType::eUint32);
                 bound_model = draw.morph != UINT32_MAX ? UINT32_MAX : draw.model;
             }
             std::uint32_t first = 0;

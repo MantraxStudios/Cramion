@@ -84,10 +84,12 @@ struct ShadowCommands {
     std::array<DrawCommand, kShadowPairs * 2> commands{};
     std::array<DrawCommand, kShadowPairs> silhouettes{};
 };
-static_assert(FoliagePass::kTrees == 18 && FoliagePass::kVariants == 6, "foliage_common.glsl");
+static_assert(FoliagePass::kTrees == 48 && FoliagePass::kVariants == 6, "foliage_common.glsl");
+static_assert(FoliagePass::kTrees <= 64, "un bit por arbol (ShadowCulled, FoliageSilhouettes)");
 static_assert(FoliagePass::kShadowViews == 8, "used[] y kSilhouettes de foliage_shadow_cull.comp");
 static_assert(FoliagePass::kMaxInstances <= (1u << 23), "foliageEntry de foliage_common.glsl");
 static_assert(FoliageSilhouettes::kMaxCrowns >= FoliagePass::kTrees);
+static_assert(FoliageImpostors::kMaxTrees >= FoliagePass::kTrees);
 static_assert(sizeof(ShadowCommands) == (FoliagePass::kTrees + kShadowPairs) * 4 + kShadowPairs * 3 * 20);
 static_assert(sizeof(ShadowCommands) <= 65536, "cabe en un vkCmdUpdateBuffer");
 constexpr vk::DeviceSize kShadowCommandsStart = sizeof(std::uint32_t) * (FoliagePass::kTrees + kShadowPairs);
@@ -150,7 +152,8 @@ FoliageInstance FoliageInstance::make(const core::Vec3& position, float yaw_radi
     const std::uint32_t yaw = static_cast<std::uint32_t>(turn * static_cast<float>(yaws) + 0.5f) % yaws * (1024u / yaws);
     const auto sc = static_cast<std::uint32_t>(std::clamp((scale - 0.25f) / 3.75f * 255.0f + 0.5f, 0.0f, 255.0f));
     const auto tn = static_cast<std::uint32_t>(std::clamp(tint, 0.0f, 1.0f) * 255.0f + 0.5f);
-    f.packed = yaw | (sc << 10) | ((species & 3u) << 18) | (tn << 20) | (std::min(individual, FoliagePass::kVariants - 1) << 28);
+    f.packed = yaw | (sc << 10) | (tn << 20) | (std::min(individual, FoliagePass::kVariants - 1) << 28);
+    f.setSpecies(species);
     return f;
 }
 
@@ -241,7 +244,7 @@ void FoliagePass::create(const VulkanDevice& device, const vk::raii::DescriptorS
     pool_info.setPoolSizes(sizes);
     pool_ = vk::raii::DescriptorPool(device.handle(), pool_info);
 
-    createPipelines(device, gbuffer_formats, depth_format, shadow_format);
+    createPipelines(device, gbuffer_formats, depth_format, shadow_format, &frame_layout);
     // Las texturas de los arboles (11 capas de 1024 x 2, ~117 MB de VRAM y su
     // tiempo de generarlas) se hacen con los primeros arboles (setInstances),
     // en otro hilo (requestTextures): antes ocupaban memoria en cualquier
@@ -256,6 +259,8 @@ void FoliagePass::create(const VulkanDevice& device, const vk::raii::DescriptorS
                            vfs::exists(shaders::directory() / asset::kTreeAtlasFile, missing);
     buildMeshes();
     readback_ready_.assign(frames_in_flight, false);
+    impostor_trees_.assign(frames_in_flight, 0);
+    impostor_stats_.assign(frames_in_flight, 0);
     culled_generation_.assign(frames_in_flight, 0);
     shadow_culled_.assign(frames_in_flight, ShadowCulled{});
     shadow_readback_views_.assign(frames_in_flight, 0);
@@ -298,13 +303,18 @@ void FoliagePass::destroy() {
     textures_realistic_ = false;
     realistic_ = false;
     realistic_available_ = false;
-    individuals_ = 1;
+    individuals_ = noIndividuals();
     texture_sampler_ = nullptr;
     gbuffer_pipeline_ = nullptr;
     gbuffer_wire_pipeline_ = nullptr;
+    psx_pipeline_ = nullptr;
+    psx_ = psx_tried_ = false;
     shadow_pipeline_ = nullptr;
     trunk_shadow_pipeline_ = nullptr;
     silhouettes_.destroy();
+    impostors_.destroy();
+    impostor_trees_.clear();
+    impostor_stats_.clear();
     cull_pipeline_ = nullptr;
     shadow_cull_pipeline_ = nullptr;
     pool_ = nullptr;
@@ -324,8 +334,27 @@ void FoliagePass::destroy() {
     device_ = nullptr;
 }
 
+void FoliagePass::setPsx(bool psx) {
+    psx_ = psx;
+    if (psx) preparePsx();
+}
+
+void FoliagePass::preparePsx() {
+    if (psx_tried_ || device_ == nullptr) return;
+    psx_tried_ = true;
+    try {
+        const compat::SpecializationScope scope(compat::kPsxConstant);
+        createPipelines(*device_, gbuffer_formats_, depth_format_, vk::Format::eUndefined, nullptr, /*psx=*/true);
+    } catch (const std::exception& e) {
+        std::cerr << "[Vegetacion] Sin la version PSX de los arboles: " << e.what() << "\n";
+    }
+}
+
 void FoliagePass::createPipelines(const VulkanDevice& device, std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats,
-                                  vk::Format depth_format, vk::Format shadow_format) {
+                                  vk::Format depth_format, vk::Format shadow_format,
+                                  const vk::raii::DescriptorSetLayout* frame_layout, bool psx) {
+    gbuffer_formats_ = gbuffer_formats;
+    depth_format_ = depth_format;
     const vk::raii::ShaderModule vertex = shaders::loadModule(device, "foliage.vert.spv");
     const vk::raii::ShaderModule fragment = shaders::loadModule(device, "foliage.frag.spv");
 
@@ -394,6 +423,11 @@ void FoliagePass::createPipelines(const VulkanDevice& device, std::array<vk::For
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
         info.layout = *draw_layout_;
+        if (psx) {  // (setPsx: solo esta)
+            psx_pipeline_ = compat::makeGraphicsPipeline(device, info);
+            impostors_.createPsx();
+            return;
+        }
         gbuffer_pipeline_ = compat::makeGraphicsPipeline(device, info);
         if (device.fillModeNonSolidSupported()) {
             raster.polygonMode = vk::PolygonMode::eLine;
@@ -433,6 +467,8 @@ void FoliagePass::createPipelines(const VulkanDevice& device, std::array<vk::For
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
         info.layout = *draw_layout_;
+        // Los impostores de los lejanos (nada en el modo compatible).
+        impostors_.create(device, *frame_layout, draw_set_layout_, vertex_input, gbuffer_formats, depth_format, sizeof(DrawPush));
         shadow_pipeline_ = compat::makeGraphicsPipeline(device, info);
         if (shadowViewsSupported()) {
             info.stageCount = 1;
@@ -463,12 +499,25 @@ std::uint32_t barkFirst(asset::TreeMeshData& mesh, const std::vector<asset::Tree
 
 }  // namespace
 
+std::vector<asset::TreeKind> FoliagePass::kindsOf(const std::vector<asset::TreeSpecies>& species) {
+    std::vector<asset::TreeKind> kinds;
+    for (const asset::TreeSpecies& s : species) {
+        if (std::find(kinds.begin(), kinds.end(), s.kind) == kinds.end()) kinds.push_back(s.kind);
+    }
+    return kinds;
+}
+
 std::unique_ptr<FoliagePass::SpeciesMeshes> FoliagePass::buildSpeciesMeshes(
-    const VulkanDevice& device, const std::array<asset::TreeSpecies, kSpecies>& species, bool realistic, bool keep_rays,
+    const VulkanDevice& device, const std::vector<asset::TreeSpecies>& species, bool realistic, bool keep_rays,
     TextureNeed textures) {
+    const auto start = std::chrono::steady_clock::now();
     auto out = std::make_unique<SpeciesMeshes>();
     out->species = species;
     out->realistic = realistic;
+    out->individuals.fill(1u);
+    const auto species_count = static_cast<std::uint32_t>(std::min<std::size_t>(species.size(), kSpecies));
+    const std::uint32_t tree_count = species_count * kVariants;  // (los demas se quedan sin malla)
+    const std::vector<asset::TreeKind> kinds = kindsOf(species);
     std::vector<FoliageVertex> vertices;
     std::vector<std::uint32_t> indices;
     std::int32_t last_vertices = 0;
@@ -488,25 +537,39 @@ std::unique_ptr<FoliagePass::SpeciesMeshes> FoliagePass::buildSpeciesMeshes(
     if (realistic) {
         // Cada individuo con todos sus niveles, repartidos entre varios hilos (uno
         // solo tardaba mas de un segundo).
-        out->individuals = static_cast<std::uint32_t>(std::clamp(species[0].individuals, 1, asset::kTreeIndividuals));
         struct Made {
+            std::uint32_t species = 0;
+            std::uint32_t individual = 0;
             asset::TreeFamily family;
             std::array<std::uint32_t, kLevels> bark{};
             FoliageSilhouettes::Crown crown;
+            FoliageImpostors::Box box;
         };
         static_assert(kLevels == static_cast<std::uint32_t>(asset::kTreeRealLevels));
-        std::vector<Made> made(static_cast<std::size_t>(kSpecies) * out->individuals);
+        std::vector<Made> made;
+        std::array<std::size_t, kSpecies> first_made{};
+        for (std::uint32_t s = 0; s < species_count; ++s) {
+            out->individuals[s] = static_cast<std::uint32_t>(std::clamp(species[s].individuals, 1, asset::kTreeIndividuals));
+            first_made[s] = made.size();
+            for (std::uint32_t i = 0; i < out->individuals[s]; ++i) {
+                Made& m = made.emplace_back();
+                m.species = s;
+                m.individual = i;
+            }
+        }
         std::atomic<std::size_t> next{0};
         std::exception_ptr failed;
         std::mutex failed_mutex;
         const auto work = [&] {
             try {
                 for (std::size_t i = next.fetch_add(1); i < made.size(); i = next.fetch_add(1)) {
-                    const std::size_t s = i / out->individuals;
                     Made& m = made[i];
-                    m.family = asset::buildRealisticFamily(species[s], static_cast<int>(i % out->individuals));
-                    // Sus dos capas, detras de las de las especies anteriores.
-                    const auto shift = static_cast<float>(s * asset::kTreeLayersPerSpecies);
+                    const asset::TreeSpecies& own_species = species[m.species];
+                    m.family = asset::buildRealisticFamily(own_species, static_cast<int>(m.individual));
+                    // Las dos capas de su tipo de arbol.
+                    const auto shift = static_cast<float>(
+                        static_cast<std::uint32_t>(std::find(kinds.begin(), kinds.end(), own_species.kind) - kinds.begin()) *
+                        asset::kTreeLayersPerSpecies);
                     for (std::uint32_t l = 0; l < kLevels; ++l) {
                         for (FoliageVertex& v : m.family.levels[l].vertices) v.layer += shift;
                         const asset::TreeMeshData& own = m.family.levels[l].vertices.empty() ? m.family.levels[0] : m.family.levels[l];
@@ -514,6 +577,7 @@ std::unique_ptr<FoliagePass::SpeciesMeshes> FoliagePass::buildSpeciesMeshes(
                     }
                     for (FoliageVertex& v : m.family.rays.vertices) v.layer += shift;
                     m.crown = FoliageSilhouettes::crownOf(m.family.levels[kNearLevel]);
+                    m.box = FoliageImpostors::boxOf(m.family.levels[kNearLevel]);
                 }
             } catch (...) {
                 const std::lock_guard lock(failed_mutex);
@@ -535,21 +599,23 @@ std::unique_ptr<FoliagePass::SpeciesMeshes> FoliagePass::buildSpeciesMeshes(
         }
         vertices.reserve(vertex_count);
         indices.reserve(index_count + 6);
-        out->crowns.resize(kTrees);
-        for (std::uint32_t t = 0; t < kTrees; ++t) {
+        out->crowns.resize(tree_count);
+        for (std::uint32_t t = 0; t < tree_count; ++t) {
             const std::uint32_t individual = t % kVariants;
-            if (individual >= out->individuals) {
+            const std::uint32_t individuals = out->individuals[t / kVariants];
+            if (individual >= individuals) {
                 // Con menos variedad, se repiten.
-                const std::uint32_t model = t - individual + individual % out->individuals;
+                const std::uint32_t model = t - individual + individual % individuals;
                 for (std::uint32_t l = 0; l < kLevels; ++l) {
                     out->meshes[t * kLevels + l] = out->meshes[model * kLevels + l];
                     out->triangles[t * kLevels + l] = out->triangles[model * kLevels + l];
                 }
                 out->bounds[t] = out->bounds[model];
                 out->crowns[t] = out->crowns[model];
+                out->boxes[t] = out->boxes[model];
                 continue;
             }
-            Made& m = made[static_cast<std::size_t>(t / kVariants) * out->individuals + individual];
+            Made& m = made[first_made[t / kVariants] + individual];
             for (std::uint32_t l = 0; l < kLevels; ++l) {
                 out->meshes[t * kLevels + l] = append(m.family.levels[l], m.bark[l]);
                 out->triangles[t * kLevels + l] = static_cast<std::uint32_t>(m.family.levels[l].indices.size() / 3);
@@ -559,12 +625,13 @@ std::unique_ptr<FoliagePass::SpeciesMeshes> FoliagePass::buildSpeciesMeshes(
             const core::Vec4 next_bounds = boundsOf(m.family.levels[kNearLevel]);
             out->bounds[t] = near_bounds.y > next_bounds.y ? near_bounds : next_bounds;
             out->crowns[t] = std::move(m.crown);
+            out->boxes[t] = m.box;
             if (keep_rays) out->rt_meshes[t] = std::move(m.family.rays);
             m.family = asset::TreeFamily{};
         }
     } else {
-        out->crowns.resize(kSpecies);
-        for (std::uint32_t s = 0; s < kSpecies; ++s) {
+        out->crowns.resize(species_count);
+        for (std::uint32_t s = 0; s < species_count; ++s) {
             const std::uint32_t first = s * kVariants;
             for (std::uint32_t l = 0; l < 3; ++l) {
                 asset::TreeMeshData m = asset::buildTree(species[s], static_cast<int>(l));
@@ -598,9 +665,14 @@ std::unique_ptr<FoliagePass::SpeciesMeshes> FoliagePass::buildSpeciesMeshes(
     out->indices = VulkanBuffer::createDeviceLocal(device, indices.data(), indices.size() * sizeof(std::uint32_t),
                                                    vk::BufferUsageFlagBits::eIndexBuffer);
     if (textures == TextureNeed::Realistic) {
-        out->textures = loadScannedTextures(device, {species[0].kind, species[1].kind, species[2].kind});
+        out->textures = loadScannedTextures(device, kinds);
     } else if (textures == TextureNeed::Classic) {
         out->textures = buildTextures(device);
+    }
+    if (realistic) {
+        std::cout << "[Vegetacion] " << species_count << " especies de arboles: "
+                  << (vertices.size() * sizeof(FoliageVertex) + indices.size() * sizeof(std::uint32_t)) / (1024 * 1024) << " MB en "
+                  << std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count() << " ms\n";
     }
     return out;
 }
@@ -650,9 +722,20 @@ bool FoliagePass::adoptSpeciesMeshes(SpeciesMeshes& m) {
     silhouettes_.setCrowns(std::move(m.crowns), realistic_ ? FoliageSilhouettes::kRealYaws : FoliageSilhouettes::kYaws,
                            realistic_ ? FoliageSilhouettes::kRealSize : FoliageSilhouettes::kSize);
     triangles_ = m.triangles;
+    {
+        // Sus impostores, de la malla de cerca (los clasicos no llevan).
+        std::array<FoliageImpostors::Tree, kTrees> trees{};
+        for (std::uint32_t t = 0; t < kTrees && realistic_; ++t) {
+            if (t / kVariants >= species_.size()) break;
+            const Mesh& mesh = meshes_[t * kLevels + kNearLevel];
+            trees[t] = {species_[t / kVariants], treeModel(t) % kVariants, m.boxes[t],
+                        {mesh.first_index, mesh.index_count, mesh.vertex_offset}};
+        }
+        impostors_.setTrees(trees);
+    }
     rt_meshes_ = std::move(m.rt_meshes);
     // bounds_ es memoria visible y coherente que lee el recorte de los frames
-    // en vuelo: 288 bytes; como mucho un frame recorta con la esfera nueva
+    // en vuelo: 768 bytes; como mucho un frame recorta con la esfera nueva
     // sobre la malla vieja (sin efecto visible ni riesgo para la GPU).
     bounds_.write(m.bounds.data(), sizeof(m.bounds));
     ++species_revision_;
@@ -669,30 +752,23 @@ void FoliagePass::buildMeshes() {
     adoptSpeciesMeshes(*m);
 }
 
-void FoliagePass::setSpecies(const std::array<asset::TreeSpecies, kSpecies>& species) {
-    if (device_ == nullptr) return;
-    const auto same_as = [&](const std::array<asset::TreeSpecies, kSpecies>& other) {
-        for (std::uint32_t s = 0; s < kSpecies; ++s) {
-            if (!(species[s] == other[s])) return false;
-        }
-        return true;
-    };
+void FoliagePass::setSpecies(const std::vector<asset::TreeSpecies>& species) {
+    if (device_ == nullptr || species.empty() || species.size() > kSpecies) return;
     // Ya en construccion: nada (no se lanza otra igual cada frame).
-    if (pending_species_ && same_as(pending_species_->species)) return;
-    if (!pending_species_ && same_as(species_)) return;
+    if (pending_species_ && species == pending_species_->species) return;
+    if (!pending_species_ && species == species_) return;
     // Otra distinta mientras se construye una: la nueva la sustituye (el
     // resultado de la anterior se descarta al terminar). Volver a las de
     // ahora tambien cancela la pendiente.
-    if (pending_species_ && same_as(species_)) {
+    if (pending_species_ && species == species_) {
         pending_species_.reset();
         return;
     }
-    // El aspecto es el de la primera (el componente da el mismo a las tres).
+    // El aspecto es el de la primera (el mismo para todas: RenderSync).
     const bool realistic = realistic_available_ && species[0].look == asset::TreeLook::Realistic;
     TextureNeed textures = TextureNeed::None;
     if (realistic) {
-        const std::array<asset::TreeKind, kSpecies> kinds = {species[0].kind, species[1].kind, species[2].kind};
-        if (!textures_realistic_ || kinds != texture_kinds_) textures = TextureNeed::Realistic;
+        if (!textures_realistic_ || kindsOf(species) != texture_kinds_) textures = TextureNeed::Realistic;
     } else if (textures_realistic_) {
         textures = TextureNeed::Classic;
     }
@@ -720,8 +796,8 @@ void FoliagePass::setSpecies(const std::array<asset::TreeSpecies, kSpecies>& spe
     }
 }
 
-std::array<asset::TreeSpecies, FoliagePass::kSpecies> FoliagePass::canopySpecies() const {
-    std::array<asset::TreeSpecies, kSpecies> out = species_;
+std::vector<asset::TreeSpecies> FoliagePass::canopySpecies() const {
+    std::vector<asset::TreeSpecies> out = species_;
     // Radio de la copa de cada especie realista (en alturas suyas) entre el que la
     // hierba le supone a la clasica que hace de ella.
     struct As {
@@ -839,8 +915,8 @@ void FoliagePass::uploadLayers(const VulkanDevice& device, TextureArray& texture
     texture.view = vk::raii::ImageView(device.handle(), view);
 }
 
-std::unique_ptr<FoliagePass::BuiltTextures> FoliagePass::loadScannedTextures(
-    const VulkanDevice& device, const std::array<asset::TreeKind, kSpecies>& kinds) {
+std::unique_ptr<FoliagePass::BuiltTextures> FoliagePass::loadScannedTextures(const VulkanDevice& device,
+                                                                             std::vector<asset::TreeKind> kinds) {
     const auto start = std::chrono::steady_clock::now();
     asset::TreeAtlasLayers atlas;
     std::string error;
@@ -849,15 +925,17 @@ std::unique_ptr<FoliagePass::BuiltTextures> FoliagePass::loadScannedTextures(
     }
     auto out = std::make_unique<BuiltTextures>();
     out->realistic = true;
-    out->kinds = kinds;
     out->albedo_format = vk::Format::eBc7SrgbBlock;
     out->mips = atlas.mips;
     out->layers = static_cast<std::uint32_t>(atlas.albedo.size());
     uploadLayers(device, out->albedo, atlas.albedo, atlas.size, atlas.mips, out->albedo_format);
     uploadLayers(device, out->normal, atlas.normal, atlas.size, atlas.mips, vk::Format::eBc7UnormBlock);
-    std::cout << "[Vegetacion] Hojas y cortezas de " << asset::treeKindName(kinds[0]) << ", " << asset::treeKindName(kinds[1])
-              << " y " << asset::treeKindName(kinds[2]) << " en "
-              << std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count() << " ms\n";
+    std::cout << "[Vegetacion] Hojas y cortezas de ";
+    for (std::size_t k = 0; k < kinds.size(); ++k) {
+        std::cout << (k == 0 ? "" : k + 1 == kinds.size() ? " y " : ", ") << asset::treeKindName(kinds[k]);
+    }
+    std::cout << " en " << std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count() << " ms\n";
+    out->kinds = std::move(kinds);
     return out;
 }
 
@@ -1245,14 +1323,14 @@ bool FoliagePass::pollAsync() {
             }  // si no, sin sets ahora: el frame siguiente
         } else if (state != 0) {
             // Si no se pudieron leer las hojas escaneadas, quedan los clasicos.
-            const std::array<asset::TreeSpecies, kSpecies> wanted = pending_species_->species;
+            std::vector<asset::TreeSpecies> wanted = std::move(pending_species_->species);
             const bool scanned = pending_species_->textures && wanted[0].look == asset::TreeLook::Realistic;
             pending_species_.reset();
             if (scanned && realistic_available_) {
                 realistic_available_ = false;
                 setSpecies(wanted);
             } else {
-                species_ = wanted;  // (no se reintenta cada frame)
+                species_ = std::move(wanted);  // (no se reintenta cada frame)
             }
         }
     }
@@ -1404,7 +1482,8 @@ void FoliagePass::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t f
             for (std::uint32_t l = 0; l < kLevels; ++l) {
                 const std::uint32_t n = done[t * kLists + l].instance_count;
                 stats_.visible[l <= kNearLevel ? 0 : l - kNearLevel] += n;
-                stats_.triangles += static_cast<std::uint64_t>(n) * triangles_[t * kLevels + l];
+                const bool impostor = l == kLevels - 1 && ((impostor_stats_[frame] >> t) & 1u) != 0;
+                stats_.triangles += static_cast<std::uint64_t>(n) * (impostor ? 2u : triangles_[t * kLevels + l]);
             }
             stats_.shadow_casters += done[t * kLists + kLevels].instance_count + done[t * kLists + kLevels + 1].instance_count;
         }
@@ -1412,6 +1491,19 @@ void FoliagePass::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t f
             stats_.shadow_casters = *std::max_element(shadow_view_casters_.begin(), shadow_view_casters_.begin() + kSkyShadowView);
         }
     }
+
+    // Los que en el ultimo nivel van con su impostor (los que falten por hornear, con su
+    // malla). En la vista de alambre, todos con la suya.
+    std::uint64_t impostors = 0;
+    if (impostors_on_ && realistic_ && !wireframe_ && frame < draw_sets_.size()) {
+        std::uint64_t used = 0;
+        for (std::uint32_t t = 0; t < kTrees; ++t) {
+            if (tree_count_[t] != 0) used |= std::uint64_t{1} << t;
+        }
+        impostors = impostors_.update(cmd, vertices_, indices_, draw_sets_[frame], used, update_stats) & used;
+    }
+    impostor_trees_[frame] = impostors;
+    if (update_stats) impostor_stats_[frame] = impostors;
 
     // Comandos con 0 instancias (el computo las cuenta).
     std::array<DrawCommand, kTrees * kLists> commands{};
@@ -1424,6 +1516,11 @@ void FoliagePass::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t f
             c.first_index = mesh.first_index;
             c.vertex_offset = mesh.vertex_offset;
             c.first_instance = template_first_instance_[t * kLists + l];
+            if (l == kLevels - 1 && ((impostors >> t) & 1u) != 0) {
+                c.index_count = 6;
+                c.first_index = quad_first_index_;
+                c.vertex_offset = 0;
+            }
         }
     }
     memoryBarrier(cmd, Stage::eDrawIndirect | Stage::eVertexShader | Stage::eTransfer,
@@ -1434,14 +1531,16 @@ void FoliagePass::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t f
 
     CullPush push{};
     push.view_projection = view_projection;
-    push.camera = core::Vec4{camera_position.x, camera_position.y, camera_position.z, settings_.max_distance};
+    push.camera = core::Vec4{camera_position.x, camera_position.y, camera_position.z,
+                             draw_limit_ > 0.0f ? std::min(settings_.max_distance, draw_limit_) : settings_.max_distance};
     float lod1 = settings_.lod1_distance * lod_scale_;
     float lod2 = std::max(settings_.lod2_distance * lod_scale_, lod1);
     if (realistic_) {
         // Sus mallas se cambian por lo que mide una ramita en pantalla: las distancias
         // del componente las mueven, sin que lleguen a verse las tarjetas (muy cortas)
         // ni se gaste en hojas de medio pixel (muy largas).
-        const float k = std::clamp(lod_scale_, 0.5f, 1.6f);
+        // (A 240 lineas, el pipeline PSX, una hoja no llega al pixel ni al lado.)
+        const float k = std::clamp(lod_scale_, psx_ ? 0.2f : 0.5f, 1.6f);
         lod1 = std::clamp(settings_.lod1_distance * 2.0f, 50.0f, 90.0f) * k;
         lod2 = std::clamp(settings_.lod2_distance * 1.8f, 130.0f, 220.0f) * k;
     }
@@ -1456,7 +1555,7 @@ void FoliagePass::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t f
     std::memcpy(&push.counts[1], &near_shadow, sizeof(float));
     // Las mallas de cerca y el cambio fundido entre niveles: solo los realistas.
     const float hero = realistic_ && tier_ != HardwareTier::Low
-                           ? std::min(kHeroDistance * std::clamp(lod_scale_, 0.6f, 1.6f), lod1 * 0.5f)
+                           ? std::min(kHeroDistance * std::clamp(lod_scale_, psx_ ? 0.2f : 0.6f, 1.6f), lod1 * 0.5f)
                            : 0.0f;
     std::memcpy(&push.counts[2], &hero, sizeof(float));
     const float band = realistic_ ? kLevelBand : 0.0f;
@@ -1514,13 +1613,13 @@ void FoliagePass::recordShadowCull(const vk::raii::CommandBuffer& cmd, std::uint
     ShadowCommands commands{};
     std::array<std::uint32_t, kTrees>& capacity = commands.capacity;
     std::uint32_t total = 0;
-    std::uint32_t crowns_used = 0;
+    std::uint64_t crowns_used = 0;
     for (std::uint32_t t = 0; t < kTrees; ++t) {
         capacity[t] = shadowCapacity(tree_count_[t]);
         total += capacity[t];
-        if (tree_count_[t] != 0) crowns_used |= 1u << crownOf(t);
+        if (tree_count_[t] != 0) crowns_used |= std::uint64_t{1} << crownOf(t);
     }
-    std::array<std::uint32_t, kShadowViews> silhouettes{};
+    std::array<std::uint64_t, kShadowViews> silhouettes{};
     bool any_silhouette = false;
     for (std::uint32_t v = 0; v < kShadowViews; ++v) {
         const ShadowView& view = views[v];
@@ -1529,7 +1628,7 @@ void FoliagePass::recordShadowCull(const vk::raii::CommandBuffer& cmd, std::uint
             const std::uint32_t pair = v * kTrees + t;
             const bool silhouette = view.silhouettes && tree_count_[t] != 0 && silhouettes_.has(crownOf(t));
             if (silhouette) {
-                silhouettes[v] |= 1u << t;
+                silhouettes[v] |= std::uint64_t{1} << t;
                 any_silhouette = true;
                 DrawCommand& c = commands.silhouettes[pair];
                 c.index_count = 6;
@@ -1611,7 +1710,7 @@ std::uint32_t FoliagePass::cascadeShadowCasters(std::uint32_t cascade) const {
     return cascade < kFarShadowView ? shadow_view_casters_[cascade] : 0;
 }
 
-void FoliagePass::draw(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, bool shadow) const {
+void FoliagePass::draw(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, bool shadow, std::uint64_t impostors) const {
     cmd.bindVertexBuffers(0, *vertices_.handle(), {0});
     cmd.bindIndexBuffer(*indices_.handle(), 0, vk::IndexType::eUint32);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *draw_layout_, 1, *draw_sets_[frame], nullptr);
@@ -1639,7 +1738,7 @@ void FoliagePass::draw(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, 
             // Nivel medio y, de cerca (Alto/Ultra; si no, con 0 instancias), el de detalle.
             lists(t, kLevels, 2);
         } else {
-            lists(t, kNearLevel, kLevels - kNearLevel);
+            lists(t, kNearLevel, kLevels - kNearLevel - (((impostors >> t) & 1u) != 0 ? 1u : 0u));
         }
     }
 }
@@ -1648,7 +1747,9 @@ void FoliagePass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
                                 const vk::raii::DescriptorSet& frame_set) const {
     if (instance_count_ == 0 || frame >= draw_sets_.size() || !commandsCurrent(frame)) return;
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,
-                     wireframe_ && *gbuffer_wire_pipeline_ ? *gbuffer_wire_pipeline_ : *gbuffer_pipeline_);
+                     wireframe_ && *gbuffer_wire_pipeline_ ? *gbuffer_wire_pipeline_
+                     : psx_ && *psx_pipeline_              ? *psx_pipeline_
+                                                           : *gbuffer_pipeline_);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *draw_layout_, 0, *frame_set, nullptr);
     DrawPush push{};
     push.params = core::Vec4{time_, 0.0f, settings_.wind, last_delta_};
@@ -1659,7 +1760,16 @@ void FoliagePass::recordGBuffer(const vk::raii::CommandBuffer& cmd, std::uint32_
     push.sun = core::Vec4{to_sun_.x, to_sun_.y, to_sun_.z, settings_.cast_shadows ? reach : 0.0f};
     push.look = core::Vec4{realistic_ ? 1.0f : 0.0f, static_cast<float>(silhouettes_.yaws()), 0.0f, 0.0f};
     cmd.pushConstants<DrawPush>(*draw_layout_, kDrawPushStages, 0, push);
-    draw(cmd, frame, false);
+    const std::uint64_t impostors = impostor_trees_[frame];
+    draw(cmd, frame, false, impostors);
+    if (impostors == 0) return;
+    // Los lejanos, al final: lo que tapan los de delante no pasa por su shader.
+    impostors_.bind(cmd, frame_set, draw_sets_[frame], &push, psx_);
+    for (std::uint32_t t = 0; t < kTrees; ++t) {
+        if (((impostors >> t) & 1u) == 0) continue;
+        cmd.drawIndexedIndirect(*commands_[frame].handle(),
+                                static_cast<vk::DeviceSize>(t * kLists + kLevels - 1) * sizeof(DrawCommand), 1, sizeof(DrawCommand));
+    }
 }
 
 void FoliagePass::recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
@@ -1705,22 +1815,24 @@ void FoliagePass::recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t
     // Primero lo que no recorta con textura y lo que tapa mas con menos (la
     // tarjeta grafica descarta por bloques lo que queda detras): los troncos y las
     // siluetas. Al final, las copas que van con sus hojas.
-    const std::uint32_t silhouettes = shadow_culled_[frame].silhouettes[map];
-    if (silhouettes != 0) {
+    const auto silhouette = [silhouettes = shadow_culled_[frame].silhouettes[map]](std::uint32_t t) {
+        return ((silhouettes >> t) & 1u) != 0;
+    };
+    if (shadow_culled_[frame].silhouettes[map] != 0) {
         bind(trunk_shadow_pipeline_);
         for (std::uint32_t t = 0; t < kTrees; ++t) {
-            if (tree_count_[t] != 0 && (silhouettes & (1u << t)) != 0) draw_list(shadowCommandOffset(map, t, 1));
+            if (tree_count_[t] != 0 && silhouette(t)) draw_list(shadowCommandOffset(map, t, 1));
         }
         silhouettes_.bind(cmd, shadow_draw_sets_[frame], &push);
         for (std::uint32_t t = 0; t < kTrees; ++t) {
-            if (tree_count_[t] != 0 && (silhouettes & (1u << t)) != 0) draw_list(silhouetteCommandOffset(map, t));
+            if (tree_count_[t] != 0 && silhouette(t)) draw_list(silhouetteCommandOffset(map, t));
         }
     }
     bind(shadow_pipeline_);
     for (std::uint32_t t = 0; t < kTrees; ++t) {
         if (tree_count_[t] == 0) continue;
         draw_list(shadowCommandOffset(map, t, 0));
-        if ((silhouettes & (1u << t)) == 0) draw_list(shadowCommandOffset(map, t, 1));
+        if (!silhouette(t)) draw_list(shadowCommandOffset(map, t, 1));
     }
 }
 

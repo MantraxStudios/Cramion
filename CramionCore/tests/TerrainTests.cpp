@@ -3,6 +3,7 @@
 
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/foliage/Foliage.h"
+#include "CramionCore/foliage/TreeSlots.h"
 #include "CramionCore/ecs/World.h"
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/physics/PhysicsComponents.h"
@@ -22,6 +23,7 @@
 #include <CramionFX/asset/ImageFile.h>
 #include <CramionFX/asset/PlantGenerator.h>
 #include <CramionFX/asset/TreeGenerator.h>
+#include <CramionFX/vk/FoliageImpostors.h>
 
 #include <algorithm>
 #include <atomic>
@@ -392,6 +394,246 @@ void testRealisticForest() {
           "y las especies nuevas y los interruptores se guardan por su nombre");
 }
 
+// Ocho especies en la escena: como van en cada instancia y en que hueco cae cada una.
+void testTreeSlots() {
+    std::printf("\nEspecies de arboles de toda la escena\n");
+    using foliage::TreeSlots;
+    using asset::TreeKind;
+    using gfx::FoliageInstance;
+    using gfx::FoliagePass;
+
+    // La instancia: ocho especies de seis individuos, sin pisar lo demas.
+    bool round = true;
+    bool own_list = true;
+    std::vector<int> lists(FoliagePass::kTrees, 0);
+    for (std::uint32_t s = 0; s < FoliagePass::kSpecies; ++s) {
+        for (std::uint32_t v = 0; v < FoliagePass::kVariants; ++v) {
+            const FoliageInstance i = FoliageInstance::make(Vec3{1, 2, 3}, 2.1f, 1.7f, s, 0.8f, v, 8);
+            const FoliageInstance plain = FoliageInstance::make(Vec3{1, 2, 3}, 2.1f, 1.7f, 0, 0.8f, v, 8);
+            round = round && i.species() == s && i.individual() == v && ((i.packed ^ plain.packed) & 0x7FF3FFFFu) == 0;
+            // La cuenta de foliage_common.glsl (foliageTree).
+            const std::uint32_t tree = (((i.packed >> 18) & 3u) | ((i.packed >> 31) << 2)) * 6u + std::min((i.packed >> 28) & 7u, 5u);
+            own_list = own_list && tree == FoliagePass::treeOf(i) && tree < FoliagePass::kTrees;
+            ++lists[tree];
+            FoliageInstance moved = i;
+            for (std::uint32_t to = 0; to < FoliagePass::kSpecies; ++to) {
+                moved.setSpecies(to);
+                round = round && moved.species() == to && ((moved.packed ^ i.packed) & 0x7FF3FFFFu) == 0;
+            }
+        }
+    }
+    check(round, "ocho especies por instancia, sin tocar giro, escala, tono ni individuo");
+    check(own_list && std::all_of(lists.begin(), lists.end(), [](int n) { return n == 1; }), "y cada especie e individuo, en su lista");
+
+    const auto forest = [](std::uint64_t id, TreeKind a, TreeKind b, TreeKind c, int seed = 1) {
+        foliage::Foliage f;
+        f.species1 = static_cast<int>(a);
+        f.species2 = static_cast<int>(b);
+        f.species3 = static_cast<int>(c);
+        f.tree_seed = seed;
+        return TreeSlots::Forest{id, f.species(), f.plantedSpecies(), static_cast<std::uint32_t>(seed)};
+    };
+    using Map = TreeSlots::Map;
+
+    // Un solo bosque: lo de siempre.
+    TreeSlots slots;
+    const TreeSlots::Forest slopes = forest(10, TreeKind::Oak, TreeKind::Birch, TreeKind::Fir);
+    check(slots.assign(std::vector{slopes}) && slots.of(10) == Map{0, 1, 2} && slots.species().size() == 3 &&
+              std::equal(slopes.species.begin(), slopes.species.end(), slots.species().begin()),
+          "un solo bosque: sus tres especies, en los huecos 0, 1 y 2");
+    check(!slots.assign(std::vector{slopes}), "y si no cambia nada, nada");
+
+    // El valle: laderas y ribera, cada una con lo suyo.
+    const TreeSlots::Forest bank = forest(11, TreeKind::Willow, TreeKind::Poplar, TreeKind::Birch, 5);
+    check(slots.assign(std::vector{slopes, bank}) && slots.of(10) == Map{0, 1, 2} && slots.of(11) == Map{3, 4, 5} &&
+              slots.species()[3].kind == TreeKind::Willow && slots.species()[4].kind == TreeKind::Poplar,
+          "un segundo bosque trae las suyas y el primero no se mueve");
+
+    // La misma especie en otro sitio de la mezcla: el mismo hueco (otra altura, no).
+    const TreeSlots::Forest edge = forest(12, TreeKind::Pine, TreeKind::Fir, TreeKind::Oak);
+    slots.assign(std::vector{slopes, bank, edge});
+    check(slots.of(12) == Map{6, 2, 0} && slots.species().size() == 7, "dos bosques con el mismo arbol comparten hueco");
+    TreeSlots::Forest tall = edge;
+    tall.id = 13;
+    tall.species[1].height *= 1.5f;
+    slots.assign(std::vector{slopes, bank, edge, tall});
+    check(slots.of(13) == Map{6, 7, 0} && slots.species().size() == 8, "y si uno lo quiere mas alto, el suyo");
+
+    // Un bosque que se va y vuelve (otra entidad): no se rehace nada.
+    const std::vector<asset::TreeSpecies> full = slots.species();
+    slots.assign(std::vector{slopes, edge, tall});
+    TreeSlots::Forest back = bank;
+    back.id = 99;
+    slots.assign(std::vector{slopes, edge, tall, back});
+    check(slots.species() == full && slots.of(99) == Map{3, 4, 5}, "streaming: el que vuelve encuentra sus arboles");
+
+    // Llenos: el hueco que lleva mas sin usarse; si todos se usan, uno de su tipo; y si no, el del que manda.
+    slots.assign(std::vector{slopes, bank, edge});           // sobra el 7 (el abeto alto)
+    slots.assign(std::vector{slopes, edge});                 // y luego 3, 4 y 5
+    const TreeSlots::Forest dry = forest(14, TreeKind::Olive, TreeKind::Pine, TreeKind::Fir);
+    slots.assign(std::vector{slopes, edge, dry});
+    check(slots.of(14) == Map{7, 6, 2} && slots.species()[7].kind == TreeKind::Olive, "sin sitio: el hueco que lleva mas sin usarse");
+    slots.assign(std::vector{slopes, edge, dry, back});
+    TreeSlots::Forest more = forest(15, TreeKind::Willow, TreeKind::Cypress, TreeKind::Oak, 7);
+    slots.assign(std::vector{slopes, edge, dry, back, more});
+    check(slots.species().size() == 8 && slots.of(15) == Map{3, 1, 0} && slots.of(99) == Map{3, 4, 5},
+          "todos en uso: otro de su tipo, y si no lo hay, el del bosque que manda");
+    slots.assign(std::vector{slopes, more});
+    check(slots.of(15) != Map{3, 1, 0} && slots.species()[slots.of(15)[1]].kind == TreeKind::Cypress &&
+              slots.species()[slots.of(15)[0]] == more.species[0],
+          "y en cuanto hay sitio, los suyos");
+
+    // El Inspector: cambiar una especie rehace su hueco; si lo comparte, el otro se queda como estaba.
+    slots.clear();
+    TreeSlots::Forest a = forest(20, TreeKind::Oak, TreeKind::Birch, TreeKind::Fir);
+    TreeSlots::Forest b = forest(21, TreeKind::Oak, TreeKind::Pine, TreeKind::Willow);
+    slots.assign(std::vector{a, b});
+    b.species[1].leaf_density = 0.5f;
+    check(slots.assign(std::vector{a, b}) && slots.species().size() == 5 && slots.species()[slots.of(21)[1]] == b.species[1],
+          "cambiar una especie rehace su hueco");
+    b.species[0].height *= 2.0f;
+    slots.assign(std::vector{a, b});
+    check(slots.species().size() == 6 && slots.of(20) == Map{0, 1, 2} && slots.species()[0] == a.species[0] &&
+              slots.species()[slots.of(21)[0]] == b.species[0],
+          "y si lo comparte, el otro bosque se queda con el suyo");
+
+    // Dos especies iguales en un bosque son arboles distintos; las apagadas no ocupan.
+    slots.clear();
+    const TreeSlots::Forest pines = forest(30, TreeKind::Pine, TreeKind::Pine, TreeKind::Pine);
+    slots.assign(std::vector{pines});
+    check(slots.of(30) == Map{0, 1, 2} && slots.species()[0].seed != slots.species()[1].seed, "tres pinos: tres juegos de pinos");
+    TreeSlots::Forest willows = forest(31, TreeKind::Willow, TreeKind::Olive, TreeKind::Palm);
+    willows.planted = {true, false, false};
+    slots.assign(std::vector{pines, willows});
+    check(slots.species().size() == 4 && slots.of(31) == Map{3, 3, 3}, "las especies apagadas o sin peso no ocupan hueco");
+
+    // Otra escena: de cero, con las del que manda delante; la misma (Play y Stop), como estaba.
+    slots.restart();
+    std::vector<asset::TreeSpecies> before = slots.species();
+    slots.assign(std::vector{willows, pines});
+    check(slots.species() == before && slots.of(31)[0] == 3, "la misma escena otra vez: no se rehace ni un arbol");
+    slots.restart();
+    slots.assign(std::vector{b});
+    check(slots.of(21) == Map{0, 1, 2} && slots.species().size() == 3, "otra escena: de cero");
+    // El aspecto es de toda la vegetacion.
+    TreeSlots::Forest classic = b;
+    for (asset::TreeSpecies& s : classic.species) s.look = asset::TreeLook::Classic;
+    slots.assign(std::vector{classic});
+    check(slots.species().size() == 3 && slots.species()[0].look == asset::TreeLook::Classic, "al cambiar de aspecto, tambien");
+
+    // Lo sembrado, a sus huecos.
+    foliage::Foliage f;
+    f.area = 400.0f;
+    f.on_terrain = false;
+    f.min_height = -1000.0f;
+    const std::vector<FoliageInstance> seeded = foliage::generateFoliage(f, Vec3{}, {}).instances;
+    std::vector<FoliageInstance> placed = seeded;
+    foliage::remapSpecies(placed, Map{0, 1, 2});
+    check(!seeded.empty() && std::memcmp(placed.data(), seeded.data(), seeded.size() * sizeof(seeded[0])) == 0,
+          "con los huecos 0, 1 y 2, las instancias de siempre, bit a bit");
+    foliage::remapSpecies(placed, Map{6, 2, 7});
+    bool right = true;
+    for (std::size_t i = 0; i < seeded.size(); ++i) {
+        const std::uint32_t to[3] = {6, 2, 7};
+        right = right && placed[i].species() == to[seeded[i].species()] && ((placed[i].packed ^ seeded[i].packed) & 0x7FF3FFFFu) == 0;
+    }
+    check(right, "y con otros, cada arbol con su especie");
+}
+
+// Los impostores de los arboles lejanos: las cuentas de foliage_impostor.vert y
+// foliage_impostor.frag, con la camara en cualquier sitio, contra los puntos del arbol.
+void testTreeImpostors() {
+    std::printf("\nImpostores de los arboles lejanos\n");
+    using Impostors = gfx::FoliageImpostors;
+    constexpr float kYawStep = 6.2831853f / static_cast<float>(Impostors::kYaws);
+    const auto dot = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    const auto cross = [](const Vec3& a, const Vec3& b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    const auto near_to = [&](const Vec3& a, const Vec3& b, float by) { return core::length(a - b) <= by; };
+
+    bool axes = true, wrapped = true, tight = true;
+    bool covered = true, in_front = true, close_view = true, same_point = true, inside = true;
+    float worst_angle = 0.0f;
+    std::uint32_t dice = 7;
+    const auto random = [&dice](float low, float high) {
+        dice = dice * 1664525u + 1013904223u;
+        return low + (high - low) * static_cast<float>(dice >> 8) / 16777215.0f;
+    };
+    for (const asset::TreeKind kind : {asset::TreeKind::Fir, asset::TreeKind::Willow, asset::TreeKind::Oak}) {
+        const asset::TreeSpecies species = asset::treePreset(kind, asset::TreeLook::Realistic);
+        const asset::TreeMeshData mesh = asset::buildRealisticTree(species, 1, 2);
+        const Impostors::Box box = Impostors::boxOf(mesh);
+        std::vector<Vec3> points;  // desde el centro
+        for (std::size_t v = 0; v < mesh.vertices.size(); v += 37) {
+            const asset::TreeVertex& p = mesh.vertices[v];
+            points.push_back(Vec3{p.px, p.py, p.pz} - box.center);
+        }
+        // Las 36 vistas del atlas: ejes a derechas y el arbol entero dentro, sin que sobre mucho.
+        for (std::uint32_t row = 0; row < Impostors::kRows; ++row) {
+            for (std::uint32_t yaw = 0; yaw < Impostors::kYaws; ++yaw) {
+                const Impostors::View v =
+                    Impostors::viewOf(box, kYawStep * static_cast<float>(yaw), Impostors::kRowStep * static_cast<float>(row));
+                axes = axes && near_to(cross(v.right, v.up), v.toward, 1e-4f) && std::abs(dot(v.right, v.up)) < 1e-4f &&
+                       std::abs(core::length(v.up) - 1.0f) < 1e-4f && std::abs(core::length(v.right) - 1.0f) < 1e-4f;
+                float wide = 0.0f, high = 0.0f, deep = 0.0f;
+                for (const asset::TreeVertex& vertex : mesh.vertices) {
+                    const Vec3 p = Vec3{vertex.px, vertex.py, vertex.pz} - box.center;
+                    wide = std::max(wide, std::abs(dot(p, v.right)));
+                    high = std::max(high, std::abs(dot(p, v.up)));
+                    deep = std::max(deep, std::abs(dot(p, v.toward)));
+                }
+                wrapped = wrapped && wide <= v.half_width + 1e-3f && high <= v.half_height + 1e-3f && deep <= v.reach + 1e-3f;
+                tight = tight && wide > 0.6f * v.half_width && high > 0.6f * v.half_height;
+            }
+        }
+        // La camara a la distancia de los impostores, a cualquier altura, y un punto de la copa.
+        for (int i = 0; i < 6000; ++i) {
+            const float yaw = random(0.0f, 6.2831853f);  // el giro del arbol
+            const float far_away = random(60.0f, 900.0f);
+            const float around = random(-3.1415926f, 3.1415926f);
+            const float above = random(-0.35f, 1.5f);
+            const Vec3 eye = Vec3{std::cos(around) * std::cos(above), std::sin(above), std::sin(around) * std::cos(above)} * far_away;
+            const Vec3& still = points[static_cast<std::size_t>(random(0.0f, static_cast<float>(points.size()) - 0.01f))];
+            const float c = std::cos(yaw), s = std::sin(yaw);
+            const Vec3 point{c * still.x + s * still.z, still.y, -s * still.x + c * still.z};
+            // foliage_impostor.vert: el rectangulo, de cara a la camara.
+            const Vec3 toward = core::normalize(eye);
+            const float azimuth = std::atan2(toward.z, toward.x);
+            const float elevation = std::asin(std::clamp(toward.y, -1.0f, 1.0f));
+            const Impostors::View quad = Impostors::viewOf(box, azimuth, elevation);
+            const Vec3 to_point = point - eye;
+            const float reach = (quad.reach - dot(eye, quad.toward)) / dot(to_point, quad.toward);  // donde lo cruza
+            const Vec3 from = eye + to_point * reach;
+            covered = covered && std::abs(dot(from, quad.right)) <= quad.half_width * 1.02f + 1e-2f &&
+                      std::abs(dot(from, quad.up)) <= quad.half_height * 1.02f + 1e-2f;
+            in_front = in_front && reach <= 1.0f + 1e-4f;
+            // foliage_impostor.frag: la vista mas cercana, y el rayo hasta la hoja guardada.
+            const float turn = (azimuth + yaw) / 6.2831853f;
+            const float column = std::floor((turn - std::floor(turn)) * static_cast<float>(Impostors::kYaws) + 0.5f);
+            const float row = std::min(std::floor(std::clamp(elevation / Impostors::kRowStep, 0.0f, 2.0f) + 0.5f), 2.0f);
+            const Impostors::View view = Impostors::viewOf(box, column * kYawStep - yaw, row * Impostors::kRowStep);
+            const float angle = std::acos(std::clamp(dot(toward, view.toward), -1.0f, 1.0f));
+            worst_angle = std::max(worst_angle, angle);
+            const float along = dot(to_point, view.toward);
+            const Vec3 per_metre = to_point * (1.0f / along);
+            const Vec3 middle = from - per_metre * dot(from, view.toward);
+            const float depth = dot(point, view.toward);
+            same_point = same_point && near_to(middle + per_metre * depth, point, 0.02f);
+            inside = inside && std::abs(dot(point, view.right)) <= view.half_width + 1e-2f &&
+                     std::abs(dot(point, view.up)) <= view.half_height + 1e-2f && std::abs(depth) <= view.reach + 1e-2f;
+        }
+    }
+    close_view = worst_angle < 0.441f;  // medio paso de rumbo (15 grados) y, desde arriba del todo, 20 de altura
+    std::printf("  la vista del atlas mas apartada de la camara, a %.1f grados\n", static_cast<double>(worst_angle) * 57.29578);
+    check(axes, "las 36 vistas: ejes ortogonales y a derechas");
+    check(wrapped && tight, "el arbol entero cabe en cada una y la llena");
+    check(covered && in_front, "el rectangulo tapa el arbol desde cualquier camara, y va por delante");
+    check(close_view && inside, "la vista elegida es la mas cercana, y cada punto cae dentro de su recuadro");
+    check(same_point, "el rayo del pixel y la profundidad guardada devuelven el punto de verdad");
+    check(Impostors::boxOf(asset::TreeMeshData{}).radius == 0.0f, "sin malla, sin caja");
+}
+
 void testRealisticTrees() {
     std::printf("\nArboles realistas: las mallas\n");
     std::uint64_t triangles = 0;
@@ -551,6 +793,70 @@ void testGenerator() {
     check(writeGeneratorTextures(folder.string(), 128) &&
               std::filesystem::exists(folder / "Roca_Color.png") && std::filesystem::exists(folder / "Hierba_Normal.png"),
           "texturas de las 8 capas");
+}
+
+// Lluvia sobre un relieve de fuera (terrain::erodeHeights): una sierra lisa.
+void testErodeHeights() {
+    std::printf("Erosion de un relieve propio\n");
+    constexpr int kN = 257;
+    ErosionSettings rain;
+    rain.size = 1024.0f;
+    rain.height = 220.0f;
+    rain.water = 1.0f;
+    rain.talus = 40.0f;
+    rain.seed = 5;
+    const auto ridge = [] {
+        std::vector<float> h(static_cast<std::size_t>(kN) * kN);
+        for (int y = 0; y < kN; ++y) {
+            for (int x = 0; x < kN; ++x) {
+                const float across = std::abs(static_cast<float>(x) - 128.0f) / 128.0f;
+                const float wave = 0.01f * std::sin(static_cast<float>(x) * 0.9f) * std::sin(static_cast<float>(y) * 0.7f);
+                h[static_cast<std::size_t>(y) * kN + static_cast<std::size_t>(x)] = std::clamp(0.12f + 0.75f * (1.0f - across) + wave, 0.0f, 1.0f);
+            }
+        }
+        return h;
+    };
+    const std::vector<float> before = ridge();
+    std::vector<float> after = before;
+    std::vector<float> deposits;
+    const float moved = erodeHeights(after, kN, rain, &deposits);
+    double sum_before = 0.0;
+    double sum_after = 0.0;
+    bool inside = after.size() == before.size() && deposits.size() == before.size();
+    float left = 0.0f;
+    for (std::size_t i = 0; inside && i < after.size(); ++i) {
+        inside = std::isfinite(after[i]) && after[i] > -0.02f && after[i] < 1.02f && deposits[i] >= 0.0f;
+        sum_before += static_cast<double>(before[i]);
+        sum_after += static_cast<double>(after[i]);
+        left = std::max(left, deposits[i]);
+    }
+    std::printf("    movidos %.0f m3; tierra %.4f -> %.4f\n", static_cast<double>(moved), sum_before / (kN * kN), sum_after / (kN * kN));
+    check(inside, "alturas en su sitio, sin huecos");
+    check(moved > 0.0f && left > 0.0f, "el agua arranca tierra y la deja en otro sitio");
+    // (Lo que falta es lo que las gotas se llevan al salir del mapa.)
+    check(sum_after < sum_before * 1.002 && sum_after > sum_before * 0.9, "no aparece tierra, y el agua se lleva menos de una decima parte");
+    // Los barrancos: a media ladera, la altura ya no es la misma a lo largo de la sierra.
+    const auto uneven = [](const std::vector<float>& h) {
+        float low = 1.0f;
+        float high = 0.0f;
+        for (int y = 20; y < kN - 20; ++y) {
+            const float v = h[static_cast<std::size_t>(y) * kN + 70];
+            low = std::min(low, v);
+            high = std::max(high, v);
+        }
+        return high - low;
+    };
+    check(uneven(after) > uneven(before) * 1.3f, "y salen barrancos en la ladera");
+    std::vector<float> again = ridge();
+    erodeHeights(again, kN, rain);
+    check(again == after, "misma semilla = mismo relieve");
+    std::vector<float> dry = before;
+    ErosionSettings none = rain;
+    none.water = 0.0f;
+    none.thermal = 0.0f;
+    check(erodeHeights(dry, kN, none) == 0.0f && dry == before, "sin lluvia ni desmoronamiento, igual que estaba");
+    std::vector<float> wrong(10, 0.5f);
+    check(erodeHeights(wrong, kN, rain) == 0.0f && wrong.size() == 10, "con un tamano que no cuadra no toca nada");
 }
 
 // CRAMION_DUMP_TEXTURES=carpeta: guarda las texturas procedurales de arboles
@@ -1672,9 +1978,12 @@ int main() {
     testJobs();
     testSnapshot();
     testGenerator();
+    testErodeHeights();
     testFoliage();
     testGrassSpecies();
     testRealisticForest();
+    testTreeSlots();
+    testTreeImpostors();
     testRealisticTrees();
     testTools();
     testSaveLoad();

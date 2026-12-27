@@ -84,6 +84,7 @@ static_assert(sizeof(GpuCloudFrame) == 192, "GpuCloudFrame debe coincidir con cl
 class VolumetricClouds {
 public:
     static constexpr std::uint32_t kShadowSize = 512;
+    static constexpr std::uint32_t kSmokeShadowLayer = 4;  // la sombra del humo de los fuegos (cloud_layer.glsl)
     static constexpr float kShadowNear = 16000.0f;   // m: lado del mapa cercano (31 m por texel)
     static constexpr float kShadowFar = 128000.0f;   // m: lado del lejano (250 m por texel)
     static constexpr vk::Format kFormat = vk::Format::eR16G16B16A16Sfloat;
@@ -144,6 +145,9 @@ public:
 
     const VulkanImage& result() const { return result_; }
     const VulkanImage& shadow() const { return shadow_; }
+    // Su ruido 3D y el ruido azul, para quien dibuja otros volumenes (FireVolumes).
+    const CloudNoise& noise() const { return noise_; }
+    vk::ImageView blueNoise() const { return *blue_noise_.view; }
     // Siempre en este layout (las escribe un compute y las lee cualquiera).
     static constexpr vk::ImageLayout kLayout = vk::ImageLayout::eGeneral;
 
@@ -175,7 +179,7 @@ private:
     VulkanImage traced_;   // los rayos de este cuadro (2 capas)
     VulkanImage result_;   // lo que se compone (2 capas)
     VulkanImage history_;  // el resultado anterior de la vista principal
-    VulkanImage shadow_;   // capas: sombra cerca y lejos, y el cielo en todas direcciones, nitido y borroso
+    VulkanImage shadow_;   // capas: sombra cerca y lejos, el cielo en todas direcciones, nitido y borroso, y la sombra del humo (FireVolumes)
 
     // --- Lo decidido en update() para grabar esta vista ---
     bool active_ = false;

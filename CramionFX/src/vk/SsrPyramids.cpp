@@ -66,6 +66,39 @@ vk::Extent2D levelExtent(vk::Extent2D extent, std::uint32_t level) {
 
 }  // namespace
 
+void recordMipChain(const vk::raii::CommandBuffer& cmd, vk::Image image, vk::Extent2D extent, std::uint32_t levels,
+                    vk::PipelineStageFlags2 readers) {
+    using Stage = vk::PipelineStageFlagBits2;
+    using Access = vk::AccessFlagBits2;
+    // Cada mip a partir del anterior (filtro lineal a la mitad: media 2x2).
+    for (std::uint32_t level = 1; level < levels; ++level) {
+        pipelineBarrier(cmd, imageBarrier(image, level - 1, 1, vk::ImageLayout::eTransferDstOptimal,
+                                          vk::ImageLayout::eTransferSrcOptimal, Stage::eTransfer,
+                                          Access::eTransferWrite, Stage::eTransfer, Access::eTransferRead));
+        const vk::Extent2D source = levelExtent(extent, level - 1);
+        const vk::Extent2D target = levelExtent(extent, level);
+        vk::ImageBlit blit{};
+        blit.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, level - 1, 0, 1};
+        blit.srcOffsets[1] = vk::Offset3D{static_cast<std::int32_t>(source.width),
+                                          static_cast<std::int32_t>(source.height), 1};
+        blit.dstSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, level, 0, 1};
+        blit.dstOffsets[1] = vk::Offset3D{static_cast<std::int32_t>(target.width),
+                                          static_cast<std::int32_t>(target.height), 1};
+        cmd.blitImage(image, vk::ImageLayout::eTransferSrcOptimal, image, vk::ImageLayout::eTransferDstOptimal,
+                      blit, vk::Filter::eLinear);
+    }
+    std::vector<vk::ImageMemoryBarrier2> to_read;
+    if (levels > 1) {
+        to_read.push_back(imageBarrier(image, 0, levels - 1, vk::ImageLayout::eTransferSrcOptimal,
+                                       vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eTransfer,
+                                       Access::eTransferRead, readers, Access::eShaderSampledRead));
+    }
+    to_read.push_back(imageBarrier(image, levels - 1, 1, vk::ImageLayout::eTransferDstOptimal,
+                                   vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eTransfer, Access::eTransferWrite,
+                                   readers, Access::eShaderSampledRead));
+    pipelineBarrier(cmd, to_read);
+}
+
 void SsrPyramids::create(const VulkanDevice& device) {
     destroy();
 
@@ -323,36 +356,9 @@ void SsrPyramids::recordColorPyramid(const vk::raii::CommandBuffer& cmd, vk::Ima
                                       Access::eTransferRead, Stage::eColorAttachmentOutput,
                                       Access::eColorAttachmentRead | Access::eColorAttachmentWrite));
 
-    // 3) Cada mip a partir del anterior (filtro lineal a la mitad: media 2x2).
-    for (std::uint32_t level = 1; level < levels; ++level) {
-        pipelineBarrier(cmd, imageBarrier(history, level - 1, 1, vk::ImageLayout::eTransferDstOptimal,
-                                          vk::ImageLayout::eTransferSrcOptimal, Stage::eTransfer,
-                                          Access::eTransferWrite, Stage::eTransfer, Access::eTransferRead));
-        const vk::Extent2D source = levelExtent(extent_, level - 1);
-        const vk::Extent2D target = levelExtent(extent_, level);
-        vk::ImageBlit blit{};
-        blit.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, level - 1, 0, 1};
-        blit.srcOffsets[1] = vk::Offset3D{static_cast<std::int32_t>(source.width),
-                                          static_cast<std::int32_t>(source.height), 1};
-        blit.dstSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, level, 0, 1};
-        blit.dstOffsets[1] = vk::Offset3D{static_cast<std::int32_t>(target.width),
-                                          static_cast<std::int32_t>(target.height), 1};
-        cmd.blitImage(history, vk::ImageLayout::eTransferSrcOptimal, history, vk::ImageLayout::eTransferDstOptimal,
-                      blit, vk::Filter::eLinear);
-    }
-
-    // 4) Lo reescrito a textura para el frame siguiente (fragment, compute y
+    // 3) Los mips, y a textura para el frame siguiente (fragment, compute y
     //    rayos: de ahi todas las etapas).
-    std::vector<vk::ImageMemoryBarrier2> to_read;
-    if (levels > 1) {
-        to_read.push_back(imageBarrier(history, 0, levels - 1, vk::ImageLayout::eTransferSrcOptimal,
-                                       vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eTransfer,
-                                       Access::eTransferRead, Stage::eAllCommands, Access::eShaderSampledRead));
-    }
-    to_read.push_back(imageBarrier(history, levels - 1, 1, vk::ImageLayout::eTransferDstOptimal,
-                                   vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eTransfer, Access::eTransferWrite,
-                                   Stage::eAllCommands, Access::eShaderSampledRead));
-    pipelineBarrier(cmd, to_read);
+    recordMipChain(cmd, history, extent_, levels, Stage::eAllCommands);
 }
 
 }  // namespace cramion::gfx

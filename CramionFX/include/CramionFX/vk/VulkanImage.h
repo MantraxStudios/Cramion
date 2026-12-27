@@ -32,10 +32,12 @@ public:
     // (p. ej. UNORM escrito a mano y leido como sRGB); la imagen se crea mutable.
     // `name` (opcional): nombre de depuracion de la imagen y su vista
     // (VulkanDevice::setObjectName; no hace nada sin la validacion).
+    // `mips` > 1: con esos niveles, todos en la vista principal (recordMipChain
+    // los rellena).
     void create(const VulkanDevice& device, vk::Extent2D extent, vk::Format format,
                 vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect,
                 std::uint32_t layers = 1, vk::Format view_format = vk::Format::eUndefined,
-                const char* name = nullptr);
+                const char* name = nullptr, std::uint32_t mips = 1);
     // Pone (o cambia) el nombre de depuracion de la imagen y de sus vistas.
     void setName(const VulkanDevice& device, const char* name) const;
 
@@ -51,6 +53,7 @@ public:
     }
 
     std::uint32_t layers() const { return layers_; }
+    std::uint32_t mips() const { return mips_; }
     vk::Format format() const { return format_; }
     vk::Extent2D extent() const { return extent_; }
     vk::ImageAspectFlags aspect() const { return aspect_; }
@@ -69,6 +72,7 @@ private:
     vk::Extent2D extent_{0, 0};
     vk::ImageAspectFlags aspect_ = vk::ImageAspectFlagBits::eColor;
     std::uint32_t layers_ = 1;
+    std::uint32_t mips_ = 1;
 };
 
 }  // namespace cramion::gfx

@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Pasada de geometria de los modelos con esqueleto: skinning en la GPU.
 //
@@ -70,11 +71,18 @@ layout(std430, set = 1, binding = 11) readonly buffer VertexColors {
 };
 layout(location = 10) out vec4 v_color;
 const uint kFlagVertexColor = 1u << 7;
+// El punto en el objeto, sin animar: el detalle de cerca va pegado a el
+// (close_detail.glsl).
+#ifndef CRAMION_COMPAT
+layout(location = 11) out vec3 v_local_position;
+#endif
 // Formas de mezcla (morph.comp, GpuSkinnedPush::kFlagMorphMotion): los
 // vertices vienen ya deformados (buffer por instancia) y la posicion del frame
 // anterior esta en el buffer de huesos (un vec4 por vertice, a partir de
 // gl_InstanceIndex: el dibujo lleva ahi su primer vec4 como firstInstance).
 const uint kFlagMorphMotion = 1u << 16;
+
+#include "psx_common.glsl"
 
 vec3 previousPosition() {
     if ((push.flags & kFlagMorphMotion) == 0u) return in_position;
@@ -116,6 +124,9 @@ void main() {
     v_tangent = vec4(to_world * in_tangent.xyz, in_tangent.w);
     v_uv = in_uv;
     v_world_position = world_position.xyz;
+#ifndef CRAMION_COMPAT
+    v_local_position = in_position;
+#endif
 
     gl_Position = ((push.flags & 2u) != 0u ? camera.unjittered_view_projection : camera.view_projection) *
                   world_position;
@@ -131,6 +142,14 @@ void main() {
     vec4 previous_world = previous_skin * vec4(previousPosition(), 1.0);
     v_previous_clip = camera.previous_view_projection * previous_world;
     v_previous_world = previous_world.xyz;
+
+    // Pipeline PSX (psx_common.glsl): la luz del vertice donde iba la velocidad
+    // y, en el hueco de la tangente (aqui no hay normal maps), la UV x w.
+    if (kPsx) {
+        psxVertexLight(world_position.xyz, v_normal, false, v_current_clip, v_previous_clip);
+        gl_Position = psxSnap(gl_Position);
+        v_tangent = vec4(in_uv * gl_Position.w, 0.0, 0.0);
+    }
 
     v_instance_slot = base;
     v_color = (push.flags & kFlagVertexColor) != 0u ? unpackUnorm4x8(vertex_colors[gl_VertexIndex]) : vec4(1.0);

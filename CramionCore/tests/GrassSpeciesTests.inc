@@ -42,6 +42,35 @@ void testGrassSpecies() {
         check(empty.get<foliage::Grass>().mix == GrassMix::Automatic, "sin decir la mezcla sigue siendo la automatica");
     }
 
+    // --- Las piedras, en su propia capa ---
+    {
+        ecs::World world;
+        const ecs::Entity e = grassTerrain(world, R"({"plants_mix":"Por especies","species_llanten":true})");
+        foliage::Grass& g = e.get<foliage::Grass>();
+        g.setSpecies(PlantKind::Stones, {true, 1.0f, 1.0f});
+        g.setSpecies(PlantKind::Pebbles, {true, 1.0f, 1.0f});
+        const auto find = [](const std::vector<gfx::GrassPlant>& plants, PlantKind kind) {
+            for (const gfx::GrassPlant& p : plants) {
+                if (p.kind == static_cast<int>(kind)) return p;
+            }
+            return gfx::GrassPlant{};
+        };
+        const gfx::GrassPlant loose = find(g.plantsInUse(), PlantKind::Stones);
+        check(loose.kind == static_cast<int>(PlantKind::Stones) && loose.layer == -1, "de fabrica, las piedras van donde la hierba");
+        g.stone_layer = 5;
+        g.stone_tint = core::Vec3{1.2f, 1.1f, 1.0f};
+        const std::string saved = ecs::componentToJson(world, e, "Grass");
+        ecs::World other;
+        const ecs::Entity copy = grassTerrain(other, saved.c_str());
+        const std::vector<gfx::GrassPlant> plants = copy.get<foliage::Grass>().plantsInUse();
+        const gfx::GrassPlant stones = find(plants, PlantKind::Stones);
+        const gfx::GrassPlant pebbles = find(plants, PlantKind::Pebbles);
+        check(stones.layer == 5 && pebbles.layer == 5 && std::abs(stones.tint.x - 1.2f) < 1e-4f && stones.moisture < 0.0f,
+              "con su capa, alli, con su color y tambien en la orilla (y se guarda)");
+        check(stones.weight > loose.weight * 5.0f, "y muchas mas que entre la hierba");
+        check(find(plants, PlantKind::Broadleaf).layer == -1, "las plantas siguen en la hierba");
+    }
+
     // --- Guardar y leer, con todas las mezclas ---
     {
         bool same = true;

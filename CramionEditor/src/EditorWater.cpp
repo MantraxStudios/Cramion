@@ -123,11 +123,34 @@ void EditorApp::drawWaterInspector(ecs::Entity entity) {
     if (ImGui::Button("Pantano", ImVec2(w, 0.0f))) {
         water::WaterBody p = water::lakePreset();
         p.wave_height = 0.02f;
+        p.natural_color = false;
         p.shallow_color = Vec3{0.25f, 0.30f, 0.12f};
         p.deep_color = Vec3{0.03f, 0.035f, 0.01f};
         p.clarity = 0.8f;
         p.roughness = 0.12f;
         apply(p);
+    }
+    // El color de un agua conocida: solo cambia lo que lleva dentro.
+    int current = -1;
+    for (int i = 0; i < water::kNaturalWaterCount; ++i) {
+        const water::WaterContent& c = water::naturalWaterAt(i).content;
+        if (body->natural_color && c.tannin == body->tannin && c.sediment == body->sediment && c.algae == body->algae) current = i;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    const char* label = current >= 0 ? water::naturalWaterAt(current).name : body->natural_color ? "Color natural (a medida)" : "Color natural...";
+    if (ImGui::BeginCombo("##agua_natural", label)) {
+        for (int i = 0; i < water::kNaturalWaterCount; ++i) {
+            const water::NaturalWater& known = water::naturalWaterAt(i);
+            if (ImGui::Selectable(known.name, i == current)) {
+                body->natural_color = true;
+                body->tannin = known.content.tannin;
+                body->sediment = known.content.sediment;
+                body->algae = known.content.algae;
+                commit();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", known.help);
+        }
+        ImGui::EndCombo();
     }
     if (body->type == water::WaterType::River) {
         if (ImGui::Button("Poner el rio sobre el terreno", ImVec2(-1.0f, 0.0f))) {

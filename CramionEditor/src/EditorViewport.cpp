@@ -158,6 +158,7 @@ namespace {
 // Nombre del modo de dibujo de ahora, para el titulo de su menu.
 const char* drawModeName(int mode, int lightmap_view) {
     static const char* const kNames[4] = {"Con luz", "Sin luz", "Alambre", "Con luz y alambre"};
+    if (lightmap_view > 4) return "Geometría virtualizada";
     return lightmap_view > 0 ? "Lightmaps" : kNames[std::clamp(mode, 0, 3)];
 }
 
@@ -233,6 +234,7 @@ void EditorApp::drawUnrealSceneHeader() {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip("Velocidad de la cámara (volando, también con la rueda del ratón)");
     }
+    drawPipelineMenu();
     drawPathTracingButton();
     if (wide) {
         ImGui::SameLine();
@@ -269,6 +271,7 @@ void EditorApp::drawUnitySceneHeader() {
 
     alignRight(scene_header_right_w_);
     ImGui::BeginGroup();
+    drawPipelineMenu();
     drawPathTracingButton();
     ImGui::SameLine();
     const std::string shading = std::string(drawModeName(scene_draw_mode_, lightmap_debug_view_)) + "###vp_shading";
@@ -387,6 +390,7 @@ void EditorApp::drawSceneHeader() {
         ImGui::SameLine(0.0f, 10.0f);
         drawSceneDrawModeMenu();
         ImGui::SameLine();
+        drawPipelineMenu();
         drawPathTracingButton();
         ImGui::SameLine();
         drawAspectMenu(kSceneSlot);

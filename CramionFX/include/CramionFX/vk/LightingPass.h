@@ -39,6 +39,7 @@ class VulkanDevice;
 //   set 0, binding 30 -> listas de luces de cada cluster (storage)
 //   set 0, binding 31 -> cubos de las sondas de reflexion colocadas (array de cubos)
 //   set 0, binding 32 -> sombra del sol de las plantas y la hierba alta (tres mapas, comparando)
+//   set 0, binding 33 -> uniform buffer del pipeline PSX (GpuPsx: solo lo lee lighting_psx.frag)
 //
 // En el modo compatible (VulkanCompat.h, moviles) no existen 19, 21, 22, 24,
 // 25, 26, 27, 28, 31 ni 32: el shader se queda en 16 texturas (el minimo de Vulkan).
@@ -61,6 +62,13 @@ public:
     const vk::raii::Pipeline& mobilePipeline() const { return *mobile_pipeline_ ? mobile_pipeline_ : pipeline(true); }
     // UNLIT: la del modo Unlit del juego (lighting_unlit.frag). La del movil si no se pudo crear.
     const vk::raii::Pipeline& unlitPipeline() const { return *unlit_pipeline_ ? unlit_pipeline_ : mobilePipeline(); }
+    // La del pipeline PSX (lighting_psx.frag), que se crea aqui la primera vez;
+    // false si no se pudo. Sin ella, la del modo Unlit.
+    bool ensurePsx(const VulkanDevice& device);
+    const vk::raii::Pipeline& psxPipeline() const { return *psx_pipeline_ ? psx_pipeline_ : unlitPipeline(); }
+    static constexpr std::uint32_t kPsxBinding = 33;
+    // Los reflejos por rayos de la capa de barniz (no en el modo compatible).
+    static constexpr std::uint32_t kCoatBinding = 34;
     // El binding existe en el layout (en el modo compatible faltan algunos).
     bool hasBinding(std::uint32_t binding) const;
     const vk::raii::PipelineLayout& layout() const { return pipeline_layout_; }
@@ -70,6 +78,12 @@ public:
     const vk::raii::Sampler& sampler() const { return sampler_; }
 
 private:
+    // Un triangulo a pantalla completa con el fragment shader `fragment` y sus
+    // constantes; el estado es el mismo para todas.
+    vk::raii::Pipeline makePipeline(const VulkanDevice& device, const vk::raii::ShaderModule& fragment,
+                                    const vk::SpecializationInfo* constants) const;
+
+    vk::Format color_format_ = vk::Format::eUndefined;
     vk::raii::Sampler sampler_{nullptr};
     vk::raii::DescriptorSetLayout set_layout_{nullptr};
     vk::raii::PipelineLayout pipeline_layout_{nullptr};
@@ -77,6 +91,8 @@ private:
     vk::raii::Pipeline lite_pipeline_{nullptr};
     vk::raii::Pipeline mobile_pipeline_{nullptr};
     vk::raii::Pipeline unlit_pipeline_{nullptr};  // UNLIT
+    vk::raii::Pipeline psx_pipeline_{nullptr};
+    bool psx_tried_ = false;
     bool compat_ = false;
 };
 

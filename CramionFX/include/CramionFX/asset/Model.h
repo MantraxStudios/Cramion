@@ -120,6 +120,9 @@ struct MaterialData {
     float tessellation_density = 16.0f;
     // Auto-sombra del parallax hacia el sol (las piedras se sombrean entre si).
     bool parallax_shadows = true;
+    // Detalle de cerca (close_detail.glsl): nitidez, grano y relieve finos
+    // donde la textura se queda sin texeles. 0 = nada, 1 = normal, hasta 1.875.
+    float close_detail = 1.0f;
 
     // Modelo de material de Disney (disney_brdf.glsl): 0 estandar, 1 barniz,
     // 2 tela, 3 subsurface, 4 anisotropo, 5 transmision (solo transparentes).
@@ -370,6 +373,10 @@ struct ModelData {
     // la cache ni en el .crdata. LOD0 son `indices`/`submeshes`.
     core::SharedVector<std::uint32_t> lod_indices;
     std::vector<MeshLod> lods;
+    // false: el detalle lo decide quien hizo el modelo (LODs a mano, o el ajuste
+    // Off / Manual de la importacion). Ni LODs automaticos ni geometria virtualizada
+    // (ClusterHierarchy.h). Tampoco se guarda.
+    bool automatic_detail = true;
 
     // UV de lightmap (UV2) por vertice, en [0, 1]: las pone la iluminacion
     // horneada al cargar (CramionCore lighting::applyLightmapUvs). Vacio = sin

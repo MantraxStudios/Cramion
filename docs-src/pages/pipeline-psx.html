@@ -1,0 +1,186 @@
+<p>
+  Cramion dibuja de dos maneras. La <strong>realista</strong> es la de siempre: luz física, rebotes, reflejos y rayos. La
+  <strong>PSX</strong> es el aspecto de una consola de 1994, sobre la misma escena: pocos píxeles y bien marcados, modelos que
+  tiemblan, texturas que se tuercen, niebla corta y colores contados. Se cambia de una a otra en marcha, sin recargar la escena,
+  los modelos ni las texturas.
+</p>
+
+<h3 id="psx-cambiar">Cambiar de pipeline</h3>
+<table>
+  <thead><tr><th>Desde</th><th>Cómo</th></tr></thead>
+  <tbody>
+    <tr><td>El editor</td><td>El botón <strong>Realista</strong> / <strong>PSX</strong> de la cabecera de la vista Escena, o <em>Ventana &gt; Configuración gráfica &gt; Pipeline</em>, donde están también sus mandos. Se guarda con el proyecto.</td></tr>
+    <tr><td>Un script</td><td><code>Graphics::set("pipeline", "psx")</code> y <code>Graphics::set("pipeline", "realistic")</code>.</td></tr>
+    <tr><td>La consola del juego</td><td><code>render.Pipeline 1</code> (PSX) o <code>0</code> (realista).</td></tr>
+    <tr><td>El juego exportado</td><td>Sale con el del proyecto. Con <code>--graphics pipeline=psx</code> se prueba el otro sin tocar nada.</td></tr>
+    <tr><td>Una IA (MCP)</td><td><code>graphics_settings</code> con <code>pipeline</code>.</td></tr>
+  </tbody>
+</table>
+<p>
+  Este script lo cambia con <kbd>F10</kbd> y lo recuerda para la próxima vez. Ponlo en cualquier objeto de la escena:
+</p>
+<p class="file">Assets/Scripts/CambiaPipeline.cpp</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class CambiaPipeline : public Script {
+public:
+    void update(float) override {
+        if (!Input::keyDown("F10")) return;
+        const bool psx = Graphics::get("pipeline").asString() == "psx";
+        Graphics::set("pipeline", psx ? "realistic" : "psx");
+        Graphics::save();   // para la próxima partida
+    }
+};
+
+CRAMION_SCRIPT(CambiaPipeline)</code></pre>
+<p>
+  También sirve para un momento del juego: un recuerdo, un televisor, una zona maldita. Quita el <code>save()</code> y cambia los
+  mandos que quieras justo antes.
+</p>
+
+<h3 id="psx-mandos">Los mandos de la técnica</h3>
+<p>
+  Son de todo el proyecto y están en <em>Ventana &gt; Configuración gráfica &gt; Pipeline</em>. De fábrica está como salía en la
+  consola, menos lo que rompería un juego hecho (el Z-buffer sigue puesto y los modelos salen enteros), y cada mando se suaviza
+  por separado. La clave vale en <a href="graphics.html">Graphics</a> y en <code>Graphics.ini</code>; en la consola del juego es la
+  CVar <code>render.psx.*</code>. <em>Como la consola</em> los devuelve todos a su sitio.
+</p>
+<table>
+  <thead><tr><th>Mando</th><th>Clave</th><th>De fábrica</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><th colspan="4">Imagen</th></tr>
+    <tr><td>Líneas de la imagen</td><td><code>psx_lines</code></td><td>240 (120 a 1080)</td><td>El alto de la imagen; el ancho sale de la ventana. 480 es el modo de alta resolución de la consola. La interfaz del juego va siempre a la resolución de la ventana, así que los textos se leen bien.</td></tr>
+    <tr><td>Bits por canal</td><td><code>psx_color_bits</code></td><td>5 (3 a 8)</td><td>5 bits son 32 768 colores, los de la consola. 8, todos.</td></tr>
+    <tr><td>Trama</td><td><code>psx_dither</code></td><td>1 (0 a 1)</td><td>El dibujo de puntos que disimula los pocos colores.</td></tr>
+    <tr><th colspan="4">Geometría</th></tr>
+    <tr><td>Triángulos por modelo</td><td><code>psx_triangles</code></td><td>0 (todos)</td><td>El máximo de cada modelo. Los que tienen más se simplifican solos en segundo plano, también los personajes animados. Un personaje de entonces tenía unos 500. <a href="#psx-triangulos">Más abajo</a>, los detalles.</td></tr>
+    <tr><td>Punto fijo en pantalla</td><td><code>psx_vertex_snap</code></td><td>1 (0 a 8)</td><td>El temblor. La consola no tenía números con decimales: los vértices caen en una rejilla de píxeles y al moverse la cámara los modelos tiemblan. 0 lo quita.</td></tr>
+    <tr><td>Punto fijo en el espacio</td><td><code>psx_fixed_point</code></td><td>0 m (0 a 1)</td><td>La otra rejilla, delante de la cámara: lo cercano baila mucho más que lo lejano. 0,01 se nota y 0,05 es exagerado.</td></tr>
+    <tr><td>Sin Z-buffer</td><td><code>psx_depth_sort</code></td><td>0 m (con Z-buffer)</td><td>La consola no sabía qué píxel estaba delante: ordenaba los polígonos enteros en huecos de profundidad y los pintaba de atrás adelante. Son los metros de cada hueco. Con 0,1 unos polígonos asoman donde no deben en los detalles; con 0,5, en todo.</td></tr>
+    <tr><td>Distancia de dibujo</td><td><code>psx_draw_distance</code></td><td>0 (sin límite)</td><td>Más allá no se dibuja nada: las cosas aparecen de golpe, como entonces, si la niebla no lo tapa.</td></tr>
+    <tr><th colspan="4">Texturas</th></tr>
+    <tr><td>Tamaño de las texturas</td><td><code>psx_texture_size</code></td><td>128 (0 = el suyo)</td><td>Lado máximo. No hay que reducir nada a mano: se usa el nivel de la textura que cabe.</td></tr>
+    <tr><td>Texturas torcidas</td><td><code>psx_affine</code></td><td>1 (0 a 1)</td><td>La consola no corregía la perspectiva. 0 las deja rectas.</td></tr>
+    <tr><td>Mips de lejos</td><td><code>psx_texture_mips</code></td><td>No</td><td>Menos hormigueo a lo lejos. La consola no tenía.</td></tr>
+    <tr><th colspan="4">Luz</th></tr>
+    <tr><td>Luz por vértice</td><td><code>psx_vertex_lighting</code></td><td>Sí</td><td>Sin ella, la luz se calcula por píxel: más limpia, menos antigua.</td></tr>
+    <tr><td>Caras planas</td><td><code>psx_flat_shading</code></td><td>No</td><td>Un solo tono por triángulo. Se nota sobre todo en modelos de pocos triángulos.</td></tr>
+    <tr><td>Luces a la vez</td><td><code>psx_lights</code></td><td>32 (0 a 32)</td><td>Las que más alumbran cerca de la cámara. La consola daba 3 por vértice.</td></tr>
+    <tr><td>Sombras del sol</td><td><code>psx_shadows</code></td><td>Sí</td><td>La consola no las tenía. Apagarlas ahorra lo que cuestan.</td></tr>
+    <tr><td>Luz del ambiente</td><td><code>psx_ambient</code></td><td>1 (0 a 8)</td><td>Multiplica la luz del cielo. Baja para un sótano, sube si las sombras salen muy negras.</td></tr>
+    <tr><th colspan="4">Niebla</th></tr>
+    <tr><td>Cantidad, desde y hasta</td><td><code>psx_fog</code>, <code>psx_fog_start</code>, <code>psx_fog_end</code></td><td>1, 40 m, 160 m</td><td>Una niebla recta que lo tapa todo a la segunda distancia: también el agua, los cristales y las partículas. Lo que queda detrás no se dibuja, así que cerrarla da más imágenes por segundo.</td></tr>
+    <tr><td>Color</td><td><code>psx_fog_sky_color</code>, <code>psx_fog_color</code></td><td>El del cielo</td><td>Con <code>psx_fog_sky_color</code> a <code>false</code> usa tu color (<code>"#59616B"</code>) y tapa también el cielo.</td></tr>
+    <tr><th colspan="4">Televisor</th></tr>
+    <tr><td>Televisor de tubo</td><td><code>psx_crt</code></td><td>0 (0 a 1)</td><td>Cuánto hay de televisor. A 0, lo de abajo no cuenta.</td></tr>
+    <tr><td>Sus partes</td><td><code>psx_crt_curve</code>, <code>psx_crt_scanlines</code>, <code>psx_crt_phosphor</code>, <code>psx_crt_bleed</code></td><td>1 cada una</td><td>El cristal curvo, las líneas de barrido, las franjas de color del fósforo y el color que se corre hacia los lados.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="psx-triangulos">Un tope de triángulos</h3>
+<p>
+  Con <code>psx_triangles</code> a 500, un modelo de cien mil triángulos se dibuja con 500, sin tocar el archivo:
+</p>
+<ul>
+  <li>El reparto es por superficie: el cuerpo se lleva casi todos y los ojos los que necesitan. Un brazo no se suelda con el
+    torso, así que las animaciones siguen valiendo.</li>
+  <li>Se hace en segundo plano la primera vez que el modelo aparece (unas milésimas de segundo por modelo). Mientras, se ve entero; la pantalla de carga
+    espera a que estén.</li>
+  <li>Cuenta por modelo, no por objeto ni por escena. Los cristales y lo demás transparente salen enteros, y la hierba, los árboles
+    del terreno, el propio terreno y los mundos de bloques no entran en el tope.</li>
+  <li>Al exportar, las mallas estáticas no se combinan en lotes: un lote con media escena se quedaría en 500.</li>
+  <li>Una malla muy recortada pierde las UV de sus esquinas. Si un modelo importa mucho, hazle una versión de pocos triángulos a
+    mano: por debajo del tope no se toca.</li>
+</ul>
+
+<h3 id="psx-post">Su post-procesado</h3>
+<p>
+  El componente <a href="componentes-basicos.html#PostProcessing">PostProcessing</a> enseña otras opciones cuando el pipeline es el
+  PSX: las suyas, hechas sobre la imagen de 240 líneas y con sus pocos colores. Se guardan aparte de las del realista, así que una
+  escena puede llevar las dos. Como lo demás del componente, son de cada escena, y en un <em>volumen</em> se mezclan al entrar y
+  salir: el pasillo que se oscurece, el pozo con ondas, la habitación del recuerdo.
+</p>
+<table>
+  <thead><tr><th>Grupo</th><th>Claves</th><th>Qué hay</th></tr></thead>
+  <tbody>
+    <tr><td>Color</td><td><code>psx_brightness</code>, <code>psx_contrast</code>, <code>psx_saturation</code>, <code>psx_gamma</code>, <code>psx_tint</code>, <code>psx_duotone</code>, <code>psx_bloom</code>, <code>psx_vignette</code></td><td>Color básico, dos tintas (sepia, fósforo verde), resplandor en píxeles gordos y viñeta. <code>psx_scene_grading</code> suma la gradación, la LUT y la viñeta del realista.</td></tr>
+    <tr><td>Imagen y movimiento</td><td><code>psx_frame_rate</code>, <code>psx_ghosting</code>, <code>psx_interlace</code>, <code>psx_noise</code>, <code>psx_fringe</code>, <code>psx_vhs</code>, <code>psx_wave</code></td><td>Imágenes por segundo (20 o 30, como entonces, sin frenar el juego), estela, entrelazado, ruido, colores separados, cinta de vídeo y ondas.</td></tr>
+    <tr><td>Transiciones</td><td><code>psx_fade</code>, <code>psx_fade_color</code>, <code>psx_mosaic</code></td><td>Fundido a un color y mosaico, para los cambios de escena.</td></tr>
+    <tr><td>Niebla y ambiente</td><td><code>psx_own_fog</code>, <code>psx_fog</code>, <code>psx_fog_start</code>, <code>psx_fog_end</code>, <code>psx_fog_color</code>, <code>psx_ambient</code></td><td>Una niebla de esta escena en vez de la del proyecto, y cuánta luz del cielo llega.</td></tr>
+  </tbody>
+</table>
+<p>
+  Los píxeles de estas opciones son los de una imagen de 240 líneas: con 480 líneas se ven igual de grandes. En la lista de presets
+  del componente hay ocho para empezar: <em>PSX: pueblo con niebla</em>, <em>a oscuras</em>, <em>cinta de video</em>,
+  <em>recuerdo</em>, <em>bajo el agua</em>, <em>arcade</em>, <em>fosforo verde</em> y <em>por defecto</em>.
+</p>
+<p>
+  Desde un script se cambian con <code>Graphics::setPost</code>. Este funde a negro con mosaico y carga la escena siguiente:
+</p>
+<p class="file">Assets/Scripts/CambioDeEscena.cpp</p>
+<pre><code class="language-cpp">#include &lt;cramion/Script.h&gt;
+using namespace cramion;
+
+class CambioDeEscena : public Script {
+public:
+    CR_PROPERTY(std::string, escena, "Sotano");
+    CR_PROPERTY(float, duracion, 0.8f);
+
+    void onTriggerEnter(Entity quien) override {
+        if (quien.tag() == "Player" &amp;&amp; tiempo &lt; 0.0f) tiempo = 0.0f;
+    }
+
+    void update(float dt) override {
+        if (tiempo &lt; 0.0f) return;
+        tiempo += dt;
+        const float t = Mathf::clamp01(tiempo / duracion);
+        Graphics::setPost("psx_mosaic", 1 + int(t * 15.0f));
+        Graphics::setPost("psx_fade", t);
+        if (t &gt;= 1.0f) Scene::load(escena);
+    }
+
+private:
+    float tiempo = -1.0f;
+};
+
+CRAMION_SCRIPT(CambioDeEscena)</code></pre>
+
+<h3 id="psx-recetas">Tres puntos de partida</h3>
+<table>
+  <thead><tr><th>Quieres</th><th>Pon</th></tr></thead>
+  <tbody>
+    <tr><td>Terror con niebla cerrada</td><td>El preset <em>PSX: pueblo con niebla</em> o <em>PSX: a oscuras</em>, 600 triángulos por modelo, 3 luces a la vez y televisor 0,35.</td></tr>
+    <tr><td>Aventura con horizonte</td><td>Niebla de 120 a 600 m del color del cielo, mips de lejos encendidos y el preset <em>PSX: arcade</em>.</td></tr>
+    <tr><td>Tal como era, con sus fallos</td><td>500 triángulos, sin Z-buffer 0,15 m, punto fijo en el espacio 0,01 m, 3 luces, sombras apagadas y 30 imágenes por segundo.</td></tr>
+    <tr><td>Como en un emulador</td><td>480 líneas, temblor 0, texturas torcidas 0 y trama 0: queda la luz por vértice y los píxeles de las texturas.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="psx-contenido">Tus modelos y tu escena</h3>
+<ul>
+  <li>Sirve la escena que ya tienes: modelos, personajes animados, terreno, hierba, árboles, agua, mundos de bloques, partículas y
+    shaders propios.</li>
+  <li>Con modelos de 300 a 1000 triángulos queda más auténtico. Con los de un juego realista funciona igual, pero la silueta los
+    delata: ponles un <a href="#psx-triangulos">tope de triángulos</a>.</li>
+  <li>La luz sale de los vértices. En un suelo de dos triángulos, una lámpara en el centro no se ve: divide el suelo en
+    cuadros de un metro o dos, como se hacía entonces, o quita <em>Luz por vértice</em>.</li>
+  <li>La exposición y el tonemapping del <a href="componentes-basicos.html#PostProcessing">PostProcessing</a> son los mismos en los
+    dos pipelines; lo demás, <a href="#psx-post">cada uno lo suyo</a>. No se calcula lo que la consola no enseñaba: luz rebotada,
+    trazado de rayos, reflejos en pantalla, antialiasing ni desenfoque de movimiento.</li>
+  <li>En un casco de VR la imagen va a la resolución del ojo: con 240 líneas a un palmo de la cara no se lee nada y marea. El resto
+    del aspecto se queda.</li>
+  <li>Las imágenes por segundo, la estela y el entrelazado son de la vista principal: una cámara que dibuja en una Render Texture
+    se renueva siempre entera.</li>
+</ul>
+
+<h3 id="psx-coste">Lo que cuesta</h3>
+<p>
+  Muy poco: la misma escena de prueba que en el realista tarda 4,4 ms de GPU tarda aquí 0,3 ms (RTX 4060 Ti, ventana de
+  1280 × 720). Mientras está puesto, lo del realista se queda guardado un rato para que volver sea inmediato.
+</p>
+<p>
+  La primera vez que se pide en un PC, sus shaders se compilan en segundo plano y el juego sigue dibujándose con el realista
+  hasta que están: unos segundos, sin pararse. Quedan guardados en el disco, y desde entonces el cambio es inmediato. Un juego que
+  arranca ya en PSX los prepara durante la carga.
+</p>

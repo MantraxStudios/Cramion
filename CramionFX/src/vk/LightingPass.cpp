@@ -31,7 +31,7 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
 
     // --- Descriptores ---
     compat_ = device.compatMode();
-    std::array<vk::DescriptorSetLayoutBinding, 33> bindings{};
+    std::array<vk::DescriptorSetLayoutBinding, 35> bindings{};
 
     bindings[0].binding = 0;
     bindings[0].descriptorType = vk::DescriptorType::eUniformBuffer;
@@ -155,6 +155,19 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
     bindings[32].descriptorCount = 1;
     bindings[32].stageFlags = vk::ShaderStageFlagBits::eFragment;
 
+    // Binding 33: el pipeline PSX (GpuPsx). Un uniform buffer: tambien en el
+    // modo compatible.
+    bindings[kPsxBinding].binding = kPsxBinding;
+    bindings[kPsxBinding].descriptorType = vk::DescriptorType::eUniformBuffer;
+    bindings[kPsxBinding].descriptorCount = 1;
+    bindings[kPsxBinding].stageFlags = vk::ShaderStageFlagBits::eFragment;
+
+    // Binding 34: los reflejos por rayos del barniz (VulkanRendererGlass.cpp).
+    bindings[kCoatBinding].binding = kCoatBinding;
+    bindings[kCoatBinding].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+    bindings[kCoatBinding].descriptorCount = 1;
+    bindings[kCoatBinding].stageFlags = vk::ShaderStageFlagBits::eFragment;
+
     // Modo compatible: sin los que el shader no declara (16 texturas).
     std::vector<vk::DescriptorSetLayoutBinding> used;
     for (const vk::DescriptorSetLayoutBinding& binding : bindings) {
@@ -170,18 +183,84 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
     layout_info.setSetLayouts(raw_set_layout);
     pipeline_layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
 
-    // --- Shaders ---
-    const vk::raii::ShaderModule vertex_module = shaders::loadModule(device, "lighting.vert.spv");
-    const vk::raii::ShaderModule fragment_module =
-        shaders::loadModule(device, "lighting.frag.spv");
+    // --- Pipelines ---
+    color_format_ = color_format;
+    const vk::raii::ShaderModule fragment_module = shaders::loadModule(device, "lighting.frag.spv");
+    pipeline_ = makePipeline(device, fragment_module, nullptr);
 
+    // La ligera: la misma con kLite = true (en el modo compatible el shader
+    // ya es el ligero).
+    if (!compat_) {
+        const VkBool32 lite = VK_TRUE;
+        const vk::SpecializationMapEntry entry{0, 0, sizeof(VkBool32)};
+        vk::SpecializationInfo specialization{};
+        specialization.setMapEntries(entry);
+        specialization.dataSize = sizeof(VkBool32);
+        specialization.pData = &lite;
+        lite_pipeline_ = makePipeline(device, fragment_module, &specialization);
+    }
+    // La del movil en Baja: kLite y kMobile (lighting.frag, mobileMain).
+    {
+        const std::array<VkBool32, 2> values = {VK_TRUE, VK_TRUE};
+        const std::array<vk::SpecializationMapEntry, 2> entries = {
+            vk::SpecializationMapEntry{0, 0, sizeof(VkBool32)}, vk::SpecializationMapEntry{1, sizeof(VkBool32), sizeof(VkBool32)}};
+        vk::SpecializationInfo specialization{};
+        specialization.setMapEntries(entries);
+        specialization.dataSize = sizeof(values);
+        specialization.pData = values.data();
+        // Su propio shader (lighting_mobile.frag: solo mobileMain, sin el resto
+        // del de siempre); sin el (shaders de antes), lighting.frag con kMobile.
+        std::optional<vk::raii::ShaderModule> mobile_module;
+        try {
+            mobile_module.emplace(shaders::loadModule(device, "lighting_mobile.frag.spv"));
+        } catch (const std::exception&) {
+            mobile_module.reset();
+        }
+        mobile_pipeline_ = makePipeline(device, mobile_module ? *mobile_module : fragment_module, &specialization);
+        // UNLIT: la del modo Unlit del juego (lighting_unlit.frag: solo unlitMain). Sin el shader
+        // (instalacion antigua), la del movil.
+        try {
+            unlit_pipeline_ = makePipeline(device, shaders::loadModule(device, "lighting_unlit.frag.spv"), &specialization);
+        } catch (const std::exception& e) {
+            std::cerr << "[Vulkan] Sin iluminacion Unlit (lighting_unlit.frag): " << e.what() << "\n";
+            unlit_pipeline_ = nullptr;
+        }
+    }
+
+    std::cout << "[Vulkan] Pipeline de iluminacion creado\n";
+}
+
+bool LightingPass::ensurePsx(const VulkanDevice& device) {
+    if (!psx_tried_ && *pipeline_layout_) {
+        psx_tried_ = true;
+        // Las sombras del sol, las ligeras (kLite): a esta resolucion no se
+        // distinguen de las de penumbra variable.
+        const VkBool32 lite = VK_TRUE;
+        const vk::SpecializationMapEntry entry{0, 0, sizeof(VkBool32)};
+        vk::SpecializationInfo specialization{};
+        specialization.setMapEntries(entry);
+        specialization.dataSize = sizeof(VkBool32);
+        specialization.pData = &lite;
+        try {
+            psx_pipeline_ = makePipeline(device, shaders::loadModule(device, "lighting_psx.frag.spv"), &specialization);
+        } catch (const std::exception& e) {
+            std::cerr << "[Vulkan] Sin la iluminacion del pipeline PSX (lighting_psx.frag): " << e.what() << "\n";
+        }
+    }
+    return *psx_pipeline_ != nullptr;
+}
+
+vk::raii::Pipeline LightingPass::makePipeline(const VulkanDevice& device, const vk::raii::ShaderModule& fragment,
+                                              const vk::SpecializationInfo* constants) const {
+    const vk::raii::ShaderModule vertex = shaders::loadModule(device, "lighting.vert.spv");
     std::array<vk::PipelineShaderStageCreateInfo, 2> stages{};
     stages[0].stage = vk::ShaderStageFlagBits::eVertex;
-    stages[0].module = *vertex_module;
+    stages[0].module = *vertex;
     stages[0].pName = "main";
     stages[1].stage = vk::ShaderStageFlagBits::eFragment;
-    stages[1].module = *fragment_module;
+    stages[1].module = *fragment;
     stages[1].pName = "main";
+    stages[1].pSpecializationInfo = constants;
 
     // El triangulo se genera en el vertex shader: no hay buffer de vertices.
     vk::PipelineVertexInputStateCreateInfo vertex_input{};
@@ -222,7 +301,7 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
     dynamic_state.setDynamicStates(dynamic_states);
 
     vk::PipelineRenderingCreateInfo rendering_info{};
-    rendering_info.setColorAttachmentFormats(color_format);
+    rendering_info.setColorAttachmentFormats(color_format_);
 
     vk::GraphicsPipelineCreateInfo pipeline_info{};
     pipeline_info.pNext = &rendering_info;
@@ -237,62 +316,12 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
     pipeline_info.pDynamicState = &dynamic_state;
     pipeline_info.layout = *pipeline_layout_;
 
-    pipeline_ = compat::makeGraphicsPipeline(device, pipeline_info);
-
-    // La ligera: la misma con kLite = true (en el modo compatible el shader
-    // ya es el ligero).
-    if (!compat_) {
-        const VkBool32 lite = VK_TRUE;
-        const vk::SpecializationMapEntry entry{0, 0, sizeof(VkBool32)};
-        vk::SpecializationInfo specialization{};
-        specialization.setMapEntries(entry);
-        specialization.dataSize = sizeof(VkBool32);
-        specialization.pData = &lite;
-        stages[1].pSpecializationInfo = &specialization;
-        pipeline_info.setStages(stages);
-        lite_pipeline_ = compat::makeGraphicsPipeline(device, pipeline_info);
-    }
-    // La del movil en Baja: kLite y kMobile (lighting.frag, mobileMain).
-    {
-        const std::array<VkBool32, 2> values = {VK_TRUE, VK_TRUE};
-        const std::array<vk::SpecializationMapEntry, 2> entries = {
-            vk::SpecializationMapEntry{0, 0, sizeof(VkBool32)}, vk::SpecializationMapEntry{1, sizeof(VkBool32), sizeof(VkBool32)}};
-        vk::SpecializationInfo specialization{};
-        specialization.setMapEntries(entries);
-        specialization.dataSize = sizeof(values);
-        specialization.pData = values.data();
-        stages[1].pSpecializationInfo = &specialization;
-        // Su propio shader (lighting_mobile.frag: solo mobileMain, sin el resto
-        // del de siempre); sin el (shaders de antes), lighting.frag con kMobile.
-        std::optional<vk::raii::ShaderModule> mobile_module;
-        try {
-            mobile_module.emplace(shaders::loadModule(device, "lighting_mobile.frag.spv"));
-            stages[1].module = **mobile_module;
-        } catch (const std::exception&) {
-            mobile_module.reset();
-        }
-        pipeline_info.setStages(stages);
-        mobile_pipeline_ = compat::makeGraphicsPipeline(device, pipeline_info);
-        stages[1].module = *fragment_module;
-        // UNLIT: la del modo Unlit del juego (lighting_unlit.frag: solo unlitMain). Sin el shader
-        // (instalacion antigua), la del movil.
-        try {
-            vk::raii::ShaderModule unlit_module = shaders::loadModule(device, "lighting_unlit.frag.spv");
-            stages[1].module = *unlit_module;
-            pipeline_info.setStages(stages);
-            unlit_pipeline_ = compat::makeGraphicsPipeline(device, pipeline_info);
-        } catch (const std::exception& e) {
-            std::cerr << "[Vulkan] Sin iluminacion Unlit (lighting_unlit.frag): " << e.what() << "\n";
-            unlit_pipeline_ = nullptr;
-        }
-        stages[1].module = *fragment_module;
-    }
-
-    std::cout << "[Vulkan] Pipeline de iluminacion creado\n";
+    return compat::makeGraphicsPipeline(device, pipeline_info);
 }
 
 bool LightingPass::hasBinding(std::uint32_t binding) const {
-    if (!compat_) return binding <= 32;
+    if (binding == kPsxBinding) return true;
+    if (!compat_) return binding <= 32 || binding == kCoatBinding;
     switch (binding) {
         case 19: case 21: case 22: case 24: case 25: case 26: case 27: case 28: case 31: return false;
         default: return binding <= 30;
@@ -300,6 +329,8 @@ bool LightingPass::hasBinding(std::uint32_t binding) const {
 }
 
 void LightingPass::destroy() {
+    psx_pipeline_ = nullptr;
+    psx_tried_ = false;
     unlit_pipeline_ = nullptr;  // UNLIT
     mobile_pipeline_ = nullptr;
     lite_pipeline_ = nullptr;

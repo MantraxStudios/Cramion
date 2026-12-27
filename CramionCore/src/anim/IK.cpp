@@ -404,6 +404,25 @@ Quat groundTilt(const std::vector<Vec3>& feet, const std::vector<float>& heights
     return ecs::quatMultiply(axis_angle(right, pitch), axis_angle(f, -roll));
 }
 
+Vec3 followGoal(GoalFollow& s, std::uint64_t key, const Vec3& model, const Vec3& world, float follow, float delta_seconds) {
+    if (s.valid) {
+        // Un salto: se mueve de golpe en el mundo y tambien respecto al
+        // personaje (lo que el lleva encima, o lo que esta quieto, no salta).
+        const float jump = std::max(0.2f, 8.0f * delta_seconds);
+        if (key != s.key || (core::length(world - s.world) > jump && core::length(model - s.model) > jump)) {
+            s.pending = s.model + s.pending - model;
+        }
+        s.pending = s.pending * (1.0f - std::clamp(follow, 0.0f, 1.0f));
+    } else {
+        s.pending = Vec3{};
+    }
+    s.valid = true;
+    s.key = key;
+    s.model = model;
+    s.world = world;
+    return model + s.pending;
+}
+
 void lookChain(const Pose& pose, const std::vector<int>& bones, const Vec3& head_forward, const Vec3& target, float weight,
                float max_angle_degrees) {
     if (bones.empty() || weight <= 0.0f) return;

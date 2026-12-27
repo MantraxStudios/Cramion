@@ -54,6 +54,12 @@ if(EXISTS "${BIN_DIR}/suelos/FUENTES.txt")
 else()
     message(WARNING "Falta suelos/ (fotos del suelo): el generador de terreno usara sus texturas generadas.")
 endif()
+# Plantillas del Hub: sus scripts, modelos, texturas y sonidos.
+if(EXISTS "${BIN_DIR}/plantillas")
+    file(COPY "${BIN_DIR}/plantillas" DESTINATION "${stage}")
+else()
+    message(WARNING "Falta plantillas/: el Hub solo podra crear proyectos vacios.")
+endif()
 # Scripts de C++: el SDK y el compilador incluido (clang/clangd de llvm-mingw).
 file(COPY "${BIN_DIR}/sdk" DESTINATION "${stage}")
 if(EXISTS "${BIN_DIR}/toolchain/bin/clang++.exe")
@@ -164,11 +170,11 @@ Requisitos
 - Si falta MSVCP140.dll o VCRUNTIME140.dll, instala el redistribuible de
   Visual C++ x64: https://aka.ms/vs/17/release/vc_redist.x64.exe
 
-No separes los .exe de las carpetas shaders/, editor_icons/ y suelos/.
+No separes los .exe de las carpetas shaders/, editor_icons/, suelos/ y plantillas/.
 
 Documentacion: docs/manual/index.html (como programar en C++: API completa y
 ejemplos) y docs/index.html. Para empezar, crea un proyecto desde el Hub con
-una plantilla (Tercera persona, IA y navegacion o Mundo de bloques) y dale a
+una plantilla (primera persona, tercera persona o el valle del rio) y dale a
 Play.
 
 Licencia

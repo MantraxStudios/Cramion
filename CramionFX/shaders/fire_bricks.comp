@@ -1,0 +1,53 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Que ladrillos (8 celdas finas de lado) tienen humo o llama, con una celda de
+// margen: los rayos saltan los vacios.
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+#include "fire_volume.glsl"
+
+void main() {
+    FireVolumeGpu v = FIRE_VOLUME;
+    ivec3 brick = ivec3(gl_GlobalInvocationID);
+    ivec3 bricks = (v.grid.xyz + 3) / 4;
+    if (any(greaterThanEqual(brick, bricks))) return;
+    bool tiled = fireFlag(v, kFireTiled);
+    vec3 size = vec3(v.grid.xyz * 2);
+    vec2 found = vec2(0.0);
+    // Cada lectura es la media de 8 celdas: con que una tenga algo, se nota.
+    for (int z = 0; z < 5; ++z) {
+        for (int y = 0; y < 5; ++y) {
+            for (int x = 0; x < 5; ++x) {
+                vec3 texel = vec3(brick * 8) + vec3(x, y, z) * 2.0;
+                vec4 here = textureLod(scalars_in, fireWrap(texel, size, tiled), 0.0);
+                found = max(found, here.gb);
+            }
+        }
+    }
+    if (fireFlag(v, kFireZone)) {
+        // Donde puede haber llamas de la alfombra (con el viento se tumban hacia aqui).
+        float h = v.box_min.w;
+        vec3 low = v.box_min.xyz + vec3(brick * 4) * h;
+        vec3 high = low + 4.0 * h;
+        float reach = 1.6 * v.zone.w;
+        float margin = 0.5 * h + reach * length(v.source_size.zw);
+        float heat = 0.0;
+        float bottom = 1.0e9;
+        float top = -1.0e9;
+        for (int i = 0; i < 100; ++i) {
+            vec2 at = mix(low.xz - margin, high.xz + margin, (vec2(i % 10, i / 10) + 0.5) * 0.1);
+            float here = fireZoneAt(v, at).g;
+            if (here < 0.01) continue;
+            heat = max(heat, here);
+            float ground = fireZoneGround(v, at);
+            bottom = min(bottom, ground);
+            top = max(top, ground);
+        }
+        found.y = heat > 0.0 && low.y < top + reach && high.y > bottom - 1.0 ? heat : 0.0;
+    }
+    // (Con 8 bits: lo muy tenue tambien cuenta.)
+    vec2 marked = vec2(found.x > 0.0008 ? max(found.x, 0.02) : 0.0, found.y > 0.0025 ? max(found.y, 0.02) : 0.0);
+    imageStore(bricks_out, brick, vec4(min(marked, vec2(1.0)), 0.0, 1.0));
+}

@@ -370,12 +370,78 @@ bool project(vec3 view_position, out vec2 uv) {
 }
 bool insideScreen(vec2 uv) { return all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))); }
 
+#ifndef CRAMION_COMPAT
+#include "fire_mirror.glsl"
+// El fuego y el humo que refleja el agua por `ray`, con lo que ella devuelve (`fresnel`, que
+// se pone luego): rgb = luz, a = lo que dejan ver de lo demas.
+vec4 mirroredFire(vec3 from, vec3 ray, float fresnel) {
+    vec3 hit;
+    float trust = fireMirror(transparent_fog_fire, camera.view_projection, camera.position.xyz, from, ray, transparentFireRange(), hit);
+    if (trust <= 0.0) return vec4(0.0, 0.0, 0.0, 1.0);
+    vec4 seen = textureLod(transparent_fog_fire, vec3(hit.xy, 0.0), 0.0);
+    float keep = fireMirrorEdge(hit.xy) * trust;
+    float part = max(fresnel, 0.02);
+    return vec4(fireMirrored(seen.rgb, vec3(part), transparentFireTop()) * (keep / part), mix(1.0, seen.a, keep));
+}
+#endif
+
+// Lo que se ve en ese punto de la pantalla, sin el fuego ni el humo que tenga delante: en
+// el reflejo van en otro sitio (fireMirror).
+vec3 withoutFire(vec3 color, vec2 uv) {
+    if (transparentFireNear(1.0e6)) {
+        float depth = textureLod(g_depth, uv, 0.0).r;
+        vec3 offset = worldFromDepth(uv, min(depth, 0.99999)) - camera.position.xyz;
+        float away = length(offset);
+        vec4 fire = transparentFireAt(uv, depth >= 1.0 ? 1.0e6 : away, offset / max(away, 1.0e-4));
+        color = max(color - fire.rgb, vec3(0.0)) / max(fire.a, 0.05);
+    }
+    return min(color, vec3(kMaxRadiance));
+}
+
+// Lo que abarca el reflejo de un pixel (radianes, de lado y de alto): lo que
+// gira hasta el pixel de al lado y las ondas que no caben en el (`alpha`: su
+// pendiente media, Beckmann). A ras del agua, una onda mueve el reflejo de
+// arriba abajo mucho mas que de lado: por eso un rio estira lo que refleja.
+vec2 reflectionCone(vec3 ray, float alpha, float facing) {
+    vec3 side = normalize(vec3(ray.z, 0.0, -ray.x) + vec3(1e-4, 0.0, 0.0));
+    vec3 up = cross(ray, side);
+    vec3 dx = dFdx(ray);
+    vec3 dy = dFdy(ray);
+    vec2 turn = vec2(length(vec2(dot(dx, side), dot(dy, side))), length(vec2(dot(dx, up), dot(dy, up))));
+    // El reflejo gira el doble que la normal: desviacion alpha * raiz de 2, y
+    // una caja de la misma varianza mide raiz de 12 veces eso.
+    vec2 lost = vec2(clamp(facing, 0.0, 1.0), 1.0) * (4.9 * alpha);
+    return sqrt(turn * turn + lost * lost);
+}
+
+// La imagen que cabe en ese cono (`cone`, radianes vistos desde la camara):
+// cinco lecturas de arriba abajo, cada una en el mip de lo que le toca. Con un
+// solo punto, las copas de los arboles contra el cielo salian a puntos blancos
+// y negros.
+vec3 sceneCone(vec2 uv, vec2 cone) {
+#ifndef CRAMION_COMPAT
+    if (water.ocean.w < 0.5) {  // (los mips solo se hacen con el agua en calidad normal)
+        float height = float(textureSize(scene_color, 0).y);
+        vec2 pixels = min(cone * (0.5 * height * abs(camera.projection[1][1])), vec2(0.12 * height));
+        float lod = log2(max(max(pixels.x, pixels.y * 0.2), 1.0));
+        if (pixels.y < 1.5) return min(textureLod(scene_color, uv, lod).rgb, vec3(kMaxRadiance));
+        vec3 sum = vec3(0.0);
+        for (int i = -2; i <= 2; ++i) {
+            sum += min(textureLod(scene_color, vec2(uv.x, uv.y + float(i) * 0.2 * pixels.y / height), lod).rgb, vec3(kMaxRadiance));
+        }
+        return sum * 0.2;
+    }
+#endif
+    return min(textureLod(scene_color, uv, 0.0).rgb, vec3(kMaxRadiance));
+}
+
 // Lo que se ve en pantalla en una direccion: el cielo (un punto en el infinito),
 // asi el reflejo lleva las nubes volumetricas y el color real del cielo, o lo
-// lejano que lo tapa (montes, arboles) mas alla de donde llega traceScreen: antes
-// ahi quedaba su silueta con el cielo del cubo, que no lleva nubes.
-// a = confianza (0 si no esta en pantalla o lo tapa algo cercano).
-vec4 screenFar(vec3 from, vec3 direction, float reached, out bool covered) {
+// que lo tapa (montes, arboles): mas alla de donde llega traceScreen, o cerca si
+// el rayo se le colo entre las hojas (con el cielo ahi, el reflejo de una copa
+// salia a puntos claros). `covered`: lo que se ve no es cielo sino algo lejano.
+// a = confianza (0 si no esta en pantalla).
+vec4 screenFar(vec3 from, vec3 direction, float reached, vec2 cone, out bool covered) {
     covered = false;
     vec4 clip = camera.view_projection * vec4(direction, 0.0);
     if (clip.w <= 1e-4) return vec4(0.0);
@@ -388,18 +454,18 @@ vec4 screenFar(vec3 from, vec3 direction, float reached, out bool covered) {
         float start_z = -(camera.view * vec4(from, 1.0)).z;
         float along_z = -(mat3(camera.view) * direction).z;
         float travelled = (far_z - start_z) / max(along_z, 1e-3);
-        if (travelled < reached * 0.6) return vec4(0.0);  // cerca: lo que se sabe lo dice traceScreen
+        if (travelled < 0.5) return vec4(0.0);  // junto al agua: lo que se sabe lo dice traceScreen
         clip = camera.view_projection * vec4(from + direction * travelled, 1.0);
         uv = clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
         if (!insideScreen(uv)) return vec4(0.0);
         depth = textureLod(g_depth, uv, 0.0).r;
         if (depth < 1.0 && linearDepth(depth) < far_z * 0.5) return vec4(0.0);  // delante hay otra cosa
-        covered = depth < 1.0;
+        covered = depth < 1.0 && travelled > reached * 0.6;
     }
     vec2 edge = min(uv, 1.0 - uv);
     // Se apaga despacio hacia el borde: con un fundido corto, cada ola que cruzaba
     // el borde de la pantalla llevaba dibujado su contorno.
-    return vec4(min(textureLod(scene_color, uv, 0.0).rgb, vec3(kMaxRadiance)), smoothstep(0.0, 0.3, min(edge.x, edge.y)));
+    return vec4(withoutFire(sceneCone(uv, cone), uv), smoothstep(0.0, 0.3, min(edge.x, edge.y)));
 }
 
 vec4 linearDepth4(vec4 depth) {
@@ -418,10 +484,18 @@ struct ScreenHit {
     float travelled;   // m hasta el choque (`reach` si no hay)
     bool left;         // se sale de la pantalla (o choca junto a su borde)
 };
+// El choque en `uv`, a `z` de la camara, tras recorrer `travelled` metros.
+ScreenHit hitAt(vec2 uv, float z, float travelled, float reach, vec2 cone) {
+    vec2 edge = min(uv, 1.0 - uv);
+    float rim = min(edge.x, edge.y);
+    return ScreenHit(withoutFire(sceneCone(uv, cone * min(travelled / max(z, 0.1), 4.0)), uv),
+                     smoothstep(0.0, 0.16, rim) * (1.0 - smoothstep(0.6, 1.0, travelled / reach)), travelled, rim < 0.16);
+}
 // `heights` = entre que alturas del mundo puede estar lo que se refleja: por
 // encima del agua no se refleja el fondo del mar (que esta en la pantalla,
 // detras del agua), ni por debajo lo de fuera. z = lo que baja por metro (un rio).
-ScreenHit traceScreen(vec3 origin, vec3 ray, int batches, int refine_steps, float reach, vec3 heights) {
+// `cone`: lo que abarca el reflejo (reflectionCone).
+ScreenHit traceScreen(vec3 origin, vec3 ray, int batches, int refine_steps, float reach, vec3 heights, vec2 cone) {
     ScreenHit hit = ScreenHit(vec3(0.0), 0.0, reach, false);
     const float kFirstStep = 0.08;
     vec2 size = vec2(textureSize(g_depth, 0));
@@ -434,6 +508,11 @@ ScreenHit traceScreen(vec3 origin, vec3 ray, int batches, int refine_steps, floa
         vec2 noise_pixel = gl_FragCoord.xy + 5.588238 * lights.environment.w;
         jitter = fract(52.9829189 * fract(dot(noise_pixel, vec2(0.06711056, 0.00583715))));
     }
+    // El primer sitio donde el rayo pasa por detras de algo, a menos de lo que
+    // mide una copa: se colo por un hueco entre las hojas. Si luego no da con
+    // nada, es ahi donde se queda (una copa tiene fondo; la profundidad solo
+    // sabe de su cara de delante).
+    vec4 leaves = vec4(0.0);  // uv, z y distancia recorrida (0 = no hay)
     vec4 from = camera.view_projection * vec4(origin, 1.0);
     vec4 along_clip = camera.view_projection * vec4(ray, 0.0);
     float z_from = -(camera.view * vec4(origin, 1.0)).z;
@@ -488,18 +567,13 @@ ScreenHit traceScreen(vec3 origin, vec3 ray, int batches, int refine_steps, floa
                     }
                 }
                 float hit_y = origin.y + ray.y * high;
-                if (gap < 0.05 + 0.02 * hit_z && hit_y > heights.x - heights.z * high && hit_y < heights.y) {
-                    vec2 edge = min(hit_uv, 1.0 - hit_uv);
-                    float rim = min(edge.x, edge.y);
-                    hit.color = min(textureLod(scene_color, hit_uv, 0.0).rgb, vec3(kMaxRadiance));
-                    hit.confidence = smoothstep(0.0, 0.16, rim) * (1.0 - smoothstep(0.6, 1.0, high / reach));
-                    hit.travelled = high;
-                    hit.left = rim < 0.16;
-                    return hit;
-                }
+                if (hit_y <= heights.x - heights.z * high || hit_y >= heights.y) continue;
+                if (gap < 0.05 + 0.02 * hit_z) return hitAt(hit_uv, hit_z, high, reach, cone);
+                if (leaves.w == 0.0 && gap < 0.1 * hit_z) leaves = vec4(hit_uv, hit_z, high);
             }
         }
         if (dot(outside, vec4(1.0)) > 0.0) {
+            if (leaves.w > 0.0) return hitAt(leaves.xy, leaves.z, leaves.w, reach, cone);
             hit.left = true;
             hit.travelled = outside.x > 0.0 ? distances.x : outside.y > 0.0 ? distances.y : outside.z > 0.0 ? distances.z : distances.w;
             return hit;
@@ -508,6 +582,7 @@ ScreenHit traceScreen(vec3 origin, vec3 ray, int batches, int refine_steps, floa
         last_difference = difference.w;
         distances *= growth2 * growth2;
     }
+    if (leaves.w > 0.0) return hitAt(leaves.xy, leaves.z, leaves.w, reach, cone);
     return hit;
 }
 
@@ -931,7 +1006,7 @@ void main() {
                 // Hasta donde deja ver el agua: mas alla no hay nada que buscar.
                 float reach = clamp(b.shallow.w * 1.5, 5.0, 25.0);
                 ScreenHit seen = traceScreen(v_world_position + n * 0.03, down, water.ocean.w > 0.5 ? 3 : 4, 6, reach,
-                                             vec3(-1e6, rest + 0.15, 0.0));
+                                             vec3(-1e6, rest + 0.15, 0.0), vec2(0.0));
                 seen.confidence *= smoothstep(0.05, 0.14, matters);
                 // Lo reflejado tambien cruza el agua hasta la superficie.
                 // (y hasta el ya habia llegado la luz de fuera con menos fuerza).
@@ -1039,6 +1114,12 @@ void main() {
         refract_floor = floor_position;
     }
     vec3 refracted = min(textureLod(scene_color, refract_uv, 0.0).rgb, vec3(kMaxRadiance));
+    if (transparentFireNear(surface_distance)) {
+        // Esa imagen ya lleva la llama y el humo de delante del agua, que van al final
+        // encima de todo: sin quitarlos, contarian dos veces.
+        vec4 fire = transparentFireAt(refract_uv, surface_distance, -view_direction);
+        refracted = max(refracted - fire.rgb, vec3(0.0)) / max(fire.a, 0.05);
+    }
     float thickness = refract_depth >= 1.0 ? 1000.0 : max(length(refract_floor - camera.position.xyz) - surface_distance, 0.0);
     float through_crest = 0.0;  // 0..1: el rayo sale por detras de la cresta ...
     vec3 beyond = vec3(0.0);    // ... y ve esto
@@ -1287,12 +1368,13 @@ void main() {
     reflected.y = max(reflected.y, 0.02);
     reflected = normalize(reflected);
     float toward_camera = smoothstep(0.2, 0.6, (mat3(camera.view) * reflected).z);
+    vec2 cone = reflectionCone(reflected, wave_alpha, n_dot_v);
     // water.ocean.w = 2: movil en Baja, sin reflejos por pantalla (solo cielo y entorno).
     // Mirando casi hacia abajo se refleja un 2 %: ahi basta el cielo.
     ScreenHit screen = ScreenHit(vec3(0.0), 0.0, 0.7, true);
     if (!covered && toward_camera < 1.0 && fresnel > 0.03 && water.ocean.w < 1.5) {
         screen = traceScreen(v_world_position + normal * 0.05, reflected, water.ocean.w > 0.5 ? 3 : 5, water.ocean.w > 0.5 ? 3 : 6,
-                             120.0, vec3(min(rest, v_world_position.y) - 0.06, 1e6, river ? 0.25 : 0.0));
+                             120.0, vec3(min(rest, v_world_position.y) - 0.06, 1e6, river ? 0.25 : 0.0), cone);
         screen.confidence *= (1.0 - toward_camera) * smoothstep(0.03, 0.045, fresnel);
     }
     float lod = roughness * 6.0;
@@ -1324,13 +1406,13 @@ void main() {
     fallback = fallback * (1.0 - placed.a) + placed.rgb;
     // El cielo de verdad (con nubes) si esa parte se ve en pantalla.
     bool far_object = false;
-    vec4 sky = lowest || covered ? vec4(0.0) : screenFar(v_world_position, reflected, 120.0, far_object);
+    vec4 sky = lowest || covered ? vec4(0.0) : screenFar(v_world_position, reflected, 120.0, cone, far_object);
     if (stretch > 0.0) {
         const float kLift[4] = float[](0.3, 0.65, 1.5, 2.3);
         vec4 sum = vec4(sky.rgb, 1.0) * sky.a;
         for (int i = 0; i < 4; ++i) {
             bool other;
-            vec4 s = screenFar(v_world_position, normalize(vec3(reflected.x, max(reflected.y * kLift[i], 0.012), reflected.z)), 120.0, other);
+            vec4 s = screenFar(v_world_position, normalize(vec3(reflected.x, max(reflected.y * kLift[i], 0.012), reflected.z)), 120.0, vec2(0.0), other);
             sum += vec4(s.rgb, 1.0) * s.a;
         }
         sky = mix(sky, vec4(sum.rgb / max(sum.a, 1e-4), min(sum.a * 0.25, 1.0)), stretch);
@@ -1354,6 +1436,19 @@ void main() {
         fallback = mix(fallback, (ambient * 0.5 + sun_radiance * sun_height * 0.18) * vec3(0.06, 0.07, 0.075), roof * 0.9);
     }
     vec3 reflection = mix(min(fallback, vec3(kMaxRadiance)), screen.color, screen.confidence);
+#ifndef CRAMION_COMPAT
+    if (!covered && !lowest && transparentFireNear(1.0e6) && toward_camera < 1.0) {
+        // Una hoguera en la orilla, un barco que arde.
+        vec4 fire = mirroredFire(v_world_position, reflected, fresnel);
+        if (stretch > 0.0) {
+            vec4 low = mirroredFire(v_world_position, normalize(vec3(reflected.x, max(reflected.y * 0.45, 0.012), reflected.z)), fresnel);
+            vec4 high = mirroredFire(v_world_position, normalize(vec3(reflected.x, reflected.y * 1.9 + 0.03, reflected.z)), fresnel);
+            fire = mix(fire, (low + fire + high) / 3.0, stretch);
+        }
+        fire = mix(fire, vec4(0.0, 0.0, 0.0, 1.0), toward_camera);
+        reflection = reflection * fire.a + min(fire.rgb, vec3(kMaxRadiance));
+    }
+#endif
     // La cara de una ola vista desde atras no refleja el cielo, sino el agua que tiene delante: el color de esa y lo poco
     // que ella refleje (con el cielo, cada cresta llevaba una cinta azul).
     if (shore && falls > 0.0) reflection = mix(water_color, reflection, 0.02 + 0.98 * pow(1.0 - min(falls, 1.0), 5.0));
@@ -1482,9 +1577,15 @@ void main() {
             fog = together;
         }
     }
+    // Pipeline PSX: solo la niebla recta, como lo opaco.
+    bool straight_fog = transparentFogStraight();
+    if (straight_fog) {
+        fog = transparentStraightFog(surface_distance);
+        fog_color = transparentStraightColor(environment_map, ray_direction);
+    }
     color = mix(color, fog_color, fog);
     // --- Perspectiva aerea (Luz fisica; aerial_perspective.glsl), como lo opaco ---
-    if (lights.fog_range.z > 0.0) {
+    if (lights.fog_range.z > 0.0 && !straight_fog) {
         vec3 air = aerialTransmittance(camera.position.y, surface_distance, ray_direction, lights.fog_range.z);
         vec3 air_light = min(textureLod(environment_map, aerialSkyDirection(ray_direction), 3.0).rgb, vec3(30.0));
         color = color * air + air_light * (1.0 - air);
@@ -1494,7 +1595,9 @@ void main() {
     // El mapa esta integrado hasta el fondo que hay detras del agua: se usa
     // solo el tramo camara -> superficie.
 #ifndef CRAMION_COMPAT
-    if (transparentFogMode() >= 2 && transparent_fog.volumetric.x > 0.5) {
+    if (straight_fog) {
+        // (Sin luz volumetrica.)
+    } else if (transparentFogMode() >= 2 && transparent_fog.volumetric.x > 0.5) {
         // Froxels: la integral exacta de la camara a la superficie.
         vec4 volume = transparentFroxels(surface_distance, gl_FragCoord.xy * transparent_fog.screen.xy);
         color = color * volume.a + volume.rgb;
@@ -1512,6 +1615,11 @@ void main() {
     // --- Las nubes que quedan delante (la camara por encima o dentro de ellas) ---
     vec4 clouds = transparentClouds(surface_distance, ray_direction);
     color = color * clouds.a + clouds.rgb;
+    // --- Y el fuego y el humo de delante ---
+    if (transparentFireNear(surface_distance)) {
+        vec4 fire = transparentFireAt(screen_uv, surface_distance, ray_direction);
+        color = color * fire.a + fire.rgb;
+    }
 
     // Borde suave donde el agua toca el suelo (la espuma aguanta hasta la ultima lamina).
     float alpha = sky_behind ? 1.0 : clamp(vertical_depth / 0.06, 0.0, 1.0);

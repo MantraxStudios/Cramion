@@ -169,6 +169,38 @@ else()
                     "el generador de terreno usara sus texturas generadas.")
 endif()
 
+# Plantillas del Hub junto al ejecutable, en plantillas/<id>: los scripts de C++
+# de cada juego (templates/, en el repositorio) y sus modelos, texturas y
+# sonidos (assets/plantillas/, que como los suelos no esta en el repositorio).
+set(CRAMION_TEMPLATE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/templates")
+set(CRAMION_TEMPLATE_ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/assets/plantillas")
+add_library(cramion_template_paths INTERFACE)
+target_compile_definitions(cramion_template_paths INTERFACE
+    CRAMION_EDITOR_TEMPLATE_SOURCE="${CRAMION_TEMPLATE_SOURCE}"
+    CRAMION_EDITOR_TEMPLATE_ASSETS="${CRAMION_TEMPLATE_ASSETS}")
+target_link_libraries(CramionEditor PRIVATE cramion_template_paths)
+# (las plantillas tambien usan las fotos de los suelos)
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/ProjectTemplates.cpp" PROPERTIES
+    COMPILE_DEFINITIONS "CRAMION_EDITOR_GROUND_SOURCE=\"${CRAMION_GROUND_FOLDER}\"")
+file(GLOB_RECURSE CRAMION_TEMPLATE_FILES CONFIGURE_DEPENDS
+    "${CRAMION_TEMPLATE_SOURCE}/*" "${CRAMION_TEMPLATE_ASSETS}/*")
+if(CRAMION_TEMPLATE_FILES)
+    set(CRAMION_TEMPLATE_COPY "")
+    foreach(folder "${CRAMION_TEMPLATE_SOURCE}" "${CRAMION_TEMPLATE_ASSETS}")
+        if(EXISTS "${folder}")
+            list(APPEND CRAMION_TEMPLATE_COPY COMMAND ${CMAKE_COMMAND} -E copy_directory "${folder}" "${CMAKE_BINARY_DIR}/plantillas")
+        endif()
+    endforeach()
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/plantillas.stamp"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${CMAKE_BINARY_DIR}/plantillas"
+        ${CRAMION_TEMPLATE_COPY}
+        COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/plantillas.stamp"
+        DEPENDS ${CRAMION_TEMPLATE_FILES}
+        COMMENT "Copiando las plantillas del Hub")
+    add_custom_target(cramion_templates DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/plantillas.stamp")
+    add_dependencies(CramionEditor cramion_templates)
+endif()
+
 target_compile_options(CramionEditor PRIVATE
     -Wall
     -Wextra
@@ -207,15 +239,32 @@ target_link_libraries(CramionHistoryTests PRIVATE Cramion::Core)
 target_compile_options(CramionHistoryTests PRIVATE -Wall -Wextra)
 
 # Prueba de las plantillas de proyecto (consola): crea, abre y juega cada una.
+# (Template*.cpp: cada plantilla integrada en su archivo.)
+file(GLOB CRAMION_TEMPLATE_BUILDERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/Template*.cpp")
 add_executable(CramionTemplateTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/TemplateTests.cpp"
                                     "${CMAKE_CURRENT_SOURCE_DIR}/src/ProjectTemplates.cpp"
-                                    "${CMAKE_CURRENT_SOURCE_DIR}/src/CreatureModels.cpp"
-                                    "${CMAKE_CURRENT_SOURCE_DIR}/src/LocomotionPack.cpp")
+                                    "${CMAKE_CURRENT_SOURCE_DIR}/src/SystemUtil.cpp"
+                                    ${CRAMION_TEMPLATE_BUILDERS})
 target_include_directories(CramionTemplateTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(CramionTemplateTests PRIVATE Cramion::Core cramion_update)
+target_link_libraries(CramionTemplateTests PRIVATE Cramion::Core cramion_update cramion_template_paths ${CRAMION_SHELL_LIBS})
 # Las plantillas se juegan con sus scripts de C++ compilados de verdad.
 target_compile_definitions(CramionTemplateTests PRIVATE
-    CRAMION_SDK_DIR="${CMAKE_SOURCE_DIR}/CramionCore/sdk" CRAMION_BIN_DIR="${CMAKE_BINARY_DIR}")
+    CRAMION_SDK_DIR="${CMAKE_SOURCE_DIR}/CramionCore/sdk" CRAMION_BIN_DIR="${CMAKE_BINARY_DIR}"
+    CRAMION_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+
+# Cocina de las plantillas (tools/plantillas): modelos fuente a .crdata y clips
+# a .cranim. Solo para quien prepara el material: ninja CramionCocina.
+add_executable(CramionCocina EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/tools/plantillas/cocina.cpp")
+target_link_libraries(CramionCocina PRIVATE Cramion::Core)
+
+# Crear un proyecto desde una plantilla sin abrir el editor (consola): capturas,
+# medidas y servidores de compilacion.
+add_executable(cramion_make_template "${CMAKE_CURRENT_SOURCE_DIR}/tools/MakeTemplate.cpp"
+                                     "${CMAKE_CURRENT_SOURCE_DIR}/src/ProjectTemplates.cpp"
+                                     "${CMAKE_CURRENT_SOURCE_DIR}/src/SystemUtil.cpp"
+                                     ${CRAMION_TEMPLATE_BUILDERS})
+target_include_directories(cramion_make_template PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(cramion_make_template PRIVATE Cramion::Core cramion_update cramion_template_paths ${CRAMION_SHELL_LIBS})
 
 # Prueba del banner del juego a pantalla completa (consola): rectangulo de la
 # imagen en cada proporcion de ventana y color del borde.
