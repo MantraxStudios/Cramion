@@ -322,6 +322,7 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
             in.cpp_scripts.assets_root = project_.assetsFolder();
             in.cpp_scripts.sources = cpp_scripts_.sources();
             in.cpp_scripts.host_folder = source / "android";
+            in.cpp_scripts.portable_paths = !config.script_sources;
         }
         if (!has_arm) {
             export_message_ = "Falta android/arm64-v8a/libmain.so junto al editor: compila el motor con el Android NDK "
@@ -435,7 +436,7 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
                 cpp_compile_done_job_ = cpp_compile_job_;
             }
             std::cout << "[C++] Compilando los scripts para el juego exportado (-O2)" << std::endl;
-            const scripting::CppCompileResult built = cpp_scripts_.compileForExport();
+            const scripting::CppCompileResult built = cpp_scripts_.compileForExport({}, !config.script_sources);
             if (!built.ok) {
                 cpp_compile_errors_ = built.errors;
                 for (const scripting::ScriptError& e : built.errors) {
@@ -453,7 +454,13 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
             std::filesystem::path pdb = built.dll;
             pdb.replace_extension(".pdb");
             std::error_code pe;
-            if (std::filesystem::exists(pdb, pe)) add_file(pdb, target / "scripts" / pdb.filename());
+            // Los simbolos nombran cada archivo y linea del codigo: sin el codigo
+            // fuente en el juego, tampoco van (sirven para leer un cierre).
+            if (!config.script_sources) {
+                std::cout << "[C++] Los simbolos de los scripts (.pdb) no van en el juego: " << dialogs::utf8(pdb) << std::endl;
+            } else if (std::filesystem::exists(pdb, pe)) {
+                add_file(pdb, target / "scripts" / pdb.filename());
+            }
 #else
             // Linux: la .so de los scripts (los simbolos van dentro).
             add_file(source / "CramionScriptHost", target / "CramionScriptHost");
@@ -470,7 +477,17 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
     std::vector<std::filesystem::path> used_assets;
     const bool only_used = config.export_only_used && exportUsedAssets(config, used_assets, job->assets_summary);
     job->total += collectProjectPack(project_.file, project_.assetsFolder(), project_.settingsFolder(),
-                                     only_used ? &used_assets : nullptr, job->pack);
+                                     only_used ? &used_assets : nullptr, job->pack, config.script_sources);
+    // El codigo fuente de los scripts viaja en el juego si no se dice lo contrario: que se sepa.
+    if (config.script_sources && cpp_scripts_.hasSources()) {
+        const std::string sources_notice =
+            "Aviso: el juego lleva dentro el codigo fuente de los scripts (cualquiera que lo tenga puede leerlo). "
+            "Si no lo usa un servidor dedicado de Linux, desmarca Incluir el codigo fuente de los scripts en la "
+            "configuracion de compilacion.";
+        if (!job->assets_summary.empty()) job->assets_summary += "\n\n";
+        job->assets_summary += sources_notice;
+        std::cout << "[Exportar] " << sources_notice << '\n';
+    }
     // 3.1: en modo directo la carpeta de datos del juego no tiene los assets;
     // con Directo, si un script la lee por su cuenta, se exporta con Extraer
     // (exportPackMode, ExportPack.h). Directo siempre: solo el aviso.

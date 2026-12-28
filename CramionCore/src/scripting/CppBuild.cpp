@@ -869,8 +869,27 @@ std::string optFlag(const Toolchain& tc, int level) {
     return "-O" + std::to_string(std::clamp(level, 0, 2));
 }
 
+// Request::portable_paths: __FILE__ relativo a la carpeta del proyecto y al SDK
+// (el orden importa: vale el ultimo que encaja). MSVC no tiene un flag asi.
+std::vector<std::string> portableFlags(const Toolchain& tc, const Request& r) {
+    if (!r.portable_paths || tc.family == Family::Msvc) return {};
+    // En Linux los simbolos van dentro de la .so: tambien sin rutas. En Windows
+    // van en el .pdb, que las conserva (para leer un cierre) y no viaja.
+    const bool symbols_inside = tc.family == Family::PosixClang || tc.family == Family::Gcc;
+    const std::string flag = symbols_inside ? "-ffile-prefix-map=" : "-fmacro-prefix-map=";
+    return {flag + generic(r.sdk_folder) + "/=sdk/", flag + generic(r.assets_root.parent_path()) + "/="};
+}
+
+std::vector<std::string> baseFlags(const Toolchain& tc, const Request& r);
+
 // Los flags de compilar (sin la fuente ni las salidas): entran en la clave.
 std::vector<std::string> compileFlags(const Toolchain& tc, const Request& r) {
+    std::vector<std::string> flags = baseFlags(tc, r);
+    for (std::string& f : portableFlags(tc, r)) flags.push_back(std::move(f));
+    return flags;
+}
+
+std::vector<std::string> baseFlags(const Toolchain& tc, const Request& r) {
     const std::string opt = optFlag(tc, r.optimization);
     const std::string sdk = generic(r.sdk_folder);
     const std::string assets = generic(r.assets_root);
@@ -1369,9 +1388,19 @@ fs::path pdbFor(const fs::path& output) { return output.parent_path() / (output.
 
 // El enlace escribe la DLL en `output` (un temporal: se mueve a su sitio al
 // terminar bien) y sus simbolos en `pdb` (el definitivo, junto a la DLL final).
-std::vector<std::string> linkArgs(const Toolchain& tc, const fs::path& output, const fs::path& pdb_file, const fs::path& rsp) {
+// portable: la DLL nombra su .pdb sin la carpeta (Request::portable_paths).
+std::vector<std::string> linkArgs(const Toolchain& tc, const fs::path& output, const fs::path& pdb_file, const fs::path& rsp,
+                                  bool portable) {
     const std::string out = generic(output);
     const std::string pdb = generic(pdb_file);
+    if (portable && tc.family == Family::MingwClang) {
+        return {tc.exe, "--target=x86_64-w64-mingw32", "-shared", "-static", "-g", "-Wl,--pdb=" + pdb,
+                "-Wl,-Xlink=-pdbaltpath:%_PDB%", "@" + generic(rsp), "-o", out};
+    }
+    if (portable && tc.family == Family::MsvcClang) {
+        return {tc.exe, "-shared", "-fuse-ld=lld", "-fms-runtime-lib=dll", "-g", "-Wl,/debug", "-Wl,/pdb:" + pdb,
+                "-Wl,/pdbaltpath:%_PDB%", "@" + generic(rsp), "-o", out};
+    }
     switch (tc.family) {
         case Family::MingwClang:
             return {tc.exe, "--target=x86_64-w64-mingw32", "-shared", "-static", "-g", "-Wl,--pdb=" + pdb, "@" + generic(rsp), "-o", out};
@@ -1510,6 +1539,7 @@ Result buildLegacy(const Request& r, Result& result) {
                   << (tc.family == Family::Gcc ? "" : " -Wno-unused-private-field") << "\n";
                 break;
         }
+        for (const std::string& flag : portableFlags(tc, r)) f << "\"" << flag << "\"\n";
         const char* inc = tc.family == Family::Msvc ? "/I" : "-I";
         f << inc << q(r.sdk_folder) << " " << inc << q(r.assets_root) << "\n";
         for (const fs::path& s : r.sources) f << q(s) << "\n";
@@ -1785,7 +1815,7 @@ Result build(const Request& r) {
     const auto computeLinkKey = [&] {
         KeyBuilder k;
         k.add(tc.identity);
-        k.add(joinFlags(linkArgs(tc, fs::path("salida"), fs::path("salida.pdb"), fs::path("objetos"))));
+        k.add(joinFlags(linkArgs(tc, fs::path("salida"), fs::path("salida.pdb"), fs::path("objetos"), r.portable_paths)));
         for (const auto& t : tasks) {
             const std::optional<Record> rec = readRecord(t->rec);
             k.add(t->id);
@@ -1956,7 +1986,7 @@ Result build(const Request& r) {
     removeQuiet(linked);
     Task link;
     link.kind = Task::Kind::Link;
-    link.args = linkArgs(tc, linked, pdbFor(r.output), rsp);
+    link.args = linkArgs(tc, linked, pdbFor(r.output), rsp, r.portable_paths);
     std::vector<Task*> link_queue{&link};
     bool no_pch = false;
     runTasks(b, link_queue, nullptr, 1, [](Task&) { return false; }, no_pch);

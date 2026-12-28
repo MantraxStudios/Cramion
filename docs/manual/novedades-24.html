@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Novedades · Documentación de Cramion</title>
-  <meta name="description" content="La 4.0 (pipeline PSX, geometría virtualizada, fuego con volumen y plantillas nuevas), la 3.3 (nubes, niebla y agua como en un render, y el editor como Blender, Unreal o Unity), la 3.2 (sombras en todo el paisaje, path tracing para jugar, agua y praderas nuevas), la 3.1.3 (el agua reacciona al jugador), la 3.1.2 (niebla y polvo con distancias, sin manchas con la GI, preset Épico), la 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...">
+  <meta name="description" content="La 4.1 (agua sin rastro, lluvia, estela de arma, líquidos y un coche para conducir), la 4.0 (pipeline PSX, geometría virtualizada, fuego con volumen y plantillas nuevas), la 3.3 (nubes, niebla y agua como en un render, y el editor como Blender, Unreal o Unity), la 3.2 (sombras en todo el paisaje, path tracing para jugar, agua y praderas nuevas), la 3.1.3 (el agua reacciona al jugador), la 3.1.2 (niebla y polvo con distancias, sin manchas con la GI, preset Épico), la 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...">
   <meta name="theme-color" content="#232323">
   <link rel="icon" href="../img/icon.png">
   <script>
@@ -13,7 +13,7 @@
   </script>
   <link rel="canonical" href="https://cramion.mantraxstudios.com/manual/novedades-24.html">
   <meta property="og:title" content="Novedades · Documentación de Cramion">
-  <meta property="og:description" content="La 4.0 (pipeline PSX, geometría virtualizada, fuego con volumen y plantillas nuevas), la 3.3 (nubes, niebla y agua como en un render, y el editor como Blender, Unreal o Unity), la 3.2 (sombras en todo el paisaje, path tracing para jugar, agua y praderas nuevas), la 3.1.3 (el agua reacciona al jugador), la 3.1.2 (niebla y polvo con distancias, sin manchas con la GI, preset Épico), la 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...">
+  <meta property="og:description" content="La 4.1 (agua sin rastro, lluvia, estela de arma, líquidos y un coche para conducir), la 4.0 (pipeline PSX, geometría virtualizada, fuego con volumen y plantillas nuevas), la 3.3 (nubes, niebla y agua como en un render, y el editor como Blender, Unreal o Unity), la 3.2 (sombras en todo el paisaje, path tracing para jugar, agua y praderas nuevas), la 3.1.3 (el agua reacciona al jugador), la 3.1.2 (niebla y polvo con distancias, sin manchas con la GI, preset Épico), la 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...">
   <meta property="og:image" content="https://cramion.mantraxstudios.com/medios/compartir.jpg">
   <link rel="preload" href="../letra/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="manual.css?v=ba006b237b">
@@ -23,7 +23,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.0</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.1</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -84,14 +84,29 @@
       <div class="doc-inner">
         <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>Empieza aquí</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Novedades</span></nav>
         <h1>Novedades</h1>
-        <p class="lede">La 4.0 (pipeline PSX, geometría virtualizada, fuego con volumen y plantillas nuevas), la 3.3 (nubes, niebla y agua como en un render, y el editor como Blender, Unreal o Unity), la 3.2 (sombras en todo el paisaje, path tracing para jugar, agua y praderas nuevas), la 3.1.3 (el agua reacciona al jugador), la 3.1.2 (niebla y polvo con distancias, sin manchas con la GI, preset Épico), la 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...</p>
+        <p class="lede">La 4.1 (agua sin rastro, lluvia, estela de arma, líquidos y un coche para conducir), la 4.0 (pipeline PSX, geometría virtualizada, fuego con volumen y plantillas nuevas), la 3.3 (nubes, niebla y agua como en un render, y el editor como Blender, Unreal o Unity), la 3.2 (sombras en todo el paisaje, path tracing para jugar, agua y praderas nuevas), la 3.1.3 (el agua reacciona al jugador), la 3.1.2 (niebla y polvo con distancias, sin manchas con la GI, preset Épico), la 3.1.1 (cambios de LOD sin parpadeo), la 3.1 (recarga rápida de C++, el hilo principal repartido entre hilos y juegos sin descomprimir), la 3.0.2 (ventana de arranque en los juegos, DLSS sin pantalla negra), la 3.0.1 (nubes sin temblor, la cámara de la IA) y la 3.0 (corrutinas, mezclador de audio, red con RPC, UI de juego, capas de render y HDR) y las versiones anteriores: splines, World Partition, netcode, servidor dedicado, voz, multitudes...</p>
         <details class="toc-inline"><summary>En esta página <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><nav class="onpage"></nav></details>
         <div class="body">
 <p>
-  Lo nuevo de cada versión, de la 4.0 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 4.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v410">4.1: agua, lluvia, líquidos, espadas y un coche</h3>
+<ul>
+  <li><strong>El agua ya no arrastra la espuma</strong> con DLSS, FSR, TAA o desenfoque de movimiento, y la espuma es una red de
+    huecos redondos que se abre y se deshace.</li>
+  <li><strong>Lluvia de verdad.</strong> Gotas finas, alumbradas por las farolas cercanas, y cortinas de agua a lo lejos. Ver
+    <a href="ambiente.html#superficies">Lluvia, nieve y superficies</a>.</li>
+  <li><strong>Estela de arma.</strong> El componente <code>WeaponTrail</code> dibuja el corte de una espada en el aire y se enciende
+    solo con la velocidad. Cuatro estilos. Ver <a href="componentes-efectos.html#WeaponTrail">su referencia</a>.</li>
+  <li><strong>Líquidos nuevos.</strong> Mojan lo que tocan, dejan sombra de su color y cáusticas, y hacen espuma solo donde golpean.
+    Ver <a href="liquidos.html">Líquidos</a>.</li>
+  <li><strong>Plantilla del coche</strong>: un deportivo en un estudio y en una carretera de costa. Ver
+    <a href="plantillas.html#coche">Coche hiperrealista</a>.</li>
+  <li><strong>Exportar sin el código fuente</strong> de los scripts, si lo eliges. Ver <a href="exportar.html">Exportar</a>.</li>
+</ul>
 
 <h3 id="v400">4.0: dos motores en uno</h3>
 <ul>
@@ -741,7 +756,7 @@ Camera::shake(0.6f, 0.4f);</code></pre>
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.0. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.1. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -857,7 +872,7 @@ Camera::shake(0.6f, 0.4f);</code></pre>
     let suggested = [], indexing = null;
     const loadIndex = () => indexing ??= new Promise((ok, fail) => {
       const s = document.createElement("script");
-      s.src = "search.js?v=48d2c3371e"; s.onload = ok; s.onerror = fail;
+      s.src = "search.js?v=ab0e753862"; s.onload = ok; s.onerror = fail;
       document.head.append(s);
     }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
       .catch(() => { indexing = null; });

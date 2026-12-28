@@ -116,12 +116,13 @@ void main() {
 
     // --- Donde estaba este punto el frame anterior ---
     vec2 velocity;
-    if (nearest_depth >= 1.0) {
+    vec2 written = texelFetch(velocity_map, nearest, 0).xy;
+    if (nearest_depth >= 1.0 && written == vec2(0.0)) {  // (el agua delante del cielo deja el suyo)
         // Cielo (sin geometria): solo se movio la camara.
         vec4 previous = push.reproject * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
         velocity = uv - (previous.xy / max(previous.w, 1e-6) * 0.5 + 0.5);
     } else {
-        velocity = texelFetch(velocity_map, nearest, 0).xy;
+        velocity = written;
     }
     vec2 history_uv = uv - velocity;
 

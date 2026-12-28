@@ -42,6 +42,7 @@ layout(location = 9, component = 2) out vec2 v_river;  // (solo los rios)
 layout(location = 10) flat out vec4 v_wave_seed;
 layout(location = 11) out vec4 v_shore;
 layout(location = 12) out vec4 v_shore_way;
+layout(location = 13) out vec3 v_before;  // donde estaba en el cuadro anterior
 
 const vec3 kFaceNormals[6] = vec3[](vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
                                     vec3(0.0, -1.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0));
@@ -62,6 +63,7 @@ void main() {
     // Solo la superficie libre ondea (un poco: es un bloque), igual en las
     // caras de arriba y en el borde de arriba de las de los lados (sin grietas).
     float lift = 0.0;
+    float lift_before = 0.0;
     if (surface) {
         vec3 n;
         float j;
@@ -69,11 +71,14 @@ void main() {
         lift = gerstnerWaves(b, base.xz - b.origin.xz, t, max(distance_to_camera, 1.0), kDeepWater, n, j).y;
         lift += rippleAt(base.xz, base.y, 0.5).x;
         lift = clamp(lift, -0.08, 0.08);
+        lift_before = gerstnerWaves(b, base.xz - b.origin.xz, t - water.time_count.w, max(distance_to_camera, 1.0), kDeepWater, n, j).y;
+        lift_before = clamp(lift_before + rippleAt(base.xz, base.y, 0.5).x, -0.08, 0.08);
     }
     vec3 world = base + vec3(0.0, lift, 0.0);
 
     vec3 normal = kFaceNormals[min(face, 5u)];
     v_world_position = world;
+    v_before = base + vec3(0.0, lift_before, 0.0);
     v_normal = normal;
     v_uv = vec2(float(c & 15u), float((c >> 4u) & 15u)) / 15.0;
     v_flow = flow;

@@ -933,6 +933,10 @@ struct RayTracing::Resources {
         info.setGroups(groups);
         info.maxPipelineRayRecursionDepth = 1;
         info.layout = *ser_layout;
+        // Un pipeline de rayos solo puede leer los micromapas de opacidad si se
+        // crea con esta marca (los ray queries no la necesitan): sin ella, cada
+        // hoja que tocaba un rayo pasaba por el any-hit.
+        if (device.opacityMicromapSupported()) info.flags |= vk::PipelineCreateFlagBits::eRayTracingOpacityMicromapEXT;
         ser_pipeline = vk::raii::Pipeline(device.handle(), nullptr, device.pipelineCache(), info);
 
         // Tabla de shaders: un registro por grupo, cada region alineada.
@@ -3160,7 +3164,8 @@ namespace {
 // Instancia de la TLAS: 3x4 por filas (core::Mat4 esta por columnas,
 // m[columna][fila]).
 vk::AccelerationStructureInstanceKHR makeInstance(const core::Mat4& matrix, std::uint32_t custom_index,
-                                                  std::uint8_t mask, vk::DeviceAddress blas_address) {
+                                                  std::uint8_t mask, vk::DeviceAddress blas_address,
+                                                  vk::GeometryInstanceFlagsKHR extra_flags = {}) {
     vk::TransformMatrixKHR transform{};
     for (std::uint32_t row = 0; row < 3; ++row) {
         for (std::uint32_t column = 0; column < 4; ++column) {
@@ -3171,7 +3176,7 @@ vk::AccelerationStructureInstanceKHR makeInstance(const core::Mat4& matrix, std:
     gpu.setTransform(transform);
     gpu.setInstanceCustomIndex(custom_index);
     gpu.setMask(mask);
-    gpu.setFlags(vk::GeometryInstanceFlagBitsKHR::eTriangleFacingCullDisable);
+    gpu.setFlags(vk::GeometryInstanceFlagBitsKHR::eTriangleFacingCullDisable | extra_flags);
     gpu.setAccelerationStructureReference(blas_address);
     return gpu;
 }
@@ -3202,10 +3207,11 @@ void RayTracing::setInstances(const VulkanDevice& device, const std::vector<Inst
     // Solo los modelos que tienen BLAS (la suya o la del grupo con su misma
     // geometria: las variantes de material). El indice propio de la instancia
     // sigue siendo el modelo: sus materiales.
-    const auto convert = [&](const Instance& instance, std::vector<vk::AccelerationStructureInstanceKHR>& out) {
+    const auto convert = [&](const Instance& instance, std::vector<vk::AccelerationStructureInstanceKHR>& out,
+                             vk::GeometryInstanceFlagsKHR extra_flags = {}) {
         const std::uint32_t owner = instance.model < r.blas_owner.size() ? r.blas_owner[instance.model] : UINT32_MAX;
         if (owner >= r.blas.size() || r.blas[owner].address == 0) return;
-        out.push_back(makeInstance(instance.transform, instance.model, instance.mask, r.blas[owner].address));
+        out.push_back(makeInstance(instance.transform, instance.model, instance.mask, r.blas[owner].address, extra_flags));
     };
 
     // --- Estaticas (arboles): solo cuando cambian ---
@@ -3213,7 +3219,17 @@ void RayTracing::setInstances(const VulkanDevice& device, const std::vector<Inst
     bool static_rewritten = false;
     if (r.static_changed || r.static_generation != r.blas_generation) {
         r.dynamic_scratch.clear();
-        for (const Instance& instance : r.static_source) convert(instance, r.dynamic_scratch);
+        // Los arboles, con el micromapa en dos estados: cada trocito dudoso de
+        // hoja (de los 1024 de cada triangulo) vale lo que pesa mas dentro, y
+        // ningun rayo llama a un shader por una hoja. En un bosque denso es la
+        // mayor parte de lo que cuestan los rayos. CRAMION_RT_LEAF_SHADER=1:
+        // como antes, para comparar.
+        const bool exact_leaves = std::getenv("CRAMION_RT_LEAF_SHADER") != nullptr;
+        const vk::GeometryInstanceFlagsKHR tree_flags =
+            r.micromap_level > 0 && *r.micromap != VK_NULL_HANDLE && !exact_leaves
+                ? vk::GeometryInstanceFlagsKHR{vk::GeometryInstanceFlagBitsKHR::eForceOpacityMicromap2StateEXT}
+                : vk::GeometryInstanceFlagsKHR{};
+        for (const Instance& instance : r.static_source) convert(instance, r.dynamic_scratch, tree_flags);
         r.gpu_instances.assign(r.dynamic_scratch.begin(), r.dynamic_scratch.end());
         r.static_count = static_cast<std::uint32_t>(r.gpu_instances.size());
         r.static_changed = false;

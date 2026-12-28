@@ -23,7 +23,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.0</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.1</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -121,9 +121,11 @@
   <tr><td>Choques e interacción</td><td><code>collide_scene</code>, <code>collide_terrain</code>,
     <code>push_bodies</code>, <code>buoyancy</code>, <code>drag</code>, <code>simulate_in_editor</code>.</td></tr>
   <tr><td>Aspecto</td><td><code>render_radius</code>, <code>smoothing</code>, <code>thickness</code>,
-    <code>refraction</code>, <code>debug_particles</code> (ver las partículas sin superficie).</td></tr>
+    <code>refraction</code>, <code>foam</code> (espuma, burbujas y rocío), <code>caustics</code> (sombra de color y cáusticas
+    del sol), <code>wetness</code> (segundos que tarda en secarse lo mojado), <code>debug_particles</code> (ver las partículas sin superficie).</td></tr>
   <tr><td>Líquido personalizado</td><td><code>custom_color</code>, <code>custom_absorption</code> (1/m por canal),
-    <code>custom_emission</code> (HDR), <code>custom_viscosity</code>, <code>custom_cohesion</code>,
+    <code>custom_emission</code> (HDR), <code>custom_turbidity</code> (1/m; -1 = según la absorción),
+    <code>custom_refraction_index</code>, <code>custom_roughness</code>, <code>custom_viscosity</code>, <code>custom_cohesion</code>,
     <code>custom_density</code> (kg/m³).</td></tr>
 </table>
 
@@ -249,7 +251,7 @@ Fluid::clear();                                         // borra todo</code></pr
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.0. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.1. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -365,7 +367,7 @@ Fluid::clear();                                         // borra todo</code></pr
     let suggested = [], indexing = null;
     const loadIndex = () => indexing ??= new Promise((ok, fail) => {
       const s = document.createElement("script");
-      s.src = "search.js?v=48d2c3371e"; s.onload = ok; s.onerror = fail;
+      s.src = "search.js?v=ab0e753862"; s.onload = ok; s.onerror = fail;
       document.head.append(s);
     }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
       .catch(() => { indexing = null; });

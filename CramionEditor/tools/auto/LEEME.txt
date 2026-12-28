@@ -1,0 +1,37 @@
+LOS PROGRAMAS QUE HACEN LA PLANTILLA "auto"
+
+Lo que sale de aqui va a CramionEditor/assets/plantillas/auto, que no esta en el
+repositorio (pesa). De donde viene cada original y su licencia: FUENTES.txt, en
+esa misma carpeta. Hacen falta Python con numpy, scipy, Pillow y fontTools, y
+Blender 5.2 para las ruedas y el estudio.
+
+Las carpetas se dicen en rutas.py (o con AUTO_DESCARGAS y AUTO_TRABAJO):
+  descargas/vinish/rear-engine-sports-coupe.glb   el modelo de partida (CC BY 4.0)
+  descargas/texturas/                             las fotos de Poly Haven (CC0)
+  descargas/fuentes/                              Michroma-Regular.ttf (OFL)
+  trabajo/                                        los ficheros de paso
+
+El coche (solo Python; ejes del motor, en metros). BASE es el modelo de partida:
+  python superficie.py BASE           la chapa, sin costuras y alisada
+  python recorte.py BASE              la misma, de una pieza y cortada por sus juntas (curvas.py)
+  python coche.py BASE Coche.glb      labios, faros, zaga, cristales y cabina (faros.py, maestra.py)
+
+Las ruedas y el estudio (B = blender -b --factory-startup --python-exit-code 3 -P):
+  python letras_rueda.py              las letras del flanco, de malla
+  B rueda.py -- del rueda_del.blend   (y tras)
+  B estudio.py -- estudio.blend
+  B exporta.py -- estudio.blend Estudio.glb       y lo mismo con las ruedas
+  B iconos_llantas.py -- rueda_del.blend carpeta
+  python luz_estudio.py               lo que pintan las luces del estudio (el aro y la caja)
+
+Texturas, sonidos y muestras de la interfaz:
+  python texturas.py cuero telas flanco disco luces cuadro carretera
+  python sonidos.py carpeta
+  python iconos.py carpeta
+
+La isla y su carretera (relieve.cpp es el objetivo cramion_auto_relieve de CMake):
+  cramion_auto_relieve genera trabajo/terreno/base.bin
+  python ruta.py
+  python carretera.py
+  python talud.py Talud.glb           el corte de roca del mirador
+  cramion_auto_relieve guarda trabajo/terreno/final.bin Isla.crterrain

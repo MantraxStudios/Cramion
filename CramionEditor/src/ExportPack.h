@@ -21,11 +21,16 @@
 namespace cramion::editor {
 
 // La lista base: el .crproj, Assets (entero, o solo `used_assets` si se da:
-// "exportar solo lo usado") y ProjectSettings. Devuelve los bytes que suman.
+// "exportar solo lo usado") y ProjectSettings. Con script_sources a false, sin
+// el codigo fuente de los scripts (isScriptSource): el juego lleva la DLL.
+// Devuelve los bytes que suman.
 std::uint64_t collectProjectPack(const std::filesystem::path& project_file, const std::filesystem::path& assets_root,
                                  const std::filesystem::path& settings_folder,
                                  const std::vector<std::filesystem::path>* used_assets,
-                                 std::vector<project::PackInput>& pack);
+                                 std::vector<project::PackInput>& pack, bool script_sources = true);
+
+// Es codigo fuente de C++ (.cpp, .cc, .cxx, .h, .hpp, .inl)?
+bool isScriptSource(const std::filesystem::path& file);
 
 // Las imagenes que nombran los scripts, las escenas y los prefabs del
 // proyecto ("UI/....png"): las de la interfaz en BC7 y, en Android, las

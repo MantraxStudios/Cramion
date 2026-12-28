@@ -1,0 +1,118 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Liquidos realistas: el volumen de densidad, de las sumas de las particulas
+// (fluid_surface.comp, SCATTER) a texturas 3D. Solo la caja con liquido.
+//
+//   RESOLVE  sumas -> densidad y mezcla (y deja las sumas a cero)
+//   LIGHT    densidad alisada (3x3x3) y cuanto liquido hay desde cada voxel
+//            hasta el sol y hasta el cielo
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+#include "fluid_surface_common.glsl"
+
+layout(std430, set = 0, binding = 10) buffer VolumeSums { uint sums[]; };
+layout(set = 0, binding = 11, rgba16f) uniform writeonly image3D raw_out;
+layout(set = 0, binding = 12, rgba16f) uniform writeonly image3D field_out;
+layout(set = 0, binding = 13, rgba16f) uniform writeonly image3D absorb_out;
+layout(set = 0, binding = 14, rgba16f) uniform writeonly image3D cloudy_out;
+layout(set = 0, binding = 15, rgba16f) uniform writeonly image3D motion_out;
+layout(set = 0, binding = 17) uniform sampler3D fluid_raw;  // x densidad, y aire * densidad, z temperatura * densidad
+
+layout(push_constant) uniform Push { uint stage; } push;
+
+vec2 unpackPair(uint v) { return vec2(v & 0xFFFFu, v >> 16u) / 2048.0; }
+
+void resolve(ivec3 c) {
+    ivec3 dims = ff.volume.xyz;
+    int total = dims.x * dims.y * dims.z;
+    int at = c.x + dims.x * (c.y + dims.y * c.z);
+    uint mass = sums[at];
+    bool mixed = (ff.volume.w & 2) != 0;
+    if (mass == 0u) {
+        imageStore(raw_out, c, vec4(0.0));
+        imageStore(motion_out, c, vec4(0.0));
+        if (mixed) {
+            imageStore(absorb_out, c, vec4(0.0));
+            imageStore(cloudy_out, c, vec4(0.0));
+        }
+        return;
+    }
+    float density = float(mass) / 65536.0;
+    float inv = 1.0 / density;
+    vec2 a = unpackPair(sums[total + at]);
+    vec2 b = unpackPair(sums[2 * total + at]);
+    float e = unpackPair(sums[3 * total + at]).x;
+    sums[at] = 0u;
+    sums[total + at] = 0u;
+    sums[2 * total + at] = 0u;
+    sums[3 * total + at] = 0u;
+    imageStore(raw_out, c, vec4(density, a, 0.0));
+    vec3 speed = (vec3(b, e) * inv * 2.0 - 1.0) * 25.0;
+    imageStore(motion_out, c, vec4(speed * density, density));
+    if (mixed) {
+        vec2 m0 = unpackPair(sums[4 * total + at]);
+        vec2 m1 = unpackPair(sums[5 * total + at]);
+        vec2 m2 = unpackPair(sums[6 * total + at]);
+        vec2 m3 = unpackPair(sums[7 * total + at]);
+        sums[4 * total + at] = 0u;
+        sums[5 * total + at] = 0u;
+        sums[6 * total + at] = 0u;
+        sums[7 * total + at] = 0u;
+        // (Por densidad: la lectura trilineal divide por ella, asi el borde
+        // no se mezcla con el vacio.)
+        imageStore(absorb_out, c, vec4(m0, m1.x, density));
+        imageStore(cloudy_out, c, vec4(m2, m3.x, m1.y));
+    }
+}
+
+void light(ivec3 c) {
+    vec3 texel = 1.0 / vec3(ff.volume.xyz);
+    vec3 uvw = (vec3(c) + 0.5) * texel;
+    // Nucleo binomial 3x3x3: ocho lecturas lineales a medio voxel.
+    vec4 sum = vec4(0.0);
+    for (int k = 0; k < 8; ++k) {
+        vec3 o = vec3(k & 1, (k >> 1) & 1, k >> 2) - 0.5;
+        sum += textureLod(fluid_raw, uvw + o * texel, 0.0);
+    }
+    sum *= 0.125;
+    if (sum.x < 0.004) {
+        imageStore(field_out, c, vec4(0.0));
+        return;
+    }
+    // Hacia el sol: pasos que crecen (cerca es donde se nota).
+    float voxel = fw.origin.w;
+    vec3 along = ff.sun.xyz * texel;
+    float at = 0.75;
+    float step_size = 1.0;
+    float to_sun = 0.5 * min(sum.x, 1.0);
+    for (int k = 0; k < 10; ++k) {
+        vec3 p = uvw + along * at;
+        if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) break;
+        to_sun += min(textureLod(fluid_raw, p, 0.0).x, 1.1) * step_size;
+        step_size *= 1.35;
+        at += step_size;
+    }
+    float to_sky = 0.5 * min(sum.x, 1.0);
+    at = 1.0;
+    step_size = 1.0;
+    for (int k = 0; k < 6; ++k) {
+        float y = uvw.y + at * texel.y;
+        if (y > 1.0) break;
+        to_sky += min(textureLod(fluid_raw, vec3(uvw.x, y, uvw.z), 0.0).x, 1.1) * step_size;
+        step_size *= 1.6;
+        at += step_size;
+    }
+    imageStore(field_out, c, vec4(sum.x, sum.y / sum.x, to_sky * voxel, to_sun * voxel));
+}
+
+void main() {
+    ivec3 c = fw.work_min.xyz + ivec3(gl_GlobalInvocationID);
+    if (any(greaterThan(c, fw.work_max.xyz))) return;
+    if (push.stage == 0u) {
+        resolve(c);
+    } else {
+        light(c);
+    }
+}

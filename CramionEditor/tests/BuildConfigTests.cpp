@@ -13,6 +13,7 @@
 #include <shellapi.h>
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -173,6 +174,44 @@ int main(int argc, char** argv) {
                   modes_loaded.configs[1].pack_mode == 2 &&
                   buildConfigIni(modes_loaded.configs[0], "Mi Juego").find("pack_mode") == std::string::npos,
               "Directo siempre sobrevive (sin linea en game.ini) y un valor fuera de rango se recorta");
+    }
+    {
+        // El codigo fuente de los scripts (3.3.1): va por defecto, como siempre
+        // (el servidor de Linux lo compila al arrancar); apagado, ni un .cpp ni
+        // un .h dentro del juego, y lo demas igual.
+        BuildConfigs sources;
+        sources.configs.resize(2);
+        sources.configs[1].script_sources = false;
+        const std::filesystem::path sources_file = folder / "ProjectSettings" / "Fuentes.json";
+        check(saveBuildConfigs(sources_file, sources), "se guarda la opcion del codigo fuente");
+        const BuildConfigs sources_loaded = loadBuildConfigs(sources_file);
+        check(sources_loaded.configs.size() == 2 && sources_loaded.configs[0].script_sources &&
+                  !sources_loaded.configs[1].script_sources,
+              "Incluir el codigo fuente sobrevive (y por defecto va)");
+        const std::filesystem::path assets = folder / "Fuentes" / "Assets";
+        const std::filesystem::path settings = folder / "Fuentes" / "ProjectSettings";
+        std::filesystem::create_directories(assets / "Scripts", e);
+        std::filesystem::create_directories(settings, e);
+        std::vector<std::filesystem::path> used;
+        for (const char* name : {"Scripts/Comun.h", "Scripts/Jugador.cpp", "Scripts/Tabla.INL", "Scripts/datos.json", "piedra.png"}) {
+            std::ofstream(assets / name, std::ios::binary) << "x";
+            used.push_back(assets / name);
+        }
+        const auto packed = [&](const std::vector<std::filesystem::path>* only, bool with_sources) {
+            std::vector<cramion::project::PackInput> pack;
+            collectProjectPack(folder / "Fuentes" / "Juego.crproj", assets, settings, only, pack, with_sources);
+            std::string names;
+            for (const cramion::project::PackInput& p : pack) names += p.path + "\n";
+            return names;
+        };
+        const auto count = [](const std::string& names) { return std::count(names.begin(), names.end(), '\n'); };
+        const std::string all = packed(nullptr, true);
+        check(count(all) == 5 && all.find("Assets/Scripts/Jugador.cpp\n") != std::string::npos, "por defecto el paquete lleva los fuentes");
+        for (const std::string& names : {packed(nullptr, false), packed(&used, false)}) {
+            check(count(names) == 2 && names.find("Assets/Scripts/datos.json\n") != std::string::npos &&
+                      names.find("Assets/piedra.png\n") != std::string::npos,
+                  "sin los fuentes: ni .cpp, ni .h, ni .inl, y lo demas igual");
+        }
     }
 
 #if defined(_WIN32)

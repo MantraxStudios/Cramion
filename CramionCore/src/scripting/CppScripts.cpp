@@ -3091,7 +3091,8 @@ struct CppScriptSystem::Impl {
     // la DLL del editor (editor = true: en build_folder, con su nivel -O, y la
     // cargada no se borra) o la del juego exportado (-O2 en su carpeta, sin
     // tocar nada del editor). Lo llama el hilo de compilacion (o exportar).
-    CppCompileResult buildScripts(const std::filesystem::path& out_folder, int optimization, bool editor) {
+    CppCompileResult buildScripts(const std::filesystem::path& out_folder, int optimization, bool editor,
+                                  bool portable_paths = false) {
         CppCompileResult result;
         result.optimization = optimization;
         const auto t0 = std::chrono::steady_clock::now();
@@ -3135,6 +3136,7 @@ struct CppScriptSystem::Impl {
         // El editor optimizado, con la depuracion solo de lineas (~30% menos de CPU y ~40% menos de
         // memoria por archivo); -O0 (modo Depurar) y el juego exportado, completa (como antes).
         request.line_tables_only = editor && optimization > 0;
+        request.portable_paths = portable_paths;
         request.incremental = g_incremental.get();
         request.pch = g_pch.get();
         request.jobs = g_jobs.get();
@@ -3656,8 +3658,8 @@ CppCompileResult CppScriptSystem::compile() {
     return impl_->buildScripts(impl_->build_folder, editorOptimization(), true);
 }
 
-CppCompileResult CppScriptSystem::compileForExport(const std::filesystem::path& folder) {
-    return impl_->buildScripts(folder.empty() ? impl_->build_folder / "export" : folder, 2, false);
+CppCompileResult CppScriptSystem::compileForExport(const std::filesystem::path& folder, bool portable_paths) {
+    return impl_->buildScripts(folder.empty() ? impl_->build_folder / "export" : folder, 2, false, portable_paths);
 }
 
 int CppScriptSystem::editorOptimization() {

@@ -1,0 +1,111 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Liquidos realistas: espuma, burbujas y rocio fino (Ihmsen y otros 2012,
+// "Unified spray, foam and bubbles for particle-based fluids"). Particulas
+// secundarias, sin choques entre ellas, que nacen donde el liquido atrapa aire
+// (infos.z, de la simulacion) y siguen al liquido por el volumen de velocidad:
+//
+//   dentro       burbuja: sube y la arrastra la corriente
+//   superficie   espuma: va pegada a ella y se deshace
+//   fuera        rocio: cae
+//
+//   EMIT  por particula de liquido: cuantas nacen (un anillo: pisan las viejas)
+//   MOVE  por particula de espuma
+
+layout(local_size_x = 256) in;
+
+#include "fluid_surface_common.glsl"
+
+layout(std430, set = 0, binding = 1) readonly buffer Positions { vec4 positions[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Velocities { vec4 velocities[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Infos { vec4 infos[]; };
+layout(std430, set = 0, binding = 6) readonly buffer SimState { uint sim_state[]; };
+// 2 vec4 por particula: xyz y vida (s); velocidad y numero al azar (0..1).
+layout(std430, set = 0, binding = 37) buffer Foam { vec4 foam[]; };
+layout(std430, set = 0, binding = 38) buffer FoamState { uint foam_next; };
+
+layout(push_constant) uniform Push {
+    uint stage;
+    uint capacity;  // particulas de espuma (potencia de dos)
+    uint frame;
+    float gravity;  // m/s2, hacia abajo
+} push;
+
+float unit(uint v) { return float(v >> 8u) * (1.0 / 16777216.0); }
+
+void emit(uint i) {
+    float dt = ff.sun.w;
+    vec4 p4 = positions[i];
+    FluidMaterialGpu m = ff.materials[min(uint(p4.w + 0.5), kFluidMaterials - 1u)];
+    float amount = m.params.x * ff.extras.x;
+    vec4 info = infos[i];
+    if (amount <= 0.0 || info.z < 0.05 || dt <= 0.0) return;
+    float d = ff.kernel.z;
+    uint h = fluidPcg(uint(info.w) + fluidPcg(push.frame * 7919u + i));
+    // Por area: con particulas mas finas nacen menos de cada una.
+    float wanted = amount * info.z * info.z * 5200.0 * d * d * min(dt, 0.05);
+    uint count = min(uint(wanted + unit(h)), 6u);
+    if (count == 0u) return;
+    vec3 v = velocities[i].xyz;
+    vec3 p = p4.xyz + v * ff.domain_max.w;
+    uint first = atomicAdd(foam_next, count);
+    for (uint k = 0u; k < count; ++k) {
+        uint a = fluidPcg(h + k * 40503u + 1u);
+        uint b = fluidPcg(a);
+        uint c = fluidPcg(b);
+        uint e = fluidPcg(c);
+        vec3 offset = vec3(unit(a), unit(b), unit(c)) - 0.5;
+        uint at = (first + k) & (push.capacity - 1u);
+        float life = mix(0.8, 4.5, unit(e) * unit(e));
+        foam[at * 2u] = vec4(p + offset * d * 1.2, life);
+        foam[at * 2u + 1u] = vec4(v + offset.zxy * length(v) * 0.35, unit(fluidPcg(e)));
+    }
+}
+
+void move(uint i) {
+    vec4 a = foam[i * 2u];
+    if (a.w <= 0.0) return;
+    vec4 b = foam[i * 2u + 1u];
+    float dt = min(ff.sun.w, 0.05);
+    vec3 p = a.xyz;
+    vec3 v = b.xyz;
+    vec3 uvw = volumeUvw(p);
+    float density = 0.0;
+    vec3 flow = v;
+    if (all(greaterThan(uvw, vec3(0.0))) && all(lessThan(uvw, vec3(1.0)))) {
+        density = textureLod(fluid_field, uvw, 0.0).x;
+        vec4 motion = textureLod(fluid_motion, uvw, 0.0);
+        if (motion.w > 0.02) flow = motion.xyz / motion.w;
+    }
+    float wear = 1.0;
+    if (density > 0.78) {
+        // Burbuja: las grandes suben mas deprisa.
+        v = mix(v, flow + vec3(0.0, mix(0.10, 0.32, b.w), 0.0), 1.0 - exp(-dt * 14.0));
+        wear = 0.35;
+    } else if (density > 0.22) {
+        // Espuma: con la superficie y pegada a ella.
+        v = mix(v, flow, 1.0 - exp(-dt * 25.0));
+        vec3 fall = fieldSlope(p);
+        float steep = length(fall);
+        if (steep > 0.05) p += fall / steep * clamp((density - 0.45) / steep, -0.7, 0.7) * fw.origin.w * (1.0 - exp(-dt * 10.0));
+    } else {
+        v.y -= push.gravity * dt;
+        v *= exp(-dt * 0.4);
+        wear = 1.5;
+    }
+    p += v * dt;
+    a = vec4(p, a.w - dt * wear);
+    if (any(lessThan(p, ff.domain_min.xyz)) || any(greaterThan(p, ff.domain_max.xyz))) a.w = 0.0;
+    foam[i * 2u] = a;
+    foam[i * 2u + 1u] = vec4(v, b.w);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (push.stage == 0u) {
+        if (i < sim_state[3]) emit(i);
+    } else if (i < push.capacity) {
+        move(i);
+    }
+}

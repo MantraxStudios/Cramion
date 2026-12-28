@@ -39,6 +39,8 @@ layout(set = 2, binding = 0) uniform CameraBuffer {
     mat4 view_projection;
     mat4 inverse_view_projection;
     vec4 position;
+    mat4 unjittered_view_projection;
+    mat4 previous_view_projection;
 } camera;
 
 #include "placed_probe_types.glsl"
@@ -160,15 +162,22 @@ layout(location = 9, component = 2) in vec2 v_river;  // rio: agua blanca (0..1)
 layout(location = 10) flat in vec4 v_wave_seed;  // su azar (xy), el de la espuma (z) y lo que el agua la ha llevado, sin repartir (w)
 layout(location = 11) in vec4 v_shore;      // olas de orilla: llegada, hondura, pendiente, mar abierto (0 = no hay)
 layout(location = 12) in vec4 v_shore_way;  // a que punto de la orilla van (xy) y hacia donde (zw)
+layout(location = 13) in vec3 v_before;     // donde estaba esta agua en el cuadro anterior
 
 #ifdef CRAMION_COMPAT
 layout(location = 0) out vec4 out_color;
 #else
-// Con dos fuentes para mezclar, lo que tapa va en la segunda y el alfa de la imagen lleva la mascara reactiva: el filtro
-// temporal (TAA, DLSS, FSR) no sabe que la espuma de una ola corre, y la arrastraba en rayas.
-layout(constant_id = 0) const bool kTwoSources = false;
-layout(location = 0, index = 0) out vec4 out_color;
-layout(location = 0, index = 1) out vec4 out_cover;
+layout(location = 0) out vec4 out_color;
+// Su movimiento en pantalla (xy, como el del G-buffer; a = 1 donde manda la superficie y 0 donde lo que se ve es el fondo).
+// Sin el, el filtro temporal (TAA, DLSS, FSR) usaba el del fondo o el del cielo y arrastraba la espuma en rayas.
+layout(location = 1) out vec4 out_motion;
+
+vec2 waterVelocity(vec3 now, vec3 before) {
+    vec4 a = camera.unjittered_view_projection * vec4(now, 1.0);
+    vec4 c = camera.previous_view_projection * vec4(before, 1.0);
+    if (a.w <= 1e-6 || c.w <= 1e-6) return vec2(0.0);
+    return clamp((a.xy / a.w - c.xy / c.w) * 0.5, vec2(-16.0), vec2(16.0));
+}
 #endif
 
 #ifndef CRAMION_COMPAT
@@ -313,18 +322,21 @@ float churnThreads(vec2 p, float lod) {
     return textureLod(foam_map, p / 4.3, max(lod - log2(4.3), 0.0)).r * 0.62 + textureLod(foam_map, p.yx / 1.37, max(lod - log2(1.37), 0.0)).r * 0.38;
 }
 // El agua blanca que rueda delante de una ola rota: bultos de 30, 11 y 4 cm que hierven. xy = pendiente
-// (m por m), z = 0 en los huecos .. 1 en lo alto. `p` va con la ola (shoreFroth); `pixel` = m por pixel.
-vec3 churnRelief(vec2 p, float t, float pixel) {
+// (m por m), z = 0 en los huecos .. 1 en lo alto. `p` va con la ola (shoreFroth); `pixel` = m por pixel; `tall` = altura de
+// la ola (m): en una de dos palmos, bultos de un palmo hacian de ella una cuerda trenzada.
+vec3 churnRelief(vec2 p, float t, float pixel, float tall) {
     const mat2 kTurn = mat2(0.6, 0.8, -0.8, 0.6);
     const float kTile[3] = float[](17.0, 6.1, 2.3);
     const float kTall[3] = float[](0.125, 0.056, 0.024);
-    const float kShare[3] = float[](0.5, 0.3, 0.2);
+    float big = smoothstep(0.25, 1.0, tall);
+    float share[3] = float[](0.5 * big, 0.3 + 0.22 * (1.0 - big), 0.2 + 0.28 * (1.0 - big));
+    float rough[3] = float[](mix(0.25, 1.0, big), 1.0, 1.0);
     vec3 r = vec3(0.0);
     vec2 q = p;
     for (int i = 0; i < 3; ++i) {
         float lod = max(log2(pixel * 512.0 / kTile[i]), 0.0);
         float seen = 1.0 - smoothstep(2.6, 3.6, lod);  // (los que no caben en el pixel, su media)
-        r.z += (1.0 - seen) * 0.535 * kShare[i];
+        r.z += (1.0 - seen) * 0.535 * share[i];
         if (seen <= 0.0) continue;
         float e = 0.045 * kTile[i] / 17.0 + pixel;
         // Dos capas que ruedan a distinta velocidad: los bultos salen y se hunden.
@@ -336,8 +348,8 @@ vec3 churnRelief(vec2 p, float t, float pixel) {
         vec2 by = kTurn * vec2(0.0, e) / (kTile[i] * 1.31);
         h += vec3(textureLod(foam_map, b, lod).g, textureLod(foam_map, b + bx, lod).g, textureLod(foam_map, b + by, lod).g);
         h = vec3(1.0) - h * 0.5;
-        r.xy += vec2(h.y - h.x, h.z - h.x) * (seen * kTall[i] / e);
-        r.z += h.x * seen * kShare[i];
+        r.xy += vec2(h.y - h.x, h.z - h.x) * (seen * kTall[i] * rough[i] / e);
+        r.z += h.x * seen * share[i];
         q = kTurn * q + vec2(3.7, 1.9);
     }
     // (las pendientes de la capa girada y las de cada escala, en su eje: basta con que sean bultos)
@@ -1028,8 +1040,7 @@ void main() {
         if (any(isnan(color))) color = vec3(0.0);
         out_color = vec4(min(color, vec3(kMaxRadiance)), 1.0);
 #ifndef CRAMION_COMPAT
-        out_cover = vec4(1.0);
-        if (kTwoSources) out_color.a = 0.0;
+        out_motion = vec4(waterVelocity(v_world_position, v_before), 0.0, 1.0);
 #endif
         return;
     }
@@ -1224,6 +1235,36 @@ void main() {
     density = 1.0 - (1.0 - clamp(density, 0.0, 1.0)) * (1.0 - clamp(trail, 0.0, 0.97)) * (1.0 - clamp(contact, 0.0, 0.95)) *
                         (1.0 - clamp(splash, 0.0, 0.95));
 
+    // --- Espuma: su dibujo ---
+    vec4 lace = vec4(0.0);
+    if (density > 0.004 && !covered) {
+        vec2 to_sun = sun_direction.xz;
+        if (river) {
+            vec2 rx = vec2(dot(grid_x, river_side), dot(grid_x, river_dir) * 0.6);
+            vec2 ry = vec2(dot(grid_y, river_side), dot(grid_y, river_dir) * 0.6);
+            to_sun = vec2(dot(to_sun, river_side), dot(to_sun, river_dir));
+            lace = mix(foamLace(river_uv0 * vec2(1.0, 0.6), rx, ry, to_sun, density),
+                       foamLace(river_uv1 * vec2(1.0, 0.6), rx, ry, to_sun, density), flow_weight);
+        } else if (voxel && !voxel_top) {
+            lace = foamLace(v_grid * vec2(1.6, 0.5) + vec2(0.0, t * 1.8), grid_x * vec2(1.6, 0.5), grid_y * vec2(1.6, 0.5),
+                            vec2(0.0), density);
+        } else {
+            if (fft_ocean) to_sun = vec2(dot(to_sun, vec2(cos(b.wind.x), sin(b.wind.x))), dot(to_sun, vec2(-sin(b.wind.x), cos(b.wind.x))));
+            // La de una ola rota va con el agua que la lleva y es distinta en cada una; la de mar adentro, con el viento.
+            if (trail > 0.02) {
+                lace = foamLace(v_grid - site.toward * wave.drift + wave.seed * 173.0, vec2(plain_grid.x, plain_grid.y), vec2(plain_grid.z, plain_grid.w),
+                                sun_direction.xz, density);
+            } else {
+                lace = foamLace(foam_position - vec2(t * 0.02 * clamp(water.ocean.y * 6.0, 2.0, 9.0), 0.0), grid_x, grid_y, to_sun, density);
+            }
+        }
+    }
+    if (edge > 0.004) {
+        // La de la lamina va con ella por la arena (la misma cuenta que water_wet.frag: se continuan).
+        vec4 more = shoreWashLace(v_grid, sheet, plain_grid.xy, plain_grid.zw, sun_direction.xz, edge);
+        lace = vec4(1.0 - (1.0 - lace.x) * (1.0 - more.x), max(lace.y, more.y), more.x > lace.x ? more.z : lace.z, max(lace.w, more.w));
+    }
+
     // --- Absorcion y dispersion en el volumen de agua (Beer-Lambert) ---
     vec3 transmittance = exp(-extinction * thickness);
     // El sol dentro del agua: la luz que vuelve sale de lo hondo, no de la superficie. Se
@@ -1285,7 +1326,7 @@ void main() {
     // (sobre un fondo cercano y claro la luz rebota mas: turquesa)
     vec3 in_scatter = mix(b.deep.rgb, b.shallow.rgb * 0.5, fft_ocean ? exp(-0.5 * under) : 0.0) * inner_light;
     // Agua con burbujas (donde rompe o salpica): dispersa mucho mas, turquesa.
-    float aerated = clamp(max(density, churn) * 1.15, 0.0, 1.0) * (1.0 - exp(-thickness * 1.5));
+    float aerated = clamp(max(lace.w, churn) * 1.15, 0.0, 1.0) * (1.0 - exp(-thickness * 1.5));
     in_scatter = mix(in_scatter, (b.shallow.rgb * 0.7 + vec3(0.05)) * inner_light * 0.8, aerated * 0.55);
     transmittance *= exp(-vec3(aerated * 1.1));
     // Una sombra bajo el agua no es solo cielo: las olas doblan el sol hacia todos lados y el
@@ -1472,35 +1513,7 @@ void main() {
 
     vec3 color = water_color * (1.0 - fresnel) + reflection * fresnel + specular;
 
-    // --- Espuma: su textura y su luz ---
-    vec3 lace = vec3(0.0);
-    if (density > 0.004 && !covered) {
-        vec2 to_sun = sun_direction.xz;
-        if (river) {
-            vec2 rx = vec2(dot(grid_x, river_side), dot(grid_x, river_dir) * 0.6);
-            vec2 ry = vec2(dot(grid_y, river_side), dot(grid_y, river_dir) * 0.6);
-            to_sun = vec2(dot(to_sun, river_side), dot(to_sun, river_dir));
-            lace = mix(foamLace(river_uv0 * vec2(1.0, 0.6), rx, ry, to_sun, density),
-                       foamLace(river_uv1 * vec2(1.0, 0.6), rx, ry, to_sun, density), flow_weight);
-        } else if (voxel && !voxel_top) {
-            lace = foamLace(v_grid * vec2(1.6, 0.5) + vec2(0.0, t * 1.8), grid_x * vec2(1.6, 0.5), grid_y * vec2(1.6, 0.5),
-                            vec2(0.0), density);
-        } else {
-            if (fft_ocean) to_sun = vec2(dot(to_sun, vec2(cos(b.wind.x), sin(b.wind.x))), dot(to_sun, vec2(-sin(b.wind.x), cos(b.wind.x))));
-            // La de una ola rota va con el agua que la lleva y es distinta en cada una; la de mar adentro, con el viento.
-            if (trail > 0.02) {
-                lace = foamLace(v_grid - site.toward * wave.drift + wave.seed * 173.0, vec2(plain_grid.x, plain_grid.y), vec2(plain_grid.z, plain_grid.w),
-                                sun_direction.xz, density);
-            } else {
-                lace = foamLace(foam_position - vec2(t * 0.02 * clamp(water.ocean.y * 6.0, 2.0, 9.0), 0.0), grid_x, grid_y, to_sun, density);
-            }
-        }
-    }
-    if (edge > 0.004) {
-        // La de la lamina va con ella por la arena (la misma cuenta que water_wet.frag: se continuan).
-        vec3 more = shoreWashLace(v_grid, sheet, plain_grid.xy, plain_grid.zw, sun_direction.xz, edge);
-        lace = vec3(1.0 - (1.0 - lace.x) * (1.0 - more.x), max(lace.y, more.y), more.x > lace.x ? more.z : lace.z);
-    }
+    // --- Espuma: su luz ---
     // Difusa: la espuma mira casi hacia arriba aunque la ola se incline; algo de
     // luz la atraviesa y el resto es el cielo. La fina deja ver el agua.
     vec3 foam_normal = normalize(normal + vec3(0.0, 1.1, 0.0));
@@ -1509,22 +1522,22 @@ void main() {
     if (churn > 0.004) {
         // El rodillo tiene volumen: bultos con su luz, y sombra en los huecos.
         vec3 lumps = vec3(0.0);
-        if (behind < 1.0) lumps += (1.0 - behind) * churnRelief(froth, t, footprint);
-        if (behind > 0.0) lumps += behind * churnRelief(laid, t, footprint);
+        if (behind < 1.0) lumps += (1.0 - behind) * churnRelief(froth, t, footprint, wave.size);
+        if (behind > 0.0) lumps += behind * churnRelief(laid, t, footprint, wave.size);
         vec3 rough_normal = normalize(normalize(normal_up + vec3(0.0, 0.35, 0.0)) - vec3(lumps.x, 0.0, lumps.y) * 0.9);
         float lit = max(dot(rough_normal, sun_direction), 0.0) * mix(0.42, 1.0, lumps.z) + 0.10 * (0.4 + toward_sun);
         foam_diffuse = mix(foam_diffuse, lit, churn);
         foam_open = mix(1.0, mix(0.42, 1.0, lumps.z) * (0.70 + 0.30 * rough_normal.y), churn);
         // De cerca son burbujas, no nieve: grano de dos dedos.
         float fizz = textureLod(foam_map, (behind < 0.5 ? froth : laid) / 0.9, max(log2(footprint * 512.0 / 0.9), 0.0)).g;
-        lace = mix(lace, vec3(1.0, clamp(0.36 + 0.50 * lumps.z + 0.30 * (0.62 - fizz), 0.0, 1.0), 0.0), churn);
+        lace = mix(lace, vec4(1.0, clamp(0.36 + 0.50 * lumps.z + 0.30 * (0.62 - fizz), 0.0, 1.0), 0.0, 1.0), churn);
     }
     // `ambient` es el azul del cenit; a la espuma la alumbra el cielo entero, con su
     // horizonte y sus nubes, casi blanco (a la sombra de una barca salia azul claro).
     vec3 foam_ambient = voxel ? ambient : mix(ambient, vec3(dot(ambient, vec3(0.2126, 0.7152, 0.0722))), 0.65) * (1.0 - 0.5 * roof);
-    vec3 foam_color = mix(vec3(0.46, 0.55, 0.57), vec3(0.86, 0.88, 0.885), smoothstep(0.0, 0.75, lace.y)) *
+    vec3 foam_color = mix(vec3(0.60, 0.67, 0.68), vec3(0.87, 0.89, 0.895), smoothstep(0.0, 0.7, lace.y)) *
                       (sun_radiance * foam_diffuse * shadow + foam_ambient * (1.0 + 0.22 * lace.z) * foam_open);
-    float foam_alpha = clamp(lace.x * mix(0.45, 0.97, sqrt(lace.y)), 0.0, 1.0);
+    float foam_alpha = clamp(lace.x * 0.97, 0.0, 1.0);
     color = mix(color, foam_color, foam_alpha);
 
     // --- Niebla por altura (la misma formula que lighting.frag) ---
@@ -1643,7 +1656,13 @@ void main() {
     if (any(isnan(color))) color = vec3(0.0);
     out_color = vec4(min(color, vec3(kMaxRadiance)), alpha);
 #ifndef CRAMION_COMPAT
-    out_cover = vec4(alpha);
-    if (kTwoSources) out_color.a = shore ? 0.6 * alpha * clamp(max(churn, 0.7 * foam_alpha * smoothstep(0.01, 0.10, wave.crest)), 0.0, 1.0) : 0.0;
+    // Lo que lleva la corriente: la espuma del rio y el agua que cae de los bloques.
+    vec3 before = v_before;
+    float white = max(foam_alpha, churn);
+    if (river && white > 0.25) before.xz -= river_dir * (river_speed * water.time_count.w);
+    if (voxel && !voxel_top && v_slope > 0.5) before.y += 3.5 * water.time_count.w;
+    // Con el agua clara y poca espuma, lo que se ve es el fondo: su movimiento ya esta escrito.
+    float bottom_seen = sky_behind ? 0.0 : (1.0 - fresnel) * (1.0 - white) * dot(transmittance, vec3(0.3333));
+    out_motion = vec4(waterVelocity(v_world_position, before), 0.0, alpha > 0.35 && bottom_seen < 0.5 ? 1.0 : 0.0);
 #endif
 }

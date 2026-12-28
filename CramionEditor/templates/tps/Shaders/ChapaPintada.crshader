@@ -1,0 +1,66 @@
+// Chapa pintada de contenedor, con el oxido donde le toca.
+//
+// La foto trae sus manchas ya puestas y repite cada 1,9 m: en una pila de
+// contenedores se ve la misma mancha en cada panel. Aqui se separa la pintura
+// del oxido y cada mancha sale o no segun el sitio del mundo, con otro giro de
+// la foto por zonas; abajo hay mas y de cada una baja su chorreon.
+
+property texture pintura                        // la misma del .crmat
+property range oxido = 0.5 (0, 1)
+property range sol = 0.35 (0, 1)                // lo que se come el color
+
+// Cuanto se aparta la foto de su pintura: eso es oxido o golpe.
+float mancha(vec3 foto, vec3 limpia) {
+    return smoothstep(0.10, 0.24, length(foto - limpia));
+}
+
+// Lo mismo por el tono y ensanchado (con la foto encogida): se lleva tambien el halo.
+float huella(vec2 uv, vec3 limpia) {
+    float d = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        vec3 f = textureLod(pintura, uv, 1.5 + 1.8 * float(k)).rgb - limpia;
+        d = max(d, length(f - dot(f, vec3(0.333))) * (1.0 + 0.6 * float(k)));
+    }
+    return smoothstep(0.018, 0.055, d);
+}
+
+void surface(inout Surface s) {
+    vec3 p = s.worldPosition;
+    vec2 m = s.uv * 1.9;                        // metros sobre la chapa
+    vec3 limpia = textureLod(pintura, vec2(0.5), 9.0).rgb;
+
+    // La pintura sin manchas: la foto donde es pintura y su color medio donde no.
+    float propia = huella(s.uv, limpia);
+    vec3 color = toLinear(mix(s.albedo, limpia, propia));
+    // (El relieve y el brillo de la mancha se van con ella.)
+    s.normal = normalize(mix(s.normal, s.vertexNormal, propia));
+    s.roughness = mix(s.roughness, 0.55, propia);
+
+    // El oxido, de la foto girada y a otro tamano por zonas.
+    vec2 q = mix(vec2(s.uv.y, -s.uv.x) * 0.63 + 0.37, s.uv * vec2(-0.81, 0.81) + 0.11, step(0.5, noise(p * 0.33 + 5.0)));
+    vec3 otra = texture(pintura, q + floor(p.y / 2.6) * vec2(0.37, 0.61)).rgb;
+    float hay = mancha(otra, limpia);
+    vec3 roto = toLinear(otra) * vec3(0.95, 0.80, 0.70);
+
+    // Donde: a rodales grandes, y mas al pie, que es donde se queda el agua.
+    float alto = fract(max(p.y, 0.0) / 2.591);
+    float pie = 1.0 - smoothstep(0.0, 0.30, alto);
+    float zona = noise(p * vec3(0.47, 0.62, 0.47)) * 0.65 + noise(p * 1.7 + 13.0) * 0.35;
+    float donde = smoothstep(0.56, 0.68, zona + 0.17 * pie + (oxido - 0.5) * 0.4);
+    float sale = hay * donde;
+
+    // Chorreones: finos, de arriba abajo, debajo de los rodales.
+    float hilo = smoothstep(0.55, 0.90, noise(vec2(m.x * 11.0, m.y * 0.55 + 3.0)) * 0.7 + noise(vec2(m.x * 29.0, m.y * 0.9)) * 0.3);
+    float baja = smoothstep(0.50, 0.70, noise((p + vec3(0.0, 0.35, 0.0)) * vec3(0.47, 0.62, 0.47)) * 0.65 + noise(p * 1.7 + 13.0) * 0.35);
+    color = mix(color, color * vec3(0.62, 0.44, 0.30), hilo * baja * 0.55);
+
+    // El sol y el polvo: cada contenedor tiene su edad.
+    float edad = noise(floor(vec3(p.x / 2.6, p.y / 2.591, p.z / 6.2)) * 3.7 + 1.5);
+    float gris = dot(color, vec3(0.30, 0.59, 0.11));
+    color = mix(color, vec3(gris) * 1.12, sol * (0.15 + 0.75 * edad) * (0.55 + 0.45 * noise(p * 0.8)));
+    color *= 0.92 + 0.16 * edad - 0.18 * pie * noise(p * 3.1 + 2.0);
+
+    s.albedo = toSrgb(mix(color, roto, sale));
+    s.roughness = clamp(mix(s.roughness, 0.92, sale) + 0.10 * edad - 0.05, 0.2, 1.0);
+    s.metallic = 0.0;
+}

@@ -80,6 +80,11 @@ struct Request {
     // puntos de ruptura por linea, sin variables. En Horizonz, con -O1/-O2,
     // ~30% menos de CPU y ~40% menos de memoria que -g. MSVC sigue con /Z7.
     bool line_tables_only = false;
+    // Sin rutas de este PC en la DLL: __FILE__ es relativo a la carpeta del
+    // proyecto ("Assets/Scripts/Jugador.cpp") y la DLL nombra su .pdb sin
+    // carpeta. El juego exportado hace lo mismo aqui que en el PC de cualquiera
+    // (un script que mire junto a __FILE__ no encuentra el proyecto). clang y g++.
+    bool portable_paths = false;
     bool incremental = true;         // false: todo en un solo proceso, como antes de la 3.1 (sin cache)
     bool pch = true;                 // cramion/Script.h precompilada (solo clang)
     int jobs = 0;                    // procesos a la vez (0: defaultJobs())

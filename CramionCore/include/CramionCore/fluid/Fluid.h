@@ -83,12 +83,18 @@ struct FluidWorld {
     float smoothing = 1.0f;
     float thickness = 1.0f;
     float refraction = 1.0f;
+    float foam = 1.0f;       // espuma, burbujas y rocio
+    float caustics = 1.0f;   // sombra coloreada y causticas del sol
+    float wetness = 45.0f;   // s que tarda en secarse lo que toca
     bool debug_particles = false;
 
     // Liquido "Personalizado".
     core::Vec3 custom_color{0.30f, 0.05f, 0.45f};       // color difuso
     core::Vec3 custom_absorption{2.0f, 6.0f, 1.5f};     // 1/m
     core::Vec3 custom_emission{0.0f, 0.0f, 0.0f};       // HDR
+    float custom_turbidity = -1.0f;                     // 1/m (-1 = segun la absorcion)
+    float custom_refraction_index = 1.34f;
+    float custom_roughness = 0.05f;
     float custom_viscosity = 0.2f;
     float custom_cohesion = 1.0f;
     float custom_density = 1000.0f;  // kg/m3
@@ -186,7 +192,8 @@ private:
         bool filled = false;
         std::uint32_t layer = 0;
     };
-    void emit(ecs::Entity entity, const FluidEmitter& emitter, EmitterState& state, float dt);
+    // Lo que sale en `dt` segundos, que nace en el subpaso `step` del frame.
+    void emit(ecs::Entity entity, const FluidEmitter& emitter, EmitterState& state, float dt, std::uint32_t step);
     void fillVolume(const core::Mat4& matrix, const FluidEmitter& emitter, EmitterState& state);
     void gatherShapes(ecs::World& world, const core::Vec3& lo, const core::Vec3& hi);
     void updateHeightfield(ecs::World& world, const core::Vec3& lo, const core::Vec3& hi, gfx::FluidPass& pass);

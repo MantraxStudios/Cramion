@@ -253,7 +253,8 @@ int main(int argc, char** argv) {
             std::cout << "[Paquete] " << phase << std::endl;
         }
     };
-    total += editor::collectProjectPack(info->file, info->assetsFolder(), info->settingsFolder(), nullptr, job.pack);
+    total += editor::collectProjectPack(info->file, info->assetsFolder(), info->settingsFolder(), nullptr, job.pack,
+                                        config.script_sources);
     // Como el editor: con Directo, si un script lee por su cuenta la carpeta de
     // datos del juego, se exporta con Extraer (exportPackMode).
     const editor::ExportPackMode pack_read = editor::exportPackMode(config.pack_mode, info->assetsFolder());

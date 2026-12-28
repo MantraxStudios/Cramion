@@ -18,6 +18,7 @@
 
 #include <CramionCore/CramionCore.h>
 #include <CramionCore/scripting/CppScripts.h>
+#include <CramionCore/scripting/GameTime.h>
 #include <CramionCore/vfx/VisualEffect.h>
 #include <CramionCore/xr/XrRig.h>
 #include <CramionDM/Input.h>
@@ -79,6 +80,8 @@ struct Game {
     twod::System2D twod;
     voxel::VoxelSystem voxels;
     terrain::TerrainStore terrains;
+    assets::AssetDatabase database;                 // las mallas de los MeshCollider
+    std::unique_ptr<assets::AssetManager> models;
     dm::Input input;
     scripting::ScriptSystem scripts;
     scripting::CppScriptSystem cpp;
@@ -110,13 +113,13 @@ struct Game {
         return model->parts[static_cast<std::size_t>(mesh->part)].get();
     }
 
-    // Abre el proyecto y carga su escena inicial.
-    bool open(const project::ProjectInfo& created) {
+    // Abre el proyecto y carga su escena inicial (u otra: `scene`).
+    bool open(const project::ProjectInfo& created, const std::string& scene = "Main") {
         info = project::openProject(created.file);
         if (!info) return false;
         std::string error;
-        loaded = ecs::loadScene(world, info->assetsFolder() / "Scenes" / "Main.crscene", &error) &&
-                 world.sceneUuid() == info->startup_scene;
+        loaded = ecs::loadScene(world, info->assetsFolder() / "Scenes" / (scene + ".crscene"), &error) &&
+                 (scene != "Main" || world.sceneUuid() == info->startup_scene);
         if (!loaded) std::printf("  (%s)\n", error.c_str());
         return loaded;
     }
@@ -132,19 +135,22 @@ struct Game {
             const terrain::Terrain* comp = entity.tryGet<terrain::Terrain>();
             return comp != nullptr ? terrains.get(*comp) : nullptr;
         });
-        {
-            assets::AssetDatabase database;
-            database.open(assets);
-            for (const assets::AssetInfo& a : database.all()) {
-                if (a.path.empty()) continue;
-                if (a.type == assets::AssetType::Model) model_files[a.uuid.toString()] = a.path;
-                asset_paths[a.uuid.toString()] = std::filesystem::relative(a.path, assets).generic_string();
-            }
+        // Como el juego: los ajustes de fisica del proyecto y la malla de cada modelo.
+        physics::PhysicsSettings settings;
+        physics::loadPhysicsSettings(info->settingsFolder() / "Physics.json", settings);
+        physics.setSettings(settings);
+        database.open(assets);
+        for (const assets::AssetInfo& a : database.all()) {
+            if (a.path.empty()) continue;
+            if (a.type == assets::AssetType::Model) model_files[a.uuid.toString()] = a.path;
+            asset_paths[a.uuid.toString()] = std::filesystem::relative(a.path, assets).generic_string();
         }
         cpp.setAssetPathResolver([this](const Uuid& uuid) {
             const auto it = asset_paths.find(uuid.toString());
             return it != asset_paths.end() ? it->second : std::string();
         });
+        models = std::make_unique<cramion::assets::AssetManager>(database);
+        physics.setAssetManager(models.get());
         physics.setMeshProvider([this](ecs::Entity e) { return geometry(e); });
         nav.setMeshProvider([this](ecs::Entity e) { return geometry(e); });
         nav.setPhysics(&physics);
@@ -191,6 +197,7 @@ struct Game {
             if (!built.ok && built.errors.empty()) std::printf("%s\n", built.log.substr(0, 3000).c_str());
         }
 
+        gametime::reset();
         physics.start(world);
         twod.start(world);
         if (use_voxels) voxels.start(world);
@@ -200,7 +207,8 @@ struct Game {
         running = true;
     }
 
-    void frame(float dt = 1.0f / 60.0f) {
+    void frame(float real_dt = 1.0f / 60.0f) {
+        const float dt = gametime::beginFrame(real_dt);  // Time.timeScale, como el juego
         if (use_voxels) {
             const ecs::Entity camera = world.findByName("Main Camera");
             voxels.update(dt, camera.valid() ? camera.worldPosition() : Vec3{});
@@ -213,7 +221,7 @@ struct Game {
         scripts.update(world, dt);
         cpp.update(world, dt);
         if (each_frame) each_frame(*this, time);
-        time += dt;
+        time += real_dt;
         input.newFrame();
     }
     void frames(int n) {
@@ -380,6 +388,165 @@ struct FakeGraphics final : scripting::GraphicsHost {
     std::vector<std::pair<int, int>> resolutions() const override { return {}; }
     bool save(std::string&) override { return true; }
 };
+
+// La escena que ha pedido el juego (Scene::load), sin carpeta ni extension.
+std::string requestedScene(Game& g) { return g.scripts.takeSceneRequest().stem().string(); }
+
+// Coche: el estudio (pintura, llantas, luces, camaras) y la carretera
+// (acelerar, girar, frenar, el paseo automatico y volver).
+void testCar(const editor::ProjectTemplate& entry, const std::filesystem::path& root) {
+    std::printf("Coche\n");
+    const project::ProjectInfo p = editor::createProjectFromTemplate(entry, root, "Coche");
+    const auto wears = [&](ecs::Entity e, const std::string& material) {
+        assets::MaterialAsset m;
+        if (!e.valid() || !assets::loadMaterial(p.assetsFolder() / "Materiales" / (material + ".crmat"), m)) return false;
+        const ecs::MeshRenderer* r = e.tryGet<ecs::MeshRenderer>();
+        return r != nullptr && !r->materials.empty() && r->materials[0].uuid == m.uuid;
+    };
+    {
+        Game g;
+        check(g.open(p), "Coche: el estudio se abre y es la escena inicial");
+        g.start();
+        g.frames(60);
+        const auto part = [&](const char* name) { return g.world.findByName(name); };
+        check(g.compiled && part("Coche").valid() && part("Rueda DI").valid() && part("CajaCenital").valid(), "Coche: compila y esta entero");
+        check(g.text("Nombre de la pintura") == "Verde inglés" && wears(part("Carroceria"), "PinturaVerde"), "Coche: sale en verde");
+
+        g.press(dm::Key::Num3);
+        g.frames(2);
+        check(g.text("Nombre de la pintura") == "Gris titanio" && wears(part("Carroceria"), "PinturaTitanio"),
+              "Coche: la tecla 3 lo pinta de gris");
+        g.button("Aspecto", "OnPintura", part("Pintura 7"));
+        g.frames(2);
+        check(g.text("Nombre de la pintura") == "Naranja volcán" && wears(part("Carroceria"), "PinturaNaranja"), "Coche: y la muestra 7, de naranja");
+        g.button("Aspecto", "OnLlantas", part("Llanta 3"));
+        g.frames(2);
+        const ecs::Entity wheel = part("Rueda TD");
+        const auto rim = [&](const char* name) { return g.child("Rueda TD", name).activeSelf(); };
+        check(wheel.valid() && rim("LlantaC") && !rim("LlantaA") && !rim("LlantaB"), "Coche: cambia de llantas");
+
+        const bool dark = !g.active("Faro I") && wears(part("LucesCruce"), "LedApagado");
+        g.press(dm::Key::L);
+        g.frames(2);
+        check(dark && g.active("Faro I") && g.active("Faro D") && wears(part("LucesCruce"), "LedCruce"), "Coche: los faros se encienden");
+
+        const Vec3 outside = g.position("Main Camera");
+        g.press(dm::Key::C);
+        g.frames(5);
+        const Vec3 inside = g.position("Main Camera");
+        check(core::length(outside) > 5.0f && core::length(inside) < 1.5f, "Coche: la C mete la camara en el puesto");
+        g.press(dm::Key::C);
+        g.press(dm::Key::V);
+        g.frames(30);
+        const Vec3 shot = g.position("Main Camera");
+        g.frames(500);
+        check(core::length(g.position("Main Camera") - shot) > 0.5f, "Coche: el recorrido cambia de plano");
+        g.press(dm::Key::V);
+        g.press(dm::Key::F);
+        g.message("Main Camera", "OnFocal", "100");
+        g.frames(20);
+        const float zoomed = part("Main Camera").get<ecs::Camera>().fov;
+        check(g.run("return Time.timeScale").rfind("0", 0) == 0 && zoomed > 10.0f && zoomed < 13.0f && g.active("Foto UI"),
+              "Coche: el modo foto para el tiempo y cambia de objetivo");
+        g.press(dm::Key::F);
+        g.frames(20);
+        check(g.run("return Time.timeScale").rfind("1", 0) == 0 && !g.active("Foto UI"), "Coche: y al salir sigue");
+
+        g.press(dm::Key::B);
+        g.frames(2);
+        check(wears(part("Fondo"), "FondoClaro") && wears(part("CajaCenital"), "LuzCenitalBaja"), "Coche: la luz del estudio cambia de montaje");
+        const Vec3 before = part("Coche").forward();
+        g.frames(120);
+        check(core::length(part("Coche").forward() - before) > 0.05f, "Coche: la plataforma gira");
+        g.button("Interfaz", "OnConducir", part("Conducir"));
+        std::string scene;
+        for (int i = 0; i < 90 && scene.empty(); ++i) {
+            g.frame();
+            scene = requestedScene(g);
+        }
+        check(scene == "Carretera", "Coche: Conducir lleva a la carretera");
+        check(g.errors() == 0, "Coche: el estudio, sin errores");
+    }
+    {
+        Game g;
+        check(g.open(p, "Carretera"), "Coche: la carretera se abre");
+        g.start();
+        g.frames(90);
+        const ecs::Entity car = g.world.findByName("Coche");
+        const auto state = [&] { return g.physics.vehicleState(car); };
+        const float rest = car.worldPosition().y;
+        check(state().valid && state().wheels_on_ground == 4 && state().speed_kmh < 1.0f && std::abs(rest - 59.6f) < 0.05f,
+              "Coche: descansa sobre el asfalto, quieto");
+
+        // Con el piloto automatico: se queda en su carril, no se sale ni vuelca.
+        g.press(dm::Key::P);
+        float slowest = 1e9f, lowest = 1.0f;
+        for (int i = 0; i < 60 * 25; ++i) {
+            g.frame();
+            if (i > 60 * 6) slowest = std::min(slowest, state().speed_kmh);
+            lowest = std::min(lowest, car.up().y);
+        }
+        check(slowest > 40.0f && lowest > 0.95f && state().wheels_on_ground >= 3, "Coche: el paseo automatico recorre la carretera");
+        // Tocar el acelerador lo quita y vuelve la camara de conducir.
+        const float cruise = state().speed_kmh;
+        g.key(dm::Key::W, true);
+        g.frames(75);
+        const float fast = state().speed_kmh;
+        const float gap = core::length(g.position("Main Camera") - car.worldPosition());
+        check(fast > cruise + 15.0f && gap > 3.0f && gap < 9.0f, "Coche: acelera y la camara lo sigue");
+        g.key(dm::Key::W, false);
+        // La frenada, en la recta mas larga: en una curva y sin girar acabaria en la barrera.
+        g.moveTo("Coche", Vec3{-712.39f, 62.46f, 466.77f});
+        g.run("local e = Scene.find('Coche'); e.rotation = Vec3(0, 20.1, 0); e.velocity = Vec3(); e.angularVelocity = Vec3()");
+        g.frames(30);
+        g.key(dm::Key::W, true);
+        for (int i = 0; i < 400 && state().speed_kmh < 110.0f; ++i) g.frame();
+        g.key(dm::Key::W, false);
+        g.key(dm::Key::S, true);
+        int stop = 0;
+        while (stop < 600 && state().speed_kmh > 3.0f) {
+            g.frame();
+            ++stop;
+        }
+        check(stop > 100 && stop < 220, "Coche: frena hasta pararse");
+        g.key(dm::Key::S, false);
+
+        // Girar, en el llano del mirador.
+        g.moveTo("Coche", Vec3{-821.74f, 59.62f, 223.64f});
+        g.run("local e = Scene.find('Coche'); e.rotation = Vec3(0, 39.1, 0); e.angularVelocity = Vec3()");
+        g.frames(60);
+        const Vec3 heading = car.forward();
+        const Vec3 right = car.right();
+        g.key(dm::Key::W, true);
+        g.key(dm::Key::D, true);
+        g.frames(70);
+        check(core::dot(car.forward(), right) > 0.25f && core::dot(car.forward(), heading) < 0.97f, "Coche: con la D gira a la derecha");
+        g.key(dm::Key::W, false);
+        g.key(dm::Key::D, false);
+
+        g.press(dm::Key::R);
+        g.frames(30);
+        check(state().speed_kmh < 15.0f && car.up().y > 0.95f, "Coche: la R lo devuelve a la carretera");
+        const std::string first = g.text("Velocidad");
+        g.key(dm::Key::W, true);
+        g.press(dm::Key::C);
+        g.press(dm::Key::C);
+        g.frames(60);
+        const std::string dial = g.text("Cuadro km");
+        check(dial == g.text("Velocidad") && std::atoi(dial.c_str()) > 20 && g.text("Cuadro marcha") != "P",
+              "Coche: el cuadro de instrumentos marca la velocidad");
+        g.key(dm::Key::W, false);
+        g.press(dm::Key::C);
+        g.press(dm::Key::C);
+        for (const dm::Key k : {dm::Key::C, dm::Key::C, dm::Key::C, dm::Key::C, dm::Key::V, dm::Key::V, dm::Key::F, dm::Key::F, dm::Key::L, dm::Key::O}) {
+            g.press(k);
+            g.frames(8);
+        }
+        check(!first.empty() && g.errors() == 0, "Coche: la carretera, sin errores");
+        g.press(dm::Key::Escape);
+        check(requestedScene(g) == "Main", "Coche: Escape vuelve al estudio");
+    }
+}
 
 std::string hudText(ecs::World& world) {
     const ecs::Entity e = world.findByName("Marcador");
@@ -1082,6 +1249,12 @@ int main(int argc, char** argv) {
         }
         check(threw && std::filesystem::exists(root / "Copia" / "Assets" / "Scripts" / "Giro.cpp"),
               "no pisa un proyecto que ya existe");
+    }
+
+    // --- Coche ---
+    if (wanted("auto")) {
+        if (const editor::ProjectTemplate* car = find(list, "auto")) testCar(*car, root);
+        else check(false, "Coche: esta en la lista");
     }
 
     std::filesystem::remove_all(root, ec);

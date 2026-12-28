@@ -6,6 +6,9 @@ struct FluidMaterialGpu {
     vec4 scatter_cohes;   // rgb color difuso, a cohesion (m/s2)
     vec4 emission_vort;   // rgb emision HDR, a vorticidad
     vec4 params;          // x espuma, y rugosidad, z frenado (1/s), w costra (lava)
+    // x indice de refraccion, y turbidez (dispersion, 1/m), z hacia donde
+    // dispersa (Henyey-Greenstein), w adherencia a los solidos
+    vec4 optics;
 };
 
 const uint kFluidMaterials = 8u;

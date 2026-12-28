@@ -1,0 +1,462 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Liquidos realistas: de las particulas a la superficie (una vez por frame,
+// tras la simulacion). FluidSurface encadena las etapas:
+//
+//   BOUNDS    caja del liquido
+//   WINDOW    donde cae el volumen (y lo que cambio desde el frame anterior)
+//   SCATTER   particulas -> volumen: densidad, aire, mezcla y velocidad
+//   (fluid_volume.comp lo deja en texturas)
+//   SLOPE     cada particula: hacia donde esta el aire y cuantas vecinas tiene
+//   SHAPE     las de la superficie: su elipse. Donde hay cuerpo, tangente a la
+//             isosuperficie del volumen; en laminas, hilos y gotas, con la
+//             covarianza de sus vecinas (Yu y Turk 2013).
+
+layout(local_size_x = 256) in;
+
+#define FLUID_WINDOW_ACCESS
+#include "fluid_surface_common.glsl"
+
+layout(std430, set = 0, binding = 1) readonly buffer Positions { vec4 positions[]; };    // w = material
+layout(std430, set = 0, binding = 2) readonly buffer Velocities { vec4 velocities[]; };  // w = edad
+// vida, densidad, aire y (parte entera) su numero al azar + (decimales) su temperatura.
+layout(std430, set = 0, binding = 3) readonly buffer Infos { vec4 infos[]; };
+layout(std430, set = 0, binding = 4) readonly buffer CellStart { uint cell_start[]; };
+layout(std430, set = 0, binding = 5) readonly buffer CellCount { uint cell_count[]; };
+layout(std430, set = 0, binding = 6) readonly buffer SimState { uint sim_state[]; };     // [3] = vivas
+layout(std430, set = 0, binding = 8) buffer Slopes { vec4 slopes[]; };                   // xyz hacia el aire, w densidad
+// 5 vec4 por elipse visible: ver FluidShape en fluid_splat.glsl.
+layout(std430, set = 0, binding = 9) writeonly buffer Shapes { vec4 shapes[]; };
+layout(std430, set = 0, binding = 10) buffer VolumeSums { uint sums[]; };
+layout(std430, set = 0, binding = 36) buffer WetTimes { uint wet_times[]; };  // fluid_wet.frag
+
+layout(push_constant) uniform Push { uint stage; } push;
+
+const uint STAGE_BOUNDS = 0u;
+const uint STAGE_WINDOW = 1u;
+const uint STAGE_SCATTER = 2u;
+const uint STAGE_SLOPE = 3u;
+const uint STAGE_SHAPE = 4u;
+
+shared int s_low[3];
+shared int s_high[3];
+
+// Densidad de una red cubica con el nucleo (1 - q^2)^3 y radio 2 separaciones,
+// y pendiente de una particula en una superficie plana (por separacion).
+const float kFullDensity = 5.16;
+const float kFlatSlope = 2.43;
+
+FluidMaterialGpu materialAt(float w) { return ff.materials[min(uint(w + 0.5), kFluidMaterials - 1u)]; }
+
+// La particula, adelantada lo que aun no se ha simulado del frame.
+vec3 advanced(vec3 p, vec3 v) {
+    vec3 q = p + v * ff.domain_max.w;
+    if (ff.domain_min.w > 0.5) q = clamp(q, ff.domain_min.xyz + ff.kernel.y, ff.domain_max.xyz - ff.kernel.y);
+    return q;
+}
+
+// --- Vecinas: 9 filas de 3 celdas seguidas en memoria ---
+int wrapCell(int c, int n) {
+    int m = c % n;
+    return m < 0 ? m + n : m;
+}
+
+struct Rows {
+    ivec3 x;
+    ivec3 cell;
+    bool straight;
+};
+Rows rowsAround(vec3 p) {
+    Rows r;
+    r.cell = ivec3(floor(p * ff.kernel.w));
+    r.x = ivec3(wrapCell(r.cell.x - 1, ff.grid.x), wrapCell(r.cell.x, ff.grid.x), wrapCell(r.cell.x + 1, ff.grid.x));
+    r.straight = r.x.z == r.x.x + 2;
+    return r;
+}
+uint rowBase(Rows r, int row) {
+    int y = wrapCell(r.cell.y + row % 3 - 1, ff.grid.y);
+    int z = wrapCell(r.cell.z + row / 3 - 1, ff.grid.z);
+    return uint(ff.grid.x * (y + ff.grid.y * z));
+}
+uvec2 rowRange(Rows r, uint base, int part) {
+    if (r.straight) {
+        uint last = base + uint(r.x.z);
+        return uvec2(cell_start[base + uint(r.x.x)], cell_start[last] + cell_count[last]);
+    }
+    uint cell = base + uint(r.x[part]);
+    return uvec2(cell_start[cell], cell_start[cell] + cell_count[cell]);
+}
+
+// Cuanto es de la superficie (0 dentro, 1 fuera) por su pendiente y densidad.
+float surfaceness(vec4 slope) {
+    return max(smoothstep(0.22, 0.6, length(slope.xyz)), smoothstep(0.80, 0.62, slope.w));
+}
+
+void stageBounds() {
+    uint i = gl_GlobalInvocationID.x;
+    uint local = gl_LocalInvocationID.x;
+    if (local < 3u) {
+        s_low[local] = 0x7FFFFFFF;
+        s_high[local] = -0x7FFFFFFF;
+    }
+    barrier();
+    if (i < sim_state[3]) {
+        vec3 p = advanced(positions[i].xyz, velocities[i].xyz);
+        // Una gota suelta lejos no agranda la caja (se dibuja igual).
+        if (infos[i].y > 0.3 && all(lessThan(abs(p), vec3(1.0e6)))) {
+            ivec3 mm = ivec3(p * 1000.0);
+            for (int a = 0; a < 3; ++a) {
+                atomicMin(s_low[a], mm[a]);
+                atomicMax(s_high[a], mm[a]);
+            }
+        }
+    }
+    barrier();
+    if (local < 3u) {
+        atomicMin(fw.bounds_min[local], s_low[local]);
+        atomicMax(fw.bounds_max[local], s_high[local]);
+    }
+}
+
+void stageWindow() {
+    if (gl_GlobalInvocationID.x != 0u) return;
+    ivec3 dims = ff.volume.xyz;
+    float d = ff.kernel.z;
+    bool any_liquid = fw.bounds_min.x <= fw.bounds_max.x;
+    vec3 low = any_liquid ? vec3(fw.bounds_min.xyz) * 0.001 : ff.domain_min.xyz;
+    vec3 high = any_liquid ? vec3(fw.bounds_max.xyz) * 0.001 : ff.domain_min.xyz + d;
+    vec4 before = fw.origin;
+    float voxel = d;
+    vec3 origin;
+    if ((ff.volume.w & 1) != 0) {
+        // Cabe el dominio entero: el volumen no se mueve.
+        origin = ff.domain_min.xyz - 1.5 * d;
+    } else {
+        vec3 extent = high - low + 5.0 * d;
+        vec3 wanted = extent / vec3(dims - 2);
+        float need = max(d, max(wanted.x, max(wanted.y, wanted.z)));
+        // El voxel cambia a saltos y con margen: si no, la superficie temblaria.
+        voxel = before.w;
+        if (!(voxel >= need && voxel < need * 1.4)) voxel = d * exp2(ceil(log2(need * 1.02 / d) * 4.0) * 0.25);
+        origin = floor((0.5 * (low + high) - 0.5 * vec3(dims) * voxel) / voxel + 0.5) * voxel;
+    }
+    fw.origin = vec4(origin, voxel);
+    fw.scale = vec4(1.0 / (vec3(dims) * voxel), 1.0 / voxel);
+    // Lo de fuera de la caja del frame anterior ya esta a cero; si el volumen
+    // se movio, se rehace entero.
+    ivec3 now_min = clamp(ivec3(floor((low - origin) / voxel)) - 3, ivec3(0), dims - 1);
+    ivec3 now_max = clamp(ivec3(floor((high - origin) / voxel)) + 3, ivec3(0), dims - 1);
+    if (!any_liquid) now_max = now_min;
+    bool moved = fw.box_max.w != 1 || distance(before, fw.origin) > 1.0e-6;
+    ivec3 work_min = moved ? ivec3(0) : min(now_min, fw.box_min.xyz);
+    ivec3 work_max = moved ? dims - 1 : max(now_max, fw.box_max.xyz);
+    fw.box_min = ivec4(now_min, 0);
+    fw.box_max = ivec4(now_max, 1);
+    fw.work_min = ivec4(work_min, 0);
+    fw.work_max = ivec4(work_max, 0);
+    fw.groups = uvec4(uvec3(work_max - work_min + 4) / 4u, 0u);
+    fw.bounds_min = ivec4(0x7FFFFFFF);
+    fw.bounds_max = ivec4(-0x7FFFFFFF);
+    fw.draw = uvec4(0u, 1u, 0u, 0u);
+    fw.drops = uvec4(0u, 1u, 0u, 0u);
+
+    // Vista del sol: el volumen con liquido visto desde el, para las causticas.
+    vec3 toward = ff.sun.xyz;
+    vec3 right = normalize(abs(toward.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), toward) : cross(vec3(1.0, 0.0, 0.0), toward));
+    vec3 up = cross(toward, right);
+    vec3 center = 0.5 * (low + high);
+    vec3 half_size = 0.5 * (high - low) + 2.0 * voxel;
+    float half_u = dot(abs(right), half_size) * 1.06;
+    float half_v = dot(abs(up), half_size) * 1.06;
+    fw.light_right = vec4(right, dot(right, center));
+    fw.light_up = vec4(up, dot(up, center));
+    fw.light_toward = vec4(toward, dot(toward, center) + dot(abs(toward), half_size));
+    fw.light_map = vec4(1.0 / half_u, 1.0 / half_v, half_u, half_v);
+}
+
+const float kMassScale = 65536.0;
+const float kPairScale = 2048.0;
+
+uint pairOf(float a, float b) {
+    return uint(clamp(a, 0.0, 15.0) * kPairScale + 0.5) | (uint(clamp(b, 0.0, 15.0) * kPairScale + 0.5) << 16u);
+}
+
+void stageScatter(uint i) {
+    vec4 p4 = positions[i];
+    vec3 v = velocities[i].xyz;
+    vec4 info = infos[i];
+    FluidMaterialGpu m = materialAt(p4.w);
+    // Lo que moja (la lava no): cuando paso por aqui por ultima vez.
+    ivec3 cell = ivec3(floor((p4.xyz - ff.domain_min.xyz) / ff.wet.w));
+    ivec3 cells = ivec3(ff.wet.xyz + 0.5);
+    if (m.params.w <= 0.0 && all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, cells))) {
+        atomicMax(wet_times[cell.x + cells.x * (cell.y + cells.y * cell.z)], uint(ff.camera.w * 1000.0) + 1u);
+    }
+    vec3 g = (advanced(p4.xyz, v) - fw.origin.xyz) * fw.scale.w - 0.5;
+    ivec3 dims = ff.volume.xyz;
+    if (any(lessThan(g, vec3(0.0))) || any(greaterThanEqual(g, vec3(dims - 1)))) return;
+    ivec3 base = ivec3(floor(g));
+    vec3 f = g - vec3(base);
+    float d = ff.kernel.z * fw.scale.w;
+    float mass = d * d * d;
+    bool mixed = (ff.volume.w & 2) != 0;
+    vec3 absorb = encodeCoefficient(m.absorb_visc.rgb);
+    float cloudy = encodeCoefficient(m.optics.y);
+    vec3 speed = clamp(v / 25.0, vec3(-1.0), vec3(1.0)) * 0.5 + 0.5;
+    int total = dims.x * dims.y * dims.z;
+    for (int k = 0; k < 8; ++k) {
+        ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        vec3 w3 = mix(1.0 - f, f, vec3(o));
+        float w = w3.x * w3.y * w3.z * mass;
+        if (w < 1.0e-4) continue;
+        ivec3 c = base + o;
+        int at = c.x + dims.x * (c.y + dims.y * c.z);
+        atomicAdd(sums[at], uint(w * kMassScale + 0.5));
+        atomicAdd(sums[total + at], pairOf(info.z * w, fract(info.w) * w));
+        atomicAdd(sums[2 * total + at], pairOf(speed.x * w, speed.y * w));
+        atomicAdd(sums[3 * total + at], pairOf(speed.z * w, 0.0));
+        if (mixed) {
+            atomicAdd(sums[4 * total + at], pairOf(absorb.r * w, absorb.g * w));
+            atomicAdd(sums[5 * total + at], pairOf(absorb.b * w, cloudy * w));
+            atomicAdd(sums[6 * total + at], pairOf(m.scatter_cohes.r * w, m.scatter_cohes.g * w));
+            atomicAdd(sums[7 * total + at], pairOf(m.scatter_cohes.b * w, 0.0));
+        }
+    }
+}
+
+void stageSlope(uint i) {
+    vec3 p = positions[i].xyz;
+    float inv_h2 = ff.kernel.w * ff.kernel.w;
+    Rows r = rowsAround(p);
+    int parts = r.straight ? 1 : 3;
+    float density = 0.0;
+    vec3 slope = vec3(0.0);
+    for (int row = 0; row < 9; ++row) {
+        uint base = rowBase(r, row);
+        for (int part = 0; part < parts; ++part) {
+            uvec2 range = rowRange(r, base, part);
+            for (uint j = range.x; j < range.y; ++j) {
+                vec3 away = p - positions[j].xyz;
+                float w = 1.0 - dot(away, away) * inv_h2;
+                if (w <= 0.0) continue;
+                density += w * w * w;
+                slope += w * w * away;
+            }
+        }
+    }
+    slope *= 6.0 * inv_h2 * ff.kernel.z / kFlatSlope;
+    slopes[i] = vec4(slope, density / kFullDensity);
+}
+
+// Autovalores (de mayor a menor) y autovectores de una matriz simetrica: Jacobi.
+void rotateJacobi(inout mat3 a, inout mat3 v, int p, int q) {
+    float apq = a[q][p];
+    if (abs(apq) < 1.0e-12) return;
+    float theta = (a[q][q] - a[p][p]) / (2.0 * apq);
+    float t = (theta >= 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(theta * theta + 1.0));
+    float c = 1.0 / sqrt(t * t + 1.0);
+    float s = t * c;
+    int r = 3 - p - q;
+    float app = a[p][p], aqq = a[q][q], arp = a[p][r], arq = a[q][r];
+    a[p][p] = app - t * apq;
+    a[q][q] = aqq + t * apq;
+    a[q][p] = 0.0;
+    a[p][q] = 0.0;
+    a[p][r] = c * arp - s * arq;
+    a[r][p] = a[p][r];
+    a[q][r] = s * arp + c * arq;
+    a[r][q] = a[q][r];
+    vec3 vp = v[p], vq = v[q];
+    v[p] = c * vp - s * vq;
+    v[q] = s * vp + c * vq;
+}
+void eigenSymmetric(mat3 a, out vec3 values, out mat3 vectors) {
+    vectors = mat3(1.0);
+    for (int sweep = 0; sweep < 4; ++sweep) {
+        rotateJacobi(a, vectors, 0, 1);
+        rotateJacobi(a, vectors, 0, 2);
+        rotateJacobi(a, vectors, 1, 2);
+    }
+    values = vec3(a[0][0], a[1][1], a[2][2]);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int k = 0; k < 2; ++k) {
+            if (values[k] < values[k + 1]) {
+                float t = values[k];
+                values[k] = values[k + 1];
+                values[k + 1] = t;
+                vec3 e = vectors[k];
+                vectors[k] = vectors[k + 1];
+                vectors[k + 1] = e;
+            }
+        }
+    }
+}
+
+mat3 axesMatrix(vec3 e1, vec3 e2, vec3 e3, vec3 r) {
+    return r.x * outerProduct(e1, e1) + r.y * outerProduct(e2, e2) + r.z * outerProduct(e3, e3);
+}
+
+void stageShape(uint i) {
+    vec4 slope = slopes[i];
+    vec3 raw = positions[i].xyz;
+    vec3 v = velocities[i].xyz;
+    vec4 info = infos[i];
+    float d = ff.kernel.z;
+    vec3 here = advanced(raw, v);
+    float coarse = fw.origin.w / d;  // voxel mas grande que una particula: manda la vecindad
+
+    // Suelta: rocio (fluid_drops.vert). Van desde el final de las elipses: una
+    // particula es una cosa o la otra, asi que caben.
+    if (slope.w < 0.27 && materialAt(positions[i].w).absorb_visc.a < 0.25) {
+        uint record = atomicAdd(fw.drops.x, 6u * kDropsPerParticle) / (6u * kDropsPerParticle);
+        uint last = uint(shapes.length()) - 1u;
+        shapes[last - record * 2u] = vec4(here, info.w);
+        shapes[last - record * 2u - 1u] = vec4(v, positions[i].w);
+        return;
+    }
+
+    // --- Cuerpo: a que distancia queda la isosuperficie del volumen ---
+    float inside = fieldDensity(here);
+    float thin = smoothstep(0.80, 0.62, slope.w);  // pocas vecinas: lamina, hilo o gota
+    float voxel = fw.origin.w;
+    vec3 at = here;
+    vec3 normal = vec3(0.0, 1.0, 0.0);
+    float bulk = 0.0;
+    if (inside > 0.12) {
+        vec3 fall = fieldSlope(here);
+        float steep = length(fall);
+        // Muy dentro: no se ve.
+        if (inside > 0.9 && steep < 0.06 && slope.w > 0.7 && length(slope.xyz) < 0.35) return;
+        for (int k = 0; k < 3; ++k) {
+            float f = fieldDensity(at);
+            fall = fieldSlope(at);
+            steep = length(fall);
+            if (steep < 0.02) break;
+            at += fall / steep * clamp((f - kSurface) / steep * voxel, -0.8 * voxel, 0.8 * voxel);
+        }
+        vec4 spline = fieldSpline(at);
+        float moved = distance(at, here);
+        if (length(spline.xyz) > 0.02) {
+            normal = normalize(spline.xyz);
+            at += normal * clamp((spline.w - kSurface) / length(spline.xyz) * voxel, -0.4 * voxel, 0.4 * voxel);
+            // Con cuerpo detras (no una lamina) y cerca.
+            float behind = fieldDensity(at - normal * 1.2 * voxel);
+            bulk = smoothstep(0.62, 0.86, behind) * smoothstep(1.7 * voxel, 1.2 * voxel, moved) * smoothstep(2.6, 1.7, coarse);
+        }
+        if (bulk < 0.5 && thin < 0.01 && surfaceness(slope) < 0.05) return;
+        if (bulk > 0.5 && moved > 1.35 * max(d, voxel)) return;
+    }
+
+    // --- Vecindad: plano, hilo o gota ---
+    vec3 center = here;
+    vec3 flat_normal = vec3(0.0, 1.0, 0.0);
+    vec3 radii = vec3(0.5 * d);
+    mat3 axes = mat3(1.0);
+    float roundness = 0.0;
+    if (bulk < 0.999) {
+        float inv_h2 = ff.kernel.w * ff.kernel.w;
+        Rows r = rowsAround(raw);
+        int parts = r.straight ? 1 : 3;
+        float self = surfaceness(slope);
+        float total = max(self, 0.05);
+        vec3 mean = vec3(0.0);
+        vec3 facing = slope.xyz;
+        vec3 diagonal = vec3(0.0);
+        vec3 crossed = vec3(0.0);  // xy, xz, yz
+        for (int row = 0; row < 9; ++row) {
+            uint base = rowBase(r, row);
+            for (int part = 0; part < parts; ++part) {
+                uvec2 range = rowRange(r, base, part);
+                for (uint j = range.x; j < range.y; ++j) {
+                    if (j == i) continue;
+                    vec3 to = positions[j].xyz - raw;
+                    float w = 1.0 - dot(to, to) * inv_h2;
+                    if (w <= 0.0) continue;
+                    vec4 other = slopes[j];
+                    // Solo las de su misma cara.
+                    float same = clamp(dot(slope.xyz, other.xyz) * 6.0 + 1.0, 0.0, 1.0);
+                    w = w * w * (surfaceness(other) + 0.02) * same;
+                    total += w;
+                    mean += w * to;
+                    facing += w * other.xyz;
+                    diagonal += w * to * to;
+                    crossed += w * vec3(to.x * to.y, to.x * to.z, to.y * to.z);
+                }
+            }
+        }
+        mean /= total;
+        diagonal = diagonal / total - mean * mean;
+        crossed = crossed / total - vec3(mean.x * mean.y, mean.x * mean.z, mean.y * mean.z);
+        mat3 covariance = mat3(diagonal.x, crossed.x, crossed.y, crossed.x, diagonal.y, crossed.z, crossed.y, crossed.z, diagonal.z);
+        vec3 spread;
+        eigenSymmetric(covariance / (d * d), spread, axes);
+        spread = sqrt(max(spread, vec3(0.0)));  // en separaciones
+        // Alisado: al plano (o al eje) de sus vecinas, sin encoger la gota.
+        float keep = clamp(ff.look.y, 0.0, 1.0) * 0.9;
+        float longest = max(spread.x, 1.0e-3);
+        for (int k = 0; k < 3; ++k) {
+            center += axes[k] * dot(axes[k], mean) * keep * (1.0 - spread[k] / longest);
+        }
+        float small = mix(0.36, 0.52, smoothstep(0.2, 0.5, slope.w)) * d;
+        if (slope.w < 0.3) {
+            // Gota suelta: cada una de su tamano (las de verdad no son iguales).
+            small *= 0.5 + 0.65 * floor(info.w) / 1023.0;
+        }
+        radii = clamp(1.78 * spread * d, vec3(small), vec3(1.4 * d));
+        // Cuanto mas estirada, mas fina.
+        radii.z = min(radii.z, small * clamp(slope.w / 0.6, 0.45, 1.0));
+        float flatness = (spread.y - spread.z) / longest;
+        roundness = 1.0 - smoothstep(0.25, 0.55, flatness);
+        flat_normal = axes[2];
+        if (dot(flat_normal, facing) < 0.0) flat_normal = -flat_normal;
+    }
+    if (bulk > 0.001) {
+        // Disco tangente a la isosuperficie.
+        vec3 n = bulk > 0.999 ? normal : normalize(mix(flat_normal, normal, bulk) + 1.0e-4 * normal);
+        vec3 t1 = normalize(abs(n.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), n) : cross(vec3(1.0, 0.0, 0.0), n));
+        vec3 t2 = cross(n, t1);
+        float wide = 1.3 * max(d, voxel);
+        float deep = 0.38 * max(d, voxel);
+        vec3 disc = at - n * deep;
+        float b = smoothstep(0.0, 1.0, bulk);
+        center = mix(center, disc, b);
+        mat3 tangent = axesMatrix(t1, t2, n, vec3(wide, wide, deep));
+        mat3 loose = bulk > 0.999 ? tangent : axesMatrix(axes[0], axes[1], axes[2], radii);
+        mat3 shape = loose * (1.0 - b) + tangent * b;
+        axes = shape;
+        radii.z = mix(radii.z, deep, b);
+        roundness *= 1.0 - b;
+        flat_normal = n;
+    } else {
+        axes = axesMatrix(axes[0], axes[1], axes[2], radii);
+    }
+    float size = ff.look.x;
+    uint slot = atomicAdd(fw.draw.x, 6u) / 6u;
+    uint o = slot * 5u;
+    shapes[o] = vec4(center, roundness);
+    shapes[o + 1u] = vec4(axes[0][0], axes[1][1], axes[2][2], axes[1][0]) * size;
+    shapes[o + 2u] = vec4(axes[2][0] * size, axes[2][1] * size, radii.z * size, positions[i].w);
+    shapes[o + 3u] = vec4(flat_normal, bulk);
+    shapes[o + 4u] = vec4(v, materialAt(positions[i].w).params.w > 0.0 ? fract(info.w) : info.z);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (push.stage == STAGE_BOUNDS) {
+        stageBounds();
+        return;
+    }
+    if (push.stage == STAGE_WINDOW) {
+        stageWindow();
+        return;
+    }
+    if (i >= sim_state[3]) return;
+    if (push.stage == STAGE_SCATTER) {
+        stageScatter(i);
+    } else if (push.stage == STAGE_SLOPE) {
+        stageSlope(i);
+    } else {
+        stageShape(i);
+    }
+}

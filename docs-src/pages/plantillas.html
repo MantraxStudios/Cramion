@@ -11,11 +11,13 @@
     <tr><td><code>Acción en primera persona</code></td><td>Un asalto a una nave industrial: fusil y pistola, enemigos que se cubren, objetivos, pausa y final.</td></tr>
     <tr><td><code>Acción en tercera persona</code></td><td>Un patio de contenedores al atardecer: cámara al hombro, coberturas, voltereta y los mismos enemigos.</td></tr>
     <tr><td><code>Mundo: valle del río</code></td><td>Un valle de bosque de 2 × 2 km para recorrerlo a pie, con su río, sus playas de cantos, hora, clima y un vuelo de cámara.</td></tr>
+    <tr><td><code>Coche hiperrealista</code></td><td>Un deportivo en un estudio de fotografía y en una carretera de costa, para mirarlo de cerca y para conducirlo.</td></tr>
   </tbody>
 </table>
 <p>
   Se abren con DLSS (o TAA donde no lo hay), la luz por rayos si tu gráfica la tiene y 60 FPS de objetivo. Los modelos, las fotos y
-  los sonidos son de uso libre; de dónde sale cada uno está en <code>Assets/Creditos.txt</code> del proyecto.
+  los sonidos se pueden usar en tu juego; de dónde sale cada uno está en los créditos de la carpeta <code>Assets</code> del proyecto. El
+  coche pide que se nombre a su autor.
 </p>
 
 <h3 id="primera-persona">Acción en primera persona</h3>
@@ -52,6 +54,28 @@
   Lleva una sola arma. La cámara se ajusta en <code>JugadorTps.cpp</code>: distancia, distancia al apuntar, hombro y campo de visión. El
   personaje usa la máquina de estados <code>Animaciones</code>, con las piernas en una capa y el torso en otra: puedes cambiar el modelo por
   otro humanoide y conservar los clips.
+</p>
+
+<h3 id="coche">Coche hiperrealista</h3>
+<p>
+  Dos escenas: un <strong>estudio</strong> para elegir pintura, llantas y luces, y una <strong>carretera de costa</strong> para conducir.
+</p>
+<table>
+  <thead><tr><th>Tecla</th><th>Acción</th></tr></thead>
+  <tbody>
+    <tr><td>W A S D, Espacio</td><td>Conducir, freno de mano (con mando: gatillos, palanca y B)</td></tr>
+    <tr><td>Q, E</td><td>Bajar y subir de marcha</td></tr>
+    <tr><td>C, V</td><td>Cambiar de cámara, ver los detalles</td></tr>
+    <tr><td>P, R</td><td>Que conduzca solo, volver a la carretera</td></tr>
+    <tr><td>F</td><td>Modo foto; dentro, H oculta la interfaz</td></tr>
+    <tr><td>1 a 8, N, M</td><td>Pintura, llantas, brillo o satinado</td></tr>
+    <tr><td>G, B</td><td>En el estudio: girar la plataforma, cambiar las luces</td></tr>
+    <tr><td>T</td><td>Path tracing en tiempo real (con una gráfica de rayos)</td></tr>
+  </tbody>
+</table>
+<p>
+  El coche parte de <em>Rear-Engine Sports Coupe</em>, de vinish.dev, con licencia CC BY 4.0. Si tu juego lo usa, deja en sus créditos la
+  línea de <code>Assets/CREDITOS.txt</code>.
 </p>
 
 <h3 id="mundo">Mundo: valle del río</h3>

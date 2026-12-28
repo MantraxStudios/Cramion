@@ -5,6 +5,7 @@
 #include "CramionFX/vk/VulkanDevice.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <future>
@@ -283,48 +284,100 @@ std::vector<float> foamBlur(const std::vector<float>& from, int size, float sigm
     }
     return out;
 }
-// Encaje de la espuma, como se forma en el mar: el agua revuelta la arrastra hacia las lineas
-// donde se junta, dando vueltas. Quedan hilos que se rompen y huecos de todos los tamanos
-// (antes, celdas de Voronoi: parecidas entre si, se les notaba el dibujo). Se sigue hacia
-// atras el agua de cada punto y se suma lo que se ha ido juntando: el logaritmo de la densidad.
+// --- La red de la espuma ---
+// La espuma del mar es una red: huecos redondos de todos los tamanos (la pompa que se abre) y, entre ellos, hilos de
+// burbujas que engordan donde se juntan tres. Cuatro redes, una dentro de otra: de 70, 30, 12 y 5 cm (en los 4,3 m de
+// la baldosa). (La de antes seguia hilos arrastrados por remolinos: salian retorcidos y enrollados, como papel roto.)
+class FoamNet {
+public:
+    // `mixed` = cuanto cambian de tamano los huecos; `thin` = ancho del hilo (en celdas).
+    FoamNet(int side, int seed, float mixed, float thin) : side_(side), thin_(thin), holes_(static_cast<std::size_t>((side + 4) * (side + 4))) {
+        for (int q = -2; q < side + 2; ++q) {
+            for (int p = -2; p < side + 2; ++p) {
+                const int a = (p + side) % side;
+                const int b = (q + side) % side;
+                const float h = foamRandom(a, b, seed + 13);  // (pocos grandes, muchos pequenos)
+                holes_[index(p, q)] = {static_cast<float>(p) + 0.5f + 0.92f * (foamRandom(a, b, seed) - 0.5f),
+                                       static_cast<float>(q) + 0.5f + 0.92f * (foamRandom(a, b, seed + 7) - 0.5f),
+                                       mixed * (h * h * h * 1.15f - 0.12f)};
+            }
+        }
+    }
+    // 1 en el hilo, 0 dentro de un hueco.
+    float wall(float u, float v) const {
+        const float x = (u - std::floor(u)) * static_cast<float>(side_);
+        const float y = (v - std::floor(v)) * static_cast<float>(side_);
+        const int i = std::min(static_cast<int>(x), side_ - 1);
+        const int j = std::min(static_cast<int>(y), side_ - 1);
+        std::array<float, 25> away;
+        std::size_t nearest = 0;
+        std::size_t count = 0;
+        for (int q = -2; q <= 2; ++q) {
+            for (int p = -2; p <= 2; ++p) {
+                const Hole& hole = holes_[index(i + p, j + q)];
+                const float dx = x - hole.x;
+                const float dy = y - hole.y;
+                away[count] = std::sqrt(dx * dx + dy * dy) - hole.radius;  // (hasta su borde, no hasta su centro: huecos redondos)
+                if (away[count] < away[nearest]) nearest = count;
+                ++count;
+            }
+        }
+        // Cuentan todos los vecinos, no solo el segundo: donde se juntan tres, el hilo engorda.
+        constexpr float kSoft = 9.0f;
+        float others = 0.0f;
+        for (std::size_t k = 0; k < away.size(); ++k) {
+            const float more = away[k] - away[nearest];
+            if (k != nearest && more < 0.8f) others += std::exp(-kSoft * more);
+        }
+        if (others <= 1e-6f) return 0.0f;
+        return std::clamp(1.0f + std::log(others) / (kSoft * thin_), 0.0f, 1.0f);
+    }
+
+private:
+    struct Hole {
+        float x = 0.0f;
+        float y = 0.0f;
+        float radius = 0.0f;
+    };
+    std::size_t index(int p, int q) const { return static_cast<std::size_t>((q + 2) * (side_ + 4) + p + 2); }
+
+    int side_ = 0;
+    float thin_ = 1.0f;
+    std::vector<Hole> holes_;
+};
 std::vector<float> foamLace(int size) {
-    constexpr int kSteps = 6;  // de cada corriente
-    constexpr float kStride = 0.0030f;
-    constexpr float kSwirl = 0.8f;
-    const std::size_t n = static_cast<std::size_t>(size);
-    std::vector<float> u(n * n);
-    std::vector<float> v(n * n);
-    std::vector<float> density(n * n, 0.0f);
-    for (std::size_t i = 0; i < u.size(); ++i) {
-        u[i] = (static_cast<float>(i % n) + 0.5f) / static_cast<float>(size);
-        v[i] = (static_cast<float>(i / n) + 0.5f) / static_cast<float>(size);
-    }
-    std::vector<float> spread(n * n);
-    for (int turn = 0; turn < 3; ++turn) {
-        const FoamSlope flow = foamSlope(size, 72, 601 + turn, 4.0f, 70.0f, 1.75f);
-        for (std::size_t y = 0; y < n; ++y) {
-            const std::size_t up = (y + n - 1) % n * n;
-            const std::size_t down = (y + 1) % n * n;
-            for (std::size_t x = 0; x < n; ++x) {
-                spread[y * n + x] = (flow.x[y * n + (x + 1) % n] - flow.x[y * n + (x + n - 1) % n] + flow.y[down + x] - flow.y[up + x]) * 0.5f *
-                                    static_cast<float>(size);
+    const FoamNet wide(6, 101, 0.42f, 0.62f);
+    const FoamNet middle(15, 202, 0.42f, 0.70f);
+    const FoamNet narrow(36, 303, 0.38f, 0.72f);
+    const FoamNet fine(88, 404, 0.34f, 0.80f);
+    std::vector<float> lace(static_cast<std::size_t>(size) * static_cast<std::size_t>(size));
+    const auto rows = [&](int from, int to) {
+        for (int y = from; y < to; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(size);
+                const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
+                // El agua los estira un poco: ni rectos ni enrollados.
+                const float a = u + foamFbm(u, v, 3, 11, 5) * 0.085f + foamFbm(u, v, 24, 51, 3) * 0.010f;
+                const float b = v + foamFbm(u, v, 3, 41, 5) * 0.085f + foamFbm(u, v, 24, 61, 3) * 0.010f;
+                const float patch = foamFbm(u, v, 4, 600, 4);    // donde hay mas y donde menos
+                const float broken = foamFbm(u, v, 10, 500, 4);  // y por donde se rompen los hilos
+                const float w1 = wide.wall(a, b);
+                const float w2 = middle.wall(a + 0.13f, b + 0.31f);
+                const float w3 = narrow.wall(a + 0.57f, b + 0.21f);
+                const float w4 = fine.wall(a + 0.33f, b + 0.77f);
+                // Los pequenos se abren pegados a los hilos de los grandes, no por su cuenta.
+                lace[static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x)] =
+                    std::pow(w1, 1.5f) * (0.75f + 1.1f * broken) + 0.55f * std::pow(w2, 1.6f) * (0.8f + 1.4f * broken + 0.5f * w1) +
+                    0.34f * std::pow(w3, 1.7f) * (0.8f + 0.5f * w2) + 0.16f * std::pow(w4, 1.5f) + 0.95f * patch;
             }
         }
-        for (int s = 0; s < kSteps; ++s) {
-            for (std::size_t i = 0; i < u.size(); ++i) {
-                const FoamCorner c(u[i], v[i], size);
-                const float x = c.read(flow.x);
-                const float y = c.read(flow.y);
-                density[i] -= kStride * c.read(spread);
-                u[i] -= kStride * (x - kSwirl * y);
-                v[i] -= kStride * (y + kSwirl * x);
-            }
-        }
-    }
-    // Donde hay mas alrededor, mas: parches ademas de hilos.
-    const std::vector<float> around = foamBlur(density, size, 7.0f);
-    for (std::size_t i = 0; i < density.size(); ++i) density[i] += 0.5f * around[i];
-    return density;
+    };
+    constexpr int kParts = 4;
+    std::array<std::future<void>, kParts - 1> others;
+    for (int k = 1; k < kParts; ++k) others[static_cast<std::size_t>(k - 1)] = std::async(std::launch::async, rows, size * k / kParts, size * (k + 1) / kParts);
+    rows(0, size / kParts);
+    for (std::future<void>& other : others) other.get();
+    return lace;
 }
 // Causticas: la luz del sol que una superficie ondulada desvia y junta en el fondo, rayo a rayo.
 // Raiz de la luz (1 = la media) entre 3.

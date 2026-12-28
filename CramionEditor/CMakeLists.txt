@@ -496,3 +496,8 @@ add_executable(cramion_pack_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/PackTool.cpp
 target_include_directories(cramion_pack_tool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(cramion_pack_tool PRIVATE Cramion::Core ${CRAMION_SHELL_LIBS})
 set_target_properties(cramion_pack_tool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# El relieve de la plantilla del coche (tools/auto): solo se compila si se pide.
+add_executable(cramion_auto_relieve EXCLUDE_FROM_ALL "${CMAKE_CURRENT_SOURCE_DIR}/tools/auto/relieve.cpp")
+target_link_libraries(cramion_auto_relieve PRIVATE Cramion::Core ${CRAMION_SHELL_LIBS})
+set_target_properties(cramion_auto_relieve PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

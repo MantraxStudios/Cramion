@@ -98,6 +98,12 @@ struct BuildConfig {
     bool show_engine_loading = false;
     bool vr = false;            // realidad virtual (OpenXR) si hay casco; solo Windows
     bool dedicated_server = false;  // copia <Juego>Server.exe (servidor sin ventana) junto al juego
+    // El codigo fuente de los scripts (.cpp, .h...) dentro del paquete del juego.
+    // Encendido (por defecto, como hasta la 3.3.0): el servidor dedicado de Linux
+    // los compila al arrancar, y quien tenga el juego puede leerlos. Apagado: el
+    // juego lleva solo los scripts compilados, sin fuentes ni rutas del PC donde
+    // se exporto (__FILE__ es relativo: "Assets/Scripts/Jugador.cpp").
+    bool script_sources = true;
     bool allow_mods = false;        // el juego carga los mods de Mods/ (mods=1 en game.ini)
     // Escritorio: el juego usa tal cual ProjectSettings/Graphics.ini (la del
     // visor del editor) en vez de adaptarla a cada PC (gfx::shippedGraphics:

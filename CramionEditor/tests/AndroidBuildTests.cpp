@@ -310,6 +310,13 @@ void testManifest() {
     check(has("--target=armv7a-linux-androideabi26") && has("-shared") && has("-static-libstdc++") && has("-DCRAMION_CPP_SCRIPT") &&
               has("C:/Juego/Assets/Scripts/Jugador.cpp") && has("C:/Cramion/sdk/cramion/ScriptMain.cpp") && args.back() == "C:/out/libgame_scripts.so",
           "argumentos de clang++ para los scripts de C++");
+    check(std::none_of(args.begin(), args.end(), [](const std::string& a) { return a.rfind("-fmacro-prefix-map", 0) == 0; }),
+          "por defecto, __FILE__ como siempre");
+    AndroidPackageInput portable = in;
+    portable.cpp_scripts.portable_paths = true;
+    const std::vector<std::string> portable_args = androidScriptCompileArgs(portable, "arm64-v8a", "C:/out/libgame_scripts.so");
+    check(std::find(portable_args.begin(), portable_args.end(), "-fmacro-prefix-map=C:/Juego/=") != portable_args.end(),
+          "sin el codigo fuente: __FILE__ relativo al proyecto");
 #if defined(_WIN32)
     check(androidNdkClang("C:/ndk").generic_string() == "C:/ndk/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe", "clang++ del NDK");
 #else

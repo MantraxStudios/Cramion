@@ -20,6 +20,7 @@
 #include "CramionFX/vk/FirePass.h"
 #include "CramionFX/vk/FireVolumes.h"
 #include "CramionFX/vk/PrecipitationPass.h"
+#include "CramionFX/vk/WeaponTrailPass.h"
 #include "CramionFX/vk/TerrainPass.h"
 #include "CramionFX/vk/VoxelPass.h"
 #include "CramionFX/vk/FoliagePass.h"
@@ -457,6 +458,8 @@ public:
         float height_fade = 0.0f;                    // 0 = igual en toda la altura, 1 = casi toda abajo
     };
     void setFogVolumes(std::vector<FogVolume> volumes) { fog_volumes_ = std::move(volumes); }
+    // Estelas de las armas de este frame, ya en triangulos (componente WeaponTrail).
+    void setWeaponTrails(std::vector<WeaponTrailVertex> vertices) { weapon_trails_ = std::move(vertices); }
 
     // --- Sondas dinamicas (DDGI) ---
     // Con iluminacion horneada y trazado de rayos: las sondas se actualizan
@@ -1878,6 +1881,9 @@ private:
     void recordSpritePass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     // Liquidos (VulkanRendererFluid.cpp): profundidad, grosor, suavizado y sombreado.
     void recordFluidPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    void recordFluidPrepare(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    void recordFluidWet(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    FluidView fluidView(std::uint32_t frame_index) const;
     // VFX Graph (VulkanRendererVfx.cpp): simulacion en la GPU y dibujo sobre la HDR.
     void recordVfxPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     void updateFireVolumes(std::uint32_t frame_index, const GpuCamera& camera, const GpuLights& lights);  // VulkanRendererFire.cpp
@@ -1886,6 +1892,7 @@ private:
     void recordFirePass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     // Lluvia, nieve, polvo, salpicaduras y rayos (sistema de ambiente).
     void recordPrecipitationPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    void recordWeaponTrailPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     // Picking: los actores bajo el pixel pedido en la imagen de IDs.
     void recordPickPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
     // Gizmos 3D (overlay_geometry_) sobre la imagen compuesta, con profundidad.
@@ -3040,7 +3047,12 @@ private:
     FireLighting fire_lighting_{};  // sol y cielo de este frame (updateUniforms)
     PrecipitationSettings precipitation_{};
     PrecipitationPass precipitation_pass_{};
+    WeaponTrailPass weapon_trail_pass_{};
+    std::vector<WeaponTrailVertex> weapon_trails_;
+    float weapon_trail_seconds_ = 0.0f;  // reloj de su ruido
+    bool weapon_trails_drawn_ = false;  // esta vista las pinta (la distorsion va despues)
     core::Vec3 precipitation_light_{0.5f, 0.5f, 0.5f};  // luz de las gotas (de las luces del frame)
+    std::vector<PrecipitationFrame::Lamp> precipitation_lamps_;  // ... y las locales mas cercanas
     core::Vec3 vfx_ambient_light_{0.3f, 0.3f, 0.3f};    // la misma sin el sol (VFX "lit": el sol va aparte)
     core::Mat4 camera_view_ = core::Mat4::identity();
     // Post-proceso y efectos de pantalla (unica fuente de verdad).

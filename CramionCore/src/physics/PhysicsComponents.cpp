@@ -3,6 +3,7 @@
 #include "CramionCore/spline/Spline.h"
 #include "CramionCore/world/WorldPartition.h"
 #include "CramionCore/environment/FogVolume.h"
+#include "CramionCore/vfx/WeaponTrail.h"
 #include "CramionCore/ai/Crowd.h"
 #include "CramionCore/physics/Destruction.h"
 
@@ -331,6 +332,7 @@ void registerPhysicsComponents() {
     spline::registerSplineComponents();  // Spline, SplineExtrude, SplineFollower
     worldpart::registerWorldPartitionComponents();  // WorldPartition, StreamingSource, AlwaysLoaded
     environment::registerFogVolumeComponents();     // FogVolume
+    vfx::registerWeaponTrailComponents();           // WeaponTrail
     ai::registerCrowdComponents();                  // CrowdSpawner, CrowdAgent
 }
 

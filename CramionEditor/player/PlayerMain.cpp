@@ -132,6 +132,41 @@ namespace {
 
 using namespace cramion;
 
+// Lo que ve el jugador antes de que el juego tenga sus propios textos (barra de
+// carga y ventanas de error), en el idioma del sistema: espanol o, en los demas,
+// ingles (antes, un juego en ingles cargaba con los textos en espanol).
+bool systemInSpanish() {
+    static const bool spanish = gameplay::Localization::systemLanguage() == "es";
+    return spanish;
+}
+const char* inSystemLanguage(const char* spanish, const char* english) { return systemInSpanish() ? spanish : english; }
+
+std::string loadingText(const std::string& text) {
+    if (systemInSpanish()) return text;
+    static constexpr std::pair<std::string_view, std::string_view> kEnglish[] = {
+        {"Cargando modelos", "Loading models"},  // antes que "Cargando", que empieza igual
+        {"Cargando", "Loading"},
+        {"Abriendo el paquete", "Opening the package"},
+        {"Descomprimiendo assets", "Unpacking the assets"},
+        {"Preparando los assets", "Preparing the assets"},
+        {"Iniciando Vulkan", "Starting Vulkan"},
+        {"Buscando el casco de VR", "Looking for the VR headset"},
+        {"Compilando shaders", "Compiling shaders"},
+        {"Leyendo la escena", "Reading the scene"},
+        {"Subiendo modelos y texturas a la GPU", "Uploading models and textures to the GPU"},
+        {"Preparando la fisica", "Preparing the physics"},
+        {"Preparando la navegacion", "Preparing the navigation"},
+        {"Generando los bloques", "Building the blocks"},
+        {"Iniciando los scripts", "Starting the scripts"},
+        {"Iniciando el juego", "Starting the game"},
+        {"Listo", "Ready"},
+    };
+    for (const auto& [es, en] : kEnglish) {
+        if (text.starts_with(es)) return std::string(en) + text.substr(es.size());  // "(3/40)" se queda
+    }
+    return text;
+}
+
 // Lanzado por el editor ("Jugar en red", EditorMultiPlay.cpp): el proyecto sin
 // exportar, conectado al servidor dedicado y en su sitio del mosaico.
 //   --project <carpeta>        el proyecto tal cual (sin la opcion: Game/ junto al ejecutable)
@@ -411,12 +446,17 @@ bool avisoGpuPerdida(const std::string& detalle) {
         return true;
     }
 #if defined(_WIN32)
-    std::string message = "La tarjeta grafica dejo de responder y el juego tiene que reiniciarse.\n\n"
-                          "Tu progreso guardado se conserva. Pulsa Aceptar para volver a abrir el juego.\n\n"
-                          "Si se repite a menudo: actualiza el driver de la GPU y cierra superposiciones (OBS, "
-                          "grabadores, overlays).\n\nDetalle: " + detalle;
+    std::string message = inSystemLanguage(
+        "La tarjeta grafica dejo de responder y el juego tiene que reiniciarse.\n\n"
+        "Tu progreso guardado se conserva. Pulsa Aceptar para volver a abrir el juego.\n\n"
+        "Si se repite a menudo: actualiza el driver de la GPU y cierra superposiciones (OBS, "
+        "grabadores, overlays).\n\nDetalle: ",
+        "The graphics card stopped responding and the game has to restart.\n\n"
+        "Your saved progress is safe. Press OK to open the game again.\n\n"
+        "If it happens often: update the graphics driver and close overlays (OBS, screen "
+        "recorders).\n\nDetails: ") + detalle;
     const auto report = cramion::gfx::VulkanDevice::deviceLostReport();
-    if (!report.file.empty()) message += "\nInforme: " + report.file.string();
+    if (!report.file.empty()) message += inSystemLanguage("\nInforme: ", "\nReport: ") + report.file.string();
     const int r = MessageBoxA(nullptr, message.c_str(), "Cramion", MB_OKCANCEL | MB_ICONWARNING | MB_TOPMOST);
     if (r == IDOK) relanzarJuego();
 #else
@@ -886,11 +926,11 @@ int runPlayer() {
         // Linux). Con mutex: el aviso del renderizador podria llegar de otro hilo.
         std::mutex startup_mutex;
         float startup_fraction = 0.0f;
-        std::string startup_text = "Cargando";
+        std::string startup_text = loadingText("Cargando");
         const auto startup_progress = [&](float fraction, const std::string& text) {
             std::lock_guard lock(startup_mutex);
             startup_fraction = std::max(startup_fraction, std::clamp(fraction, 0.0f, 1.0f));
-            if (!text.empty()) startup_text = text;
+            if (!text.empty()) startup_text = loadingText(text);
             if (use_splash) splash.setProgress(startup_fraction, startup_text);
         };
         const auto startup_state = [&](float& fraction, std::string& text) {
@@ -920,7 +960,7 @@ int runPlayer() {
 #endif
         if (!window.create(window_config)) {
             splash.close();
-            showError("No se pudo crear la ventana.");
+            showError(inSystemLanguage("No se pudo crear la ventana.", "The window could not be created."));
             return EXIT_FAILURE;
         }
 #if defined(__ANDROID__)
@@ -974,7 +1014,7 @@ int runPlayer() {
         std::unique_ptr<editor::LoadingScreen> loading;
         if (!use_splash) {
             loading = std::make_unique<editor::LoadingScreen>(window.handle(), banner, true);
-            loading->show(0.0f, "Cargando");
+            loading->show(0.0f, loadingText("Cargando").c_str());
         }
         // Fondo del banner (el color de su borde), el mismo despues con Vulkan.
         std::array<unsigned char, 3> banner_background =
@@ -984,7 +1024,7 @@ int runPlayer() {
         // Progreso de descomprimir los assets: la pantalla de antes y la barra.
         const auto unpack_report = [&](float fraction, const char* text) {
             startup_progress(kUnpackStart + kUnpackSpan * std::clamp(fraction, 0.0f, 1.0f), text);
-            if (loading) loading->show(fraction, text);
+            if (loading) loading->show(fraction, loadingText(text).c_str());
         };
 
         // 3.1 (ROADMAP 3.5): el paquete se lee en su sitio (modo directo,
@@ -1139,7 +1179,16 @@ int runPlayer() {
                     const bool ok = check.full ? project::extractPackFolder(pack, data, id, unpack_progress, &error, pack_base, pack_length)
                                                : project::repairPackFolder(pack, data, check.repair, unpack_progress, &error, pack_base,
                                                                            pack_length);
-                    if (!ok && check.full) throw std::runtime_error("No se pudieron descomprimir los assets: " + error);
+                    if (!ok && check.full) {
+                        // Casi siempre es el disco lleno: se dice cuanto hace falta y donde.
+                        const std::string need = std::to_string((total >> 30) + 1) + " GB";
+                        const std::string drive = data.root_name().string();
+                        throw std::runtime_error(
+                            systemInSpanish() ? "No se pudieron descomprimir los assets: " + error +
+                                                    "\n\nHacen falta unos " + need + " libres en el disco " + drive
+                                              : "The game files could not be unpacked: " + error + "\n\nAbout " + need +
+                                                    " of free space are needed on drive " + drive);
+                    }
                     if (ok) {
                         std::cout << "[Juego] Assets descomprimidos: " << (total >> 20) << " MB en "
                                   << std::chrono::duration<double>(std::chrono::steady_clock::now() - unpack_start).count()
@@ -1166,7 +1215,7 @@ int runPlayer() {
         project = prepare_project();
         if (!project) {
             splash.close();
-            showError("No se encontro el juego (carpeta Game).");
+            showError(inSystemLanguage("No se encontro el juego (carpeta Game).", "The game was not found (Game folder)."));
             return EXIT_FAILURE;
         }
         SetWindowTextW(window.handle(), widen(title).c_str());
@@ -1175,7 +1224,7 @@ int runPlayer() {
         startup_progress(kUnpackStart, "Preparando los assets");
         project = prepare_project();
         if (!project) {
-            showError("No se encontro el juego (carpeta Game).");
+            showError(inSystemLanguage("No se encontro el juego (carpeta Game).", "The game was not found (Game folder)."));
             return EXIT_FAILURE;
         }
         window.setTitle(widen(title));
@@ -1196,7 +1245,7 @@ int runPlayer() {
                                           .xr_runtime = static_cast<int>(vr_runtime)};
         renderer.setLoadingCallback([&](float fraction, const char* what) {
             startup_progress(kRendererStart + kRendererSpan * fraction, what != nullptr ? what : "");
-            if (loading) loading->show(fraction, what);
+            if (loading) loading->show(fraction, what != nullptr ? loadingText(what).c_str() : what);
         });
 #if defined(__ANDROID__)
         // Android: hasta ahora la pantalla se quedaba negra mientras se
@@ -3250,7 +3299,7 @@ int runPlayer() {
                 // ella se sigue viendo el ultimo frame hasta que la escena
                 // nueva esta lista (la pantalla de carga es cosa del juego:
                 // Scene.loadAsync).
-                draw_loading(display, load_fraction, load_text);
+                draw_loading(display, load_fraction, loadingText(load_text));
             }
             // El juego corre con la escena lista y el banner minimo cumplido,
             // tambien mientras se calienta tapado (sin la entrada del jugador).
@@ -3967,21 +4016,37 @@ int runPlayer() {
         std::cerr << "[Juego] Error: " << message << "\n";
         // Sin memoria de video: se explica en vez del codigo de Vulkan.
         if (message.find("OutOfDeviceMemory") != std::string::npos || message.find("OutOfHostMemory") != std::string::npos) {
-            message = "La tarjeta grafica se quedo sin memoria de video al cargar la escena.\n\n"
-                      "La escena tiene demasiados modelos o texturas para esta GPU. Prueba a bajar la resolucion "
-                      "de las texturas, usar menos modelos de alta resolucion (escaneos) o partir la escena.\n\n"
-                      "Detalle: " + std::string(e.what());
+            message = inSystemLanguage(
+                          "La tarjeta grafica se quedo sin memoria de video al cargar la escena.\n\n"
+                          "Cierra otros programas que usen la tarjeta grafica y baja la resolucion y la calidad de las "
+                          "texturas en las opciones del juego.\n\n"
+                          "Si el juego es tuyo: la escena tiene demasiados modelos o texturas para esta GPU. Prueba a "
+                          "bajar la resolucion de las texturas, usar menos modelos de alta resolucion (escaneos) o "
+                          "partir la escena.\n\nDetalle: ",
+                          "The graphics card ran out of video memory while loading the scene.\n\n"
+                          "Close other programs that use the graphics card, and lower the resolution and the texture "
+                          "quality in the game options.\n\nDetails: ") +
+                      std::string(e.what());
+        }
+        if (message.find("ninguna GPU compatible con Vulkan") != std::string::npos) {
+            message = inSystemLanguage(
+                "No se encontro ninguna tarjeta grafica compatible con Vulkan.\n\nActualiza el driver de la tarjeta grafica.",
+                "No graphics card compatible with Vulkan was found.\n\nUpdate the driver of your graphics card.");
         }
         // CIERRE-SEGURO: la GPU dejo de responder (o se tomo como perdida tras el tope
         // CRAMION_GPU_TIMEOUT_MS): se explica y se dice donde esta el informe.
         if (message.find("DeviceLost") != std::string::npos || message.find("dispositivo perdido") != std::string::npos ||
             message.find("CRAMION_GPU_TIMEOUT_MS") != std::string::npos) {
             const gfx::VulkanDevice::DeviceLostReport report = gfx::VulkanDevice::deviceLostReport();
-            message = "La tarjeta grafica dejo de responder y el juego se tuvo que cerrar.\n\n"
-                      "Tu progreso guardado se conserva. Prueba a actualizar el driver de la GPU y, si usas OBS u "
-                      "otra superposicion (overlay), a cerrarla.\n\n"
-                      "Detalle: " + std::string(e.what());
-            if (!report.file.empty()) message += "\nInforme: " + report.file.string();
+            message = inSystemLanguage(
+                          "La tarjeta grafica dejo de responder y el juego se tuvo que cerrar.\n\n"
+                          "Tu progreso guardado se conserva. Prueba a actualizar el driver de la GPU y, si usas OBS u "
+                          "otra superposicion (overlay), a cerrarla.\n\nDetalle: ",
+                          "The graphics card stopped responding and the game had to close.\n\n"
+                          "Your saved progress is safe. Try updating the graphics driver and, if you use OBS or "
+                          "another overlay, closing it.\n\nDetails: ") +
+                      std::string(e.what());
+            if (!report.file.empty()) message += inSystemLanguage("\nInforme: ", "\nReport: ") + report.file.string();
 #if defined(_WIN32)
             // GPU-CUELGUE: aviso con "volver a abrir" y fin sin destructores estaticos (con la GPU
             // colgada tambien podian atascarse).

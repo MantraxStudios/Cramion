@@ -1307,6 +1307,35 @@ void testCppBuild() {
           "solo lineas de depuracion: otra carpeta (" + lined.config + ")");
     const cppbuild::Result back = build(base);
     check(back.ok && back.compiled == 0, "y al volver a -O1 sigue su cache");
+    // Sin rutas de este PC (el juego exportado sin el codigo fuente): __FILE__ es
+    // relativo al proyecto y la DLL nombra su .pdb sin la carpeta.
+    if (kind != "MSVC") {  // (cl.exe no sabe quitar rutas de __FILE__)
+        write(assets / "Scripts" / "Ruta.cpp",
+              "#include <cramion/Script.h>\nusing namespace cramion;\nclass Ruta : public Script {\npublic:\n"
+              "    void start() override { Debug::log(__FILE__); }\n};\nCRAMION_SCRIPT(Ruta)\n");
+        const auto bytes = [](const std::filesystem::path& file) {
+            std::ifstream in(file, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        cppbuild::Request named = base;
+        named.obj_root = root / "Library" / "obj-rutas";
+        const cppbuild::Result with_paths = build(named);
+        print(with_paths);
+        const std::string before = bytes(with_paths.output);
+        named.portable_paths = true;
+        const cppbuild::Result without_paths = build(named);
+        print(without_paths);
+        std::string after = bytes(without_paths.output);
+        std::replace(after.begin(), after.end(), '\\', '/');
+        check(with_paths.ok && before.find("cramion_cppbuild_test") != std::string::npos, "por defecto la DLL lleva la ruta del .cpp");
+        check(without_paths.ok && without_paths.compiled == with_paths.compiled && after.find("cramion_cppbuild_test") == std::string::npos &&
+                  after.find("Assets/Scripts/Ruta.cpp") != std::string::npos,
+              "portable_paths: __FILE__ es Assets/Scripts/Ruta.cpp y la DLL no lleva la carpeta del proyecto (" +
+                  std::to_string(without_paths.compiled) + " de " + std::to_string(with_paths.compiled) + " compilados" +
+                  (after.find("cramion_cppbuild_test") != std::string::npos ? ", queda la carpeta" : "") +
+                  (after.find("Assets/Scripts/Ruta.cpp") == std::string::npos ? ", falta la ruta relativa" : "") + ")");
+        std::filesystem::remove(assets / "Scripts" / "Ruta.cpp");
+    }
     // Errores en dos archivos: los dos salen (archivo:linea), sin enlazar.
     write(assets / "Scripts" / "D.cpp", "#include <cramion/Script.h>\nint d = ;\n");
     write(assets / "Scripts" / "E.cpp", "#include <cramion/Script.h>\n\nint e = \"texto\" * 2;\n");

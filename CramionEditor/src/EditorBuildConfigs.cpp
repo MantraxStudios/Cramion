@@ -267,11 +267,15 @@ void EditorApp::drawBuildConfigsWindow() {
             "Lo que el jugador guarde desde el juego (Graphics.save() en un script) manda siempre.");
     }
     changed |= ImGui::Checkbox("Servidor dedicado (<Juego>Server.exe)", &c.dedicated_server);
+    ImGui::SetItemTooltip("Copia tambien un servidor sin ventana ni GPU para multijugador: <Juego>Server.exe --port 7777\n"
+                          "Simula la escena y abre la partida; los scripts lo saben con Network.isDedicated().");
+    changed |= ImGui::Checkbox("Incluir el código fuente de los scripts", &c.script_sources);
+    ImGui::SetItemTooltip("Marcada: los .cpp y .h de Assets van dentro del juego y cualquiera que lo tenga puede leerlos.\n"
+                          "Solo hace falta si el paquete lo usa un servidor dedicado de Linux (los compila al arrancar).\n"
+                          "Sin marcar: el juego lleva solo los scripts compilados, sin fuentes ni rutas de este PC.");
     changed |= ImGui::Checkbox("Permitir mods", &c.allow_mods);
     ImGui::SetItemTooltip("El juego carga los mods de <juego>/Mods y %%LOCALAPPDATA%%/Cramion/Mods/<juego>:\n"
                           "carpetas con mod.json, y Assets/, o archivos .datapack. Desde un script: Mods::list()");
-    ImGui::SetItemTooltip("Copia tambien un servidor sin ventana ni GPU para multijugador: <Juego>Server.exe --port 7777\n"
-                          "Simula la escena y abre la partida; los scripts lo saben con Network.isDedicated().");
     if (c.platform == BuildPlatform::Windows) {
         ImGui::Dummy(ImVec2(label_w - ImGui::GetStyle().ItemSpacing.x, 0.0f));
         ImGui::SameLine(label_w);

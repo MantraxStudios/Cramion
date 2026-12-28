@@ -693,7 +693,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
     const vk::PhysicalDeviceLimits& limits = device_.limits();
     const bool compat = device_.compatMode();
     if (!compat || (limits.maxPerStageDescriptorStorageBuffers >= 21 && limits.maxComputeWorkGroupInvocations >= 256)) {
-        fluid_pass_.create(device_, skinned_pass_.glassSetLayout(), kHdrFormat, kMaxFramesInFlight);
+        fluid_pass_.create(device_, skinned_pass_.glassSetLayout(), kHdrFormat, gbuffer_.velocity().format(), kMaxFramesInFlight);
     } else {
         std::cout << "[Vulkan] Modo compatible: sin liquidos (la GPU no tiene los recursos por shader que piden)\n";
     }
@@ -808,6 +808,8 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
         fire_pass_.create(device_, kHdrFormat, kMaxFramesInFlight);
         // Lluvia, nieve y rayos del sistema de ambiente (igual: sobre la HDR).
         precipitation_pass_.create(device_, kHdrFormat, gbuffer_.depthFormat(), kMaxFramesInFlight);
+        // Estelas de las armas (sobre la HDR y en el buffer de distorsion).
+        weapon_trail_pass_.create(device_, kHdrFormat, ParticlePass::kDistortionFormat, gbuffer_.depthFormat(), kMaxFramesInFlight);
 
         FullscreenPassDesc sky{};
         sky.fragment_shader = "sky_lut.frag.spv";
@@ -1293,6 +1295,7 @@ void VulkanRenderer::shutdown() {
     fire_pass_.destroy();
     fire_volumes_.destroy();
     precipitation_pass_.destroy();
+    weapon_trail_pass_.destroy();
     bloom_up_pass_.destroy();
     bloom_down_pass_.destroy();
     ssao_pass_.destroy();
@@ -6293,6 +6296,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
                                            : Vec3{0.0f, 1.0f, 0.0f};
         terrain_pass_.setGrassLighting(vegetation_to_sun);
         foliage_pass_.setSun(vegetation_to_sun);
+        fluid_pass_.setSun(vegetation_to_sun);
     }
     // w: fuerza de la sombra del sol para los rayos (rt_common.glsl). Sin sol
     // (la luna bajo el horizonte) 0: su rayo de sombra en cada impacto de la
@@ -6536,6 +6540,33 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         vfx_ambient_light_ = Vec3{0.30f, 0.33f, 0.38f} * (lights.sky.daylight * (1.0f - 0.45f * covered)) +
                              amb * (lights.ambient.intensity * 0.3f);
         precipitation_light_ = sun * (lights.sun.intensity * 0.12f * (1.0f - 0.6f * covered)) + vfx_ambient_light_;
+        // Las luces locales mas cercanas a la camara (contando desde el borde de su alcance), para la lluvia.
+        precipitation_lamps_.clear();
+        if (precipitation_.rain > 0.0f) {
+            const Vec3 eye = camera.position();
+            std::vector<std::pair<float, PrecipitationFrame::Lamp>> near_lamps;
+            const auto add = [&](const Vec3& position, float range, PrecipitationFrame::Lamp lamp) {
+                const float gap = core::length(position - eye) - range;
+                if (range <= 0.0f || gap > 14.0f) return;  // (las gotas llegan a 14 m)
+                lamp.position_range = toVec4(position, range);
+                near_lamps.emplace_back(gap, lamp);
+            };
+            for (const scene::PointLight& light : lights.points) {
+                PrecipitationFrame::Lamp lamp;
+                lamp.color_inner = toVec4(linear_color(light.color) * light.intensity, 1.0f);
+                add(light.position, light.range, lamp);
+            }
+            for (const scene::SpotLight& light : lights.spots) {
+                PrecipitationFrame::Lamp lamp;
+                lamp.color_inner = toVec4(linear_color(light.color) * light.intensity, std::cos(light.inner_angle));
+                lamp.direction_outer = toVec4(core::normalize(light.direction), std::cos(light.outer_angle));
+                add(light.position, light.range, lamp);
+            }
+            const std::size_t kept = std::min(near_lamps.size(), PrecipitationFrame::kMaxLamps);
+            std::partial_sort(near_lamps.begin(), near_lamps.begin() + static_cast<std::ptrdiff_t>(kept), near_lamps.end(),
+                              [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (std::size_t i = 0; i < kept; ++i) precipitation_lamps_.push_back(near_lamps[i].second);
+        }
     }
     // Con el path tracing pintando la vista no se calculan (ver pathTraceReplacesLighting).
     const bool path_traced = pathTraceReplacesLighting();
@@ -8396,7 +8427,7 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
         markPass(cmd, frame_index, "Simulacion del agua");
     }
     // Liquidos: los subpasos de este frame (compute; una vez por frame).
-    if (!isolated() && !xrSecondEye()) fluid_pass_.recordSimulate(cmd, frame_index);
+    recordFluidPrepare(cmd, frame_index);
     if (fire_volumes_.simulating()) {
         markPass(cmd, frame_index, "Preparacion: fluidos");
         fire_volumes_.recordSimulation(cmd, frame_index);
@@ -8454,6 +8485,7 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     }
     recordGeometryPass(cmd, frame_index);
     recordWaterWet(cmd, frame_index);
+    recordFluidWet(cmd, frame_index);
     markPass(cmd, frame_index, "Geometria + culling");
     recordSsaoPass(cmd, frame_index);
     markPass(cmd, frame_index, "SSAO");
@@ -8527,6 +8559,11 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     if (oit_transparents) {
         recordOitTransparents(cmd, frame_index, particles_drawn, vfx_drawn);
         markPass(cmd, frame_index, "Transparentes (OIT)");
+    }
+    weapon_trails_drawn_ = !weapon_trails_.empty() && weapon_trail_pass_.isValid() && !capturing_ && !wire_only;
+    if (weapon_trails_drawn_) {
+        recordWeaponTrailPass(cmd, frame_index);
+        markPass(cmd, frame_index, "Estelas de armas");
     }
     // Buffer de distorsion (lo lee la composicion): las particulas y los VFX
     // con mezcla Distorsion (tras su simulacion). Sin ninguno solo se graba
@@ -10741,8 +10778,19 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
     vk::RenderingInfo rendering_info{};
     rendering_info.renderArea = vk::Rect2D{vk::Offset2D{0, 0}, extent};
     rendering_info.layerCount = 1;
-    rendering_info.setColorAttachments(color_attachment);
+    // La segunda salida: su movimiento, sobre el del G-buffer (DLSS, FSR, TAA y el desenfoque lo leen despues).
+    std::array<vk::RenderingAttachmentInfo, 2> outputs = {color_attachment, color_attachment};
+    outputs[1].imageView = *gbuffer_.velocity().view();
+    const bool motion = water_pass_.writesMotion();
+    rendering_info.colorAttachmentCount = motion ? 2u : 1u;
+    rendering_info.pColorAttachments = outputs.data();
     rendering_info.pDepthAttachment = &depth_attachment;
+    if (motion) {
+        pipelineBarrier(cmd, {colorBarrier(*gbuffer_.velocity().handle(), vk::ImageLayout::eShaderReadOnlyOptimal,
+                                           vk::ImageLayout::eColorAttachmentOptimal, Stage::eFragmentShader | Stage::eComputeShader,
+                                           Access::eShaderSampledRead, Stage::eColorAttachmentOutput,
+                                           Access::eColorAttachmentRead | Access::eColorAttachmentWrite)});
+    }
 
     compat::beginRendering(cmd, rendering_info);
     cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
@@ -10751,6 +10799,12 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
     water_pass_.setViewLayers(view_layers_, voxel_layers_);  // (capas de render, RM2-capas)
     water_pass_.record(cmd, frame_index, skin_sets_[frame_index], glass_sets_[frame_index]);
     compat::endRendering(cmd);
+    if (motion) {
+        pipelineBarrier(cmd, {colorBarrier(*gbuffer_.velocity().handle(), vk::ImageLayout::eColorAttachmentOptimal,
+                                           vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eColorAttachmentOutput,
+                                           Access::eColorAttachmentWrite, Stage::eFragmentShader | Stage::eComputeShader,
+                                           Access::eShaderSampledRead)});
+    }
 }
 
 void VulkanRenderer::recordPathTracePass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
@@ -12647,7 +12701,8 @@ void VulkanRenderer::recordDistortionPass(const vk::raii::CommandBuffer& cmd, st
     if (!distortion_.isValid()) return;
     const bool particles = draw && particle_pass_.distortionVertices(frame_index) > 0;
     const bool vfx = vfx_draw && vfx_pass_.hasDistortion(frame_index);
-    const bool has = particles || vfx;
+    const bool trails = weapon_trails_drawn_ && weapon_trail_pass_.hasDistortion(frame_index);
+    const bool has = particles || vfx || trails;
     if (!has && !distortion_dirty_) return;
     const vk::Extent2D extent = distortion_.extent();
     // Lo anterior no importa (se borra); espera a la lectura de la composicion.
@@ -12677,6 +12732,9 @@ void VulkanRenderer::recordDistortionPass(const vk::raii::CommandBuffer& cmd, st
     compat::beginRendering(cmd, rendering_info);
     if (particles) particle_pass_.recordDistortion(cmd, frame_index, extent);
     if (vfx) vfx_pass_.recordDistortion(cmd, frame_index, extent);
+    if (trails) {
+        weapon_trail_pass_.record(cmd, frame_index, extent, current_jittered_view_projection_, precipitation_light_, 0.0f, true);
+    }
     compat::endRendering(cmd);
     pipelineBarrier(cmd, writtenToSampled(*distortion_.handle()));
     distortion_dirty_ = has;
@@ -12769,6 +12827,7 @@ void VulkanRenderer::recordPrecipitationPass(const vk::raii::CommandBuffer& cmd,
     view.extent = extent;
     view.rain_map_ready = rain_map_ready_;
     view.light = precipitation_light_;
+    view.lamps = precipitation_lamps_;
     view.delta_seconds = isolated() ? 0.0f : frame_delta_seconds_;
     if (!precipitation_pass_.prepare(device_, frame_index, precipitation_, view, rain_map_, *rain_sampler_,
                                      gbuffer_.depth())) {
@@ -12809,6 +12868,50 @@ void VulkanRenderer::recordPrecipitationPass(const vk::raii::CommandBuffer& cmd,
     rendering_info.pDepthAttachment = &depth_attachment;
     compat::beginRendering(cmd, rendering_info);
     precipitation_pass_.record(cmd, frame_index, extent);
+    compat::endRendering(cmd);
+}
+
+// Estelas de las armas (componente WeaponTrail): como las particulas, con el depth en solo lectura.
+void VulkanRenderer::recordWeaponTrailPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
+    const vk::Extent2D extent = scene_color_.extent();
+    if (!isolated()) weapon_trail_seconds_ = std::fmod(weapon_trail_seconds_ + frame_delta_seconds_, 600.0f);
+    weapon_trail_pass_.prepare(device_, frame_index, weapon_trails_);
+
+    vk::ImageMemoryBarrier2 color_barrier = colorBarrier(
+        *scene_color_.handle(), vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eColorAttachmentOptimal,
+        vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::AccessFlagBits2::eColorAttachmentWrite,
+        vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+        vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+    vk::ImageMemoryBarrier2 depth_barrier{};
+    depth_barrier.srcStageMask = vk::PipelineStageFlagBits2::eLateFragmentTests | vk::PipelineStageFlagBits2::eFragmentShader;
+    depth_barrier.srcAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+    depth_barrier.dstStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                                 vk::PipelineStageFlagBits2::eLateFragmentTests;
+    depth_barrier.dstAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentRead;
+    depth_barrier.oldLayout = compat::depthReadOnlyLayout();
+    depth_barrier.newLayout = compat::depthReadOnlyLayout();
+    depth_barrier.image = *gbuffer_.depth().handle();
+    depth_barrier.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1};
+    pipelineBarrier(cmd, {color_barrier, depth_barrier});
+
+    vk::RenderingAttachmentInfo color_attachment{};
+    color_attachment.imageView = *scene_color_.view();
+    color_attachment.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
+    color_attachment.loadOp = vk::AttachmentLoadOp::eLoad;
+    color_attachment.storeOp = vk::AttachmentStoreOp::eStore;
+    vk::RenderingAttachmentInfo depth_attachment{};
+    depth_attachment.imageView = *gbuffer_.depth().view();
+    depth_attachment.imageLayout = compat::depthReadOnlyLayout();
+    depth_attachment.loadOp = vk::AttachmentLoadOp::eLoad;
+    depth_attachment.storeOp = vk::AttachmentStoreOp::eNone;
+    vk::RenderingInfo rendering_info{};
+    rendering_info.renderArea = vk::Rect2D{vk::Offset2D{0, 0}, extent};
+    rendering_info.layerCount = 1;
+    rendering_info.setColorAttachments(color_attachment);
+    rendering_info.pDepthAttachment = &depth_attachment;
+    compat::beginRendering(cmd, rendering_info);
+    weapon_trail_pass_.record(cmd, frame_index, extent, current_jittered_view_projection_, precipitation_light_,
+                              weapon_trail_seconds_, false);
     compat::endRendering(cmd);
 }
 

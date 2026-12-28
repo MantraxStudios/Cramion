@@ -17,9 +17,10 @@
 //   Colisiones con formas analiticas (caja, esfera, capsula, plano), un
 //   campo de alturas (terreno) y las paredes del dominio.
 //
-//   Render: liquido en espacio de pantalla (Simon Green 2010, van der Laan
-//   2009): profundidad de esferas, suavizado bilateral, grosor y color
-//   acumulados, normales reconstruidas y sombreado con refraccion de la
+//   Render: la superficie realista (FluidSurface.h). En el modo compatible (y
+//   con "Ver particulas"), liquido en espacio de pantalla (Simon Green 2010,
+//   van der Laan 2009): profundidad de esferas, suavizado bilateral, grosor y
+//   color acumulados, normales reconstruidas y sombreado con refraccion de la
 //   escena, absorcion Beer-Lambert, reflejo de Fresnel del cielo, brillo del
 //   sol, espuma y emision (lava). Se compone sobre la imagen HDR tras la
 //   iluminacion, respetando la profundidad de la escena.
@@ -28,55 +29,20 @@
 //   tarde (flotacion de los Rigidbody, consultas de densidad, scripts).
 
 #include "CramionFX/core/Math.h"
+#include "CramionFX/vk/FluidTypes.h"
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanCommon.h"
 #include "CramionFX/vk/VulkanImage.h"
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace cramion::gfx {
 
 class VulkanDevice;
-
-// Material de un liquido (uno por tipo: agua, aceite, miel...). Lo usan la
-// simulacion (viscosidad, cohesion, vorticidad) y el sombreado.
-struct FluidMaterial {
-    core::Vec3 absorption{0.9f, 0.25f, 0.18f};  // Beer-Lambert (1/m por canal)
-    float viscosity = 0.02f;                    // XSPH 0..1
-    core::Vec3 scatter{0.02f, 0.07f, 0.09f};    // color difuso (lo que se ve con grosor)
-    float cohesion = 0.6f;                      // tension superficial (m/s2)
-    core::Vec3 emission{};                      // HDR (lava)
-    float vorticity = 0.25f;                    // confinamiento de vorticidad
-    float foam = 1.0f;                          // espuma con velocidad
-    float roughness = 0.04f;
-    float damping = 0.0f;                       // frenado de la velocidad (1/s)
-    float crust = 0.0f;                         // lava: costra oscura con ruido
-};
-
-struct FluidSimSettings {
-    float particle_radius = 0.06f;        // m (separacion = 2 * radio)
-    std::uint32_t max_particles = 32768;  // capacidad
-    core::Vec3 gravity{0.0f, -9.81f, 0.0f};
-    std::uint32_t iterations = 3;  // de la restriccion de densidad
-    float substep = 1.0f / 120.0f;  // s (fijo)
-    core::Vec3 domain_min{-5.0f, -1.0f, -5.0f};
-    core::Vec3 domain_max{5.0f, 6.0f, 5.0f};
-    bool solid_walls = false;    // el dominio es un tanque
-    bool kill_outside = true;    // las que salen del dominio mueren
-    float friction = 0.1f;       // contra los colliders
-    float max_speed = 25.0f;     // m/s
-    float surface_tension = 1.0f;  // escala de la cohesion
-};
-
-struct FluidRenderSettings {
-    float render_radius = 1.3f;     // * radio de particula (esferas de profundidad)
-    float smoothing = 1.0f;         // suavizado de la superficie (0..2)
-    float thickness = 1.0f;         // escala del grosor
-    float refraction = 1.0f;        // escala de la refraccion
-    bool debug_particles = false;   // ver las particulas (sin superficie)
-};
+class FluidSurface;
 
 // Formas para colisionar (mundo). Caja: centro, medias medidas y giro;
 // esfera: centro y radio; capsula: dos puntos y radio; plano: normal y d.
@@ -94,7 +60,8 @@ struct FluidSpawn {
     core::Vec3 position{};
     std::uint32_t material = 0;
     core::Vec3 velocity{};
-    float lifetime = 0.0f;  // s (0 = sin limite)
+    float lifetime = 0.0f;   // s (0 = sin limite)
+    std::uint32_t step = 0;  // en que subpaso del frame nace (un chorro sale parejo a cualquier FPS)
 };
 
 // Lo que vuelve de la GPU (un par de frames tarde).
@@ -115,16 +82,23 @@ struct FluidStats {
 
 class FluidPass {
 public:
-    static constexpr std::uint32_t kMaterials = 8;
+    static constexpr std::uint32_t kMaterials = kFluidMaterialCount;
     static constexpr std::uint32_t kMaxShapes = 256;
     static constexpr std::uint32_t kMaxSpawnsPerFrame = 32768;
     static constexpr std::uint32_t kMaxHeightfield = 256;  // lado
     static constexpr std::uint32_t kMaxParticles = 262144;
 
+    FluidPass();
+    ~FluidPass();
+    FluidPass(const FluidPass&) = delete;
+    FluidPass& operator=(const FluidPass&) = delete;
+
     // `glass_layout`: el set de la escena para el vidrio (camara, luces,
     // sombras, profundidad, copia de la imagen HDR, cielo).
+    // `velocity_format`: el de los vectores de movimiento del G-buffer (la
+    // superficie realista escribe los suyos).
     void create(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& glass_layout, vk::Format color_format,
-                std::uint32_t frames_in_flight);
+                vk::Format velocity_format, std::uint32_t frames_in_flight);
     void destroy();
 
     // --- Datos de la CPU (cada frame) ---
@@ -142,7 +116,15 @@ public:
                         std::vector<float> heights);
     void spawn(const std::vector<FluidSpawn>& particles);
     // Avanzar `substeps` pasos fijos en el proximo frame (0 = en pausa).
-    void step(std::uint32_t substeps) { pending_substeps_ = substeps; frame_pending_ = true; }
+    // `ahead`: s del frame que aun no llegan a un paso; la superficie se dibuja
+    // adelantada ese tiempo (si no, a mas FPS que pasos el liquido iria a tirones).
+    void step(std::uint32_t substeps, float ahead = 0.0f) {
+        pending_substeps_ = substeps;
+        pending_ahead_ = ahead;
+        frame_pending_ = true;
+    }
+    // Hacia el sol (unitario): la luz por dentro del liquido y sus causticas.
+    void setSun(const core::Vec3& toward) { toward_sun_ = toward; }
     // Borrar todas las particulas (en el proximo frame).
     void clear();
     // El mundo se desplazo (origen flotante): las particulas tambien.
@@ -161,20 +143,28 @@ public:
     // vistas aisladas no la repiten).
     void recordSimulate(const vk::raii::CommandBuffer& cmd, std::uint32_t frame);
 
-    // Render: imagenes propias a la resolucion interna. `scene_depth`: la
-    // profundidad de la escena (solo lectura). Rehace sus recursos si cambia
-    // el tamano o la vista de profundidad (espera a la GPU).
-    struct View {
-        core::Mat4 view = core::Mat4::identity();
-        core::Mat4 projection = core::Mat4::identity();  // con jitter (como la escena)
-        vk::Extent2D extent{};
-        vk::ImageView scene_depth{};
-    };
+    // Render, por vista. Rehace sus recursos si cambia el tamano o lo que lee
+    // de la escena (espera a la GPU): recordSurface va antes de usar nada.
+    using View = FluidView;
+    // La superficie realista: recursos y, si `build` (una vez por frame, tras
+    // recordSimulate), su volumen y sus elipses. Fuera de cualquier render pass.
+    void recordSurface(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const View& view, bool build);
+    // Lo mojado, con el color y la normal del G-buffer abiertos.
+    bool wets() const { return realistic() && render_settings_.wetness > 0.0f; }
+    void recordWet(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& glass_set) const;
+    // El sol a traves del liquido: su mapa (fuera de cualquier render pass) y
+    // su efecto sobre la imagen HDR (con ella abierta).
+    void recordLight(const vk::raii::CommandBuffer& cmd, std::uint32_t frame);
+    void recordLightScene(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& glass_set) const;
     // Profundidad, grosor y suavizado (fuera de cualquier render pass).
     void recordPrepare(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const View& view);
-    // Sombreado sobre la imagen HDR (con el renderizado abierto sobre ella).
+    // Sombreado sobre la imagen HDR (con el renderizado abierto sobre ella y,
+    // si realistic(), sobre la de velocidades). `fog_set`: la niebla de lo
+    // transparente (solo la usa la superficie realista).
     void recordShade(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& glass_set,
-                     vk::Extent2D extent) const;
+                     vk::DescriptorSet fog_set, vk::Extent2D extent) const;
+    // Superficie realista (FluidSurface) o la de esferas suavizadas.
+    bool realistic() const;
 
 private:
     void createSimulation();
@@ -185,6 +175,7 @@ private:
     void writeRenderSets();
     void readBack(std::uint32_t frame);
     void uploadFrame(std::uint32_t frame);
+    void bindSurfaceParticles();
     void dispatchStage(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, std::uint32_t stage, bool indirect,
                        std::uint32_t groups = 1, std::uint32_t extra = 0, std::uint32_t iteration = 0) const;
 
@@ -199,6 +190,11 @@ private:
     std::vector<FluidShape> drains_;
     std::vector<FluidSpawn> spawns_;
     std::uint32_t pending_substeps_ = 0;
+    float pending_ahead_ = 0.0f;
+    float ahead_ = 0.0f;           // s adelantados en el ultimo frame
+    float motion_seconds_ = 0.0f;  // s que avanzo el liquido en el
+    core::Vec3 toward_sun_{0.0f, 1.0f, 0.0f};
+    std::uint32_t used_materials_ = 0;  // bits de los liquidos creados desde el ultimo borrado
     bool frame_pending_ = false;
     bool clear_pending_ = false;
     core::Vec3 pending_shift_{};
@@ -237,7 +233,7 @@ private:
     std::vector<VulkanBuffer> spawn_buf_;   // por frame
     std::vector<VulkanBuffer> readback_;    // por frame
     std::vector<bool> readback_ready_;
-    std::vector<std::uint32_t> frame_spawns_;
+    std::vector<std::vector<std::uint32_t>> frame_spawns_;  // cuantas nacen en cada subpaso
     std::vector<std::uint32_t> frame_shapes_;
 
     FluidSnapshot snapshot_{};
@@ -264,6 +260,7 @@ private:
     vk::ImageView bound_depth_{};
     bool targets_ready_ = false;
     float time_ = 0.0f;
+    std::unique_ptr<FluidSurface> surface_;  // sin crear en el modo compatible
 };
 
 }  // namespace cramion::gfx

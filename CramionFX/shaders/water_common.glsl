@@ -25,7 +25,7 @@ struct WaterBody {
 #endif
 
 layout(WATER_DATA_AT) uniform WaterBuffer {
-    vec4 time_count;     // x = tiempo, y = cuerpos, z = cuerpo con la camara dentro (-1), w = tiempo del oceano
+    vec4 time_count;     // x = tiempo, y = cuerpos, z = cuerpo con la camara dentro (-1), w = s desde el frame anterior
     vec4 ripple;         // ondas interactivas: x = 1 si hay
     vec4 cascade_size;   // oceano FFT: lado de cada cascada (m); 0 = sin espectro
     vec4 cascade_slope;  // varianza de la pendiente de cada cascada
@@ -49,6 +49,7 @@ layout(WATER_DATA_AT) uniform WaterBuffer {
 layout(set = 1, binding = 1) uniform sampler2DArray ripple_map;
 #endif
 // Oceano FFT (water_fft.comp): una capa por cascada, con mipmaps.
+// (en escritorio, detras van otras cuatro: el desplazamiento del frame anterior)
 layout(WATER_OCEAN_AT) uniform sampler2DArray ocean_displacement;  // xyz desplazamiento, w espuma
 // Olas de orilla: cuanto tardan en llegar desde cada sitio y a donde (CramionCore, WaterShore.cpp).
 layout(WATER_SHORE_AT) uniform sampler2DArray shore_map;
@@ -225,6 +226,16 @@ vec4 oceanDisplacementAt(vec2 p, float spacing, vec4 shoal) {
     for (int c = 0; c < 4; ++c) {
         float lod = max(log2(spacing * 2.0 * kOceanTexels / water.cascade_size[c]), 0.0);
         d += textureLod(ocean_displacement, oceanUv(p, c), lod) * shoal[c];
+    }
+    return d;
+}
+
+// Donde estaba en el cuadro anterior (WaterPass guarda ese oleaje en las capas 4 a 7).
+vec3 oceanDisplacementBefore(vec2 p, float spacing, vec4 shoal) {
+    vec3 d = vec3(0.0);
+    for (int c = 0; c < 4; ++c) {
+        float lod = max(log2(spacing * 2.0 * kOceanTexels / water.cascade_size[c]), 0.0);
+        d += textureLod(ocean_displacement, oceanUv(p, c) + vec3(0.0, 0.0, 4.0), lod).xyz * shoal[c];
     }
     return d;
 }
@@ -411,7 +422,7 @@ FoamCells foamCells(vec2 p, float side, float t) {
     }
     FoamCells c;
     for (int i = 0; i < 3; ++i) {
-        float age = t / 6.5 + waterHash(at[i]);
+        float age = t / 9.0 + waterHash(at[i]);
         int life = int(floor(age));
         age -= float(life);
         uint h = waterPcg(uint(at[i].x) ^ waterPcg(uint(at[i].y) ^ waterPcg(uint(life))));
@@ -428,20 +439,20 @@ FoamCells foamCells(vec2 p, float side, float t) {
 vec2 foamTurn(vec2 turn, vec2 v) { return vec2(turn.x * v.x - turn.y * v.y, turn.y * v.x + turn.x * v.y); }
 
 // Espuma con densidad `density` (0..1) en `p` (m, con el agua: quien llama lo arrastra): x = cuanto tapa,
-// y = grosor, z = relieve (> 0 mira al sol). La textura reparte sus valores por igual: el
-// umbral deja ver justo la fraccion `density`, primero los hilos gruesos y al
-// final toda. Alrededor de los hilos quedan burbujas sueltas, casi transparentes.
-// A lo lejos, donde el encaje no cabe en el pixel, queda su media: la densidad.
+// y = grosor, z = relieve (> 0 mira al sol), w = burbujas hundidas (blanquean el agua de alrededor, sin dibujo).
+// La textura es una red de huecos redondos (WaterField.cpp) y reparte sus valores por igual: el umbral deja ver justo la
+// fraccion `density`. Con mucha, un manto con agujeros; segun se va, los huecos se abren, quedan hilos y al final trozos.
+// A lo lejos, donde la red no cabe en el pixel, queda su media: la densidad.
 // `to_sun` = hacia el sol en las coordenadas de `p`.
-vec3 foamLace(vec2 p, vec2 gx, vec2 gy, vec2 to_sun, float density) {
-    if (density < 0.004) return vec3(0.0);
+vec4 foamLace(vec2 p, vec2 gx, vec2 gy, vec2 to_sun, float density) {
+    if (density < 0.004) return vec4(0.0);
     float t = water.time_count.x;
     // El pixel se estira hacia lo lejos: con su lado largo el encaje se volvia una mancha lisa a 20 m.
     float across = length(gx);
     float away = length(gy);
     float pixel = pow(max(across, away), 0.35) * pow(max(min(across, away), 1e-5), 0.65);
     const mat2 kTurn = mat2(0.6, 0.8, -0.8, 0.6);
-    // Donde hay mas y donde menos: dos ruidos de tamanos que no casan, que se mueven despacio y ademas retuercen los hilos.
+    // Donde hay mas y donde menos: dos ruidos de tamanos que no casan, que se mueven despacio.
     const float kWide = 1.0 / 21.0;
     const float kNarrow = 1.0 / 6.7;
     float texels = log2(pixel * 512.0);
@@ -450,13 +461,16 @@ vec3 foamLace(vec2 p, vec2 gx, vec2 gy, vec2 to_sun, float density) {
     // (en manchas: donde el ruido es bajo no queda ninguna, por poca que haya alrededor)
     float patchy = max(0.55 + wide * 9.0 + narrow * 6.0, 0.0) * 1.25;
     float local = 1.0 - pow(max(1.0 - min(density, 0.985), 0.0), max(patchy, density * density * 0.9));
+    float some = smoothstep(0.0, 0.06, density);
     float far = smoothstep(0.03, 0.16, pixel);
-    if (far >= 1.0 || local < 0.006) return vec3(local * smoothstep(0.0, 0.06, density), local * 0.6, 0.0);
+    if (far >= 1.0 || local < 0.006) return vec4(local * 0.77 * some, local * 0.6, 0.0, local * some);
 
     const float kTile = 1.0 / 4.3;
-    vec2 q = p + vec2(wide * 2.4 + narrow * 0.45, narrow * 0.6 - wide * 1.9);
-    FoamCells cells = foamCells(q, 2.3, t);
-    vec2 fine = vec2(0.0);
+    // El agua la lleva de un lado a otro un par de palmos. (Con dos metros, como antes, el dibujo se doblaba sobre si mismo:
+    // salia retorcido, en jirones.)
+    vec2 q = p + vec2(wide - narrow, wide + narrow) * 0.45;
+    FoamCells cells = foamCells(q, 2.9, t);
+    float value = 0.0;
     float energy = 0.0;
     int most = 0;
     float heaviest = 0.0;
@@ -465,46 +479,52 @@ vec3 foamLace(vec2 p, vec2 gx, vec2 gy, vec2 to_sun, float density) {
         float w = cells.weight[i] - 0.05;  // (los que no llegan a contar, fuera sin saltos)
         if (w <= 0.0) continue;
         vec2 turn = cells.turn[i];
-        vec2 v = textureGrad(foam_map, foamTurn(turn, q) * kTile + cells.from[i], foamTurn(turn, gx) * kTile, foamTurn(turn, gy) * kTile).rg;
-        fine += w * (v - 0.5);
+        float v = textureGrad(foam_map, foamTurn(turn, q) * kTile + cells.from[i], foamTurn(turn, gx) * kTile, foamTurn(turn, gy) * kTile).r;
+        value += w * (v - 0.5);
         energy += w * w;
         if (w > heaviest) {
             heaviest = w;
             most = i;
-            most_value = v.r;
+            most_value = v;
         }
     }
-    fine = clamp(fine / sqrt(max(energy, 1e-4)) + 0.5, 0.0, 1.0);  // (mezclar quita contraste: se devuelve)
+    value = value / sqrt(max(energy, 1e-4)) + 0.5;  // (mezclar quita contraste: se devuelve)
 
-    // De cerca, burbujas pequenas y bordes rotos: la misma textura, cinco
-    // veces mas menuda. Y el relieve: el escalon hacia el sol.
+    // De cerca, las burbujas: la misma red cinco veces mas menuda deshace los bordes, y las pompas de un dedo dan el grano.
     const mat2 kTurnBack = mat2(0.8, -0.6, 0.6, 0.8);
     const float kTileClose = 1.0 / 0.83;
     float close = 1.0 - smoothstep(0.003, 0.02, pixel);
-    vec2 small = vec2(0.5);
+    float bubbles = 0.42;
     if (close > 0.0) {
-        small = textureLod(foam_map, kTurnBack * (q + fine * 0.6) * kTileClose, max(texels + log2(kTileClose), 0.0)).rg;
+        vec2 small = textureLod(foam_map, kTurnBack * q * kTileClose, max(texels + log2(kTileClose), 0.0)).rg;
+        bubbles = mix(bubbles, small.g, close);
+        // (en el borde y donde hay poca, la red menuda manda mas: se deshace en burbujas, no acaba en un filo)
+        float loose = 1.0 - smoothstep(0.02, 0.30, value - (1.0 - local));
+        value += ((small.r - 0.5) * mix(0.12, 0.34, loose) + (small.g - 0.42) * mix(0.06, 0.16, loose)) * close;
     }
-    float relief = (small.g - 0.5) * 0.7 * close;
+    value = clamp(value, 0.0, 1.0);
+
+    float inside = value - (1.0 - local);  // > 0: dentro de un hilo
+    float blur = min(pixel * 6.0, 0.5);
+    float edge = smoothstep(-0.015 - blur * 0.5, 0.10 + blur * 0.5, inside);
+    float thick = clamp(inside / max(local * 0.9, 0.2), 0.0, 1.0);
+    // El hilo fino deja ver el agua entre sus burbujas; donde se amontona, no.
+    float cover = edge * (0.26 + 0.74 * sqrt(thick)) * clamp(0.38 + 0.95 * bubbles + 0.75 * thick, 0.0, 1.0);
+    float sunk = smoothstep(-0.42, 0.02, inside) * local;
+
+    // El relieve: el escalon hacia el sol.
+    float relief = (bubbles - 0.42) * 0.9;
     if (pixel < 0.05) {
         vec2 turn = cells.turn[most];
-        float toward = textureLod(foam_map, foamTurn(turn, q + to_sun * (0.035 + pixel)) * kTile + cells.from[most], max(texels + log2(kTile), 0.0)).r;
-        relief += (most_value - toward) * 2.2 * (1.0 - smoothstep(0.03, 0.05, pixel));
+        float toward = textureLod(foam_map, foamTurn(turn, q + to_sun * (0.03 + pixel)) * kTile + cells.from[most], max(texels + log2(kTile), 0.0)).r;
+        relief += (most_value - toward) * 1.5 * (1.0 - smoothstep(0.03, 0.05, pixel));
     }
-    relief = clamp(relief, -1.0, 1.0);
-    fine.r = clamp(fine.r + (small.r - 0.5) * 0.36 * close, 0.0, 1.0);
-    fine.g = mix(fine.g, fine.g * 0.3 + small.g * 0.7, close);
-
-    float inside = fine.r - (1.0 - local);  // > 0: dentro de un hilo
-    float blur = min(pixel * 6.0, 0.5);
-    float lace = smoothstep(-0.03 - blur * 0.5, 0.17 + blur * 0.5, inside);
-    float film = smoothstep(-0.34, 0.05, inside) * (0.05 + 0.27 * fine.g) * smoothstep(0.02, 0.2, local);
-    float thick = clamp(inside / max(local * 0.85, 0.16), 0.0, 1.0) * (0.35 + 0.65 * fine.g);
-    return vec3(mix(max(lace, film), local, far) * smoothstep(0.0, 0.06, density), mix(thick, local * 0.6, far), relief);
+    relief = clamp(relief, -0.8, 0.8);
+    return vec4(mix(cover, local * 0.77, far) * some, mix(thick * (0.80 + 0.45 * bubbles), local * 0.6, far), relief * (1.0 - far), mix(sunk, local, far) * some);
 }
 // La espuma de la lamina que sube por la arena: el dibujo va con ella (lo pintan igual la malla del agua y la arena).
 // Es mas menuda que la del mar: hilos de un par de dedos.
-vec3 shoreWashLace(vec2 p, ShoreSheet at, vec2 gx, vec2 gy, vec2 to_sun, float density) {
+vec4 shoreWashLace(vec2 p, ShoreSheet at, vec2 gx, vec2 gy, vec2 to_sun, float density) {
     const float kFiner = 2.1;
     return foamLace((p - at.toward * at.drag) * kFiner + at.seed * 211.0, gx * kFiner, gy * kFiner, to_sun, density);
 }

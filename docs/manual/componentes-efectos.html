@@ -23,7 +23,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.0</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.1</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -137,6 +137,23 @@
     <tr><td>Enviar eventos<br><code>send_collision_events</code></td><td>si/no</td><td>si</td><td></td><td>Eventos ParticleCollision (el emisor y lo que toca)</td></tr>
   </tbody>
 </table>
+<h3 id="WeaponTrail">Estela de arma <code>WeaponTrail</code></h3>
+<p>La estela que deja una espada, un hacha o una lanza al cortar el aire. Va en el objeto del arma, con el principio y la punta de la hoja en su espacio; sigue el arco del golpe aunque el juego vaya a pocos FPS y tuerce lo que hay detras. Se enciende sola cuando la hoja gira deprisa (<em>Velocidad minima</em>), sin eventos en la animacion. Estilos: acero, energia, fuego y hielo.</p>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Activa<br><code>enabled</code></td><td>si/no</td><td>si</td><td></td><td>Apagada, lo que ya hay se deshace y no sale mas</td></tr>
+    <tr><td>Estilo<br><code>style</code></td><td>opcion</td><td>Acero</td><td>Acero, Energia, Fuego, Hielo</td><td>Acero: el aire que corta la hoja, casi transparente. Energia, Fuego y Hielo brillan</td></tr>
+    <tr><td>Principio de la hoja<br><code>base</code></td><td>Vec3 (metros)</td><td>(0; 0,15; 0)</td><td></td><td>En el espacio del objeto (m): donde empieza el filo, junto a la empunadura</td></tr>
+    <tr><td>Punta de la hoja<br><code>tip</code></td><td>Vec3 (metros)</td><td>(0; 1; 0)</td><td></td><td>En el espacio del objeto (m)</td></tr>
+    <tr><td>Color<br><code>color</code></td><td>Color</td><td>(1; 1; 1)</td><td></td><td>Multiplica al del estilo</td></tr>
+    <tr><td>Brillo<br><code>intensity</code></td><td>numero</td><td>1</td><td>0 a 20</td><td></td></tr>
+    <tr><td>Opacidad<br><code>opacity</code></td><td>numero</td><td>1</td><td>0 a 1</td><td></td></tr>
+    <tr><td>Duracion<br><code>lifetime</code></td><td>numero</td><td>0,2</td><td>0,03 a 2</td><td>Lo que tarda en deshacerse (s): 0.15 a 0.25 para una espada</td></tr>
+    <tr><td>Velocidad minima<br><code>min_speed</code></td><td>numero</td><td>4</td><td>0 a 50</td><td>Lo rapido que tiene que ir la punta respecto a la empunadura para que se vea (m/s). 0 = siempre</td></tr>
+    <tr><td>Aire<br><code>distortion</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Cuanto tuerce el aire lo que hay detras</td></tr>
+  </tbody>
+</table>
 <h3 id="FluidWorld">Mundo de líquidos <code>FluidWorld</code></h3>
 <table>
   <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
@@ -166,11 +183,17 @@
     <tr><td>Tamaño de las esferas<br><code>render_radius</code></td><td>numero</td><td>1,3</td><td>0,5 a 3</td><td>x radio de particula: mas = superficie mas llena</td></tr>
     <tr><td>Suavizado<br><code>smoothing</code></td><td>numero</td><td>1</td><td>0 a 2</td><td>Superficie mas lisa (0 = ver las gotas)</td></tr>
     <tr><td>Grosor<br><code>thickness</code></td><td>numero</td><td>1</td><td>0 a 5</td><td>Escala de la absorcion (color mas intenso)</td></tr>
-    <tr><td>Refracción<br><code>refraction</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Cuanto se deforma lo que hay detras</td></tr>
+    <tr><td>Refracción<br><code>refraction</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Cuanto se deforma lo que hay detras (1 = la real de cada liquido)</td></tr>
+    <tr><td>Espuma y rocío<br><code>foam</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Cuanta espuma, burbujas y gotas finas saca el movimiento</td></tr>
+    <tr><td>Cáusticas<br><code>caustics</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>Sombra coloreada y luz del sol concentrada bajo el liquido (0 = sin ellas)</td></tr>
+    <tr><td>Se seca en<br><code>wetness</code></td><td>numero</td><td>45</td><td>0 a 600</td><td>Segundos que sigue mojado lo que toca el liquido (0 = no moja)</td></tr>
     <tr><td>Ver partículas<br><code>debug_particles</code></td><td>si/no</td><td>no</td><td></td><td>Dibuja las particulas sin superficie (depuracion)</td></tr>
     <tr><td colspan="5"><strong class="text-white">Líquido personalizado</strong></td></tr>
     <tr><td>Color<br><code>custom_color</code></td><td>Color</td><td>(0,3; 0,05; 0,45)</td><td></td><td>Color difuso (lo que se ve con grosor)</td></tr>
     <tr><td>Absorción<br><code>custom_absorption</code></td><td>Color HDR</td><td>(2; 6; 1,5)</td><td></td><td>1/m por canal: mas = mas opaco en ese color</td></tr>
+    <tr><td>Turbidez<br><code>custom_turbidity</code></td><td>numero</td><td>-1</td><td>-1 a 2000</td><td>1/m que dispersa: 0 = transparente, 10 = miel, 300 = opaco; -1 = segun la absorcion</td></tr>
+    <tr><td>Índice de refracción<br><code>custom_refraction_index</code></td><td>numero</td><td>1,34</td><td>1 a 2,5</td><td>Agua 1,33; aceite 1,47; miel 1,50</td></tr>
+    <tr><td>Rugosidad<br><code>custom_roughness</code></td><td>numero</td><td>0,05</td><td>0 a 1</td><td>De la superficie: 0,02 = espejo</td></tr>
     <tr><td>Emisión<br><code>custom_emission</code></td><td>Color HDR</td><td>(0; 0; 0)</td><td></td><td>Brillo propio (HDR)</td></tr>
     <tr><td>Viscosidad<br><code>custom_viscosity</code></td><td>numero</td><td>0,2</td><td>0 a 1</td><td></td></tr>
     <tr><td>Cohesión<br><code>custom_cohesion</code></td><td>numero</td><td>1</td><td>0 a 5</td><td></td></tr>
@@ -271,7 +294,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.0. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.1. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -387,7 +410,7 @@
     let suggested = [], indexing = null;
     const loadIndex = () => indexing ??= new Promise((ok, fail) => {
       const s = document.createElement("script");
-      s.src = "search.js?v=48d2c3371e"; s.onload = ok; s.onerror = fail;
+      s.src = "search.js?v=ab0e753862"; s.onload = ok; s.onerror = fail;
       document.head.append(s);
     }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
       .catch(() => { indexing = null; });

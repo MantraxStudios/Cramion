@@ -46,6 +46,7 @@ layout(location = 9, component = 2) out vec2 v_river;  // rio: x = agua blanca (
 layout(location = 10) flat out vec4 v_wave_seed;  // ... y su azar: el de la cresta mas cercana (xy) y el de la espuma (z); w = m que la ha llevado
 layout(location = 11) out vec4 v_shore;     // olas de orilla: llegada, hondura, pendiente, mar abierto (0 = no hay)
 layout(location = 12) out vec4 v_shore_way; // y a que punto de la orilla van (xy) y hacia donde (zw)
+layout(location = 13) out vec3 v_before;    // donde estaba esta agua en el cuadro anterior (vectores de movimiento)
 
 // Fuera de la vista de la camara por mas de `r` metros.
 bool outOfSight(vec3 p, float r) {
@@ -128,6 +129,7 @@ void main() {
         float moved = 2.0 + 3.0 * (push.mesh == 1u ? water.ocean.y : b.waves.x) + 3.0 * water.shore.y;
         if ((v_hole.z > 0.0 && max(inside.x, inside.y) < v_hole.z - 2.5 * spacing) || outOfSight(base, 3.0 * spacing + moved)) {
             v_world_position = base;
+            v_before = base;
             v_normal = vec3(0.0, 1.0, 0.0);
             v_uv = in_uv;
             v_flow = in_flow;
@@ -157,13 +159,22 @@ void main() {
     }
     float depth = push.mesh == 2u ? kDeepWater : waterDepthSmooth(base.xz, base.y);
     bool fft = push.mesh == 1u && oceanAvailable();
+    float dt = water.time_count.w;
+    vec3 moved_by = vec3(0.0);  // lo que se ha movido desde el cuadro anterior
     if (fft) {
         // Con la camara a ras, la misma cuenta exacta que lensAbove.
         offset = water.lens.y > 0.5 && spacing < 0.25 ? oceanDisplacementExact(p, spacing, oceanShoal(depth))
                                                       : oceanDisplacementAt(p, spacing, oceanShoal(depth)).xyz;
+        // (Las dos con el mismo filtro: la cuenta exacta contra la otra daba un temblor de centimetros.)
+        if (dt > 0.0) moved_by = oceanDisplacementAt(p, spacing, oceanShoal(depth)).xyz - oceanDisplacementBefore(p, spacing, oceanShoal(depth));
     } else {
         float distance_to_camera = length(camera.position.xz - base.xz);
         offset = gerstnerWaves(b, p, t, max(distance_to_camera, 1.0), depth, normal, jacobian);
+        if (dt > 0.0) {
+            vec3 other_normal;
+            float other_jacobian;
+            moved_by = offset - gerstnerWaves(b, p, t - dt, max(distance_to_camera, 1.0), depth, other_normal, other_jacobian);
+        }
     }
     v_height = offset.y;
     if (surf) {
@@ -188,9 +199,33 @@ void main() {
             vec2 froth = shoreFroth(site, wave);
             float bump = 1.0 - textureLod(foam_map, froth / 17.0, max(log2(spacing * 30.0), 0.0)).g;
             float heap = 1.0 - textureLod(foam_map, froth.yx / 43.0 + 0.31, max(log2(spacing * 12.0), 0.0)).g;  // y montones de un metro
-            float lump = ((bump - 0.35) * 0.42 + (heap - 0.40) * 0.55) * wave.roller * min(wave.size, 1.2);
+            float tuft = 1.0 - textureLod(foam_map, froth.yx / 7.3 + 0.63, max(log2(spacing * 70.0), 0.0)).g;  // (de un palmo corto)
+            // En una ola pequena, bultos pequenos: con los de un metro parecia una cuerda.
+            float big = smoothstep(0.25, 1.0, wave.size);
+            float lump = ((bump - 0.35) * mix(0.18, 0.42, big) + (heap - 0.40) * 0.55 * big + (tuft - 0.38) * mix(0.42, 0.20, big)) *
+                         wave.roller * min(wave.size, 1.2);
             offset.y += max(lump, -0.45 * wave.height);
             offset.xz += site.toward * (lump * 0.6);
+        }
+        if (dt > 0.0) {
+            // El agua blanca que rueda va con su cresta; lo demas sube, baja y va y viene en su sitio, con la red de espuma.
+            ShoreSea sea_before = shoreSea(t - dt, 1.0, 0.0);
+            sea_before.grain = sea.grain;
+            ShoreWave was = shoreWave(sea_before, site);
+            float reach = 14.0 * dt + 0.02;  // (mas que eso en un cuadro: es otra ola)
+            float advance = was.ahead - wave.ahead;
+            // Su dibujo (shoreFroth) avanza con ella, rueda y se mide por la cara: lo que se mueve por el suelo es lo que
+            // cambia en este sitio entre lo que cambia por metro.
+            float face = mix(-0.3, 1.0, smoothstep(-0.2, 0.3, wave.ahead / max(wave.front, 0.01)));
+            float rolled = dot(shoreFroth(site, was) - shoreFroth(site, wave), site.toward) / max(1.0 - face * wave.rise, 0.6);
+            bool same = advance > 0.0 && advance < reach && abs(rolled) < 2.0 * reach;
+            rolled = same ? rolled : 0.0;
+            advance = same ? advance : 0.0;
+            float dragged = wave.drift - was.drift;
+            dragged = wave.trail > 0.02 && abs(dragged) < reach && all(equal(was.seed, wave.seed)) ? dragged : 0.0;
+            float rolling = smoothstep(0.15, 0.5, wave.roller) * (1.0 - smoothstep(0.30, 0.75, -wave.ahead / max(wave.size, 0.05)));
+            moved_by.xz += site.toward * mix(clamp(wave.push - was.push, -reach, reach) + dragged, rolled, rolling);
+            moved_by.y += mix(clamp(wave.height - was.height, -reach, reach), wave.rise * (rolled - advance), rolling);
         }
         v_shore = vec4(site.travel, site.depth, site.slope, site.open);
         // Unos trozos de la cresta llegan antes que otros: su cara mira algo de lado.
@@ -208,6 +243,7 @@ void main() {
     if (push.mesh < 2u) world.y += rippleAt(world.xz, base.y, spacing).x;
 
     v_world_position = world;
+    v_before = world - moved_by;
     v_normal = normal;
     v_uv = in_uv;
     v_flow = in_flow;

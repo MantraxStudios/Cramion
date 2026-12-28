@@ -1,0 +1,159 @@
+// Asfalto de carretera de montana, con sus marcas y sus anos.
+//
+// La malla trae en las UV los metros (x = del eje hacia el monte, y = a lo
+// largo) y en el color de vertice lo que cambia por tramos: r = apartadero del
+// mirador, g = linea central continua (curvas), b = medio ancho / 16 y a = el
+// numero del tramo (la semilla de sus parches y sus grietas).
+//
+// La foto del .crmat (2 m) da el arido; aqui se le quita la repeticion y se
+// ponen las rodadas, las juntas de betun, los parches, la pintura gastada y la
+// grava que se come los bordes.
+
+property texture asfalto                        // el mismo del .crmat, para mezclarlo girado
+property texture grava                          // la del terreno de al lado
+property range desgaste = 0.45 (0, 1)           // de la pintura
+property range grietas = 0.6 (0, 1)             // juntas selladas con betun
+property range suciedad = 0.5 (0, 1)            // tierra en los bordes
+
+// Una linea de pintura de `ancho` metros centrada en `centro`.
+float raya(float u, float centro, float ancho, float borde) {
+    return smoothstep(ancho * 0.5 + borde, ancho * 0.5 - borde, abs(u - centro));
+}
+
+void surface(inout Surface s) {
+    vec2 m = s.uv * 2.0;                        // metros (el .crmat repite cada 2 m)
+    vec2 w = s.worldPosition.xz;
+    float huella = max(length(fwidth(m)), 1e-4);
+    float u = m.x, a = abs(u);
+    float medio = VERTEX_COLOR.b * 16.0;        // hasta donde llega el asfalto del lado del mar
+    float apartadero = VERTEX_COLOR.r;
+    float semilla = floor(VERTEX_COLOR.a * 255.0 + 0.5);
+
+    // --- Arido sin baldosas: la misma foto girada y corrida, por manchas ---
+    vec2 q = mat2(0.80, 0.60, -0.60, 0.80) * w * 0.41 + 0.37;
+    float mezcla = smoothstep(0.40, 0.60, noise(w * 0.55) * 0.7 + noise(w * 1.9 + 9.0) * 0.3);
+    vec3 color = toLinear(mix(s.albedo, texture(asfalto, q).rgb, mezcla));
+    float rugosidad = s.roughness;
+
+    // Tono a lo largo: tandas de extendido y manchas grandes.
+    float tanda = noise(vec2(floor(w.x * 0.012 + w.y * 0.009) * 7.3, 2.0));
+    color *= 0.86 + 0.20 * tanda + 0.22 * (fbm(w * 0.09) - 0.5);
+
+    // --- Rodadas: el arido pulido por las ruedas, y el goteo en medio ---
+    float carril = abs(a - 1.80);
+    float rodada = exp(-pow((carril - 0.76) / 0.26, 2.0)) * (1.0 - apartadero * step(u, -3.6));
+    float goteo = exp(-pow(carril / 0.30, 2.0)) * smoothstep(0.35, 0.75, fbm(vec2(u * 2.0, m.y * 0.35)));
+    float calle = 1.0 - smoothstep(3.3, 3.7, a);
+    color *= 1.0 + calle * (0.10 * rodada - 0.24 * goteo);
+    rugosidad -= calle * (0.10 * rodada + 0.12 * goteo);
+
+    // --- Parches: rectangulos de asfalto mas nuevo, con su cordon de betun ---
+    vec2 celda = floor(vec2(u / 1.9, m.y / 6.0));
+    vec3 azar = vec3(pcgHash3(uvec3(ivec3(ivec2(celda) + 512, int(semilla))))) / 4294967295.0;
+    float parche = 0.0;
+    if (azar.x > 0.93 && a < 3.4) {
+        vec2 c = fract(vec2(u / 1.9, m.y / 6.0)) - 0.5;
+        vec2 lado = vec2(0.30 + azar.y * 0.16, 0.16 + azar.z * 0.28);
+        vec2 d = (abs(c) - lado) * vec2(1.9, 6.0);
+        float fuera = max(d.x, d.y);
+        parche = smoothstep(0.01, -0.01, fuera);
+        float cordon = smoothstep(0.05, 0.02, abs(fuera));
+        color = mix(color, color * 0.62, parche);
+        color = mix(color, vec3(0.012), cordon * 0.85);
+        rugosidad = mix(rugosidad, 0.42, cordon);
+    }
+
+    // --- Grietas selladas: una a lo largo de la junta y otras atravesadas ---
+    float ondula = (fbm(vec2(w.x * 0.8 + w.y * 0.8, 3.0)) - 0.5) * 0.35;
+    float junta = smoothstep(0.035, 0.018, abs(u + 0.32 + ondula));
+    float tramo = smoothstep(0.52, 0.60, noise(w * 0.045 + 31.0));
+    float cruce = m.y / 12.0;
+    float que = hash(vec2(floor(cruce) + 3.0, semilla * 1.7 + 11.0));
+    float corte = abs(fract(cruce) - 0.5 + (fbm(vec2(u * 0.9, floor(cruce) * 5.0 + que * 9.0)) - 0.5) * 0.10) * 12.0;
+    float traves = smoothstep(0.034, 0.016, corte) * step(0.62, que) * (1.0 - smoothstep(3.6, 4.0, a));
+    float betun = clamp(max(junta * tramo, traves), 0.0, 1.0) * grietas * (1.0 - smoothstep(0.02, 0.09, huella) * 0.6);
+    color = mix(color, vec3(0.010, 0.010, 0.011), betun * 0.92);
+    rugosidad = mix(rugosidad, 0.30, betun);
+    s.normal = normalize(mix(s.normal, s.vertexNormal, betun * 0.8));
+
+    // --- Fisuras finas: piel de cocodrilo por zonas; solo de cerca ---
+    float zona = smoothstep(0.50, 0.66, fbm(w * 0.16 + 40.0));
+    float cerca = 1.0 - smoothstep(0.006, 0.022, huella);
+    if (zona * cerca > 0.01) {
+        vec2 torcido = w * 1.55 + vec2(fbm(w * 2.1), fbm(w * 2.1 + 17.0)) * 0.55;
+        vec3 vo = voronoi(torcido);
+        float fisura = 1.0 - smoothstep(0.004, 0.014 + huella, (vo.y - vo.x) * 0.5);
+        fisura *= smoothstep(0.30, 0.55, noise(w * 1.1 + 5.0)) * zona * cerca * (1.0 - betun);
+        color *= 1.0 - 0.72 * fisura;
+        s.occlusion *= 1.0 - 0.6 * fisura;
+        rugosidad = mix(rugosidad, 0.98, fisura);
+    }
+
+    // --- El apartadero: otra tanda, con su junta, goteos de los que aparcan ---
+    float lado = apartadero * smoothstep(-3.50, -3.66, u);
+    color *= 1.0 + 0.13 * lado;
+    float costura = apartadero * smoothstep(0.018 + 0.040 * noise(w * 2.1), 0.006, abs(u + 3.78 + (fbm(w * 1.4) - 0.5) * 0.16 + (noise(w * 0.31) - 0.5) * 0.34));
+    float junta_t = lado * smoothstep(0.030, 0.012, abs(fract(m.y / 7.5) - 0.5) * 7.5 + (noise(w * 3.0) - 0.5) * 0.02);
+    float sellado = clamp(max(costura, junta_t), 0.0, 1.0) * smoothstep(0.34, 0.56, noise(w * 0.7 + 70.0));
+    color = mix(color, vec3(0.012, 0.012, 0.013), sellado * 0.90);
+    rugosidad = mix(rugosidad, 0.52, sellado);
+    s.normal = normalize(mix(s.normal, s.vertexNormal, sellado * 0.8));
+    vec2 plaza = floor(w / 0.32);                  // goteos sueltos, no charcos
+    vec3 gota = vec3(pcgHash3(uvec3(ivec3(ivec2(plaza) + 4096, 77)))) / 4294967295.0;
+    float d_gota = length(fract(w / 0.32) - 0.25 - gota.xy * 0.5) * 0.32;
+    float mancha = smoothstep(0.60, 0.74, noise(w * 0.42 + 23.0));
+    float aceite = smoothstep(0.012 + gota.z * 0.045, 0.004, d_gota + (fbm(w * 31.0) - 0.5) * 0.020) * step(0.35, gota.z) * mancha * max(lado, calle * 0.45);
+    color *= 1.0 - 0.50 * aceite;
+    // Lo que ensucia de verdad un asfalto viejo: nubes de tono, sin borde.
+    color *= 1.0 + 0.30 * (fbm(w * 0.33 + 3.0) - 0.5) + 0.16 * (fbm(w * 1.25 + 8.0) - 0.5);
+    rugosidad = mix(rugosidad, 0.40, aceite * 0.75);
+
+    // --- Goma: parejas de rodadas en arco, de los que salen derrapando ---
+    vec2 sitio = floor(w / 17.0);
+    vec3 huellas = vec3(pcgHash3(uvec3(ivec3(ivec2(sitio) + 2048, 131)))) / 4294967295.0;
+    if (huellas.x > 0.38) {
+        vec2 c = (fract(w / 17.0) - 0.5) * 17.0;
+        float giro = huellas.y * 6.2831853, radio = 9.0 + huellas.z * 16.0;
+        vec2 centro = vec2(cos(giro), sin(giro)) * radio;
+        float corona = length(c - centro) - radio;
+        float arco = smoothstep(0.115, 0.075, abs(abs(corona) - 0.78));
+        float tope = 1.0 - smoothstep(4.5, 7.6, length(c));
+        float a_trozos = smoothstep(0.30, 0.62, fbm(vec2(atan(c.y - centro.y, c.x - centro.x) * radio * 0.55, corona * 0.6) + huellas.xy * 9.0));
+        float raya_ = 0.65 + 0.35 * noise(vec2(corona * 95.0, 3.0));     // las estrias del dibujo
+        float goma = arco * tope * a_trozos * raya_ * (1.0 - smoothstep(-0.2, 0.5, -(medio - a)) );
+        color = mix(color, vec3(0.012, 0.012, 0.013), goma * 0.62);
+        rugosidad = mix(rugosidad, 0.60, goma * 0.7);
+    }
+
+    // --- Pintura: arcenes y eje, gastada por el arido ---
+    float borde = max(huella * 0.7, 0.006);
+    float discontinua = step(fract(m.y / 8.0), 0.375);
+    float eje = raya(u, 0.0, 0.11, borde) * max(discontinua, step(0.5, VERTEX_COLOR.g));
+    float arcen = raya(u, 3.50, 0.13, borde) + raya(u, -3.50, 0.13, borde) * mix(1.0, step(fract(m.y / 2.0), 0.5), step(0.35, apartadero));
+    float pintura = clamp(eje + arcen, 0.0, 1.0);
+    float grano = dot(s.albedo, vec3(0.333));
+    float comido = smoothstep(0.30, 0.62, fbm(w * 5.0) * 0.62 + (grano - 0.32) * 0.9 + rodada * calle * 0.10);
+    pintura *= 1.0 - comido * desgaste * 1.35;
+    color = mix(color, vec3(0.60, 0.595, 0.565) * (0.80 + 0.2 * fbm(w * 1.3)), clamp(pintura, 0.0, 1.0));
+    rugosidad = mix(rugosidad, 0.62, pintura);
+    s.normal = normalize(mix(s.normal, s.vertexNormal, pintura * 0.45));
+
+    // --- Bordes: el asfalto se deshace en la grava, y la tierra lo ensucia ---
+    float orilla = u < 0.0 ? medio - a : 4.0 - a;       // metros hasta el canto
+    float mordido = (fbm(w * 2.2) - 0.5) * 0.34 + (noise(w * 9.0) - 0.5) * 0.10;
+    float ancho_arena = 0.75 + 1.5 * apartadero;       // al pie del pretil se junta mas
+    float arena = smoothstep(ancho_arena, -0.05, orilla + (fbm(w * 0.7) - 0.5) * (1.1 + 1.3 * apartadero)) * suciedad;
+    arena *= 0.55 + 0.45 * smoothstep(0.35, 0.65, noise(w * 6.0));
+    vec3 tierra = toLinear(texture(grava, w * 0.5).rgb);
+    color = mix(color, tierra * 0.95, arena * 0.55);
+    rugosidad = mix(rugosidad, 0.95, arena);
+    if (u < 0.0) {
+        float suelo = smoothstep(0.06, -0.06, orilla - 0.22 + mordido);
+        color = mix(color, tierra, suelo);
+        rugosidad = mix(rugosidad, 0.96, suelo);
+    }
+
+    s.albedo = toSrgb(color);
+    s.roughness = clamp(rugosidad, 0.2, 1.0);
+    s.metallic = 0.0;
+}

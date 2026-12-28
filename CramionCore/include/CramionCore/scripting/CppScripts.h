@@ -210,7 +210,8 @@ public:
     // carpeta (vacia: Library/CppScripts/export), sin tocar la DLL ni las
     // clases del editor. Los objetos -O2 se reutilizan de una vez a otra.
     // Bloquea hasta terminar (como compile()).
-    CppCompileResult compileForExport(const std::filesystem::path& folder = {});
+    // portable_paths: sin rutas de este PC en la DLL (cppbuild::Request).
+    CppCompileResult compileForExport(const std::filesystem::path& folder = {}, bool portable_paths = false);
 
     // --- Depurar (3.1) ---
     // El proceso donde corren los scripts: CramionScriptHost o, con la DLL

@@ -15,7 +15,7 @@ namespace cramion::gfx {
 namespace {
 
 struct GpuWaterUniform {
-    core::Vec4 time_count{};     // x = tiempo, y = cuerpos, z = cuerpo con la camara dentro (-1), w = tiempo del oceano
+    core::Vec4 time_count{};     // x = tiempo, y = cuerpos, z = cuerpo con la camara dentro (-1), w = s desde el cuadro anterior (0 = no se sabe)
     core::Vec4 ripple{};         // ondas de lo que se mueve: x = 1 si hay
     core::Vec4 cascade_size{};   // lado de cada cascada del oceano (m)
     core::Vec4 cascade_slope{};  // varianza de la pendiente de cada cascada
@@ -239,13 +239,26 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
     blend_attachment.alphaBlendOp = vk::BlendOp::eAdd;
     blend_attachment.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                                       vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
+    // Segunda salida: su movimiento, encima del del G-buffer (solo la superficie lo escribe; el fondo, la linea y las gotas no).
+    own_motion_ = !compat::lite() && device.independentBlendSupported();
+    vk::PipelineColorBlendAttachmentState motion_blend = blend_attachment;
+    motion_blend.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG;
+    const std::uint32_t outputs = own_motion_ ? 2u : 1u;
+    const std::array<vk::PipelineColorBlendAttachmentState, 2> surface_states = {blend_attachment, motion_blend};
+    const std::array<vk::PipelineColorBlendAttachmentState, 2> color_states = {blend_attachment, vk::PipelineColorBlendAttachmentState{}};
+    const std::array<vk::Format, 2> output_formats = {color_format, GBuffer::kVelocityFormat};
     vk::PipelineColorBlendStateCreateInfo blend{};
-    blend.setAttachments(blend_attachment);
+    blend.attachmentCount = outputs;
+    blend.pAttachments = surface_states.data();
+    vk::PipelineColorBlendStateCreateInfo color_blend{};
+    color_blend.attachmentCount = outputs;
+    color_blend.pAttachments = color_states.data();
     const std::array<vk::DynamicState, 2> dynamic_states = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
     vk::PipelineDynamicStateCreateInfo dynamic{};
     dynamic.setDynamicStates(dynamic_states);
     vk::PipelineRenderingCreateInfo rendering{};
-    rendering.setColorAttachmentFormats(color_format);
+    rendering.colorAttachmentCount = outputs;
+    rendering.pColorAttachmentFormats = output_formats.data();
     rendering.depthAttachmentFormat = depth_format;
     vk::GraphicsPipelineCreateInfo info{};
     info.pNext = &rendering;
@@ -259,28 +272,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
     info.layout = *layout_;
-    // Lo que tapa el agua va en su segunda salida, y el alfa de la imagen lleva la mascara reactiva de la espuma que corre
-    // (water.frag, kTwoSources). Sin mezcla de dos fuentes (o en el modo compatible), como siempre.
-    if (!compat::lite() && device.physicalDevice().getFeatures().dualSrcBlend == VK_TRUE) {
-        vk::PipelineColorBlendAttachmentState two_sources = blend_attachment;
-        two_sources.srcColorBlendFactor = vk::BlendFactor::eSrc1Alpha;
-        two_sources.dstColorBlendFactor = vk::BlendFactor::eOneMinusSrc1Alpha;
-        two_sources.srcAlphaBlendFactor = vk::BlendFactor::eOne;
-        two_sources.dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
-        vk::PipelineColorBlendStateCreateInfo two_blend{};
-        two_blend.setAttachments(two_sources);
-        const VkBool32 yes = VK_TRUE;
-        const vk::SpecializationMapEntry entry{0, 0, sizeof(VkBool32)};
-        const vk::SpecializationInfo specialization{1, &entry, sizeof(yes), &yes};
-        std::array<vk::PipelineShaderStageCreateInfo, 2> two_stages = shader_stages;
-        two_stages[1].pSpecializationInfo = &specialization;
-        vk::GraphicsPipelineCreateInfo two_info = info;
-        two_info.setStages(two_stages);
-        two_info.pColorBlendState = &two_blend;
-        pipeline_ = compat::makeGraphicsPipeline(device, two_info);
-    } else {
-        pipeline_ = compat::makeGraphicsPipeline(device, info);
-    }
+    pipeline_ = compat::makeGraphicsPipeline(device, info);
 
     // --- Gotas y neblina de las olas de orilla: carteles sin vertices (salen de su numero), detras de la profundidad ---
     {
@@ -300,6 +292,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         spray_info.pVertexInputState = &no_input;
         spray_info.pDepthStencilState = &only_test;
         spray_info.pRasterizationState = &spray_raster;
+        spray_info.pColorBlendState = &color_blend;
         spray_pipeline_ = compat::makeGraphicsPipeline(device, spray_info);
     }
 
@@ -316,8 +309,10 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         vk::PipelineColorBlendAttachmentState opaque{};
         opaque.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                                 vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
+        const std::array<vk::PipelineColorBlendAttachmentState, 2> under_states = {opaque, vk::PipelineColorBlendAttachmentState{}};
         vk::PipelineColorBlendStateCreateInfo under_blend{};
-        under_blend.setAttachments(opaque);
+        under_blend.attachmentCount = outputs;
+        under_blend.pAttachments = under_states.data();
         vk::GraphicsPipelineCreateInfo under_info = info;
         under_info.setStages(under_stages);
         under_info.pVertexInputState = &no_input;
@@ -333,7 +328,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         }};
         vk::GraphicsPipelineCreateInfo line_info = under_info;
         line_info.setStages(line_stages);
-        line_info.pColorBlendState = &blend;
+        line_info.pColorBlendState = &color_blend;
         line_pipeline_ = compat::makeGraphicsPipeline(device, line_info);
 
         // Lo mojado: las rocas y los muros multiplican el color (rgb) y la rugosidad
@@ -438,6 +433,8 @@ void WaterPass::createOceanImage(const VulkanDevice& device, OceanImage& out, vk
     view_info.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, mips, 0, layers};
     if (usage & vk::ImageUsageFlagBits::eSampled) out.sampled = vk::raii::ImageView(device.handle(), view_info);
     view_info.subresourceRange.levelCount = 1;
+    // (Los shaders solo escriben en las de este cuadro; las del anterior siguen en lectura.)
+    if (usage & vk::ImageUsageFlagBits::eSampled) view_info.subresourceRange.layerCount = std::min(layers, kOceanCascades);
     out.storage = vk::raii::ImageView(device.handle(), view_info);
 }
 
@@ -490,7 +487,7 @@ void WaterPass::createOcean(const VulkanDevice& device) {
     createOceanImage(device, fft_image_, kFftFormat, kOceanCascades * 2, 1, vk::ImageUsageFlagBits::eStorage);
     const auto usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
                        vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
-    createOceanImage(device, displacement_, kOceanFormat, kOceanCascades, ocean_mips_, usage);
+    createOceanImage(device, displacement_, kOceanFormat, kOceanCascades * 2, ocean_mips_, usage);  // (y el del cuadro anterior)
     createOceanImage(device, derivatives_, kOceanFormat, kOceanCascades, ocean_mips_, usage);
 
     createOceanSampler(device);
@@ -556,6 +553,7 @@ void WaterPass::createOcean(const VulkanDevice& device) {
     const vk::Image disp = *displacement_.image;
     const vk::Image deriv = *derivatives_.image;
     const std::uint32_t mips = ocean_mips_;
+    constexpr std::uint32_t kBoth = kOceanCascades * 2;  // este cuadro y el anterior
     device.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
         using Stage = vk::PipelineStageFlagBits2;
         using Access = vk::AccessFlagBits2;
@@ -564,17 +562,19 @@ void WaterPass::createOcean(const VulkanDevice& device) {
                                     kOceanCascades * 2),
                        imageBarrier(disp, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
                                     Stage::eNone, Access::eNone, Stage::eClear, Access::eTransferWrite, 0, mips,
-                                    kOceanCascades),
+                                    kBoth),
                        imageBarrier(deriv, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
                                     Stage::eNone, Access::eNone, Stage::eClear, Access::eTransferWrite, 0, mips,
                                     kOceanCascades)});
         const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, mips, 0, kOceanCascades};
         const vk::ClearColorValue zero{std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}};
-        cmd.clearColorImage(disp, vk::ImageLayout::eTransferDstOptimal, zero, range);
+        vk::ImageSubresourceRange both = range;
+        both.layerCount = kBoth;
+        cmd.clearColorImage(disp, vk::ImageLayout::eTransferDstOptimal, zero, both);
         cmd.clearColorImage(deriv, vk::ImageLayout::eTransferDstOptimal, zero, range);
         barriers(cmd, {imageBarrier(disp, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                                     Stage::eClear, Access::eTransferWrite, Stage::eVertexShader | Stage::eFragmentShader,
-                                    Access::eShaderSampledRead, 0, mips, kOceanCascades),
+                                    Access::eShaderSampledRead, 0, mips, kBoth),
                        imageBarrier(deriv, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                                     Stage::eClear, Access::eTransferWrite, Stage::eVertexShader | Stage::eFragmentShader,
                                     Access::eShaderSampledRead, 0, mips, kOceanCascades)});
@@ -863,8 +863,13 @@ void WaterPass::prepare(std::uint32_t frame) {
         }
     }
     camera_body_ = cameraBody(camera_lens_);
+    if (main_view_) {
+        time_step_ = time_ - time_before_;
+        if (time_before_ < 0.0f || time_step_ < 0.0f || time_step_ > 0.25f || !own_motion_) time_step_ = 0.0f;
+        time_before_ = time_;
+    }
     data.time_count = core::Vec4{time_, static_cast<float>(bodies_.size() + (voxel_body >= 0 ? 1 : 0)),
-                                 static_cast<float>(camera_body_), std::fmod(std::max(time_, 0.0f), period)};
+                                 static_cast<float>(camera_body_), main_view_ ? time_step_ : 0.0f};
     if (voxel_body >= 0) data.bodies[voxel_body] = voxel_look_;
     const WaterFieldUniform around = field_.uniform();
     data.ripple = around.ripple;
@@ -979,6 +984,31 @@ void WaterPass::recordSimulation(const vk::raii::CommandBuffer& cmd, std::uint32
 
     // Mip 0 para escribir (General, conserva la espuma), el resto para copiar.
     const vk::ImageLayout previous = vk::ImageLayout::eShaderReadOnlyOptimal;
+    // Antes, el oleaje que habia pasa a las capas del cuadro anterior: con la diferencia sale el movimiento de cada punto.
+    if (own_motion_) {
+        const auto before = [&](vk::ImageLayout from, vk::ImageLayout to, vk::PipelineStageFlags2 src, vk::AccessFlags2 src_access,
+                                vk::PipelineStageFlags2 dst, vk::AccessFlags2 dst_access) {
+            vk::ImageMemoryBarrier2 b = imageBarrier(disp, from, to, src, src_access, dst, dst_access, 0, mips, kOceanCascades);
+            b.subresourceRange.baseArrayLayer = kOceanCascades;
+            return b;
+        };
+        barriers(cmd, {imageBarrier(disp, previous, vk::ImageLayout::eTransferSrcOptimal, readers, Access::eShaderSampledRead,
+                                    Stage::eCopy, Access::eTransferRead, 0, mips, kOceanCascades),
+                       before(vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal, readers, Access::eShaderSampledRead,
+                              Stage::eCopy, Access::eTransferWrite)});
+        std::vector<vk::ImageCopy> copies(mips);
+        for (std::uint32_t m = 0; m < mips; ++m) {
+            const std::uint32_t size = std::max(kOceanResolution >> m, 1u);
+            copies[m].srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, m, 0, kOceanCascades};
+            copies[m].dstSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, m, kOceanCascades, kOceanCascades};
+            copies[m].extent = vk::Extent3D{size, size, 1};
+        }
+        cmd.copyImage(disp, vk::ImageLayout::eTransferSrcOptimal, disp, vk::ImageLayout::eTransferDstOptimal, copies);
+        barriers(cmd, {imageBarrier(disp, vk::ImageLayout::eTransferSrcOptimal, previous, Stage::eCopy, Access::eTransferRead,
+                                    readers, Access::eShaderSampledRead, 0, mips, kOceanCascades),
+                       before(vk::ImageLayout::eTransferDstOptimal, previous, Stage::eCopy, Access::eTransferWrite, readers,
+                              Access::eShaderSampledRead)});
+    }
     barriers(cmd, {imageBarrier(disp, previous, vk::ImageLayout::eGeneral, readers, Access::eShaderSampledRead,
                                 Stage::eComputeShader, Access::eShaderStorageRead | Access::eShaderStorageWrite, 0, 1,
                                 kOceanCascades),

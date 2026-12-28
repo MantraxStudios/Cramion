@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Plantillas · Documentación de Cramion</title>
-  <meta name="description" content="Vacío, Tercera persona, IA, Mundo de bloques, MMO RPG, Criaturas, Online, Mundo abierto y las tuyas.">
+  <meta name="description" content="Vacío, acción en primera y en tercera persona, el valle del río, el coche hiperrealista y las tuyas.">
   <meta name="theme-color" content="#232323">
   <link rel="icon" href="../img/icon.png">
   <script>
@@ -13,7 +13,7 @@
   </script>
   <link rel="canonical" href="https://cramion.mantraxstudios.com/manual/plantillas.html">
   <meta property="og:title" content="Plantillas · Documentación de Cramion">
-  <meta property="og:description" content="Vacío, Tercera persona, IA, Mundo de bloques, MMO RPG, Criaturas, Online, Mundo abierto y las tuyas.">
+  <meta property="og:description" content="Vacío, acción en primera y en tercera persona, el valle del río, el coche hiperrealista y las tuyas.">
   <meta property="og:image" content="https://cramion.mantraxstudios.com/medios/compartir.jpg">
   <link rel="preload" href="../letra/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="manual.css?v=ba006b237b">
@@ -23,7 +23,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.0</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.1</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -84,7 +84,7 @@
       <div class="doc-inner">
         <nav class="crumbs" aria-label="Ruta"><a href="index.html">Documentación</a><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span>Empieza aquí</span><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg><span class="here">Plantillas</span></nav>
         <h1>Plantillas</h1>
-        <p class="lede">Vacío, Tercera persona, IA, Mundo de bloques, MMO RPG, Criaturas, Online, Mundo abierto y las tuyas.</p>
+        <p class="lede">Vacío, acción en primera y en tercera persona, el valle del río, el coche hiperrealista y las tuyas.</p>
         <details class="toc-inline"><summary>En esta página <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><nav class="onpage"></nav></details>
         <div class="body">
 <p>
@@ -100,11 +100,13 @@
     <tr><td><code>Acción en primera persona</code></td><td>Un asalto a una nave industrial: fusil y pistola, enemigos que se cubren, objetivos, pausa y final.</td></tr>
     <tr><td><code>Acción en tercera persona</code></td><td>Un patio de contenedores al atardecer: cámara al hombro, coberturas, voltereta y los mismos enemigos.</td></tr>
     <tr><td><code>Mundo: valle del río</code></td><td>Un valle de bosque de 2 × 2 km para recorrerlo a pie, con su río, sus playas de cantos, hora, clima y un vuelo de cámara.</td></tr>
+    <tr><td><code>Coche hiperrealista</code></td><td>Un deportivo en un estudio de fotografía y en una carretera de costa, para mirarlo de cerca y para conducirlo.</td></tr>
   </tbody>
 </table>
 <p>
   Se abren con DLSS (o TAA donde no lo hay), la luz por rayos si tu gráfica la tiene y 60 FPS de objetivo. Los modelos, las fotos y
-  los sonidos son de uso libre; de dónde sale cada uno está en <code>Assets/Creditos.txt</code> del proyecto.
+  los sonidos se pueden usar en tu juego; de dónde sale cada uno está en los créditos de la carpeta <code>Assets</code> del proyecto. El
+  coche pide que se nombre a su autor.
 </p>
 
 <h3 id="primera-persona">Acción en primera persona</h3>
@@ -143,6 +145,28 @@
   otro humanoide y conservar los clips.
 </p>
 
+<h3 id="coche">Coche hiperrealista</h3>
+<p>
+  Dos escenas: un <strong>estudio</strong> para elegir pintura, llantas y luces, y una <strong>carretera de costa</strong> para conducir.
+</p>
+<table>
+  <thead><tr><th>Tecla</th><th>Acción</th></tr></thead>
+  <tbody>
+    <tr><td>W A S D, Espacio</td><td>Conducir, freno de mano (con mando: gatillos, palanca y B)</td></tr>
+    <tr><td>Q, E</td><td>Bajar y subir de marcha</td></tr>
+    <tr><td>C, V</td><td>Cambiar de cámara, ver los detalles</td></tr>
+    <tr><td>P, R</td><td>Que conduzca solo, volver a la carretera</td></tr>
+    <tr><td>F</td><td>Modo foto; dentro, H oculta la interfaz</td></tr>
+    <tr><td>1 a 8, N, M</td><td>Pintura, llantas, brillo o satinado</td></tr>
+    <tr><td>G, B</td><td>En el estudio: girar la plataforma, cambiar las luces</td></tr>
+    <tr><td>T</td><td>Path tracing en tiempo real (con una gráfica de rayos)</td></tr>
+  </tbody>
+</table>
+<p>
+  El coche parte de <em>Rear-Engine Sports Coupe</em>, de vinish.dev, con licencia CC BY 4.0. Si tu juego lo usa, deja en sus créditos la
+  línea de <code>Assets/CREDITOS.txt</code>.
+</p>
+
 <h3 id="mundo">Mundo: valle del río</h3>
 <p>
   Terreno esculpido por el río, laderas con cientos de miles de árboles de verdad, rocas escaneadas y agua con el color de lo que
@@ -178,7 +202,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.0. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.1. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -294,7 +318,7 @@
     let suggested = [], indexing = null;
     const loadIndex = () => indexing ??= new Promise((ok, fail) => {
       const s = document.createElement("script");
-      s.src = "search.js?v=48d2c3371e"; s.onload = ok; s.onerror = fail;
+      s.src = "search.js?v=ab0e753862"; s.onload = ok; s.onerror = fail;
       document.head.append(s);
     }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
       .catch(() => { indexing = null; });

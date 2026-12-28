@@ -63,7 +63,7 @@ layout(std430, set = 0, binding = 21) readonly buffer Spawns { vec4 spawns[]; };
 layout(push_constant) uniform Push {
     uint stage;
     uint extra;      // SPAWN: cuantas
-    uint iteration;
+    uint iteration;  // SPAWN: desde cual de la lista del frame
     uint first;      // 1 = primer subpaso del frame
 } push;
 
@@ -248,11 +248,13 @@ void main() {
         if (i >= push.extra) return;
         uint index = count + i;
         if (index >= sim.counts.x) return;
-        vec4 p = spawns[i * 2u];
-        vec4 v = spawns[i * 2u + 1u];
+        vec4 p = spawns[(push.iteration + i) * 2u];
+        vec4 v = spawns[(push.iteration + i) * 2u + 1u];
         pos_a[index] = p;
         vel_a[index] = vec4(v.xyz, 0.0);
-        info_a[index] = vec4(v.w, 1.0, 0.0, 0.0);
+        // w: numero al azar de la particula (parte entera) y su temperatura (decimales).
+        uint seed = fluidPcg(index + fluidPcg(floatBitsToUint(p.x) ^ fluidPcg(floatBitsToUint(p.y) + floatBitsToUint(p.z))));
+        info_a[index] = vec4(v.w, 1.0, 0.0, float(seed & 1023u) + (materialOf(p.w).params.w > 0.0 ? 0.999 : 0.0));
         return;
     }
     if (push.stage == STAGE_COMMIT) {
@@ -452,6 +454,10 @@ void main() {
         vec3 cohesion = vec3(0.0);
         vec3 w = vec3(0.0);
         float r_rest = 2.0 * sim.kernel.y;
+        // Aire atrapado (Ihmsen 2012): vecinas que chocan entre si (y no las que
+        // caen juntas: un chorro liso es transparente).
+        float clash = 0.0;
+        float clash_weight = 0.0;
         ivec3 c = cellCoord(pi);
         for (int z = -1; z <= 1; ++z)
         for (int y = -1; y <= 1; ++y)
@@ -471,6 +477,10 @@ void main() {
                 FluidMaterialGpu mj = materialOf(pj.w);
                 visc += vij * wij * 0.5 * (mi.absorb_visc.a + mj.absorb_visc.a);
                 weight += wij;
+                float apart = length(vij);
+                float near = 1.0 - len / h;
+                clash += (apart + dot(vij, r) / max(len, 1e-5)) * near;
+                clash_weight += near;
                 // Rotacional (Macklin y Muller): v_ij x grad_pj W = grad_pi W x v_ij.
                 // Al reves daba -w y el confinamiento frenaba los remolinos.
                 w += cross(spikyGrad(r, len), vij) * inv_rest;
@@ -485,6 +495,8 @@ void main() {
         vec3 v = vi + visc / max(weight, 1e-8) + cohesion * sim.extra.x * dt;
         vel_b[i] = vec4(v, vi4.w);
         omega[i] = vec4(w, length(w));
+        // (m/s de choque; con pocas vecinas no hay liquido que lo atrape)
+        scalar[i].z = clash / max(clash_weight, 1.5);
         return;
     }
     if (push.stage == STAGE_FINAL) {
@@ -518,17 +530,20 @@ void main() {
                 v += mi.emission_vort.a * h * cross(n, omega[i].xyz) * dt;
             }
         }
-        // Espuma: rapido y en la superficie (pocos vecinos); se apaga sola.
+        // Aire: donde el liquido choca consigo mismo con energia. Las burbujas
+        // suben y se van solas.
         float density = scalar[i].y;
-        float speed = length(v);
-        float kinetic = smoothstep(1.8, 5.5, speed);
-        float surface = 1.0 - smoothstep(0.55, 0.95, density);
-        float fresh = kinetic * (0.35 + 0.65 * surface) * mi.params.x;
+        float fresh = smoothstep(0.75, 3.4, scalar[i].z) * smoothstep(0.8, 3.2, length(v)) * mi.params.x;
         vec4 info = info_b[i];
-        float foam = max(info.z * exp(-dt * 1.2), fresh);
+        float foam = info.z * exp(-dt * 2.2);
+        foam = max(foam, mix(foam, fresh, 1.0 - exp(-dt * 40.0)));
         pos_a[i] = pi4;
         vel_a[i] = vec4(v, age);
-        info_a[i] = vec4(info.x, density, foam, 0.0);
+        // Decimales de w: la temperatura de la lava o, en los demas, el tiempo
+        // que lleva suelta (0..1 s: el rocio se va abriendo).
+        float extra = fract(info.w);
+        if (mi.params.w <= 0.0) extra = density < 0.4 ? min(extra + dt * 1.6, 0.999) : max(extra - dt * 6.0, 0.0);
+        info_a[i] = vec4(info.x, density, foam, floor(info.w) + extra);
         return;
     }
 }

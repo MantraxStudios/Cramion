@@ -54,6 +54,7 @@ BuildConfigs loadBuildConfigs(const std::filesystem::path& file) {
                 b.show_engine_loading = c.value("show_engine_loading", b.show_engine_loading);
                 b.vr = c.value("vr", b.vr);
                 b.dedicated_server = c.value("dedicated_server", b.dedicated_server);
+                b.script_sources = c.value("script_sources", b.script_sources);
                 b.allow_mods = c.value("allow_mods", b.allow_mods);
                 b.graphics_lock = c.value("graphics_lock", b.graphics_lock);
                 b.crash_report_url = c.value("crash_report_url", b.crash_report_url);
@@ -135,6 +136,7 @@ bool saveBuildConfigs(const std::filesystem::path& file, const BuildConfigs& con
                         {"show_engine_loading", b.show_engine_loading},
                         {"vr", b.vr},
                         {"dedicated_server", b.dedicated_server},
+                        {"script_sources", b.script_sources},
                         {"allow_mods", b.allow_mods},
                         {"graphics_lock", b.graphics_lock},
                         {"crash_report_url", b.crash_report_url},

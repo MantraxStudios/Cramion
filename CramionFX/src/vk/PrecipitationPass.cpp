@@ -26,10 +26,13 @@ struct GpuPrecipitation {
     core::Vec4 light;      // rgb = luz de las gotas (HDR lineal), w = destello del rayo
     core::Vec4 bolt_info;  // x = brillo del rayo, y = segmentos
     core::Vec4 bolt[2 * PrecipitationPass::kMaxBoltSegments];
+    core::Vec4 lamp_position[PrecipitationFrame::kMaxLamps];   // xyz, w = alcance (0 = no hay)
+    core::Vec4 lamp_color[PrecipitationFrame::kMaxLamps];      // rgb por su intensidad, w = coseno del borde de dentro
+    core::Vec4 lamp_direction[PrecipitationFrame::kMaxLamps];  // w = coseno del borde de fuera (-2 = puntual)
 };
 
 struct PushConstants {
-    std::int32_t mode = 0;  // 0 lluvia, 1 nieve, 2 polvo, 3 salpicaduras, 4 rayo
+    std::int32_t mode = 0;  // 0 lluvia, 1 nieve, 2 polvo, 3 salpicaduras, 4 rayo, 5 cortinas
     std::int32_t count = 0;
     std::int32_t pad[2] = {0, 0};
 };
@@ -37,7 +40,9 @@ struct PushConstants {
 constexpr std::uint32_t kMaxRain = 110000;
 constexpr std::uint32_t kMaxSnow = 90000;
 constexpr std::uint32_t kMaxDust = 60000;
-constexpr std::uint32_t kMaxSplashes = 4000;
+constexpr std::uint32_t kMaxSplashes = 5000;  // golpes, de kSplashPieces piezas cada uno
+constexpr std::uint32_t kSplashPieces = 6;
+constexpr std::uint32_t kMaxSheets = 110;
 
 }  // namespace
 
@@ -214,7 +219,8 @@ bool PrecipitationPass::prepare(const VulkanDevice& device, std::uint32_t frame,
     counts.rain = std::min(scaled(s.rain, kMaxRain), kMaxRain);
     counts.snow = std::min(scaled(s.snow, kMaxSnow), kMaxSnow);
     counts.dust = std::min(scaled(s.dust, kMaxDust), kMaxDust);
-    counts.splashes = s.splashes ? std::min(scaled(s.rain, kMaxSplashes), kMaxSplashes) : 0u;
+    counts.splashes = s.splashes ? std::min(scaled(s.rain, kMaxSplashes), kMaxSplashes) * kSplashPieces : 0u;
+    counts.sheets = s.rain > 0.05f ? std::min(scaled(0.35f + 0.65f * s.rain, kMaxSheets), kMaxSheets) : 0u;
     counts.bolt = s.bolt_brightness > 0.001f
                       ? static_cast<std::uint32_t>(std::min<std::size_t>(s.bolt.size() / 2, kMaxBoltSegments))
                       : 0u;
@@ -233,6 +239,11 @@ bool PrecipitationPass::prepare(const VulkanDevice& device, std::uint32_t frame,
     data.light = core::Vec4{view.light.x, view.light.y, view.light.z, s.flash};
     data.bolt_info = core::Vec4{s.bolt_brightness, static_cast<float>(counts.bolt), 0.0f, 0.0f};
     for (std::uint32_t i = 0; i < counts.bolt * 2; ++i) data.bolt[i] = s.bolt[i];
+    for (std::size_t i = 0; i < std::min(view.lamps.size(), PrecipitationFrame::kMaxLamps); ++i) {
+        data.lamp_position[i] = view.lamps[i].position_range;
+        data.lamp_color[i] = view.lamps[i].color_inner;
+        data.lamp_direction[i] = view.lamps[i].direction_outer;
+    }
     buffers_[frame].write(&data, sizeof(data));
 
     const vk::DescriptorBufferInfo buffer_info{*buffers_[frame].handle(), 0, sizeof(GpuPrecipitation)};
@@ -245,8 +256,8 @@ bool PrecipitationPass::prepare(const VulkanDevice& device, std::uint32_t frame,
     }};
     device.handle().updateDescriptorSets(writes, nullptr);
 
-    last_count_ = counts.rain + counts.snow + counts.dust + counts.splashes;
-    return counts.rain + counts.snow + counts.dust + counts.splashes + counts.bolt > 0;
+    last_count_ = counts.rain + counts.snow + counts.dust + counts.splashes + counts.sheets;
+    return last_count_ + counts.bolt > 0;
 }
 
 void PrecipitationPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport) const {
@@ -270,6 +281,7 @@ void PrecipitationPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t
     draw(additive_pipeline_, 4, counts.bolt);
     draw(alpha_pipeline_, 2, counts.dust);
     draw(alpha_pipeline_, 1, counts.snow);
+    draw(alpha_pipeline_, 5, counts.sheets);
     draw(alpha_pipeline_, 0, counts.rain);
     draw(alpha_pipeline_, 3, counts.splashes);
 }

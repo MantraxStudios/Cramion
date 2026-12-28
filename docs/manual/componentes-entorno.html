@@ -23,7 +23,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.0</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.1</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -101,7 +101,6 @@
     <tr><td>Tipo<br><code>cloud_type</code></td><td>numero</td><td>0,45</td><td>0 a 1</td><td>0 = estratos (capa baja y plana), 0.5 = cumulos, 1 = cumulonimbos (torres de tormenta)</td></tr>
     <tr><td>Altura de la base (m)<br><code>cloud_height</code></td><td>numero</td><td>1500</td><td>0 a 12000</td><td>A que altitud empiezan. Baja (200 a 1500) = mar de nubes con las montanas asomando; alta (3000 a 12000) = nubes de altura. La camara puede subir, atravesarlas y verlas desde arriba</td></tr>
     <tr><td>Grosor (m)<br><code>cloud_thickness</code></td><td>numero</td><td>2800</td><td>100 a 12000</td><td>Cuanto pueden crecer hacia arriba desde la base</td></tr>
-    <tr><td>Altura de la cima (m)<br><code>cloud_top</code></td><td>numero</td><td>4300</td><td>100 a 24000</td><td>Hasta donde llegan las torres: la base mas el grosor. Al cambiarla cambia el grosor (no se guarda en la escena)</td></tr>
     <tr><td>Viento<br><code>wind_speed</code></td><td>numero</td><td>10</td><td>0 a 60</td><td>Velocidad a la que se mueven</td></tr>
     <tr><td>Direccion del viento<br><code>wind_direction</code></td><td>numero</td><td>30</td><td>0 a 360</td><td></td></tr>
     <tr><td>Sombras en el suelo<br><code>cloud_shadows</code></td><td>si/no</td><td>si</td><td></td><td>Las nubes tapan el sol: sus sombras recorren el terreno</td></tr>
@@ -150,7 +149,7 @@
     <tr><td colspan="5"><strong class="text-white">Clima</strong></td></tr>
     <tr><td>Clima<br><code>weather</code></td><td>opcion</td><td>Despejado</td><td>Despejado, Nubes, Cubierto, Niebla, Llovizna, Lluvia, Tormenta, Nevada ligera, Nieve, Ventisca, Tormenta de arena</td><td>Al cambiarlo pasa a el poco a poco (Transicion)</td></tr>
     <tr><td>Transicion<br><code>transition_time</code></td><td>numero</td><td>8</td><td>0 a 300</td><td>Segundos que tarda en pasar de un clima a otro</td></tr>
-    <tr><td>Nubes de mas o de menos<br><code>extra_clouds</code></td><td>numero</td><td>0</td><td>-1 a 1</td><td>Se suma a las que trae el clima: 0,15 pone unos cumulos en un dia despejado</td></tr>
+    <tr><td>Nubes de mas o de menos<br><code>extra_clouds</code></td><td>numero</td><td>0</td><td>-1 a 1</td><td>Se suma a las que trae el clima: 0.15 pone unos cumulos en un dia despejado; -0.2 abre claros en uno nublado</td></tr>
     <tr><td>Clima al azar<br><code>random_weather</code></td><td>si/no</td><td>no</td><td></td><td>Cambia solo, con probabilidades segun la estacion</td></tr>
     <tr><td>Duracion minima<br><code>min_duration</code></td><td>numero</td><td>120</td><td>5 a 3600</td><td></td></tr>
     <tr><td>Duracion maxima<br><code>max_duration</code></td><td>numero</td><td>360</td><td>5 a 7200</td><td></td></tr>
@@ -190,7 +189,7 @@
   </tbody>
 </table>
 <h3 id="FogVolume">Volumen de niebla <code>FogVolume</code></h3>
-<p>Niebla local (caja o esfera, estirada con el Transform) con su densidad, color, borde suave, caida con la altura y grumos, iluminada por el sol, el cielo y las luces con sus sombras, y con la suya propia. Una esfera grande con ruido 1 y grumos de unos 20 m (escala 0,05) hace de nube baja. Necesita la luz volumetrica del post-proceso.</p>
+<p>Niebla local (caja o esfera, estirada con el Transform) con su densidad, color, borde suave, caida con la altura y grumos, iluminada por el sol, el cielo y las luces con sus sombras, y con la suya propia. Una esfera grande con ruido 1 y grumos de unos 20 m hace de nube baja. Necesita la luz volumetrica del post-proceso.</p>
 <table>
   <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
   <tbody>
@@ -237,7 +236,7 @@
     <tr><td>&nbsp;&nbsp;&nbsp;Sin repeticion (esta capa)<br><code>no_repeat</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>1 = trozos de la textura al azar (hierba, tierra, roca); 0 = en baldosas. Las capas que se llaman adoquinado, baldosas, ladrillo o tablas van en baldosas solas</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Estratos<br><code>strata</code></td><td>numero</td><td>0,35</td><td>0 a 1</td><td>Bancos horizontales en las paredes de una capa triplanar. 0 = sin ellos</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Mapa de superficie<br><code>surface_map</code></td><td>texto</td><td>(vacio)</td><td></td><td>Imagen con la oclusion (R), la rugosidad (G) y la altura (B) de la textura</td></tr>
-    <tr><td>&nbsp;&nbsp;&nbsp;Relieve de cerca<br><code>relief</code></td><td>numero</td><td>0</td><td>0 a 0,5</td><td>Alto en metros de las piedras y los surcos de la textura. 0 = plana</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Relieve de cerca (m)<br><code>relief</code></td><td>numero</td><td>0</td><td>0 a 0,5</td><td>Alto de las piedras y los surcos de la textura. 0 = plana</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: textura<br><code>second_albedo</code></td><td>texto</td><td>(vacio)</td><td></td><td>Otra foto del mismo suelo: se alterna con la primera por zonas (con &quot;Sin repeticion&quot;)</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: normal map<br><code>second_normal</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: mapa de superficie<br><code>second_surface</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
@@ -245,7 +244,7 @@
     <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: cantidad<br><code>second_amount</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td>Parte del suelo de la capa que la lleva</td></tr>
     <tr><td>Mezcla por altura<br><code>height_blend</code></td><td>si/no</td><td>no</td><td></td><td>Las capas se mezclan por su altura (mapa de altura o alfa de la textura): la roca asoma entre la hierba</td></tr>
     <tr><td>Contraste de la mezcla<br><code>blend_contrast</code></td><td>numero</td><td>0,6</td><td>0 a 1</td><td>0 = transicion suave, 1 = corte duro</td></tr>
-    <tr><td>Sin repeticion<br><code>no_repeat</code></td><td>si/no</td><td>si</td><td></td><td>Las texturas no se repiten en cuadricula, ni de cerca ni a lo lejos: cada trozo de suelo ensena una parte distinta, las paredes no se estiran y las capas se mezclan por su altura. Ver <a href="terreno-avanzado.html#sin-repeticion">Suelo sin repeticion</a></td></tr>
+    <tr><td>Sin repeticion<br><code>no_repeat</code></td><td>si/no</td><td>si</td><td></td><td>Las texturas no se repiten en cuadricula, ni de cerca ni a lo lejos: cada trozo de suelo ensena una parte distinta, las paredes no se estiran y las capas se mezclan por su altura</td></tr>
     <tr><td>Manchas del suelo<br><code>variation</code></td><td>numero</td><td>1</td><td>0 a 2</td><td>Cambios grandes de tono y claridad (de 7 a 300 m). 0 = ninguno</td></tr>
     <tr><td>Relieve de cerca<br><code>close_relief</code></td><td>si/no</td><td>si</td><td></td><td>Piedras y surcos con volumen y su sombra hasta 12 m de la camara, en las capas con &quot;Relieve de cerca (m)&quot;</td></tr>
   </tbody>
@@ -303,7 +302,7 @@
     <tr><td>&nbsp;&nbsp;&nbsp;Sin repeticion (esta capa)<br><code>no_repeat</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>1 = trozos de la textura al azar (hierba, tierra, roca); 0 = en baldosas. Las capas que se llaman adoquinado, baldosas, ladrillo o tablas van en baldosas solas</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Estratos<br><code>strata</code></td><td>numero</td><td>0,35</td><td>0 a 1</td><td>Bancos horizontales en las paredes de una capa triplanar. 0 = sin ellos</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Mapa de superficie<br><code>surface_map</code></td><td>texto</td><td>(vacio)</td><td></td><td>Imagen con la oclusion (R), la rugosidad (G) y la altura (B) de la textura</td></tr>
-    <tr><td>&nbsp;&nbsp;&nbsp;Relieve de cerca<br><code>relief</code></td><td>numero</td><td>0</td><td>0 a 0,5</td><td>Alto en metros de las piedras y los surcos de la textura. 0 = plana</td></tr>
+    <tr><td>&nbsp;&nbsp;&nbsp;Relieve de cerca (m)<br><code>relief</code></td><td>numero</td><td>0</td><td>0 a 0,5</td><td>Alto de las piedras y los surcos de la textura. 0 = plana</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: textura<br><code>second_albedo</code></td><td>texto</td><td>(vacio)</td><td></td><td>Otra foto del mismo suelo: se alterna con la primera por zonas (con &quot;Sin repeticion&quot;)</td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: normal map<br><code>second_normal</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
     <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: mapa de superficie<br><code>second_surface</code></td><td>texto</td><td>(vacio)</td><td></td><td></td></tr>
@@ -311,7 +310,7 @@
     <tr><td>&nbsp;&nbsp;&nbsp;Segunda version: cantidad<br><code>second_amount</code></td><td>numero</td><td>0,5</td><td>0 a 1</td><td>Parte del suelo de la capa que la lleva</td></tr>
     <tr><td>Mezcla por altura<br><code>height_blend</code></td><td>si/no</td><td>no</td><td></td><td>Las capas se mezclan por su altura (mapa de altura o alfa de la textura): la roca asoma entre la hierba</td></tr>
     <tr><td>Contraste de la mezcla<br><code>blend_contrast</code></td><td>numero</td><td>0,6</td><td>0 a 1</td><td>0 = transicion suave, 1 = corte duro</td></tr>
-    <tr><td>Sin repeticion<br><code>no_repeat</code></td><td>si/no</td><td>si</td><td></td><td>Las texturas no se repiten en cuadricula, ni de cerca ni a lo lejos: cada trozo de suelo ensena una parte distinta, las paredes no se estiran y las capas se mezclan por su altura. Ver <a href="terreno-avanzado.html#sin-repeticion">Suelo sin repeticion</a></td></tr>
+    <tr><td>Sin repeticion<br><code>no_repeat</code></td><td>si/no</td><td>si</td><td></td><td>Las texturas no se repiten en cuadricula, ni de cerca ni a lo lejos: cada trozo de suelo ensena una parte distinta, las paredes no se estiran y las capas se mezclan por su altura</td></tr>
     <tr><td>Manchas del suelo<br><code>variation</code></td><td>numero</td><td>1</td><td>0 a 2</td><td>Cambios grandes de tono y claridad (de 7 a 300 m). 0 = ninguno</td></tr>
     <tr><td>Relieve de cerca<br><code>close_relief</code></td><td>si/no</td><td>si</td><td></td><td>Piedras y surcos con volumen y su sombra hasta 12 m de la camara, en las capas con &quot;Relieve de cerca (m)&quot;</td></tr>
   </tbody>
@@ -335,10 +334,10 @@
     <tr><td>Longitud del mar de fondo<br><code>swell_wavelength</code></td><td>numero</td><td>120</td><td>20 a 600</td><td></td></tr>
     <tr><td>Direccion del mar de fondo<br><code>swell_direction</code></td><td>numero</td><td>0</td><td>-180 a 180</td><td></td></tr>
     <tr><td>Corriente<br><code>flow_speed</code></td><td>numero</td><td>1,5</td><td>0 a 10</td><td></td></tr>
-    <tr><td>Color natural<br><code>natural_color</code></td><td>si/no</td><td>no (si en los rios y lagos nuevos)</td><td></td><td>El color sale de lo que lleva el agua (ver <a href="agua.html#agua-natural">Agua</a>); los tres colores de abajo no cuentan</td></tr>
-    <tr><td>Taninos<br><code>tannin</code></td><td>numero</td><td>2,6</td><td>0 a 20</td><td>Lo que tiñen las hojas: ambar y rojizo</td></tr>
-    <tr><td>Sedimento<br><code>sediment</code></td><td>numero</td><td>2,5</td><td>0 a 2000</td><td>Barro en suspension (g/m3)</td></tr>
-    <tr><td>Algas<br><code>algae</code></td><td>numero</td><td>1</td><td>0 a 200</td><td>Clorofila (mg/m3)</td></tr>
+    <tr><td>Color natural<br><code>natural_color</code></td><td>si/no</td><td>no</td><td></td><td>El color sale de lo que lleva el agua, con sus medidas de verdad: ambar donde cubre poco y casi negra donde cubre en un rio de bosque, verde en un lago, cafe con leche en una riada. Apagado, los colores de abajo</td></tr>
+    <tr><td>Taninos<br><code>tannin</code></td><td>numero</td><td>2,6</td><td>0 a 20</td><td>Lo que sueltan las hojas y la turba (1/m a 440 nm): 0,1 un torrente, de 2 a 4 un rio de bosque, 10 el rio Negro</td></tr>
+    <tr><td>Sedimento<br><code>sediment</code></td><td>numero</td><td>2,5</td><td>0 a 2000</td><td>Barro en suspension (g/m3): 1 un torrente, 20 un rio ancho, 500 una riada</td></tr>
+    <tr><td>Algas<br><code>algae</code></td><td>numero</td><td>1</td><td>0 a 200</td><td>Clorofila (mg/m3): 0,2 un lago alpino, 5 un rio ancho, 40 un estanque verde</td></tr>
     <tr><td>Color (dispersion)<br><code>shallow_color</code></td><td>Color</td><td>(0,1; 0,42; 0,38)</td><td></td><td></td></tr>
     <tr><td>Color profundo<br><code>deep_color</code></td><td>Color</td><td>(0,012; 0,055; 0,075)</td><td></td><td></td></tr>
     <tr><td>Transparencia<br><code>clarity</code></td><td>numero</td><td>4</td><td>0,1 a 60</td><td>Metros hasta que el fondo casi no se ve</td></tr>
@@ -371,7 +370,7 @@
   </tbody>
 </table>
 <h3 id="Foliage">Vegetacion (bosque instanciado) <code>Foliage</code></h3>
-<p>Bosques de <strong>millones de arboles procedurales</strong> (doce especies, tres por mezcla, con hojas y cortezas de foto y hasta seis arboles distintos de cada una) sembrados en segundo plano sobre el terreno, evitando los rios, los lagos, las pendientes y los <em>claros</em>. Tronco y ramas de verdad, cortezas de crestas y de placas, borlas de agujas, racimos de hojas que se iluminan a contraluz, 3 LODs, culling en la GPU, sombras y viento. Ver <a href="mundo-procedural.html#arboles">Arboles procedurales</a>.</p>
+<p>Bosques de <strong>millones de arboles procedurales</strong> (pino, abeto, roble, abedul, palmera o sauce: tres especies por mezcla) sembrados en segundo plano sobre el terreno, evitando los rios, los lagos, las pendientes y los <em>claros</em>. Tronco y ramas de verdad, cortezas de crestas y de placas, borlas de agujas, racimos de hojas que se iluminan a contraluz, 3 LODs, culling en la GPU, sombras y viento. Ver <a href="mundo-procedural.html#arboles">Arboles procedurales</a>.</p>
 <table>
   <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
   <tbody>
@@ -446,9 +445,9 @@
     <tr><td>Humedad<br><code>moisture</code></td><td>numero</td><td>0,45</td><td>0 a 1</td><td>La general del terreno; en lo hondo y en las orillas de rios y lagos sube sola</td></tr>
     <tr><td>Preparar con<br><code>species_preset</code></td><td>botones</td><td></td><td>Todas, Ninguna, Pradera, Bosque, Matorral mediterráneo, Ribera, Montaña, Seco</td><td>Enciende las especies de ese paisaje, y despues quita o pon las que quieras</td></tr>
     <tr><td>Cantidad de todas<br><code>species_amount</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Multiplica la de cada especie (0 = ninguna)</td></tr>
-    <tr><td>Arbustos en corros<br><code>species_groves</code></td><td>numero</td><td>0.9</td><td>0 a 1</td><td>1 = en manchas de 10 a 40 m, con claros limpios entre medias; 0 = repartidos por igual</td></tr>
+    <tr><td>Arbustos en corros<br><code>species_groves</code></td><td>numero</td><td>0,9</td><td>0 a 1</td><td>1 = en manchas de 10 a 40 m, con claros limpios entre medias; 0 = repartidos por igual</td></tr>
     <tr><td>Capa de las piedras<br><code>stone_layer</code></td><td>entero</td><td>-1</td><td>-1 a 7</td><td>Capa del terreno con piedras y guijarros sueltos, si los hay: la grava de una playa (-1 = donde la hierba)</td></tr>
-    <tr><td>Color de las piedras<br><code>stone_tint</code></td><td>color</td><td>1, 1, 1</td><td></td><td>Multiplica su gris: ponlo como el suelo donde estan</td></tr>
+    <tr><td>Color de las piedras<br><code>stone_tint</code></td><td>Color</td><td>(1; 1; 1)</td><td></td><td>Multiplica su gris: ponlo como el suelo donde estan</td></tr>
     <tr><td colspan="5"><strong class="text-white">Hierbas</strong></td></tr>
     <tr><td>Hierba corta<br><code>species_hierba_corta</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 1,1; 1</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Matas bajas, por todo el prado</td></tr>
     <tr><td>Hierba alta<br><code>species_hierba_alta</code> <code>_amount</code> <code>_size</code></td><td>si/no y dos numeros</td><td>si; 1,05; 0,95</td><td>Cantidad 0 a 5; Tamano 0,2 a 3</td><td>Con espiga: asoma del césped, en corros</td></tr>
@@ -544,6 +543,58 @@
     <tr><td>Intensidad de las luces<br><code>light_intensity</code></td><td>numero</td><td>1</td><td>0 a 20</td><td></td></tr>
   </tbody>
 </table>
+<h3 id="FireVolume">Fuego y humo (hoguera, antorcha, explosión...) <code>FireVolume</code></h3>
+<p>Fuego y humo simulados: hoguera, antorcha, chimenea, humo negro, coche ardiendo o explosion (<em>Ajustes de fabrica</em>). La GPU mueve el aire de su caja: la llama sube y se rompe, el humo rueda, el viento lo tumba y rodea los objetos con Collider. Alumbra la escena con lo que de verdad brilla la llama y su humo da sombra. Desde C++: <code>Fire::spawn("Hoguera", posicion)</code>, <code>Fire::explode(posicion)</code>, <code>Fire::play</code>, <code>Fire::stop</code>. Para un incendio que se propaga, el componente <a href="fuego.html">Fuego</a>.</p>
+<table>
+  <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
+  <tbody>
+    <tr><td>Activo<br><code>enabled</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>
+    <tr><td>Preparar con<br><code>preset</code></td><td>botones</td><td></td><td>Hoguera, Antorcha, Chimenea, Humo de chimenea, Humo negro, Coche ardiendo, Explosión</td><td>Pone todos los ajustes de uno de fábrica, y después cambia los que quieras</td></tr>
+    <tr><td>Forma<br><code>source_shape</code></td><td>opcion</td><td>Disco</td><td>Disco, Esfera, Caja</td><td>De donde sale el fuego (o el humo)</td></tr>
+    <tr><td>Tamaño<br><code>source_size</code></td><td>Vec3 (metros)</td><td>(0,6; 0,3; 0,6)</td><td></td><td>Ancho, alto y fondo de lo que arde, en metros (la escala del objeto lo agranda todo)</td></tr>
+    <tr><td>En el suelo<br><code>ground</code></td><td>si/no</td><td>si</td><td></td><td>Con suelo debajo el aire solo entra por los lados. Quítalo en una antorcha o en la boca de una chimenea</td></tr>
+    <tr><td>Cuánto arde<br><code>flame</code></td><td>numero</td><td>1</td><td>0 a 1</td><td>0 = solo humo</td></tr>
+    <tr><td>Altura<br><code>flame_height</code></td><td>numero</td><td>1,15</td><td>0,05 a 30</td><td>Metros que sube sin viento</td></tr>
+    <tr><td>Brillo<br><code>flame_intensity</code></td><td>numero</td><td>1</td><td>0 a 20</td><td></td></tr>
+    <tr><td>Temperatura<br><code>flame_temperature</code></td><td>numero</td><td>1950</td><td>1100 a 6000</td><td>Del centro. De 1500 K (roja) a 2400 K (amarilla clara)</td></tr>
+    <tr><td>Color<br><code>flame_color</code></td><td>Color</td><td>(1; 1; 1)</td><td></td><td>Blanco = el natural. Uno vivo la tiñe entera: azul, verde...</td></tr>
+    <tr><td>Duración de cada lengua<br><code>flame_life</code></td><td>numero</td><td>0</td><td>0 a 10</td><td>Segundos (0 = la que toca a esa altura)</td></tr>
+    <tr><td>Velocidad de salida<br><code>exit_speed</code></td><td>numero</td><td>0,6</td><td>0 a 40</td><td>Con la que sale hacia arriba</td></tr>
+    <tr><td>Humo de la llama<br><code>smoke</code></td><td>numero</td><td>0,3</td><td>0 a 20</td><td>El hollín que deja al apagarse</td></tr>
+    <tr><td>Humo sin llama<br><code>smoke_source</code></td><td>numero</td><td>0</td><td>0 a 40</td><td>El que echa por sí solo: una chimenea, brasas, niebla de máquina</td></tr>
+    <tr><td>Calor del humo<br><code>smoke_heat</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>Lo caliente que sale el humo sin llama: cuanto más, más sube</td></tr>
+    <tr><td>Densidad<br><code>smoke_density</code></td><td>numero</td><td>0,8</td><td>0 a 10</td><td>Lo que tapa</td></tr>
+    <tr><td>Color<br><code>smoke_color</code></td><td>Color</td><td>(0,76; 0,76; 0,77)</td><td></td><td></td></tr>
+    <tr><td>Duración<br><code>smoke_life</code></td><td>numero</td><td>3,5</td><td>0,1 a 120</td><td>Segundos hasta deshacerse</td></tr>
+    <tr><td>Altura<br><code>smoke_height</code></td><td>numero</td><td>3</td><td>0,2 a 200</td><td>Hasta donde se le ve subir. Más alto = celdas más grandes</td></tr>
+    <tr><td>Bultos<br><code>smoke_detail</code></td><td>numero</td><td>0,6</td><td>0 a 1</td><td>Los pequeños, que no caben en la simulación</td></tr>
+    <tr><td>Al rojo<br><code>ember</code></td><td>numero</td><td>0,3</td><td>0 a 1</td><td>Cuánto brilla el humo recién salido de la llama</td></tr>
+    <tr><td>Da sombra<br><code>smoke_shadows</code></td><td>si/no</td><td>si</td><td></td><td>En el suelo y en las cosas</td></tr>
+    <tr><td>Viento del cielo<br><code>sky_wind</code></td><td>si/no</td><td>si</td><td></td><td>El del Cielo, con la fuerza que tiene a esa altura</td></tr>
+    <tr><td>Viento<br><code>wind_speed</code></td><td>numero</td><td>0</td><td>0 a 30</td><td></td></tr>
+    <tr><td>Dirección del viento<br><code>wind_direction</code></td><td>numero</td><td>0</td><td>0 a 360</td><td>0 = hacia +X</td></tr>
+    <tr><td>Subida<br><code>buoyancy</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Fuerza con la que sube lo caliente (1 = la de verdad)</td></tr>
+    <tr><td>Turbulencia<br><code>turbulence</code></td><td>numero</td><td>1</td><td>0 a 4</td><td></td></tr>
+    <tr><td>Remolinos<br><code>swirl</code></td><td>numero</td><td>1</td><td>0 a 4</td><td></td></tr>
+    <tr><td>Enfriamiento<br><code>cooling</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Menos = el humo sigue subiendo más tiempo</td></tr>
+    <tr><td>Rodea los objetos<br><code>obstacles</code></td><td>si/no</td><td>si</td><td></td><td>Los que tienen Collider y los personajes; al moverse, lo apartan</td></tr>
+    <tr><td>Fuerza<br><code>blast</code></td><td>numero</td><td>0</td><td>0 a 40</td><td>Lo que se hincha la bola de fuego (0 = no explota)</td></tr>
+    <tr><td>Durante<br><code>blast_time</code></td><td>numero</td><td>0,32</td><td>0,02 a 3</td><td>Segundos que se hincha</td></tr>
+    <tr><td>Alumbra<br><code>light</code></td><td>si/no</td><td>si</td><td></td><td>Una luz puntual que sigue y parpadea con la llama que se ve</td></tr>
+    <tr><td>Intensidad<br><code>light_intensity</code></td><td>numero</td><td>1</td><td>0 a 20</td><td></td></tr>
+    <tr><td>Alcance<br><code>light_range</code></td><td>numero</td><td>0</td><td>0 a 200</td><td>0 = según la llama</td></tr>
+    <tr><td>Con sombras<br><code>light_shadows</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>
+    <tr><td>Encender al empezar<br><code>play_on_start</code></td><td>si/no</td><td>si</td><td></td><td>Si no, se enciende con Fire.play</td></tr>
+    <tr><td>Arde durante<br><code>duration</code></td><td>numero</td><td>0</td><td>0 a 3600</td><td>Segundos (0 = siempre)</td></tr>
+    <tr><td>Repetir<br><code>loop</code></td><td>si/no</td><td>no</td><td></td><td>Al acabar vuelve a empezar</td></tr>
+    <tr><td>Prende en<br><code>fade_in</code></td><td>numero</td><td>0,8</td><td>0 a 60</td><td></td></tr>
+    <tr><td>Se apaga en<br><code>fade_out</code></td><td>numero</td><td>1,5</td><td>0 a 60</td><td></td></tr>
+    <tr><td>Borrar al acabar<br><code>destroy_when_done</code></td><td>si/no</td><td>no</td><td></td><td>Borra el objeto cuando ya no queda ni humo</td></tr>
+    <tr><td>Ver en el editor<br><code>simulate_in_editor</code></td><td>si/no</td><td>si</td><td></td><td>Sin darle a Play</td></tr>
+    <tr><td>Ancho de la caja<br><code>width</code></td><td>numero</td><td>0</td><td>0 a 200</td><td>Metros que puede ocupar (0 = automático). El viento la ensancha solo</td></tr>
+    <tr><td>Finura<br><code>quality</code></td><td>numero</td><td>1</td><td>0,25 a 2</td><td>Celdas por lado: 0.5 = la mitad (ocho veces menos trabajo)</td></tr>
+  </tbody>
+</table>
 <h3 id="VoxelWorld">Mundo de bloques <code>VoxelWorld</code></h3>
 <p>Un mundo de bloques infinito como Minecraft: biomas, cuevas, minerales, arboles, agua y luz por bloques. Se genera y se malla en hilos de fondo; en el editor, con <em>Vista previa</em>. Ver <a href="cpp-voxel.html">Voxel</a> para la API de C++.</p>
 <p><strong>Arboles y espacio para pelear.</strong> Con <code>tree_density</code> = 1 y <code>clearings</code> = 0 (los valores por defecto) el mundo sale identico al de siempre. Por debajo de 1 los bosques se rompen en manchas grandes (ruido de unos 200 m) con praderas abiertas entre ellas, y dentro de las manchas tambien hay algo menos de arboles; <code>clearings</code> abre ademas claros redondos de 30-60 m dentro de los bosques. Con cualquiera de los dos activo queda una franja sin arboles (hasta 16 m) alrededor de las aldeas, ciudades y sus caminos. Todo depende solo de la semilla: el mismo mundo cada vez. Afecta a los generadores Clasico y Aventura (arboles, abetos, palmeras y cactus; no a la hierba ni a las flores). Los mundos guardados recuerdan con que valores se crearon (<code>world.json</code>); los guardados antes de existir estos campos usan los del componente. Para un juego de combate, prueba <code>tree_density</code> 0,45 y <code>clearings</code> 0,5.</p>
@@ -588,7 +639,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.0. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.1. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -704,7 +755,7 @@
     let suggested = [], indexing = null;
     const loadIndex = () => indexing ??= new Promise((ok, fail) => {
       const s = document.createElement("script");
-      s.src = "search.js?v=48d2c3371e"; s.onload = ok; s.onerror = fail;
+      s.src = "search.js?v=ab0e753862"; s.onload = ok; s.onerror = fail;
       document.head.append(s);
     }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
       .catch(() => { indexing = null; });

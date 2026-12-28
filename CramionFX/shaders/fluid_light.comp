@@ -1,0 +1,169 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Liquidos realistas: la luz del sol a traves del liquido. Un rayo por texel de
+// la vista del sol (fluid_light_front.frag): entra refractandose en la
+// superficie, sigue por el volumen de densidad absorbiendose por color, sale
+// (o no) y llega a lo primero opaco que hay debajo, segun el mapa de sombras
+// del sol. fluid_caustic.vert/.frag pinta con esos rayos un mapa de luz: donde
+// se juntan brilla (causticas) y donde faltan hay sombra.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "fluid_surface_common.glsl"
+
+layout(set = 0, binding = 28) uniform sampler2D light_depth;
+layout(set = 0, binding = 29) uniform sampler2D light_normal;
+layout(set = 0, binding = 30) uniform sampler2D light_shape;
+layout(set = 0, binding = 31) uniform sampler2DArray sun_shadow_map;
+layout(std140, set = 0, binding = 32) uniform ShadowBuffer {
+    mat4 light_view_projection[4];
+    vec4 split_distances;
+    vec4 texel_world_sizes;
+    vec4 params;
+} shadows;
+// Dos vec4 por rayo: xy donde cae (-1..1 en la vista del sol), z si vale;
+// rgb lo que queda de la luz.
+layout(std430, set = 0, binding = 16) writeonly buffer LightRays { vec4 rays[]; };
+
+// Cuanto falta (m, a lo largo del sol) desde un punto hasta lo primero opaco.
+// Negativo: el punto ya esta detras. Muy grande: no hay nada.
+float distanceToSolid(vec3 world) {
+    for (int c = 0; c < 4; ++c) {
+        mat4 m = shadows.light_view_projection[c];
+        vec3 p = (m * vec4(world, 1.0)).xyz;
+        if (any(greaterThan(abs(p.xy), vec2(0.985))) || p.z < 0.0 || p.z > 1.0) continue;
+        vec2 uv = p.xy * 0.5 + 0.5;
+        float solid = textureLod(sun_shadow_map, vec3(uv, float(c)), 0.0).r;
+        float per_metre = length(vec3(m[0][2], m[1][2], m[2][2]));
+        return solid >= 1.0 ? 1.0e3 : (solid - p.z) / max(per_metre, 1.0e-6);
+    }
+    return 1.0e3;
+}
+
+void store(uint at, vec3 landed, vec3 kept, float valid) {
+    vec2 uv = vec2(dot(fw.light_right.xyz, landed) - fw.light_right.w, dot(fw.light_up.xyz, landed) - fw.light_up.w) * fw.light_map.xy;
+    rays[at * 2u] = vec4(uv, valid, 0.0);
+    rays[at * 2u + 1u] = vec4(kept, 0.0);
+}
+
+void main() {
+    ivec2 size = textureSize(light_depth, 0);
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(texel, size))) return;
+    uint at = uint(texel.x + texel.y * size.x);
+    vec2 ndc = (vec2(texel) + 0.5) / vec2(size) * 2.0 - 1.0;
+    vec3 toward = fw.light_toward.xyz;
+    vec3 start = fw.light_right.xyz * (fw.light_right.w + ndc.x * fw.light_map.z) +
+                 fw.light_up.xyz * (fw.light_up.w + ndc.y * fw.light_map.w) + toward * fw.light_toward.w;
+    float depth = texelFetch(light_depth, texel, 0).r;
+    if (depth >= 1.0) {
+        store(at, start, vec3(1.0), 1.0);
+        return;
+    }
+    vec3 p = start - toward * (depth / lightDepthScale());
+    if (distanceToSolid(p) < 0.0) {
+        // Algo opaco tapa el liquido: la luz llega a eso tal cual.
+        store(at, start, vec3(1.0), 1.0);
+        return;
+    }
+    vec4 front = texelFetch(light_normal, texel, 0);
+    vec4 shape = texelFetch(light_shape, texel, 0);
+    float voxel = fw.origin.w;
+    vec3 normal = normalize(front.xyz);
+    bool inside = front.w > 0.35;
+    if (inside) {
+        // A la isosuperficie, con su normal suave.
+        for (int k = 0; k < 2; ++k) {
+            vec4 spline = fieldSpline(p);
+            float steep = length(spline.xyz);
+            if (steep < 0.03) break;
+            normal = spline.xyz / steep;
+            p += normal * clamp((spline.w - kSurface) / steep * voxel, -0.6 * voxel, 0.6 * voxel);
+        }
+        if (dot(normal, toward) < 0.05) normal = normalize(normal + toward * (0.05 - dot(normal, toward)));
+    }
+    FluidMaterialGpu material = ff.materials[min(uint(shape.z + 0.5) - 1u, kFluidMaterials - 1u)];
+    float ior = max(material.optics.x, 1.01);
+    vec3 direction = refract(-toward, normal, 1.0 / ior);
+    vec3 kept = vec3(1.0 - fresnelDielectric(dot(normal, toward), ior));
+    // Lo que se dispersa hacia adelante sigue llegando.
+    vec3 lost = material.absorb_visc.rgb + material.optics.y * (1.0 - 0.75 * max(material.optics.z, 0.0));
+    float metres = 0.0;
+    if (!inside) {
+        // Gota, hilo o lamina.
+        float cosine = max(-dot(direction, normal), 0.05);
+        metres = mix(min(shape.x, 2.0 * ff.kernel.y / cosine), shape.x, shape.y) * 0.9;
+        vec3 second = normalize(mix(-normal, normal + 2.0 * cosine * direction, shape.y));
+        vec3 leaving = refract(direction, -second, ior);
+        p += direction * metres;
+        direction = dot(leaving, leaving) > 1.0e-6 ? normalize(leaving) : -toward;
+        kept *= 1.0 - fresnelDielectric(dot(direction, second), 1.0 / ior);
+    }
+
+    float stride = voxel * 0.9;
+    float before = inside ? 0.6 : 0.0;
+    float gap_before = max(distanceToSolid(p), 0.0);
+    bool landed = false;
+    int faces = 0;
+    for (int k = 0; k < 28; ++k) {
+        vec3 next = p + direction * stride;
+        float gap = distanceToSolid(next);
+        vec4 field = textureLod(fluid_field, volumeUvw(next), 0.0);
+        float density = min(field.x, 1.0);
+        float part = inside ? max(0.5 * (min(before, 1.0) + density), 0.75) : 0.5 * (before + density);
+        if (gap <= 0.0) {
+            float t = clamp(gap_before / max(gap_before - gap, 1.0e-5), 0.0, 1.0);
+            metres += part * stride * t;
+            p = mix(p, next, t);
+            landed = true;
+            break;
+        }
+        metres += part * stride;
+        bool now_inside = density >= kSurface;
+        if (now_inside != inside && !(inside && k < 2)) {
+            float t = clamp((before - kSurface) / (abs(before - density) < 1.0e-4 ? 1.0e-4 : before - density), 0.0, 1.0);
+            vec3 crossing = mix(p, next, t);
+            if (inside && gap < 1.4 * voxel) {
+                // Toca el fondo: no hay aire en medio.
+                p = crossing;
+                gap_before = gap;
+                break;
+            }
+            vec3 outward = fieldSlope(crossing);
+            if (dot(outward, outward) > 1.0e-6 && faces < 4) {
+                outward = normalize(outward);
+                ++faces;
+                float cosine = abs(dot(direction, outward));
+                float eta = inside ? 1.0 / ior : ior;
+                kept *= 1.0 - fresnelDielectric(cosine, eta);
+                vec3 face = dot(direction, outward) > 0.0 ? -outward : outward;
+                vec3 turned = refract(direction, face, 1.0 / eta);
+                if (dot(turned, turned) < 1.0e-6) {
+                    kept = vec3(0.0);
+                    break;
+                }
+                direction = normalize(turned);
+                inside = !inside;
+                p = crossing + direction * voxel * 0.25;
+                before = inside ? 0.6 : 0.4;
+                gap_before = max(distanceToSolid(p), 0.0);
+                continue;
+            }
+        }
+        p = next;
+        before = density;
+        gap_before = gap;
+        stride *= 1.06;
+    }
+    if (!landed) {
+        // Por el aire (o pegado al fondo) hasta lo opaco.
+        float down = max(-dot(direction, toward), 0.15);
+        for (int k = 0; k < 4; ++k) {
+            float gap = distanceToSolid(p);
+            if (gap > 5.0e2) break;
+            p += direction * gap / down;
+        }
+    }
+    store(at, p, kept * exp(-lost * metres * ff.look.z), 1.0);
+}

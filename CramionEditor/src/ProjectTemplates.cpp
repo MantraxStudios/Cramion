@@ -95,6 +95,7 @@ std::vector<BuiltInTemplate> builtIn() {
         templates::fpsTemplate(),
         templates::tpsTemplate(),
         templates::worldTemplate(),
+        templates::carTemplate(),
     };
 }
 

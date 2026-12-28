@@ -82,6 +82,7 @@ struct AndroidPackageInput {
         std::filesystem::path assets_root;  // Assets del proyecto (para los #include)
         std::vector<std::filesystem::path> sources;
         std::filesystem::path host_folder;  // android/ junto al editor
+        bool portable_paths = false;        // __FILE__ sin rutas de este PC (cppbuild::Request)
     } cpp_scripts;
     std::filesystem::path pack;  // el .crpack del juego
     std::string pack_name;       // "Juego.crpack" (dentro de assets/Game/)

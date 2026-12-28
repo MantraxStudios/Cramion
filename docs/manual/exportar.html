@@ -23,7 +23,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.0</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.1</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -236,6 +236,7 @@
     <tr><td><code>Static batching</code></td><td>Combinar las mallas estáticas al exportar.</td></tr>
     <tr><td><code>Mostrar FPS</code></td><td>Para versiones de desarrollo: FPS, CPU, GPU y memoria en una esquina (como el componente Profiler).</td></tr>
     <tr><td><code>Realidad virtual (OpenXR)</code></td><td>Solo Windows. Si hay un casco conectado (SteamVR, Meta Quest Link, WMR...), el juego se ve en él y la ventana hace de espejo; sin casco se juega normal. Ver <a href="realidad-virtual.html">Realidad virtual</a>.</td></tr>
+    <tr><td><code>Incluir el código fuente de los scripts</code></td><td>Marcado por defecto, como hasta la 3.3.0: los <code>.cpp</code> y <code>.h</code> de <code>Assets</code> van dentro del juego, y <strong>quien lo tenga puede leerlos</strong>. Solo hace falta si el paquete lo usa un servidor dedicado de Linux, que los compila al arrancar. Sin marcar, el juego lleva solo los scripts compilados: sin fuentes, sin el <code>.pdb</code> y sin rutas de tu PC (<code>__FILE__</code> es relativo: <code>Assets/Scripts/Jugador.cpp</code>). Desmárcalo antes de publicar tu juego.</td></tr>
     <tr><td><code>Comprobar los assets</code></td><td>Al arrancar: <em>Rápida</em> (por defecto, tamaño y fecha de cada archivo), <em>Completa</em> (su suma: lee todo) o <em>No</em> (solo si cambia el paquete, como antes de la 3.0). Ver <a href="#integridad">Integridad de los assets</a>. Solo con <em>Leer el paquete: Extraer</em>.</td></tr>
     <tr><td><code>Leer el paquete</code></td><td><em>Directo</em> (por defecto desde la 3.1): los assets se leen del <code>.crpack</code> en su sitio, salvo que un script de C++ parezca leer por su cuenta la carpeta descomprimida (entonces se exporta con <em>Extraer</em> y el resumen lo dice). <em>Extraer</em>: se descomprimen al primer arranque, como hasta la 3.0 (<code>pack_mode=extraer</code> en <code>game.ini</code>). <em>Directo siempre</em>: en su sitio aunque un script nombre esa carpeta. Ver <a href="#modo-directo">Paquete sin descomprimir</a>.</td></tr>
     <tr><td><code>Exportar solo lo usado</code></td><td>Apagado por defecto. El paquete lleva solo lo que usan las escenas de la compilación (y lo que se pide): ver <a href="#solo-lo-usado">abajo</a>.</td></tr>
@@ -347,7 +348,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.0. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.1. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -463,7 +464,7 @@
     let suggested = [], indexing = null;
     const loadIndex = () => indexing ??= new Promise((ok, fail) => {
       const s = document.createElement("script");
-      s.src = "search.js?v=48d2c3371e"; s.onload = ok; s.onerror = fail;
+      s.src = "search.js?v=ab0e753862"; s.onload = ok; s.onerror = fail;
       document.head.append(s);
     }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
       .catch(() => { indexing = null; });

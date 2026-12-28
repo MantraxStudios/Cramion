@@ -1,5 +1,51 @@
 # Cambios
 
+## 4.1.0
+
+**Agua, lluvia, líquidos y golpes de espada que se mueven como los de verdad, y un coche para conducir.** Los proyectos de la 4.0 se abren igual. Incluye los arreglos de la 4.0.1, que no se publicó aparte.
+
+### Agua
+- **La espuma ya no se estira ni deja rastro.** El agua no decía a DLSS, FSR, TAA ni al desenfoque de movimiento cuánto se había movido cada punto, y ellos arrastraban la espuma del cuadro anterior. Ahora escribe su propio movimiento.
+- **Espuma con otra forma**: una red de huecos redondos que se abre y se deshace, en lugar de hilos retorcidos. No se estira en la arena ni en el rodillo de la ola.
+
+### Lluvia
+- **Gotas del tamaño y la velocidad de las reales**: finas, casi invisibles de frente y marcadas a contraluz.
+- **Las farolas y los focos alumbran la lluvia que tienen cerca** (las 12 luces más próximas).
+- **Cortinas de agua a lo lejos**, que mueve el viento, y salpicaduras pequeñas que se quedan donde cae la gota.
+
+### Estela de arma
+- **Componente nuevo, *Estela de arma* (`WeaponTrail`)**: el corte que deja una espada en el aire. Se pone en el arma, se marcan la base y la punta de la hoja y se enciende solo cuando va rápida: no hay que tocar las animaciones.
+- **Sigue el giro exacto de la hoja**, sin esquinas aunque el juego dé un tirón, y dobla la imagen de detrás.
+- **Cuatro estilos**: Acero, Energía, Fuego y Hielo, con color, intensidad, opacidad, duración, velocidad mínima y distorsión.
+
+### Líquidos
+- **Superficie nueva**: el líquido moja y se pega a lo que toca, deja sombra de su color y cáusticas, y hace espuma, burbujas y rocío solo donde golpea.
+- **Cada líquido, con su luz**: la lava tiene costra y grietas que brillan, el barro es espeso y la sangre, oscura.
+- **Ajustes nuevos en `FluidWorld`**: `foam`, `caustics` y `wetness` (lo que tarda en secarse lo mojado); y en el líquido personalizado, turbidez, índice de refracción y rugosidad.
+
+### Plantillas
+- **Coche hiperrealista**: un deportivo en un estudio de fotografía y en una carretera de costa. Ocho pinturas, tres llantas, cuatro cámaras para conducir, recorrido, modo foto, hora del día y path tracing en tiempo real. El modelo es CC BY 4.0: su autor tiene que salir en los créditos del juego (`Assets/CREDITOS.txt`).
+- **Acción en tercera persona**: el óxido de los contenedores ya no se repite. Cada uno tiene el suyo (en el modo compatible, el de los móviles, sigue como antes: no admite shaders propios).
+
+### Cambios a tener en cuenta
+- **La lluvia, la espuma del agua y los líquidos cambian de aspecto** en las escenas que ya tienes. No hay que tocar nada.
+- **La lluvia cuesta algo más**: de 0,034 a 0,051 ms de GPU en la escena de prueba (RTX 4060 Ti).
+
+## 4.0.1
+
+**Arreglos para publicar juegos.** No cambia ningún formato: un proyecto de la 4.0.0 se abre igual.
+
+### Al exportar
+- **Se puede exportar sin el código fuente de los scripts.** Hasta ahora los `.cpp` y `.h` de `Assets` viajaban dentro del juego y cualquiera que lo tuviera podía leerlos; además, la DLL de los scripts llevaba las rutas del PC donde se exportó. Sin marcar *Incluir el código fuente de los scripts* (configuración de compilación), el juego lleva solo los scripts compilados: sin fuentes, sin símbolos y sin rutas. Viene marcado, como siempre, porque un servidor dedicado de Linux los compila al arrancar. Si no es tu caso, desmárcalo antes de publicar; al exportar, el resumen lo avisa.
+- **`__FILE__` es relativo en ese modo** (`Assets/Scripts/Jugador.cpp`). Un script que busque archivos junto a `__FILE__` deja de encontrarlos también en tu PC, como ya pasaba en el de cualquier jugador: así el fallo se ve antes de publicar.
+
+### Arreglos
+- **El juego ya no se cierra en los primeros segundos por culpa de un shader.** Un `.crshader` se compila en segundo plano la primera vez que se usa. Si acababa con sus personajes ya en marcha, al rehacer el material el modelo perdía los clips `.cranim` que se le habían añadido, y el Animator los seguía pidiendo por su número: se leía fuera de la lista. Según el PC salía otra animación, el personaje se quedaba quieto o el juego se cerraba. Pasaba desde la 2.6.3. Ahora el modelo conserva sus clips, y si alguno falta se vuelve a pedir.
+- **Los bosques cuestan un tercio menos con el trazado de rayos.** En las RTX con reordenación de rayos (serie 40 en adelante) el mapa de opacidad de las hojas no se llegaba a usar, y cada hoja que tocaba un rayo pasaba por un shader. Ahora decide la gráfica. Con 670 000 árboles en la escena y el trazado completo en tiempo real, de 12,7 a 8,7 ms (RTX 4060 Ti, 1920 × 1061).
+- **El borde mojado de las caletas y las charcas ya no sale a triángulos.** En las orillas sin olas, cada triángulo del terreno decidía por su cuenta si estaba mojado, según hacia dónde se inclinaba: unos salían oscuros y el de al lado, seco. Ahora lo decide el mapa suave del fondo: una franja seguida, con el borde en lenguas, y más estrecha donde el agua está en calma.
+- **La barra de carga y las ventanas de error del juego salen en el idioma del sistema**: en español o, en los demás, en inglés. Antes un juego en inglés cargaba y avisaba en español.
+- **Si el juego no cabe en el disco, lo dice.** La primera vez que se abre un juego exportado con *Extraer*, si los assets no se pueden descomprimir, el aviso cuenta cuánto espacio hace falta y en qué disco.
+
 ## 4.0.0
 
 **Dos motores en uno: el realista, un paso más allá, y uno nuevo con el aspecto de la primera PlayStation, que se cambia con el juego en marcha.** Mallas de millones de triángulos sin preparar nada, cristales y pintura que reflejan la escena, fuego y humo con volumen, agua con el color de un río y plantillas nuevas.

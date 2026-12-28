@@ -17,9 +17,13 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **4.0.0** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **4.1.0** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 4.1
+
+**El agua ya no arrastra la espuma** con DLSS, FSR o TAA, y la espuma tiene otra forma. **La lluvia** cae con gotas del tamaño de las reales, alumbradas por las farolas. **Estela de arma** (`WeaponTrail`) dibuja el corte de una espada en el aire, con cuatro estilos. **Los líquidos** mojan lo que tocan y dejan cáusticas. Y hay una plantilla nueva, **Coche hiperrealista**, con un estudio y una carretera de costa. Ver [Plantillas](docs/manual/plantillas.html).
 
 ## Novedades de la 4.0
 

@@ -1,0 +1,35 @@
+// Neumatico: goma usada, y aplastada donde toca el suelo.
+//
+// Lo que se ve es el .crmat (dibujo y letras son malla; el grano, su normal);
+// aqui se ensucia la banda y se deforma la carcasa. Los rayos no pasan por
+// aqui: en un reflejo la rueda sale redonda, y no se nota.
+//
+// INSTANCE_DATA(0), de Aspecto.cpp: x = altura del suelo bajo la rueda,
+// y = cuanto se abomba el flanco (m; 0 = sin deformar), z = polvo.
+
+property color tierra = 0.45, 0.40, 0.34
+
+void vertex(inout Vertex v) {
+    float bulto = INSTANCE_DATA(0).y;
+    if (bulto > 0.0) {
+        float alto = v.position.y - INSTANCE_DATA(0).x;
+        // Cerca del suelo la goma se va hacia los lados...
+        float k = exp(-pow(max(alto, 0.0) / 0.052, 2.0));
+        vec3 lado = vec3(v.normal.x, 0.0, v.normal.z);
+        v.position += lado * (bulto * k * (1.0 - 0.55 * k * smoothstep(0.012, 0.0, alto)));
+        // ...y lo que tendria que hundirse se queda plano sobre el.
+        v.position.y = max(v.position.y, INSTANCE_DATA(0).x + 0.0004);
+    }
+}
+
+void surface(inout Surface s) {
+    float usado = fbm(s.uv * 9.0);
+    vec3 c = toLinear(s.albedo) * (0.86 + 0.28 * usado);
+    float polvo = INSTANCE_DATA(0).z;
+    if (polvo > 0.0) {
+        float capa = clamp(polvo * (0.35 + 0.9 * fbm(s.uv * 21.0 + 5.0)), 0.0, 0.8);
+        c = mix(c, toLinear(tierra), capa * 0.24);
+    }
+    s.albedo = toSrgb(c);
+    s.roughness = clamp(s.roughness + (usado - 0.5) * 0.10, 0.35, 1.0);
+}

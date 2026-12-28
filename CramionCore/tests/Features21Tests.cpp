@@ -29,11 +29,13 @@
 #include "CramionCore/terrain/Terrain.h"
 #include "CramionCore/twod/System2D.h"
 #include "CramionCore/vfx/VisualEffect.h"
+#include "CramionCore/vfx/WeaponTrail.h"
 #include "CramionCore/cvar/CVar.h"
 
 #include <CramionFX/asset/TextureStats.h>
 #include <CramionFX/scene/Camera.h>
 #include <CramionFX/scene/Scene.h>
+#include <CramionFX/vk/WeaponTrailPass.h>
 #include <CramionFX/scene/ShadowCascades.h>
 
 // El filtro del lightmapper (interno de CramionCore) para probarlo suelto.
@@ -912,6 +914,69 @@ void testVfxScalability() {
 }
 
 // Volumen de niebla (caja, esfera o nube suelta): lo que se guarda.
+// Una hoja de 1 m que gira 180 grados en 0,2 s, a 30 FPS: la estela tiene que ser un arco y no un poligono.
+void testWeaponTrail() {
+    std::printf("Estela de arma\n");
+    vfx::registerWeaponTrailComponents();
+    const auto turned = [](float angle, float x) {
+        core::Mat4 m = core::Mat4::identity();
+        m.m[0][0] = std::cos(angle);
+        m.m[0][1] = std::sin(angle);
+        m.m[1][0] = -std::sin(angle);
+        m.m[1][1] = std::cos(angle);
+        m.m[3][0] = x;
+        return m;
+    };
+    constexpr float dt = 1.0f / 30.0f;
+    vfx::WeaponTrail trail;
+    trail.base = core::Vec3{0.0f, 0.1f, 0.0f};
+    trail.tip = core::Vec3{0.0f, 1.0f, 0.0f};
+    trail.lifetime = 0.3f;
+    std::vector<gfx::WeaponTrailVertex> mesh;
+    for (int i = 0; i < 20; ++i) vfx::advanceWeaponTrail(trail, turned(0.0f, 0.25f * static_cast<float>(i)), dt);
+    vfx::buildWeaponTrail(trail, 0.0f, mesh);
+    check(mesh.empty(), "correr con el arma quieta en la mano no deja estela");
+    trail.has_last = false;
+    for (int i = 0; i <= 6; ++i) vfx::advanceWeaponTrail(trail, turned(3.14159265f * static_cast<float>(i) / 6.0f, 0.0f), dt);
+    vfx::buildWeaponTrail(trail, 0.0f, mesh);
+    float worst = 0.0f;
+    float strongest = 0.0f;
+    for (const gfx::WeaponTrailVertex& v : mesh) {
+        strongest = std::max(strongest, v.strength);
+        if (v.across == 1.0f) worst = std::max(worst, std::fabs(core::length(v.position) - 1.0f));
+    }
+    check(!mesh.empty() && mesh.size() % 3 == 0 && strongest > 0.9f, "un golpe deja estela");
+    check(worst < 0.03f, "a 30 FPS la punta sigue el arco (menos de 3 cm)");
+    vfx::WeaponTrail slow = trail;
+    slow.samples.clear();
+    slow.has_last = false;
+    for (int i = 0; i <= 2; ++i) vfx::advanceWeaponTrail(slow, turned(1.5f * static_cast<float>(i), 0.0f), 0.1f);
+    mesh.clear();
+    vfx::buildWeaponTrail(slow, 0.0f, mesh);
+    float bent = 0.0f;
+    for (const gfx::WeaponTrailVertex& v : mesh) {
+        if (v.across == 1.0f) bent = std::max(bent, std::fabs(core::length(v.position) - 1.0f));
+    }
+    check(!mesh.empty() && bent < 0.005f, "a 10 FPS, 86 grados por frame, sigue siendo un arco");
+    const std::size_t samples = trail.samples.size();
+    vfx::advanceWeaponTrail(trail, turned(0.0f, 0.0f), 0.0f);
+    check(trail.samples.size() == samples, "en pausa no cambia");
+    for (int i = 0; i < 12; ++i) vfx::advanceWeaponTrail(trail, turned(3.14159265f, 0.0f), dt);
+    check(trail.samples.empty(), "al parar se deshace entera");
+    vfx::advanceWeaponTrail(trail, turned(0.0f, 500.0f), dt);
+    check(trail.samples.empty(), "cambiarla de sitio no pinta una raya por el mapa");
+    trail.has_last = false;
+    vfx::advanceWeaponTrail(trail, turned(0.0f, 0.0f), dt);
+    vfx::advanceWeaponTrail(trail, turned(2.9f, 0.0f), dt);
+    check(trail.samples.empty(), "la animacion que vuelve a empezar no deja un tajo falso");
+    ecs::World world;
+    world.create("Espada").add<vfx::WeaponTrail>().style = 2;
+    ecs::World loaded;
+    check(ecs::deserializeWorld(loaded, ecs::serializeWorld(world)), "escena con una estela");
+    const ecs::Entity e = loaded.findByName("Espada");
+    check(e.valid() && e.tryGet<vfx::WeaponTrail>() != nullptr && e.get<vfx::WeaponTrail>().style == 2, "la estela se guarda con la escena");
+}
+
 void testFogVolume() {
     std::printf("Volumen de niebla\n");
     environment::registerFogVolumeComponents();
@@ -1769,6 +1834,7 @@ int main() {
     testVfxMeshParticles();
     testVfxDistortion();
     testFogVolume();
+    testWeaponTrail();
     testPhysics2D();
     testLocalization();
     testDialogue();

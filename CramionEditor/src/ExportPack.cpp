@@ -103,10 +103,16 @@ ExportPackMode exportPackMode(int pack_mode, const std::filesystem::path& assets
     return result;
 }
 
+bool isScriptSource(const std::filesystem::path& file) {
+    const std::string extension = lowerExtension(file);
+    return extension == ".cpp" || extension == ".cc" || extension == ".cxx" || extension == ".h" ||
+           extension == ".hpp" || extension == ".inl";
+}
+
 std::uint64_t collectProjectPack(const std::filesystem::path& project_file, const std::filesystem::path& assets_root,
                                  const std::filesystem::path& settings_folder,
                                  const std::vector<std::filesystem::path>* used_assets,
-                                 std::vector<project::PackInput>& pack) {
+                                 std::vector<project::PackInput>& pack, bool script_sources) {
     std::uint64_t total = 0;
     const auto pack_file = [&](const std::filesystem::path& from, const std::filesystem::path& inside) {
         std::error_code e;
@@ -121,7 +127,8 @@ std::uint64_t collectProjectPack(const std::filesystem::path& project_file, cons
         std::filesystem::recursive_directory_iterator it(from, std::filesystem::directory_options::skip_permission_denied, e);
         for (; !e && it != std::filesystem::recursive_directory_iterator(); it.increment(e)) {
             std::error_code fe;
-            if (it->is_regular_file(fe)) pack_file(it->path(), inside / std::filesystem::relative(it->path(), from, fe));
+            if (!it->is_regular_file(fe) || (!script_sources && isScriptSource(it->path()))) continue;
+            pack_file(it->path(), inside / std::filesystem::relative(it->path(), from, fe));
         }
     };
     pack_file(project_file, project_file.filename());
@@ -130,6 +137,7 @@ std::uint64_t collectProjectPack(const std::filesystem::path& project_file, cons
     // lo demas que se pide (EditorAssetGraph.cpp). Sin grafo: Assets/ entero.
     if (used_assets != nullptr) {
         for (const std::filesystem::path& file : *used_assets) {
+            if (!script_sources && isScriptSource(file)) continue;
             std::error_code fe;
             pack_file(file, std::filesystem::path("Assets") / std::filesystem::relative(file, assets_root, fe));
         }

@@ -51,6 +51,7 @@ struct BuiltInTemplate {
 BuiltInTemplate fpsTemplate();  // TemplateFps.cpp
 BuiltInTemplate tpsTemplate();  // TemplateTps.cpp
 BuiltInTemplate worldTemplate();  // TemplateWorld.cpp
+BuiltInTemplate carTemplate();  // TemplateCar.cpp
 
 // plantillas/<id>/<relative> (junto al ejecutable o en el codigo fuente).
 // Vacio si no esta.

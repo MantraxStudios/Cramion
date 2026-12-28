@@ -1,0 +1,137 @@
+// Pintura de coche en dos capas.
+//
+// La capa que se ve reflejar es el barniz: liso, F0 0.04, con su piel de
+// naranja. Va en el lobulo principal del G-buffer para que los reflejos por
+// rayos (o SSR y sondas) sean los de una superficie pulida de verdad.
+// Debajo, la base: pigmento y laminas de aluminio. Su brillo ancho, su cambio
+// de tono de canto (flop) y sus destellos se calculan aqui y van en el color.
+//
+// UV: metros (la malla del coche las trae asi), para que las escamas y la piel
+// de naranja midan lo que miden de verdad en todos los paneles.
+
+property color pigmento = 0.56, 0.015, 0.02     // de frente
+property color canto = 0.13, 0.0, 0.008         // de lado (flop)
+property range metalizado = 0.7 (0, 1)          // 0 = pintura lisa
+property range escamas = 0.5 (0, 1)             // contraste de las laminas
+property range grano = 0.45 (0.2, 2)            // tamano de las laminas (mm)
+property range perla = 0.0 (0, 1)               // reflejo de otro tono (mica)
+property color tono_perla = 0.35, 0.55, 1.0
+property range piel_naranja = 0.35 (0, 1)
+property range satinado = 0.0 (0, 1)            // 0 = brillo, 1 = barniz mate
+
+// Normal al azar de la lamina de una celda (repartidas casi paralelas al panel).
+vec3 lamina(ivec2 celda, out float azar) {
+    uvec3 h = pcgHash3(uvec3(ivec3(celda, 7)));
+    vec3 r = vec3(h) * (1.0 / 4294967295.0);
+    azar = r.z;
+    float a = r.x * 6.2831853;
+    float inclinacion = 0.30 * sqrt(-log(max(1.0 - r.y, 1e-4)) * 0.5);
+    return normalize(vec3(cos(a) * inclinacion, sin(a) * inclinacion, 1.0));
+}
+
+// En el estudio no hay sol: lo que encienden las laminas son la caja del techo y
+// el aro de luz (las mallas de Estudio.glb, con sus medidas). Cuanto de cada uno
+// cae en el lobulo ancho de la base, siguiendo el rayo reflejado.
+float cajaDelEstudio(vec3 p, vec3 r, float giro) {
+    vec2 x = vec2(cos(giro), -sin(giro)), z = vec2(sin(giro), cos(giro));     // ejes del coche
+    float sube = max(r.y, 0.03), lejos = (2.95 - p.y) / sube;
+    vec2 q = p.xz + r.xz * lejos;
+    q = vec2(dot(q, x), dot(q, z));
+    vec2 borroso = vec2(0.45) + 0.30 * abs(r.xz) * lejos;
+    vec2 d = (vec2(1.0, 3.0) - abs(q)) / borroso;
+    return smoothstep(-1.2, 1.0, d.x) * smoothstep(-1.2, 1.0, d.y) * smoothstep(0.0, 0.40, r.y);
+}
+float aroDelEstudio(vec3 p, vec3 r, vec3 v) {
+    float llano = max(length(r.xz), 0.05);
+    float h = p.y + r.y / llano * 5.6;                         // a que altura del aro va
+    float vuelta = dot(r.xz / llano, normalize(v.xz + 1e-4));  // 1 = hacia la camara
+    return smoothstep(-0.8, 1.4, h) * (1.0 - smoothstep(1.9, 4.2, h)) * (0.55 + 0.45 * (1.0 - vuelta * vuelta));
+}
+
+void surface(inout Surface s) {
+    vec3 n = s.vertexNormal;
+    vec3 v = s.viewDirection;
+    float nv = clamp(dot(n, v), 0.0, 1.0);
+
+    // Base tangente de las UV (metros) para la piel de naranja y las laminas.
+    vec3 px = dFdx(s.worldPosition), py = dFdy(s.worldPosition);
+    vec2 ux = dFdx(s.uv), uy = dFdy(s.uv);
+    float det = ux.x * uy.y - ux.y * uy.x;
+    vec3 t = abs(det) > 1e-14 ? (px * uy.y - py * ux.y) / det : vec3(1.0, 0.0, 0.0);
+    t = normalize(t - n * dot(n, t) + vec3(1e-6, 0.0, 0.0));
+    vec3 b = cross(n, t) * (det < 0.0 ? -1.0 : 1.0);
+    float huella = max(length(ux), length(uy));     // metros que mide el pixel
+
+    // --- Piel de naranja: ondas de 2 a 9 mm de centesimas de grado ---
+    // Solo se notan de cerca, en el borde de lo que se refleja; de lejos la
+    // pintura es un espejo.
+    float cerca = 1.0 - smoothstep(0.0005, 0.0018, huella);
+    vec2 onda = gradientNoiseD(s.uv * 110.0).yz * 0.0011 + gradientNoiseD(s.uv * 420.0 + 17.0).yz * 0.0009;
+    onda *= piel_naranja * cerca;
+    s.normal = normalize(n - (t * onda.x + b * onda.y));
+
+    // --- Base metalizada ---
+    // Dentro del barniz (indice 1.5) la mirada se endereza: el flop es menor
+    // que el de la base al aire.
+    float dentro = sqrt(1.0 - (1.0 - nv * nv) / 2.25);
+    float frente = smoothstep(0.72, 1.0, dentro);
+    vec3 claro = toLinear(pigmento);
+    vec3 oscuro = toLinear(canto);
+    vec3 base = mix(claro, mix(oscuro, claro, frente), 0.35 + 0.65 * metalizado);
+    base = mix(base, base + toLinear(tono_perla) * pow(1.0 - frente, 1.5) * 0.35, perla);
+
+    // Lo que las laminas recogen del entorno: mas de donde viene la luz (arriba
+    // y el sol) que del suelo.
+    vec3 r = reflect(-v, n);
+    float cielo = smoothstep(-0.55, 0.75, r.y);
+    vec3 sol = weather.decal_info.yzw;
+    vec3 mitad = normalize(v + sol);
+    float nh = clamp(dot(n, mitad), 0.0, 1.0);
+    float ancho = pow(nh, 26.0);
+    float estrecho = pow(nh, 160.0);
+    float fuera = 0.55 + 0.75 * cielo + 0.55 * ancho + 0.5 * estrecho;
+    // INSTANCE_DATA(0).w: 0 = al aire libre; en el estudio, 10 + el giro del coche.
+    if (INSTANCE_DATA(0).w > 1.0) {
+        fuera = 0.40 + 1.30 * cajaDelEstudio(s.worldPosition, r, INSTANCE_DATA(0).w - 10.0) + 1.05 * aroDelEstudio(s.worldPosition, r, v);
+    }
+    float lustre = mix(1.0, fuera, metalizado);
+
+    // --- Laminas: una por celda, del tamano que cabe en el pixel ---
+    float celda = grano * 0.001;
+    float nivel = max(log2(huella * 1.4 / celda), 0.0);
+    float capa = floor(nivel);
+    float brillo = 0.0;
+    vec3 mitad_t = vec3(dot(mitad, t), dot(mitad, b), dot(mitad, n));
+    vec3 vista_t = vec3(dot(v, t), dot(v, b), dot(v, n));
+    for (int k = 0; k < 2; ++k) {
+        float lado = celda * exp2(capa + float(k));
+        float azar;
+        vec3 fn = lamina(ivec2(floor(s.uv / lado)) + ivec2(k * 91), azar);
+        // Al sol, chispas sueltas; con luz de cielo o de estudio, un moteado.
+        float chispa = smoothstep(0.965, 0.998, dot(fn, mitad_t)) * 2.2;
+        float mota = (dot(fn, vista_t) / max(vista_t.z, 0.2) - 1.0) * 1.6 + (azar - 0.5) * 0.5;
+        float peso = k == 0 ? 1.0 - fract(nivel) : fract(nivel);
+        // Con varias laminas por pixel, el contraste se promedia.
+        float media = 1.0 / (1.0 + max(capa + float(k), 0.0) * 1.6);
+        brillo += (mota * 0.55 + chispa * step(0.55, azar)) * peso * media;
+    }
+    lustre *= 1.0 + brillo * escamas * metalizado;
+
+    vec3 color = base * max(lustre, 0.12);
+    s.albedo = toSrgb(clamp(color, 0.0, 0.92));
+    s.metallic = 0.0;
+    s.roughness = mix(0.045, 0.34, clamp(satinado + INSTANCE_DATA(0).x, 0.0, 1.0));
+
+    // --- Polvo del camino ---
+    // INSTANCE_DATA(0): y = cuanto hay, z = altura del suelo bajo el coche.
+    // Sube desde los bajos y se posa en lo plano; el dibujo va en las UV para
+    // que no resbale al moverse.
+    float polvo = INSTANCE_DATA(0).y;
+    if (polvo > 0.0) {
+        float bajo = 1.0 - smoothstep(0.10, 0.75, s.worldPosition.y - INSTANCE_DATA(0).z);
+        float mancha = fbm(s.uv * 4.0);
+        float capa_polvo = clamp((bajo * 1.3 + 0.18 + max(n.y, 0.0) * 0.12) * (0.55 + 0.9 * mancha) * polvo, 0.0, 0.85);
+        s.albedo = mix(s.albedo, vec3(0.50, 0.45, 0.39), capa_polvo * 0.8);
+        s.roughness = mix(s.roughness, 0.75, capa_polvo);
+    }
+}

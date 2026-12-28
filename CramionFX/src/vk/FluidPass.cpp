@@ -1,5 +1,6 @@
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/FluidPass.h"
+#include "CramionFX/vk/FluidSurface.h"
 
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
@@ -52,8 +53,9 @@ struct MaterialGpu {
     core::Vec4 scatter_cohes;
     core::Vec4 emission_vort;
     core::Vec4 params;
+    core::Vec4 optics;
 };
-static_assert(sizeof(MaterialGpu) == 64);
+static_assert(sizeof(MaterialGpu) == 80);
 
 struct SimParamsGpu {
     core::Vec4 gravity_dt;
@@ -69,7 +71,7 @@ struct SimParamsGpu {
     core::Vec4 extra;
     MaterialGpu materials[FluidPass::kMaterials];
 };
-static_assert(sizeof(SimParamsGpu) == 176 + 64 * FluidPass::kMaterials);
+static_assert(sizeof(SimParamsGpu) == 176 + 80 * FluidPass::kMaterials);
 
 struct RenderParamsGpu {
     core::Mat4 view;
@@ -91,10 +93,14 @@ struct SimPush {
 
 MaterialGpu toGpu(const FluidMaterial& m) {
     MaterialGpu g;
-    g.absorb_visc = core::Vec4{m.absorption.x, m.absorption.y, m.absorption.z, std::clamp(m.viscosity, 0.0f, 1.0f)};
+    // (La superficie sencilla no distingue lo que absorbe de lo que dispersa.)
+    const float cloudy = 0.5f * std::max(m.turbidity, 0.0f);
+    g.absorb_visc = core::Vec4{m.absorption.x + cloudy, m.absorption.y + cloudy, m.absorption.z + cloudy,
+                               std::clamp(m.viscosity, 0.0f, 1.0f)};
     g.scatter_cohes = core::Vec4{m.scatter.x, m.scatter.y, m.scatter.z, std::max(m.cohesion, 0.0f)};
     g.emission_vort = core::Vec4{m.emission.x, m.emission.y, m.emission.z, std::max(m.vorticity, 0.0f)};
     g.params = core::Vec4{m.foam, std::clamp(m.roughness, 0.0f, 1.0f), std::max(m.damping, 0.0f), std::clamp(m.crust, 0.0f, 1.0f)};
+    g.optics = core::Vec4{m.ior, m.turbidity, m.anisotropy, std::max(m.adhesion, 0.0f)};
     return g;
 }
 
@@ -151,8 +157,11 @@ float poly6(float r2, float h) {
 // Creacion
 // -----------------------------------------------------------------------------
 
+FluidPass::FluidPass() = default;
+FluidPass::~FluidPass() = default;
+
 void FluidPass::create(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& glass_layout,
-                       vk::Format color_format, std::uint32_t frames_in_flight) {
+                       vk::Format color_format, vk::Format velocity_format, std::uint32_t frames_in_flight) {
     destroy();
     device_ = &device;
     frames_ = frames_in_flight;
@@ -277,7 +286,7 @@ void FluidPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         spawn_buf_[f].create(device, sizeof(core::Vec4) * 2 * kMaxSpawnsPerFrame, vk::BufferUsageFlagBits::eStorageBuffer, host);
     }
     readback_ready_.assign(frames_in_flight, false);
-    frame_spawns_.assign(frames_in_flight, 0);
+    frame_spawns_.assign(frames_in_flight, {});
     frame_shapes_.assign(frames_in_flight, 0);
     state_.create(device, kStateBytes,
                   vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eIndirectBuffer |
@@ -285,6 +294,11 @@ void FluidPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
                   vk::MemoryPropertyFlagBits::eDeviceLocal);
     heightfield_.create(device, sizeof(float) * kMaxHeightfield * kMaxHeightfield, vk::BufferUsageFlagBits::eStorageBuffer, host);
     device.submitOneTime([&](const vk::raii::CommandBuffer& cmd) { cmd.fillBuffer(*state_.handle(), 0, kStateBytes, 0u); });
+
+    if (!compat::lite()) {
+        surface_ = std::make_unique<FluidSurface>();
+        surface_->create(device, glass_layout, color_format, velocity_format, frames_in_flight);
+    }
 
     // Materiales por defecto: agua.
     materials_.fill(FluidMaterial{});
@@ -428,6 +442,7 @@ void FluidPass::createRender(vk::Format color_format) {
 }
 
 void FluidPass::destroy() {
+    surface_.reset();
     sim_sets_.clear();
     render_sets_.clear();
     for (VulkanBuffer& b : set_a_) b.destroy();
@@ -556,7 +571,52 @@ void FluidPass::setSettings(const FluidSimSettings& in) {
     }
     if (capacity_changed) allocateParticles(s.max_particles);
     writeSimSets();
+    bindSurfaceParticles();
     if (targets_ready_) writeRenderSets();
+}
+
+void FluidPass::bindSurfaceParticles() {
+    if (surface_ == nullptr || !set_a_[0].isValid() || !cell_start_.isValid()) return;
+    FluidParticleBuffers buffers;
+    buffers.positions = *set_a_[0].handle();
+    buffers.velocities = *set_a_[1].handle();
+    buffers.infos = *set_a_[2].handle();
+    buffers.cell_start = *cell_start_.handle();
+    buffers.cell_count = *cell_count_.handle();
+    buffers.state = *state_.handle();
+    buffers.capacity = capacity_;
+    surface_->setParticles(buffers);
+}
+
+bool FluidPass::realistic() const { return surface_ != nullptr && !render_settings_.debug_particles; }
+
+void FluidPass::recordSurface(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const View& view, bool build) {
+    if (!realistic() || capacity_ == 0) return;
+    FluidSurface::Frame f;
+    f.sim = &settings_;
+    f.look = &render_settings_;
+    f.materials = &materials_;
+    f.grid = grid_;
+    f.used_materials = used_materials_;
+    f.time = time_ + ahead_;
+    f.ahead = ahead_;
+    f.motion_seconds = motion_seconds_;
+    f.toward_sun = toward_sun_;
+    surface_->begin(frame, f, view);
+    if (build) surface_->recordBuild(cmd, frame);
+}
+
+void FluidPass::recordWet(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& glass_set) const {
+    if (wets()) surface_->recordWet(cmd, frame, *glass_set);
+}
+
+void FluidPass::recordLight(const vk::raii::CommandBuffer& cmd, std::uint32_t frame) {
+    if (realistic()) surface_->recordLight(cmd, frame);
+}
+
+void FluidPass::recordLightScene(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
+                                 const vk::raii::DescriptorSet& glass_set) const {
+    if (realistic()) surface_->recordLightScene(cmd, frame, *glass_set);
 }
 
 void FluidPass::allocateParticles(std::uint32_t capacity) {
@@ -641,11 +701,14 @@ void FluidPass::setHeightfield(const core::Vec3& origin, float cell, std::uint32
 void FluidPass::spawn(const std::vector<FluidSpawn>& particles) {
     const std::size_t room = kMaxSpawnsPerFrame - std::min<std::size_t>(spawns_.size(), kMaxSpawnsPerFrame);
     spawns_.insert(spawns_.end(), particles.begin(), particles.begin() + static_cast<std::ptrdiff_t>(std::min(room, particles.size())));
+    for (const FluidSpawn& s : particles) used_materials_ |= 1u << std::min(s.material, kMaterials - 1);
 }
 
 void FluidPass::clear() {
     clear_pending_ = true;
     spawns_.clear();
+    used_materials_ = 0;
+    if (surface_ != nullptr) surface_->clear();
     snapshot_.count = 0;
     snapshot_.positions.clear();
     snapshot_.velocities.clear();
@@ -723,9 +786,13 @@ void FluidPass::uploadFrame(std::uint32_t frame) {
     if (!packed.empty()) shapes_buf_[frame].write(packed.data(), packed.size() * sizeof(core::Vec4));
     frame_shapes_[frame] = shape_count;
 
-    // Particulas nuevas.
+    // Particulas nuevas, por el subpaso en que nacen.
     const auto spawn_count = static_cast<std::uint32_t>(std::min<std::size_t>(spawns_.size(), kMaxSpawnsPerFrame));
+    const std::uint32_t last_step = std::max(pending_substeps_, 1u) - 1u;
+    frame_spawns_[frame].assign(last_step + 1u, 0u);
     if (spawn_count > 0) {
+        std::stable_sort(spawns_.begin(), spawns_.end(), [](const FluidSpawn& a, const FluidSpawn& b) { return a.step < b.step; });
+        for (std::uint32_t i = 0; i < spawn_count; ++i) ++frame_spawns_[frame][std::min(spawns_[i].step, last_step)];
         std::vector<core::Vec4> data(static_cast<std::size_t>(spawn_count) * 2);
         for (std::uint32_t i = 0; i < spawn_count; ++i) {
             const FluidSpawn& sp = spawns_[i];
@@ -735,7 +802,6 @@ void FluidPass::uploadFrame(std::uint32_t frame) {
         }
         spawn_buf_[frame].write(data.data(), data.size() * sizeof(core::Vec4));
     }
-    frame_spawns_[frame] = spawn_count;
     spawns_.clear();
 
     if (heights_dirty_) {
@@ -779,7 +845,7 @@ void FluidPass::recordSimulate(const vk::raii::CommandBuffer& cmd, std::uint32_t
     }
     uploadFrame(frame);
     const std::uint32_t substeps = pending_substeps_;
-    const std::uint32_t spawn_count = frame_spawns_[frame];
+    const std::vector<std::uint32_t>& spawns = frame_spawns_[frame];
     stats_.substeps = substeps;
     stats_.capacity = capacity_;
     stats_.grid_cells = cells_;
@@ -800,15 +866,21 @@ void FluidPass::recordSimulate(const vk::raii::CommandBuffer& cmd, std::uint32_t
         computeBarrier(cmd);
         clear_pending_ = false;
     }
-    if (spawn_count > 0) {
-        dispatchStage(cmd, frame, kSpawn, false, (spawn_count + 255) / 256, spawn_count);
+    std::uint32_t spawned = 0;
+    const auto spawnStep = [&](std::uint32_t step) {
+        const std::uint32_t count = step < spawns.size() ? spawns[step] : 0u;
+        if (count == 0) return;
+        dispatchStage(cmd, frame, kSpawn, false, (count + 255) / 256, count, spawned);
         computeBarrier(cmd);
-        dispatchStage(cmd, frame, kCommit, false, 1, spawn_count);
+        dispatchStage(cmd, frame, kCommit, false, 1, count);
         computeBarrier(cmd);
-    }
+        spawned += count;
+    };
+    if (substeps == 0) spawnStep(0);  // en pausa: se ven, quietas
     const std::uint32_t entries = cells_ + 1;
     const std::uint32_t blocks = (entries + 511) / 512;
     for (std::uint32_t step = 0; step < substeps; ++step) {
+        spawnStep(step);
         cmd.fillBuffer(*cell_count_.handle(), 0, VK_WHOLE_SIZE, 0u);
         memoryBarrier(cmd, vk::PipelineStageFlagBits2::eClear | vk::PipelineStageFlagBits2::eTransfer,
                       vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eComputeShader,
@@ -842,6 +914,8 @@ void FluidPass::recordSimulate(const vk::raii::CommandBuffer& cmd, std::uint32_t
     }
     if (substeps > 0) pending_shift_ = core::Vec3{};
     time_ += static_cast<float>(substeps) * settings_.substep;
+    motion_seconds_ = std::max(static_cast<float>(substeps) * settings_.substep + pending_ahead_ - ahead_, 0.0f);
+    ahead_ = pending_ahead_;
 
     // Lectura para la CPU (llega cuando este frame vuelva a usarse).
     memoryBarrier(cmd, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite,
@@ -933,7 +1007,11 @@ void FluidPass::writeRenderSets() {
 
 void FluidPass::recordPrepare(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const View& view) {
     if (device_ == nullptr || capacity_ == 0 || view.extent.width == 0 || view.extent.height == 0) return;
-    ensureTargets(view.extent, view.scene_depth);
+    if (realistic()) {
+        surface_->recordSplats(cmd, frame);
+        return;
+    }
+    ensureTargets(view.extent, view.scene.depth);
 
     const float radius = settings_.particle_radius;
     const bool debug = render_settings_.debug_particles;
@@ -1069,7 +1147,12 @@ void FluidPass::recordPrepare(const vk::raii::CommandBuffer& cmd, std::uint32_t 
 }
 
 void FluidPass::recordShade(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
-                            const vk::raii::DescriptorSet& glass_set, vk::Extent2D extent) const {
+                            const vk::raii::DescriptorSet& glass_set, vk::DescriptorSet fog_set,
+                            vk::Extent2D extent) const {
+    if (realistic()) {
+        surface_->recordShade(cmd, frame, *glass_set, fog_set);
+        return;
+    }
     if (!targets_ready_) return;
     cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f});
     cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, extent});

@@ -2,7 +2,8 @@
 
 // Vectores de movimiento para FSR 3 y DLSS: los del G-buffer (UV actual - UV
 // anterior, sin jitter) y, donde no hay geometria (el cielo), los que da solo
-// el movimiento de la camara. Sin esto el cielo no se movia al girar y los
+// el movimiento de la camara (salvo donde el agua, que no escribe profundidad,
+// ha dejado el suyo). Sin esto el cielo no se movia al girar y los
 // escaladores dejaban estelas en los bordes contra el cielo.
 
 layout(set = 0, binding = 0) uniform sampler2D scene_depth;
@@ -19,13 +20,14 @@ void main() {
     const ivec2 pixel = ivec2(gl_FragCoord.xy);
     const float depth = texelFetch(scene_depth, pixel, 0).r;
     vec2 velocity = vec2(0.0);
-    if (depth >= 1.0) {
+    const vec2 written = texelFetch(velocity_map, pixel, 0).xy;
+    if (depth >= 1.0 && written == vec2(0.0)) {
         vec4 previous = push.reproject * vec4(v_uv * 2.0 - 1.0, 1.0, 1.0);
         if (previous.w > 1e-6) {
             velocity = v_uv - (previous.xy / previous.w * 0.5 + 0.5);
         }
     } else {
-        velocity = texelFetch(velocity_map, pixel, 0).xy;
+        velocity = written;
     }
     // Saneado: inf o NaN (punto detras de la camara el frame anterior) a cero;
     // FSR/DLSS los propagaban por toda la historia. La comparacion con NaN es

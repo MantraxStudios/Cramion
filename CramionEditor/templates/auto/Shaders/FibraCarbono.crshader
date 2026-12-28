@@ -1,0 +1,69 @@
+// Fibra de carbono a la vista: sarga 2x2 bajo barniz.
+//
+// Como en la pintura, lo que refleja el entorno es el barniz (liso, F0 0.04).
+// La tela va debajo: cada haz es un cilindro de miles de hilos paralelos, que
+// brilla de lado a lado segun de donde llega la luz. Por eso el dibujo cambia
+// al moverse: los haces de una direccion se encienden cuando los de la otra
+// se apagan.
+//
+// UV: metros (la malla del coche las trae asi).
+
+property color fibra = 0.13, 0.13, 0.135
+property range haz = 2.0 (0.5, 6)            // ancho del haz (mm)
+property range brillo = 0.55 (0, 1)          // brillo de los hilos
+property range satinado = 0.0 (0, 1)         // 0 = barniz brillante, 1 = mate
+
+// Lo que devuelve un hilo de direccion t con la luz l (Kajiya y Kay).
+float hilo(vec3 t, vec3 v, vec3 l, float exponente) {
+    float th = dot(t, normalize(v + l));
+    return pow(max(1.0 - th * th, 0.0), exponente);
+}
+
+void surface(inout Surface s) {
+    vec3 n = s.vertexNormal;
+    vec3 v = s.viewDirection;
+    vec3 px = dFdx(s.worldPosition), py = dFdy(s.worldPosition);
+    vec2 ux = dFdx(s.uv), uy = dFdy(s.uv);
+    float det = ux.x * uy.y - ux.y * uy.x;
+    vec3 t = abs(det) > 1e-14 ? (px * uy.y - py * ux.y) / det : vec3(1.0, 0.0, 0.0);
+    t = normalize(t - n * dot(n, t) + vec3(1e-6, 0.0, 0.0));
+    vec3 b = cross(n, t) * (det < 0.0 ? -1.0 : 1.0);
+
+    float lado = haz * 0.001;
+    vec2 q = s.uv / lado;
+    float huella = max(length(ux), length(uy)) / lado;       // haces por pixel
+    vec2 celda = floor(q), f = q - celda;
+
+    // Sarga 2x2: dos por encima, dos por debajo, un paso a cada fila.
+    float k = mod(celda.y - celda.x, 4.0);
+    bool urdimbre = k < 1.5;
+    float largo = urdimbre ? k + f.y : (3.0 - k) + f.x;      // 0..2 a lo largo del haz visible
+    float ancho = (urdimbre ? f.x : f.y) - 0.5;
+    vec3 eje = urdimbre ? b : t;
+    vec3 lateral = urdimbre ? t : b;
+
+    // El haz sube y baja al cruzarse, y es redondeado de lado a lado.
+    float cresta = largo - 1.0;
+    vec3 hebra = normalize(eje - n * cresta * abs(cresta) * 0.42);
+    float azar = hash(vec2(urdimbre ? celda.x : celda.y, urdimbre ? 3.0 : 11.0));
+    float hilos = noise(vec2(ancho * 26.0 + azar * 40.0, largo * 0.8 + azar * 7.0));
+    hebra = normalize(hebra + lateral * ((hilos - 0.5) * 0.10 + (azar - 0.5) * 0.05));
+
+    // De donde viene la luz: del cielo (o de la caja del estudio) y del sol.
+    vec3 sol = weather.decal_info.yzw;
+    vec3 arriba = normalize(vec3(0.0, 1.0, 0.0) + reflect(-v, n) * 0.35);
+    float luz = hilo(hebra, v, arriba, 10.0) * 0.75 + hilo(hebra, v, sol, 60.0) * 0.9;
+    float media = (hilo(b, v, arriba, 10.0) + hilo(t, v, arriba, 10.0)) * 0.375 +
+                  (hilo(b, v, sol, 60.0) + hilo(t, v, sol, 60.0)) * 0.45;
+
+    // Entre haz y haz queda una junta con resina, mas oscura.
+    float borde = smoothstep(0.50, 0.40, abs(ancho)) * smoothstep(1.02, 0.86, abs(cresta));
+    float detalle = 1.0 - smoothstep(0.16, 0.55, huella);     // con menos de 2 pixeles por haz, la media
+    luz = mix(media, luz * mix(0.55, 1.0, hilos) * mix(0.35, 1.0, borde), detalle);
+
+    vec3 base = toLinear(fibra);
+    s.albedo = toSrgb(clamp(base * (0.35 + 2.6 * brillo * luz), 0.0, 0.8));
+    s.normal = n;
+    s.metallic = 0.0;
+    s.roughness = mix(0.05, 0.32, satinado);
+}

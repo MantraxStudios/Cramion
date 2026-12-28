@@ -59,9 +59,9 @@ The 28 photos of the ground library (`suelos/`, next to the editor) are in the p
 
 ## Plantillas del editor (modelos, animaciones, texturas y sonidos)
 
-Van en `plantillas/`, junto al editor, y en los proyectos que se crean con ellas. Cada proyecto lleva sus créditos en `Assets/Creditos.txt`: consérvalo si publicas un juego con estos recursos (lo piden MIT, CC BY y OFL).
+Van en `plantillas/`, junto al editor, y en los proyectos que se crean con ellas. Cada proyecto lleva sus créditos en `Assets/Creditos.txt` (el del coche, en `Assets/CREDITOS.txt`): consérvalo si publicas un juego con estos recursos (lo piden MIT, CC BY y OFL).
 
-They ship in `plantillas/`, next to the editor, and in the projects created from them. Each project carries its credits in `Assets/Creditos.txt`: keep it if you publish a game that uses these assets (MIT, CC BY and OFL require it).
+They ship in `plantillas/`, next to the editor, and in the projects created from them. Each project carries its credits in `Assets/Creditos.txt` (`Assets/CREDITOS.txt` in the car template): keep it if you publish a game that uses these assets (MIT, CC BY and OFL require it).
 
 | Recurso | Origen | Licencia |
 |---|---|---|
@@ -72,7 +72,8 @@ They ship in `plantillas/`, next to the editor, and in the projects created from
 | Objetos, pistola, rocas y texturas | Poly Haven (https://polyhaven.com) | CC0-1.0 |
 | Disparos | The Free Firearm Sound Library | CC0-1.0 |
 | Pasos, recargas, golpes y ambiente | OpenGameArt (https://opengameart.org; autores en `Creditos.txt`) | CC0-1.0 |
-| Letra de la interfaz | Barlow Condensed | OFL-1.1 |
+| Coche de la plantilla *Coche hiperrealista* (modificado) | "Rear-Engine Sports Coupe" by vinish.dev (https://vinish.dev/free-3d-models/) | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) |
+| Letra de la interfaz | Barlow, Barlow Condensed y Michroma | OFL-1.1 |
 
 ## WebXR Input Profiles
 

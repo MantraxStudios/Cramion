@@ -180,82 +180,114 @@ float fluidDensity(FluidType type) {
 }
 
 gfx::FluidMaterial fluidPreset(FluidType type) {
+    // Absorcion y turbidez en 1/m, medidas o ajustadas a fotos: un vaso de agua
+    // no tiene color (el verde azulado sale con metros), la miel es ambar en un
+    // dedo y casi negra en un tarro, la sangre tapa con un milimetro.
     gfx::FluidMaterial m{};  // agua por defecto
     switch (type) {
         case FluidType::Water:
-            m.absorption = Vec3{0.9f, 0.25f, 0.18f};
-            m.scatter = Vec3{0.02f, 0.07f, 0.09f};
+            m.absorption = Vec3{0.45f, 0.07f, 0.025f};
+            m.scatter = Vec3{0.62f, 0.74f, 0.76f};
+            m.turbidity = 0.03f;
+            m.anisotropy = 0.8f;
+            m.ior = 1.333f;
             m.viscosity = 0.01f;
             m.cohesion = 0.5f;
             m.vorticity = 0.3f;
             m.foam = 1.0f;
-            m.roughness = 0.03f;
+            m.roughness = 0.02f;
             break;
         case FluidType::Oil:
-            m.absorption = Vec3{1.6f, 2.8f, 9.0f};
-            m.scatter = Vec3{0.30f, 0.20f, 0.03f};
+            m.absorption = Vec3{0.8f, 2.6f, 24.0f};
+            m.scatter = Vec3{0.85f, 0.62f, 0.12f};
+            m.turbidity = 1.2f;
+            m.anisotropy = 0.8f;
+            m.ior = 1.47f;
+            m.adhesion = 0.5f;
             m.viscosity = 0.15f;
             m.cohesion = 0.8f;
             m.vorticity = 0.1f;
             m.foam = 0.1f;
-            m.roughness = 0.05f;
+            m.roughness = 0.03f;
             m.damping = 0.1f;
             break;
         case FluidType::Honey:
-            m.absorption = Vec3{2.0f, 5.5f, 18.0f};
-            m.scatter = Vec3{0.55f, 0.30f, 0.04f};
+            m.absorption = Vec3{3.2f, 18.0f, 100.0f};
+            m.scatter = Vec3{1.0f, 0.60f, 0.10f};
+            m.turbidity = 16.0f;
+            m.anisotropy = 0.8f;
+            m.ior = 1.50f;
+            m.adhesion = 1.5f;
             m.viscosity = 0.85f;
             m.cohesion = 2.0f;
             m.vorticity = 0.0f;
             m.foam = 0.0f;
-            m.roughness = 0.08f;
+            m.roughness = 0.04f;
             m.damping = 0.5f;
             break;
         case FluidType::Lava:
-            m.absorption = Vec3{40.0f, 40.0f, 40.0f};
-            m.scatter = Vec3{0.06f, 0.025f, 0.015f};
+            m.absorption = Vec3{60.0f, 60.0f, 60.0f};
+            m.scatter = Vec3{0.050f, 0.043f, 0.040f};
+            m.turbidity = 900.0f;
+            m.anisotropy = 0.0f;
+            m.ior = 1.55f;
+            m.adhesion = 1.0f;
             m.emission = Vec3{6.0f, 1.4f, 0.15f};
             m.viscosity = 0.9f;
             m.cohesion = 2.5f;
             m.vorticity = 0.0f;
             m.foam = 0.0f;
-            m.roughness = 0.6f;
+            m.roughness = 0.75f;
             m.damping = 0.8f;
             m.crust = 0.7f;
             break;
         case FluidType::Mud:
-            m.absorption = Vec3{20.0f, 22.0f, 25.0f};
-            m.scatter = Vec3{0.18f, 0.12f, 0.07f};
+            m.absorption = Vec3{70.0f, 105.0f, 160.0f};
+            m.scatter = Vec3{0.25f, 0.17f, 0.10f};
+            m.turbidity = 1100.0f;
+            m.anisotropy = 0.3f;
+            m.ior = 1.34f;
+            m.adhesion = 1.0f;
             m.viscosity = 0.7f;
             m.cohesion = 1.5f;
             m.vorticity = 0.0f;
             m.foam = 0.0f;
-            m.roughness = 0.5f;
+            m.roughness = 0.30f;
             m.damping = 0.4f;
             break;
         case FluidType::Blood:
-            m.absorption = Vec3{3.0f, 40.0f, 40.0f};
-            m.scatter = Vec3{0.35f, 0.01f, 0.01f};
+            m.absorption = Vec3{110.0f, 1300.0f, 1250.0f};
+            m.scatter = Vec3{0.176f, 0.006f, 0.005f};
+            m.turbidity = 320.0f;
+            m.anisotropy = 0.6f;
+            m.ior = 1.37f;
+            m.adhesion = 0.8f;
             m.viscosity = 0.3f;
             m.cohesion = 1.2f;
             m.vorticity = 0.05f;
             m.foam = 0.05f;
-            m.roughness = 0.1f;
+            m.roughness = 0.06f;
             m.damping = 0.1f;
             break;
         case FluidType::Acid:
-            m.absorption = Vec3{3.0f, 0.4f, 4.0f};
-            m.scatter = Vec3{0.20f, 0.60f, 0.05f};
-            m.emission = Vec3{0.15f, 0.8f, 0.05f};
+            m.absorption = Vec3{13.0f, 0.9f, 17.0f};
+            m.scatter = Vec3{0.50f, 1.0f, 0.10f};
+            m.emission = Vec3{0.03f, 0.16f, 0.01f};
+            m.turbidity = 7.0f;
+            m.anisotropy = 0.7f;
+            m.ior = 1.37f;
             m.viscosity = 0.05f;
             m.cohesion = 0.5f;
             m.vorticity = 0.2f;
             m.foam = 0.6f;
-            m.roughness = 0.05f;
+            m.roughness = 0.03f;
             break;
         case FluidType::Custom:
             m.absorption = Vec3{2.0f, 6.0f, 1.5f};
             m.scatter = Vec3{0.30f, 0.05f, 0.45f};
+            m.turbidity = 3.0f;
+            m.anisotropy = 0.5f;
+            m.ior = 1.34f;
             m.viscosity = 0.2f;
             m.cohesion = 1.0f;
             m.vorticity = 0.1f;
@@ -320,8 +352,14 @@ void FluidWorld::reflect(ecs::PropertyVisitor& v) {
                 FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
         v.field({"thickness", "Grosor", "Escala de la absorcion (color mas intenso)"}, thickness,
                 FloatRange{0.0f, 5.0f, 0.01f, "%.2f"});
-        v.field({"refraction", "Refracción", "Cuanto se deforma lo que hay detras"}, refraction,
+        v.field({"refraction", "Refracción", "Cuanto se deforma lo que hay detras (1 = la real de cada liquido)"}, refraction,
                 FloatRange{0.0f, 4.0f, 0.01f, "%.2f"});
+        v.field({"foam", "Espuma y rocío", "Cuanta espuma, burbujas y gotas finas saca el movimiento"}, foam,
+                FloatRange{0.0f, 4.0f, 0.01f, "%.2f"});
+        v.field({"caustics", "Cáusticas", "Sombra coloreada y luz del sol concentrada bajo el liquido (0 = sin ellas)"},
+                caustics, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
+        v.field({"wetness", "Se seca en", "Segundos que sigue mojado lo que toca el liquido (0 = no moja)"}, wetness,
+                FloatRange{0.0f, 600.0f, 1.0f, "%.0f s"});
         v.field({"debug_particles", "Ver partículas", "Dibuja las particulas sin superficie (depuracion)"},
                 debug_particles);
         v.endGroup();
@@ -330,6 +368,12 @@ void FluidWorld::reflect(ecs::PropertyVisitor& v) {
         v.field({"custom_color", "Color", "Color difuso (lo que se ve con grosor)"}, custom_color, Vec3Kind::Color);
         v.field({"custom_absorption", "Absorción", "1/m por canal: mas = mas opaco en ese color"}, custom_absorption,
                 Vec3Kind::ColorHdr);
+        v.field({"custom_turbidity", "Turbidez", "1/m que dispersa: 0 = transparente, 10 = miel, 300 = opaco; -1 = segun la absorcion"},
+                custom_turbidity, FloatRange{-1.0f, 2000.0f, 0.1f, "%.1f"});
+        v.field({"custom_refraction_index", "Índice de refracción", "Agua 1,33; aceite 1,47; miel 1,50"}, custom_refraction_index,
+                FloatRange{1.0f, 2.5f, 0.001f, "%.3f"});
+        v.field({"custom_roughness", "Rugosidad", "De la superficie: 0,02 = espejo"}, custom_roughness,
+                FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
         v.field({"custom_emission", "Emisión", "Brillo propio (HDR)"}, custom_emission, Vec3Kind::ColorHdr);
         v.field({"custom_viscosity", "Viscosidad"}, custom_viscosity, FloatRange{0.0f, 1.0f, 0.01f, "%.2f", true});
         v.field({"custom_cohesion", "Cohesión"}, custom_cohesion, FloatRange{0.0f, 5.0f, 0.01f, "%.2f"});
@@ -472,7 +516,7 @@ std::uint32_t FluidSystem::particleCount(FluidType type) const {
     return index < type_counts_.size() ? type_counts_[index] : 0u;
 }
 
-void FluidSystem::emit(ecs::Entity entity, const FluidEmitter& emitter, EmitterState& state, float dt) {
+void FluidSystem::emit(ecs::Entity entity, const FluidEmitter& emitter, EmitterState& state, float dt, std::uint32_t step) {
     if (!emitter.emitting) return;
     state.time += dt;
     if (state.time < emitter.delay) return;
@@ -512,9 +556,19 @@ void FluidSystem::emit(ecs::Entity entity, const FluidEmitter& emitter, EmitterS
     const auto material = static_cast<std::uint32_t>(emitter.fluid);
     std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
     std::uniform_real_distribution<float> unit01(0.0f, 1.0f);
+    // Un chorro casi recto tiembla entero (como el de un grifo); a partir de
+    // unos grados, cada gota va por su lado.
+    const float loose = std::clamp((emitter.spread - 3.0f) / 8.0f, 0.0f, 1.0f);
+    const float sway_u = std::sin(state.time * 9.1f) * 0.6f + std::sin(state.time * 23.7f + 1.3f) * 0.4f;
+    const float sway_v = std::sin(state.time * 11.3f + 2.1f) * 0.6f + std::sin(state.time * 19.9f + 0.4f) * 0.4f;
     const auto velocity = [&]() {
         Vec3 vel = dir * speed;
-        if (spread > 0.0f) vel = vel + (u * unit(random_) + v * unit(random_)) * (std::max(speed, 0.5f) * spread);
+        if (spread > 0.0f) {
+            const float amount = std::max(speed, 0.5f) * spread;
+            const float mine = 0.12f + 0.88f * loose;
+            vel = vel + u * (amount * (unit(random_) * mine + sway_u * 0.5f * (1.0f - loose))) +
+                  v * (amount * (unit(random_) * mine + sway_v * 0.5f * (1.0f - loose)));
+        }
         return vel;
     };
     const auto push = [&](const Vec3& p) {
@@ -523,6 +577,7 @@ void FluidSystem::emit(ecs::Entity entity, const FluidEmitter& emitter, EmitterS
         s.material = material;
         s.velocity = velocity();
         s.lifetime = lifetime;
+        s.step = step;
         queue(s);
         ++state.emitted;
         --room;
@@ -548,24 +603,24 @@ void FluidSystem::emit(ecs::Entity entity, const FluidEmitter& emitter, EmitterS
     state.layer_time += dt;
     constexpr int kMaxLayers = 16;
     int layers = 0;
-    const int n = static_cast<int>(std::floor(nozzle / d));
+    // Las de una capa van en espiral (Vogel): redonda y pareja, y girada en
+    // cada capa (una red cuadrada saca un chorro con forma de estrella).
+    constexpr float kGolden = 2.39996323f;
+    const int count = std::max(1, static_cast<int>(std::lround(core::kPi * nozzle * nozzle / (d * d))));
     while (state.layer_time >= interval && layers < kMaxLayers && room > 0 && limitOk()) {
         state.layer_time -= interval;
         ++layers;
         const Vec3 base = origin + dir * (state.layer_time * speed);  // lo que ya avanzo esta capa
-        const float offset = (state.layer & 1u) != 0u ? 0.5f * d : 0.0f;
-        ++state.layer;
-        if (nozzle < d) {
+        const float turn = static_cast<float>(state.layer++ % 1024u) * 1.9416f;
+        if (count == 1) {
             push(base);
             continue;
         }
-        for (int j = -n - 1; j <= n && room > 0 && limitOk(); ++j) {
-            for (int i = -n - 1; i <= n && room > 0 && limitOk(); ++i) {
-                const float x = static_cast<float>(i) * d + offset;
-                const float y = static_cast<float>(j) * d + offset;
-                if (x * x + y * y > nozzle * nozzle) continue;
-                push(base + u * x + v * y);
-            }
+        const float reach = std::sqrt(static_cast<float>(count) / core::kPi) * d;
+        for (int i = 0; i < count && room > 0 && limitOk(); ++i) {
+            const float r = reach * std::sqrt((static_cast<float>(i) + 0.5f) / static_cast<float>(count));
+            const float a = turn + kGolden * static_cast<float>(i);
+            push(base + u * (std::cos(a) * r) + v * (std::sin(a) * r));
         }
     }
     if (layers >= kMaxLayers) state.layer_time = std::min(state.layer_time, interval);
@@ -1089,6 +1144,9 @@ void FluidSystem::update(ecs::World& world, float delta_seconds, bool simulate, 
     render.thickness = fw.thickness;
     render.refraction = fw.refraction;
     render.debug_particles = fw.debug_particles;
+    render.foam = fw.foam;
+    render.caustics = fw.caustics;
+    render.wetness = fw.wetness;
     pass.setRenderSettings(render);
 
     std::array<gfx::FluidMaterial, gfx::FluidPass::kMaterials> materials{};
@@ -1098,6 +1156,11 @@ void FluidSystem::update(ecs::World& world, float delta_seconds, bool simulate, 
     gfx::FluidMaterial& custom = materials[static_cast<std::size_t>(FluidType::Custom)];
     custom.scatter = fw.custom_color;
     custom.absorption = fw.custom_absorption;
+    custom.turbidity = fw.custom_turbidity >= 0.0f
+                           ? fw.custom_turbidity
+                           : (fw.custom_absorption.x + fw.custom_absorption.y + fw.custom_absorption.z) / 3.0f;
+    custom.ior = fw.custom_refraction_index;
+    custom.roughness = fw.custom_roughness;
     custom.emission = fw.custom_emission;
     custom.viscosity = fw.custom_viscosity;
     custom.cohesion = fw.custom_cohesion;
@@ -1145,18 +1208,7 @@ void FluidSystem::update(ecs::World& world, float delta_seconds, bool simulate, 
     stats_.particles = pass.stats().particles;
     stats_.capacity = sim.max_particles;
 
-    // --- Particulas nuevas ---
-    if (simulate) {
-        for (const ecs::Entity e : emitters) emit(e, e.get<FluidEmitter>(), emitters_[e.handle()], dt);
-    }
-    if (!pending_.empty()) {
-        const std::size_t n = std::min<std::size_t>(pending_.size(), gfx::FluidPass::kMaxSpawnsPerFrame);
-        const std::vector<gfx::FluidSpawn> batch(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(n));
-        pass.spawn(batch);
-        pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(n));
-    }
-
-    // --- Pasos fijos ---
+    // --- Pasos fijos de este frame ---
     std::uint32_t steps = 0;
     if (simulate) {
         accumulator_ += dt;
@@ -1169,7 +1221,20 @@ void FluidSystem::update(ecs::World& world, float delta_seconds, bool simulate, 
     } else {
         accumulator_ = 0.0f;
     }
-    pass.step(steps);
+
+    // --- Particulas nuevas --- (con el tiempo que se simula, no con el del
+    // frame: si no, en un tiron salian apelotonadas y el chorro a pulsos)
+    for (std::uint32_t step = 0; step < steps; ++step) {
+        for (const ecs::Entity e : emitters) emit(e, e.get<FluidEmitter>(), emitters_[e.handle()], substep_, step);
+    }
+    if (!pending_.empty()) {
+        const std::size_t n = std::min<std::size_t>(pending_.size(), gfx::FluidPass::kMaxSpawnsPerFrame);
+        const std::vector<gfx::FluidSpawn> batch(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(n));
+        pass.spawn(batch);
+        pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(n));
+    }
+
+    pass.step(steps, std::min(accumulator_, substep_));
 
     // --- Cuerpos ---
     if (simulate && fw.push_bodies && physics != nullptr && !bodies_.empty()) {

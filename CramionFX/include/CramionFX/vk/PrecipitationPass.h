@@ -57,6 +57,14 @@ struct PrecipitationFrame {
     bool rain_map_ready = false;
     core::Vec3 light{0.5f, 0.5f, 0.5f};  // luz (HDR lineal) que reciben las gotas
     float delta_seconds = 0.0f;
+    // Las luces locales mas cercanas a la camara, que la lluvia tambien recoge.
+    static constexpr std::size_t kMaxLamps = 12;
+    struct Lamp {
+        core::Vec4 position_range{};                         // xyz, w = alcance (m)
+        core::Vec4 color_inner{};                            // rgb lineal por su intensidad, w = coseno del borde de dentro (foco)
+        core::Vec4 direction_outer{0.0f, 0.0f, 0.0f, -2.0f};  // foco: hacia donde mira y coseno del borde de fuera; -2 = puntual
+    };
+    std::vector<Lamp> lamps;
 };
 
 // Lluvia, nieve, polvo, salpicaduras y el trazo de los rayos sobre la imagen
@@ -104,6 +112,7 @@ private:
         std::uint32_t snow = 0;
         std::uint32_t dust = 0;
         std::uint32_t splashes = 0;
+        std::uint32_t sheets = 0;
         std::uint32_t bolt = 0;
     };
     std::vector<Counts> counts_;

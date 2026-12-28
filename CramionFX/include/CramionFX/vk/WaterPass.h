@@ -145,6 +145,8 @@ public:
         voxel_enabled_ = enabled;
         voxel_inside_ = camera_inside;
     }
+    // Su pase lleva una segunda salida: el movimiento del agua en pantalla, sobre el del G-buffer (GBuffer::velocity).
+    bool writesMotion() const { return own_motion_; }
     bool empty() const { return bodies_.empty() && !voxelWaterActive(); }
     // Calidad Baja (iluminacion ligera): el reflejo en pantalla del agua con
     // 12 pasos y 3 de afinado en vez de 32 y 6 (water.frag, ocean.w).
@@ -292,6 +294,9 @@ private:
     std::uint32_t view_layers_ = 0xFFFFFFFFu;  // setViewLayers (RM2-capas)
     std::uint32_t voxel_layers_ = 1u;
     float time_ = 0.0f;
+    float time_before_ = -1.0f;  // el de la vista principal en el cuadro anterior ...
+    float time_step_ = 0.0f;     // ... y lo que ha pasado
+    bool own_motion_ = false;    // writesMotion
     bool low_quality_ = false;
     bool lowest_quality_ = false;
 

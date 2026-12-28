@@ -112,6 +112,46 @@
     <tr><td colspan="5"><strong class="text-white">Tonemapping</strong></td></tr>
     <tr><td>Sobrescribir<br><code>override_tonemapping</code></td><td>si/no</td><td>no</td><td></td><td>Este volumen cambia esta seccion; si no, sale de los globales</td></tr>
     <tr><td>Modo<br><code>tonemapper</code></td><td>opcion</td><td>PBR Neutral</td><td>PBR Neutral, ACES, Ninguno, AgX, AgX Punchy</td><td>AgX es neutro y plano (para gradar encima); AgX Punchy le suma contraste y color y se expone como ACES: el fotografico</td></tr>
+    <tr><td colspan="5"><strong class="text-white">PSX: color</strong></td></tr>
+    <tr><td>Sobrescribir<br><code>override_psx_color</code></td><td>si/no</td><td>no</td><td></td><td>Este volumen cambia esta seccion; si no, sale de los globales</td></tr>
+    <tr><td>Sumar la gradacion del realista<br><code>psx_scene_grading</code></td><td>si/no</td><td>no</td><td></td><td>Ademas de lo de aqui, la gradacion de color, la LUT y la vineta de esta escena con el pipeline realista. Sin esto, el PSX solo usa lo suyo (la exposicion y el tonemapping son siempre los de la escena)</td></tr>
+    <tr><td>Brillo<br><code>psx_brightness</code></td><td>numero</td><td>1</td><td>0 a 2</td><td></td></tr>
+    <tr><td>Contraste<br><code>psx_contrast</code></td><td>numero</td><td>1</td><td>0 a 2</td><td></td></tr>
+    <tr><td>Saturacion<br><code>psx_saturation</code></td><td>numero</td><td>1</td><td>0 a 2</td><td>0 = grises</td></tr>
+    <tr><td>Gamma<br><code>psx_gamma</code></td><td>numero</td><td>1</td><td>0,3 a 3</td><td>Los tonos medios: mas de 1, mas claros</td></tr>
+    <tr><td>Tinte<br><code>psx_tint</code></td><td>Color</td><td>(1; 1; 1)</td><td></td><td>Multiplica la imagen</td></tr>
+    <tr><td>A dos tintas<br><code>psx_duotone</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>La imagen en grises, entre el color oscuro y el claro de abajo: un recuerdo, una foto vieja, una pantalla de fosforo</td></tr>
+    <tr><td>Tinta oscura<br><code>psx_duotone_dark</code></td><td>Color</td><td>(0,07; 0,05; 0,04)</td><td></td><td></td></tr>
+    <tr><td>Tinta clara<br><code>psx_duotone_light</code></td><td>Color</td><td>(0,93; 0,85; 0,66)</td><td></td><td></td></tr>
+    <tr><td>Resplandor<br><code>psx_bloom</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>Lo brillante se sale de su sitio, en pixeles gordos</td></tr>
+    <tr><td>Resplandor desde<br><code>psx_bloom_threshold</code></td><td>numero</td><td>0,65</td><td>0 a 1</td><td>Lo claro que tiene que ser para brillar</td></tr>
+    <tr><td>Vineta<br><code>psx_vignette</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>Con pocos bits sale a escalones, con su trama</td></tr>
+    <tr><td>Color de la vineta<br><code>psx_vignette_color</code></td><td>Color</td><td>(0; 0; 0)</td><td></td><td></td></tr>
+    <tr><td colspan="5"><strong class="text-white">PSX: imagen y movimiento</strong></td></tr>
+    <tr><td>Sobrescribir<br><code>override_psx_image</code></td><td>si/no</td><td>no</td><td></td><td>Este volumen cambia esta seccion; si no, sale de los globales</td></tr>
+    <tr><td>Imagenes por segundo<br><code>psx_frame_rate</code></td><td>entero</td><td>0</td><td>0 a 60</td><td>0 = todas. Los juegos de entonces iban a 20 o 30: la imagen se queda quieta entre una y otra. El juego y su interfaz siguen a su ritmo. En la vista de juego (o la de Escena si es la unica abierta)</td></tr>
+    <tr><td>Estela<br><code>psx_ghosting</code></td><td>numero</td><td>0</td><td>0 a 0,95</td><td>Lo que queda de la imagen anterior: rastros al moverse</td></tr>
+    <tr><td>Entrelazado<br><code>psx_interlace</code></td><td>si/no</td><td>no</td><td></td><td>Cada imagen solo renueva la mitad de las lineas, como el modo de 480</td></tr>
+    <tr><td>Ruido<br><code>psx_noise</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>Por pixel de la imagen, no de la pantalla</td></tr>
+    <tr><td>Separar colores<br><code>psx_fringe</code></td><td>numero</td><td>0</td><td>0 a 8</td><td>Lo que se apartan el rojo y el azul, en pixeles de una imagen de 240 lineas</td></tr>
+    <tr><td>Cinta de video<br><code>psx_vhs</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>Lineas que bailan, color corrido, ruido de cabezal y rayas de la cinta gastada</td></tr>
+    <tr><td>Ondas<br><code>psx_wave</code></td><td>numero</td><td>0</td><td>0 a 32</td><td>Cada linea se corre de lado: bajo el agua, calor, mareo</td></tr>
+    <tr><td>Largo de la onda<br><code>psx_wave_length</code></td><td>numero</td><td>40</td><td>2 a 480</td><td></td></tr>
+    <tr><td>Velocidad de la onda<br><code>psx_wave_speed</code></td><td>numero</td><td>0,5</td><td>-4 a 4</td><td></td></tr>
+    <tr><td colspan="5"><strong class="text-white">PSX: transiciones</strong></td></tr>
+    <tr><td>Sobrescribir<br><code>override_psx_fade</code></td><td>si/no</td><td>no</td><td></td><td>Este volumen cambia esta seccion; si no, sale de los globales</td></tr>
+    <tr><td>Fundido<br><code>psx_fade</code></td><td>numero</td><td>0</td><td>0 a 1</td><td>0 = la imagen; 1 = todo del color de abajo. Para los cambios de escena, desde un script</td></tr>
+    <tr><td>Color del fundido<br><code>psx_fade_color</code></td><td>Color</td><td>(0; 0; 0)</td><td></td><td></td></tr>
+    <tr><td>Mosaico<br><code>psx_mosaic</code></td><td>entero</td><td>1</td><td>1 a 64</td><td>Lado de los cuadros, en pixeles de una imagen de 240 lineas (1 = sin mosaico)</td></tr>
+    <tr><td colspan="5"><strong class="text-white">PSX: niebla y ambiente</strong></td></tr>
+    <tr><td>Sobrescribir<br><code>override_psx_air</code></td><td>si/no</td><td>no</td><td></td><td>Este volumen cambia esta seccion; si no, sale de los globales</td></tr>
+    <tr><td>Niebla propia<br><code>psx_own_fog</code></td><td>si/no</td><td>no</td><td></td><td>Esta escena (o este volumen) lleva su niebla en vez de la del proyecto: un pueblo cerrado, una cueva, un pasillo a oscuras. Lo que tapa del todo no se dibuja</td></tr>
+    <tr><td>Niebla: cantidad<br><code>psx_fog</code></td><td>numero</td><td>1</td><td>0 a 1</td><td></td></tr>
+    <tr><td>Niebla: desde<br><code>psx_fog_start</code></td><td>numero</td><td>5</td><td>0 a 5000</td><td></td></tr>
+    <tr><td>Niebla: hasta<br><code>psx_fog_end</code></td><td>numero</td><td>40</td><td>0 a 5000</td><td></td></tr>
+    <tr><td>Niebla: del color del cielo<br><code>psx_fog_sky_color</code></td><td>si/no</td><td>no</td><td></td><td>En cada direccion, el del cielo que tiene detras. Sin esto, del color de abajo, que tapa tambien el cielo</td></tr>
+    <tr><td>Niebla: color<br><code>psx_fog_color</code></td><td>Color</td><td>(0,35; 0,38; 0,42)</td><td></td><td></td></tr>
+    <tr><td>Luz del ambiente<br><code>psx_ambient</code></td><td>numero</td><td>1</td><td>0 a 4</td><td>Multiplica la del proyecto: 0 = solo las luces y el sol</td></tr>
     <tr><td colspan="5"><strong class="text-white">Bloom</strong></td></tr>
     <tr><td>Sobrescribir<br><code>override_bloom</code></td><td>si/no</td><td>no</td><td></td><td>Este volumen cambia esta seccion; si no, sale de los globales</td></tr>
     <tr><td>Activado<br><code>bloom</code></td><td>si/no</td><td>si</td><td></td><td></td></tr>
@@ -186,7 +226,7 @@
     <tr><td>Niebla: color<br><code>fog_color</code></td><td>Color</td><td>(1; 1; 1)</td><td></td><td>Color de las gotas: blanco = el del sol y el cielo de cada hora. Un tono suave basta (polvo, humo, pantano)</td></tr>
     <tr><td>Niebla: bancos<br><code>fog_banks</code></td><td>numero</td><td>0,4</td><td>0 a 1</td><td>Cuanto se rompe en bancos y jirones: 0 = lisa; 0.5 = zonas mas y menos espesas; 1 = bancos sueltos con aire limpio en medio. No cambia cuanta niebla hay en total. Necesita la luz volumetrica</td></tr>
     <tr><td>Niebla: tamano de los bancos (m)<br><code>fog_bank_size</code></td><td>numero</td><td>60</td><td>2 a 1000</td><td>Lo que mide un banco de lado a lado: 10 = un claro del bosque; 40 = un prado; 200 = un valle</td></tr>
-    <tr><td>Niebla: viento (m/s)<br><code>fog_wind</code></td><td>Vec3</td><td>(1,4; 0; 0,6)</td><td></td><td>Hacia donde la arrastra y lo deprisa que va. 1 o 2 m/s = brisa</td></tr>
+    <tr><td>Niebla: viento (m/s)<br><code>fog_wind</code></td><td>Vec3 (metros)</td><td>(1,4; 0; 0,6)</td><td></td><td>Hacia donde la arrastra y lo deprisa que va. 1 o 2 m/s = brisa</td></tr>
     <tr><td>Niebla: hacia donde dispersa<br><code>fog_anisotropy</code></td><td>numero</td><td>0,72</td><td>0 a 0,95</td><td>0 = por igual; 0.7 = gotas de verdad: brilla mirando hacia el sol y las lamparas, y de espaldas queda azulada</td></tr>
     <tr><td>Niebla: cuanto tapa el cielo<br><code>fog_sky</code></td><td>numero</td><td>0,2</td><td>0 a 1</td><td>El horizonte lo tapa siempre. Esto es para el cielo de arriba: 0 = limpio, 1 = lo que tapa de verdad (dentro de una niebla espesa no se ve)</td></tr>
     <tr><td>Niebla: volumen hasta (m)<br><code>fog_volume_distance</code></td><td>numero</td><td>250</td><td>50 a 600</td><td>Hasta donde es un volumen con bancos, sombras y rayos. Mas alla sigue la misma niebla, lisa. Mas corto = mas detalle cerca; no cambia el coste</td></tr>
@@ -243,7 +283,7 @@
   </tbody>
 </table>
 <h3 id="EditableMesh">Malla editable (modelado) <code>EditableMesh</code></h3>
-<p>Malla de poligonos que se edita en la vista Escena por vertices, aristas y caras (como ProBuilder): genera la malla del Mesh Renderer y del Mesh Collider. Se crea con Añadir &gt; Malla editable o se convierte un modelo con la ventana Modelado. Ver <a href="modelado.html">Modelado poligonal</a>.</p>
+<p>Malla de poligonos que se edita en la vista Escena por vertices, aristas y caras (como ProBuilder): genera la malla del Mesh Renderer y del Mesh Collider. Se crea con GameObject &gt; Malla editable o se convierte un modelo con la ventana Modelado. Ver <a href="modelado.html">Modelado poligonal</a>.</p>
 <table>
   <thead><tr><th>Propiedad</th><th>Tipo</th><th>Por defecto</th><th>Valores</th><th>Descripcion</th></tr></thead>
   <tbody>

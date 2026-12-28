@@ -27,6 +27,7 @@
 #include "CramionCore/water/WaterOptics.h"
 #include "CramionCore/gameplay/Accessibility.h"
 #include "CramionCore/environment/FogVolume.h"
+#include "CramionCore/vfx/WeaponTrail.h"
 #include "CramionCore/lighting/ReflectionProbes.h"
 #include "CramionCore/terrain/GroundLibrary.h"
 #include "CramionCore/terrain/TerrainGrid.h"
@@ -1615,7 +1616,14 @@ void RenderSync::applyMaterialChanges(scene::Scene& scene, gfx::VulkanRenderer& 
         }
         if (rebuild) {
             try {
-                scene.replaceModel(variant.index, buildVariant(*scene.models()[variant.base], variant.overrides, variant.video));
+                asset::ModelData fresh = buildVariant(*scene.models()[variant.base], variant.overrides, variant.video);
+                // Sus clips, los que ya tenia: los .cranim se le anaden al usarlos, y
+                // external_clips_ y los Animator los piden por su numero. Con los del
+                // modelo base (menos, o en otro orden) se leia fuera de la lista: el
+                // juego se cerraba si un .crshader acababa de compilarse con el
+                // personaje ya animado (en un PC lento, en el primer combate).
+                if (asset::ModelData* old = scene.modelData(variant.index)) fresh.animations = std::move(old->animations);
+                scene.replaceModel(variant.index, std::move(fresh));
                 // Ya en la GPU: se sube de nuevo (si no, la cola la subira). Lo
                 // que cambio en disco sube en los hilos de streaming (se ve el
                 // de antes mientras): una textura 4K no congela el editor.
@@ -1679,7 +1687,13 @@ void RenderSync::reloadAnimatorController(const Uuid& uuid) {
 int RenderSync::externalClip(std::uint32_t model, const Uuid& clip, scene::Scene& scene) {
     const ClipKey key{model, clip};
     if (const auto it = external_clips_.find(key); it != external_clips_.end()) {
-        return it->second;
+        // Red de seguridad: si los datos del modelo se cambiaron y ya no lo
+        // tienen, se vuelve a pedir (antes, el numero viejo se usaba sin mirar).
+        if (it->second < 0 || (model < scene.models().size() &&
+                               static_cast<std::size_t>(it->second) < scene.models()[model]->animations.size())) {
+            return it->second;
+        }
+        external_clips_.erase(it);
     }
     // Leyendose en segundo plano: se mira si ya llego, sin esperar.
     if (auto pending = pending_clips_.find(key); pending != pending_clips_.end()) {
@@ -3769,6 +3783,7 @@ void RenderSync::sync(World& world, scene::Scene& scene, gfx::VulkanRenderer& re
         CR_PROFILE_SCOPE("Niebla");
         environment::syncFogVolumes(world, renderer, scene.camera().position());  // niebla local (FogVolume)
         lighting::syncReflectionProbes(world, renderer);  // sondas de reflexion colocadas
+        vfx::syncWeaponTrails(world, renderer, delta_seconds);  // estelas de las armas (WeaponTrail)
     }
     {
         CR_PROFILE_SCOPE("Terrenos");

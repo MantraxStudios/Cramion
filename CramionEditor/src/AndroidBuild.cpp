@@ -881,6 +881,10 @@ std::vector<std::string> androidScriptCompileArgs(const AndroidPackageInput& inp
                                      "-Wno-unused-private-field",
                                      "-I" + utf8(input.cpp_scripts.sdk),
                                      "-I" + utf8(input.cpp_scripts.assets_root)};
+    if (input.cpp_scripts.portable_paths) {
+        args.push_back("-fmacro-prefix-map=" + utf8(input.cpp_scripts.sdk) + "/=sdk/");
+        args.push_back("-fmacro-prefix-map=" + utf8(input.cpp_scripts.assets_root.parent_path()) + "/=");
+    }
     for (const fs::path& source : input.cpp_scripts.sources) args.push_back(utf8(source));
     // Con / (generic): sdk / "cramion" en Windows mezclaria / y \.
     const std::u8string script_main = (input.cpp_scripts.sdk / "cramion" / "ScriptMain.cpp").generic_u8string();

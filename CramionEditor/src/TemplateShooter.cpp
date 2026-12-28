@@ -60,7 +60,7 @@ void ShooterKit::copyAssets() {
         copyResource("accion", "Texturas/Calcos/" + name, to / "Texturas" / "Calcos" / name);
     }
     // Lo suyo.
-    for (const char* folder : {"Scripts", "Modelos", "Animaciones", "Sonidos", "Efectos", "Texturas", "Interfaz", "Scenes"}) {
+    for (const char* folder : {"Scripts", "Shaders", "Modelos", "Animaciones", "Sonidos", "Efectos", "Texturas", "Interfaz", "Scenes"}) {
         copyIfThere(id, folder, to);
     }
     // De donde sale cada cosa: algunas licencias piden que se diga en el juego.
@@ -151,6 +151,10 @@ void ShooterKit::levelMaterials() {
         if (j.contains("emision")) {
             m.emissive = vec(j["emision"]);
             m.emissive_intensity = number(j, "ei", 1.0f);
+        }
+        if (j.contains("shader")) {  // de Shaders/ de la plantilla; le llega tambien la foto
+            m.shader = "Shaders/" + j["shader"].get<std::string>() + ".crshader";
+            m.shader_textures["pintura"] = m.albedo;
         }
         if (j.value("vidrio", false)) m.mode = assets::MaterialMode::Transparent;
         if (j.value("mezcla", false)) {  // se mezcla por el alfa de su textura

@@ -345,7 +345,8 @@ ShoreWave shoreWave(ShoreSea sea, ShoreSite at) {
                 // El agua de detras aun corre un poco con la ola; luego la resaca la devuelve y estira la red.
                 thickest = tail;
                 // (con lo que mide la ola entera: si dependiera de la hondura de aqui, junto a la orilla se estiraba en rayas)
-                w.drift = 1.5f * c.height * (1.0f - exp(-gone / 1.2f)) - 0.7f * sqrt(c.height) * gone * gone / (gone + 2.2f);
+                // (y despacio: cada sitio lleva un rato distinto, y con mas resaca la red salia estirada)
+                w.drift = 1.2f * c.height * (1.0f - exp(-gone / 1.2f)) - 0.32f * sqrt(c.height) * gone * gone / (gone + 2.2f);
                 w.seed = c.own;
             }
         }
@@ -474,7 +475,11 @@ ShoreWash shoreWash(ShoreSea sea, ShoreSite at, float up, int count) {
         if (height < 0.008f || arrived <= 0.0f) continue;
         // Cada una llega a un sitio, con lenguas de unos metros.
         vec2 lobes = shoreNoise(at.foot * 0.21f + c.own * 377.0f);
-        float top = height * clamp(shoreIribarren(sea, height, slope), 0.10f, 2.3f) * mix(0.9f, 0.55f + 0.75f * lobes.x, sea.variety);
+        float even = height * clamp(shoreIribarren(sea, height, slope), 0.10f, 2.3f) * 0.9f;
+        float top = even * mix(1.0f, 0.61f + 0.83f * lobes.x, sea.variety);
+        // El dibujo de la espuma va con el agua, pero igual en todas las lenguas: si cada una lo llevara con su propia carrera,
+        // entre una y otra la red se estiraba en rayas.
+        float level = even / max(top, 1e-4f);
         float rising = clamp(0.85f * sqrt(2.0f * top / kShoreGravity) / slope, 0.6f, 0.45f * sea.period);  // s subiendo
         float x = arrived / rising;
         float tip = x < 1.0f ? top * (1.0f - (1.0f - x) * (1.0f - x)) : top * (1.0f - shoreSquare((x - 1.0f) / 1.7f));
@@ -500,8 +505,8 @@ ShoreWash shoreWash(ShoreSea sea, ShoreSite at, float up, int count) {
                 r.foam = max(max(line, net) * film, r.foam * (1.0f - 0.7f * film));
                 r.film = max(r.film, film);
                 r.left *= 1.0f - film;
-                // La espuma sube con el borde; en la bajada se queda atras.
-                r.drag = (x < 1.0f ? tip : mix(top, tip, 0.45f)) / slope;
+                // La espuma sube con el borde; en la bajada casi toda se queda donde llego.
+                r.drag = (x < 1.0f ? tip : mix(top, tip, 0.18f)) * level / slope;
                 r.seed = c.own;
             }
         }
@@ -515,7 +520,7 @@ ShoreWash shoreWash(ShoreSea sea, ShoreSite at, float up, int count) {
             if (keep > r.left) {
                 r.left = keep;
                 if (r.film <= 0.0f) {
-                    r.drag = mix(top, up, 0.45f) / slope;
+                    r.drag = mix(top, up, 0.18f) * level / slope;
                     r.seed = c.own;
                 }
             }

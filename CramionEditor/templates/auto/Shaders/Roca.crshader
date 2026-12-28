@@ -1,0 +1,48 @@
+// Roca del corte del monte: caliza en estratos, con tierra en las juntas.
+//
+// La malla ya trae los bloques; esto le quita el estirado (las fotos entran por
+// los tres ejes) y le da lo que cambia de un estrato a otro. En el color de
+// vertice: r = cuanto hay de junta entre bloques.
+
+property texture clara              // las dos fotos de la caliza
+property texture maciza
+property texture relieve            // el relieve fino de la segunda
+property texture tierra
+property range estratos = 0.55 (0, 1)
+
+void surface(inout Surface s) {
+    vec3 p = s.worldPosition;
+    vec3 n = normalize(s.vertexNormal);
+    vec3 w = pow(abs(n), vec3(5.0));
+    w /= w.x + w.y + w.z;
+
+    vec3 a = toLinear(texture(clara, p.zy * 0.45).rgb * w.x + texture(clara, p.xz * 0.45).rgb * w.y + texture(clara, p.xy * 0.45).rgb * w.z);
+    vec3 b = toLinear(texture(maciza, p.zy * 0.38).rgb * w.x + texture(maciza, p.xz * 0.38).rgb * w.y + texture(maciza, p.xy * 0.38).rgb * w.z);
+    float zona = smoothstep(0.38, 0.62, noise(p * 0.32) * 0.7 + noise(p * 1.3 + 9.0) * 0.3);
+    vec3 color = mix(a, b, zona);
+
+    // Estratos: bancos que caen un poco hacia el mar, cada uno con su tono.
+    float alto = p.y - p.x * 0.17 + p.z * 0.13 + (noise(p * 0.22) - 0.5) * 1.5;
+    float banco = noise(vec2(alto * 1.25, 7.0)) * 0.6 + noise(vec2(alto * 4.3, 3.0)) * 0.4;
+    color *= mix(vec3(1.0), mix(vec3(1.05, 0.93, 0.78), vec3(0.96, 0.98, 1.00), banco) * (0.68 + 0.62 * banco), estratos);
+
+    // Chorreones del agua, de arriba abajo.
+    float chorro = smoothstep(0.52, 0.82, noise(vec2(s.uv.x * 1.6, s.uv.y * 0.11)) * 0.7 + noise(vec2(s.uv.x * 5.1, s.uv.y * 0.3)) * 0.3);
+    color *= 1.0 - 0.26 * chorro * (1.0 - w.y);
+
+    // Tierra en las juntas y encima de las repisas.
+    vec3 suelo = toLinear(texture(tierra, p.xz * 0.6).rgb);
+    float junta = clamp(VERTEX_COLOR.r, 0.0, 1.0);
+    float repisa = smoothstep(0.62, 0.86, n.y) * smoothstep(0.30, 0.60, noise(p * 2.3));
+    color = mix(color, suelo * 0.85, clamp(repisa * 0.75 + junta * 0.45, 0.0, 1.0));
+    s.occlusion *= 1.0 - 0.45 * junta;
+
+    vec3 x = texture(relieve, p.zy * 0.38).xyz * 2.0 - 1.0;
+    vec3 y = texture(relieve, p.xz * 0.38).xyz * 2.0 - 1.0;
+    vec3 z = texture(relieve, p.xy * 0.38).xyz * 2.0 - 1.0;
+    s.normal = normalize(n + 1.25 * (vec3(0.0, x.y, x.x) * w.x + vec3(y.x, 0.0, y.y) * w.y + vec3(z.x, z.y, 0.0) * w.z));
+
+    s.albedo = toSrgb(color);
+    s.roughness = 0.94;
+    s.metallic = 0.0;
+}

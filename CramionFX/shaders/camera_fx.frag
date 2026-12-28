@@ -158,14 +158,15 @@ vec2 saneVelocity(vec2 velocity) {
 }
 
 vec2 pixelVelocity(vec2 uv, float depth) {
-    if (depth >= 1.0) {
+    vec2 written = textureLod(velocity_map, uv, 0.0).xy;
+    if (depth >= 1.0 && written == vec2(0.0)) {  // (el agua delante del cielo deja el suyo)
         vec4 previous = push.reproject * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
         if (previous.w <= 1e-6) {
             return vec2(0.0);
         }
         return saneVelocity(uv - (previous.xy / previous.w * 0.5 + 0.5));
     }
-    return saneVelocity(textureLod(velocity_map, uv, 0.0).xy);
+    return saneVelocity(written);
 }
 
 vec3 motionBlur() {
