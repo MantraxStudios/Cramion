@@ -66,6 +66,7 @@ layout(set = 0, binding = 4) uniform Settings {
                           // w = luminancia de adaptacion con exposicion manual
     vec4 lut_min;         // xyz = DOMAIN_MIN de la LUT, w = intensidad (0 = sin LUT)
     vec4 lut_max;         // xyz = DOMAIN_MAX, w = lado del cubo
+    vec4 rain;            // lluvia en la lente: x = cuanta (0 = seca), y = segundos
 } settings;
 
 #ifdef CRAMION_HDR_GAIN
@@ -256,6 +257,8 @@ vec3 nightVision(vec3 color, float adaptation, float strength) {
 // Destellos del sol en la lente: fantasmas sobre la linea sol -> centro, un
 // halo alrededor del centro y una estrella en el sol. Su fuerza sale de lo que
 // brilla la imagen en el sol (si algo lo tapa, se apagan solos).
+#include "lens_rain.glsl"
+
 vec3 lensFlare(vec2 uv) {
     float amount = settings.lens.y * settings.flare.x;
     if (amount <= 0.0) {
@@ -352,13 +355,33 @@ void main() {
         color = texture(scene_color, scene_uv).rgb;
     }
 
+    // --- Lluvia en la lente ---
+    // Dentro de cada gota, la escena encogida: cuatro muestras, que con una parpadea.
+    vec2 halo_uv = uv;
+    float drop_shade = 1.0;
+    if (settings.rain.x > 0.0) {
+        vec4 lens = lensRain(v_uv, settings.flare.y, settings.film.w, settings.rain.x, settings.rain.y);
+        if (lens.z > 0.0) {
+            vec2 soft = vec2(3.0, 3.0) * settings.film.zw;
+            vec3 seen = vec3(0.0);
+            for (int i = 0; i < 4; ++i) {
+                vec2 at = lens.xy + soft * vec2(i < 2 ? -1.0 : 1.0, (i & 1) == 0 ? -1.0 : 1.0);
+                seen += min(textureLod(scene_color, clamp(at, vec2(0.0), vec2(1.0)), 0.0).rgb, vec3(64.0));
+            }
+            color = mix(color, seen * 0.25, lens.z);
+            halo_uv = mix(uv, lens.xy, lens.z);
+            drop_shade = mix(1.0, lens.w, lens.z);
+        }
+    }
+
     // --- Bloom ---
     // Solo si esta encendido: apagado no se graba (recordBloomPass) y su
     // nivel 0 puede no tener nada valido (mix con basura * 0 puede ser NaN).
     if (settings.exposure.y > 0.0) {
-        vec3 halo = texture(bloom, uv).rgb / kBloomLevels * settings.bloom_tint.rgb;
+        vec3 halo = textureLod(bloom, halo_uv, 0.0).rgb / kBloomLevels * settings.bloom_tint.rgb;
         color = mix(color, halo, settings.exposure.y);
     }
+    color *= drop_shade;
 
     // --- Rayos de luz ---
     // Solo si se dibujaron este frame: si no, la imagen puede no tener nada

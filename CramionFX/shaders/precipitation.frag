@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Precipitacion: forma de cada particula dentro de su quad (v_uv -1..1).
 
@@ -7,6 +8,9 @@ layout(location = 1) in vec2 v_uv;
 layout(location = 2) flat in int v_mode;
 layout(location = 3) in float v_age;
 layout(location = 4) in vec4 v_sheet;
+layout(location = 5) in vec3 v_world;
+
+#include "precipitation_common.glsl"
 
 layout(location = 0) out vec4 out_color;
 
@@ -48,6 +52,8 @@ void main() {
         float along = fract((v_sheet.y - v_sheet.w * (6.0 + 2.5 * h.z)) / period + h.x * 7.0) * period;
         float len = 0.16 + 0.10 * h.z;
         float streak = exp(-off * off / (width * width)) * smoothstep(0.0, 0.06, along) * (1.0 - smoothstep(len - 0.06, len + 0.02, along));
+        // (Una cortina mide 17 m: bajo un puente o una nave, solo lo que queda fuera.)
+        if (exposure(v_world, 0.12) < 0.5) discard;
         alpha = edge * (streak * 0.85 * pow(0.0035 / width, 0.35) + 0.022);
     } else {
         // Rayo: nucleo brillante con un halo.

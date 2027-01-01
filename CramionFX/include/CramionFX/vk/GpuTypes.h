@@ -148,6 +148,12 @@ struct GpuLights {
     // Los tres mapas de la sombra del sol de las plantas y la hierba alta
     // (TerrainPass::planPlantShadow, plant_shadow.glsl). [0].w = 0: no hay.
     core::Vec4 plant_shadow[6]{};
+    // El agua para los rayos, que no la tienen en su escena (rt_common.glsl): donde esta
+    // (GpuWeather::covered), lo que se traga por metro y su color en lo hondo y en lo somero.
+    core::Vec4 water_places[9]{};
+    core::Vec4 water_lost{};
+    core::Vec4 water_deep{};
+    core::Vec4 water_shallow{};
 };
 static_assert(kMaxLightTiles % 4 == 0, "point_tiles va en uvec4 en lighting.frag");
 
@@ -379,6 +385,8 @@ struct GpuCompositeSettings {
     // xyz = DOMAIN_MAX, w = lado del cubo.
     core::Vec4 lut_min{0.0f, 0.0f, 0.0f, 0.0f};
     core::Vec4 lut_max{1.0f, 1.0f, 1.0f, 2.0f};
+    // Lluvia en la lente: x = cuanto hay (0 = seca), y = segundos.
+    core::Vec4 rain{0.0f, 0.0f, 0.0f, 0.0f};
 };
 
 // Constante de push de la salida HDR (hdr_output.frag): 32 de los 128 bytes.
@@ -525,6 +533,9 @@ struct GpuWeather {
     // Detalle de cerca de los modelos (close_detail.glsl): x = fuerza (0 =
     // apagado), y = sesgo de mips del sampler de los materiales.
     core::Vec4 detail{};
+    // Lo que hay bajo el agua no se moja ni hace charcos (WaterPass::covered).
+    static constexpr std::size_t kLakes = 4;
+    core::Vec4 covered[1 + 2 * kLakes]{};
 };
 static_assert(sizeof(GpuWeather) <= 16384, "GpuWeather: uniform buffer de 16 KB como mucho (minimo de Vulkan)");
 inline constexpr std::uint32_t kMaxFireZones = 4;
@@ -631,7 +642,7 @@ struct GpuExposureState {
     float initialized = 0.0f;
 };
 
-static_assert(sizeof(GpuCompositeSettings) == 15 * 16,
+static_assert(sizeof(GpuCompositeSettings) == 16 * 16,
               "GpuCompositeSettings debe coincidir con composite.frag (std140)");
 static_assert(sizeof(GpuHdrOutputPush) == 32, "GpuHdrOutputPush debe coincidir con hdr_output.frag");
 static_assert(sizeof(GpuExposurePush) == 40, "GpuExposurePush debe coincidir con exposure_average.comp");

@@ -201,6 +201,9 @@ struct PostProcessSettings {
     float lens_distortion = 0.0f;       // -1..1
     // Destellos del sol en la lente (fantasmas, halo y estrella): 0 = no.
     float lens_flare = 0.0f;            // 0..2
+    // Gotas de lluvia en la lente cuando llueve y la camara esta a la intemperie.
+    bool rain_on_lens = true;
+    float rain_on_lens_amount = 1.0f;   // 0..2
 
     // --- Motion blur (camara y objetos, con los vectores de movimiento) ---
     bool motion_blur = false;

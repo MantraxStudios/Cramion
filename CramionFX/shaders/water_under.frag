@@ -50,6 +50,9 @@ layout(set = 2, binding = 1) uniform LightBuffer {
     vec4 probes[2];
     vec4 clouds;
     vec4 environment;
+    vec4 rain;
+    vec4 flood;
+    vec4 cloud_shadow;
 } lights;
 const int kShadowCascadeCount = 4;
 layout(set = 2, binding = 2) uniform ShadowBuffer {
@@ -67,6 +70,11 @@ layout(set = 2, binding = 3) uniform sampler2DArrayShadow shadow_map;
 layout(set = 2, binding = 4) uniform sampler2D g_depth;
 layout(set = 2, binding = 5) uniform sampler2D scene_color;
 layout(set = 2, binding = 6) uniform samplerCube environment_map;
+
+#ifndef CRAMION_COMPAT
+#define TRANSPARENT_FOG_SET 3
+#include "transparent_fog_common.glsl"
+#endif
 
 #define WATER_INSIDE
 #include "water_common.glsl"
@@ -130,8 +138,15 @@ void main() {
     vec3 sun_direction = normalize(-lights.sun_direction_intensity.xyz);
     float sun_height = clamp(sun_direction.y, 0.0, 1.0);
     vec3 sun_radiance = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w;
-    vec3 ambient = textureLod(environment_map, vec3(0.0, 1.0, 0.0), 6.0).rgb +
-                   toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a;
+    vec3 sky_light = textureLod(environment_map, vec3(0.0, 1.0, 0.0), 6.0).rgb;
+#ifndef CRAMION_COMPAT
+    // El mismo cielo que la superficie vista desde abajo, con sus nubes (sin ellas, donde acababa
+    // la superficie quedaba una raya recta, y con tormenta habia rayos de sol bajo el agua).
+    vec4 sky_clouds = cloudDomeMean(transparent_fog_cloud_shadow);
+    sky_light = sky_light * sky_clouds.a + sky_clouds.rgb;
+    sun_radiance *= cloudSunlight(transparent_fog_cloud_shadow, lights.cloud_shadow, camera.position.xyz, sun_direction);
+#endif
+    vec3 ambient = sky_light + toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a;
     // Nivel medio del agua (para la luz que baja): el rio y los bloques, el de la camara.
     float level = type >= 2 ? b.extra.z : b.origin.y;
 
@@ -177,8 +192,14 @@ void main() {
             scene *= max(1.0 + c, 0.12);
         }
     }
-    // Lo que hay bajo el agua recibe la luz que queda al bajar hasta alli (menos y sin rojo).
-    if (depth < 1.0) scene *= light_here;
+    // Lo que hay bajo el agua recibe la luz que queda al bajar hasta alli (menos y sin rojo). La de una
+    // linterna o un farol no baja de la superficie: pierde solo lo que recorre desde donde esta.
+    if (depth < 1.0) {
+        vec3 dry;
+        vec3 wet = lampsOnSurface(surface_point, surface_normal, lost, dry);
+        vec3 from_above = sun_radiance * (max(dot(surface_normal, sun_direction), 0.0) * sunShadow(surface_point)) + ambient;
+        scene *= (from_above * light_here + wet) / max(from_above + dry, vec3(1e-5));
+    }
 
     // --- Niebla, rayos de sol y motas (water_common.glsl) ---
     // Si el rayo sale del agua antes de llegar a lo que se ve, encima va la superficie
@@ -188,5 +209,8 @@ void main() {
     vec3 color = waterInside(b, scene, ray, distance, sun_direction, sun_radiance, ambient, t, steps);
 
     if (any(isnan(color))) color = vec3(0.0);
-    out_color = vec4(min(color, vec3(kMaxRadiance)), 1.0);
+    // El alfa es la mascara del escalador (upscaler_reactive.frag): el agua no tiene movimiento propio y, sin
+    // avisarle, arrastraba por ella lo que se mueve delante.
+    float veil = 1.0 - exp(-min(lost.r, min(lost.g, lost.b)) * min(distance, 60.0));
+    out_color = vec4(min(color, vec3(kMaxRadiance)), 0.45 * veil);
 }

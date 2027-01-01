@@ -17,7 +17,7 @@ namespace {
 
 struct GpuWaterUniform {
     core::Vec4 time_count{};     // x = tiempo, y = cuerpos, z = cuerpo con la camara dentro (-1), w = s desde el cuadro anterior (0 = no se sabe)
-    core::Vec4 ripple{};         // ondas de lo que se mueve: x = 1 si hay
+    core::Vec4 ripple{};         // ondas de lo que se mueve: x = 1 si hay; w = lo que llueve (0..1)
     core::Vec4 cascade_size{};   // lado de cada cascada del oceano (m)
     core::Vec4 cascade_slope{};  // varianza de la pendiente de cada cascada
     core::Vec4 ocean{};          // x choppiness, y altura significativa, z niveles del clipmap, w = calidad Baja (1)
@@ -772,6 +772,27 @@ void WaterPass::setSpectrum(const WaterSpectrumDesc& spectrum) {
     spectrum_.modes = nullptr;
 }
 
+void WaterPass::covered(const core::Vec3& position, core::Vec4* out, std::size_t lakes) const {
+    out[0] = core::Vec4{-1.0e9f, 0.0f, 0.0f, 0.0f};
+    for (std::size_t i = 0; i < lakes * 2; ++i) out[1 + i] = core::Vec4{};
+    std::vector<std::pair<float, std::size_t>> closest;
+    for (std::size_t i = 0; i < bodies_.size(); ++i) {
+        const GpuWaterBody& b = bodies_[i].params;
+        if (b.extent.z < 0.5f) {
+            out[0].x = std::max(out[0].x, b.origin.y);
+        } else if (b.extent.z < 1.5f) {
+            const float dx = b.origin.x - position.x, dz = b.origin.z - position.z;
+            closest.emplace_back(std::sqrt(dx * dx + dz * dz) - std::max(b.extent.x, b.extent.y), i);
+        }
+    }
+    std::sort(closest.begin(), closest.end());
+    for (std::size_t i = 0; i < std::min(closest.size(), lakes); ++i) {
+        const GpuWaterBody& b = bodies_[closest[i].second].params;
+        out[1 + i * 2] = b.origin;
+        out[2 + i * 2] = core::Vec4{b.extent.x, b.extent.y, b.origin.y, 1.0f};
+    }
+}
+
 std::uint32_t WaterPass::lakeLevels(const GpuWaterBody& lake) const {
     // Igual que water.vert: la separacion crece con la altura y la lejania.
     const float c = std::cos(lake.origin.w);
@@ -905,6 +926,7 @@ void WaterPass::prepare(std::uint32_t frame) {
     if (voxel_body >= 0) data.bodies[voxel_body] = voxel_look_;
     const WaterFieldUniform around = field_.uniform();
     data.ripple = around.ripple;
+    data.ripple.w = rain_;
     std::copy(around.ripple_window.begin(), around.ripple_window.end(), data.ripple_window);
     std::copy(around.bed_window.begin(), around.bed_window.end(), data.bed_window);
     std::copy(around.bed_plane.begin(), around.bed_plane.end(), data.bed_plane);

@@ -291,7 +291,9 @@ void testLatency() {
 void testComponent() {
     std::printf("LUT en el componente PostProcessing\n");
     // Ajustes del composite: los dos vec4 nuevos van al final (std140).
-    check(sizeof(gfx::GpuCompositeSettings) == 15 * 16, "GpuCompositeSettings = 15 vec4 (13 de antes + LUT)");
+    check(sizeof(gfx::GpuCompositeSettings) == 16 * 16 && offsetof(gfx::GpuCompositeSettings, lut_max) == 14 * 16 &&
+              offsetof(gfx::GpuCompositeSettings, rain) == 15 * 16,
+          "GpuCompositeSettings = 16 vec4 (13 de antes + LUT + lluvia en la lente)");
     check(sizeof(gfx::GpuHdrOutputPush) == 32 && sizeof(gfx::GpuHdrOutputPush) <= 128,
           "push de la salida HDR: 32 bytes (dentro de 128)");
 

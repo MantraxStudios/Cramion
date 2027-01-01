@@ -530,6 +530,8 @@ void blendPostProcess(gfx::PostProcessSettings& o, const gfx::PostProcessSetting
         f(o.film_grain, v.film_grain);
         f(o.lens_distortion, v.lens_distortion);
         f(o.lens_flare, v.lens_flare);
+        b(o.rain_on_lens, v.rain_on_lens);
+        f(o.rain_on_lens_amount, v.rain_on_lens_amount);
     }
     if (mask & kPostMotionBlur) {
         // Se funde por la intensidad (desde/hacia 0).
@@ -1106,6 +1108,13 @@ void PostProcessing::reflect(PropertyVisitor& v) {
         v.field({"lens_flare", "Destellos del sol", "Reflejos del sol dentro de la lente (fantasmas, halo y estrella); "
                                                      "se apagan si algo tapa el sol"},
                 s.lens_flare, FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
+        v.field({"rain_on_lens", "Lluvia en la pantalla",
+                 "Cuando llueve, la lente se moja: gotas que doblan la imagen, se juntan y resbalan. Bajo techo se seca"},
+                s.rain_on_lens);
+        if (all || s.rain_on_lens) {
+            v.field({"rain_on_lens_amount", "Cantidad de gotas"}, s.rain_on_lens_amount,
+                    FloatRange{0.0f, 2.0f, 0.01f, "%.2f", true});
+        }
         v.endGroup();
     }
 

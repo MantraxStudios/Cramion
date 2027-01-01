@@ -79,6 +79,7 @@ void main() {
         }
 
         RtHit hit;
+        vec3 wet;
         if (traceRay(origin, direction, kMaxDistance, hit)) {
             vec3 light = hitRadiance(hit, 3.0, false);
             radiance += light * min(1.0, kMaxLuminance / max(luminance(light), 0.0001));
@@ -108,6 +109,8 @@ void main() {
                 }
                 cacheAdd(hit.position, hn, sample_irradiance);
             }
+        } else if (waterMiss(origin, direction, wet)) {
+            radiance += wet;
         } else {
             escaped += 1.0;
         }

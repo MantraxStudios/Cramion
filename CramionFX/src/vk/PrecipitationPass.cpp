@@ -21,15 +21,16 @@ struct GpuPrecipitation {
     core::Mat4 rain_view_projection;
     core::Vec4 camera;     // xyz = camara, w = segundos (ciclo de 1 h)
     core::Vec4 right;      // xyz = derecha de la camara, w = tan(fov / 2)
-    core::Vec4 wind;       // xyz = viento (m/s), w = mapa de lluvia listo
+    core::Vec4 wind;       // xyz = viento (m/s), w = metros de arriba abajo del mapa de lluvia (0 = no hay)
     core::Vec4 drift;      // xyz = lo que ha empujado el viento (m), w = alto de la imagen (px)
     core::Vec4 amounts;    // x = lluvia, y = nieve, z = polvo, w = ancho de la imagen (px)
     core::Vec4 light;      // rgb = luz de las gotas (HDR lineal), w = destello del rayo
-    core::Vec4 bolt_info;  // x = brillo del rayo, y = segmentos
+    core::Vec4 bolt_info;  // x = brillo del rayo, y = segmentos, z = altura del agua que rodea a la camara (-1e9 = ninguna)
     core::Vec4 bolt[2 * PrecipitationPass::kMaxBoltSegments];
     core::Vec4 lamp_position[PrecipitationFrame::kMaxLamps];   // xyz, w = alcance (0 = no hay)
     core::Vec4 lamp_color[PrecipitationFrame::kMaxLamps];      // rgb por su intensidad, w = coseno del borde de dentro
     core::Vec4 lamp_direction[PrecipitationFrame::kMaxLamps];  // w = coseno del borde de fuera (-2 = puntual)
+    core::Mat4 inverse_rain;  // del mapa de lluvia al mundo
 };
 
 struct PushConstants {
@@ -44,6 +45,7 @@ constexpr std::uint32_t kMaxDust = 60000;
 constexpr std::uint32_t kMaxSplashes = 5000;  // golpes, de kSplashPieces piezas cada uno
 constexpr std::uint32_t kSplashPieces = 6;
 constexpr std::uint32_t kMaxSheets = 110;
+constexpr std::uint32_t kMaxDrips = 9000;  // puntos donde se busca un borde: gotean los que caen en uno
 
 }  // namespace
 
@@ -61,7 +63,7 @@ void PrecipitationPass::create(const VulkanDevice& device, vk::Format color_form
         bindings[i].binding = i;
         bindings[i].descriptorType = vk::DescriptorType::eCombinedImageSampler;
         bindings[i].descriptorCount = 1;
-        bindings[i].stageFlags = vk::ShaderStageFlagBits::eVertex;
+        bindings[i].stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
     }
     vk::DescriptorSetLayoutCreateInfo set_info{};
     set_info.setBindings(bindings);
@@ -222,6 +224,7 @@ bool PrecipitationPass::prepare(const VulkanDevice& device, std::uint32_t frame,
     counts.dust = std::min(scaled(s.dust, kMaxDust), kMaxDust);
     counts.splashes = s.splashes ? std::min(scaled(s.rain, kMaxSplashes), kMaxSplashes) * kSplashPieces : 0u;
     counts.sheets = s.rain > 0.05f ? std::min(scaled(0.35f + 0.65f * s.rain, kMaxSheets), kMaxSheets) : 0u;
+    counts.drips = s.rain > 0.02f && view.rain_map_height > 0.0f ? std::min(scaled(0.3f + 0.7f * s.rain, kMaxDrips), kMaxDrips) : 0u;
     counts.bolt = s.bolt_brightness > 0.001f
                       ? static_cast<std::uint32_t>(std::min<std::size_t>(s.bolt.size() / 2, kMaxBoltSegments))
                       : 0u;
@@ -233,12 +236,13 @@ bool PrecipitationPass::prepare(const VulkanDevice& device, std::uint32_t frame,
     data.camera = core::Vec4{view.camera_position.x, view.camera_position.y, view.camera_position.z,
                              static_cast<float>(seconds_)};
     data.right = core::Vec4{view.camera_right.x, view.camera_right.y, view.camera_right.z, view.tan_half_fov};
-    data.wind = core::Vec4{s.wind.x, s.wind.y, s.wind.z, view.rain_map_ready ? 1.0f : 0.0f};
+    data.wind = core::Vec4{s.wind.x, s.wind.y, s.wind.z, view.rain_map_height};
+    if (view.rain_map_height > 0.0f) data.inverse_rain = core::inverse(view.rain_view_projection);
     data.drift = core::Vec4{static_cast<float>(drift_[0]), static_cast<float>(drift_[1]), static_cast<float>(drift_[2]),
                             static_cast<float>(view.extent.height)};
     data.amounts = core::Vec4{s.rain, s.snow, s.dust, static_cast<float>(view.extent.width)};
     data.light = core::Vec4{view.light.x, view.light.y, view.light.z, s.flash};
-    data.bolt_info = core::Vec4{s.bolt_brightness, static_cast<float>(counts.bolt), 0.0f, 0.0f};
+    data.bolt_info = core::Vec4{s.bolt_brightness, static_cast<float>(counts.bolt), view.water_level, 0.0f};
     for (std::uint32_t i = 0; i < counts.bolt * 2; ++i) data.bolt[i] = s.bolt[i];
     for (std::size_t i = 0; i < std::min(view.lamps.size(), PrecipitationFrame::kMaxLamps); ++i) {
         data.lamp_position[i] = view.lamps[i].position_range;
@@ -257,7 +261,7 @@ bool PrecipitationPass::prepare(const VulkanDevice& device, std::uint32_t frame,
     }};
     device.handle().updateDescriptorSets(writes, nullptr);
 
-    last_count_ = counts.rain + counts.snow + counts.dust + counts.splashes + counts.sheets;
+    last_count_ = counts.rain + counts.snow + counts.dust + counts.splashes + counts.sheets + counts.drips;
     return last_count_ + counts.bolt > 0;
 }
 
@@ -284,6 +288,7 @@ void PrecipitationPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t
     draw(alpha_pipeline_, 1, counts.snow);
     draw(alpha_pipeline_, 5, counts.sheets);
     draw(alpha_pipeline_, 0, counts.rain);
+    draw(alpha_pipeline_, 6, counts.drips);
     draw(alpha_pipeline_, 3, counts.splashes);
 }
 

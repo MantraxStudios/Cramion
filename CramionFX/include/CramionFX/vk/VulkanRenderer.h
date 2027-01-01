@@ -548,6 +548,14 @@ public:
     }
     int mobileProfile() const { return mobile_level_; }
     PostProcessSettings mobilePost(PostProcessSettings p) const {
+        // Dentro del agua no hay niebla ni luz volumetrica del aire: el agua tiene las suyas
+        // (water_common.glsl). Con las dos, lo de alrededor salia gris y plano.
+        if (water_pass_.depthOf(camera_position_) > 0.15f) {
+            p.fog_density = 0.0f;
+            p.volumetric_density = 0.0f;
+            p.aerial_perspective = 0.0f;
+            p.light_shafts = false;  // (los del cielo de la pantalla: los suyos van por el agua)
+        }
         // Modo compatible (VulkanCompat.h): su iluminacion no tiene luz
         // volumetrica (16 texturas por shader), asi que no se calcula.
         if (device_.compatMode()) p.volumetric_light = false;
@@ -1801,7 +1809,9 @@ private:
     // `texel_world_size`: en las cascadas, lo que mide un texel; en una luz
     // local, lo que mide por cada metro de distancia a la luz.
     // Cache de las cascadas: lo estatico va a la cache; los animados, encima.
-    enum class ShadowActors : std::uint8_t { All, Static, Animated };
+    // Solid: lo rigido, quieto o no, y de lo animado solo lo muy grande (el mapa
+    // de lluvia: la mancha seca de quien anda iria un paso por detras de el).
+    enum class ShadowActors : std::uint8_t { All, Static, Animated, Solid };
     const std::vector<std::uint32_t>& shadowCasters(float texel_world_size, ShadowActors which, std::uint32_t layer_mask);
     void recordActorShadows(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
                             const core::Mat4& light_view_projection,
@@ -1989,6 +1999,7 @@ private:
     // puede leer la imagen en la que esta dibujando). Con mips, que solo se
     // rellenan (y se leen) para el agua.
     VulkanImage glass_source_{};
+    bool water_depth_drawn_ = false;  // este cuadro vale, y se puede leer
     VulkanImage water_depth_{};  // profundidad del agua: la de la escena + las olas
     // Resultado de la composicion (tono + gamma); lo lee el FXAA.
     VulkanImage ldr_color_{};
@@ -2139,9 +2150,30 @@ private:
     vk::raii::Sampler rain_sampler_{nullptr};
     core::Mat4 rain_view_projection_ = core::Mat4::identity();
     bool rain_map_ready_ = false;
-    // Con un mundo de bloques el mapa de lluvia sigue a la camara (el mundo es
-    // infinito y cambia al romper y poner bloques): donde se centro, si los
-    // bloques cambiaron desde entonces y frames desde que se dibujo.
+    // En un mundo grande (o de bloques) el mapa de lluvia sigue a la camara:
+    // donde se centro, si los bloques cambiaron desde entonces y cuadros desde
+    // que se dibujo. placeRainMap decide y coloca; recordRainMap dibuja.
+    void placeRainMap();
+    // Lluvia en la lente: lo que hay del mapa encima de la camara, leido en la CPU unos
+    // cuadros despues (kLensProbe^2 texeles), y lo mojada que esta.
+    static constexpr std::uint32_t kLensProbe = 7;
+    struct LensProbe {
+        VulkanBuffer texels;
+        float camera_depth = 0.0f;  // la de la camara en ese mapa
+        bool written = false;
+    };
+    void updateLensRain();
+    void recordLensProbe(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index);
+    std::vector<LensProbe> lens_probes_;
+    bool rain_on_lens_ = true;
+    float lens_open_ = 0.0f;  // 0 = a cubierto, 1 = a la intemperie
+    float lens_rain_ = 0.0f;
+    float lens_look_ = 0.0f;  // lo que mira hacia arriba (-1..1)
+    bool rain_map_due_ = false;
+    bool rain_map_follows_ = false;
+    float rain_map_half_ = 0.0f;
+    float rain_map_height_ = 280.0f;
+    core::Vec3 rain_lean_{};  // m que el viento lleva a la lluvia por metro de caida
     core::Vec3 rain_map_center_{};
     bool rain_map_voxels_dirty_ = false;
     std::uint32_t rain_map_frames_ = 0;
@@ -4350,6 +4382,7 @@ public:
     void setFarShadowSlices(bool on) { far_slices_ = on; }
     // El agua, solo en los cuadros en que se ve alguna (WaterSight.h).
     void setWaterSight(bool on) { water_sight_on_ = on; }
+    void setRainOnLens(bool on) { rain_on_lens_ = on; }
     // Cuantos pixeles puede desviarse un LOD (CVar render.LodPixelError): menos de
     // 0, lo que diga la escena; 0, sin LODs (la malla entera siempre).
     void setLodPixelError(float pixels) { lod_pixel_error_ = pixels; }

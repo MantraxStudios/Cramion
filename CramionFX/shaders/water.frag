@@ -143,6 +143,7 @@ const float kVolumetricDistance = 60.0;  // push.params.w de volumetric.frag
 
 #define WATER_INSIDE
 #include "water_common.glsl"
+#include "rain_common.glsl"
 
 layout(location = 0) in vec3 v_world_position;
 layout(location = 1) in vec3 v_normal;
@@ -926,6 +927,11 @@ void main() {
     }
     breeze = slope;
     slope += ripple.yz;  // ondas de lo que se mueve por el agua
+    // La lluvia la pica: un anillo por gota, y de lejos, donde ya no se distinguen, el agua mate.
+    if (water.ripple.w > 0.01 && !lowest && voxel_top) {
+        slope += rainRipples(v_world_position.xz - b.origin.xz, t, water.ripple.w, footprint) * 1.5;
+        lost_variance += 0.006 * water.ripple.w * smoothstep(0.003, 0.02, footprint);
+    }
     vec3 normal_up;
     if (shore) {
         // El oleaje y el rizado, sobre la cara de la ola de orilla (que al volcar llega a mirar hacia abajo).
@@ -1002,6 +1008,11 @@ void main() {
             float to_sun = max(dot(transmitted, sun_direction), 0.0);
             air += sun_radiance * shadow * pow(to_sun, 900.0) * 6.0;
             air = min(air, vec3(kWindowRadiance));
+            // De lejos la ventana no se ve nitida: la luz se desvia por el camino y de la superficie
+            // solo queda un claro cada vez mas difuso. En lo hondo no se distingue nada de arriba.
+            vec3 lost = insideExtinction(b);
+            float clear = exp(-(0.8 * min(lost.r, min(lost.g, lost.b)) + 0.02 * b.under.y) * surface_distance);
+            air = mix(ambient * 0.9, air, clear);
         }
         // Reflexion total: lo de debajo del agua, como un espejo que tiembla
         // (trazado en pantalla), y donde no se ve, el propio agua.
@@ -1033,8 +1044,11 @@ void main() {
         surface = mix(surface, mirror * 1.3 + ambient * 0.08, shade);
         // El agua entre la camara y la superficie: la misma cuenta que lo de debajo,
         // con la luz que llega a la camara (y no la del bloque de agua).
-        vec3 color = waterInside(b, surface, incident, surface_distance, sun_direction,
-                                 toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w,
+        vec3 camera_sun = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w;
+#ifndef CRAMION_COMPAT
+        camera_sun *= cloudSunlight(transparent_fog_cloud_shadow, lights.cloud_shadow, camera.position.xyz, sun_direction);
+#endif
+        vec3 color = waterInside(b, surface, incident, surface_distance, sun_direction, camera_sun,
                                  sky_light + toLinear(lights.ambient_color.rgb) * lights.sun_color_ambient.a, t,
                                  water.ocean.w > 0.5 ? 3 : 4);
         if (any(isnan(color))) color = vec3(0.0);
@@ -1308,7 +1322,12 @@ void main() {
             vec3 lit = sun_radiance * (sun_height / inside.y * max(dot(n, inside), 0.0) * enters * floor_sun) * exp(-extinction * (under / inside.y)) +
                        ambient * ((0.65 + 0.35 * n.y) * raw.a) * exp(-extinction * (under * 1.2));
             // (lo que brilla mas de lo que daria el sol de fuera es de un farol o de una antorcha: se queda)
-            lit = floor_color * lit + max(refracted - floor_color * (sun_radiance + ambient) * 1.15, vec3(0.0));
+            // (y no el reflejo del cielo ni la luz rebotada con que se pinto, como si estuviera al aire: dejaban
+            // blanquecino lo medio hundido)
+            vec3 lamps_dry;
+            vec3 lamps_wet = lampsOnSurface(refract_floor, n, extinction, lamps_dry);
+            lit = floor_color * (lit + lamps_wet) +
+                  max(refracted - floor_color * ((sun_radiance + ambient) * 1.15 + lamps_dry) - (sun_radiance * sun_height + ambient) * 0.6, vec3(0.0));
             refracted = mix(refracted, lit, smoothstep(0.02, 0.35, under));
         }
     }

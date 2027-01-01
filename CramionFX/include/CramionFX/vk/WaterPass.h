@@ -34,6 +34,7 @@
 #include "CramionFX/vk/WaterField.h"
 #include "CramionFX/vk/WaterSight.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -149,6 +150,29 @@ public:
     // Su pase lleva una segunda salida: el movimiento del agua en pantalla, sobre el del G-buffer (GBuffer::velocity).
     bool writesMotion() const { return own_motion_; }
     bool empty() const { return bodies_.empty() && !voxelWaterActive(); }
+    // La superficie del agua que envuelve a la camara o que tiene a ras (prepare); -1e9 = ninguna.
+    float surfaceAround() const { return camera_body_ >= 0 && camera_lens_.z < 100.0f ? camera_.y - camera_lens_.z : -1.0e9f; }
+    // El color del agua principal (el mar o, sin el, la primera): lo hondo y lo somero, con su claridad en w.
+    bool look(core::Vec4& deep, core::Vec4& shallow) const {
+        const GpuWaterBody* found = nullptr;
+        for (const auto& body : bodies_) {
+            if (found == nullptr || (body.params.extent.z < 0.5f && found->extent.z >= 0.5f)) found = &body.params;
+        }
+        if (found == nullptr) return false;
+        deep = found->deep;
+        shallow = found->shallow;
+        return true;
+    }
+    // Metros de `position` bajo la superficie del agua en que esta la camara (setBodies); <= 0 = fuera.
+    float depthOf(const core::Vec3& position) const {
+        if (voxel_enabled_ && voxel_inside_) return std::max(voxel_look_.extra.z - position.y, 0.2f);
+        return underwater_ >= 0 ? bodies_[static_cast<std::size_t>(underwater_)].params.extra.z - position.y : 0.0f;
+    }
+    // Lo que el agua tapa de la lluvia (gbuffer_surface.glsl): [0] = nivel del mar (-1e9 = no hay); detras, los
+    // lagos mas cercanos a `position`, de dos en dos: centro y giro (w), medio tamano y nivel (z); w = 1 si vale.
+    void covered(const core::Vec3& position, core::Vec4* out, std::size_t lakes) const;
+    // Lo que llueve (0..1): las gotas pican el agua.
+    void setRain(float amount) { rain_ = amount; }
     // Calidad Baja (iluminacion ligera): el reflejo en pantalla del agua con
     // 12 pasos y 3 de afinado en vez de 32 y 6 (water.frag, ocean.w).
     void setLowQuality(bool low) { low_quality_ = low; }
@@ -315,6 +339,7 @@ private:
     bool own_motion_ = false;    // writesMotion
     bool low_quality_ = false;
     bool lowest_quality_ = false;
+    float rain_ = 0.0f;
 
 public:
     // Cramion 3.0 (v3-transparentes): la niebla de lo transparente, el set de

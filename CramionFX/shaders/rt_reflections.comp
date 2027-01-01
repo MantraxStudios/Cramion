@@ -181,6 +181,8 @@ void main() {
                    inversesqrt(max(abs(dot(direction, hit.normal)), 0.05));
         if (kGlass) rt_screen_level = push.params.z;
         color = hitRadiance(hit, 0.0, true);
+    } else if (waterMiss(origin, direction, color)) {
+        // (agua sin fondo a la vista)
     } else {
         // Cielo (y suelo lejano) del IBL. La direccion ya es una muestra del
         // lobulo (GGX) y los filtros la promedian: el mip de la rugosidad

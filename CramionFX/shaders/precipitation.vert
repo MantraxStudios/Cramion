@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Precipitacion (PrecipitationPass): lluvia, nieve, polvo, salpicaduras y el
 // trazo de los rayos. No hay buffer de vertices: cada instancia es una
@@ -9,38 +10,21 @@
 // que las ha empujado el viento, envuelto (modulo) en la caja que rodea a la
 // camara. Al moverse la camara las que salen por un lado entran por el otro.
 
-layout(set = 0, binding = 0) uniform Frame {
-    mat4 view_projection;
-    mat4 inverse_view_projection;
-    mat4 rain_view_projection;
-    vec4 camera;     // xyz = camara, w = segundos
-    vec4 right;      // xyz = derecha de la camara, w = tan(fov / 2)
-    vec4 wind;       // xyz = viento (m/s), w = mapa de lluvia listo
-    vec4 drift;      // xyz = empuje acumulado del viento (m), w = alto de la imagen (px)
-    vec4 amounts;    // x = lluvia, y = nieve, z = polvo, w = ancho de la imagen (px)
-    vec4 light;      // rgb = luz de las gotas (HDR lineal), w = destello del rayo
-    vec4 bolt_info;  // x = brillo del rayo, y = segmentos
-    vec4 bolt[192];
-    vec4 lamp_position[12];   // las luces locales mas cercanas: xyz, w = alcance (0 = no hay)
-    vec4 lamp_color[12];      // rgb por su intensidad, w = coseno del borde de dentro
-    vec4 lamp_direction[12];  // foco: hacia donde mira, w = coseno del borde de fuera (-2 = puntual)
-} frame;
-
-// Mapa de lluvia: profundidad de la escena vista desde arriba (techos).
-layout(set = 0, binding = 1) uniform sampler2D rain_map;
+#include "precipitation_common.glsl"
 // Profundidad de la escena (salpicaduras sobre el suelo que se ve).
 layout(set = 0, binding = 2) uniform sampler2D scene_depth;
 
 layout(push_constant) uniform Push {
-    int mode;   // 0 lluvia, 1 nieve, 2 polvo, 3 salpicaduras, 4 rayo, 5 cortinas de lluvia a lo lejos
+    int mode;   // 0 lluvia, 1 nieve, 2 polvo, 3 salpicaduras, 4 rayo, 5 cortinas de lluvia a lo lejos, 6 goteo de los bordes
     int count;
 } push;
 
 layout(location = 0) out vec4 v_color;
 layout(location = 1) out vec2 v_uv;
-layout(location = 2) flat out int v_mode;
+layout(location = 2) flat out int v_mode;  // (el goteo usa las formas de la lluvia y de las salpicaduras)
 layout(location = 3) out float v_age;
 layout(location = 4) out vec4 v_sheet;  // cortinas: m a lo ancho y a lo largo, azar, s
+layout(location = 5) out vec3 v_world;
 
 const vec2 kCorners[6] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
                                 vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
@@ -64,17 +48,6 @@ void hide() {
     v_color = vec4(0.0);
 }
 
-// 1 a la intemperie, 0 bajo techo (`margin` en profundidad del mapa).
-float exposure(vec3 world, float margin) {
-    if (frame.wind.w < 0.5) return 1.0;
-    vec4 clip = frame.rain_view_projection * vec4(world, 1.0);
-    vec3 r = clip.xyz / clip.w;
-    vec2 uv = r.xy * 0.5 + 0.5;
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;
-    float above = textureLod(rain_map, uv, 0.0).r;
-    return r.z - above > margin ? 0.0 : 1.0;
-}
-
 // Metros que mide un pixel a `distance` de la camara.
 float pixelSize(float distance) {
     return 2.0 * distance * frame.right.w / max(frame.drift.w, 1.0);
@@ -92,6 +65,7 @@ void emitRibbon(vec3 center, vec3 axis, float len, float width, vec2 corner) {
     side = dot(side, side) > 1e-6 ? normalize(side) : frame.right.xyz;
     vec3 world = center + axis * (corner.y * len * 0.5) + side * (corner.x * width * 0.5);
     gl_Position = frame.view_projection * vec4(world, 1.0);
+    v_world = world;
 }
 
 // Lo que una gota manda hacia la camara: es una lente, asi que a contraluz brilla mucho mas que de frente. Con las farolas y
@@ -144,8 +118,14 @@ void rainDrop(uint id, vec2 corner) {
     vec3 rel = world - frame.camera.xyz;
     float dist = length(rel);
     float fade = (1.0 - smoothstep(radius * 0.65, radius * 0.98, length(rel.xz))) * (1.0 - smoothstep(height * 0.42, height * 0.55, rel.y)) *
-                 smoothstep(-height * 0.45, -height * 0.38, rel.y) * smoothstep(0.25, 0.7, dist);
-    if (fade <= 0.002 || exposure(world, 0.0015) < 0.5) {
+                 smoothstep(-height * 0.45, -height * 0.38, rel.y) * smoothstep(0.9, 2.2, dist);  // (pegada a la lente era una raya gruesa)
+    if (fade <= 0.002) {
+        hide();
+        return;
+    }
+    // Ni bajo techo ni con la punta ya dentro de lo que tiene debajo (un tejado, un coche, el agua).
+    vec3 tip = world + velocity * 0.013;
+    if (exposure(tip, 0.12) < 0.5) {
         hide();
         return;
     }
@@ -231,7 +211,7 @@ void fallingParticle(uint id, vec2 corner) {
     float fade = (1.0 - smoothstep(radius * 0.6, radius * 0.98, length(rel.xz))) *
                  (1.0 - smoothstep(height * 0.45, height * 0.55, rel.y)) *
                  smoothstep(-height * 0.45, -height * 0.35, rel.y) * smoothstep(0.3, 1.2, dist);
-    if (fade <= 0.001 || exposure(world, 0.0015) < 0.5) {
+    if (fade <= 0.001 || exposure(world, 0.10) < 0.5) {
         hide();
         return;
     }
@@ -295,7 +275,7 @@ void splash(uint id, vec2 corner) {
     n = dot(n, n) > 1e-14 ? normalize(n) : vec3(0.0, 1.0, 0.0);
     if (n.y < 0.0) n = -n;
     float dist = length(p - frame.camera.xyz);
-    if (n.y < 0.6 || dist > radius * 1.1 || exposure(p, 0.004) < 0.5) {
+    if (n.y < 0.6 || dist > radius * 1.1 || exposure(p + vec3(0.0, 0.05, 0.0), 0.35) < 0.5) {
         hide();
         return;
     }
@@ -331,6 +311,96 @@ void splash(uint id, vec2 corner) {
     v_color = vec4(lit * 1.5, 0.95 * fade * pow(size / width, 0.45) * (1.0 - age * age * 0.6));
 }
 
+vec3 rainToWorld(vec2 uv, float depth) { return (frame.inverse_rain * vec4(uv * 2.0 - 1.0, depth, 1.0)).xyz; }
+
+// El agua que escurre y gotea por el borde de un tejado, un puente o un toldo: cada punto del mapa de lluvia pegado a una
+// caida de mas de medio metro suelta gotas gordas que caen hasta lo que haya debajo y revientan.
+void drip(uint id, vec2 corner) {
+    if (frame.wind.w <= 0.0) {
+        hide();
+        return;
+    }
+    vec3 seed = hash3(id * 7u + 50021u);
+    const float radius = 16.0;
+    vec2 low = frame.camera.xz - vec2(radius);
+    vec2 at = low + mod(seed.xy * (radius * 2.0) - low, vec2(radius * 2.0));
+    vec2 uv = (frame.rain_view_projection * vec4(at.x, frame.camera.y, at.y, 1.0)).xy * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.01))) || any(greaterThan(uv, vec2(0.99)))) {
+        hide();
+        return;
+    }
+    float top = textureLod(rain_map, uv, 0.0).r;
+    // El lado por el que cae, a menos de 40 cm.
+    vec2 step_uv = 0.4 * length(frame.rain_view_projection[0].xyz) * 0.5 * vec2(1.0);
+    vec2 side = vec2(0.0);
+    float below = top;
+    for (int i = 0; i < 4; ++i) {
+        vec2 way = i == 0 ? vec2(1.0, 0.0) : i == 1 ? vec2(-1.0, 0.0) : i == 2 ? vec2(0.0, 1.0) : vec2(0.0, -1.0);
+        float d = textureLod(rain_map, uv + way * step_uv, 0.0).r;
+        if (d > below) {
+            below = d;
+            side = way;
+        }
+    }
+    float drop_height = (below - top) * frame.wind.w;
+    if (drop_height < 0.5 || top <= 0.0) {
+        hide();
+        return;
+    }
+    vec2 in_uv = uv;
+    vec2 out_uv = uv + side * step_uv;
+    for (int i = 0; i < 4; ++i) {
+        vec2 mid = (in_uv + out_uv) * 0.5;
+        if ((textureLod(rain_map, mid, 0.0).r - top) * frame.wind.w < 0.25) in_uv = mid;
+        else out_uv = mid;
+    }
+    vec3 edge = rainToWorld(in_uv, textureLod(rain_map, in_uv, 0.0).r);
+    vec3 floor_at = rainToWorld(out_uv, below);
+    edge.xz = mix(edge.xz, rainToWorld(out_uv, top).xz, 0.9);
+    float fall = max(min(edge.y - 0.05 - floor_at.y, 40.0), 0.0);
+    float seconds = sqrt(fall / 4.905);
+    const float kBurst = 0.22;
+    float period = seconds + kBurst + mix(1.6, 0.25, frame.amounts.x) * (0.3 + seed.z);
+    float age = fract(frame.camera.w / period + seed.z * 17.0) * period;
+    float dist = length(edge.xz - frame.camera.xz);
+    float fade = 1.0 - smoothstep(radius * 0.7, radius * 0.98, dist);
+    vec2 blown = frame.wind.xz * 0.06;
+    if (age < seconds) {
+        vec3 world = vec3(edge.x, edge.y - 0.05 - 4.905 * age * age, edge.z);
+        world.xz += blown * age * age;
+        if (world.y < frame.bolt_info.z) {
+            hide();
+            return;
+        }
+        float away = length(world - frame.camera.xyz);
+        const float size = 0.0042;
+        float width = max(size + max(1.3 - away, 0.0) * 0.005, pixelSize(away) * 1.1);
+        v_mode = 0;
+        emitRibbon(world, vec3(0.0, -1.0, 0.0), 9.81 * age * 0.018 + width * 2.0, width, corner);
+        v_color = vec4(waterLight(world) * 1.5, min(0.9 * pow(size / width, 0.42), 0.85) * fade * smoothstep(0.2, 0.6, away));
+        return;
+    }
+    float burst = (age - seconds) / kBurst;
+    if (burst >= 1.0) {
+        hide();
+        return;
+    }
+    vec3 world = vec3(edge.x, floor_at.y + 0.004, edge.z);
+    world.xz += blown * seconds * seconds;
+    if (world.y < frame.bolt_info.z) {
+        hide();
+        return;
+    }
+    float size = 0.025 + 0.07 * burst;
+    vec3 across = normalize(vec3(frame.right.x, 0.0, frame.right.z) + vec3(1e-4, 0.0, 0.0));
+    world += across * (corner.x * size) + vec3(0.0, (corner.y * 0.5 + 0.5) * size, 0.0);
+    v_mode = 3;
+    v_age = burst;
+    v_world = world;
+    gl_Position = frame.view_projection * vec4(world, 1.0);
+    v_color = vec4(waterLight(world) * 1.2, 0.6 * fade * (1.0 - burst) * (1.0 - burst));
+}
+
 void boltSegment(uint id, vec2 corner) {
     if (int(id) >= int(frame.bolt_info.y)) {
         hide();
@@ -361,6 +431,7 @@ void main() {
     v_mode = push.mode;
     v_age = 0.0;
     v_sheet = vec4(0.0);
+    v_world = vec3(0.0);
     if (push.mode == 4) {
         boltSegment(id, corner);
     } else if (push.mode == 3) {
@@ -369,6 +440,8 @@ void main() {
         rainDrop(id, corner);
     } else if (push.mode == 5) {
         rainSheet(id, corner);
+    } else if (push.mode == 6) {
+        drip(id, corner);
     } else {
         fallingParticle(id, corner);
     }

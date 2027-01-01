@@ -26,7 +26,7 @@ struct WaterBody {
 
 layout(WATER_DATA_AT) uniform WaterBuffer {
     vec4 time_count;     // x = tiempo, y = cuerpos, z = cuerpo con la camara dentro (-1), w = s desde el frame anterior
-    vec4 ripple;         // ondas interactivas: x = 1 si hay
+    vec4 ripple;         // ondas interactivas: x = 1 si hay; w = lo que llueve (0..1)
     vec4 cascade_size;   // oceano FFT: lado de cada cascada (m); 0 = sin espectro
     vec4 cascade_slope;  // varianza de la pendiente de cada cascada
     vec4 ocean;          // x choppiness, y altura significativa, z niveles del clipmap, w calidad Baja (1)
@@ -723,9 +723,15 @@ vec3 sunInWater(vec3 to_sun) {
 // todo hacia delante (brilla mirando hacia el) y la del cielo entra por el cono
 // de arriba (hacia abajo solo se ve la que vuelve: mucho mas oscuro). Con el sol
 // bajo entra poca, pero dorada: la raiz la deja verse.
-vec3 waterGlowSun(vec3 ray, vec3 sun_in_water, vec3 sun_radiance, float sun_height) {
+// Al bajar se reparte: cerca de la superficie el sol es un foco, y en lo hondo solo queda
+// una claridad que viene de arriba (`mixed`, waterMixed).
+float waterMixed(vec3 extinction, float depth) {
+    return 1.0 - exp(-0.6 * min(extinction.r, min(extinction.g, extinction.b)) * max(depth, 0.0));
+}
+vec3 waterGlowSun(vec3 ray, vec3 sun_in_water, vec3 sun_radiance, float sun_height, float mixed) {
     float toward = dot(ray, sun_in_water);
-    return sun_radiance * (sqrt(sun_height) * 0.3 * 4.0 * kWaterPi * (0.9 * phaseHg(toward, 0.5) + 0.1 * phaseHg(toward, 0.85)));
+    float beam = 0.9 * phaseHg(toward, 0.5) + 0.1 * phaseHg(toward, 0.85);
+    return sun_radiance * (sqrt(sun_height) * 0.3 * 4.0 * kWaterPi * mix(beam, phaseHg(ray.y, 0.35), mixed));
 }
 vec3 waterGlowSky(vec3 ray, vec3 ambient) { return ambient * (4.0 * kWaterPi * phaseHg(ray.y, 0.4)); }
 
@@ -741,7 +747,87 @@ vec3 waterAlbedo(WaterBody b, vec3 extinction) { return mix(b.deep.rgb, b.shallo
 vec3 waterFar(WaterBody b, vec3 ray, float depth, vec3 sun_direction, vec3 sun_radiance, vec3 ambient) {
     vec3 extinction = insideExtinction(b);
     return waterAlbedo(b, extinction) * waterPath(extinction, depth, ray, 1000.0) *
-           (waterGlowSun(ray, sunInWater(sun_direction), sun_radiance, clamp(sun_direction.y, 0.0, 1.0)) + waterGlowSky(ray, ambient));
+           (waterGlowSun(ray, sunInWater(sun_direction), sun_radiance, clamp(sun_direction.y, 0.0, 1.0), waterMixed(extinction, depth)) + waterGlowSky(ray, ambient));
+}
+
+// --- Las luces del juego dentro del agua (una linterna, un farol, algo que brilla) ---
+// De la luz a lo que alumbra tambien se pierde por el camino (la que solo se desvia, no).
+const float kWaterLampLoss = 0.7;
+float lampFade(float away, float range) {
+    float ratio = away / max(range, 1e-4);
+    float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+    return window * window / (away * away + 1.0);  // (la de lighting_body.glsl)
+}
+int lampCount() { return min(lights.counts.x, 32) + min(lights.counts.y, 8); }
+// La luz `i` (las puntuales y detras los focos) en `p`: su radiancia alli, hacia donde queda y a cuanto.
+vec3 lampAt(int i, vec3 p, out vec3 to_lamp, out float away) {
+    int points = min(lights.counts.x, 32);
+    bool spot = i >= points;
+    vec4 place = spot ? lights.spots[i - points].position_range : lights.points[i].position_range;
+    vec3 d = place.xyz - p;
+    away = length(d);
+    to_lamp = d / max(away, 1e-4);
+    if (away >= place.w) return vec3(0.0);
+    float power = lampFade(away, place.w);
+    if (!spot) return lights.points[i].color_intensity.rgb * (lights.points[i].color_intensity.a * power);
+    SpotLightGpu s = lights.spots[i - points];
+    float outer = s.outer_shadow.x;
+    float cone = clamp((dot(-to_lamp, normalize(s.direction_intensity.xyz)) - outer) / max(s.color_inner.a - outer, 1e-4), 0.0, 1.0);
+    return s.color_inner.rgb * (s.direction_intensity.w * power * cone * cone);
+}
+
+// Lo que alumbran en un punto de normal `n`: `dry` sin contar el agua del camino (es como se pinto), y lo que queda de ello.
+vec3 lampsOnSurface(vec3 p, vec3 n, vec3 extinction, out vec3 dry) {
+    dry = vec3(0.0);
+    vec3 wet = vec3(0.0);
+    int count = lampCount();
+    for (int i = 0; i < count; ++i) {
+        vec3 to_lamp;
+        float away;
+        vec3 light = lampAt(i, p, to_lamp, away) * max(dot(n, to_lamp), 0.0);
+        dry += light;
+        wet += light * exp(-extinction * (kWaterLampLoss * away));
+    }
+    return wet;
+}
+
+// Y lo que se ve de su luz en el agua misma: el haz. Las muestras se reparten por el angulo que se ve desde la luz
+// (Kulla y Fajardo, 2012): junto a ella, donde el agua mas brilla, van juntas, y con pocas sale liso. Sin ruido: uno que
+// cambiaba en cada cuadro enganaba al escalador (DLSS, FSR), que dejaba el rastro de lo que se movia y una trama de rayas.
+vec3 lampsInWater(vec3 ray, float distance, vec3 extinction, vec3 scatter) {
+    const int kSamples = 9;
+    vec3 sum = vec3(0.0);
+    int points = min(lights.counts.x, 32);
+    int count = lampCount();
+    for (int i = 0; i < count; ++i) {
+        vec4 place = i >= points ? lights.spots[i - points].position_range : lights.points[i].position_range;
+        vec3 d = place.xyz - camera.position.xyz;
+        float nearest = dot(d, ray);
+        float off2 = max(dot(d, d) - nearest * nearest, 0.0);
+        float half_chord2 = place.w * place.w - off2;
+        if (half_chord2 <= 0.0) continue;
+        float half_chord = sqrt(half_chord2);
+        float from = max(nearest - half_chord, 0.0);
+        float to = min(nearest + half_chord, min(distance, 60.0));
+        if (to <= from) continue;
+        float off = max(sqrt(off2), 0.15);
+        float angle0 = atan((from - nearest) / off);
+        float angle1 = atan((to - nearest) / off);
+        for (int s = 0; s < kSamples; ++s) {
+            float angle = mix(angle0, angle1, (float(s) + 0.5) / float(kSamples));
+            float side = off * tan(angle);
+            float along = clamp(nearest + side, from, to);
+            float metres = (angle1 - angle0) * (off * off + side * side) / off / float(kSamples);
+            vec3 to_lamp;
+            float away;
+            vec3 light = lampAt(i, camera.position.xyz + ray * along, to_lamp, away);
+            // Hacia delante mucho mas: mirando a la luz brilla, y de espaldas a ella se ve el haz tenue.
+            // (Sin pasarse: una luz junto a la camara lo dejaba todo lechoso.)
+            float phase = 4.0 * kWaterPi * (0.55 * phaseHg(dot(ray, to_lamp), 0.4) + 0.45 / (4.0 * kWaterPi)) * (away * away + 1.0) / (away * away + 3.0);
+            sum += light * (phase * metres) * exp(-extinction * (along + kWaterLampLoss * away));
+        }
+    }
+    return sum * scatter;
 }
 
 // `scene` = lo que se ve al final del rayo, a `distance` metros de la camara.
@@ -763,8 +849,11 @@ vec3 waterInside(WaterBody b, vec3 scene, vec3 ray, float distance, vec3 sun_dir
     float depth_below = max(-water.lens.z, 0.0);
     vec3 sun_in_water = sunInWater(sun_direction);
     vec3 scattered = waterAlbedo(b, extinction) * waterPath(extinction, depth_below, ray, distance);
-    vec3 from_sun = scattered * waterGlowSun(ray, sun_in_water, sun_radiance, sun_height);
+    vec3 from_sun = scattered * waterGlowSun(ray, sun_in_water, sun_radiance, sun_height, waterMixed(extinction, depth_below));
     vec3 color = scene * exp(-extinction * distance) + scattered * waterGlowSky(ray, ambient);
+    // (Lo que lleva el agua en suspension devuelve la luz de una linterna aunque el agua sea clara.)
+    vec3 lamp_scatter = (waterAlbedo(b, extinction) * extinction + vec3(0.005 * b.under.y)) * 0.09;
+    color += lampsInWater(ray, distance, extinction, lamp_scatter);
 
     if (steps < 1) return color + from_sun;  // (encima va otra cosa: solo la niebla)
 

@@ -448,6 +448,7 @@ struct GiAtrousPush {
 
 // Mapa de lluvia: resolucion (con ~180 m de escenario, texeles de ~9 cm).
 constexpr std::uint32_t kRainMapSize = 2048;
+constexpr float kShelterRadius = 4.0f;  // m: desde aqui algo animado (un jefe, un dragon) tapa la lluvia
 
 // Barrera de layout para un rango de capas de un array de profundidad.
 vk::ImageMemoryBarrier2 depthLayersBarrier(vk::Image image, std::uint32_t base_layer,
@@ -1087,7 +1088,8 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
     // --- Mapa de lluvia (mismo formato que las sombras: lo dibuja su pipeline) ---
     rain_map_.create(device_, vk::Extent2D{kRainMapSize, kRainMapSize}, shadow_map_.format(),
                      vk::ImageUsageFlagBits::eDepthStencilAttachment |
-                         vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+                         vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst |
+                         vk::ImageUsageFlagBits::eTransferSrc,
                      vk::ImageAspectFlagBits::eDepth);
     {
         // Hasta dibujarlo: vacio (profundidad maxima) y ya como textura.
@@ -1421,6 +1423,8 @@ void VulkanRenderer::shutdown() {
     decals_.clear();
     rain_sampler_ = nullptr;
     rain_map_.destroy();
+    for (LensProbe& probe : lens_probes_) probe.texels.destroy();
+    lens_probes_.clear();
     rain_map_ready_ = false;
     sky_map_terrain_.destroy();
     sky_map_scene_.destroy();
@@ -1552,6 +1556,10 @@ void VulkanRenderer::createUniformBuffers() {
         vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc);
 
     exposure_readback_.resize(kMaxFramesInFlight);
+    lens_probes_.resize(kMaxFramesInFlight);
+    for (LensProbe& probe : lens_probes_) {
+        probe.texels.create(device_, sizeof(float) * kLensProbe * kLensProbe, vk::BufferUsageFlagBits::eTransferDst, host_visible);
+    }
     for (VulkanBuffer& buffer : exposure_readback_) {
         buffer.create(device_, sizeof(GpuExposureState), vk::BufferUsageFlagBits::eTransferDst,
                       host_visible);
@@ -3535,7 +3543,16 @@ const std::vector<std::uint32_t>& VulkanRenderer::shadowCasters(float texel_worl
         if ((lite.flags & kNeeded) != kNeeded || !scene::layersVisible(lite.layers, layer_mask)) return false;
         const bool rigid = (lite.flags & kLiteRigid) != 0;
         const bool still = rigid && (lite.flags & kLiteMobile) == 0;
-        if (which != ShadowActors::All && (which == ShadowActors::Animated) == still) return false;
+        if (which == ShadowActors::Solid) {
+            // Ni lo menudo ni lo que cae fuera del mapa (asi no se recorre la ciudad entera).
+            if (lite.radius < (rigid ? 0.3f : kShelterRadius)) return false;
+            const float reach = rain_map_half_ * 1.415f + lite.radius +
+                                rain_map_height_ * 0.5f * (std::abs(rain_lean_.x) + std::abs(rain_lean_.z));
+            const float dx = lite.center.x - rain_map_center_.x, dz = lite.center.z - rain_map_center_.z;
+            if (dx * dx + dz * dz > reach * reach) return false;
+        } else if (which != ShadowActors::All && (which == ShadowActors::Animated) == still) {
+            return false;
+        }
         if (rigid && texel_world_size > 0.0f && lite.radius < min_radius) return false;
         if (!still && drawing >= 0 &&
             !animatedShadowInCascade(lite.center, lite.radius, static_cast<std::uint32_t>(drawing))) {
@@ -3836,7 +3853,8 @@ void VulkanRenderer::recordActorShadowRange(const vk::raii::CommandBuffer& cmd, 
         if (draw.opacity <= 0.002f) {
             continue;  // MeshRenderer.alpha = 0: ni se ve ni hace sombra.
         }
-        if (which != ShadowActors::All && (which == ShadowActors::Animated) == (draw.per_submesh && !draw.mobile)) {
+        if (which != ShadowActors::All && which != ShadowActors::Solid &&
+            (which == ShadowActors::Animated) == (draw.per_submesh && !draw.mobile)) {
             continue;  // cache de las cascadas: estaticos o animados (y lo rigido que se mueve)
         }
         if (local) {
@@ -5653,7 +5671,8 @@ void VulkanRenderer::createRenderTargets() {
                          vk::ImageAspectFlagBits::eColor, 1, vk::Format::eUndefined, nullptr, glass_mips);
     // Profundidad propia del agua (copia de la de la escena + las olas).
     water_depth_.create(device_, extent, device_.depthFormat(),
-                        vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransferDst,
+                        vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransferDst |
+                            vk::ImageUsageFlagBits::eSampled,
                         vk::ImageAspectFlagBits::eDepth);
     // Que tengan un layout valido aunque el primer frame no tenga vidrio. La
     // imagen HDR tambien: SSGI y SSR la tienen enlazada como color del frame
@@ -6892,11 +6911,14 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
     if (!isolated()) {
         weather_time_ += frame_delta_seconds_;
     }
+    placeRainMap();
+    lens_look_ = camera.forward().y;
+    updateLensRain();
     GpuWeather weather{};
     weather.rain_view_projection = rain_view_projection_;
     const bool raining = rain_enabled_ && rainAvailable();
     weather.params = Vec4{raining ? wetness_ : 0.0f, raining ? puddles_ : 0.0f, weather_time_,
-                          rain_map_ready_ ? 1.0f : 0.0f};
+                          rain_map_ready_ || rain_map_due_ ? 1.0f : 0.0f};
     // La zona inundada no depende de que llueva ahora (el agua sigue ahi).
     const bool flooded = water_enabled_ && waterAvailable();
     weather.flood = Vec4{water_center_.x, water_center_.y, flooded ? water_radii_.x : 0.0f,
@@ -7034,6 +7056,16 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         fire_lighting_.sun_color = sun * (lights.sun.intensity * 0.35f * (1.0f - 0.5f * covered));
         fire_lighting_.ambient = Vec3{0.32f, 0.36f, 0.42f} * (lights.sky.daylight * 0.55f) +
                                  amb * (lights.ambient.intensity * 0.5f);
+    }
+    water_pass_.covered(camera_position_, weather.covered, GpuWeather::kLakes);
+    std::copy(std::begin(weather.covered), std::end(weather.covered), light_data.water_places);
+    if (Vec4 deep, shallow; water_pass_.look(deep, shallow)) {
+        // (La cuenta de waterExtinction, water_common.glsl.)
+        const float per_meter = 2.3f / std::max(shallow.w, 0.05f);
+        light_data.water_lost = Vec4{(1.05f - std::clamp(shallow.x, 0.0f, 1.0f)) * per_meter, (1.05f - std::clamp(shallow.y, 0.0f, 1.0f)) * per_meter,
+                                     (1.05f - std::clamp(shallow.z, 0.0f, 1.0f)) * per_meter, 1.0f};
+        light_data.water_deep = deep;
+        light_data.water_shallow = shallow;
     }
     weather_buffers_[frame_index].write(&weather, sizeof(weather));
     // w: lo que el LOD de la camara deja desviarse la malla (m por metro de
@@ -8744,10 +8776,13 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
                           camera_view_projection_, !isolated() && !xrSecondEye());
     // Si se ve agua lo decide la GPU en este mismo cuadro (WaterSight.h). Solo en
     // la vista principal: las demas la dibujan siempre.
-    const bool sight = water_sight_on_ && water_sight_.ready() && !isolated() && !capturing_ && !xr_view_frame_ &&
+    // (Lloviendo se dibuja siempre: la lluvia necesita la profundidad con el agua.)
+    const bool falling = precipitation_.rain > 0.001f || precipitation_.snow > 0.001f;
+    const bool sight = water_sight_on_ && !falling && water_sight_.ready() && !isolated() && !capturing_ && !xr_view_frame_ &&
                        !water_pass_.empty();
     if (sight) water_sight_.start(cmd, frame_index);
     if (!isolated() && !xrSecondEye()) water_pass_.setUnseen(sight && water_sight_.hidden());
+    water_pass_.setRain(std::clamp(precipitation_.rain * std::min(precipitation_.density, 1.0f), 0.0f, 1.0f));
     water_pass_.prepare(frame_index);
     const float pixel = 2.0f / std::max(std::abs(camera_projection_.m[1][1]) * static_cast<float>(render_extent_.height), 1.0e-6f);
     const bool flat = camera_projection_.m[2][3] == 0.0f;
@@ -8770,19 +8805,8 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     // presupuesto bajaba el detalle de sombras por culpa del compute.
     markPass(cmd, frame_index, "Preparacion (compute)");
 
-    // Mundo de bloques: el mapa sigue a la camara. Se rehace al alejarse 24 m
-    // del centro o si cambiaron los bloques (romper, poner, chunks que
-    // entran), como mucho cada 20 frames (al cargar entran secciones en
-    // casi todos).
-    const bool voxel_rain = !voxel_pass_.empty() && !isolated();
-    if (voxel_rain && rain_map_ready_) {
-        ++rain_map_frames_;
-        const float dx = camera_position_.x - rain_map_center_.x, dz = camera_position_.z - rain_map_center_.z;
-        const bool moved = dx * dx + dz * dz > 24.0f * 24.0f || std::abs(camera_position_.y - rain_map_center_.y) > 60.0f;
-        if (moved || (rain_map_voxels_dirty_ && rain_map_frames_ >= 20)) rain_map_ready_ = false;
-    }
-    if (!rain_map_ready_ && (rainAvailable() || waterAvailable() || precipitation_.needsRainMap()) &&
-        (!actor_draws_.empty() || voxel_rain)) {
+    // Mapa de lluvia, si este cuadro le toca (placeRainMap).
+    if (rain_map_due_) {
         recordRainMap(cmd, frame_index);
         markPass(cmd, frame_index, "Mapa de lluvia");
     }
@@ -8862,6 +8886,7 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     // El vidrio con su marca justo detras (antes iba despues del agua: el
     // vidrio se cobraba al agua y "Vidrio" medio 0).
     markPass(cmd, frame_index, "Vidrio");
+    water_depth_drawn_ = false;
     if (!water_pass_.empty() && !capturing_ && !wire_only && (debug_skip_ & 64u) == 0) {
         recordWaterPass(cmd, frame_index);
         markPass(cmd, frame_index, "Agua");
@@ -11249,7 +11274,7 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
     const Stage tests = Stage::eEarlyFragmentTests;
     if (sighted) {
         pipelineBarrier(cmd, {depth_barrier(*water_depth_.handle(), vk::ImageLayout::eUndefined, compat::depthAttachmentLayout(),
-                                            tests | Stage::eLateFragmentTests, Access::eDepthStencilAttachmentWrite,
+                                            tests | Stage::eLateFragmentTests | Stage::eVertexShader, Access::eDepthStencilAttachmentWrite,
                                             tests | Stage::eLateFragmentTests,
                                             Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite)});
     } else {
@@ -11259,7 +11284,7 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
                                         Access::eDepthStencilAttachmentRead | Access::eShaderSampledRead,
                                         Stage::eCopy, Access::eTransferRead),
                           depth_barrier(*water_depth_.handle(), vk::ImageLayout::eUndefined,
-                                        vk::ImageLayout::eTransferDstOptimal, tests | Stage::eLateFragmentTests,
+                                        vk::ImageLayout::eTransferDstOptimal, tests | Stage::eLateFragmentTests | Stage::eVertexShader,
                                         Access::eDepthStencilAttachmentWrite, Stage::eCopy, Access::eTransferWrite)});
     vk::ImageCopy depth_region{};
     depth_region.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eDepth, 0, 0, 1};
@@ -11287,7 +11312,8 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
     depth_attachment.imageView = *water_depth_.view();
     depth_attachment.imageLayout = compat::depthAttachmentLayout();
     depth_attachment.loadOp = sighted ? vk::AttachmentLoadOp::eDontCare : vk::AttachmentLoadOp::eLoad;
-    depth_attachment.storeOp = vk::AttachmentStoreOp::eDontCare;
+    const bool keep_depth = !sighted && precipitation_.drawsSomething();  // la lee la lluvia
+    depth_attachment.storeOp = keep_depth ? vk::AttachmentStoreOp::eStore : vk::AttachmentStoreOp::eDontCare;
     vk::RenderingInfo rendering_info{};
     rendering_info.renderArea = vk::Rect2D{vk::Offset2D{0, 0}, extent};
     rendering_info.layerCount = 1;
@@ -11313,6 +11339,13 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
     water_pass_.record(cmd, frame_index, skin_sets_[frame_index], glass_sets_[frame_index], sighted);
     compat::endRendering(cmd);
     if (sighted) water_sight_.end(cmd);
+    if (keep_depth) {
+        pipelineBarrier(cmd, {depth_barrier(*water_depth_.handle(), compat::depthAttachmentLayout(), compat::depthReadOnlyLayout(),
+                                            tests | Stage::eLateFragmentTests, Access::eDepthStencilAttachmentWrite,
+                                            tests | Stage::eLateFragmentTests | Stage::eVertexShader,
+                                            Access::eDepthStencilAttachmentRead | Access::eShaderSampledRead)});
+        water_depth_drawn_ = true;
+    }
     if (motion) {
         pipelineBarrier(cmd, {colorBarrier(*gbuffer_.velocity().handle(), vk::ImageLayout::eColorAttachmentOptimal,
                                            vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eColorAttachmentOutput,
@@ -13341,12 +13374,18 @@ void VulkanRenderer::recordPrecipitationPass(const vk::raii::CommandBuffer& cmd,
     view.camera_right = core::normalize(Vec3{camera_view_.m[0][0], camera_view_.m[1][0], camera_view_.m[2][0]});
     view.tan_half_fov = std::abs(camera_projection_.m[1][1]) > 1e-6f ? 1.0f / std::abs(camera_projection_.m[1][1]) : 0.7f;
     view.extent = extent;
-    view.rain_map_ready = rain_map_ready_;
+    view.rain_map_height = rain_map_ready_ ? rain_map_height_ : 0.0f;
+    // Debajo de la superficie no llueve (con olas, a ras, un margen; la propia superficie tapa lo demas).
+    view.water_level = water_pass_.surfaceAround();
+    if (camera_position_.y > view.water_level) view.water_level -= 0.25f;
+    else if (camera_position_.y < view.water_level - 0.35f) view.water_level = 1.0e9f;  // bien dentro: nada (las olas suben y bajan)
     view.light = precipitation_light_;
     view.lamps = precipitation_lamps_;
     view.delta_seconds = isolated() ? 0.0f : frame_delta_seconds_;
-    if (!precipitation_pass_.prepare(device_, frame_index, precipitation_, view, rain_map_, *rain_sampler_,
-                                     gbuffer_.depth())) {
+    // Con agua en la imagen, contra la profundidad que la incluye: ninguna gota se ve al
+    // otro lado de la superficie y las que caen en ella salpican alli, no en el fondo.
+    const VulkanImage& depth = water_depth_drawn_ ? water_depth_ : gbuffer_.depth();
+    if (!precipitation_pass_.prepare(device_, frame_index, precipitation_, view, rain_map_, *rain_sampler_, depth)) {
         return;
     }
 
@@ -13363,7 +13402,7 @@ void VulkanRenderer::recordPrecipitationPass(const vk::raii::CommandBuffer& cmd,
     depth_barrier.dstAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eShaderSampledRead;
     depth_barrier.oldLayout = compat::depthReadOnlyLayout();
     depth_barrier.newLayout = compat::depthReadOnlyLayout();
-    depth_barrier.image = *gbuffer_.depth().handle();
+    depth_barrier.image = *depth.handle();
     depth_barrier.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1};
     pipelineBarrier(cmd, {color_barrier, depth_barrier});
 
@@ -13373,7 +13412,7 @@ void VulkanRenderer::recordPrecipitationPass(const vk::raii::CommandBuffer& cmd,
     color_attachment.loadOp = vk::AttachmentLoadOp::eLoad;
     color_attachment.storeOp = vk::AttachmentStoreOp::eStore;
     vk::RenderingAttachmentInfo depth_attachment{};
-    depth_attachment.imageView = *gbuffer_.depth().view();
+    depth_attachment.imageView = *depth.view();
     depth_attachment.imageLayout = compat::depthReadOnlyLayout();
     depth_attachment.loadOp = vk::AttachmentLoadOp::eLoad;
     depth_attachment.storeOp = vk::AttachmentStoreOp::eNone;
@@ -14464,55 +14503,178 @@ void VulkanRenderer::recordSkyLutPass(const vk::raii::CommandBuffer& cmd) {
     }
 }
 
-void VulkanRenderer::recordRainMap(const vk::raii::CommandBuffer& cmd,
-                                   std::uint32_t frame_index) {
-    // --- Caja del escenario y proyeccion desde arriba ---
+void VulkanRenderer::placeRainMap() {
+    // (Los datos de la lluvia de este cuadro se suben antes de dibujar el mapa: la
+    // colocacion se decide aqui, para que los dos hablen del mismo.)
+    rain_map_due_ = false;
+    if (isolated() || xrSecondEye() || capturing_) return;
+    const bool voxels = !voxel_pass_.empty();
+    if (!rainAvailable() && !waterAvailable() && !precipitation_.needsRainMap()) return;
+    if (actor_draws_.empty() && !voxels && terrain_pass_.empty()) return;
+    const bool falling = precipitation_.rain > 0.0f || precipitation_.snow > 0.0f || precipitation_.dust > 0.0f;
+    // Lloviendo se rehace cada pocos cuadros: un coche, una puerta o un puente
+    // levadizo tapan la lluvia donde estan, no donde estaban.
+    constexpr std::uint32_t kFallingFrames = 10;
+    constexpr std::uint32_t kVoxelFrames = 20;
+    ++rain_map_frames_;
+    if (rain_map_ready_) {
+        const float dx = camera_position_.x - rain_map_center_.x, dz = camera_position_.z - rain_map_center_.z;
+        const bool moved = rain_map_follows_ && (dx * dx + dz * dz > 24.0f * 24.0f ||
+                                                 std::abs(camera_position_.y - rain_map_center_.y) > 60.0f);
+        const bool edited = voxels && rain_map_voxels_dirty_ && rain_map_frames_ >= kVoxelFrames;
+        const bool again = falling && rain_map_frames_ >= (voxels ? kVoxelFrames : kFallingFrames);
+        if (!moved && !edited && !again) return;
+    }
+
+    // --- Caja del escenario ---
+    // (world_box de cada escenario: las cajas de LOD0 solo estan en los que se ven con LOD0.)
     Vec3 low{1e30f, 1e30f, 1e30f};
     Vec3 high{-1e30f, -1e30f, -1e30f};
-    // (world_box de cada escenario: las cajas de LOD0 solo estan en los que
-    // se ven con LOD0.)
-    // Mundo de bloques: un cuadrado alrededor de la camara (los bloques no
-    // tienen caja: el mundo es infinito), alineado a 8 m para que el mapa no
-    // tiemble al rehacerlo. Antes no habia mapa en un mundo de bloques (no hay
-    // actores) y la lluvia caia bajo los arboles, en las cuevas y en las casas.
-    const bool voxels = !voxel_pass_.empty();
+    bool follows = voxels || !terrain_pass_.empty();
     bool any_scenery = false;
-    for (const ActorDraw& draw : actor_draws_) {
-        if (!draw.per_submesh || skinned_models_[draw.model].submeshes().empty()) continue;
-        const core::Aabb& box = draw.world_box;
-        low = Vec3{std::min(low.x, box.min.x), std::min(low.y, box.min.y), std::min(low.z, box.min.z)};
-        high = Vec3{std::max(high.x, box.max.x), std::max(high.y, box.max.y),
-                    std::max(high.z, box.max.z)};
-        any_scenery = true;
+    constexpr float kFollowHalf = 96.0f;  // 192 m: 2048 px = ~9 cm por texel
+    if (!follows) {
+        for (const ActorDraw& draw : actor_draws_) {
+            if (!draw.per_submesh || skinned_models_[draw.model].submeshes().empty()) continue;
+            const core::Aabb& box = draw.world_box;
+            low = Vec3{std::min(low.x, box.min.x), std::min(low.y, box.min.y), std::min(low.z, box.min.z)};
+            high = Vec3{std::max(high.x, box.max.x), std::max(high.y, box.max.y), std::max(high.z, box.max.z)};
+            any_scenery = true;
+            // Mas grande que el mapa que sigue a la camara: se usa ese. (Con uno para
+            // todo el mundo, en uno de kilometros cada texel media metros y la lluvia
+            // atravesaba los techos.)
+            if (high.x - low.x > 2.0f * kFollowHalf || high.z - low.z > 2.0f * kFollowHalf || high.y - low.y > 240.0f) {
+                follows = true;
+                break;
+            }
+        }
+        if (!any_scenery) return;  // Solo actores animados: nada que cubra.
     }
-    if (!any_scenery && !voxels) {
-        return;  // Solo actores animados: nada que cubra.
-    }
-    Vec3 center = (low + high) * 0.5f;
-    float half = std::max(high.x - low.x, high.z - low.z) * 0.5f + 1.0f;
-    float height = high.y - low.y + 20.0f;
-    Vec3 eye{center.x, high.y + 10.0f, center.z};
-    if (voxels) {
-        constexpr float kVoxelRainHalf = 96.0f;  // 192 m: 2048 px = ~9 cm por texel
+
+    Vec3 center;
+    Vec3 eye;
+    float half = 0.0f;
+    float height = 0.0f;
+    if (follows) {
+        // Un cuadrado alrededor de la camara, alineado a 8 m para que el mapa no tiemble al rehacerlo.
         center = Vec3{std::floor(camera_position_.x / 8.0f) * 8.0f, camera_position_.y,
                       std::floor(camera_position_.z / 8.0f) * 8.0f};
-        half = kVoxelRainHalf;
-        // Los bloques van de 0 a 256 en absoluto; con margen alrededor de la camara.
-        eye = Vec3{center.x, camera_position_.y + 140.0f, center.z};
+        if (rain_map_ready_ && rain_map_follows_) {
+            // Rehacerlo en el mismo sitio mientras valga: la linea de lo mojado no baila.
+            const float dx = camera_position_.x - rain_map_center_.x, dz = camera_position_.z - rain_map_center_.z;
+            if (dx * dx + dz * dz <= 24.0f * 24.0f && std::abs(camera_position_.y - rain_map_center_.y) <= 60.0f) center = rain_map_center_;
+        }
+        half = kFollowHalf;
+        eye = Vec3{center.x, center.y + 140.0f, center.z};
         height = 280.0f;
-        low = Vec3{center.x, eye.y - height, center.z};
-        rain_map_center_ = camera_position_;
-        rain_map_voxels_dirty_ = false;
-        rain_map_frames_ = 0;
+    } else {
+        center = (low + high) * 0.5f;
+        half = std::max(high.x - low.x, high.z - low.z) * 0.5f + 1.0f;
+        height = high.y - low.y + 20.0f;
+        eye = Vec3{center.x, high.y + 10.0f, center.z};
     }
-    const core::Mat4 view = core::lookAt(eye, Vec3{center.x, low.y, center.z},
-                                         Vec3{0.0f, 0.0f, -1.0f});
-    rain_view_projection_ = core::orthographic(-half, half, -half, half, 0.0f, height) * view;
 
+    // La lluvia no cae a plomo: el mapa se mira en la direccion en que cae, y entra
+    // por el lado del viento bajo un alero y deja seco el otro. Con calma: las
+    // rachas no mueven la linea de lo mojado.
+    Vec3 lean{};
+    if (falling) {
+        constexpr float kFall = 7.0f;   // m/s: lo que cae una gota corriente
+        constexpr float kMost = 0.9f;   // unos 42 grados
+        lean = Vec3{precipitation_.wind.x / kFall, 0.0f, precipitation_.wind.z / kFall};
+        const float much = std::sqrt(lean.x * lean.x + lean.z * lean.z);
+        if (much > kMost) lean = lean * (kMost / much);
+        if (rain_map_ready_) lean = rain_lean_ + (lean - rain_lean_) * 0.04f;
+    } else if (rain_map_ready_) {
+        lean = rain_lean_;  // (ha dejado de llover: lo mojado se queda como estaba)
+    }
+    rain_lean_ = lean;
+    // (Inclinado, lo alto y lo bajo del escenario se corren de lado: que quepan.)
+    if (!follows) half += 0.5f * height * std::sqrt(lean.x * lean.x + lean.z * lean.z);
+    core::Mat4 along = core::Mat4::identity();  // lo que cae por el mismo sitio, a la misma columna
+    along.m[1][0] = lean.x;
+    along.m[1][2] = lean.z;
+    along.m[3][0] = -lean.x * center.y;
+    along.m[3][2] = -lean.z * center.y;
+    const core::Mat4 view = core::lookAt(eye, Vec3{center.x, eye.y - height, center.z}, Vec3{0.0f, 0.0f, -1.0f});
+    rain_view_projection_ = core::orthographic(-half, half, -half, half, 0.0f, height) * view * along;
+    rain_map_center_ = center;
+    rain_map_follows_ = follows;
+    rain_map_voxels_dirty_ = false;
+    rain_map_frames_ = 0;
+    rain_map_height_ = height;
+    rain_map_half_ = half;
+    rain_map_due_ = true;
+}
+
+// Un trozo del mapa de lluvia, el de encima de la camara, a la CPU.
+void VulkanRenderer::recordLensProbe(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
+    if (frame_index >= lens_probes_.size()) return;
+    const vk::Format format = rain_map_.format();
+    if (format != vk::Format::eD32Sfloat && format != vk::Format::eD16Unorm) return;
+    LensProbe& probe = lens_probes_[frame_index];
+    const Vec4 clip = rain_view_projection_ * toVec4(camera_position_, 1.0f);
+    const float size = static_cast<float>(kRainMapSize);
+    const float x = (clip.x * 0.5f + 0.5f) * size, y = (clip.y * 0.5f + 0.5f) * size;
+    const float margin = static_cast<float>(kLensProbe);
+    if (!(x > margin && y > margin && x < size - margin && y < size - margin)) return;
+    vk::BufferImageCopy region{};
+    region.imageSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eDepth, 0, 0, 1};
+    region.imageOffset = vk::Offset3D{static_cast<std::int32_t>(x) - static_cast<std::int32_t>(kLensProbe / 2),
+                                      static_cast<std::int32_t>(y) - static_cast<std::int32_t>(kLensProbe / 2), 0};
+    region.imageExtent = vk::Extent3D{kLensProbe, kLensProbe, 1};
+    cmd.copyImageToBuffer(*rain_map_.handle(), vk::ImageLayout::eTransferSrcOptimal, *probe.texels.handle(), region);
+    memoryBarrier(cmd, vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eHost,
+                  vk::AccessFlagBits2::eHostRead);
+    probe.camera_depth = clip.z;
+    probe.written = true;
+}
+
+// La lente se moja en un par de segundos a la intemperie y se seca despacio a cubierto.
+void VulkanRenderer::updateLensRain() {
+    if (isolated() || capturing_ || secondary_view_ || xrSecondEye()) return;
+    if (current_frame_ < lens_probes_.size() && lens_probes_[current_frame_].written) {
+        // (la fence de este hueco ya paso: la copia esta entera)
+        LensProbe& probe = lens_probes_[current_frame_];
+        probe.written = false;
+        const auto* bytes = static_cast<const std::uint8_t*>(probe.texels.mapped());
+        const bool wide = rain_map_.format() == vk::Format::eD32Sfloat;
+        const float limit = probe.camera_depth - 0.25f / std::max(rain_map_height_, 1.0f);
+        std::uint32_t open = 0;
+        for (std::uint32_t i = 0; i < kLensProbe * kLensProbe; ++i) {
+            float depth = 1.0f;
+            if (wide) {
+                std::memcpy(&depth, bytes + i * sizeof(float), sizeof(float));
+            } else {
+                std::uint16_t packed = 0;
+                std::memcpy(&packed, bytes + i * sizeof(packed), sizeof(packed));
+                depth = static_cast<float>(packed) / 65535.0f;
+            }
+            if (depth >= limit) ++open;
+        }
+        lens_open_ = static_cast<float>(open) / static_cast<float>(kLensProbe * kLensProbe);
+    }
+    const bool on = rain_on_lens_ && post_.rain_on_lens;
+    if (!on || water_pass_.depthOf(camera_position_) > 0.0f) {  // (dentro del agua no hay gotas en la lente)
+        lens_rain_ = 0.0f;
+        return;
+    }
+    // Mirando al suelo la lente queda a resguardo; mirando al cielo le cae de lleno.
+    const float facing = std::clamp(0.75f + 0.6f * lens_look_, 0.25f, 1.25f);
+    const float target = std::sqrt(std::clamp(precipitation_.rain, 0.0f, 1.0f)) * lens_open_ * facing *
+                         std::clamp(post_.rain_on_lens_amount, 0.0f, 2.0f);
+    const float dt = std::clamp(frame_delta_seconds_, 0.0f, 0.1f);
+    lens_rain_ += (target - lens_rain_) * (1.0f - std::exp(-dt / (target > lens_rain_ ? 1.5f : 4.0f)));
+    if (target <= 0.0f && lens_rain_ < 0.01f) lens_rain_ = 0.0f;
+}
+
+void VulkanRenderer::recordRainMap(const vk::raii::CommandBuffer& cmd,
+                                   std::uint32_t frame_index) {
+    const bool voxels = !voxel_pass_.empty();
     // --- Dibujo: solo profundidad, con el pipeline de las sombras ---
     const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1};
     vk::ImageMemoryBarrier2 to_attachment{};
-    to_attachment.srcStageMask = vk::PipelineStageFlagBits2::eFragmentShader;
+    to_attachment.srcStageMask = vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eVertexShader;
     to_attachment.srcAccessMask = vk::AccessFlagBits2::eShaderSampledRead;
     to_attachment.dstStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests |
                                  vk::PipelineStageFlagBits2::eLateFragmentTests;
@@ -14539,28 +14701,43 @@ void VulkanRenderer::recordRainMap(const vk::raii::CommandBuffer& cmd,
     cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(kRainMapSize),
                                     static_cast<float>(kRainMapSize), 0.0f, 1.0f});
     cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, extent});
-    if (any_scenery) recordActorShadows(cmd, frame_index, rain_view_projection_);
+    recordActorShadows(cmd, frame_index, rain_view_projection_, {}, 0.0f, 0.0f, ShadowActors::Solid);
+    // El suelo: una cueva por debajo de un monte esta seca. Medio metro mas hondo de
+    // lo que esta, que su malla de lejos no es la de cerca y se taparia a si misma.
+    {
+        core::Mat4 lower = core::Mat4::identity();
+        lower.m[3][1] = -0.6f;
+        terrain_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], rain_view_projection_ * lower);
+    }
     // Los bloques (con el recorte de hojas y plantas, como en las sombras).
     if (voxels) voxel_pass_.recordShadow(cmd, frame_index, skin_sets_[frame_index], rain_view_projection_);
     compat::endRendering(cmd);
 
+    vk::ImageMemoryBarrier2 to_copy = to_attachment;
+    to_copy.srcStageMask = vk::PipelineStageFlagBits2::eLateFragmentTests;
+    to_copy.srcAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+    to_copy.dstStageMask = vk::PipelineStageFlagBits2::eCopy;
+    to_copy.dstAccessMask = vk::AccessFlagBits2::eTransferRead;
+    to_copy.oldLayout = compat::depthAttachmentLayout();
+    to_copy.newLayout = vk::ImageLayout::eTransferSrcOptimal;
+    pipelineBarrier(cmd, to_copy);
+    recordLensProbe(cmd, frame_index);
+
     vk::ImageMemoryBarrier2 to_read = to_attachment;
-    to_read.srcStageMask = vk::PipelineStageFlagBits2::eLateFragmentTests;
-    to_read.srcAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
-    to_read.dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader;
+    to_read.srcStageMask = vk::PipelineStageFlagBits2::eCopy;
+    to_read.srcAccessMask = vk::AccessFlagBits2::eNone;
+    to_read.dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eVertexShader;
     to_read.dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead;
-    to_read.oldLayout = compat::depthAttachmentLayout();
+    to_read.oldLayout = vk::ImageLayout::eTransferSrcOptimal;
     to_read.newLayout = compat::depthReadOnlyLayout();
     pipelineBarrier(cmd, to_read);
 
-    rain_map_ready_ = true;
-    // Con bloques se rehace al andar: el aviso, solo la primera vez.
-    static bool voxel_logged = false;
-    if (!voxels || !voxel_logged) {
-        std::cout << "[Vulkan] Mapa de lluvia listo: " << kRainMapSize << "^2 sobre " << 2.0f * half << " m"
-                  << (voxels ? " (sigue a la camara: mundo de bloques)" : "") << "\n";
-        voxel_logged = voxel_logged || voxels;
+    rain_map_due_ = false;
+    if (!rain_map_ready_) {  // (despues se rehace sobre la marcha)
+        std::cout << "[Vulkan] Mapa de lluvia listo: " << kRainMapSize << "^2 sobre " << 2.0f * rain_map_half_ << " m"
+                  << (rain_map_follows_ ? " (sigue a la camara)" : "") << "\n";
     }
+    rain_map_ready_ = true;
 }
 
 void VulkanRenderer::recordCloudPass(const vk::raii::CommandBuffer& cmd,
@@ -14788,6 +14965,7 @@ void VulkanRenderer::recordCompositeTo(const vk::raii::CommandBuffer& cmd, std::
     settings.flare = Vec4{sun_screen_weight_,
                           static_cast<float>(screen.width) / static_cast<float>(std::max(screen.height, 1u)),
                           std::clamp(p.night_vision, 0.0f, 1.0f), 0.01f + 0.3f * last_daylight_};
+    settings.rain = Vec4{secondary_view_ || capturing_ || xr_eye_target_ >= 0 ? 0.0f : lens_rain_, std::fmod(weather_time_, 3600.0f), 0.0f, 0.0f};
     fillColorLutSettings(settings, frame_index);
     composite_buffers_[frame_index].write(&settings, sizeof(settings));
 

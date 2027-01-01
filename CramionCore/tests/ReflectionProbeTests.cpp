@@ -249,8 +249,10 @@ void packing() {
     check(offsetof(gfx::GpuLights, air_volume) == offsetof(gfx::GpuLights, placed) + 64 * gfx::kMaxActivePlacedProbes &&
               offsetof(gfx::GpuLights, fog_color) == offsetof(gfx::GpuLights, air_volume) + 16 &&
               offsetof(gfx::GpuLights, plant_shadow) == offsetof(gfx::GpuLights, fog_color) + 16 &&
-              sizeof(gfx::GpuLights) == offsetof(gfx::GpuLights, plant_shadow) + 6 * 16,
-          "GpuLights termina en las sondas y, detras, lo del aire y la sombra de las plantas");
+              offsetof(gfx::GpuLights, water_places) == offsetof(gfx::GpuLights, plant_shadow) + 6 * 16 &&
+              offsetof(gfx::GpuLights, water_lost) == offsetof(gfx::GpuLights, water_places) + 9 * 16 &&
+              sizeof(gfx::GpuLights) == offsetof(gfx::GpuLights, water_lost) + 3 * 16,
+          "GpuLights termina en las sondas y, detras, lo del aire, la sombra de las plantas y el agua de los rayos");
     check(sizeof(gfx::GpuLights) <= 16384, "GpuLights cabe en el minimo de un uniform buffer (16 KB)");
     check(offsetof(gfx::GpuLights, probes) == 6 * 16 + 32 * 48 + 8 * 64, "lo de antes no se mueve (probes)");
     gfx::GpuLights fresh{};
@@ -893,6 +895,10 @@ void shaderLightLayout() {
         CRAMION_LIGHT_FIELD(air_volume),
         CRAMION_LIGHT_FIELD(fog_color),
         CRAMION_LIGHT_FIELD(plant_shadow),
+        CRAMION_LIGHT_FIELD(water_places),
+        CRAMION_LIGHT_FIELD(water_lost),
+        CRAMION_LIGHT_FIELD(water_deep),
+        CRAMION_LIGHT_FIELD(water_shallow),
     };
     check(offsetof(gfx::GpuLights, gi_enabled) == offsetof(gfx::GpuLights, point_count) + 3 * sizeof(std::int32_t),
           "counts (ivec4): los cuatro int seguidos en C++");
@@ -950,7 +956,8 @@ void shaderLightLayout() {
                                                   [](const GlslField& f) { return f.name == "placed"; });
             if (placed) {
                 const std::string& last = fields.back().name;
-                check(end == (last == "plant_shadow" ? sizeof(gfx::GpuLights)
+                check(end == (last == "water_shallow"  ? sizeof(gfx::GpuLights)  // (solo los rayos)
+                              : last == "plant_shadow" ? offsetof(gfx::GpuLights, water_places)
                               : last == "fog_color"  ? offsetof(gfx::GpuLights, plant_shadow)
                                                      : offsetof(gfx::GpuLights, air_volume)),
                       (variant + ": llega justo al final de las sondas o de GpuLights").c_str());

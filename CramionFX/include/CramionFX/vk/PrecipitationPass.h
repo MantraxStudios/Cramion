@@ -54,7 +54,8 @@ struct PrecipitationFrame {
     core::Vec3 camera_right{1.0f, 0.0f, 0.0f};
     float tan_half_fov = 0.7f;
     vk::Extent2D extent{1, 1};
-    bool rain_map_ready = false;
+    float rain_map_height = 0.0f;  // m de arriba abajo del mapa de lluvia (0 = no hay)
+    float water_level = -1.0e9f;   // superficie del agua que rodea a la camara: debajo no llueve
     core::Vec3 light{0.5f, 0.5f, 0.5f};  // luz (HDR lineal) que reciben las gotas
     float delta_seconds = 0.0f;
     // Las luces locales mas cercanas a la camara, que la lluvia tambien recoge.
@@ -113,6 +114,7 @@ private:
         std::uint32_t dust = 0;
         std::uint32_t splashes = 0;
         std::uint32_t sheets = 0;
+        std::uint32_t drips = 0;
         std::uint32_t bolt = 0;
     };
     std::vector<Counts> counts_;

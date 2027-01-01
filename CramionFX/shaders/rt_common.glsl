@@ -74,6 +74,10 @@ layout(set = 0, binding = 5) uniform LightBuffer {
     vec4 air_volume;
     vec4 fog_color;
     vec4 plant_shadow[6];  // plant_shadow.glsl
+    vec4 water_places[9];  // el agua (weather.covered): [0].x = nivel del mar; los lagos, de dos en dos
+    vec4 water_lost;       // rgb = lo que se traga por metro, w = 1 si hay agua
+    vec4 water_deep;
+    vec4 water_shallow;
 } lights;
 
 // Sombra del sol de las plantas y la hierba alta, que no estan en la escena de
@@ -661,7 +665,61 @@ float hitRandom(vec3 p, uint salt) {
     return float(h) * (1.0 / 4294967296.0);
 }
 
-vec3 hitRadiance(RtHit hit, float lod, bool from_screen) {
+// --- El agua ---
+// No esta en la escena de rayos: sin contarla, la arena del fondo del mar alumbraba lo
+// que sale del agua como si estuviera al sol, y lo medio hundido se veia blanquecino.
+// Altura de la superficie en la vertical de `p` (-1e9 = ahi no hay agua).
+float waterLevelAt(vec3 p) {
+    float level = lights.water_places[0].x;
+    for (int i = 1; i < 9; i += 2) {
+        vec4 place = lights.water_places[i];
+        vec4 size = lights.water_places[i + 1];
+        if (size.w < 0.5) break;
+        vec2 d = p.xz - place.xz;
+        float c = cos(place.w);
+        float s = sin(place.w);
+        if (abs(d.x * c - d.y * s) < size.x && abs(d.x * s + d.y * c) < size.y) level = max(level, size.z);
+    }
+    return level;
+}
+
+// Lo que queda de `radiance` tras venir `reach` m por `direction` hasta `from`, con el agua del camino.
+vec3 throughWater(vec3 from, vec3 direction, float reach, vec3 radiance) {
+    if (lights.water_lost.w < 0.5) return radiance;
+    vec3 end = from + direction * reach;
+    float level = waterLevelAt(end);
+    float end_depth = level - end.y;
+    if (end_depth <= 0.0) return radiance;
+    float start_depth = max(level - from.y, 0.0);
+    bool enters = from.y > level;
+    float inside = enters ? min(reach, end_depth / max(-direction.y, 1e-3)) : reach;
+    vec3 lost = lights.water_lost.rgb;
+    // La luz que alumbra lo de abajo tambien ha bajado por el agua.
+    radiance *= exp(-lost * (inside + min(end_depth, 200.0)));
+    vec3 up = vec3(0.0, 1.0, 0.0);
+    vec3 sun = toLinear(lights.sun_color_ambient.rgb) * lights.sun_direction_intensity.w * max(-normalize(lights.sun_direction_intensity.xyz).y, 0.0);
+    vec3 own = mix(lights.water_deep.rgb, lights.water_shallow.rgb * 0.5, exp(-0.5 * end_depth)) * (sun * 0.35 + irradianceSh(up));
+    radiance += own * (1.0 - exp(-lost * inside)) * exp(-lost * start_depth * 0.7);
+    if (enters) {
+        float mirrors = waterFresnel(-direction.y);
+        radiance = radiance * (1.0 - mirrors) + textureLod(environment_map, reflect(direction, up), 2.0).rgb * mirrors;
+    }
+    return radiance;
+}
+
+// Un rayo que no da con nada, hacia abajo y con agua en medio: ve agua, no el suelo del cielo.
+bool waterMiss(vec3 from, vec3 direction, out vec3 radiance) {
+    radiance = vec3(0.0);
+    if (lights.water_lost.w < 0.5 || direction.y > -0.01) return false;
+    float level = waterLevelAt(from);
+    float reach = max(from.y - level, 0.0) / -direction.y + 100.0;
+    if (level < -1.0e8 || waterLevelAt(from + direction * (reach - 99.0)) < -1.0e8) return false;
+    radiance = throughWater(from, direction, reach, vec3(0.0));
+    return true;
+}
+
+vec3 dryRadiance(RtHit hit, float lod, bool from_screen, out bool as_seen) {
+    as_seen = false;
     // --- En pantalla: la imagen del frame anterior ---
     vec4 clip = camera.view_projection * vec4(hit.position, 1.0);
     if (from_screen && clip.w > 0.0 && push.params.y > 0.5) {
@@ -690,6 +748,7 @@ vec3 hitRadiance(RtHit hit, float lod, bool from_screen) {
                         float texel_size = 2.0 * clip.w / (abs(camera.projection[1][1]) * float(size.y));
                         level = max(rt_screen_level, log2(max(rt_width / texel_size, 1.0)));
                     }
+                    as_seen = true;  // (ya con el agua que la camara tiene delante)
                     return min(textureLod(previous_color, previous_uv, level).rgb,
                                vec3(kMaxRadiance));
                 }
@@ -877,4 +936,11 @@ vec3 hitRadiance(RtHit hit, float lod, bool from_screen) {
     // La lamina de agua refleja una parte (Fresnel) y deja pasar el resto.
     radiance = radiance * (1.0 - water_fresnel) + water_reflection;
     return min(radiance, vec3(kMaxRadiance));
+}
+
+vec3 hitRadiance(RtHit hit, float lod, bool from_screen) {
+    bool as_seen;
+    vec3 radiance = dryRadiance(hit, lod, from_screen, as_seen);
+    if (as_seen) return radiance;
+    return min(throughWater(hit.position - hit.direction * hit.distance, hit.direction, hit.distance, radiance), vec3(kMaxRadiance));
 }

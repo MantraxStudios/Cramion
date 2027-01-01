@@ -100,11 +100,14 @@ void main() {
         float y[9];
         shBasis(direction, y);
         RtHit hit;
+        vec3 wet;
         if (traceRay(position, direction, kMaxDistance, hit)) {
             if (!hit.front_face) ++backfaces;
             vec3 light = hitRadiance(hit, 4.0, false);
             light *= min(1.0, kMaxLuminance / max(luminance(light), 1e-4));
             for (int k = 0; k < 9; ++k) sh[k] += light * y[k];
+        } else if (waterMiss(position, direction, wet)) {
+            for (int k = 0; k < 9; ++k) sh[k] += wet * y[k];
         } else {
             for (int k = 0; k < 4; ++k) sky[k] += y[k];
         }

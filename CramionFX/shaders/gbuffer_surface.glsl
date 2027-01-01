@@ -45,6 +45,8 @@ layout(set = 0, binding = 3) uniform WeatherBuffer {
     // Detalle de cerca (close_detail.glsl): x = fuerza (0 = apagado), y = sesgo
     // de mips del sampler de los materiales.
     vec4 detail;
+    // Lo que tapa el agua: [0].x = nivel del mar; los lagos, de dos en dos (WaterPass::covered).
+    vec4 covered[9];
 } weather;
 // Atlas de las imagenes de los decals (DecalAtlas.h): capa = imagen (color,
 // normal, ORM o emision). Una sola textura tambien en el modo compatible y la
@@ -200,12 +202,29 @@ vec3 toSrgb(vec3 color) {
 // (como el PCF de las sombras) con un B-spline cubico de 4x4 texeles, que da
 // una transicion suave de ~20 cm, y la posicion se desplaza con un ruido del
 // mundo: la linea de goteo de un toldo real no es recta.
+bool underWater(vec3 p) {
+    if (p.y < weather.covered[0].x - 0.15) return true;
+    for (int i = 1; i < 9; i += 2) {
+        vec4 place = weather.covered[i];
+        vec4 size = weather.covered[i + 1];
+        if (size.w < 0.5) break;
+        if (p.y > size.z - 0.1) continue;
+        vec2 d = p.xz - place.xz;
+        float c = cos(place.w);
+        float s = sin(place.w);
+        if (abs(d.x * c - d.y * s) < size.x && abs(d.x * s + d.y * c) < size.y) return true;
+    }
+    return false;
+}
+
 float rainExposure(vec3 world_position) {
+    if (underWater(world_position)) return 0.0;  // ni se moja mas ni hace charcos
     if (weather.params.w < 0.5) {
         return 1.0;
     }
     vec4 rain_clip = weather.rain_view_projection * vec4(world_position, 1.0);
     vec3 rain = rain_clip.xyz / rain_clip.w;
+    rain.z = min(rain.z, 1.0);  // mas hondo de lo que llega el mapa: a la intemperie
     vec2 rain_uv = rain.xy * 0.5 + 0.5;
     if (any(lessThan(rain_uv, vec2(0.0))) || any(greaterThan(rain_uv, vec2(1.0)))) {
         return 1.0;

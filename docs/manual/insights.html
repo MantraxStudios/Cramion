@@ -23,7 +23,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.2</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.3</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -251,6 +251,7 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
     <tr><td><code>render.MovingShadows</code></td><td>sí</td><td>Las sombras del sol de lo rígido que se mueve (coches, puertas), encima de las guardadas. Apagado, cada movimiento rehace la sombra de todo lo que hay alrededor.</td></tr>
     <tr><td><code>render.FarShadowSlices</code></td><td>sí</td><td>Rehacer las sombras lejanas a trozos, en varios frames. Apagado, de golpe, con un tirón.</td></tr>
     <tr><td><code>render.WaterSight</code></td><td>sí</td><td>El agua, solo en los frames en que se ve alguna.</td></tr>
+    <tr><td><code>render.RainOnLens</code></td><td>sí</td><td>Gotas en la pantalla cuando llueve. Apagado, ninguna, diga lo que diga la escena.</td></tr>
     <tr><td><code>render.AirTurns</code></td><td>0 (auto)</td><td>Entre cuántos frames se reparte el cálculo del aire volumétrico: 1, entero en cada uno; 0, según los FPS.</td></tr>
     <tr><td><code>render.GpuDetail</code></td><td>no</td><td>Medir en la GPU también los tramos de dentro de la geometría (descarte, lotes, terreno...).</td></tr>
     <tr><td><code>vfx.AsyncTextures</code></td><td>sí</td><td>Leer las texturas de los efectos en otros hilos: el efecto que empieza sin ellas sale unos frames después, en vez de parar el juego.</td></tr>
@@ -284,7 +285,7 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.2. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.3. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -400,7 +401,7 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
     let suggested = [], indexing = null;
     const loadIndex = () => indexing ??= new Promise((ok, fail) => {
       const s = document.createElement("script");
-      s.src = "search.js?v=8ded8b3053"; s.onload = ok; s.onerror = fail;
+      s.src = "search.js?v=b7f705da4b"; s.onload = ok; s.onerror = fail;
       document.head.append(s);
     }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
       .catch(() => { indexing = null; });

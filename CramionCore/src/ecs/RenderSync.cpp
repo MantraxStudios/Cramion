@@ -347,6 +347,8 @@ cvar::CVar<bool> g_far_slices("render.FarShadowSlices", true,
 cvar::CVar<bool> g_water_sight("render.WaterSight", true,
                                "El agua, solo en los cuadros en que se ve alguna (false: siempre, aunque la tape todo)",
                                cvar::Saved);
+cvar::CVar<bool> g_rain_on_lens("render.RainOnLens", true,
+                                "Gotas de lluvia en la pantalla (false: nunca, diga lo que diga la escena)", cvar::Saved);
 cvar::CVar<float> g_lod_pixel_error("render.LodPixelError", -1.0f,
                                     "Cuantos pixeles puede desviarse un nivel de detalle (-1 = lo que diga la escena; 0 = sin "
                                     "niveles: la malla entera siempre)");
@@ -5216,6 +5218,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     renderer.setMovingShadows(g_moving_shadows.get());
     renderer.setFarShadowSlices(g_far_slices.get());
     renderer.setWaterSight(g_water_sight.get());
+    renderer.setRainOnLens(g_rain_on_lens.get());
     renderer.setLodPixelError(g_lod_pixel_error.get());
     renderer.setAirTurns(g_air_turns.get());
     if (const gfx::VulkanRenderer::PersistentActorStats kept = renderer.persistentActorStats(); kept.draws > 0) {
