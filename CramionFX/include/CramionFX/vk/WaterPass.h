@@ -32,6 +32,7 @@
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanCommon.h"
 #include "CramionFX/vk/WaterField.h"
+#include "CramionFX/vk/WaterSight.h"
 
 #include <array>
 #include <cstdint>
@@ -154,6 +155,16 @@ public:
     // Movil en Baja: sin reflejos por pantalla (water.frag: solo el cielo/entorno).
     void setLowestQuality(bool lowest) { lowest_quality_ = lowest; }
 
+    // Nadie ve el agua desde hace un par de cuadros (WaterSight::hidden): el
+    // oleaje, solo de vez en cuando. Antes de prepare().
+    void setUnseen(bool unseen) { unseen_ = unseen; }
+    // Donde puede haber agua a la vista, para WaterSight. false = no se puede
+    // saber asi (la camara esta dentro o a ras, agua de bloques): se dibuja y ya.
+    // Despues de prepare().
+    // `pixel` = lo que mide un pixel a un metro; `flat` = los metros que mide sin
+    // perspectiva (0 con ella).
+    bool sightPlaces(std::uint32_t view_layers, float pixel, float flat, WaterSight::Places& out) const;
+
     // Cada frame (sus buffers ya no los usa la GPU): parametros y mallas.
     void prepare(std::uint32_t frame);
     // Fuera de cualquier pase de dibujo, antes del agua: el oleaje FFT de este
@@ -168,8 +179,10 @@ public:
         view_layers_ = view;
         voxel_layers_ = voxel_layers;
     }
+    // `own_depth`: antes de nada, la profundidad de la escena a la suya (si no,
+    // ya trae la copia).
     void record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set,
-                const vk::raii::DescriptorSet& scene_set);
+                const vk::raii::DescriptorSet& scene_set, bool own_depth = false);
     // Lo que el agua acaba de mojar (la roca, el muro o la arena por donde llega
     // la ola): mas oscuro y mas liso. Entre la geometria y la iluminacion, sobre
     // el color y la normal del G-buffer (multiplica), con la profundidad legible.
@@ -244,6 +257,7 @@ private:
     vk::raii::Pipeline pipeline_{nullptr};
     vk::raii::Pipeline underwater_pipeline_{nullptr};
     vk::raii::Pipeline line_pipeline_{nullptr};  // el menisco (water_line.frag)
+    vk::raii::Pipeline depth_pipeline_{nullptr};  // la profundidad de la escena a la suya (water_depth.frag)
     vk::raii::Pipeline wet_pipeline_{nullptr};   // lo mojado (water_wet.frag): rocas y muros ...
     vk::raii::Pipeline wet_beach_pipeline_{nullptr};  // ... y la arena de la playa
     bool wet_ready_ = false;                     // hay agua cerca, con su mapa del fondo
@@ -283,6 +297,8 @@ private:
     void createOceanSampler(const VulkanDevice& device);
     std::uint32_t ocean_mips_ = 1;
     bool ocean_ready_ = false;   // las imagenes ya tienen un frame (la espuma sigue)
+    bool unseen_ = false;        // setUnseen
+    bool quiet_ = false;         // ... y el oleaje va a tirones: sin vectores de movimiento
     float last_simulated_ = -1.0f;
 
     Mesh ocean_full_;  // nivel 0 del clipmap (oceano y lagos)

@@ -147,6 +147,8 @@ public:
 
     Entity find(const Uuid& uuid) const;
     Entity findByName(std::string_view name) const;  // la primera
+    // La primera con esa etiqueta, este activa o no (findWithTag solo mira las activas).
+    Entity firstWithTag(std::string_view tag) const;
     // Por tag (como GameObject.FindWithTag): la primera activa / todas.
     Entity findWithTag(std::string_view tag) const;
     std::vector<Entity> findAllWithTag(std::string_view tag) const;
@@ -158,6 +160,9 @@ public:
 
     // Raices en orden (las entidades sin padre, como en la Jerarquia).
     const std::vector<entt::entity>& roots() const { return roots_; }
+    // Borra estas raices con todo lo suyo de una pasada (destroy() recorre la
+    // lista de raices entera por cada una: con miles, decimas de segundo).
+    void destroyRoots(const std::vector<entt::entity>& roots);
     // Recorre en profundidad (padre antes que hijos, en orden de hermanos).
     template <typename Fn>
     void forEachDepthFirst(Fn&& fn) const;
@@ -166,6 +171,15 @@ public:
     // llamar a activeInHierarchy (que sube por los padres en cada entidad).
     template <typename Fn>
     void forEachActiveDepthFirst(Fn&& fn) const;
+    // v42: lo mismo, pero solo las que tienen el componente T y sin recorrer el
+    // mundo: con pocas (la camara, el cielo, un Profiler) se miran esas y se
+    // ordenan. Buscar la camara en cada frame subia y bajaba por las decenas de
+    // miles de entidades de una ciudad.
+    template <typename T, typename Fn>
+    void forEachActiveWith(Fn&& fn) const;
+    // Deja solo las activas en la jerarquia (si `only_active`) y las pone en el
+    // orden de forEachDepthFirst subiendo por sus padres. Para pocas.
+    void sortDepthFirst(std::vector<entt::entity>& handles, bool only_active) const;
 
     // --- Transform ---
     void markTransformDirty(entt::entity entity);
@@ -217,6 +231,10 @@ public:
     // anterior entra en la nueva. Deshacer y parar Play NO la suben (es la
     // misma escena: las teselas se quedan).
     std::uint64_t sceneGeneration() const { return scene_generation_; }
+    // v42: sube cada vez que el mundo se vacia (clear: otra escena, deshacer).
+    // Despues, entt vuelve a dar los mismos handles y las versiones de los
+    // Transform empiezan de nuevo: lo guardado por entidad ya no vale.
+    std::uint64_t clearCount() const { return clear_count_; }
     std::uint64_t beginNewSceneGeneration() { return ++scene_generation_; }
 
     entt::registry& registry() { return registry_; }
@@ -241,6 +259,7 @@ private:
     std::string scene_name_ = "Escena";
     std::uint64_t structure_version_ = 0;
     std::uint64_t scene_generation_ = 1;
+    std::uint64_t clear_count_ = 0;
     DVec3 origin_{};
 };
 
@@ -300,6 +319,24 @@ void World::forEachActiveDepthFirst(Fn&& fn) const {
         const Hierarchy& h = registry_.get<Hierarchy>(e);
         stack.insert(stack.end(), h.children.rbegin(), h.children.rend());
     }
+}
+
+template <typename T, typename Fn>
+void World::forEachActiveWith(Fn&& fn) const {
+    constexpr std::size_t kFew = 16;  // con mas, sale a cuenta el recorrido de siempre
+    std::vector<entt::entity> with;
+    const auto view = registry_.view<const T>();
+    for (const entt::entity e : view) {
+        if (with.size() == kFew) {
+            forEachActiveDepthFirst([&](Entity x) {
+                if (registry_.all_of<T>(x.handle())) fn(x);
+            });
+            return;
+        }
+        with.push_back(e);
+    }
+    sortDepthFirst(with, /*only_active=*/true);
+    for (const entt::entity e : with) fn(wrap(e));
 }
 
 namespace detail {

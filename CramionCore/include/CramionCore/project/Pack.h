@@ -116,11 +116,22 @@ struct PackFolderCheck {
     std::uint64_t repair_bytes = 0;   // lo que ocupan (para la barra de progreso)
 };
 PackFolderCheck checkPackFolder(const std::filesystem::path& folder, const std::string& id, PackCheck check);
-// Descomprime el paquete entero en `folder` (borra lo que hubiera) y escribe
-// el manifiesto y, al final, el id.
+struct PackUnpack {
+    // Lo que ya estaba igual (la misma huella en el manifiesto de antes, y el archivo sin
+    // tocar) no se vuelve a sacar: una actualizacion del juego solo descomprime lo que
+    // cambio. false: todo otra vez (verify_assets=full, que no se fia de tamanos y fechas).
+    bool keep = true;
+    // Opcional. Se llama una vez, desde el hilo que llama, en cuanto estan en su sitio el
+    // proyecto y sus ajustes (lo de la raiz y ProjectSettings/, que sale lo primero): con eso
+    // ya se puede ir abriendo el juego mientras sale lo demas.
+    std::function<void()> settings_ready;
+    std::uint64_t unpacked = 0;  // (resultado) bytes descomprimidos, sin los que ya estaban
+};
+// Deja en `folder` el paquete entero, y nada mas, y escribe el manifiesto y, al final, el
+// id. El progreso cuenta lo que ya estaba como hecho.
 bool extractPackFolder(const std::filesystem::path& file, const std::filesystem::path& folder, const std::string& id,
                        const PackProgress& progress, std::string* error, std::uint64_t base = 0,
-                       std::uint64_t length = 0);
+                       std::uint64_t length = 0, PackUnpack* how = nullptr);
 // Vuelve a sacar del paquete esas rutas (las de checkPackFolder) y
 // actualiza el manifiesto. Si falla a medias, la siguiente comprobacion las
 // vuelve a ver cambiadas.

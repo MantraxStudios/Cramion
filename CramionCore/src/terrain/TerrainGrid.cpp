@@ -50,8 +50,8 @@ Uuid tileUuid(const Uuid& grid, int x, int z) {
 float distanceToTile(const Vec3& p, const Vec3& corner, float size, int x, int z) {
     const float x0 = corner.x + static_cast<float>(x) * size;
     const float z0 = corner.z + static_cast<float>(z) * size;
-    const float dx = std::max({x0 - p.x, 0.0f, p.x - (x0 + size)});
-    const float dz = std::max({z0 - p.z, 0.0f, p.z - (z0 + size)});
+    const float dx = std::max(x0 - p.x, std::max(0.0f, p.x - (x0 + size)));
+    const float dz = std::max(z0 - p.z, std::max(0.0f, p.z - (z0 + size)));
     return std::sqrt(dx * dx + dz * dz);
 }
 
@@ -739,30 +739,48 @@ void TerrainStreamer::loadNow(ecs::World& world, TerrainStore& store, const Vec3
                 if (t->data != path) t->data = path;
             }
         }
+        // Las que no estan en memoria, leidas a la vez: se espera al disco (es antes de
+        // empezar la partida), pero no a una detras de otra.
+        struct Missing {
+            std::string path;
+            std::shared_ptr<TerrainData> data;
+        };
+        std::vector<Missing> missing;
+        for (int z = 0; z < g.tiles_z; ++z) {
+            for (int x = 0; x < g.tiles_x; ++x) {
+                if (distanceToTile(p, corner, size, x, z) > r) continue;
+                Tile& tile = state.tiles[{x, z}];
+                if (tileAlive(world, tile)) continue;
+                // Lo que estuviera leyendose en otro hilo se cancela.
+                if (tile.loading) cancel(tile);
+                const std::string& path = pathOf(state, x, z, tile);
+                if (store.findPath(path)) continue;
+                if (std::shared_ptr<TerrainData> saved = store.takeSaving(path)) {
+                    store.put(path, std::move(saved));
+                } else {
+                    missing.push_back(Missing{path, nullptr});
+                }
+            }
+        }
+        jobs::parallelFor(missing.size(), 1, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                auto data = std::make_shared<TerrainData>();
+                std::error_code ec;
+                const std::filesystem::path file = store.absolute(missing[i].path);
+                if (!vfs::exists(file, ec) || !data->load(file)) {
+                    data->create(g.tileResolution(), static_cast<std::uint32_t>(std::clamp(g.splat_resolution, 16, 4096)));
+                    data->setSaved();
+                }
+                missing[i].data = std::move(data);
+            }
+        });
+        for (Missing& m : missing) store.put(m.path, std::move(m.data));
         for (int z = 0; z < g.tiles_z; ++z) {
             for (int x = 0; x < g.tiles_x; ++x) {
                 if (distanceToTile(p, corner, size, x, z) > r) continue;
                 Tile& tile = state.tiles[{x, z}];
                 if (tileAlive(world, tile)) continue;
                 const std::string& path = pathOf(state, x, z, tile);
-                // Lo que estuviera leyendose en otro hilo se cancela: aqui se
-                // espera al disco en este hilo (antes de empezar la partida).
-                if (tile.loading) cancel(tile);
-                if (!store.findPath(path)) {
-                    if (std::shared_ptr<TerrainData> saved = store.takeSaving(path)) {
-                        store.put(path, std::move(saved));
-                    } else {
-                        auto data = std::make_shared<TerrainData>();
-                        std::error_code ec;
-                        const std::filesystem::path file = store.absolute(path);
-                        if (!vfs::exists(file, ec) || !data->load(file)) {
-                            data->create(g.tileResolution(),
-                                         static_cast<std::uint32_t>(std::clamp(g.splat_resolution, 16, 4096)));
-                            data->setSaved();
-                        }
-                        store.put(path, std::move(data));
-                    }
-                }
                 spawn(world, e, state, x, z, tile);
                 stitchFromNeighbours(store, g, x, z);
                 if (const auto data = store.findPath(path)) tile.seen_version = data->version();

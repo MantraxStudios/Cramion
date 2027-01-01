@@ -66,6 +66,25 @@ bool VulkanRenderer::glassRaysNow() const {
     return (rayTracingActive() && post_.reflections) || pathTraceReplacesLighting();
 }
 
+// Que modelos tienen algo transparente (glass_models_): una vez por version del
+// modelo o de sus materiales.
+void VulkanRenderer::updateGlassModels() {
+    const std::size_t count = skinned_models_.size();
+    glass_models_.resize(count, 0);
+    glass_model_versions_.resize(count, UINT64_MAX);
+    for (std::size_t m = 0; m < count; ++m) {
+        const std::uint64_t version =
+            static_cast<std::uint64_t>(modelRevision(static_cast<std::uint32_t>(m))) << 32 |
+            (m < model_material_revision_.size() ? model_material_revision_[m] : 0u);
+        if (glass_model_versions_[m] == version) continue;
+        glass_model_versions_[m] = version;
+        const SkinnedModel& model = skinned_models_[m];
+        glass_models_[m] = std::any_of(model.submeshes().begin(), model.submeshes().end(), [&](const asset::SubMesh& submesh) {
+            return submesh.material < model.materials().size() && model.materials()[submesh.material].transparent;
+        }) ? 1 : 0;
+    }
+}
+
 bool VulkanRenderer::rayTracedGlass(const SkinnedModel::Material& material) const {
     return material.transparent && !surfaceTransparent(material.surface_shader) &&
            ((material.shading >> SkinnedModel::kBlendShift) & 3u) == 0u &&

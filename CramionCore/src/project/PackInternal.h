@@ -7,9 +7,12 @@
 #include "CramionCore/project/Pack.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -69,6 +72,23 @@ private:
     Xxh64 block_;
     std::uint64_t in_block_ = 0;
     std::size_t next_ = 0;
+};
+
+// Sacar archivos en varios hilos: lo que comparten.
+struct PackWork {
+    std::atomic<std::size_t> next{0};    // el siguiente por hacer
+    std::atomic<std::uint64_t> done{0};  // bytes hechos
+    std::atomic<bool> stop{false};       // alguno fallo, o se cancelo: no se cogen mas
+    void fail(const std::string& why);   // (se queda el primer fallo)
+
+    // Reparte `jobs` trabajos: cada hilo corre `worker`, que los va cogiendo de `next`. El
+    // que llama tambien trabaja, salvo que haya que informar del progreso. false (y
+    // `error`): alguno fallo o `progress` lo corto.
+    bool run(std::size_t jobs, const std::function<void()>& worker, const PackProgress& progress, std::string* error);
+
+private:
+    std::mutex mutex_;
+    std::string error_;
 };
 
 // Ruta segura dentro del paquete: relativa, sin ".." y UTF-8 bien formado.

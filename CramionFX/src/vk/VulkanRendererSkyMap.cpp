@@ -302,6 +302,7 @@ void VulkanRenderer::reuploadModelAsync(const scene::Scene& scene, std::uint32_t
     if (modelJobPending(index)) finishModelJobs(index, index + 1);
     if (!modelResident(index)) return;  // fuera de la GPU: volvera con los nuevos
     launchModelJob(scene, index, skinned_models_[index].textureLod(), false);
+    model_jobs_.back().changed = true;
 }
 
 void VulkanRenderer::launchModelJob(const scene::Scene& scene, std::uint32_t index, int texture_lod, bool restore,
@@ -501,9 +502,10 @@ void VulkanRenderer::streamModels(const scene::Scene& scene) {
         std::unique_ptr<SkinnedModel> fresh = takeModelJob(*it);
         const std::uint32_t index = it->index;
         const bool restore = it->restore;
+        const bool changed = it->changed;
         it = model_jobs_.erase(it);
         if (!fresh || index >= count) continue;
-        installModel(scene, index, std::move(*fresh), true);
+        installModel(scene, index, std::move(*fresh), !changed);
         model_lod_since_[index] = now;
         ++(restore ? restores : texture_uploads);
     }

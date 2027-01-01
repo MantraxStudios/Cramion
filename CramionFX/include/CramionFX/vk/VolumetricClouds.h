@@ -103,7 +103,7 @@ public:
         float aerial = 0.0f;       // perspectiva aerea (0 = no)
         float delta = 0.0f;        // s desde el cuadro anterior
         int steps = 128;           // pasos por rayo (palanca Clouds)
-        int shadow_interval = 1;   // 1..4: la sombra se rehace entera cada 8 cuadros por este numero
+        int shadow_interval = 1;   // 1..4: la sombra se rehace entera cada 0,13 s por este numero
         bool active = false;       // hay nubes que dibujar en esta vista
         bool dome = false;         // algo refleja el cielo (agua, trazado de rayos): se rehace mas deprisa
         bool isolated = false;     // sin historia (sonda, Render Texture)
@@ -189,10 +189,12 @@ private:
     std::uint32_t shadow_first_ = 0;
     std::uint32_t shadow_rows_ = 0;
     std::uint32_t shadow_next_ = 0;
+    float shadow_owed_ = 0.0f;   // las que se deben por el tiempo que ha pasado
     // Lo mismo del cielo en todas direcciones.
     std::uint32_t dome_first_ = 0;
     std::uint32_t dome_rows_ = 0;
     std::uint32_t dome_next_ = 0;
+    float dome_owed_ = 0.0f;
     core::Vec4 dome_from_{};     // xyz = desde donde se mira (escena), w = cuanto manda lo nuevo
     bool dome_clear_ = false;    // ya no hay nubes: se borra una vez
     // La luz ambiente con nubes.

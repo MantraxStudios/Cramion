@@ -121,14 +121,67 @@ bool isDds(const std::uint8_t* data, std::size_t size) {
     return size >= kMagicSize + kHeaderSize && std::memcmp(data, "DDS ", 4) == 0;
 }
 
+bool parseDdsHeader(const std::uint8_t* head, std::size_t head_size, std::uint64_t file_size, TextureData& out,
+                    std::size_t& start) {
+    if (!isDds(head, head_size)) return false;
+    const std::uint8_t* header = head + kMagicSize;
+    const std::uint32_t height = read32(header + 8);
+    const std::uint32_t width = read32(header + 12);
+    const std::uint32_t declared_mips = std::max(1u, read32(header + 24));
+    const std::uint8_t* pixel_format = header + 72;
+    if (width == 0 || height == 0 || (read32(pixel_format + 4) & kPixelFormatFourCc) == 0) return false;
+    const std::uint32_t code = read32(pixel_format + 8);
+    std::size_t offset = kMagicSize + kHeaderSize;
+    TextureFormat format = TextureFormat::Rgba8;
+    if (code == fourCc('D', 'X', '1', '0')) {
+        if (head_size < offset + kDx10HeaderSize || !formatFromDxgi(read32(head + offset), format)) return false;
+        offset += kDx10HeaderSize;
+    } else {
+        format = formatFromFourCc(code);
+    }
+    if (format == TextureFormat::Rgba8) return false;
+
+    // Todos los mips que haya realmente en el archivo.
+    std::uint64_t total = 0;
+    std::uint32_t mips = 0;
+    std::uint32_t w = width;
+    std::uint32_t h = height;
+    while (mips < declared_mips) {
+        const std::size_t level = mipByteSize(format, w, h);
+        if (offset + total + level > file_size) break;
+        total += level;
+        ++mips;
+        if (w == 1 && h == 1) break;
+        w = std::max(1u, w / 2);
+        h = std::max(1u, h / 2);
+    }
+    if (mips == 0) return false;
+    out.width = width;
+    out.height = height;
+    out.format = format;
+    out.mip_levels = mips;
+    start = offset;
+    return true;
+}
+
 bool parseDds(const std::uint8_t* data, std::size_t size, TextureData& out) {
+    // Comprimido: los bloques tal cual.
+    if (std::size_t start = 0; parseDdsHeader(data, size, size, out, start)) {
+        std::size_t total = 0;
+        for (std::uint32_t mip = 0, w = out.width, h = out.height; mip < out.mip_levels; ++mip) {
+            total += mipByteSize(out.format, w, h);
+            w = std::max(1u, w / 2);
+            h = std::max(1u, h / 2);
+        }
+        out.pixels.assign(data + start, data + start + total);
+        return true;
+    }
     if (!isDds(data, size)) {
         return false;
     }
     const std::uint8_t* header = data + kMagicSize;
     const std::uint32_t height = read32(header + 8);
     const std::uint32_t width = read32(header + 12);
-    const std::uint32_t declared_mips = std::max(1u, read32(header + 24));
     const std::uint8_t* pixel_format = header + 72;
     const std::uint32_t pf_flags = read32(pixel_format + 4);
     const std::uint32_t pf_fourcc = read32(pixel_format + 8);
@@ -140,73 +193,27 @@ bool parseDds(const std::uint8_t* data, std::size_t size, TextureData& out) {
         return false;
     }
 
+    // Sin comprimir: el nivel 0.
     std::size_t offset = kMagicSize + kHeaderSize;
-    TextureFormat format = TextureFormat::Rgba8;
-    bool compressed = false;
-
     if ((pf_flags & kPixelFormatFourCc) != 0) {
-        if (pf_fourcc == fourCc('D', 'X', '1', '0')) {
-            if (size < offset + kDx10HeaderSize) {
-                return false;
-            }
-            const std::uint32_t dxgi = read32(data + offset);
-            offset += kDx10HeaderSize;
-            if (!formatFromDxgi(dxgi, format)) {
-                return false;
-            }
-            compressed = format != TextureFormat::Rgba8;
-            if (!compressed) {
-                // R8G8B8A8 sin comprimir: el nivel 0 tal cual.
-                const std::uint32_t rgba_masks[4] = {0x000000FFu, 0x0000FF00u, 0x00FF0000u,
-                                                     0xFF000000u};
-                out.width = width;
-                out.height = height;
-                return convertUncompressed32(data + offset, size - offset, width, height,
-                                             rgba_masks, out);
-            }
-        } else {
-            format = formatFromFourCc(pf_fourcc);
-            compressed = format != TextureFormat::Rgba8;
-            if (!compressed) {
-                return false;
-            }
+        TextureFormat format = TextureFormat::Bc1;
+        if (pf_fourcc != fourCc('D', 'X', '1', '0') || size < offset + kDx10HeaderSize ||
+            !formatFromDxgi(read32(data + offset), format) || format != TextureFormat::Rgba8) {
+            return false;
         }
-    } else if ((pf_flags & kPixelFormatRgb) != 0 && pf_bits == 32) {
+        offset += kDx10HeaderSize;
+        // R8G8B8A8 tal cual.
+        const std::uint32_t rgba_masks[4] = {0x000000FFu, 0x0000FF00u, 0x00FF0000u, 0xFF000000u};
+        out.width = width;
+        out.height = height;
+        return convertUncompressed32(data + offset, size - offset, width, height, rgba_masks, out);
+    }
+    if ((pf_flags & kPixelFormatRgb) != 0 && pf_bits == 32) {
         out.width = width;
         out.height = height;
         return convertUncompressed32(data + offset, size - offset, width, height, masks, out);
-    } else {
-        return false;
     }
-
-    // --- Comprimido: todos los mips que haya realmente en el archivo ---
-    std::size_t total = 0;
-    std::uint32_t mips = 0;
-    std::uint32_t w = width;
-    std::uint32_t h = height;
-    while (mips < declared_mips) {
-        const std::size_t level = mipByteSize(format, w, h);
-        if (offset + total + level > size) {
-            break;
-        }
-        total += level;
-        ++mips;
-        if (w == 1 && h == 1) {
-            break;
-        }
-        w = std::max(1u, w / 2);
-        h = std::max(1u, h / 2);
-    }
-    if (mips == 0) {
-        return false;
-    }
-
-    out.width = width;
-    out.height = height;
-    out.format = format;
-    out.mip_levels = mips;
-    out.pixels.assign(data + offset, data + offset + total);
-    return true;
+    return false;
 }
 
 }  // namespace cramion::asset

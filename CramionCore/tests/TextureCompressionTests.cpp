@@ -9,6 +9,7 @@
 //     muestrea la GPU.
 //   - prepareExportTexture deja la textura en la cache del editor y devuelve
 //     la clave que buscara el juego.
+//   - Leer una textura sin sus mips grandes da lo mismo que leerla entera y quitarselos.
 
 #include <CramionFX/asset/Dds.h>
 #include <CramionFX/asset/ImageFile.h>
@@ -322,6 +323,50 @@ int main() {
         const int grey = rgba.empty() ? 0 : rgba[0];
         std::cout << "  gris del mip de " << w << "x" << w << ": " << grey << "\n";
         check(grey > 170 && grey < 205, "los mips del color se promedian en lineal");
+    }
+
+    std::cout << "Leer solo los mips que hacen falta\n";
+    {
+        asset::ImageRgba8 wide{};  // no cuadrada: el lado corto es el que manda
+        wide.width = 512;
+        wide.height = 128;
+        wide.pixels.assign(512u * 128u * 4u, 255);
+        for (std::size_t i = 0; i < wide.pixels.size(); i += 4) wide.pixels[i] = static_cast<std::uint8_t>(i / 4 % 512 / 2);
+        check(asset::saveImagePng(assets / "Texturas" / "Banda.png", wide), "escribe una no cuadrada");
+        const auto check_tails = [&](const char* name, asset::TextureUsage usage, std::uint32_t most, const std::string& what) {
+            asset::setMaxTextureSize(most);
+            asset::TextureData lazy{};
+            lazy.name = name;
+            lazy.source_path = (assets / "Texturas" / name).string();
+            lazy.usage = usage;
+            asset::TextureData whole;
+            bool ok = asset::resolveLazyTexture(lazy, whole) && whole.mip_levels > 1;
+            int most_skipped = 0;
+            for (int skip = 0; ok && skip <= 6; ++skip) {
+                asset::TextureTail tail;
+                tail.skip = skip;
+                asset::TextureData part;
+                ok = asset::resolveLazyTexture(lazy, part, &tail);
+                std::size_t start = 0;
+                std::uint32_t w = whole.width, h = whole.height, mips = whole.mip_levels;
+                int skipped = 0;
+                for (; skipped < skip && mips > 1 && std::min(w, h) >= 2 * asset::kMinTextureLodSide; ++skipped, --mips) {
+                    start += asset::mipByteSize(whole.format, w, h);
+                    w = std::max(w / 2, 1u);
+                    h = std::max(h / 2, 1u);
+                }
+                ok = ok && tail.skipped == skipped && tail.width == whole.width && tail.height == whole.height && part.width == w &&
+                     part.height == h && part.mip_levels == mips && part.format == whole.format && part.alpha == whole.alpha &&
+                     part.pixels == std::vector<std::uint8_t>(whole.pixels.begin() + static_cast<std::ptrdiff_t>(start), whole.pixels.end());
+                most_skipped = std::max(most_skipped, skipped);
+            }
+            asset::setMaxTextureSize(0);
+            check(ok && most_skipped > 0, what + " (hasta " + std::to_string(most_skipped) + " mips menos)");
+        };
+        check_tails("Piedra_Albedo.png", asset::TextureUsage::Color, 0, "BC1: lo mismo que quitarselos a la entera");
+        check_tails("Hojas.png", asset::TextureUsage::Color, 0, "BC7 con alfa");
+        check_tails("Banda.png", asset::TextureUsage::Color, 0, "no cuadrada");
+        check_tails("Piedra_Albedo.png", asset::TextureUsage::Color, 128, "con el tamano maximo de la calidad");
     }
 
     std::cout << "Exportar y claves portables\n";

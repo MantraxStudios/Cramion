@@ -140,7 +140,9 @@ public:
         const asset::ModelData& part = *c.part;
         bool overrides = false;
         for (const Uuid& o : c.overrides) overrides = overrides || o.valid();
-        Batch& batch = batchFor(c.shadows, overrides, part.vertices.size());
+        // (sin los vertices de sus niveles de detalle, que van detras)
+        const std::size_t own_vertices = part.lod0VertexCount();
+        Batch& batch = batchFor(c.shadows, overrides, own_vertices);
 
         const Mat4 to_world = world_matrix * restMatrix(part);
         const Mat4 inverse = core::inverse(to_world);
@@ -154,8 +156,9 @@ public:
         }
 
         const auto base = static_cast<std::uint32_t>(batch.data.vertices.size());
-        batch.data.vertices.reserve(batch.data.vertices.size() + part.vertices.size());
-        for (asset::SkinnedVertex v : part.vertices) {
+        batch.data.vertices.reserve(batch.data.vertices.size() + own_vertices);
+        for (std::size_t i = 0; i < own_vertices; ++i) {
+            asset::SkinnedVertex v = part.vertices[i];
             v.position = mulPoint(to_world, v.position);
             v.normal = safeNormalize(mulNormal(inverse, v.normal), Vec3{0.0f, 1.0f, 0.0f});
             const Vec3 t = safeNormalize(mulDirection(to_world, Vec3{v.tangent.x, v.tangent.y, v.tangent.z}),
@@ -174,7 +177,8 @@ public:
             std::vector<std::uint32_t>& colors = batch.data.vertex_colors.mut();
             colors.resize(base, 0xFFFFFFFFu);
             if (part_colors) {
-                colors.insert(colors.end(), part.vertex_colors.get().begin(), part.vertex_colors.get().end());
+                colors.insert(colors.end(), part.vertex_colors.get().begin(),
+                              part.vertex_colors.get().begin() + static_cast<std::ptrdiff_t>(own_vertices));
             } else {
                 colors.resize(batch.data.vertices.size(), 0xFFFFFFFFu);
             }
@@ -423,7 +427,7 @@ bool buildStaticBatch(World& world, const assets::AssetDatabase& database, const
     std::unordered_map<std::string, bool> counted_draws;
     for (const Candidate& c : candidates) {
         const std::size_t copies = instances[meshKey(c.model_uuid, c.part_index)];
-        if (copies > 1 && copies * c.part->vertices.size() > options.max_copied_vertices) {
+        if (copies > 1 && copies * c.part->lod0VertexCount() > options.max_copied_vertices) {
             ++report.kept_instanced;
             continue;
         }

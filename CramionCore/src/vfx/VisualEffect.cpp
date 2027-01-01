@@ -20,6 +20,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <unordered_set>
 
 namespace cramion::vfx {
 
@@ -50,6 +51,10 @@ cvar::CVar<int> g_vfx_prewarm_frames("vfx.prewarmFrames", -1,
                                      "Frames en los que se reparte el precalentado (-1 = el de la calidad, 1 = de golpe, 0 = sin "
                                      "precalentado)",
                                      cvar::Saved, -1, 240);
+cvar::CVar<bool> g_vfx_async_textures("vfx.AsyncTextures", true,
+                                      "Las texturas de los efectos se leen en otros hilos: el que empieza sin ellas sale unos "
+                                      "frames despues, en vez de parar el juego a leerlas",
+                                      cvar::Saved);
 // Mezcla Distorsion (ademas, la calidad Baja la apaga: VfxPass::setDistortionQuality).
 cvar::CVar<bool> g_vfx_distortion("render.vfx.Distortion", true,
                                   "Efectos del VFX Graph con mezcla Distorsion (calor, ondas de choque); apagada no se "
@@ -1847,7 +1852,7 @@ std::uint32_t takeSpread(std::uint32_t& backlog, std::uint32_t& rate, std::uint3
     } else if (added > 0) {
         backlog += added;
         const std::uint32_t even = (backlog + static_cast<std::uint32_t>(frames) - 1) / static_cast<std::uint32_t>(frames);
-        rate = std::max({rate, even, min_per_frame});
+        rate = std::max(rate, std::max(even, min_per_frame));
     }
     if (backlog > 0) {
         const std::uint32_t n = std::min(backlog, std::max(rate, min_per_frame));
@@ -1862,7 +1867,7 @@ void queueSpread(std::uint32_t& backlog, std::uint32_t& rate, std::uint32_t coun
     if (count == 0) return;
     backlog += count;
     const std::uint32_t f = static_cast<std::uint32_t>(std::max(frames, 1));
-    rate = std::max({rate, (backlog + f - 1) / f, min_per_frame});
+    rate = std::max(rate, std::max((backlog + f - 1) / f, min_per_frame));
 }
 
 bool sphereInView(const core::Mat4& vp, const Vec3& center, float radius) {
@@ -1919,7 +1924,7 @@ bool usesGpuChannels(const VfxGraph& g) {
 float maxParticleLifetime(const VfxGraph& g) {
     float longest = 0.0f;
     for (const Block& b : g.initialize) {
-        if (b.enabled && b.kind == BlockKind::Lifetime) longest = std::max({longest, b.values[0], b.values[1]});
+        if (b.enabled && b.kind == BlockKind::Lifetime) longest = std::max(longest, std::max(b.values[0], b.values[1]));
     }
     return longest > 0.0f ? longest : 5.0f;
 }
@@ -2162,7 +2167,7 @@ bool VfxSystem::playAt(const Uuid& graph_uuid, const Vec3& position, const Vec3&
     // Cuanto vive: un ciclo de Spawn y la vida mas larga de sus particulas.
     float max_life = 0.0f;
     for (const Block& b : g->initialize) {
-        if (b.enabled && b.kind == BlockKind::Lifetime) max_life = std::max({max_life, b.values[0], b.values[1]});
+        if (b.enabled && b.kind == BlockKind::Lifetime) max_life = std::max(max_life, std::max(b.values[0], b.values[1]));
     }
     shot.lifetime = g->start_delay + g->duration + (max_life > 0.0f ? max_life : 5.0f) + 0.1f;
     one_shots_.push_back(std::move(shot));
@@ -2178,6 +2183,10 @@ void VfxSystem::updateOneShots(float delta_seconds, std::vector<gfx::VfxInstance
         const VfxGraph* g = graph(s.inst.graph);
         if (g == nullptr || s.inst.time >= s.lifetime) {
             it = one_shots_.erase(it);  // su ranura de la GPU queda aparcada para el siguiente
+            continue;
+        }
+        if (waitsForTextures(s.inst, *g, delta_seconds, renderer)) {
+            ++it;
             continue;
         }
         const int slot = typeSlot(g->effect_type);
@@ -2573,8 +2582,10 @@ std::shared_ptr<const gfx::VfxMeshData> buildOutputMesh(const assets::ModelAsset
         const asset::ModelData& data = *asset.parts[static_cast<std::size_t>(part)];
         const core::Mat4& m = world[i];
         const auto first = static_cast<std::uint32_t>(mesh->vertices.size() / 2);
-        if (first + data.vertices.size() > gfx::VfxPass::kMaxMeshVertices) break;  // el pase lo rechazaria entero
-        for (const asset::SkinnedVertex& v : data.vertices) {
+        const std::size_t own_vertices = data.lod0VertexCount();  // (sin los de sus niveles de detalle)
+        if (first + own_vertices > gfx::VfxPass::kMaxMeshVertices) break;  // el pase lo rechazaria entero
+        for (std::size_t k = 0; k < own_vertices; ++k) {
+            const asset::SkinnedVertex& v = data.vertices[k];
             const Vec4 p = m * Vec4{v.position, 1.0f};
             const Vec4 n4 = m * Vec4{v.normal, 0.0f};
             Vec3 n{n4.x, n4.y, n4.z};
@@ -2692,6 +2703,75 @@ void VfxSystem::resolveResources(const Uuid& graph_uuid, const VfxGraph& graph,
     }
 }
 
+std::vector<std::filesystem::path> VfxSystem::missingTextures(const Uuid& graph_uuid, const VfxGraph& graph,
+                                                               bool of_models) {
+    std::vector<std::filesystem::path> files;
+    const CachedGraph* cg = overrides_.count(graph_uuid) != 0 ? nullptr : cached(graph_uuid);
+    const bool mesh_output = graph.output.type == gfx::VfxOutput::Mesh;
+    const bool model_look = mesh_output && !graph.output.material.valid() && !graph.output.mesh_output_texture;
+    if (!graph.output.texture.empty() && !model_look &&
+        (cg == nullptr || cg->texture < 0 || cg->texture_path != graph.output.texture)) {
+        files.push_back(assets_root_ / graph.output.texture);
+    }
+    if (mesh_output && graph.output.material.valid()) {
+        const VfxMaterial& material = vfxMaterial(graph.output.material.uuid);
+        if (material.valid && !material.albedo.empty() && material.texture == -2) files.push_back(assets_root_ / material.albedo);
+    } else if (model_look && of_models) {
+        const ModelLook& look = modelLook(graph.output.mesh.uuid);
+        if (look.ready && look.texture == -2 && !look.file.empty()) files.push_back(look.file);
+    }
+    return files;
+}
+
+bool VfxSystem::waitsForTextures(Instance& inst, const VfxGraph& graph_now, float delta_seconds,
+                                 gfx::VulkanRenderer& renderer) {
+    if (!inst.reset || !g_vfx_async_textures.get()) return false;
+    constexpr float kLongest = 1.0f;  // s: con un disco que no responde, como antes
+    syncResourceEpoch(renderer);
+    bool ready = true;
+    const auto ask = [&](const Uuid& uuid, const VfxGraph& g) {
+        for (const std::filesystem::path& file : missingTextures(uuid, g, /*of_models=*/true)) {
+            if (!renderer.vfx().loadTextureSoon(file)) ready = false;
+        }
+    };
+    ask(inst.graph, graph_now);
+    for (const Block& b : graph_now.update) {  // sus subemisores
+        if (!b.enabled || (b.kind != BlockKind::TriggerOnDie && b.kind != BlockKind::TriggerOnCollide)) continue;
+        if (!b.effect.valid() || b.effect.uuid == inst.graph) continue;
+        if (const VfxGraph* child = graph(b.effect.uuid)) ask(b.effect.uuid, *child);
+    }
+    if (ready || inst.held >= kLongest) {
+        inst.held = 0.0f;
+        return false;
+    }
+    inst.held += std::max(delta_seconds, 0.0f);
+    return true;
+}
+
+void VfxSystem::prepareTextures(ecs::World& world, gfx::VulkanRenderer& renderer) {
+    std::vector<Uuid> graphs;
+    for (const entt::entity handle : world.registry().view<VisualEffect>()) {
+        const ecs::Entity e = world.wrap(handle);
+        if (e.activeInHierarchy()) graphs.push_back(e.get<VisualEffect>().graph.uuid);
+    }
+    std::unordered_set<Uuid> seen;
+    while (!graphs.empty()) {
+        const Uuid uuid = graphs.back();
+        graphs.pop_back();
+        if (!seen.insert(uuid).second) continue;
+        const VfxGraph* g = graph(uuid);
+        if (g == nullptr) continue;
+        for (const std::filesystem::path& file : missingTextures(uuid, *g, /*of_models=*/false)) {
+            renderer.vfx().prepareTexture(file);
+        }
+        for (const Block& b : g->update) {  // sus subemisores
+            if (b.enabled && (b.kind == BlockKind::TriggerOnDie || b.kind == BlockKind::TriggerOnCollide)) {
+                graphs.push_back(b.effect.uuid);
+            }
+        }
+    }
+}
+
 void VfxSystem::update(ecs::World& world, float delta_seconds, bool simulate, const std::vector<entt::entity>& preview,
                        gfx::VulkanRenderer& renderer) {
     renderer_ = &renderer;
@@ -2758,6 +2838,7 @@ void VfxSystem::update(ecs::World& world, float delta_seconds, bool simulate, co
             inst.has_last_position = false;
             continue;
         }
+        if (simulate && waitsForTextures(inst, *g, delta_seconds, renderer)) continue;
         // Congelado: en pausa por el presupuesto, o fuera de la vista con bucle
         // (sin bucle sigue hasta terminar, sin dibujarse).
         const bool frozen = decision == BudgetCandidate::Decision::Paused ||
@@ -2918,7 +2999,7 @@ void VfxSystem::update(ecs::World& world, float delta_seconds, bool simulate, co
                 for (const Block& b : g->initialize) {
                     if (!b.enabled || b.kind != BlockKind::Lifetime) continue;
                     has_lifetime = true;
-                    longest = std::max({longest, blockValue(b, 0, gone.last_params), blockValue(b, 1, gone.last_params)});
+                    longest = std::max(longest, std::max(blockValue(b, 0, gone.last_params), blockValue(b, 1, gone.last_params)));
                 }
                 ghost.remaining = (has_lifetime ? longest : 1.0f) + 0.1f;
                 ghosts_.push_back(std::move(ghost));

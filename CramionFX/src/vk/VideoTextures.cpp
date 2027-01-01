@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VideoTextures.h"
+#include "CramionFX/vk/PipelineBatch.h"
 
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -103,6 +104,7 @@ void VideoTextures::create(const VulkanDevice& device, vk::Format ldr_format, st
     destroy();
     frames_in_flight_ = std::max(frames_in_flight, 1u);
     try {
+        const PipelineBatch::Optional optional([this] { destroy(); });
         using Type = vk::DescriptorType;
         const std::array<Type, 3> convert_bindings = {Type::eCombinedImageSampler, Type::eCombinedImageSampler,
                                                       Type::eStorageImage};

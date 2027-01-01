@@ -17,9 +17,13 @@ Incluye dos escenas de demostración, iluminadas por una sola luz direccional (e
 - **Catedral de Šibenik** (por defecto): 75 mil triángulos. Un interior en el que el sol entra por los ventanales.
 - **San Miguel**: ≈10 millones de triángulos, 287 materiales y 266 texturas. Un patio exterior.
 
-**Descarga:** el zip de la **4.1.0** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
+**Descarga:** el zip de la **4.2.0** listo para usar (editor, player y documentación) está en <https://cramion.mantraxstudios.com>. La lista completa de cambios de cada versión, en [CHANGELOG.md](CHANGELOG.md).
 
 ---
+
+## Novedades de la 4.2
+
+**Mucho más rápido en mundos con muchos objetos**: lo que no cambia ya no se rehace en cada frame, los dibujos se graban entre varios hilos y los objetos rígidos tienen niveles de detalle. **Los juegos abren en segundos**: el paquete lleva hecho lo que antes se calculaba al abrir, y al actualizar solo se descomprime lo que cambió. Ver [Exportar](docs/manual/exportar.html).
 
 ## Novedades de la 4.1
 

@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/WaterPass.h"
 
 #include "CramionFX/vk/GBuffer.h"
@@ -272,7 +273,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
     info.layout = *layout_;
-    pipeline_ = compat::makeGraphicsPipeline(device, info);
+    PipelineBatch::into(pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
 
     // --- Gotas y neblina de las olas de orilla: carteles sin vertices (salen de su numero), detras de la profundidad ---
     {
@@ -293,7 +294,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         spray_info.pDepthStencilState = &only_test;
         spray_info.pRasterizationState = &spray_raster;
         spray_info.pColorBlendState = &color_blend;
-        spray_pipeline_ = compat::makeGraphicsPipeline(device, spray_info);
+        PipelineBatch::into(spray_pipeline_, [&] { return compat::makeGraphicsPipeline(device, spray_info); });
     }
 
     // --- Bajo el agua: triangulo a pantalla completa, sin profundidad ---
@@ -318,7 +319,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         under_info.pVertexInputState = &no_input;
         under_info.pDepthStencilState = &no_depth;
         under_info.pColorBlendState = &under_blend;
-        underwater_pipeline_ = compat::makeGraphicsPipeline(device, under_info);
+        PipelineBatch::into(underwater_pipeline_, [&] { return compat::makeGraphicsPipeline(device, under_info); });
 
         // La linea del agua en el cristal: lo mismo, mezclado encima de todo.
         const vk::raii::ShaderModule line = shaders::loadModule(device, "water_line.frag.spv");
@@ -329,7 +330,30 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         vk::GraphicsPipelineCreateInfo line_info = under_info;
         line_info.setStages(line_stages);
         line_info.pColorBlendState = &color_blend;
-        line_pipeline_ = compat::makeGraphicsPipeline(device, line_info);
+        PipelineBatch::into(line_pipeline_, [&] { return compat::makeGraphicsPipeline(device, line_info); });
+
+        // La profundidad de la escena a la del agua (WaterSight.h: si no se ve
+        // agua, la GPU se lo salta; una copia no se puede).
+        if (device.conditionalRenderingSupported()) {
+            const vk::raii::ShaderModule copy = shaders::loadModule(device, "water_depth.frag.spv");
+            const std::array<vk::PipelineShaderStageCreateInfo, 2> copy_stages = {{
+                {{}, vk::ShaderStageFlagBits::eVertex, *fullscreen, "main"},
+                {{}, vk::ShaderStageFlagBits::eFragment, *copy, "main"},
+            }};
+            vk::PipelineDepthStencilStateCreateInfo write_depth{};
+            write_depth.depthTestEnable = VK_TRUE;
+            write_depth.depthWriteEnable = VK_TRUE;
+            write_depth.depthCompareOp = vk::CompareOp::eAlways;
+            const std::array<vk::PipelineColorBlendAttachmentState, 2> no_color{};
+            vk::PipelineColorBlendStateCreateInfo copy_blend{};
+            copy_blend.attachmentCount = outputs;
+            copy_blend.pAttachments = no_color.data();
+            vk::GraphicsPipelineCreateInfo copy_info = under_info;
+            copy_info.setStages(copy_stages);
+            copy_info.pDepthStencilState = &write_depth;
+            copy_info.pColorBlendState = &copy_blend;
+            PipelineBatch::into(depth_pipeline_, [&] { return compat::makeGraphicsPipeline(device, copy_info); });
+        }
 
         // Lo mojado: las rocas y los muros multiplican el color (rgb) y la rugosidad
         // (b de la normal) del G-buffer, sin tocar lo demas; la arena de la playa
@@ -363,7 +387,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
             wet_info.pNext = &wet_rendering;
             wet_info.setStages(wet_stages);
             wet_info.pColorBlendState = &wet_blend;
-            wet_pipeline_ = compat::makeGraphicsPipeline(device, wet_info);
+            PipelineBatch::into(wet_pipeline_, [&] { return compat::makeGraphicsPipeline(device, wet_info); });
 
             const VkBool32 beach = VK_TRUE;
             const vk::SpecializationMapEntry entry{0, 0, sizeof(VkBool32)};
@@ -377,7 +401,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
             }
             wet_blend.setAttachments(multiply);
             wet_info.setStages(beach_stages);
-            wet_beach_pipeline_ = compat::makeGraphicsPipeline(device, wet_info);
+            PipelineBatch::into(wet_beach_pipeline_, [&] { return compat::makeGraphicsPipeline(device, wet_info); });
         }
     }
 
@@ -396,7 +420,7 @@ void WaterPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         vk::GraphicsPipelineCreateInfo voxel_info = info;
         voxel_info.setStages(voxel_stages);
         voxel_info.pVertexInputState = &packed_input;
-        voxel_pipeline_ = compat::makeGraphicsPipeline(device, voxel_info);
+        PipelineBatch::into(voxel_pipeline_, [&] { return compat::makeGraphicsPipeline(device, voxel_info); });
     }
 
     createMeshes(device);
@@ -630,6 +654,7 @@ void WaterPass::destroy() {
     pipeline_ = nullptr;
     underwater_pipeline_ = nullptr;
     line_pipeline_ = nullptr;
+    depth_pipeline_ = nullptr;
     wet_pipeline_ = nullptr;
     wet_beach_pipeline_ = nullptr;
     spray_pipeline_ = nullptr;
@@ -761,7 +786,7 @@ std::uint32_t WaterPass::lakeLevels(const GpuWaterBody& lake) const {
     for (int i = 0; i < 4; ++i) {
         const float u = (i & 1) != 0 ? lake.extent.x : -lake.extent.x;
         const float v = (i & 2) != 0 ? lake.extent.y : -lake.extent.y;
-        farthest = std::max({farthest, std::abs(u * c + v * s - dx), std::abs(-u * s + v * c - dz)});
+        farthest = std::max(farthest, std::max(std::abs(u * c + v * s - dx), std::abs(-u * s + v * c - dz)));
     }
     std::uint32_t levels = 1;
     for (float reach = base * 62.0f; reach < farthest && levels < kOceanLevels; reach *= 2.0f) ++levels;
@@ -853,6 +878,7 @@ void WaterPass::prepare(std::uint32_t frame) {
         coast_ = coast_in_view();
         field_.setCoast(other_coast_frames_ > 0 ? std::min(coast_, other_coast_) : coast_);
         other_coast_frames_ = std::max(other_coast_frames_ - 1, 0);
+        field_.setUnseen(unseen_);
         field_.plan(camera_, camera_forward_);
         field_.prepare(frame);
     } else {
@@ -868,8 +894,14 @@ void WaterPass::prepare(std::uint32_t frame) {
         if (time_before_ < 0.0f || time_step_ < 0.0f || time_step_ > 0.25f || !own_motion_) time_step_ = 0.0f;
         time_before_ = time_;
     }
+    // (Con el oleaje a tirones, lo que se movio no es de un cuadro: sin vectores.)
+    bool steady = true;
+    if (main_view_) {
+        steady = !unseen_ && !quiet_;
+        quiet_ = unseen_;
+    }
     data.time_count = core::Vec4{time_, static_cast<float>(bodies_.size() + (voxel_body >= 0 ? 1 : 0)),
-                                 static_cast<float>(camera_body_), main_view_ ? time_step_ : 0.0f};
+                                 static_cast<float>(camera_body_), main_view_ && steady ? time_step_ : 0.0f};
     if (voxel_body >= 0) data.bodies[voxel_body] = voxel_look_;
     const WaterFieldUniform around = field_.uniform();
     data.ripple = around.ripple;
@@ -929,6 +961,69 @@ void WaterPass::prepare(std::uint32_t frame) {
     uniforms_[frame].write(&data, sizeof(data));
 }
 
+bool WaterPass::sightPlaces(std::uint32_t view_layers, float pixel, float flat, WaterSight::Places& out) const {
+    out.sea = WaterSight::Places::kNoSea;
+    out.boxes.clear();
+    if (voxelBodyIndex() >= 0 || camera_body_ >= 0 || !*depth_pipeline_) return false;
+    const core::Vec4& shore = field_.desc().shore;
+    const std::array<core::Vec4, 4> sides = WaterField::viewSides(view_projection_);
+    const auto add = [&](const core::Vec3& center, const core::Vec3& half, float turn) {
+        // Fuera de la vista (con el circulo que la encierra: puede ir girada).
+        const float round = std::sqrt(half.x * half.x + half.z * half.z);
+        for (const core::Vec4& p : sides) {
+            if (p.x * center.x + p.y * center.y + p.z * center.z + p.w <
+                -(std::sqrt(p.x * p.x + p.z * p.z) * round + std::abs(p.y) * half.y)) {
+                return;
+            }
+        }
+        const float away = core::length(center - camera_) + round + half.y;
+        const float block = WaterSight::kBlockPixels * (flat + pixel * away);
+        const core::Vec3 wide{half.x + block, half.y + block, half.z + block};
+        out.boxes.push_back(WaterSight::Box{core::Vec4{center, std::cos(turn)}, core::Vec4{wide, std::sin(turn)}});
+    };
+    for (std::size_t i = 0; i < bodies_.size(); ++i) {
+        if ((bodies_[i].render_layers & view_layers) == 0u) continue;
+        const GpuWaterBody& b = bodies_[i].params;
+        if (b.extent.z > 1.5f) {
+            // Rio: unas cuantas cajas a lo largo, cada una con unos tramos seguidos.
+            const std::vector<Stretch>& stretches = rivers_[i].stretches;
+            constexpr std::size_t kPerRiver = 12;
+            const std::size_t step = std::max<std::size_t>((stretches.size() + kPerRiver - 1) / kPerRiver, 1);
+            for (std::size_t first = 0; first < stretches.size(); first += step) {
+                core::Vec3 low{1.0e9f, 1.0e9f, 1.0e9f};
+                core::Vec3 high{-1.0e9f, -1.0e9f, -1.0e9f};
+                for (std::size_t s = first; s < std::min(first + step, stretches.size()); ++s) {
+                    const core::Vec3 a = stretches[s].center - stretches[s].half;
+                    const core::Vec3 c = stretches[s].center + stretches[s].half;
+                    low = core::Vec3{std::min(low.x, a.x), std::min(low.y, a.y), std::min(low.z, a.z)};
+                    high = core::Vec3{std::max(high.x, c.x), std::max(high.y, c.y), std::max(high.z, c.z)};
+                }
+                add((low + high) * 0.5f, (high - low) * 0.5f, 0.0f);
+            }
+            continue;
+        }
+        const bool ocean = b.extent.z < 0.5f;
+        const float height = std::max(ocean && !spectrum_modes_.empty() ? spectrum_.significant_height : b.waves.x, 0.0f);
+        const bool beach = shore.w > -0.5f && static_cast<std::size_t>(shore.w + 0.5f) == i;
+        // Detras de un pixel de agua casi siempre se ve algo que queda por debajo
+        // de su nivel: el fondo, la parte hundida de un muro o el horizonte. Solo
+        // junto a la playa puede no haber mas agua a la vista que la lamina que
+        // sube por la arena: ahi, hasta donde llega.
+        const float above = beach && coast_ < 60.0f ? 1.6f * height + 2.2f * std::max(shore.y, 0.0f) + 0.35f : 0.12f + 0.1f * height;
+        if (ocean) {
+            out.sea = std::max(out.sea, b.origin.y + above);
+            continue;
+        }
+        // Lago: la lamina de su superficie, con lo que la mueven las olas y las ondas.
+        const float below = 1.6f * height + 0.35f;
+        const float over = std::max(above, below);
+        const float aside = 1.0f + 3.0f * height;
+        add(core::Vec3{b.origin.x, b.origin.y + 0.5f * (over - below), b.origin.z},
+            core::Vec3{b.extent.x + aside, 0.5f * (over + below), b.extent.y + aside}, b.origin.w);
+    }
+    return out.boxes.size() <= WaterSight::kMaxBoxes;
+}
+
 void WaterPass::recordSimulation(const vk::raii::CommandBuffer& cmd, std::uint32_t frame) {
     if (empty() || spectrum_modes_.empty() || frame >= fft_sets_.size()) return;
     // Los lagos, los rios y los bloques llevan el rizado del mismo oleaje: con
@@ -949,13 +1044,13 @@ void WaterPass::recordSimulation(const vk::raii::CommandBuffer& cmd, std::uint32
         cmd.resetQueryPool(*ocean_queries_, frame, 1);
         ocean_query_armed_[frame] = 1;
         ocean_query_frame_ = frame;
-        // Dos lecturas seguidas sin un pixel: nada que simular (las olas siguen
-        // con el tiempo cuando vuelva a verse).
-        if (only_ocean && ocean_hidden_frames_ >= 2 && ocean_ready_) {
-            last_simulated_ = time_;
-            return;
-        }
     }
+    // Sin un pixel de agua en dos lecturas seguidas (WaterSight, o la consulta
+    // del oceano si no hay mas agua), unas pocas veces por segundo: cuando vuelva
+    // a verse, sus olas seran las de hace un momento y no las de hace un rato.
+    constexpr float kQuietSeconds = 0.125f;
+    const bool quiet = unseen_ || (only_ocean && *ocean_queries_ && ocean_hidden_frames_ >= 2);
+    if (quiet && ocean_ready_ && time_ >= last_simulated_ && time_ - last_simulated_ < kQuietSeconds) return;
     if (spectrum_uploaded_[frame] != spectrum_.key) {
         spectrum_buffers_[frame].write(spectrum_modes_.data(), sizeof(float) * spectrum_modes_.size());
         spectrum_uploaded_[frame] = spectrum_.key;
@@ -1088,13 +1183,17 @@ void WaterPass::recordWet(const vk::raii::CommandBuffer& cmd, std::uint32_t fram
     }
 }
 
-void WaterPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
-                       const vk::raii::DescriptorSet& frame_set, const vk::raii::DescriptorSet& scene_set) {
+void WaterPass::record(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set,
+                       const vk::raii::DescriptorSet& scene_set, bool own_depth) {
     if (empty() || frame >= sets_.size()) return;
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 0,
                            {*frame_set, *sets_[frame], *scene_set}, nullptr);
     if (fog_ != nullptr && fog_->ready()) {
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout_, 3, fog_->set(frame), nullptr);
+    }
+    if (own_depth) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *depth_pipeline_);
+        cmd.draw(3, 1, 0, 0);
     }
     const auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
     // Capas de render (RM2-capas): el agua de bloques y cada cuerpo, si esta

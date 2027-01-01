@@ -531,7 +531,7 @@ void RenderSync::applyRagdoll(Entity entity, Ragdoll& ragdoll, anim::Animator& a
 Entity RenderSync::skinnedEntity(World& world, Entity e, const std::string* bone) {
     const auto matches = [&](Entity x) {
         const auto it = animations_.find(x.handle());
-        if (it == animations_.end() || it->second.seen + 2 < frame_) return false;
+        if (it == animations_.end() || !actorSeenLately(x.handle(), it->second)) return false;
         const asset::ModelData* data = stateModel(it->second);
         if (data == nullptr || data->bones.empty()) return false;
         return bone == nullptr || findBone(*data, *bone) >= 0;
@@ -631,17 +631,23 @@ void RenderSync::updateSockets(World& world, scene::Scene& scene) {
     if (moved.empty()) return;
     // Lo que cuelga de un socket movido se dibuja ya en su sitio nuevo.
     std::vector<scene::Actor>& actors = scene.actors();
-    for (std::size_t i = 0; i < actor_entities_.size() && i < actors.size(); ++i) {
-        Entity x = world.wrap(actor_entities_[i]);
-        bool under = false;
-        for (Entity a = x; a.valid() && !under; a = a.parent()) {
-            under = std::find(moved.begin(), moved.end(), a.handle()) != moved.end();
-        }
-        if (!under) continue;
+    // (v42: bajando desde cada socket; antes, subiendo por los padres de todos
+    // los actores de la escena con uno solo que hubiera. Con un socket dentro
+    // de otro, la segunda vez el desplazamiento es cero.)
+    std::vector<entt::entity>& stack = moved;
+    while (!stack.empty()) {
+        const Entity x = world.wrap(stack.back());
+        stack.pop_back();
+        const std::vector<entt::entity>& children = x.children();
+        stack.insert(stack.end(), children.begin(), children.end());
+        const int i = actorIndex(x);
+        if (i < 0 || static_cast<std::size_t>(i) >= actors.size()) continue;
+        scene::Actor& actor = actors[static_cast<std::size_t>(i)];
         const Mat4& m = x.worldMatrix();
-        const Vec3 shift = transformPoint(m, Vec3{}) - transformPoint(actors[i].transform, Vec3{});
-        actors[i].transform = m;
-        actors[i].bounds_center = actors[i].bounds_center + shift;
+        const Vec3 shift = transformPoint(m, Vec3{}) - transformPoint(actor.transform, Vec3{});
+        actor.transform = m;
+        actor.bounds_center = actor.bounds_center + shift;
+        actor.revision = actor_revision_;
     }
 }
 

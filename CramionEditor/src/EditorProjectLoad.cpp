@@ -328,6 +328,7 @@ void EditorApp::stepProjectLoad() {
             // los modelos ya leidos, solo queda subirlos).
             ecs::RenderSync::Options options;
             options.apply_main_camera = false;
+            options.loading = true;
             // Con el streaming cada sincronizacion sube solo unos milisegundos:
             // en la pantalla de carga se sigue (en tandas de 250 ms, para que la
             // pantalla no se congele) hasta que todo este en la GPU.
@@ -336,7 +337,7 @@ void EditorApp::stepProjectLoad() {
             // a sus texturas (se leen en hilos).
             const auto busy = [&] {
                 return renderer_.uploadedModelCount() < scene_.models().size() || sync_->materialVariantsPending() ||
-                       renderer_.psxMeshesPending();
+                       sync_->surfaceShadersPending() || renderer_.psxMeshesPending();
             };
             // (Con la subida en hilos cada sincronizacion vuelve enseguida: un
             // respiro entre una y otra deja la CPU a esos hilos.)

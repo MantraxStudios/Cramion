@@ -531,8 +531,7 @@ void blendPoseOverride(LocalPose& base, const LocalPose& layer, float weight, co
     }
     // Formas: las que anima la capa, con su peso (la mascara es por nodo: no
     // se aplica a las formas).
-    const std::size_t shapes = std::min({base.shapes.size(), layer.shapes.size(), base.shape_animated.size(),
-                                         layer.shape_animated.size()});
+    const std::size_t shapes = std::min(base.shapes.size(), std::min(layer.shapes.size(), std::min(base.shape_animated.size(), layer.shape_animated.size())));
     const float shape_weight = std::clamp(weight, 0.0f, 1.0f);
     for (std::size_t s = 0; s < shapes && shape_weight > 1e-5f; ++s) {
         if (layer.shape_animated[s] == 0) continue;
@@ -567,8 +566,7 @@ void applyAdditivePose(LocalPose& base, const LocalPose& delta, float weight, co
         base.scale[i] = base.scale[i] * core::lerp(one, delta.scale[i], w);
     }
     // Formas: se suma la diferencia con la referencia (sin mascara).
-    const std::size_t shapes = std::min({base.shapes.size(), delta.shapes.size(), base.shape_animated.size(),
-                                         delta.shape_animated.size()});
+    const std::size_t shapes = std::min(base.shapes.size(), std::min(delta.shapes.size(), std::min(base.shape_animated.size(), delta.shape_animated.size())));
     const float shape_weight = std::max(weight, 0.0f);
     for (std::size_t s = 0; s < shapes && shape_weight > 1e-5f; ++s) {
         if (delta.shape_animated[s] == 0) continue;

@@ -122,6 +122,9 @@ public:
     bool setQuality(const std::string& level, std::string& error) override;
     std::string quality() const override { return quality_; }
     std::vector<std::pair<int, int>> resolutions() const override;
+    // La lista de resolutions() de esa ventana, ya preguntada (al arrancar, en otro hilo:
+    // un menu de opciones la pide en el primer frame y el driver tarda 60-90 ms).
+    static void warmResolutions(HWND window);
     bool save(std::string& error) override;
     // Sondas de reflexion (en memoria; necesitan la escena: setScene).
     int bakeReflectionProbes(ecs::World& world, const std::vector<Uuid>& only, std::string& error) override;

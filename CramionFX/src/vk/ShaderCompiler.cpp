@@ -5,12 +5,19 @@
 
 #include "CramionFX/vk/ShaderCompiler.h"
 
+#include "CramionFX/core/ContentHash.h"
+#include "../core/CacheFolder.h"
+
 #if defined(_WIN32)
 #include <windows.h>
 #else
 #include <dlfcn.h>
 #endif
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <mutex>
 
@@ -115,23 +122,88 @@ Api& api() {
     return a;
 }
 
-std::mutex& compileMutex() {
-    static std::mutex m;
-    return m;
+// --- La cache en disco ---
+
+// Subirlo al cambiar las opciones con las que se compila (compileSource) o el formato de
+// abajo: los archivos de antes dejan de valer.
+constexpr std::uint32_t kCacheVersion = 1;
+constexpr std::uint32_t kCacheMagic = 0x56535243;  // "CRSV"
+constexpr const char* kCacheExtension = ".crspv";
+// Lo que pueden ocupar todos los de una carpeta (cada vez que se guarda un .crshader
+// salen otros) y cada cuantos archivos nuevos se mira.
+constexpr std::uintmax_t kCacheLimit = 256ull << 20;
+constexpr std::uint32_t kTrimEvery = 64;
+
+struct CacheHeader {
+    std::uint32_t magic = kCacheMagic;
+    std::uint32_t version = kCacheVersion;
+    std::uint64_t source = 0;   // otra huella del GLSL: dos distintos no pueden cruzarse
+    std::uint64_t content = 0;  // huella del SPIR-V
+    std::uint64_t words = 0;
+};
+static_assert(sizeof(CacheHeader) == 32);
+
+core::CacheFolders& folders() {
+    static core::CacheFolders f("CRAMION_SPIRV_CACHE");
+    return f;
 }
 
-}  // namespace
+std::atomic<std::uint32_t> g_shipped{0};
+std::atomic<std::uint32_t> g_cached{0};
+std::atomic<std::uint32_t> g_compiled{0};
+std::atomic<std::uint64_t> g_microseconds{0};
 
-bool compilerAvailable() { return api().compiler != nullptr; }
+std::uint64_t cacheKey(const std::string& source, Stage stage) {
+    return core::hashBytes(source.data(), source.size(),
+                            (static_cast<std::uint64_t>(kCacheVersion) << 8) | (stage == Stage::Vertex ? 1u : 2u));
+}
 
-bool compile(const std::string& source, Stage stage, const std::string& name, std::vector<std::uint32_t>& spirv,
-             std::string& error) {
+std::uint64_t sourceCheck(const std::string& source) { return core::hashBytes(source.data(), source.size(), 0x5D1Fu); }
+
+std::uint64_t contentCheck(const std::uint32_t* words, std::size_t count) {
+    return core::hashBytes(words, count * sizeof(std::uint32_t), 0x59135u);
+}
+
+std::filesystem::path cacheFile(const std::filesystem::path& folder, std::uint64_t key) {
+    return core::cacheFileName(folder, key, kCacheExtension);
+}
+
+bool readSpirv(const std::filesystem::path& file, const std::string& source, std::vector<std::uint32_t>& spirv) {
+    std::vector<std::uint8_t> bytes;
+    if (!core::readCacheFile(file, sizeof(CacheHeader), bytes)) return false;
+    CacheHeader h;
+    std::memcpy(&h, bytes.data(), sizeof(h));
+    if (h.magic != kCacheMagic || h.version != kCacheVersion || h.words == 0 ||
+        h.words != (bytes.size() - sizeof(h)) / sizeof(std::uint32_t) || h.source != sourceCheck(source)) {
+        return false;
+    }
+    std::vector<std::uint32_t> words(static_cast<std::size_t>(h.words));
+    std::memcpy(words.data(), bytes.data() + sizeof(h), words.size() * sizeof(std::uint32_t));
+    if (contentCheck(words.data(), words.size()) != h.content) return false;  // danado
+    spirv = std::move(words);
+    return true;
+}
+
+bool writeSpirv(const std::filesystem::path& file, const std::string& source, const std::vector<std::uint32_t>& spirv) {
+    CacheHeader h;
+    h.source = sourceCheck(source);
+    h.content = contentCheck(spirv.data(), spirv.size());
+    h.words = spirv.size();
+    std::vector<std::uint8_t> bytes(sizeof(h) + spirv.size() * sizeof(std::uint32_t));
+    std::memcpy(bytes.data(), &h, sizeof(h));
+    std::memcpy(bytes.data() + sizeof(h), spirv.data(), spirv.size() * sizeof(std::uint32_t));
+    return core::writeCacheFile(file, bytes);
+}
+
+// Lo que dice la cabecera de shaderc: el mismo compilador (constante) lo pueden usar
+// varios hilos a la vez; las opciones y el resultado son de cada uno.
+bool compileSource(const std::string& source, Stage stage, const std::string& name, std::vector<std::uint32_t>& spirv,
+                   std::string& error) {
     Api& a = api();
     if (a.compiler == nullptr) {
         error = a.failure;
         return false;
     }
-    std::lock_guard<std::mutex> lock(compileMutex());
     Options options = a.options_initialize();
     a.options_set_optimization_level(options, kOptimizePerformance);
     a.options_set_target_env(options, kTargetEnvVulkan, kVulkan13);
@@ -155,6 +227,62 @@ bool compile(const std::string& source, Stage stage, const std::string& name, st
     }
     a.result_release(result);
     return ok;
+}
+
+}  // namespace
+
+bool compilerAvailable() { return api().compiler != nullptr; }
+
+void setSpirvCacheFolder(const std::filesystem::path& folder) { folders().setOwn(folder); }
+
+void setShippedSpirvFolder(const std::filesystem::path& folder) { folders().setShipped(folder); }
+
+SpirvCacheStats spirvCacheStats() {
+    SpirvCacheStats s;
+    s.shipped = g_shipped.load();
+    s.cached = g_cached.load();
+    s.compiled = g_compiled.load();
+    s.seconds = static_cast<float>(g_microseconds.load()) * 1e-6f;
+    return s;
+}
+
+bool compile(const std::string& source, Stage stage, const std::string& name, std::vector<std::uint32_t>& spirv,
+             std::string& error) {
+    const std::filesystem::path shipped = folders().shipped();
+    const std::filesystem::path own = folders().own();
+    const std::uint64_t key = shipped.empty() && own.empty() ? 0 : cacheKey(source, stage);
+    if (!shipped.empty() && readSpirv(cacheFile(shipped, key), source, spirv)) {
+        ++g_shipped;
+        error.clear();
+        return true;
+    }
+    const std::filesystem::path file = own.empty() ? std::filesystem::path() : cacheFile(own, key);
+    if (!file.empty() && readSpirv(file, source, spirv)) {
+        ++g_cached;
+        core::touchCacheFile(file);
+        error.clear();
+        return true;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    if (!compileSource(source, stage, name, spirv, error)) return false;
+    ++g_compiled;
+    g_microseconds += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+    if (!file.empty() && writeSpirv(file, source, spirv)) {
+        static std::atomic<std::uint32_t> written{0};
+        if (written++ % kTrimEvery == 0) core::trimCacheFolder(own, kCacheExtension, kCacheLimit, file);
+    }
+    return true;
+}
+
+bool shipSpirv(const std::string& source, Stage stage, const std::string& name, const std::filesystem::path& folder,
+               std::filesystem::path& file, std::string& error) {
+    std::vector<std::uint32_t> spirv;
+    if (!compile(source, stage, name, spirv, error)) return false;
+    file = cacheFile(folder, cacheKey(source, stage));
+    if (writeSpirv(file, source, spirv)) return true;
+    error = "no se pudo escribir el SPIR-V de " + name;
+    return false;
 }
 
 }  // namespace cramion::gfx::shaders

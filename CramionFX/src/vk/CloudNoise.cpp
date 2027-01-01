@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/CloudNoise.h"
 
 #include "CramionFX/vk/ComputePass.h"
@@ -57,6 +58,7 @@ void CloudNoise::create(const VulkanDevice& device) {
     ComputePassDesc desc{};
     desc.shader = "cloud_noise.comp.spv";
     desc.bindings = bindings;
+    const PipelineBatch::Immediate now;  // (se usa aqui mismo)
     ComputePass pass;
     pass.create(device, desc);
 

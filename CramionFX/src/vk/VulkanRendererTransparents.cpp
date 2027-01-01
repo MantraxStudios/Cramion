@@ -211,7 +211,7 @@ void VulkanRenderer::updateTransparentFog(std::uint32_t frame_index, const GpuCa
         const float altitude = camera.position.y + static_cast<float>(world_origin_[1]);
         const float bottom = std::max(cloud_settings_.bottom, 0.0f);
         const float top = bottom + std::max(cloud_settings_.thickness, 100.0f);
-        nearest_cloud = 1.0f + std::max({bottom - altitude, altitude - top, 0.0f});
+        nearest_cloud = 1.0f + std::max(bottom - altitude, std::max(altitude - top, 0.0f));
     }
     // (Mas de medio: el volumen vale. Con fuego, lo que se pase de 1, o lo negativo, es lo mas
     // clara que sale una llama: transparentFireTop.)

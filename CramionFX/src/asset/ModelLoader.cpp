@@ -1030,7 +1030,7 @@ std::filesystem::path sourceFilePath(const std::string& source) {
 // con sus mips: de la cache si ya se comprimieron, si no se comprimen aqui
 // (una vez) y se guardan. Devuelve false si no se pudo (queda un texel
 // blanco).
-bool decodeTexture(TextureData& texture, std::mutex& log_mutex) {
+bool decodeTexture(TextureData& texture, std::mutex& log_mutex, TextureTail* tail = nullptr) {
     bool ok = true;
     // Movil con texturas exportadas en ASTC/ETC2 (MobileTextures.h): si esta
     // la suya, tal cual (sin decodificar nada en la CPU).
@@ -1049,7 +1049,7 @@ bool decodeTexture(TextureData& texture, std::mutex& log_mutex) {
     if (texture.encoded.empty() && texture.pixels.empty() && !texture.source_path.empty() &&
         textureCompressionEnabled() && !g_decode_block_compressed.load()) {
         file_key = lazyTextureKey(texture);
-        if (file_key != 0 && loadCachedTexture(file_key, texture)) {
+        if (file_key != 0 && loadCachedTexture(file_key, texture, tail)) {
             limitTextureSize(texture, g_max_texture_size.load());
             return true;
         }
@@ -1659,7 +1659,8 @@ void setTextureResolver(TextureResolver resolver) {
     g_texture_resolver = std::move(resolver);
 }
 
-bool resolveLazyTexture(const TextureData& lazy, TextureData& out) {
+bool resolveLazyTexture(const TextureData& lazy, TextureData& out, TextureTail* tail) {
+    if (tail != nullptr) tail->skipped = 0;
     out = TextureData{};
     out.name = lazy.name;
     out.height_map = lazy.height_map;
@@ -1681,7 +1682,7 @@ bool resolveLazyTexture(const TextureData& lazy, TextureData& out) {
     // hacerla.
     const std::uint64_t recipe_key =
         compress ? textureKeyWithUsage(resolveTextureKey(lazy.source_path, texturePortableRoot()), lazy.usage) : 0;
-    if (recipe_key != 0 && loadCachedTexture(recipe_key, out)) {
+    if (recipe_key != 0 && loadCachedTexture(recipe_key, out, tail)) {
         out.name = lazy.name;
         out.usage = lazy.usage;
         limitTextureSize(out, g_max_texture_size.load());
@@ -1711,7 +1712,7 @@ bool resolveLazyTexture(const TextureData& lazy, TextureData& out) {
     // y si no esta lo lee, lo comprime y lo guarda.
     out.source_path = lazy.source_path;
     if (!vfs::exists(sourceFilePath(lazy.source_path))) return false;
-    const bool ok = decodeTexture(out, log_mutex);
+    const bool ok = decodeTexture(out, log_mutex, tail);
     out.source_path.clear();
     return ok;
 }

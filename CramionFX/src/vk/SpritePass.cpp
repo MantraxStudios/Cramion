@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/SpritePass.h"
 
 #include "CramionFX/asset/ImageFile.h"
@@ -88,7 +89,7 @@ void SpritePass::create(const VulkanDevice& device, vk::Format color_format, vk:
     point.maxLod = 0.0f;
     point_sampler_ = vk::raii::Sampler(device.handle(), point);
 
-    pipeline_ = createPipeline(device, color_format, depth_format);
+    PipelineBatch::into(pipeline_, [&] { return createPipeline(device, color_format, depth_format); });
 
     vertex_buffers_.resize(frames_in_flight);
     light_buffers_.resize(frames_in_flight);

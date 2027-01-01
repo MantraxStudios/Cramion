@@ -6,15 +6,13 @@
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanDeviceUpload.h"
 
-#include <meshoptimizer.h>
-
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <atomic>
 #include <cmath>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstring>
 #include <iostream>
 #include <functional>
@@ -156,23 +154,128 @@ std::uint64_t lazyTextureKey(const asset::TextureData& texture, const void* devi
     return mix64(key, reinterpret_cast<std::uintptr_t>(device));
 }
 
-// Cada entrada recuerda tambien el lote que la sube: quien la reutiliza no
-// puede dibujarla hasta que ese lote termine (UploadBatch::dependOn). Si la
-// fence ya no existe, ese lote termino hace tiempo.
+// --- Lo que comparten varios modelos ---
+//
+// Por su contenido: la misma clave es el mismo recurso de la GPU, y vive mientras algun
+// modelo lo use (aqui solo hay referencias debiles). Cada uno recuerda el lote que lo
+// sube: quien lo reutiliza no puede dibujarlo hasta que ese lote termine
+// (UploadBatch::dependOn); si la fence ya no existe, termino hace tiempo.
+//
+// Con varios hilos de streaming y celdas que traen a la vez los mismos materiales, cada
+// hilo decodificaba y subia lo mismo y solo se quedaba uno: el segundo espera al primero
+// (que no espera a nadie mientras lo hace: sin ciclos posibles) y depende de su lote.
 template <typename T>
-struct SharedEntry {
-    std::weak_ptr<T> resource;
-    std::weak_ptr<UploadFence> fence;
+class SharedResources {
+public:
+    // El de esa clave; si nadie lo tiene, el que devuelva `make` (sus copias, en `batch`).
+    std::shared_ptr<T> get(std::uint64_t key, UploadBatch& batch, const std::function<std::shared_ptr<T>()>& make) {
+        std::shared_ptr<Flight> mine;
+        for (int attempt = 0; attempt < 2 && !mine; ++attempt) {
+            std::shared_ptr<Flight> other;
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                if (std::shared_ptr<T> alive = use(key, batch)) return alive;
+                const auto [flight, inserted] = flights_.try_emplace(key);
+                if (inserted) {
+                    mine = flight->second = std::make_shared<Flight>();
+                } else {
+                    other = flight->second;
+                }
+            }
+            if (!other) break;
+            // Con tope: si algo raro lo retiene, se hace aqui.
+            std::unique_lock<std::mutex> wait_lock(other->mutex);
+            if (!other->cv.wait_for(wait_lock, std::chrono::seconds(2), [&] { return other->done; })) break;
+            if (other->result) {
+                batch.dependOn(other->fence);
+                return other->result;
+            }
+            // Fallo en el otro hilo: se intenta aqui (una vez).
+        }
+        // Pase lo que pase (`make` puede lanzar), quien espera sigue.
+        struct Landing {
+            SharedResources& shared;
+            std::uint64_t key;
+            std::shared_ptr<Flight> flight;
+            std::shared_ptr<T> result;
+            std::shared_ptr<UploadFence> fence;
+            ~Landing() {
+                if (!flight) return;
+                {
+                    const std::lock_guard<std::mutex> lock(shared.mutex_);
+                    const auto it = shared.flights_.find(key);
+                    if (it != shared.flights_.end() && it->second == flight) shared.flights_.erase(it);
+                }
+                {
+                    const std::lock_guard<std::mutex> lock(flight->mutex);
+                    flight->done = true;
+                    flight->result = std::move(result);
+                    flight->fence = std::move(fence);
+                }
+                flight->cv.notify_all();
+            }
+        } landing{*this, key, mine, nullptr, nullptr};
+        std::shared_ptr<T> made = make();
+        // La GPU copia en el hasta que el lote termina, aunque el modelo se tire antes.
+        batch.keepAlive(made);
+        const std::lock_guard<std::mutex> lock(mutex_);
+        // De vez en cuando, fuera los de modelos que ya no existen.
+        if (entries_.size() > 4096) {
+            std::erase_if(entries_, [](const auto& entry) { return entry.second.resource.expired(); });
+        }
+        if (std::shared_ptr<T> alive = use(key, batch)) {  // otro hilo lo subio a la vez
+            landing.result = alive;
+            landing.fence = entries_[key].fence.lock();
+            return alive;
+        }
+        entries_[key] = Entry{made, batch.fence()};
+        landing.result = made;
+        landing.fence = batch.fence();
+        return made;
+    }
+
+    // El que ya esta entero en la GPU con esa clave (nulo: no esta, o aun se copia).
+    std::shared_ptr<T> ready(std::uint64_t key) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = entries_.find(key);
+        if (it == entries_.end()) return nullptr;
+        const std::shared_ptr<UploadFence> fence = it->second.fence.lock();
+        if (fence && !fence->done()) return nullptr;
+        return it->second.resource.lock();
+    }
+
+private:
+    struct Entry {
+        std::weak_ptr<T> resource;
+        std::weak_ptr<UploadFence> fence;
+    };
+    // Uno que otro hilo esta haciendo ahora mismo.
+    struct Flight {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+        std::shared_ptr<T> result;  // nulo si fallo
+        std::shared_ptr<UploadFence> fence;
+    };
+
+    // (con mutex_ tomado)
+    std::shared_ptr<T> use(std::uint64_t key, UploadBatch& batch) {
+        const auto it = entries_.find(key);
+        if (it == entries_.end()) return nullptr;
+        std::shared_ptr<T> alive = it->second.resource.lock();
+        if (alive) batch.dependOn(it->second.fence.lock());
+        return alive;
+    }
+
+    std::mutex mutex_;
+    std::unordered_map<std::uint64_t, Entry> entries_;
+    std::unordered_map<std::uint64_t, std::shared_ptr<Flight>> flights_;
 };
 
-// Las texturas que hay en la GPU, por imagen y detalle (sharedTexture).
-struct TextureCache {
-    std::mutex mutex;
-    std::unordered_map<std::uint64_t, SharedEntry<VulkanTexture>> entries;
-};
-TextureCache& textureCache() {
-    static TextureCache cache;
-    return cache;
+// Las texturas que hay en la GPU, por imagen y detalle.
+SharedResources<VulkanTexture>& sharedTextures() {
+    static SharedResources<VulkanTexture> shared;
+    return shared;
 }
 
 // La clave de una imagen a un detalle.
@@ -180,157 +283,21 @@ std::uint64_t textureLodKey(std::uint64_t image_key, int lod) {
     return mix64(image_key, 0x10D0000ull + static_cast<std::uint64_t>(lod));
 }
 
-// La que ya esta entera en la GPU con esa clave (nulo: no esta, o aun se copia).
-std::shared_ptr<VulkanTexture> readyTexture(std::uint64_t key) {
-    TextureCache& cache = textureCache();
-    const std::lock_guard<std::mutex> lock(cache.mutex);
-    const auto it = cache.entries.find(key);
-    if (it == cache.entries.end()) return nullptr;
-    const std::shared_ptr<UploadFence> fence = it->second.fence.lock();
-    if (fence && !fence->done()) return nullptr;
-    return it->second.resource.lock();
-}
-
-// Una textura que otro hilo esta decodificando y grabando ahora mismo.
-struct TextureInFlight {
-    std::mutex mutex;
-    std::condition_variable cv;
-    bool done = false;
-    std::shared_ptr<VulkanTexture> result;  // nulo si fallo
-    std::shared_ptr<UploadFence> fence;
-};
-
 std::shared_ptr<VulkanTexture> sharedTexture(std::uint64_t key, UploadBatch& batch,
                                              const std::function<void(VulkanTexture&)>& make) {
-    std::mutex& mutex = textureCache().mutex;
-    std::unordered_map<std::uint64_t, SharedEntry<VulkanTexture>>& cache = textureCache().entries;
-    // Las que se estan haciendo: con varios hilos de streaming y celdas que
-    // traen a la vez los mismos materiales, cada hilo decodificaba (o
-    // comprimia a BC7) y subia la misma imagen; solo se quedaba una. Ahora el
-    // segundo espera al primero (fuera de make, sin ciclos posibles) y depende
-    // de su lote.
-    static std::unordered_map<std::uint64_t, std::shared_ptr<TextureInFlight>> in_flight;
-    std::shared_ptr<TextureInFlight> mine;
-    for (int attempt = 0; attempt < 2 && !mine; ++attempt) {
-        std::shared_ptr<TextureInFlight> other;
-        {
-            const std::lock_guard<std::mutex> lock(mutex);
-            const auto it = cache.find(key);
-            if (it != cache.end()) {
-                if (std::shared_ptr<VulkanTexture> alive = it->second.resource.lock()) {
-                    batch.dependOn(it->second.fence.lock());
-                    return alive;
-                }
-            }
-            const auto flight = in_flight.find(key);
-            if (flight == in_flight.end()) {
-                mine = std::make_shared<TextureInFlight>();
-                in_flight[key] = mine;
-            } else {
-                other = flight->second;
-            }
-        }
-        if (!other) break;
-        // Con tope: si algo raro la retiene, se hace aqui como antes.
-        std::unique_lock<std::mutex> wait_lock(other->mutex);
-        if (!other->cv.wait_for(wait_lock, std::chrono::seconds(2), [&] { return other->done; })) break;
-        if (other->result) {
-            batch.dependOn(other->fence);
-            return other->result;
-        }
-        // Fallo en el otro hilo: se intenta aqui (una vez).
-    }
-    const auto finish_flight = [&](const std::shared_ptr<VulkanTexture>& result, std::shared_ptr<UploadFence> fence) {
-        if (!mine) return;
-        {
-            const std::lock_guard<std::mutex> lock(mine->mutex);
-            mine->done = true;
-            mine->result = result;
-            mine->fence = std::move(fence);
-        }
-        mine->cv.notify_all();
-    };
-    const auto drop_flight = [&] {
-        if (!mine) return;
-        const auto it = in_flight.find(key);
-        if (it != in_flight.end() && it->second == mine) in_flight.erase(it);
-    };
-    auto texture = std::make_shared<VulkanTexture>();
-    try {
+    return sharedTextures().get(key, batch, [&] {
+        auto texture = std::make_shared<VulkanTexture>();
         make(*texture);
-    } catch (...) {
-        {
-            const std::lock_guard<std::mutex> lock(mutex);
-            drop_flight();
-        }
-        finish_flight(nullptr, nullptr);
-        throw;
-    }
-    // La GPU copia en ella hasta que el lote termina, aunque el modelo se tire antes.
-    batch.keepAlive(texture);
-    std::shared_ptr<VulkanTexture> shared_result;
-    std::shared_ptr<UploadFence> shared_fence;
-    struct FinishOnExit {
-        const decltype(finish_flight)& finish;
-        std::shared_ptr<VulkanTexture>& result;
-        std::shared_ptr<UploadFence>& fence;
-        ~FinishOnExit() { finish(result, fence); }
-    } finish_on_exit{finish_flight, shared_result, shared_fence};
-    const std::lock_guard<std::mutex> lock(mutex);
-    drop_flight();
-    // De vez en cuando, fuera las de modelos que ya no existen.
-    if (cache.size() > 4096) {
-        for (auto it = cache.begin(); it != cache.end();) {
-            it = it->second.resource.expired() ? cache.erase(it) : std::next(it);
-        }
-    }
-    SharedEntry<VulkanTexture>& slot = cache[key];
-    if (std::shared_ptr<VulkanTexture> alive = slot.resource.lock()) {  // otro hilo la subio a la vez
-        batch.dependOn(slot.fence.lock());
-        shared_result = alive;
-        shared_fence = slot.fence.lock();
-        return alive;
-    }
-    slot.resource = texture;
-    slot.fence = batch.fence();
-    shared_result = texture;
-    shared_fence = batch.fence();
-    return texture;
+        return texture;
+    });
 }
 
-// --- Geometria compartida entre modelos ---
-// Igual que las texturas: misma clave de contenido = mismo buffer de la GPU.
-// Las variantes de material de RenderSync copian la malla del original tal
-// cual (salvo tiling en las UV), asi que comparten vertices e indices.
+// Vertices, indices... Las variantes de material de RenderSync copian la malla del
+// original tal cual, asi que comparten sus buffers.
 std::shared_ptr<VulkanBuffer> sharedBuffer(std::uint64_t key, UploadBatch& batch,
                                            const std::function<std::shared_ptr<VulkanBuffer>()>& make) {
-    static std::mutex mutex;
-    static std::unordered_map<std::uint64_t, SharedEntry<VulkanBuffer>> cache;
-    {
-        const std::lock_guard<std::mutex> lock(mutex);
-        const auto it = cache.find(key);
-        if (it != cache.end()) {
-            if (std::shared_ptr<VulkanBuffer> alive = it->second.resource.lock()) {
-                batch.dependOn(it->second.fence.lock());
-                return alive;
-            }
-        }
-    }
-    std::shared_ptr<VulkanBuffer> buffer = make();  // (el lote ya lo mantiene vivo)
-    const std::lock_guard<std::mutex> lock(mutex);
-    if (cache.size() > 4096) {
-        for (auto it = cache.begin(); it != cache.end();) {
-            it = it->second.resource.expired() ? cache.erase(it) : std::next(it);
-        }
-    }
-    SharedEntry<VulkanBuffer>& slot = cache[key];
-    if (std::shared_ptr<VulkanBuffer> alive = slot.resource.lock()) {  // otro hilo lo subio a la vez
-        batch.dependOn(slot.fence.lock());
-        return alive;
-    }
-    slot.resource = buffer;
-    slot.fence = batch.fence();
-    return buffer;
+    static SharedResources<VulkanBuffer> shared;
+    return shared.get(key, batch, make);
 }
 
 template <typename T>
@@ -355,63 +322,6 @@ std::vector<std::uint32_t> packLightmapUvs(const std::vector<core::Vec2>& uvs) {
         packed[i] = value == 0xFFFFFFFFu ? 0xFFFEFFFFu : value;
     }
     return packed;
-}
-
-// ¿Cada arista (con los vertices soldados por posicion) la comparten
-// exactamente dos triangulos? Entonces la malla es cerrada: lo que mira hacia
-// atras siempre queda detras de algo que mira hacia delante.
-bool isClosedMesh(const asset::ModelData& model, const std::vector<asset::SubMesh>& submeshes,
-                  const std::vector<std::uint32_t>& indices, const std::vector<bool>& transparent) {
-    std::size_t triangles = 0;
-    for (const asset::SubMesh& submesh : submeshes) triangles += submesh.index_count / 3;
-    if (triangles == 0 || triangles > 2'000'000) return false;  // enorme: no se comprueba (tiempo de carga)
-
-    struct PositionHash {
-        std::size_t operator()(const std::array<std::uint32_t, 3>& p) const {
-            return (static_cast<std::size_t>(p[0]) * 73856093u) ^ (static_cast<std::size_t>(p[1]) * 19349663u) ^
-                   (static_cast<std::size_t>(p[2]) * 83492791u);
-        }
-    };
-    // Soldado con tolerancia (1/100000 del tamano del modelo): en las costuras
-    // de UV las copias de un vertice pueden diferir en el ultimo bit
-    // (cos(2 pi) != 1) y la malla parecia abierta.
-    core::Vec3 low = model.vertices[0].position;
-    core::Vec3 high = low;
-    for (const asset::SkinnedVertex& v : model.vertices) {
-        low = core::Vec3{std::min(low.x, v.position.x), std::min(low.y, v.position.y), std::min(low.z, v.position.z)};
-        high = core::Vec3{std::max(high.x, v.position.x), std::max(high.y, v.position.y), std::max(high.z, v.position.z)};
-    }
-    const float extent = std::max({high.x - low.x, high.y - low.y, high.z - low.z, 1e-6f});
-    const float cell = extent * 1e-5f;
-    std::unordered_map<std::array<std::uint32_t, 3>, std::uint32_t, PositionHash> welded;
-    welded.reserve(triangles * 2);
-    const auto weld = [&](std::uint32_t vertex) {
-        const core::Vec3& p = model.vertices[vertex].position;
-        const std::array<std::uint32_t, 3> key = {static_cast<std::uint32_t>(std::lround((p.x - low.x) / cell)),
-                                                  static_cast<std::uint32_t>(std::lround((p.y - low.y) / cell)),
-                                                  static_cast<std::uint32_t>(std::lround((p.z - low.z) / cell))};
-        return welded.emplace(key, static_cast<std::uint32_t>(welded.size())).first->second;
-    };
-    std::unordered_map<std::uint64_t, std::uint32_t> edges;
-    edges.reserve(triangles * 3);
-    for (const asset::SubMesh& submesh : submeshes) {
-        if (submesh.material < transparent.size() && transparent[submesh.material]) continue;
-        for (std::uint32_t t = 0; t + 2 < submesh.index_count; t += 3) {
-            const std::uint32_t v[3] = {weld(indices[submesh.first_index + t]), weld(indices[submesh.first_index + t + 1]),
-                                        weld(indices[submesh.first_index + t + 2])};
-            if (v[0] == v[1] || v[1] == v[2] || v[0] == v[2]) continue;  // degenerado
-            for (int e = 0; e < 3; ++e) {
-                const std::uint32_t a = std::min(v[e], v[(e + 1) % 3]);
-                const std::uint32_t b = std::max(v[e], v[(e + 1) % 3]);
-                ++edges[(static_cast<std::uint64_t>(a) << 32) | b];
-            }
-        }
-    }
-    if (edges.empty()) return false;
-    for (const auto& [edge, count] : edges) {
-        if (count != 2) return false;
-    }
-    return true;
 }
 
 // Formato de Vulkan de una textura comprimida del DDS. Variantes UNORM: el
@@ -540,7 +450,8 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
 
     // (Tambien storage: los mesh shaders leen los vertices de los meshlets.)
     const std::uint64_t device_key = reinterpret_cast<std::uintptr_t>(&device);
-    vertices_ = sharedBuffer(mix64(vectorKey(model.vertices.get(), 0x7e47e4ULL), device_key), *batch, [&] {
+    const std::uint64_t vertex_key = mix64(vectorKey(model.vertices.get(), 0x7e47e4ULL), device_key);
+    vertices_ = sharedBuffer(vertex_key, *batch, [&] {
         return VulkanBuffer::createDeviceLocal(
             device, model.vertices.data(), sizeof(asset::SkinnedVertex) * model.vertices.size(),
             vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eStorageBuffer, *batch);
@@ -634,6 +545,16 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
     }
 
     submeshes_ = model.submeshes;
+    box_ = core::Aabb{};
+    for (std::size_t i = 0; i < submeshes_.size(); ++i) {
+        const asset::SubMesh& s = submeshes_[i];
+        if (i == 0) {
+            box_ = core::Aabb{s.bounds_min, s.bounds_max};
+            continue;
+        }
+        box_.min = core::Vec3{std::min(box_.min.x, s.bounds_min.x), std::min(box_.min.y, s.bounds_min.y), std::min(box_.min.z, s.bounds_min.z)};
+        box_.max = core::Vec3{std::max(box_.max.x, s.bounds_max.x), std::max(box_.max.y, s.bounds_max.y), std::max(box_.max.z, s.bounds_max.z)};
+    }
     lods_.clear();
     for (const asset::MeshLod& lod : model.lods) {
         Lod gpu{};
@@ -663,7 +584,7 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
             // imagen entera otra vez para quedarse con su octava parte.
             for (int bigger = lod - 1; bigger >= 0; --bigger) {
                 const std::uint64_t bigger_key = textureLodKey(image_key, bigger);
-                const std::shared_ptr<VulkanTexture> source = readyTexture(bigger_key);
+                const std::shared_ptr<VulkanTexture> source = sharedTextures().ready(bigger_key);
                 if (!source) continue;
                 std::uint32_t skip = 0;
                 std::uint32_t side = std::min(source->width(), source->height());
@@ -683,10 +604,13 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
                 }
                 return;
             }
-            // Perezosa: se decodifica aqui (este hilo) y se tira al subirla.
+            // Perezosa: se decodifica aqui (este hilo) y se tira al subirla. De las que estan
+            // en la cache solo se leen los mips que se van a subir.
             asset::TextureData decoded;
+            asset::TextureTail tail;
+            tail.skip = lod;
             if (lazy) {
-                if (!asset::resolveLazyTexture(stored, decoded)) {
+                if (!asset::resolveLazyTexture(stored, decoded, &tail)) {
                     std::cerr << "[Vulkan] No se pudo leer la textura " << stored.name << "\n";
                     decoded.width = decoded.height = 1;
                     decoded.format = asset::TextureFormat::Rgba8;
@@ -697,9 +621,13 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
                 g_lazy_alpha[key] = alpha;
             }
             const asset::TextureData& texture = lazy ? decoded : stored;
-            if (lazy) asset::rememberTextureSize(stored, asset::TextureSize{texture.width, texture.height});
+            if (lazy) {
+                asset::rememberTextureSize(stored, tail.skipped > 0 ? asset::TextureSize{tail.width, tail.height}
+                                                                    : asset::TextureSize{texture.width, texture.height});
+            }
+            const int left = lod - tail.skipped;  // los que aun hay que quitar
             if (texture.format == asset::TextureFormat::Rgba8) {
-                createRgbaLod(out, device, texture.width, texture.height, texture.pixels.data(), lod, *batch);
+                createRgbaLod(out, device, texture.width, texture.height, texture.pixels.data(), left, *batch);
             } else if (texture.format == asset::TextureFormat::Astc4x4 ? !device.textureCompressionAstcSupported()
                        : texture.format == asset::TextureFormat::Etc2Rgba8 ? !device.textureCompressionEtc2Supported()
                                                                             : !device.textureCompressionBcSupported()) {
@@ -710,16 +638,16 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
                 // movil solo se activa si la GPU lo lee.)
                 const std::vector<std::uint8_t> rgba = asset::decodeBlockCompressed(texture);
                 if (rgba.empty()) throw std::runtime_error("Textura comprimida con datos incompletos: " + texture.name);
-                createRgbaLod(out, device, texture.width, texture.height, rgba.data(), lod, *batch);
+                createRgbaLod(out, device, texture.width, texture.height, rgba.data(), left, *batch);
             } else {
-                // Comprimida con mips: se salta los `lod` mas grandes (si
+                // Comprimida con mips: se salta los `left` mas grandes (si
                 // tiene; sin bajar de kMinTextureLodSide).
                 std::uint32_t w = texture.width;
                 std::uint32_t h = texture.height;
                 std::uint32_t mips = texture.mip_levels;
                 std::size_t offset = 0;
                 const std::uint32_t block = asset::blockBytes(texture.format);
-                for (int i = 0; i < lod && mips > 1 && std::min(w, h) >= 2 * asset::kMinTextureLodSide; ++i) {
+                for (int i = 0; i < left && mips > 1 && std::min(w, h) >= 2 * asset::kMinTextureLodSide; ++i) {
                     offset += static_cast<std::size_t>(std::max((w + 3) / 4, 1u)) * std::max((h + 3) / 4, 1u) * block;
                     w = std::max(w / 2, 1u);
                     h = std::max(h / 2, 1u);
@@ -978,7 +906,7 @@ void SkinnedModel::create(const VulkanDevice& device, const asset::ModelData& mo
         slot_count_ += group.capacity;
     }
 
-    buildMeshlets(device, model, pass, *batch);
+    shareMeshlets(device, model, pass, *batch, mix64(vertex_key, index_key));
 
     // Todo grabado: un envio (sin esperar a la GPU salvo que se pida).
     upload_ = batch->submit();
@@ -1006,7 +934,7 @@ std::int64_t SkinnedModel::textureLodCost(const VulkanDevice& device, const asse
         const int to = texture_detail_.level(t, lod);
         if (from == to) continue;  // esta se queda como esta
         const bool shared = asset::isLazyTexture(stored) &&
-                            readyTexture(textureLodKey(lazyTextureKey(stored, &device), to)) != nullptr;
+                            sharedTextures().ready(textureLodKey(lazyTextureKey(stored, &device), to)) != nullptr;
         if (!shared) change += to < from ? now << (2 * (from - to)) : now >> (2 * (to - from));
         // La de ahora se va si solo la usa este modelo (y, con rayos, su escena).
         if (current.use_count() <= (rays ? 2 : 1)) change -= now;
@@ -1027,115 +955,89 @@ void SkinnedModel::waitUpload() const {
     upload_.reset();
 }
 
-void SkinnedModel::buildMeshlets(const VulkanDevice& device, const asset::ModelData& model, const SkinnedPass& pass,
-                                 UploadBatch& batch) {
-    meshlet_ranges_.clear();
-    closed_.clear();
-    max_cluster_meshlets_ = 0;
+void SkinnedModel::shareMeshlets(const VulkanDevice& device, const asset::ModelData& model, const SkinnedPass& pass,
+                                 UploadBatch& batch, std::uint64_t mesh_key) {
+    meshlets_.reset();
     // Solo escenarios (rigidos): los animados se deforman y sus esferas y conos no valdrian.
     if (!pass.meshShadersEnabled() || !rigid_ || model.vertices.empty()) return;
-
-    constexpr std::size_t kMaxVertices = 64;
-    constexpr std::size_t kMaxTriangles = 124;
-    constexpr float kConeWeight = 0.25f;
-    const float* positions = &model.vertices[0].position.x;
-    const std::size_t vertex_count = model.vertices.size();
-    constexpr std::size_t kStride = sizeof(asset::SkinnedVertex);
-
     std::vector<bool> transparent(materials_.size());
     for (std::size_t m = 0; m < materials_.size(); ++m) transparent[m] = materials_[m].transparent;
-
-    std::vector<GpuMeshlet> gpu;
-    std::vector<std::uint32_t> all_vertices;
-    std::vector<std::uint8_t> all_triangles;
-    std::vector<meshopt_Meshlet> built;
-    std::vector<unsigned int> built_vertices;
-    std::vector<unsigned char> built_triangles;
-    for (std::uint32_t lod = 0; lod < lodCount(); ++lod) {
-        const std::vector<asset::SubMesh>& submeshes = lod == 0 ? model.submeshes : model.lods[lod - 1].submeshes;
-        const std::vector<std::uint32_t>& indices = lod == 0 ? model.indices : model.lod_indices;
-        std::vector<MeshletRange> ranges(submeshes.size());
-        for (std::size_t s = 0; s < submeshes.size(); ++s) {
-            const asset::SubMesh& submesh = submeshes[s];
-            if (submesh.index_count < 3 || (submesh.material < transparent.size() && transparent[submesh.material])) {
-                continue;
-            }
-            const std::size_t bound = meshopt_buildMeshletsBound(submesh.index_count, kMaxVertices, kMaxTriangles);
-            built.resize(bound);
-            built_vertices.resize(bound * kMaxVertices);
-            built_triangles.resize(bound * kMaxTriangles * 3);
-            const std::size_t count = meshopt_buildMeshlets(
-                built.data(), built_vertices.data(), built_triangles.data(), indices.data() + submesh.first_index,
-                submesh.index_count, positions, vertex_count, kStride, kMaxVertices, kMaxTriangles, kConeWeight);
-            ranges[s] = MeshletRange{static_cast<std::uint32_t>(gpu.size()), static_cast<std::uint32_t>(count)};
-            max_cluster_meshlets_ = std::max(max_cluster_meshlets_, static_cast<std::uint32_t>(count));
-            for (std::size_t i = 0; i < count; ++i) {
-                const meshopt_Meshlet& m = built[i];
-                const meshopt_Bounds bounds =
-                    meshopt_computeMeshletBounds(&built_vertices[m.vertex_offset], &built_triangles[m.triangle_offset],
-                                                 m.triangle_count, positions, vertex_count, kStride);
-                GpuMeshlet out{};
-                out.center_radius = core::Vec4{bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius};
-                out.cone_axis_cutoff =
-                    core::Vec4{bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2], bounds.cone_cutoff};
-                out.cone_apex = core::Vec4{bounds.cone_apex[0], bounds.cone_apex[1], bounds.cone_apex[2], 0.0f};
-                out.vertex_offset = static_cast<std::uint32_t>(all_vertices.size());
-                out.triangle_offset = static_cast<std::uint32_t>(all_triangles.size());
-                out.vertex_count = m.vertex_count;
-                out.triangle_count = m.triangle_count;
-                all_vertices.insert(all_vertices.end(), built_vertices.begin() + m.vertex_offset,
-                                    built_vertices.begin() + m.vertex_offset + m.vertex_count);
-                all_triangles.insert(all_triangles.end(), built_triangles.begin() + m.triangle_offset,
-                                     built_triangles.begin() + m.triangle_offset + m.triangle_count * 3);
-                gpu.push_back(out);
-            }
+    // La malla, como esta repartida y que no lleva meshlets.
+    std::uint64_t key = mix64(mesh_key, 0x3E541E75ULL);
+    const auto add = [&](const std::vector<asset::SubMesh>& submeshes) {
+        key = mix64(key, submeshes.size());
+        for (const asset::SubMesh& s : submeshes) {
+            key = mix64(key, (static_cast<std::uint64_t>(s.first_index) << 32) | s.index_count);
+            key = mix64(key, s.material < transparent.size() && transparent[s.material] ? 1 : 0);
         }
-        meshlet_ranges_.push_back(std::move(ranges));
-        // LOD0 se comprueba; los simplificados heredan (el simplificador no abre mallas cerradas).
-        closed_.push_back(lod == 0 ? isClosedMesh(model, submeshes, indices, transparent) : closed_[0]);
+    };
+    add(model.submeshes);
+    for (const asset::MeshLod& lod : model.lods) add(lod.submeshes);
+    static SharedResources<const MeshletSet> shared;
+    std::shared_ptr<const MeshletSet> set =
+        shared.get(key, batch, [&] { return uploadMeshlets(device, model, pass, batch, transparent); });
+    if (set->buffer) meshlets_ = std::move(set);
+}
+
+std::shared_ptr<const SkinnedModel::MeshletSet> SkinnedModel::uploadMeshlets(const VulkanDevice& device,
+                                                                             const asset::ModelData& model,
+                                                                             const SkinnedPass& pass, UploadBatch& batch,
+                                                                             const std::vector<bool>& transparent) const {
+    auto set = std::make_shared<MeshletSet>();
+    asset::MeshletMesh mesh = asset::meshletsOf(model, transparent);
+    if (mesh.meshlets.empty()) return set;  // (todo transparente)
+    for (const std::vector<MeshletRange>& level : mesh.ranges) {
+        for (const MeshletRange& range : level) set->max_cluster = std::max(set->max_cluster, range.count);
     }
-    if (gpu.empty()) {
-        meshlet_ranges_.clear();
-        closed_.clear();
-        return;
-    }
-    while (all_triangles.size() % 4 != 0) all_triangles.push_back(0);
+    set->ranges = std::move(mesh.ranges);
+    set->closed = mesh.closed;
+    set->one_bone = mesh.one_bone;
+    mesh.triangles.resize((mesh.triangles.size() + 3) / 4 * 4);  // (la GPU los lee de cuatro en cuatro bytes)
 
     const auto storage = vk::BufferUsageFlagBits::eStorageBuffer;
-    meshlets_ = VulkanBuffer::createDeviceLocal(device, gpu.data(), sizeof(GpuMeshlet) * gpu.size(), storage, batch);
-    meshlet_vertices_ = VulkanBuffer::createDeviceLocal(device, all_vertices.data(),
-                                                        sizeof(std::uint32_t) * all_vertices.size(), storage, batch);
-    meshlet_triangles_ =
-        VulkanBuffer::createDeviceLocal(device, all_triangles.data(), all_triangles.size(), storage, batch);
+    set->mesh = vertices_;
+    static_assert(sizeof(asset::Meshlet) == sizeof(GpuMeshlet) &&
+                  offsetof(asset::Meshlet, cone_axis_cutoff) == offsetof(GpuMeshlet, cone_axis_cutoff) &&
+                  offsetof(asset::Meshlet, cone_apex) == offsetof(GpuMeshlet, cone_apex) &&
+                  offsetof(asset::Meshlet, vertex_offset) == offsetof(GpuMeshlet, vertex_offset) &&
+                  offsetof(asset::Meshlet, triangle_offset) == offsetof(GpuMeshlet, triangle_offset) &&
+                  offsetof(asset::Meshlet, vertex_count) == offsetof(GpuMeshlet, vertex_count) &&
+                  offsetof(asset::Meshlet, triangle_count) == offsetof(GpuMeshlet, triangle_count));
+    set->buffer = VulkanBuffer::createDeviceLocal(device, mesh.meshlets.data(), sizeof(GpuMeshlet) * mesh.meshlets.size(),
+                                                  storage, batch);
+    set->vertices = VulkanBuffer::createDeviceLocal(device, mesh.vertices.data(),
+                                                    sizeof(std::uint32_t) * mesh.vertices.size(), storage, batch);
+    set->triangles = VulkanBuffer::createDeviceLocal(device, mesh.triangles.data(), mesh.triangles.size(), storage, batch);
 
     const vk::DescriptorPoolSize pool_size{vk::DescriptorType::eStorageBuffer, 4};
     vk::DescriptorPoolCreateInfo pool_info{};
     pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
     pool_info.maxSets = 1;
     pool_info.setPoolSizes(pool_size);
-    meshlet_pool_ = vk::raii::DescriptorPool(device.handle(), pool_info);
+    set->pool = vk::raii::DescriptorPool(device.handle(), pool_info);
     const vk::DescriptorSetLayout layout = *pass.meshletSetLayout();
     vk::DescriptorSetAllocateInfo alloc{};
-    alloc.descriptorPool = *meshlet_pool_;
+    alloc.descriptorPool = *set->pool;
     alloc.setSetLayouts(layout);
-    meshlet_sets_ = vk::raii::DescriptorSets(device.handle(), alloc);
+    set->sets = vk::raii::DescriptorSets(device.handle(), alloc);
     const std::array<vk::DescriptorBufferInfo, 4> infos = {
-        vk::DescriptorBufferInfo{*vertices().handle(), 0, VK_WHOLE_SIZE},
-        vk::DescriptorBufferInfo{*meshlets_->handle(), 0, VK_WHOLE_SIZE},
-        vk::DescriptorBufferInfo{*meshlet_vertices_->handle(), 0, VK_WHOLE_SIZE},
-        vk::DescriptorBufferInfo{*meshlet_triangles_->handle(), 0, VK_WHOLE_SIZE}};
+        vk::DescriptorBufferInfo{*set->mesh->handle(), 0, VK_WHOLE_SIZE},
+        vk::DescriptorBufferInfo{*set->buffer->handle(), 0, VK_WHOLE_SIZE},
+        vk::DescriptorBufferInfo{*set->vertices->handle(), 0, VK_WHOLE_SIZE},
+        vk::DescriptorBufferInfo{*set->triangles->handle(), 0, VK_WHOLE_SIZE}};
     std::array<vk::WriteDescriptorSet, 4> writes{};
     for (std::uint32_t i = 0; i < 4; ++i) {
-        writes[i].dstSet = *meshlet_sets_[0];
+        writes[i].dstSet = *set->sets[0];
         writes[i].dstBinding = i;
         writes[i].descriptorType = vk::DescriptorType::eStorageBuffer;
         writes[i].setBufferInfo(infos[i]);
     }
     device.handle().updateDescriptorSets(writes, nullptr);
     if (VulkanDevice::debugLog()) {
-        std::cout << "[Vulkan] " << model.name << ": " << gpu.size() << " meshlets en " << lodCount() << " LODs"
-                  << (closed_[0] ? " (malla cerrada)" : "") << "\n";
+        std::cout << "[Vulkan] " << model.name << ": " << mesh.meshlets.size() << " meshlets en " << model.lods.size() + 1 << " LODs"
+                  << (set->closed ? " (malla cerrada)" : "") << "\n";
     }
+    return set;
 }
 
 void SkinnedModel::setMaterialImage(const VulkanDevice& device, const SkinnedPass& pass, std::uint32_t material,
@@ -1189,15 +1091,9 @@ void SkinnedModel::destroy() {
     morph_packed_.reset();
     morph_targets_ = 0;
     morph_vertex_count_ = 0;
-    meshlet_sets_.clear();
-    meshlet_pool_ = nullptr;
     // (Si la GPU aun los copia, el lote de subida los mantiene vivos.)
     meshlets_.reset();
-    meshlet_vertices_.reset();
-    meshlet_triangles_.reset();
     upload_.reset();
-    meshlet_ranges_.clear();
-    closed_.clear();
     material_sets_.clear();
     material_views_.clear();
     material_sampler_revision_ = 0;

@@ -42,6 +42,7 @@
 //   dispatch indirecto desde el contador del canal. Un solo efecto dibuja
 //   todos los impactos de una zona. Sin nadie que escuche, no cuesta nada.
 
+#include "CramionFX/asset/ImageFile.h"
 #include "CramionFX/core/Math.h"
 #include "CramionFX/vk/TextureFiltering.h"
 #include "CramionFX/vk/VulkanBuffer.h"
@@ -52,6 +53,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -514,6 +516,13 @@ public:
     // misma ranura). -1 si no se pudo o no quedan ranuras (aviso en la
     // consola). Sin sitio, suelta la que hace mas tiempo que no se usa.
     int loadTexture(const std::filesystem::path& file);
+    // Va leyendo esa imagen en otro hilo para que loadTexture la tenga ya hecha (en la
+    // pantalla de carga: descomprimir PNG grandes paraba el primer frame del juego).
+    void prepareTexture(const std::filesystem::path& file);
+    // loadTexture sin parar el juego: la que no esta en una ranura la lee otro hilo, y ya
+    // leida se sube (una por frame). true cuando loadTexture no tiene que esperar a nada
+    // (tambien si la imagen no se puede leer: lo avisa el).
+    bool loadTextureSoon(const std::filesystem::path& file);
     // La imagen de esta ruta cambio en disco (recarga en caliente): se relee
     // en su misma ranura. false si no estaba cargada.
     bool reloadTexture(const std::filesystem::path& file);
@@ -795,6 +804,13 @@ private:
     // Rutas que no se pudieron leer: no se reintentan cada frame (la fecha
     // del intento, en s del reloj de la CPU).
     std::unordered_map<std::string, double> texture_failed_;
+    // Las de prepareTexture que aun no ha pedido nadie (y desde cuando).
+    struct PreparedImage {
+        std::future<asset::ImageRgba8> image;  // vacia = no se pudo leer
+        double since = 0.0;
+    };
+    std::unordered_map<std::string, PreparedImage> prepared_images_;
+    std::uint64_t soon_uploaded_at_ = ~std::uint64_t{0};  // el frame (resource_clock_) de la ultima de loadTextureSoon
 
     // Pool de instancias: ranuras de los que desaparecen, para los nuevos.
     VfxSlotRecycler<ParkedSlot> recycler_{32};

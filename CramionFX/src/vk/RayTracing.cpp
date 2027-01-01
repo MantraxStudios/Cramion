@@ -1,7 +1,9 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/RayTracing.h"
 
 #include "CramionFX/asset/Model.h"
+#include "CramionFX/core/Parallel.h"
 #include "CramionFX/vk/SkinnedModel.h"
 #include "CramionFX/vk/VulkanBuffer.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -10,11 +12,16 @@
 
 #include <vk_mem_alloc.h>
 
+#include "../core/PartTimes.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iostream>
+#include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -537,6 +544,18 @@ struct RayTracing::Resources {
         std::uint32_t triangle_offset = 0;
         std::vector<std::uint32_t> indices;
         std::vector<std::uint32_t> triangle_materials;
+        // Los de un modelo de la escena (addModel), sin copiarlos: su geometria
+        // (compartida) y sus trozos en orden. flushPendingModels los escribe ya en
+        // el staging, en varios hilos (antes, dos copias en el hilo principal: el
+        // primer frame de un juego con 700 modelos perdia ahi casi un segundo).
+        struct Piece {
+            std::uint32_t first_index = 0;
+            std::uint32_t triangles = 0;
+            std::uint32_t material = 0;  // su fila en rt_materials
+        };
+        core::SharedVector<asset::SkinnedVertex> model_vertices;
+        core::SharedVector<std::uint32_t> model_indices;
+        std::vector<Piece> pieces;
         std::uint32_t material_offset = 0;
         std::vector<RtMaterial> materials;
         struct Range {
@@ -895,6 +914,7 @@ struct RayTracing::Resources {
     // --- Path tracing con pipeline de rayos + SER (path_trace.rgen) ---
     vk::raii::PipelineLayout ser_layout{nullptr};
     vk::raii::Pipeline ser_pipeline{nullptr};
+    bool ser_tried = false;
     DeviceBuffer sbt;  // tabla de shaders: raygen, miss, grupo de impacto
     vk::StridedDeviceAddressRegionKHR sbt_raygen{};
     vk::StridedDeviceAddressRegionKHR sbt_miss{};
@@ -1028,8 +1048,11 @@ struct RayTracing::Resources {
     // Los pipelines de rayos: se compilan la primera vez que se construye una
     // escena y se reutilizan en las siguientes (el layout ya no cambia).
     void ensurePipelines(const VulkanDevice& device) {
-        if (*pipelines[0] != nullptr) return;
+        if (std::all_of(pipelines.begin(), pipelines.end(), [](const auto& pipeline) { return *pipeline != nullptr; })) return;
         const auto started = std::chrono::steady_clock::now();
+        // Con los de las demas pasadas (prepare) o, si no, los siete a la vez aqui.
+        std::optional<PipelineBatch> batch;
+        if (PipelineBatch::current() == nullptr) batch.emplace(device);
         const std::array<vk::DescriptorSetLayout, 2> set_layouts = {*frame_layout, *scene_layout};
         const vk::PushConstantRange push_range{vk::ShaderStageFlagBits::eCompute, 0, sizeof(Push)};
         vk::PipelineLayoutCreateInfo layout_info{};
@@ -1063,21 +1086,27 @@ struct RayTracing::Resources {
             if (i == static_cast<std::size_t>(Pass::GlassReflections)) pipeline_info.stage.pSpecializationInfo = &glass_info;
             if (i == static_cast<std::size_t>(Pass::CoatReflections)) pipeline_info.stage.pSpecializationInfo = &coat_info;
             pipeline_info.layout = *pipeline_layout;
-            pipelines[i] = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline_info);
+            PipelineBatch::into(pipelines[i], [&] { return compat::makeComputePipeline(device, pipeline_info); });
         }
+        if (!batch) return;
+        batch->finish();
+        std::cout << "[Vulkan] Pipelines de rayos compilados en "
+                  << std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count()
+                  << " ms\n";
+    }
+
+    void ensureSer(const VulkanDevice& device) {
+        if (ser_tried) return;
+        ser_tried = true;
         // Path tracing con SER: opcional (CRAMION_SER=1). Medido en una RTX
         // 4060 Ti (pueblo de la plantilla, 8 rebotes): compute con ray queries
         // 0.31 ms por muestra, pipeline de rayos 0.37, pipeline + SER 0.48. El
         // sombreado del motor es ligero (pocas texturas por impacto): reordenar
         // cuesta mas de lo que ahorra. Queda para materiales pesados.
-        ser_pipeline = nullptr;
         const char* ser = std::getenv("CRAMION_SER");
         if (device.invocationReorderSupported() && ser != nullptr && std::string_view(ser) != "0") {
             createSerPipeline(device);
         }
-        std::cout << "[Vulkan] Pipelines de rayos compilados en "
-                  << std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count()
-                  << " ms\n";
     }
 
     // --- Cache de radiancia en el mundo (rt_common.glsl) ---
@@ -1441,21 +1470,76 @@ struct RayTracing::Resources {
         }
 
         // --- Los datos, en un solo staging ---
+        // Primero se apunta que va en cada sitio y despues se escribe en el, en
+        // varios hilos (cada trabajo, solo lo suyo).
         struct Copy {
             vk::Buffer target;
             vk::DeviceSize offset = 0;
             vk::DeviceSize source = 0;
             vk::DeviceSize bytes = 0;
         };
-        std::vector<std::uint8_t> packed;
         std::vector<Copy> copies;
+        std::vector<std::function<void(std::uint8_t*)>> writes;  // (recibe el principio del staging)
+        vk::DeviceSize packed = 0;
+        const auto place = [&](const DeviceBuffer& target, vk::DeviceSize offset, vk::DeviceSize bytes) {
+            const vk::DeviceSize source = packed;
+            copies.push_back(Copy{*target.buffer, offset, source, bytes});
+            packed += bytes;
+            return source;
+        };
+        // (Los datos siguen vivos hasta que se escriben, mas abajo.)
         const auto add = [&](const DeviceBuffer& target, vk::DeviceSize offset, const void* data, std::size_t bytes) {
             if (bytes == 0) return;
-            copies.push_back(Copy{*target.buffer, offset, packed.size(), bytes});
-            const auto* begin = static_cast<const std::uint8_t*>(data);
-            packed.insert(packed.end(), begin, begin + bytes);
+            const vk::DeviceSize source = place(target, offset, bytes);
+            writes.push_back([source, data, bytes](std::uint8_t* staging_data) {
+                std::memcpy(staging_data + source, data, bytes);
+            });
+        };
+        constexpr std::size_t kWriteBlock = 32768;  // vertices o triangulos por trabajo
+        const auto addModelGeometry = [&](const PendingModel& p) {
+            const std::vector<asset::SkinnedVertex>& from = p.model_vertices.get();
+            if (from.empty() || p.pieces.empty()) return;
+            const vk::DeviceSize at = place(vertices, sizeof(RtVertex) * static_cast<vk::DeviceSize>(p.vertex_offset),
+                                            sizeof(RtVertex) * from.size());
+            for (std::size_t begin = 0; begin < from.size(); begin += kWriteBlock) {
+                const std::size_t end = std::min(begin + kWriteBlock, from.size());
+                writes.push_back([at, begin, end, source = from.data()](std::uint8_t* staging_data) {
+                    std::uint8_t* out = staging_data + at + sizeof(RtVertex) * begin;
+                    for (std::size_t i = begin; i < end; ++i, out += sizeof(RtVertex)) {
+                        const asset::SkinnedVertex& v = source[i];
+                        const RtVertex vertex{v.position.x, v.position.y, v.position.z, v.normal.x,
+                                              v.normal.y,   v.normal.z,   v.uv.x,       v.uv.y};
+                        std::memcpy(out, &vertex, sizeof(vertex));
+                    }
+                });
+            }
+            std::size_t triangles = 0;
+            for (const PendingModel::Piece& piece : p.pieces) triangles += piece.triangles;
+            const vk::DeviceSize index_at = place(indices, 12ull * p.triangle_offset, 12ull * triangles);
+            const vk::DeviceSize material_at = place(triangle_materials, 4ull * p.triangle_offset, 4ull * triangles);
+            std::size_t done = 0;
+            for (const PendingModel::Piece& piece : p.pieces) {
+                for (std::size_t begin = 0; begin < piece.triangles; begin += kWriteBlock) {
+                    const std::size_t count = std::min<std::size_t>(kWriteBlock, piece.triangles - begin);
+                    const std::uint32_t* source = p.model_indices.get().data() + piece.first_index + begin * 3;
+                    writes.push_back([index_to = index_at + 12ull * (done + begin), material_to = material_at + 4ull * (done + begin),
+                                      count, source, base = p.vertex_offset,
+                                      material = piece.material](std::uint8_t* staging_data) {
+                        std::uint8_t* out = staging_data + index_to;
+                        for (std::size_t i = 0; i < count; ++i, out += 12) {
+                            const std::uint32_t triangle[3] = {base + source[i * 3], base + source[i * 3 + 1],
+                                                               base + source[i * 3 + 2]};
+                            std::memcpy(out, triangle, sizeof(triangle));
+                        }
+                        out = staging_data + material_to;
+                        for (std::size_t i = 0; i < count; ++i, out += 4) std::memcpy(out, &material, sizeof(material));
+                    });
+                }
+                done += piece.triangles;
+            }
         };
         for (const PendingModel& p : pending_models) {
+            addModelGeometry(p);
             add(vertices, sizeof(RtVertex) * static_cast<vk::DeviceSize>(p.vertex_offset), p.vertices.data(),
                 sizeof(RtVertex) * p.vertices.size());
             add(indices, 12ull * p.triangle_offset, p.indices.data(), sizeof(std::uint32_t) * p.indices.size());
@@ -1485,15 +1569,21 @@ struct RayTracing::Resources {
             add(skin_source, sizeof(asset::SkinnedVertex) * static_cast<vk::DeviceSize>(source.base),
                 source.bytes.data(), source.bytes.size());
         }
-        pending_skin_sources.clear();
         if (!copies.empty()) {
-            DeviceBuffer upload =
-                createBuffer(gpu, packed.size(), vk::BufferUsageFlagBits::eTransferSrc, true, packed.data());
+            DeviceBuffer upload = createBuffer(gpu, packed, vk::BufferUsageFlagBits::eTransferSrc, true);
+            auto* const staging_data = static_cast<std::uint8_t*>(upload.mapped);
+            // (Poca cosa, lo normal en un frame de juego: aqui mismo.)
+            constexpr vk::DeviceSize kThreadedBytes = 1u << 20;
+            core::parallelFor(writes.size(), packed < kThreadedBytes ? writes.size() : 1,
+                              [&](std::size_t begin, std::size_t end) {
+                                  for (std::size_t i = begin; i < end; ++i) writes[i](staging_data);
+                              });
             for (const Copy& copy : copies) {
                 cmd.copyBuffer(*upload.buffer, copy.target, vk::BufferCopy{copy.source, copy.offset, copy.bytes});
             }
             staging[slot].push_back(std::move(upload));
         }
+        pending_skin_sources.clear();
         // (Tambien antes de las copias del terreno que vienen detras: van al
         // mismo buffer que la copia de cuando crece.)
         memoryBarrier(cmd, vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite,
@@ -2039,7 +2129,7 @@ struct RayTracing::Resources {
         std::array<std::uint64_t, 4> histogram{};
         const auto* states = static_cast<const std::uint32_t*>(data.mapped);
         const std::uint64_t total_words = static_cast<std::uint64_t>(count) * words;
-        const std::uint64_t every = std::max<std::uint64_t>(total_words / 16384u, 1u) | 1u;
+        const std::uint64_t every = std::max<std::uint64_t>(total_words / 2048u, 1u) | 1u;
         std::uint64_t sampled = 0;
         for (std::uint64_t w = 0; w < total_words; w += every, ++sampled) {
             const std::uint32_t word = states[w];
@@ -2185,6 +2275,14 @@ void RayTracing::create(const VulkanDevice& device) {
     // trazado apagado no ocupan memoria.
 }
 
+void RayTracing::prepare() {
+    if (!resources_) return;
+    Resources& r = *resources_;
+    const PipelineBatch::Optional optional;  // (build lo intenta otra vez)
+    r.ensureLayouts(*r.device);
+    r.ensurePipelines(*r.device);
+}
+
 void RayTracing::resetCache() {
     if (resources_) resources_->cache_reset = true;
 }
@@ -2193,11 +2291,76 @@ void RayTracing::destroy() {
     resources_.reset();
 }
 
+namespace {
+
+// Lo que va a los buffers de la escena de rayos: primero se reparte (donde empieza cada
+// cosa) y luego se escribe en su sitio, en varios hilos (en un mundo grande son cientos de
+// megas).
+struct VertexPiece {
+    const asset::SkinnedVertex* skinned = nullptr;  // los de un modelo, o...
+    const RtVertex* ready = nullptr;                // ...los de una malla extra
+    std::size_t first = 0;
+    std::uint32_t count = 0;
+};
+struct TrianglePiece {
+    const std::uint32_t* indices = nullptr;
+    std::size_t first = 0;  // (triangulos)
+    std::uint32_t count = 0;
+    std::uint32_t vertex_base = 0;
+    std::uint32_t material = 0;
+    // Una malla extra con varios materiales: los triangulos recortados por alfa o los que
+    // no, cada uno con su material (desde `material`).
+    const RayTracing::ExtraMesh* mesh = nullptr;
+    bool masked = false;
+};
+
+// El material (en la lista de su malla) de un triangulo de una malla extra.
+std::uint32_t extraMaterial(const RayTracing::ExtraMesh& mesh, std::size_t triangle) {
+    const std::uint32_t local = triangle < mesh.triangle_materials.size() ? mesh.triangle_materials[triangle] : 0u;
+    return local < mesh.materials.size() ? local : 0u;
+}
+
+void writeVertices(const VertexPiece& piece, std::uint32_t begin, std::uint32_t end, RtVertex* out) {
+    out += piece.first + begin;
+    if (piece.skinned == nullptr) {
+        std::memcpy(out, piece.ready + begin, sizeof(RtVertex) * (end - begin));
+        return;
+    }
+    for (std::uint32_t i = begin; i < end; ++i, ++out) {
+        const asset::SkinnedVertex& v = piece.skinned[i];
+        *out = RtVertex{v.position.x, v.position.y, v.position.z, v.normal.x, v.normal.y, v.normal.z, v.uv.x, v.uv.y};
+    }
+}
+
+// Tres indices y un material por triangulo.
+void writeTriangles(const TrianglePiece& piece, std::uint32_t begin, std::uint32_t end, std::uint32_t* indices,
+                    std::uint32_t* materials) {
+    indices += (piece.first + begin) * 3;
+    materials += piece.first + begin;
+    if (piece.mesh == nullptr) {
+        const std::uint32_t* from = piece.indices + static_cast<std::size_t>(begin) * 3;
+        const std::size_t count = static_cast<std::size_t>(end - begin) * 3;
+        for (std::size_t i = 0; i < count; ++i) indices[i] = piece.vertex_base + from[i];
+        std::fill_n(materials, end - begin, piece.material);
+        return;
+    }
+    const RayTracing::ExtraMesh& mesh = *piece.mesh;
+    for (std::size_t t = 0; t < mesh.indices.size() / 3; ++t) {
+        const std::uint32_t local = extraMaterial(mesh, t);
+        if (mesh.materials[local].alpha_masked != piece.masked) continue;
+        for (std::size_t k = 0; k < 3; ++k) *indices++ = piece.vertex_base + mesh.indices[t * 3 + k];
+        *materials++ = piece.material + local;
+    }
+}
+
+}  // namespace
+
 void RayTracing::build(const VulkanDevice& device,
                        const std::vector<const asset::ModelData*>& models,
                        const std::vector<SkinnedModel>& gpu_models,
                        const VulkanBuffer& irradiance, const ExtraScene& extra,
                        const std::vector<bool>& used, std::uint32_t model_slots) {
+    core::PartTimes times("Escena de rayos");
     Resources& r = *resources_;
     // Filas de modelos: las de los que hay y las reservadas para los que
     // lleguen (addModel); las mallas extra, detras.
@@ -2208,11 +2371,13 @@ void RayTracing::build(const VulkanDevice& device,
     // no existia.
     r.releaseScene(/*keep_cache=*/true);
     r.ensureCache(device);
+    times.mark("la de antes");
 
     // --- Datos de la escena: todos los modelos en los mismos buffers ---
-    std::vector<RtVertex> vertices;
-    std::vector<std::uint32_t> indices;
-    std::vector<std::uint32_t> triangle_materials;
+    std::vector<VertexPiece> vertex_pieces;
+    std::vector<TrianglePiece> triangle_pieces;
+    std::size_t vertex_count = 0;
+    std::size_t triangle_count = 0;
     std::vector<RtMaterial> materials;
     std::vector<std::uint32_t> model_info;  // uvec4 por modelo
     std::vector<vk::DescriptorImageInfo> textures;
@@ -2362,12 +2527,11 @@ void RayTracing::build(const VulkanDevice& device,
         if (const auto it = vertex_bases.find(vertex_identity); it != vertex_bases.end()) {
             vertex_base = it->second;
         } else {
-            vertex_base = static_cast<std::uint32_t>(vertices.size());
+            vertex_base = static_cast<std::uint32_t>(vertex_count);
             vertex_bases.emplace(vertex_identity, vertex_base);
-            for (const asset::SkinnedVertex& v : model.vertices) {
-                vertices.push_back(RtVertex{v.position.x, v.position.y, v.position.z, v.normal.x,
-                                            v.normal.y, v.normal.z, v.uv.x, v.uv.y});
-            }
+            vertex_pieces.push_back(VertexPiece{model.vertices.data(), nullptr, vertex_count,
+                                                static_cast<std::uint32_t>(model.vertices.size())});
+            vertex_count += model.vertices.size();
         }
         vertex_base_of[m] = vertex_base;
 
@@ -2375,22 +2539,20 @@ void RayTracing::build(const VulkanDevice& device,
         std::vector<GeometryRange> geometries;
         for (const bool masked : {false, true}) {
             GeometryRange range{};
-            range.first_triangle = static_cast<std::uint32_t>(indices.size() / 3);
+            range.first_triangle = static_cast<std::uint32_t>(triangle_count);
             range.opaque = !masked;
             for (const asset::SubMesh& submesh : model.submeshes) {
                 const SkinnedModel::Material& material = gpu.materials()[submesh.material];
                 if (material.transparent || material.alpha_masked != masked) {
                     continue;
                 }
-                for (std::uint32_t i = 0; i < submesh.index_count; ++i) {
-                    indices.push_back(vertex_base + model.indices[submesh.first_index + i]);
-                }
-                for (std::uint32_t t = 0; t < submesh.index_count / 3; ++t) {
-                    triangle_materials.push_back(material_base + submesh.material);
-                }
+                const std::uint32_t count = submesh.index_count / 3;
+                if (count == 0) continue;
+                triangle_pieces.push_back(TrianglePiece{model.indices.data() + submesh.first_index, triangle_count, count,
+                                                        vertex_base, material_base + submesh.material});
+                triangle_count += count;
             }
-            range.triangle_count =
-                static_cast<std::uint32_t>(indices.size() / 3) - range.first_triangle;
+            range.triangle_count = static_cast<std::uint32_t>(triangle_count) - range.first_triangle;
             if (range.triangle_count > 0) {
                 geometries.push_back(range);
             }
@@ -2399,6 +2561,7 @@ void RayTracing::build(const VulkanDevice& device,
     }
     // Las filas reservadas, vacias (sin BLAS: sus instancias se ignoran).
     for (std::size_t m = models.size(); m < slots; ++m) add_model({});
+    times.mark("repartir");
 
     // --- Mallas extra: terreno y especies de arboles ---
     r.white = r.createOwnedTexture(device, 1, {{255, 255, 255, 255}});
@@ -2418,12 +2581,13 @@ void RayTracing::build(const VulkanDevice& device,
         const ExtraMesh& mesh = extra.meshes[e];
         Resources::ExtraModel info;
         info.model = static_cast<std::uint32_t>(slots + e);
-        info.vertex_base = static_cast<std::uint32_t>(vertices.size());
+        info.vertex_base = static_cast<std::uint32_t>(vertex_count);
         info.vertex_count = static_cast<std::uint32_t>(mesh.vertices.size());
         info.updatable = mesh.updatable;
         std::vector<GeometryRange> geometries;
         if (!mesh.materials.empty()) {
-            vertices.insert(vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
+            vertex_pieces.push_back(VertexPiece{nullptr, mesh.vertices.data(), vertex_count, info.vertex_count});
+            vertex_count += mesh.vertices.size();
             const auto material_base = static_cast<std::uint32_t>(materials.size());
             for (const ExtraMaterial& m : mesh.materials) {
                 RtMaterial rt{};
@@ -2442,19 +2606,23 @@ void RayTracing::build(const VulkanDevice& device,
                 materials.insert(materials.end(), kGroundLayers, Resources::groundRow(white_index));
             }
             const std::size_t triangles = mesh.indices.size() / 3;
+            const bool single = mesh.materials.size() == 1;
             for (const bool masked : {false, true}) {
                 GeometryRange range{};
-                range.first_triangle = static_cast<std::uint32_t>(indices.size() / 3);
+                range.first_triangle = static_cast<std::uint32_t>(triangle_count);
                 range.opaque = !masked;
-                for (std::size_t t = 0; t < triangles; ++t) {
-                    std::uint32_t local = t < mesh.triangle_materials.size() ? mesh.triangle_materials[t] : 0u;
-                    if (local >= mesh.materials.size()) local = 0;
-                    if (mesh.materials[local].alpha_masked != masked) continue;
-                    for (std::size_t k = 0; k < 3; ++k) indices.push_back(info.vertex_base + mesh.indices[t * 3 + k]);
-                    triangle_materials.push_back(material_base + local);
+                if (single) {
+                    if (mesh.materials[0].alpha_masked == masked) range.triangle_count = static_cast<std::uint32_t>(triangles);
+                } else {
+                    for (std::size_t t = 0; t < triangles; ++t) {
+                        if (mesh.materials[extraMaterial(mesh, t)].alpha_masked == masked) ++range.triangle_count;
+                    }
                 }
-                range.triangle_count = static_cast<std::uint32_t>(indices.size() / 3) - range.first_triangle;
-                if (range.triangle_count > 0) geometries.push_back(range);
+                if (range.triangle_count == 0) continue;
+                triangle_pieces.push_back(TrianglePiece{mesh.indices.data(), triangle_count, range.triangle_count,
+                                                        info.vertex_base, material_base, single ? nullptr : &mesh, masked});
+                triangle_count += range.triangle_count;
+                geometries.push_back(range);
             }
         }
         add_model(std::move(geometries));
@@ -2472,7 +2640,8 @@ void RayTracing::build(const VulkanDevice& device,
     r.skin_row_base = static_cast<std::uint32_t>(model_info.size() / 4);
     model_info.resize(model_info.size() + 4ull * Resources::kSkinSlots, 0u);
 
-    if (indices.empty()) {
+    times.mark("mallas extra");
+    if (triangle_count == 0) {
         std::cout << "[Vulkan] Trazado de rayos: la escena no tiene geometria\n";
         r.releaseScene();
         return;
@@ -2487,9 +2656,9 @@ void RayTracing::build(const VulkanDevice& device,
     const auto room = [](std::size_t count, std::size_t minimum) {
         return static_cast<vk::DeviceSize>(count + std::max(count / 8, minimum));
     };
-    r.vertices = createBuffer(device, sizeof(RtVertex) * room(vertices.size(), 65536), input, false);
-    r.indices = createBuffer(device, sizeof(std::uint32_t) * room(indices.size(), 3 * 65536), input, false);
-    r.triangle_materials = createBuffer(device, sizeof(std::uint32_t) * room(triangle_materials.size(), 65536),
+    r.vertices = createBuffer(device, sizeof(RtVertex) * room(vertex_count, 65536), input, false);
+    r.indices = createBuffer(device, sizeof(std::uint32_t) * room(triangle_count * 3, 3 * 65536), input, false);
+    r.triangle_materials = createBuffer(device, sizeof(std::uint32_t) * room(triangle_count, 65536),
                                         vk::BufferUsageFlagBits::eStorageBuffer, false);
     r.materials = createBuffer(device, sizeof(RtMaterial) * room(materials.size(), 1024),
                                vk::BufferUsageFlagBits::eStorageBuffer, false);
@@ -2503,10 +2672,12 @@ void RayTracing::build(const VulkanDevice& device,
             const void* data;
             vk::DeviceSize bytes;
         };
+        // (Sin datos: los vertices, los indices y el material de cada triangulo se
+        // escriben abajo, cada trozo en su sitio.)
         const std::array<Part, 5> parts = {
-            Part{&r.vertices, vertices.data(), sizeof(RtVertex) * vertices.size()},
-            Part{&r.indices, indices.data(), sizeof(std::uint32_t) * indices.size()},
-            Part{&r.triangle_materials, triangle_materials.data(), sizeof(std::uint32_t) * triangle_materials.size()},
+            Part{&r.vertices, nullptr, sizeof(RtVertex) * vertex_count},
+            Part{&r.indices, nullptr, sizeof(std::uint32_t) * 3 * triangle_count},
+            Part{&r.triangle_materials, nullptr, sizeof(std::uint32_t) * triangle_count},
             Part{&r.materials, materials.data(), sizeof(RtMaterial) * materials.size()},
             Part{&r.models, model_info.data(), sizeof(std::uint32_t) * model_info.size()}};
         vk::DeviceSize total = 0;
@@ -2514,16 +2685,55 @@ void RayTracing::build(const VulkanDevice& device,
         DeviceBuffer upload = createBuffer(device, total, vk::BufferUsageFlagBits::eTransferSrc, true);
         std::vector<vk::BufferCopy> offsets;
         vk::DeviceSize offset = 0;
+        auto* const staging = static_cast<std::uint8_t*>(upload.mapped);
         for (const Part& part : parts) {
-            if (part.bytes > 0) std::memcpy(static_cast<std::uint8_t*>(upload.mapped) + offset, part.data, part.bytes);
+            if (part.data != nullptr && part.bytes > 0) std::memcpy(staging + offset, part.data, part.bytes);
             offsets.push_back(vk::BufferCopy{offset, 0, part.bytes});
             offset += alignUp(part.bytes, 16);
         }
+        times.mark("buffers");
+
+        // En trozos parecidos: un modelo de un millon de triangulos no deja a los
+        // demas hilos esperando.
+        struct Chunk {
+            const VertexPiece* vertices = nullptr;
+            const TrianglePiece* triangles = nullptr;
+            std::uint32_t begin = 0;
+            std::uint32_t end = 0;
+        };
+        constexpr std::uint32_t kChunk = 16384;
+        std::vector<Chunk> chunks;
+        for (const VertexPiece& piece : vertex_pieces) {
+            for (std::uint32_t at = 0; at < piece.count; at += kChunk) {
+                chunks.push_back(Chunk{&piece, nullptr, at, std::min(piece.count, at + kChunk)});
+            }
+        }
+        for (const TrianglePiece& piece : triangle_pieces) {
+            const std::uint32_t step = piece.mesh != nullptr ? piece.count : kChunk;  // (esas, enteras)
+            for (std::uint32_t at = 0; at < piece.count; at += step) {
+                chunks.push_back(Chunk{nullptr, &piece, at, std::min(piece.count, at + step)});
+            }
+        }
+        auto* const out_vertices = reinterpret_cast<RtVertex*>(staging + offsets[0].srcOffset);
+        auto* const out_indices = reinterpret_cast<std::uint32_t*>(staging + offsets[1].srcOffset);
+        auto* const out_materials = reinterpret_cast<std::uint32_t*>(staging + offsets[2].srcOffset);
+        core::parallelFor(chunks.size(), 4, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                const Chunk& chunk = chunks[i];
+                if (chunk.vertices != nullptr) {
+                    writeVertices(*chunk.vertices, chunk.begin, chunk.end, out_vertices);
+                } else {
+                    writeTriangles(*chunk.triangles, chunk.begin, chunk.end, out_indices, out_materials);
+                }
+            }
+        });
+        times.mark("escribir");
         device.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
             for (std::size_t i = 0; i < parts.size(); ++i) {
                 if (offsets[i].size > 0) cmd.copyBuffer(*upload.buffer, *parts[i].target->buffer, offsets[i]);
             }
         });
+        times.mark("copiar a la GPU");
     }
 
     // (Las BLAS se construyen al final: el micromapa de opacidad del follaje
@@ -2576,8 +2786,8 @@ void RayTracing::build(const VulkanDevice& device,
 
     // Lo que necesita addModel despues (y refreshSceneSet para escribir los sets).
     r.model_slots = slots;
-    r.vertex_used = static_cast<std::uint32_t>(vertices.size());
-    r.triangle_used = static_cast<std::uint32_t>(indices.size() / 3);
+    r.vertex_used = static_cast<std::uint32_t>(vertex_count);
+    r.triangle_used = static_cast<std::uint32_t>(triangle_count);
     r.material_used = static_cast<std::uint32_t>(materials.size());
     r.model_info = model_info;
     r.material_cpu = materials;
@@ -2607,12 +2817,15 @@ void RayTracing::build(const VulkanDevice& device,
     r.set_version.fill(0);
     r.set_textures.fill(0);
     for (std::uint32_t slot = 0; slot < kMaxFramesInFlight; ++slot) r.refreshSceneSet(slot);
+    times.mark("sets");
     // (La cache no se vacia: esta en el mundo y se adapta sola a lo que
     // cambio. Al cambiar de escena la vacia RenderSync::clearSceneStreaming
     // con VulkanRenderer::resetRayTracingCache.)
 
     // --- Pipelines: la primera vez (despues se reutilizan) ---
     r.ensurePipelines(device);
+    r.ensureSer(device);
+    times.mark("pipelines");
 
     // --- Micromapa de opacidad del follaje (VK_EXT_opacity_micromap) ---
     // Los triangulos recortados por alfa, en orden: el micromapa tiene uno por
@@ -2628,13 +2841,15 @@ void RayTracing::build(const VulkanDevice& device,
             const bool linked = !range.opaque && !updatable(m);
             micromap_base[m].push_back(linked ? static_cast<std::uint32_t>(masked.size()) : UINT32_MAX);
             if (!linked) continue;
-            for (std::uint32_t t = 0; t < range.triangle_count; ++t) masked.push_back(range.first_triangle + t);
+            masked.resize(masked.size() + range.triangle_count);
+            std::iota(masked.end() - range.triangle_count, masked.end(), range.first_triangle);
         }
     }
     const bool omm_disabled = std::getenv("CRAMION_NO_OMM") != nullptr;
     if (device.opacityMicromapSupported() && !masked.empty() && !omm_disabled) {
         r.buildOpacityMicromap(device, masked);
     }
+    times.mark("micromapa");
 
     // --- Una BLAS por modelo (todas en un envio y compactadas) ---
     r.blas.resize(model_geometries.size());
@@ -2654,7 +2869,7 @@ void RayTracing::build(const VulkanDevice& device,
             triangles.vertexFormat = vk::Format::eR32G32B32Sfloat;
             triangles.vertexData.deviceAddress = r.vertices.address;
             triangles.vertexStride = sizeof(RtVertex);
-            triangles.maxVertex = static_cast<std::uint32_t>(vertices.size() - 1);
+            triangles.maxVertex = static_cast<std::uint32_t>(vertex_count - 1);
             triangles.indexType = vk::IndexType::eUint32;
             triangles.indexData.deviceAddress =
                 r.indices.address + static_cast<vk::DeviceAddress>(range.first_triangle) * 12;
@@ -2685,6 +2900,7 @@ void RayTracing::build(const VulkanDevice& device,
     }
     r.buildBottomLevels(device, builds);
     r.resolveAddresses(device);
+    times.mark("BLAS");
     // Las que se reescriben guardan como se construyen (y el scratch comun).
     for (const Resources::BlasBuild& build : builds) {
         if (!updatable(build.model)) continue;
@@ -2695,7 +2911,7 @@ void RayTracing::build(const VulkanDevice& device,
         r.reserveExtraScratch(std::max(build.sizes.buildScratchSize, build.sizes.updateScratchSize), 0);
     }
 
-    std::cout << "[Vulkan] Trazado de rayos listo: " << indices.size() / 3 << " triangulos, "
+    std::cout << "[Vulkan] Trazado de rayos listo: " << triangle_count << " triangulos, "
               << materials.size() << " materiales, " << r.texture_count << " texturas ("
               << extra.meshes.size() << " mallas extra; " << builds.size() << " BLAS, " << shared_models
               << " modelos con la geometria de otro, " << skipped_models << " sin instancias)\n";
@@ -2838,27 +3054,21 @@ bool RayTracing::addModel(std::uint32_t index, const asset::ModelData& model,
         Resources::takeRoom(r.free_vertices, static_cast<std::uint32_t>(model.vertices.size()), r.vertex_used);
     pending.triangle_offset = Resources::takeRoom(r.free_triangles, triangle_total, r.triangle_used);
     const std::uint32_t vertex_base = pending.vertex_offset;
-    pending.vertices.reserve(model.vertices.size());
-    for (const asset::SkinnedVertex& v : model.vertices) {
-        pending.vertices.push_back(
-            RtVertex{v.position.x, v.position.y, v.position.z, v.normal.x, v.normal.y, v.normal.z, v.uv.x, v.uv.y});
-    }
+    pending.model_vertices = model.vertices;
+    pending.model_indices = model.indices;
+    std::uint32_t next_triangle = pending.triangle_offset;
     for (const bool masked : {false, true}) {
         Resources::PendingModel::Range range{};
-        range.first_triangle = pending.triangle_offset + static_cast<std::uint32_t>(pending.indices.size() / 3);
+        range.first_triangle = next_triangle;
         range.opaque = !masked;
         for (const asset::SubMesh& submesh : model.submeshes) {
             const SkinnedModel::Material& material = gpu.materials()[submesh.material];
-            if (material.transparent || material.alpha_masked != masked) continue;
-            for (std::uint32_t i = 0; i < submesh.index_count / 3 * 3; ++i) {
-                pending.indices.push_back(vertex_base + model.indices[submesh.first_index + i]);
-            }
-            for (std::uint32_t t = 0; t < submesh.index_count / 3; ++t) {
-                pending.triangle_materials.push_back(material_base + submesh.material);
-            }
+            if (material.transparent || material.alpha_masked != masked || submesh.index_count < 3) continue;
+            pending.pieces.push_back(Resources::PendingModel::Piece{submesh.first_index, submesh.index_count / 3,
+                                                                    material_base + submesh.material});
+            next_triangle += submesh.index_count / 3;
         }
-        range.triangle_count =
-            pending.triangle_offset + static_cast<std::uint32_t>(pending.indices.size() / 3) - range.first_triangle;
+        range.triangle_count = next_triangle - range.first_triangle;
         if (range.triangle_count > 0) pending.ranges.push_back(range);
     }
     // Su fila de rt_models (x, y = primer triangulo de cada geometria).

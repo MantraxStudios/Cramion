@@ -18,6 +18,9 @@
 #include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/profiling/Profiler.h"
 #include "CramionCore/net/WebSocket.h"
+#include <CramionFX/asset/LodCache.h>
+#include <CramionFX/asset/Meshlets.h>
+#include <CramionFX/vk/ShaderCompiler.h>
 #include <CramionFX/asset/TextureCompression.h>
 
 #include "SystemUtil.h"
@@ -175,11 +178,19 @@ bool EditorApp::openProject(const std::filesystem::path& path, bool open_scene) 
 
     project_ = *info;
     database_ = std::make_unique<assets::AssetDatabase>();
+    // Lo que es cada archivo, apuntado: abrir un proyecto grande no abre miles de archivos.
+    database_->setIndexFile(project_.libraryFolder() / "Cache" / "AssetIndex.bin");
     database_->open(project_.assetsFolder());
     asset_manager_ = std::make_unique<assets::AssetManager>(*database_);
     asset_manager_->setCacheFolder(project_.libraryFolder() / "Cache");
     // Texturas comprimidas a BC7 (como Unity): una vez por imagen, aqui.
     asset::setTextureCacheFolder(project_.libraryFolder() / "Cache" / "Textures");
+    // Y los niveles de detalle y los meshlets: una vez por malla.
+    asset::setLodCacheFolder(project_.libraryFolder() / "Cache" / "Lods");
+    asset::setLodsInBackground(true);  // (la primera vez de un proyecto grande)
+    asset::setMeshletCacheFolder(project_.libraryFolder() / "Cache" / "Meshlets");
+    // Y los shaders de los materiales: una vez por version del .crshader.
+    gfx::shaders::setSpirvCacheFolder(project_.libraryFolder() / "Cache" / "Spirv");
     model_previews_.start(project_.libraryFolder() / "Thumbnails");
     scripts_.setAssetsRoot(project_.assetsFolder());
     // Visual Script en Play: el grafo ilumina los cables por los que pasa y ensena los valores de los pines.
@@ -313,6 +324,9 @@ bool EditorApp::openProject(const std::filesystem::path& path, bool open_scene) 
     physics_.setMeshProvider([this](ecs::Entity entity) -> const asset::ModelData* {
         return sync_ ? sync_->collisionModelData(entity, scene_) : nullptr;
     });
+    physics_.setMeshPeek([this](ecs::Entity entity) -> const asset::ModelData* {
+        return sync_ ? sync_->actorModelData(entity, scene_) : nullptr;
+    });
     physics_.start(world_);
     // Navegacion: la misma geometria de colision que la fisica.
     nav_.clear();
@@ -393,6 +407,7 @@ void EditorApp::closeProject() {
     video_info_.clear();
     physics_.stop();
     physics_.setMeshProvider({});
+    physics_.setMeshPeek({});
     physics_.setAssetManager(nullptr);
     physics_.setTerrainProvider({});
     nav_.clear();
@@ -435,6 +450,9 @@ void EditorApp::closeProject() {
     asset_manager_.reset();
     database_.reset();
     asset::setTextureCacheFolder({});
+    asset::setLodCacheFolder({});
+    asset::setMeshletCacheFolder({});
+    gfx::shaders::setSpirvCacheFolder({});
     hot_reload_.reset();  // para el hilo del vigilante (un rescan en marcha solo usa sus copias)
     terrain_streamer_.clear(world_, terrain_store_, false);
     terrain_store_.clear();

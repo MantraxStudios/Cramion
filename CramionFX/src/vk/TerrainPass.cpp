@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/TerrainPass.h"
 #include "CramionFX/vk/GBuffer.h"
 
@@ -449,9 +450,13 @@ void TerrainPass::createPipelines(const VulkanDevice& device, std::array<vk::For
     gbuffer_formats_ = gbuffer_formats;
     depth_format_ = depth_format;
     shadow_format_ = shadow_format;
-    gbuffer_pipeline_ = createTerrainPipeline(false, false, false, false);
-    if (device.fillModeNonSolidSupported()) gbuffer_wire_pipeline_ = createTerrainPipeline(false, true, false, false);
-    shadow_pipeline_ = createTerrainPipeline(true, false, false, false);
+    PipelineBatch::into(gbuffer_pipeline_, [&] { return createTerrainPipeline(false, false, false, false); });
+    if (device.fillModeNonSolidSupported()) {
+        PipelineBatch::into(gbuffer_wire_pipeline_, [&] {
+            return createTerrainPipeline(false, true, false, false);
+        });
+    }
+    PipelineBatch::into(shadow_pipeline_, [&] { return createTerrainPipeline(true, false, false, false); });
     variants_.clear();
     for (std::size_t i = 0; i < kVariants; ++i) variants_.emplace_back(nullptr);
     shadow_holes_pipeline_ = nullptr;

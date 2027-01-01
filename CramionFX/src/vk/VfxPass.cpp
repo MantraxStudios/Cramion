@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/VfxPass.h"
 #include <CramionFX/core/Vfs.h>
 
@@ -323,12 +324,18 @@ void VfxPass::create(const VulkanDevice& device, vk::Format color_format, vk::Fo
         pipeline.stage = vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, *module, "main",
                                                            &specialization.info};
         pipeline.layout = *layout_;
-        sim_pipeline_ = vk::raii::Pipeline(dev, device.pipelineCache(), pipeline);
+        PipelineBatch::into(sim_pipeline_, [&] { return compat::makeComputePipeline(device, pipeline); });
     }
     for (std::uint32_t mesh = 0; mesh < 2; ++mesh) {
-        draw_pipelines_[mesh * 3 + 0] = createDrawPipeline(color_format, depth_format, VfxBlend::Additive, mesh != 0);
-        draw_pipelines_[mesh * 3 + 1] = createDrawPipeline(color_format, depth_format, VfxBlend::Alpha, mesh != 0);
-        draw_pipelines_[mesh * 3 + 2] = createDrawPipeline(color_format, depth_format, VfxBlend::Premultiplied, mesh != 0);
+        PipelineBatch::into(draw_pipelines_[mesh * 3 + 0], [&] {
+            return createDrawPipeline(color_format, depth_format, VfxBlend::Additive, mesh != 0);
+        });
+        PipelineBatch::into(draw_pipelines_[mesh * 3 + 1], [&] {
+            return createDrawPipeline(color_format, depth_format, VfxBlend::Alpha, mesh != 0);
+        });
+        PipelineBatch::into(draw_pipelines_[mesh * 3 + 2], [&] {
+            return createDrawPipeline(color_format, depth_format, VfxBlend::Premultiplied, mesh != 0);
+        });
     }
     // Opaca y Distorsion: al primer uso (prepare).
     color_format_ = color_format;
@@ -948,6 +955,10 @@ void VfxPass::setInstances(std::vector<VfxInstanceDesc> instances) {
         release_at_ = 0;
         releaseIdle(kReleaseIdleFrames);
     }
+    // Una leida por adelantado que no usa nadie no se queda ocupando memoria.
+    if (!prepared_images_.empty()) {
+        std::erase_if(prepared_images_, [now = cpuSeconds()](const auto& p) { return now - p.second.since > 20.0; });
+    }
     ++resource_clock_;
     sim_pending_ = true;
 }
@@ -1040,7 +1051,12 @@ int VfxPass::loadTexture(const std::filesystem::path& file) {
     asset::TextureData mobile;
     const bool has_mobile = asset::loadMobileImage(file, 2048, mobile);
     asset::ImageRgba8 image;
-    if (!has_mobile && (!asset::loadImageRgba8(file, image, 2048) || image.width == 0 || image.height == 0)) {
+    if (const auto prepared = prepared_images_.find(text); prepared != prepared_images_.end()) {
+        if (!has_mobile) image = prepared->second.image.get();  // (si aun la esta leyendo, se espera)
+        prepared_images_.erase(prepared);
+    }
+    if (!has_mobile && image.pixels.empty() &&
+        (!asset::loadImageRgba8(file, image, 2048) || image.width == 0 || image.height == 0)) {
         warnOnce("leer|" + text, "No se pudo leer la textura de efectos " + pathText(file));
         texture_failed_[text] = now;
         return -1;
@@ -1071,6 +1087,56 @@ int VfxPass::loadTexture(const std::filesystem::path& file) {
     entry.checked = now;
     texture_failed_.erase(text);
     return slot;
+}
+
+void VfxPass::prepareTexture(const std::filesystem::path& file) {
+#if !defined(__ANDROID__)  // (en un movil van en ASTC, sin nada que descomprimir)
+    if (device_ == nullptr || file.empty()) return;
+    std::error_code error;
+    const std::filesystem::path key = std::filesystem::weakly_canonical(file, error);
+    const std::string text = pathText(key);
+    if (prepared_images_.contains(text)) return;
+    for (const TextureEntry& entry : texture_entries_) {
+        if (entry.key == key) return;
+    }
+    const auto task = std::make_shared<std::packaged_task<asset::ImageRgba8()>>([file] {
+        asset::ImageRgba8 image;
+        if (!asset::loadImageRgba8(file, image, 2048)) image = {};
+        return image;
+    });
+    prepared_images_.emplace(text, PreparedImage{task->get_future(), cpuSeconds()});
+    device_->runTask([task] { (*task)(); });
+#else
+    (void)file;
+#endif
+}
+
+bool VfxPass::loadTextureSoon(const std::filesystem::path& file) {
+#if !defined(__ANDROID__)  // (ver prepareTexture)
+    if (device_ == nullptr || file.empty()) return true;
+    std::error_code error;
+    const std::filesystem::path key = std::filesystem::weakly_canonical(file, error);
+    for (TextureEntry& entry : texture_entries_) {
+        if (entry.key != key) continue;
+        entry.last_used = resource_clock_;
+        return true;
+    }
+    const std::string text = pathText(key);
+    if (texture_failed_.contains(text)) return true;
+    const auto prepared = prepared_images_.find(text);
+    if (prepared == prepared_images_.end()) {
+        prepareTexture(file);
+        return false;
+    }
+    if (prepared->second.image.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+    // Subirla son unos ms: las de un golpe con cinco efectos, en cinco frames.
+    if (soon_uploaded_at_ == resource_clock_) return false;
+    soon_uploaded_at_ = resource_clock_;
+    loadTexture(file);
+#else
+    (void)file;
+#endif
+    return true;
 }
 
 bool VfxPass::reloadTexture(const std::filesystem::path& file) {

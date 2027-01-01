@@ -34,10 +34,24 @@ constexpr std::array<vk::DescriptorType, 10> kLightBindings = {
 // Pasos por rayo como mucho en el modo compatible (moviles).
 constexpr int kLiteSteps = 72;
 
-// Filas por cuadro del cielo en todas direcciones: la vuelta entera son 64 cuadros.
-constexpr std::uint32_t kDomeRows = 8;
-constexpr std::uint32_t kDomeRowsSlow = 2;    // si solo se usa para la luz ambiente
-constexpr std::uint32_t kDomeRowsHurry = 64;  // tras un cambio de golpe
+// Filas por SEGUNDO del cielo en todas direcciones y de la sombra: la vuelta
+// entera es un segundo y una octava de segundo. Por cuadro, con el doble de FPS
+// costarian el doble por segundo para dejar lo mismo.
+constexpr float kDomeRows = 480.0f;
+constexpr float kDomeRowsSlow = 120.0f;       // si solo se usa para la luz ambiente
+constexpr std::uint32_t kDomeRowsMost = 8;    // en un cuadro
+constexpr std::uint32_t kDomeRowsHurry = 64;  // en un cuadro, tras un cambio de golpe
+constexpr float kShadowRows = 3840.0f;
+constexpr std::uint32_t kRowGroup = 8;        // un grupo del compute: de menos, se paga igual
+
+// Las que tocan en este cuadro: las que se deben, de grupo en grupo.
+std::uint32_t rowsDue(float& owed, float per_second, float delta, std::uint32_t most, std::uint32_t left) {
+    most = std::max(most / kRowGroup, 1u) * kRowGroup;
+    owed = std::min(owed + per_second * std::clamp(delta, 0.0f, 0.1f), static_cast<float>(most));
+    const auto rows = std::min(static_cast<std::uint32_t>(owed) / kRowGroup * kRowGroup, left);
+    owed -= static_cast<float>(rows);
+    return rows;
+}
 
 // Segundos en los que la luz ambiente sigue a las nubes.
 constexpr float kLightFollow = 1.5f;
@@ -527,8 +541,9 @@ core::Vec4 VolumetricClouds::update(std::uint32_t frame, const CloudSettings& se
             // (Otra vista cerca de la camara, como la sonda, los lee como esten.)
             const auto interval = static_cast<std::uint32_t>(std::clamp(view.shadow_interval, 1, 4)) *
                                   (compat::lite() ? 2u : 1u);
-            shadow_rows_ = kShadowSize / (8u * interval);
             shadow_first_ = shadow_next_;
+            shadow_rows_ = rowsDue(shadow_owed_, kShadowRows / static_cast<float>(interval), view.delta,
+                                   kShadowSize / (8u * interval), kShadowSize - shadow_first_);
             shadow_next_ = (shadow_next_ + shadow_rows_) % kShadowSize;
         }
     }
@@ -556,8 +571,10 @@ core::Vec4 VolumetricClouds::update(std::uint32_t frame, const CloudSettings& se
         look_ = look;
         const bool hurry = dome_hurry_ > 0;
         dome_first_ = whole ? 0u : dome_next_;
-        dome_rows_ = whole ? kShadowSize
-                           : std::min(hurry ? kDomeRowsHurry : view.dome ? kDomeRows : kDomeRowsSlow, kShadowSize - dome_first_);
+        dome_rows_ = whole   ? kShadowSize
+                     : hurry ? std::min(kDomeRowsHurry, kShadowSize - dome_first_)
+                             : rowsDue(dome_owed_, view.dome ? kDomeRows : kDomeRowsSlow, view.delta, kDomeRowsMost,
+                                       kShadowSize - dome_first_);
         dome_next_ = (dome_first_ + dome_rows_) % kShadowSize;
         dome_hurry_ -= std::min(dome_hurry_, dome_rows_);
         dome_from_ = core::Vec4{view.camera.x, std::min(view.camera.y, 0.25f * bottom - static_cast<float>(view.world_origin[1])),

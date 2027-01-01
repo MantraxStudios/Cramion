@@ -63,7 +63,7 @@ RippleSource rippleSource(const RippleBody& body, float strength) {
     const float wide = body.walker ? 0.0f : smoothstep(0.2f, 0.8f, small);
     if (along > 0.03f && under > 0.0f) {
         const float width = kWidth + (kWidthWide * (1.0f - 0.4f * smoothstep(1.0f, 4.0f, small)) - kWidth) * wide;
-        s.draft = std::min({under, width * small, (kPressure + (kPressureWide - kPressure) * wide) * along * along / (2.0f * kGravity)}) * strength;
+        s.draft = std::min(under, std::min(width * small, (kPressure + (kPressureWide - kPressure) * wide) * along * along / (2.0f * kGravity))) * strength;
         if (body.walker) s.draft *= 1.0f + 0.35f * std::sin(2.0f * kPi * body.walked / 0.75f);
     }
     // Al hundirse aparta el agua que ocupa; al salir, el hueco se rellena.
@@ -259,7 +259,7 @@ void RippleSimulation::step(const std::vector<RippleSource>& sources, float seco
                 neighbour(x + dx, z + dz, nh, open);
                 curl += open * (nh - h);
             }
-            const float border = static_cast<float>(std::min({x, z, size_ - 1 - x, size_ - 1 - z})) / (0.08f * static_cast<float>(size_));
+            const float border = static_cast<float>(std::min(x, std::min(z, std::min(size_ - 1 - x, size_ - 1 - z)))) / (0.08f * static_cast<float>(size_));
             const float open = smoothstep(0.0f, 1.0f, std::min(border, 1.0f));
             float value = h + added + seconds * speed + 0.012f * beat * curl;
             speed *= std::pow(0.9f + 0.1f * open, beat);

@@ -225,7 +225,11 @@ VulkanRenderer::VirtualGeometryStats VulkanRenderer::virtualGeometryStats() cons
 void VulkanRenderer::collectVirtualDraws() {
     virtual_instances_.clear();
     if (virtual_models_.empty()) return;
-    for (const ActorDraw& draw : actor_draws_) {
+    // (La lista conservada sabe cuales son sin mirar los demas.)
+    const bool listed = persistentVirtualDraws(virtual_draws_scratch_);
+    const std::size_t count = listed ? virtual_draws_scratch_.size() : actor_draws_.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        const ActorDraw& draw = actor_draws_[listed ? virtual_draws_scratch_[i] : i];
         if (!draw.virtual_drawn) continue;
         const VirtualModel& state = virtual_models_[draw.model];
         VirtualGeometry::Instance& item = virtual_instances_.emplace_back();

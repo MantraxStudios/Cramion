@@ -491,7 +491,7 @@ void EditorApp::startExport(const std::filesystem::path& parent) {
     // 3.1: en modo directo la carpeta de datos del juego no tiene los assets;
     // con Directo, si un script la lee por su cuenta, se exporta con Extraer
     // (exportPackMode, ExportPack.h). Directo siempre: solo el aviso.
-    const ExportPackMode pack_read = exportPackMode(config.pack_mode, project_.assetsFolder());
+    const ExportPackMode pack_read = exportPackMode(config.pack_mode, project_.assetsFolder(), config.loose_files);
     if (!pack_read.warning.empty()) {
         if (!job->assets_summary.empty()) job->assets_summary += "\n\n";
         job->assets_summary += pack_read.warning;

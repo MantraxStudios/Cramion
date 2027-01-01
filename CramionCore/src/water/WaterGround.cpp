@@ -101,7 +101,7 @@ bool GroundMap::height(float x, float z, float& out) const {
         const float h10 = at(i + 1, j);
         const float h01 = at(i, j + 1);
         const float h11 = at(i + 1, j + 1);
-        if (std::min({h00, h10, h01, h11}) < -9000.0f) return false;
+        if (std::min(h00, std::min(h10, std::min(h01, h11))) < -9000.0f) return false;
         const float fx = gx - static_cast<float>(i);
         const float fz = gz - static_cast<float>(j);
         const float a = h00 + (h10 - h00) * fx;

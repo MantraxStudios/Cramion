@@ -233,6 +233,10 @@ layout(set = 0, binding = 32) uniform sampler2DArrayShadow plant_shadow_map;
 // El reflejo de la capa de barniz por rayos (rt_reflections.comp, kCoat): rgb y, en
 // a, la distancia a lo reflejado (0 = sin trazar). Vale con lights.air_volume.w = 1.
 layout(set = 0, binding = 34) uniform sampler2D coat_reflection;
+
+// Profundidad y normal de cada texel de gi_map, juntas (gi_guide.comp).
+#include "gi_guide.glsl"
+layout(set = 0, binding = 35) uniform usampler2D gi_guide;
 #include "plant_shadow.glsl"
 #endif
 
@@ -500,12 +504,33 @@ float optimizedPcf(sampler2DArrayShadow map, float map_size, vec2 uv, float dept
 //   2. Filtro: PCF con el tamano de esa penumbra (disco de Vogel; el giro
 //      cambia por pixel y frame con el TAA, fijo sin el).
 const float kSunDiameterTan = 0.00925;
-const float kGoldenAngle = 2.39996323;
 
-vec2 vogelDisk(int index, int count, float rotation) {
-    float r = sqrt((float(index) + 0.5) / float(count));
-    float theta = float(index) * kGoldenAngle + rotation;
-    return vec2(cos(theta), sin(theta)) * r;
+// Disco de Vogel: el punto i, a sqrt(i + 0.5) del centro y girado i veces el
+// angulo aureo. En tabla: entre la sombra del sol y la del cielo son hasta 56
+// puntos por pixel, cada uno con su seno, su coseno y su raiz.
+const vec2 kVogel[32] = vec2[](
+    vec2(0.707107, 0.000000), vec2(-0.903089, 0.827303), vec2(0.138232, -1.575085), vec2(1.138285, 1.484691),
+    vec2(-2.088893, -0.369496), vec2(1.978782, -1.258739), vec2(-0.661864, 2.462100), vec2(-1.262246, -2.430378),
+    vec2(2.738569, 1.000121), vec2(-2.849024, 1.176036), vec2(1.373418, -2.934914), vec2(1.014921, 3.235728),
+    vec2(-3.058984, -1.772744), vec2(3.588536, -0.788930), vec2(-2.190028, 3.115089), vec2(-0.505947, -3.904359),
+    vec2(3.106019, 2.617756), vec2(-4.179728, 0.172845), vec2(3.048791, -3.033954), vec2(-0.203976, 4.411167),
+    vec2(-2.900934, -3.476289), vec2(4.595400, 0.618305), vec2(-3.893673, 2.709116), vec2(1.063975, -4.729477),
+    vec2(2.460920, 4.294633), vec2(-4.810863, -1.534796), vec2(4.673141, -2.159110), vec2(-2.024521, 4.837490),
+    vec2(-1.806841, -5.023478), vec2(4.807809, 2.526850), vec2(-5.340266, 1.407677), vec2(3.035444, -4.720813));
+
+// El punto, girado `turn` = (coseno, seno). Para llenar un disco de radio r con
+// n puntos: por r / sqrt(n).
+vec2 vogelPoint(int index, vec2 turn) {
+    vec2 p = kVogel[index];
+    return vec2(p.x * turn.x - p.y * turn.y, p.x * turn.y + p.y * turn.x);
+}
+
+// El giro de este pixel: otro cada frame con el TAA; fijo sin el.
+vec2 vogelTurn(float seed) {
+    if (lights.environment.w < 0.0) return vec2(1.0, 0.0);
+    vec2 q = gl_FragCoord.xy + seed * lights.environment.w;
+    float angle = fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+    return vec2(cos(angle), sin(angle));
 }
 
 #ifndef CRAMION_COMPAT
@@ -544,19 +569,16 @@ float softSunShadow(int cascade, vec2 uv, float depth, float texel_world, vec3 n
     float gradient_length = length(depth_gradient);
     if (gradient_length > max_gradient) depth_gradient *= max_gradient / gradient_length;
 
-    float rotation = 0.0;
-    if (lights.environment.w >= 0.0) {
-        vec2 p = gl_FragCoord.xy + 5.588238 * lights.environment.w;
-        rotation = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))) * 6.2831853;
-    }
+    vec2 turn = vogelTurn(5.588238);
 
     // 1. Lo que tapa: hasta ~40 m por encima (penumbra de ~37 cm).
     float search_uv = clamp(40.0 * kSunDiameterTan * uv_per_meter, 2.0 * texel_uv, max_texels * texel_uv);
     float blocker_sum = 0.0;
     float blockers = 0.0;
     const int kSearch = 12;
+    float search_scale = search_uv * inversesqrt(float(kSearch));
     for (int i = 0; i < kSearch; ++i) {
-        vec2 offset = vogelDisk(i, kSearch, rotation) * search_uv;
+        vec2 offset = vogelPoint(i, turn) * search_scale;
         float stored = textureLod(shadow_depth, vec3(uv + offset, float(cascade)), 0.0).r;
         float receiver = depth + dot(depth_gradient, offset);
         if (stored < receiver - 1e-5) {
@@ -579,9 +601,18 @@ float softSunShadow(int cascade, vec2 uv, float depth, float texel_world, vec3 n
     // radio, 32 como mucho): sin huecos entre las muestras bilineales.
     float radius_texels = radius / texel_uv;
     int taps = clamp(int(radius_texels * radius_texels * 0.5), 16, 32);
+    float scale = radius * inversesqrt(float(taps));
+    turn = vec2(turn.x * 0.267499 - turn.y * 0.963558, turn.x * 0.963558 + turn.y * 0.267499);  // 1.3 rad mas
+    // Primero una de cada cuatro. Si no les llega nada y la busqueda (un disco
+    // mayor que este) tampoco encontro un hueco, es sombra entera.
     float lit = 0.0;
-    for (int i = 0; i < taps; ++i) {
-        vec2 offset = vogelDisk(i, taps, rotation + 1.3) * radius;
+    for (int i = 0; i < taps; i += 4) {
+        vec2 offset = vogelPoint(i, turn) * scale;
+        lit += texture(shadow_map, vec4(uv + offset, float(cascade), depth + dot(depth_gradient, offset)));
+    }
+    if (lit <= 0.0 && blockers > float(kSearch) - 0.5) return 0.0;
+    for (int i = 1; i < taps; i += (i & 3) == 3 ? 2 : 1) {
+        vec2 offset = vogelPoint(i, turn) * scale;
         lit += texture(shadow_map, vec4(uv + offset, float(cascade), depth + dot(depth_gradient, offset)));
     }
     return lit / float(taps);
@@ -610,17 +641,13 @@ float skyMapVisibility(vec3 p, vec3 n) {
     float fade = smoothstep(0.04, 0.12, border);
     if (fade <= 0.0) return 1.0;
 
-    float rotation = 0.0;
-    if (lights.environment.w >= 0.0) {
-        vec2 q = gl_FragCoord.xy + 7.123 * lights.environment.w;
-        rotation = fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715)))) * 6.2831853;
-    }
+    vec2 turn = vogelTurn(7.123);
     vec3 origin = p + n * 0.3;
     const int kTaps = 12;
     float blocked = 0.0;
     float total = 0.0;
     for (int i = 0; i < kTaps; ++i) {
-        vec2 disk = vogelDisk(i, kTaps, rotation);
+        vec2 disk = vogelPoint(i, turn) * inversesqrt(float(kTaps));
         vec2 offset = disk * 8.0;
         vec2 uv = (origin.xz + offset - corner) / extent;
         float scene_top = top - textureLod(sky_map_scene, uv, 0.0).r * range;
@@ -799,11 +826,7 @@ float shadowFactor(vec3 world_position, vec3 normal, float n_dot_l, bool far_map
 // no es la copa (una casa, un monte: estan a muchos metros).
 float crownLight(vec3 world_position) {
     float view_depth = -(camera.view * vec4(world_position, 1.0)).z;
-    float rotation = 0.0;
-    if (lights.environment.w >= 0.0) {
-        vec2 q = gl_FragCoord.xy + 3.917 * lights.environment.w;
-        rotation = fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715)))) * 6.2831853;
-    }
+    vec2 turn = vogelTurn(3.917);
     const int kTaps = 4;
     const float kPerMeter = 0.9;
     const float kSpread = 0.45;  // metros alrededor
@@ -816,7 +839,7 @@ float crownLight(vec3 world_position) {
         float spread = kSpread / max(shadows.texel_world_sizes[cascade] * shadows.params.x, 1e-6);
         float light = 0.0;
         for (int i = 0; i < kTaps; ++i) {
-            vec2 uv = ndc.xy * 0.5 + 0.5 + vogelDisk(i, kTaps, rotation) * spread;
+            vec2 uv = ndc.xy * 0.5 + 0.5 + vogelPoint(i, turn) * (0.5 * spread);
             float above = max(ndc.z - textureLod(shadow_depth, vec3(uv, float(cascade)), 0.0).r, 0.0) / per_meter;
             light += exp(-kPerMeter * above);
         }
@@ -834,7 +857,7 @@ float crownLight(vec3 world_position) {
         float spread = max(kSpread, shell) / max(shell * shadows.params.x, 1e-6);
         float light = 0.0;
         for (int i = 0; i < kTaps; ++i) {
-            vec2 uv = coord.xy + vogelDisk(i, kTaps, rotation) * spread;
+            vec2 uv = coord.xy + vogelPoint(i, turn) * (0.5 * spread);
             float above = max(coord.z - textureLod(shadow_depth, vec3(uv, shadows.far_params.w), 0.0).r, 0.0) / per_meter;
             light += exp(-kPerMeter * max(above - shell, 0.0));
         }
@@ -1444,12 +1467,11 @@ vec3 probeDirection(samplerCube probe, vec3 center, vec3 position, vec3 directio
 #endif
 #include "placed_probes.glsl"
 
-// GI a resolucion completa: media de la ventana 4x4 de media resolucion (las
-// 16 rotaciones de ssgi.frag), solo con los texeles de la misma superficie
-// (profundidad y normal parecidas) para no sangrar luz entre objetos.
+// GI a resolucion completa: interpola los texeles de media resolucion de la
+// misma superficie (profundidad y normal parecidas), para no sangrar luz entre
+// objetos.
 vec4 upsampledGi(float center_depth, vec3 normal) {
     ivec2 half_size = textureSize(gi_map, 0);
-    ivec2 full_size = textureSize(g_depth, 0);
     ivec2 base = ivec2(gl_FragCoord.xy) / 2;
     float tolerance = center_depth * 0.08 + 0.05;
 
@@ -1463,11 +1485,51 @@ vec4 upsampledGi(float center_depth, vec3 normal) {
     // corria hacia arriba a la izquierda.
     vec2 center = gl_FragCoord.xy * 0.5 - 0.25;
 
+    vec4 sum = vec4(0.0);
+    float weight_sum = 0.0;
+#ifndef CRAMION_COMPAT
+    // Interpolacion bilineal con los que son de su superficie: el pixel par es
+    // su propio texel y el impar tiene uno a cada lado (la GI ya viene filtrada:
+    // la ventana de 16 no la hacia mas suave y era un quinto de la iluminacion).
+    // Solo los detalles de un pixel se quedan sin ninguno.
+    vec2 f = center - vec2(base);
+    for (int i = 0; i < 4; ++i) {
+        ivec2 o = ivec2(i & 1, i >> 1);
+        vec2 side = mix(1.0 - f, f, vec2(o));
+        ivec2 p = min(base + o, half_size - 1);
+        uvec4 surface = texelFetch(gi_guide, p, 0);
+        float w = (abs(guideDepth(surface) - center_depth) < tolerance ? 1.0 : 0.0) *
+                  max(dot(guideNormal(surface), normal), 0.0) * side.x * side.y;
+        sum += texelFetch(gi_map, p, 0) * w;
+        weight_sum += w;
+    }
+    if (weight_sum > 0.05) return sum / weight_sum;
+
+    // Ninguno: de la ventana 4x4, el de profundidad mas parecida, si es de su
+    // superficie. (De la profundidad basta la mitad de arriba del float.)
+    ivec2 best = ivec2(-1);
+    float least = tolerance;
+    const ivec2 kGather[4] = ivec2[](ivec2(-1, 0), ivec2(0, 0), ivec2(0, -1), ivec2(-1, -1));
+    for (int i = 0; i < 4; ++i) {
+        ivec2 corner = base + ivec2(i & 1, i >> 1) * 2;
+        uvec4 high = textureGather(gi_guide, vec2(corner) / vec2(half_size), 1);
+        vec4 apart = abs(uintBitsToFloat((high << 16) | 0x8000u) - center_depth);
+        for (int k = 0; k < 4; ++k) {
+            if (apart[k] < least) {
+                least = apart[k];
+                best = corner + kGather[k];
+            }
+        }
+    }
+    if (best.x >= 0) {
+        best = min(best, half_size - 1);
+        if (dot(guideNormal(texelFetch(gi_guide, best, 0)), normal) > 0.0) return texelFetch(gi_map, best, 0);
+    }
+#else
+    ivec2 full_size = textureSize(g_depth, 0);
     // center vale base o base + 0.5: la tienda (radio 2) solo tiene peso en
     // base - 1 .. base + 2. La ventana antigua (-2..1) cortaba la tienda por
     // un lado en los pixeles impares.
-    vec4 sum = vec4(0.0);
-    float weight_sum = 0.0;
     for (int y = -1; y <= 2; ++y) {
         for (int x = -1; x <= 2; ++x) {
             // La tienda primero: en los pixeles pares la fila o columna +2
@@ -1485,11 +1547,13 @@ vec4 upsampledGi(float center_depth, vec3 normal) {
             weight_sum += w;
         }
     }
+    if (weight_sum > 0.001) return sum / weight_sum;
+#endif
     // Sin vecinos de la misma superficie (siluetas de un pixel): sin rebote y
     // cielo entero. No el texel mas cercano: en una silueta ese texel es de
     // OTRO objeto (una pared en sombra, un interior) con visibilidad de cielo
     // casi 0, y los bordes se quedaban negros.
-    return weight_sum > 0.001 ? sum / weight_sum : vec4(0.0, 0.0, 0.0, 1.0);
+    return vec4(0.0, 0.0, 0.0, 1.0);
 }
 
 // Perspectiva aerea (Luz fisica del post-procesado): aerialTransmittance y
@@ -2340,7 +2404,10 @@ void main() {
         // (copas, tejados, techos de bloques); se queda la mas oscura de las
         // dos. Los voxeles no: su luz del cielo ya va en la oclusion (por
         // celdas) y el mapa la contaria dos veces.
-        if (!voxel_surface) sky_visibility = min(sky_visibility, skyMapVisibility(world_position, normal));
+        // (El mapa nunca baja de 0.15: a lo que ya ve menos no le cambia nada.)
+        if (!voxel_surface && sky_visibility > 0.15) {
+            sky_visibility = min(sky_visibility, skyMapVisibility(world_position, normal));
+        }
 
         // Difuso: irradiancia del cielo (armonicos esfericos) en la parte que
         // ve el cielo, mas la luz rebotada. Relleno minimo de noche (luz de

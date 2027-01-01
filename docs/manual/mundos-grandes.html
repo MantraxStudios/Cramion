@@ -23,7 +23,7 @@
   <header class="site-header">
     <div class="header-inner">
       <button id="menu-btn" class="icon-btn menu-btn" aria-label="Abrir el menú"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.1</span></a>
+      <a href="index.html" class="brand"><img src="../img/icon.png" alt="" width="24" height="24"><span>Cramion</span><span class="tag">Docs</span><span class="ver">v4.2</span></a>
       <nav class="main-nav" aria-label="Secciones">
         <a href="index.html" data-nav="index">Documentación</a>
         <a href="editor-interfaz.html" data-nav="El editor">Editor</a>
@@ -156,9 +156,14 @@
 
 <h3 id="celdas">World Partition con celdas en disco</h3>
 <p>
-  El <code>WorldPartition</code> reparte los objetos en celdas. Al descargarse, una celda ya no se guarda en memoria: va a un
-  archivo en la caché de la sesión (en el temporal del sistema, que se borra al terminar) y al volver se lee en otro hilo y
-  se recrea por trozos (<em>Objetos por frame</em>).
+  El <code>WorldPartition</code> reparte los objetos en celdas. Las descargadas se guardan en memoria hasta
+  <code>wp.MemoryCacheMB</code> (64 MB; 16 en móvil) y, lo que no cabe, en un archivo en la caché de la sesión (en el temporal
+  del sistema, que se borra al terminar). Al volver, una celda se lee en otro hilo y se recrea por trozos (<em>Objetos por
+  frame</em>).
+</p>
+<p>
+  Al empezar, el juego carga primero las celdas cercanas a las fuentes y prepara los modelos y materiales del resto mientras
+  se juega: un mapa grande no tarda más en abrirse por lo que queda lejos.
 </p>
 <p>
   Con <strong>Celdas en disco</strong> activo, al guardar la escena el editor escribe los objetos que se descargan en
@@ -239,7 +244,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.1. Gratis para hacer y vender tus juegos.</span>
+      <span class="foot-brand"><img src="../img/icon.png" alt="" width="20" height="20">Cramion Engine · manual de la 4.2. Gratis para hacer y vender tus juegos.</span>
       <nav>
         <a href="../index.html">Web</a>
         <a href="../store/index.html">Assets</a>
@@ -355,7 +360,7 @@
     let suggested = [], indexing = null;
     const loadIndex = () => indexing ??= new Promise((ok, fail) => {
       const s = document.createElement("script");
-      s.src = "search.js?v=ab0e753862"; s.onload = ok; s.onerror = fail;
+      s.src = "search.js?v=8ded8b3053"; s.onload = ok; s.onerror = fail;
       document.head.append(s);
     }).then(() => { suggested = window.CRAMION_SEARCH.filter(e => e.d).slice(0, 8); })
       .catch(() => { indexing = null; });

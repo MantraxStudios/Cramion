@@ -37,7 +37,7 @@ bool movedSinceBake(const core::Mat4& now, const std::array<float, 12>& baked, c
 
 }  // namespace
 
-void RenderSync::assignLightmap(scene::Actor& actor, Entity e, const MeshRenderer& renderer_component,
+std::uint8_t RenderSync::assignLightmap(scene::Actor& actor, Entity e, const MeshRenderer& renderer_component,
                                 const asset::ModelData& data, gfx::VulkanRenderer& renderer) {
     // Primer actor de un frame nuevo: lo contado en el anterior.
     if (lightmap_frame_ != frame_) {
@@ -60,15 +60,15 @@ void RenderSync::assignLightmap(scene::Actor& actor, Entity e, const MeshRendere
     }
     if (lightmap_index_.empty() || renderer_component.lightmap_scale <= 0.0f || renderer_component.mesh ||
         !renderer_component.model.valid() || data.lightmap_uvs.empty() || data.lightmap_layout_hash == 0) {
-        return;
+        return 0;
     }
     const auto it = lightmap_index_.find(e.uuid());
-    if (it == lightmap_index_.end() || it->second >= baked.lightmaps.records.size()) return;
+    if (it == lightmap_index_.end() || it->second >= baked.lightmaps.records.size()) return 0;
     const gfx::LightmapRecord& r = baked.lightmaps.records[it->second];
     const Uuid& model = renderer_component.model.uuid;
     if (r.model[0] != model.high || r.model[1] != model.low || r.part != renderer_component.part ||
         r.layout_hash != data.lightmap_layout_hash || r.page == gfx::kLightmapNone) {
-        return;
+        return 0;
     }
     actor.lightmap_layer = static_cast<std::int32_t>(r.page);
     actor.lightmap_scale_offset = r.scale_offset;
@@ -77,7 +77,9 @@ void RenderSync::assignLightmap(scene::Actor& actor, Entity e, const MeshRendere
     const auto& origin = e.world()->origin();
     const core::Vec3 offset{static_cast<float>(origin.x - baked.world_origin[0]), static_cast<float>(origin.y - baked.world_origin[1]),
                             static_cast<float>(origin.z - baked.world_origin[2])};
-    if (movedSinceBake(actor.transform, r.world, offset)) ++stale_counting_;
+    if (!movedSinceBake(actor.transform, r.world, offset)) return 1;
+    ++stale_counting_;
+    return 3;
 }
 
 }  // namespace cramion::ecs

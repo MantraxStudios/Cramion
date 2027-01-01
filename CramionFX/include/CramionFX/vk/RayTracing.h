@@ -224,6 +224,9 @@ public:
     RayTracing& operator=(const RayTracing&) = delete;
 
     void create(const VulkanDevice& device);
+    // Sus pipelines, ya: con los de las demas pasadas (PipelineBatch), antes de la primera
+    // escena. Sin llamarla los crea build, que es cuando hacen falta seguro.
+    void prepare();
     void destroy();
 
     // Sube la escena: buffers, BLAS, materiales, texturas y los pipelines.

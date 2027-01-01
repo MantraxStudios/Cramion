@@ -138,6 +138,10 @@ struct BuildConfig {
     // (pack_mode=extraer en game.ini); 2 en su sitio siempre (sin mirar los
     // scripts).
     int pack_mode = 0;
+    // En su sitio, los archivos y carpetas (relativos a Assets, con '*' si hace falta) que los
+    // scripts abren por su cuenta: el juego saca a disco solo esos (pack_loose= en game.ini).
+    // Con alguno, Directo no pasa a Extraer.
+    std::vector<std::string> loose_files;
 };
 
 struct BuildConfigs {

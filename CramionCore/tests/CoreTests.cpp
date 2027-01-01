@@ -182,6 +182,21 @@ void testSerialization() {
     World odd_world;
     check(deserializeWorld(odd_world, odd), "escena con campos raros");
     Entity raro = odd_world.findByName("Raro");
+    {
+        // firstWithTag: la primera en el orden de la jerarquia, activa o no.
+        World tags;
+        const Entity loose = tags.create("Suelta");
+        const Entity root = tags.create("Raiz");
+        Entity late = tags.create("Tarde");
+        late.setTag("Boss");
+        Entity child = tags.create("Hijo", root);
+        child.setTag("Boss");
+        child.setActive(false);
+        check(tags.firstWithTag("Boss") == child, "firstWithTag: el hijo de la raiz anterior, aunque este apagado");
+        check(tags.findWithTag("Boss") == late, "findWithTag: la primera activa");
+        check(tags.firstWithTag("Untagged") == loose && !tags.firstWithTag("Nada").valid() && !tags.firstWithTag("").valid(),
+              "firstWithTag: sin etiqueta, desconocida y vacia");
+    }
     check(raro.valid() && approx(raro.worldPosition(), {1.0f, 2.0f, 3.0f}), "campos parciales");
 }
 

@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/FoliagePass.h"
 
 #include "CramionFX/asset/Dds.h"
@@ -161,6 +162,16 @@ FoliageInstance FoliageInstance::make(const core::Vec3& position, float yaw_radi
 // Creacion
 // -----------------------------------------------------------------------------
 
+namespace {
+
+// Las de un proyecto que no pide otras (setSpecies).
+std::vector<asset::TreeSpecies> defaultSpecies() {
+    return {asset::treePreset(asset::TreeKind::Pine), asset::treePreset(asset::TreeKind::Oak),
+            asset::treePreset(asset::TreeKind::Birch)};
+}
+
+}  // namespace
+
 void FoliagePass::create(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& frame_layout,
                          std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats, vk::Format depth_format, vk::Format shadow_format,
                          std::uint32_t frames_in_flight) {
@@ -189,7 +200,7 @@ void FoliagePass::create(const VulkanDevice& device, const vk::raii::DescriptorS
         vk::ComputePipelineCreateInfo pipeline{};
         pipeline.stage = vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, *module, "main"};
         pipeline.layout = *cull_layout_;
-        cull_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline);
+        PipelineBatch::into(cull_pipeline_, [&] { return compat::makeComputePipeline(device, pipeline); });
     }
     // Lo mismo para los mapas de sombra: 0 instancias, 1 listas, 2 comandos,
     // 3 esferas de los arboles, 4 mapas de este frame.
@@ -210,7 +221,7 @@ void FoliagePass::create(const VulkanDevice& device, const vk::raii::DescriptorS
         vk::ComputePipelineCreateInfo pipeline{};
         pipeline.stage = vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, *module, "main"};
         pipeline.layout = *shadow_cull_layout_;
-        shadow_cull_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline);
+        PipelineBatch::into(shadow_cull_pipeline_, [&] { return compat::makeComputePipeline(device, pipeline); });
     }
     // Dibujo: set 0 = el de la geometria (camara, lluvia, decals), set 1 = instancias y visibles.
     {
@@ -249,8 +260,7 @@ void FoliagePass::create(const VulkanDevice& device, const vk::raii::DescriptorS
     // tiempo de generarlas) se hacen con los primeros arboles (setInstances),
     // en otro hilo (requestTextures): antes ocupaban memoria en cualquier
     // escena, sin un arbol.
-    species_ = {asset::treePreset(asset::TreeKind::Pine), asset::treePreset(asset::TreeKind::Oak),
-                asset::treePreset(asset::TreeKind::Birch)};
+    species_ = defaultSpecies();
     bounds_.create(device, sizeof(core::Vec4) * kTrees, vk::BufferUsageFlagBits::eStorageBuffer,
                    vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
     // El aspecto realista necesita BC7 y su archivo de hojas (en los moviles, el clasico).
@@ -424,14 +434,14 @@ void FoliagePass::createPipelines(const VulkanDevice& device, std::array<vk::For
         info.pDynamicState = &dynamic;
         info.layout = *draw_layout_;
         if (psx) {  // (setPsx: solo esta)
-            psx_pipeline_ = compat::makeGraphicsPipeline(device, info);
+            PipelineBatch::into(psx_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
             impostors_.createPsx();
             return;
         }
-        gbuffer_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        PipelineBatch::into(gbuffer_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
         if (device.fillModeNonSolidSupported()) {
             raster.polygonMode = vk::PolygonMode::eLine;
-            gbuffer_wire_pipeline_ = compat::makeGraphicsPipeline(device, info);
+            PipelineBatch::into(gbuffer_wire_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
             raster.polygonMode = vk::PolygonMode::eFill;
         }
     }
@@ -469,10 +479,10 @@ void FoliagePass::createPipelines(const VulkanDevice& device, std::array<vk::For
         info.layout = *draw_layout_;
         // Los impostores de los lejanos (nada en el modo compatible).
         impostors_.create(device, *frame_layout, draw_set_layout_, vertex_input, gbuffer_formats, depth_format, sizeof(DrawPush));
-        shadow_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        PipelineBatch::into(shadow_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
         if (shadowViewsSupported()) {
             info.stageCount = 1;
-            trunk_shadow_pipeline_ = compat::makeGraphicsPipeline(device, info);
+            PipelineBatch::into(trunk_shadow_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
             silhouettes_.create(device, draw_set_layout_, vertex_input, shadow_format, sizeof(DrawPush));
         }
     }
@@ -745,10 +755,19 @@ bool FoliagePass::adoptSpeciesMeshes(SpeciesMeshes& m) {
     return true;
 }
 
+void FoliagePass::prepareMeshes(const VulkanDevice& device) {
+    prepared_meshes_ = std::async(std::launch::async, [&device] {
+        return buildSpeciesMeshes(device, defaultSpecies(), false, device.rayTracingSupported(), TextureNeed::None);
+    });
+}
+
 void FoliagePass::buildMeshes() {
     // Solo al crear el pase (aun no hay frames en vuelo).
-    std::unique_ptr<SpeciesMeshes> m =
-        buildSpeciesMeshes(*device_, species_, false, device_->rayTracingSupported(), TextureNeed::None);
+    std::unique_ptr<SpeciesMeshes> m;
+    if (prepared_meshes_.valid()) m = prepared_meshes_.get();
+    if (!m || m->species != species_) {
+        m = buildSpeciesMeshes(*device_, species_, false, device_->rayTracingSupported(), TextureNeed::None);
+    }
     adoptSpeciesMeshes(*m);
 }
 

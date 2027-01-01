@@ -7,6 +7,7 @@
 #include "CramionCore/asset/AssetDatabase.h"
 
 #include <CramionFX/CramionFX.h>
+#include <CramionFX/asset/LodCache.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -122,6 +123,19 @@ public:
     // Las texturas incrustadas de un .crdata tal como estan (sin decodificar,
     // con su uso: TextureData::usage), sin las mallas: exportar el juego.
     static std::vector<asset::TextureData> readModelTextures(const std::filesystem::path& file);
+    // Exportar el juego: lo que se calcula de cada pieza de un modelo, ya hecho: sus
+    // niveles de detalle en `lod_folder` (CramionFX/asset/LodCache.h) y sus meshlets en
+    // `meshlet_folder` (Meshlets.h; vacia = no). Nada si el .crdata no es un modelo o no
+    // hay que llevar nada. Con `uvs` (iluminacion horneada), lo de las mallas partidas de
+    // esa escena. Cualquier hilo.
+    struct ShippedGeometry {
+        std::vector<asset::ShippedLods> lods;
+        std::vector<std::filesystem::path> meshlets;
+    };
+    static ShippedGeometry shipModelGeometry(const Uuid& uuid, const std::filesystem::path& file,
+                                             const std::filesystem::path& lod_folder,
+                                             const std::filesystem::path& meshlet_folder,
+                                             const lighting::LightmapUvSet* uvs = nullptr);
     // Colores de los materiales de un modelo para el horneado de luz: lee el
     // .crdata con sus texturas, resuelve las perezosas y devuelve, por pieza y
     // por material, el color medio (MaterialColors). `wanted`: que piezas

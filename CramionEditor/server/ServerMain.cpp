@@ -19,6 +19,7 @@
 #include <CramionCore/ai/Crowd.h>
 #include <CramionCore/asset/AssetDatabase.h>
 #include <CramionCore/asset/AssetManager.h>
+#include <CramionFX/asset/LodCache.h>
 #include <CramionCore/audio/Audio.h>
 #include <CramionCore/cvar/CVar.h>
 #include <CramionCore/scripting/GameTime.h>
@@ -143,12 +144,14 @@ std::optional<project::ProjectInfo> openGame(std::filesystem::path folder) {
         // Ademas del id, el manifiesto de lo descomprimido (ROADMAP 3.5): lo
         // que falte o haya cambiado se vuelve a sacar del paquete
         // (verify_assets= de game.ini: none, quick o full).
-        const project::PackFolderCheck check = project::checkPackFolder(
-            out, id, project::packCheckFromText(readIniValue(folder / "game.ini", "verify_assets")));
+        const project::PackCheck verify = project::packCheckFromText(readIniValue(folder / "game.ini", "verify_assets"));
+        const project::PackFolderCheck check = project::checkPackFolder(out, id, verify);
         if (check.full) {
             std::cout << "[Servidor] Descomprimiendo " << pack.filename().string() << "...\n";
             std::string error;
-            if (!project::extractPackFolder(pack, out, id, nullptr, &error)) {
+            project::PackUnpack how;
+            how.keep = verify != project::PackCheck::Full;
+            if (!project::extractPackFolder(pack, out, id, nullptr, &error, 0, 0, &how)) {
                 std::cerr << "[Servidor] No se pudo descomprimir: " << error << "\n";
                 return std::nullopt;
             }
@@ -273,6 +276,7 @@ int main(int argc, char** argv) {
     database.open(project->assetsFolder());
     assets::AssetManager asset_manager(database);
     asset_manager.setCacheFolder(dataFolder("Servers") / "Cache" / project->name);
+    asset::setAutomaticLods(false);  // no dibuja: los modelos son solo para las colisiones
     terrain::TerrainStore terrains;
     terrains.setRoot(project->assetsFolder());
 

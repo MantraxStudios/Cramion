@@ -54,6 +54,9 @@ struct DrawCommand {  // VkDrawIndexedIndirectCommand
 layout(std430, set = 0, binding = 1) readonly buffer Clusters { Cluster clusters[]; };
 layout(std430, set = 0, binding = 2) buffer Visibility { uint visible[]; };
 layout(std430, set = 0, binding = 3) writeonly buffer Commands { DrawCommand commands[]; };
+// Por lote, (x, y, z): x = cuantos clusteres visibles. Es a la vez el contador de
+// vkCmdDrawIndexedIndirectCount y los grupos de vkCmdDrawMeshTasksIndirectEXT (y
+// = z = 1 en cuanto hay alguno; a cero no se lanza nada). GpuCulling::kCountSize.
 layout(std430, set = 0, binding = 4) buffer Counts { uint counts[]; };
 // 0 = dibujados en la fase 0, 1 = en la fase 1, 2 = tapados, 3 = fuera de vista.
 layout(std430, set = 0, binding = 5) buffer Stats { uint stats[]; };
@@ -128,7 +131,12 @@ bool occluded(vec3 low, vec3 high) {
 }
 
 void emit(Cluster cluster) {
-    uint index = atomicAdd(counts[cluster.group], 1u);
+    uint count = cluster.group * 3u;
+    uint index = atomicAdd(counts[count], 1u);
+    if (index == 0u) {
+        counts[count + 1u] = 1u;
+        counts[count + 2u] = 1u;
+    }
     // Con mesh shaders el mismo hueco lleva los meshlets del cluster (en
     // instance_count y vertex_offset, que el task shader lee asi).
     commands[cluster.first_slot + index] =

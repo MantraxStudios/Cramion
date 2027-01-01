@@ -52,6 +52,14 @@ struct ExportPackJob {
     // las de la interfaz y las de los modelos.
     bool compress_textures = false;
     std::vector<asset::TextureData> material_textures;
+    // Los niveles de detalle de cada modelo, ya hechos (CramionFX/asset/LodCache.h),
+    // en LodCache/: el juego no los calcula en el PC de quien juega.
+    // Y sus meshlets (asset/Meshlets.h), en MeshletCache/.
+    bool ship_lods = true;
+    // Los shaders de los materiales (.crshader) ya compilados, en SpirvCache/: el juego
+    // no los compila al cargar. (Android no tiene compilador y los lleva siempre, al lado
+    // de cada archivo.)
+    bool ship_shaders = true;
     // Android: texturas de movil (0 nada, 1 ASTC, 2 ASTC + ETC2) y los
     // .crshader compilados a SPIR-V.
     bool android = false;
@@ -82,14 +90,16 @@ std::vector<std::string> scriptsReadingGameFolder(const std::filesystem::path& a
 // Leer el paquete al exportar (BuildConfig::pack_mode). Con Directo (0) y
 // algun script de scriptsReadingGameFolder, el juego se exporta con Extraer
 // (como hasta la 3.0): un juego ya publicado cuyos scripts leen esa carpeta
-// (Horizonz: el editor de texturas) sigue igual al volver a exportarlo.
-// Directo siempre (2) no cambia nada (solo avisa); Extraer (1) ya escribe su
-// linea en buildConfigIni.
+// (Horizonz: el editor de texturas) sigue igual al volver a exportarlo. Con
+// los archivos que leen apuntados en `loose` (BuildConfig::loose_files) se
+// queda en Directo: el juego saca a disco solo esos. Directo siempre (2) no
+// cambia nada (solo avisa); Extraer (1) ya escribe su linea en buildConfigIni.
 struct ExportPackMode {
     std::string ini;      // linea mas para game.ini ("pack_mode=extraer\n") o vacia
     std::string warning;  // aviso para el resumen de la exportacion (vacio: nada que decir)
 };
-ExportPackMode exportPackMode(int pack_mode, const std::filesystem::path& assets_root);
+ExportPackMode exportPackMode(int pack_mode, const std::filesystem::path& assets_root,
+                              const std::vector<std::string>& loose = {});
 
 }  // namespace cramion::editor
 

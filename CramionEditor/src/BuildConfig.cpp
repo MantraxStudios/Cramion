@@ -108,6 +108,7 @@ BuildConfigs loadBuildConfigs(const std::filesystem::path& file) {
                 };
                 strings("build_scenes", b.build_scenes);
                 strings("always_include", b.always_include);
+                strings("loose_files", b.loose_files);
                 out.configs.push_back(std::move(b));
             }
         } catch (const std::exception&) {
@@ -176,6 +177,7 @@ bool saveBuildConfigs(const std::filesystem::path& file, const BuildConfigs& con
         list.back()["build_scenes"] = b.build_scenes;
         list.back()["always_include"] = b.always_include;
         list.back()["pack_mode"] = b.pack_mode;
+        list.back()["loose_files"] = b.loose_files;
     }
     const json root = {{"format", "CramionBuildConfigs"}, {"version", 1}, {"active", configs.active}, {"configs", list}};
     std::error_code e;
@@ -221,6 +223,13 @@ std::string buildConfigIni(const BuildConfig& config, const std::string& game_na
     if (config.verify_assets == 2) ini << "verify_assets=full\n";
     // El paquete en su sitio (3.1) salvo que se pida descomprimirlo.
     if (config.pack_mode == 1) ini << "pack_mode=extraer\n";
+    if (config.pack_mode != 1) {
+        std::string loose;
+        for (const std::string& item : config.loose_files) {
+            if (item.find_first_of(";\r\n") == std::string::npos) loose += (loose.empty() ? "" : ";") + item;
+        }
+        if (!loose.empty()) ini << "pack_loose=" << loose << "\n";
+    }
     return ini.str();
 }
 

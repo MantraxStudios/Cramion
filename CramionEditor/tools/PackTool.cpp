@@ -16,8 +16,11 @@
 //   --level <n>           nivel de zstd (6, como el editor)
 //   --no-batching         sin static batching
 //   --no-textures         sin las texturas comprimidas (TextureCache/)
+//   --no-lods             sin los niveles de detalle ya hechos (LodCache/)
 //   --pack-only           solo Game/<Juego>.crpack y game.ini (sin copiar el reproductor)
 //   --ini <linea>         una linea mas para game.ini (por ejemplo pack_mode=extraer)
+//
+//   cramion_pack_tool --unpack <archivo.crpack> <carpeta>     saca lo que lleva un paquete
 //
 // Sale <carpeta>/<Juego>/<Juego>.exe con Game/<Juego>.crpack, como la
 // exportacion del editor. Usa (y completa) la cache de texturas del proyecto
@@ -30,7 +33,11 @@
 #include <CramionCore/asset/AssetDatabase.h>
 #include <CramionCore/asset/AssetManager.h>
 #include <CramionCore/ecs/RenderSync.h>
+#include <CramionCore/project/Pack.h>
 #include <CramionCore/project/Project.h>
+#include <CramionFX/asset/LodCache.h>
+#include <CramionFX/asset/Meshlets.h>
+#include <CramionFX/vk/ShaderCompiler.h>
 #include <CramionFX/asset/TextureCompression.h>
 
 #include <atomic>
@@ -86,8 +93,25 @@ bool copyFile(const std::filesystem::path& from, const std::filesystem::path& to
 
 void usage() {
     std::cerr << "Uso: cramion_pack_tool <proyecto> <carpeta> [--name <Juego>] [--player <carpeta>] [--scripts <dll>]\n"
-                 "                         [--scene <ruta>] [--level <n>] [--no-batching] [--no-textures] [--pack-only]\n"
-                 "                         [--ini <linea>]\n";
+                 "                         [--scene <ruta>] [--level <n>] [--no-batching] [--no-textures] [--no-lods] [--pack-only]\n"
+                 "                         [--ini <linea>]\n"
+                 "     cramion_pack_tool --unpack <archivo.crpack> <carpeta>\n";
+}
+
+// --unpack: los archivos de un paquete, a una carpeta (lo que ya hubiera en ella se queda).
+int unpack(const std::filesystem::path& pack, const std::filesystem::path& folder) {
+    const auto started = std::chrono::steady_clock::now();
+    std::vector<project::PackEntry> entries;
+    std::string error;
+    if (!project::readPackIndex(pack, entries, &error) || !project::extractPack(pack, folder, {}, &error)) {
+        std::cerr << error << '\n';
+        return 1;
+    }
+    std::uint64_t bytes = 0;
+    for (const project::PackEntry& e : entries) bytes += e.size;
+    std::cout << entries.size() << " archivos, " << (bytes >> 20) << " MB en "
+              << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() << " s\n";
+    return 0;
 }
 
 }  // namespace
@@ -101,6 +125,7 @@ int wmain(int argc, wchar_t** wargv) {
 int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
 #endif
+    if (args.size() == 3 && args[0] == "--unpack") return unpack(fromUtf8(args[1]), fromUtf8(args[2]));
     std::vector<std::string> positional;
     std::string name;
     std::string scene;
@@ -110,6 +135,7 @@ int main(int argc, char** argv) {
     int level = 6;
     bool batching = true;
     bool textures = true;
+    bool lods = true;
     bool pack_only = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -130,6 +156,8 @@ int main(int argc, char** argv) {
             batching = false;
         } else if (a == "--no-textures") {
             textures = false;
+        } else if (a == "--no-lods") {
+            lods = false;
         } else if (a == "--pack-only") {
             pack_only = true;
         } else if (!a.empty() && a[0] == '-') {
@@ -162,6 +190,9 @@ int main(int argc, char** argv) {
     assets::AssetManager manager(database);
     manager.setCacheFolder(info->libraryFolder() / "Cache");
     asset::setTextureCacheFolder(info->libraryFolder() / "Cache" / "Textures");
+    asset::setLodCacheFolder(info->libraryFolder() / "Cache" / "Lods");
+    asset::setMeshletCacheFolder(info->libraryFolder() / "Cache" / "Meshlets");
+    gfx::shaders::setSpirvCacheFolder(info->libraryFolder() / "Cache" / "Spirv");
 
     // Escena inicial: --scene, la de la configuracion o la del proyecto.
     std::filesystem::path first_scene;
@@ -232,6 +263,7 @@ int main(int argc, char** argv) {
     job.static_batching = batching && config.static_batching;
     job.batch_cache = info->libraryFolder() / "ExportCache" / "StaticBatches";
     job.compress_textures = textures && asset::textureCacheWritable();
+    job.ship_lods = lods;
     std::atomic<std::uint64_t> done{0};
     std::atomic<std::uint64_t> total{0};
     std::atomic<bool> cancel{false};
@@ -257,7 +289,7 @@ int main(int argc, char** argv) {
                                         config.script_sources);
     // Como el editor: con Directo, si un script lee por su cuenta la carpeta de
     // datos del juego, se exporta con Extraer (exportPackMode).
-    const editor::ExportPackMode pack_read = editor::exportPackMode(config.pack_mode, info->assetsFolder());
+    const editor::ExportPackMode pack_read = editor::exportPackMode(config.pack_mode, info->assetsFolder(), config.loose_files);
     if (!pack_read.warning.empty()) std::cout << "[Paquete] " << pack_read.warning << std::endl;
     if (job.compress_textures) {
         ecs::RenderSync sync(manager);

@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/OverlayPass.h"
 
 #include "CramionFX/vk/StrokeFont.h"
@@ -42,10 +43,15 @@ void OverlayPass::create(const VulkanDevice& device, vk::Format color_format,
     layout_info.setPushConstantRanges(push_range);
     layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
 
-    visible_pipeline_ =
-        createPipeline(device, color_format, depth_format, vk::CompareOp::eLessOrEqual);
-    occluded_pipeline_ = createPipeline(device, color_format, depth_format, vk::CompareOp::eGreater);
-    top_pipeline_ = createPipeline(device, color_format, depth_format, vk::CompareOp::eAlways);
+    PipelineBatch::into(visible_pipeline_, [&] {
+        return createPipeline(device, color_format, depth_format, vk::CompareOp::eLessOrEqual);
+    });
+    PipelineBatch::into(occluded_pipeline_, [&] {
+        return createPipeline(device, color_format, depth_format, vk::CompareOp::eGreater);
+    });
+    PipelineBatch::into(top_pipeline_, [&] {
+        return createPipeline(device, color_format, depth_format, vk::CompareOp::eAlways);
+    });
 
     buffers_.resize(frames_in_flight);
     vertex_counts_.assign(frames_in_flight, 0);

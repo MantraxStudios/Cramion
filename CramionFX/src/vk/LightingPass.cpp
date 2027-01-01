@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/LightingPass.h"
 
 #include "CramionFX/vk/GBuffer.h"
@@ -31,7 +32,7 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
 
     // --- Descriptores ---
     compat_ = device.compatMode();
-    std::array<vk::DescriptorSetLayoutBinding, 35> bindings{};
+    std::array<vk::DescriptorSetLayoutBinding, 36> bindings{};
 
     bindings[0].binding = 0;
     bindings[0].descriptorType = vk::DescriptorType::eUniformBuffer;
@@ -168,6 +169,12 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
     bindings[kCoatBinding].descriptorCount = 1;
     bindings[kCoatBinding].stageFlags = vk::ShaderStageFlagBits::eFragment;
 
+    // Binding 35: profundidad y normal de cada texel de la GI (gi_guide.comp).
+    bindings[kGiGuideBinding].binding = kGiGuideBinding;
+    bindings[kGiGuideBinding].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+    bindings[kGiGuideBinding].descriptorCount = 1;
+    bindings[kGiGuideBinding].stageFlags = vk::ShaderStageFlagBits::eFragment;
+
     // Modo compatible: sin los que el shader no declara (16 texturas).
     std::vector<vk::DescriptorSetLayoutBinding> used;
     for (const vk::DescriptorSetLayoutBinding& binding : bindings) {
@@ -186,7 +193,7 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
     // --- Pipelines ---
     color_format_ = color_format;
     const vk::raii::ShaderModule fragment_module = shaders::loadModule(device, "lighting.frag.spv");
-    pipeline_ = makePipeline(device, fragment_module, nullptr);
+    PipelineBatch::into(pipeline_, [&] { return makePipeline(device, fragment_module, nullptr); });
 
     // La ligera: la misma con kLite = true (en el modo compatible el shader
     // ya es el ligero).
@@ -197,7 +204,7 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
         specialization.setMapEntries(entry);
         specialization.dataSize = sizeof(VkBool32);
         specialization.pData = &lite;
-        lite_pipeline_ = makePipeline(device, fragment_module, &specialization);
+        PipelineBatch::into(lite_pipeline_, [&] { return makePipeline(device, fragment_module, &specialization); });
     }
     // La del movil en Baja: kLite y kMobile (lighting.frag, mobileMain).
     {
@@ -216,11 +223,16 @@ void LightingPass::create(const VulkanDevice& device, vk::Format color_format) {
         } catch (const std::exception&) {
             mobile_module.reset();
         }
-        mobile_pipeline_ = makePipeline(device, mobile_module ? *mobile_module : fragment_module, &specialization);
+        PipelineBatch::into(mobile_pipeline_, [&] {
+            return makePipeline(device, mobile_module ? *mobile_module : fragment_module, &specialization);
+        });
         // UNLIT: la del modo Unlit del juego (lighting_unlit.frag: solo unlitMain). Sin el shader
         // (instalacion antigua), la del movil.
         try {
-            unlit_pipeline_ = makePipeline(device, shaders::loadModule(device, "lighting_unlit.frag.spv"), &specialization);
+            const PipelineBatch::Optional optional;
+            PipelineBatch::into(unlit_pipeline_, [&] {
+                return makePipeline(device, shaders::loadModule(device, "lighting_unlit.frag.spv"), &specialization);
+            });
         } catch (const std::exception& e) {
             std::cerr << "[Vulkan] Sin iluminacion Unlit (lighting_unlit.frag): " << e.what() << "\n";
             unlit_pipeline_ = nullptr;
@@ -321,7 +333,7 @@ vk::raii::Pipeline LightingPass::makePipeline(const VulkanDevice& device, const 
 
 bool LightingPass::hasBinding(std::uint32_t binding) const {
     if (binding == kPsxBinding) return true;
-    if (!compat_) return binding <= 32 || binding == kCoatBinding;
+    if (!compat_) return binding <= 32 || binding == kCoatBinding || binding == kGiGuideBinding;
     switch (binding) {
         case 19: case 21: case 22: case 24: case 25: case 26: case 27: case 28: case 31: return false;
         default: return binding <= 30;

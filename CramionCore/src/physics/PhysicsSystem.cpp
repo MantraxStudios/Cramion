@@ -821,6 +821,7 @@ struct PhysicsSystem::Impl {
     std::unique_ptr<JPH::PhysicsSystem> system;
 
     MeshProvider mesh_provider;
+    MeshProvider mesh_peek;
     TerrainProvider terrain_provider;
     // Geometria estatica sin entidad (setStaticMesh): los datos se quedan
     // entre mundos fisicos; el cuerpo solo existe con el mundo creado.
@@ -1661,7 +1662,19 @@ struct PhysicsSystem::Impl {
 
     ecs::World* world = nullptr;
     std::vector<entt::entity> sync_candidates;
-    std::vector<std::uint8_t> sync_unchanged;  // por candidato: 1 = ya mirado en paralelo, nada que hacer
+    std::vector<std::uint8_t> sync_unchanged;  // por candidato: un QuickCheck (lo mirado en paralelo)
+    // v42: lo que se vio de cada candidato la ultima vez que no cambio. Con la
+    // misma version de su Transform y la misma firma, su cuerpo sigue bien: ni se
+    // busca en `entries` (un mapa de miles) ni se compara su matriz. Vale
+    // mientras la lista y `entries` sean los mismos (entries_epoch).
+    struct SettledCandidate {
+        std::uint64_t version = ~0ull;  // Transform::version
+        std::uint64_t signature = 0;
+        BodyEntry* entry = nullptr;     // nulo: sin mirar
+    };
+    std::vector<SettledCandidate> sync_settled;
+    std::uint64_t entries_epoch = 1;  // sube si `entries` gana o pierde algo
+    std::uint64_t settled_epoch = 0;
     std::uint64_t sync_generation = 0;
     // Sincronizacion incremental en edicion (ver sync): de que mundo y
     // estructura es la lista de candidatos, por donde va la tanda rotatoria y
@@ -1895,14 +1908,17 @@ struct PhysicsSystem::Impl {
     // como sus normales).
     static void meshTriangles(const asset::ModelData& data, JPH::VertexList& vertices,
                               JPH::IndexedTriangleList& triangles) {
-        vertices.reserve(data.vertices.size());
-        for (const asset::SkinnedVertex& v : data.vertices) {
-            vertices.push_back(JPH::Float3(v.position.x, v.position.y, v.position.z));
+        // (sin los de los niveles de detalle, que van detras)
+        const std::size_t count = data.lod0VertexCount();
+        vertices.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const Vec3& p = data.vertices[i].position;
+            vertices.push_back(JPH::Float3(p.x, p.y, p.z));
         }
         triangles.reserve(data.indices.size() / 3);
         for (std::size_t i = 0; i + 2 < data.indices.size(); i += 3) {
             std::uint32_t i0 = data.indices[i], i1 = data.indices[i + 1], i2 = data.indices[i + 2];
-            if (i0 >= data.vertices.size() || i1 >= data.vertices.size() || i2 >= data.vertices.size()) continue;
+            if (i0 >= count || i1 >= count || i2 >= count) continue;
             // La cara de delante de Jolt es la antihoraria respecto a su
             // normal: se orienta cada triangulo con las normales de la
             // malla (los modelos importados no siempre coinciden).
@@ -1940,6 +1956,7 @@ struct PhysicsSystem::Impl {
                 // triangulos y el arbol, en el hilo.
                 pending->copy = std::make_shared<asset::ModelData>();
                 pending->copy->vertices = data.vertices;
+                pending->copy->lod0_vertices = data.lod0_vertices;
                 pending->copy->indices = data.indices;
                 pending->material = material;
                 pending->generation = generation;
@@ -1977,10 +1994,11 @@ struct PhysicsSystem::Impl {
 
         // Envolvente convexa (como mucho ~4000 puntos: se submuestrea).
         JPH::Array<JPH::Vec3> points;
-        const std::size_t stride = std::max<std::size_t>(1, data.vertices.size() / 4000);
+        const std::size_t count = data.lod0VertexCount();
+        const std::size_t stride = std::max<std::size_t>(1, count / 4000);
         Vec3 lo{1e30f, 1e30f, 1e30f};
         Vec3 hi{-1e30f, -1e30f, -1e30f};
-        for (std::size_t i = 0; i < data.vertices.size(); ++i) {
+        for (std::size_t i = 0; i < count; ++i) {
             const Vec3& p = data.vertices[i].position;
             lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
             hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
@@ -2958,6 +2976,60 @@ struct PhysicsSystem::Impl {
         return bodiesInBox(Vec3{lo.x - 1.0f, lo.y - 1.0f, lo.z - 1.0f}, Vec3{hi.x + 1.0f, hi.y + 3.0f, hi.z + 1.0f});
     }
 
+    // Lanza el calculo del collider de un terreno (en lugar del que tuviera en marcha).
+    void launchTerrain(entt::entity handle, std::uint64_t key, std::uint64_t generation, const terrain::TerrainData& data,
+                       const terrain::Terrain& t, bool urgent) {
+        if (const auto old = pending_terrain.find(handle); old != pending_terrain.end()) {
+            old->second.build->cancel->cancelled.store(true, std::memory_order_release);
+        }
+        auto build = std::make_shared<TerrainBuild>();
+        build->snapshot = data.snapshot();  // hilo principal: inmutable desde aqui
+        build->height = t.height;
+        build->size = t.size;
+        ColliderMaterial material;
+        material.friction = t.friction;
+        build->material = materialFor(material);
+        jobs::schedule([build]() { build->run(); }, nullptr, urgent ? jobs::Priority::High : jobs::Priority::Normal);
+        PendingTerrain& fresh = pending_terrain[handle];
+        fresh = PendingTerrain{};
+        fresh.key = key;
+        fresh.generation = generation;
+        fresh.build = std::move(build);
+    }
+
+    static std::uint64_t terrainKeyOf(const terrain::TerrainData& data) {
+        return data.collisionVersion() * 1000003ull ^ reinterpret_cast<std::uintptr_t>(&data);
+    }
+    static std::uint64_t pendingTerrainKey(std::uint64_t signature, std::uint64_t terrain_key) {
+        return (signature * 0x9E3779B97F4A7C15ull) ^ terrain_key;
+    }
+
+    // Con sync_blocking todos los terrenos se terminan en esta misma pasada: se
+    // lanzan antes a la vez (uno detras de otro, las teselas de alrededor del
+    // jugador eran medio segundo de la carga). Las mismas condiciones y la misma
+    // clave que syncCandidate, que los recoge.
+    void launchTerrains(ecs::World& w, Pools& pools) {
+        if (!terrain_provider) return;
+        for (const entt::entity handle : w.registry().view<terrain::Terrain>()) {
+            if (!pools.active(handle) || ragdolls.contains(handle) || pools.character.contains(handle)) continue;
+            const terrain::Terrain* t = Pools::find(pools.terrain, handle);
+            if (t == nullptr || !t->collision || !terrainOnly(pools, handle)) continue;
+            const std::shared_ptr<const terrain::TerrainData> data = terrain_provider(w.wrap(handle));
+            if (!data || data->resolution() < 3) continue;
+            const ecs::EntityInfo* info = Pools::find(pools.info, handle);
+            const std::uint64_t signature = signatureOf(pools, handle, info != nullptr ? info->layer : 0);
+            const std::uint64_t terrain_key = terrainKeyOf(*data);
+            const auto entry = entries.find(handle);
+            if (entry != entries.end() && entry->second.signature == signature && entry->second.terrain_key == terrain_key) continue;
+            const std::uint64_t key = pendingTerrainKey(signature, terrain_key);
+            const auto pending = pending_terrain.find(handle);
+            if (pending != pending_terrain.end() && pending->second.key == key && pending->second.generation == w.sceneGeneration()) {
+                continue;
+            }
+            launchTerrain(handle, key, w.sceneGeneration(), *data, *t, /*urgent=*/true);
+        }
+    }
+
     // Collider de un terreno en segundo plano (physics.AsyncTerrain):
     //   - Snapshot de las alturas aqui (hilo principal) y un job que remuestrea
     //     y crea el HeightFieldShape (Jolt lo permite fuera del PhysicsSystem).
@@ -2973,7 +3045,7 @@ struct PhysicsSystem::Impl {
                           const terrain::TerrainData& data, const terrain::Terrain& t, bool simulate,
                           std::optional<jobs::FrameBudget>& budget) {
         const entt::entity handle = entity.handle();
-        const std::uint64_t key = (signature * 0x9E3779B97F4A7C15ull) ^ terrain_key;
+        const std::uint64_t key = pendingTerrainKey(signature, terrain_key);
         const bool has_collider = it != entries.end() && !it->second.solid.IsInvalid();
         const Vec3 corner{world_matrix.m[3][0], world_matrix.m[3][1], world_matrix.m[3][2]};
 
@@ -2982,29 +3054,9 @@ struct PhysicsSystem::Impl {
         const std::uint64_t generation = entity.world() != nullptr ? entity.world()->sceneGeneration() : 0;
         auto pit = pending_terrain.find(handle);
         if (pit == pending_terrain.end() || pit->second.key != key || pit->second.generation != generation) {
-            if (pit != pending_terrain.end()) {
-                pit->second.build->cancel->cancelled.store(true, std::memory_order_release);
-            }
-            auto build = std::make_shared<TerrainBuild>();
-            build->snapshot = data.snapshot();  // hilo principal: inmutable desde aqui
-            build->height = t.height;
-            build->size = t.size;
-            ColliderMaterial material;
-            material.friction = t.friction;
-            build->material = materialFor(material);
-            if (sync_blocking) {
-                build->run();  // al momento, en este hilo
-            } else {
-                // Prisa si no hay suelo todavia o algo se mueve encima.
-                const bool urgent = !has_collider || bodiesOver(corner, t.size, t.height);
-                jobs::schedule([build]() { build->run(); }, nullptr,
-                               urgent ? jobs::Priority::High : jobs::Priority::Normal);
-            }
-            PendingTerrain& fresh = pending_terrain[handle];
-            fresh = PendingTerrain{};
-            fresh.key = key;
-            fresh.generation = generation;
-            fresh.build = std::move(build);
+            // Prisa si no hay suelo todavia o algo se mueve encima.
+            const bool urgent = sync_blocking || !has_collider || bodiesOver(corner, t.size, t.height);
+            launchTerrain(handle, key, generation, data, t, urgent);
             pit = pending_terrain.find(handle);
         }
         PendingTerrain& pending = pit->second;
@@ -3046,6 +3098,7 @@ struct PhysicsSystem::Impl {
         } else {
             it = entries.emplace(handle, BodyEntry{}).first;
             moving_dirty = true;
+            ++entries_epoch;
         }
         BodyEntry& entry = it->second;
         entry.seen = sync_generation;
@@ -3061,26 +3114,49 @@ struct PhysicsSystem::Impl {
 
     // Lo que syncCandidate decide sin hacer nada (lo normal en un frame de
     // juego: ni forma ni matriz cambiaron), solo leyendo: va en paralelo
-    // (sync con physics.ParallelSync). Escribe solo `seen` de su propia
-    // entrada. Devuelve false si hay que llamar a syncCandidate: algo cambio
-    // o no se puede decidir fuera del hilo principal (matriz sin calcular,
-    // Mesh Collider, terreno, entidad aun sin cuerpo).
-    bool quickUnchanged(Pools& pools, entt::storage_for_t<ecs::Transform>& transforms, entt::entity handle) {
-        if (!pools.active(handle)) return true;  // syncCandidate tampoco hace nada
+    // (sync con physics.ParallelSync). Escribe solo en `known`, lo suyo.
+    // kQuickSerial: hay que llamar a syncCandidate (algo cambio, o no se puede
+    // decidir fuera del hilo principal: matriz sin calcular, malla que hay que pedir,
+    // terreno, entidad aun sin cuerpo). kQuickIdle: no tiene nada que hacer (ni
+    // cuerpo que conservar). kQuickSame: su cuerpo (known.entry) sigue igual.
+    enum QuickCheck : std::uint8_t { kQuickSerial = 0, kQuickIdle = 1, kQuickSame = 2 };
+    QuickCheck quickUnchanged(ecs::World& w, Pools& pools, entt::storage_for_t<ecs::Transform>& transforms, entt::entity handle,
+                              SettledCandidate& known) {
+        if (!pools.active(handle)) return kQuickIdle;  // syncCandidate tampoco hace nada
         const ecs::Transform* transform = Pools::find(transforms, handle);
-        if (transform == nullptr || transform->dirty) return false;  // computeWorld escribe: en serie
-        if (ragdolls.contains(handle) || pools.character.contains(handle)) return true;
-        if (pools.mesh.contains(handle) || pools.terrain.contains(handle)) return false;
-        const auto it = entries.find(handle);
-        if (it == entries.end()) return false;
-        const ecs::EntityInfo* info = Pools::find(pools.info, handle);
-        BodyEntry& entry = it->second;
-        if (entry.terrain_key != 0 || entry.signature != signatureOf(pools, handle, info != nullptr ? info->layer : 0) ||
-            std::memcmp(&entry.matrix, &transform->world_matrix, sizeof(core::Mat4)) != 0) {
-            return false;
+        if (transform == nullptr || transform->dirty) return kQuickSerial;  // computeWorld escribe: en serie
+        if ((!ragdolls.empty() && ragdolls.contains(handle)) || pools.character.contains(handle)) return kQuickIdle;
+        if (pools.terrain.contains(handle)) return kQuickSerial;
+        // Mesh Collider: su malla (meshIdentity), si se sabe sin mas que leer.
+        const bool has_mesh = pools.mesh.contains(handle);
+        const void* mesh = nullptr;
+        if (has_mesh) {
+            const ecs::MeshRenderer* renderer = Pools::find(pools.renderer, handle);
+            if (renderer != nullptr && renderer->mesh) {
+                mesh = renderer->mesh.get();
+            } else if (renderer != nullptr && renderer->model.valid() && mesh_peek) {
+                mesh = mesh_peek(w.wrap(handle));
+            }
+            if (mesh == nullptr) return kQuickSerial;
         }
-        entry.seen = sync_generation;
-        return true;
+        const ecs::EntityInfo* info = Pools::find(pools.info, handle);
+        // (La firma, siempre: un script puede cambiar un tamano sin avisar.)
+        const std::uint64_t signature = signatureOf(pools, handle, info != nullptr ? info->layer : 0);
+        // (Una malla calculandose en otro hilo pone a 0 la firma de quien la espera.)
+        if (known.entry != nullptr && known.version == transform->version && known.signature == signature &&
+            (!has_mesh || (known.entry->mesh == mesh && known.entry->signature == signature))) {
+            return kQuickSame;
+        }
+        known.entry = nullptr;
+        const auto it = entries.find(handle);
+        if (it == entries.end()) return kQuickSerial;
+        BodyEntry& entry = it->second;
+        if (entry.terrain_key != 0 || entry.signature != signature || (has_mesh && entry.mesh != mesh) ||
+            std::memcmp(&entry.matrix, &transform->world_matrix, sizeof(core::Mat4)) != 0) {
+            return kQuickSerial;
+        }
+        known = SettledCandidate{transform->version, signature, &entry};
+        return kQuickSame;
     }
 
     // Un candidato de sync(): crea, rehace o recoloca su cuerpo (o nada si no
@@ -3111,9 +3187,7 @@ struct PhysicsSystem::Impl {
         std::shared_ptr<const terrain::TerrainData> terrain_data =
             is_terrain && terrain_provider ? terrain_provider(entity) : nullptr;
         const std::uint64_t terrain_key =
-            terrain_data ? (terrain_data->collisionVersion() * 1000003ull ^
-                            reinterpret_cast<std::uintptr_t>(terrain_data.get()))
-                         : 0ull;
+            terrain_data ? terrainKeyOf(*terrain_data) : 0ull;
         const void* mesh_now = it != entries.end() && has_mesh ? meshIdentity(entity) : nullptr;
         const bool same_shape = it != entries.end() && it->second.signature == signature &&
                                 (!has_mesh || mesh_now == it->second.mesh) &&
@@ -3152,6 +3226,7 @@ struct PhysicsSystem::Impl {
             } else {
                 it = entries.emplace(handle, BodyEntry{}).first;
                 moving_dirty = true;
+                ++entries_epoch;
             }
             BodyEntry& entry = it->second;
             entry.seen = sync_generation;
@@ -3233,6 +3308,7 @@ struct PhysicsSystem::Impl {
             candidates_valid = incremental;
             play_candidates_valid = !incremental;
             candidates_key = key;
+            settled_epoch = 0;
         }
 
         // Mesh Collider construidas en el hilo: a la cache, y quien las
@@ -3287,6 +3363,7 @@ struct PhysicsSystem::Impl {
         ++sync_generation;
         std::optional<jobs::FrameBudget> terrain_budget;  // se crea al meter el primer collider de terreno
         const bool async_terrain = g_async_terrain.get();
+        if (sync_blocking && async_terrain) launchTerrains(w, pools);
         const std::size_t count = candidates.size();
         const std::size_t slice = static_cast<std::size_t>(std::max(0, g_edit_checks_per_frame.get()));
         const std::size_t cursor = edit_check_cursor < count ? edit_check_cursor : 0;
@@ -3297,18 +3374,32 @@ struct PhysicsSystem::Impl {
         // syncCandidate en el orden de siempre. Antes, en una ciudad, eran
         // miles de firmas y subidas por la jerarquia en el hilo principal.
         const bool parallel_check = !incremental && count >= kParallelSyncMin && g_parallel_sync.get();
+        // Cuantos de `entries` siguen haciendo falta (cada candidato es uno): si son
+        // todos, abajo no hay nada que borrar y no se recorre el mapa entero.
+        std::size_t kept = 0;
         if (parallel_check) {
             CR_PROFILE_SCOPE("Comprobar colliders (hilos)");
+            if (settled_epoch != entries_epoch || sync_settled.size() != count) {
+                sync_settled.assign(count, SettledCandidate{});
+                settled_epoch = entries_epoch;
+            }
             sync_unchanged.assign(count, 0);
+            std::atomic<std::size_t> same{0};
             jobs::parallelFor(count, 64, [&](std::size_t begin, std::size_t end) {
+                std::size_t mine = 0;
                 for (std::size_t i = begin; i < end; ++i) {
-                    sync_unchanged[i] = quickUnchanged(pools, transforms, candidates[i]) ? 1 : 0;
+                    sync_unchanged[i] = quickUnchanged(w, pools, transforms, candidates[i], sync_settled[i]);
+                    mine += sync_unchanged[i] == kQuickSame ? 1u : 0u;
                 }
+                same.fetch_add(mine, std::memory_order_relaxed);
             });
+            kept = same.load(std::memory_order_relaxed);
         }
+        std::size_t serial = 0;
         for (std::size_t index = 0; index < count; ++index) {
             const entt::entity handle = candidates[index];
-            if (parallel_check && sync_unchanged[index] != 0) continue;
+            if (parallel_check && sync_unchanged[index] != kQuickSerial) continue;
+            ++serial;
             if (!registry.valid(handle)) continue;  // (lista guardada: nunca deberia pasar)
             if (!full_pass) {
                 // Lo normal en edicion: con cuerpo, sin moverse y sin aviso.
@@ -3321,18 +3412,20 @@ struct PhysicsSystem::Impl {
                         transforms.get(handle).version == entry.transform_version &&
                         (edit_touched.empty() || !edit_touched.contains(handle))) {
                         entry.seen = sync_generation;
+                        ++kept;
                         continue;
                     }
                 }
             }
             syncCandidate(w, pools, handle, simulate, async_terrain, terrain_budget);
+            const auto it = entries.find(handle);
+            if (it == entries.end()) continue;
+            BodyEntry& entry = it->second;
+            if (entry.seen == sync_generation) ++kept;
             if (!incremental) continue;
             // Lo que se miro: version de su Transform ya con la matriz al dia
             // (syncCandidate la calculo) y si hay que seguir mirandolo. Sin
             // cuerpo (CharacterController, terreno sin colision) se mira siempre.
-            const auto it = entries.find(handle);
-            if (it == entries.end()) continue;
-            BodyEntry& entry = it->second;
             entry.transform_version = transforms.contains(handle) ? transforms.get(handle).version : ~0ull;
             // Terreno (esculpir, teselas en un hilo), malla aun sin cargar o
             // generada por codigo (su version cambia sin tocar la entidad).
@@ -3350,14 +3443,23 @@ struct PhysicsSystem::Impl {
             edit_full_pass = true;
         }
 
+        prof::counter("Colliders", static_cast<double>(count));
+        prof::counter("Colliders mirados en serie", static_cast<double>(serial));
+
         // Borradas, desactivadas o sin colliders.
-        for (auto it = entries.begin(); it != entries.end();) {
-            if (it->second.seen != sync_generation) {
-                destroyEntry(it->second);
-                it = entries.erase(it);
-                moving_dirty = true;
-            } else {
-                ++it;
+        if (kept != entries.size()) {
+            for (std::size_t i = 0; parallel_check && i < count; ++i) {
+                if (sync_unchanged[i] == kQuickSame) sync_settled[i].entry->seen = sync_generation;
+            }
+            for (auto it = entries.begin(); it != entries.end();) {
+                if (it->second.seen != sync_generation) {
+                    destroyEntry(it->second);
+                    it = entries.erase(it);
+                    moving_dirty = true;
+                    ++entries_epoch;
+                } else {
+                    ++it;
+                }
             }
         }
         // Colliders de terreno que ya no hacen falta (entidad borrada, sin
@@ -3553,7 +3655,7 @@ struct PhysicsSystem::Impl {
     std::unordered_map<entt::entity, water::RiverLine> buoyancy_rivers;
     struct BuoyancyWater {
         const water::WaterBody* body;
-        core::Mat4 matrix;
+        water::WaterSampler surface;
         const water::RiverLine* river_line;  // rio: la de buoyancy_rivers
     };
     std::vector<BuoyancyWater> buoyancy_waters;  // se reutiliza en cada paso
@@ -3576,19 +3678,19 @@ struct PhysicsSystem::Impl {
         if (!any_dynamic) return;
         std::vector<BuoyancyWater>& waters = buoyancy_waters;
         waters.clear();
+        const float time = water::waterTime();
         for (const entt::entity handle : view) {
             const ecs::Entity e = w.wrap(handle);
             const water::WaterBody& body = view.get<water::WaterBody>(handle);
             if (!body.buoyancy || !e.activeInHierarchy()) continue;
-            BuoyancyWater water_body{&body, e.worldMatrix(), nullptr};
+            const core::Mat4& matrix = e.worldMatrix();
+            const water::RiverLine* river_line = nullptr;
             if (body.type == water::WaterType::River) {
                 water::RiverLine& line = buoyancy_rivers[handle];
-                if (line.samples.empty() || line.hash != water::riverHash(body, water_body.matrix)) {
-                    line = water::riverLine(body, water_body.matrix);
-                }
-                water_body.river_line = &line;
+                if (line.samples.empty() || line.hash != water::riverHash(body, matrix)) line = water::riverLine(body, matrix);
+                river_line = &line;
             }
-            waters.push_back(water_body);
+            waters.push_back(BuoyancyWater{&body, water::WaterSampler(body, matrix, time, river_line), river_line});
         }
         // Rios que ya no estan (borrados o sin flotacion): fuera de la cache.
         if (buoyancy_rivers.size() > waters.size()) {
@@ -3600,7 +3702,6 @@ struct PhysicsSystem::Impl {
             }
         }
         if (waters.empty()) return;
-        const float time = water::waterTime();
         JPH::BodyInterface& bodies = system->GetBodyInterface();
         for (const auto& [handle, entry_ptr] : moving) {
             const BodyEntry& entry = *entry_ptr;
@@ -3622,12 +3723,7 @@ struct PhysicsSystem::Impl {
             const float span = std::max(box.GetExtent().GetX(), box.GetExtent().GetZ());
             for (const BuoyancyWater& water_body : waters) {
                 const Vec3 at{center.GetX(), center.GetY(), center.GetZ()};
-                // Rio: descartado por su caja antes de buscar en la linea.
-                const auto surface_at = [&](const Vec3& p) {
-                    return water_body.river_line != nullptr
-                               ? water::sampleWater(*water_body.body, water_body.matrix, p, time, *water_body.river_line)
-                               : water::sampleWater(*water_body.body, water_body.matrix, p, time);
-                };
+                const auto surface_at = [&](const Vec3& p) { return water_body.surface.at(p); };
                 water::WaterSample sample = surface_at(at);
                 if (!sample.inside || box.mMin.GetY() >= sample.height + 0.5f) continue;
                 // El agua bajo todo el cuerpo: su altura media y su cuesta.
@@ -3679,6 +3775,7 @@ struct PhysicsSystem::Impl {
                 break;
             }
         }
+        waters.clear();  // (suelta las olas de este instante: su memoria se reutiliza)
     }
 
     void stepOnce(ecs::World& w) {
@@ -4344,6 +4441,10 @@ void PhysicsSystem::setMeshProvider(MeshProvider provider) {
     impl_->mesh_provider = std::move(provider);
 }
 
+void PhysicsSystem::setMeshPeek(MeshProvider peek) {
+    impl_->mesh_peek = std::move(peek);
+}
+
 void PhysicsSystem::setTerrainProvider(TerrainProvider provider) {
     impl_->terrain_provider = std::move(provider);
 }
@@ -4424,6 +4525,7 @@ void PhysicsSystem::stop() {
     }
     d.entries.clear();
     d.moving_dirty = true;
+    ++d.entries_epoch;
     // Los colliders de terreno a medias se cancelan (sus jobs terminan solos).
     for (auto& [handle, pending] : d.pending_terrain) {
         pending.build->cancel->cancelled.store(true, std::memory_order_release);
@@ -4558,6 +4660,12 @@ void PhysicsSystem::flushPendingTerrain() {
     // Y las Mesh Collider del hilo de fondo (las mete la misma sincronizacion).
     for (auto& [key, pending] : d.pending_mesh_shapes) pending->finishNow();
     d.sync_blocking = true;
+}
+
+void PhysicsSystem::prepareTerrain(ecs::World& world) {
+    if (!g_async_terrain.get()) return;
+    Impl::Pools pools(world.registry());
+    impl_->launchTerrains(world, pools);
 }
 
 void PhysicsSystem::touchEdit(entt::entity entity) {

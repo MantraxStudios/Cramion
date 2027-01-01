@@ -9,6 +9,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -178,6 +179,11 @@ public:
     // ajuste), que fuera de la VRAM pasan de 1 a 11 ms. De ellas siempre hay
     // muchas que no se ven, y el streaming las vuelve a bajar solo.
     bool memoryPrioritySupported() const { return memory_priority_supported_; }
+    // VK_EXT_conditional_rendering: lo grabado se hace o no segun un buffer que
+    // escribe la propia GPU en ese cuadro (WaterSight.h).
+    // Contar triangulos y pixeles por trozos de pasada (GpuProfiler::countBegin).
+    bool statisticsSupported() const { return statistics_supported_; }
+    bool conditionalRenderingSupported() const { return conditional_rendering_supported_; }
     // Va en VmaAllocationCreateInfo::priority de TODAS las reservas de VMA. Sin
     // ella vale 0, y con la VRAM llena VMA ya no abre bloques nuevos: reserva
     // suelto cada recurso con esa prioridad, que es lo primero en salir.
@@ -333,7 +339,12 @@ public:
     // Cache de pipelines en disco: el primer arranque compila los shaders para
     // esta GPU y los siguientes los leen ya compilados. Todos los pipelines se
     // crean con pipelineCache(), que ademas los cuenta (progreso de la carga).
+    // La carga va en otro hilo (pasa de 100 MB): pipelineCache la espera.
     void loadPipelineCache(const std::filesystem::path& file);
+    // Empieza a leer ese archivo en otro hilo, para loadPipelineCache (vale
+    // antes de crear el dispositivo).
+    void readPipelineCacheAhead(const std::filesystem::path& file);
+    // (Sin pipelines nuevos desde la ultima vez, no escribe nada.) En cualquier hilo.
     void savePipelineCache() const;
     const vk::raii::PipelineCache& pipelineCache() const;
     // Memoria baja (Android, aviso critico): guarda la cache en disco y la
@@ -343,7 +354,10 @@ public:
     // principal (el de los pipelines). Devuelve los bytes que tenia (0 si nada).
     std::uint64_t trimPipelineCache();
     std::uint32_t pipelinesCreated() const { return pipelines_created_; }
-    void setPipelineCallback(std::function<void(std::uint32_t)> callback) { pipeline_callback_ = std::move(callback); }
+    // Se llama en el hilo que la pone: con cada pipeline que crea y mientras espera a los
+    // que crean otros (PipelineBatch, reportPipelines).
+    void setPipelineCallback(std::function<void(std::uint32_t)> callback);
+    void reportPipelines() const;
 
 private:
     void pickPhysicalDevice(const VulkanInstance& instance, const VulkanSurface& surface, VkPhysicalDevice required);
@@ -406,6 +420,8 @@ private:
     bool mesh_shader_supported_ = false;
     bool memory_budget_supported_ = false;
     bool memory_priority_supported_ = false;
+    bool statistics_supported_ = false;
+    bool conditional_rendering_supported_ = false;
     bool checkpoints_enabled_ = false;
     bool device_fault_enabled_ = false;
     OutputExtensions output_extensions_{};
@@ -425,9 +441,19 @@ private:
 
     vk::raii::PipelineCache pipeline_cache_{nullptr};
     std::filesystem::path pipeline_cache_file_;
+    std::filesystem::path pipeline_cache_ahead_file_;  // readPipelineCacheAhead
+    std::future<std::vector<char>> pipeline_cache_ahead_;
+    mutable std::mutex pipeline_cache_save_mutex_;
+    mutable std::size_t pipeline_cache_saved_ = 0;  // bytes que hay en el disco (0 = no se sabe)
     bool pipeline_cache_trimmed_ = false;  // trimPipelineCache: al guardar, junto con la del disco
+    // loadPipelineCache. (Tras la cache y el dispositivo: se espera antes de soltarlos.)
+    void waitPipelineCache() const;
+    mutable std::atomic<bool> pipeline_cache_loading_{false};
+    mutable std::mutex pipeline_cache_load_mutex_;
+    mutable std::future<void> pipeline_cache_loader_;
     mutable std::atomic<std::uint32_t> pipelines_created_{0};  // (tambien crean otros hilos)
     std::function<void(std::uint32_t)> pipeline_callback_;
+    std::atomic<std::thread::id> pipeline_callback_thread_{};
 
     // --- Envios sin espera (submitAsync). Al final: se destruyen antes que
     // el pool y el dispositivo. ---
@@ -435,6 +461,7 @@ private:
         std::shared_ptr<GpuTicket> ticket;
         std::optional<vk::raii::CommandBuffers> commands;  // se libera con transient_mutex_
         std::vector<std::shared_ptr<const void>> keep_alive;
+        bool upload = false;  // un lote de subida (submitUpload): se suelta en otro hilo
     };
     void releaseAsync(std::vector<AsyncSubmit>& finished) const;
     mutable std::mutex async_mutex_;

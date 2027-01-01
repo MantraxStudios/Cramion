@@ -18,6 +18,10 @@ bool isDds(const std::uint8_t* data, std::size_t size);
 // formatos sin comprimir de 32 bits se convierten a RGBA8 (solo el nivel 0;
 // los mips los genera la GPU). Devuelve false si el formato no se reconoce.
 bool parseDds(const std::uint8_t* data, std::size_t size, TextureData& out);
+// Solo la cabecera de un DDS comprimido por bloques: formato, medidas y los mips que
+// caben en un archivo de `file_size` bytes (sin pixeles). `start`: donde empieza el mayor.
+bool parseDdsHeader(const std::uint8_t* head, std::size_t head_size, std::uint64_t file_size, TextureData& out,
+                    std::size_t& start);
 
 // Descomprime el nivel 0 de una textura BC (BC1-BC5, BC7) a RGBA8, para las
 // GPU que no las leen (casi todas las de movil: Mali, PowerVR). Lo que el

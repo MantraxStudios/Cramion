@@ -1,7 +1,9 @@
 #ifndef CRAMION_VK_SKINNED_MODEL_H
 #define CRAMION_VK_SKINNED_MODEL_H
 
+#include "CramionFX/asset/Meshlets.h"
 #include "CramionFX/asset/Model.h"
+#include "CramionFX/core/Frustum.h"
 #include "CramionFX/asset/TextureDetail.h"
 #include "CramionFX/core/Math.h"
 #include "CramionFX/vk/VulkanBuffer.h"
@@ -136,6 +138,8 @@ public:
     std::uint32_t indexCount() const { return index_count_; }
 
     const std::vector<asset::SubMesh>& submeshes() const { return submeshes_; }
+    // La caja de todas (LOD0), en el espacio del modelo.
+    const core::Aabb& box() const { return box_; }
 
     // LODs automaticos (asset::generateLods): nivel 0 = submeshes(). Sus
     // indices van en el mismo buffer, detras de los de LOD0.
@@ -209,19 +213,20 @@ public:
     // Cada submalla (cluster) de cada LOD partida en meshlets de hasta 64
     // vertices y 124 triangulos (meshoptimizer), con su esfera y su cono de
     // normales. Vacio sin mesh shaders o en modelos animados.
-    struct MeshletRange {
-        std::uint32_t first = 0;
-        std::uint32_t count = 0;
-    };
-    bool hasMeshlets() const { return !meshlet_ranges_.empty(); }
+    // (asset/Meshlets.h: se hacen una vez y se guardan.)
+    using MeshletRange = asset::MeshletRange;
+    bool hasMeshlets() const { return meshlets_ != nullptr; }
     // Rango de cada submalla de un LOD (count 0: transparente).
-    const std::vector<MeshletRange>& meshletRanges(std::uint32_t lod) const { return meshlet_ranges_[lod]; }
+    const std::vector<MeshletRange>& meshletRanges(std::uint32_t lod) const { return meshlets_->ranges[lod]; }
     // Malla cerrada (cada arista entre exactamente dos triangulos): se pueden
     // descartar los meshlets que miran hacia atras.
-    bool closed(std::uint32_t lod) const { return lod < closed_.size() && closed_[lod]; }
-    const vk::raii::DescriptorSet& meshletSet() const { return meshlet_sets_[0]; }
+    bool closed(std::uint32_t lod) const { return meshlets_ && meshlets_->closed && lod < meshlets_->ranges.size(); }
+    // Cada meshlet se mueve con un solo hueso (peso 1): la matriz se lee una vez
+    // (gbuffer_meshlet.mesh). false = un personaje sin animaciones, con pesos.
+    bool oneBoneMeshlets() const { return meshlets_ && meshlets_->one_bone; }
+    const vk::raii::DescriptorSet& meshletSet() const { return meshlets_->sets[0]; }
     // Meshlets del cluster mas grande (el task shader del G-buffer lleva hasta 256).
-    std::uint32_t maxClusterMeshlets() const { return max_cluster_meshlets_; }
+    std::uint32_t maxClusterMeshlets() const { return meshlets_ ? meshlets_->max_cluster : 0; }
 
     // --- Formas de mezcla (morph targets) ---
     // El modelo tiene formas que mueven algun vertice: sus instancias con algun
@@ -253,8 +258,27 @@ private:
     std::shared_ptr<VulkanBuffer> morph_entries_;
     vk::raii::DescriptorPool morph_pool_{nullptr};
     std::vector<vk::raii::DescriptorSet> morph_sets_;
-    void buildMeshlets(const VulkanDevice& device, const asset::ModelData& model, const SkinnedPass& pass,
-                       UploadBatch& batch);
+    // Solo dependen de la malla y de que huecos son transparentes: las variantes de
+    // material los comparten, como los vertices. (Hacerlos es lo que mas cuesta de subir
+    // un modelo, y se repetian en cada variante.)
+    struct MeshletSet {
+        std::shared_ptr<VulkanBuffer> mesh;  // los vertices del modelo (los lee el set)
+        std::shared_ptr<VulkanBuffer> buffer;
+        std::shared_ptr<VulkanBuffer> vertices;
+        std::shared_ptr<VulkanBuffer> triangles;
+        std::vector<std::vector<MeshletRange>> ranges;  // [lod][submalla]
+        bool closed = false;
+        bool one_bone = false;
+        std::uint32_t max_cluster = 0;
+        vk::raii::DescriptorPool pool{nullptr};
+        std::vector<vk::raii::DescriptorSet> sets;
+    };
+    // `mesh_key`: la clave de los vertices y los indices.
+    void shareMeshlets(const VulkanDevice& device, const asset::ModelData& model, const SkinnedPass& pass,
+                       UploadBatch& batch, std::uint64_t mesh_key);
+    std::shared_ptr<const MeshletSet> uploadMeshlets(const VulkanDevice& device, const asset::ModelData& model,
+                                                     const SkinnedPass& pass, UploadBatch& batch,
+                                                     const std::vector<bool>& transparent) const;
     static const VulkanBuffer& emptyBuffer();
     // lod >= 1: un LOD, o el nivel recortado.
     const Lod& lodLevel(std::uint32_t lod) const { return lod <= lods_.size() ? lods_[lod - 1] : limited_; }
@@ -275,6 +299,7 @@ private:
     bool rigid_ = false;
 
     std::vector<asset::SubMesh> submeshes_;
+    core::Aabb box_{};
     std::vector<Lod> lods_;
     std::shared_ptr<VulkanBuffer> limited_indices_;  // nulo: sin nivel recortado
     Lod limited_;
@@ -306,16 +331,7 @@ private:
     std::vector<std::vector<vk::ImageView>> material_views_;
     std::uint64_t material_sampler_revision_ = 0;
 
-    // (Compartidos con el lote de subida, que los mantiene vivos hasta que la
-    // GPU termina de copiarlos aunque el modelo se descarte antes.)
-    std::shared_ptr<VulkanBuffer> meshlets_;
-    std::shared_ptr<VulkanBuffer> meshlet_vertices_;
-    std::shared_ptr<VulkanBuffer> meshlet_triangles_;
-    std::vector<std::vector<MeshletRange>> meshlet_ranges_;  // [lod][submalla]
-    std::vector<bool> closed_;                               // [lod]
-    std::uint32_t max_cluster_meshlets_ = 0;
-    vk::raii::DescriptorPool meshlet_pool_{nullptr};
-    std::vector<vk::raii::DescriptorSet> meshlet_sets_;
+    std::shared_ptr<const MeshletSet> meshlets_;  // nulo: sin mesh shaders, animado o todo transparente
 };
 
 }  // namespace cramion::gfx

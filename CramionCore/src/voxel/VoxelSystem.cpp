@@ -843,7 +843,7 @@ struct VoxelSystem::Impl {
 
     // MALLAS-DETALLE: distancia (m) de quien mira al punto mas cercano de la seccion y su nivel de adornos.
     float sectionDistance(int cx, int sy, int cz) const {
-        const auto axis = [](float v, float lo) { return std::max({lo - v, 0.0f, v - (lo + static_cast<float>(kChunkSize))}); };
+        const auto axis = [](float v, float lo) { return std::max(lo - v, std::max(0.0f, v - (lo + static_cast<float>(kChunkSize)))); };
         const float dx = axis(viewer.x, static_cast<float>(cx * kChunkSize));
         const float dy = axis(viewer.y, static_cast<float>(sy * kChunkSize));
         const float dz = axis(viewer.z, static_cast<float>(cz * kChunkSize));
@@ -2224,7 +2224,7 @@ VoxelSystem::MoveResult VoxelSystem::moveBox(const Vec3& center, const Vec3& hal
     MoveResult r;
     r.position = center;
     // Pasos pequenos: nunca atraviesa un bloque aunque vaya muy rapido.
-    const float longest = std::max({std::abs(delta.x), std::abs(delta.y), std::abs(delta.z)});
+    const float longest = std::max(std::abs(delta.x), std::max(std::abs(delta.y), std::abs(delta.z)));
     const int steps = std::max(1, static_cast<int>(std::ceil(longest / 0.45f)));
     const Vec3 step = delta * (1.0f / static_cast<float>(steps));
     for (int i = 0; i < steps; ++i) {

@@ -4,6 +4,7 @@
 #include "CramionFX/core/Math.h"
 #include "CramionFX/core/SharedVector.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -355,6 +356,14 @@ struct ModelData {
     core::SharedVector<SkinnedVertex> vertices;
     core::SharedVector<std::uint32_t> indices;
     std::vector<SubMesh> submeshes;
+    // Cuantos de `vertices` son de LOD0. Los niveles de detalle que llevan los
+    // suyos (a mano, o rehechos con cubos mas grandes) los ponen detras: quien
+    // recorra todos los vertices (colisiones, lotes) tiene que parar aqui. 0 =
+    // todos.
+    std::uint32_t lod0_vertices = 0;
+    std::size_t lod0VertexCount() const {
+        return lod0_vertices != 0 ? std::min<std::size_t>(lod0_vertices, vertices.size()) : vertices.size();
+    }
     // Color de vertice (COLOR_0 del archivo), RGBA8 tal cual viene (r en los
     // 8 bits bajos). Vacio = el modelo no lo trae; si no, uno por vertice.
     // Aparte de SkinnedVertex para no engordar los 80 bytes de todos: la GPU
@@ -373,6 +382,9 @@ struct ModelData {
     // la cache ni en el .crdata. LOD0 son `indices`/`submeshes`.
     core::SharedVector<std::uint32_t> lod_indices;
     std::vector<MeshLod> lods;
+    // Los de ahora son los rapidos: los buenos se estan haciendo (LodCache.h,
+    // setLodsInBackground).
+    bool provisional_lods = false;
     // false: el detalle lo decide quien hizo el modelo (LODs a mano, o el ajuste
     // Off / Manual de la importacion). Ni LODs automaticos ni geometria virtualizada
     // (ClusterHierarchy.h). Tampoco se guarda.
@@ -604,9 +616,19 @@ using TextureKeyResolver =
     std::function<std::uint64_t(const std::string& source, const std::filesystem::path& portable_root)>;
 void setTextureKeyResolver(TextureKeyResolver resolver);
 std::uint64_t resolveTextureKey(const std::string& source, const std::filesystem::path& portable_root = {});
+// Pedir una textura sin sus `skip` mips mas grandes (el streaming entra con menos
+// detalle). Si esta comprimida en la cache ni se leen del disco: con dos menos, un
+// dieciseisavo del archivo. `skipped`: los que ya no trae (0 con las demas texturas, que
+// van enteras: los quita quien la sube) y, entonces, sus medidas enteras.
+struct TextureTail {
+    int skip = 0;
+    int skipped = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
 // Decodifica una textura perezosa en `out` (con el tamano maximo). Se puede
 // llamar desde cualquier hilo.
-bool resolveLazyTexture(const TextureData& lazy, TextureData& out);
+bool resolveLazyTexture(const TextureData& lazy, TextureData& out, TextureTail* tail = nullptr);
 
 }  // namespace cramion::asset
 

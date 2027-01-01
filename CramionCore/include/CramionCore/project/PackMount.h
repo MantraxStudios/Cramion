@@ -16,7 +16,11 @@
 //   PackMount    el vfs::Provider del juego: las rutas de siempre dentro de
 //                la carpeta, carpetas, tamanos, y los archivos que necesitan
 //                existir de verdad (localFile) sacados a esa carpeta,
-//                verificados y reutilizados mientras el paquete no cambie.
+//                verificados y reutilizados mientras no cambien en el paquete.
+//
+// Los scripts de C++ que abren archivos por su cuenta (std::ifstream) no pasan por la capa
+// virtual: los que lean asi se dicen al exportar (pack_loose= de game.ini, "Datos;Models/*.bin")
+// y se sacan a disco al arrancar (extractLoose). El resto sigue en el paquete.
 //
 // Modo (CVar pack.Mode, "directo" o "extraer"; game.ini pack_mode=; para
 // pruebas CRAMION_PACK_MODE): si montar falla, el juego vuelve solo al modo
@@ -52,6 +56,13 @@ PackMode packModeFromText(const std::string& text, PackMode fallback);
 const char* packModeName(PackMode mode);  // "directo" / "extraer"
 // La CVar pack.Mode tal como esta ahora.
 PackMode packModeSetting();
+
+// pack_loose= de game.ini: archivos y carpetas de Assets, separados por ';'.
+std::vector<std::string> packLooseFromText(const std::string& text);
+// Si una ruta del paquete ("Assets/Datos/mundo.json") es de alguno de ellos: ese archivo, lo
+// de dentro de esa carpeta o, con '*' (cualquier cosa, tambien '/'), lo que encaje. Como el
+// disco: en Windows, sin distinguir mayusculas.
+bool packLooseMatches(const std::vector<std::string>& loose, const std::string& path);
 
 // Un .crpack abierto para leerlo en su sitio. `base`/`length`: el paquete
 // esta dentro de otro archivo (Android: dentro del APK) desde `base`.
@@ -109,9 +120,10 @@ class PackMount final : public vfs::Provider, public std::enable_shared_from_thi
 public:
     // Prepara `folder` para el modo directo y crea el montaje (no lo monta
     // en la capa virtual: vfs::mount). Lo descomprimido por el modo extraer
-    // (o por otro paquete) se aparta y se borra en segundo plano: no ocupa
-    // disco y no se confunde con lo del paquete. nullptr (y `error`) si no
-    // se puede (el juego vuelve al modo extraer).
+    // se aparta y se borra en segundo plano: no ocupa disco y no se confunde
+    // con lo del paquete. Lo que saco a disco otra version del paquete, igual,
+    // menos lo que esta lleva sin cambios. nullptr (y `error`) si no se puede
+    // (el juego vuelve al modo extraer).
     static std::shared_ptr<PackMount> create(std::shared_ptr<PackArchive> archive, const std::filesystem::path& folder,
                                              const std::string& id, std::string* error);
     PackMount(const PackMount&) = delete;
@@ -129,6 +141,16 @@ public:
     const std::filesystem::path& folder() const { return folder_; }
     const std::string& id() const { return id_; }
     std::size_t fileCount() const { return archive_->entries().size(); }
+    // Los archivos de `loose` (packLooseMatches), a disco y verificados, como localFile pero
+    // todos de una vez y en varios hilos. Lo que ya estaba se queda. false (y `error`):
+    // alguno no se pudo, o `progress` lo corto.
+    struct Loose {
+        std::size_t files = 0;
+        std::uint64_t bytes = 0;
+        std::uint64_t unpacked = 0;  // bytes sacados ahora
+    };
+    bool extractLoose(const std::vector<std::string>& loose, const PackProgress& progress, Loose* result,
+                      std::string* error) const;
     // Archivos sacados a disco (localFile) y lecturas que fallaron.
     std::size_t localFiles() const;
     std::size_t failures() const { return failures_.load(); }
@@ -149,6 +171,9 @@ private:
     void fail(const PackEntry& entry, const std::string& error) const;
     // El archivo sacado a disco de una entrada (si ya esta y vale), o sacarlo.
     std::filesystem::path local(const PackEntry& entry, bool create, std::string* error) const;
+    // Con local_mutex_ cogido: si ya esta en disco y vale, y el manifiesto de lo que hay.
+    bool alreadyLocal(const PackEntry& entry) const;
+    void writeLocalManifest() const;
 
     std::shared_ptr<PackArchive> archive_;
     std::filesystem::path folder_;

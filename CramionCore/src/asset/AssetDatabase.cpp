@@ -1,4 +1,5 @@
 #include "CramionCore/asset/AssetDatabase.h"
+#include <CramionFX/core/ContentHash.h>
 #include <CramionFX/core/Vfs.h>
 
 #include "CrData.h"
@@ -8,9 +9,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <string_view>
 #include <thread>
+#include <type_traits>
 
 namespace cramion::assets {
 
@@ -22,28 +27,85 @@ std::string lower(std::string text) {
     return text;
 }
 
+// El texto de `key` en el objeto de fuera de un JSON, recorriendolo sin construirlo.
+// Nada si no esta, si no es un texto o si el archivo no termina bien (cortado).
+std::optional<std::string_view> outerText(std::string_view text, std::string_view key) {
+    std::optional<std::string_view> found;
+    int depth = 0;
+    bool name = false;    // lo siguiente entre comillas (en el de fuera) es un nombre
+    bool ours = false;    // y lo siguiente, el valor de `key`
+    bool closed = false;
+    for (std::size_t i = text.starts_with("\xEF\xBB\xBF") ? 3 : 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (depth == 0) {
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+            if (closed || c != '{') return std::nullopt;
+            depth = 1;
+            name = true;
+            continue;
+        }
+        if (c == '"') {
+            const std::size_t begin = ++i;
+            while (i < text.size() && text[i] != '"') i += text[i] == '\\' ? 2 : 1;
+            if (i >= text.size()) return std::nullopt;
+            if (depth != 1) continue;
+            const std::string_view word = text.substr(begin, i - begin);
+            if (name) {
+                ours = word == key;
+                name = false;
+            } else if (ours) {
+                found = word;
+                ours = false;
+            }
+        } else if (c == '{' || c == '[') {
+            ++depth;
+        } else if (c == '}' || c == ']') {
+            closed = --depth == 0;
+        } else if (c == ',' && depth == 1) {
+            name = true;
+            ours = false;
+        }
+    }
+    return closed ? found : std::nullopt;
+}
+
+// Un JSON mas grande que esto no se construye entero para sacar su UUID (una escena de
+// 60 MB era medio segundo, a la vez que otro hilo la leia de verdad).
+constexpr std::uintmax_t kBigJson = std::uintmax_t{1} << 20;
+
 // El UUID de una escena esta en su JSON (campo "uuid"). Se lee el archivo
 // entero: las escenas son pequenas comparadas con los modelos. Los
 // .cranimator igual; de los .cranim solo la primera linea (la cabecera).
 std::optional<AssetInfo> sceneInfo(const std::filesystem::path& file,
                                    AssetType type = AssetType::Scene, bool first_line_only = false) {
-    vfs::ifstream in(file, std::ios::binary);
-    if (!in) {
-        return std::nullopt;
-    }
-    nlohmann::json json;
-    if (first_line_only) {
-        std::string line;
-        std::getline(in, line);
-        json = nlohmann::json::parse(line, nullptr, /*allow_exceptions=*/false);
+    std::string uuid_text;
+    std::error_code error;
+    if (!first_line_only && vfs::file_size(file, error) > kBigJson && !error) {
+        std::string text;
+        if (!vfs::readFile(file, text)) return std::nullopt;
+        const std::optional<std::string_view> found = outerText(text, "uuid");
+        if (!found) return std::nullopt;
+        uuid_text = *found;
     } else {
-        json = nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false);
+        vfs::ifstream in(file, std::ios::binary);
+        if (!in) {
+            return std::nullopt;
+        }
+        nlohmann::json json;
+        if (first_line_only) {
+            std::string line;
+            std::getline(in, line);
+            json = nlohmann::json::parse(line, nullptr, /*allow_exceptions=*/false);
+        } else {
+            json = nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false);
+        }
+        if (json.is_discarded() || !json.is_object() || !json.contains("uuid") ||
+            !json["uuid"].is_string()) {
+            return std::nullopt;
+        }
+        uuid_text = json["uuid"].get<std::string>();
     }
-    if (json.is_discarded() || !json.is_object() || !json.contains("uuid") ||
-        !json["uuid"].is_string()) {
-        return std::nullopt;
-    }
-    const Uuid uuid = Uuid::parse(json["uuid"].get<std::string>());
+    const Uuid uuid = Uuid::parse(uuid_text);
     if (!uuid.valid()) {
         return std::nullopt;
     }
@@ -133,7 +195,190 @@ bool insideKey(const std::string& key, const std::string& root) {
     return key == root || (key.size() > root.size() && key.compare(0, root.size(), root) == 0 && key[root.size()] == '/');
 }
 
+// `read(i)` para cada i, en varios hilos si son muchos (abrir archivos es esperar).
+void forEachFile(std::size_t count, const std::function<void(std::size_t)>& read) {
+    std::atomic<std::size_t> next{0};
+    const auto worker = [&] {
+        for (std::size_t i = next++; i < count; i = next++) read(i);
+    };
+    const std::size_t workers =
+        count < 64 ? 1 : std::min<std::size_t>(std::clamp(std::thread::hardware_concurrency(), 1u, 8u), count / 32);
+    std::vector<std::thread> threads;
+    for (std::size_t w = 1; w < workers; ++w) threads.emplace_back(worker);
+    worker();
+    for (std::thread& t : threads) t.join();
+}
+
+std::optional<AssetInfo> readAssetNoThrow(const std::filesystem::path& file) {
+    try {
+        return readAsset(file);
+    } catch (const std::exception& e) {
+        std::cerr << "[Assets] " << crdata::utf8(file.filename()) << ": " << e.what() << "\n";
+        return std::nullopt;
+    }
+}
+
+// --- El indice guardado (setIndexFile) ------------------------------------------
+//
+// La firma, la version y cuantos; de cada asset su tamano, su fecha, su UUID, su tipo,
+// su ruta dentro de Assets y el archivo del que se importo; al final, la huella de todo
+// (uno a medias no vale). Si cambia lo que saca readAsset, subir la version.
+constexpr char kIndexMagic[8] = {'C', 'R', 'A', 'I', 'N', 'D', 'E', 'X'};
+constexpr std::uint32_t kIndexVersion = 1;
+constexpr std::uint64_t kIndexSeed = 0x41535345545331ull;
+
+struct IndexEntry {
+    std::uint64_t size = 0;
+    std::int64_t time = 0;
+    Uuid uuid{};
+    std::uint32_t type = 0;
+    std::string source;
+};
+using Index = std::unordered_map<std::string, IndexEntry>;  // por indexKey
+
+std::int64_t indexTime(const std::filesystem::file_time_type& time) {
+    return static_cast<std::int64_t>(time.time_since_epoch().count());
+}
+
+// La ruta dentro de Assets (en Windows, sin distinguir mayusculas).
+std::string indexKey(std::string inside) {
+    std::replace(inside.begin(), inside.end(), '\\', '/');
+    return vfs::foldCase(std::move(inside));
+}
+
+class IndexWriter {
+public:
+    template <typename T>
+    void put(const T& value) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        bytes_.append(reinterpret_cast<const char*>(&value), sizeof(T));
+    }
+    void put(const std::string& text) {
+        put(static_cast<std::uint32_t>(text.size()));
+        bytes_ += text;
+    }
+    void entry(const std::string& key, const IndexEntry& e) {
+        put(e.size);
+        put(e.time);
+        put(e.uuid.high);
+        put(e.uuid.low);
+        put(e.type);
+        put(key);
+        put(e.source);
+    }
+    // A un .tmp y renombrar: nunca queda a medias con el nombre bueno.
+    bool save(const std::filesystem::path& file) {
+        put(core::hashBytes(bytes_.data(), bytes_.size(), kIndexSeed));
+        std::error_code ec;
+        std::filesystem::create_directories(file.parent_path(), ec);
+        std::filesystem::path temporary = file;
+        temporary += ".tmp";
+        {
+            std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+            out.write(bytes_.data(), static_cast<std::streamsize>(bytes_.size()));
+            if (!out) return false;
+        }
+        std::filesystem::rename(temporary, file, ec);
+        if (ec) std::filesystem::remove(temporary, ec);
+        return !ec;
+    }
+
+private:
+    std::string bytes_;
+};
+
+class IndexReader {
+public:
+    explicit IndexReader(std::string_view bytes) : bytes_(bytes) {}
+    template <typename T>
+    T get() {
+        static_assert(std::is_trivially_copyable_v<T>);
+        T value{};
+        if (!take(sizeof(T))) return value;
+        std::memcpy(&value, bytes_.data() + at_ - sizeof(T), sizeof(T));
+        return value;
+    }
+    std::string text() {
+        const std::size_t size = get<std::uint32_t>();
+        return take(size) ? std::string(bytes_.substr(at_ - size, size)) : std::string{};
+    }
+    bool ok() const { return ok_; }
+
+private:
+    bool take(std::size_t size) {
+        ok_ = ok_ && size <= bytes_.size() - at_;
+        if (ok_) at_ += size;
+        return ok_;
+    }
+    std::string_view bytes_;
+    std::size_t at_ = 0;
+    bool ok_ = true;
+};
+
+Index readIndex(const std::filesystem::path& file) {
+    Index index;
+    std::string bytes;
+    std::error_code ec;
+    if (file.empty() || !vfs::exists(file, ec) || !vfs::readFile(file, bytes)) return index;
+    std::uint64_t print = 0;
+    if (bytes.size() < sizeof(kIndexMagic) + sizeof(print) || std::memcmp(bytes.data(), kIndexMagic, sizeof(kIndexMagic)) != 0) {
+        return index;
+    }
+    const std::size_t size = bytes.size() - sizeof(print);
+    std::memcpy(&print, bytes.data() + size, sizeof(print));
+    if (print != core::hashBytes(bytes.data(), size, kIndexSeed)) return index;
+    IndexReader in(std::string_view(bytes).substr(sizeof(kIndexMagic), size - sizeof(kIndexMagic)));
+    if (in.get<std::uint32_t>() != kIndexVersion) return index;
+    const std::uint32_t count = in.get<std::uint32_t>();
+    for (std::uint32_t i = 0; i < count && in.ok(); ++i) {
+        IndexEntry e;
+        e.size = in.get<std::uint64_t>();
+        e.time = in.get<std::int64_t>();
+        e.uuid.high = in.get<std::uint64_t>();
+        e.uuid.low = in.get<std::uint64_t>();
+        e.type = in.get<std::uint32_t>();
+        std::string key = in.text();
+        e.source = in.text();
+        if (in.ok()) index.insert_or_assign(std::move(key), std::move(e));
+    }
+    if (!in.ok()) index.clear();
+    return index;
+}
+
+IndexWriter startIndex(std::size_t count) {
+    IndexWriter out;
+    out.put(kIndexMagic);
+    out.put(kIndexVersion);
+    out.put(static_cast<std::uint32_t>(count));
+    return out;
+}
+
+IndexEntry indexEntry(const AssetInfo& info, std::uint64_t size, std::int64_t time) {
+    return IndexEntry{size, time, info.uuid, static_cast<std::uint32_t>(info.type), crdata::utf8(info.source)};
+}
+
 }  // namespace
+
+void AssetDatabase::setIndexFile(std::filesystem::path file, bool shipped) {
+    index_file_ = std::move(file);
+    index_shipped_ = shipped;
+}
+
+bool AssetDatabase::writeIndex(const std::filesystem::path& file,
+                               const std::vector<std::pair<std::filesystem::path, std::string>>& assets) {
+    std::vector<std::optional<AssetInfo>> infos(assets.size());
+    forEachFile(assets.size(), [&](std::size_t i) {
+        if (assetExtension(assets[i].first)) infos[i] = readAssetNoThrow(assets[i].first);
+    });
+    IndexWriter out = startIndex(static_cast<std::size_t>(std::count_if(infos.begin(), infos.end(), [](const auto& i) { return i.has_value(); })));
+    for (std::size_t i = 0; i < assets.size(); ++i) {
+        if (!infos[i]) continue;
+        std::error_code ec;
+        const std::uintmax_t size = vfs::file_size(assets[i].first, ec);
+        out.entry(indexKey(assets[i].second), indexEntry(*infos[i], ec ? 0 : size, 0));
+    }
+    return out.save(file);
+}
 
 void AssetDatabase::open(const std::filesystem::path& assets_root) {
     root_ = assets_root;
@@ -159,6 +404,7 @@ void AssetDatabase::refresh() {
     assets_.clear();
     by_uuid_.clear();
     stamps_.clear();
+    index_use_ = IndexUse{};
 
     // Integrados primero (sin archivo).
     for (const AssetInfo& builtin : primitives::builtinInfos()) {
@@ -174,12 +420,19 @@ void AssetDatabase::refresh() {
     // cabecera descomprime el principio de su archivo, y en disco se abren
     // miles de archivos. El resultado no depende de los hilos: los repetidos
     // se resuelven en el orden del recorrido, como antes.
+    // Lo que ya esta en el indice (setIndexFile) no se abre (4.2).
     struct Found {
         std::filesystem::path file;
         std::uintmax_t size = 0;
         std::filesystem::file_time_type time{};
+        std::string key;  // en el indice
         std::optional<AssetInfo> info;
     };
+    const Index index = readIndex(index_file_);
+    const bool indexed = !index_file_.empty();
+    // (las rutas del recorrido empiezan por la carpeta tal cual)
+    const std::filesystem::path::string_type& base = root_.native();
+    const std::size_t inside = base.size() + (base.empty() || base.back() == '/' || base.back() == '\\' ? 0 : 1);
     std::vector<Found> found;
     std::error_code error;
     vfs::recursive_directory_iterator it(
@@ -196,24 +449,45 @@ void AssetDatabase::refresh() {
         std::error_code fe;
         f.size = it->file_size(fe);
         f.time = it->last_write_time(fe);
-        found.push_back(std::move(f));
-    }
-    std::atomic<std::size_t> next{0};
-    const auto read_headers = [&]() {
-        for (std::size_t i = next++; i < found.size(); i = next++) {
-            try {
-                found[i].info = readAsset(found[i].file);
-            } catch (const std::exception& e) {
-                std::cerr << "[Assets] " << crdata::utf8(found[i].file.filename()) << ": " << e.what() << "\n";
+        if (indexed && f.file.native().size() > inside) {
+            f.key = indexKey(crdata::utf8(std::filesystem::path(f.file.native().substr(inside))));
+            const auto known = index.find(f.key);
+            if (known != index.end() && known->second.size == f.size &&
+                (index_shipped_ || known->second.time == indexTime(f.time))) {
+                AssetInfo info{};
+                info.uuid = known->second.uuid;
+                info.type = static_cast<AssetType>(known->second.type);
+                info.name = crdata::utf8(f.file.stem());
+                info.path = f.file;
+                info.source = crdata::fromUtf8(known->second.source);
+                f.info = std::move(info);
             }
         }
-    };
-    const std::size_t workers =
-        found.size() < 64 ? 1 : std::min<std::size_t>(std::clamp(std::thread::hardware_concurrency(), 1u, 8u), found.size() / 32);
-    std::vector<std::thread> threads;
-    for (std::size_t w = 1; w < workers; ++w) threads.emplace_back(read_headers);
-    read_headers();
-    for (std::thread& t : threads) t.join();
+        found.push_back(std::move(f));
+    }
+    std::vector<std::size_t> unknown;
+    for (std::size_t i = 0; i < found.size(); ++i) {
+        if (!found[i].info) unknown.push_back(i);
+    }
+    forEachFile(unknown.size(), [&](std::size_t i) {
+        Found& f = found[unknown[i]];
+        f.info = readAssetNoThrow(f.file);
+    });
+    index_use_ = IndexUse{found.size() - unknown.size(), unknown.size()};
+    if (indexed && !index_shipped_) {
+        // Solo si algo cambio (un archivo danado se intenta leer cada vez: no cuenta).
+        const auto count = static_cast<std::size_t>(
+            std::count_if(found.begin(), found.end(), [](const Found& f) { return f.info.has_value() && !f.key.empty(); }));
+        const bool changed = count != index.size() ||
+                             std::any_of(unknown.begin(), unknown.end(), [&](std::size_t i) { return found[i].info.has_value(); });
+        if (changed) {
+            IndexWriter out = startIndex(count);
+            for (const Found& f : found) {
+                if (f.info && !f.key.empty()) out.entry(f.key, indexEntry(*f.info, f.size, indexTime(f.time)));
+            }
+            out.save(index_file_);
+        }
+    }
 
     std::size_t duplicates = 0;
     for (Found& f : found) {

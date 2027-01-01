@@ -103,6 +103,7 @@ LoadingScreen::LoadingScreen(HWND window, const std::filesystem::path& image, bo
 }
 
 LoadingScreen::~LoadingScreen() {
+    if (background_ != nullptr) DeleteObject(background_);
     image_.reset();
     if (gdiplus_token_ != 0) Gdiplus::GdiplusShutdown(gdiplus_token_);
 }
@@ -150,50 +151,35 @@ void LoadingScreen::paint(float fraction, const std::wstring& text) {
 
     HDC dc = GetDC(window_);
     HDC memory = CreateCompatibleDC(dc);
-    HBITMAP bitmap = CreateCompatibleBitmap(dc, w, h);
-    HGDIOBJ old = SelectObject(memory, bitmap);
-    {
-        Gdiplus::Graphics g(memory);
-        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
-        if (banner_only_) {
-            // Juego exportado: solo el banner, a pantalla completa sobre el
-            // color de su borde (como lo pinta luego el juego: no se nota el
-            // cambio ni quedan franjas al maximizar).
-            g.Clear(Gdiplus::Color(255, background_color_[0], background_color_[1], background_color_[2]));
-            if (image_) {
-                const auto iw = static_cast<Gdiplus::REAL>(image_->GetWidth());
-                const auto ih = static_cast<Gdiplus::REAL>(image_->GetHeight());
-                const BannerRect r = bannerFillRect(static_cast<float>(w), static_cast<float>(h), iw, ih);
-                // Sin el filo medio transparente que deja GDI+ al escalar.
-                Gdiplus::ImageAttributes attributes;
-                attributes.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
-                g.DrawImage(image_.get(), Gdiplus::RectF(r.x, r.y, r.w, r.h), 0.0f, 0.0f, iw, ih, Gdiplus::UnitPixel,
-                            &attributes);
-            }
-        } else {
-            g.Clear(Gdiplus::Color(255, 10, 11, 14));
-
-            // Imagen centrada (hasta el 60 % del ancho y el 55 % del alto).
-            float bottom = h * 0.5f;
-            if (image_) {
-                const float iw = static_cast<float>(image_->GetWidth());
-                const float ih = static_cast<float>(image_->GetHeight());
-                const float scale = std::min({w * 0.6f / iw, h * 0.55f / ih, 1.0f});
-                const float dw = iw * scale;
-                const float dh = ih * scale;
-                const float x = (w - dw) * 0.5f;
-                const float y = (h - dh) * 0.45f;
-                g.DrawImage(image_.get(), Gdiplus::RectF(x, y, dw, dh));
-                bottom = y + dh;
-            }
+    // El fondo se guarda: GDI+ tarda decenas de ms en escalar la imagen, y
+    // esto se pinta en el hilo que esta cargando.
+    const bool compose = background_ == nullptr || background_width_ != w || background_height_ != h;
+    if (compose) {
+        if (background_ != nullptr) DeleteObject(background_);
+        background_ = CreateCompatibleBitmap(dc, w, h);
+        background_width_ = w;
+        background_height_ = h;
+    }
+    HGDIOBJ old = SelectObject(memory, background_);
+    if (compose) paintBackground(memory, w, h);
+    if (banner_only_) {
+        BitBlt(dc, 0, 0, w, h, memory, 0, 0, SRCCOPY);
+    } else {
+        // La barra y el texto, sobre una copia.
+        HDC frame = CreateCompatibleDC(dc);
+        HBITMAP bitmap = CreateCompatibleBitmap(dc, w, h);
+        HGDIOBJ frame_old = SelectObject(frame, bitmap);
+        BitBlt(frame, 0, 0, w, h, memory, 0, 0, SRCCOPY);
+        {
+            Gdiplus::Graphics g(frame);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
             // Barra de progreso.
             const float bar_w = std::min(w * 0.4f, 560.0f);
             const float bar_h = 6.0f;
             const float bx = (w - bar_w) * 0.5f;
-            const float by = bottom + 36.0f;
+            const float by = image_bottom_ + 36.0f;
             Gdiplus::SolidBrush track(Gdiplus::Color(255, 38, 40, 48));
             Gdiplus::SolidBrush fill(Gdiplus::Color(255, 0, 143, 242));
             g.FillRectangle(&track, bx, by, bar_w, bar_h);
@@ -207,12 +193,52 @@ void LoadingScreen::paint(float fraction, const std::wstring& text) {
             format.SetAlignment(Gdiplus::StringAlignmentCenter);
             g.DrawString(text.c_str(), -1, &font, Gdiplus::RectF(0.0f, by + 16.0f, static_cast<float>(w), 30.0f), &format, &ink);
         }
+        BitBlt(dc, 0, 0, w, h, frame, 0, 0, SRCCOPY);
+        SelectObject(frame, frame_old);
+        DeleteObject(bitmap);
+        DeleteDC(frame);
     }
-    BitBlt(dc, 0, 0, w, h, memory, 0, 0, SRCCOPY);
     SelectObject(memory, old);
-    DeleteObject(bitmap);
     DeleteDC(memory);
     ReleaseDC(window_, dc);
+}
+
+void LoadingScreen::paintBackground(HDC dc, int w, int h) {
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    if (banner_only_) {
+        // Juego exportado: solo el banner, a pantalla completa sobre el
+        // color de su borde (como lo pinta luego el juego: no se nota el
+        // cambio ni quedan franjas al maximizar).
+        g.Clear(Gdiplus::Color(255, background_color_[0], background_color_[1], background_color_[2]));
+        if (image_) {
+            const auto iw = static_cast<Gdiplus::REAL>(image_->GetWidth());
+            const auto ih = static_cast<Gdiplus::REAL>(image_->GetHeight());
+            const BannerRect r = bannerFillRect(static_cast<float>(w), static_cast<float>(h), iw, ih);
+            // Sin el filo medio transparente que deja GDI+ al escalar.
+            Gdiplus::ImageAttributes attributes;
+            attributes.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+            g.DrawImage(image_.get(), Gdiplus::RectF(r.x, r.y, r.w, r.h), 0.0f, 0.0f, iw, ih, Gdiplus::UnitPixel,
+                        &attributes);
+        }
+        return;
+    }
+    g.Clear(Gdiplus::Color(255, 10, 11, 14));
+
+    // Imagen centrada (hasta el 60 % del ancho y el 55 % del alto).
+    image_bottom_ = h * 0.5f;
+    if (image_) {
+        const float iw = static_cast<float>(image_->GetWidth());
+        const float ih = static_cast<float>(image_->GetHeight());
+        const float scale = std::min({w * 0.6f / iw, h * 0.55f / ih, 1.0f});
+        const float dw = iw * scale;
+        const float dh = ih * scale;
+        const float x = (w - dw) * 0.5f;
+        const float y = (h - dh) * 0.45f;
+        g.DrawImage(image_.get(), Gdiplus::RectF(x, y, dw, dh));
+        image_bottom_ = y + dh;
+    }
 }
 #else
 // -----------------------------------------------------------------------------

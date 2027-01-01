@@ -550,7 +550,7 @@ void VulkanRenderer::prepareRayTracingScene(const scene::Scene& scene, std::vect
         // mejor muchas tandas pequenas que un frame de 10-20 ms.)
         constexpr std::size_t kRtAddTrianglesPerFrame = 300000;
         std::size_t added_triangles = 0;
-        const std::size_t count = std::min({rt_scene_used_.size(), skinned_models_.size(), scene.models().size()});
+        const std::size_t count = std::min(rt_scene_used_.size(), std::min(skinned_models_.size(), scene.models().size()));
         for (std::uint32_t m = 0; m < count && added_triangles < kRtAddTrianglesPerFrame; ++m) {
             if (!rt_scene_used_[m] || ray_tracing_.hasModel(m) || !modelResident(m)) continue;
             if (!ray_tracing_.addModel(m, *scene.models()[m], skinned_models_)) {

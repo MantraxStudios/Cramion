@@ -2375,15 +2375,7 @@ struct CppScriptSystem::Impl {
                 break;
             }
             case proto::Rpc::FindEntity: out.u64(idOf(w.findByName(r.str()).handle())); break;
-            case proto::Rpc::FindWithTag: {
-                const std::string tag = r.str();
-                std::uint64_t found = 0;
-                w.forEachDepthFirst([&](ecs::Entity e) {
-                    if (found == 0 && e.tag() == tag) found = idOf(e.handle());
-                });
-                out.u64(found);
-                break;
-            }
+            case proto::Rpc::FindWithTag: out.u64(idOf(w.firstWithTag(r.str()).handle())); break;
             case proto::Rpc::CreateEntity: out.u64(idOf(w.create(r.str()).handle())); break;
             case proto::Rpc::Destroy: {
                 // Por el mismo camino que Entity:destroy (hooks de los modulos y

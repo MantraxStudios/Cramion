@@ -1,4 +1,5 @@
 #include "CramionFX/vk/FoliageImpostors.h"
+#include "CramionFX/vk/PipelineBatch.h"
 
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -226,7 +227,7 @@ void FoliageImpostors::create(const VulkanDevice& device, const vk::raii::Descri
         pipeline.pColorBlendState = &blends;
         pipeline.pDynamicState = &dynamic;
         pipeline.layout = *bake_layout_;
-        bake_pipeline_ = compat::makeGraphicsPipeline(device, pipeline);
+        PipelineBatch::into(bake_pipeline_, [&] { return compat::makeGraphicsPipeline(device, pipeline); });
     }
     // --- De las muestras a los bloques comprimidos ---
     {
@@ -247,9 +248,9 @@ void FoliageImpostors::create(const VulkanDevice& device, const vk::raii::Descri
         vk::ComputePipelineCreateInfo pipeline{};
         pipeline.stage = vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, *module, "main"};
         pipeline.layout = *pack_layout_;
-        pack_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline);
+        PipelineBatch::into(pack_pipeline_, [&] { return compat::makeComputePipeline(device, pipeline); });
     }
-    draw_pipeline_ = makeDrawPipeline();
+    PipelineBatch::into(draw_pipeline_, [&] { return makeDrawPipeline(); });
 }
 
 vk::raii::Pipeline FoliageImpostors::makeDrawPipeline() const {
@@ -305,7 +306,7 @@ vk::raii::Pipeline FoliageImpostors::makeDrawPipeline() const {
 }
 
 void FoliageImpostors::createPsx() {
-    if (available()) psx_pipeline_ = makeDrawPipeline();
+    if (available()) PipelineBatch::into(psx_pipeline_, [&] { return makeDrawPipeline(); });
 }
 
 void FoliageImpostors::destroy() {

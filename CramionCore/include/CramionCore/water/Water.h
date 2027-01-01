@@ -20,6 +20,7 @@
 // y suben por la arena.
 
 #include "CramionCore/ecs/Reflection.h"
+#include "CramionCore/jobs/JobSystem.h"
 #include "CramionCore/water/WaterShore.h"
 
 #include <CramionFX/core/Math.h>
@@ -183,6 +184,31 @@ RiverLine riverLine(const WaterBody& body, const core::Mat4& world);
 WaterSample sampleWater(const WaterBody& body, const core::Mat4& world, const core::Vec3& position, float time,
                         const RiverLine& river_line);
 
+struct OceanSpectrum;
+struct OceanCpuState;  // las olas del oceano en un instante (Water.cpp)
+
+// Para muchas consultas a la misma agua en el mismo instante (las ondas, la
+// flotacion): sampleWater busca en cada una el espectro, el estado del mar y el mapa
+// de la orilla, con sus bloqueos; aqui se buscan una vez. `at` da lo mismo que
+// sampleWater y vale desde varios hilos a la vez. El agua y la linea del rio tienen
+// que seguir vivas mientras se use.
+class WaterSampler {
+public:
+    WaterSampler(const WaterBody& body, const core::Mat4& world, float time, const RiverLine* river_line = nullptr);
+    WaterSample at(const core::Vec3& position) const;
+
+private:
+    const WaterBody* body_ = nullptr;
+    core::Mat4 world_ = core::Mat4::identity();
+    float time_ = 0.0f;
+    const RiverLine* river_line_ = nullptr;
+    core::Vec3 origin_{};
+    std::shared_ptr<const OceanSpectrum> spectrum_;
+    std::shared_ptr<const OceanCpuState> state_;
+    std::shared_ptr<const ShoreMap> shore_;  // nulo = sin olas de orilla
+    ShoreSea shore_sea_{};
+};
+
 // --- Oceano FFT ---
 // Cuatro cascadas de 128 x 128 modos (cada una 3.7 veces mas pequena que la
 // anterior; cada onda del espectro esta en una sola cascada). La GPU hace la
@@ -214,6 +240,11 @@ core::Vec3 oceanDisplacement(const WaterBody& body, float x, float z, float time
 
 float waterTime();
 void advanceWaterTime(float delta_seconds);
+// El reloj que dejara advanceWaterTime(delta_seconds).
+float waterTimeAfter(float delta_seconds);
+// Calcula en otro hilo las olas de `ocean` en el instante `time`, si alguien las leyo
+// desde la ultima vez (son ~0,5 ms, y desde lejos nadie las mira). Nulo = no hace falta.
+jobs::JobHandle prepareOcean(const WaterBody& ocean, float time);
 
 // Quien sabe mejor si la camara esta bajo el agua (un mundo de bloques: una
 // cueva bajo el nivel del mar no esta sumergida aunque el oceano sea un

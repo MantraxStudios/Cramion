@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/PrecipitationPass.h"
 
 #include "CramionFX/vk/VulkanDevice.h"
@@ -91,8 +92,8 @@ void PrecipitationPass::create(const VulkanDevice& device, vk::Format color_form
     layout_info.setPushConstantRanges(push);
     layout_ = vk::raii::PipelineLayout(dev, layout_info);
 
-    alpha_pipeline_ = createPipeline(device, color_format, depth_format, false);
-    additive_pipeline_ = createPipeline(device, color_format, depth_format, true);
+    PipelineBatch::into(alpha_pipeline_, [&] { return createPipeline(device, color_format, depth_format, false); });
+    PipelineBatch::into(additive_pipeline_, [&] { return createPipeline(device, color_format, depth_format, true); });
 
     vk::SamplerCreateInfo sampler_info{};
     sampler_info.magFilter = vk::Filter::eNearest;

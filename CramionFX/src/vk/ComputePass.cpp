@@ -1,5 +1,7 @@
 #include "CramionFX/vk/ComputePass.h"
+#include "CramionFX/vk/PipelineBatch.h"
 
+#include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
 
@@ -53,9 +55,8 @@ void ComputePass::create(const VulkanDevice& device, const ComputePassDesc& desc
     pipeline_info.stage.pName = "main";
     pipeline_info.layout = *pipeline_layout_;
 
-    pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline_info);
-    // Nombre de depuracion: el del shader (nada sin la validacion).
-    device.setObjectName(*pipeline_, desc.shader.c_str());
+    // (Nombre de depuracion: el del shader.)
+    PipelineBatch::into(pipeline_, [&] { return compat::makeComputePipeline(device, pipeline_info, desc.shader.c_str()); });
 }
 
 void ComputePass::destroy() {

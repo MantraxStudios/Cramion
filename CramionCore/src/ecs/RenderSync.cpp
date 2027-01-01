@@ -36,10 +36,14 @@
 
 #include <CramionFX/asset/ImageFile.h>
 #include <CramionFX/asset/TextureCompression.h>
+#include <CramionFX/core/ContentHash.h>
 #include <CramionFX/scene/Atmosphere.h>
 #include <CramionFX/vk/ShaderCompiler.h>
+#include <CramionFX/vk/SurfaceShaderBuilder.h>
 
 #include <algorithm>
+#include <bit>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <array>
@@ -127,6 +131,38 @@ void fillBlendWeights(scene::Actor& actor, const MeshRenderer& renderer, const a
             if (on[s] != 0) actor.blend_weights[s] = animated[s];
         }
     }
+}
+
+// v42: firma de todo lo que la lista de actores lee de un MeshRenderer (menos
+// `visible`, que se mira aparte, y la malla por codigo y las formas de mezcla,
+// que nunca se saltan). Los scripts escriben en el componente sin avisar: se
+// compara en cada frame.
+std::uint64_t rendererInputs(const MeshRenderer& r) {
+    std::uint64_t h = 0x9E3779B97F4A7C15ull;
+    const auto mix = [&h](std::uint64_t v) {
+        h = (h ^ v) * 0x9FB21C651E98DF25ull;
+        h ^= h >> 32;
+    };
+    const auto pair = [&mix](float a, float b) {
+        mix(static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(a)) << 32 | std::bit_cast<std::uint32_t>(b));
+    };
+    mix(r.model.uuid.high);
+    mix(r.model.uuid.low);
+    mix(static_cast<std::uint64_t>(static_cast<std::uint32_t>(r.part)) << 32 | r.render_layers);
+    mix(static_cast<std::uint64_t>(r.materials.size()) << 32 | static_cast<std::uint64_t>(static_cast<std::uint32_t>(r.cast_shadows)) << 8 |
+        (r.receive_decals ? 1u : 0u) | (r.smooth_fade ? 2u : 0u) | (r.vertex_color ? 4u : 0u));
+    for (const assets::AssetRef& material : r.materials) {
+        mix(material.uuid.high);
+        mix(material.uuid.low);
+    }
+    pair(r.tint.x, r.tint.y);
+    pair(r.tint.z, r.alpha);
+    pair(r.emission_scale, r.lightmap_scale);
+    for (const core::Vec4& d : r.instance_data) {
+        pair(d.x, d.y);
+        pair(d.z, d.w);
+    }
+    return h;
 }
 
 // La copia del modelo con la que se lee un .cranim en otro hilo: la jerarquia
@@ -288,6 +324,37 @@ cvar::CVar<bool> g_finish_parallel("anim.ParallelActors", true,
                                    "Pasar a la lista del render en varios hilos los actores que solo tocan lo suyo "
                                    "(sin esqueleto, tela ni root motion; el resultado es el mismo)",
                                    cvar::Saved);
+// v42: la lista de actores se conserva entre frames.
+cvar::CVar<bool> g_persistent_actors("render.PersistentActors", true,
+                                     "Conservar la lista de objetos entre frames y rehacer solo los que cambian (apagado: "
+                                     "entera en cada frame, como antes de la 4.2; la imagen es la misma)",
+                                     cvar::Saved);
+// v42: y el renderizador, sus dibujos, huesos, clusteres y lotes (VulkanRendererActors.cpp).
+cvar::CVar<bool> g_persistent_draws("render.PersistentDraws", true,
+                                    "Conservar los dibujos entre frames y copiar a la GPU solo lo que cambia (apagado: todo "
+                                    "en cada frame, como antes de la 4.2; necesita render.PersistentActors)",
+                                    cvar::Saved);
+cvar::CVar<bool> g_parallel_recording("render.ParallelRecording", true,
+                                      "Grabar los dibujos de la geometria y de las sombras del sol entre varios hilos",
+                                      cvar::Saved);
+cvar::CVar<bool> g_moving_shadows("render.MovingShadows", true,
+                                  "Las sombras del sol de lo rigido que se mueve (coches, puertas) se dibujan encima de las "
+                                  "guardadas (false: cada movimiento rehace la sombra de todo lo que hay alrededor)",
+                                  cvar::Saved);
+cvar::CVar<bool> g_far_slices("render.FarShadowSlices", true,
+                              "Rehacer las sombras lejanas a trozos, en varios frames (false: de golpe, con un tiron)",
+                              cvar::Saved);
+cvar::CVar<bool> g_water_sight("render.WaterSight", true,
+                               "El agua, solo en los cuadros en que se ve alguna (false: siempre, aunque la tape todo)",
+                               cvar::Saved);
+cvar::CVar<float> g_lod_pixel_error("render.LodPixelError", -1.0f,
+                                    "Cuantos pixeles puede desviarse un nivel de detalle (-1 = lo que diga la escena; 0 = sin "
+                                    "niveles: la malla entera siempre)");
+cvar::CVar<int> g_air_turns("render.AirTurns", 0,
+                            "Entre cuantos frames se reparte el aire volumetrico (1 = entero en cada uno; 0 = segun los FPS)",
+                            cvar::Saved);
+cvar::CVar<bool> g_gpu_detail("render.GpuDetail", false,
+                              "Medir en la GPU tambien los tramos de dentro de la geometria (culling, lotes, terreno...)");
 cvar::CVar<float> g_anim_lod_near("anim.lod.Near", 15.0f, "Hasta esta distancia (m) se anima cada frame",
                                   cvar::Saved, 1.0f, 1000.0f);
 cvar::CVar<float> g_anim_lod_mid("anim.lod.Mid", 30.0f, "Hasta esta distancia, como mucho uno de cada 2 frames",
@@ -778,6 +845,7 @@ struct RenderSync::SurfaceShaderEntry::Pending {
     bool parsed = false;
     bool compiled = false;
     assets::SurfaceShaderPrograms programs;
+    std::shared_ptr<gfx::SurfacePipelines> pipelines;  // nulo: los crea el hilo principal
     std::string error;
     jobs::JobHandle job;
 };
@@ -809,12 +877,18 @@ std::int32_t RenderSync::surfaceShaderAsync(const std::string& path) {
             const std::filesystem::path file = assets_.database().root() / fromUtf8(path);
             const std::filesystem::path templates = assets::surfaceTemplateDirectory();
             pending->job = jobs::schedule(
-                [pending, file, templates]() {
+                [pending, file, templates, builder = renderer_->surfaceShaderBuilder()]() {
                     std::error_code ec;
                     pending->time = vfs::last_write_time(file, ec);
                     pending->parsed = assets::loadSurfaceShader(file, pending->source, &pending->error);
                     pending->compiled = pending->parsed && assets::compileSurfaceShader(pending->source, templates,
                                                                                          pending->programs, &pending->error);
+                    // Y sus pipelines: la primera vez el driver tarda mas que el compilador.
+                    if (!pending->compiled || !builder) return;
+                    const assets::SurfaceShaderPrograms& p = pending->programs;
+                    pending->pipelines = builder->build(
+                        {p.vertex, p.fragment, p.shadow_vertex, pending->source.domain == assets::SurfaceDomain::Transparent},
+                        &pending->error);
                 },
                 nullptr, jobs::Priority::High);
             it->second.pending = std::move(pending);
@@ -875,9 +949,10 @@ void RenderSync::pollSurfaceShaders() {
             const assets::SurfaceShaderPrograms& p = done->programs;
             const bool ok =
                 entry.id >= 0
-                    ? renderer_->updateSurfaceShader(entry.id, p.vertex, p.fragment, p.shadow_vertex, transparent, &error)
-                    : (entry.id = renderer_->createSurfaceShader(p.vertex, p.fragment, p.shadow_vertex, transparent,
-                                                                 &error)) >= 0;
+                    ? renderer_->updateSurfaceShader(entry.id, p.vertex, p.fragment, p.shadow_vertex, transparent, &error,
+                                                     done->pipelines.get())
+                    : (entry.id = renderer_->createSurfaceShader(p.vertex, p.fragment, p.shadow_vertex, transparent, &error,
+                                                                 done->pipelines.get())) >= 0;
             if (ok) {
                 entry.error.clear();
                 renderer_->nameSurfaceShader(entry.id, path);
@@ -914,6 +989,12 @@ std::string RenderSync::surfaceShaderError(const std::string& path) const {
     return it != surface_shaders_.end() ? it->second.error : std::string{};
 }
 
+bool RenderSync::surfaceShadersPending() const {
+    return std::any_of(surface_shaders_.begin(), surface_shaders_.end(), [](const auto& entry) {
+        return entry.second.pending != nullptr || entry.second.awaiting_renderer;
+    });
+}
+
 bool RenderSync::surfaceShaderAwaitingRenderer(const std::string& path) const {
     const auto it = surface_shaders_.find(path);
     return it != surface_shaders_.end() && it->second.awaiting_renderer;
@@ -937,11 +1018,24 @@ int RenderSync::reloadSurfaceShaders() {
 
 void RenderSync::applySurface(asset::MaterialData& data, const assets::MaterialAsset& material,
                               const std::function<std::int32_t(const std::string&)>* texture) {
-    data.surface_shader = material.shader.empty() ? -1 : surfaceShaderAsync(material.shader);
     const assets::SurfaceShaderSource* source = nullptr;
-    if (data.surface_shader >= 0) {
-        const auto found = surface_shaders_.find(material.shader);
-        if (found != surface_shaders_.end() && found->second.parsed) source = &found->second.source;
+    if (listed_shaders_) {
+        if (material.shader.empty()) return;
+        const auto [it, inserted] = listed_shaders_->try_emplace(material.shader);
+        if (inserted) {
+            assets::SurfaceShaderSource read;
+            if (assets::loadSurfaceShader(assets_.database().root() / fromUtf8(material.shader), read)) {
+                it->second = std::move(read);
+            }
+        }
+        if (!it->second) return;
+        source = &*it->second;
+    } else {
+        data.surface_shader = material.shader.empty() ? -1 : surfaceShaderAsync(material.shader);
+        if (data.surface_shader >= 0) {
+            const auto found = surface_shaders_.find(material.shader);
+            if (found != surface_shaders_.end() && found->second.parsed) source = &found->second.source;
+        }
     }
     if (source == nullptr) {
         data.surface_shader = -1;
@@ -1123,6 +1217,14 @@ std::vector<asset::TextureData> RenderSync::materialTextureSources() {
     probe.indices = {0, 1, 2};
     probe.submeshes = {asset::SubMesh{0, 3, 0}};
     probe.materials.resize(1);
+    // (Las de los .crshader tambien: antes se compilaban todos aqui, y los que aun no
+    // estaban dejaban fuera sus texturas: el juego exportado las descomprimia enteras en
+    // cada arranque y ocupaban cuatro veces mas.)
+    listed_shaders_ = std::make_unique<std::unordered_map<std::string, std::optional<assets::SurfaceShaderSource>>>();
+    struct StopListing {
+        RenderSync& sync;
+        ~StopListing() { sync.listed_shaders_.reset(); }
+    } stop_listing{*this};
     std::vector<asset::TextureData> out;
     std::unordered_set<std::string> seen;
     for (const assets::AssetInfo& info : assets_.database().all()) {
@@ -1164,8 +1266,16 @@ asset::ModelData RenderSync::buildVariant(const asset::ModelData& base, const st
     const std::filesystem::path& root = assets_.database().root();
     std::unordered_map<std::string, std::int32_t> files;
     const auto exists = [&](const std::string& relative) {
+        if (relative.empty()) return false;
+        // En la pantalla de carga, una vez por archivo (cientos de variantes
+        // comparten sus texturas y cada pregunta es una llamada al sistema).
+        if (loading_) {
+            if (const auto known = loading_files_.find(relative); known != loading_files_.end()) return known->second;
+        }
         std::error_code ec;
-        return !relative.empty() && vfs::exists(root / fromUtf8(relative), ec);
+        const bool there = vfs::exists(root / fromUtf8(relative), ec);
+        if (loading_) loading_files_.emplace(relative, there);
+        return there;
     };
     // Las texturas de los materiales van "perezosas" (asset::isLazyTexture):
     // solo la ruta o la receta. Se leen y decodifican al subirlas a la GPU, en
@@ -1399,7 +1509,8 @@ std::uint32_t RenderSync::resolveVariant(std::uint32_t base, const std::vector<a
     // modelo.
     const bool async = g_async_models.get();
     constexpr float kVariantBudgetMs = 8.0f;
-    if (async && variant_build_ms_ >= kVariantBudgetMs) {
+    constexpr float kLoadingBudgetMs = 200.0f;  // (en la pantalla de carga no hay frames que cuidar)
+    if (async && variant_build_ms_ >= (loading_ ? kLoadingBudgetMs : kVariantBudgetMs)) {
         variant_waiting_ = true;
         return base;
     }
@@ -1624,10 +1735,11 @@ void RenderSync::applyMaterialChanges(scene::Scene& scene, gfx::VulkanRenderer& 
                 // personaje ya animado (en un PC lento, en el primer combate).
                 if (asset::ModelData* old = scene.modelData(variant.index)) fresh.animations = std::move(old->animations);
                 scene.replaceModel(variant.index, std::move(fresh));
-                // Ya en la GPU: se sube de nuevo (si no, la cola la subira). Lo
-                // que cambio en disco sube en los hilos de streaming (se ve el
-                // de antes mientras): una textura 4K no congela el editor.
-                if (hot) {
+                // Ya en la GPU: se sube de nuevo (si no, la cola la subira), en los
+                // hilos de streaming y viendo el de antes mientras: ni una textura 4K
+                // congela el editor ni un shader que acaba de compilarse para el juego
+                // (subir aqui todo lo que lo usa eran segundos).
+                if (hot || g_async_models.get()) {
                     renderer.reuploadModelAsync(scene, variant.index);
                 } else if (variant.index < renderer.uploadedModelCount()) {
                     renderer.uploadModel(scene, variant.index);
@@ -1942,6 +2054,8 @@ void RenderSync::reset(scene::Scene& scene) {
     const auto marca = [&](const char* paso) { if (trace) std::cout << "[RenderSync] reset: " << paso << std::endl; };
     marca("scene");
     scene.actors().clear();
+    later_.clear();
+    later_next_ = 0;
     marca("scene");
     scene.clear();
     for (const auto& [uuid, asset] : loaded_) {
@@ -2024,7 +2138,7 @@ void RenderSync::reset(scene::Scene& scene) {
     marca("rivers_");
     rivers_.clear();
     marca("actor_entities_");
-    actor_entities_.clear();
+    dropActorSlots();
     marca("previous_entities_");
     previous_entities_.clear();
     marca("clearSceneStreaming");
@@ -2176,6 +2290,57 @@ std::optional<std::uint32_t> RenderSync::resolveModel(const assets::AssetRef& re
     models_[key] = index;
     added = true;
     return index;
+}
+
+bool RenderSync::readsInBackground() { return g_async_models.get(); }
+
+void RenderSync::prepareLater(std::vector<Look> looks) {
+    later_ = std::move(looks);
+    later_next_ = 0;
+    later_wait_ = 120;  // (los primeros segundos, para el juego)
+}
+
+void RenderSync::pumpLater(scene::Scene& scene) {
+    if (later_wait_ > 0) {
+        --later_wait_;
+        return;
+    }
+    if (!g_async_models.get()) return prepareLater({});
+    CR_PROFILE_SCOPE("Preparar lo que esta lejos");
+    constexpr int kReading = 3;  // modelos leyendose a la vez
+    constexpr auto kBudget = std::chrono::microseconds(500);
+    const auto start = std::chrono::steady_clock::now();
+    bool added = false;
+    int reading = 0;
+    for (std::size_t i = later_next_; i < later_.size() && reading < kReading; ++i) {
+        Look& look = later_[i];
+        if (!look.model.valid()) continue;
+        const Uuid uuid = look.model.uuid;
+        const auto first = static_cast<std::uint32_t>(scene.models().size());
+        const std::optional<std::uint32_t> base = resolveModel(look.model, look.part, scene, added);
+        if (!base && !failed_.contains(uuid) && !loaded_.contains(uuid)) {
+            ++reading;
+            continue;
+        }
+        bool waits = false;
+        if (base && !look.materials.empty()) {
+            const bool waiting_before = std::exchange(variant_waiting_, false);
+            resolveVariant(*base, look.materials, scene, added);
+            waits = std::exchange(variant_waiting_, waiting_before);
+        }
+        // Nadie los dibuja aun: entran vacios, fuera de la GPU (como los que solo
+        // son la base de sus variantes), y el streaming los sube al verse.
+        for (std::uint32_t m = first; m < scene.models().size(); ++m) scene.setVariantBaseOnly(m, true);
+        if (waits) break;  // (en este frame ya se han hecho bastantes)
+        look.model = {};
+        if (std::chrono::steady_clock::now() - start > kBudget) break;
+    }
+    while (later_next_ < later_.size() && !later_[later_next_].model.valid()) ++later_next_;
+    if (later_next_ < later_.size()) return;
+    std::cout << "[RenderSync] Lo que estaba lejos al empezar, preparado (" << later_.size()
+              << " modelos con sus materiales)\n";
+    later_.clear();
+    later_next_ = 0;
 }
 
 // --- Cinematica inversa --------------------------------------------------------
@@ -2680,6 +2845,12 @@ const std::vector<entt::entity>& RenderSync::activeOrder(World& world) {
     // Firma de lo desactivado: Entity::setActive sube la version de
     // estructura, pero se mira tambien el pool de EntityInfo (contiguo, sin
     // subir por la jerarquia) por si alguien cambia `active` directamente.
+    // (v42: una vez por sync; dentro de el nadie cambia `active`.)
+    if (active_checked_ && active_world_ == &world && active_structure_ == world.structureVersion() &&
+        active_generation_ == world.sceneGeneration()) {
+        return active_order_;
+    }
+    active_checked_ = active_in_sync_;
     std::uint64_t flags = 0x9E3779B97F4A7C15ull;
     {
         const entt::registry& registry = world.registry();
@@ -2712,6 +2883,7 @@ const std::vector<entt::entity>& RenderSync::activeOrder(World& world) {
     active_structure_ = world.structureVersion();
     active_generation_ = world.sceneGeneration();
     active_flags_ = flags;
+    ++active_rebuilds_;
     return active_order_;
 }
 
@@ -2864,6 +3036,11 @@ void RenderSync::syncWaterGround(World& world, const core::Vec3& camera_position
 void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float delta_seconds,
                            const core::Vec3& camera_position) {
     water::advanceWaterTime(delta_seconds);
+    {
+        CR_PROFILE_SCOPE("Agua: esperar al mar");
+        for (const jobs::JobHandle& job : ocean_jobs_) jobs::wait(job);
+        ocean_jobs_.clear();
+    }
     // La segunda vista del editor llega con delta 0: el suelo, las ondas y el
     // agua elegida son los de la principal. Con las dos camaras lejos una de
     // otra, el suelo se rehacia entero en cada frame y las ondas se borraban.
@@ -2910,6 +3087,8 @@ void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float de
             for (std::size_t i = 0; i < gfx::kMaxWaterBodies; ++i) nearest_water.insert(candidates[i].second);
         }
     }
+    std::optional<prof::Scope> bodies_zone;
+    bodies_zone.emplace("Agua: cuerpos");
     forEachActiveWith<water::WaterBody>(world, [&](Entity e) {
         const water::WaterBody* body = e.tryGet<water::WaterBody>();
         if (body == nullptr || bodies.size() >= gfx::kMaxWaterBodies) return;  // (recorrido de lo activo)
@@ -3010,11 +3189,7 @@ void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float de
             const bool far_above = forced != 1 && body->type == water::WaterType::Ocean &&
                                    camera_position.y > origin.y + 3.0f * (waves + body->swell_height) + 1.5f;
             water::WaterSample at_camera;
-            if (!far_above) {
-                at_camera = mesh.line != nullptr
-                                ? water::sampleWater(*body, m, camera_position, water::waterTime(), *mesh.line)
-                                : water::sampleWater(*body, m, camera_position, water::waterTime());
-            }
+            if (!far_above) at_camera = water::WaterSampler(*body, m, water::waterTime(), mesh.line.get()).at(camera_position);
             bool inside = false;
             if (forced == 1) {
                 inside = true;
@@ -3038,6 +3213,7 @@ void RenderSync::syncWater(World& world, gfx::VulkanRenderer& renderer, float de
         if (body->type == water::WaterType::River) seen[e.handle()] = std::move(mesh);
         bodies.push_back(std::move(desc));
     });
+    bodies_zone.reset();
     rivers_ = std::move(seen);
     joinRivers(water_bodies, bodies);
     renderer.setWaterBodies(bodies, water::waterTime(), underwater);
@@ -3287,7 +3463,7 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
     }
     const auto rest_level = [&](const Vec3& p) { return field.level.x * p.x + field.level.y * p.z + field.level.z; };
 
-    std::unordered_map<entt::entity, RippleState>& positions = ripple_positions_;
+    entt::storage<RippleState>& positions = ripple_positions_;
     positions.clear();
 
     // Los pools que se miran por candidato, tomados una vez (try_get busca el
@@ -3331,12 +3507,11 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
     const auto moved_now = [&](entt::entity h) {
         const Transform* t = pool_find(transform_pool, h);
         if (t == nullptr) return false;
-        ripple_versions_now_.try_emplace(h, t->version);
-        const auto before = ripple_versions_.find(h);
-        return before != ripple_versions_.end() && before->second != t->version;
+        if (!ripple_versions_now_.contains(h)) ripple_versions_now_.emplace(h, t->version);
+        return ripple_versions_.contains(h) && ripple_versions_.get(h) != t->version;
     };
-    const auto owner_of = [&](entt::entity h) {
-        entt::entity top = root_of(h);
+    const auto owner_of = [&](entt::entity root) {  // (`root` = root_of de algo)
+        entt::entity top = root;
         if (body_pool.contains(top) || is_character(top)) return top;
         const Hierarchy* node = pool_find(hierarchy_pool, top);
         for (entt::entity at = node != nullptr ? node->parent : entt::null; at != entt::null && registry.valid(at);) {
@@ -3476,15 +3651,79 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
         }
     }
 
-    CR_PROFILE_SCOPE("Ondas: cerca");
+    std::optional<prof::Scope> ripple_zone;
+    ripple_zone.emplace("Ondas: cerca");
+    // Las formas de lo que esta cerca, entre todos los hilos y solo leyendo. Detras, lo
+    // que se mueve sin collider (ver abajo).
+    std::vector<RippleShape>& shapes = ripple_shapes_;
+    shapes.clear();
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (nearby[i] != 0) shapes.emplace_back().entity = candidates[i];
+    }
+    const std::size_t collider_shapes = shapes.size();
+    // (Sigue contando unos frames despues del ultimo cambio: un script a 50 Hz no lo mueve en todos.)
+    for (std::size_t i = 0; stepping && i < actor_moved_.size() && i < actor_entities_.size(); ++i) {
+        if (actor_moved_[i] == 0) continue;
+        --actor_moved_[i];
+        RippleShape& shape = shapes.emplace_back();
+        shape.entity = actor_entities_[i];
+        shape.actor = static_cast<std::uint32_t>(i);
+    }
+    const auto place_corners = [](RippleShape& shape, const Mat4& m) {
+        for (std::size_t c = 0; c < shape.corners.size(); ++c) {
+            shape.corners[c] = transformPoint(m, Vec3{(c & 1) ? shape.max.x : shape.min.x, (c & 2) ? shape.max.y : shape.min.y,
+                                                      (c & 4) ? shape.max.z : shape.min.z});
+        }
+        shape.placed = true;
+    };
+    // Lo que se mueve sin collider: solo lo que toca la superficie (del barco, el casco; no las velas).
+    const auto loose_touches = [&](const RippleShape& shape) {
+        const entt::entity h = shape.entity;
+        if (h == entt::null || !registry.valid(h)) return false;
+        if (body_pool.contains(h) || box_pool.contains(h) || sphere_pool.contains(h) || capsule_pool.contains(h) || mesh_pool.contains(h) ||
+            wheel_pool.contains(h) || is_character(h)) {
+            return false;
+        }
+        Vec3 mn{};
+        Vec3 mx{};
+        const Transform* transform = pool_find(transform_pool, h);
+        if (transform == nullptr || transform->dirty || !actorLocalBounds(shape.actor, mn, mx)) return false;
+        const Mat4& m = transform->world_matrix;
+        const Vec3 center = transformPoint(m, (mn + mx) * 0.5f);
+        const Vec3 half = (mx - mn) * 0.5f;
+        const auto reach_along = [&](int axis) {
+            return std::abs((&half.x)[0] * m.m[0][axis]) + std::abs((&half.x)[1] * m.m[1][axis]) + std::abs((&half.x)[2] * m.m[2][axis]);
+        };
+        const float level = rest_level(center);
+        const float tall = reach_along(1);
+        return std::max(reach_along(0), reach_along(2)) <= kMaxSource && std::abs(center.x - camera_position.x) <= kHullReach &&
+               std::abs(center.z - camera_position.z) <= kHullReach && center.y - tall <= level + waves &&
+               center.y + tall >= level - waves - 1.0f;
+    };
+    const auto measure_shapes = [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) {
+            RippleShape& shape = shapes[i];
+            const entt::entity h = shape.entity;
+            shape.used = i < collider_shapes ? !is_trigger(h) && active_in_hierarchy(h) : loose_touches(shape);
+            if (!shape.used) continue;
+            shape.root = root_of(h);
+            shape.own_shape = local_shape(h, shape.min, shape.max, shape.round);
+            const Transform* transform = pool_find(transform_pool, h);
+            if (transform != nullptr && !transform->dirty) place_corners(shape, transform->world_matrix);
+        }
+    };
+    jobs::parallelFor(shapes.size(), 48, measure_shapes);
+
     // --- Los cuerpos: sus colliders, juntos ---
     std::vector<RippleGroup>& groups = ripple_groups_;
     groups.clear();
     ripple_group_of_.clear();
     std::size_t near_count = 0;
-    const auto add_part = [&](entt::entity h, entt::entity root) {
+    const auto add_part = [&](RippleShape& shape, entt::entity root) {
+        const entt::entity h = shape.entity;
         const bool character = is_character(root);
-        const auto [slot, fresh] = ripple_group_of_.try_emplace(root, static_cast<std::uint32_t>(groups.size()));
+        const bool fresh = !ripple_group_of_.contains(root);
+        if (fresh) ripple_group_of_.emplace(root, static_cast<std::uint32_t>(groups.size()));
         if (fresh) {
             RippleGroup g;
             g.root = root;
@@ -3497,26 +3736,21 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
             g.layer_bit = 1u << static_cast<std::uint32_t>(std::clamp(info != nullptr ? info->layer : 0, 0, 31));
             groups.push_back(g);
         }
-        RippleGroup& g = groups[slot->second];
-        Vec3 mn{};
-        Vec3 mx{};
-        bool round = false;
-        const bool own_shape = local_shape(h, mn, mx, round);
-        if (!own_shape && !g.fallback) return;  // ya tiene formas de verdad
-        if (own_shape && g.fallback) {
+        RippleGroup& g = groups[ripple_group_of_.get(root)];
+        if (!shape.own_shape && !g.fallback) return;  // ya tiene formas de verdad
+        if (shape.own_shape && g.fallback) {
             g.fallback = false;
             g.min_u = g.min_v = g.bottom = 1e30f;
             g.max_u = g.max_v = g.top = -1e30f;
-            g.round = round;
+            g.round = shape.round;
             const auto* capsule = pool_find(capsule_pool, h);
-            g.walker = character || (capsule != nullptr && round && capsule->radius < 0.7f && capsule->height > 1.2f);
+            g.walker = character || (capsule != nullptr && shape.round && capsule->radius < 0.7f && capsule->height > 1.2f);
         } else {
             g.round = false;
         }
-        const Mat4& m = world.wrap(h).worldMatrix();
+        if (!shape.placed) place_corners(shape, world.wrap(h).worldMatrix());
         const Vec3 side{-g.axis.z, 0.0f, g.axis.x};
-        for (int c = 0; c < 8; ++c) {
-            const Vec3 corner = transformPoint(m, Vec3{(c & 1) ? mx.x : mn.x, (c & 2) ? mx.y : mn.y, (c & 4) ? mx.z : mn.z});
+        for (const Vec3& corner : shape.corners) {
             const float u = core::dot(corner, g.axis);
             const float v = core::dot(corner, side);
             g.min_u = std::min(g.min_u, u);
@@ -3527,88 +3761,88 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
             g.top = std::max(g.top, corner.y);
         }
     };
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (nearby[i] == 0) continue;
-        const entt::entity h = candidates[i];
-        if (is_trigger(h) || !active_in_hierarchy(h)) continue;
+    for (std::size_t i = 0; i < collider_shapes; ++i) {
+        RippleShape& shape = shapes[i];
+        if (!shape.used) continue;
         ++near_count;
-        const entt::entity root = owner_of(h);
-        if (is_character(root) && h != root) continue;  // un personaje: solo su capsula
-        add_part(h, root);
+        const entt::entity root = owner_of(shape.root);
+        if (is_character(root) && shape.entity != root) continue;  // un personaje: solo su capsula
+        add_part(shape, root);
     }
-    // Y lo que se mueve sin collider: solo lo que toca la superficie (del barco, el casco; no las velas).
     const std::size_t shaped = groups.size();
-    // (Sigue contando unos frames despues del ultimo cambio: un script a 50 Hz no lo mueve en todos.)
-    for (std::size_t i = 0; stepping && i < actor_moved_.size() && i < actor_entities_.size(); ++i) {
-        if (actor_moved_[i] == 0) continue;
-        --actor_moved_[i];
-        const entt::entity h = actor_entities_[i];
-        if (h == entt::null || !registry.valid(h)) continue;
-        if (body_pool.contains(h) || box_pool.contains(h) || sphere_pool.contains(h) || capsule_pool.contains(h) || mesh_pool.contains(h) ||
-            wheel_pool.contains(h) || is_character(h)) {
-            continue;
-        }
-        Vec3 mn{};
-        Vec3 mx{};
-        const Transform* transform = pool_find(transform_pool, h);
-        if (transform == nullptr || transform->dirty || !actorLocalBounds(static_cast<std::uint32_t>(i), mn, mx)) continue;
-        const Mat4& m = transform->world_matrix;
-        const Vec3 center = transformPoint(m, (mn + mx) * 0.5f);
-        const Vec3 half = (mx - mn) * 0.5f;
-        const auto reach_along = [&](int axis) {
-            return std::abs((&half.x)[0] * m.m[0][axis]) + std::abs((&half.x)[1] * m.m[1][axis]) + std::abs((&half.x)[2] * m.m[2][axis]);
-        };
-        const float level = rest_level(center);
-        const float tall = reach_along(1);
-        if (std::max(reach_along(0), reach_along(2)) > kMaxSource || std::abs(center.x - camera_position.x) > kHullReach ||
-            std::abs(center.z - camera_position.z) > kHullReach || center.y - tall > level + waves || center.y + tall < level - waves - 1.0f) {
-            continue;
-        }
-        const entt::entity root = owner_of(h);
+    for (std::size_t i = collider_shapes; i < shapes.size(); ++i) {
+        RippleShape& shape = shapes[i];
+        if (!shape.used) continue;
+        const entt::entity root = owner_of(shape.root);
         // (de un personaje cuenta su capsula, y de un cuerpo con colliders, sus colliders)
-        const auto group = ripple_group_of_.find(root);
-        if (is_character(root) || (group != ripple_group_of_.end() && group->second < shaped && !groups[group->second].fallback)) continue;
+        if (is_character(root)) continue;
+        if (ripple_group_of_.contains(root)) {
+            const std::uint32_t group = ripple_group_of_.get(root);
+            if (group < shaped && !groups[group].fallback) continue;
+        }
         ++near_count;
-        add_part(h, root);
+        add_part(shape, root);
     }
 
     // --- Lo que aparta cada uno ---
+    ripple_zone.reset();
+    ripple_zone.emplace("Ondas: lo que aparta");
     std::vector<std::pair<float, gfx::WaterRippleSource>> sources;
     std::vector<std::pair<float, gfx::WaterHull>> hulls;
     std::size_t crossing = 0;  // lo que corta la superficie
-    for (const RippleGroup& g : groups) {
-        const Vec3 side{-g.axis.z, 0.0f, g.axis.x};
-        const Vec3 center = g.axis * ((g.min_u + g.max_u) * 0.5f) + side * ((g.min_v + g.max_v) * 0.5f) +
-                            Vec3{0.0f, (g.bottom + g.top) * 0.5f, 0.0f};
-        float half_u = (g.max_u - g.min_u) * 0.5f;
-        float half_v = (g.max_v - g.min_v) * 0.5f;
-        const float big = std::max(half_u, half_v);
-        const float away = std::sqrt((center.x - camera_position.x) * (center.x - camera_position.x) +
-                                     (center.z - camera_position.z) * (center.z - camera_position.z)) - big;
-        if ((layers & g.layer_bit) == 0u || away > kHullReach) continue;
+    // Donde le queda el agua a cada uno, entre todos los hilos.
+    std::vector<RippleSurface>& surfaces = ripple_surfaces_;
+    surfaces.assign(groups.size(), RippleSurface{});
+    std::optional<water::WaterSampler> sampler;
+    if (body != nullptr) sampler.emplace(*body, water.matrix, water::waterTime(), water.line.get());
+    using Surface = RippleSurface::State;
+    jobs::parallelFor(groups.size(), 32, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) {
+            const RippleGroup& g = groups[i];
+            RippleSurface& s = surfaces[i];
+            const Vec3 side{-g.axis.z, 0.0f, g.axis.x};
+            s.center = g.axis * ((g.min_u + g.max_u) * 0.5f) + side * ((g.min_v + g.max_v) * 0.5f) +
+                       Vec3{0.0f, (g.bottom + g.top) * 0.5f, 0.0f};
+            s.half_u = (g.max_u - g.min_u) * 0.5f;
+            s.half_v = (g.max_v - g.min_v) * 0.5f;
+            s.big = std::max(s.half_u, s.half_v);
+            s.away = std::sqrt((s.center.x - camera_position.x) * (s.center.x - camera_position.x) +
+                               (s.center.z - camera_position.z) * (s.center.z - camera_position.z)) - s.big;
+            if ((layers & g.layer_bit) == 0u || s.away > kHullReach) continue;
+            s.rest = rest_level(s.center);
+            // Fuera del alcance de las olas: aun no la toca (o ya esta en lo hondo).
+            if (g.bottom > s.rest + waves) {
+                s.state = Surface::Above;
+            } else if (g.top < s.rest - waves - 1.0f) {
+                s.state = Surface::Below;
+            } else if (!sampler) {
+                s.state = Surface::Touching;  // (el agua de bloques se pregunta abajo, en este hilo)
+            } else if (const water::WaterSample surface = sampler->at(s.center); surface.inside) {
+                s.state = Surface::Touching;
+                s.level = surface.height;
+            }
+        }
+    });
+    for (std::size_t i = 0; i < groups.size(); ++i) {
+        const RippleGroup& g = groups[i];
+        const RippleSurface& s = surfaces[i];
+        if (s.state == Surface::Out) continue;
+        const Vec3& center = s.center;
+        float half_u = s.half_u;
+        float half_v = s.half_v;
+        const float big = s.big;
+        const float away = s.away;
+        const float rest = s.rest;
         RippleState now{center, 0.0f, 0.0f};
-        const auto previous = ripple_previous_.find(g.root);
-        const bool known = previous != ripple_previous_.end();
-        const float rest = rest_level(center);
-        // Fuera del alcance de las olas: aun no la toca (o ya esta en lo hondo).
-        const bool above = g.bottom > rest + waves;
-        const bool below = g.top < rest - waves - 1.0f;
-        if (above || below) {
-            now.submerged = above ? 0.0f : g.top - g.bottom;
-            if (stepping) positions[g.root] = now;
+        if (s.state != Surface::Touching) {
+            now.submerged = s.state == Surface::Above ? 0.0f : g.top - g.bottom;
+            if (stepping) positions.emplace(g.root, now);
             continue;
         }
-        // La superficie en su centro.
-        float level = 0.0f;
-        if (body != nullptr) {
-            const water::WaterSample surface =
-                water.line != nullptr ? water::sampleWater(*body, water.matrix, center, water::waterTime(), *water.line)
-                                      : water::sampleWater(*body, water.matrix, center, water::waterTime());
-            if (!surface.inside) continue;
-            level = surface.height;
-        } else if (!blocks.surface || !blocks.surface(center, 0.0f, level)) {
-            continue;
-        }
+        const RippleState* previous = ripple_previous_.contains(g.root) ? &ripple_previous_.get(g.root) : nullptr;
+        const bool known = previous != nullptr;
+        float level = s.level;  // la superficie en su centro
+        if (!sampler && (!blocks.surface || !blocks.surface(center, 0.0f, level))) continue;
         now.submerged = std::clamp(level - g.bottom, 0.0f, g.top - g.bottom);
         if (g.bottom < level && g.top > level) ++crossing;
         const float small = std::min(half_u, half_v);
@@ -3621,10 +3855,10 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
         if (stepping) {
             float moved = 0.0f;
             if (known) {
-                const float dx = center.x - previous->second.center.x;
-                const float dz = center.z - previous->second.center.z;
+                const float dx = center.x - previous->center.x;
+                const float dz = center.z - previous->center.z;
                 moved = std::sqrt(dx * dx + dz * dz);
-                now.walked = previous->second.walked + moved;
+                now.walked = previous->walked + moved;
                 // Lo que avanza por el agua: en un rio, a lo quieto le llega la corriente.
                 const float swept_x = dx - field.drift.x * seconds;
                 const float swept_z = dz - field.drift.y * seconds;
@@ -3632,21 +3866,21 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
                 // Lo que mueve el raton en el editor, o un script que solo mueve a 50 Hz,
                 // avanza a golpes: sin la media, cada golpe daba el suyo al agua.
                 const float blend = 1.0f - std::exp(-seconds / 0.08f);
-                now.pace = previous->second.pace + (swept / std::max(seconds, 1e-4f) - previous->second.pace) * blend;
+                now.pace = previous->pace + (swept / std::max(seconds, 1e-4f) - previous->pace) * blend;
             }
-            positions[g.root] = now;
-            const float speed = known ? core::length(center - previous->second.center) / std::max(seconds, 1e-4f) : 1000.0f;
+            positions.emplace(g.root, now);
+            const float speed = known ? core::length(center - previous->center) / std::max(seconds, 1e-4f) : 1000.0f;
             // Mas de 30 m/s es un teletransporte, no movimiento.
             if (known && speed < 30.0f && big < kMaxSource && away < (big > 0.7f ? kHullReach : kRippleReach)) {
                 water::RippleBody moving;
                 // Desde el agua: en un rio, lo quieto avanza contra la corriente.
-                moving.from = core::Vec2{previous->second.center.x + field.drift.x * seconds,
-                                         previous->second.center.z + field.drift.y * seconds};
+                moving.from = core::Vec2{previous->center.x + field.drift.x * seconds,
+                                         previous->center.z + field.drift.y * seconds};
                 moving.to = core::Vec2{center.x, center.z};
                 moving.axis = core::Vec2{g.axis.x, g.axis.z};
                 moving.half_u = half_u;
                 moving.half_v = g.round ? -1.0f : half_v;
-                moving.submerged_before = previous->second.submerged;
+                moving.submerged_before = previous->submerged;
                 moving.submerged = now.submerged;
                 moving.seconds = seconds;
                 moving.speed = now.pace;
@@ -3723,15 +3957,23 @@ void RenderSync::gatherRipples(World& world, float delta_seconds, const Vec3& ca
     if (stepping) {
         // Las de este paso pasan a ser las anteriores; las viejas se vacian en
         // el proximo (sin soltar su memoria).
-        std::swap(ripple_previous_, positions);
-        std::swap(ripple_versions_, ripple_versions_now_);
+        ripple_previous_.swap(positions);
+        ripple_versions_.swap(ripple_versions_now_);
     }
 }
 
 void RenderSync::sync(World& world, scene::Scene& scene, gfx::VulkanRenderer& renderer,
                       float delta_seconds, const Options& options) {
     CR_PROFILE_SCOPE("RenderSync");
+    // (activeOrder: la firma de lo activo, una vez en todo el sync.)
+    struct ActiveCheck {
+        RenderSync& sync;
+        explicit ActiveCheck(RenderSync& s) : sync(s) { sync.active_in_sync_ = true, sync.active_checked_ = false; }
+        ~ActiveCheck() { sync.active_in_sync_ = sync.active_checked_ = false; }
+    } active_check(*this);
     renderer_ = &renderer;  // los .crshader se compilan al construir variantes
+    loading_ = options.loading;
+    if (!loading_ && !loading_files_.empty()) loading_files_.clear();
     // Otra escena (World::sceneGeneration): los terrenos y la vegetacion de la
     // anterior fuera antes de sincronizar nada (red de seguridad si quien
     // cambio de escena no llamo a clearSceneStreaming).
@@ -3771,6 +4013,18 @@ void RenderSync::sync(World& world, scene::Scene& scene, gfx::VulkanRenderer& re
         // animaba 1 de cada 8 frames. (Al final se pone otra vez, con lo que se
         // haya movido y su temblor.)
         gameCameraView(world, scene.camera(), /*shake=*/false);
+    }
+    // Las olas del oceano que lee la CPU (flotacion, ondas, camara), en otro hilo
+    // mientras se hace lo demas: syncWater las espera.
+    for (const jobs::JobHandle& job : ocean_jobs_) jobs::wait(job);
+    ocean_jobs_.clear();
+    for (const entt::entity handle : world.registry().view<water::WaterBody>()) {
+        const Entity e = world.wrap(handle);
+        const water::WaterBody& body = e.get<water::WaterBody>();
+        if (body.type != water::WaterType::Ocean || !e.activeInHierarchy()) continue;
+        if (jobs::JobHandle job = water::prepareOcean(body, water::waterTimeAfter(delta_seconds))) {
+            ocean_jobs_.push_back(std::move(job));
+        }
     }
     gatherLodViews(world, scene, renderer, options);
     syncActors(world, scene, renderer, delta_seconds);
@@ -4103,9 +4357,12 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
     // vez, la firma de la siembra tampoco y no se rehace `forests` (antes, en
     // cada frame: una copia de cada Foliage con sus claros, la lista de
     // terrenos de cada bosque con sus shared_ptr...).
+    // (De ocho en ocho bytes: con 1600 bosques y 80000 claros, de uno en uno eran 1,5 ms
+    // por frame.)
     std::uint64_t input = 1469598103934665603ull;
-    const auto mix_input = [&](const void* data, std::size_t size) { mix_into(input, data, size); };
+    const auto mix_input = [&](const void* data, std::size_t size) { input = core::hashBytes(data, size, input); };
     std::uint64_t species_key = 1469598103934665603ull;  // y la de lo que decide las especies
+    const auto mix_species = [&](const void* data, std::size_t size) { species_key = core::hashBytes(data, size, species_key); };
     std::size_t forest_count = 0;
     {
         const std::uint64_t head[] = {world.sceneGeneration(), static_cast<std::uint64_t>(
@@ -4137,13 +4394,11 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
         const int kinds[] = {f.species1, f.species2, f.species3, f.look, f.variety, f.tree_seed,
                              (planted[0] ? 1 : 0) | (planted[1] ? 2 : 0) | (planted[2] ? 4 : 0)};
         const float shape[] = {f.tree_height, f.leaf_density, f.branch_density, f.gnarl};
-        mix_into(species_key, &id, sizeof(id));
-        mix_into(species_key, kinds, sizeof(kinds));
-        mix_into(species_key, shape, sizeof(shape));
-        for (const foliage::FoliageClearing& c : f.clearings) {
-            const float cv[] = {c.center.x, c.center.z, c.radius};
-            mix_input(cv, sizeof(cv));
-        }
+        mix_species(&id, sizeof(id));
+        mix_species(kinds, sizeof(kinds));
+        mix_species(shape, sizeof(shape));
+        static_assert(sizeof(foliage::FoliageClearing) == 4 * sizeof(float));  // (sin relleno)
+        mix_input(f.clearings.data(), f.clearings.size() * sizeof(foliage::FoliageClearing));
     }
     if (forest_count > 0) {
         for (const entt::entity handle : world.registry().view<water::WaterBody>()) {
@@ -4225,7 +4480,7 @@ void RenderSync::syncFoliage(World& world, gfx::VulkanRenderer& renderer) {
     }
     // Las especies: las de cada bosque, en su hueco (TreeSlots). Solo se reparten de nuevo
     // si cambia alguna, o entra o sale un bosque.
-    mix_into(species_key, &foliage_species_owner_, sizeof(foliage_species_owner_));
+    mix_species(&foliage_species_owner_, sizeof(foliage_species_owner_));
     static_assert(foliage::Foliage::kSpecies == foliage::TreeSlots::kPerForest);
     if (forest_count > 0 && species_key != foliage_slots_key_) {
         foliage_slots_key_ = species_key;
@@ -4638,8 +4893,8 @@ void RenderSync::syncTerrains(World& world, gfx::VulkanRenderer& renderer, const
                     data->markAll();
                 } else if (!gpu.pending) {
                     const float size = std::max(comp.size, 1.0f);
-                    const float dx = std::max({origin.x - eye.x, 0.0f, eye.x - (origin.x + size)});
-                    const float dz = std::max({origin.z - eye.z, 0.0f, eye.z - (origin.z + size)});
+                    const float dx = std::max(origin.x - eye.x, std::max(0.0f, eye.x - (origin.x + size)));
+                    const float dz = std::max(origin.z - eye.z, std::max(0.0f, eye.z - (origin.z + size)));
                     wanted.push_back({dx * dx + dz * dz, &gpu});
                 } else {
                     TerrainPrepare& p = *gpu.pending;
@@ -4955,6 +5210,21 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     renderer.setVirtualGeometryOverrides(g_virtual_geometry.get(), g_virtual_pixel_error.get());
     renderer.setMobileActorDistance(g_mobile_actor_distance.get());  // NOCHE-PERF
     renderer.setActorDetail(g_actor_detail.get());  // MALLAS-DETALLE
+    renderer.setPersistentActors(g_persistent_actors.get() && g_persistent_draws.get());
+    renderer.setParallelRecording(g_parallel_recording.get());
+    renderer.setGpuDetail(g_gpu_detail.get());
+    renderer.setMovingShadows(g_moving_shadows.get());
+    renderer.setFarShadowSlices(g_far_slices.get());
+    renderer.setWaterSight(g_water_sight.get());
+    renderer.setLodPixelError(g_lod_pixel_error.get());
+    renderer.setAirTurns(g_air_turns.get());
+    if (const gfx::VulkanRenderer::PersistentActorStats kept = renderer.persistentActorStats(); kept.draws > 0) {
+        // (Del frame anterior.)
+        prof::counter("Dibujos conservados", static_cast<double>(kept.draws - kept.rebuilt));
+        prof::counter("Dibujos rehechos", static_cast<double>(kept.rebuilt));
+        prof::counter("Dibujos que entran o salen", static_cast<double>(kept.entered + kept.left));
+        prof::counter("Lista a la GPU (KB)", static_cast<double>(kept.uploaded_bytes) / 1024.0);
+    }
     renderer.setVoxelPlantDistance(g_plant_distance.get());
     renderer.setVoxelTessellation(g_voxel_tess.get(), g_voxel_tess_distance.get(), g_voxel_tess_depth.get(),
                                   g_voxel_tess_density.get());
@@ -4986,15 +5256,21 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     // el animador de lo que no se anima): con cientos de objetos, rehacerlo
     // todo cada frame eran miles de reservas de memoria.
     std::vector<scene::Actor>& actors = scene.actors();
-    previous_entities_.swap(actor_entities_);
-    actor_entities_.clear();
-    actor_models_.clear();
     std::size_t count = 0;
     ++frame_;
+    // v42: con la lista persistente cada entidad conserva su hueco y solo se
+    // rellenan los que cambian (ver ActorRecord). Sin ella, lo de siempre.
+    const bool persistent = beginPersistentActors(world, scene, renderer);
+    if (!persistent) {
+        previous_entities_.swap(actor_entities_);
+        actor_entities_.clear();
+        actor_models_.clear();
+    }
     // Cuantos estados se marcaron este frame: si son todos, no hay nada que
     // olvidar y no se recorre la tabla entera al final (con miles de props
     // estaticos, cada frame).
     std::size_t states_seen = 0;
+    fresh_states_.clear();
 
     // En profundidad: el orden de los actores sigue al de la Jerarquia (estable
     // entre frames, lo que agradecen las cascadas de sombra).
@@ -5005,7 +5281,8 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     // La lista en profundidad se guarda entre frames (activeOrder) y la
     // comparten luces, camaras y agua. Copia: lo de dentro no debe ver como
     // se rehace si algo cambia la estructura a mitad.
-    const std::vector<entt::entity> active_walk = activeOrder(world);
+    std::vector<entt::entity> active_walk;
+    if (!persistent) active_walk = activeOrder(world);
     // Tres pasadas (antes, una con todo seguido):
     //   1. en serie, en orden: modelo, estado, maquina de estados y tiempos;
     //      lo que toca la escena o el mundo (clips sueltos, Motion Matching).
@@ -5634,6 +5911,16 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     // `in_parallel`: en un hilo trabajador (v31-hilos, ver abajo): lo
     // compartido (procedural_, physbones_, lightmaps) lo hace despues el hilo
     // principal.
+    const auto put_lightmap = [&](scene::Actor& actor, std::size_t slot, Entity e, const MeshRenderer& component,
+                                  const asset::ModelData& data) {
+        const std::uint8_t now = assignLightmap(actor, e, component, data, renderer);
+        if (!persistent) return;
+        // Persistente: la cuenta se lleva por hueco (no todos pasan por aqui).
+        std::uint8_t& known = actor_lightmap_[slot];
+        lightmapped_total_ += static_cast<std::size_t>(now & 1u) - static_cast<std::size_t>(known & 1u);
+        stale_total_ += static_cast<std::size_t>(now >> 1u) - static_cast<std::size_t>(known >> 1u);
+        known = now;
+    };
     const auto finish_actor = [&](const PendingActor& pending, std::size_t actor_slot, bool in_parallel) {
         const Entity e = pending.e;
         AnimationState& state = *pending.state;
@@ -5780,8 +6067,9 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
             }
         } else {
             // El mismo objeto en el mismo hueco y sin animar: sus huesos ya estan.
-            const bool same_slot = same_model && actor_slot < previous_entities_.size() &&
-                                   previous_entities_[actor_slot] == e.handle();
+            // (Persistente: actor_entities_ aun tiene el del frame anterior.)
+            const std::vector<entt::entity>& before = persistent ? actor_entities_ : previous_entities_;
+            const bool same_slot = same_model && actor_slot < before.size() && before[actor_slot] == e.handle();
             if (state.lod_blend.blending()) {
                 // Lejos, entre dos poses: la intermedia. (Con esqueleto, nunca en
                 // paralelo: lod_bones_ es de este hilo.)
@@ -5826,7 +6114,7 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         actor.shadows_only = renderer_component->cast_shadows == ShadowCasting::ShadowsOnly;
         actor.layers = renderer_component->render_layers;  // capas de render (RM-capas)
         // Su lightmap horneado, si lo tiene (RenderSyncLightmaps.cpp).
-        if (!in_parallel) assignLightmap(actor, e, *renderer_component, data, renderer);
+        if (!in_parallel) put_lightmap(actor, actor_slot, e, *renderer_component, data);
         // Parametros por instancia (tinte, opacidad, escala de la emision).
         actor.tint = core::Vec4{std::clamp(renderer_component->tint.x, 0.0f, 1.0f),
                           std::clamp(renderer_component->tint.y, 0.0f, 1.0f),
@@ -5845,11 +6133,167 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
 
         actor_entities_[actor_slot] = e.handle();
         actor_models_[actor_slot] = *model;
+        actor.revision = actor_revision_;
+        if (persistent) {
+            // Asentado: el frame que viene, si su MeshRenderer y su Transform
+            // siguen igual, este actor ya esta bien.
+            ActorRecord& record = actor_records_[static_cast<std::size_t>(entt::to_entity(e.handle()))];
+            const bool settled = state.rest_only && cacheable && state.resolve_epoch == resolve_epoch_ &&
+                                 data.blend_shapes.empty() && own_transform != nullptr && cloth_positions == nullptr;
+            record.epoch = settled ? actor_epoch_ : 0;
+            record.version = settled ? own_transform->version : 0;
+            record.inputs = settled ? rendererInputs(*renderer_component) : 0;
+        }
     };
-    for (const entt::entity handle : active_walk) {
-        if (world.valid(handle)) visit_actor(world.wrap(handle));
+    std::size_t settled_count = 0;  // los que se saltan: su actor ya esta bien (salvo que se muevan)
+    std::vector<entt::entity> candidates;  // (fuera del miembro mientras se recorre: lo de dentro no debe verla cambiar)
+    std::size_t candidate_pools = 0;
+    enum ActorKind : std::uint8_t { kNoActor, kVisit, kSettled, kMoved, kUnplaced };
+    std::vector<std::uint8_t>& kinds = actor_kind_;
+    if (!persistent) {
+        for (const entt::entity handle : active_walk) {
+            if (world.valid(handle)) visit_actor(world.wrap(handle));
+        }
+    } else {
+        // v42: los candidatos, guardados mientras no cambie la estructura; en
+        // paralelo y solo leyendo (cada uno escribe su ficha), quien sigue
+        // igual; y por el camino de siempre, en serie y en orden, los demas.
+        const std::vector<entt::entity>& order = activeOrder(world);
+        const std::size_t pools = renderer_pool.size() + cloth_pool.size() + soft_pool.size();
+        candidates.swap(actor_candidates_);
+        const bool same_list = actor_candidates_order_ == active_rebuilds_ && actor_candidates_pools_ == pools;
+        actor_candidates_pools_ = ~std::size_t{0};  // (si algo de dentro lanza, la lista se rehace)
+        candidate_pools = pools;
+        if (!same_list) {
+            candidates.clear();
+            for (const entt::entity handle : order) {
+                if (renderer_pool.contains(handle) || cloth_pool.contains(handle) || soft_pool.contains(handle)) {
+                    candidates.push_back(handle);
+                }
+            }
+            actor_candidates_order_ = active_rebuilds_;
+        }
+        kinds.assign(candidates.size(), kVisit);
+        const bool special = !cloth_pool.empty() || !soft_pool.empty() || !motion_pool.empty() || !video_overrides_.empty();
+        const auto classify = [&](entt::entity h) -> std::uint8_t {
+            const MeshRenderer* r = pool_find(renderer_pool, h);
+            if (r == nullptr) return kVisit;  // tela o cuerpo blando sin Mesh Renderer
+            if (!r->visible) return kNoActor;
+            if (const EntityInfo* info = pool_find(info_pool, h);
+                info != nullptr && (info->static_batched || info->editor_hidden)) {
+                return kNoActor;
+            }
+            const std::size_t index = static_cast<std::size_t>(entt::to_entity(h));
+            if (index >= actor_records_.size()) return kVisit;
+            ActorRecord& record = actor_records_[index];
+            if (record.handle != h || record.epoch != actor_epoch_ || record.slot == UINT32_MAX || record.seen + 1 != frame_ ||
+                r->mesh != nullptr) {
+                return kVisit;
+            }
+            if (special && (cloth_pool.contains(h) || soft_pool.contains(h) || motion_pool.contains(h) ||
+                            video_overrides_.contains(h))) {
+                return kVisit;
+            }
+            if (const Animator* animator = pool_find(animator_pool, h); animator != nullptr && animator->controller.valid()) {
+                return kVisit;
+            }
+            if (rendererInputs(*r) != record.inputs) return kVisit;
+            record.seen = frame_;
+            return kSettled;
+        };
+        std::atomic<std::size_t> settled{0};
+        jobs::parallelFor(candidates.size(), 256, [&](std::size_t begin, std::size_t end) {
+            std::size_t mine = 0;
+            for (std::size_t i = begin; i < end; ++i) {
+                kinds[i] = classify(candidates[i]);
+                mine += kinds[i] == kSettled ? 1u : 0u;
+            }
+            settled.fetch_add(mine, std::memory_order_relaxed);
+        });
+        settled_count = settled.load(std::memory_order_relaxed);
+        states_seen += settled_count;  // (cada uno tiene su estado en animations_)
+        if (settled_count < candidates.size()) {
+            for (std::size_t i = 0; i < candidates.size(); ++i) {
+                if (kinds[i] == kVisit && world.valid(candidates[i])) visit_actor(world.wrap(candidates[i]));
+            }
+        }
     }
     walk_scope.reset();
+    static thread_local std::vector<std::uint32_t> pending_slots;
+    std::vector<std::uint32_t>& slots = pending_slots;  // (thread_local: en los hilos, esta referencia)
+    slots.clear();
+    if (persistent) {
+        CR_PROFILE_SCOPE("Huecos de los actores");
+        std::size_t slot_count = actor_entities_.size();
+        std::size_t fresh = 0;
+        for (const PendingActor& p : pending_actors) {
+            ActorRecord& record = actorRecord(p.e.handle());
+            record.seen = frame_;
+            if (record.slot == UINT32_MAX) ++fresh;
+        }
+        // Los que ya no se dibujan dejan su hueco (solo se buscan si falta alguno).
+        actor_holes_.clear();
+        actor_gone_.clear();
+        if (settled_count + pending_actors.size() - fresh != slot_count) {
+            for (std::size_t s = 0; s < slot_count; ++s) {
+                const ActorRecord* record = findActorRecord(actor_entities_[s]);
+                if (record != nullptr && record->seen == frame_) continue;
+                actor_holes_.push_back(static_cast<std::uint32_t>(s));
+                actor_gone_.push_back(actor_entities_[s]);
+                if (record != nullptr) actorRecord(actor_entities_[s]) = ActorRecord{};
+                lightmapped_total_ -= actor_lightmap_[s] & 1u;
+                stale_total_ -= actor_lightmap_[s] >> 1u;
+                actor_lightmap_[s] = 0;
+            }
+        }
+        // Los nuevos: a un hueco libre o al final.
+        std::size_t next_hole = 0;
+        if (fresh > 0) {
+            for (const PendingActor& p : pending_actors) {
+                ActorRecord& record = actorRecord(p.e.handle());
+                if (record.slot != UINT32_MAX) continue;
+                if (next_hole < actor_holes_.size()) {
+                    record.slot = actor_holes_[next_hole++];
+                    actor_entities_[record.slot] = entt::null;
+                    actor_moved_[record.slot] = 0;
+                } else {
+                    record.slot = static_cast<std::uint32_t>(slot_count++);
+                    actor_entities_.push_back(entt::null);
+                    actor_models_.push_back(0u);
+                    actor_moved_.push_back(0);
+                    actor_lightmap_.push_back(0);
+                }
+            }
+        }
+        if (actors.size() < slot_count) actors.resize(slot_count);
+        if (actor_rest_.size() < actors.size()) actor_rest_.resize(actors.size(), 0);
+        // Los huecos que sobran los ocupa el ultimo (de atras adelante: el
+        // ultimo nunca es otro hueco).
+        for (std::size_t k = actor_holes_.size(); k > next_hole; --k) {
+            const std::size_t hole = actor_holes_[k - 1];
+            const std::size_t last = --slot_count;
+            if (hole != last) {
+                actors[hole] = std::move(actors[last]);
+                actors[hole].revision = actor_revision_;
+                actor_entities_[hole] = actor_entities_[last];
+                actor_models_[hole] = actor_models_[last];
+                actor_moved_[hole] = actor_moved_[last];
+                actor_lightmap_[hole] = actor_lightmap_[last];
+                actor_rest_[hole] = actor_rest_[last];
+                if (actor_entities_[hole] != entt::null) {
+                    actorRecord(actor_entities_[hole]).slot = static_cast<std::uint32_t>(hole);
+                }
+            }
+            actor_entities_.pop_back();
+            actor_models_.pop_back();
+            actor_moved_.pop_back();
+            actor_lightmap_.pop_back();
+            actor_rest_[last] = 0;
+        }
+        actors.resize(slot_count);
+        for (const PendingActor& p : pending_actors) slots.push_back(findActorRecord(p.e.handle())->slot);
+        count = slot_count;
+    }
     {
         // Pasada 2: las poses de los personajes, repartidas entre los hilos.
         CR_PROFILE_SCOPE("Poses de animacion");
@@ -5888,13 +6332,18 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         // calcular, procedural_, physbones_ y lightmaps) lo hace el hilo
         // principal, antes o despues. El resultado es el mismo que en serie.
         const std::size_t total = pending_actors.size();
-        if (actors.size() < total) actors.resize(total);
+        // v42: con la lista persistente, pending_actors son solo los que hay que
+        // rellenar, cada uno en su hueco (slots).
+        const auto slot_of = [&slots, persistent](std::size_t i) { return persistent ? static_cast<std::size_t>(slots[i]) : i; };
+        if (!persistent && actors.size() < total) actors.resize(total);
         if (actor_rest_.size() < actors.size()) actor_rest_.resize(actors.size(), 0);
         // Un hueco por actor, sin entidad hasta que lo rellena su finish_actor
         // (al final estan todos; updateSockets y entityForActor saltan los nulos).
-        actor_entities_.assign(total, static_cast<entt::entity>(entt::null));
-        actor_models_.assign(total, 0u);
-        if (actor_moved_.size() != total) actor_moved_.assign(total, 0);
+        if (!persistent) {
+            actor_entities_.assign(total, static_cast<entt::entity>(entt::null));
+            actor_models_.assign(total, 0u);
+            if (actor_moved_.size() != total) actor_moved_.assign(total, 0);
+        }
         // 0: en serie y en su orden; 1: en paralelo; 2: en paralelo con la pose
         // de reposo buscada antes; 3: en serie al final (su matriz de mundo
         // estaba sin calcular).
@@ -5917,15 +6366,15 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                     }
                     // Pose de reposo sin estrenar en este hueco: restPose() puede
                     // crear la compartida (un mapa): se busca antes, en serie.
-                    const scene::Actor& slot_actor = actors[i];
+                    const scene::Actor& slot_actor = actors[slot_of(i)];
                     const bool same_model = slot_actor.model == *p.model && !slot_actor.animator.boneMatrices().empty();
-                    mode[i] = p.state->rest_only && (!same_model || actor_rest_[i] == 0) ? 2 : 1;
+                    mode[i] = p.state->rest_only && (!same_model || actor_rest_[slot_of(i)] == 0) ? 2 : 1;
                 }
             });
         }
         for (std::size_t i = 0; i < total; ++i) {
             if (mode[i] == 0) {
-                finish_actor(pending[i], i, false);
+                finish_actor(pending[i], slot_of(i), false);
             } else if (mode[i] == 2) {
                 PendingActor& p = pending[i];
                 p.rest_pose = &restPose(*p.model, *p.data);  // (en un unordered_map: no se mueve)
@@ -5944,40 +6393,108 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
                         mode[i] = 3;
                         continue;
                     }
-                    finish_actor(pending[i], i, true);
+                    finish_actor(pending[i], slot_of(i), true);
                 }
             });
             for (std::size_t i = 0; i < total; ++i) {
                 if (mode[i] == 0) continue;
                 const PendingActor& p = pending[i];
                 if (mode[i] == 3) {
-                    finish_actor(p, i, false);
+                    finish_actor(p, slot_of(i), false);
                     ++moved_count;
                     continue;
                 }
                 const entt::entity h = p.e.handle();
                 if (!procedural_.empty()) procedural_.erase(h);
                 if (!physbones_.empty()) physbones_.erase(h);
-                assignLightmap(actors[i], p.e, *p.renderer_component, *p.data, renderer);
+                put_lightmap(actors[slot_of(i)], slot_of(i), p.e, *p.renderer_component, *p.data);
                 ++parallel_count;
             }
         }
+        std::size_t placed_count = 0;    // asentados que se movieron
+        std::size_t unplaced_count = 0;  // (y los que aun no tenian su matriz)
+        if (persistent && settled_count > 0) {
+            // Los asentados, despues de los demas (un esqueleto puede mover a
+            // otro): solo cambia quien se movio, y solo su sitio.
+            const auto place = [&](entt::entity h, const Transform& transform) {
+                const std::size_t index = static_cast<std::size_t>(entt::to_entity(h));
+                ActorRecord& record = actor_records_[index];
+                scene::Actor& actor = actors[record.slot];
+                const anim::Aabb& box = model_bounds_[actor.model];
+                actor.transform = transform.world_matrix;
+                actor.bounds_center = transformPoint(transform.world_matrix, (box.min + box.max) * 0.5f);
+                actor.bounds_radius = core::length(box.max - box.min) * 0.5f * maxAxisScale(transform.world_matrix);
+                actor.revision = actor_revision_;
+                actor_moved_[record.slot] = kMovedFrames;
+                record.version = transform.version;
+                // (Su estado, al dia: lo usa finish_actor si algo mas cambia.)
+                if (index < animation_slots_.size() && animation_slots_[index].handle == h &&
+                    animation_slots_[index].epoch == animation_slot_epoch_) {
+                    AnimationState& state = *animation_slots_[index].state;
+                    state.bounds_center = actor.bounds_center;
+                    state.bounds_radius = actor.bounds_radius;
+                    state.bounds_version = transform.version;
+                }
+            };
+            std::atomic<std::size_t> placed{0};
+            std::atomic<bool> unplaced{false};
+            jobs::parallelFor(candidates.size(), 256, [&](std::size_t begin, std::size_t end) {
+                std::size_t mine = 0;
+                for (std::size_t i = begin; i < end; ++i) {
+                    if (kinds[i] != kSettled) continue;
+                    const Transform& transform = transform_pool.get(candidates[i]);
+                    if (transform.dirty) {  // computeWorld escribe en sus padres: en serie
+                        kinds[i] = kUnplaced;
+                        unplaced.store(true, std::memory_order_relaxed);
+                    } else if (transform.version != actor_records_[static_cast<std::size_t>(entt::to_entity(candidates[i]))].version) {
+                        place(candidates[i], transform);
+                        kinds[i] = kMoved;
+                        ++mine;
+                    }
+                }
+                if (mine > 0) placed.fetch_add(mine, std::memory_order_relaxed);
+            });
+            placed_count = placed.load(std::memory_order_relaxed);
+            const bool any_unplaced = unplaced.load(std::memory_order_relaxed);
+            const bool lightmaps = !lightmap_index_.empty();
+            if (any_unplaced || (lightmaps && placed_count > 0)) {
+                for (std::size_t i = 0; i < candidates.size(); ++i) {
+                    if (kinds[i] != kUnplaced && kinds[i] != kMoved) continue;
+                    const entt::entity h = candidates[i];
+                    if (kinds[i] == kUnplaced) {
+                        (void)world.worldMatrix(h);
+                        place(h, transform_pool.get(h));
+                        ++unplaced_count;
+                    }
+                    if (lightmaps) {  // (cuenta los que se movieron desde el horneado)
+                        const std::uint32_t slot = actor_records_[static_cast<std::size_t>(entt::to_entity(h))].slot;
+                        put_lightmap(actors[slot], slot, world.wrap(h), renderer_pool.get(h), *scene.models()[actors[slot].model]);
+                    }
+                }
+            }
+        }
         prof::counter("Actores en paralelo", static_cast<double>(parallel_count));
-        prof::counter("Actores movidos (en serie)", static_cast<double>(moved_count));
-        count = total;
+        prof::counter("Actores movidos (en serie)", static_cast<double>(moved_count + unplaced_count));
+        if (persistent) {
+            prof::counter("Actores sin cambios", static_cast<double>(settled_count - placed_count - unplaced_count));
+            prof::counter("Actores rehechos", static_cast<double>(total));
+            lightmapped_actors_ = lightmapped_total_;
+            stale_lightmaps_ = stale_total_;
+        } else {
+            count = total;
+        }
+    }
+    if (persistent) {
+        actor_candidates_.swap(candidates);
+        actor_candidates_pools_ = candidate_pools;
     }
     actors.resize(count);
     prof::counter("Animaciones evaluadas", static_cast<double>(anim_lod_evaluated_));
     prof::counter("Animaciones saltadas (LOD)", static_cast<double>(anim_lod_skipped_));
-    // Bone Sockets: lo enganchado a un hueso va con el (y los que mueven
-    // huesos se apuntan para el frame que viene).
-    {
-        CR_PROFILE_SCOPE("Bone Sockets");
-        updateSockets(world, scene);
-    }
-
+    // (Antes que los sockets, que lo usan.)
     // El indice entidad -> actor solo se rehace si la lista cambio.
-    if (actor_entities_ != previous_entities_) {
+    // (Persistente: el hueco de cada entidad esta en su ficha, actorIndex.)
+    if (!persistent && actor_entities_ != previous_entities_) {
         CR_PROFILE_SCOPE("Indice de actores");
         entity_actor_.clear();
         entity_actor_.reserve(actor_entities_.size());  // sin rehash a mitad (celdas de miles)
@@ -5986,15 +6503,40 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
         }
     }
 
+    // Bone Sockets: lo enganchado a un hueso va con el (y los que mueven
+    // huesos se apuntan para el frame que viene).
+    {
+        CR_PROFILE_SCOPE("Bone Sockets");
+        updateSockets(world, scene);
+    }
+
     // Las mallas de codigo y las telas que ya no existen dejan su hueco libre.
     releaseRuntimeMeshes();
     releaseClothModels();
 
     // Olvida los animadores de lo que ya no se dibuja (solo si sobra alguno).
     std::optional<prof::Scope> forget_scope;
+    if (persistent) {
+        // v42: los que dejaron su hueco en este frame, sin recorrer la tabla.
+        const auto forget = [&](entt::entity h) {
+            const auto it = animations_.find(h);
+            if (it == animations_.end() || it->second.seen == frame_) return;
+            physbones_.erase(h);
+            ragdoll_tips_.erase(h);
+            drive_sockets_.erase(h);
+            forgetAnimationSlot(h);
+            animations_.erase(it);
+        };
+        for (const entt::entity h : actor_gone_) forget(h);
+        // Y los que se crearon en este frame sin llegar a dibujarse (las piezas de
+        // un coche recien aparecido mientras su material se prepara): antes, con uno
+        // solo, se recorria la tabla entera en cada frame de la espera.
+        for (const entt::entity h : fresh_states_) forget(h);
+    }
     if (animations_.size() != states_seen) forget_scope.emplace("Olvidar animadores");
     for (auto it = animations_.size() == states_seen ? animations_.end() : animations_.begin(); it != animations_.end();) {
-        if (it->second.seen == frame_) {
+        const ActorRecord* const record = persistent ? findActorRecord(it->first) : nullptr;
+        if (it->second.seen == frame_ || (record != nullptr && record->seen == frame_)) {
             ++it;
             continue;
         }
@@ -6016,11 +6558,13 @@ void RenderSync::syncActors(World& world, scene::Scene& scene, gfx::VulkanRender
     // tiron tanto mayor cuanto mas grande la escena. Lo que aun no se ha subido
     // simplemente no se dibuja todavia.
     (void)added;
+    if (!loading_ && later_next_ < later_.size()) pumpLater(scene);
     // Con la carga en segundo plano, tambien la subida va en hilos: el frame
     // nunca espera (antes, al abrir otra escena, el primer modelo nuevo
     // subia la escena entera parando la GPU: segundos congelado).
     if (g_async_models.get()) {
         CR_PROFILE_SCOPE("Subir modelos nuevos (hilos)");
+        if (loading_ && (variant_waiting_ || surfaceShadersPending())) return;
         renderer.uploadNewModels(scene);
         return;
     }
@@ -6455,6 +6999,10 @@ bool RenderSync::gameCameraView(World& world, scene::Camera& view, bool shake) {
 }
 
 int RenderSync::actorIndex(Entity entity) const {
+    if (persistent_actors_) {
+        const ActorRecord* record = findActorRecord(entity.handle());
+        return record != nullptr && record->slot < actor_entities_.size() ? static_cast<int>(record->slot) : -1;
+    }
     const auto it = entity_actor_.find(entity.handle());
     return it == entity_actor_.end() ? -1 : static_cast<int>(it->second);
 }
@@ -6475,9 +7023,7 @@ std::vector<std::uint32_t> RenderSync::actorIndicesInSubtree(Entity entity) cons
     while (!stack.empty()) {
         const entt::entity e = stack.back();
         stack.pop_back();
-        if (const auto it = entity_actor_.find(e); it != entity_actor_.end()) {
-            result.push_back(it->second);
-        }
+        if (const int actor = actorIndex(entity.world()->wrap(e)); actor >= 0) result.push_back(static_cast<std::uint32_t>(actor));
         const auto& children = entity.world()->wrap(e).children();
         stack.insert(stack.end(), children.begin(), children.end());
     }
@@ -6582,10 +7128,76 @@ RenderSync::AnimationState& RenderSync::animationState(entt::entity handle) {
         if (slot.handle == handle && slot.epoch == animation_slot_epoch_) return *slot.state;
     }
     // Insertar no mueve los nodos de los demas (unordered_map): sus huecos siguen.
-    AnimationState& state = animations_[handle];
+    const auto [it, created] = animations_.try_emplace(handle);
+    AnimationState& state = it->second;
+    if (created) fresh_states_.push_back(handle);
     if (index >= animation_slots_.size()) animation_slots_.resize(index + 1);
     animation_slots_[index] = AnimationSlot{handle, animation_slot_epoch_, &state};
     return state;
+}
+
+RenderSync::ActorRecord& RenderSync::actorRecord(entt::entity handle) {
+    const std::size_t index = static_cast<std::size_t>(entt::to_entity(handle));
+    if (index >= actor_records_.size()) actor_records_.resize(std::max(index + 1, actor_records_.size() * 3 / 2));
+    ActorRecord& record = actor_records_[index];
+    if (record.handle != handle) {  // nueva, o el indice era de otra ya borrada
+        record = ActorRecord{};
+        record.handle = handle;
+    }
+    return record;
+}
+
+const RenderSync::ActorRecord* RenderSync::findActorRecord(entt::entity handle) const {
+    const std::size_t index = static_cast<std::size_t>(entt::to_entity(handle));
+    return index < actor_records_.size() && actor_records_[index].handle == handle ? &actor_records_[index] : nullptr;
+}
+
+bool RenderSync::actorSeenLately(entt::entity handle, const AnimationState& state) const {
+    if (state.seen + 2 >= frame_) return true;
+    // (Los asentados no se visitan: lo suyo esta en su ficha.)
+    const ActorRecord* const record = persistent_actors_ ? findActorRecord(handle) : nullptr;
+    return record != nullptr && record->seen + 2 >= frame_;
+}
+
+void RenderSync::dropActorSlots() {
+    actor_entities_.clear();
+    actor_models_.clear();
+    actor_records_.clear();
+    actor_moved_.clear();
+    actor_lightmap_.clear();
+    lightmapped_total_ = stale_total_ = 0;
+    actor_candidates_.clear();
+    actor_candidates_pools_ = ~std::size_t{0};
+}
+
+// v42: prepara el modo de este sync. Devuelve si la lista es persistente.
+bool RenderSync::beginPersistentActors(World& world, scene::Scene& scene, const gfx::VulkanRenderer& renderer) {
+    // Un numero distinto en cada sync de cualquier RenderSync (el editor crea
+    // otro al abrir un proyecto con el mismo renderizador).
+    static std::atomic<std::uint64_t> next_revision{0};
+    actor_revision_ = ++next_revision;
+    const bool persistent = g_persistent_actors.get();
+    // De cero si cambia el modo o el mundo, si el mundo se vacio (los handles
+    // y las versiones se repiten) o si alguien toco la lista de la escena.
+    if (persistent != persistent_actors_ || &world != actor_world_ || world.clearCount() != actor_world_clears_ ||
+        (persistent && scene.actors().size() != actor_entities_.size())) {
+        dropActorSlots();
+        entity_actor_.clear();
+        previous_entities_.clear();
+        persistent_actors_ = persistent;
+        actor_world_ = &world;
+        actor_world_clears_ = world.clearCount();
+    }
+    if (!persistent) return false;
+    // Otros modelos o materiales (resolve_epoch_) u otros lightmaps: nadie
+    // esta asentado, y los huesos de reposo se copian otra vez.
+    if (actor_resolve_epoch_ != resolve_epoch_ || actor_lightmap_generation_ != renderer.bakedGeneration()) {
+        actor_resolve_epoch_ = resolve_epoch_;
+        actor_lightmap_generation_ = renderer.bakedGeneration();
+        ++actor_epoch_;
+        std::fill(actor_rest_.begin(), actor_rest_.end(), std::uint8_t{0});
+    }
+    return true;
 }
 
 void RenderSync::forgetAnimationSlot(entt::entity handle) {

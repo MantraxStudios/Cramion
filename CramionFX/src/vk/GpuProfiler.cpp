@@ -33,6 +33,16 @@ void GpuProfiler::create(const VulkanDevice& device, std::uint32_t frames_in_fli
     pool_info.queryCount = kMaxMarks * frames_in_flight;
     pool_ = vk::raii::QueryPool(device.handle(), pool_info);
 
+    if (device.statisticsSupported()) {
+        vk::QueryPoolCreateInfo count_info{};
+        count_info.queryType = vk::QueryType::ePipelineStatistics;
+        count_info.queryCount = kMaxCounts * frames_in_flight;
+        count_info.pipelineStatistics = vk::QueryPipelineStatisticFlagBits::eClippingInvocations |
+                                        vk::QueryPipelineStatisticFlagBits::eClippingPrimitives |
+                                        vk::QueryPipelineStatisticFlagBits::eFragmentShaderInvocations;
+        count_pool_ = vk::raii::QueryPool(device.handle(), count_info);
+    }
+
     frames_.assign(frames_in_flight, FrameMarks{});
     timings_.clear();
     total_ms_ = 0.0f;
@@ -40,6 +50,8 @@ void GpuProfiler::create(const VulkanDevice& device, std::uint32_t frames_in_fli
 
 void GpuProfiler::destroy() {
     pool_ = nullptr;
+    count_pool_ = nullptr;
+    last_counts_.clear();
     frames_.clear();
     timings_.clear();
     supported_ = false;
@@ -53,6 +65,9 @@ void GpuProfiler::begin(const vk::raii::CommandBuffer& cmd, std::uint32_t frame)
     marks.names.clear();
     marks.recorded = true;
     cmd.resetQueryPool(*pool_, frame * kMaxMarks, kMaxMarks);
+    marks.counts.clear();
+    marks.counting = false;
+    if (*count_pool_) cmd.resetQueryPool(*count_pool_, frame * kMaxCounts, kMaxCounts);
     // vkCmdWriteTimestamp de Vulkan 1.0 (sin synchronization2: moviles en
     // modo compatible). BOTTOM_OF_PIPE = cuando acaba todo lo anterior, como
     // ALL_COMMANDS en la version 2.
@@ -72,6 +87,23 @@ void GpuProfiler::mark(const vk::raii::CommandBuffer& cmd, std::uint32_t frame,
     const auto index = static_cast<std::uint32_t>(marks.names.size());
     cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *pool_, frame * kMaxMarks + index);
     marks.names.push_back(name);
+}
+
+void GpuProfiler::countBegin(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const char* name) {
+    if (!*count_pool_ || frame >= frames_.size()) return;
+    FrameMarks& marks = frames_[frame];
+    if (!marks.recorded || marks.counting || marks.counts.size() >= kMaxCounts) return;
+    cmd.beginQuery(*count_pool_, frame * kMaxCounts + static_cast<std::uint32_t>(marks.counts.size()), {});
+    marks.counts.push_back(name);
+    marks.counting = true;
+}
+
+void GpuProfiler::countEnd(const vk::raii::CommandBuffer& cmd, std::uint32_t frame) {
+    if (!*count_pool_ || frame >= frames_.size()) return;
+    FrameMarks& marks = frames_[frame];
+    if (!marks.counting) return;
+    cmd.endQuery(*count_pool_, frame * kMaxCounts + static_cast<std::uint32_t>(marks.counts.size()) - 1u);
+    marks.counting = false;
 }
 
 bool GpuProfiler::collect(std::uint32_t frame) {
@@ -118,6 +150,15 @@ bool GpuProfiler::collect(std::uint32_t frame) {
             timings_.push_back(GpuTiming{name, ms});
         } else {
             it->milliseconds += (ms - it->milliseconds) * kSmoothing;
+        }
+    }
+    last_counts_.clear();
+    if (const auto counts = static_cast<std::uint32_t>(marks.counts.size()); counts > 0 && !marks.counting) {
+        // En el orden de sus bits: recorte (llegan, salen) y pixeles.
+        const auto [counted, values] = count_pool_.getResults<std::uint64_t>(
+            frame * kMaxCounts, counts, counts * 3 * sizeof(std::uint64_t), 3 * sizeof(std::uint64_t), vk::QueryResultFlagBits::e64);
+        for (std::uint32_t i = 0; counted == vk::Result::eSuccess && i < counts; ++i) {
+            last_counts_.push_back(GpuCount{marks.counts[i], values[i * 3], values[i * 3 + 1], values[i * 3 + 2]});
         }
     }
     total_ms_ = total_ms_ <= 0.0f ? total : total_ms_ + (total - total_ms_) * kSmoothing;

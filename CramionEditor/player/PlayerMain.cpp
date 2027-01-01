@@ -26,6 +26,9 @@
 #include <CramionCore/project/Mods.h>
 #include <CramionCore/ai/Crowd.h>
 #include <CramionCore/profiling/Profiler.h>
+#include <CramionFX/asset/LodCache.h>
+#include <CramionFX/asset/Meshlets.h>
+#include <CramionFX/vk/ShaderCompiler.h>
 #include <CramionFX/asset/TextureCompression.h>
 #include <CramionFX/asset/MobileTextures.h>
 #include <CramionFX/asset/ImageFile.h>
@@ -68,6 +71,7 @@
 #include <CramionCore/net/WebSocket.h>
 #include <CramionDM/CramionDM.h>
 #include <CramionFX/CramionFX.h>
+#include <CramionFX/core/ContentHash.h>
 
 #include <imgui.h>
 #include <nlohmann/json.hpp>
@@ -1021,10 +1025,49 @@ int runPlayer() {
             loading ? loading->background()
                     : std::array<unsigned char, 3>{editor::kBannerBackground[0], editor::kBannerBackground[1],
                                                    editor::kBannerBackground[2]};
+        // Descomprimir los assets (la primera vez, o tras una actualizacion) va a la vez que se
+        // crea el renderizador, que solo pide el proyecto y sus ajustes. En Android, antes.
+        struct Unpacking {
+            std::shared_future<void> done;  // vacio: nada que descomprimir; lanza si no se pudo
+            std::atomic<float> fraction{1.0f};
+            std::atomic<bool> cancel{false};
+            ~Unpacking() {
+                cancel = true;  // (el arranque se corto antes)
+                if (done.valid()) done.wait();
+            }
+        } unpacking;
         // Progreso de descomprimir los assets: la pantalla de antes y la barra.
         const auto unpack_report = [&](float fraction, const char* text) {
             startup_progress(kUnpackStart + kUnpackSpan * std::clamp(fraction, 0.0f, 1.0f), text);
             if (loading) loading->show(fraction, loadingText(text).c_str());
+        };
+
+        const auto unpack_meanwhile = [&unpacking](std::uint64_t total, std::function<void(const project::PackProgress&)> work) {
+            unpacking.fraction = 0.0f;
+            unpacking.done = std::async(std::launch::async, [&unpacking, total, work = std::move(work)] {
+                                 work([&](std::uint64_t done, const std::string&) {
+                                     unpacking.fraction =
+                                         total > 0 ? static_cast<float>(static_cast<double>(done) / static_cast<double>(total)) : 1.0f;
+                                     return !unpacking.cancel;
+                                 });
+                                 unpacking.fraction = 1.0f;
+                             }).share();
+        };
+        // Casi siempre es el disco lleno: se dice cuanto hace falta y donde.
+        const auto unpack_error = [](const std::string& why, std::uint64_t bytes, const std::filesystem::path& folder) {
+            const std::string need = std::to_string((bytes >> 30) + 1) + " GB";
+            const std::string drive = folder.root_name().string();
+            return std::runtime_error(systemInSpanish() ? "No se pudieron descomprimir los assets: " + why +
+                                                              "\n\nHacen falta unos " + need + " libres en el disco " + drive
+                                                        : "The game files could not be unpacked: " + why + "\n\nAbout " + need +
+                                                              " of free space are needed on drive " + drive);
+        };
+        const auto unpack_report_line = [](const char* what, std::uint64_t unpacked, std::uint64_t total,
+                                           std::chrono::steady_clock::time_point start) {
+            std::ostringstream line;
+            line << what << ": " << (unpacked >> 20) << " de " << (total >> 20) << " MB en "
+                 << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " s\n";
+            std::cout << line.str();
         };
 
         // 3.1 (ROADMAP 3.5): el paquete se lee en su sitio (modo directo,
@@ -1084,6 +1127,28 @@ int runPlayer() {
                       << (archive->originalBytes() >> 20) << " MB leidos del paquete en su sitio (montado en "
                       << std::chrono::duration<double>(std::chrono::steady_clock::now() - mount_start).count()
                       << " s, " << (archive->hasSums() ? "con" : "sin") << " sumas por bloque)\n";
+            // Lo que los scripts abren por su cuenta (pack_loose=), a disco.
+            if (const std::vector<std::string> loose = project::packLooseFromText(readIniValue(ini, "pack_loose")); !loose.empty()) {
+                std::uint64_t bytes = 0;
+                for (const project::PackEntry& e : archive->entries()) bytes += project::packLooseMatches(loose, e.path) ? e.size : 0;
+                const auto take_out = [mount, loose, bytes, data, unpack_error, unpack_report_line](const project::PackProgress& progress) {
+                    const auto start = std::chrono::steady_clock::now();
+                    project::PackMount::Loose done;
+                    std::string error;
+                    if (!mount->extractLoose(loose, progress, &done, &error)) throw unpack_error(error, bytes, data);
+                    unpack_report_line(("[Paquete] " + std::to_string(done.files) + " archivos sueltos para los scripts").c_str(),
+                                       done.unpacked, done.bytes, start);
+                };
+#if defined(__ANDROID__)
+                take_out([&](std::uint64_t done, const std::string&) {
+                    unpack_report(bytes > 0 ? static_cast<float>(static_cast<double>(done) / static_cast<double>(bytes)) : 1.0f,
+                                  "Descomprimiendo assets");
+                    return true;
+                });
+#else
+                unpack_meanwhile(bytes, take_out);
+#endif
+            }
             return info;
         };
 
@@ -1131,8 +1196,8 @@ int runPlayer() {
                 // Ademas del id, el manifiesto de lo descomprimido (ROADMAP 3.5):
                 // lo que falte o haya cambiado se vuelve a sacar del paquete
                 // (verify_assets= de game.ini: none, quick por defecto o full).
-                const project::PackFolderCheck check =
-                    project::checkPackFolder(data, id, project::packCheckFromText(readIniValue(ini, "verify_assets")));
+                const project::PackCheck verify = project::packCheckFromText(readIniValue(ini, "verify_assets"));
+                const project::PackFolderCheck check = project::checkPackFolder(data, id, verify);
                 if (check.full || !check.repair.empty()) {
                     // Dentro del APK: se lee de alli mismo (va sin comprimir en
                     // el zip, asi que es un trozo del archivo del APK).
@@ -1169,35 +1234,54 @@ int runPlayer() {
                         std::cout << "[Juego] Assets que faltan o cambiaron: " << check.repair.size()
                                   << " (se sacan otra vez del paquete)\n";
                     }
-                    const auto unpack_start = std::chrono::steady_clock::now();
                     const auto unpack_progress = [&](std::uint64_t done, const std::string&) {
                         unpack_report(total > 0 ? static_cast<float>(static_cast<double>(done) / static_cast<double>(total)) : 1.0f,
                                       "Descomprimiendo assets");
                         return true;
                     };
-                    // Entera: borra la carpeta, descomprime y escribe el manifiesto y el id.
-                    const bool ok = check.full ? project::extractPackFolder(pack, data, id, unpack_progress, &error, pack_base, pack_length)
-                                               : project::repairPackFolder(pack, data, check.repair, unpack_progress, &error, pack_base,
-                                                                           pack_length);
-                    if (!ok && check.full) {
-                        // Casi siempre es el disco lleno: se dice cuanto hace falta y donde.
-                        const std::string need = std::to_string((total >> 30) + 1) + " GB";
-                        const std::string drive = data.root_name().string();
-                        throw std::runtime_error(
-                            systemInSpanish() ? "No se pudieron descomprimir los assets: " + error +
-                                                    "\n\nHacen falta unos " + need + " libres en el disco " + drive
-                                              : "The game files could not be unpacked: " + error + "\n\nAbout " + need +
-                                                    " of free space are needed on drive " + drive);
-                    }
-                    if (ok) {
-                        std::cout << "[Juego] Assets descomprimidos: " << (total >> 20) << " MB en "
-                                  << std::chrono::duration<double>(std::chrono::steady_clock::now() - unpack_start).count()
-                                  << " s\n";
+                    const auto unpack_start = std::chrono::steady_clock::now();
+                    // Entera: lo que no estuviera ya igual (una actualizacion solo saca lo que
+                    // cambio), y el manifiesto y el id. Con copias de todo: puede seguir cuando
+                    // esta funcion ya acabo.
+                    const auto unpack_all = [pack, data, id, total, verify, pack_base, pack_length, unpack_start, unpack_error,
+                                             unpack_report_line](const project::PackProgress& progress,
+                                                                 std::function<void()> settings_ready) {
+                        project::PackUnpack how;
+                        how.keep = verify != project::PackCheck::Full;
+                        how.settings_ready = std::move(settings_ready);
+                        std::string why;
+                        if (!project::extractPackFolder(pack, data, id, progress, &why, pack_base, pack_length, &how)) {
+                            throw unpack_error(why, total, data);
+                        }
+                        unpack_report_line("[Juego] Assets descomprimidos", how.unpacked, total, unpack_start);
+                    };
+                    if (!check.full) {
+                        if (project::repairPackFolder(pack, data, check.repair, unpack_progress, &error, pack_base, pack_length)) {
+                            unpack_report_line("[Juego] Assets descomprimidos", total, total, unpack_start);
+                        } else {
+                            // Reparar es un extra: si no se puede (un archivo abierto por
+                            // otro programa...), se sigue con lo que hay, como antes de
+                            // la 3.0. El manifiesto no cambia: se intenta otra vez al abrir.
+                            std::cerr << "[Juego] No se pudieron reparar los assets (se sigue con los que hay): " << error << "\n";
+                        }
                     } else {
-                        // Reparar es un extra: si no se puede (un archivo abierto por
-                        // otro programa...), se sigue con lo que hay, como antes de
-                        // la 3.0. El manifiesto no cambia: se intenta otra vez al abrir.
-                        std::cerr << "[Juego] No se pudieron reparar los assets (se sigue con los que hay): " << error << "\n";
+#if defined(__ANDROID__)
+                        unpack_all(unpack_progress, {});
+#else
+                        // Aqui solo se esperan el proyecto y sus ajustes, que salen lo primero.
+                        const auto settings = std::make_shared<std::promise<void>>();
+                        const std::future<void> settings_ready = settings->get_future();
+                        unpack_meanwhile(total, [unpack_all, settings](const project::PackProgress& progress) {
+                            unpack_all(progress, [&] { settings->set_value(); });
+                        });
+                        const auto finished = [&] {
+                            return unpacking.done.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+                        };
+                        while (settings_ready.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready && !finished()) {
+                            unpack_report(unpacking.fraction, "Preparando los assets");
+                        }
+                        if (finished()) unpacking.done.get();  // (lanza si no se pudo)
+#endif
                     }
                     if (pack_copied) std::filesystem::remove(pack, e);  // la copia del APK ya no hace falta
 #if defined(__ANDROID__)
@@ -1219,7 +1303,7 @@ int runPlayer() {
             return EXIT_FAILURE;
         }
         SetWindowTextW(window.handle(), widen(title).c_str());
-        startup_mark("Assets listos");
+        startup_mark(unpacking.done.valid() ? "Proyecto listo (los assets se van descomprimiendo)" : "Assets listos");
 #elif !defined(__ANDROID__)
         startup_progress(kUnpackStart, "Preparando los assets");
         project = prepare_project();
@@ -1228,7 +1312,7 @@ int runPlayer() {
             return EXIT_FAILURE;
         }
         window.setTitle(widen(title));
-        startup_mark("Assets listos");
+        startup_mark(unpacking.done.valid() ? "Proyecto listo (los assets se van descomprimiendo)" : "Assets listos");
 #endif
 
         dm::Input input;
@@ -1243,8 +1327,12 @@ int runPlayer() {
                                           .enable_validation = false,
                                           .enable_xr = vr_requested,
                                           .xr_runtime = static_cast<int>(vr_runtime)};
+        // La barra por aqui: sin lo que falte por descomprimir, que va a la vez.
+        const auto renderer_progress = [&](float fraction) {
+            return kRendererStart - kUnpackSpan * (1.0f - unpacking.fraction) + kRendererSpan * fraction;
+        };
         renderer.setLoadingCallback([&](float fraction, const char* what) {
-            startup_progress(kRendererStart + kRendererSpan * fraction, what != nullptr ? what : "");
+            startup_progress(renderer_progress(fraction), what != nullptr ? what : "");
             if (loading) loading->show(fraction, what != nullptr ? loadingText(what).c_str() : what);
         });
 #if defined(__ANDROID__)
@@ -1261,53 +1349,119 @@ int runPlayer() {
             }
         }
 #endif
-        startup_progress(kRendererStart, "Iniciando Vulkan");
+        // Lo que no depende de la GPU, a la vez que el renderizador: la lista de
+        // assets y la escena inicial (las dos cosas, mas de dos segundos en un
+        // mapa grande). Se recogen donde hacen falta.
+        assets::AssetDatabase database;
+        const auto startup_scene_file = [&]() -> std::filesystem::path {
+            const std::string setting = !g_dev_cli.scene.empty() ? g_dev_cli.scene : readIniValue(game / "game.ini", "scene");
+            if (!setting.empty()) return project->assetsFolder() / std::filesystem::path(std::u8string(setting.begin(), setting.end()));
+            if (project->startup_scene.valid()) {
+                if (const auto info = database.find(project->startup_scene)) return info->path;
+            }
+            return {};
+        };
+        const auto open_database = [&] {
+            // Que es cada archivo, ya apuntado al exportar: sin abrirlos todos.
+            std::error_code e;
+            if (const std::filesystem::path index = project->folder / "AssetIndex.bin"; vfs::exists(index, e)) {
+                database.setIndexFile(index, /*shipped=*/true);
+            }
+            database.open(project->assetsFolder());
+            const assets::AssetDatabase::IndexUse& use = database.indexUse();
+            std::cout << "[Assets] " << (use.known + use.read) << " archivos (" << use.known << " del indice del paquete)\n";
+        };
+#if defined(_WIN32)
+        // La lista de resoluciones de la pantalla: el menu del juego la pide nada mas empezar.
+        const std::future<void> resolutions_ready = std::async(std::launch::async, [handle = window.handle()] {
+            editor::RendererGraphicsHost::warmResolutions(handle);
+        });
+#endif
+        std::future<void> database_ready;
+        if (project) {
+            database_ready = std::async(std::launch::async, [&, unpacked = unpacking.done] {
+                if (unpacked.valid()) {
+                    try {
+                        unpacked.get();
+                    } catch (const std::exception&) {
+                        return;  // (lo cuenta el hilo principal)
+                    }
+                }
+                const bool named = !g_dev_cli.scene.empty() || !readIniValue(game / "game.ini", "scene").empty();
+                if (named) ecs::readSceneAhead(startup_scene_file());
+                open_database();
+                if (const std::filesystem::path file = named ? std::filesystem::path() : startup_scene_file(); !file.empty()) {
+                    ecs::readSceneAhead(file);
+                }
+            });
+        }
+        // Si el arranque falla antes, no se espera a descomprimir lo que quede.
+        struct StopUnpacking {
+            std::atomic<bool>& cancel;
+            ~StopUnpacking() { cancel = true; }
+        } const stop_unpacking{unpacking.cancel};
+        startup_progress(renderer_progress(0.0f), "Iniciando Vulkan");
+#if !defined(__ANDROID__)
+        // Los ajustes, en cuanto se sabe que GPU es: lo que depende de ellos (swapchain,
+        // sombras, destinos) se crea ya como toca, una sola vez.
+        renderer.setSetupCallback([&] {
+            editor::loadGraphicsIni(project->settingsFolder() / "Graphics.ini", renderer);
+            // Lo del proyecto es lo que el autor tenia en el visor del editor de SU
+            // PC (presupuesto apagado, 240 FPS, sombras de 6144...): se adapta a
+            // este PC (shippedGraphics) salvo con graphics_lock=1 (configuracion
+            // de compilacion). La del jugador va encima: manda lo que el eligio.
+            {
+                const bool graphics_lock = readIniValue(ini, "graphics_lock") == "1";
+                const gfx::HardwareTier tier = renderer.hardwareProfile().tier;
+                const float display_hz = displayRefreshRate(window.handle());
+                const auto adapt = [&] {
+                    renderer.setGraphicsSettings(gfx::shippedGraphics(renderer.graphicsSettings(), tier, display_hz, graphics_lock));
+                    if (graphics_lock) return;
+                    // Por debajo de Alto, sin trazado de rayos (si la GPU lo expone,
+                    // no lo aguanta); en Bajo, sin sonda de reflexion (cada cara es
+                    // casi un frame entero), como el preset Baja.
+                    if (tier < gfx::HardwareTier::High) {
+                        renderer.setRayTracingEnabled(false);
+                        renderer.setPathTracingRealtimeEnabled(false);
+                    }
+                    if (tier == gfx::HardwareTier::Low) renderer.setReflectionProbeEnabled(false);
+                };
+                adapt();
+                const int player_version =
+                    editor::loadGraphicsIni(player_graphics, renderer, editor::GraphicsIniSource::Player);
+                // Un ini del jugador de antes (sin version=2): Graphics.save() tambien
+                // guardaba lo heredado del proyecto (240 FPS, sombras de 6144...), asi
+                // que no manda a ciegas: se vuelve a adaptar (solo baja o pone topes).
+                if (player_version == 1) adapt();
+                const gfx::GraphicsSettings& g = renderer.graphicsSettings();
+                const auto size = [](std::int32_t value) { return value > 0 ? std::to_string(value) : std::string("auto"); };
+                std::cout << "[Rendimiento] Ajustes del juego: "
+                          << (graphics_lock ? "los del proyecto tal cual (graphics_lock=1)" : "adaptados a este PC")
+                          << " (gama " << gfx::tierName(tier) << ", pantalla "
+                          << (display_hz > 0.0f ? std::to_string(static_cast<int>(display_hz)) + " Hz" : std::string("? Hz"))
+                          << ", ini del jugador "
+                          << (player_version == 0 ? std::string("no") : "v" + std::to_string(player_version))
+                          << "): presupuesto " << (g.adaptive ? "activo" : "apagado") << ", objetivo " << g.target_fps
+                          << " FPS, sombras " << size(g.shadow_resolution) << ", texturas " << size(g.texture_max_size)
+                          << ", filtrado " << size(g.texture_filtering) << ", trazado de rayos "
+                          << (renderer.rayTracingEnabled() && renderer.rayTracingSupported() ? "encendido" : "apagado")
+                          << ", sonda " << (renderer.reflectionProbeEnabled() ? "encendida" : "apagada") << "\n";
+            }
+        });
+#endif
         renderer.initialize(engine_info, editor::renderWindow(window.handle()), window.width(), window.height());
         startup_mark("Renderizador listo (" + std::to_string(window.width()) + "x" + std::to_string(window.height()) + ")");
 #if !defined(__ANDROID__)
-        loading.reset();
-        editor::loadGraphicsIni(project->settingsFolder() / "Graphics.ini", renderer);
-        // Lo del proyecto es lo que el autor tenia en el visor del editor de SU
-        // PC (presupuesto apagado, 240 FPS, sombras de 6144...): se adapta a
-        // este PC (shippedGraphics) salvo con graphics_lock=1 (configuracion
-        // de compilacion). La del jugador va encima: manda lo que el eligio.
-        {
-            const bool graphics_lock = readIniValue(ini, "graphics_lock") == "1";
-            const gfx::HardwareTier tier = renderer.hardwareProfile().tier;
-            const float display_hz = displayRefreshRate(window.handle());
-            const auto adapt = [&] {
-                renderer.setGraphicsSettings(gfx::shippedGraphics(renderer.graphicsSettings(), tier, display_hz, graphics_lock));
-                if (graphics_lock) return;
-                // Por debajo de Alto, sin trazado de rayos (si la GPU lo expone,
-                // no lo aguanta); en Bajo, sin sonda de reflexion (cada cara es
-                // casi un frame entero), como el preset Baja.
-                if (tier < gfx::HardwareTier::High) {
-                    renderer.setRayTracingEnabled(false);
-                    renderer.setPathTracingRealtimeEnabled(false);
-                }
-                if (tier == gfx::HardwareTier::Low) renderer.setReflectionProbeEnabled(false);
-            };
-            adapt();
-            const int player_version =
-                editor::loadGraphicsIni(player_graphics, renderer, editor::GraphicsIniSource::Player);
-            // Un ini del jugador de antes (sin version=2): Graphics.save() tambien
-            // guardaba lo heredado del proyecto (240 FPS, sombras de 6144...), asi
-            // que no manda a ciegas: se vuelve a adaptar (solo baja o pone topes).
-            if (player_version == 1) adapt();
-            const gfx::GraphicsSettings& g = renderer.graphicsSettings();
-            const auto size = [](std::int32_t value) { return value > 0 ? std::to_string(value) : std::string("auto"); };
-            std::cout << "[Rendimiento] Ajustes del juego: "
-                      << (graphics_lock ? "los del proyecto tal cual (graphics_lock=1)" : "adaptados a este PC")
-                      << " (gama " << gfx::tierName(tier) << ", pantalla "
-                      << (display_hz > 0.0f ? std::to_string(static_cast<int>(display_hz)) + " Hz" : std::string("? Hz"))
-                      << ", ini del jugador "
-                      << (player_version == 0 ? std::string("no") : "v" + std::to_string(player_version))
-                      << "): presupuesto " << (g.adaptive ? "activo" : "apagado") << ", objetivo " << g.target_fps
-                      << " FPS, sombras " << size(g.shadow_resolution) << ", texturas " << size(g.texture_max_size)
-                      << ", filtrado " << size(g.texture_filtering) << ", trazado de rayos "
-                      << (renderer.rayTracingEnabled() && renderer.rayTracingSupported() ? "encendido" : "apagado")
-                      << ", sonda " << (renderer.reflectionProbeEnabled() ? "encendida" : "apagada") << "\n";
+        // Lo que quede por descomprimir.
+        if (unpacking.done.valid()) {
+            while (unpacking.done.wait_for(std::chrono::milliseconds(30)) != std::future_status::ready) {
+                startup_progress(renderer_progress(1.0f), "Descomprimiendo assets");
+                if (loading) loading->show(unpacking.fraction, loadingText("Descomprimiendo assets").c_str());
+            }
+            unpacking.done.get();  // (lanza si no se pudo)
+            startup_mark("Assets descomprimidos");
         }
+        loading.reset();
         // Texturas ya comprimidas por la exportacion (BC1/BC7, TextureCache/
         // del paquete): se leen tal cual, sin decodificar los PNG, y ocupan
         // de 4 a 8 veces menos VRAM. El juego no comprime nada (solo lectura).
@@ -1338,6 +1492,26 @@ int runPlayer() {
             }
         }
 #endif
+        // Los niveles de detalle, ya hechos al exportar (LodCache/ del paquete); los que
+        // falten se hacen una vez en este PC.
+        {
+            const std::filesystem::path lods = project->folder / "LodCache";
+            std::error_code e;
+            if (vfs::is_directory(lods, e)) asset::setShippedLodFolder(lods);
+            asset::setLodCacheFolder(editor::localDataFolder("Cache") / "Lods");
+            asset::setLodsInBackground(true);
+            // Y los meshlets (MeshletCache/).
+            const std::filesystem::path meshlets = project->folder / "MeshletCache";
+            if (vfs::is_directory(meshlets, e)) asset::setShippedMeshletFolder(meshlets);
+            asset::setMeshletCacheFolder(editor::localDataFolder("Cache") / "Meshlets");
+        }
+        // Y los shaders de los materiales, ya compilados (SpirvCache/ del paquete).
+        {
+            const std::filesystem::path spirv = project->folder / "SpirvCache";
+            std::error_code e;
+            if (vfs::is_directory(spirv, e)) gfx::shaders::setShippedSpirvFolder(spirv);
+            gfx::shaders::setSpirvCacheFolder(editor::localDataFolder("Cache") / "Spirv");
+        }
         renderer.setEditorHelpersEnabled(false);
         const bool vr = renderer.xrAvailable();
         if (vr) {
@@ -1604,8 +1778,11 @@ int runPlayer() {
         ui::registerUiComponents();
         xr::registerXrComponents();
 
-        assets::AssetDatabase database;
-        database.open(project->assetsFolder());
+        if (database_ready.valid()) {
+            database_ready.get();
+        } else {
+            open_database();  // Android: los assets llegan despues del renderizador
+        }
         // Prefabs anidados y variantes: donde esta cada prefab por su UUID
         // (si un enlace no esta en su ruta relativa).
         const auto publish_prefabs = [&database] {
@@ -1643,6 +1820,7 @@ int runPlayer() {
         // su pieza en la escena o en el AssetManager (RenderSync mueve cada
         // pieza dibujada a la escena y en el AssetManager queda vacia).
         physics.setMeshProvider([&](ecs::Entity entity) -> const asset::ModelData* { return sync.collisionModelData(entity, scene); });
+        physics.setMeshPeek([&](ecs::Entity entity) -> const asset::ModelData* { return sync.actorModelData(entity, scene); });
         // Suelo para el IK de los pies (el propio personaje no cuenta).
         sync.setGroundQuery([&](const core::Vec3& origin, const core::Vec3& direction, float max_distance, core::Vec3& point,
                                 core::Vec3& normal, ecs::Entity self) {
@@ -1977,12 +2155,7 @@ int runPlayer() {
         touch.setUiHitTest([&](float x, float y) { return game_ui.interactiveAt(world, x, y); });
 
         // Escena inicial: la de game.ini, o la inicial del proyecto.
-        std::filesystem::path scene_file;
-        const std::string scene_setting = !g_dev_cli.scene.empty() ? g_dev_cli.scene : readIniValue(game / "game.ini", "scene");
-        if (!scene_setting.empty()) scene_file = project->assetsFolder() / std::filesystem::path(std::u8string(scene_setting.begin(), scene_setting.end()));
-        if (scene_file.empty() && project->startup_scene.valid()) {
-            if (const auto info = database.find(project->startup_scene)) scene_file = info->path;
-        }
+        const std::filesystem::path scene_file = startup_scene_file();
 
         // Datos guardados de los scripts (Prefs), por juego.
         scripts.setPrefsFile(editor::localDataFolder("Saves") / std::filesystem::path(exe_stem).concat(".prefs"));
@@ -2005,7 +2178,7 @@ int runPlayer() {
         const auto main_camera = [&](core::Vec3& position, core::Vec3& forward) {
             position = scene.camera().position();
             forward = scene.camera().forward();
-            world.forEachActiveDepthFirst([&](ecs::Entity e) {
+            world.forEachActiveWith<ecs::Camera>([&](ecs::Entity e) {
                 if (const ecs::Camera* c = e.tryGet<ecs::Camera>(); c != nullptr && c->is_main) {
                     position = e.worldPosition();
                     forward = e.forward();
@@ -2035,10 +2208,11 @@ int runPlayer() {
         // modelos y descomprimir sus texturas va en los hilos del AssetManager
         // (mas de los de siempre mientras dura la carga) y las esperas de la
         // navegacion y de los bloques, unos ms en cada frame. Etapas:
-        //   Scene       leer el .crscene (rapido) y pedir sus modelos
+        //   Scene       leer el .crscene (rapido), World Partition y el terreno de
+        //               alrededor, y pedir los modelos de lo que queda en el mundo
         //   Models      los hilos leen cada modelo que se va a dibujar
         //   Upload      subirlos a la GPU (un frame con el texto antes; en tandas)
-        //   Systems     World Partition, terreno, fisica y 2D
+        //   Systems     fisica y 2D
         //   Navigation  la malla de navegacion (como mucho 20 s)
         //   Voxels      los bloques de alrededor (como mucho 20 s)
         //   Scripts     audio, video y los scripts (un frame con el texto antes)
@@ -2048,6 +2222,8 @@ int runPlayer() {
             std::filesystem::path file;
             std::vector<Uuid> models;
             std::size_t models_done = 0;
+            bool shaders_ready = false;  // los de los materiales (Stage::Upload)
+            bool synced = false;         // ya se sincronizo la escena entera (Stage::Upload)
             int frames = 0;  // frames en la etapa (para dibujar su texto antes de bloquear)
             std::chrono::steady_clock::time_point stage_start{};
         };
@@ -2075,6 +2251,8 @@ int runPlayer() {
             load.file = file;
             load.models.clear();
             load.models_done = 0;
+            load.shaders_ready = false;
+            load.synced = false;
             load.frames = 0;
             orbit.fitted = false;
             // Hasta "Escena lista", frames de carga: fuera del resumen de la
@@ -2124,22 +2302,25 @@ int runPlayer() {
             std::string nav_error;
             if (!navigation::loadSceneNavMesh(nav, file, &nav_error)) std::cerr << "[Juego] " << nav_error << std::endl;
         };
+        // World Partition: lo lejano sale del mundo antes de la fisica (y, en la
+        // carga por etapas, antes de leer los modelos).
+        const auto start_partition = [&] {
+            core::Vec3 position, forward;
+            main_camera(position, forward);
+            partition.begin(world, position);
+            // El terreno bajo el jugador, cargado antes de la fisica (no cae al vacio).
+            terrain_streamer.loadNow(world, terrains, position);
+            for (const entt::entity h : world.registry().view<worldpart::StreamingSource>()) {
+                terrain_streamer.loadNow(world, terrains, world.wrap(h).worldPosition());
+            }
+            // Su colision, mientras se carga lo demas.
+            physics.prepareTerrain(world);
+        };
         // Fisica, navegacion, bloques, audio, video (y los scripts si
         // with_scripts) con la escena ya en el mundo y en la GPU. En tres
         // partes: la carga por etapas espera la navegacion y los bloques frame
         // a frame (la pantalla sigue viva); Scene.loadAsync, todo seguido.
         const auto start_systems_begin = [&] {
-            {
-                // World Partition: lo lejano sale del mundo antes de la fisica.
-                core::Vec3 position, forward;
-                main_camera(position, forward);
-                partition.begin(world, position);
-                // El terreno bajo el jugador, cargado antes de la fisica (no cae al vacio).
-                terrain_streamer.loadNow(world, terrains, position);
-                for (const entt::entity h : world.registry().view<worldpart::StreamingSource>()) {
-                    terrain_streamer.loadNow(world, terrains, world.wrap(h).worldPosition());
-                }
-            }
             physics.start(world);
             // La colision de las teselas se prepara en otro hilo: lista
             // antes del primer paso (si no, el jugador cae al vacio).
@@ -2170,6 +2351,8 @@ int runPlayer() {
             renderer.flushPendingRayTracingScene();
         };
         const auto start_scene_systems = [&](bool with_scripts) {
+            start_partition();
+            vfx_system.prepareTextures(world, renderer);  // (las de lo que queda)
             start_systems_begin();
             nav.waitForBuild(world, 20.0f);
             start_systems_middle();
@@ -2263,14 +2446,42 @@ int runPlayer() {
                     scripts.setSceneName(std::string(stem.begin(), stem.end()));
                     // Los modelos que se van a dibujar, una vez cada uno.
                     std::unordered_set<Uuid> seen;
-                    world.forEachDepthFirst([&](ecs::Entity e) {
-                        const ecs::MeshRenderer* r = e.tryGet<ecs::MeshRenderer>();
-                        if (r == nullptr || r->mesh || !r->model.valid() || !e.activeInHierarchy()) return;
-                        if (const ecs::EntityInfo* info = e.tryGet<ecs::EntityInfo>(); info != nullptr && info->static_batched) return;
-                        if (seen.insert(r->model.uuid).second) load.models.push_back(r->model.uuid);
-                    });
+                    const auto each_drawn = [&](const auto& use) {
+                        world.forEachDepthFirst([&](ecs::Entity e) {
+                            const ecs::MeshRenderer* r = e.tryGet<ecs::MeshRenderer>();
+                            if (r == nullptr || r->mesh || !r->model.valid() || !e.activeInHierarchy()) return;
+                            if (const ecs::EntityInfo* info = e.tryGet<ecs::EntityInfo>(); info != nullptr && info->static_batched) return;
+                            use(*r);
+                        });
+                    };
+                    const auto need_now = [&](const ecs::MeshRenderer& r) {
+                        if (seen.insert(r.model.uuid).second) load.models.push_back(r.model.uuid);
+                    };
+                    // De un mapa con World Partition solo hacen falta ya los de
+                    // alrededor: el resto, cada uno con sus materiales, se prepara
+                    // mientras se juega.
+                    std::vector<ecs::RenderSync::Look> looks;
+                    if (!ecs::RenderSync::readsInBackground()) {
+                        each_drawn(need_now);
+                    } else if (!world.registry().view<worldpart::WorldPartition>().empty()) {
+                        std::unordered_set<std::uint64_t> known;
+                        each_drawn([&](const ecs::MeshRenderer& r) {
+                            std::uint64_t key = core::hashBytes(&r.model.uuid, sizeof(Uuid), static_cast<std::uint64_t>(r.part));
+                            for (const assets::AssetRef& m : r.materials) key = core::hashBytes(&m.uuid, sizeof(Uuid), key);
+                            if (known.insert(key).second) looks.push_back(ecs::RenderSync::Look{r.model, r.part, r.materials});
+                        });
+                    }
+                    start_partition();
+                    each_drawn(need_now);
+                    std::unordered_set<Uuid> later;
+                    for (const ecs::RenderSync::Look& look : looks) {
+                        if (!seen.contains(look.model.uuid)) later.insert(look.model.uuid);
+                    }
+                    sync.prepareLater(std::move(looks));
                     std::cout << "[Juego] Cargando " << std::string(stem.begin(), stem.end()) << ": " << load.models.size()
-                              << " modelos" << std::endl;
+                              << " modelos";
+                    if (!later.empty()) std::cout << " (otros " << later.size() << " estan lejos: mientras se juega)";
+                    std::cout << std::endl;
                     load_mark("Escena leida (" + std::to_string(load.models.size()) + " modelos)");
                     // Los leen los hilos del AssetManager (antes, uno solo y de
                     // uno en uno: 993 modelos eran mas de un minuto), con mas
@@ -2299,7 +2510,14 @@ int runPlayer() {
                         asset_manager.setLoadThreads(0);
                         std::cout << "[Juego] Modelos leidos en "
                                   << std::chrono::duration<double>(std::chrono::steady_clock::now() - load.stage_start).count()
-                                  << " s (" << scene_load_threads << " hilos)" << std::endl;
+                                  << " s (" << scene_load_threads << " hilos)";
+                        if (const asset::LodCacheStats lods = asset::lodCacheStats();
+                            lods.shipped + lods.cached + lods.built + lods.later > 0) {
+                            std::cout << "; niveles de detalle: " << lods.shipped << " del juego, " << lods.cached
+                                      << " de la cache, " << lods.built << " nuevos (" << lods.seconds << " s de CPU)";
+                            if (lods.later > 0) std::cout << ", " << lods.later << " se hacen en segundo plano";
+                        }
+                        std::cout << std::endl;
                         load_mark("Modelos leidos");
                         // Subir a la GPU tambien con mas hilos (sin nada mas corriendo).
                         renderer.setLoadingBoost(true);
@@ -2311,19 +2529,55 @@ int runPlayer() {
                 case Stage::Upload: {
                     // Primero un frame con "Subiendo a la GPU" en pantalla.
                     if (load.frames++ == 0) break;
+                    if (!load.synced) vfx_system.prepareTextures(world, renderer);  // (las decodifican otros hilos)
                     // Con el streaming cada sincronizacion sube unos milisegundos:
                     // la pantalla de carga sigue (en tandas de 250 ms) hasta que
                     // todo este en la GPU; despues, lo que se instancie en el
                     // juego llega poco a poco sin tirones.
+                    ecs::RenderSync::Options load_options = sync_options;
+                    load_options.loading = true;
+                    load_options.render_textures = false;  // (aun no se ven)
+                    const auto preparing = [&] { return sync.materialVariantsPending() || sync.surfaceShadersPending(); };
+                    const auto uploading = [&] { return renderer.uploadedModelCount() < scene.models().size(); };
                     const auto upload_start = std::chrono::steady_clock::now();
-                    do {
-                        sync.sync(world, scene, renderer, 0.0f, sync_options);
-                    } while (renderer.uploadedModelCount() < scene.models().size() &&
-                             std::chrono::steady_clock::now() - upload_start < std::chrono::milliseconds(250));
+                    const auto in_time = [&] {
+                        return std::chrono::steady_clock::now() - upload_start < std::chrono::milliseconds(250);
+                    };
+                    // Todo va en hilos y cada sincronizacion vuelve enseguida: un respiro
+                    // entre una y otra. Cuando solo quedan subidas basta con ir metiendo lo
+                    // que acaba (repasar la escena entera cada vez era mas de un segundo) y
+                    // al final se repasa otra vez, por si algo cambio mientras.
+                    bool busy = true;
+                    while (busy && in_time()) {
+                        if (!load.synced || preparing() || !uploading()) {
+                            sync.sync(world, scene, renderer, 0.0f, load_options);
+                            load.synced = true;
+                            busy = preparing() || uploading();
+                        } else {
+                            renderer.uploadNewModels(scene);
+                        }
+                        if (busy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
                     // (Y las mallas con el tope de triangulos del PSX: si no, los
                     // primeros segundos se veian enteras.)
-                    if (renderer.uploadedModelCount() < scene.models().size() || renderer.psxMeshesPending()) break;
+                    if (!load.shaders_ready && !sync.materialVariantsPending() && !sync.surfaceShadersPending()) {
+                        load.shaders_ready = true;
+                        if (const gfx::shaders::SpirvCacheStats spirv = gfx::shaders::spirvCacheStats();
+                            spirv.shipped + spirv.cached + spirv.compiled > 0) {
+                            std::cout << "[Juego] Programas de los shaders de los materiales: " << spirv.shipped
+                                      << " del juego, " << spirv.cached << " de la cache, " << spirv.compiled
+                                      << " compilados (" << spirv.seconds << " s de CPU)" << std::endl;
+                        }
+                        load_mark("Materiales listos");
+                    }
+                    if (busy || renderer.psxMeshesPending()) break;
                     renderer.setLoadingBoost(false);
+                    if (const asset::MeshletCacheStats meshlets = asset::meshletCacheStats();
+                        meshlets.shipped + meshlets.cached + meshlets.built > 0) {
+                        std::cout << "[Juego] Meshlets de las mallas: " << meshlets.shipped << " del juego, " << meshlets.cached
+                                  << " de la cache, " << meshlets.built << " hechos ahora (" << meshlets.seconds
+                                  << " s de CPU)" << std::endl;
+                    }
                     load_mark("Modelos en la GPU");
                     load.stage = Stage::Systems;
                     load.frames = 0;
@@ -2369,6 +2623,7 @@ int runPlayer() {
                 }
                 case Stage::Scripts: {
                     if (load.frames++ == 0) break;  // primero un frame con el texto
+                    if (renderer.upscalerStarting()) break;  // (el juego empieza ya con DLSS)
                     start_systems_end(/*with_scripts=*/true);
                     load.stage = Stage::Done;
                     std::cout << "[Juego] Escena lista" << std::endl;
@@ -2438,6 +2693,7 @@ int runPlayer() {
             // Terreno, World Partition, navegacion y GPU de terrenos de la
             // escena vieja fuera; el mundo NO se vacia (los objetos se
             // destruyen uno a uno con sus OnDestroy y los persistentes se quedan).
+            sync.prepareLater({});  // (lo lejano de la vieja ya no hace falta)
             ecs::SceneResetTargets targets;
             targets.terrain_streamer = &terrain_streamer;
             targets.terrain_store = &terrains;
@@ -2477,9 +2733,7 @@ int runPlayer() {
         // Camera, manda esa.
         const auto has_camera = [&] {
             bool found = false;
-            world.forEachActiveDepthFirst([&](ecs::Entity e) {
-                if (!found && e.has<ecs::Camera>()) found = true;
-            });
+            world.forEachActiveWith<ecs::Camera>([&](ecs::Entity) { found = true; });
             return found;
         };
         // Encuadra lo que se dibuja: caja de las esferas de los actores.
@@ -2883,6 +3137,7 @@ int runPlayer() {
         std::size_t tour_next = 0;
         double tour_wait_until = 0.0;
         std::string tour_timing_name;
+        std::string tour_drawn_name;
         std::vector<std::array<std::string, 3>> tour_components;
         if (!g_dev_cli.tour.empty()) {
             std::ifstream in(g_dev_cli.tour, std::ios::binary);
@@ -3111,6 +3366,7 @@ int runPlayer() {
             },
             [&](std::optional<assets::TrimLevel> level) -> std::uint64_t {
                 if (!loaded || scene_loading()) return 0;
+                sync.prepareLater({});       // (ni uno mas por adelantado)
                 sync.releaseUnusedModels();  // los suelta el AssetManager (va despues)
                 // Las texturas en la RAM de los modelos de la escena sin
                 // instancias y fuera de la GPU: con un aviso, ya; pasado el
@@ -3822,7 +4078,7 @@ int runPlayer() {
                     }
                     place_test_camera(static_cast<double>(++burst_done) / burst_total);
                 }
-                while (tour_next < tour_lines.size() && test_seconds >= tour_wait_until && tour_timing_name.empty() &&
+                while (tour_next < tour_lines.size() && test_seconds >= tour_wait_until && tour_timing_name.empty() && tour_drawn_name.empty() &&
                        burst_done >= burst_total) {
                     const std::string& line = tour_lines[tour_next++];
                     const std::size_t space = line.find(' ');
@@ -3876,6 +4132,10 @@ int runPlayer() {
                         }
                     } else if (order == "screen") {
                         g_dev_cli.screens.emplace_back(std::filesystem::path(std::u8string(rest.begin(), rest.end())), 0.0f);
+                    } else if (order == "drawn") {
+                        // Que modelos dibuja la vista (tras el frustum y la oclusion): drawn <nombre>
+                        tour_drawn_name = rest.empty() ? std::string("-") : rest;
+                        renderer.requestDrawnReport();
                     } else if (order == "timings") {
                         const std::size_t count_at = rest.find(' ');
                         tour_timing_name = rest.empty() ? std::string("-") : rest.substr(0, count_at);
@@ -3905,6 +4165,29 @@ int runPlayer() {
                               << renderer.upscalerStatus() << std::endl;
                     it = g_dev_cli.screens.erase(it);
                 }
+                if (!tour_drawn_name.empty()) {
+                    std::vector<gfx::VulkanRenderer::DrawnModel> drawn;
+                    if (renderer.drawnReport(drawn)) {
+                        std::uint64_t triangles = 0;
+                        std::uint32_t objects = 0;
+                        for (const auto& d : drawn) {
+                            triangles += d.triangles;
+                            objects += d.objects;
+                        }
+                        std::cout << "[Pruebas] == dibujado: " << tour_drawn_name << ": " << triangles << " triangulos, " << objects
+                                  << " objetos, " << drawn.size() << " modelos, " << renderer.shownBatches() << " lotes a la vista de "
+                                  << renderer.batchCount() << std::endl;
+                        for (const auto& d : drawn) {
+                            const std::string name = d.model < scene.models().size() ? scene.models()[d.model]->name : std::string("?");
+                            std::cout << "[Pruebas]   @ " << d.triangles << " | " << d.objects << " obj | " << d.clusters << " cl | LOD "
+                                      << d.lod << "/" << d.lods << (d.mesh ? " | mesh" : " | vert") << " | " << d.nearest << "-"
+                                      << d.farthest << " m | r " << d.radius << " | " << name << " | " << d.allowed << " px:";
+                            for (const auto& [triangles_of, pixels_off] : d.levels) std::cout << " " << triangles_of << "/" << pixels_off;
+                            std::cout << std::endl;
+                        }
+                        tour_drawn_name.clear();
+                    }
+                }
                 if (g_dev_cli.timings_at >= 0.0f && test_seconds >= g_dev_cli.timings_at && test_timing_frames < test_timing_wanted) {
                     for (const gfx::GpuTiming& t : renderer.gpuProfiler().lastTimings()) {
                         if (!test_timing_ms.contains(t.name)) test_timing_order.push_back(t.name);
@@ -3926,6 +4209,11 @@ int runPlayer() {
                                 std::cout << "[Pruebas]   " << name << ": " << ms << " ms (maximo " << test_timing_peak[name]
                                           << ")" << std::endl;
                             }
+                        }
+                        // (con render.GpuDetail, y render.ParallelRecording apagado: las consultas no cruzan hilos)
+                        for (const gfx::GpuCount& c : renderer.gpuProfiler().lastCounts()) {
+                            std::cout << "[Pruebas]   # " << c.name << ": " << c.triangles << " triangulos, " << c.drawn
+                                      << " en pantalla, " << c.pixels << " pixeles" << std::endl;
                         }
                     }
                 }

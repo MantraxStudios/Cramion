@@ -201,6 +201,10 @@ public:
     // devuelve nullptr) se pide al AssetManager.
     using MeshProvider = std::function<const asset::ModelData*(ecs::Entity)>;
     void setMeshProvider(MeshProvider provider);
+    // La misma malla cuando se sabe sin mas que leer (RenderSync::actorModelData): se
+    // llama desde varios hilos a la vez, en cada frame y con cada Mesh Collider. nullptr
+    // = no se sabe, y se pregunta al proveedor en el hilo principal. Sin ella, a todos.
+    void setMeshPeek(MeshProvider peek);
     void setAssetManager(assets::AssetManager* manager);
     // La malla del MeshRenderer de `entity` como la ve un MeshCollider (el
     // proveedor y, si no, el AssetManager), o nullptr. Hilo principal.
@@ -232,6 +236,10 @@ public:
     // terrenos (y modelos de MeshCollider) que falten. Para cargas que no
     // pueden esperar (loadNow del Player, empezar Play); no en cada frame.
     void flushPendingTerrain();
+    // Empieza ya los colliders de los terrenos del mundo, en otros hilos: mientras se
+    // carga lo demas, antes de start(). La primera sincronizacion los recoge (los que no
+    // valgan se hacen entonces, como siempre).
+    void prepareTerrain(ecs::World& world);
     // Colliders de terreno haciendose ahora mismo (estadisticas).
     std::size_t pendingTerrainCount() const;
     // Origen flotante (ecs/FloatingOrigin.h): el mundo se desplazo -offset;

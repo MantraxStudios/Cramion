@@ -35,8 +35,9 @@ public:
     VulkanTexture(VulkanTexture&& other) noexcept;
     VulkanTexture& operator=(VulkanTexture&& other) noexcept;
 
-    // `rgba` tiene width * height * 4 bytes, empezando por la fila de arriba.
-    // Espera a la GPU.
+    // `rgba` tiene width * height * 4 bytes, empezando por la fila de arriba. No espera
+    // a la GPU: vale para lo que se envie despues a la cola de graficos. Quien la cambie o
+    // la suelte enseguida, como cualquier recurso en uso (VulkanDevice::retireAfterGpu).
     void create(const VulkanDevice& device, std::uint32_t width, std::uint32_t height,
                 const std::uint8_t* rgba);
     // Igual, grabando la copia y los mips en `batch` (sin esperar). Quien la
@@ -46,8 +47,8 @@ public:
 
     // Textura comprimida por bloques (BC de un DDS, o ASTC/ETC2 de movil)
     // con sus `mip_levels` niveles ya hechos, seguidos en `data`. Se sube tal
-    // cual: no se descomprime ni se generan mips. Espera a la GPU. Lanza si
-    // la GPU no lee ese formato.
+    // cual: no se descomprime ni se generan mips. Sin esperar a la GPU (ver
+    // create). Lanza si la GPU no lee ese formato.
     void createCompressed(const VulkanDevice& device, std::uint32_t width, std::uint32_t height,
                           vk::Format format, std::uint32_t block_bytes, std::uint32_t mip_levels,
                           const std::uint8_t* data, std::size_t size);
@@ -91,7 +92,7 @@ private:
 // Formato de Vulkan de una textura de movil ya comprimida (ASTC 4x4 / ETC2
 // RGBA8, asset::loadMobileImage) si la GPU la lee; eUndefined si no.
 vk::Format mobileTextureVkFormat(const VulkanDevice& device, const asset::TextureData& texture);
-// La sube tal cual, con sus mips (espera a la GPU). false (sin tocar `out`)
+// La sube tal cual, con sus mips (sin esperar a la GPU). false (sin tocar `out`)
 // si no es de movil o la GPU no la lee: quien llama sigue con RGBA8.
 bool createMobileTexture(VulkanTexture& out, const VulkanDevice& device, const asset::TextureData& texture);
 

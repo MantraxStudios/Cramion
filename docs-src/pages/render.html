@@ -523,10 +523,21 @@ Graphics::setPost("fog_banks", 0.85);</code></pre>
 
 <h3 id="lods">LODs automáticos</h3>
 <p>
-  Al cargar un modelo, el motor crea versiones simplificadas de sus mallas (en memoria, sin tocar el archivo) y elige cada
-  frame la que basta según lo grande que se ve en pantalla; las sombras lejanas usan versiones aún más simples y los objetos
-  diminutos se dejan de dibujar. Las <a href="editor-interfaz.html#paneles">Estadísticas</a> muestran cuántos triángulos y
-  objetos se ahorran.
+  El motor crea versiones simplificadas de las mallas de cada modelo (sin tocar el archivo) y elige cada frame la que basta
+  según lo grande que se ve en pantalla; las sombras lejanas usan versiones aún más simples y los objetos diminutos se dejan
+  de dibujar. Las <a href="editor-interfaz.html#paneles">Estadísticas</a> muestran cuántos triángulos y objetos se ahorran.
+</p>
+<p>
+  Desde la 4.2, los niveles de lo que no se deforma (edificios, muebles, coches) se hacen midiendo cada paso contra la malla
+  original: se sabe cuánto se aparta cada uno y solo se usa donde esa diferencia no llega a <em>Error máximo (px)</em>
+  (<code>lod_pixel_error</code>, en PostProcessing: 1 píxel de fábrica). Así bajan mucho más que antes y sin huecos. Para
+  comparar, <code>render.LodPixelError</code>: 0 dibuja siempre la malla entera y -1 vuelve a lo que diga la escena.
+</p>
+<p>
+  Hacerlos cuesta más que leer el modelo, así que se hacen una vez: en el editor quedan en <code>Library/Cache/Lods</code>
+  y el juego exportado los lleva hechos. La primera vez que se abre un proyecto grande, los que tardan se preparan en segundo
+  plano, con poca prioridad; mientras tanto esos modelos van con niveles rápidos, como los de la 4.1. La carpeta se puede
+  borrar: se hacen otra vez.
 </p>
 <p>
   <strong>Los tuyos, hechos a mano</strong>: si el modelo trae sus niveles como piezas aparte, con el mismo nombre y el final

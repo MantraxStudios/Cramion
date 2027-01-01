@@ -1,0 +1,102 @@
+#version 450
+
+// Se ve algo de agua en este cuadro? (WaterSight.h)
+//
+// Con la profundidad ya dibujada: el rayo de cada pixel, desde la camara hasta
+// lo que se ve en el, cruza el agua o no. El mar no tiene bordes: basta con que
+// lo que se ve quede por debajo de su nivel. Los lagos y los rios van en cajas,
+// tan altas como lo que los mueven sus olas (WaterPass::sightPlaces). Con unos
+// pocos pixeles se dibuja todo; sin ellos, la GPU se salta el agua. Los sueltos no
+// cuentan: entre dos mallas que no casan queda a veces una rendija de un pixel, y
+// por ella se cuela el mar en mitad de una calle.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform CameraBuffer {
+    mat4 view;
+    mat4 projection;
+    mat4 view_projection;
+    mat4 inverse_view_projection;
+    vec4 position;
+} camera;
+
+layout(set = 0, binding = 1) uniform sampler2D scene_depth;
+
+// Debe coincidir con WaterSight::kMaxBoxes.
+const int kMaxBoxes = 64;
+layout(std140, set = 0, binding = 2) uniform WaterBoxes {
+    vec4 head;                   // x = cuantas, y = lo mas alto de todas (m), z = el mar (m; muy abajo = no hay), w = pixeles que bastan
+    vec4 boxes[kMaxBoxes * 2];   // centro y coseno del giro; medio tamano y seno
+} water;
+
+layout(std430, set = 0, binding = 3) buffer Seen {
+    uint seen;    // 0 = la GPU se salta el agua
+    uint pixels;  // los que van
+} result;
+
+// El tramo de `from` a `to` toca alguna caja.
+bool crosses(vec3 from, vec3 to) {
+    int count = min(int(water.head.x + 0.5), kMaxBoxes);
+    for (int i = 0; i < count; ++i) {
+        vec4 center = water.boxes[i * 2];
+        vec3 half_size = water.boxes[i * 2 + 1].xyz;
+        // A los ejes de la caja (lakeLocal, water_common.glsl).
+        float c = center.w;
+        float s = water.boxes[i * 2 + 1].w;
+        vec3 a = from - center.xyz;
+        vec3 b = to - center.xyz;
+        a.xz = vec2(a.x * c - a.z * s, a.x * s + a.z * c);
+        b.xz = vec2(b.x * c - b.z * s, b.x * s + b.z * c);
+        vec3 d = b - a;
+        d = mix(d, vec3(1.0e-6), lessThan(abs(d), vec3(1.0e-6)));
+        vec3 t0 = (-half_size - a) / d;
+        vec3 t1 = (half_size - a) / d;
+        vec3 low = min(t0, t1);
+        vec3 high = max(t0, t1);
+        if (max(max(low.x, low.y), max(low.z, 0.0)) <= min(min(high.x, high.y), min(high.z, 1.0))) return true;
+    }
+    return false;
+}
+
+// Lo que se ve en ese punto de la pantalla (ndc) a esa profundidad.
+vec3 worldAt(vec2 ndc, float depth) {
+    vec4 h = camera.inverse_view_projection * vec4(ndc, depth, 1.0);
+    return h.xyz / h.w;
+}
+
+void main() {
+    // Cada hilo, 4 x 4 pixeles: todos, que el agua puede asomar por una linea.
+    ivec2 size = textureSize(scene_depth, 0);
+    ivec2 base = ivec2(gl_GlobalInvocationID.xy) * 4;
+    if (any(greaterThanEqual(base, size)) || result.seen != 0u) return;
+    vec2 to_ndc = 2.0 / vec2(size);
+    // La altura de un punto: dos filas de la matriz.
+    vec4 row_y = vec4(camera.inverse_view_projection[0].y, camera.inverse_view_projection[1].y,
+                      camera.inverse_view_projection[2].y, camera.inverse_view_projection[3].y);
+    vec4 row_w = vec4(camera.inverse_view_projection[0].w, camera.inverse_view_projection[1].w,
+                      camera.inverse_view_projection[2].w, camera.inverse_view_projection[3].w);
+    vec2 middle = (vec2(base) + 2.0) * to_ndc - 1.0;
+    vec3 from = camera.projection[2][3] == 0.0 ? worldAt(middle, 0.0) : camera.position.xyz;  // (ortografica)
+    uint in_sea = 0u;
+    uint in_boxes = 0u;
+    float farthest = 0.0;
+    for (int q = 0; q < 4; ++q) {
+        vec2 corner = vec2(base + ivec2(q & 1, q >> 1) * 2);
+        vec4 depth = textureGather(scene_depth, (corner + 1.0) / vec2(size), 0);
+        for (int k = 0; k < 4; ++k) {
+            // Orden de textureGather: (0,1), (1,1), (1,0), (0,0).
+            vec2 pixel = corner + vec2(k == 1 || k == 2 ? 1.5 : 0.5, k < 2 ? 1.5 : 0.5);
+            vec4 at = vec4(pixel * to_ndc - 1.0, depth[k], 1.0);
+            float lowest = min(from.y, dot(row_y, at) / dot(row_w, at));
+            in_sea += lowest < water.head.z ? 1u : 0u;
+            in_boxes += lowest < water.head.y ? 1u : 0u;
+            farthest = max(farthest, depth[k]);
+        }
+    }
+    // El mar, pixel a pixel. Las cajas, con el rayo del centro hasta lo mas lejano
+    // de los 16: ya vienen ensanchadas con lo que mide el bloque a su distancia.
+    uint found = in_sea;
+    if (found < in_boxes && water.head.x > 0.5 && crosses(from, worldAt(middle, farthest))) found = in_boxes;
+    if (found < 3u) return;  // (suelto: una linea de agua, aun de un pixel de alto, da 4)
+    if (atomicAdd(result.pixels, found) + found >= uint(water.head.w)) atomicOr(result.seen, 1u);
+}

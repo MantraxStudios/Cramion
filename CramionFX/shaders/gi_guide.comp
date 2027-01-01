@@ -1,0 +1,59 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Guia de la luz rebotada: profundidad, normal y pendiente de cada pixel de
+// media resolucion, juntas (gi_guide.glsl). La leen ssgi.frag, gi_atrous.comp y
+// la ampliacion de la GI en la iluminacion.
+
+#include "gi_guide.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform CameraBuffer {
+    mat4 view;
+    mat4 projection;
+    mat4 view_projection;
+    mat4 inverse_view_projection;
+    vec4 position;
+} camera;
+
+layout(set = 0, binding = 1) uniform sampler2D g_depth;   // resolucion completa
+layout(set = 0, binding = 2) uniform sampler2D g_normal;  // resolucion completa
+layout(set = 0, binding = 3, rgba16ui) uniform writeonly uimage2D guide;
+
+float linearDepth(float depth) {
+    return (camera.projection[3][2] - depth * camera.projection[3][3]) / (camera.projection[2][2] - depth * camera.projection[2][3]);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(guide);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+    ivec2 last = textureSize(g_depth, 0) - 1;
+    ivec2 full_pixel = min(pixel * 2, last);
+    float raw = texelFetch(g_depth, full_pixel, 0).r;
+    if (raw >= 1.0) {
+        imageStore(guide, pixel, packGuide(kGuideSky, vec2(0.0), 0.0));
+        return;
+    }
+    float depth = linearDepth(raw);
+
+    // Pendiente de la profundidad: la mayor diferencia con los vecinos
+    // inmediatos (de la misma superficie cuanto menor).
+    float slope = 1e-3;
+    const ivec2 kNeighbors[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+    for (int i = 0; i < 4; ++i) {
+        ivec2 q = clamp(pixel + kNeighbors[i], ivec2(0), size - 1);
+        float neighbor = texelFetch(g_depth, min(q * 2, last), 0).r;
+        if (neighbor < 1.0) {
+            float difference = abs(linearDepth(neighbor) - depth);
+            // Un borde de verdad no cuenta como pendiente.
+            if (difference < 0.2 * depth) {
+                slope = max(slope, difference);
+            }
+        }
+    }
+    imageStore(guide, pixel, packGuide(depth, texelFetch(g_normal, full_pixel, 0).rg, slope));
+}

@@ -605,6 +605,9 @@ public:
     // resto no se dibuja.
     void update(ecs::World& world, float delta_seconds, bool simulate, const std::vector<entt::entity>& preview,
                 gfx::VulkanRenderer& renderer);
+    // Pantalla de carga: las texturas de los efectos de la escena se van leyendo en otros
+    // hilos para el primer update (que pide las de todos).
+    void prepareTextures(ecs::World& world, gfx::VulkanRenderer& renderer);
     // Borra todo (al entrar o salir de Play).
     void clear();
     void shiftOrigin(const core::Vec3& offset);
@@ -685,6 +688,7 @@ private:
         float scale_carry = 0.0f;
         bool budget_running = false;
         float quiet = 0.0f;  // s de juego sin nacer nada (effectFinished)
+        float held = 0.0f;   // s que lleva esperando a sus texturas para empezar
         // Cintas: lo del ultimo frame, para dejar la cola apagandose (Ghost)
         // si la entidad desaparece.
         bool ribbon = false;
@@ -717,6 +721,11 @@ private:
     // Textura, malla de la salida y puntos de PositionMesh de un efecto.
     void resolveResources(const Uuid& graph_uuid, const VfxGraph& graph, std::shared_ptr<const std::vector<core::Vec4>>& points,
                           Uuid& points_model, gfx::VfxInstanceDesc& desc, gfx::VulkanRenderer& renderer);
+    // Las texturas que pediria resolveResources y que aun no tienen ranura.
+    std::vector<std::filesystem::path> missingTextures(const Uuid& graph_uuid, const VfxGraph& graph, bool of_models);
+    // Un efecto que empieza (reset) sin sus texturas en memoria espera unos frames a que
+    // las lean otros hilos (vfx.AsyncTextures) y sale entero.
+    bool waitsForTextures(Instance& inst, const VfxGraph& graph, float delta_seconds, gfx::VulkanRenderer& renderer);
     // Ranura en el pase de la malla de la salida Malla (-1 si no esta lista).
     int outputMesh(const Uuid& model, gfx::VulkanRenderer& renderer);
     // pad0 de los bloques de canales: del indice en eventChannels(graph) al

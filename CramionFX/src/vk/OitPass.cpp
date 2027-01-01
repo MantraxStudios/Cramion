@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/OitPass.h"
 
 #include "CramionFX/vk/VulkanDevice.h"
@@ -139,7 +140,7 @@ void OitPass::create(const VulkanDevice& device, vk::Format hdr_format) {
     info.pColorBlendState = &color_blend;
     info.pDynamicState = &dynamic_state;
     info.layout = *layout_;
-    pipeline_ = compat::makeGraphicsPipeline(device, info, "oit_composite");
+    PipelineBatch::into(pipeline_, [&] { return compat::makeGraphicsPipeline(device, info, "oit_composite"); });
 }
 
 void OitPass::destroy() {

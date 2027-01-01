@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/WorldUiPass.h"
 
 #include "CramionFX/vk/VulkanDevice.h"
@@ -78,8 +79,8 @@ void WorldUiPass::create(const VulkanDevice& device, vk::Format scene_format, vk
     quad_info.setPushConstantRanges(quad_push);
     quad_layout_ = vk::raii::PipelineLayout(device.handle(), quad_info);
 
-    paint_pipeline_ = createPipeline(device, false, kTextureFormat, vk::Format::eUndefined);
-    quad_pipeline_ = createPipeline(device, true, scene_format, depth_format);
+    PipelineBatch::into(paint_pipeline_, [&] { return createPipeline(device, false, kTextureFormat, vk::Format::eUndefined); });
+    PipelineBatch::into(quad_pipeline_, [&] { return createPipeline(device, true, scene_format, depth_format); });
 
     vk::SamplerCreateInfo sampler_info{};
     sampler_info.magFilter = vk::Filter::eLinear;

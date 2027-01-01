@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/FluidSurface.h"
 
 #include "CramionFX/vk/GBuffer.h"
@@ -427,11 +428,11 @@ void FluidSurface::createPipelines(const vk::raii::DescriptorSetLayout& scene_la
         vk::ComputePipelineCreateInfo info{};
         info.stage = vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, *module, "main"};
         info.layout = *compute_layout_;
-        return vk::raii::Pipeline(device.handle(), device.pipelineCache(), info);
+        return compat::makeComputePipeline(device, info);
     };
-    surface_pipeline_ = compute("fluid_surface.comp.spv");
-    volume_pipeline_ = compute("fluid_volume.comp.spv");
-    light_pipeline_ = compute("fluid_light.comp.spv");
+    PipelineBatch::into(surface_pipeline_, [&] { return compute("fluid_surface.comp.spv"); });
+    PipelineBatch::into(volume_pipeline_, [&] { return compute("fluid_volume.comp.spv"); });
+    PipelineBatch::into(light_pipeline_, [&] { return compute("fluid_light.comp.spv"); });
 
     struct Options {
         const char* vertex;
@@ -505,73 +506,93 @@ void FluidSurface::createPipelines(const vk::raii::DescriptorSetLayout& scene_la
         info.layout = o.layout;
         return compat::makeGraphicsPipeline(device, info);
     };
-    scene_depth_pipeline_ = graphics({.vertex = "fluid_fullscreen.vert.spv",
-                                      .fragment = "fluid_scene_depth.frag.spv",
-                                      .layout = *splat_layout_,
-                                      .colors = {kMaterialFormat},
-                                      .depth = kFrontFormat,
-                                      .depth_write = true,
-                                      .masks = {vk::ColorComponentFlags{}}});
-    front_pipeline_ = graphics({.vertex = "fluid_splat.vert.spv",
-                                .fragment = "fluid_front.frag.spv",
-                                .layout = *splat_layout_,
-                                .colors = {kMaterialFormat},
-                                .depth = kFrontFormat,
-                                .depth_write = true,
-                                .compare = vk::CompareOp::eLess});
-    front_drops_pipeline_ = graphics({.vertex = "fluid_drops.vert.spv",
-                                      .fragment = "fluid_front.frag.spv",
-                                      .layout = *splat_layout_,
-                                      .colors = {kMaterialFormat},
-                                      .depth = kFrontFormat,
-                                      .depth_write = true,
-                                      .compare = vk::CompareOp::eLess});
-    blend_drops_pipeline_ = graphics({.vertex = "fluid_drops.vert.spv",
-                                      .fragment = "fluid_blend.frag.spv",
-                                      .layout = *splat_layout_,
-                                      .colors = {kBlendFormat, kBlendFormat, kBlendFormat},
-                                      .depth = kFrontFormat,
-                                      .compare = vk::CompareOp::eLessOrEqual,
-                                      .blend = Blend::Add});
-    blend_pipeline_ = graphics({.vertex = "fluid_splat.vert.spv",
-                                .fragment = "fluid_blend.frag.spv",
-                                .layout = *splat_layout_,
-                                .colors = {kBlendFormat, kBlendFormat, kBlendFormat},
-                                .depth = kFrontFormat,
-                                .compare = vk::CompareOp::eLessOrEqual,
-                                .blend = Blend::Add});
-    light_front_pipeline_ = graphics({.vertex = "fluid_light_splat.vert.spv",
-                                      .fragment = "fluid_light_front.frag.spv",
-                                      .layout = *splat_layout_,
-                                      .colors = {kBlendFormat, kBlendFormat},
-                                      .depth = kFrontFormat,
-                                      .depth_write = true,
-                                      .compare = vk::CompareOp::eLess});
-    caustic_pipeline_ = graphics({.vertex = "fluid_caustic.vert.spv",
-                                  .fragment = "fluid_caustic.frag.spv",
-                                  .layout = *splat_layout_,
-                                  .colors = {kBlendFormat},
-                                  .blend = Blend::Add});
+    PipelineBatch::into(scene_depth_pipeline_, [&] {
+        return graphics({.vertex = "fluid_fullscreen.vert.spv",
+                         .fragment = "fluid_scene_depth.frag.spv",
+                         .layout = *splat_layout_,
+                         .colors = {kMaterialFormat},
+                         .depth = kFrontFormat,
+                         .depth_write = true,
+                         .masks = {vk::ColorComponentFlags{}}});
+    });
+    PipelineBatch::into(front_pipeline_, [&] {
+        return graphics({.vertex = "fluid_splat.vert.spv",
+                         .fragment = "fluid_front.frag.spv",
+                         .layout = *splat_layout_,
+                         .colors = {kMaterialFormat},
+                         .depth = kFrontFormat,
+                         .depth_write = true,
+                         .compare = vk::CompareOp::eLess});
+    });
+    PipelineBatch::into(front_drops_pipeline_, [&] {
+        return graphics({.vertex = "fluid_drops.vert.spv",
+                         .fragment = "fluid_front.frag.spv",
+                         .layout = *splat_layout_,
+                         .colors = {kMaterialFormat},
+                         .depth = kFrontFormat,
+                         .depth_write = true,
+                         .compare = vk::CompareOp::eLess});
+    });
+    PipelineBatch::into(blend_drops_pipeline_, [&] {
+        return graphics({.vertex = "fluid_drops.vert.spv",
+                         .fragment = "fluid_blend.frag.spv",
+                         .layout = *splat_layout_,
+                         .colors = {kBlendFormat, kBlendFormat, kBlendFormat},
+                         .depth = kFrontFormat,
+                         .compare = vk::CompareOp::eLessOrEqual,
+                         .blend = Blend::Add});
+    });
+    PipelineBatch::into(blend_pipeline_, [&] {
+        return graphics({.vertex = "fluid_splat.vert.spv",
+                         .fragment = "fluid_blend.frag.spv",
+                         .layout = *splat_layout_,
+                         .colors = {kBlendFormat, kBlendFormat, kBlendFormat},
+                         .depth = kFrontFormat,
+                         .compare = vk::CompareOp::eLessOrEqual,
+                         .blend = Blend::Add});
+    });
+    PipelineBatch::into(light_front_pipeline_, [&] {
+        return graphics({.vertex = "fluid_light_splat.vert.spv",
+                         .fragment = "fluid_light_front.frag.spv",
+                         .layout = *splat_layout_,
+                         .colors = {kBlendFormat, kBlendFormat},
+                         .depth = kFrontFormat,
+                         .depth_write = true,
+                         .compare = vk::CompareOp::eLess});
+    });
+    PipelineBatch::into(caustic_pipeline_, [&] {
+        return graphics({.vertex = "fluid_caustic.vert.spv",
+                         .fragment = "fluid_caustic.frag.spv",
+                         .layout = *splat_layout_,
+                         .colors = {kBlendFormat},
+                         .blend = Blend::Add});
+    });
     // Multiplican lo que hay: la imagen HDR; y en el G-buffer, el color y la
     // rugosidad (b de la normal).
     const vk::ColorComponentFlags rgb =
         vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB;
-    light_scene_pipeline_ = graphics({.vertex = "fluid_fullscreen.vert.spv",
-                                      .fragment = "fluid_light_scene.frag.spv",
-                                      .layout = *scene_layout_,
-                                      .colors = {color_format},
-                                      .blend = Blend::Multiply,
-                                      .masks = {rgb}});
-    wet_pipeline_ = graphics({.vertex = "fluid_fullscreen.vert.spv",
-                              .fragment = "fluid_wet.frag.spv",
-                              .layout = *scene_layout_,
-                              .colors = {GBuffer::kAlbedoFormat, GBuffer::kNormalFormat},
-                              .blend = Blend::Multiply,
-                              .masks = {rgb, vk::ColorComponentFlagBits::eB}});
-    shade_pipeline_ = graphics({.vertex = "fluid_fullscreen.vert.spv",
-                                .fragment = "fluid_surface.frag.spv",
-                                .layout = *shade_layout_,
-                                .colors = {color_format, velocity_format}});
+    PipelineBatch::into(light_scene_pipeline_, [&] {
+        return graphics({.vertex = "fluid_fullscreen.vert.spv",
+                         .fragment = "fluid_light_scene.frag.spv",
+                         .layout = *scene_layout_,
+                         .colors = {color_format},
+                         .blend = Blend::Multiply,
+                         .masks = {rgb}});
+    });
+    PipelineBatch::into(wet_pipeline_, [&] {
+        return graphics({.vertex = "fluid_fullscreen.vert.spv",
+                         .fragment = "fluid_wet.frag.spv",
+                         .layout = *scene_layout_,
+                         .colors = {GBuffer::kAlbedoFormat, GBuffer::kNormalFormat},
+                         .blend = Blend::Multiply,
+                         .masks = {rgb, vk::ColorComponentFlagBits::eB}});
+    });
+    PipelineBatch::into(shade_pipeline_, [&] {
+        return graphics({.vertex = "fluid_fullscreen.vert.spv",
+                         .fragment = "fluid_surface.frag.spv",
+                         .layout = *shade_layout_,
+                         .colors = {color_format, velocity_format}});
+    });
 }
 
 // -----------------------------------------------------------------------------

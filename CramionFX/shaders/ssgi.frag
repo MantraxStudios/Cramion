@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Iluminacion global en espacio de pantalla (SSGI), a media resolucion.
 //
@@ -28,6 +29,12 @@
 // filtro SVGF (gi_temporal.comp, gi_atrous.comp) los acumula: con 6 por frame, decenas por
 // pixel. (Con un patron fijo por pixel el filtro no tenia nada que promediar y
 // los errores se deslizaban por las superficies al moverse.)
+//
+// Los rayos recorren la guia de media resolucion (gi_guide.comp), no la
+// profundidad completa: cuatro veces menos memoria que leer, y la normal de lo
+// que golpean viene en el mismo texel.
+
+#include "gi_guide.glsl"
 
 layout(set = 0, binding = 0) uniform CameraBuffer {
     mat4 view;
@@ -37,7 +44,7 @@ layout(set = 0, binding = 0) uniform CameraBuffer {
     vec4 position;
 } camera;
 
-layout(set = 0, binding = 1) uniform sampler2D g_depth;
+layout(set = 0, binding = 1) uniform usampler2D guide;
 layout(set = 0, binding = 2) uniform sampler2D g_normal;
 // Imagen HDR iluminada del frame anterior.
 layout(set = 0, binding = 3) uniform sampler2D previous_color;
@@ -58,6 +65,7 @@ layout(location = 0) out vec4 out_gi;
 
 const int kRays = 6;
 const int kSteps = 10;
+const int kMinSteps = 3;
 const float kRadius = 3.0;       // metros
 // Tope de luminancia por muestra, del orden de una pared blanca al sol. Mas
 // alto, un rayo que acierta en algo diminuto y muy brillante (una bombilla
@@ -71,12 +79,8 @@ const float kProbeLod = 3.0;
 const float kProbeSkyDistance = 2500.0;
 const float kTwoPi = 6.28318531;
 
-float linearDepth(float depth) {
-    return (camera.projection[3][2] - depth * camera.projection[3][3]) / (camera.projection[2][2] - depth * camera.projection[2][3]);
-}
-
-vec3 viewFromDepth(vec2 uv, float depth) {
-    float z = linearDepth(depth);
+// Punto (vista) a `z` metros de profundidad.
+vec3 viewFromLinear(vec2 uv, float z) {
     vec2 ndc = uv * 2.0 - 1.0;
     // Con el desplazamiento del centro ([2][0], [2][1]): cada ojo de un casco
     // de VR tiene un campo de vision asimetrico (y el TAA mueve el centro con
@@ -115,19 +119,20 @@ vec3 capLuminance(vec3 light) {
 
 
 void main() {
-    ivec2 full_size = textureSize(g_depth, 0);
+    ivec2 full_size = textureSize(g_normal, 0);
+    ivec2 half_size = textureSize(guide, 0);
     // Pixel de resolucion completa que representa a este de media.
     ivec2 half_pixel = ivec2(gl_FragCoord.xy);
     ivec2 pixel = min(half_pixel * 2, full_size - 1);
 
-    float depth = texelFetch(g_depth, pixel, 0).r;
-    if (depth >= 1.0) {
+    float depth = guideDepth(texelFetch(guide, half_pixel, 0));
+    if (depth >= kGuideSky) {
         out_gi = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
     vec2 uv = (vec2(pixel) + 0.5) / vec2(full_size);
-    vec3 position = viewFromDepth(uv, depth);
+    vec3 position = viewFromLinear(uv, depth);
     vec3 normal_world = decodeNormal(texelFetch(g_normal, pixel, 0).rg);
     vec3 normal = normalize(mat3(camera.view) * normal_world);
     mat3 inverse_view = transpose(mat3(camera.view));
@@ -152,6 +157,16 @@ void main() {
     // paso choca con el propio pixel por falta de precision.
     vec3 origin = position + normal * (0.02 + 0.002 * -position.z);
 
+    // El rayo, en coordenadas de recorte: avanzar es una suma, no una matriz. De
+    // ahi a texeles de la guia: el h es el pixel completo 2h (centro 2h + 0.5).
+    vec3 clip_origin = (camera.projection * vec4(origin, 1.0)).xyw;
+    vec2 to_texel = vec2(full_size) * 0.25;
+    vec2 to_center = to_texel + 0.25;
+    // Lejos, los kRadius metros son unos pocos texeles: un paso por texel basta.
+    float reach = kRadius * max(abs(camera.projection[0][0]) * to_texel.x, abs(camera.projection[1][1]) * to_texel.y) /
+                  max(clip_origin.z, 1e-3);
+    int steps = int(clamp(reach + 1.0, float(kMinSteps), float(kSteps)));
+
     vec3 radiance = vec3(0.0);
     float escaped = 0.0;
 
@@ -163,41 +178,36 @@ void main() {
         vec3 local = vec3(sin_theta * cos(phi), sin_theta * sin(phi), sqrt(1.0 - u));
         vec3 direction = tangent * local.x + bitangent * local.y + normal * local.z;
 
+        vec3 clip_direction = (camera.projection * vec4(direction, 0.0)).xyw;
         bool hit = false;
-        for (int s = 0; s < kSteps; ++s) {
+        for (int s = 0; s < steps; ++s) {
             // Pasos que crecen: finos cerca (contactos), largos lejos.
-            float t = (float(s) + noise) / float(kSteps);
-            vec3 sample_position = origin + direction * (kRadius * t * t + 0.05);
-
-            vec4 clip = camera.projection * vec4(sample_position, 1.0);
-            if (clip.w <= 0.0) {
+            float t = (float(s) + noise) / float(steps);
+            float along = kRadius * t * t + 0.05;
+            vec3 clip = clip_origin + clip_direction * along;
+            if (clip.z <= 0.0) {
                 break;
             }
-            vec2 sample_uv = clip.xy / clip.w * 0.5 + 0.5;
-            if (any(lessThan(sample_uv, vec2(0.0))) || any(greaterThan(sample_uv, vec2(1.0)))) {
+            vec2 ndc = clip.xy / clip.z;
+            if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
                 break;  // Fuera de pantalla: no se sabe, cuenta como cielo.
             }
 
-            ivec2 texel = min(ivec2(sample_uv * vec2(full_size)), full_size - 1);
-            float scene_depth = texelFetch(g_depth, texel, 0).r;
-            if (scene_depth >= 1.0) {
-                continue;
-            }
-            float scene_z = linearDepth(scene_depth);
-            float sample_z = -sample_position.z;
+            ivec2 texel = min(ivec2(ndc * to_texel + to_center), half_size - 1);
+            uvec4 surface = texelFetch(guide, texel, 0);
+            float scene_z = guideDepth(surface);  // (el cielo, a kGuideSky: no choca)
+            float sample_z = -(origin.z + direction.z * along);
             float thickness = 0.3 + 0.1 * sample_z * t;
 
             if (sample_z > scene_z + 0.01 && sample_z < scene_z + thickness) {
                 hit = true;
                 if (has_history) {
                     // La superficie golpeada, del lado que mira al rayo.
-                    vec3 hit_normal = decodeNormal(texelFetch(g_normal, texel, 0).rg);
-                    vec3 hit_normal_view = mat3(camera.view) * hit_normal;
+                    vec3 hit_normal_view = mat3(camera.view) * guideNormal(surface);
                     float facing = clamp(dot(hit_normal_view, -direction) * 2.0, 0.0, 1.0);
 
                     // Reproyeccion al frame anterior.
-                    vec3 hit_view = viewFromDepth((vec2(texel) + 0.5) / vec2(full_size),
-                                                  scene_depth);
+                    vec3 hit_view = viewFromLinear((vec2(min(texel * 2, full_size - 1)) + 0.5) / vec2(full_size), scene_z);
                     vec3 hit_world = camera.position.xyz + inverse_view * hit_view;
                     vec4 previous_clip = push.previous_view_projection * vec4(hit_world, 1.0);
                     vec2 previous_uv = previous_clip.xy / previous_clip.w * 0.5 + 0.5;

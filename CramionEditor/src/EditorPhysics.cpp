@@ -575,7 +575,7 @@ void EditorApp::updateScriptsAndAudio(float delta_seconds, int physics_steps) {
     Vec3 position = scene_.camera().position();
     Vec3 forward = scene_.camera().forward();
     // La camara principal (solo lo activo: no recorre las celdas desactivadas).
-    world_.forEachActiveDepthFirst([&](ecs::Entity e) {
+    world_.forEachActiveWith<ecs::Camera>([&](ecs::Entity e) {
         if (const ecs::Camera* camera = e.tryGet<ecs::Camera>(); camera != nullptr && camera->is_main) {
             position = e.worldPosition();
             forward = e.forward();

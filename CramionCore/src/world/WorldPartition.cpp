@@ -26,6 +26,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 
 namespace cramion::worldpart {
 
@@ -44,6 +45,15 @@ cvar::CVar<float> g_restore_budget_ms("wp.RestoreBudgetMs", 2.0f,
                                       cvar::Saved, 0.0f, 100.0f);
 cvar::CVar<int> g_max_reads("wp.MaxIoInFlight", 8, "Celdas leyendose de disco a la vez en otros hilos", cvar::Saved, 1,
                             64);
+#if defined(__ANDROID__)
+constexpr int kMemoryCacheMb = 16;
+#else
+constexpr int kMemoryCacheMb = 64;
+#endif
+cvar::CVar<int> g_memory_cache_mb("wp.MemoryCacheMB", kMemoryCacheMb,
+                                  "World Partition: MB de celdas descargadas que se quedan en memoria (lo que no cabe, "
+                                  "a un archivo de la cache de la sesion)",
+                                  cvar::Saved, 0, 4096);
 cvar::CVar<float> g_editor_unload_budget_ms("wp.EditorUnloadBudgetMs", 4.0f,
                                             "Editor (regiones cargadas): milisegundos por frame para guardar las celdas "
                                             "que se descargan (siempre entra al menos una)",
@@ -373,6 +383,7 @@ void WorldPartitionSystem::setDataLayerActive(const std::string& name, bool acti
     if (n.empty()) return;
     layer_state_[n] = active;
     layer_overrides_[n] = active;
+    settled_ = false;
 }
 
 std::vector<std::pair<std::string, bool>> WorldPartitionSystem::dataLayers() const {
@@ -874,8 +885,14 @@ void WorldPartitionSystem::pollWrites() {
     io_jobs_.erase(std::remove_if(io_jobs_.begin(), io_jobs_.end(),
                                   [](const jobs::JobHandle& h) { return !h || h->done(); }),
                    io_jobs_.end());
+    if (!writing_) return;
+    writing_ = false;
     for (auto& [coord, cell] : cells_) {
-        if (!cell.write || !cell.write->ready()) continue;
+        if (!cell.write) continue;
+        if (!cell.write->ready()) {
+            writing_ = true;
+            continue;
+        }
         const std::shared_ptr<PendingWrite> w = std::move(cell.write);
         cell.write.reset();
         // Sigue descargada y nadie la esta cargando: ya esta en disco, fuera
@@ -978,6 +995,8 @@ void WorldPartitionSystem::start(ecs::World& world, const Vec3& viewer, bool edi
     tracked_.clear();
     rejected_.clear();
     removeCache();
+    kept_bytes_ = 0;
+    writing_ = loading_ = settled_ = false;
     frame_ = 0;
     rescans_ = 0;
     stats_ = PartitionStats{};
@@ -1073,12 +1092,35 @@ void WorldPartitionSystem::start(ecs::World& world, const Vec3& viewer, bool edi
     // Lo cercano (y lo que pide), cargado ya (el jugador empieza con su
     // alrededor completo); lo lejano y lo de las capas apagadas, fuera
     // (memoria libre desde el primer frame).
-    for (const auto& [key, d] : desires(sources(world, viewer))) {
-        const auto it = cells_.find(key);
-        if (it == cells_.end()) continue;
-        Cell& cell = it->second;
-        if (d.load && !cell.loaded) loadCellNow(world, cell);
-        if (!d.load && cell.loaded) unloadCell(world, key, cell);
+    {
+        // Lo que sale, todo junto: se guarda en varios hilos y se borra de una
+        // pasada (en un mapa de 30.000 objetos, celda a celda era casi un segundo).
+        struct Leaving {
+            CellKey key;
+            Cell* cell = nullptr;
+            std::size_t first = 0;
+            std::size_t count = 0;
+        };
+        std::vector<Leaving> leaving;
+        std::vector<entt::entity> roots;
+        for (const auto& [key, d] : desires(sources(world, viewer))) {
+            const auto it = cells_.find(key);
+            if (it == cells_.end()) continue;
+            Cell& cell = it->second;
+            if (d.load && !cell.loaded) loadCellNow(world, cell);
+            if (d.load || !cell.loaded || cell.loading()) continue;
+            const std::vector<entt::entity> own = leavingRoots(world, key, cell);
+            leaving.push_back(Leaving{key, &cell, roots.size(), own.size()});
+            roots.insert(roots.end(), own.begin(), own.end());
+        }
+        std::vector<std::string> texts = serializeRoots(world, roots);
+        world.destroyRoots(roots);
+        for (const Leaving& l : leaving) {
+            const auto begin = texts.begin() + static_cast<std::ptrdiff_t>(l.first);
+            storeCell(world, l.key, *l.cell,
+                      std::vector<std::string>(std::make_move_iterator(begin),
+                                               std::make_move_iterator(begin + static_cast<std::ptrdiff_t>(l.count))));
+        }
     }
     updateProxies(world);
     proxies_dirty_ = false;
@@ -1087,12 +1129,29 @@ void WorldPartitionSystem::start(ecs::World& world, const Vec3& viewer, bool edi
     if (!settings_.grids.empty()) std::cout << " (y " << settings_.grids.size() << " rejillas mas)";
     std::cout << ", " << stats_.streamed_entities << " objetos; descargados " << stats_.unloaded_entities;
     if (stats_.external_cells > 0) std::cout << " (" << stats_.external_cells << " celdas en disco)";
+    if (!writing_ && stats_.stored_bytes > 0) {
+        std::cout << ", en memoria (" << (stats_.stored_bytes + (1u << 20) - 1) / (1u << 20) << " MB)";
+    }
     std::cout << "\n";
 }
 
 void WorldPartitionSystem::unloadCell(ecs::World& world, const CellKey& c, Cell& cell) {
     if (!cell.loaded || cell.loading()) return;
-    std::vector<std::string> stored;
+    const std::vector<entt::entity> roots = leavingRoots(world, c, cell);
+    std::vector<std::string> stored = serializeRoots(world, roots);
+    // En el editor se borra por trozos en los frames siguientes (una celda
+    // grande borrada de golpe congelaba el editor).
+    if (editor_mode_) {
+        for (const entt::entity h : roots) destroyLater(world, world.wrap(h));
+    } else {
+        world.destroyRoots(roots);
+    }
+    storeCell(world, c, cell, std::move(stored));
+}
+
+std::vector<entt::entity> WorldPartitionSystem::leavingRoots(ecs::World& world, const CellKey& c, Cell& cell) {
+    std::vector<entt::entity> leaving;
+    leaving.reserve(cell.roots.size());
     for (const entt::entity h : cell.roots) {
         if (!world.valid(h)) {
             untrack(h);
@@ -1108,17 +1167,26 @@ void WorldPartitionSystem::unloadCell(ecs::World& world, const CellKey& c, Cell&
             rejected_.insert(h);
             continue;
         }
-        stored.push_back(ecs::serializeEntity(world, r));
         untrack(h);
-        // En el editor se borra por trozos en los frames siguientes (una celda
-        // grande borrada de golpe congelaba el editor).
-        if (editor_mode_) {
-            destroyLater(world, r);
-        } else {
-            world.destroy(r);
-        }
+        leaving.push_back(h);
     }
     cell.roots.clear();
+    return leaving;
+}
+
+std::vector<std::string> WorldPartitionSystem::serializeRoots(const ecs::World& world,
+                                                              const std::vector<entt::entity>& roots) {
+    // Guardar no escribe en el mundo (reflect() recibe un visitante que solo
+    // lee) y cada objeto lo mira un hilo nada mas.
+    std::vector<std::string> texts(roots.size());
+    jobs::parallelFor(roots.size(), 8, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) texts[i] = ecs::serializeEntity(world, world.wrap(roots[i]));
+    });
+    return texts;
+}
+
+void WorldPartitionSystem::storeCell(const ecs::World& world, const CellKey& c, Cell& cell,
+                                     std::vector<std::string> stored) {
     if (!stored.empty()) ++world_changes_;
     // Lo que tenga ahora es lo bueno: lo de cuando se cargo ya no sirve.
     cell.source_stored.reset();
@@ -1130,17 +1198,28 @@ void WorldPartitionSystem::unloadCell(ecs::World& world, const CellKey& c, Cell&
     cell.disk_bytes = 0;
     cell.file.clear();
     cell.origin = world.origin();  // las posiciones guardadas son relativas a este
+    // Las escrituras anteriores de esta celda, aparte (todas: pollWrites suelta
+    // la ultima aunque una mas vieja siga escribiendo cacheFile(c)). Lo que
+    // escribieron ya no es lo bueno.
+    if (cell.write) cell.older_writes.push_back(std::move(cell.write));
+    cell.write.reset();
+    std::shared_ptr<const std::vector<std::string>> texts;
     if (!stored.empty() && g_async_cells.get()) {
-        // A disco en el hilo de IO. Mientras escribe, lo guardado sigue en
-        // memoria (compartido, nadie lo cambia): volver a cargarla lo usa.
-        auto texts = std::make_shared<const std::vector<std::string>>(std::move(stored));
+        texts = std::make_shared<const std::vector<std::string>>(std::move(stored));
+        stored.clear();
         for (const std::string& text : *texts) cell.bytes += text.size();
         cell.stored = texts;
+        kept_bytes_ += cell.bytes;
+    }
+    const std::size_t memory_limit = static_cast<std::size_t>(std::max(g_memory_cache_mb.get(), 0)) << 20;
+    if (texts && kept_bytes_ <= memory_limit) {
+        // Cabe: se queda en memoria. Al volver no se lee el disco, y empezar en
+        // un mapa grande no escribe miles de archivos pequenos.
+    } else if (texts) {
+        // A disco en el hilo de IO. Mientras escribe, lo guardado sigue en
+        // memoria (compartido, nadie lo cambia): volver a cargarla lo usa.
         auto w = std::make_shared<PendingWrite>();
         w->file = cacheFile(c);
-        // Todas las anteriores (no solo la ultima: pollWrites suelta la ultima
-        // aunque una mas vieja siga escribiendo cacheFile(c)).
-        if (cell.write) cell.older_writes.push_back(std::move(cell.write));
         cell.older_writes.erase(std::remove_if(cell.older_writes.begin(), cell.older_writes.end(),
                                                [](const std::shared_ptr<PendingWrite>& p) { return !p || p->ready(); }),
                                 cell.older_writes.end());
@@ -1164,6 +1243,7 @@ void WorldPartitionSystem::unloadCell(ecs::World& world, const CellKey& c, Cell&
             jobs::Priority::Normal);
         io_jobs_.push_back(w->job);
         cell.write = std::move(w);
+        writing_ = true;
     } else if (!stored.empty()) {
         // A disco (la cache de la sesion); si no se puede, en memoria.
         const std::filesystem::path file = cacheFile(c);
@@ -1178,6 +1258,7 @@ void WorldPartitionSystem::unloadCell(ecs::World& world, const CellKey& c, Cell&
     }
     cell.loaded = false;
     proxies_dirty_ = true;
+    settled_ = false;
     ++stats_.unloads;
 }
 
@@ -1246,12 +1327,14 @@ bool WorldPartitionSystem::requestLoad(Cell& cell) {
             },
             jobs::Priority::Normal));
     }
+    loading_ = true;
     if (!cell.loading()) finishLoad(cell);  // vacia
     return true;
 }
 
 void WorldPartitionSystem::finishLoad(Cell& cell) {
     cell.loaded = true;
+    settled_ = false;  // (la fuente pudo irse mientras se leia)
     cell.pending.clear();
     cell.pending.shrink_to_fit();
     cell.next = 0;
@@ -1375,6 +1458,7 @@ void WorldPartitionSystem::update(ecs::World& world, const Vec3& viewer) {
     origin_ = world.origin();
     ++frame_;
     // Escrituras de celdas terminadas: lo guardado sale de la memoria.
+    const bool was_writing = writing_;
     pollWrites();
     if (editor_mode_) {
         // Lo descargado en frames anteriores, borrandose por trozos.
@@ -1387,14 +1471,26 @@ void WorldPartitionSystem::update(ecs::World& world, const Vec3& viewer) {
     // (antes, el arbol entero con cada hijo en cada frame).
     const bool rescanned = frame_ % 10 == 0;
     if (rescanned) rescan(world);
+    // En el juego, si la ultima vez no habia nada que cargar ni que descargar,
+    // las celdas no se vuelven a mirar hasta el siguiente repaso o hasta que
+    // una fuente se mueva un metro: recorrer miles de celdas varias veces en
+    // cada frame era casi todo lo que costaba un mapa grande.
+    std::vector<std::pair<Vec3, float>> where;
+    if (!editor_mode_) where = sources(world, viewer);
+    const bool same_place =
+        where.size() == settled_sources_.size() &&
+        std::equal(where.begin(), where.end(), settled_sources_.begin(), [](const auto& a, const auto& b) {
+            return a.second == b.second && std::abs(a.first.x - b.first.x) < 1.0f && std::abs(a.first.z - b.first.z) < 1.0f;
+        });
+    const bool look = editor_mode_ || rescanned || !settled_ || !same_place;
     // Lo que entra (las mas cercanas primero) y lo que sale (las mas lejanas
     // y las de capas apagadas primero), cada cosa con su presupuesto por
     // frame. desires() va en el orden de cells_ (y nada cambia entre medias).
     // En el editor manda su camara (`viewer`), no las fuentes de carga.
     std::vector<std::pair<float, CellKey>> to_load;
     std::vector<std::pair<float, CellKey>> to_unload;
-    {
-        const auto wanted = editor_mode_ ? editorDesires(viewer) : desires(sources(world, viewer));
+    if (look) {
+        const auto wanted = editor_mode_ ? editorDesires(viewer) : desires(where);
         auto cell_it = cells_.begin();
         for (const auto& [key, d] : wanted) {
             const Cell& cell = cell_it->second;
@@ -1402,6 +1498,8 @@ void WorldPartitionSystem::update(ecs::World& world, const Vec3& viewer) {
             if (!cell.loaded && !cell.loading() && d.load) to_load.emplace_back(d.priority, key);
             if (cell.loaded && !d.keep) to_unload.emplace_back(d.priority, key);
         }
+        settled_ = to_load.empty() && to_unload.empty();
+        settled_sources_ = std::move(where);
     }
     if (!to_unload.empty()) {
         // Antes de guardar: que lo que se movio a estas celdas tambien salga.
@@ -1423,13 +1521,14 @@ void WorldPartitionSystem::update(ecs::World& world, const Vec3& viewer) {
         // false: demasiadas lecturas en marcha (las mas cercanas ya van).
         if (!requestLoad(cells_[to_load[static_cast<std::size_t>(i)].second])) break;
     }
-    pumpLoads(world, std::max(settings_.restores_per_frame, 1));
+    const bool busy = look || was_writing || loading_;
+    if (loading_ || editor_mode_) pumpLoads(world, std::max(settings_.restores_per_frame, 1));
     if (proxies_dirty_) {
         // En el editor los HLOD siguen ocultos (se ve lo de verdad).
         if (!editor_mode_) updateProxies(world);
         proxies_dirty_ = false;
     }
-    refreshStats();
+    if (busy) refreshStats();
 }
 
 void WorldPartitionSystem::updateProxies(ecs::World& world) const {
@@ -1552,6 +1651,8 @@ void WorldPartitionSystem::refreshStats() {
             if (cell.loading()) ++stats_.loading_cells;
         }
     }
+    kept_bytes_ = stats_.stored_bytes;
+    loading_ = stats_.loading_cells > 0;
 }
 
 // -----------------------------------------------------------------------------
@@ -1649,6 +1750,7 @@ bool WorldPartitionSystem::sameLayout(const WorldPartition& settings) const {
 void WorldPartitionSystem::refreshSettings(const WorldPartition& settings) {
     // Misma rejilla (sameLayout): las claves de cells_ siguen valiendo.
     settings_ = settings;
+    settled_ = false;
 }
 
 void WorldPartitionSystem::adoptSceneGeneration(ecs::World& world) { scene_generation_ = world.sceneGeneration(); }

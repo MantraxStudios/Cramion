@@ -3,6 +3,7 @@
 
 #include "CramionFX/asset/Dds.h"
 #include "CramionFX/asset/ImageFile.h"
+#include "CramionFX/asset/TextureDetail.h"
 
 #include <bc7enc.h>
 
@@ -344,27 +345,73 @@ bool prepareLazyTexture(const TextureData& lazy) {
     return false;
 }
 
-bool loadCachedTexture(std::uint64_t key, TextureData& out) {
+bool loadCachedTexture(std::uint64_t key, TextureData& out, TextureTail* tail) {
     const std::filesystem::path path = cachePath(key);
     if (path.empty()) return false;
     vfs::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const std::streamsize size = in.tellg();
-    if (size <= 148) return false;
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    // La firma, la cabecera y la del DX10 (writeDds); detras, los mips del mayor al menor.
+    std::uint8_t head[4 + 124 + 20] = {};
+    if (size <= static_cast<std::streamsize>(sizeof(head))) return false;
     in.seekg(0);
-    if (!in.read(reinterpret_cast<char*>(bytes.data()), size)) return false;
+    if (!in.read(reinterpret_cast<char*>(head), sizeof(head))) return false;
     TextureData texture;
     texture.name = out.name;
     texture.source_path = out.source_path;
     texture.height_map = out.height_map;
-    if (!parseDds(bytes.data(), bytes.size(), texture) || texture.format == TextureFormat::Rgba8) return false;
+    std::size_t start = 0;
+    if (!parseDdsHeader(head, sizeof(head), static_cast<std::uint64_t>(size), texture, start) || start != sizeof(head)) {
+        return false;
+    }
+    if (tail != nullptr) {
+        // Los mas grandes que no hacen falta: se empieza a leer despues de ellos.
+        const auto drop = [&] {
+            start += mipByteSize(texture.format, texture.width, texture.height);
+            texture.width = std::max(texture.width / 2, 1u);
+            texture.height = std::max(texture.height / 2, 1u);
+            --texture.mip_levels;
+        };
+        const std::uint32_t most = maxTextureSize();
+        while (most != 0 && texture.mip_levels > 1 && std::max(texture.width, texture.height) > most) drop();
+        tail->width = texture.width;
+        tail->height = texture.height;
+        tail->skipped = 0;
+        while (tail->skipped < tail->skip && texture.mip_levels > 1 &&
+               std::min(texture.width, texture.height) >= 2 * kMinTextureLodSide) {
+            drop();
+            ++tail->skipped;
+        }
+    }
+    std::size_t bytes = 0;
+    for (std::uint32_t mip = 0, w = texture.width, h = texture.height; mip < texture.mip_levels; ++mip) {
+        bytes += mipByteSize(texture.format, w, h);
+        w = std::max(w / 2, 1u);
+        h = std::max(h / 2, 1u);
+    }
+    texture.pixels.resize(bytes);
+    if (start != sizeof(head)) in.seekg(static_cast<std::streamoff>(start));
+    if (!in.read(reinterpret_cast<char*>(texture.pixels.data()), static_cast<std::streamsize>(bytes))) return false;
     // miscFlags2 del DX10 (4 + 124 + 16): opaca o con alfa.
     std::uint32_t alpha_mode = 0;
-    std::memcpy(&alpha_mode, bytes.data() + 4 + 124 + 16, 4);
+    std::memcpy(&alpha_mode, head + 4 + 124 + 16, 4);
     texture.alpha = alpha_mode == kAlphaModeOpaque ? 0 : 1;
     out = std::move(texture);
     return true;
+}
+
+int cachedTextureAlpha(std::uint64_t key) {
+    if (key == 0) return -1;
+    const std::filesystem::path path = cachePath(key);
+    if (path.empty()) return -1;
+    vfs::ifstream in(path, std::ios::binary);
+    // "DDS ", la cabecera (124), la del DX10 (20: miscFlags2 es lo ultimo).
+    std::uint8_t head[4 + 124 + 20] = {};
+    if (!in || !in.read(reinterpret_cast<char*>(head), sizeof(head))) return -1;
+    if (std::memcmp(head, "DDS ", 4) != 0 || std::memcmp(head + 84, "DX10", 4) != 0) return -1;
+    std::uint32_t alpha_mode = 0;
+    std::memcpy(&alpha_mode, head + 4 + 124 + 16, 4);
+    return alpha_mode == kAlphaModeOpaque ? 0 : 1;
 }
 
 namespace {

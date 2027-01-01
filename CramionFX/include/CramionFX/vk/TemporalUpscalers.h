@@ -128,6 +128,14 @@ public:
     // Tras crear el dispositivo. false si la GPU o el controlador no tienen DLSS.
     bool initialize(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
                     const std::filesystem::path& logs_folder, std::string& error);
+    // Lo mismo en otro hilo: cargar y comprobar las DLL de NGX (mas de 100 MB)
+    // tarda mas de un segundo y el renderizador tiene otras cosas que crear. El
+    // motivo, si falla, va al log. Lo que pregunte o use DLSS espera a que
+    // termine; lo que solo suelta la feature, no (aun no hay).
+    void start(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
+               const std::filesystem::path& logs_folder);
+    // start() aun no termino (preguntarlo no espera).
+    bool starting() const;
     bool available() const;
     // Lo que NGX admite con el modo de esa calidad (modeFor) y esa salida.
     // false (y el rango vacio) si no lo sabe.
@@ -162,6 +170,8 @@ public:
     // La GPU, el controlador y nvngx_dlssd.dll lo tienen. Si no, el motivo en
     // rayReconstructionStatus().
     bool rayReconstructionAvailable() const;
+    // Sin esperar a start(): mientras arranca, se da por hecho que si.
+    bool rayReconstructionExpected() const { return starting() || rayReconstructionAvailable(); }
     const std::string& rayReconstructionStatus() const;
     // Va siempre a la medida exacta (no admite resolucion dinamica: guia de
     // integracion 3.3): con otra interna, otra salida u otro modo se rehace.

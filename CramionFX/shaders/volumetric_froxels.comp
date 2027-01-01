@@ -15,7 +15,10 @@
 //      cuanta luz le llega;
 //   2. se mezcla con lo que habia ahi en los frames anteriores (la celda se
 //      busca donde estaba: el aire no se mueve con la camara), con un peso que
-//      sale del tiempo y no de los frames: a 30 y a 60 por segundo se ve igual;
+//      sale del tiempo y no de los frames: a 30 y a 60 por segundo se ve igual.
+//      Con muchos frames por segundo no se hacen todas en cada uno: se reparten
+//      por turnos (una de cada dos, de cada tres...) y las demas siguen con lo
+//      que tenian;
 //   3. y se acumula de cerca a lejos (integral exacta con fuente constante).
 //
 // Lo opaco, el cielo, el agua, el vidrio, las particulas y los sprites leen el
@@ -47,7 +50,7 @@ layout(std140, set = 0, binding = 14) uniform AirVolumeBuffer {
     vec4 grid;             // x = alcance (m), y = rebanadas; z, w = los de la historia
     vec4 jitter;           // xy = punto dentro de la columna, z = dentro de la rebanada (0..1), w = peso de lo nuevo
     vec4 fog;              // x = densidad (1/m), y = caida (1/m), z = altura base (m, de la escena), w = cuanto tapa el cielo de arriba
-    vec4 fog_span;         // x = desde (m), y = hasta (m), z = 1 guardar la historia
+    vec4 fog_span;         // x = desde (m), y = hasta (m), z = 1 guardar la historia, w = turnos + 8 * el de este frame
     vec4 fog_color;        // rgb = color (lineal), w = anisotropia
     vec4 banks;            // x = cuanto se rompe, y, z = baldosas por metro (grande, fina), w = aplastado
     vec4 noise_large;      // xyz = desplazamiento del ruido grande (0..1)
@@ -509,6 +512,11 @@ void main() {
     float overhead = mix(1.0, air.fog.w, smoothstep(0.02, 0.26, center_direction.y));
     vec3 sky_scattered = vec3(0.0);
     float sky_transmittance = 1.0;
+    // Por turnos: el mismo para las 64 columnas del grupo, que van a la vez.
+    int turns = max(int(air.fog_span.w + 0.5) & 7, 1);
+    int turn = int(air.fog_span.w + 0.5) >> 3;
+    float fraction = 1.0;    // (de la ultima celda hecha: de una a la siguiente apenas cambia)
+    vec3 lamps = vec3(0.0);
 
     for (int k = 0; k < used; ++k) {
         float u0 = float(k) / float(slices);
@@ -539,25 +547,28 @@ void main() {
             }
         }
 
-        // Sin historia (bordes que entran al girar, un corte de camara), mas
-        // muestras en este frame para que no nazca con ruido.
+        vec4 value = before;
         if (t0 >= surface) sky_open = beam = 1.0;  // detras de la superficie, el aire de fuera
-        int samples = known ? 1 : 4;
-        float t_last = surface > t0 && surface < t1 ? surface : t1;
-        cell_length = t_last - t0;
-        vec4 now = vec4(0.0);
-        float fraction = 0.0;
-        vec3 lamps = vec3(0.0);
-        for (int s = 0; s < samples; ++s) {
-            now += airAt(mix(t0, t_last, fract(start + float(s) / float(samples))), t0, t1);
-            fraction += height_fraction;
-            lamps += lamp_fraction;
+        if (!known || (k + turn) % turns == 0) {
+            // Sin historia (bordes que entran al girar, un corte de camara), mas
+            // muestras en este frame para que no nazca con ruido.
+            int samples = known ? 1 : 4;
+            float t_last = surface > t0 && surface < t1 ? surface : t1;
+            cell_length = t_last - t0;
+            vec4 now = vec4(0.0);
+            fraction = 0.0;
+            lamps = vec3(0.0);
+            for (int s = 0; s < samples; ++s) {
+                now += airAt(mix(t0, t_last, fract(start + float(s) / float(samples))), t0, t1);
+                fraction += height_fraction;
+                lamps += lamp_fraction;
+            }
+            now /= float(samples);
+            fraction /= float(samples);
+            lamps /= float(samples);
+            now = isnan(now.r + now.g + now.b + now.a) ? vec4(0.0) : now;
+            value = known ? mix(before, now, air.jitter.w) : now;
         }
-        now /= float(samples);
-        fraction /= float(samples);
-        lamps /= float(samples);
-        now = isnan(now.r + now.g + now.b + now.a) ? vec4(0.0) : now;
-        vec4 value = known ? mix(before, now, air.jitter.w) : now;
         if (air.fog_span.z > 0.5) {
             imageStore(air_history_out, ivec3(cell, k), min(value * kHistoryScale, vec4(65000.0)));
         }

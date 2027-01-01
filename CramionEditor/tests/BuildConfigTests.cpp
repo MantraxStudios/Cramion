@@ -159,6 +159,22 @@ int main(int argc, char** argv) {
               "Directo siempre: sin pack_mode=extraer, con el aviso");
         const ExportPackMode extract = exportPackMode(1, assets);
         check(extract.ini.empty() && extract.warning.empty(), "Extraer: la linea es la de buildConfigIni");
+        // Con lo que leen apuntado: Directo, y el juego saca a disco solo eso.
+        const ExportPackMode loose = exportPackMode(0, assets, {"Datos", "Modelos/*.bin"});
+        check(loose.ini.empty() && loose.warning.find("Datos, Modelos/*.bin") != std::string::npos,
+              "Directo con los archivos de los scripts apuntados: sigue en Directo");
+        BuildConfig pointed;
+        pointed.loose_files = {"Datos", "con;punto", "Modelos/*.bin"};
+        check(buildConfigIni(pointed, "J").find("pack_loose=Datos;Modelos/*.bin\n") != std::string::npos &&
+                  buildConfigIni(loaded.configs[0], "J").find("pack_loose") == std::string::npos,
+              "game.ini lleva pack_loose con esos archivos");
+        BuildConfigs saved;
+        saved.configs = {pointed};
+        check(saveBuildConfigs(folder / "ProjectSettings" / "Sueltos.json", saved) &&
+                  loadBuildConfigs(folder / "ProjectSettings" / "Sueltos.json").current().loose_files == pointed.loose_files,
+              "los archivos de los scripts sobreviven");
+        pointed.pack_mode = 1;
+        check(buildConfigIni(pointed, "J").find("pack_loose") == std::string::npos, "con Extraer no hacen falta");
         std::filesystem::remove(assets / "Scripts" / "Lee.cpp", e);
         const ExportPackMode clean = exportPackMode(0, assets);
         check(clean.ini.empty() && clean.warning.empty(), "sin scripts que lean la carpeta: Directo tal cual");

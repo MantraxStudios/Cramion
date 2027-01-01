@@ -83,6 +83,17 @@ public:
     void setClusters(const VulkanDevice& device, std::uint32_t frame_index,
                      const std::vector<GpuCluster>& clusters, std::uint32_t group_count,
                      std::uint32_t slot_count, const std::vector<VulkanBuffer>& camera_buffers);
+    // v42: lo mismo en dos pasos, para quien conserva la lista entre frames
+    // (VulkanRendererActors.cpp): los buffers y los sets para esas cuentas, y
+    // despues solo los tramos que cambiaron. generation() sube al rehacer los
+    // buffers: lo escrito en los de cada frame se perdio.
+    void prepareClusters(const VulkanDevice& device, std::uint32_t frame_index, std::uint32_t cluster_count,
+                         std::uint32_t group_count, std::uint32_t slot_count,
+                         const std::vector<VulkanBuffer>& camera_buffers);
+    void writeClusters(std::uint32_t frame_index, const GpuCluster* clusters, std::uint32_t first,
+                       std::uint32_t count) const;
+    const VulkanBuffer& clusterBuffer(std::uint32_t frame_index) const { return clusters_[frame_index]; }
+    std::uint64_t generation() const { return generation_; }
 
     // Fase 0 (`occlusion` = false: todo lo del campo de vision, sin mirar ni
     // tocar la visibilidad) o fase 1. Antes de la fase 0 se vacian los
@@ -111,6 +122,10 @@ public:
 
     std::uint32_t clusterCount() const { return cluster_count_; }
     const VulkanBuffer& commands(std::uint32_t phase) const { return commands_[phase]; }
+    // Por lote, kCountSize bytes: cuantos comandos tiene (el contador de
+    // vkCmdDrawIndexedIndirectCount), que con los dos siguientes (1, 1) es tambien
+    // el VkDrawMeshTasksIndirectCommandEXT de los que van por mesh shaders.
+    static constexpr std::uint32_t kCountSize = 3 * sizeof(std::uint32_t);
     const VulkanBuffer& counts(std::uint32_t phase) const { return counts_[phase]; }
 
 private:
@@ -128,6 +143,7 @@ private:
     // La visibilidad de unos buffers nuevos aun sin borrar (lo hace recordCull,
     // que es const: por eso mutable).
     mutable bool visibility_cleared_ = true;
+    std::uint64_t generation_ = 1;  // sube en createBuffers
     std::uint32_t cluster_count_ = 0;
     std::uint32_t cluster_capacity_ = 0;
     std::uint32_t group_capacity_ = 0;

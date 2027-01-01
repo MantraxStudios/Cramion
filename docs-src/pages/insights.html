@@ -115,6 +115,18 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
     clusters); los huesos del frame anterior, la subida de los huesos y los registros por dibujo se reparten entre los
     hilos.</li>
 </ul>
+<p>Desde la 4.2, además, lo que no cambia de un frame a otro no se vuelve a hacer:</p>
+<ul>
+  <li><strong>La lista de objetos y sus dibujos se conservan.</strong> Cada frame se rehacen solo los que se movieron,
+    cambiaron de material, aparecieron o se fueron, y a la GPU se copia solo eso
+    (<code>render.PersistentActors</code>, <code>render.PersistentDraws</code>).</li>
+  <li><strong>Los dibujos de la geometría y de las sombras se graban entre varios hilos</strong>
+    (<code>render.ParallelRecording</code>).</li>
+  <li><strong>Las sombras del sol</strong> de lo que se mueve van encima de las guardadas, sin rehacer las de alrededor
+    (<code>render.MovingShadows</code>), y las lejanas se rehacen a trozos (<code>render.FarShadowSlices</code>).</li>
+  <li><strong>El agua</strong> solo se calcula en los frames en que se ve (<code>render.WaterSight</code>).</li>
+</ul>
+<p>La imagen es la misma con cada una encendida o apagada; están para comparar y para aislar un problema.</p>
 <p>
   Cada cosa se puede apagar para comparar: <code>physics.ParallelSync</code>, <code>anim.ParallelActors</code> y
   <code>jobs.RenderParallel</code> (abajo) y, para el descarte de lotes, la variable de entorno
@@ -144,6 +156,16 @@ Render (CPU)                 34.209 ms  propio    1.578  max   60.314  x1.0
     <tr><td><code>physics.ParallelSync</code></td><td>sí</td><td>En Play, comprobar en varios hilos qué colliders cambiaron antes de sincronizarlos (con 512 o más). El resultado es el mismo que en serie.</td></tr>
     <tr><td><code>jobs.RenderParallel</code></td><td>sí</td><td>Repartir entre los hilos el trabajo del render que lo permite (lista de actores, huesos y registros por dibujo). Apagado, todo en el hilo principal, como antes.</td></tr>
     <tr><td><code>anim.ParallelActors</code></td><td>sí</td><td>Pasar a la lista del render en varios hilos los actores sin esqueleto, tela ni root motion (con 512 o más). El resultado es el mismo que en serie.</td></tr>
+    <tr><td><code>render.PersistentActors</code></td><td>sí</td><td>Conservar la lista de objetos entre frames y rehacer solo los que cambian. Apagado, entera en cada frame, como antes de la 4.2.</td></tr>
+    <tr><td><code>render.PersistentDraws</code></td><td>sí</td><td>Conservar también sus dibujos y copiar a la GPU solo lo que cambia. Necesita la anterior.</td></tr>
+    <tr><td><code>render.ParallelRecording</code></td><td>sí</td><td>Grabar los dibujos de la geometría y de las sombras del sol entre varios hilos.</td></tr>
+    <tr><td><code>render.MovingShadows</code></td><td>sí</td><td>Las sombras del sol de lo rígido que se mueve (coches, puertas), encima de las guardadas. Apagado, cada movimiento rehace la sombra de todo lo que hay alrededor.</td></tr>
+    <tr><td><code>render.FarShadowSlices</code></td><td>sí</td><td>Rehacer las sombras lejanas a trozos, en varios frames. Apagado, de golpe, con un tirón.</td></tr>
+    <tr><td><code>render.WaterSight</code></td><td>sí</td><td>El agua, solo en los frames en que se ve alguna.</td></tr>
+    <tr><td><code>render.AirTurns</code></td><td>0 (auto)</td><td>Entre cuántos frames se reparte el cálculo del aire volumétrico: 1, entero en cada uno; 0, según los FPS.</td></tr>
+    <tr><td><code>render.GpuDetail</code></td><td>no</td><td>Medir en la GPU también los tramos de dentro de la geometría (descarte, lotes, terreno...).</td></tr>
+    <tr><td><code>vfx.AsyncTextures</code></td><td>sí</td><td>Leer las texturas de los efectos en otros hilos: el efecto que empieza sin ellas sale unos frames después, en vez de parar el juego.</td></tr>
+    <tr><td><code>wp.MemoryCacheMB</code></td><td>64 (16 en móvil)</td><td>World Partition: MB de celdas descargadas que se quedan en memoria. Lo que no cabe va a un archivo de la caché de la sesión.</td></tr>
   </tbody>
 </table>
 <div class="note">

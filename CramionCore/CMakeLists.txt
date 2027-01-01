@@ -423,6 +423,8 @@ add_executable(CramionCoreTests
     # Components.cpp ensena las opciones del pipeline que se usa.
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ecs/RenderPipelineSettings.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cvar/CVar.cpp"
+    # SceneSerializer.cpp suelta el JSON de una escena en otro hilo.
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/jobs/JobSystem.cpp"
 )
 target_include_directories(CramionCoreTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(CramionCoreTests PRIVATE Cramion::FX EnTT::EnTT nlohmann_json::nlohmann_json)
@@ -746,6 +748,18 @@ add_executable(cramion_virtual_bench "${CMAKE_CURRENT_SOURCE_DIR}/tools/VirtualG
 target_link_libraries(cramion_virtual_bench PRIVATE Cramion::FX)
 set_target_properties(cramion_virtual_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bench")
 cramionfx_deploy(cramion_virtual_bench)
+
+# Herramienta: banco de los niveles de detalle (generateLods), sin GPU: lee modelos
+# .crdata y compara el error que declara cada nivel con el que tiene de verdad.
+add_executable(cramion_lod_bench "${CMAKE_CURRENT_SOURCE_DIR}/tools/LodBench.cpp")
+target_link_libraries(cramion_lod_bench PRIVATE Cramion::Core)
+set_target_properties(cramion_lod_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bench")
+
+# Herramienta: banco del World Partition, sin GPU, con una escena de verdad: lo que
+# tarda en empezar y lo que cuesta cada frame, y si esta cargado lo que toca.
+add_executable(cramion_partition_bench "${CMAKE_CURRENT_SOURCE_DIR}/tools/PartitionBench.cpp")
+target_link_libraries(cramion_partition_bench PRIVATE Cramion::Core)
+set_target_properties(cramion_partition_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bench")
 
 # Herramienta: banco de pruebas del streaming por prefabs (ventana invisible):
 # instancia, activa/desactiva y destruye celdas de un proyecto (por defecto las

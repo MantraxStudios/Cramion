@@ -1,4 +1,6 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
+#include "CramionFX/vk/SurfaceShaderBuilder.h"
 #include "CramionFX/vk/VulkanRenderer.h"
 
 #include "CramionFX/asset/CloseDetail.h"
@@ -8,6 +10,9 @@
 #include "CramionFX/core/Vfs.h"
 #include "CramionFX/scene/Scene.h"
 #include "CramionFX/vk/GpuTypes.h"
+
+#include "../core/PartTimes.h"
+#include "ActorList.h"
 
 #include <stb_image.h>
 
@@ -489,6 +494,12 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
 
     window_width_ = width;
     window_height_ = height;
+    core::PartTimes times("Crear el renderizador");
+
+    // Shaders compilados para esta GPU (cache en disco: decenas de MB, a veces mas
+    // de cien): se leen mientras se crea el dispositivo.
+    const std::filesystem::path cache_file = pipelineCacheFile(info.app_name);
+    device_.readPipelineCacheAhead(cache_file);
 
     const auto report = [&](float fraction, const char* what) {
         if (loading_callback_) loading_callback_(fraction, what);
@@ -529,8 +540,10 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
             instance_extensions.push_back(name);
         }
     }
+    times.mark("extensiones de la instancia");
     instance_.initialize(info, instance_extensions, xr_optional_instance_extensions);
     surface_.initialize(instance_, window);
+    times.mark("instancia");
     VkPhysicalDevice xr_gpu = VK_NULL_HANDLE;
     std::vector<std::string> xr_device_extensions;
     if (!xr_instance_extensions.empty()) {
@@ -543,22 +556,24 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
             device_extensions.push_back(name);
         }
     }
+    times.mark("extensiones del dispositivo");
     device_.initialize(instance_, surface_, xr_gpu, device_extensions, xr_optional_device_extensions);
+    times.mark("dispositivo");
     xr::XrSystem::setQueueMutex(&device_.queueMutex());
     {
-        // DLSS: solo en GPUs NVIDIA RTX con un controlador que lo tenga.
-        std::string dlss_error;
+        // DLSS: solo en GPUs NVIDIA RTX con un controlador que lo tenga. En otro
+        // hilo: tarda mas que casi todo lo de aqui abajo.
         const char* local = std::getenv("LOCALAPPDATA");
         const std::filesystem::path logs = local != nullptr ? std::filesystem::path(local) / "Cramion" / "Logs" / "NGX"
                                                             : std::filesystem::temp_directory_path() / "Cramion" / "NGX";
         // (No en el modo compatible: su dispositivo no lleva las extensiones de NGX.)
-        if (DlssUpscaler::compiled() && !device_.compatMode() &&
-            !dlss_.initialize(static_cast<VkInstance>(*instance_.handle()),
-                              static_cast<VkPhysicalDevice>(*device_.physicalDevice()),
-                              static_cast<VkDevice>(*device_.handle()), logs, dlss_error)) {
-            std::cout << "[DLSS] No disponible: " << dlss_error << "\n";
+        if (DlssUpscaler::compiled() && !device_.compatMode()) {
+            dlss_.start(static_cast<VkInstance>(*instance_.handle()),
+                        static_cast<VkPhysicalDevice>(*device_.physicalDevice()),
+                        static_cast<VkDevice>(*device_.handle()), logs);
         }
     }
+    foliage_pass_.prepareMeshes(device_);  // (igual: los arboles de serie, para su create)
     if (xr_gpu != VK_NULL_HANDLE && !info.xr_session) {
         // Vulkan ya esta en la GPU del casco y con sus extensiones: la sesion
         // se abrira con connectXrSession (Play on VR). Se suelta el runtime.
@@ -578,9 +593,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
         xr_.shutdown();
     }
 
-    // Shaders compilados para esta GPU (cache en disco) y cuantos pipelines
-    // hubo la ultima vez (para el porcentaje).
-    const std::filesystem::path cache_file = pipelineCacheFile(info.app_name);
+    // Cuantos pipelines hubo la ultima vez (para el porcentaje).
     std::filesystem::path count_file = cache_file;
     count_file += ".count";
     std::uint32_t expected = 0;
@@ -632,11 +645,20 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
                   << ", " << hardware_.vram_mb << " MB de VRAM" << (hardware_.integrated ? ", integrada" : "")
                   << ")\n";
     }
+    times.mark("DLSS, cache y perfil");
+    if (setup_callback_) {
+        setup_callback_();
+        setup_callback_ = nullptr;
+    }
     prepareSwapchainOutput();  // HDR y Reflex pedidos antes de crearla
+    times.mark("ajustes");
     // Pantalla de arranque: las imagenes, tambien destino de copias (solo
     // hasta finishSplash, que la rehace sin ese uso).
     if (splash_) swapchain_.setExtraUsage(vk::ImageUsageFlagBits::eTransferDst);
     swapchain_.initialize(device_, surface_, width, height);
+    times.mark("swapchain");
+    settings_dirty_ = false;    // (los ajustes que llegaron antes ya van en ella...
+    shadow_map_dirty_ = false;  // ...y en el mapa de sombras de aqui abajo)
     if (splash_) presentSplash(0.05f);  // ya en pantalla mientras se compilan los shaders
     // Arranco minimizado: el primer frame con area rehace swapchain y destinos.
     if (!swapchain_.isValid()) framebuffer_resized_ = true;
@@ -646,6 +668,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
     targets_dirty_ = false;
     computeRenderExtent();
     gbuffer_.create(device_, render_extent_);
+    PipelineBatch pipelines(device_);  // los de todas las pasadas, en varios hilos
     // Modo compatible (moviles): el escenario se recorta en la CPU
     // (drawCpuActors); cull.comp pide 5 storage buffers y los comandos
     // indirectos con firstInstance fallan en varios drivers de movil.
@@ -660,6 +683,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
     far_level_valid_ = {};
     far_layer_ready_ = false;
     local_shadow_maps_.create(device_);
+    times.mark("destinos");
 
     // La iluminacion escribe en HDR; la composicion lo lleva a 8 bits y el
     // FXAA es quien escribe en la swapchain.
@@ -678,14 +702,17 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
     // Terrenos: comparten el set 0 de la geometria (camara, lluvia, decals).
     water_pass_.create(device_, skinned_pass_.frameSetLayout(), skinned_pass_.glassSetLayout(), kHdrFormat,
                        gbuffer_.depthFormat(), kMaxFramesInFlight);
+    water_sight_.create(device_, kMaxFramesInFlight);
     terrain_pass_.create(device_, skinned_pass_.frameSetLayout(), gbuffer_.colorFormats(), gbuffer_.depthFormat(),
                          shadow_map_.format(), kMaxFramesInFlight);
     voxel_pass_.create(device_, skinned_pass_.frameSetLayout(), gbuffer_.colorFormats(), gbuffer_.depthFormat(),
                        shadow_map_.format(), kMaxFramesInFlight);
     water_pass_.setVoxelSource(&voxel_pass_);  // el agua de bloques se dibuja en el pase del agua
-    water_solid_pipeline_ = skinned_pass_.createWaterSolidPipeline(device_, WaterField::kSolidFormat);
+    PipelineBatch::into(water_solid_pipeline_,
+                        [&] { return skinned_pass_.createWaterSolidPipeline(device_, WaterField::kSolidFormat); });
     foliage_pass_.create(device_, skinned_pass_.frameSetLayout(), gbuffer_.colorFormats(), gbuffer_.depthFormat(),
                          shadow_map_.format(), kMaxFramesInFlight);
+    times.mark("mallas, agua, terreno y plantas");
     // Liquidos: sombrean con el set del vidrio (escena detras, cielo, luces).
     // Modo compatible (moviles): lo que no cabe en los limites de la GPU no
     // se crea (y no se activa nunca). Los liquidos simulan con 21 storage
@@ -729,6 +756,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
             gtao.fragment_shader = "gtao.frag.spv";
             gtao.push_constant_size = sizeof(GpuGtaoPush);
             try {
+                const PipelineBatch::Optional optional;
                 gtao_pass_.create(device_, gtao);
             } catch (const std::exception& e) {
                 std::cerr << "[Vulkan] Sin GTAO (gtao.frag): " << e.what() << "\n";
@@ -868,15 +896,23 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
         temporal.push_constant_size = sizeof(GiTemporalPush);
         gi_temporal_pass_.create(device_, temporal);
 
-        const std::array<Type, 7> atrous_bindings = {
-            Type::eUniformBuffer,        Type::eCombinedImageSampler, Type::eCombinedImageSampler,
-            Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eStorageImage,
-            Type::eStorageImage};
+        // Guia (profundidad y normal juntas a media resolucion), color y
+        // varianza -> color y varianza.
+        const std::array<Type, 5> atrous_bindings = {
+            Type::eCombinedImageSampler, Type::eCombinedImageSampler, Type::eCombinedImageSampler,
+            Type::eStorageImage,         Type::eStorageImage};
         ComputePassDesc atrous{};
         atrous.shader = "gi_atrous.comp.spv";
         atrous.bindings = atrous_bindings;
         atrous.push_constant_size = sizeof(GiAtrousPush);
         gi_atrous_pass_.create(device_, atrous);
+
+        const std::array<Type, 4> guide_bindings = {Type::eUniformBuffer, Type::eCombinedImageSampler,
+                                                    Type::eCombinedImageSampler, Type::eStorageImage};
+        ComputePassDesc guide{};
+        guide.shader = "gi_guide.comp.spv";
+        guide.bindings = guide_bindings;
+        gi_guide_pass_.create(device_, guide);
 
         // Filtros del trazado de rayos (solo con rayos por hardware): sombras
         // (camara, profundidad, normales, mascara de este frame, historia ->
@@ -1030,6 +1066,7 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
         exposure_average_pass_.create(device_, average);
     }
 
+    times.mark("liquidos, particulas y pantalla completa");
     sky_lut_.create(device_, kSkyLutExtent, kHdrFormat,
                     vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
                     vk::ImageAspectFlagBits::eColor);
@@ -1043,7 +1080,9 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
     foliage_pass_.setKeepCpuCopy(device_.rayTracingSupported());
     if (device_.rayTracingSupported()) {
         ray_tracing_.create(device_);
+        if (rayTracingWanted()) ray_tracing_.prepare();
     }
+    times.mark("cielo, nubes y rayos");
 
     // --- Mapa de lluvia (mismo formato que las sombras: lo dibuja su pipeline) ---
     rain_map_.create(device_, vk::Extent2D{kRainMapSize, kRainMapSize}, shadow_map_.format(),
@@ -1110,6 +1149,9 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
         decal_sampler_ = vk::raii::Sampler(device_.handle(), sampler_info);
     }
 
+    times.mark("lluvia y decals");
+    pipelines.finish();
+    times.mark("esperar a los pipelines");
     // Los shaders ya estan: fuera la pantalla de arranque (antes de los
     // objetos de cada frame, que cuentan las imagenes de la swapchain).
     finishSplash();
@@ -1120,12 +1162,14 @@ void VulkanRenderer::initialize(const EngineInfo& info, NativeWindow window, std
     createSyncObjects();
 
     // Los pipelines de este arranque quedan en disco para el siguiente.
+    times.mark("lo de cada frame");
     device_.setPipelineCallback(nullptr);
     std::ofstream(count_file) << std::max<std::uint32_t>(device_.pipelinesCreated() - first, 1);
-    device_.savePipelineCache();
+    device_.runTask([device = &device_] { device->savePipelineCache(); });
     report(1.0f, "Listo");
     loading_callback_ = nullptr;
 
+    if (!device_.compatMode()) surface_builder_ = std::make_shared<SurfaceShaderBuilder>(device_, skinned_pass_);
     initialized_ = true;
     std::cout << "[Vulkan] Renderizador diferido listo\n";
 }
@@ -1136,6 +1180,8 @@ void VulkanRenderer::shutdown() {
     }
 
     finishModelJobs();
+    if (surface_builder_) surface_builder_->close();  // (sus trabajos usan la pasada de los modelos)
+    surface_builder_.reset();
     clearPsxMeshes();
     if (psx_warmup_) preparePsx(true);  // sus hilos usan las pasadas
     device_.waitIdle();
@@ -1157,12 +1203,16 @@ void VulkanRenderer::shutdown() {
     render_textures_.clear();
     retired_render_textures_.clear();
     actor_draws_.clear();
+    draw_lites_.clear();
+    persistent_actors_.reset();
+    actor_lists_persistent_ = false;
     gpu_culling_.destroy();
     gpu_profiler_.destroy();
 
     render_finished_.clear();
     in_flight_fences_.clear();
     image_available_.clear();
+    parallel_commands_.destroy();
     command_buffers_.clear();
     command_pool_ = nullptr;
 
@@ -1180,6 +1230,7 @@ void VulkanRenderer::shutdown() {
     game_outline_sets_.clear();
     gi_atrous_sets_.clear();
     gi_temporal_sets_.clear();
+    gi_guide_sets_.clear();
     gi_filter_pool_ = nullptr;
     ssr_resolve_sets_.clear();
     ssr_sets_.clear();
@@ -1222,6 +1273,7 @@ void VulkanRenderer::shutdown() {
     exposure_readback_.clear();
     exposure_buffer_.destroy();
     histogram_buffer_.destroy();
+    drawn_report_buffer_.destroy();
     for (VulkanBuffer& buffer : local_shadow_buffers_) {
         buffer.destroy();
     }
@@ -1275,6 +1327,7 @@ void VulkanRenderer::shutdown() {
     rt_reflection_atrous_pass_.destroy();
     gi_atrous_pass_.destroy();
     gi_temporal_pass_.destroy();
+    gi_guide_pass_.destroy();
     ssr_resolve_pass_.destroy();
     ssr_pass_.destroy();
     ssr_pyramids_.destroy();
@@ -1306,6 +1359,7 @@ void VulkanRenderer::shutdown() {
     fluid_pass_.destroy();
     water_solid_pipeline_ = nullptr;
     water_pass_.destroy();
+    water_sight_.destroy();
     surface_pipelines_.clear();
     surface_transparent_.clear();
     surface_shadow_pipelines_.clear();
@@ -1323,6 +1377,7 @@ void VulkanRenderer::shutdown() {
     dof_tiles_.destroy();
     gi_image_.destroy();
     gi_raw_.destroy();
+    gi_guide_.destroy();
     path_tracing_accumulation_.destroy();
     rr_diffuse_albedo_.destroy();
     rr_specular_albedo_.destroy();
@@ -1692,8 +1747,8 @@ void VulkanRenderer::createDescriptors() {
     // (+ los dos mapas de la oclusion del cielo vista desde arriba.)
     // (+ el array de cubos de las sondas colocadas, binding 31.)
     // (+ la sombra del sol de las plantas, binding 32.)
-    // (+ los reflejos por rayos del barniz, binding 34.)
-    pool_sizes[1].descriptorCount = kMaxFramesInFlight * (GBuffer::kColorAttachmentCount + 24);
+    // (+ los reflejos por rayos del barniz, binding 34, y la guia de la GI, 35.)
+    pool_sizes[1].descriptorCount = kMaxFramesInFlight * (GBuffer::kColorAttachmentCount + 25);
 
     vk::DescriptorPoolCreateInfo pool_info{};
     pool_info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
@@ -1896,15 +1951,16 @@ void VulkanRenderer::createDescriptors() {
         // caras de la sonda y el ojo derecho (cadenas del filtro espacial).
         constexpr std::uint32_t kTemporalSets = kMaxFramesInFlight * 2;
         constexpr std::uint32_t kAtrousSets = kMaxFramesInFlight * 3 * kGiAtrousIterations;
+        constexpr std::uint32_t kGuideSets = kMaxFramesInFlight;
         const std::array<vk::DescriptorPoolSize, 3> sizes = {
-            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, kTemporalSets + kAtrousSets},
+            vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, kTemporalSets + kGuideSets},
             vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler,
-                                   (kTemporalSets + kAtrousSets) * 4},
+                                   kTemporalSets * 4 + kAtrousSets * 3 + kGuideSets * 2},
             vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage,
-                                   kTemporalSets * 3 + kAtrousSets * 2}};
+                                   kTemporalSets * 3 + kAtrousSets * 2 + kGuideSets}};
         vk::DescriptorPoolCreateInfo info{};
         info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-        info.maxSets = kTemporalSets + kAtrousSets;
+        info.maxSets = kTemporalSets + kAtrousSets + kGuideSets;
         info.setPoolSizes(sizes);
         gi_filter_pool_ = vk::raii::DescriptorPool(device_.handle(), info);
 
@@ -1917,6 +1973,7 @@ void VulkanRenderer::createDescriptors() {
         };
         gi_temporal_sets_ = allocate_gi(gi_temporal_pass_, kTemporalSets);
         gi_atrous_sets_ = allocate_gi(gi_atrous_pass_, kAtrousSets);
+        gi_guide_sets_ = allocate_gi(gi_guide_pass_, kGuideSets);
     }
 
     // --- Filtros de las sombras y los reflejos por rayos ---
@@ -2009,10 +2066,10 @@ void VulkanRenderer::writeBoneDescriptor(std::uint32_t frame_index) {
     device_.handle().updateDescriptorSets(write, nullptr);
 }
 
-void VulkanRenderer::ensureBoneCapacity(std::uint32_t frame_index, std::size_t bone_count) {
+bool VulkanRenderer::ensureBoneCapacity(std::uint32_t frame_index, std::size_t bone_count) {
     const std::size_t capacity = bone_buffers_[frame_index].size() / sizeof(core::Mat4);
     if (bone_count <= capacity) {
-        return;
+        return false;
     }
 
     // Se dobla (como un std::vector) para no recrearlo cada vez que aparece un
@@ -2026,78 +2083,8 @@ void VulkanRenderer::ensureBoneCapacity(std::uint32_t frame_index, std::size_t b
 
     std::cout << "[Vulkan] Buffer de huesos del frame " << frame_index << " ampliado a "
               << new_capacity << " matrices\n";
+    return true;
 }
-
-// v31-hilos: la lista de actores por tramos (updateActors). Lo de cada tramo
-// se reutiliza de un frame a otro (sin reservar memoria en cada uno).
-struct VulkanRenderer::ActorListScratch {
-    static constexpr std::size_t kChunk = 256;  // actores por tramo
-    // Primer paso (en serie): quien entra y lo que depende de los de antes.
-    struct Prep {
-        std::uint32_t actor = 0;            // en scene.actors()
-        std::uint32_t before = UINT32_MAX;  // su registro del frame anterior
-        std::uint64_t identity = 0;
-        std::uint32_t morph = UINT32_MAX;   // addMorphInstance (en orden)
-    };
-    // Un cambio de lod_fades_ (se aplica al juntar, en orden).
-    struct Fade {
-        std::uint64_t identity = 0;
-        bool erase = false;
-        LodFade value{};
-    };
-    // Un cluster (o la marca de "con recorte" del nivel que entra de un
-    // fundido): su lote se busca o se crea al juntar.
-    struct Cluster {
-        enum Kind : std::uint8_t { kDraw, kFadeOut, kFadeInMark };
-        GpuCluster cluster{};  // instance: del tramo
-        std::uint32_t model = 0;
-        std::uint32_t group = 0;
-        std::uint32_t lod = 0;      // kDraw y kFadeOut: para sus meshlets
-        std::uint32_t submesh = 0;  // kDraw y kFadeOut: en lodSubmeshes(lod)
-        Kind kind = kDraw;
-        bool closed = false;          // kDraw y kFadeOut: model.closed(lod)
-        bool tint_dissolve = false;   // kDraw: tinte con alfa < 1
-        bool mesh_candidate = false;  // kDraw: si crea el lote, por mesh shaders
-    };
-    struct Chunk {
-        std::vector<core::Mat4> bones;
-        std::vector<core::Aabb> submesh_bounds;
-        std::vector<core::Aabb> lod_bounds;
-        std::vector<Cluster> clusters;
-        std::vector<Fade> fades;
-        std::vector<core::Vec4> moved_spheres;
-        std::vector<bool> moved_animated;
-        std::vector<std::uint32_t> viewmodel_shadows;  // dibujos con sombra del arma
-        std::size_t set_changes = 0;
-        std::uint32_t viewmodel_draws = 0;
-        std::uint32_t culled_small = 0;
-        std::uint32_t culled_detail_shadows = 0;
-        std::uint32_t lod_actors = 0;
-        std::uint64_t lod_triangles = 0;
-        // Donde empiezan sus huesos y sus cajas en las listas del frame.
-        std::size_t bone_base = 0;
-        std::size_t box_base = 0;
-        std::size_t lod_box_base = 0;
-        void clear() {
-            bones.clear();
-            submesh_bounds.clear();
-            lod_bounds.clear();
-            clusters.clear();
-            fades.clear();
-            moved_spheres.clear();
-            moved_animated.clear();
-            viewmodel_shadows.clear();
-            set_changes = 0;
-            viewmodel_draws = 0;
-            culled_small = 0;
-            culled_detail_shadows = 0;
-            lod_actors = 0;
-            lod_triangles = 0;
-        }
-    };
-    std::vector<Prep> prep;
-    std::vector<Chunk> chunks;
-};
 
 void VulkanRenderer::destroyActorListScratch(ActorListScratch* scratch) { delete scratch; }
 
@@ -2113,7 +2100,12 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     // camara y su frame no es "el anterior" de la principal. Mientras, las
     // cajas de la principal se apartan (se reutilizan en su frame siguiente).
     const bool main_view = actor_motion_view_;
-    if (main_view) {
+    // v42: la vista principal conserva su lista entre frames y solo rehace lo
+    // que cambia (VulkanRendererActors.cpp); las demas, aqui, entera.
+    const bool persistent = enterActorLists(scene, main_view);
+    if (persistent) {
+        // (Nada que apartar: cada objeto conserva lo suyo.)
+    } else if (main_view) {
         if (actor_boxes_stashed_) {
             submesh_bounds_.swap(stashed_submesh_bounds_);
             lod_bounds_.swap(stashed_lod_bounds_);
@@ -2128,7 +2120,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
             previous_motion_lookup_.clear();
             previous_motion_lookup_ready_ = false;
         }
-    } else if (!actor_boxes_stashed_) {
+    } else if (!actor_boxes_stashed_ && !(persistent_actors_ && persistentActorStats().draws > 0)) {
         submesh_bounds_.swap(stashed_submesh_bounds_);
         lod_bounds_.swap(stashed_lod_bounds_);
         actor_boxes_stashed_ = true;
@@ -2138,18 +2130,23 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     std::size_t set_changes = 0;  // actores que entraron o salieron
     moved_spheres_.clear();
     moved_sphere_animated_.clear();
+    entering_few_ = false;  // (la lista conservada lo sabe antes de hacerlos)
     actor_grid_ready_ = false;
+    ++actor_list_serial_;
+    updateGlassModels();
 
-    actor_draws_.clear();
     beginMorph(main_view);  // formas de mezcla (VulkanRendererMorph.cpp)
-    bone_staging_.clear();
-    submesh_bounds_.clear();
-    lod_bounds_.clear();
+    if (!persistent) {
+        actor_draws_.clear();
+        bone_staging_.clear();
+        submesh_bounds_.clear();
+        lod_bounds_.clear();
+        gpu_clusters_.clear();
+    }
     lod_triangles_ = 0;
     lod_actors_ = 0;
     culled_small_ = 0;
     culled_far_ = 0;  // NOCHE-PERF
-    gpu_clusters_.clear();
 
     // Para los LODs: pixeles de pantalla por unidad del mundo a distancia 1
     // (la proyeccion de Vulkan lleva la Y invertida en m[1][1]).
@@ -2170,7 +2167,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     // distancia (sin LODs, nada). Con geometria virtualizada, lo que deje ella si
     // es mas.
     const float mesh_error = virtual_models_.empty() ? std::max(post_.lod_pixel_error, 0.05f)
-                                                     : std::max({post_.lod_pixel_error, virtualPixelError(), 0.05f});
+                                                     : std::max(post_.lod_pixel_error, std::max(virtualPixelError(), 0.05f));
     lod_error_per_meter_ = post_.lods && pixels_per_unit > 0.0f ? mesh_error / pixels_per_unit : 0.0f;
     // --- Fundido de LOD: reloj y limpieza (solo la vista principal) ---
     // Sin culling en la GPU (modo compatible) no hay lotes donde dibujar el
@@ -2183,6 +2180,7 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         lod_fade_dt_ = std::clamp(dt, 0.0f, 0.1f);
         lod_fade_clock_ = now;
         ++lod_fade_frame_;
+        actor_clock_ += std::clamp(static_cast<double>(dt), 0.0, 1.0);
         // Los de actores que ya no estan (o ya no se ven) desde el frame anterior.
         for (auto it = lod_fades_.begin(); it != lod_fades_.end();) {
             it = it->second.frame + 1 < lod_fade_frame_ || !lod_fades ? lod_fades_.erase(it) : std::next(it);
@@ -2209,16 +2207,18 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                                                                    : tinyObjectPixelsFor(hardware_.tier);
     // MALLAS-DETALLE: con menos detalle de actores, el umbral sube (3 px en Bajo, 1.5 en Medio).
     const float detail_pixels = actor_detail_ == 0 ? 3.0f : actor_detail_ == 1 ? 1.5f : 0.0f;
-    const float cull_pixels = std::max({tiny_base, budget_.cullPixels(), detail_pixels});
+    const float cull_pixels = std::max(tiny_base, std::max(budget_.cullPixels(), detail_pixels));
     culled_detail_shadows_ = 0;
     // Con histeresis solo en la vista principal (otra camara ve otros
     // tamanos): se oculta por debajo del umbral y vuelve por encima de 1.25
     // veces, asi no parpadea en el borde. Lo de cada actor el frame anterior
     // va por su identidad (ActorMotion::tiny): un actor que entra o sale no
     // cambia el de los demas (antes, por indice, se perdia el de todos).
-    draw_batches_.clear();
-    batch_first_.assign(skinned_models_.size(), UINT32_MAX);
-    batch_of_group_.clear();
+    if (!persistent) {
+        draw_batches_.clear();
+        batch_first_.assign(skinned_models_.size(), UINT32_MAX);
+        batch_of_group_.clear();
+    }
     // NOCHE-PERF: corte por distancia de los actores, solo con el perfil movil.
     const float far_cut = mobile_level_ >= 0 ? mobile_actor_distance_ : 0.0f;
     const float far_cut2 = far_cut * far_cut;
@@ -2269,8 +2269,6 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     };
     std::optional<core::CpuZone> list_zone;
     list_zone.emplace("Lista de actores");
-    std::optional<core::CpuZone> list_step;  // (cada paso, su zona en Insights)
-    list_step.emplace("Lista: en orden");
     // v31-hilos: la lista en tres pasos, con el mismo resultado que el bucle
     // de antes (actor a actor, en orden):
     //  1) En serie, lo que depende de los actores de antes: quien entra
@@ -2287,83 +2285,6 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     using ActorListFade = ActorListScratch::Fade;
     using ActorListCluster = ActorListScratch::Cluster;
     using ActorListChunk = ActorListScratch::Chunk;
-    ActorListScratch& list = actorListScratch();
-    list.prep.clear();
-    for (const scene::Actor& actor : scene.actors()) {
-        if (actor.model >= skinned_models_.size()) {
-            continue;  // Modelo sin subir a la GPU.
-        }
-        // Lo grande que se ve (pixeles): decide si el modelo sigue en la GPU.
-        // Un modelo "solo base de variantes" lo mide siempre: sube cuando una
-        // instancia lo dibuja, aunque el streaming este apagado.
-        if (model_streaming_ || scene.variantBaseOnly(actor.model)) {
-            if (model_pixels_.size() <= actor.model) model_pixels_.resize(actor.model + 1, 0.0f);
-            const float distance = std::max(core::length(actor.bounds_center - camera_position), 0.01f);
-            const float pixels = actor.bounds_radius * pixels_per_unit / distance;
-            model_pixels_[actor.model] = std::max(model_pixels_[actor.model], pixels);
-        }
-        if (texture_streaming_) {
-            if (model_texel_need_.size() <= actor.model) model_texel_need_.resize(actor.model + 1, 0.0f);
-            const float need = texelNeed(actor, camera_position, texel_pixels_per_meter, lod_camera.orthographic());
-            model_texel_need_[actor.model] = std::max(model_texel_need_[actor.model], need);
-        }
-        if (!modelResident(actor.model)) {
-            continue;  // Fuera de la GPU (streaming): vuelve en cuanto se acerque.
-        }
-        // NOCHE-PERF: movil, mas alla de la distancia de los actores (la de los
-        // bloques: no hay suelo detras), fuera del todo (dibujo y sombra).
-        if (far_cut2 > 0.0f) {
-            const Vec3 to = actor.bounds_center - camera_position;
-            const float reach = far_cut + actor.bounds_radius;
-            if (to.x * to.x + to.y * to.y + to.z * to.z > reach * reach) {
-                ++culled_far_;
-                continue;
-            }
-        }
-
-        const auto actor_index = static_cast<std::uint32_t>(&actor - scene.actors().data());
-        // El mismo actor en el frame anterior (vista principal): casi siempre
-        // en el siguiente hueco; si el orden cambio, por la tabla.
-        const std::uint64_t identity = actor.id != 0 ? actor.id : (kIndexIdentity | actor_index);
-        std::uint32_t before_index = UINT32_MAX;
-        if (main_view) {
-            std::uint32_t found = UINT32_MAX;
-            if (motion_cursor < previous_actor_motion_.size() && previous_actor_motion_[motion_cursor].id == identity) {
-                found = motion_cursor;
-            } else if (!previous_actor_motion_.empty()) {
-                if (!previous_motion_lookup_ready_) {
-                    previous_motion_lookup_.reserve(previous_actor_motion_.size());
-                    for (std::uint32_t k = 0; k < previous_actor_motion_.size(); ++k) {
-                        previous_motion_lookup_.try_emplace(previous_actor_motion_[k].id, k);
-                    }
-                    previous_motion_lookup_ready_ = true;
-                }
-                if (const auto it = previous_motion_lookup_.find(identity); it != previous_motion_lookup_.end()) {
-                    found = it->second;
-                }
-            }
-            if (found != UINT32_MAX && previous_motion_matched_[found] == 0) {
-                previous_motion_matched_[found] = 1;
-                before_index = found;
-                motion_cursor = found + 1;
-            }
-        }
-        // Formas de mezcla: tambien en orden (sus instancias van en el orden
-        // de los actores).
-        const std::uint32_t morph =
-            actor.blend_weights.empty() ? UINT32_MAX : addMorphInstance(scene, actor, identity, main_view);
-        list.prep.push_back(ActorListPrep{actor_index, before_index, identity, morph});
-    }
-
-    // --- 2) Cada tramo en paralelo (solo lee lo comun; escribe su hueco de
-    // actor_draws_ y actor_motion_ y sus listas) ---
-    list_step.reset();
-    list_step.emplace("Lista: tramos (hilos)");
-    const std::size_t prepared = list.prep.size();
-    actor_draws_.resize(prepared);
-    if (main_view) actor_motion_.resize(prepared);
-    const std::size_t chunk_count = (prepared + ActorListScratch::kChunk - 1) / ActorListScratch::kChunk;
-    if (list.chunks.size() < chunk_count) list.chunks.resize(chunk_count);
     // --- Fundido de LOD de un actor (vista principal, con lod_fades) ---
     // Sigue el que lleva o empieza uno si su nivel cambio desde el frame
     // anterior (same_model: el mismo modelo y la misma clase de dibujo; otra
@@ -2406,227 +2327,272 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     // Geometria virtualizada: donde se dibuja con mallas. En lo demas (Wireframe...), los
     // LODs de siempre, tambien en las sombras.
     const bool virtual_views = meshGeometryAllowed();
-    const auto build_chunk = [&](std::size_t c) {
-        ActorListChunk& out = list.chunks[c];
-        out.clear();
-        const std::size_t first = c * ActorListScratch::kChunk;
-        const std::size_t last = std::min(prepared, first + ActorListScratch::kChunk);
-        for (std::size_t k = first; k < last; ++k) {
-            const ActorListPrep& prep = list.prep[k];
-            const scene::Actor& actor = scene.actors()[prep.actor];
-            const std::uint32_t actor_index = prep.actor;
-            const std::uint64_t identity = prep.identity;
-            const ActorMotion* before = prep.before != UINT32_MAX ? &previous_actor_motion_[prep.before] : nullptr;
-            const std::vector<core::Mat4>& bones = actor.animator.boneMatrices();
-            ActorDraw& draw = actor_draws_[k];
-            draw = ActorDraw{};
-            draw.scene_actor = actor_index;
-            draw.id = identity;
-            draw.model = actor.model;
-            // Capas (RM-capas): fuera de la culling mask, la camara no lo ve (su
-            // sombra si, como "solo sombras"). En las capas del viewmodel, con el
-            // campo de vision de la viewmodel y sin sombra propia.
-            draw.layers = actor.layers;
-            const bool layer_visible = scene::layersVisible(actor.layers, culling_mask);
-            draw.viewmodel = viewmodel_on && layer_visible && !actor.shadows_only &&
-                             scene::layersVisible(actor.layers, viewmodel.layers);
-            const core::Mat4 actor_transform = draw.viewmodel ? viewmodel_matrix * actor.transform : actor.transform;
-            draw.transform = actor_transform;
-            draw.bone_offset = static_cast<std::uint32_t>(out.bones.size());  // del tramo (se corrige al juntar)
-            draw.bounds_center = actor.bounds_center;
-            draw.bounds_radius = actor.bounds_radius;
-            if (draw.viewmodel) {
-                const core::Vec4 c = viewmodel_matrix * core::Vec4{actor.bounds_center.x, actor.bounds_center.y,
-                                                                   actor.bounds_center.z, 1.0f};
-                draw.bounds_center = Vec3{c.x, c.y, c.z};
-                draw.bounds_radius = actor.bounds_radius * viewmodel_radius_scale;
-                ++out.viewmodel_draws;
-            }
-            draw.cast_shadows = actor.cast_shadows && !draw.viewmodel;
-            draw.shadows_only = actor.shadows_only || !layer_visible;
-            draw.actor_shadows_only = actor.shadows_only;
-            draw.dissolve = actor.tint.w < 0.999f;
-            draw.smooth_fade = draw.dissolve && actor.smooth_fade;
-            draw.opacity = std::clamp(actor.tint.w, 0.0f, 1.0f);
-            // Formas de mezcla con algun peso: sus vertices deformados (y nunca en
-            // los lotes de lo rigido, que comparten los del modelo).
-            draw.morph = prep.morph;  // (primer paso)
-            if (draw.morph != UINT32_MAX) {
-                // Lo que las formas con peso sacan de la malla base: la esfera
-                // crece (con la escala mayor del objeto). Contar tambien las que
-                // estan a 0 la hacia de decenas de metros en un modelo con muchas,
-                // y se dibujaba en todas las cascadas.
-                const core::Mat4& t = draw.transform;
-                const float scale = std::max({core::length(Vec3{t.m[0][0], t.m[0][1], t.m[0][2]}),
-                                              core::length(Vec3{t.m[1][0], t.m[1][1], t.m[1][2]}),
-                                              core::length(Vec3{t.m[2][0], t.m[2][1], t.m[2][2]})});
-                draw.bounds_radius += morph_instances_[draw.morph].reach * scale;
-            }
-            // Dibujando una Render Texture: lo que la muestra (la pantalla) no lo
-            // ve su camara; si no, sale dentro de si misma una y otra vez (tunel).
-            // Su sombra sigue.
-            if (render_texture_target_ >= 0) {
-                for (const SkinnedModel::RenderTextureRef& ref : skinned_models_[actor.model].renderTextureRefs()) {
-                    if (ref.texture == render_texture_target_) {
-                        draw.shadows_only = true;
-                        break;
-                    }
+    // Lo que se dibuja de un actor: solo lee lo comun (los modelos, la vista, el
+    // frame anterior) y escribe en su dibujo, su registro y las listas de su tramo.
+    // Lo usan los dos caminos: la lista entera (abajo) y la conservada.
+    const auto build_actor = [&](ActorListChunk& out, const ActorListPrep& prep, ActorDraw& draw, ActorMotion* motion,
+                                 const ActorMotion* before, const std::vector<core::Aabb>& boxes_before,
+                                 const std::vector<core::Aabb>& lod_boxes_before, std::uint32_t k) {
+        const scene::Actor& actor = scene.actors()[prep.actor];
+        const std::uint32_t actor_index = prep.actor;
+        const std::uint64_t identity = prep.identity;
+        const std::vector<core::Mat4>& bones = actor.animator.boneMatrices();
+        draw = ActorDraw{};
+        draw.scene_actor = actor_index;
+        draw.id = identity;
+        draw.model = actor.model;
+        // Capas (RM-capas): fuera de la culling mask, la camara no lo ve (su
+        // sombra si, como "solo sombras"). En las capas del viewmodel, con el
+        // campo de vision de la viewmodel y sin sombra propia.
+        draw.layers = actor.layers;
+        const bool layer_visible = scene::layersVisible(actor.layers, culling_mask);
+        draw.viewmodel = viewmodel_on && layer_visible && !actor.shadows_only &&
+                         scene::layersVisible(actor.layers, viewmodel.layers);
+        const core::Mat4 actor_transform = draw.viewmodel ? viewmodel_matrix * actor.transform : actor.transform;
+        draw.transform = actor_transform;
+        draw.bone_offset = static_cast<std::uint32_t>(out.bones.size());  // del tramo (se corrige al juntar)
+        draw.bounds_center = actor.bounds_center;
+        draw.bounds_radius = actor.bounds_radius;
+        if (draw.viewmodel) {
+            const core::Vec4 c = viewmodel_matrix * core::Vec4{actor.bounds_center.x, actor.bounds_center.y,
+                                                               actor.bounds_center.z, 1.0f};
+            draw.bounds_center = Vec3{c.x, c.y, c.z};
+            draw.bounds_radius = actor.bounds_radius * viewmodel_radius_scale;
+            ++out.viewmodel_draws;
+        }
+        draw.cast_shadows = actor.cast_shadows && !draw.viewmodel;
+        draw.shadows_only = actor.shadows_only || !layer_visible;
+        draw.actor_shadows_only = actor.shadows_only;
+        draw.dissolve = actor.tint.w < 0.999f;
+        draw.smooth_fade = draw.dissolve && actor.smooth_fade;
+        draw.opacity = std::clamp(actor.tint.w, 0.0f, 1.0f);
+        // Formas de mezcla con algun peso: sus vertices deformados (y nunca en
+        // los lotes de lo rigido, que comparten los del modelo).
+        draw.morph = prep.morph;  // (primer paso)
+        if (draw.morph != UINT32_MAX) {
+            // Lo que las formas con peso sacan de la malla base: la esfera
+            // crece (con la escala mayor del objeto). Contar tambien las que
+            // estan a 0 la hacia de decenas de metros en un modelo con muchas,
+            // y se dibujaba en todas las cascadas.
+            const core::Mat4& t = draw.transform;
+            const float scale = std::max(core::length(Vec3{t.m[0][0], t.m[0][1], t.m[0][2]}), std::max(core::length(Vec3{t.m[1][0], t.m[1][1], t.m[1][2]}), core::length(Vec3{t.m[2][0], t.m[2][1], t.m[2][2]})));
+            draw.bounds_radius += morph_instances_[draw.morph].reach * scale;
+        }
+        // Dibujando una Render Texture: lo que la muestra (la pantalla) no lo
+        // ve su camara; si no, sale dentro de si misma una y otra vez (tunel).
+        // Su sombra sigue.
+        if (render_texture_target_ >= 0) {
+            for (const SkinnedModel::RenderTextureRef& ref : skinned_models_[actor.model].renderTextureRefs()) {
+                if (ref.texture == render_texture_target_) {
+                    draw.shadows_only = true;
+                    break;
                 }
             }
+        }
 
-            // Con un solo hueso todo el modelo se mueve con el: la caja de cada
-            // submalla en el mundo es la de reposo por (actor x hueso).
-            const SkinnedModel& model = skinned_models_[actor.model];
-            const std::uint32_t model_revision = modelRevision(actor.model);
-            core::Mat4 rigid_to_world = core::Mat4::identity();
-            if (model.rigid() && bones.size() == 1 && draw.morph == UINT32_MAX) {
-                draw.per_submesh = true;
-                const core::Mat4 to_world = actor_transform * bones[0];
-                rigid_to_world = to_world;
-                // Quieto desde el frame anterior (mismo modelo, misma version y
-                // misma matriz): sus cajas son las mismas y se copian.
-                const bool same_place = before != nullptr && before->per_submesh && before->model == actor.model &&
-                                        before->model_revision == model_revision &&
-                                        std::memcmp(&before->to_world, &to_world, sizeof(core::Mat4)) == 0;
-                bool first_box = true;
-                const auto grow_world_box = [&](const core::Aabb& box) {
-                    if (first_box) {
-                        draw.world_box = box;
-                        first_box = false;
-                    } else {
-                        draw.world_box.min = Vec3{std::min(draw.world_box.min.x, box.min.x), std::min(draw.world_box.min.y, box.min.y),
-                                                  std::min(draw.world_box.min.z, box.min.z)};
-                        draw.world_box.max = Vec3{std::max(draw.world_box.max.x, box.max.x), std::max(draw.world_box.max.y, box.max.y),
-                                                  std::max(draw.world_box.max.z, box.max.z)};
-                    }
-                };
-
-                draw.max_scale = same_place
-                                     ? before->max_scale
-                                     : std::max({core::length(Vec3{to_world.m[0][0], to_world.m[0][1], to_world.m[0][2]}),
-                                                 core::length(Vec3{to_world.m[1][0], to_world.m[1][1], to_world.m[1][2]}),
-                                                 core::length(Vec3{to_world.m[2][0], to_world.m[2][1], to_world.m[2][2]})});
-                // LOD de la camara (las cascadas eligen el suyo por texel), con
-                // histeresis desde el del frame anterior (vista principal).
-                const bool same_model = before != nullptr && before->per_submesh && before->model == actor.model;
-                draw.lod = chooseLod(model, to_world, draw.bounds_center, draw.bounds_radius, camera_position,
-                                     pixels_per_unit, 0.0f, main_view && same_model ? before->lod : UINT32_MAX);
-                // --- Geometria virtualizada (VulkanRendererVirtual.cpp) ---
-                // Sus materiales opacos no van a los lotes de clusteres: cada trozo
-                // elige su detalle en la GPU. Disolviendose, por el camino de siempre
-                // (recorta), y tambien los demas materiales del modelo.
-                draw.virtual_shadow = virtual_views && virtualModel(actor.model) && !draw.dissolve && !draw.viewmodel;
-                draw.virtual_drawn = draw.virtual_shadow && !draw.shadows_only;  // (y no diminuto, abajo)
-                const bool all_virtual = draw.virtual_drawn && virtual_models_[actor.model].all;
-                // --- Fundido de LOD: el nivel cambio desde el frame anterior ---
-                if (lod_fades && !draw.shadows_only && !all_virtual) {
-                    update_lod_fade(draw, identity, before, same_model, static_cast<std::uint32_t>(model.lods().size()),
-                                    out.fades);
-                }
-                // Cajas en el mundo de las submallas que se dibujan: las de LOD0
-                // solo con LOD0 (con otro LOD no hacian falta y eran la mitad del
-                // trabajo con objetos lejanos); quien las pida usa world_box.
-                if (draw.lod == 0) {
-                    const std::vector<asset::SubMesh>& submeshes = model.submeshes();
-                    draw.lod0_bounds = true;
-                    draw.first_bounds = static_cast<std::uint32_t>(out.submesh_bounds.size());
-                    if (same_place && before->lod0_bounds &&
-                        before->first_bounds + submeshes.size() <= previous_submesh_bounds_.size()) {
-                        for (std::size_t i = 0; i < submeshes.size(); ++i) {
-                            out.submesh_bounds.push_back(previous_submesh_bounds_[before->first_bounds + i]);
-                            grow_world_box(out.submesh_bounds.back());
-                        }
-                    } else {
-                        for (const asset::SubMesh& submesh : submeshes) {
-                            out.submesh_bounds.push_back(core::transformAabb(
-                                to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max}));
-                            grow_world_box(out.submesh_bounds.back());
-                        }
-                    }
-                }
-                // Mas pequeno que un pixel (o lo que diga el presupuesto): la
-                // camara no lo dibuja; su sombra sigue.
-                const float camera_distance = core::length(draw.bounds_center - camera_position);
-                const bool far_enough = camera_distance > draw.bounds_radius;
-                const float screen_pixels = far_enough ? draw.bounds_radius * pixels_per_unit / camera_distance : 0.0f;
-                bool tiny = false;
-                if (tiny_hysteresis_view_) {
-                    const bool was_tiny = before != nullptr && before->tiny;
-                    tiny = far_enough && tinyObject(screen_pixels, cull_pixels, was_tiny);
+        // Con un solo hueso todo el modelo se mueve con el: la caja de cada
+        // submalla en el mundo es la de reposo por (actor x hueso).
+        const SkinnedModel& model = skinned_models_[actor.model];
+        const std::uint32_t model_revision = modelRevision(actor.model);
+        core::Mat4 rigid_to_world = core::Mat4::identity();
+        if (model.rigid() && bones.size() == 1 && draw.morph == UINT32_MAX) {
+            draw.per_submesh = true;
+            const core::Mat4 to_world = actor_transform * bones[0];
+            rigid_to_world = to_world;
+            // Quieto desde el frame anterior (mismo modelo, misma version y
+            // misma matriz): sus cajas son las mismas y se copian.
+            const bool same_place = before != nullptr && before->per_submesh && before->model == actor.model &&
+                                    before->model_revision == model_revision &&
+                                    std::memcmp(&before->to_world, &to_world, sizeof(core::Mat4)) == 0;
+            bool first_box = true;
+            const auto grow_world_box = [&](const core::Aabb& box) {
+                if (first_box) {
+                    draw.world_box = box;
+                    first_box = false;
                 } else {
-                    tiny = far_enough && screen_pixels < cull_pixels;
+                    draw.world_box.min = Vec3{std::min(draw.world_box.min.x, box.min.x), std::min(draw.world_box.min.y, box.min.y),
+                                              std::min(draw.world_box.min.z, box.min.z)};
+                    draw.world_box.max = Vec3{std::max(draw.world_box.max.x, box.max.x), std::max(draw.world_box.max.y, box.max.y),
+                                              std::max(draw.world_box.max.z, box.max.z)};
                 }
-                if (tiny) ++out.culled_small;
-                draw.tiny = tiny;
-                draw.virtual_drawn = draw.virtual_drawn && !tiny;
-                const auto is_virtual = [&](const asset::SubMesh& submesh) {
-                    return draw.virtual_drawn && virtualMaterialOf(actor.model, submesh.material);
-                };
-                // MALLAS-DETALLE: en Bajo la pieza diminuta tampoco da sombra (en el mapa de sombras del movil es
-                // menos de un texel y era un draw mas por pieza de cada personaje lejano).
-                if (tiny && actor_detail_ == 0 && draw.cast_shadows && !draw.shadows_only) {
-                    draw.cast_shadows = false;
-                    ++out.culled_detail_shadows;
-                }
-                const std::vector<asset::SubMesh>& lod_submeshes = model.lodSubmeshes(draw.lod);
-                if (draw.lod > 0) {
-                    ++out.lod_actors;
-                    draw.first_lod_bounds = static_cast<std::uint32_t>(out.lod_bounds.size());
-                    if (same_place && before->lod == draw.lod &&
-                        before->first_lod_bounds + lod_submeshes.size() <= previous_lod_bounds_.size()) {
-                        for (std::size_t i = 0; i < lod_submeshes.size(); ++i) {
-                            out.lod_bounds.push_back(previous_lod_bounds_[before->first_lod_bounds + i]);
-                            grow_world_box(out.lod_bounds.back());
-                        }
-                    } else {
-                        for (const asset::SubMesh& submesh : lod_submeshes) {
-                            out.lod_bounds.push_back(core::transformAabb(
-                                to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max}));
-                            grow_world_box(out.lod_bounds.back());
-                        }
-                    }
-                    // world_box sigue cubriendo LOD0 (las sombras, el vidrio y el
-                    // picking pueden dibujarlo sin sus cajas): la caja de todo el
-                    // modelo, con UNA transformacion (o la del frame anterior).
-                    if (!model.submeshes().empty()) {
-                        if (same_place) {
-                            grow_world_box(before->world_box);
-                        } else {
-                            core::Aabb whole{model.submeshes().front().bounds_min, model.submeshes().front().bounds_max};
-                            for (const asset::SubMesh& submesh : model.submeshes()) {
-                                whole.min = Vec3{std::min(whole.min.x, submesh.bounds_min.x),
-                                                 std::min(whole.min.y, submesh.bounds_min.y),
-                                                 std::min(whole.min.z, submesh.bounds_min.z)};
-                                whole.max = Vec3{std::max(whole.max.x, submesh.bounds_max.x),
-                                                 std::max(whole.max.y, submesh.bounds_max.y),
-                                                 std::max(whole.max.z, submesh.bounds_max.z)};
-                            }
-                            grow_world_box(core::transformAabb(to_world, whole));
-                        }
-                    }
-                }
-                for (const asset::SubMesh& submesh : lod_submeshes) {
-                    if (!is_virtual(submesh)) out.lod_triangles += submesh.index_count / 3;
-                }
+            };
 
-                // Sus clusteres los descarta la GPU: caja en el mundo y lote
-                // (modelo x material, compartido con los demas actores). La
-                // matriz de mundo va detras de sus huesos.
-                const std::uint32_t instance = draw.bone_offset + static_cast<std::uint32_t>(bones.size());
-                for (std::uint32_t i = 0; i < lod_submeshes.size(); ++i) {
-                    const std::uint32_t group = model.lodSubmeshGroup(draw.lod, i);
-                    if (group == SkinnedModel::kNoGroup || draw.shadows_only || tiny || draw.smooth_fade || draw.viewmodel) {
-                        // Transparente, solo sombras o diminuto: la camara no lo ve
-                        // (fundido suave: lo dibuja recordGlassPass mezclado).
-                        continue;
+            draw.max_scale = same_place
+                                 ? before->max_scale
+                                 : std::max(core::length(Vec3{to_world.m[0][0], to_world.m[0][1], to_world.m[0][2]}), std::max(core::length(Vec3{to_world.m[1][0], to_world.m[1][1], to_world.m[1][2]}), core::length(Vec3{to_world.m[2][0], to_world.m[2][1], to_world.m[2][2]})));
+            // LOD de la camara (las cascadas eligen el suyo por texel), con
+            // histeresis desde el del frame anterior (vista principal).
+            const bool same_model = before != nullptr && before->per_submesh && before->model == actor.model;
+            if (!model.lods().empty()) {
+                draw.shape = BoxShape::of(core::transformAabb(to_world, model.box()), draw.bounds_center, draw.bounds_radius);
+            }
+            draw.lod = chooseLod(model, to_world, draw.bounds_center, draw.bounds_radius, camera_position,
+                                 pixels_per_unit, 0.0f, main_view && same_model ? before->lod : UINT32_MAX, draw.shape);
+            // --- Geometria virtualizada (VulkanRendererVirtual.cpp) ---
+            // Sus materiales opacos no van a los lotes de clusteres: cada trozo
+            // elige su detalle en la GPU. Disolviendose, por el camino de siempre
+            // (recorta), y tambien los demas materiales del modelo.
+            draw.virtual_shadow = virtual_views && virtualModel(actor.model) && !draw.dissolve && !draw.viewmodel;
+            draw.virtual_drawn = draw.virtual_shadow && !draw.shadows_only;  // (y no diminuto, abajo)
+            const bool all_virtual = draw.virtual_drawn && virtual_models_[actor.model].all;
+            // --- Fundido de LOD: el nivel cambio desde el frame anterior ---
+            if (lod_fades && !draw.shadows_only && !all_virtual) {
+                update_lod_fade(draw, identity, before, same_model, static_cast<std::uint32_t>(model.lods().size()),
+                                out.fades);
+            }
+            // Cajas en el mundo de las submallas que se dibujan: las de LOD0
+            // solo con LOD0 (con otro LOD no hacian falta y eran la mitad del
+            // trabajo con objetos lejanos); quien las pida usa world_box.
+            if (draw.lod == 0) {
+                const std::vector<asset::SubMesh>& submeshes = model.submeshes();
+                draw.lod0_bounds = true;
+                draw.first_bounds = static_cast<std::uint32_t>(out.submesh_bounds.size());
+                if (same_place && before->lod0_bounds &&
+                    before->first_bounds + submeshes.size() <= boxes_before.size()) {
+                    for (std::size_t i = 0; i < submeshes.size(); ++i) {
+                        out.submesh_bounds.push_back(boxes_before[before->first_bounds + i]);
+                        grow_world_box(out.submesh_bounds.back());
                     }
-                    const asset::SubMesh& submesh = lod_submeshes[i];
+                } else {
+                    for (const asset::SubMesh& submesh : submeshes) {
+                        out.submesh_bounds.push_back(core::transformAabb(
+                            to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max}));
+                        grow_world_box(out.submesh_bounds.back());
+                    }
+                }
+            }
+            // Mas pequeno que un pixel (o lo que diga el presupuesto): la
+            // camara no lo dibuja; su sombra sigue.
+            const float camera_distance = core::length(draw.bounds_center - camera_position);
+            const bool far_enough = camera_distance > draw.bounds_radius;
+            const float screen_pixels = far_enough ? draw.bounds_radius * pixels_per_unit / camera_distance : 0.0f;
+            bool tiny = false;
+            if (tiny_hysteresis_view_) {
+                const bool was_tiny = before != nullptr && before->tiny;
+                tiny = far_enough && tinyObject(screen_pixels, cull_pixels, was_tiny);
+            } else {
+                tiny = far_enough && screen_pixels < cull_pixels;
+            }
+            if (tiny) ++out.culled_small;
+            draw.tiny = tiny;
+            draw.virtual_drawn = draw.virtual_drawn && !tiny;
+            const auto is_virtual = [&](const asset::SubMesh& submesh) {
+                return draw.virtual_drawn && virtualMaterialOf(actor.model, submesh.material);
+            };
+            // MALLAS-DETALLE: en Bajo la pieza diminuta tampoco da sombra (en el mapa de sombras del movil es
+            // menos de un texel y era un draw mas por pieza de cada personaje lejano).
+            if (tiny && actor_detail_ == 0 && draw.cast_shadows && !draw.shadows_only) {
+                draw.cast_shadows = false;
+                ++out.culled_detail_shadows;
+            }
+            const std::vector<asset::SubMesh>& lod_submeshes = model.lodSubmeshes(draw.lod);
+            if (draw.lod > 0) {
+                ++out.lod_actors;
+                draw.first_lod_bounds = static_cast<std::uint32_t>(out.lod_bounds.size());
+                if (same_place && before->lod == draw.lod &&
+                    before->first_lod_bounds + lod_submeshes.size() <= lod_boxes_before.size()) {
+                    for (std::size_t i = 0; i < lod_submeshes.size(); ++i) {
+                        out.lod_bounds.push_back(lod_boxes_before[before->first_lod_bounds + i]);
+                        grow_world_box(out.lod_bounds.back());
+                    }
+                } else {
+                    for (const asset::SubMesh& submesh : lod_submeshes) {
+                        out.lod_bounds.push_back(core::transformAabb(
+                            to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max}));
+                        grow_world_box(out.lod_bounds.back());
+                    }
+                }
+                // world_box sigue cubriendo LOD0 (las sombras, el vidrio y el
+                // picking pueden dibujarlo sin sus cajas): la caja de todo el
+                // modelo, con UNA transformacion (o la del frame anterior).
+                if (!model.submeshes().empty()) {
+                    if (same_place) {
+                        grow_world_box(before->world_box);
+                    } else {
+                        core::Aabb whole{model.submeshes().front().bounds_min, model.submeshes().front().bounds_max};
+                        for (const asset::SubMesh& submesh : model.submeshes()) {
+                            whole.min = Vec3{std::min(whole.min.x, submesh.bounds_min.x),
+                                             std::min(whole.min.y, submesh.bounds_min.y),
+                                             std::min(whole.min.z, submesh.bounds_min.z)};
+                            whole.max = Vec3{std::max(whole.max.x, submesh.bounds_max.x),
+                                             std::max(whole.max.y, submesh.bounds_max.y),
+                                             std::max(whole.max.z, submesh.bounds_max.z)};
+                        }
+                        grow_world_box(core::transformAabb(to_world, whole));
+                    }
+                }
+            }
+            for (const asset::SubMesh& submesh : lod_submeshes) {
+                if (!is_virtual(submesh)) out.lod_triangles += submesh.index_count / 3;
+            }
+
+            // Sus clusteres los descarta la GPU: caja en el mundo y lote
+            // (modelo x material, compartido con los demas actores). La
+            // matriz de mundo va detras de sus huesos.
+            const std::uint32_t instance = draw.bone_offset + static_cast<std::uint32_t>(bones.size());
+            for (std::uint32_t i = 0; i < lod_submeshes.size(); ++i) {
+                const std::uint32_t group = model.lodSubmeshGroup(draw.lod, i);
+                if (group == SkinnedModel::kNoGroup || draw.shadows_only || tiny || draw.smooth_fade || draw.viewmodel) {
+                    // Transparente, solo sombras o diminuto: la camara no lo ve
+                    // (fundido suave: lo dibuja recordGlassPass mezclado).
+                    continue;
+                }
+                const asset::SubMesh& submesh = lod_submeshes[i];
+                if (is_virtual(submesh)) continue;
+                const core::Aabb& box = draw.lod > 0 ? out.lod_bounds[draw.first_lod_bounds + i]
+                                                     : out.submesh_bounds[draw.first_bounds + i];  // del LOD elegido
+                GpuCluster cluster{};
+                // El relieve teselado sube la superficie: la caja crece lo que
+                // sube, para que el culling no la descarte asomando.
+                const SkinnedModel::Material& cluster_material = model.materials()[model.drawGroups()[group].material];
+                const float relief = tessellatedMaterial(cluster_material) ? cluster_material.emissive.w : 0.0f;
+                const Vec3 grow{relief, relief, relief};
+                cluster.bounds_min = toVec4(box.min - grow, 0.0f);
+                cluster.bounds_max = toVec4(box.max + grow, 0.0f);
+                cluster.first_index = submesh.first_index;
+                cluster.index_count = submesh.index_count;
+                // Su lote (modelo, grupo) se busca o se crea al juntar (en orden).
+                ActorListCluster& item = out.clusters.emplace_back();
+                item.kind = ActorListCluster::kDraw;
+                item.model = actor.model;
+                item.group = group;
+                item.lod = draw.lod;
+                item.submesh = i;
+                item.closed = model.closed(draw.lod);
+                item.tint_dissolve = actor.tint.w < 0.999f;
+                // Por mesh shaders si el modelo tiene meshlets, es una malla
+                // cerrada y el material usa el shader estandar (los del
+                // usuario son vertex shaders). Solo cerradas: lo que ganan
+                // los meshlets en la camara es descartar los que miran hacia
+                // atras; en mallas abiertas (hierba, follaje) el culling de
+                // clusters ya hace el resto y el task shader solo sumaba
+                // (medido: 1.94 ms frente a 1.71 en la hierba de minecraft).
+                // (Solo cuenta si este cluster crea el lote.)
+                const SkinnedModel::Material& batch_material = model.materials()[model.drawGroups()[group].material];
+                item.mesh_candidate = meshGeometryAllowed() && model.hasMeshlets() && model.closed(draw.lod) &&
+                                      batch_material.surface_shader < 0 && model.maxClusterMeshlets() <= 256 &&
+                                      !tessellatedMaterial(batch_material);
+                cluster.instance = instance;  // del tramo (se corrige al juntar)
+                item.cluster = cluster;
+            }
+            // --- Fundido de LOD: el nivel que sale, en los mismos lotes ---
+            // Con el hueco siguiente al de la instancia (lod_fade_slot, su
+            // matriz se copia abajo): su registro lleva la trama inversa. Los
+            // lotes que lo reciben (y los del que entra) van con la pipeline
+            // con recorte, como la disolucion.
+            if (draw.lod_fade < 1.0f && !draw.shadows_only && !tiny && !draw.smooth_fade && !draw.viewmodel) {
+                const std::uint32_t from = draw.lod_fade_from;
+                const std::vector<asset::SubMesh>& from_submeshes = model.lodSubmeshes(from);
+                for (std::uint32_t i = 0; i < from_submeshes.size(); ++i) {
+                    const std::uint32_t group = model.lodSubmeshGroup(from, i);
+                    if (group == SkinnedModel::kNoGroup) continue;
+                    const asset::SubMesh& submesh = from_submeshes[i];
                     if (is_virtual(submesh)) continue;
-                    const core::Aabb& box = draw.lod > 0 ? out.lod_bounds[draw.first_lod_bounds + i]
-                                                         : out.submesh_bounds[draw.first_bounds + i];  // del LOD elegido
+                    const core::Aabb box =
+                        core::transformAabb(rigid_to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max});
+                    grow_world_box(box);
+                    out.lod_triangles += submesh.index_count / 3;
                     GpuCluster cluster{};
-                    // El relieve teselado sube la superficie: la caja crece lo que
-                    // sube, para que el culling no la descarte asomando.
                     const SkinnedModel::Material& cluster_material = model.materials()[model.drawGroups()[group].material];
                     const float relief = tessellatedMaterial(cluster_material) ? cluster_material.emissive.w : 0.0f;
                     const Vec3 grow{relief, relief, relief};
@@ -2634,339 +2600,443 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
                     cluster.bounds_max = toVec4(box.max + grow, 0.0f);
                     cluster.first_index = submesh.first_index;
                     cluster.index_count = submesh.index_count;
-                    // Su lote (modelo, grupo) se busca o se crea al juntar (en orden).
+                    // Al juntar: si su lote va por mesh shaders, con los
+                    // meshlets de este nivel (lod, submesh); si no existe, se
+                    // crea sin meshlets.
+                    cluster.instance = instance + 1;  // del tramo
                     ActorListCluster& item = out.clusters.emplace_back();
-                    item.kind = ActorListCluster::kDraw;
+                    item.kind = ActorListCluster::kFadeOut;
                     item.model = actor.model;
                     item.group = group;
-                    item.lod = draw.lod;
+                    item.lod = from;
                     item.submesh = i;
-                    item.closed = model.closed(draw.lod);
-                    item.tint_dissolve = actor.tint.w < 0.999f;
-                    // Por mesh shaders si el modelo tiene meshlets, es una malla
-                    // cerrada y el material usa el shader estandar (los del
-                    // usuario son vertex shaders). Solo cerradas: lo que ganan
-                    // los meshlets en la camara es descartar los que miran hacia
-                    // atras; en mallas abiertas (hierba, follaje) el culling de
-                    // clusters ya hace el resto y el task shader solo sumaba
-                    // (medido: 1.94 ms frente a 1.71 en la hierba de minecraft).
-                    // (Solo cuenta si este cluster crea el lote.)
-                    const SkinnedModel::Material& batch_material = model.materials()[model.drawGroups()[group].material];
-                    item.mesh_candidate = meshGeometryAllowed() && model.hasMeshlets() && model.closed(draw.lod) &&
-                                          batch_material.surface_shader < 0 && model.maxClusterMeshlets() <= 256 &&
-                                          !tessellatedMaterial(batch_material);
-                    cluster.instance = instance;  // del tramo (se corrige al juntar)
+                    item.closed = model.closed(from);
                     item.cluster = cluster;
                 }
-                // --- Fundido de LOD: el nivel que sale, en los mismos lotes ---
-                // Con el hueco siguiente al de la instancia (lod_fade_slot, su
-                // matriz se copia abajo): su registro lleva la trama inversa. Los
-                // lotes que lo reciben (y los del que entra) van con la pipeline
-                // con recorte, como la disolucion.
-                if (draw.lod_fade < 1.0f && !draw.shadows_only && !tiny && !draw.smooth_fade && !draw.viewmodel) {
-                    const std::uint32_t from = draw.lod_fade_from;
-                    const std::vector<asset::SubMesh>& from_submeshes = model.lodSubmeshes(from);
-                    for (std::uint32_t i = 0; i < from_submeshes.size(); ++i) {
-                        const std::uint32_t group = model.lodSubmeshGroup(from, i);
-                        if (group == SkinnedModel::kNoGroup) continue;
-                        const asset::SubMesh& submesh = from_submeshes[i];
-                        if (is_virtual(submesh)) continue;
-                        const core::Aabb box =
-                            core::transformAabb(rigid_to_world, core::Aabb{submesh.bounds_min, submesh.bounds_max});
-                        grow_world_box(box);
-                        out.lod_triangles += submesh.index_count / 3;
-                        GpuCluster cluster{};
-                        const SkinnedModel::Material& cluster_material = model.materials()[model.drawGroups()[group].material];
-                        const float relief = tessellatedMaterial(cluster_material) ? cluster_material.emissive.w : 0.0f;
-                        const Vec3 grow{relief, relief, relief};
-                        cluster.bounds_min = toVec4(box.min - grow, 0.0f);
-                        cluster.bounds_max = toVec4(box.max + grow, 0.0f);
-                        cluster.first_index = submesh.first_index;
-                        cluster.index_count = submesh.index_count;
-                        // Al juntar: si su lote va por mesh shaders, con los
-                        // meshlets de este nivel (lod, submesh); si no existe, se
-                        // crea sin meshlets.
-                        cluster.instance = instance + 1;  // del tramo
-                        ActorListCluster& item = out.clusters.emplace_back();
-                        item.kind = ActorListCluster::kFadeOut;
-                        item.model = actor.model;
-                        item.group = group;
-                        item.lod = from;
-                        item.submesh = i;
-                        item.closed = model.closed(from);
-                        item.cluster = cluster;
-                    }
-                    // Los lotes del nivel que entra, tambien con recorte.
-                    const std::vector<asset::SubMesh>& to_submeshes = model.lodSubmeshes(draw.lod);
-                    // (Al juntar, y solo si su lote ya existe en ese punto.)
-                    for (std::uint32_t i = 0; i < to_submeshes.size(); ++i) {
-                        const std::uint32_t group = model.lodSubmeshGroup(draw.lod, i);
-                        if (group == SkinnedModel::kNoGroup || is_virtual(to_submeshes[i])) continue;
-                        ActorListCluster& item = out.clusters.emplace_back();
-                        item.kind = ActorListCluster::kFadeInMark;
-                        item.model = actor.model;
-                        item.group = group;
-                    }
-                }
-            } else if (bones.size() > 1) {
-                // Animado con esqueleto: sus LODs comparten los vertices (y los
-                // pesos de los huesos), solo cambian los triangulos. Se elige con
-                // su esfera, como un rigido, pero con menos error en pantalla: un
-                // personaje es lo que se mira (con 4 px a 10-15 m la cara, las
-                // manos y las armas ya se deformaban): animated_lod_pixels, con
-                // el escalado de la gama. Sus sombras del sol siguen con el error
-                // de siempre (shadow_lod).
-                // Con histeresis desde el nivel del frame anterior y fundido,
-                // como los rigidos (drawCpuActors dibuja los dos niveles).
-                const bool same_model = before != nullptr && !before->per_submesh && before->model == actor.model;
-                draw.lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius, camera_position,
-                                     pixels_per_unit, oldAnimatedLods() ? 0.0f : animated_lod_pixels,
-                                     main_view && same_model ? before->lod : UINT32_MAX);
-                draw.shadow_lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius,
-                                            camera_position, pixels_per_unit);
-                if (draw.lod > 0) ++out.lod_actors;
-                if (lod_fades && !draw.shadows_only && !draw.viewmodel && !draw.smooth_fade) {
-                    update_lod_fade(draw, identity, before, same_model, static_cast<std::uint32_t>(model.lods().size()),
-                                    out.fades);
+                // Los lotes del nivel que entra, tambien con recorte.
+                const std::vector<asset::SubMesh>& to_submeshes = model.lodSubmeshes(draw.lod);
+                // (Al juntar, y solo si su lote ya existe en ese punto.)
+                for (std::uint32_t i = 0; i < to_submeshes.size(); ++i) {
+                    const std::uint32_t group = model.lodSubmeshGroup(draw.lod, i);
+                    if (group == SkinnedModel::kNoGroup || is_virtual(to_submeshes[i])) continue;
+                    ActorListCluster& item = out.clusters.emplace_back();
+                    item.kind = ActorListCluster::kFadeInMark;
+                    item.model = actor.model;
+                    item.group = group;
                 }
             }
-
-
-            // Movimiento: transform distinto del frame anterior, o animado con
-            // esqueleto (se deforma cada frame). Un actor que entra solo marca su
-            // esfera (si proyecta sombra).
-            const bool animated = !draw.per_submesh;
-            if (main_view) {
-                if (before != nullptr) {
-                    // (Las cascadas ya no se redibujan por turno si su encuadre no
-                    // cambia: lo que cambie aqui tiene que llegar como movimiento.)
-                    // (Un rigido con formas de mezcla pasa a animado y vuelve cuando
-                    // sus pesos vuelven a 0: before->animated != animated.)
-                    if (animated || before->animated != animated || before->cast_shadows != draw.cast_shadows ||
-                        before->model != draw.model || before->opacity != draw.opacity || before->layers != draw.layers ||
-                        std::memcmp(&before->transform, &draw.transform, sizeof(core::Mat4)) != 0) {
-                        out.moved_spheres.push_back(toVec4(before->center, before->radius));
-                        out.moved_spheres.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
-                        // Los animados no van en la cache de las cascadas (se dibujan
-                        // encima cada frame): moverlos no la invalida.
-                        out.moved_animated.push_back(before->animated);
-                        out.moved_animated.push_back(animated);
-                    }
-                } else {
-                    ++out.set_changes;
-                    if (draw.cast_shadows) {
-                        out.moved_spheres.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
-                        out.moved_animated.push_back(animated);
-                    }
-                }
-                ActorMotion& record = actor_motion_[k];
-                record = ActorMotion{};
-                record.id = identity;
-                record.transform = draw.transform;
-                record.to_world = rigid_to_world;
-                record.center = draw.bounds_center;
-                record.radius = draw.bounds_radius;
-                record.cast_shadows = draw.cast_shadows;
-                record.opacity = draw.opacity;
-                record.animated = animated;
-                record.per_submesh = draw.per_submesh;
-                record.lod0_bounds = draw.lod0_bounds;
-                record.lod = draw.lod;
-                record.model = draw.model;
-                record.model_revision = model_revision;
-                record.first_bounds = draw.first_bounds;
-                record.first_lod_bounds = draw.first_lod_bounds;
-                record.max_scale = draw.max_scale;
-                record.world_box = draw.world_box;
-                record.layers = draw.layers;  // (RM2-capas)
-                record.tiny = draw.tiny;
-            }
-            out.bones.insert(out.bones.end(), bones.begin(), bones.end());
-            if (draw.per_submesh) {
-                out.bones.push_back(rigid_to_world);  // la instancia (actor x hueso)
-                // Fundido de LOD: el hueco del nivel que sale (instance + 1 en
-                // sus clusteres), fuera de bone_entries: su matriz del frame
-                // anterior se copia de la de la instancia (ver abajo).
-                if (draw.lod_fade < 1.0f) {
-                    draw.lod_fade_slot = static_cast<std::uint32_t>(out.bones.size());  // del tramo
-                    out.bones.push_back(rigid_to_world);
-                }
-            }
-            draw.bone_entries =
-                static_cast<std::uint32_t>(bones.size()) + (draw.per_submesh ? 1u : 0u);
-            // Sombra del arma en primera persona (RM2-capas): una copia con el
-            // transform real (sus huesos son los mismos, en el espacio del
-            // modelo) que solo dibujan los mapas de sombras. Como un animado: va
-            // en las cascadas cada frame y sin las cajas por cluster (las del
-            // actor estan en el sitio del viewmodel).
-            if (viewmodel_shadows && draw.viewmodel && actor.cast_shadows) {
-                out.viewmodel_shadows.push_back(static_cast<std::uint32_t>(k));  // la copia, al juntar
+        } else if (bones.size() > 1) {
+            // Animado con esqueleto: sus LODs comparten los vertices (y los
+            // pesos de los huesos), solo cambian los triangulos. Se elige con
+            // su esfera, como un rigido, pero con menos error en pantalla: un
+            // personaje es lo que se mira (con 4 px a 10-15 m la cara, las
+            // manos y las armas ya se deformaban): animated_lod_pixels, con
+            // el escalado de la gama. Sus sombras del sol siguen con el error
+            // de siempre (shadow_lod).
+            // Con histeresis desde el nivel del frame anterior y fundido,
+            // como los rigidos (drawCpuActors dibuja los dos niveles).
+            const bool same_model = before != nullptr && !before->per_submesh && before->model == actor.model;
+            draw.lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius, camera_position,
+                                 pixels_per_unit, oldAnimatedLods() ? 0.0f : animated_lod_pixels,
+                                 main_view && same_model ? before->lod : UINT32_MAX);
+            draw.shadow_lod = chooseLod(model, actor_transform, draw.bounds_center, draw.bounds_radius,
+                                        camera_position, pixels_per_unit);
+            if (draw.lod > 0) ++out.lod_actors;
+            if (lod_fades && !draw.shadows_only && !draw.viewmodel && !draw.smooth_fade) {
+                update_lod_fade(draw, identity, before, same_model, static_cast<std::uint32_t>(model.lods().size()),
+                                out.fades);
             }
         }
-    };
-    core::parallelFor(chunk_count, 1, [&](std::size_t begin, std::size_t end) {
-        for (std::size_t c = begin; c < end; ++c) build_chunk(c);
-    });
 
-    // --- 3) Los tramos, en orden, a las listas del frame ---
-    list_step.reset();
-    list_step.emplace("Lista: juntar");
-    // Donde empieza cada tramo en los huesos y en las cajas.
-    std::size_t bone_total = 0;
-    std::size_t box_total = 0;
-    std::size_t lod_box_total = 0;
-    for (std::size_t c = 0; c < chunk_count; ++c) {
-        ActorListChunk& out = list.chunks[c];
-        out.bone_base = bone_total;
-        out.box_base = box_total;
-        out.lod_box_base = lod_box_total;
-        bone_total += out.bones.size();
-        box_total += out.submesh_bounds.size();
-        lod_box_total += out.lod_bounds.size();
-    }
-    bone_staging_.resize(bone_total);
-    submesh_bounds_.resize(box_total);
-    lod_bounds_.resize(lod_box_total);
-    // Huesos y cajas a su sitio y los indices de cada dibujo (y de su
-    // registro) corregidos: cada tramo en lo suyo, en paralelo.
-    core::parallelFor(chunk_count, 1, [&](std::size_t begin, std::size_t end) {
-        for (std::size_t c = begin; c < end; ++c) {
-            const ActorListChunk& out = list.chunks[c];
-            std::copy(out.bones.begin(), out.bones.end(), bone_staging_.begin() + static_cast<std::ptrdiff_t>(out.bone_base));
-            std::copy(out.submesh_bounds.begin(), out.submesh_bounds.end(),
-                      submesh_bounds_.begin() + static_cast<std::ptrdiff_t>(out.box_base));
-            std::copy(out.lod_bounds.begin(), out.lod_bounds.end(),
-                      lod_bounds_.begin() + static_cast<std::ptrdiff_t>(out.lod_box_base));
-            const auto bone_base = static_cast<std::uint32_t>(out.bone_base);
-            const auto box_base = static_cast<std::uint32_t>(out.box_base);
-            const auto lod_box_base = static_cast<std::uint32_t>(out.lod_box_base);
-            const std::size_t first = c * ActorListScratch::kChunk;
-            const std::size_t last = std::min(prepared, first + ActorListScratch::kChunk);
-            for (std::size_t k = first; k < last; ++k) {
-                ActorDraw& draw = actor_draws_[k];
-                draw.bone_offset += bone_base;
-                if (draw.lod_fade_slot != UINT32_MAX) draw.lod_fade_slot += bone_base;
-                if (draw.lod0_bounds) draw.first_bounds += box_base;
-                if (draw.per_submesh && draw.lod > 0) draw.first_lod_bounds += lod_box_base;
-                if (main_view) {
-                    actor_motion_[k].first_bounds = draw.first_bounds;
-                    actor_motion_[k].first_lod_bounds = draw.first_lod_bounds;
-                }
+
+        // Movimiento: transform distinto del frame anterior, o animado con
+        // esqueleto (se deforma cada frame). Un actor que entra solo marca su
+        // esfera (si proyecta sombra).
+        const bool animated = !draw.per_submesh;
+        // Un rigido que se mueve seguido, aparte en las sombras del sol (v42).
+        std::uint8_t moves = 0;
+        std::int8_t parks = 0;
+        double moved_at = -1e9;
+        if (main_view && before == nullptr && moving_shadows_ && entering_few_ && !animated) {
+            draw.mobile = true;
+            parks = kJustAppeared;
+            moved_at = actor_clock_;
+        }
+        if (main_view && before != nullptr && moving_shadows_) {
+            constexpr double kGap = 0.5;            // s: entre dos pasos del mismo movimiento
+            constexpr std::uint8_t kSteps = 3;      // colocarlo una vez no cuenta
+            moves = before->moves;
+            parks = before->parks;
+            moved_at = before->moved_at;
+            draw.mobile = before->mobile && !animated;
+            if (std::memcmp(&before->transform, &draw.transform, sizeof(core::Mat4)) != 0) {
+                moves = actor_clock_ - moved_at < kGap ? static_cast<std::uint8_t>(std::min(moves + 1, 250)) : std::uint8_t{1};
+                moved_at = actor_clock_;
+                draw.mobile = !animated && (draw.mobile || moves >= kSteps);
+                if (moves >= kSteps) parks = std::max<std::int8_t>(parks, 0);
+            } else if (draw.mobile && actor_clock_ - moved_at > movingRest(parks)) {
+                draw.mobile = false;
+                moves = 0;
+                if (parks < 100) ++parks;
             }
         }
-    });
-    // Lo demas en serie y en orden: los fundidos de LOD, los clusteres a sus
-    // lotes (buscados o creados como antes, actor a actor), las esferas que
-    // se movieron, las cuentas y las sombras del arma en primera persona.
-    for (std::size_t c = 0; c < chunk_count; ++c) {
-        const ActorListChunk& out = list.chunks[c];
-        const auto bone_base = static_cast<std::uint32_t>(out.bone_base);
-        for (const ActorListFade& fade : out.fades) {
-            if (fade.erase) {
-                lod_fades_.erase(fade.identity);
+        if (main_view) {
+            if (before != nullptr) {
+                // (Las cascadas ya no se redibujan por turno si su encuadre no
+                // cambia: lo que cambie aqui tiene que llegar como movimiento.)
+                // (Un rigido con formas de mezcla pasa a animado y vuelve cuando
+                // sus pesos vuelven a 0: before->animated != animated.)
+                if (animated || before->animated != animated || before->mobile != draw.mobile ||
+                    before->cast_shadows != draw.cast_shadows ||
+                    before->model != draw.model || before->opacity != draw.opacity || before->layers != draw.layers ||
+                    std::memcmp(&before->transform, &draw.transform, sizeof(core::Mat4)) != 0) {
+                    out.moved_spheres.push_back(toVec4(before->center, before->radius));
+                    out.moved_spheres.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
+                    // Los animados no van en la cache de las cascadas (se dibujan
+                    // encima cada frame): moverlos no la invalida. Lo rigido que
+                    // se mueve seguido, igual.
+                    out.moved_animated.push_back(before->animated || before->mobile);
+                    out.moved_animated.push_back(animated || draw.mobile);
+                }
             } else {
-                lod_fades_.insert_or_assign(fade.identity, fade.value);
-            }
-        }
-        for (const ActorListCluster& item : out.clusters) {
-            const SkinnedModel& model = skinned_models_[item.model];
-            if (item.kind == ActorListCluster::kFadeInMark) {
-                // Los lotes del nivel que entra de un fundido: con recorte (si ya hay).
-                if (batch_first_[item.model] == UINT32_MAX) continue;
-                const std::uint32_t batch_index = batch_of_group_[batch_first_[item.model] + item.group];
-                if (batch_index != UINT32_MAX) draw_batches_[batch_index].dissolve = true;
-                continue;
-            }
-            // Lote del (modelo, grupo): por indice, sin tabla hash.
-            if (batch_first_[item.model] == UINT32_MAX) {
-                batch_first_[item.model] = static_cast<std::uint32_t>(batch_of_group_.size());
-                batch_of_group_.resize(batch_of_group_.size() + model.drawGroups().size(), UINT32_MAX);
-            }
-            std::uint32_t& batch_index = batch_of_group_[batch_first_[item.model] + item.group];
-            if (batch_index == UINT32_MAX) {
-                batch_index = static_cast<std::uint32_t>(draw_batches_.size());
-                // El nivel que sale de un fundido, si el que entra no usa su
-                // grupo, lo crea sin meshlets (por vertices: tambien recorta).
-                const bool mesh = item.kind == ActorListCluster::kDraw && item.mesh_candidate;
-                draw_batches_.push_back(DrawBatch{item.model, item.group, 0, 0, mesh, mesh && item.closed});
-                draw_batches_.back().lod = item.lod;
-            }
-            DrawBatch& cluster_batch = draw_batches_[batch_index];
-            GpuCluster cluster = item.cluster;
-            cluster.instance += bone_base;
-            if (item.kind == ActorListCluster::kFadeOut) {
-                // Lote por mesh shaders (el del nivel que entra): el que sale
-                // va con sus meshlets. Su pipeline usa skinned.frag con el
-                // recorte puesto (kAlphaCutout), asi que la trama vale igual.
-                // Antes no entraba y el que entra se recortaba solo: el modelo
-                // se vaciaba y se rellenaba en cada cambio de LOD (parpadeo).
-                if (cluster_batch.mesh) {
-                    const SkinnedModel::MeshletRange range = model.meshletRanges(item.lod)[item.submesh];
-                    if (range.count == 0) continue;
-                    cluster.first_meshlet = range.first;
-                    cluster.meshlet_count = range.count;
-                    cluster.mesh = 1;
-                    cluster_batch.closed = cluster_batch.closed && item.closed;
-                }
-                ++cluster_batch.capacity;
-                cluster_batch.dissolve = true;
-            } else {
-                ++cluster_batch.capacity;
-                cluster_batch.closed = cluster_batch.closed && item.closed;
-                cluster_batch.dissolve = cluster_batch.dissolve || item.tint_dissolve;
-                if (cluster_batch.mesh) {
-                    const SkinnedModel::MeshletRange range = model.meshletRanges(item.lod)[item.submesh];
-                    cluster.first_meshlet = range.first;
-                    cluster.meshlet_count = range.count;
-                    cluster.mesh = 1;
+                ++out.set_changes;
+                if (draw.cast_shadows) {
+                    out.moved_spheres.push_back(toVec4(draw.bounds_center, draw.bounds_radius));
+                    out.moved_animated.push_back(animated || draw.mobile);
                 }
             }
-            cluster.group = batch_index;
-            grow_batch_bounds(cluster_batch, cluster);
-            gpu_clusters_.push_back(cluster);
+            ActorMotion& record = *motion;
+            record = ActorMotion{};
+            record.id = identity;
+            record.transform = draw.transform;
+            record.to_world = rigid_to_world;
+            record.center = draw.bounds_center;
+            record.radius = draw.bounds_radius;
+            record.cast_shadows = draw.cast_shadows;
+            record.opacity = draw.opacity;
+            record.animated = animated;
+            record.per_submesh = draw.per_submesh;
+            record.lod0_bounds = draw.lod0_bounds;
+            record.lod = draw.lod;
+            record.model = draw.model;
+            record.model_revision = model_revision;
+            record.first_bounds = draw.first_bounds;
+            record.first_lod_bounds = draw.first_lod_bounds;
+            record.max_scale = draw.max_scale;
+            record.world_box = draw.world_box;
+            record.layers = draw.layers;  // (RM2-capas)
+            record.tiny = draw.tiny;
+            record.mobile = draw.mobile;
+            record.moves = moves;
+            record.parks = parks;
+            record.moved_at = moved_at;
         }
-        moved_spheres_.insert(moved_spheres_.end(), out.moved_spheres.begin(), out.moved_spheres.end());
-        moved_sphere_animated_.insert(moved_sphere_animated_.end(), out.moved_animated.begin(), out.moved_animated.end());
-        set_changes += out.set_changes;
-        viewmodel_draws_ += out.viewmodel_draws;
-        culled_small_ += out.culled_small;
-        culled_detail_shadows_ += out.culled_detail_shadows;
-        lod_actors_ += out.lod_actors;
-        lod_triangles_ += out.lod_triangles;
+        out.bones.insert(out.bones.end(), bones.begin(), bones.end());
+        if (draw.per_submesh) {
+            out.bones.push_back(rigid_to_world);  // la instancia (actor x hueso)
+            // Fundido de LOD: el hueco del nivel que sale (instance + 1 en
+            // sus clusteres), fuera de bone_entries: su matriz del frame
+            // anterior se copia de la de la instancia (ver abajo).
+            if (draw.lod_fade < 1.0f) {
+                draw.lod_fade_slot = static_cast<std::uint32_t>(out.bones.size());  // del tramo
+                out.bones.push_back(rigid_to_world);
+            }
+        }
+        draw.bone_entries =
+            static_cast<std::uint32_t>(bones.size()) + (draw.per_submesh ? 1u : 0u);
         // Sombra del arma en primera persona (RM2-capas): una copia con el
         // transform real (sus huesos son los mismos, en el espacio del
         // modelo) que solo dibujan los mapas de sombras. Como un animado: va
         // en las cascadas cada frame y sin las cajas por cluster (las del
         // actor estan en el sitio del viewmodel).
-        for (const std::uint32_t k : out.viewmodel_shadows) {
-            const ActorDraw& source = actor_draws_[k];
-            const scene::Actor& actor = scene.actors()[source.scene_actor];
-            ActorDraw shadow = source;
-            shadow.transform = actor.transform;
-            shadow.bounds_center = actor.bounds_center;
-            shadow.bounds_radius = actor.bounds_radius;
-            shadow.per_submesh = false;
-            shadow.viewmodel = false;
-            shadow.cast_shadows = true;
-            shadow.shadows_only = true;
-            shadow.lod_fade_slot = UINT32_MAX;
-            shadow.shadow_lod = shadow.lod;
-            viewmodel_shadow_draws_.push_back(shadow);
+        if (viewmodel_shadows && draw.viewmodel && actor.cast_shadows) {
+            out.viewmodel_shadows.push_back(static_cast<std::uint32_t>(k));  // la copia, al juntar
+        }
+    };
+    ActorListView list_view;
+    if (persistent) {
+        list_view.camera_position = camera_position;
+        list_view.pixels_per_unit = pixels_per_unit;
+        list_view.texel_pixels_per_meter = texel_pixels_per_meter;
+        list_view.cull_pixels = cull_pixels;
+        list_view.orthographic = lod_camera.orthographic();
+        // Lo que decide como se dibuja cualquiera, aparte de lo suyo.
+        for (const std::uint64_t part :
+             {static_cast<std::uint64_t>(culling_mask), static_cast<std::uint64_t>(viewmodel.layers),
+              static_cast<std::uint64_t>(viewmodel_on) | static_cast<std::uint64_t>(viewmodel_shadows) << 1 |
+                  static_cast<std::uint64_t>(virtual_views) << 2 | static_cast<std::uint64_t>(lod_fades) << 3 |
+                  static_cast<std::uint64_t>(skinned_pass_.tessellationEnabled()) << 4 | static_cast<std::uint64_t>(psx()) << 5 |
+                  static_cast<std::uint64_t>(psxNow()) << 6 | static_cast<std::uint64_t>(drawRecordLightmaps()) << 7 |
+                  static_cast<std::uint64_t>(actor_detail_) << 8,
+              static_cast<std::uint64_t>(lightmap_atlas_.layers()) << 32 | static_cast<std::uint32_t>(psx_.triangles)}) {
+            list_view.key = (list_view.key ^ part) * 0x9FB21C651E98DF25ull + 1u;
+        }
+        const ActorListView::Build build = build_actor;
+        list_view.build = &build;
+        if (actorCheckWanted()) checkPersistentActors(scene, UINT32_MAX, list_view);  // (lo de antes, para comparar)
+        updatePersistentActors(scene, list_view, set_changes);
+        if (actorCheckWanted()) checkPersistentActors(scene, frame_index, list_view);
+        list_view.build = nullptr;
+    } else {
+        std::optional<core::CpuZone> list_step;  // (cada paso, su zona en Insights)
+        list_step.emplace("Lista: en orden");
+        ActorListScratch& list = actorListScratch();
+        list.prep.clear();
+        for (const scene::Actor& actor : scene.actors()) {
+            if (actor.model >= skinned_models_.size()) {
+                continue;  // Modelo sin subir a la GPU.
+            }
+            // Lo grande que se ve (pixeles): decide si el modelo sigue en la GPU.
+            // Un modelo "solo base de variantes" lo mide siempre: sube cuando una
+            // instancia lo dibuja, aunque el streaming este apagado.
+            if (model_streaming_ || scene.variantBaseOnly(actor.model)) {
+                if (model_pixels_.size() <= actor.model) model_pixels_.resize(actor.model + 1, 0.0f);
+                const float distance = std::max(core::length(actor.bounds_center - camera_position), 0.01f);
+                const float pixels = actor.bounds_radius * pixels_per_unit / distance;
+                model_pixels_[actor.model] = std::max(model_pixels_[actor.model], pixels);
+            }
+            if (texture_streaming_) {
+                if (model_texel_need_.size() <= actor.model) model_texel_need_.resize(actor.model + 1, 0.0f);
+                const float need = texelNeed(actor, camera_position, texel_pixels_per_meter, lod_camera.orthographic());
+                model_texel_need_[actor.model] = std::max(model_texel_need_[actor.model], need);
+            }
+            if (!modelResident(actor.model)) {
+                continue;  // Fuera de la GPU (streaming): vuelve en cuanto se acerque.
+            }
+            // NOCHE-PERF: movil, mas alla de la distancia de los actores (la de los
+            // bloques: no hay suelo detras), fuera del todo (dibujo y sombra).
+            if (far_cut2 > 0.0f) {
+                const Vec3 to = actor.bounds_center - camera_position;
+                const float reach = far_cut + actor.bounds_radius;
+                if (to.x * to.x + to.y * to.y + to.z * to.z > reach * reach) {
+                    ++culled_far_;
+                    continue;
+                }
+            }
+
+            const auto actor_index = static_cast<std::uint32_t>(&actor - scene.actors().data());
+            // El mismo actor en el frame anterior (vista principal): casi siempre
+            // en el siguiente hueco; si el orden cambio, por la tabla.
+            const std::uint64_t identity = actor.id != 0 ? actor.id : (kIndexIdentity | actor_index);
+            std::uint32_t before_index = UINT32_MAX;
+            if (main_view) {
+                std::uint32_t found = UINT32_MAX;
+                if (motion_cursor < previous_actor_motion_.size() && previous_actor_motion_[motion_cursor].id == identity) {
+                    found = motion_cursor;
+                } else if (!previous_actor_motion_.empty()) {
+                    if (!previous_motion_lookup_ready_) {
+                        previous_motion_lookup_.reserve(previous_actor_motion_.size());
+                        for (std::uint32_t k = 0; k < previous_actor_motion_.size(); ++k) {
+                            previous_motion_lookup_.try_emplace(previous_actor_motion_[k].id, k);
+                        }
+                        previous_motion_lookup_ready_ = true;
+                    }
+                    if (const auto it = previous_motion_lookup_.find(identity); it != previous_motion_lookup_.end()) {
+                        found = it->second;
+                    }
+                }
+                if (found != UINT32_MAX && previous_motion_matched_[found] == 0) {
+                    previous_motion_matched_[found] = 1;
+                    before_index = found;
+                    motion_cursor = found + 1;
+                }
+            }
+            // Formas de mezcla: tambien en orden (sus instancias van en el orden
+            // de los actores).
+            const std::uint32_t morph =
+                actor.blend_weights.empty() ? UINT32_MAX : addMorphInstance(scene, actor, identity, main_view);
+            list.prep.push_back(ActorListPrep{actor_index, before_index, identity, morph});
+        }
+
+        // --- 2) Cada tramo en paralelo (solo lee lo comun; escribe su hueco de
+        // actor_draws_ y actor_motion_ y sus listas) ---
+        list_step.reset();
+        list_step.emplace("Lista: tramos (hilos)");
+        const std::size_t prepared = list.prep.size();
+        actor_draws_.resize(prepared);
+        if (main_view) actor_motion_.resize(prepared);
+        const std::size_t chunk_count = (prepared + ActorListScratch::kChunk - 1) / ActorListScratch::kChunk;
+        if (list.chunks.size() < chunk_count) list.chunks.resize(chunk_count);
+        const auto build_chunk = [&](std::size_t c) {
+            ActorListChunk& out = list.chunks[c];
+            out.clear();
+            const std::size_t first = c * ActorListScratch::kChunk;
+            const std::size_t last = std::min(prepared, first + ActorListScratch::kChunk);
+            for (std::size_t k = first; k < last; ++k) {
+                const ActorListPrep& prep = list.prep[k];
+                build_actor(out, prep, actor_draws_[k], main_view ? &actor_motion_[k] : nullptr,
+                            prep.before != UINT32_MAX ? &previous_actor_motion_[prep.before] : nullptr, previous_submesh_bounds_,
+                            previous_lod_bounds_, static_cast<std::uint32_t>(k));
+            }
+        };
+        core::parallelFor(chunk_count, 1, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t c = begin; c < end; ++c) build_chunk(c);
+        });
+
+        // --- 3) Los tramos, en orden, a las listas del frame ---
+        list_step.reset();
+        list_step.emplace("Lista: juntar");
+        // Donde empieza cada tramo en los huesos y en las cajas.
+        std::size_t bone_total = 0;
+        std::size_t box_total = 0;
+        std::size_t lod_box_total = 0;
+        for (std::size_t c = 0; c < chunk_count; ++c) {
+            ActorListChunk& out = list.chunks[c];
+            out.bone_base = bone_total;
+            out.box_base = box_total;
+            out.lod_box_base = lod_box_total;
+            bone_total += out.bones.size();
+            box_total += out.submesh_bounds.size();
+            lod_box_total += out.lod_bounds.size();
+        }
+        bone_staging_.resize(bone_total);
+        submesh_bounds_.resize(box_total);
+        lod_bounds_.resize(lod_box_total);
+        // Huesos y cajas a su sitio y los indices de cada dibujo (y de su
+        // registro) corregidos: cada tramo en lo suyo, en paralelo.
+        core::parallelFor(chunk_count, 1, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t c = begin; c < end; ++c) {
+                const ActorListChunk& out = list.chunks[c];
+                std::copy(out.bones.begin(), out.bones.end(), bone_staging_.begin() + static_cast<std::ptrdiff_t>(out.bone_base));
+                std::copy(out.submesh_bounds.begin(), out.submesh_bounds.end(),
+                          submesh_bounds_.begin() + static_cast<std::ptrdiff_t>(out.box_base));
+                std::copy(out.lod_bounds.begin(), out.lod_bounds.end(),
+                          lod_bounds_.begin() + static_cast<std::ptrdiff_t>(out.lod_box_base));
+                const auto bone_base = static_cast<std::uint32_t>(out.bone_base);
+                const auto box_base = static_cast<std::uint32_t>(out.box_base);
+                const auto lod_box_base = static_cast<std::uint32_t>(out.lod_box_base);
+                const std::size_t first = c * ActorListScratch::kChunk;
+                const std::size_t last = std::min(prepared, first + ActorListScratch::kChunk);
+                for (std::size_t k = first; k < last; ++k) {
+                    ActorDraw& draw = actor_draws_[k];
+                    draw.bone_offset += bone_base;
+                    if (draw.lod_fade_slot != UINT32_MAX) draw.lod_fade_slot += bone_base;
+                    if (draw.lod0_bounds) draw.first_bounds += box_base;
+                    if (draw.per_submesh && draw.lod > 0) draw.first_lod_bounds += lod_box_base;
+                    if (main_view) {
+                        actor_motion_[k].first_bounds = draw.first_bounds;
+                        actor_motion_[k].first_lod_bounds = draw.first_lod_bounds;
+                    }
+                }
+            }
+        });
+        // Lo demas en serie y en orden: los fundidos de LOD, los clusteres a sus
+        // lotes (buscados o creados como antes, actor a actor), las esferas que
+        // se movieron, las cuentas y las sombras del arma en primera persona.
+        for (std::size_t c = 0; c < chunk_count; ++c) {
+            const ActorListChunk& out = list.chunks[c];
+            const auto bone_base = static_cast<std::uint32_t>(out.bone_base);
+            for (const ActorListFade& fade : out.fades) {
+                if (fade.erase) {
+                    lod_fades_.erase(fade.identity);
+                } else {
+                    lod_fades_.insert_or_assign(fade.identity, fade.value);
+                }
+            }
+            for (const ActorListCluster& item : out.clusters) {
+                const SkinnedModel& model = skinned_models_[item.model];
+                if (item.kind == ActorListCluster::kFadeInMark) {
+                    // Los lotes del nivel que entra de un fundido: con recorte (si ya hay).
+                    if (batch_first_[item.model] == UINT32_MAX) continue;
+                    const std::uint32_t batch_index = batch_of_group_[batch_first_[item.model] + item.group];
+                    if (batch_index != UINT32_MAX) draw_batches_[batch_index].dissolve = true;
+                    continue;
+                }
+                // Lote del (modelo, grupo): por indice, sin tabla hash.
+                if (batch_first_[item.model] == UINT32_MAX) {
+                    batch_first_[item.model] = static_cast<std::uint32_t>(batch_of_group_.size());
+                    batch_of_group_.resize(batch_of_group_.size() + model.drawGroups().size(), UINT32_MAX);
+                }
+                std::uint32_t& batch_index = batch_of_group_[batch_first_[item.model] + item.group];
+                if (batch_index == UINT32_MAX) {
+                    batch_index = static_cast<std::uint32_t>(draw_batches_.size());
+                    // El nivel que sale de un fundido, si el que entra no usa su
+                    // grupo, lo crea sin meshlets (por vertices: tambien recorta).
+                    const bool mesh = item.kind == ActorListCluster::kDraw && item.mesh_candidate;
+                    draw_batches_.push_back(DrawBatch{item.model, item.group, 0, 0, mesh, mesh && item.closed});
+                    draw_batches_.back().lod = item.lod;
+                }
+                DrawBatch& cluster_batch = draw_batches_[batch_index];
+                GpuCluster cluster = item.cluster;
+                cluster.instance += bone_base;
+                if (item.kind == ActorListCluster::kFadeOut) {
+                    // Lote por mesh shaders (el del nivel que entra): el que sale
+                    // va con sus meshlets. Su pipeline usa skinned.frag con el
+                    // recorte puesto (kAlphaCutout), asi que la trama vale igual.
+                    // Antes no entraba y el que entra se recortaba solo: el modelo
+                    // se vaciaba y se rellenaba en cada cambio de LOD (parpadeo).
+                    if (cluster_batch.mesh) {
+                        const SkinnedModel::MeshletRange range = model.meshletRanges(item.lod)[item.submesh];
+                        if (range.count == 0) continue;
+                        cluster.first_meshlet = range.first;
+                        cluster.meshlet_count = range.count;
+                        cluster.mesh = 1;
+                        cluster_batch.closed = cluster_batch.closed && item.closed;
+                    }
+                    ++cluster_batch.capacity;
+                    cluster_batch.dissolve = true;
+                } else {
+                    ++cluster_batch.capacity;
+                    cluster_batch.closed = cluster_batch.closed && item.closed;
+                    cluster_batch.dissolve = cluster_batch.dissolve || item.tint_dissolve;
+                    if (cluster_batch.mesh) {
+                        const SkinnedModel::MeshletRange range = model.meshletRanges(item.lod)[item.submesh];
+                        cluster.first_meshlet = range.first;
+                        cluster.meshlet_count = range.count;
+                        cluster.mesh = 1;
+                    }
+                }
+                cluster.group = batch_index;
+                grow_batch_bounds(cluster_batch, cluster);
+                gpu_clusters_.push_back(cluster);
+            }
+            moved_spheres_.insert(moved_spheres_.end(), out.moved_spheres.begin(), out.moved_spheres.end());
+            moved_sphere_animated_.insert(moved_sphere_animated_.end(), out.moved_animated.begin(), out.moved_animated.end());
+            set_changes += out.set_changes;
+            viewmodel_draws_ += out.viewmodel_draws;
+            culled_small_ += out.culled_small;
+            culled_detail_shadows_ += out.culled_detail_shadows;
+            lod_actors_ += out.lod_actors;
+            lod_triangles_ += out.lod_triangles;
+            // Sombra del arma en primera persona (RM2-capas): una copia con el
+            // transform real (sus huesos son los mismos, en el espacio del
+            // modelo) que solo dibujan los mapas de sombras. Como un animado: va
+            // en las cascadas cada frame y sin las cajas por cluster (las del
+            // actor estan en el sitio del viewmodel).
+            for (const std::uint32_t k : out.viewmodel_shadows) {
+                const ActorDraw& source = actor_draws_[k];
+                const scene::Actor& actor = scene.actors()[source.scene_actor];
+                ActorDraw shadow = source;
+                shadow.transform = actor.transform;
+                shadow.bounds_center = actor.bounds_center;
+                shadow.bounds_radius = actor.bounds_radius;
+                shadow.per_submesh = false;
+                shadow.viewmodel = false;
+                shadow.cast_shadows = true;
+                shadow.shadows_only = true;
+                shadow.lod_fade_slot = UINT32_MAX;
+                shadow.shadow_lod = shadow.lod;
+                viewmodel_shadow_draws_.push_back(shadow);
+            }
+        }
+
+        list_step.reset();
+        // Los que salieron (ya no estan, o no estan en la GPU): solo su esfera.
+        if (main_view) {
+            for (std::size_t k = 0; k < previous_actor_motion_.size(); ++k) {
+                if (previous_motion_matched_[k] != 0) continue;
+                ++set_changes;
+                const ActorMotion& gone = previous_actor_motion_[k];
+                if (!gone.cast_shadows) continue;
+                moved_spheres_.push_back(toVec4(gone.center, gone.radius));
+                moved_sphere_animated_.push_back(gone.animated || gone.mobile);
+            }
         }
     }
-
-    list_step.reset();
+    if (!persistent) fillDrawLites();
+    gatherAnimatedCasters();
     list_zone.reset();
-    // Los que salieron (ya no estan, o no estan en la GPU): solo su esfera.
     if (main_view) {
-        for (std::size_t k = 0; k < previous_actor_motion_.size(); ++k) {
-            if (previous_motion_matched_[k] != 0) continue;
-            ++set_changes;
-            const ActorMotion& gone = previous_actor_motion_[k];
-            if (!gone.cast_shadows) continue;
-            moved_spheres_.push_back(toVec4(gone.center, gone.radius));
-            moved_sphere_animated_.push_back(gone.animated);
-        }
         // La sombra del arma en primera persona (RM2-capas) se mueve con la
         // camara: sus esferas de ahora y del frame anterior redibujan las
         // luces locales que toca (como un animado).
@@ -2984,9 +3054,14 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
 
     // --- Vectores de movimiento: cada matriz del frame anterior, en el mundo ---
     // Van detras de las de este frame (el shader suma motion_offset_). Un
-    // actor nuevo (o con otro modelo) no se movio: usa las de ahora.
-    {
+    // actor nuevo (o con otro modelo) no se movio: usa las de ahora. (La lista
+    // conservada ya las lleva en su sitio.)
+    if (!persistent) {
         CR_FX_ZONE("Huesos del frame anterior");
+        // (Con la principal por la lista conservada, aqui solo llegan las otras
+        // vistas: si hace un rato de la ultima, no es "el frame anterior".)
+        if (other_bones_frame_ + 1 < lod_fade_frame_) last_bone_ranges_.clear();
+        other_bones_frame_ = lod_fade_frame_;
         const std::size_t count = bone_staging_.size();
         std::vector<core::Mat4>& world_now = world_bones_now_;
         std::vector<BoneRange>& ranges_now = bone_ranges_now_;
@@ -3070,45 +3145,53 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     // vertices al dibujarlos. Luego sus huecos de comando, seguidos.
     std::optional<core::CpuZone> batch_zone;
     batch_zone.emplace("Lotes y clusteres");
-    std::vector<std::uint32_t> order(draw_batches_.size());
-    for (std::uint32_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
-        const DrawBatch& x = draw_batches_[a];
-        const DrawBatch& y = draw_batches_[b];
-        return x.model != y.model ? x.model < y.model : x.group < y.group;
-    });
-    std::vector<std::uint32_t> remap(draw_batches_.size());
-    std::vector<DrawBatch> sorted;
-    sorted.reserve(draw_batches_.size());
-    std::uint32_t slot_count = 0;
-    for (std::uint32_t i = 0; i < order.size(); ++i) {
-        remap[order[i]] = i;
-        DrawBatch batch = draw_batches_[order[i]];
-        batch.first_slot = slot_count;
-        slot_count += batch.capacity;
-        sorted.push_back(batch);
-    }
-    draw_batches_.swap(sorted);
-    for (GpuCluster& cluster : gpu_clusters_) {
-        cluster.group = remap[cluster.group];
-        cluster.first_slot = draw_batches_[cluster.group].first_slot;
-    }
-    const auto group_count = static_cast<std::uint32_t>(draw_batches_.size());
+    if (persistent) {
+        uploadPersistentClusters(frame_index);
+    } else {
+        std::vector<std::uint32_t> order(draw_batches_.size());
+        for (std::uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
+            const DrawBatch& x = draw_batches_[a];
+            const DrawBatch& y = draw_batches_[b];
+            return x.model != y.model ? x.model < y.model : x.group < y.group;
+        });
+        std::vector<std::uint32_t> remap(draw_batches_.size());
+        std::vector<DrawBatch> sorted;
+        sorted.reserve(draw_batches_.size());
+        std::uint32_t slot_count = 0;
+        for (std::uint32_t i = 0; i < order.size(); ++i) {
+            remap[order[i]] = i;
+            DrawBatch batch = draw_batches_[order[i]];
+            batch.first_slot = slot_count;
+            slot_count += batch.capacity;
+            sorted.push_back(batch);
+        }
+        draw_batches_.swap(sorted);
+        for (GpuCluster& cluster : gpu_clusters_) {
+            cluster.group = remap[cluster.group];
+            cluster.first_slot = draw_batches_[cluster.group].first_slot;
+        }
+        const auto group_count = static_cast<std::uint32_t>(draw_batches_.size());
 
-    // Modo compatible (moviles): el escenario se dibuja con el culling de la
-    // CPU (drawCpuActors), sin comandos indirectos generados en la GPU: varios
-    // drivers de movil no aplican bien su firstInstance y el culling usa 5
-    // storage buffers (el minimo garantizado es 4).
-    if (device_.compatMode()) {
-        gpu_clusters_.clear();
-        draw_batches_.clear();
-    }
-    {
-        const auto culling_start = std::chrono::steady_clock::now();
-        gpu_culling_.setClusters(device_, frame_index, gpu_clusters_, group_count, slot_count,
-                                 camera_buffers_);
-        frame_timings_.culling_ms +=
-            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - culling_start).count();
+        // Modo compatible (moviles): el escenario se dibuja con el culling de la
+        // CPU (drawCpuActors), sin comandos indirectos generados en la GPU: varios
+        // drivers de movil no aplican bien su firstInstance y el culling usa 5
+        // storage buffers (el minimo garantizado es 4).
+        if (device_.compatMode()) {
+            gpu_clusters_.clear();
+            draw_batches_.clear();
+        }
+        draw_slot_count_ = slot_count;
+        draw_batch_order_.resize(draw_batches_.size());
+        for (std::uint32_t i = 0; i < draw_batch_order_.size(); ++i) draw_batch_order_[i] = i;  // (ya ordenados)
+        {
+            const auto culling_start = std::chrono::steady_clock::now();
+            gpu_culling_.setClusters(device_, frame_index, gpu_clusters_, group_count, slot_count,
+                                     camera_buffers_);
+            forgetPersistentUploads(frame_index);
+            frame_timings_.culling_ms +=
+                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - culling_start).count();
+        }
     }
 
     // Escala de los niveles de detalle de los arboles: sus distancias son
@@ -3126,9 +3209,13 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
     // La escena de rayos: los escenarios (rigidos) que conoce, el terreno y
     // los arboles cercanos. Solo si se usa el trazado; si lleva un rato sin
     // usarse, se libera (su memoria de video).
-    for (ActorDraw& draw : actor_draws_) draw.in_tlas = false;
+    if (!persistent || tlas_marks_) {
+        for (ActorDraw& draw : actor_draws_) draw.in_tlas = false;
+        if (persistent) tlas_marks_ = false;
+    }
     rt_shadow_casters_complete_ = false;
     if (rayTracingWanted() && !isolated()) {
+        tlas_marks_ = true;
         rt_idle_ = false;
         // Personajes animados en la TLAS: como mucho los kRtSkinnedActors mas
         // cercanos (cada uno, su piel en la GPU y el reajuste de su BLAS cada
@@ -3289,6 +3376,13 @@ void VulkanRenderer::updateActors(const scene::Scene& scene, std::uint32_t frame
         return;
     }
 
+    if (persistent) {
+        CR_FX_ZONE("Huesos a la GPU");
+        uploadPersistentBones(frame_index);  // (y los registros por dibujo)
+        if (actorCheckWanted() && lod_fade_frame_ % 5 == 0) checkPersistentUploads(frame_index);
+        writeMorphFrame(frame_index);
+        return;
+    }
     {
         CR_FX_ZONE("Huesos a la GPU");
         ensureBoneCapacity(frame_index, bone_staging_.size());
@@ -3349,30 +3443,30 @@ void VulkanRenderer::buildActorGrid() {
     actor_grid_start_.assign(kActorGridBuckets + 1, 0u);
     actor_grid_items_.clear();
     actor_grid_large_.clear();
-    const auto in_grid = [](const ActorDraw& draw) { return draw.bounds_radius <= kActorGridCell; };
-    for (const ActorDraw& draw : actor_draws_) {
-        if (!draw.cast_shadows || !in_grid(draw)) continue;
+    const auto in_grid = [](const DrawLite& draw) { return draw.radius <= kActorGridCell; };
+    for (const DrawLite& draw : draw_lites_) {
+        if ((draw.flags & kLiteCasts) == 0 || !in_grid(draw)) continue;
         const std::uint32_t bucket =
-            actorGridBucket(actorGridCell(draw.bounds_center.x, kActorGridCell),
-                            actorGridCell(draw.bounds_center.z, kActorGridCell), kActorGridBuckets);
+            actorGridBucket(actorGridCell(draw.center.x, kActorGridCell),
+                            actorGridCell(draw.center.z, kActorGridCell), kActorGridBuckets);
         ++actor_grid_start_[bucket + 1];
-        actor_grid_margin_ = std::max(actor_grid_margin_, draw.bounds_radius);
+        actor_grid_margin_ = std::max(actor_grid_margin_, draw.radius);
     }
     for (std::uint32_t b = 0; b < kActorGridBuckets; ++b) actor_grid_start_[b + 1] += actor_grid_start_[b];
     actor_grid_items_.resize(actor_grid_start_[kActorGridBuckets]);
     // Cursor de escritura de cada cubeta: el inicio (se recupera al final).
     std::vector<std::uint32_t>& cursor = actor_grid_query_;
     cursor.assign(actor_grid_start_.begin(), actor_grid_start_.end() - 1);
-    for (std::uint32_t i = 0; i < actor_draws_.size(); ++i) {
-        const ActorDraw& draw = actor_draws_[i];
-        if (!draw.cast_shadows) continue;
+    for (std::uint32_t i = 0; i < draw_lites_.size(); ++i) {
+        const DrawLite& draw = draw_lites_[i];
+        if ((draw.flags & kLiteCasts) == 0) continue;
         if (!in_grid(draw)) {
             actor_grid_large_.push_back(i);
             continue;
         }
         const std::uint32_t bucket =
-            actorGridBucket(actorGridCell(draw.bounds_center.x, kActorGridCell),
-                            actorGridCell(draw.bounds_center.z, kActorGridCell), kActorGridBuckets);
+            actorGridBucket(actorGridCell(draw.center.x, kActorGridCell),
+                            actorGridCell(draw.center.z, kActorGridCell), kActorGridBuckets);
         actor_grid_items_[cursor[bucket]++] = i;
     }
     cursor.clear();
@@ -3410,37 +3504,104 @@ const std::vector<std::uint32_t>& VulkanRenderer::actorsNear(const Vec3& positio
     return out;
 }
 
-bool VulkanRenderer::animatedShadowInCascade(const ActorDraw& draw, std::uint32_t cascade) const {
+void VulkanRenderer::fillDrawLites() {
+    draw_lites_.resize(actor_draws_.size());
+    core::parallelFor(actor_draws_.size(), 2048, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t d = begin; d < end; ++d) draw_lites_[d] = liteOf(actor_draws_[d]);
+    });
+}
+
+void VulkanRenderer::gatherAnimatedCasters() {
+    animated_casters_.clear();
+    for (std::uint32_t d = 0; d < draw_lites_.size(); ++d) {
+        const std::uint32_t flags = draw_lites_[d].flags;
+        if ((flags & kLiteCasts) != 0 && (flags & (kLiteRigid | kLiteMobile)) != kLiteRigid) animated_casters_.push_back(d);
+    }
+}
+
+const std::vector<std::uint32_t>& VulkanRenderer::shadowCasters(float texel_world_size, ShadowActors which,
+                                                                std::uint32_t layer_mask) {
+    const int drawing = shadow_cascade_drawing_;
+    const bool sliced = shadow_slices_valid_ && drawing >= 0 && drawing < static_cast<int>(scene::kShadowCascadeCount);
+    const std::uint32_t slice = sliced ? static_cast<std::uint32_t>(drawing) : 0u;
+    const core::Frustum& slice_view = shadow_slice_frustums_[slice];
+    const float pad = shadow_slice_pad_[slice];
+    // (En los niveles lejanos, texel y medio: lo menudo es ruido.)
+    const float min_radius = texel_world_size * (drawing >= static_cast<int>(scene::kShadowCascadeCount)
+                                                     ? std::max(budget_.shadowMinTexels(), 1.5f)
+                                                     : budget_.shadowMinTexels());
+    const auto casts = [&](const DrawLite& lite) {
+        constexpr std::uint32_t kNeeded = kLiteCasts | kLiteShown;
+        if ((lite.flags & kNeeded) != kNeeded || !scene::layersVisible(lite.layers, layer_mask)) return false;
+        const bool rigid = (lite.flags & kLiteRigid) != 0;
+        const bool still = rigid && (lite.flags & kLiteMobile) == 0;
+        if (which != ShadowActors::All && (which == ShadowActors::Animated) == still) return false;
+        if (rigid && texel_world_size > 0.0f && lite.radius < min_radius) return false;
+        if (!still && drawing >= 0 &&
+            !animatedShadowInCascade(lite.center, lite.radius, static_cast<std::uint32_t>(drawing))) {
+            return false;
+        }
+        if (!sliced) return true;
+        const float reach = shadowSweep(slice, lite.center.y + lite.radius);
+        return slice_view.intersectsSwept(lite.center, lite.center + shadow_light_travel_ * reach, lite.radius + pad);
+    };
+    constexpr std::size_t kDraws = 2048;  // por tramo
+    const std::size_t count = draw_lites_.size();
+    const std::size_t chunks = (count + kDraws - 1) / kDraws;
+    if (shadow_caster_chunks_.size() < chunks) shadow_caster_chunks_.resize(chunks);
+    core::parallelFor(chunks, 1, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t c = begin; c < end; ++c) {
+            std::vector<std::uint32_t>& out = shadow_caster_chunks_[c];
+            out.clear();
+            const std::size_t last = std::min(count, (c + 1) * kDraws);
+            for (std::size_t d = c * kDraws; d < last; ++d) {
+                if (casts(draw_lites_[d])) out.push_back(static_cast<std::uint32_t>(d));
+            }
+        }
+    });
+    shadow_casters_.clear();
+    for (std::size_t c = 0; c < chunks; ++c) {
+        shadow_casters_.insert(shadow_casters_.end(), shadow_caster_chunks_[c].begin(), shadow_caster_chunks_[c].end());
+    }
+    return shadow_casters_;
+}
+
+bool VulkanRenderer::animatedShadowInCascade(const Vec3& center, float radius, std::uint32_t cascade) const {
     // Los pixeles a una profundidad de vista leen la cascada de ese tramo:
     // la sombra de un animado solo hace falta en los tramos donde puede caer
     // (su esfera mas lo larga que es su sombra con este sol), con margen. Los
     // tramos son los de cascades_ (este frame): el margen (10-15 % del corte
     // y 1 m) cubre lo que la camara se haya movido desde que la cascada se
     // dibujo (se fuerza a redibujar al pasar del 10 % de su alcance).
-    if (cascade >= scene::kShadowCascadeCount) return animatedShadowFar(draw, far_animated_.texel_world_size);
+    if (cascade >= scene::kShadowCascadeCount) return animatedShadowFar(center, radius, far_animated_.texel_world_size);
     const float from = cascade == 0 ? 0.0f : cascades_.cascade(cascade - 1).split_distance * 0.85f;
     const float to = cascades_.cascade(cascade).split_distance * 1.15f;
-    const float depth = core::dot(draw.bounds_center - shadow_view_position_, shadow_view_forward_);
-    const float reach = draw.bounds_radius * (1.0f + 2.0f * shadow_length_per_meter_) + 1.0f;
+    const float depth = core::dot(center - shadow_view_position_, shadow_view_forward_);
+    const float reach = radius * (1.0f + 2.0f * shadow_length_per_meter_) + 1.0f;
     return depth + reach >= from && depth - reach <= to;
 }
 
 std::uint32_t VulkanRenderer::chooseLod(const SkinnedModel& model, const core::Mat4& to_world,
                                         const core::Vec3& center, float radius,
                                         const core::Vec3& camera_position, float pixels_per_unit,
-                                        float pixel_limit, std::uint32_t current) const {
-    if (psxLimited(model)) return model.limitedLod();  // a cualquier distancia, como en aquella consola
-    if (!post_.lods || model.lods().empty()) {
-        return 0;
-    }
+                                        float pixel_limit, std::uint32_t current, BoxShape shape) const {
     // Escala mayor del objeto: el error del LOD esta en unidades del modelo.
     const auto column = [&](int c) {
         return core::length(core::Vec3{to_world.m[c][0], to_world.m[c][1], to_world.m[c][2]});
     };
-    const float scale = std::max({column(0), column(1), column(2)});
-    // Distancia al punto mas cercano de su esfera: conservador (con la camara
-    // dentro, LOD0).
-    const float distance = core::length(center - camera_position) - radius;
+    const float scale = model.lods().empty() ? 1.0f : std::max(column(0), std::max(column(1), column(2)));
+    return chooseLodScaled(model, scale, center, radius, camera_position, pixels_per_unit, pixel_limit, current, shape);
+}
+
+std::uint32_t VulkanRenderer::chooseLodScaled(const SkinnedModel& model, float scale, const core::Vec3& center,
+                                              float radius, const core::Vec3& camera_position, float pixels_per_unit,
+                                              float pixel_limit, std::uint32_t current, BoxShape shape) const {
+    if (psxLimited(model)) return model.limitedLod();  // a cualquier distancia, como en aquella consola
+    if (!post_.lods || model.lods().empty()) {
+        return 0;
+    }
+    // (conservador: con la camara dentro, LOD0)
+    const float distance = nearestDistance(center, radius, shape, camera_position);
     if (distance <= 0.01f) {
         return 0;
     }
@@ -3516,11 +3677,108 @@ std::uint32_t VulkanRenderer::shadowLod(const SkinnedModel& model, float max_sca
     return 0;
 }
 
-void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
-                                        std::uint32_t frame_index,
-                                        const core::Mat4& light_view_projection,
-                                        const Vec3& light_position, float range,
+VulkanRenderer::ActorShadowJob VulkanRenderer::prepareActorShadows(std::uint32_t frame_index,
+                                                                   const core::Mat4& light_view_projection,
+                                                                   const Vec3& light_position, float range,
+                                                                   float texel_world_size, ShadowActors which,
+                                                                   std::uint32_t layer_mask) {
+    ActorShadowJob job;
+    job.frame_index = frame_index;
+    job.light_view_projection = light_view_projection;
+    job.light_position = light_position;
+    job.range = range;
+    job.texel_world_size = texel_world_size;
+    job.which = which;
+    job.layer_mask = layer_mask;
+    // Luces locales: solo los actores de las celdas que alcanza (rejilla), no
+    // todos (cada cara de cada luz los recorria enteros).
+    // Mapas del sol (v42): solo los que pueden dejar sombra (shadowCasters).
+    const bool local = range > 0.0f;
+    job.casters = local ? &actorsNear(light_position, range) : &shadowCasters(texel_world_size, which, layer_mask);
+    // Y detras, la sombra del arma en primera persona (RM2-capas): sus copias
+    // con el transform real (no estan en la rejilla de las luces locales). Solo
+    // en las sombras de las luces (cascadas del sol y luces locales): el mapa
+    // de la lluvia y el del cielo (shadow_cascade_drawing_ = -1) no la llevan.
+    const bool light_shadow = local || shadow_cascade_drawing_ >= 0;
+    job.candidates = job.casters->size() + (light_shadow ? viewmodel_shadow_draws_.size() : 0u);
+    if (shadow_pieces_.empty()) shadow_pieces_.resize(1);
+    return job;
+}
+
+void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                                        const core::Mat4& light_view_projection, const Vec3& light_position, float range,
                                         float texel_world_size, ShadowActors which, std::uint32_t layer_mask) {
+    const ActorShadowJob job = prepareActorShadows(frame_index, light_view_projection, light_position, range,
+                                                   texel_world_size, which, layer_mask);
+    recordActorShadowRange(cmd, job, 0, job.candidates, shadow_pieces_[0]);
+    finishActorShadows(cmd, job, 1);
+}
+
+void VulkanRenderer::finishActorShadows(const vk::raii::CommandBuffer& cmd, const ActorShadowJob& job, std::size_t pieces) {
+    virtual_shadow_scratch_.clear();
+    for (std::size_t p = 0; p < pieces; ++p) {
+        const ActorShadowPiece& piece = shadow_pieces_[p];
+        shadow_draw_calls_ += piece.draw_calls;
+        shadow_submeshes_ += piece.submeshes;
+        if (piece.surface && !isolated()) surface_shadow_frame_ = frame_count_;
+        virtual_shadow_scratch_.insert(virtual_shadow_scratch_.end(), piece.virtual_draws.begin(), piece.virtual_draws.end());
+    }
+    recordVirtualShadows(cmd, job.light_view_projection, job.texel_world_size);
+}
+
+void VulkanRenderer::beginSunMap(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, const vk::RenderingInfo& info,
+                                 const vk::Viewport& viewport, const vk::Rect2D& scissor, int cascade,
+                                 const core::Mat4& light_view_projection, float texel_world_size, ShadowActors which) {
+    const auto set_area = [&](const vk::raii::CommandBuffer& out) {
+        out.setViewport(0, viewport);
+        out.setScissor(0, scissor);
+    };
+    // Cascada que se dibuja: los actores se filtran por su tramo (animados) y por
+    // su trozo de vista (sombra barrida). Se restaura despues: el mapa de lluvia y
+    // las luces locales no se filtran.
+    const int previous_cascade = shadow_cascade_drawing_;
+    shadow_cascade_drawing_ = cascade;
+    const ActorShadowJob job = prepareActorShadows(frame_index, light_view_projection, {}, 0.0f, texel_world_size, which,
+                                                   sun_shadow_layers_);
+    constexpr std::size_t kGrain = 96;  // actores por tramo, como poco
+    const std::size_t pieces = psx() ? 1 : parallel_commands_.pieces(job.candidates, kGrain);
+    if (pieces > 1) {
+        if (shadow_pieces_.size() < pieces) shadow_pieces_.resize(pieces);
+        ParallelCommands::Target target;
+        target.depth = shadow_map_.format();
+        vk::RenderingInfo part = info;
+        part.flags |= vk::RenderingFlagBits::eSuspending;
+        parallel_commands_.record(cmd, part, target, pieces, [&](const vk::raii::CommandBuffer& out, std::size_t piece) {
+            set_area(out);
+            recordActorShadowRange(out, job, ParallelCommands::firstOf(job.candidates, pieces, piece),
+                                   ParallelCommands::firstOf(job.candidates, pieces, piece + 1), shadow_pieces_[piece]);
+        });
+        part.flags = info.flags | vk::RenderingFlagBits::eResuming;
+        compat::beginRendering(cmd, part);
+        set_area(cmd);
+    } else {
+        compat::beginRendering(cmd, info);
+        set_area(cmd);
+        recordActorShadowRange(cmd, job, 0, job.candidates, shadow_pieces_[0]);
+    }
+    finishActorShadows(cmd, job, pieces);
+    shadow_cascade_drawing_ = previous_cascade;
+}
+
+// Un tramo de las sombras de actores de un mapa. Lo llaman varios hilos a la vez:
+// solo lee del renderizador, y escribe en `cmd` y en `piece`.
+void VulkanRenderer::recordActorShadowRange(const vk::raii::CommandBuffer& cmd, const ActorShadowJob& job, std::size_t first,
+                                            std::size_t last, ActorShadowPiece& piece) {
+    const std::uint32_t frame_index = job.frame_index;
+    const core::Mat4& light_view_projection = job.light_view_projection;
+    const Vec3& light_position = job.light_position;
+    const float range = job.range;
+    const float texel_world_size = job.texel_world_size;
+    const ShadowActors which = job.which;
+    const std::uint32_t layer_mask = job.layer_mask;
+    piece.virtual_draws.clear();  // geometria virtualizada: sus dibujos, al final
+    piece.draw_calls = piece.submeshes = 0;
+    piece.surface = false;
     // Las cascadas se dibujan con depth clamp (range == 0): lo que queda entre
     // el sol y la cascada tambien proyecta sombra dentro, asi que no se
     // descarta por el plano cercano.
@@ -3555,22 +3813,20 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
         mesh_pipeline_bound = false;
     };
 
-    std::vector<std::uint32_t>& visible = shadow_scratch_;
-    virtual_shadow_scratch_.clear();  // geometria virtualizada: sus dibujos, al final
-
-    // Luces locales: solo los actores de las celdas que alcanza (rejilla), no
-    // todos (cada cara de cada luz los recorria enteros).
-    const std::vector<std::uint32_t>* nearby = local ? &actorsNear(light_position, range) : nullptr;
-    const std::size_t listed = nearby != nullptr ? nearby->size() : actor_draws_.size();
-    // Y detras, la sombra del arma en primera persona (RM2-capas): sus copias
-    // con el transform real (no estan en la rejilla de las luces locales). Solo
-    // en las sombras de las luces (cascadas del sol y luces locales): el mapa
-    // de la lluvia y el del cielo (shadow_cascade_drawing_ = -1) no la llevan.
-    const bool light_shadow = local || shadow_cascade_drawing_ >= 0;
-    const std::size_t candidates = listed + (light_shadow ? viewmodel_shadow_draws_.size() : 0u);
-    for (std::size_t n = 0; n < candidates; ++n) {
-        const ActorDraw& draw = n >= listed ? viewmodel_shadow_draws_[n - listed]
-                                            : actor_draws_[nearby != nullptr ? (*nearby)[n] : n];
+    std::vector<std::uint32_t>& visible = piece.visible;
+    const std::vector<std::uint32_t>& casters = *job.casters;
+    const std::size_t listed = casters.size();
+    for (std::size_t n = first; n < last; ++n) {
+        const bool own = n < listed;  // de actor_draws_
+        if (own && local) {
+            // Lo mismo que abajo, sin traer su ActorDraw.
+            const DrawLite& lite = draw_lites_[casters[n]];
+            if ((lite.flags & kLiteCasts) == 0 || !scene::layersVisible(lite.layers, layer_mask)) continue;
+            const float reach = range + lite.radius;
+            const Vec3 offset = lite.center - light_position;
+            if (core::dot(offset, offset) > reach * reach) continue;
+        }
+        const ActorDraw& draw = own ? actor_draws_[casters[n]] : viewmodel_shadow_draws_[n - listed];
         if (!draw.cast_shadows) {
             continue;  // MeshRenderer con "Proyecta sombras" apagado.
         }
@@ -3580,8 +3836,8 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
         if (draw.opacity <= 0.002f) {
             continue;  // MeshRenderer.alpha = 0: ni se ve ni hace sombra.
         }
-        if (which != ShadowActors::All && (which == ShadowActors::Animated) == draw.per_submesh) {
-            continue;  // cache de las cascadas: estaticos o animados
+        if (which != ShadowActors::All && (which == ShadowActors::Animated) == (draw.per_submesh && !draw.mobile)) {
+            continue;  // cache de las cascadas: estaticos o animados (y lo rigido que se mueve)
         }
         if (local) {
             const float reach = range + draw.bounds_radius;
@@ -3615,7 +3871,7 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
         const float slice_reach =
             slice != nullptr ? shadowSweep(slice_index, draw.bounds_center.y + draw.bounds_radius) : 0.0f;
         const float slice_pad = slice != nullptr ? shadow_slice_pad_[slice_index] : 0.0f;
-        if (slice != nullptr &&
+        if (slice != nullptr && !own &&  // (los demas ya lo pasaron: shadowCasters)
             !slice->intersectsSwept(draw.bounds_center, draw.bounds_center + shadow_light_travel_ * slice_reach,
                                     draw.bounds_radius + slice_pad)) {
             continue;
@@ -3677,15 +3933,15 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
         };
         // Geometria virtualizada (recordVirtualShadows): lo opaco, cluster a cluster con
         // el error de este mapa. Aqui queda lo demas del modelo.
-        const bool virtual_shadow = !local && texel_world_size > 0.0f && draw.virtual_shadow;
+        const bool virtual_shadow = own && !local && texel_world_size > 0.0f && draw.virtual_shadow;
         if (virtual_shadow) {
             if (frustum.intersects(draw.world_box) && keep_cluster(draw.world_box)) {
-                virtual_shadow_scratch_.push_back(static_cast<std::uint32_t>(n));
+                piece.virtual_draws.push_back(casters[n]);
             }
             if (virtual_models_[draw.model].all) continue;
         }
         if (lod == draw.lod) {
-            shadow_submeshes_ += forEachVisibleSubmesh(draw, frustum, [&](std::uint32_t i) {
+            piece.submeshes += forEachVisibleSubmesh(draw, frustum, [&](std::uint32_t i) {
                 const core::Aabb* box = submeshBox(draw, i);
                 if (!keep_cluster(box != nullptr ? *box : draw.world_box)) return;
                 visible.push_back(i);
@@ -3693,7 +3949,7 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
         } else if (lod == 0) {
             ActorDraw full = draw;
             full.lod = 0;
-            shadow_submeshes_ += forEachVisibleSubmesh(full, frustum, [&](std::uint32_t i) {
+            piece.submeshes += forEachVisibleSubmesh(full, frustum, [&](std::uint32_t i) {
                 if (!keep_cluster(lod0Box(draw, i))) return;
                 visible.push_back(i);
             });
@@ -3710,7 +3966,7 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
                 for (std::uint32_t i = 0; i < submeshes.size(); ++i) {
                     if (!model.materials()[submeshes[i].material].transparent) visible.push_back(i);
                 }
-                shadow_submeshes_ += static_cast<std::uint32_t>(visible.size());
+                piece.submeshes += static_cast<std::uint32_t>(visible.size());
             }
         }
         if (virtual_shadow) {
@@ -3789,7 +4045,7 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
                     *skinned_pass_.meshShadowLayout(),
                     vk::ShaderStageFlagBits::eTaskEXT | vk::ShaderStageFlagBits::eMeshEXT, 0, mesh_push);
                 cmd.drawMeshTasksEXT((run_count + 31) / 32, 1, 1);
-                ++shadow_draw_calls_;
+                ++piece.draw_calls;
                 run_count = 0;
             };
             for (const std::uint32_t i : visible) {
@@ -3854,7 +4110,7 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
             const auto flush = [&]() {
                 if (run_count == 0) return;
                 cmd.drawIndexed(run_count, 1, run_first, 0, 0);
-                ++shadow_draw_calls_;
+                ++piece.draw_calls;
                 run_count = 0;
             };
             for (const std::uint32_t i : visible) {
@@ -3921,7 +4177,7 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *skinned_pass_.shadowLayout(), 1,
                                    *model.materialSet(submesh.material), nullptr);
             cmd.drawIndexed(submesh.index_count, 1, submesh.first_index, 0, 0);
-            ++shadow_draw_calls_;
+            ++piece.draw_calls;
         }
 
         // --- .crshader con vertex(): la sombra se mueve con los vertices ---
@@ -3958,11 +4214,10 @@ void VulkanRenderer::recordActorShadows(const vk::raii::CommandBuffer& cmd,
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *skinned_pass_.shadowLayout(), 1,
                                    *model.materialSet(submesh.material), nullptr);
             cmd.drawIndexed(submesh.index_count, 1, submesh.first_index, 0, 0);
-            ++shadow_draw_calls_;
-            if (!isolated()) surface_shadow_frame_ = frame_count_;
+            ++piece.draw_calls;
+            piece.surface = true;
         }
     }
-    recordVirtualShadows(cmd, light_view_projection, texel_world_size);
 }
 
 void VulkanRenderer::bindPlantShadow(std::uint32_t frame_index) {
@@ -4095,7 +4350,7 @@ void VulkanRenderer::updateLightingDescriptors() {
             environment_hdr_info.imageView = *environment_.view();
         }
 
-        std::array<vk::WriteDescriptorSet, 31> writes{};
+        std::array<vk::WriteDescriptorSet, 32> writes{};
 
         writes[0].dstSet = *lighting_sets_[i];
         writes[0].dstBinding = 0;
@@ -4283,6 +4538,16 @@ void VulkanRenderer::updateLightingDescriptors() {
 
         // (Los reflejos del barniz por rayos, LightingPass::kCoatBinding: writeGlassTargets.)
 
+        // La superficie de cada texel de la GI, para ampliarla.
+        vk::DescriptorImageInfo gi_guide_info{};
+        gi_guide_info.sampler = *rain_sampler_;
+        gi_guide_info.imageView = *gi_guide_.view();
+        gi_guide_info.imageLayout = vk::ImageLayout::eGeneral;
+        writes[31].dstSet = *lighting_sets_[i];
+        writes[31].dstBinding = LightingPass::kGiGuideBinding;
+        writes[31].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        writes[31].setImageInfo(gi_guide_info);
+
         // Modo compatible: el layout no tiene todos (16 texturas).
         std::vector<vk::WriteDescriptorSet> used;
         for (const vk::WriteDescriptorSet& w : writes) {
@@ -4378,6 +4643,10 @@ void VulkanRenderer::updateGlassDescriptors() {
     // El fondo visto a traves del agua: su color y su normal, sin la luz de fuera.
     water_pass_.setSurface({*lighting_pass_.sampler(), *gbuffer_.albedo().view(), vk::ImageLayout::eShaderReadOnlyOptimal},
                            {*lighting_pass_.sampler(), *gbuffer_.normal().view(), vk::ImageLayout::eShaderReadOnlyOptimal});
+    std::array<vk::Buffer, kMaxFramesInFlight> cameras{};
+    for (std::uint32_t i = 0; i < kMaxFramesInFlight; ++i) cameras[i] = *camera_buffers_[i].handle();
+    water_sight_.setTargets(device_, cameras, sizeof(GpuCamera), *lighting_pass_.sampler(), gbuffer_.depth(), scene_color_,
+                            glass_source_);
 }
 
 void VulkanRenderer::updatePostDescriptors() {
@@ -4520,8 +4789,7 @@ void VulkanRenderer::updatePostDescriptors() {
         vk::WriteDescriptorSet ssgi_camera = write;
         ssgi_camera.dstSet = *ssgi_sets_[i];
         device_.handle().updateDescriptorSets(ssgi_camera, nullptr);
-        write_texture(ssgi_sets_[i], 1, ssgi_pass_.sampler(), gbuffer_.depth(),
-                      compat::depthReadOnlyLayout());
+        write_texture(ssgi_sets_[i], 1, rain_sampler_, gi_guide_, vk::ImageLayout::eGeneral);  // (entera: sin filtro)
         write_texture(ssgi_sets_[i], 2, ssgi_pass_.sampler(), gbuffer_.normal(), kRead);
         write_view(ssgi_sets_[i], 3, ssgi_pass_.sampler(), ssr_pyramids_.colorView(), kRead);
         for (std::uint32_t cube = 0; cube < ReflectionProbe::kCubeCount; ++cube) {
@@ -4628,6 +4896,18 @@ void VulkanRenderer::updatePostDescriptors() {
             write_storage_image(guides_set, 8, rr_normal_roughness_);
         }
 
+        // Guia: profundidad y normal del G-buffer -> las dos juntas a media
+        // resolucion.
+        {
+            const vk::raii::DescriptorSet& guide_set = gi_guide_sets_[i];
+            vk::WriteDescriptorSet guide_camera = write;
+            guide_camera.dstSet = *guide_set;
+            device_.handle().updateDescriptorSets(guide_camera, nullptr);
+            write_texture(guide_set, 1, rain_sampler_, gbuffer_.depth(), compat::depthReadOnlyLayout());
+            write_texture(guide_set, 2, rain_sampler_, gbuffer_.normal(), kRead);
+            write_storage_image(guide_set, 3, gi_guide_);
+        }
+
         // Temporal: raw (este frame) + historia -> acumulada, momentos, varianza
         // (cada ojo de VR con su historia).
         const vk::raii::Sampler& gi_sampler = gi_temporal_pass_.sampler();
@@ -4668,16 +4948,11 @@ void VulkanRenderer::updatePostDescriptors() {
             for (std::uint32_t iteration = 0; iteration < kGiAtrousIterations; ++iteration) {
                 const vk::raii::DescriptorSet& set =
                     gi_atrous_sets_[(i * 3 + variant) * kGiAtrousIterations + iteration];
-                vk::WriteDescriptorSet atrous_camera = write;
-                atrous_camera.dstSet = *set;
-                device_.handle().updateDescriptorSets(atrous_camera, nullptr);
-                write_texture(set, 1, gi_sampler, gbuffer_.depth(),
-                              compat::depthReadOnlyLayout());
-                write_texture(set, 2, gi_sampler, gbuffer_.normal(), kRead);
-                write_texture(set, 3, gi_sampler, *colors[iteration], kGeneral);
-                write_texture(set, 4, gi_sampler, *variances[iteration], kGeneral);
-                write_storage_image(set, 5, *colors[iteration + 1]);
-                write_storage_image(set, 6, *variances[iteration + 1]);
+                write_texture(set, 0, rain_sampler_, gi_guide_, kGeneral);
+                write_texture(set, 1, gi_sampler, *colors[iteration], kGeneral);
+                write_texture(set, 2, gi_sampler, *variances[iteration], kGeneral);
+                write_storage_image(set, 3, *colors[iteration + 1]);
+                write_storage_image(set, 4, *variances[iteration + 1]);
             }
         }
 
@@ -5373,7 +5648,8 @@ void VulkanRenderer::createRenderTargets() {
         device_.compatMode() ? 1u : std::min<std::uint32_t>(7u, std::bit_width(std::max(extent.width, extent.height)));
     glass_source_.create(device_, extent, kHdrFormat,
                          vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst |
-                             vk::ImageUsageFlagBits::eTransferSrc,
+                             vk::ImageUsageFlagBits::eTransferSrc |
+                             (device_.conditionalRenderingSupported() ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlags{}),
                          vk::ImageAspectFlagBits::eColor, 1, vk::Format::eUndefined, nullptr, glass_mips);
     // Profundidad propia del agua (copia de la de la escena + las olas).
     water_depth_.create(device_, extent, device_.depthFormat(),
@@ -5605,6 +5881,12 @@ void VulkanRenderer::createRenderTargets() {
             image->create(device_, half, kHdrFormat, filter_usage,
                           vk::ImageAspectFlagBits::eColor);
         }
+        // (Con las demas desde aqui: layout General y a cero.)
+        gi_guide_.create(device_, half, vk::Format::eR16G16B16A16Uint,
+                         vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                             vk::ImageUsageFlagBits::eTransferDst,
+                         vk::ImageAspectFlagBits::eColor);
+        filter_images.push_back(&gi_guide_);
         device_.submitOneTime([&](const vk::raii::CommandBuffer& cmd) {
             std::vector<vk::ImageMemoryBarrier2> to_general;
             for (VulkanImage* image : filter_images) {
@@ -5724,6 +6006,7 @@ void VulkanRenderer::createRenderTargets() {
             {&rr_normal_roughness_, "RrNormalRoughness"},
             {&gi_raw_, "GiRaw"},
             {&gi_image_, "Gi"},
+            {&gi_guide_, "GiGuide"},
             {&gi_history_, "GiHistory"},
             {&probe_capture_, "ProbeCapture"},
             {&upscale_target_, "UpscaleTarget"},
@@ -5748,7 +6031,15 @@ void VulkanRenderer::createRenderTargets() {
     scene_history_valid_ = false;
 }
 
+const vk::raii::CommandBuffer& VulkanRenderer::freshCommands() {
+    const vk::raii::CommandBuffer& cmd = command_buffers_[current_frame_];
+    cmd.reset();
+    parallel_commands_.begin(current_frame_);
+    return cmd;
+}
+
 void VulkanRenderer::createCommandObjects() {
+    parallel_commands_.create(device_);
     vk::CommandPoolCreateInfo pool_info{};
     pool_info.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer;
     pool_info.queueFamilyIndex = device_.queueFamilies().graphics;
@@ -5828,8 +6119,10 @@ void VulkanRenderer::clearModels() {
     coat_rays_wanted_ = false;
     // Las cajas guardadas de los actores eran de estos modelos.
     model_revision_.clear();
+    model_material_revision_.clear();
     actor_motion_.clear();
     previous_actor_motion_.clear();
+    dropPersistentActors();
 }
 
 void VulkanRenderer::uploadModels(const scene::Scene& scene) {
@@ -5859,6 +6152,7 @@ void VulkanRenderer::uploadModels(const scene::Scene& scene) {
 }
 
 void VulkanRenderer::setLoadingBoost(bool on) {
+    loading_boost_ = on;
     if (on) {
         // La mitad de los nucleos, entre 3 y 8 (4 en un movil: la memoria).
         const unsigned cores = std::max(2u, std::thread::hardware_concurrency());
@@ -5868,7 +6162,9 @@ void VulkanRenderer::setLoadingBoost(bool on) {
         constexpr unsigned kCap = 8;
 #endif
         const unsigned jobs = std::clamp(cores / 2u, 3u, kCap);
-        max_append_jobs_ = jobs;
+        // Mas en la cola que hilos: uno que termina coge el siguiente sin esperar a la
+        // proxima sincronizacion (los que esperan turno aun no ocupan memoria).
+        max_append_jobs_ = jobs * 4;
         device_.setStreamingThreads(static_cast<int>(jobs));
     } else {
         max_append_jobs_ = 3;
@@ -5930,8 +6226,11 @@ void VulkanRenderer::uploadNewModels(const scene::Scene& scene) {
         }
         return first_need[model - first_new];
     };
-    std::size_t in_flight = static_cast<std::size_t>(
-        std::count_if(model_jobs_.begin(), model_jobs_.end(), [](const ModelJob& job) { return job.append; }));
+    // (En la pantalla de carga los que ya acabaron no cuentan: entran en orden y,
+    // detras de uno grande, tenian parados a todos los hilos.)
+    std::size_t in_flight = static_cast<std::size_t>(std::count_if(model_jobs_.begin(), model_jobs_.end(), [&](ModelJob& job) {
+        return job.append && !(loading_boost_ && modelJobReady(job));
+    }));
     const auto total = static_cast<std::uint32_t>(scene.models().size());
     for (auto i = static_cast<std::uint32_t>(skinned_models_.size()); i < total && in_flight < kMaxAppendJobs; ++i) {
         if (modelJobPending(i) || scene.variantBaseOnly(i)) continue;  // (el base, arriba: sin subir)
@@ -6017,8 +6316,7 @@ void VulkanRenderer::installModel(const scene::Scene& scene, std::uint32_t index
         bindRenderTextures(index);
     }
     bumpModelRevision(index);  // las cajas guardadas de sus actores ya no valen
-    triangle_count_ = 0;
-    for (const auto& model : scene.models()) triangle_count_ += model->indices.size() / 3;
+    triangles_dirty_ = true;
     // Sombras cacheadas: solo si cambio de verdad (el streaming sube la misma
     // malla; rehacer todas las sombras por eso era otro tiron).
     if (!restore) staticGeometryChanged();
@@ -6120,8 +6418,11 @@ void VulkanRenderer::applyShadowCache() {
     cascades_clear_ = false;
 }
 
-void VulkanRenderer::recreateSwapchain() {
+void VulkanRenderer::recreateSwapchain(bool keep_targets) {
     framebuffer_resized_ = false;
+    const vk::Extent2D output_before = swapchain_.isValid() ? swapchain_.extent() : vk::Extent2D{};
+    const vk::Extent2D render_before = render_extent_;
+    const bool hdr_before = swapchain_.hdrActive();
 
     if (!swapchain_.recreate(window_width_, window_height_)) {
         return;  // Ventana minimizada.
@@ -6130,8 +6431,12 @@ void VulkanRenderer::recreateSwapchain() {
     // El G-buffer tiene el tamano de la swapchain: se rehace con ella, y los
     // descriptores de la pasada de iluminacion apuntan a las nuevas vistas.
     applyEffectiveGraphics();  // otro tamano: otro tope de VRAM
-    targets_dirty_ = false;    // (se rehacen ahora)
     computeRenderExtent();
+    // Otro vsync u otra latencia: con todo del mismo tamano, solo la swapchain. (En HDR
+    // la interfaz va a imagenes de su tamano y su formato: entero.)
+    keep_targets = keep_targets && !targets_dirty_ && !shadow_map_dirty_ && swapchain_.extent() == output_before &&
+                   render_extent_ == render_before && !hdr_before && !swapchain_.hdrActive();
+    targets_dirty_ = false;    // (se rehacen ahora)
     if (shadow_map_dirty_) {
         device_.waitIdle();
         // Primero se suelta lo que sobra (DLSS o Ray Reconstruction, segun el
@@ -6151,12 +6456,16 @@ void VulkanRenderer::recreateSwapchain() {
         shadow_cache_layout_ready_ = false;
         cascades_clear_ = false;
     }
-    gbuffer_.create(device_, render_extent_);
-    createRenderTargets();
+    if (!keep_targets) {
+        gbuffer_.create(device_, render_extent_);
+        createRenderTargets();
+    }
     createOutputTargets();  // salida HDR / baja latencia de la swapchain nueva
-    updateLightingDescriptors();
-    updatePostDescriptors();
-    ++scene_image_generation_;
+    if (!keep_targets) {
+        updateLightingDescriptors();
+        updatePostDescriptors();
+        ++scene_image_generation_;
+    }
 
     const vk::SemaphoreCreateInfo semaphore_info{};
     render_finished_.clear();
@@ -6384,8 +6693,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         !xr_view_frame_ && render_extent_.width > 0 && render_extent_.height > 0) {
         const std::uint32_t width = render_extent_.width;
         const std::uint32_t height = render_extent_.height;
-        const std::uint32_t tile = std::max({(width + kMaxLightTileColumns - 1) / kMaxLightTileColumns,
-                                             (height + kMaxLightTileRows - 1) / kMaxLightTileRows, 16u});
+        const std::uint32_t tile = std::max((width + kMaxLightTileColumns - 1) / kMaxLightTileColumns, std::max((height + kMaxLightTileRows - 1) / kMaxLightTileRows, 16u));
         const std::uint32_t columns = (width + tile - 1) / tile;
         const std::uint32_t rows = (height + tile - 1) / tile;
         light_data.light_tiles[0] = light_data.light_tiles[1] = tile;
@@ -6850,7 +7158,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         view.shadow_interval = post_.cloud_shadow_interval;
         view.active = cloudsActive();
         // El cielo nublado en todas direcciones: algo lo refleja, no solo da luz.
-        view.dome = rayTracingActive() || !water_pass_.empty();
+        view.dome = rayTracingActive() || (!water_pass_.empty() && !(water_sight_on_ && water_sight_.hidden()));
         view.isolated = isolated();
         view.probe = capturing_;
         view.second_eye = xrSecondEye();
@@ -6886,7 +7194,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         const float u = sun_clip.x / sun_clip.w * 0.5f + 0.5f;
         const float v = sun_clip.y / sun_clip.w * 0.5f + 0.5f;
         sun_screen_uv_ = core::Vec2{u, v};
-        const float outside = std::max({-u, u - 1.0f, -v, v - 1.0f, 0.0f});
+        const float outside = std::max(-u, std::max(u - 1.0f, std::max(-v, std::max(v - 1.0f, 0.0f))));
         sun_screen_weight_ = (1.0f - smoothstepf(0.0f, 0.15f, outside)) *
                              smoothstepf(-0.02f, 0.08f, lights.sky.to_sun.y);
     }
@@ -6896,7 +7204,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         light_shaft_push_.sun_uv = core::Vec2{u, v};
 
         // Se apagan poco a poco cuando el sol sale de la pantalla o se pone.
-        const float outside = std::max({-u, u - 1.0f, -v, v - 1.0f, 0.0f});
+        const float outside = std::max(-u, std::max(u - 1.0f, std::max(-v, std::max(v - 1.0f, 0.0f))));
         light_shaft_push_.intensity = (1.0f - smoothstepf(0.0f, 0.6f, outside)) *
                                       smoothstepf(-0.02f, 0.08f, lights.sky.to_sun.y);
     }
@@ -7062,10 +7370,7 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         // La cache de lo estatico solo con animados que proyectan sombra (se
         // crea al frame siguiente; se suelta tras ~10 s sin ninguno).
         if (!isolated() && !xrSecondEye()) {
-            const bool animated = sun_cascades && (!viewmodel_shadow_draws_.empty() ||
-                                                   std::any_of(actor_draws_.begin(), actor_draws_.end(), [](const ActorDraw& d) {
-                                                       return !d.per_submesh && d.cast_shadows;
-                                                   }));
+            const bool animated = sun_cascades && (!viewmodel_shadow_draws_.empty() || !animated_casters_.empty());
             if (animated) shadow_cache_used_frame_ = frame_count_;
             const bool want = shadow_map_.canCacheStatic() && !(shadow_memory_tight_ && shadow_map_.resolution() >= 4096) &&
                               (animated || (shadow_map_.hasStaticCache() && frame_count_ - shadow_cache_used_frame_ < 600));
@@ -7108,14 +7413,17 @@ void VulkanRenderer::updateUniforms(const scene::Scene& scene, const scene::Came
         // Actores animados (esqueleto) que proyectan sombra dentro de una cascada.
         const auto animated_inside = [this](const scene::ShadowCascade& cascade, std::uint32_t index) {
             const core::Frustum frustum(cascade.light_view_projection, /*ignore_near=*/true);
+            const float min_radius = cascade.texel_world_size * budget_.shadowMinTexels();
             const auto inside = [&](const ActorDraw& draw) {
-                if (draw.per_submesh || !draw.cast_shadows) return false;
+                if (!draw.cast_shadows) return false;
+                if (draw.per_submesh && (!draw.mobile || draw.bounds_radius < min_radius)) return false;
                 if (!animatedShadowInCascade(draw, index)) return false;  // su sombra no cae en esta cascada
                 const Vec3 r{draw.bounds_radius, draw.bounds_radius, draw.bounds_radius};
                 return frustum.intersects(core::Aabb{draw.bounds_center - r, draw.bounds_center + r});
             };
             // (Y la sombra del arma en primera persona, RM2-capas.)
-            return std::any_of(actor_draws_.begin(), actor_draws_.end(), inside) ||
+            return std::any_of(animated_casters_.begin(), animated_casters_.end(),
+                               [&](std::uint32_t d) { return inside(actor_draws_[d]); }) ||
                    std::any_of(viewmodel_shadow_draws_.begin(), viewmodel_shadow_draws_.end(), inside);
         };
         // Con el path tracing en tiempo real la sombra de las superficies la
@@ -7339,6 +7647,12 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
     if (!swapchain_.isValid()) {
         return;
     }
+    if (dlss_awaited_ && !dlss_.starting()) finishDlssStart();
+    if (triangles_dirty_) {
+        triangles_dirty_ = false;
+        triangle_count_ = 0;
+        for (const auto& model : scene.models()) triangle_count_ += model->indices.size() / 3;
+    }
     // Salida de imagen (VulkanRendererOutput.cpp): otra LUT .cube y, con baja
     // latencia, la espera antes del frame (si el bucle no la hizo ya).
     updateColorLut();
@@ -7436,6 +7750,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
 
     // Resultado del culling en GPU de la ultima vez que se uso este hueco.
     const GpuCulling::Stats culling = gpu_culling_.readStats(current_frame_);
+    if (drawn_report_wait_ > 0) --drawn_report_wait_;
     virtual_geometry_.readStats(current_frame_, virtual_view_stats_);
     // VR con las vistas del casco dibujadas: la ventana solo enseña la ultima
     // (sin volver a dibujar la escena: costaba lo mismo que el casco y lo
@@ -7524,6 +7839,8 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
         // Sesgo de LOD por gama (F2-8), con el presupuesto adaptativo: la
         // palanca Lod multiplica encima.
         if (budget_.enabled() && tierBiasActive()) post_.lod_pixel_error *= lodScaleFor(hardware_.tier);
+        if (lod_pixel_error_ == 0.0f) post_.lods = false;
+        if (lod_pixel_error_ > 0.0f) post_.lod_pixel_error = lod_pixel_error_;
         if (const SceneDrawMode mode = drawModeNow();
             mode == SceneDrawMode::Unlit || mode == SceneDrawMode::Wireframe || lightmapDebugView() > 0) {
             post_.auto_exposure = false;
@@ -7721,8 +8038,7 @@ void VulkanRenderer::drawFrameUnguarded(const scene::Scene& scene, bool present)
 
     device.resetFences(*fence);
 
-    const vk::raii::CommandBuffer& cmd = command_buffers_[current_frame_];
-    cmd.reset();
+    const vk::raii::CommandBuffer& cmd = freshCommands();
     presenting_ = present;
     stage = TimingClock::now();
     {
@@ -8154,8 +8470,7 @@ void VulkanRenderer::captureProbeFace(const scene::Scene& scene) {
     // huesos y lightmaps. Sin el registro de movimiento ni la histeresis:
     // eso es de la vista principal y ya se hizo.
     {
-        const std::uint32_t slot_count =
-            draw_batches_.empty() ? 0u : draw_batches_.back().first_slot + draw_batches_.back().capacity;
+        const std::uint32_t slot_count = draw_slot_count_;
         gpu_culling_.setClusters(device_, current_frame_, gpu_clusters_,
                                  static_cast<std::uint32_t>(draw_batches_.size()), slot_count, camera_buffers_);
         if (!bone_staging_.empty()) {
@@ -8181,8 +8496,7 @@ void VulkanRenderer::captureProbeFace(const scene::Scene& scene) {
 
     device_.handle().resetFences(*fence);
 
-    const vk::raii::CommandBuffer& cmd = command_buffers_[current_frame_];
-    cmd.reset();
+    const vk::raii::CommandBuffer& cmd = freshCommands();
     cmd.begin(vk::CommandBufferBeginInfo{});
 
     // Vegetacion: recorte desde la cara (sus sombras y su G-buffer se dibujan
@@ -8319,6 +8633,11 @@ void VulkanRenderer::markPass(const vk::raii::CommandBuffer& cmd, std::uint32_t 
     }
 }
 
+void VulkanRenderer::markDetail(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, const char* name) {
+    if (gpu_detail_) gpu_profiler_.mark(cmd, frame_index, name);
+    if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*name);
+}
+
 void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
                                          std::uint32_t image_index, std::uint32_t frame_index) {
     cmd.begin(vk::CommandBufferBeginInfo{});
@@ -8355,9 +8674,13 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     last_shadow_draw_calls_ = shadow_draw_calls_;
     shadow_draw_calls_ = 0;
     total_submeshes_ = 0;
-    for (const ActorDraw& draw : actor_draws_) {
-        total_submeshes_ +=
-            static_cast<std::uint32_t>(skinned_models_[draw.model].submeshes().size());
+    if (actor_lists_persistent_) {
+        total_submeshes_ = persistentActorStats().submeshes;  // (las lleva contadas)
+    } else {
+        for (const ActorDraw& draw : actor_draws_) {
+            total_submeshes_ +=
+                static_cast<std::uint32_t>(skinned_models_[draw.model].submeshes().size());
+        }
     }
 
     // Terrenos: lo esculpido/pintado desde el frame anterior, y sus trozos
@@ -8419,7 +8742,16 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
     water_pass_.setLowestQuality(mobile_level_ == 0 || simpleLighting());
     water_pass_.setCamera(camera_position_, -Vec3{camera_view_.m[0][2], camera_view_.m[1][2], camera_view_.m[2][2]},
                           camera_view_projection_, !isolated() && !xrSecondEye());
+    // Si se ve agua lo decide la GPU en este mismo cuadro (WaterSight.h). Solo en
+    // la vista principal: las demas la dibujan siempre.
+    const bool sight = water_sight_on_ && water_sight_.ready() && !isolated() && !capturing_ && !xr_view_frame_ &&
+                       !water_pass_.empty();
+    if (sight) water_sight_.start(cmd, frame_index);
+    if (!isolated() && !xrSecondEye()) water_pass_.setUnseen(sight && water_sight_.hidden());
     water_pass_.prepare(frame_index);
+    const float pixel = 2.0f / std::max(std::abs(camera_projection_.m[1][1]) * static_cast<float>(render_extent_.height), 1.0e-6f);
+    const bool flat = camera_projection_.m[2][3] == 0.0f;
+    water_sighted_ = sight && water_pass_.sightPlaces(view_layers_, flat ? 0.0f : pixel, flat ? pixel : 0.0f, water_places_);
     // Oceano FFT: el oleaje de este frame (compute + mipmaps), una vez por
     // frame; las vistas aisladas usan el ultimo.
     if (!isolated() && !xrSecondEye() && !water_pass_.empty()) {
@@ -8484,11 +8816,16 @@ void VulkanRenderer::recordCommandBuffer(const vk::raii::CommandBuffer& cmd,
         markPass(cmd, frame_index, "Oclusion del cielo");
     }
     recordGeometryPass(cmd, frame_index);
+    recordDrawnReport(cmd);
     recordWaterWet(cmd, frame_index);
     recordFluidWet(cmd, frame_index);
     markPass(cmd, frame_index, "Geometria + culling");
     recordSsaoPass(cmd, frame_index);
     markPass(cmd, frame_index, "SSAO");
+    if (water_sighted_) {
+        water_sight_.look(cmd, frame_index, water_places_);
+        markDetail(cmd, frame_index, "Agua: se ve");
+    }
     recordCloudPass(cmd, frame_index);
     markPass(cmd, frame_index, "Nubes");
     recordSsgiPass(cmd, frame_index);
@@ -8703,7 +9040,14 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
 
     // Una cascada en `view`: borrada y con lo que diga `which`, o (sin borrar)
     // solo los animados encima de lo que ya hay.
+    static const bool cascade_marks = std::getenv("CRAMION_SHADOW_MARKS") != nullptr;
     const auto draw_cascade = [&](const vk::raii::ImageView& view, std::uint32_t cascade, ShadowActors which) {
+        static constexpr std::array<const char*, 4> kStill = {"Cascada 0", "Cascada 1", "Cascada 2", "Cascada 3"};
+        static constexpr std::array<const char*, 4> kMoving = {"Cascada 0: lo que se mueve", "Cascada 1: lo que se mueve",
+                                                               "Cascada 2: lo que se mueve", "Cascada 3: lo que se mueve"};
+        const char* const name = (which == ShadowActors::Animated ? kMoving : kStill)[cascade & 3u];
+        const bool counted = cascade_marks && gpu_detail_;
+        if (counted) gpu_profiler_.countBegin(cmd, frame_index, name);
         vk::RenderingAttachmentInfo depth_attachment{};
         depth_attachment.imageView = *view;
         depth_attachment.imageLayout = compat::depthAttachmentLayout();
@@ -8717,29 +9061,23 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
         rendering_info.layerCount = 1;
         rendering_info.pDepthAttachment = &depth_attachment;
 
-        compat::beginRendering(cmd, rendering_info);
         // Con las sombras apagadas (o sin quien lea las cascadas: sol
         // horneado) basta con dejar el mapa limpio: todo queda a profundidad
         // maxima, o sea, sin nada que ocluya.
-        if (sun_cascades_needed_) {
-            cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width),
-                                            static_cast<float>(extent.height), 0.0f, 1.0f});
-            cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, extent});
+        if (!sun_cascades_needed_) {
+            compat::beginRendering(cmd, rendering_info);
+        } else {
             const core::Mat4& light_view_projection = rendered_cascades_[cascade].light_view_projection;
-            // Cascada que se dibuja: recordActorShadows filtra por su tramo
-            // (animados) y por su trozo de vista (sombra barrida). Se restaura
-            // despues: el mapa de lluvia y las luces locales no se filtran.
-            const int previous_cascade = shadow_cascade_drawing_;
-            shadow_cascade_drawing_ = static_cast<int>(cascade);
             const bool marks = device_.checkpointsEnabled();  // (diagnostico de cuelgues)
             static const char kActorsMark[] = "Sombras: actores";
             static const char kTerrainMark[] = "Sombras: terreno";
             static const char kVoxelMark[] = "Sombras: voxeles";
             static const char kFoliageMark[] = "Sombras: vegetacion";
             if (marks) cmd.setCheckpointNV(*kActorsMark);
-            recordActorShadows(cmd, frame_index, light_view_projection, {}, 0.0f,
-                               rendered_cascades_[cascade].texel_world_size, which, sun_shadow_layers_);
-            shadow_cascade_drawing_ = previous_cascade;
+            beginSunMap(cmd, frame_index, rendering_info,
+                        vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f},
+                        vk::Rect2D{vk::Offset2D{0, 0}, extent}, static_cast<int>(cascade), light_view_projection,
+                        rendered_cascades_[cascade].texel_world_size, which);
             if (which != ShadowActors::Animated) {
                 const scene::SunShadowVolume volume = cascadeVolume(cascade);
                 // Con los trozos de este frame (prepare() ya paso): la firma
@@ -8810,12 +9148,9 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
         }
         compat::endRendering(cmd);
         // Diagnostico (CRAMION_SHADOW_MARKS=1): el tiempo de GPU de cada
-        // cascada por separado en el perfilador.
-        static const bool cascade_marks = std::getenv("CRAMION_SHADOW_MARKS") != nullptr;
-        if (cascade_marks) {
-            static constexpr std::array<const char*, 4> kNames = {"Cascada 0", "Cascada 1", "Cascada 2", "Cascada 3"};
-            markPass(cmd, frame_index, kNames[cascade & 3u]);
-        }
+        // cascada por separado en el perfilador, lo que se mueve aparte.
+        if (counted) gpu_profiler_.countEnd(cmd, frame_index);
+        if (cascade_marks) markPass(cmd, frame_index, name);
     };
 
     if (!cached) {
@@ -8926,6 +9261,7 @@ void VulkanRenderer::recordShadowPass(const vk::raii::CommandBuffer& cmd,
                       layer_copies(restore));
         barrier(map, vk::ImageLayout::eTransferDstOptimal, compat::depthAttachmentLayout(), Stage::eTransfer,
                 Access::eTransferWrite, depth_stages, depth_access);
+        if (cascade_marks) markPass(cmd, frame_index, "Cascadas: copias");
     } else {
         barrier(map, map_layout, compat::depthAttachmentLayout(), map_src_stage, map_src_access, depth_stages,
                 depth_access);
@@ -9173,7 +9509,7 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
     if (virtual_scenery) virtual_geometry_.recordEarly(cmd, frame_index);
     // GPU-CUELGUE: marcas finas dentro de la geometria (solo checkpoints NVIDIA, sin medir):
     // los cuelgues de 1.0.3x quedaban "despues de Nubes" sin saber en que parte.
-    if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: culling 0");
+    markDetail(cmd, frame_index, "Geometria: culling 0");
 
     // --- Los tres destinos pasan a destino de color ---
     std::array<vk::ImageMemoryBarrier2, GBuffer::kColorAttachmentCount + 1> barriers{};
@@ -9207,10 +9543,11 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
     dependency.setImageMemoryBarriers(barriers);
     compat::pipelineBarrier(cmd, dependency);
 
-    // Abre el pase de geometria: limpiando (fase temprana) o conservando lo
-    // ya dibujado (fase tardia).
-    const auto begin_rendering = [&](bool clear) {
-        std::array<vk::RenderingAttachmentInfo, GBuffer::kColorAttachmentCount> color_attachments{};
+    // El pase de geometria: limpiando (fase temprana) o conservando lo ya
+    // dibujado (fase tardia).
+    std::array<vk::RenderingAttachmentInfo, GBuffer::kColorAttachmentCount> color_attachments{};
+    vk::RenderingAttachmentInfo depth_attachment{};
+    const auto opening = [&](bool clear, vk::RenderingFlags flags) {
         for (std::size_t i = 0; i < attachments.size(); ++i) {
             color_attachments[i].imageView = *attachments[i]->view();
             color_attachments[i].imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
@@ -9223,7 +9560,6 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
                 vk::ClearValue{vk::ClearColorValue{0.0f, 0.0f, 0.0f, 0.0f}};
         }
 
-        vk::RenderingAttachmentInfo depth_attachment{};
         depth_attachment.imageView = *gbuffer_.depth().view();
         depth_attachment.imageLayout = compat::depthAttachmentLayout();
         depth_attachment.loadOp = clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad;
@@ -9237,27 +9573,66 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
         // Modo compatible: 4 destinos (sin el modelo de sombreado).
         rendering_info.colorAttachmentCount = GBuffer::activeColorAttachments();
         rendering_info.pDepthAttachment = &depth_attachment;
-
-        compat::beginRendering(cmd, rendering_info);
-        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width),
+        rendering_info.flags = flags;
+        return rendering_info;
+    };
+    const auto set_area = [&](const vk::raii::CommandBuffer& out) {
+        out.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent.width),
                                         static_cast<float>(extent.height), 0.0f, 1.0f});
-        cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, extent});
+        out.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, extent});
+    };
+    const auto begin_rendering = [&](bool clear, vk::RenderingFlags flags = {}) {
+        compat::beginRendering(cmd, opening(clear, flags));
+        set_area(cmd);
+    };
+    // v42: los lotes de una fase, entre varios hilos si son muchos (`pieces` > 1).
+    // Van en su propio trozo de la pasada, que se queda en suspenso: antes y
+    // despues se sigue dibujando en la misma, sin volver a cargar ni a guardar nada.
+    using Part = vk::RenderingFlagBits;
+    const auto draw_batches = [&](std::uint32_t phase, std::size_t pieces, const vk::RenderingInfo& info) {
+        ParallelCommands::Target target;
+        const auto formats = gbuffer_.colorFormats();
+        std::copy(formats.begin(), formats.end(), target.colors.begin());
+        target.color_count = GBuffer::activeColorAttachments();
+        target.depth = gbuffer_.depthFormat();
+        parallel_commands_.record(cmd, info, target, pieces, [&](const vk::raii::CommandBuffer& out, std::size_t piece) {
+            set_area(out);
+            recordClusterBatches(out, frame_index, phase, ParallelCommands::firstOf(shown_batches_.size(), pieces, piece),
+                                 ParallelCommands::firstOf(shown_batches_.size(), pieces, piece + 1));
+        });
+    };
+    constexpr std::size_t kBatchGrain = 96;  // lotes por tramo, como poco
+    const auto pieces_of = [&](std::uint32_t phase) -> std::size_t {
+        if (!prepareClusterDraws(frame_index, phase)) return 0;
+        return psx() ? 1 : parallel_commands_.pieces(shown_batches_.size(), kBatchGrain);
     };
 
     // --- Fase temprana: animados + lo que era visible ---
-    begin_rendering(/*clear=*/true);
+    const std::size_t early_pieces = gpu_scenery && (debug_skip_ & 8u) == 0 ? pieces_of(0) : 0;
+    begin_rendering(/*clear=*/true, early_pieces > 1 ? vk::RenderingFlags(Part::eSuspending) : vk::RenderingFlags{});
     // El arma en primera persona, la primera: tapa lo de detras (RM-capas).
     if ((debug_skip_ & 2u) == 0) drawViewmodelActors(cmd, frame_index, extent);
+    if (gpu_detail_) gpu_profiler_.countBegin(cmd, frame_index, "Geometria: animados");
     if ((debug_skip_ & 2u) == 0) drawCpuActors(cmd, frame_index);
+    if (gpu_detail_) gpu_profiler_.countEnd(cmd, frame_index);
+    markDetail(cmd, frame_index, "Geometria: animados");
     // El escenario visible el frame anterior antes que el terreno: en una
     // ciudad el suelo de las calles y las plazas tapa el terreno de debajo, y
     // con el terreno primero se sombreaba entero (su shader es de los mas
     // caros: alturas, pesos y hasta 8 capas) para que luego lo pisara todo.
     // Asi la prueba de profundidad lo descarta antes del shader. La
     // profundidad final es la misma y todo sigue entrando en la Hi-Z.
-    if (gpu_scenery && (debug_skip_ & 8u) == 0) drawGpuClusters(cmd, frame_index, 0);
+    if (early_pieces > 1) {
+        compat::endRendering(cmd);
+        draw_batches(0, early_pieces, opening(/*clear=*/true, Part::eResuming | Part::eSuspending));
+        begin_rendering(/*clear=*/true, Part::eResuming);
+    } else if (early_pieces == 1) {
+        if (gpu_detail_) gpu_profiler_.countBegin(cmd, frame_index, "Geometria: clusters");
+        recordClusterBatches(cmd, frame_index, 0, 0, shown_batches_.size());
+        if (gpu_detail_) gpu_profiler_.countEnd(cmd, frame_index);
+    }
     if (virtual_scenery) drawVirtualGeometry(cmd, frame_index, 0);
-    if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: clusters");
+    markDetail(cmd, frame_index, "Geometria: clusters");
     // El terreno, pronto: tapa mucho y entra en la piramide Hi-Z.
     // (Cada terreno, con su hierba, si la culling mask de esta vista ve sus capas: RM2-capas.)
     terrain_pass_.setViewLayers(view_layers_);
@@ -9266,17 +9641,17 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
     // recortadas para la camara de pantalla y en un cubo de 128 no se notan.
     if (!capturing_ && (debug_skip_ & 16u) == 0) terrain_pass_.recordGrassGBuffer(cmd, frame_index, skin_sets_[frame_index]);
     if ((debug_skip_ & 16u) == 0) terrain_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
-    if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: terreno y hierba");
+    markDetail(cmd, frame_index, "Geometria: terreno y hierba");
     // Los voxeles tambien tapan mucho: pronto, de cerca a lejos.
     if ((debug_skip_ & 1u) == 0 && scene::layersVisible(voxel_layers_, view_layers_)) {
         voxel_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
     }
-    if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: voxeles");
+    markDetail(cmd, frame_index, "Geometria: voxeles");
     // Vegetacion: una llamada indirecta por especie (sus 3 niveles).
     if ((debug_skip_ & 32u) == 0 && scene::layersVisible(foliage_layers_, view_layers_)) {
         foliage_pass_.recordGBuffer(cmd, frame_index, skin_sets_[frame_index]);
     }
-    if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: vegetacion");
+    markDetail(cmd, frame_index, "Geometria: vegetacion");
     compat::endRendering(cmd);
 
     if (!occlusion || (!gpu_scenery && !virtual_scenery)) {
@@ -9300,7 +9675,7 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
     gpu_culling_.recordHiZ(cmd, virtual_scenery);
     hiz_view_projection_ = current_jittered_view_projection_;
     hiz_ready_ = true;
-    if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: Hi-Z");
+    markDetail(cmd, frame_index, "Geometria: Hi-Z");
     // El vidrio de esta vista se prueba contra esta piramide (recien hecha
     // con esta camara; solo en la vista principal: las sondas, las Render
     // Textures y los ojos de VR tienen otra). CRAMION_GLASS_OCCLUSION=0 lo
@@ -9315,7 +9690,7 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
     // --- Fase tardia: lo recien descubierto, probado contra la Hi-Z ---
     if (gpu_scenery) gpu_culling_.recordCull(cmd, frame_index, 1, true);
     if (virtual_scenery) virtual_geometry_.recordLate(cmd, frame_index);
-    if (device_.checkpointsEnabled()) cmd.setCheckpointNV(*"Geometria: culling 1");
+    markDetail(cmd, frame_index, "Geometria: culling 1");
 
     vk::ImageMemoryBarrier2 depth_to_attachment = depth_to_read;
     depth_to_attachment.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader;
@@ -9340,11 +9715,21 @@ void VulkanRenderer::recordGeometryPass(const vk::raii::CommandBuffer& cmd,
     color_dependency.setMemoryBarriers(color_order);
     compat::pipelineBarrier(cmd, color_dependency);
 
-    begin_rendering(/*clear=*/false);
-    if (gpu_scenery) drawGpuClusters(cmd, frame_index, 1);
+    const std::size_t late_pieces = gpu_scenery ? pieces_of(1) : 0;
+    if (late_pieces > 1) {
+        draw_batches(1, late_pieces, opening(/*clear=*/false, virtual_scenery ? vk::RenderingFlags(Part::eSuspending)
+                                                                              : vk::RenderingFlags{}));
+        if (virtual_scenery) begin_rendering(/*clear=*/false, Part::eResuming);
+    } else {
+        begin_rendering(/*clear=*/false);
+        if (gpu_detail_) gpu_profiler_.countBegin(cmd, frame_index, "Geometria: clusters, fase 1");
+        if (late_pieces == 1) recordClusterBatches(cmd, frame_index, 1, 0, shown_batches_.size());
+        if (gpu_detail_) gpu_profiler_.countEnd(cmd, frame_index);
+    }
     if (virtual_scenery) drawVirtualGeometry(cmd, frame_index, 1);
-    compat::endRendering(cmd);
+    if (late_pieces <= 1 || virtual_scenery) compat::endRendering(cmd);
     if (virtual_scenery) virtual_geometry_.recordStats(cmd, frame_index);
+    markDetail(cmd, frame_index, "Geometria: clusters, fase 1");
 }
 
 // Arma en primera persona (viewmodel, RM-capas). Sus actores ya traen el
@@ -9425,6 +9810,7 @@ void VulkanRenderer::drawCpuActors(const vk::raii::CommandBuffer& cmd,
     const bool scenery = device_.compatMode() || layer_override_;
     cpu_rigid_order_.clear();
     for (std::uint32_t d = 0; d < actor_draws_.size(); ++d) {
+        if (!scenery && (draw_lites_[d].flags & kLiteRigid) != 0) continue;  // (sin traer su ActorDraw)
         const ActorDraw& draw = actor_draws_[d];
         const bool hidden = layer_override_
                                 ? draw.actor_shadows_only || !scene::layersVisible(draw.layers, view_layers_)
@@ -9636,10 +10022,55 @@ bool VulkanRenderer::meshGeometryAllowed() const {
            mode != SceneDrawMode::LitWireframe;
 }
 
+void VulkanRenderer::findShownBatches() {
+    static const bool batch_frustum = [] {
+        const char* value = std::getenv("CRAMION_BATCH_FRUSTUM");
+        return value == nullptr || value[0] != '0';
+    }();
+    shown_batches_list_ = actor_list_serial_;
+    shown_batches_view_ = current_jittered_view_projection_;
+    const core::Frustum view(current_jittered_view_projection_);
+    const auto shown = [&](const DrawBatch& batch) {
+        if (batch.capacity == 0) return false;
+        if (!batch_frustum || !batch.bounded) return true;
+        constexpr float kMargin = 0.01f;
+        const Vec3 margin{kMargin, kMargin, kMargin};
+        return view.intersects(core::Aabb{batch.bounds.min - margin, batch.bounds.max + margin});
+    };
+    constexpr std::size_t kBatches = 1024;  // por tramo
+    const std::size_t count = draw_batch_order_.size();
+    const std::size_t chunks = (count + kBatches - 1) / kBatches;
+    if (shown_batch_chunks_.size() < chunks) shown_batch_chunks_.resize(chunks);
+    core::parallelFor(chunks, 1, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t c = begin; c < end; ++c) {
+            std::vector<std::uint32_t>& out = shown_batch_chunks_[c];
+            out.clear();
+            const std::size_t last = std::min(count, (c + 1) * kBatches);
+            for (std::size_t k = c * kBatches; k < last; ++k) {
+                if (shown(draw_batches_[draw_batch_order_[k]])) out.push_back(draw_batch_order_[k]);
+            }
+        }
+    });
+    // Primero los de mesh shaders (otra pipeline) y luego los demas, cada grupo en
+    // su orden.
+    shown_batches_.clear();
+    for (const bool mesh : {true, false}) {
+        for (std::size_t c = 0; c < chunks; ++c) {
+            for (const std::uint32_t b : shown_batch_chunks_[c]) {
+                if (draw_batches_[b].mesh == mesh) shown_batches_.push_back(b);
+            }
+        }
+    }
+}
+
 void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
                                      std::uint32_t frame_index, std::uint32_t phase) {
+    if (prepareClusterDraws(frame_index, phase)) recordClusterBatches(cmd, frame_index, phase, 0, shown_batches_.size());
+}
+
+bool VulkanRenderer::prepareClusterDraws(std::uint32_t frame_index, std::uint32_t phase) {
     if (gpu_culling_.clusterCount() == 0) {
-        return;
+        return false;
     }
 
     const vk::Buffer commands = *gpu_culling_.commands(phase).handle();
@@ -9654,24 +10085,17 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
     // crecida 1 cm por lado: nunca descarta algo que la GPU dibujaria
     // (CramionHilosTests lo compara con inFrustum). CRAMION_BATCH_FRUSTUM=0
     // lo apaga (para comparar).
-    static const bool batch_frustum = [] {
-        const char* value = std::getenv("CRAMION_BATCH_FRUSTUM");
-        return value == nullptr || value[0] != '0';
-    }();
-    const core::Frustum batch_view(current_jittered_view_projection_);
-    const auto batch_in_view = [&](const DrawBatch& batch) {
-        if (!batch_frustum || !batch.bounded) return true;
-        constexpr float kMargin = 0.01f;
-        const Vec3 margin{kMargin, kMargin, kMargin};
-        return batch_view.intersects(core::Aabb{batch.bounds.min - margin, batch.bounds.max + margin});
-    };
+    // (v42: los busca findShownBatches, una vez para las dos fases.)
+    if (shown_batches_list_ != actor_list_serial_ ||
+        std::memcmp(&shown_batches_view_, &current_jittered_view_projection_, sizeof(core::Mat4)) != 0) {
+        findShownBatches();
+    }
 
     // --- Lotes por mesh shaders (gbuffer_meshlet.task/.mesh + skinned.frag) ---
-    // Un grupo de task shader por hueco del lote: los que tienen un cluster
-    // visible (cull.comp) lo parten en meshlets y descartan los que sobran.
-    bool any_mesh = false;
-    for (const DrawBatch& batch : draw_batches_) any_mesh = any_mesh || batch.mesh;
-    if (any_mesh) {
+    // Un grupo de task shader por cluster visible del lote (los cuenta cull.comp):
+    // lo parte en meshlets y descarta los que sobran.
+    if (shown_batches_.empty()) return false;
+    if (draw_batches_[shown_batches_.front()].mesh) {  // (van los primeros)
         // Set 3: comandos y contadores de esta fase (se reescribe si el
         // culling creo buffers nuevos; nunca mientras un frame lo usa).
         const std::size_t set_index = static_cast<std::size_t>(frame_index) * 2 + phase;
@@ -9703,15 +10127,27 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
             device_.handle().updateDescriptorSets(writes, nullptr);
             mesh_draw_buffers_[set_index] = {commands, counts};
         }
+    }
+    return true;
+}
 
+// Un tramo de shown_batches_. Lo llaman varios hilos a la vez (solo lee).
+void VulkanRenderer::recordClusterBatches(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, std::uint32_t phase,
+                                          std::size_t first, std::size_t last) {
+    const vk::Buffer commands = *gpu_culling_.commands(phase).handle();
+    const vk::Buffer counts = *gpu_culling_.counts(phase).handle();
+    std::size_t at = first;
+    if (at < last && draw_batches_[shown_batches_[at]].mesh) {
+        const std::size_t set_index = static_cast<std::size_t>(frame_index) * 2 + phase;
         const vk::PipelineLayout layout = *skinned_pass_.meshGeometryLayout();
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *skinned_pass_.meshGeometryPipeline());
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 0, *skin_sets_[frame_index], nullptr);
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 3, *mesh_draw_sets_[set_index], nullptr);
         std::uint32_t mesh_model = UINT32_MAX;
-        for (std::uint32_t b = 0; b < draw_batches_.size(); ++b) {
+        for (; at < last; ++at) {
+            const std::uint32_t b = shown_batches_[at];
             const DrawBatch& batch = draw_batches_[b];
-            if (!batch.mesh || batch.capacity == 0 || !batch_in_view(batch)) continue;
+            if (!batch.mesh) break;
             const SkinnedModel& model = skinned_models_[batch.model];
             if (batch.model != mesh_model) {
                 cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2, *model.meshletSet(), nullptr);
@@ -9726,7 +10162,7 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
             push.model.m[0][0] = std::bit_cast<float>(batch.first_slot);
             push.model.m[0][1] = std::bit_cast<float>(batch.capacity);
             push.model.m[0][2] = std::bit_cast<float>(b);
-            push.model.m[0][3] = std::bit_cast<float>(batch.closed ? 1u : 0u);
+            push.model.m[0][3] = std::bit_cast<float>((batch.closed ? 1u : 0u) | (model.oneBoneMeshlets() ? 2u : 0u));
             push.base_color = material.base_color;
             push.emissive = material.emissive;
             push.material = material.params;
@@ -9737,10 +10173,12 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
                                               vk::ShaderStageFlagBits::eTaskEXT | vk::ShaderStageFlagBits::eMeshEXT |
                                                   vk::ShaderStageFlagBits::eFragment,
                                               0, push);
-            cmd.drawMeshTasksEXT(batch.capacity, 1, 1);
+            // Tantos grupos como clusteres visibles conto cull.comp.
+            cmd.drawMeshTasksIndirectEXT(counts, static_cast<vk::DeviceSize>(b) * GpuCulling::kCountSize, 1, GpuCulling::kCountSize);
         }
     }
 
+    if (at == last) return;
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *meshGeometryPipeline());
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *skinned_pass_.geometryLayout(), 0,
                            *skin_sets_[frame_index], nullptr);
@@ -9750,10 +10188,9 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
     // contador del lote; cada comando lleva la matriz de su actor.
     std::uint32_t bound_model = UINT32_MAX;
     std::int32_t bound_shader = -1;
-    for (std::uint32_t b = 0; b < draw_batches_.size(); ++b) {
+    for (; at < last; ++at) {
+        const std::uint32_t b = shown_batches_[at];
         const DrawBatch& batch = draw_batches_[b];
-        if (batch.mesh) continue;  // ya dibujado por meshlets (sus comandos son de otro formato)
-        if (!batch_in_view(batch)) continue;  // fuera de la vista: cull.comp no emitiria nada
         const SkinnedModel& model = skinned_models_[batch.model];
         if (batch.model != bound_model) {
             cmd.bindVertexBuffers(0, *model.vertices().handle(), {0});
@@ -9779,7 +10216,7 @@ void VulkanRenderer::drawGpuClusters(const vk::raii::CommandBuffer& cmd,
 
         const vk::DeviceSize offset = static_cast<vk::DeviceSize>(batch.first_slot) * GpuCulling::kCommandSize;
         if (device_.indirectCountSupported()) {
-            cmd.drawIndexedIndirectCount(commands, offset, counts, static_cast<vk::DeviceSize>(b) * sizeof(std::uint32_t),
+            cmd.drawIndexedIndirectCount(commands, offset, counts, static_cast<vk::DeviceSize>(b) * GpuCulling::kCountSize,
                                          batch.capacity, GpuCulling::kCommandSize);
         } else {
             // GPU de movil: un comando por llamada; los huecos vacios estan a cero.
@@ -9862,7 +10299,7 @@ float VulkanRenderer::airReach() const {
     for (const FogVolume& v : fog_volumes_) {
         if (v.density <= 0.0f) continue;
         const auto axis = [&](int i) { return Vec3{v.world.m[i][0], v.world.m[i][1], v.world.m[i][2]}; };
-        const float extent = 0.87f * std::max({core::length(axis(0)), core::length(axis(1)), core::length(axis(2))});
+        const float extent = 0.87f * std::max(core::length(axis(0)), std::max(core::length(axis(1)), core::length(axis(2))));
         volumes = std::max(volumes, core::length(axis(3) - camera_position_) + extent);
     }
     if (volumes > 0.0f) reach = std::max(reach, std::min(std::ceil(volumes / 25.0f) * 25.0f, fog));
@@ -9918,7 +10355,7 @@ void VulkanRenderer::recordVolumetricPass(const vk::raii::CommandBuffer& cmd,
         g.params = Vec4{static_cast<float>(v.shape), std::clamp(v.edge_falloff, 0.0f, 1.0f),
                         std::clamp(v.noise, 0.0f, 1.0f), static_cast<float>(tiles)};
         const auto side = [&](int i) { return core::length(Vec3{v.world.m[i][0], v.world.m[i][1], v.world.m[i][2]}); };
-        g.shape = Vec4{std::clamp(v.height_fade, 0.0f, 1.0f), std::min({side(0), side(1), side(2)}), 0.0f, 0.0f};
+        g.shape = Vec4{std::clamp(v.height_fade, 0.0f, 1.0f), std::min(side(0), std::min(side(1), side(2))), 0.0f, 0.0f};
         g.noise_offset = Vec4{tile(world_origin_[0] * tiles + 0.0275 * time), tile(world_origin_[1] * tiles + 0.0075 * time),
                               tile(world_origin_[2] * tiles + 0.0175 * time), 0.0f};
     }
@@ -9949,13 +10386,22 @@ void VulkanRenderer::recordVolumetricPass(const vk::raii::CommandBuffer& cmd,
     air.previous_view_projection = air_previous_view_projection_;
     air.previous_camera = toVec4(air_previous_camera_, history ? 1.0f : 0.0f);
     air.grid = Vec4{reach, slices, air_previous_reach_, air_previous_slices_};
+    std::uint32_t turns = 1;
     if (main_view) {
+        // Lo que cuesta, por segundo y no por frame: a 60 se hacen todas las
+        // rebanadas en cada uno; a 120, la mitad en cada uno, y se ve lo mismo.
+        constexpr float kAllSeconds = 1.0f / 60.0f;
+        air_seconds_ += (dt - air_seconds_) * 0.05f;  // (sin saltar de uno a otro con cada tiron)
+        if (air_turns_ > 0) turns = static_cast<std::uint32_t>(std::min(air_turns_, 4));
+        else turns = static_cast<std::uint32_t>(std::clamp(std::floor(kAllSeconds / std::max(air_seconds_, 0.001f) + 0.35f), 1.0f, 4.0f));
+        air_turn_ = air_turn_ + 1 < turns ? air_turn_ + 1 : 0;
         // Donde se mira dentro de cada celda: la sucesion R3 (Roberts, 2018),
-        // que reparte por igual cualquier tramo seguido de frames.
-        ++air_frame_;
+        // que reparte por igual cualquier tramo seguido de visitas.
+        if (air_turn_ == 0) ++air_frame_;
         const double n = static_cast<double>(air_frame_ % 65536u);
         air.jitter = Vec4{tile(0.5 + n * 0.8191725133961645), tile(0.5 + n * 0.6710436067037893),
-                          tile(n * 0.5497004779019703), std::clamp(1.0f - std::exp(-dt / kSettleSeconds), 0.04f, 0.6f)};
+                          tile(n * 0.5497004779019703),
+                          std::clamp(1.0f - std::exp(-dt * static_cast<float>(turns) / kSettleSeconds), 0.04f, 0.6f)};
     }
 
     // --- Niebla por altura ---
@@ -9964,7 +10410,7 @@ void VulkanRenderer::recordVolumetricPass(const vk::raii::CommandBuffer& cmd,
     air.fog = Vec4{std::max(post_.fog_density, 0.0f), std::max(post_.fog_height_falloff, 0.0001f),
                    static_cast<float>(static_cast<double>(post_.fog_base_height) - world_origin_[1]),
                    std::clamp(post_.fog_sky, 0.0f, 1.0f)};
-    air.fog_span = Vec4{fog_min, fog_max, main_view ? 1.0f : 0.0f, 0.0f};
+    air.fog_span = Vec4{fog_min, fog_max, main_view ? 1.0f : 0.0f, static_cast<float>(turns + 8 * (main_view ? air_turn_ : 0u))};
     air.fog_color = Vec4{lin(post_.fog_color.x), lin(post_.fog_color.y), lin(post_.fog_color.z),
                          std::clamp(post_.fog_anisotropy, 0.0f, 0.95f)};
     // Una baldosa del ruido grande son ocho bancos, y la del fino la quinta
@@ -10208,6 +10654,31 @@ void VulkanRenderer::recordSsgiPass(const vk::raii::CommandBuffer& cmd,
         return;
     }
 
+    // La superficie de cada pixel de media resolucion en un solo texel: la leen
+    // el trazado, el filtro y la ampliacion en la iluminacion. (Con los rayos solo
+    // por la cache de radiancia no la lee nadie.)
+    if (post_.global_illumination || baked) {
+        // Lo que la leyo en el frame anterior ha terminado, y el G-buffer esta
+        // listo para compute.
+        memoryBarrier(cmd,
+                      vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader |
+                          vk::PipelineStageFlagBits2::eLateFragmentTests |
+                          vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                      vk::AccessFlagBits2::eShaderStorageWrite | vk::AccessFlagBits2::eDepthStencilAttachmentWrite |
+                          vk::AccessFlagBits2::eColorAttachmentWrite,
+                      vk::PipelineStageFlagBits2::eComputeShader,
+                      vk::AccessFlagBits2::eShaderSampledRead | vk::AccessFlagBits2::eShaderStorageWrite);
+        const vk::Extent2D guide = gi_guide_.extent();
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *gi_guide_pass_.pipeline());
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *gi_guide_pass_.layout(), 0,
+                               *gi_guide_sets_[frame_index], nullptr);
+        cmd.dispatch((guide.width + 7) / 8, (guide.height + 7) / 8, 1);
+        memoryBarrier(cmd, vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite,
+                      vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eFragmentShader,
+                      vk::AccessFlagBits2::eShaderSampledRead);
+        markDetail(cmd, frame_index, "GI: guia");
+    }
+
     // Con rayos, la imagen la escribe un compute shader (layout General).
     std::vector<vk::ImageMemoryBarrier2> barriers = {
         ray_traced ? colorBarrier(*gi_raw_.handle(), vk::ImageLayout::eUndefined,
@@ -10381,6 +10852,7 @@ void VulkanRenderer::recordSsgiPass(const vk::raii::CommandBuffer& cmd,
                   vk::PipelineStageFlagBits2::eComputeShader,
                   vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
 
+    markDetail(cmd, frame_index, "GI: trazado");
     const vk::Extent2D half = gi_temporal_.extent();
     const auto dispatch = [&](const ComputePass& pass, const vk::raii::DescriptorSet& set,
                               const auto& constants) {
@@ -10407,6 +10879,7 @@ void VulkanRenderer::recordSsgiPass(const vk::raii::CommandBuffer& cmd,
     temporal.params = Vec4{gi_filter_history_valid_ && !isolated() ? 1.0f : 0.0f, 0.0f, 0.0f,
                            0.0f};
     dispatch(gi_temporal_pass_, gi_temporal_sets_[frame_index + eyeSet() * kMaxFramesInFlight], temporal);
+    markDetail(cmd, frame_index, "GI: temporal");
 
     // Cadenas del filtro espacial por hueco de frame: 0 = la vista (ojo
     // izquierdo), 1 = caras de la sonda (no tocan la historia), 2 = ojo derecho.
@@ -10717,9 +11190,41 @@ void VulkanRenderer::recordWaterWet(const vk::raii::CommandBuffer& cmd, std::uin
                                         Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite)});
 }
 
+void VulkanRenderer::copySceneForWater(const vk::raii::CommandBuffer& cmd, bool with_mips) {
+    using Stage = vk::PipelineStageFlagBits2;
+    using Access = vk::AccessFlagBits2;
+    const std::uint32_t levels = with_mips ? glass_source_.mips() : 1u;
+    const auto copy = [&](vk::ImageLayout from, vk::ImageLayout to, vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+                          vk::PipelineStageFlags2 dst_stage, vk::AccessFlags2 dst_access) {
+        vk::ImageMemoryBarrier2 b = colorBarrier(*glass_source_.handle(), from, to, src_stage, src_access, dst_stage, dst_access);
+        b.subresourceRange.levelCount = levels;
+        return b;
+    };
+    const auto readers = Stage::eFragmentShader | Stage::eComputeShader;
+    pipelineBarrier(cmd, {colorBarrier(*scene_color_.handle(), vk::ImageLayout::eColorAttachmentOptimal,
+                                       vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eColorAttachmentOutput,
+                                       Access::eColorAttachmentWrite, Stage::eComputeShader, Access::eShaderSampledRead),
+                          copy(vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral, readers, Access::eShaderSampledRead,
+                               Stage::eComputeShader, Access::eShaderStorageWrite)});
+    water_sight_.copyScene(cmd, levels);
+    pipelineBarrier(cmd, {colorBarrier(*scene_color_.handle(), vk::ImageLayout::eShaderReadOnlyOptimal,
+                                       vk::ImageLayout::eColorAttachmentOptimal, Stage::eComputeShader, Access::eShaderSampledRead,
+                                       Stage::eColorAttachmentOutput,
+                                       Access::eColorAttachmentRead | Access::eColorAttachmentWrite),
+                          copy(vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eComputeShader,
+                               Access::eShaderStorageWrite, readers, Access::eShaderSampledRead)});
+}
+
 void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
+    // Lo que sigue, solo si este cuadro ve agua (WaterSight.h): por eso la copia
+    // va en computo y la profundidad, dibujada.
+    const bool sighted = water_sighted_;
+    if (sighted) water_sight_.begin(cmd);
     // (Con mips donde el agua los lee: setLowQuality.)
-    copySceneForTransparency(cmd, !liteLighting() && !simpleLighting());
+    const bool mips = !liteLighting() && !simpleLighting();
+    if (sighted) copySceneForWater(cmd, mips);
+    else copySceneForTransparency(cmd, mips);
+    markDetail(cmd, frame_index, "Agua: copia de la escena");
     const vk::Extent2D extent = render_extent_;
 
     // El agua se prueba y ESCRIBE en una copia de la profundidad de la escena
@@ -10742,6 +11247,12 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
     using Stage = vk::PipelineStageFlagBits2;
     using Access = vk::AccessFlagBits2;
     const Stage tests = Stage::eEarlyFragmentTests;
+    if (sighted) {
+        pipelineBarrier(cmd, {depth_barrier(*water_depth_.handle(), vk::ImageLayout::eUndefined, compat::depthAttachmentLayout(),
+                                            tests | Stage::eLateFragmentTests, Access::eDepthStencilAttachmentWrite,
+                                            tests | Stage::eLateFragmentTests,
+                                            Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite)});
+    } else {
     pipelineBarrier(cmd, {depth_barrier(*gbuffer_.depth().handle(), compat::depthReadOnlyLayout(),
                                         vk::ImageLayout::eTransferSrcOptimal,
                                         tests | Stage::eLateFragmentTests | Stage::eFragmentShader | Stage::eComputeShader,
@@ -10764,6 +11275,8 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
                                         compat::depthAttachmentLayout(), Stage::eCopy, Access::eTransferWrite,
                                         tests | Stage::eLateFragmentTests,
                                         Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite)});
+    }
+    markDetail(cmd, frame_index, "Agua: profundidad");
 
     vk::RenderingAttachmentInfo color_attachment{};
     color_attachment.imageView = *scene_color_.view();
@@ -10773,7 +11286,7 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
     vk::RenderingAttachmentInfo depth_attachment{};
     depth_attachment.imageView = *water_depth_.view();
     depth_attachment.imageLayout = compat::depthAttachmentLayout();
-    depth_attachment.loadOp = vk::AttachmentLoadOp::eLoad;
+    depth_attachment.loadOp = sighted ? vk::AttachmentLoadOp::eDontCare : vk::AttachmentLoadOp::eLoad;
     depth_attachment.storeOp = vk::AttachmentStoreOp::eDontCare;
     vk::RenderingInfo rendering_info{};
     rendering_info.renderArea = vk::Rect2D{vk::Offset2D{0, 0}, extent};
@@ -10797,8 +11310,9 @@ void VulkanRenderer::recordWaterPass(const vk::raii::CommandBuffer& cmd, std::ui
                                     0.0f, 1.0f});
     cmd.setScissor(0, vk::Rect2D{vk::Offset2D{0, 0}, extent});
     water_pass_.setViewLayers(view_layers_, voxel_layers_);  // (capas de render, RM2-capas)
-    water_pass_.record(cmd, frame_index, skin_sets_[frame_index], glass_sets_[frame_index]);
+    water_pass_.record(cmd, frame_index, skin_sets_[frame_index], glass_sets_[frame_index], sighted);
     compat::endRendering(cmd);
+    if (sighted) water_sight_.end(cmd);
     if (motion) {
         pipelineBarrier(cmd, {colorBarrier(*gbuffer_.velocity().handle(), vk::ImageLayout::eColorAttachmentOptimal,
                                            vk::ImageLayout::eShaderReadOnlyOptimal, Stage::eColorAttachmentOutput,
@@ -10994,24 +11508,24 @@ bool VulkanRenderer::prepareGlassDraws(const vk::raii::CommandBuffer& cmd, std::
     visible.clear();
     // Que modelos tienen algo transparente (una vez por modelo y frame, no
     // por objeto): casi ninguno, y asi la mayoria de objetos no se recorren.
-    glass_models_.assign(skinned_models_.size(), 0);
-    for (std::size_t m = 0; m < skinned_models_.size(); ++m) {
+    // (glass_models_: updateGlassModels, solo los que cambian.)
+    updateGlassModels();
+    for (std::size_t m = 0; m < skinned_models_.size() && !glass_rays_wanted_; ++m) {
+        if (glass_models_[m] == 0) continue;
         const SkinnedModel& model = skinned_models_[m];
         for (const asset::SubMesh& submesh : model.submeshes()) {
-            const SkinnedModel::Material& material = model.materials()[submesh.material];
-            if (!material.transparent) continue;
-            glass_models_[m] = 1;
-            if (glass_rays_wanted_ || rayTracedGlass(material)) {
-                glass_rays_wanted_ = true;
-                break;
-            }
+            if (!rayTracedGlass(model.materials()[submesh.material])) continue;
+            glass_rays_wanted_ = true;
+            break;
         }
     }
-    for (const ActorDraw& draw : actor_draws_) {
-        if (draw.shadows_only || draw.model >= glass_models_.size() ||
-            (glass_models_[draw.model] == 0 && !draw.smooth_fade)) {
+    for (std::size_t d = 0; d < actor_draws_.size(); ++d) {
+        const DrawLite& lite = draw_lites_[d];
+        if ((lite.flags & kLiteShadowsOnly) != 0 || lite.model >= glass_models_.size() ||
+            (glass_models_[lite.model] == 0 && (lite.flags & kLiteSmooth) == 0)) {
             continue;
         }
+        const ActorDraw& draw = actor_draws_[d];
         if (draw.smooth_fade && !frustum.intersects(core::Aabb{draw.bounds_center - Vec3{draw.bounds_radius, draw.bounds_radius, draw.bounds_radius},
                                                                draw.bounds_center + Vec3{draw.bounds_radius, draw.bounds_radius, draw.bounds_radius}})) {
             continue;
@@ -11601,6 +12115,7 @@ void VulkanRenderer::shiftOrigin(const core::Vec3& offset) {
     // frame que viene los ve a todos como nuevos y lo rehace entero).
     previous_actor_motion_.clear();
     actor_motion_.clear();
+    dropPersistentActors();
     ray_tracing_.resetCache();  // sus celdas estan en las coordenadas viejas
 }
 
@@ -12344,6 +12859,8 @@ void VulkanRenderer::updateModelMaterial(std::uint32_t model, std::uint32_t mate
     }
     SkinnedModel::Material& gpu = skinned_models_[model].materials()[material];
     path_tracing_reset_ = true;  // el material cambia lo que se ve
+    if (model_material_revision_.size() <= model) model_material_revision_.resize(model + 1, 0u);
+    ++model_material_revision_[model];  // (la lista conservada rehace sus objetos)
     // Lo que cambia la silueta en los mapas de sombra (relieve teselado, su
     // altura, el alfa del recorte): las sombras guardadas ya no valen. Solo
     // si cambia de verdad (el Inspector puede mandarlo cada frame).
@@ -12398,7 +12915,7 @@ bool VulkanRenderer::updateSurfaceShader(std::int32_t id, const std::vector<std:
 std::int32_t VulkanRenderer::createSurfaceShader(const std::vector<std::uint32_t>& vertex_spirv,
                                                  const std::vector<std::uint32_t>& fragment_spirv,
                                                  const std::vector<std::uint32_t>& shadow_vertex_spirv,
-                                                 bool transparent, std::string* error) {
+                                                 bool transparent, std::string* error, SurfacePipelines* made) {
     // Modo compatible (moviles, GPU antiguas): sin shaders de superficie del
     // usuario (su set de material no tiene sus texturas); el material se ve
     // con el shader estandar.
@@ -12407,15 +12924,14 @@ std::int32_t VulkanRenderer::createSurfaceShader(const std::vector<std::uint32_t
         return -1;
     }
     try {
-        vk::raii::Pipeline pipeline = skinned_pass_.createSurfacePipeline(device_, vertex_spirv, fragment_spirv, transparent);
-        std::array<vk::raii::Pipeline, 2> shadows{nullptr, nullptr};
-        if (!shadow_vertex_spirv.empty() && !transparent) {
-            shadows[0] = skinned_pass_.createSurfaceShadowPipeline(device_, shadow_vertex_spirv, false);
-            shadows[1] = skinned_pass_.createSurfaceShadowPipeline(device_, shadow_vertex_spirv, true);
+        SurfacePipelines own;
+        if (made == nullptr || !*made->main) {
+            own = makeSurfacePipelines(device_, skinned_pass_, {vertex_spirv, fragment_spirv, shadow_vertex_spirv, transparent});
+            made = &own;
         }
-        surface_pipelines_.push_back(std::move(pipeline));
+        surface_pipelines_.push_back(std::move(made->main));
         surface_transparent_.push_back(transparent ? 1 : 0);
-        surface_shadow_pipelines_.push_back(std::move(shadows));
+        surface_shadow_pipelines_.push_back(std::move(made->shadows));
         PsxSurface& psx_surface = psx_surfaces_.emplace_back();
         psx_surface.vertex = vertex_spirv;
         psx_surface.fragment = fragment_spirv;
@@ -12431,17 +12947,16 @@ std::int32_t VulkanRenderer::createSurfaceShader(const std::vector<std::uint32_t
 bool VulkanRenderer::updateSurfaceShader(std::int32_t id, const std::vector<std::uint32_t>& vertex_spirv,
                                          const std::vector<std::uint32_t>& fragment_spirv,
                                          const std::vector<std::uint32_t>& shadow_vertex_spirv, bool transparent,
-                                         std::string* error) {
+                                         std::string* error, SurfacePipelines* made) {
     if (id < 0 || static_cast<std::size_t>(id) >= surface_pipelines_.size()) {
         if (error) *error = "shader de superficie desconocido";
         return false;
     }
     try {
-        vk::raii::Pipeline pipeline = skinned_pass_.createSurfacePipeline(device_, vertex_spirv, fragment_spirv, transparent);
-        std::array<vk::raii::Pipeline, 2> shadows{nullptr, nullptr};
-        if (!shadow_vertex_spirv.empty() && !transparent) {
-            shadows[0] = skinned_pass_.createSurfaceShadowPipeline(device_, shadow_vertex_spirv, false);
-            shadows[1] = skinned_pass_.createSurfaceShadowPipeline(device_, shadow_vertex_spirv, true);
+        SurfacePipelines own;
+        if (made == nullptr || !*made->main) {
+            own = makeSurfacePipelines(device_, skinned_pass_, {vertex_spirv, fragment_spirv, shadow_vertex_spirv, transparent});
+            made = &own;
         }
         // Las anteriores pueden estar en un frame en vuelo: se retiran por
         // fence (antes, waitIdle al guardar un .crshader o al terminar uno
@@ -12449,12 +12964,12 @@ bool VulkanRenderer::updateSurfaceShader(std::int32_t id, const std::vector<std:
         const std::size_t index = static_cast<std::size_t>(id);
         vk::raii::Pipeline& slot = surface_pipelines_[index];
         if (*slot) device_.retireAfterGpu({VulkanDevice::keepAlive(std::move(slot))});
-        slot = std::move(pipeline);
+        slot = std::move(made->main);
         const bool had_shadow = *surface_shadow_pipelines_[index][0] != vk::Pipeline{};  // (en 32 bits el handle no pasa a bool)
         for (std::size_t s = 0; s < 2; ++s) {
             vk::raii::Pipeline& old_shadow = surface_shadow_pipelines_[index][s];
             if (*old_shadow) device_.retireAfterGpu({VulkanDevice::keepAlive(std::move(old_shadow))});
-            old_shadow = std::move(shadows[s]);
+            old_shadow = std::move(made->shadows[s]);
         }
         surface_transparent_[index] = transparent ? 1 : 0;
         PsxSurface& psx_surface = psx_surfaces_[index];
@@ -12482,6 +12997,7 @@ void VulkanRenderer::nameSurfaceShader(std::int32_t id, const std::string& name)
 
 std::uint32_t VulkanRenderer::pushSurfaceParams(std::uint32_t frame_index, const std::array<core::Vec4, asset::kSurfaceParamCount>& params) {
     if (frame_index >= surface_param_buffers_.size()) return 0;
+    const std::lock_guard<std::mutex> lock(surface_param_mutex_);  // (los tramos graban a la vez)
     std::uint32_t& used = surface_param_used_[frame_index];
     // Lleno (mas de 2048 materiales con shader propio en un frame): se
     // reutiliza el ultimo bloque.
@@ -13223,6 +13739,14 @@ void VulkanRenderer::configureVendorUpscaler() {
     vendor_reset_pending_ = false;  // (la historia se tira igual: taa_history_valid_ al final)
     rr_ready_ = false;
     rr_error_.clear();
+    dlss_awaited_ = graphics_.upscaler == Upscaler::Dlss && dlss_.starting();
+    if (dlss_awaited_) {
+        upscaler_status_ = "DLSS arrancando: mientras, TAA";
+        vendor_output_ = output;
+        taa_history_valid_ = false;
+        xr_eye1_.taa_valid = false;
+        return;
+    }
     if (pathTracingRealtimeWanted() && graphics_.upscaler == Upscaler::Dlss) {
         // Path tracing en tiempo real: Ray Reconstruction en vez de DLSS (que
         // se suelta: son 150-270 MB de video cada una).
@@ -13355,6 +13879,15 @@ void VulkanRenderer::configureVendorUpscaler() {
     vendor_output_ = output;
     taa_history_valid_ = false;
     xr_eye1_.taa_valid = false;
+}
+
+void VulkanRenderer::finishDlssStart() {
+    dlss_awaited_ = false;
+    // Se habia dado por hecho que estaba: sin Ray Reconstruction, otros destinos.
+    applyEffectiveGraphics();
+    if (rayTargetsKey() != rt_targets_key_) targets_dirty_ = true;
+    if (shadowMapOutdated()) shadow_map_dirty_ = settings_dirty_ = true;
+    if (!targets_dirty_) configureVendorUpscaler();
 }
 
 bool VulkanRenderer::recordVendorUpscale(const vk::raii::CommandBuffer& cmd) {
@@ -13630,7 +14163,7 @@ std::size_t VulkanRenderer::recordPsxGrade(const vk::raii::CommandBuffer& cmd, s
     push.size = Vec4{static_cast<float>(size.width), static_cast<float>(size.height), std::fmod(weather_time_, 512.0f),
                      static_cast<float>(frame_count_ % 1021)};
     // El tinte puede pasar de 1 (aclara): lo que pasa va en el brillo.
-    const float strongest = std::max({p.tint.x, p.tint.y, p.tint.z, 1.0f});
+    const float strongest = std::max(p.tint.x, std::max(p.tint.y, std::max(p.tint.z, 1.0f)));
     push.grade = Vec4{std::clamp(p.brightness, 0.0f, 8.0f) * strongest, std::clamp(p.contrast, 0.0f, 4.0f),
                       std::clamp(p.saturation, 0.0f, 4.0f), 1.0f / std::clamp(p.gamma, 0.1f, 8.0f)};
     push.color = Vec4{std::clamp(p.duotone, 0.0f, 1.0f), std::max(p.bloom, 0.0f), std::clamp(p.bloom_threshold, 0.0f, 0.99f),
@@ -14404,9 +14937,10 @@ bool VulkanRenderer::applyPendingResize() {
         recreateRenderTargets();  // solo otro tamano de vista
         return true;
     }
+    const bool only_presentation = !framebuffer_resized_ && !targets_dirty_ && !shadow_map_dirty_;
     settings_dirty_ = false;
     targets_dirty_ = false;
-    recreateSwapchain();
+    recreateSwapchain(only_presentation);
     return true;
 }
 

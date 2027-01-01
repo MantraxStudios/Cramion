@@ -3049,6 +3049,8 @@ private:
     void assetMenuItems(const std::filesystem::path& path);
     // Configuraciones de compilacion: "Exportar solo lo usado".
     void drawExportOnlyUsed(BuildConfig& config, bool& changed);
+    // Una lista de archivos y carpetas de Assets, para quitar y anadir.
+    static void drawAssetPaths(const char* id, std::vector<std::string>& paths, bool& changed);
     // Los archivos de Assets que van al paquete (false: el grafo no esta; va todo).
     bool exportUsedAssets(const BuildConfig& config, std::vector<std::filesystem::path>& files, std::string& summary);
     // Herramientas MCP asset_dependencies y asset_references.

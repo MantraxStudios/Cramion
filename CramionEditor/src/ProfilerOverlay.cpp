@@ -195,8 +195,8 @@ void ProfilerOverlay::draw(ImDrawList* draw, const ImVec2& origin, const ImVec2&
 
 const ecs::Profiler* findProfiler(const ecs::World& world) {
     const ecs::Profiler* found = nullptr;
-    // Solo lo activo, y tryGet sin subir por los padres de cada entidad.
-    world.forEachActiveDepthFirst([&](ecs::Entity e) {
+    // Solo las activas que lo tienen (en cada frame: sin recorrer el mundo).
+    world.forEachActiveWith<ecs::Profiler>([&](ecs::Entity e) {
         if (found == nullptr) found = e.tryGet<ecs::Profiler>();
     });
     return found;

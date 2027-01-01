@@ -31,6 +31,8 @@
 
 #include <CramionFX/asset/CloseDetail.h>
 #include <CramionFX/asset/ImageFile.h>
+#include <CramionFX/asset/LodCache.h>
+#include <CramionFX/asset/Meshlets.h>
 #include <CramionFX/asset/MeshLimit.h>
 #include <CramionFX/asset/Model.h>
 #include <CramionFX/asset/ModelCache.h>
@@ -47,11 +49,15 @@
 #include <atomic>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <fstream>
+#include <thread>
 
 using namespace cramion;
+using core::Vec2;
 using core::Vec3;
 
 namespace {
@@ -1324,6 +1330,457 @@ void testFloatingOrigin() {
 
 }  // namespace
 
+// La superficie de los triangulos de un material en un nivel.
+float lodArea(const asset::ModelData& model, const std::vector<std::uint32_t>& indices, const std::vector<asset::SubMesh>& submeshes,
+              std::uint32_t material) {
+    const std::vector<asset::SkinnedVertex>& v = model.vertices.get();
+    double area = 0.0;
+    for (const asset::SubMesh& submesh : submeshes) {
+        if (submesh.material != material) continue;
+        for (std::uint32_t i = submesh.first_index; i + 2 < submesh.first_index + submesh.index_count; i += 3) {
+            const Vec3 a = v[indices[i]].position, b = v[indices[i + 1]].position, c = v[indices[i + 2]].position;
+            area += 0.5 * static_cast<double>(core::length(core::cross(b - a, c - a)));
+        }
+    }
+    return static_cast<float>(area);
+}
+
+// Lo que se ve de un modelo desde arriba, con pixeles de `pixel` metros: que material
+// hay en cada uno (-1 = nada).
+struct TopView {
+    int width = 0;
+    int height = 0;
+    std::vector<int> material;
+    double share(int m) const {
+        return static_cast<double>(std::count(material.begin(), material.end(), m)) / static_cast<double>(std::max<std::size_t>(material.size(), 1));
+    }
+};
+
+TopView seenFromAbove(const asset::ModelData& model, const std::vector<std::uint32_t>& indices, const std::vector<asset::SubMesh>& submeshes,
+                      const Vec3& low, const Vec3& high, float pixel) {
+    TopView view;
+    view.width = std::max(static_cast<int>((high.x - low.x) / pixel), 1);
+    view.height = std::max(static_cast<int>((high.z - low.z) / pixel), 1);
+    view.material.assign(static_cast<std::size_t>(view.width) * static_cast<std::size_t>(view.height), -1);
+    std::vector<float> depth(view.material.size(), -1e9f);
+    const std::vector<asset::SkinnedVertex>& v = model.vertices.get();
+    const float sx = static_cast<float>(view.width) / (high.x - low.x), sz = static_cast<float>(view.height) / (high.z - low.z);
+    for (const asset::SubMesh& submesh : submeshes) {
+        for (std::uint32_t i = submesh.first_index; i + 2 < submesh.first_index + submesh.index_count; i += 3) {
+            Vec3 p[3];
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const Vec3 q = v[indices[i + k]].position;
+                p[k] = Vec3{(q.x - low.x) * sx, q.y, (q.z - low.z) * sz};
+            }
+            const float area = (p[1].x - p[0].x) * (p[2].z - p[0].z) - (p[2].x - p[0].x) * (p[1].z - p[0].z);
+            if (std::abs(area) < 1e-9f) continue;
+            const int x0 = std::max(static_cast<int>(std::floor(std::min(p[0].x, std::min(p[1].x, p[2].x)))), 0);
+            const int x1 = std::min(static_cast<int>(std::ceil(std::max(p[0].x, std::max(p[1].x, p[2].x)))), view.width);
+            const int z0 = std::max(static_cast<int>(std::floor(std::min(p[0].z, std::min(p[1].z, p[2].z)))), 0);
+            const int z1 = std::min(static_cast<int>(std::ceil(std::max(p[0].z, std::max(p[1].z, p[2].z)))), view.height);
+            for (int z = z0; z < z1; ++z) {
+                for (int x = x0; x < x1; ++x) {
+                    const float cx = static_cast<float>(x) + 0.5f, cz = static_cast<float>(z) + 0.5f;
+                    const float a = ((p[1].x - cx) * (p[2].z - cz) - (p[2].x - cx) * (p[1].z - cz)) / area;
+                    const float b = ((p[2].x - cx) * (p[0].z - cz) - (p[0].x - cx) * (p[2].z - cz)) / area;
+                    const float c = 1.0f - a - b;
+                    if (a < -1e-5f || b < -1e-5f || c < -1e-5f) continue;
+                    const float y = a * p[0].y + b * p[1].y + c * p[2].y;
+                    const std::size_t at = static_cast<std::size_t>(z) * static_cast<std::size_t>(view.width) + static_cast<std::size_t>(x);
+                    if (y <= depth[at]) continue;
+                    depth[at] = y;
+                    view.material[at] = static_cast<int>(submesh.material);
+                }
+            }
+        }
+    }
+    return view;
+}
+
+// Un rectangulo de `columns` x `rows` casillas (con sus vertices compartidos), de la
+// esquina `at` hacia `u` y `v`, en una submalla suya.
+void addSheet(asset::ModelData& model, std::uint32_t material, const Vec3& at, const Vec3& u, const Vec3& v, int columns, int rows,
+              const std::function<float(float, float)>& bump = {}) {
+    const auto base = static_cast<std::uint32_t>(model.vertices.size());
+    const Vec3 normal = core::normalize(core::cross(v, u));
+    for (int r = 0; r <= rows; ++r) {
+        for (int c = 0; c <= columns; ++c) {
+            const float s = static_cast<float>(c) / static_cast<float>(columns), t = static_cast<float>(r) / static_cast<float>(rows);
+            asset::SkinnedVertex x{};
+            x.position = at + u * s + v * t;
+            if (bump) x.position = x.position + normal * bump(x.position.x, x.position.z);
+            x.normal = normal;
+            x.uv = Vec2{s, t};
+            x.weights[0] = 1.0f;
+            model.vertices.push_back(x);
+        }
+    }
+    asset::SubMesh submesh{};
+    submesh.first_index = static_cast<std::uint32_t>(model.indices.size());
+    submesh.material = material;
+    const auto row = static_cast<std::uint32_t>(columns + 1);
+    for (std::uint32_t r = 0; r < static_cast<std::uint32_t>(rows); ++r) {
+        for (std::uint32_t c = 0; c < static_cast<std::uint32_t>(columns); ++c) {
+            const std::uint32_t a = base + r * row + c;
+            for (const std::uint32_t i : {a, a + row, a + 1, a + 1, a + row, a + row + 1}) model.indices.push_back(i);
+        }
+    }
+    submesh.index_count = static_cast<std::uint32_t>(model.indices.size()) - submesh.first_index;
+    model.submeshes.push_back(submesh);
+}
+
+asset::ModelData emptyModel(const char* name, std::size_t materials) {
+    asset::ModelData model{};
+    model.name = name;
+    model.bones.resize(1);
+    model.materials.resize(materials);
+    for (std::size_t m = 0; m < materials; ++m) model.materials[m].name = "material" + std::to_string(m);
+    return model;
+}
+
+// Los niveles de los modelos rigidos (RigidLod): lo que se ve con un pixel del tamano
+// del error de cada nivel tiene que ser lo mismo que con la malla entera.
+void testRigidLods() {
+    std::printf("\n== LODs de modelos rigidos ==\n");
+    const auto box = [](const asset::ModelData& model, Vec3& low, Vec3& high) {
+        low = Vec3{1e9f, 1e9f, 1e9f};
+        high = Vec3{-1e9f, -1e9f, -1e9f};
+        for (const asset::SkinnedVertex& v : model.vertices.get()) {
+            low = Vec3{std::min(low.x, v.position.x), std::min(low.y, v.position.y), std::min(low.z, v.position.z)};
+            high = Vec3{std::max(high.x, v.position.x), std::max(high.y, v.position.y), std::max(high.z, v.position.z)};
+        }
+    };
+    // Una pista de tenis a 2 cm sobre el cesped: de lejos sigue encima.
+    {
+        asset::ModelData court = emptyModel("pista", 2);
+        const auto hills = [](float x, float z) { return 0.4f * std::sin(x * 0.09f) * std::cos(z * 0.07f); };
+        addSheet(court, 0, Vec3{0, 0, 0}, Vec3{100, 0, 0}, Vec3{0, 0, 100}, 40, 40, hills);
+        addSheet(court, 1, Vec3{35, 0.02f, 30}, Vec3{24, 0, 0}, Vec3{0, 0, 36}, 12, 18, hills);
+        Vec3 low, high;
+        box(court, low, high);
+        check(asset::generateLods(court) >= 3, "una pista sobre el cesped tiene niveles");
+        bool over = true, whole = true;
+        for (const asset::MeshLod& lod : court.lods) {
+            const float pixel = std::min(lod.error, 4.0f);
+            const double was = seenFromAbove(court, court.indices.get(), court.submeshes, low, high, pixel).share(1);
+            const TopView now = seenFromAbove(court, court.lod_indices.get(), lod.submeshes, low, high, pixel);
+            std::printf("    error %.3f m: la pista ocupa %.1f %% (antes %.1f %%), sin nada %.2f %%\n", lod.error, 100.0 * now.share(1), 100.0 * was,
+                        100.0 * now.share(-1));
+            over = over && now.share(1) > was * 0.8;
+            whole = whole && now.share(-1) < 0.02;
+        }
+        check(over, "y de lejos la pista sigue encima del cesped");
+        check(whole, "sin agujeros");
+    }
+    // Un terreno hecho de tiras, cada una partida a su manera: por las juntas no se abre.
+    {
+        asset::ModelData strips = emptyModel("tiras", 1);
+        const auto hills = [](float x, float z) { return 1.5f * std::sin(x * 0.05f) * std::cos(z * 0.06f); };
+        for (int i = 0; i < 12; ++i) {
+            addSheet(strips, 0, Vec3{static_cast<float>(i) * 10.0f, 0, 0}, Vec3{10, 0, 0}, Vec3{0, 0, 120}, 3 + i % 3, 24 + (i % 4) * 8, hills);
+        }
+        Vec3 low, high;
+        box(strips, low, high);
+        check(asset::generateLods(strips) >= 2, "un terreno de tiras tiene niveles");
+        bool whole = true;
+        for (const asset::MeshLod& lod : strips.lods) {
+            const float pixel = std::clamp(lod.error, 0.1f, 4.0f);
+            const double was = seenFromAbove(strips, strips.indices.get(), strips.submeshes, low, high, pixel).share(-1);
+            const double now = seenFromAbove(strips, strips.lod_indices.get(), lod.submeshes, low, high, pixel).share(-1);
+            std::printf("    error %.3f m: sin nada %.3f %% (antes %.3f %%)\n", lod.error, 100.0 * now, 100.0 * was);
+            whole = whole && now <= was + 0.004;
+        }
+        check(whole, "y no se le abren las juntas");
+    }
+    // Un campo de surcos: todos adelgazan a la vez, pero el campo no cambia de color.
+    {
+        asset::ModelData field = emptyModel("surcos", 2);
+        addSheet(field, 0, Vec3{0, 0, 0}, Vec3{80, 0, 0}, Vec3{0, 0, 80}, 8, 8);
+        for (int i = 0; i < 40; ++i) {
+            const float x = static_cast<float>(i) * 2.0f + 0.5f;
+            const auto hump = [x](float px, float) { return 0.35f - std::abs(px - x - 0.5f) * 0.6f; };
+            addSheet(field, 1, Vec3{x, 0.01f, 1}, Vec3{1, 0, 0}, Vec3{0, 0, 78}, 4, 20, hump);
+        }
+        Vec3 low, high;
+        box(field, low, high);
+        check(asset::generateLods(field) >= 2, "un campo de surcos tiene niveles");
+        bool same = true;
+        for (const asset::MeshLod& lod : field.lods) {
+            // (con un pixel que no caiga siempre en el mismo sitio de cada surco)
+            const float pixel = std::min(lod.error, 3.0f) * 0.37f;
+            const double was = seenFromAbove(field, field.indices.get(), field.submeshes, low, high, pixel).share(1);
+            const double now = seenFromAbove(field, field.lod_indices.get(), lod.submeshes, low, high, pixel).share(1);
+            std::printf("    error %.3f m: los surcos ocupan %.1f %% (antes %.1f %%)\n", lod.error, 100.0 * now, 100.0 * was);
+            same = same && now > was * 0.6 && now < was * 1.4;
+        }
+        check(same, "y los surcos ocupan lo mismo en todos");
+    }
+    // Un tubo de luz de 6 cm en una pared: se ve hasta que es un cuarto de pixel.
+    {
+        asset::ModelData wall = emptyModel("pared", 2);
+        const auto relief = [](float x, float z) { return 0.05f * std::sin(x * 1.7f) * std::sin(z * 1.3f); };
+        addSheet(wall, 0, Vec3{0, 0, 0}, Vec3{20, 0, 0}, Vec3{0, 0, 20}, 36, 36, relief);
+        addSheet(wall, 1, Vec3{4, 0.12f, 10}, Vec3{12, 0, 0}, Vec3{0, 0, 0.06f}, 30, 1);
+        check(asset::generateLods(wall) >= 2, "una pared con un tubo de luz tiene niveles");
+        const float was = lodArea(wall, wall.indices.get(), wall.submeshes, 1);
+        bool seen = true;
+        for (const asset::MeshLod& lod : wall.lods) {
+            const float now = lodArea(wall, wall.lod_indices.get(), lod.submeshes, 1);
+            std::printf("    error %.3f m: queda el %.0f %% del tubo\n", lod.error, 100.0f * now / was);
+            if (lod.error * 0.25f < 0.055f) seen = seen && now > was * 0.5f;
+        }
+        check(seen, "y el tubo no desaparece mientras se ve");
+    }
+    // Triangulos finisimos en una junta, con el punto del otro lado en medio de dos de
+    // sus lados a la vez: el generador no acababa nunca (un molino de un juego).
+    {
+        asset::ModelData seam = emptyModel("junta", 1);
+        const auto relief = [](float x, float z) { return 0.3f * std::sin(x * 0.8f) * std::sin(z * 0.7f); };
+        addSheet(seam, 0, Vec3{0, 0, -40}, Vec3{40, 0, 0}, Vec3{0, 0, 40}, 40, 40, relief);
+        addSheet(seam, 0, Vec3{0, 0, 0}, Vec3{40, 0, 0}, Vec3{0, 0, 40}, 25, 40, relief);
+        asset::SubMesh slivers{};
+        slivers.first_index = static_cast<std::uint32_t>(seam.indices.size());
+        for (int i = 0; i < 20; ++i) {
+            const float x = static_cast<float>(i) * 2.0f;
+            for (const Vec3& p : {Vec3{x, 0, 0}, Vec3{x + 2.0f, 0, 0}, Vec3{x + 2.0f, 0, 2e-4f}}) {
+                asset::SkinnedVertex v{};
+                v.position = p;
+                v.normal = Vec3{0, 1, 0};
+                v.weights[0] = 1.0f;
+                seam.indices.push_back(static_cast<std::uint32_t>(seam.vertices.size()));
+                seam.vertices.push_back(v);
+            }
+        }
+        slivers.index_count = static_cast<std::uint32_t>(seam.indices.size()) - slivers.first_index;
+        seam.submeshes.push_back(slivers);
+        Vec3 low, high;
+        box(seam, low, high);
+        check(asset::generateLods(seam) >= 2, "una junta con triangulos finisimos tiene niveles");
+        bool whole = true;
+        for (const asset::MeshLod& lod : seam.lods) {
+            whole = whole && seenFromAbove(seam, seam.lod_indices.get(), lod.submeshes, low, high, std::clamp(lod.error, 0.1f, 2.0f)).share(-1) < 0.01;
+        }
+        check(whole, "sin agujeros");
+    }
+}
+
+// Los niveles guardados (LodCache): salen iguales que recien hechos, un archivo danado
+// no vale y lo que recorta por alfa no se mezcla con lo que no.
+void testLodCache() {
+    std::printf("\n== LODs guardados ==\n");
+    namespace fs = std::filesystem;
+    const auto build = [] {
+        asset::ModelData model = emptyModel("guardado", 2);
+        const auto hills = [](float x, float z) { return 0.8f * std::sin(x * 0.31f) * std::cos(z * 0.23f) + 0.1f * std::sin(x * 1.9f + z); };
+        addSheet(model, 0, Vec3{0, 0, 0}, Vec3{30, 0, 0}, Vec3{0, 0, 30}, 48, 48, hills);
+        for (int i = 0; i < 400; ++i) {
+            const Vec3 at{static_cast<float>(i % 20) * 1.5f + 0.2f, 1.0f, static_cast<float>(i / 20) * 1.5f + 0.1f};
+            const float turn = static_cast<float>(i) * 0.7f;
+            addSheet(model, 1, at, Vec3{0.3f * std::cos(turn), 0, 0.3f * std::sin(turn)}, Vec3{0, 0.4f, 0}, 1, 1);
+        }
+        std::vector<std::uint32_t> colors(model.vertices.size());
+        for (std::size_t i = 0; i < colors.size(); ++i) colors[i] = 0xFF000000u | static_cast<std::uint32_t>(i * 2654435761u >> 8);
+        model.vertex_colors = std::move(colors);
+        asset::clusterSubmeshes(model);
+        return model;
+    };
+    // Los mismos niveles: los triangulos pueden empezar por otra esquina.
+    const auto same = [](const asset::ModelData& a, const asset::ModelData& b) {
+        if (a.lods.size() != b.lods.size() || a.lod_indices.size() != b.lod_indices.size() || a.lod0_vertices != b.lod0_vertices ||
+            a.vertices.size() != b.vertices.size() || a.vertex_colors.get() != b.vertex_colors.get()) {
+            return false;
+        }
+        if (std::memcmp(a.vertices.data(), b.vertices.data(), a.vertices.size() * sizeof(asset::SkinnedVertex)) != 0) return false;
+        for (std::size_t l = 0; l < a.lods.size(); ++l) {
+            if (a.lods[l].error != b.lods[l].error || a.lods[l].submeshes.size() != b.lods[l].submeshes.size()) return false;
+            for (std::size_t s = 0; s < a.lods[l].submeshes.size(); ++s) {
+                const asset::SubMesh &x = a.lods[l].submeshes[s], &y = b.lods[l].submeshes[s];
+                if (x.first_index != y.first_index || x.index_count != y.index_count || x.material != y.material ||
+                    core::length(x.bounds_min - y.bounds_min) > 0.0f || core::length(x.bounds_max - y.bounds_max) > 0.0f) {
+                    return false;
+                }
+            }
+        }
+        const std::vector<std::uint32_t>&i = a.lod_indices.get(), &j = b.lod_indices.get();
+        for (std::size_t t = 0; t + 2 < i.size(); t += 3) {
+            bool equal = false;
+            for (std::size_t k = 0; k < 3; ++k) {
+                equal = equal || (i[t] == j[t + k] && i[t + 1] == j[t + (k + 1) % 3] && i[t + 2] == j[t + (k + 2) % 3]);
+            }
+            if (!equal) return false;
+        }
+        return true;
+    };
+    asset::ModelData fresh = build();
+    check(asset::generateLods(fresh) >= 2 && fresh.vertices.size() > fresh.lod0VertexCount(), "el modelo de prueba tiene niveles con vertices suyos");
+
+    // Si cambia lo que sale de generateLods, lo guardado con la version anterior ya no
+    // vale: subir kLodVersion (LodCache.cpp) y apuntar aqui la version y la huella.
+#if defined(_WIN32) && defined(__clang__) && defined(_M_X64)
+    std::uint64_t print = 1469598103934665603ull;
+    const auto stir = [&](const void* data, std::size_t size) {
+        const auto* p = static_cast<const std::uint8_t*>(data);
+        for (std::size_t i = 0; i < size; ++i) print = (print ^ p[i]) * 1099511628211ull;
+    };
+    stir(fresh.lod_indices.get().data(), fresh.lod_indices.size() * sizeof(std::uint32_t));
+    stir(fresh.vertices.get().data(), fresh.vertices.size() * sizeof(asset::SkinnedVertex));
+    for (const asset::MeshLod& lod : fresh.lods) stir(&lod.error, sizeof(lod.error));
+    constexpr std::uint32_t kKnownVersion = 1;
+    constexpr std::uint64_t kKnownPrint = 0xbbb2cfdddf1a2143ull;
+    std::printf("    version %u, huella 0x%016llx\n", asset::lodCacheVersion(), static_cast<unsigned long long>(print));
+    check(asset::lodCacheVersion() == kKnownVersion && print == kKnownPrint,
+          "los niveles son los de esta version de la cache (si no: subir kLodVersion y apuntar la huella)");
+#endif
+
+    const fs::path root = fs::temp_directory_path() / "cramion_lod_cache";
+    fs::remove_all(root);
+    const fs::path own = root / "propia", shipped = root / "juego";
+    const auto files = [](const fs::path& folder) {
+        std::vector<fs::path> out;
+        std::error_code ec;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) out.push_back(it->path());
+        return out;
+    };
+    asset::setLodCacheFolder(own);
+    asset::LodCacheStats before = asset::lodCacheStats();
+    asset::ModelData first = build();
+    asset::generateLods(first);
+    asset::LodCacheStats after = asset::lodCacheStats();
+    check(after.built == before.built + 1 && files(own).size() == 1 && same(first, fresh), "la primera vez se hacen y se guardan");
+    before = after;
+    asset::ModelData second = build();
+    asset::generateLods(second);
+    after = asset::lodCacheStats();
+    check(after.cached == before.cached + 1 && after.built == before.built, "la segunda se leen");
+    check(same(second, fresh), "y son los mismos");
+
+    // En segundo plano: de momento los rapidos, y la proxima vez los de siempre.
+    {
+        const fs::path later = root / "despues";
+        asset::setLodCacheFolder(later);
+        asset::setLodsInBackground(true, 0.0f);
+        before = asset::lodCacheStats();
+        asset::ModelData quick = build();
+        asset::generateLods(quick);
+        check(quick.provisional_lods && !quick.lods.empty() && !same(quick, fresh) &&
+                  asset::lodCacheStats().later == before.later + 1,
+              "en segundo plano: mientras tanto, unos rapidos");
+        asset::ModelData now = build();
+        {
+            const asset::BuildLodsNow at_once;
+            asset::generateLods(now);
+        }
+        check(!now.provisional_lods && same(now, fresh), "quien los necesita ya (exportar) los hace al momento");
+        for (int i = 0; i < 6000 && asset::lodsWaiting() > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        before = asset::lodCacheStats();
+        asset::ModelData good = build();
+        asset::generateLods(good);
+        check(asset::lodsWaiting() == 0 && !good.provisional_lods && asset::lodCacheStats().cached == before.cached + 1 &&
+                  same(good, fresh),
+              "y la proxima vez salen de la cache, los mismos que hechos al momento");
+        // Cambiar de carpeta a medias: lo que quedaba se tira y no se escribe nada mas.
+        const fs::path cut = root / "cortado";
+        asset::setLodCacheFolder(cut);
+        asset::ModelData dropped = build();
+        asset::generateLods(dropped);
+        asset::setLodCacheFolder(own);
+        check(dropped.provisional_lods && asset::lodsWaiting() == 0 && files(cut).empty(), "al cerrar el proyecto se dejan sin hacer");
+        // Con cupo, al momento.
+        asset::setLodCacheFolder(root / "cupo");
+        asset::setLodsInBackground(true, 1000.0f);
+        asset::ModelData allowed = build();
+        asset::generateLods(allowed);
+        check(!allowed.provisional_lods && same(allowed, fresh), "los que caben en el cupo, al momento");
+        asset::setLodsInBackground(false);
+        asset::setLodCacheFolder(own);
+    }
+
+    // Un byte cambiado en cualquier sitio: se hacen otra vez.
+    bool repaired = true;
+    const fs::path file = files(own).empty() ? fs::path() : files(own).front();
+    const auto size = fs::file_size(file);
+    for (const std::uintmax_t at : {std::uintmax_t{20}, std::uintmax_t{60}, std::uintmax_t{110}, size / 2, size - 1}) {
+        {
+            std::fstream f(file, std::ios::binary | std::ios::in | std::ios::out);
+            f.seekg(static_cast<std::streamoff>(at));
+            char byte = 0;
+            f.read(&byte, 1);
+            byte = static_cast<char>(byte ^ 0x21);
+            f.seekp(static_cast<std::streamoff>(at));
+            f.write(&byte, 1);
+        }
+        before = asset::lodCacheStats();
+        asset::ModelData again = build();
+        asset::generateLods(again);
+        repaired = repaired && asset::lodCacheStats().built == before.built + 1 && same(again, fresh);
+    }
+    fs::resize_file(file, size / 3);
+    before = asset::lodCacheStats();
+    asset::ModelData cut = build();
+    asset::generateLods(cut);
+    repaired = repaired && asset::lodCacheStats().built == before.built + 1 && same(cut, fresh) && fs::file_size(file) == size;
+    check(repaired, "un archivo danado o a medias no vale: se rehace");
+
+    // Otra cosa recortada por alfa: otros niveles, en otro archivo.
+    asset::ModelData leaves = build();
+    leaves.materials[1].base_color.w = 0.3f;
+    asset::generateLods(leaves);
+    check(files(own).size() == 2, "con un material recortado por alfa, en otro archivo");
+
+    // Una textura con canal alfa pero toda opaca no es una hoja.
+    {
+        asset::ImageRgba8 image{};
+        image.width = image.height = 32;
+        image.pixels.assign(32u * 32u * 4u, 255);
+        const fs::path png = root / "textura.png";
+        const auto textured = [&](const char* name, bool embedded) {
+            asset::ModelData model = build();
+            asset::TextureData texture{};
+            texture.name = name;
+            if (embedded) {
+                std::ifstream in(png, std::ios::binary);
+                texture.encoded.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            } else {
+                texture.source_path = png.string();
+            }
+            model.textures.push_back(texture);
+            model.materials[1].albedo_texture = 0;
+            return model;
+        };
+        check(asset::saveImagePng(png, image), "escribe una textura opaca con canal alfa");
+        before = asset::lodCacheStats();
+        asset::ModelData opaque = textured("opaca", true), lazy = textured("opaca", false);
+        asset::generateLods(opaque);
+        asset::generateLods(lazy);
+        check(asset::lodCacheStats().cached == before.cached + 2 && same(opaque, fresh) && same(lazy, fresh), "con canal alfa pero opaca no es una hoja");
+        for (std::size_t i = 3; i < image.pixels.size(); i += 4 * 3) image.pixels[i] = 0;
+        fs::remove(png);
+        check(asset::saveImagePng(png, image), "escribe una textura con recortes");
+        before = asset::lodCacheStats();
+        asset::ModelData holes = textured("hojas", true);
+        asset::generateLods(holes);
+        check(asset::lodCacheStats().cached == before.cached + 1 && same(holes, leaves), "con pixeles transparentes, si");
+    }
+
+    // Lo que lleva el juego exportado: se busca solo por la malla y no se escribe nada.
+    const asset::ShippedLods packed = asset::shipLods(second, shipped);
+    const asset::ShippedLods other = asset::shipLods(leaves, root / "otro");
+    check(packed.key != 0 && fs::exists(packed.file) && other.key == packed.key && other.content != packed.content,
+          "para el juego: la misma malla con otros niveles se nota");
+    asset::setLodCacheFolder({});
+    asset::setShippedLodFolder(shipped);
+    before = asset::lodCacheStats();
+    asset::ModelData game = build();
+    asset::generateLods(game);
+    check(asset::lodCacheStats().shipped == before.shipped + 1 && same(game, fresh), "el juego exportado usa los suyos");
+    asset::setShippedLodFolder({});
+    asset::setAutomaticLods(false);
+    asset::ModelData server = build();
+    check(asset::generateLods(server) == 0 && server.lods.empty(), "un servidor no los hace");
+    asset::setAutomaticLods(true);
+    fs::remove_all(root);
+}
+
 // LODs automaticos: un terreno ondulado (malla cerrada) mas cientos de
 // briznas sueltas, como un modelo de hierba.
 void testLods() {
@@ -1410,21 +1867,28 @@ void testLods() {
     check(bounds_ok && both_materials, "cada nivel conserva el terreno con sus cajas");
     check(model.lods.empty() || model.lods[0].submeshes.size() >= 2, "el LOD1 sigue partido en clusteres");
 
-    // Las mismas briznas con recorte por alfa (follaje): sin Prune ni sloppy,
-    // todas siguen en cada nivel (antes desaparecian enteras).
+    // Las mismas briznas con recorte por alfa (follaje): de lejos quedan menos y mas
+    // grandes, asi que entre todas tapan lo mismo (antes desaparecian enteras).
     {
         asset::ModelData masked = model;
         masked.materials[1].base_color.w = 0.3f;
         asset::generateLods(masked);
-        bool kept = !masked.lods.empty();
+        const float whole = lodArea(masked, masked.indices.get(), masked.submeshes, 1);
+        bool kept = !masked.lods.empty(), fewer = true;
+        std::size_t before = 3000u * 2u;
         for (const asset::MeshLod& lod : masked.lods) {
             std::size_t blades = 0;
             for (const asset::SubMesh& submesh : lod.submeshes) {
                 if (submesh.material == 1) blades += submesh.index_count / 3;
             }
-            kept = kept && blades == 3000u * 2u;
+            const float area = lodArea(masked, masked.lod_indices.get(), lod.submeshes, 1);
+            std::printf("    briznas: %zu triangulos, error %.3f, superficie %.0f %%\n", blades, lod.error, 100.0f * area / whole);
+            kept = kept && blades > 0 && area > whole * 0.75f && area < whole * 1.35f;
+            fewer = fewer && blades <= before;
+            before = blades;
         }
-        check(kept, "con recorte por alfa las briznas siguen enteras en todos los LODs (y el terreno baja)");
+        check(kept, "con recorte por alfa las briznas tapan lo mismo en todos los LODs (y el terreno baja)");
+        check(fewer && before < 3000u, "y de lejos hay menos");
     }
 
     // LODs a mano (_LOD1 del archivo): sus vertices van detras de los de
@@ -1707,6 +2171,451 @@ void addBall(asset::ModelData& model, Vec3 center, float radius, int rings, std:
     }
     submesh.index_count = static_cast<std::uint32_t>(model.indices.size()) - submesh.first_index;
     model.submeshes.push_back(submesh);
+}
+
+// Modelos de bloques (voxeles): los niveles se rehacen con cubos mas grandes
+// (BlockLod). Un arbol con el tronco de un bloque de grueso y la copa a medio
+// llenar, cada cara con su trozo de atlas, como los exporta MagicaVoxel.
+void testBlockLods() {
+    std::printf("\n== LODs de modelos de bloques ==\n");
+    constexpr int kSide = 44;
+    constexpr float kStep = 0.15f;
+    const Vec3 origin{-3.0f, 0.1f, 2.0f};
+    std::vector<std::uint8_t> solid(kSide * kSide * kSide, 0);
+    const auto at = [&](int x, int y, int z) -> std::uint8_t& {
+        return solid[static_cast<std::size_t>((z * kSide + y) * kSide + x)];
+    };
+    const auto filled = [&](int x, int y, int z) {
+        return x >= 0 && y >= 0 && z >= 0 && x < kSide && y < kSide && z < kSide && at(x, y, z) != 0;
+    };
+    std::uint32_t seed = 12345;
+    const auto random = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) / 16777216.0f;
+    };
+    for (int y = 0; y < 20; ++y) at(21, y, 23) = 1;
+    for (int z = 0; z < kSide; ++z) {
+        for (int y = 0; y < kSide; ++y) {
+            for (int x = 0; x < kSide; ++x) {
+                const float dx = static_cast<float>(x) - 21.0f, dy = static_cast<float>(y) - 29.0f, dz = static_cast<float>(z) - 23.0f;
+                const float r = std::sqrt(dx * dx + dy * dy * 1.4f + dz * dz);
+                if (r < 13.0f && random() < (r < 9.0f ? 0.97f : 0.6f)) at(x, y, z) = 1;
+            }
+        }
+    }
+    // Una cara por bloque al aire, con sus cuatro vertices, un texel del atlas y
+    // un color de vertice.
+    const auto build = [&](const Vec3& offset) {
+        asset::ModelData m{};
+        m.materials.resize(1);
+        m.materials[0].name = "atlas";
+        constexpr int kAtlas = 256;
+        int texel = 0;
+        std::vector<std::uint32_t> colors;
+        for (int z = 0; z < kSide; ++z) {
+            for (int y = 0; y < kSide; ++y) {
+                for (int x = 0; x < kSide; ++x) {
+                    if (!filled(x, y, z)) continue;
+                    const std::uint32_t green = y < 18 ? 40u : (random() < 0.5f ? 120u : 200u);
+                    for (int side = 0; side < 6; ++side) {
+                        const int axis = side / 2, up = side & 1;
+                        int n[3] = {x, y, z};
+                        n[axis] += up != 0 ? 1 : -1;
+                        if (filled(n[0], n[1], n[2])) continue;
+                        const auto base = static_cast<std::uint32_t>(m.vertices.size());
+                        for (int k = 0; k < 4; ++k) {
+                            int c[3] = {x, y, z};
+                            c[axis] += up;
+                            c[(axis + 1) % 3] += k & 1;
+                            c[(axis + 2) % 3] += k >> 1;
+                            asset::SkinnedVertex v{};
+                            v.position = origin + offset + Vec3{static_cast<float>(c[0]), static_cast<float>(c[1]), static_cast<float>(c[2])} * kStep;
+                            (&v.normal.x)[axis] = up != 0 ? 1.0f : -1.0f;
+                            v.uv = Vec2{(static_cast<float>(texel % kAtlas) + 0.25f + 0.5f * static_cast<float>(k & 1)) / kAtlas,
+                                        (static_cast<float>(texel / kAtlas) + 0.25f + 0.5f * static_cast<float>(k >> 1)) / kAtlas};
+                            v.weights[0] = 1.0f;
+                            m.vertices.push_back(v);
+                            colors.push_back(0xFF000000u | (green << 8));
+                        }
+                        ++texel;
+                        // (axis+1) x (axis+2) = +axis
+                        if (up != 0) {
+                            for (const std::uint32_t i : {0u, 1u, 3u, 0u, 3u, 2u}) m.indices.push_back(base + i);
+                        } else {
+                            for (const std::uint32_t i : {0u, 3u, 1u, 0u, 2u, 3u}) m.indices.push_back(base + i);
+                        }
+                    }
+                }
+            }
+        }
+        m.vertex_colors = std::move(colors);
+        asset::SubMesh all{};
+        all.index_count = static_cast<std::uint32_t>(m.indices.size());
+        m.submeshes = {all};
+        return m;
+    };
+    asset::ModelData tree = build(Vec3{});
+    const std::vector<std::uint32_t> lod0 = tree.indices.get();
+    const std::size_t vertices = tree.vertices.size();
+    asset::clusterSubmeshes(tree);
+    const std::vector<std::uint32_t> clustered = tree.indices.get();
+    const std::size_t levels = asset::generateLods(tree);
+    check(levels >= 4, "un arbol de bloques tiene al menos 4 niveles");
+    check(tree.lod0_vertices == vertices && tree.lod0VertexCount() == vertices && tree.vertices.size() > vertices &&
+              tree.vertex_colors.size() == tree.vertices.size(),
+          "los vertices de los niveles van detras de los de LOD0 (con su color)");
+    check(tree.indices.get() == clustered, "LOD0 queda igual");
+
+    // Lo que tapa de frente (eje Z) y el color medio de sus caras.
+    const auto look = [&](const std::vector<std::uint32_t>& indices, std::size_t first, std::size_t count, double& green) {
+        std::vector<std::uint8_t> shade(kSide * kSide, 0);
+        double area = 0.0;
+        green = 0.0;
+        for (std::size_t i = first; i + 2 < first + count; i += 3) {
+            const asset::SkinnedVertex& a = tree.vertices[indices[i]];
+            const Vec3 n = core::cross(tree.vertices[indices[i + 1]].position - a.position, tree.vertices[indices[i + 2]].position - a.position);
+            const double size = core::length(n);
+            area += size;
+            green += size * ((tree.vertex_colors[indices[i]] >> 8) & 255u);
+            if (a.normal.z < 0.5f) continue;
+            Vec3 lo{1e9f, 1e9f, 0.0f}, hi{-1e9f, -1e9f, 0.0f};
+            for (int k = 0; k < 3; ++k) {
+                const Vec3 p = (tree.vertices[indices[i + static_cast<std::size_t>(k)]].position - origin) * (1.0f / kStep);
+                lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), 0.0f};
+                hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), 0.0f};
+            }
+            for (int y = static_cast<int>(lo.y + 0.5f); y < static_cast<int>(hi.y + 0.5f); ++y) {
+                for (int x = static_cast<int>(lo.x + 0.5f); x < static_cast<int>(hi.x + 0.5f); ++x) shade[static_cast<std::size_t>(y * kSide + x)] = 1;
+            }
+        }
+        green /= std::max(area, 1e-9);
+        return static_cast<double>(std::count(shade.begin(), shade.end(), std::uint8_t{1}));
+    };
+    double green0 = 0.0;
+    const double shade0 = look(tree.indices.get(), 0, tree.indices.size(), green0);
+    std::size_t previous = tree.indices.size();
+    float previous_error = 0.0f;
+    bool less = true, errors = true, range = true, facing = true, uvs = true, trunk = true, box = true, shape = true, color = true;
+    for (const asset::MeshLod& lod : tree.lods) {
+        std::size_t first = tree.lod_indices.size(), last = 0;
+        for (const asset::SubMesh& submesh : lod.submeshes) {
+            first = std::min<std::size_t>(first, submesh.first_index);
+            last = std::max<std::size_t>(last, submesh.first_index + submesh.index_count);
+        }
+        const std::size_t count = last - first;
+        Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+        for (std::size_t i = first; i + 2 < last; i += 3) {
+            const std::uint32_t* t = &tree.lod_indices[i];
+            for (int k = 0; k < 3; ++k) {
+                range = range && t[k] >= vertices && t[k] < tree.vertices.size();
+                if (!range) continue;
+                const asset::SkinnedVertex& v = tree.vertices[t[k]];
+                lo = Vec3{std::min(lo.x, v.position.x), std::min(lo.y, v.position.y), std::min(lo.z, v.position.z)};
+                hi = Vec3{std::max(hi.x, v.position.x), std::max(hi.y, v.position.y), std::max(hi.z, v.position.z)};
+                uvs = uvs && v.uv.x > 0.0f && v.uv.x < 1.0f && v.uv.y > 0.0f && v.uv.y < 1.0f;
+                // Por debajo de la copa (y del cubo que la empieza) solo esta el
+                // tronco: un bloque de ancho.
+                const float x = (v.position.x - origin.x) / kStep, y = (v.position.y - origin.y) / kStep;
+                if (y < 17.0f - 2.0f * lod.error / kStep) trunk = trunk && x > 20.9f && x < 22.1f;
+            }
+            if (!range) break;
+            const asset::SkinnedVertex& a = tree.vertices[t[0]];
+            const Vec3 n = core::cross(tree.vertices[t[1]].position - a.position, tree.vertices[t[2]].position - a.position);
+            facing = facing && core::dot(n, a.normal) > 0.0f;
+        }
+        double green = 0.0;
+        const double shade = range ? look(tree.lod_indices.get(), first, count, green) : 0.0;
+        std::printf("    LOD: %zu triangulos, error %.3f m, tapa %.0f de %.0f bloques, verde %.1f de %.1f\n", count / 3, lod.error, shade, shade0,
+                    green, green0);
+        less = less && count * 10 <= previous * 6;
+        errors = errors && lod.error > previous_error;
+        box = box && lo.y < origin.y + 0.01f && hi.y > origin.y + kStep * 38.0f && hi.y < origin.y + kStep * (kSide + 0.1f);
+        shape = shape && shade > shade0 * 0.88 && shade < shade0 * 1.12;
+        color = color && std::abs(green - green0) < 14.0;
+        previous = count;
+        previous_error = lod.error;
+    }
+    check(less && errors, "cada nivel, con el 60 % de triangulos del anterior o menos y mas error");
+    check(range && facing, "sus indices son de sus vertices y las caras miran hacia fuera");
+    check(uvs, "las UV siguen dentro del atlas");
+    check(trunk, "el tronco sigue midiendo un bloque en todos los niveles");
+    check(box, "va del suelo a la punta del modelo en todos los niveles");
+    check(shape, "de frente tapa lo mismo que el modelo (12 %)");
+    check(color, "el color medio es el del modelo");
+    const std::size_t total = tree.vertices.size();
+    const std::size_t indices = tree.lod_indices.size();
+    asset::generateLods(tree);
+    check(tree.vertices.size() == total && tree.lod_indices.size() == indices, "generarlos otra vez no acumula vertices");
+
+    // Una losa con una sola textura: sigue siendo un rectangulo con la suya.
+    {
+        asset::ModelData slab = build(Vec3{});
+        const auto base = static_cast<std::uint32_t>(slab.vertices.size());
+        std::vector<std::uint32_t> colors = slab.vertex_colors.get();
+        slab.materials.push_back(slab.materials[0]);
+        slab.materials[1].name = "losa";
+        for (int k = 0; k < 4; ++k) {
+            asset::SkinnedVertex v{};
+            v.position = origin + Vec3{k & 1 ? 40.0f : 0.0f, 0.0f, k & 2 ? 40.0f : 0.0f} * kStep;
+            v.normal = Vec3{0.0f, 1.0f, 0.0f};
+            v.uv = Vec2{k & 1 ? 1.0f : 0.0f, k & 2 ? 1.0f : 0.0f};
+            slab.vertices.push_back(v);
+            colors.push_back(0xFFFFFFFFu);
+        }
+        // (y otra debajo, mirando abajo, para que tenga un bloque de grueso)
+        for (int k = 0; k < 4; ++k) {
+            asset::SkinnedVertex v = slab.vertices[base + static_cast<std::uint32_t>(k)];
+            v.position.y -= kStep;
+            v.normal.y = -1.0f;
+            slab.vertices.push_back(v);
+            colors.push_back(0xFFFFFFFFu);
+        }
+        slab.vertex_colors = std::move(colors);
+        const auto first = static_cast<std::uint32_t>(slab.indices.size());
+        for (const std::uint32_t i : {0u, 3u, 1u, 0u, 2u, 3u}) slab.indices.push_back(base + i);
+        for (const std::uint32_t i : {0u, 1u, 3u, 0u, 3u, 2u}) slab.indices.push_back(base + 4 + i);
+        asset::SubMesh part{};
+        part.first_index = first;
+        part.index_count = 12;
+        part.material = 1;
+        slab.submeshes.push_back(part);
+        asset::generateLods(slab);
+        bool flat = !slab.lods.empty();
+        bool texture = flat;
+        for (const asset::MeshLod& lod : slab.lods) {
+            std::size_t count = 0;
+            for (const asset::SubMesh& submesh : lod.submeshes) {
+                if (submesh.material != 1) continue;
+                count += submesh.index_count / 3;
+                for (std::uint32_t i = 0; i < submesh.index_count; ++i) {
+                    const asset::SkinnedVertex& v = slab.vertices[slab.lod_indices[submesh.first_index + i]];
+                    const float u = (v.position.x - origin.x) / (40.0f * kStep), w = (v.position.z - origin.z) / (40.0f * kStep);
+                    texture = texture && std::abs(v.uv.x - u) < 0.02f && std::abs(v.uv.y - w) < 0.02f;
+                }
+            }
+            std::printf("    losa: %zu triangulos\n", count);
+            flat = flat && count >= 2 && count <= 90;
+        }
+        check(flat, "una losa grande sigue siendo unos pocos rectangulos en todos los niveles");
+        check(texture, "y su textura cae donde caia");
+    }
+    // El vidrio sigue entero; con hojas recortadas por alfa no es de bloques.
+    {
+        asset::ModelData glass = build(Vec3{});
+        glass.materials.push_back(glass.materials[0]);
+        glass.materials[1].transparent = true;
+        asset::SubMesh pane = glass.submeshes[0];
+        pane.index_count = 60;
+        pane.material = 1;
+        glass.submeshes.push_back(pane);
+        asset::generateLods(glass);
+        bool kept = !glass.lods.empty();
+        for (const asset::MeshLod& lod : glass.lods) {
+            std::size_t count = 0;
+            for (const asset::SubMesh& submesh : lod.submeshes) count += submesh.material == 1 ? submesh.index_count : 0;
+            kept = kept && count == 60;
+        }
+        check(kept, "lo transparente pasa tal cual a cada nivel");
+        asset::ModelData leaves = build(Vec3{});
+        leaves.materials[0].base_color.w = 0.3f;
+        asset::generateLods(leaves);
+        // (los de cubos no usan ningun vertice del modelo)
+        const auto rebuilt = [](const asset::ModelData& m) {
+            for (const std::uint32_t i : m.lod_indices.get()) {
+                if (i < m.lod0VertexCount()) return false;
+            }
+            return true;
+        };
+        check(!leaves.lods.empty() && !rebuilt(leaves), "con recorte por alfa no se rehace con cubos");
+        // Una malla cualquiera (un vertice fuera de la rejilla).
+        asset::ModelData loose = build(Vec3{});
+        loose.vertices.mut()[17].position.x += kStep * 0.3f;
+        asset::generateLods(loose);
+        check(!loose.lods.empty() && !rebuilt(loose), "con un vertice fuera de la rejilla tampoco");
+    }
+    // Pequeno: tambien tiene niveles (con 256 triangulos o mas).
+    {
+        for (int z = 0; z < kSide; ++z) {
+            for (int y = 0; y < kSide; ++y) {
+                for (int x = 0; x < kSide; ++x) at(x, y, z) = y < 20 && x >= 20 && x < 24 && z >= 20 && z < 24 ? 1 : 0;
+            }
+        }
+        asset::ModelData post = build(Vec3{5.0f, -2.0f, 1.0f});
+        const std::size_t triangles = post.indices.size() / 3;
+        check(triangles < 4096 && asset::generateLods(post) >= 2, "un poste de bloques de 700 triangulos tambien tiene niveles");
+    }
+}
+
+// Los meshlets (Meshlets.h): cada triangulo una vez, y los mismos recien hechos, de la
+// cache y del juego exportado.
+void testMeshletCache() {
+    std::printf("\n== Meshlets guardados ==\n");
+    namespace fs = std::filesystem;
+    constexpr std::uint32_t kGlass = 2;
+    // Una caja cerrada en rejilla, un suelo abierto y un cristal, con sus niveles.
+    const auto build = [](int cells) {
+        asset::ModelData model = emptyModel("meshlets", 3);
+        const Vec3 x{2, 0, 0}, y{0, 2, 0}, z{0, 0, 2}, o{0, 0, 0};
+        addSheet(model, 0, o, y, x, cells, cells);
+        addSheet(model, 0, z, x, y, cells, cells);
+        addSheet(model, 0, o, z, y, cells, cells);
+        addSheet(model, 0, x, y, z, cells, cells);
+        addSheet(model, 0, o, x, z, cells, cells);
+        addSheet(model, 0, y, z, x, cells, cells);
+        addSheet(model, kGlass, Vec3{4, 0, 0}, x, y, cells, cells);
+        asset::generateLods(model);
+        return model;
+    };
+    const auto same = [](const asset::MeshletMesh& a, const asset::MeshletMesh& b) {
+        if (a.meshlets.size() != b.meshlets.size() || a.vertices != b.vertices || a.triangles != b.triangles ||
+            a.ranges.size() != b.ranges.size() || a.closed != b.closed || a.one_bone != b.one_bone) {
+            return false;
+        }
+        for (std::size_t l = 0; l < a.ranges.size(); ++l) {
+            if (a.ranges[l].size() != b.ranges[l].size()) return false;
+            for (std::size_t s = 0; s < a.ranges[l].size(); ++s) {
+                if (a.ranges[l][s].count != b.ranges[l][s].count ||
+                    (a.ranges[l][s].count != 0 && a.ranges[l][s].first != b.ranges[l][s].first)) {
+                    return false;
+                }
+            }
+        }
+        return a.meshlets.empty() ||
+               std::memcmp(a.meshlets.data(), b.meshlets.data(), a.meshlets.size() * sizeof(asset::Meshlet)) == 0;
+    };
+    const auto corners = [](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+        std::array<std::uint32_t, 3> t{a, b, c};
+        std::rotate(t.begin(), std::min_element(t.begin(), t.end()), t.end());
+        return t;
+    };
+
+    asset::setMeshletCacheFolder({});
+    asset::setShippedMeshletFolder({});
+    const asset::ModelData model = build(40);
+    const asset::MeshletMesh fresh = asset::meshletsOf(model);
+    bool whole = fresh.ranges.size() == model.lods.size() + 1 && !model.lods.empty();
+    bool small = true, inside = true;
+    for (std::size_t level = 0; whole && level < fresh.ranges.size(); ++level) {
+        const auto& submeshes = level == 0 ? model.submeshes : model.lods[level - 1].submeshes;
+        const std::vector<std::uint32_t>& indices = level == 0 ? model.indices.get() : model.lod_indices.get();
+        whole = whole && fresh.ranges[level].size() == submeshes.size();
+        for (std::size_t s = 0; whole && s < submeshes.size(); ++s) {
+            std::vector<std::array<std::uint32_t, 3>> want, have;
+            for (std::uint32_t i = 0; i + 2 < submeshes[s].index_count; i += 3) {
+                const std::uint32_t* t = &indices[submeshes[s].first_index + i];
+                want.push_back(corners(t[0], t[1], t[2]));
+            }
+            const asset::MeshletRange range = fresh.ranges[level][s];
+            for (std::uint32_t m = range.first; m < range.first + range.count; ++m) {
+                const asset::Meshlet& meshlet = fresh.meshlets[m];
+                small = small && meshlet.vertex_count <= 64 && meshlet.triangle_count <= 124;
+                const std::uint32_t* v = &fresh.vertices[meshlet.vertex_offset];
+                const std::uint8_t* t = &fresh.triangles[meshlet.triangle_offset];
+                for (std::uint32_t k = 0; k < meshlet.triangle_count; ++k) {
+                    have.push_back(corners(v[t[k * 3]], v[t[k * 3 + 1]], v[t[k * 3 + 2]]));
+                }
+                const Vec3 center{meshlet.center_radius.x, meshlet.center_radius.y, meshlet.center_radius.z};
+                for (std::uint32_t k = 0; k < meshlet.vertex_count; ++k) {
+                    inside = inside && core::length(model.vertices.get()[v[k]].position - center) <= meshlet.center_radius.w * 1.001f + 1e-4f;
+                }
+            }
+            std::sort(want.begin(), want.end());
+            std::sort(have.begin(), have.end());
+            whole = want == have;
+        }
+    }
+    check(whole, "en todos los niveles, cada triangulo en un meshlet y solo en uno");
+    check(small && inside, "como mucho 64 vertices y 124 triangulos, dentro de su esfera");
+    check(!fresh.closed && fresh.one_bone, "con el cristal suelto la malla no esta cerrada; un solo hueso");
+
+    // Sin el cristal, como si no estuviera en el modelo.
+    std::vector<bool> glass(3, false);
+    glass[kGlass] = true;
+    asset::ModelData solid = build(40);
+    const auto empty = [&](std::vector<asset::SubMesh>& submeshes) {
+        for (asset::SubMesh& s : submeshes) {
+            if (s.material == kGlass) s.index_count = 0;
+        }
+    };
+    empty(solid.submeshes);
+    for (asset::MeshLod& lod : solid.lods) empty(lod.submeshes);
+    const asset::MeshletMesh without = asset::meshletsOf(model, glass);
+    check(without.closed && same(without, asset::meshletsOf(solid)), "sin los transparentes: los mismos que si no estuvieran, y cerrada");
+    check(same(asset::meshletsOf(model, std::vector<bool>(3, false)), fresh) && asset::meshletsOf(model, std::vector<bool>(3, true)).meshlets.empty(),
+          "sin quitar nada, todos; quitando todo, ninguno");
+
+    const fs::path root = fs::temp_directory_path() / "cramion_meshlet_cache";
+    fs::remove_all(root);
+    const fs::path own = root / "propia", shipped = root / "juego";
+    const auto files = [](const fs::path& folder) {
+        std::vector<fs::path> out;
+        std::error_code ec;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) out.push_back(it->path());
+        return out;
+    };
+    asset::setMeshletCacheFolder(own);
+    asset::MeshletCacheStats before = asset::meshletCacheStats();
+    const asset::MeshletMesh first = asset::meshletsOf(model);
+    asset::MeshletCacheStats after = asset::meshletCacheStats();
+    check(after.built == before.built + 1 && files(own).size() == 1 && same(first, fresh), "la primera vez se hacen y se guardan");
+    before = after;
+    const asset::MeshletMesh second = asset::meshletsOf(model);
+    after = asset::meshletCacheStats();
+    check(after.cached == before.cached + 1 && after.built == before.built && same(second, fresh), "la segunda se leen y son los mismos");
+    check(same(asset::meshletsOf(model, glass), without), "y de la cache tambien se quitan los transparentes");
+
+    bool repaired = !files(own).empty();
+    if (repaired) {
+        const fs::path file = files(own).front();
+        const auto size = fs::file_size(file);
+        for (const std::uintmax_t at : {std::uintmax_t{20}, std::uintmax_t{40}, std::uintmax_t{80}, size / 2, size - 1}) {
+            {
+                std::fstream f(file, std::ios::binary | std::ios::in | std::ios::out);
+                f.seekg(static_cast<std::streamoff>(at));
+                char byte = 0;
+                f.read(&byte, 1);
+                byte = static_cast<char>(byte ^ 0x21);
+                f.seekp(static_cast<std::streamoff>(at));
+                f.write(&byte, 1);
+            }
+            before = asset::meshletCacheStats();
+            repaired = repaired && same(asset::meshletsOf(model), fresh) && asset::meshletCacheStats().built == before.built + 1;
+        }
+        fs::resize_file(file, size / 3);
+        before = asset::meshletCacheStats();
+        repaired = repaired && same(asset::meshletsOf(model), fresh) && asset::meshletCacheStats().built == before.built + 1 &&
+                   fs::file_size(file) == size;
+        std::printf("    %zu meshlets en %llu KB (en memoria, %zu)\n", fresh.meshlets.size(),
+                    static_cast<unsigned long long>(size >> 10),
+                    (fresh.meshlets.size() * sizeof(asset::Meshlet) + fresh.vertices.size() * 4 + fresh.triangles.size()) >> 10);
+    }
+    check(repaired, "un archivo danado o a medias no vale: se rehace");
+
+    // Otra malla (un triangulo dado la vuelta): otro archivo. Una pequena no se guarda.
+    asset::ModelData turned = build(40);
+    {
+        std::vector<std::uint32_t> indices = turned.indices.get();
+        std::swap(indices[0], indices[1]);
+        turned.indices = std::move(indices);
+    }
+    const asset::MeshletMesh other = asset::meshletsOf(turned);
+    check(files(own).size() == 2 && !same(other, fresh), "con un triangulo distinto, en otro archivo");
+    const asset::ModelData tiny = build(4);
+    check(!asset::meshletsOf(tiny).meshlets.empty() && files(own).size() == 2, "una malla pequena se hace y no se guarda");
+
+    const fs::path packed = asset::shipMeshlets(model, shipped);
+    asset::ModelData moving = build(40);
+    moving.animations.resize(1);
+    check(!packed.empty() && fs::exists(packed) && asset::shipMeshlets(moving, shipped).empty() && asset::shipMeshlets(tiny, shipped).empty() &&
+              files(shipped).size() == 1,
+          "para el juego: los de lo que no se anima y es grande");
+    asset::setMeshletCacheFolder({});
+    asset::setShippedMeshletFolder(shipped);
+    before = asset::meshletCacheStats();
+    const asset::MeshletMesh game = asset::meshletsOf(model);
+    check(asset::meshletCacheStats().shipped == before.shipped + 1 && same(game, fresh), "el juego exportado usa los suyos");
+    asset::setShippedMeshletFolder({});
+    fs::remove_all(root);
 }
 
 void testTriangleLimit() {
@@ -2555,6 +3464,15 @@ void testVrResolution() {
 }
 
 int main() {
+    // Las caches de quien lanza las pruebas no cuentan (apagadas con 0, las de
+    // los niveles y los meshlets guardados no tendrian nada que mirar).
+    for (const char* variable : {"CRAMION_LOD_CACHE", "CRAMION_MESHLET_CACHE"}) {
+#if defined(_WIN32)
+        _putenv_s(variable, "");
+#else
+        unsetenv(variable);
+#endif
+    }
     testFrameBudget();
     testFrameBudgetStartup();
     testBudgetResets();
@@ -2567,6 +3485,10 @@ int main() {
     testRenderTextureInterval();
     testVrResolution();
     testLods();
+    testBlockLods();
+    testRigidLods();
+    testLodCache();
+    testMeshletCache();
     testTriangleLimit();
     testPrimitives();
     testEditing();

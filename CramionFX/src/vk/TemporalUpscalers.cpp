@@ -1,15 +1,27 @@
 #include "CramionFX/vk/TemporalUpscalers.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <iostream>
+#include <iterator>
+#include <mutex>
 #include <string>
+#include <system_error>
+#include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
 #endif
+
+#include "../core/CacheFolder.h"
+#include "CramionFX/core/ContentHash.h"
 
 #if defined(CRAMION_FSR3)
 #include <ffx_api/ffx_api.h>
@@ -345,6 +357,143 @@ std::string ngxError(NVSDK_NGX_Result result) {
     return text;
 }
 
+// --- Las extensiones de Vulkan que pide NGX ---
+// Preguntarlas carga el nucleo de NGX, comprueba su firma y mira los ajustes del
+// controlador: decimas de segundo en cada arranque para una lista que solo cambia con el
+// controlador, la grafica o las DLL de DLSS del juego. Se guarda en el disco con todo eso
+// de clave. A la semana se pregunta otra vez, y tambien si DLSS no arranca: NVIDIA puede
+// cambiar sus modelos sin cambiar de controlador. CRAMION_DLSS_CACHE: CacheFolders.
+
+void appendFile(std::string& key, const std::filesystem::path& file) {
+    std::error_code e;
+    const std::uintmax_t size = std::filesystem::file_size(file, e);
+    const auto time = std::filesystem::last_write_time(file, e);
+    key += e ? std::string("no ") : std::to_string(size) + ' ' + std::to_string(time.time_since_epoch().count()) + ' ';
+}
+
+// De que controlador y que DLL es la respuesta. Vacia: no se sabe (no se guarda).
+std::string ngxIdentity() {
+#if defined(_WIN32)
+    wchar_t folder[MAX_PATH] = {};
+    DWORD bytes = sizeof(folder);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\NVIDIA Corporation\\Global\\NGXCore", L"FullPath", RRF_RT_REG_SZ,
+                     nullptr, folder, &bytes) != ERROR_SUCCESS) {
+        return {};
+    }
+    const std::filesystem::path library = std::filesystem::path(folder) / L"_nvngx.dll";
+    std::error_code e;
+    if (!std::filesystem::exists(library, e)) return {};
+    // (La carpeta es otra en cada version del controlador.)
+    std::string key = "1 " + std::to_string(static_cast<unsigned>(NVSDK_NGX_Version_API)) + ' ' +
+                      std::to_string(core::hashBytes(folder, std::wcslen(folder) * sizeof(wchar_t), 0)) + ' ';
+    appendFile(key, library);
+    appendFile(key, exeFolder() / "nvngx_dlss.dll");
+    appendFile(key, exeFolder() / "nvngx_dlssd.dll");
+    return key;
+#else
+    return {};
+#endif
+}
+
+std::filesystem::path extensionsFile(const std::string& key) {
+    static const std::filesystem::path folder = [] {
+        core::CacheFolders folders("CRAMION_DLSS_CACHE");
+        if (const char* local = std::getenv("LOCALAPPDATA"); local != nullptr && *local != '\0') {
+            folders.setOwn(std::filesystem::path(local) / "Cramion" / "Cache" / "Dlss");
+        }
+        return folders.own();
+    }();
+    if (folder.empty() || key.empty()) return {};
+    return core::cacheFileName(folder, core::hashBytes(key.data(), key.size(), 0), ".txt");
+}
+
+// El archivo: la clave, una extension por linea y un punto al final.
+bool readExtensions(const std::string& key, std::vector<std::string>& names) {
+    const std::filesystem::path file = extensionsFile(key);
+    if (file.empty()) return false;
+    std::error_code e;
+    const auto time = std::filesystem::last_write_time(file, e);
+    if (e || std::filesystem::file_time_type::clock::now() - time > std::chrono::hours(24 * 7)) return false;
+    std::vector<std::uint8_t> bytes;
+    if (!core::readCacheFile(file, key.size() + 3, bytes)) return false;
+    std::vector<std::string> lines;
+    std::string line;
+    for (const std::uint8_t c : bytes) {
+        if (c == '\n') {
+            lines.push_back(std::move(line));
+            line.clear();
+        } else {
+            line += static_cast<char>(c);
+        }
+    }
+    if (lines.size() < 2 || lines.front() != key || lines.back() != ".") return false;
+    names.assign(std::make_move_iterator(lines.begin() + 1), std::make_move_iterator(lines.end() - 1));
+    return true;
+}
+
+void writeExtensions(const std::string& key, const std::vector<std::string>& names) {
+    const std::filesystem::path file = extensionsFile(key);
+    if (file.empty()) return;
+    std::string text = key + '\n';
+    for (const std::string& name : names) text += name + '\n';
+    text += ".\n";
+    (void)core::writeCacheFile(file, std::vector<std::uint8_t>(text.begin(), text.end()));
+}
+
+// La respuesta vale para otra vez: NGX las dio, o dijo que esta grafica no lo tiene.
+bool lasting(NVSDK_NGX_Result result) {
+    return NVSDK_NGX_SUCCEED(result) || result == NVSDK_NGX_Result_FAIL_FeatureNotSupported;
+}
+
+void addNames(std::vector<std::string>& names, const VkExtensionProperties* properties, std::uint32_t count) {
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::string name = properties[i].extensionName;
+        if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+    }
+}
+
+std::string instanceKey() {
+    const std::string identity = ngxIdentity();
+    return identity.empty() ? identity : "instancia " + identity;
+}
+
+std::vector<VkPhysicalDevice> nvidiaGpus(VkInstance instance) {
+    std::uint32_t count = 0;
+    vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    std::vector<VkPhysicalDevice> gpus(count);
+    vkEnumeratePhysicalDevices(instance, &count, gpus.data());
+    gpus.resize(count);
+    std::erase_if(gpus, [](VkPhysicalDevice gpu) {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(gpu, &props);
+        return props.vendorID != 0x10DE;
+    });
+    return gpus;
+}
+
+std::string deviceKey(const std::vector<VkPhysicalDevice>& gpus) {
+    const std::string identity = ngxIdentity();
+    if (identity.empty()) return identity;
+    std::string key = "dispositivo " + identity;
+    for (const VkPhysicalDevice gpu : gpus) {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(gpu, &props);
+        key += std::to_string(props.deviceID) + ' ' + std::to_string(props.driverVersion) + ' ';
+    }
+    return key;
+}
+
+// DLSS no arranco con las extensiones guardadas: la proxima vez se preguntan. (Con la lista
+// vacia no: esta grafica no lo tiene.)
+void forgetExtensions(VkInstance instance) {
+    for (const std::string& key : {instanceKey(), deviceKey(nvidiaGpus(instance))}) {
+        std::vector<std::string> names;
+        if (!readExtensions(key, names) || names.empty()) continue;
+        std::error_code e;
+        std::filesystem::remove(extensionsFile(key), e);
+    }
+}
+
 }  // namespace
 
 struct DlssUpscaler::Impl {
@@ -374,6 +523,24 @@ struct DlssUpscaler::Impl {
     std::uint32_t rr_output_height = 0;
     UpscaleQuality rr_mode = UpscaleQuality::Native;
     std::uint32_t rr_failures = 0;
+
+    // start: su hilo escribe todo lo de arriba y nadie lo toca hasta wait().
+    std::atomic<bool> starting{false};
+    std::atomic<bool> started{false};  // su hilo ya acabo (falta recogerlo)
+    std::mutex starting_mutex;
+    std::thread starter;
+    void wait() {
+        if (!starting.load(std::memory_order_acquire)) return;
+        const std::lock_guard lock(starting_mutex);
+        if (starter.joinable()) starter.join();
+        starting.store(false, std::memory_order_release);
+    }
+
+    bool open(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
+              const std::filesystem::path& logs_folder, std::string& error);
+    void close();
+    void releaseFeature();
+    void releaseRayReconstruction();
 };
 
 namespace {
@@ -396,49 +563,87 @@ bool DlssUpscaler::compiled() { return true; }
 
 std::vector<std::string> DlssUpscaler::instanceExtensions() {
     std::vector<std::string> out;
+    const std::string key = instanceKey();
+    if (readExtensions(key, out)) return out;
+    bool keep = true;
     for (const NVSDK_NGX_Feature feature : kNgxFeatures) {
         NVSDK_NGX_FeatureDiscoveryInfo info = discoveryInfo(feature);
         std::uint32_t count = 0;
         VkExtensionProperties* properties = nullptr;
-        if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&info, &count, &properties))) {
-            for (std::uint32_t i = 0; i < count; ++i) {
-                const std::string name = properties[i].extensionName;
-                if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
-            }
-        }
+        const NVSDK_NGX_Result result =
+            NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&info, &count, &properties);
+        if (NVSDK_NGX_SUCCEED(result)) addNames(out, properties, count);
+        keep = keep && lasting(result);
     }
+    if (keep) writeExtensions(key, out);
     return out;
 }
 
 std::vector<std::string> DlssUpscaler::deviceExtensions(VkInstance instance) {
     std::vector<std::string> out;
-    std::uint32_t gpu_count = 0;
-    vkEnumeratePhysicalDevices(instance, &gpu_count, nullptr);
-    std::vector<VkPhysicalDevice> gpus(gpu_count);
-    vkEnumeratePhysicalDevices(instance, &gpu_count, gpus.data());
-    for (VkPhysicalDevice gpu : gpus) {
-        VkPhysicalDeviceProperties props{};
-        vkGetPhysicalDeviceProperties(gpu, &props);
-        if (props.vendorID != 0x10DE) continue;  // solo NVIDIA
+    const std::vector<VkPhysicalDevice> gpus = nvidiaGpus(instance);
+    if (gpus.empty()) return out;  // solo NVIDIA
+    const std::string key = deviceKey(gpus);
+    if (readExtensions(key, out)) return out;
+    bool keep = true;
+    for (const VkPhysicalDevice gpu : gpus) {
         for (const NVSDK_NGX_Feature feature : kNgxFeatures) {
             NVSDK_NGX_FeatureDiscoveryInfo info = discoveryInfo(feature);
             std::uint32_t count = 0;
             VkExtensionProperties* properties = nullptr;
-            if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, gpu, &info, &count, &properties))) {
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    const std::string name = properties[i].extensionName;
-                    if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
-                }
-            }
+            const NVSDK_NGX_Result result =
+                NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, gpu, &info, &count, &properties);
+            if (NVSDK_NGX_SUCCEED(result)) addNames(out, properties, count);
+            keep = keep && lasting(result);
         }
     }
+    if (keep) writeExtensions(key, out);
     return out;
 }
 
 bool DlssUpscaler::initialize(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
                               const std::filesystem::path& logs_folder, std::string& error) {
-    Impl& d = *impl_;
     shutdown();
+    return impl_->open(instance, physical_device, device, logs_folder, error);
+}
+
+void DlssUpscaler::start(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
+                         const std::filesystem::path& logs_folder) {
+    shutdown();
+    Impl& d = *impl_;
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(physical_device, &props);
+    if (props.vendorID != 0x10DE) {
+        std::cout << "[DLSS] No disponible: DLSS necesita una GPU NVIDIA RTX\n";
+        return;
+    }
+    const std::lock_guard lock(d.starting_mutex);
+    d.started.store(false, std::memory_order_release);
+    d.starting.store(true, std::memory_order_release);
+    d.starter = std::thread([&d, instance, physical_device, device, logs_folder] {
+        std::string error;
+        bool opened = false;
+        try {
+            opened = d.open(instance, physical_device, device, logs_folder, error);
+        } catch (const std::exception& e) {
+            error = e.what();
+            d.close();
+        }
+        if (!opened) {
+            std::cout << "[DLSS] No disponible: " + error + "\n";
+            forgetExtensions(instance);
+        }
+        d.started.store(true, std::memory_order_release);
+    });
+}
+
+bool DlssUpscaler::starting() const {
+    return impl_->starting.load(std::memory_order_acquire) && !impl_->started.load(std::memory_order_acquire);
+}
+
+bool DlssUpscaler::Impl::open(VkInstance instance, VkPhysicalDevice physical_device, VkDevice new_device,
+                              const std::filesystem::path& logs_folder, std::string& error) {
+    Impl& d = *this;
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(physical_device, &props);
     if (props.vendorID != 0x10DE) {
@@ -449,40 +654,40 @@ bool DlssUpscaler::initialize(VkInstance instance, VkPhysicalDevice physical_dev
     std::filesystem::create_directories(logs_folder, e);
     d.logs = logs_folder.wstring();
     const NVSDK_NGX_Result init = NVSDK_NGX_VULKAN_Init_with_ProjectID(
-        kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.2", d.logs.c_str(), instance, physical_device, device,
+        kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.2", d.logs.c_str(), instance, physical_device, new_device,
         vkGetInstanceProcAddr, vkGetDeviceProcAddr, &featureInfo(), NVSDK_NGX_Version_API);
     if (NVSDK_NGX_FAILED(init)) {
         error = "NGX no se pudo iniciar (" + ngxError(init) + "): controlador sin DLSS o GPU no RTX";
         return false;
     }
     d.initialized = true;
-    d.device = device;
+    d.device = new_device;
     if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&d.parameters)) || d.parameters == nullptr) {
         error = "NGX no dio sus parametros";
-        shutdown();
+        close();
         return false;
     }
-    int available = 0;
+    int has_dlss = 0;
     int needs_driver = 0;
-    NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
+    NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSampling_Available, &has_dlss);
     NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver);
-    if (available == 0) {
+    if (has_dlss == 0) {
         error = needs_driver != 0 ? "DLSS necesita un controlador de NVIDIA mas nuevo" : "esta GPU no tiene DLSS (hace falta una RTX)";
-        shutdown();
+        close();
         return false;
     }
     d.available = true;
-    std::cout << "[DLSS] Disponible en " << props.deviceName << "\n";
+    std::cout << "[DLSS] Disponible en " + std::string(props.deviceName) + "\n";
 
     // Ray Reconstruction: aparte (otra DLL, otro minimo de controlador). Sin el
     // se queda DLSS y el path tracing en tiempo real no se ofrece.
-    int rr_available = 0;
+    int has_rr = 0;
     int rr_driver = 0;
     int rr_result = 0;
-    NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &rr_available);
+    NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &has_rr);
     NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSamplingDenoising_NeedsUpdatedDriver, &rr_driver);
     NVSDK_NGX_Parameter_GetI(d.parameters, NVSDK_NGX_Parameter_SuperSamplingDenoising_FeatureInitResult, &rr_result);
-    if (rr_available == 0) {
+    if (has_rr == 0) {
         d.rr_status = rr_driver != 0 ? "necesita un controlador de NVIDIA mas nuevo"
                                      : "no esta (falta nvngx_dlssd.dll junto al .exe, o la GPU no lo tiene; " +
                                            ngxError(static_cast<NVSDK_NGX_Result>(rr_result)) + ")";
@@ -494,14 +699,18 @@ bool DlssUpscaler::initialize(VkInstance instance, VkPhysicalDevice physical_dev
         d.rr_available = true;
         d.rr_status = "disponible";
     }
-    std::cout << "[DLSS] Ray Reconstruction: " << d.rr_status << "\n";
+    std::cout << "[DLSS] Ray Reconstruction: " + d.rr_status + "\n";
     return true;
 }
 
-bool DlssUpscaler::available() const { return impl_->available; }
+bool DlssUpscaler::available() const {
+    impl_->wait();
+    return impl_->available;
+}
 
 bool DlssUpscaler::renderRange(UpscaleQuality quality, float ratio, std::uint32_t output_width,
                                std::uint32_t output_height, DlssRenderRange& range) const {
+    impl_->wait();
     const Impl& d = *impl_;
     range = DlssRenderRange{};
     if (!d.available || d.parameters == nullptr || output_width == 0 || output_height == 0) return false;
@@ -552,6 +761,7 @@ bool DlssUpscaler::chooseMode(UpscaleQuality quality, float ratio, std::uint32_t
 bool DlssUpscaler::createFeature(VkCommandBuffer command_buffer, std::uint32_t render_width, std::uint32_t render_height,
                                  std::uint32_t output_width, std::uint32_t output_height, UpscaleQuality quality,
                                  float ratio, bool exact, std::string& error) {
+    impl_->wait();
     Impl& d = *impl_;
     releaseFeature();
     if (!d.available) {
@@ -618,9 +828,13 @@ bool DlssUpscaler::createFeature(VkCommandBuffer command_buffer, std::uint32_t r
     return true;
 }
 
-bool DlssUpscaler::featureReady() const { return impl_->feature != nullptr; }
+bool DlssUpscaler::featureReady() const {
+    impl_->wait();
+    return impl_->feature != nullptr;
+}
 
 bool DlssUpscaler::fits(std::uint32_t render_width, std::uint32_t render_height) const {
+    impl_->wait();
     const Impl& d = *impl_;
     if (d.feature == nullptr || render_width > d.max_width || render_height > d.max_height) return false;
     // A la medida de creacion NGX evalua siempre; por debajo, solo dentro del
@@ -629,19 +843,33 @@ bool DlssUpscaler::fits(std::uint32_t render_width, std::uint32_t render_height)
     return d.range.known() && d.range.contains(render_width, render_height);
 }
 
-UpscaleQuality DlssUpscaler::featureMode() const { return impl_->mode; }
-const DlssRenderRange& DlssUpscaler::featureRange() const { return impl_->range; }
-const std::string& DlssUpscaler::lastError() const { return impl_->last_error; }
+UpscaleQuality DlssUpscaler::featureMode() const {
+    impl_->wait();
+    return impl_->mode;
+}
+const DlssRenderRange& DlssUpscaler::featureRange() const {
+    impl_->wait();
+    return impl_->range;
+}
+const std::string& DlssUpscaler::lastError() const {
+    impl_->wait();
+    return impl_->last_error;
+}
+
+void DlssUpscaler::Impl::releaseFeature() {
+    if (feature != nullptr) NVSDK_NGX_VULKAN_ReleaseFeature(feature);
+    feature = nullptr;
+    max_width = max_height = 0;
+    range = DlssRenderRange{};
+}
 
 void DlssUpscaler::releaseFeature() {
-    Impl& d = *impl_;
-    if (d.feature != nullptr) NVSDK_NGX_VULKAN_ReleaseFeature(d.feature);
-    d.feature = nullptr;
-    d.max_width = d.max_height = 0;
-    d.range = DlssRenderRange{};
+    // (Arrancando aun no hay ninguna: quien no usa DLSS no lo espera.)
+    if (!impl_->starting.load(std::memory_order_acquire)) impl_->releaseFeature();
 }
 
 bool DlssUpscaler::evaluate(const UpscaleDispatch& in) {
+    impl_->wait();
     Impl& d = *impl_;
     if (d.feature == nullptr) return false;
     // Fuera del rango de la feature NGX no evalua (ni escribe la salida).
@@ -705,12 +933,19 @@ bool DlssUpscaler::evaluate(const UpscaleDispatch& in) {
 
 // --- Ray Reconstruction ---
 
-bool DlssUpscaler::rayReconstructionAvailable() const { return impl_->rr_available; }
-const std::string& DlssUpscaler::rayReconstructionStatus() const { return impl_->rr_status; }
+bool DlssUpscaler::rayReconstructionAvailable() const {
+    impl_->wait();
+    return impl_->rr_available;
+}
+const std::string& DlssUpscaler::rayReconstructionStatus() const {
+    impl_->wait();
+    return impl_->rr_status;
+}
 
 bool DlssUpscaler::rayReconstructionFits(std::uint32_t render_width, std::uint32_t render_height,
                                          std::uint32_t output_width, std::uint32_t output_height,
                                          UpscaleQuality mode) const {
+    impl_->wait();
     const Impl& d = *impl_;
     return d.rr_feature != nullptr && d.rr_render_width == render_width && d.rr_render_height == render_height &&
            d.rr_output_width == output_width && d.rr_output_height == output_height && d.rr_mode == mode;
@@ -719,6 +954,7 @@ bool DlssUpscaler::rayReconstructionFits(std::uint32_t render_width, std::uint32
 bool DlssUpscaler::createRayReconstruction(VkCommandBuffer command_buffer, std::uint32_t render_width,
                                            std::uint32_t render_height, std::uint32_t output_width,
                                            std::uint32_t output_height, UpscaleQuality mode, std::string& error) {
+    impl_->wait();
     Impl& d = *impl_;
     releaseRayReconstruction();
     if (!d.rr_available) {
@@ -757,14 +993,18 @@ bool DlssUpscaler::createRayReconstruction(VkCommandBuffer command_buffer, std::
     return true;
 }
 
+void DlssUpscaler::Impl::releaseRayReconstruction() {
+    if (rr_feature != nullptr) NVSDK_NGX_VULKAN_ReleaseFeature(rr_feature);
+    rr_feature = nullptr;
+    rr_render_width = rr_render_height = rr_output_width = rr_output_height = 0;
+}
+
 void DlssUpscaler::releaseRayReconstruction() {
-    Impl& d = *impl_;
-    if (d.rr_feature != nullptr) NVSDK_NGX_VULKAN_ReleaseFeature(d.rr_feature);
-    d.rr_feature = nullptr;
-    d.rr_render_width = d.rr_render_height = d.rr_output_width = d.rr_output_height = 0;
+    if (!impl_->starting.load(std::memory_order_acquire)) impl_->releaseRayReconstruction();
 }
 
 bool DlssUpscaler::evaluateRayReconstruction(const UpscaleDispatch& in) {
+    impl_->wait();
     Impl& d = *impl_;
     if (d.rr_feature == nullptr) return false;
     if (in.render_width != d.rr_render_width || in.render_height != d.rr_render_height ||
@@ -823,20 +1063,24 @@ bool DlssUpscaler::evaluateRayReconstruction(const UpscaleDispatch& in) {
     return true;
 }
 
-void DlssUpscaler::shutdown() {
-    Impl& d = *impl_;
+void DlssUpscaler::Impl::close() {
     releaseRayReconstruction();
-    if (d.rr_parameters != nullptr) NVSDK_NGX_VULKAN_DestroyParameters(d.rr_parameters);
-    d.rr_parameters = nullptr;
-    d.rr_available = false;
-    d.rr_status = "sin iniciar";
+    if (rr_parameters != nullptr) NVSDK_NGX_VULKAN_DestroyParameters(rr_parameters);
+    rr_parameters = nullptr;
+    rr_available = false;
+    rr_status = "sin iniciar";
     releaseFeature();
-    if (d.parameters != nullptr) NVSDK_NGX_VULKAN_DestroyParameters(d.parameters);
-    d.parameters = nullptr;
-    if (d.initialized) NVSDK_NGX_VULKAN_Shutdown1(d.device);
-    d.initialized = false;
-    d.available = false;
-    d.device = VK_NULL_HANDLE;
+    if (parameters != nullptr) NVSDK_NGX_VULKAN_DestroyParameters(parameters);
+    parameters = nullptr;
+    if (initialized) NVSDK_NGX_VULKAN_Shutdown1(device);
+    initialized = false;
+    available = false;
+    device = VK_NULL_HANDLE;
+}
+
+void DlssUpscaler::shutdown() {
+    impl_->wait();
+    impl_->close();
 }
 
 #else  // sin DLSS
@@ -851,6 +1095,8 @@ bool DlssUpscaler::initialize(VkInstance, VkPhysicalDevice, VkDevice, const std:
     error = "el motor se compilo sin DLSS";
     return false;
 }
+void DlssUpscaler::start(VkInstance, VkPhysicalDevice, VkDevice, const std::filesystem::path&) {}
+bool DlssUpscaler::starting() const { return false; }
 bool DlssUpscaler::available() const { return false; }
 bool DlssUpscaler::renderRange(UpscaleQuality, float, std::uint32_t, std::uint32_t, DlssRenderRange& range) const {
     range = DlssRenderRange{};

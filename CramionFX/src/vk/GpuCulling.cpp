@@ -1,4 +1,5 @@
 #include "CramionFX/vk/GpuCulling.h"
+#include "CramionFX/vk/PipelineBatch.h"
 
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -91,6 +92,7 @@ void GpuCulling::create(const VulkanDevice& device) {
         glass.shader = "glass_cull.comp.spv";
         glass.bindings = glass_bindings;
         glass.push_constant_size = sizeof(GlassPush);
+        const PipelineBatch::Optional optional([this] { glass_ready_ = false; });
         glass_pass_.create(device, glass);
         glass_ready_ = true;
     } catch (const std::exception& error) {
@@ -320,6 +322,7 @@ void GpuCulling::resize(const VulkanDevice& device, const VulkanImage& depth) {
 
 void GpuCulling::createBuffers(const VulkanDevice& device, std::uint32_t cluster_capacity,
                                std::uint32_t group_capacity, std::uint32_t slot_capacity) {
+    ++generation_;
     for (VulkanBuffer& buffer : clusters_) {
         buffer.create(device, sizeof(GpuCluster) * cluster_capacity,
                       vk::BufferUsageFlagBits::eStorageBuffer,
@@ -341,7 +344,7 @@ void GpuCulling::createBuffers(const VulkanDevice& device, std::uint32_t cluster
                                     vk::BufferUsageFlagBits::eIndirectBuffer |
                                     vk::BufferUsageFlagBits::eTransferDst,
                                 vk::MemoryPropertyFlagBits::eDeviceLocal);
-        counts_[phase].create(device, sizeof(std::uint32_t) * group_capacity,
+        counts_[phase].create(device, static_cast<vk::DeviceSize>(kCountSize) * group_capacity,
                               vk::BufferUsageFlagBits::eStorageBuffer |
                                   vk::BufferUsageFlagBits::eIndirectBuffer |
                                   vk::BufferUsageFlagBits::eTransferDst,
@@ -399,8 +402,22 @@ void GpuCulling::setClusters(const VulkanDevice& device, std::uint32_t frame_ind
                              const std::vector<GpuCluster>& clusters, std::uint32_t group_count,
                              std::uint32_t slot_count,
                              const std::vector<VulkanBuffer>& camera_buffers) {
-    if (!created_) return;
     const auto count = static_cast<std::uint32_t>(clusters.size());
+    prepareClusters(device, frame_index, count, group_count, slot_count, camera_buffers);
+    writeClusters(frame_index, clusters.data(), 0, count);
+}
+
+void GpuCulling::writeClusters(std::uint32_t frame_index, const GpuCluster* clusters, std::uint32_t first,
+                               std::uint32_t count) const {
+    if (!created_ || count == 0) return;
+    clusters_[frame_index].write(clusters + first, sizeof(GpuCluster) * static_cast<vk::DeviceSize>(count),
+                                 sizeof(GpuCluster) * static_cast<vk::DeviceSize>(first));
+}
+
+void GpuCulling::prepareClusters(const VulkanDevice& device, std::uint32_t frame_index, std::uint32_t count,
+                                 std::uint32_t group_count, std::uint32_t slot_count,
+                                 const std::vector<VulkanBuffer>& camera_buffers) {
+    if (!created_) return;
     if (count > cluster_capacity_ || group_count > group_capacity_ ||
         slot_count > slot_capacity_) {
         // Pasa al cargar el escenario. Crecimiento geometrico (x1,5 y con
@@ -447,9 +464,6 @@ void GpuCulling::setClusters(const VulkanDevice& device, std::uint32_t frame_ind
     }
 
     cluster_count_ = count;
-    if (count > 0) {
-        clusters_[frame_index].write(clusters.data(), sizeof(GpuCluster) * count);
-    }
 }
 
 void GpuCulling::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
@@ -460,11 +474,13 @@ void GpuCulling::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t fr
     if (cluster_count_ == 0) {
         return;
     }
+    const vk::PipelineStageFlags2 tasks = task_reads_hiz_ ? vk::PipelineStageFlags2{Stage::eTaskShaderEXT} : vk::PipelineStageFlags2{};
 
     if (phase == 0) {
         // El frame anterior leyo los comandos (dibujo indirecto) y escribio la
         // visibilidad y las estadisticas: se espera antes de reescribirlos.
-        memoryBarrier(cmd, Stage::eDrawIndirect | Stage::eComputeShader,
+        // (el task shader de los lotes lee los dos buffers)
+        memoryBarrier(cmd, Stage::eDrawIndirect | Stage::eComputeShader | tasks,
                       Access::eIndirectCommandRead | Access::eShaderRead |
                           Access::eShaderWrite,
                       Stage::eTransfer | Stage::eComputeShader,
@@ -505,7 +521,7 @@ void GpuCulling::recordCull(const vk::raii::CommandBuffer& cmd, std::uint32_t fr
     // Los comandos y contadores pasan al dibujo indirecto; las estadisticas,
     // a la CPU.
     memoryBarrier(cmd, Stage::eComputeShader, Access::eShaderWrite,
-                  Stage::eDrawIndirect | Stage::eComputeShader | Stage::eHost,
+                  Stage::eDrawIndirect | Stage::eComputeShader | Stage::eHost | tasks,
                   Access::eIndirectCommandRead | Access::eShaderRead | Access::eHostRead);
 }
 

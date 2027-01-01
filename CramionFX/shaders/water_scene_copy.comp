@@ -1,0 +1,53 @@
+#version 450
+
+// La escena para lo que se ve a traves del agua, con sus mipmaps. Lo mismo que
+// copyImage y recordMipChain, pero en computo: asi la GPU se lo salta cuando no
+// hay agua a la vista (WaterSight.h). Cada grupo lee 8 x 8 texeles y deja
+// cuatro niveles; la segunda pasada sigue desde el ultimo.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D level_0;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D level_1;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D level_2;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D level_3;
+
+layout(push_constant) uniform PushConstants {
+    uint first;   // 1: el nivel 0 es la copia; 0: el origen ya es el nivel anterior
+    uint levels;  // cuantos se escriben a partir de level_1
+} push;
+
+shared vec4 block[8][8];
+
+// La media de los cuatro del nivel anterior, separados `apart` en el bloque.
+vec4 half_of(uvec2 at, uint apart) {
+    return 0.25 * (block[at.y][at.x] + block[at.y][at.x + apart] + block[at.y + apart][at.x] + block[at.y + apart][at.x + apart]);
+}
+
+void main() {
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    uvec2 at = gl_LocalInvocationID.xy;
+    vec4 color = texelFetch(source, min(texel, textureSize(source, 0) - 1), 0);
+    if (push.first != 0u) imageStore(level_0, texel, color);
+    if (push.levels == 0u) return;
+    block[at.y][at.x] = color;
+    barrier();
+    if (all(equal(at & 1u, uvec2(0)))) {
+        color = half_of(at, 1u);
+        imageStore(level_1, texel >> 1, color);
+    }
+    if (push.levels < 2u) return;
+    barrier();
+    if (all(equal(at & 1u, uvec2(0)))) block[at.y][at.x] = color;
+    barrier();
+    if (all(equal(at & 3u, uvec2(0)))) {
+        color = half_of(at, 2u);
+        imageStore(level_2, texel >> 2, color);
+    }
+    if (push.levels < 3u) return;
+    barrier();
+    if (all(equal(at & 3u, uvec2(0)))) block[at.y][at.x] = color;
+    barrier();
+    if (at == uvec2(0)) imageStore(level_3, texel >> 3, half_of(at, 4u));
+}

@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/WeaponTrailPass.h"
 
 #include "CramionFX/vk/VulkanDevice.h"
@@ -30,8 +31,8 @@ void WeaponTrailPass::create(const VulkanDevice& device, vk::Format color_format
     vk::PipelineLayoutCreateInfo layout_info{};
     layout_info.setPushConstantRanges(push);
     layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
-    color_pipeline_ = createPipeline(device, color_format, depth_format, false);
-    distortion_pipeline_ = createPipeline(device, distortion_format, depth_format, true);
+    PipelineBatch::into(color_pipeline_, [&] { return createPipeline(device, color_format, depth_format, false); });
+    PipelineBatch::into(distortion_pipeline_, [&] { return createPipeline(device, distortion_format, depth_format, true); });
     frames_.resize(frames_in_flight);
 }
 

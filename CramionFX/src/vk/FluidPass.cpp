@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/FluidPass.h"
 #include "CramionFX/vk/FluidSurface.h"
 
@@ -270,7 +271,7 @@ void FluidPass::create(const VulkanDevice& device, const vk::raii::DescriptorSet
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
         info.layout = *shade_layout_;
-        shade_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        PipelineBatch::into(shade_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
     }
 
     params_.resize(frames_in_flight);
@@ -316,7 +317,7 @@ void FluidPass::createSimulation() {
     vk::ComputePipelineCreateInfo pipeline{};
     pipeline.stage = vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, *module, "main"};
     pipeline.layout = *sim_layout_;
-    sim_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline);
+    PipelineBatch::into(sim_pipeline_, [&] { return compat::makeComputePipeline(device, pipeline); });
 }
 
 void FluidPass::createRender(vk::Format color_format) {
@@ -337,7 +338,7 @@ void FluidPass::createRender(vk::Format color_format) {
         vk::ComputePipelineCreateInfo pipeline{};
         pipeline.stage = vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, *module, "main"};
         pipeline.layout = *smooth_layout_;
-        smooth_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline);
+        PipelineBatch::into(smooth_pipeline_, [&] { return compat::makeComputePipeline(device, pipeline); });
     }
 
     const vk::raii::ShaderModule vertex = shaders::loadModule(device, "fluid_sphere.vert.spv");
@@ -389,7 +390,7 @@ void FluidPass::createRender(vk::Format color_format) {
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
         info.layout = *render_layout_;
-        depth_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        PipelineBatch::into(depth_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
     }
     // --- Grosor (suma aditiva, media resolucion) ---
     {
@@ -427,7 +428,7 @@ void FluidPass::createRender(vk::Format color_format) {
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
         info.layout = *render_layout_;
-        thickness_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        PipelineBatch::into(thickness_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
     }
 
     vk::SamplerCreateInfo sampler{};

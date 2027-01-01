@@ -16,11 +16,11 @@
 // Se descargan las entidades raiz (sin padre) con mallas que no son
 // camaras, terrenos, agua, ambiente, luces del sol, interfaz, jugadores
 // (Character Controller, XR) ni objetos de red. Descargar una celda guarda
-// sus entidades (con su estado actual) en un archivo de la cache de la
-// sesion (en disco, no en memoria) y las quita del mundo: no se dibujan, no
-// tienen fisica ni scripts. Al volver, el archivo se lee en otro hilo y se
-// recrean con el mismo UUID (las referencias entre objetos siguen valiendo),
-// unas pocas por frame.
+// sus entidades (con su estado actual) en memoria (hasta wp.MemoryCacheMB) o,
+// lo que no cabe, en un archivo de la cache de la sesion, y las quita del
+// mundo: no se dibujan, no tienen fisica ni scripts. Al volver se leen en otro
+// hilo y se recrean con el mismo UUID (las referencias entre objetos siguen
+// valiendo), unas pocas por frame.
 //
 // Celdas en disco (mundos grandes, MMO): con "Celdas en disco" activo, al
 // guardar la escena el editor escribe esos objetos en <escena>.cells/, un
@@ -434,8 +434,9 @@ private:
     struct Cell {
         bool loaded = true;
         std::vector<entt::entity> roots;  // raices cargadas que viven aqui
-        // En memoria: si no se pudo escribir a disco, o mientras se escribe
-        // (compartido con el hilo de IO; nadie lo cambia).
+        // En memoria: lo que cabe en wp.MemoryCacheMB, lo que no se pudo
+        // escribir a disco y lo que aun se escribe (compartido con el hilo de
+        // IO; nadie lo cambia).
         std::shared_ptr<const std::vector<std::string>> stored;
         std::filesystem::path file;       // en disco: cache de la sesion o celda externa
         std::size_t bytes = 0;            // en memoria
@@ -466,6 +467,11 @@ private:
     };
     void start(ecs::World& world, const core::Vec3& viewer, bool editor);
     void unloadCell(ecs::World& world, const CellKey& c, Cell& cell);
+    // Sus partes: las raices de la celda que salen de verdad (las que ya no son
+    // suyas se sueltan), su texto (en varios hilos) y guardarlo.
+    std::vector<entt::entity> leavingRoots(ecs::World& world, const CellKey& c, Cell& cell);
+    static std::vector<std::string> serializeRoots(const ecs::World& world, const std::vector<entt::entity>& roots);
+    void storeCell(const ecs::World& world, const CellKey& c, Cell& cell, std::vector<std::string> stored);
     // Editor: lo descargado se desactiva ya (sin UUID, sin guardarse) y se
     // borra de las hojas hacia arriba con wp.EditorDestroyBudgetMs por frame.
     void destroyLater(ecs::World& world, ecs::Entity root);
@@ -548,6 +554,14 @@ private:
     // Trabajos de disco en marcha (la cache no se borra hasta que acaben).
     std::vector<jobs::JobHandle> io_jobs_;
     std::uint64_t write_seq_ = 0;  // nombre unico por escritura en la cache
+    std::size_t kept_bytes_ = 0;   // en memoria: lo descargado (wp.MemoryCacheMB)
+    // Para no recorrer todas las celdas en cada frame: hay escrituras o cargas
+    // en marcha, y la ultima vez que se miraron (con las fuentes ahi) no habia
+    // nada que cargar ni que descargar.
+    bool writing_ = false;
+    bool loading_ = false;
+    bool settled_ = false;
+    std::vector<std::pair<core::Vec3, float>> settled_sources_;
     int frame_ = 0;
     int rescans_ = 0;
     bool proxies_dirty_ = true;  // una celda cambio: los HLOD se actualizan

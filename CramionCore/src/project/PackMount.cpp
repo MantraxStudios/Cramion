@@ -21,6 +21,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <string_view>
 #include <thread>
 #include <unordered_set>
 
@@ -362,6 +363,53 @@ const char* packModeName(PackMode mode) { return mode == PackMode::Direct ? "dir
 
 PackMode packModeSetting() { return packModeFromText(g_pack_mode.get(), PackMode::Direct); }
 
+std::vector<std::string> packLooseFromText(const std::string& text) {
+    std::vector<std::string> loose;
+    for (std::size_t at = 0; at <= text.size();) {
+        const std::size_t end = std::min(text.find(';', at), text.size());
+        std::string item = trimText(text.substr(at, end - at));
+        at = end + 1;
+        std::replace(item.begin(), item.end(), '\\', '/');
+        if (lowerAscii(item.substr(0, 7)) == "assets/") item.erase(0, 7);
+        while (!item.empty() && item.back() == '/') item.pop_back();
+        if (!item.empty()) loose.push_back(std::move(item));
+    }
+    return loose;
+}
+
+bool packLooseMatches(const std::vector<std::string>& loose, const std::string& path) {
+    const std::string whole = vfs::foldCase(path);
+    const std::string assets = vfs::foldCase("Assets/");
+    if (!whole.starts_with(assets)) return false;
+    const std::string_view file = std::string_view(whole).substr(assets.size());
+    return std::any_of(loose.begin(), loose.end(), [&](const std::string& item) {
+        const std::string pattern = vfs::foldCase(item);
+        if (pattern.find('*') == std::string::npos) {
+            return file == pattern || (file.size() > pattern.size() && file.starts_with(pattern) && file[pattern.size()] == '/');
+        }
+        // '*' vale por lo que haga falta: se vuelve al ultimo cada vez que algo no encaja.
+        std::size_t p = 0;
+        std::size_t f = 0;
+        std::size_t star = std::string::npos;
+        std::size_t from = 0;
+        while (f < file.size()) {
+            if (p < pattern.size() && pattern[p] == '*') {
+                star = p++;
+                from = f;
+            } else if (p < pattern.size() && pattern[p] == file[f]) {
+                ++p;
+                ++f;
+            } else if (star != std::string::npos) {
+                p = star + 1;
+                f = ++from;
+            } else {
+                return false;
+            }
+        }
+        return pattern.find_first_not_of('*', p) == std::string::npos;
+    });
+}
+
 // --- PackArchive ----------------------------------------------------------------------
 
 std::shared_ptr<PackArchive> PackArchive::open(const std::filesystem::path& file, std::uint64_t base,
@@ -659,7 +707,8 @@ std::shared_ptr<PackMount> PackMount::create(std::shared_ptr<PackArchive> archiv
         std::ifstream in(folder / kDirectFile);
         in >> current;
     }
-    const bool reuse = !id.empty() && current == id && !std::filesystem::exists(folder / kIdFile, ec);
+    const bool direct = !current.empty() && !std::filesystem::exists(folder / kIdFile, ec);
+    const bool reuse = !id.empty() && current == id && direct;
     std::vector<std::filesystem::path> trash;
     if (!reuse && std::filesystem::exists(folder, ec)) {
         std::filesystem::path aside = folder;
@@ -684,14 +733,6 @@ std::shared_ptr<PackMount> PackMount::create(std::shared_ptr<PackArchive> archiv
         }
         ec.clear();
     }
-    if (!trash.empty()) {
-        std::thread([trash] {
-            for (const std::filesystem::path& p : trash) {
-                std::error_code e;
-                std::filesystem::remove_all(p, e);
-            }
-        }).detach();
-    }
     std::filesystem::create_directories(folder, ec);
     if (!reuse) {
         std::ofstream out(folder / kDirectFile, std::ios::binary | std::ios::trunc);
@@ -703,18 +744,35 @@ std::shared_ptr<PackMount> PackMount::create(std::shared_ptr<PackArchive> archiv
         }
     }
 
-    // Archivos sacados a disco en otros arranques (localFile): valen si
-    // siguen como se dejaron.
-    if (reuse) {
-        std::vector<detail::ManifestFile> files;
-        if (detail::readFolderManifest(folder, files)) {
-            for (const detail::ManifestFile& f : files) {
-                const PackEntry* e = mount->archive_->find(f.path);
-                if (e == nullptr || e->size != f.size) continue;
-                std::uint64_t size = 0;
-                if (diskTime(folder / fromUtf8(f.path), size) == f.time && size == f.size) mount->local_[f.path] = f.hash;
+    // Archivos sacados a disco en otros arranques (localFile, extractLoose): valen si siguen
+    // como se dejaron. De otra version del paquete, los que esta lleva iguales (la misma
+    // huella) se traen de la carpeta apartada.
+    const std::filesystem::path before = reuse ? folder : direct && !trash.empty() ? trash.front() : std::filesystem::path();
+    std::vector<detail::ManifestFile> files;
+    if (!before.empty() && detail::readFolderManifest(before, files)) {
+        for (const detail::ManifestFile& f : files) {
+            const PackEntry* e = mount->archive_->find(f.path);
+            if (e == nullptr || e->size != f.size || (!reuse && (e->hash_block == 0 || e->hash != f.hash))) continue;
+            std::uint64_t size = 0;
+            if (diskTime(before / fromUtf8(f.path), size) != f.time || size != f.size) continue;
+            if (!reuse) {
+                const std::filesystem::path target = folder / fromUtf8(f.path);
+                std::filesystem::create_directories(target.parent_path(), ec);
+                std::filesystem::rename(before / fromUtf8(f.path), target, ec);
+                if (ec) continue;
             }
+            mount->local_[f.path] = f.hash;
         }
+        if (!reuse && !mount->local_.empty()) mount->writeLocalManifest();
+    }
+    // Lo apartado, fuera (sin esperarlo).
+    if (!trash.empty()) {
+        std::thread([trash] {
+            for (const std::filesystem::path& p : trash) {
+                std::error_code e;
+                std::filesystem::remove_all(p, e);
+            }
+        }).detach();
     }
     return mount;
 }
@@ -817,14 +875,18 @@ std::unique_ptr<std::streambuf> PackMount::open(const std::string& relative, std
     });
 }
 
+bool PackMount::alreadyLocal(const PackEntry& e) const {
+    if (local_.count(e.path) == 0) return false;
+    std::uint64_t size = 0;
+    if (diskTime(folder_ / fromUtf8(e.path), size) >= 0 && size == e.size) return true;
+    local_.erase(e.path);
+    return false;
+}
+
 std::filesystem::path PackMount::local(const PackEntry& e, bool create, std::string* error) const {
     const std::filesystem::path target = folder_ / fromUtf8(e.path);
     std::lock_guard lock(local_mutex_);
-    if (local_.count(e.path) != 0) {
-        std::uint64_t size = 0;
-        if (diskTime(target, size) >= 0 && size == e.size) return target;
-        local_.erase(e.path);
-    }
+    if (alreadyLocal(e)) return target;
     if (!create) return {};
     std::uint64_t hash = 0;
     std::string why;
@@ -837,7 +899,12 @@ std::filesystem::path PackMount::local(const PackEntry& e, bool create, std::str
         }
     }
     local_[e.path] = hash;
-    // Al manifiesto: el siguiente arranque lo reutiliza.
+    writeLocalManifest();
+    return target;
+}
+
+// El siguiente arranque lo reutiliza.
+void PackMount::writeLocalManifest() const {
     std::vector<detail::ManifestFile> files;
     files.reserve(local_.size());
     for (const auto& [path, h] : local_) {
@@ -851,7 +918,51 @@ std::filesystem::path PackMount::local(const PackEntry& e, bool create, std::str
     std::sort(files.begin(), files.end(),
               [](const detail::ManifestFile& a, const detail::ManifestFile& b) { return a.path < b.path; });
     detail::writeFolderManifest(folder_, files);
-    return target;
+}
+
+bool PackMount::extractLoose(const std::vector<std::string>& loose, const PackProgress& progress, Loose* result,
+                             std::string* error) const {
+    const std::lock_guard lock(local_mutex_);
+    Loose found;
+    std::vector<const PackEntry*> missing;
+    for (const auto& [key, index] : files_) {
+        const PackEntry& e = archive_->entries()[index];
+        if (!packLooseMatches(loose, e.path)) continue;
+        ++found.files;
+        found.bytes += e.size;
+        if (!alreadyLocal(e)) missing.push_back(&e);
+    }
+    // Los grandes primero: los hilos acaban a la vez.
+    std::sort(missing.begin(), missing.end(), [](const PackEntry* a, const PackEntry* b) { return a->size > b->size; });
+    for (const PackEntry* e : missing) found.unpacked += e->size;
+    if (result != nullptr) *result = found;
+    if (missing.empty()) return true;
+    std::vector<std::uint64_t> hashes(missing.size());
+    std::vector<char> ready(missing.size());
+    detail::PackWork work;
+    const auto worker = [&] {
+        while (!work.stop) {
+            const std::size_t i = work.next++;
+            if (i >= missing.size()) break;
+            const PackEntry& e = *missing[i];
+            std::string why;
+            if (!archive_->extract(e, folder_ / fromUtf8(e.path), &hashes[i], &why)) {
+                work.fail(why);
+                break;
+            }
+            ready[i] = 1;
+            work.done += e.size;
+        }
+    };
+    const std::uint64_t there = found.bytes - found.unpacked;
+    PackProgress shifted;
+    if (progress) shifted = [&](std::uint64_t done, const std::string& current) { return progress(there + done, current); };
+    const bool ok = work.run(missing.size(), worker, shifted, error);
+    for (std::size_t i = 0; i < missing.size(); ++i) {
+        if (ready[i] != 0) local_[missing[i]->path] = hashes[i];
+    }
+    writeLocalManifest();
+    return ok;
 }
 
 std::filesystem::path PackMount::localFile(const std::string& relative, std::string* error) const {

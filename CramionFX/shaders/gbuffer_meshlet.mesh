@@ -31,7 +31,7 @@ layout(std430, set = 0, binding = 1) readonly buffer BoneBuffer {
 };
 
 layout(push_constant) uniform PushConstants {
-    uvec4 batch;
+    uvec4 batch;  // (gbuffer_meshlet.task)
     uvec4 unused0;
     uvec4 unused1;
     uvec4 unused2;
@@ -76,14 +76,28 @@ void main() {
     Meshlet m = meshlets[payload.meshlets[gl_WorkGroupID.x]];
     SetMeshOutputsEXT(m.vertex_count, m.triangle_count);
     uint base = payload.instance;
+    // Rigido (casi todo el escenario): cada vertice con un solo hueso, el mismo en
+    // todo el meshlet. Dos matrices en vez de ocho, y sin leer huesos ni pesos.
+    bool rigid = (push.batch.w & 2u) != 0u;
+    uint joint = rigid ? vertexJoints(meshlet_vertices[m.vertex_offset]).x : 0u;
 
     for (uint v = gl_LocalInvocationIndex; v < m.vertex_count; v += 64u) {
         uint vertex = meshlet_vertices[m.vertex_offset + v];
-        uvec4 joints = vertexJoints(vertex);
-        vec4 weights = vertexWeights(vertex);
         vec3 position = vertexPosition(vertex);
-        mat4 skin = weights.x * bones[base + joints.x] + weights.y * bones[base + joints.y] +
-                    weights.z * bones[base + joints.z] + weights.w * bones[base + joints.w];
+        uint previous = camera.motion.x + base;
+        mat4 skin;
+        mat4 previous_skin;
+        if (rigid) {
+            skin = bones[base + joint];
+            previous_skin = bones[previous + joint];
+        } else {
+            uvec4 joints = vertexJoints(vertex);
+            vec4 weights = vertexWeights(vertex);
+            skin = weights.x * bones[base + joints.x] + weights.y * bones[base + joints.y] +
+                   weights.z * bones[base + joints.z] + weights.w * bones[base + joints.w];
+            previous_skin = weights.x * bones[previous + joints.x] + weights.y * bones[previous + joints.y] +
+                            weights.z * bones[previous + joints.z] + weights.w * bones[previous + joints.w];
+        }
         vec4 world_position = skin * vec4(position, 1.0);
         // En los lotes la matriz del modelo es la identidad y la del actor
         // (con su escala, que puede no ser uniforme) va en los huesos: la
@@ -105,9 +119,6 @@ void main() {
         gl_MeshVerticesEXT[v].gl_Position =
             ((push.flags & 2u) != 0u ? camera.unjittered_view_projection : camera.view_projection) * world_position;
 
-        uint previous = camera.motion.x + base;
-        mat4 previous_skin = weights.x * bones[previous + joints.x] + weights.y * bones[previous + joints.y] +
-                             weights.z * bones[previous + joints.z] + weights.w * bones[previous + joints.w];
         v_current_clip[v] = camera.unjittered_view_projection * world_position;
         v_previous_clip[v] = camera.previous_view_projection * (previous_skin * vec4(position, 1.0));
 

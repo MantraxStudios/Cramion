@@ -624,72 +624,69 @@ bool extractEntries(const std::filesystem::path& file, const std::filesystem::pa
                     std::uint64_t base, std::vector<std::uint64_t>& hashes) {
     std::sort(entries.begin(), entries.end(), [](const PackEntry& a, const PackEntry& b) { return a.size > b.size; });
     hashes.assign(entries.size(), 0);
-
-    std::atomic<std::size_t> next{0};
-    std::atomic<std::uint64_t> done{0};
-    std::atomic<bool> stop{false};
-    std::atomic<int> active{0};
-    std::mutex error_mutex;
-    std::string first_error;
+    detail::PackWork work;
     const auto worker = [&] {
-        struct Leave {
-            std::atomic<int>& n;
-            ~Leave() { --n; }
-        } leave{active};
         std::ifstream in(file, std::ios::binary);
         std::unique_ptr<ZSTD_DCtx, DCtxDeleter> dctx(ZSTD_createDCtx());
         std::vector<char> in_buffer(ZSTD_DStreamInSize());
         std::vector<char> out_buffer(ZSTD_DStreamOutSize());
         if (!in || !dctx) {
-            std::lock_guard lock(error_mutex);
-            if (first_error.empty()) first_error = "No se pudo abrir " + utf8(file);
-            stop = true;
+            work.fail("No se pudo abrir " + utf8(file));
             return;
         }
-        while (!stop) {
-            const std::size_t i = next++;
+        while (!work.stop) {
+            const std::size_t i = work.next++;
             if (i >= entries.size()) break;
             std::string entry_error;
-            if (!extractEntry(in, dctx.get(), in_buffer, out_buffer, entries[i], base, folder, done, entry_error,
+            if (!extractEntry(in, dctx.get(), in_buffer, out_buffer, entries[i], base, folder, work.done, entry_error,
                               hashes[i])) {
-                std::lock_guard lock(error_mutex);
-                if (first_error.empty()) first_error = entry_error;
-                stop = true;
+                work.fail(entry_error);
             }
         }
     };
+    return work.run(entries.size(), worker, progress, error);
+}
+
+}  // namespace
+
+void detail::PackWork::fail(const std::string& why) {
+    const std::lock_guard lock(mutex_);
+    if (error_.empty()) error_ = why;
+    stop = true;
+}
+
+bool detail::PackWork::run(std::size_t jobs, const std::function<void()>& worker, const PackProgress& progress,
+                           std::string* error) {
     const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
-    const std::size_t count = std::min<std::size_t>({cores, 8u, std::max<std::size_t>(entries.size(), 1)});
-    std::vector<std::thread> threads;
+    const std::size_t count = std::min<std::size_t>({cores, 8u, std::max<std::size_t>(jobs, 1)});
     const std::size_t helpers = progress ? count : count - 1;
-    active = static_cast<int>(helpers + (progress ? 0 : 1));
-    for (std::size_t t = 0; t < helpers; ++t) threads.emplace_back(worker);
-    // El hilo que llama tambien trabaja... salvo si hay que informar del
-    // progreso (pantalla de carga): entonces solo vigila.
+    std::atomic<std::size_t> active{helpers};
+    std::vector<std::thread> threads;
+    for (std::size_t t = 0; t < helpers; ++t) {
+        threads.emplace_back([&] {
+            worker();
+            --active;
+        });
+    }
     if (!progress) {
         worker();
     } else {
+        // (Pantalla de carga: este hilo solo vigila.)
         while (true) {
             const bool finished = active.load() == 0;
-            if (!progress(done.load(), {})) {
-                stop = true;
-                std::lock_guard lock(error_mutex);
-                if (first_error.empty()) first_error = "Cancelado";
-            }
+            if (!progress(done.load(), {})) fail("Cancelado");
             if (finished) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
         }
     }
     for (std::thread& t : threads) t.join();
-    if (!first_error.empty()) {
-        fail(error, first_error);
+    if (!error_.empty()) {
+        project::fail(error, error_);
         return false;
     }
     if (progress) progress(done.load(), {});
     return true;
 }
-
-}  // namespace
 
 bool readPackFile(const std::filesystem::path& file, const std::string& path, std::string& data,
                   std::string* error) {
@@ -974,6 +971,55 @@ void recordFiles(const std::filesystem::path& folder, const std::vector<PackEntr
     files.resize(kept);
 }
 
+// De lo descomprimido de otra version del paquete, lo que este lleva igual: pasa de
+// `entries` a `files`. El resto de la carpeta se borra (lo que cambia, lo que ya no esta y
+// lo que escribio el juego). Devuelve los bytes que se quedan. Sin manifiesto de antes o
+// sin sumas en el paquete no hay con que comparar: se borra todo.
+std::uint64_t keepUnchanged(const std::filesystem::path& folder, std::vector<PackEntry>& entries,
+                            std::vector<ManifestFile>& files) {
+    std::error_code ec;
+    std::vector<ManifestFile> before;
+    if (!readManifest(folder, before) ||
+        std::any_of(entries.begin(), entries.end(), [](const PackEntry& e) { return e.hash_block == 0; })) {
+        std::filesystem::remove_all(folder, ec);
+        return 0;
+    }
+    std::unordered_map<std::string, const ManifestFile*> known;
+    for (const ManifestFile& f : before) known.emplace(f.path, &f);
+    const std::unordered_map<std::string, DiskFile> disk = scanFolder(folder);
+    std::unordered_set<std::string> stay{kManifestFile};  // (el de antes, hasta que se escriba el nuevo)
+    std::vector<PackEntry> rest;
+    std::uint64_t bytes = 0;
+    for (PackEntry& e : entries) {
+        const auto was = known.find(e.path);
+        const auto now = disk.find(diskKey(e.path));
+        const bool same = was != known.end() && now != disk.end() && was->second->size == e.size && was->second->hash == e.hash &&
+                          now->second.size == e.size && now->second.time == was->second->time;
+        if (!same || !stay.insert(now->first).second) {
+            rest.push_back(std::move(e));
+            continue;
+        }
+        files.push_back(*was->second);
+        bytes += e.size;
+    }
+    entries = std::move(rest);
+    for (const auto& [path, f] : disk) {
+        if (!stay.contains(path)) std::filesystem::remove(folder / fromUtf8(path), ec);
+    }
+    // Y las carpetas que se quedan vacias: donde habia una puede ir ahora un archivo. El
+    // recorrido da cada una antes que las de dentro; al reves, de dentro a fuera.
+    std::vector<std::filesystem::path> folders;
+    ec.clear();
+    for (std::filesystem::recursive_directory_iterator
+             it(folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code fe;
+        if (it->is_directory(fe)) folders.push_back(it->path());
+    }
+    for (auto it = folders.rbegin(); it != folders.rend(); ++it) std::filesystem::remove(*it, ec);  // (con algo dentro no se borra)
+    return bytes;
+}
+
 }  // namespace
 
 PackCheck packCheckFromText(const std::string& text) {
@@ -1016,17 +1062,44 @@ PackFolderCheck checkPackFolder(const std::filesystem::path& folder, const std::
 }
 
 bool extractPackFolder(const std::filesystem::path& file, const std::filesystem::path& folder, const std::string& id,
-                       const PackProgress& progress, std::string* error, std::uint64_t base, std::uint64_t length) {
+                       const PackProgress& progress, std::string* error, std::uint64_t base, std::uint64_t length,
+                       PackUnpack* how) {
     std::vector<PackEntry> entries;
     if (!readPackIndex(file, entries, error, base, length)) return false;
     std::error_code ec;
-    std::filesystem::remove_all(folder, ec);
+    // Sin el id la carpeta no vale: si esto se corta a medias, la proxima vez se vuelve a
+    // mirar (y lo que se saco ya no tiene la fecha del manifiesto: se saca otra vez).
+    std::filesystem::remove(folder / kIdFile, ec);
+    std::vector<ManifestFile> files;
+    std::uint64_t ready = 0;  // bytes en su sitio
+    if (how == nullptr || how->keep) {
+        ready = keepUnchanged(folder, entries, files);
+    } else {
+        std::filesystem::remove_all(folder, ec);
+    }
     std::filesystem::create_directories(folder, ec);
+    PackProgress shifted;
+    if (progress) shifted = [&](std::uint64_t done, const std::string& current) { return progress(ready + done, current); };
+    // Lo primero, el proyecto y sus ajustes.
+    const auto bulk = std::stable_partition(entries.begin(), entries.end(), [](const PackEntry& e) {
+        return e.path.find('/') == std::string::npos || e.path.starts_with("ProjectSettings/");
+    });
+    std::vector<PackEntry> rest(std::make_move_iterator(bulk), std::make_move_iterator(entries.end()));
+    entries.erase(bulk, entries.end());
     std::vector<std::uint64_t> hashes;
-    if (!extractEntries(file, folder, entries, progress, error, base, hashes)) return false;
+    if (!extractEntries(file, folder, entries, shifted, error, base, hashes)) return false;
+    std::uint64_t unpacked = 0;
+    for (const PackEntry& e : entries) unpacked += e.size;
+    ready += unpacked;
+    if (how != nullptr && how->settings_ready) how->settings_ready();
+    std::vector<std::uint64_t> rest_hashes;
+    if (!extractEntries(file, folder, rest, shifted, error, base, rest_hashes)) return false;
+    for (const PackEntry& e : rest) unpacked += e.size;
+    if (how != nullptr) how->unpacked = unpacked;
+    entries.insert(entries.end(), std::make_move_iterator(rest.begin()), std::make_move_iterator(rest.end()));
+    hashes.insert(hashes.end(), rest_hashes.begin(), rest_hashes.end());
     // Sin manifiesto (no se pudo escribir) la siguiente comprobacion la
     // descomprime entera otra vez, como si fuera otro paquete.
-    std::vector<ManifestFile> files;
     recordFiles(folder, entries, hashes, files);
     writeManifest(folder, files);
     // El id, lo ultimo: marca la carpeta como completa.

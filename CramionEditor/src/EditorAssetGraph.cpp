@@ -34,6 +34,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -692,6 +693,40 @@ void EditorApp::assetMenuItems(const std::filesystem::path& path) {
     ImGui::EndMenu();
 }
 
+void EditorApp::drawAssetPaths(const char* id, std::vector<std::string>& paths, bool& changed) {
+    ImGui::PushID(id);
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        const bool remove = ImGui::SmallButton("x");
+        if (!remove) {
+            ImGui::SameLine();
+            ImGui::TextUnformatted(paths[i].c_str());
+        }
+        ImGui::PopID();
+        if (remove) {
+            paths.erase(paths.begin() + static_cast<std::ptrdiff_t>(i));
+            changed = true;
+            break;
+        }
+    }
+    static std::map<ImGuiID, std::string> typed;
+    std::string& adding = typed[ImGui::GetID("##add")];
+    ImGui::SetNextItemWidth(260.0f);
+    ImGui::InputTextWithHint("##add", "Carpeta/archivo.ext", &adding);
+    ImGui::SameLine();
+    if (ImGui::Button("Anadir") && !trimmed(adding).empty()) {
+        std::string item = trimmed(adding);
+        std::replace(item.begin(), item.end(), '\\', '/');
+        if (item.rfind("Assets/", 0) == 0) item.erase(0, 7);
+        if (!item.empty() && std::find(paths.begin(), paths.end(), item) == paths.end()) {
+            paths.push_back(item);
+            changed = true;
+        }
+        adding.clear();
+    }
+    ImGui::PopID();
+}
+
 // --- Exportar solo lo usado -------------------------------------------------------
 
 void EditorApp::drawExportOnlyUsed(BuildConfig& c, bool& changed) {
@@ -740,32 +775,7 @@ void EditorApp::drawExportOnlyUsed(BuildConfig& c, bool& changed) {
         ImGui::EndChild();
     }
     ImGui::TextDisabled("Siempre (archivos o carpetas de Assets, p. ej. Datos o Niveles/):");
-    for (std::size_t i = 0; i < c.always_include.size(); ++i) {
-        ImGui::PushID(static_cast<int>(i));
-        if (ImGui::SmallButton("x")) {
-            c.always_include.erase(c.always_include.begin() + static_cast<std::ptrdiff_t>(i));
-            changed = true;
-            ImGui::PopID();
-            break;
-        }
-        ImGui::SameLine();
-        ImGui::TextUnformatted(c.always_include[i].c_str());
-        ImGui::PopID();
-    }
-    static std::string adding;
-    ImGui::SetNextItemWidth(260.0f);
-    ImGui::InputTextWithHint("##always_add", "Carpeta/archivo.ext", &adding);
-    ImGui::SameLine();
-    if (ImGui::Button("Anadir") && !trimmed(adding).empty()) {
-        std::string item = trimmed(adding);
-        std::replace(item.begin(), item.end(), '\\', '/');
-        if (item.rfind("Assets/", 0) == 0) item.erase(0, 7);
-        if (std::find(c.always_include.begin(), c.always_include.end(), item) == c.always_include.end()) {
-            c.always_include.push_back(item);
-            changed = true;
-        }
-        adding.clear();
-    }
+    drawAssetPaths("always", c.always_include, changed);
     AssetGraphState& g = assetGraphState();
     if (ImGui::Button("Ver que quedaria fuera")) {
         if (const std::shared_ptr<const assets::AssetDependencyGraph> graph = g.graph) {

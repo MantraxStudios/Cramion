@@ -28,6 +28,11 @@ struct Actor {
     // identidad, se usa su posicion en la lista). El renderizador sigue con
     // ella lo que se movio, entro o salio aunque cambie el orden de la lista.
     std::uint64_t id = 0;
+    // v42: sube (a un numero que no se repite) cada vez que cambia algo de
+    // este actor; con el mismo numero que la ultima vez, el renderizador se
+    // queda con lo que ya preparo para el. 0 = quien lo rellena no lo lleva:
+    // se mira entero en cada frame.
+    std::uint64_t revision = 0;
     core::Mat4 transform = core::Mat4::identity();
     anim::Animator animator;
 

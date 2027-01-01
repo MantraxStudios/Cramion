@@ -18,6 +18,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <string_view>
@@ -585,6 +586,8 @@ void VulkanDevice::createLogicalDevice() {
     features.features.tessellationShader = tessellation_supported_ ? VK_TRUE : VK_FALSE;
     // Filtro anisotropico (texturas del terreno), si la GPU lo tiene.
     features.features.samplerAnisotropy = physical_device_.getFeatures().samplerAnisotropy;
+    features.features.pipelineStatisticsQuery = physical_device_.getFeatures().pipelineStatisticsQuery;
+    statistics_supported_ = features.features.pipelineStatisticsQuery == VK_TRUE;
     // Una mezcla distinta en cada imagen de un pase (las siluetas de los arboles).
     independent_blend_supported_ = physical_device_.getFeatures().independentBlend == VK_TRUE;
     features.features.independentBlend = independent_blend_supported_ ? VK_TRUE : VK_FALSE;
@@ -605,6 +608,7 @@ void VulkanDevice::createLogicalDevice() {
     vk::PhysicalDevicePresentIdFeaturesKHR present_id_features{};
     vk::PhysicalDevicePresentWaitFeaturesKHR present_wait_features{};
     vk::PhysicalDeviceMemoryPriorityFeaturesEXT memory_priority_features{};
+    vk::PhysicalDeviceConditionalRenderingFeaturesEXT conditional_features{};
 #if defined(VK_AMD_anti_lag)
     vk::PhysicalDeviceAntiLagFeaturesAMD anti_lag_features{};
 #endif
@@ -675,6 +679,20 @@ void VulkanDevice::createLogicalDevice() {
                 memory_priority_features.memoryPriority = VK_TRUE;
                 add(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
                 link(memory_priority_features);
+            }
+        }
+        // Lo que decide la propia GPU (conditionalRenderingSupported).
+        // CRAMION_CONDITIONAL_RENDERING=0 lo apaga (pruebas).
+        const char* conditional_env = std::getenv("CRAMION_CONDITIONAL_RENDERING");
+        conditional_rendering_supported_ = false;
+        if ((conditional_env == nullptr || std::string_view(conditional_env) != "0") &&
+            hasExtension(available, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)) {
+            const auto f = physical_device_.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceConditionalRenderingFeaturesEXT>();
+            if (f.get<vk::PhysicalDeviceConditionalRenderingFeaturesEXT>().conditionalRendering) {
+                conditional_rendering_supported_ = true;
+                conditional_features.conditionalRendering = VK_TRUE;
+                add(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
+                link(conditional_features);
             }
         }
         create_info.setPEnabledExtensionNames(extensions);
@@ -1440,6 +1458,7 @@ std::shared_ptr<GpuTicket> VulkanDevice::submitUpload(vk::CommandBuffer transfer
 
     AsyncSubmit entry;
     entry.ticket = ticket;
+    entry.upload = true;
     if (keep_alive) entry.keep_alive.push_back(std::move(keep_alive));
 
     if (transfer && graphics) {
@@ -1590,7 +1609,15 @@ std::size_t VulkanDevice::collectAsync() const {
         async_.erase(keep, async_.end());
         remaining = async_.size();
     }
+    // Los lotes de subida, en otro hilo: devolver su staging y sus pools son
+    // milisegundos. (Lo demas puede ser de un pool que usa este.)
+    auto uploads = std::make_shared<std::vector<AsyncSubmit>>();
+    for (AsyncSubmit& f : finished) {
+        if (f.upload) uploads->push_back(std::move(f));
+    }
+    std::erase_if(finished, [](const AsyncSubmit& f) { return f.upload; });
     releaseAsync(finished);
+    if (!uploads->empty()) runTask([uploads] { uploads->clear(); });
     return remaining;
 }
 
@@ -1852,32 +1879,85 @@ bool pipelineCacheDataValid(const vk::PhysicalDeviceProperties& properties, cons
            std::memcmp(h.uuid, properties.pipelineCacheUUID.data(), VK_UUID_SIZE) == 0;
 }
 
+// Lo que ocupan los datos de una cache (sin copiarlos); 0 si no se sabe.
+std::size_t pipelineCacheBytes(const vk::raii::Device& device, const vk::raii::PipelineCache& cache) {
+    std::size_t bytes = 0;
+    const VkResult result = device.getDispatcher()->vkGetPipelineCacheData(
+        static_cast<VkDevice>(*device), static_cast<VkPipelineCache>(*cache), &bytes, nullptr);
+    return result == VK_SUCCESS ? bytes : 0;
+}
+
 }  // namespace
 
+void VulkanDevice::readPipelineCacheAhead(const std::filesystem::path& file) {
+    pipeline_cache_ahead_file_ = file;
+    pipeline_cache_ahead_ = std::async(std::launch::async, [file] { return readPipelineCacheFile(file); });
+}
+
 void VulkanDevice::loadPipelineCache(const std::filesystem::path& file) {
+    try {
+        waitPipelineCache();  // (la de antes)
+    } catch (const std::exception&) {
+    }
     pipeline_cache_file_ = file;
     pipeline_cache_trimmed_ = false;
-    std::vector<char> data = readPipelineCacheFile(file);
-    const vk::PhysicalDeviceProperties properties = physical_device_.getProperties();
-    bool valid = pipelineCacheDataValid(properties, data);
-    vk::PipelineCacheCreateInfo info{};
-    if (valid) {
-        info.initialDataSize = data.size();
-        info.pInitialData = data.data();
-    }
-    try {
-        pipeline_cache_ = vk::raii::PipelineCache(device_, info);
-    } catch (const std::exception&) {
-        pipeline_cache_ = vk::raii::PipelineCache(device_, vk::PipelineCacheCreateInfo{});
-        valid = false;
-    }
-    std::cout << "[Vulkan] Cache de pipelines: " << (valid ? "cargada" : "nueva (se compilan los shaders)") << '\n';
+    std::future<std::vector<char>> ahead;
+    if (pipeline_cache_ahead_file_ == file) ahead = std::move(pipeline_cache_ahead_);
+    pipeline_cache_ahead_ = {};
+    const std::lock_guard lock(pipeline_cache_load_mutex_);
+    pipeline_cache_loader_ = std::async(std::launch::async, [this, file, ahead = std::move(ahead)]() mutable {
+        const std::vector<char> data = ahead.valid() ? ahead.get() : readPipelineCacheFile(file);
+        bool valid = pipelineCacheDataValid(physical_device_.getProperties(), data);
+        vk::PipelineCacheCreateInfo info{};
+        if (valid) {
+            info.initialDataSize = data.size();
+            info.pInitialData = data.data();
+        }
+        try {
+            pipeline_cache_ = vk::raii::PipelineCache(device_, info);
+        } catch (const std::exception&) {
+            pipeline_cache_ = vk::raii::PipelineCache(device_, vk::PipelineCacheCreateInfo{});
+            valid = false;
+        }
+        {
+            // Lo que el driver da de lo que acaba de leer: mientras no crezca, en el
+            // disco ya esta todo.
+            const std::lock_guard save_lock(pipeline_cache_save_mutex_);
+            pipeline_cache_saved_ = valid ? pipelineCacheBytes(device_, pipeline_cache_) : 0;
+        }
+        std::cout << std::string("[Vulkan] Cache de pipelines: ") +
+                         (valid ? "cargada\n" : "nueva (se compilan los shaders)\n");
+    });
+    pipeline_cache_loading_.store(true, std::memory_order_release);
+}
+
+void VulkanDevice::waitPipelineCache() const {
+    if (!pipeline_cache_loading_.load(std::memory_order_acquire)) return;
+    const std::lock_guard lock(pipeline_cache_load_mutex_);
+    if (!pipeline_cache_loader_.valid()) return;  // (ya la espero otro hilo)
+    pipeline_cache_loader_.wait();
+    pipeline_cache_loading_.store(false, std::memory_order_release);
+    pipeline_cache_loader_.get();  // (si fallo, aqui se sabe)
 }
 
 void VulkanDevice::savePipelineCache() const {
-    if (pipeline_cache_file_.empty() || !*pipeline_cache_) return;
+    if (pipeline_cache_file_.empty()) return;
     try {
+        waitPipelineCache();
+    } catch (const std::exception&) {
+        return;
+    }
+    if (!*pipeline_cache_) return;
+    const std::lock_guard lock(pipeline_cache_save_mutex_);
+    try {
+        // (Con los shaders de muchas versiones pasa de 100 MB: no se reescribe en
+        // cada arranque y en cada cierre si no hay ninguno nuevo.)
+        if (!pipeline_cache_trimmed_ && pipeline_cache_saved_ != 0 &&
+            pipelineCacheBytes(device_, pipeline_cache_) == pipeline_cache_saved_) {
+            return;
+        }
         std::vector<std::uint8_t> data = pipeline_cache_.getData();
+        const std::size_t ours = data.size();
         if (pipeline_cache_trimmed_) {
             // Se vacio por memoria baja: lo de ahora junto con lo que ya
             // estaba en el disco (si no, se perderia lo de antes del aviso).
@@ -1902,13 +1982,14 @@ void VulkanDevice::savePipelineCache() const {
             if (!out) return;
         }
         std::filesystem::rename(temp, pipeline_cache_file_, error);
+        if (!error) pipeline_cache_saved_ = ours;
     } catch (const std::exception& e) {
         std::cerr << "[Vulkan] No se pudo guardar la cache de pipelines: " << e.what() << '\n';
     }
 }
 
 std::uint64_t VulkanDevice::trimPipelineCache() {
-    if (!*pipeline_cache_) return 0;
+    if (pipeline_cache_loading_.load(std::memory_order_acquire) || !*pipeline_cache_) return 0;
     // Los pipelines se crean en el hilo principal (este), pero por si una
     // tarea en segundo plano la usara: con tareas en marcha no se toca (sin
     // esperarlas: drainTasks podia parar el juego hasta 10 s con un aviso
@@ -1931,9 +2012,19 @@ std::uint64_t VulkanDevice::trimPipelineCache() {
 }
 
 const vk::raii::PipelineCache& VulkanDevice::pipelineCache() const {
+    waitPipelineCache();
     ++pipelines_created_;
-    if (pipeline_callback_) pipeline_callback_(pipelines_created_);
+    reportPipelines();
     return pipeline_cache_;
+}
+
+void VulkanDevice::setPipelineCallback(std::function<void(std::uint32_t)> callback) {
+    pipeline_callback_thread_ = callback ? std::this_thread::get_id() : std::thread::id();
+    pipeline_callback_ = std::move(callback);
+}
+
+void VulkanDevice::reportPipelines() const {
+    if (pipeline_callback_thread_.load() == std::this_thread::get_id()) pipeline_callback_(pipelines_created_);
 }
 
 void VulkanDevice::shutdown() {

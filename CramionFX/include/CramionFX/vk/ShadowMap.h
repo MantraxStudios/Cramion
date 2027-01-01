@@ -73,6 +73,12 @@ public:
     const VulkanImage& staticImage() const { return static_; }
     const vk::raii::ImageView& staticCascadeView(std::uint32_t cascade) const { return static_.layerView(cascade); }
 
+    // Un cuarto de la capa lejana, aparte: un nivel que se rehace a trozos, en varios
+    // frames, sin tocar el que se esta leyendo (VulkanRendererFarShadows.cpp).
+    bool createFarWork(const VulkanDevice& device);
+    bool hasFarWork() const { return far_work_.isValid(); }
+    const VulkanImage& farWork() const { return far_work_; }
+
     vk::Format format() const { return depth_.format(); }
     vk::Extent2D extent() const { return vk::Extent2D{resolution_, resolution_}; }
     bool isValid() const { return depth_.isValid(); }
@@ -81,6 +87,7 @@ private:
     std::uint32_t resolution_ = kDefaultResolution;
     VulkanImage depth_;
     VulkanImage static_;
+    VulkanImage far_work_;
     vk::raii::Sampler sampler_{nullptr};
     vk::raii::Sampler raw_sampler_{nullptr};
 };

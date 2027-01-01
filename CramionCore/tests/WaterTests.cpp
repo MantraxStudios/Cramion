@@ -12,8 +12,11 @@
 #include "CramionCore/water/WaterShore.h"
 #include "CramionCore/water/Water.h"
 
+#include "CramionCore/jobs/JobSystem.h"
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -208,6 +211,89 @@ void testNaturalColor() {
     check(!old.natural_color && manual.shallow.x == 0.2f && manual.deep.z == 0.03f && manual.clarity == 3.0f, "a mano: los de siempre");
     check(riverPreset().natural_color && lakePreset().natural_color && !oceanPreset().natural_color && !voxelSeaPreset().natural_color,
           "rio y lago nuevos, con el natural; los mares, con el suyo");
+}
+
+// WaterSampler desde muchos hilos a la vez contra la cuenta de la 4.1 (buscar el punto
+// que acaba bajo `p` y leer ahi el mar), sin fondo cerca y con una playa.
+void testSampler() {
+    std::printf("Muchas consultas a la vez (WaterSampler)\n");
+    const core::Mat4 world = core::translate(Vec3{12.0f, 1.5f, -7.0f});
+    const Vec3 origin{12.0f, 1.5f, -7.0f};
+    const auto point = [](std::size_t i) {
+        return Vec3{-140.0f + 0.137f * static_cast<float>(i % 2000), 0.0f, 90.0f - 0.061f * static_cast<float>((i * 7) % 3000)};
+    };
+    constexpr std::size_t kPoints = 20000;
+    const auto equal = [](const WaterSample& a, const WaterSample& b) {
+        return a.inside == b.inside && a.height == b.height && a.normal.x == b.normal.x && a.normal.y == b.normal.y &&
+               a.normal.z == b.normal.z && a.velocity.x == b.velocity.x && a.velocity.y == b.velocity.y && a.velocity.z == b.velocity.z;
+    };
+    const WaterBody ocean = oceanPreset();
+    WaterBody lake = lakePreset();
+    lake.size = core::Vec2{400.0f, 400.0f};
+    clearGround();
+    clearShore();
+    for (const float time : {3.0f, 41.25f}) {
+        std::atomic<int> wrong{0};
+        const WaterSampler sea(ocean, world, time);
+        const WaterSampler pool(lake, world, time);
+        jobs::parallelFor(kPoints, 64, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                const Vec3 p = point(i);
+                for (const bool salt : {true, false}) {
+                    const WaterBody& body = salt ? ocean : lake;
+                    const float px = p.x - origin.x;
+                    const float pz = p.z - origin.z;
+                    float x = px;
+                    float z = pz;
+                    const auto moved = [&](float at, Vec3* n, Vec3* v) {
+                        return salt ? oceanDisplacement(body, x, z, at, n, v) : gerstner(body, x, z, at, n, nullptr, kDeepWater);
+                    };
+                    for (int k = 0; k < 4; ++k) {
+                        const Vec3 d = moved(time, nullptr, nullptr);
+                        x = px - d.x;
+                        z = pz - d.z;
+                    }
+                    WaterSample want;
+                    want.inside = true;
+                    const Vec3 d = moved(time, &want.normal, &want.velocity);
+                    if (!salt) want.velocity = (moved(time + 0.05f, nullptr, nullptr) - d) * (1.0f / 0.05f);
+                    want.height = origin.y + d.y;
+                    if (!equal(want, (salt ? sea : pool).at(p))) wrong.fetch_add(1);
+                }
+            }
+        });
+        check(wrong.load() == 0, time < 10.0f ? "20.000 puntos de mar y de lago: lo mismo, bit a bit" : "y en otro instante");
+    }
+    // Una playa que sube hacia +x: las olas se achican con la hondura y rompen.
+    const GroundMap::Source beach = [](float x, float, float& height) {
+        height = std::min(1.5f - 8.0f + (x + 60.0f) * 0.08f, 6.0f);
+        return true;
+    };
+    updateGround(Vec3{0.0f, 2.0f, 0.0f}, 77, beach, GroundMap::kLevels, GroundMap::kSize);
+    updateShore(origin, shoreSea(ocean), true);
+    const WaterSampler coast(ocean, world, 9.5f);
+    std::vector<WaterSample> serial(kPoints);
+    for (std::size_t i = 0; i < kPoints; ++i) serial[i] = sampleWater(ocean, world, point(i), 9.5f);
+    std::atomic<int> wrong{0};
+    jobs::parallelFor(kPoints, 64, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) wrong.fetch_add(equal(serial[i], coast.at(point(i))) ? 0 : 1);
+    });
+    check(wrong.load() == 0, "con playa, en paralelo igual que de una en una");
+    const float open = std::abs(sampleWater(ocean, world, Vec3{-120.0f, 0.0f, 3.0f}, 9.5f).height - origin.y);
+    check(depthAt(-120.0f, 3.0f, origin.y) > 8.0f && depthAt(60.0f, 3.0f, origin.y) < 0.0f && open < 4.0f, "(la playa esta donde toca)");
+    clearShore();
+    clearGround();
+    // prepareOcean: solo si alguien leyo el mar, y da el mismo.
+    WaterBody other = ocean;
+    other.wind_speed = ocean.wind_speed + 1.0f;
+    check(prepareOcean(other, 5.0f) == nullptr, "un mar que nadie ha leido no se prepara");
+    const WaterSample before = sampleWater(other, world, Vec3{4.0f, 0.0f, 8.0f}, 6.0f);
+    sampleWater(other, world, Vec3{4.0f, 0.0f, 8.0f}, 5.0f);
+    const jobs::JobHandle job = prepareOcean(other, 6.0f);
+    check(job != nullptr, "tras leerlo, si");
+    check(prepareOcean(other, 7.0f) == nullptr, "y una sola vez por lectura");
+    jobs::wait(job);
+    check(equal(before, sampleWater(other, world, Vec3{4.0f, 0.0f, 8.0f}, 6.0f)), "el preparado en otro hilo es el mismo mar");
 }
 
 void testScene() {
@@ -914,6 +1000,7 @@ int main() {
     testOceanShape();
     testLakeAndRiver();
     testNaturalColor();
+    testSampler();
     testScene();
     testBuoyancy();
     testRipples();

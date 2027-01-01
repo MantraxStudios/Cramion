@@ -60,11 +60,26 @@ void ShadowMap::createStaticCache(const VulkanDevice& device) {
                    vk::ImageAspectFlagBits::eDepth, scene::kShadowCascadeCount);
 }
 
+bool ShadowMap::createFarWork(const VulkanDevice& device) {
+    if (far_work_.isValid()) return true;
+    if (!hasFarLayer()) return false;
+    try {
+        far_work_.create(device, vk::Extent2D{farTileSize(), farTileSize()}, depth_.format(),
+                         vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransferSrc,
+                         vk::ImageAspectFlagBits::eDepth, 1);
+    } catch (const std::exception& error) {
+        std::cerr << "[Vulkan] Sin sitio para rehacer las sombras lejanas a trozos: " << error.what() << "\n";
+        far_work_.destroy();
+    }
+    return far_work_.isValid();
+}
+
 void ShadowMap::destroy() {
     sampler_ = nullptr;
     raw_sampler_ = nullptr;
     depth_.destroy();
     static_.destroy();
+    far_work_.destroy();
 }
 
 }  // namespace cramion::gfx

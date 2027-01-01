@@ -27,9 +27,17 @@ struct GpuTiming {
     float milliseconds = 0.0f;
 };
 
+// Lo que dibuja un trozo de una pasada (countBegin .. countEnd): solo para medir.
+struct GpuCount {
+    std::string name;
+    std::uint64_t triangles = 0;  // los que llegan al recorte
+    std::uint64_t drawn = 0;      // los que salen de el
+    std::uint64_t pixels = 0;     // los que pasan por su shader (con los que luego tapa otro)
+};
+
 class GpuProfiler {
 public:
-    static constexpr std::uint32_t kMaxMarks = 48;
+    static constexpr std::uint32_t kMaxMarks = 64;
 
     void create(const VulkanDevice& device, std::uint32_t frames_in_flight);
     void destroy();
@@ -38,6 +46,11 @@ public:
 
     void begin(const vk::raii::CommandBuffer& cmd, std::uint32_t frame);
     void mark(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const char* name);
+    // Triangulos y pixeles de lo que se grabe entre las dos (en el mismo buffer de
+    // comandos). Una cosa cada vez.
+    void countBegin(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const char* name);
+    void countEnd(const vk::raii::CommandBuffer& cmd, std::uint32_t frame);
+    const std::vector<GpuCount>& lastCounts() const { return last_counts_; }
     // true si habia resultados nuevos de ese hueco (se grabo con begin()).
     bool collect(std::uint32_t frame);
 
@@ -54,10 +67,15 @@ public:
 private:
     struct FrameMarks {
         std::vector<const char*> names;  // una por mark() (la primera marca es begin)
+        std::vector<const char*> counts;  // una por countBegin()
         bool recorded = false;
+        bool counting = false;
     };
+    static constexpr std::uint32_t kMaxCounts = 16;
 
     vk::raii::QueryPool pool_{nullptr};
+    vk::raii::QueryPool count_pool_{nullptr};  // (solo si la tarjeta sabe contarlos)
+    std::vector<GpuCount> last_counts_;
     std::vector<FrameMarks> frames_;
     std::vector<GpuTiming> timings_;
     std::vector<GpuTiming> last_timings_;

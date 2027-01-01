@@ -16,6 +16,11 @@
 //     dan la misma lista de actores que en serie, frame a frame, con props
 //     que se mueven, se esconden, se borran, cambian de modelo y de padre
 //     (con un VulkanRenderer sin inicializar, como CramionRamCrashTests).
+//   - RenderSync: la lista de actores que se conserva entre frames
+//     (render.PersistentActors, 4.2) tiene los mismos actores que rehecha
+//     entera, tambien cuando entran y salen, al vaciar y rehacer el mundo
+//     (deshacer) y al cambiar de modo; y quien no sube su revision, igual
+//     que en el frame anterior, byte a byte.
 //
 // Devuelve 0 si todo va.
 
@@ -46,6 +51,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using namespace cramion;
@@ -580,6 +586,47 @@ void changePropWorld(PropWorld& w, int frame) {
     }
 }
 
+bool sameActor(const scene::Actor& p, const scene::Actor& q) {
+    const auto same_bytes = [](const auto& x, const auto& y) { return std::memcmp(&x, &y, sizeof(x)) == 0; };
+    const std::vector<core::Mat4>& pb = p.animator.boneMatrices();
+    const std::vector<core::Mat4>& qb = q.animator.boneMatrices();
+    return p.model == q.model && p.id == q.id && same_bytes(p.transform, q.transform) &&
+           same_bytes(p.bounds_center, q.bounds_center) && same_bytes(p.bounds_radius, q.bounds_radius) &&
+           p.cast_shadows == q.cast_shadows && p.shadows_only == q.shadows_only && p.layers == q.layers &&
+           p.lightmap_layer == q.lightmap_layer && same_bytes(p.lightmap_scale_offset, q.lightmap_scale_offset) &&
+           same_bytes(p.tint, q.tint) && same_bytes(p.emission_scale, q.emission_scale) &&
+           p.receive_decals == q.receive_decals && p.smooth_fade == q.smooth_fade && p.vertex_color == q.vertex_color &&
+           same_bytes(p.instance_data, q.instance_data) && p.blend_weights == q.blend_weights &&
+           pb.size() == qb.size() && (pb.empty() || std::memcmp(pb.data(), qb.data(), pb.size() * sizeof(core::Mat4)) == 0);
+}
+
+// Los mismos actores, en el orden que sea (la lista persistente no sigue el de
+// la Jerarquia), y cada entidad en el hueco que dice actorIndex.
+bool sameActorSet(PropWorld& whole, PropWorld& kept, std::string& where) {
+    const std::vector<scene::Actor>& x = whole.scene.actors();
+    const std::vector<scene::Actor>& y = kept.scene.actors();
+    if (x.size() != y.size()) {
+        where = "numero de actores " + std::to_string(x.size()) + " / " + std::to_string(y.size());
+        return false;
+    }
+    std::unordered_map<std::uint64_t, std::size_t> by_id;
+    for (std::size_t i = 0; i < y.size(); ++i) by_id[y[i].id] = i;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        const auto found = by_id.find(x[i].id);
+        if (found == by_id.end() || !sameActor(x[i], y[found->second])) {
+            where = "actor " + std::to_string(x[i].id) + (found == by_id.end() ? " (falta)" : "");
+            return false;
+        }
+        const ecs::Entity e = kept.sync.entityForActor(kept.world, static_cast<std::uint32_t>(found->second));
+        if (!e.valid() || static_cast<std::uint64_t>(entt::to_integral(e.handle())) + 1u != x[i].id ||
+            kept.sync.actorIndex(e) != static_cast<int>(found->second)) {
+            where = "indice del actor " + std::to_string(x[i].id);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool sameActors(PropWorld& a, PropWorld& b, std::string& where) {
     const std::vector<scene::Actor>& x = a.scene.actors();
     const std::vector<scene::Actor>& y = b.scene.actors();
@@ -620,6 +667,7 @@ void testRenderSyncActors() {
     constexpr int kProps = 1500;
     constexpr int kFrames = 18;
     prof::setEnabled(true);
+    setCVar("render.PersistentActors", "0");  // (el reparto es el de la lista entera; la otra, abajo)
     const auto counter_max = [](const char* name) {
         for (const prof::CounterStats& c : prof::counters(kFrames)) {
             if (c.name == name) return c.max;
@@ -666,7 +714,136 @@ void testRenderSyncActors() {
         }
     }
     setCVar("anim.ParallelActors", "1");
+    setCVar("render.PersistentActors", "1");
     jobs::setWorkerCount(-1);
+}
+
+// --- RenderSync: la lista que se conserva entre frames (render.PersistentActors)
+
+void testPersistentActors() {
+    std::printf("RenderSync: la lista de actores conservada entre frames frente a rehecha entera\n");
+    static gfx::VulkanRenderer* renderer = new gfx::VulkanRenderer();
+    constexpr int kProps = 1200;
+    constexpr int kFrames = 60;
+    prof::setEnabled(true);
+    for (const int workers : kWorkerCounts) {
+        jobs::setWorkerCount(workers);
+        auto whole = std::make_unique<PropWorld>();
+        auto kept = std::make_unique<PropWorld>();
+        buildPropWorld(*whole, kProps);
+        buildPropWorld(*kept, kProps);
+        bool same = true, honest = true;
+        std::string where;
+        std::unordered_map<std::uint64_t, scene::Actor> before;
+        std::size_t untouched = 0, seen = 0;
+        prof::reset();
+        const auto change = [&](PropWorld& w, int frame) {
+            if (frame < 18) {
+                changePropWorld(w, frame);
+                return;
+            }
+            std::mt19937 rng(static_cast<unsigned>(frame) * 977u);
+            const auto pick = [&]() -> ecs::Entity& { return w.props[rng() % w.props.size()]; };
+            if (frame == 30 || frame == 31) {  // deshacer: el mundo se vacia y vuelven los mismos handles y versiones
+                w.world.clear();
+                w.props.clear();
+                w.created = frame == 30 ? 5 : 0;  // otros sitios para los mismos handles
+                buildPropWorld(w, kProps);
+                return;
+            }
+            for (int k = 0; k < 20; ++k) pick().setLocalPosition(Vec3{static_cast<float>(rng() % 100), 1.0f, static_cast<float>(k)});
+            for (int k = 0; k < 3; ++k) pick().get<ecs::MeshRenderer>().emission_scale = static_cast<float>(rng() % 5);
+            pick().get<ecs::MeshRenderer>().visible = false;
+            pick().get<ecs::MeshRenderer>().visible = true;
+            pick().setActive(false);
+            pick().setActive(true);
+            pick().get<ecs::EntityInfo>().active = rng() % 2 == 0;  // (a mano, sin avisar)
+            pick().get<ecs::EntityInfo>().editor_hidden = rng() % 2 == 0;
+            if (frame % 3 == 0) {
+                for (int k = 0; k < 7; ++k) {  // salen y entran (el indice de la entidad se reutiliza)
+                    const std::size_t at = rng() % w.props.size();
+                    w.world.destroy(w.props[at]);
+                    w.props.erase(w.props.begin() + static_cast<std::ptrdiff_t>(at));
+                }
+                for (int k = 0; k < static_cast<int>(rng() % 12); ++k) addProp(w);
+            }
+        };
+        for (int frame = 0; frame < kFrames && same && honest; ++frame) {
+            change(*whole, frame);
+            change(*kept, frame);
+            setCVar("render.PersistentActors", "0");
+            whole->sync.sync(whole->world, whole->scene, *renderer, 0.016f);
+            setCVar("render.PersistentActors", frame == 45 ? "0" : "1");  // (un frame en el otro modo)
+            kept->sync.sync(kept->world, kept->scene, *renderer, 0.016f);
+            if (!sameActorSet(*whole, *kept, where)) {
+                same = false;
+                where = "frame " + std::to_string(frame) + ": " + where;
+            }
+            std::unordered_map<std::uint64_t, scene::Actor> now;
+            for (const scene::Actor& actor : kept->scene.actors()) {
+                ++seen;
+                const auto last = before.find(actor.id);
+                if (actor.revision == 0) honest = false;
+                if (last != before.end() && last->second.revision == actor.revision) {
+                    ++untouched;
+                    if (!sameActor(last->second, actor)) honest = false;
+                }
+                now.emplace(actor.id, actor);
+            }
+            if (!honest && where.empty()) where = "frame " + std::to_string(frame);
+            before.swap(now);
+        }
+        const std::string threads = std::to_string(workers) + " hilos: ";
+        check(same, threads + "los mismos actores que rehaciendola" + (same ? std::string() : " (distinto: " + where + ")"));
+        check(honest, threads + "quien no sube su revision no ha cambiado" + (honest ? std::string() : " (" + where + ")"));
+        check(untouched * 10 > seen * 8, threads + "casi todos se quedan como estaban (" +
+                                             std::to_string(untouched * 100 / std::max<std::size_t>(seen, 1)) + " %)");
+    }
+    setCVar("render.PersistentActors", "1");
+    jobs::setWorkerCount(-1);
+}
+
+// Lo que tarda un parallelFor corto (los de un frame) frente al de la 4.1, que metia
+// cada trozo en la cola como una tarea suelta. Solo informa.
+void testParallelForCost() {
+    std::printf("Coste de repartir (us de media; entre medias, 60 us de trabajo en serie)\n");
+    jobs::setWorkerCount(-1);
+    using Clock = std::chrono::steady_clock;
+    const auto work = [](double us) {
+        const auto until = Clock::now() + std::chrono::nanoseconds(static_cast<long long>(us * 1000.0));
+        while (Clock::now() < until) {
+        }
+    };
+    const auto old_for = [](std::size_t count, std::size_t chunk, const std::function<void(std::size_t, std::size_t)>& body) {
+        const jobs::JobHandle group = std::make_shared<jobs::JobCounter>();
+        for (std::size_t begin = chunk; begin < count; begin += chunk) {
+            const std::size_t end = std::min(count, begin + chunk);
+            jobs::schedule([&body, begin, end] { body(begin, end); }, group, jobs::Priority::High, "parallelFor");
+        }
+        body(0, std::min(chunk, count));
+        jobs::wait(group);
+    };
+    struct Case {
+        std::size_t chunks;
+        double us;
+    };
+    for (const Case c : {Case{8, 5.0}, Case{19, 10.0}, Case{60, 2.0}, Case{60, 10.0}, Case{60, 40.0}}) {
+        std::printf("  %2zu trozos de %4.0f us (en serie %5.0f):", c.chunks, c.us, c.chunks * c.us);
+        for (const bool old : {true, false}) {
+            const std::function<void(std::size_t, std::size_t)> body = [&](std::size_t b, std::size_t e) { work(c.us * static_cast<double>(e - b)); };
+            std::vector<double> times;
+            for (int i = 0; i < 300; ++i) {
+                work(60.0);
+                const auto start = Clock::now();
+                if (old) old_for(c.chunks, 1, body);
+                else jobs::parallelFor(c.chunks, 1, body);
+                times.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start).count());
+            }
+            std::sort(times.begin(), times.end());
+            std::printf("  %s %6.1f", old ? "tareas sueltas" : "| ahora", times[times.size() / 2]);
+        }
+        std::printf("\n");
+    }
 }
 
 }  // namespace
@@ -679,6 +856,8 @@ int main() {
     testFrustumEdges();
     testPhysicsParallelSync();
     testRenderSyncActors();
+    testPersistentActors();
+    testParallelForCost();
     jobs::shutdown();
     std::printf("\n%d comprobaciones, %d fallos\n", checks, failures);
     return failures == 0 ? 0 : 1;

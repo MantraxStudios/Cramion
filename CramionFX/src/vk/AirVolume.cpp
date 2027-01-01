@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/AirVolume.h"
 
 #include "CramionFX/vk/GpuTypes.h"
@@ -165,6 +166,7 @@ void AirVolume::create(const VulkanDevice& device, std::uint32_t frames_in_fligh
     empty_ = createVolume(device, vk::Extent3D{1, 1, 1 + kExtraPlanes}, kFormat, true);
 
     try {
+        const PipelineBatch::Optional optional([this] { giveUp(); });
         ComputePassDesc desc{};
         desc.shader = "volumetric_froxels.comp.spv";
         desc.bindings = kBindings;
@@ -293,6 +295,7 @@ void AirVolume::createNoise(const VulkanDevice& device) {
     ComputePassDesc desc{};
     desc.shader = "fog_noise.comp.spv";
     desc.bindings = bindings;
+    const PipelineBatch::Immediate now;  // (se usa aqui mismo)
     ComputePass pass;
     pass.create(device, desc);
     const vk::DescriptorPoolSize pool_size{vk::DescriptorType::eStorageImage, 1};

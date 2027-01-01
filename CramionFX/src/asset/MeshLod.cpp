@@ -4,12 +4,19 @@
 // objeto por el error en pixeles que tendria en pantalla (ver
 // VulkanRenderer::chooseLod), asi que no hay distancias que ajustar.
 
+#include "BlockLod.h"
+#include "LodStore.h"
+#include "RigidLod.h"
+#include "CramionFX/asset/ImageFile.h"
+#include "CramionFX/asset/LodCache.h"
 #include "CramionFX/asset/Model.h"
+#include "CramionFX/asset/TextureCompression.h"
 #include <CramionFX/core/Vfs.h>
 
 #include <meshoptimizer.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
@@ -20,6 +27,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -28,6 +36,15 @@ namespace {
 
 // Por debajo de esto no merece la pena: el modelo ya es barato.
 constexpr std::size_t kMinModelTriangles = 4096;
+// Los rigidos, con su propio simplificador (RigidLod.h): tambien los pequenos, que
+// en una ciudad son casi todo lo que hay lejos.
+constexpr std::size_t kMinRigidTriangles = 1024;
+// Los de bloques (ver BlockLod.h), antes: con la mitad de los triangulos de una
+// escena en arboles y farolas de bloques, los pequenos tambien suman.
+constexpr std::size_t kMinBlockTriangles = 256;
+// Cubos de cada nivel, en bloques: cada uno con menos de la mitad de triangulos
+// que el anterior.
+constexpr int kBlockSizes[] = {2, 3, 5, 8, 12};
 // Un material con menos triangulos no se sigue simplificando.
 constexpr std::size_t kMinGroupTriangles = 64;
 constexpr std::size_t kMaxLods = 5;
@@ -51,12 +68,27 @@ bool oldSkinnedLods() {
 // Atributos de los rigidos en meshopt_simplifyWithAttributes: normal (3) y UV
 // (2). CRAMION_RIGID_LOD=old: solo la forma (meshopt_simplify), como antes.
 constexpr std::size_t kRigidAttributes = 5;
-bool oldRigidLods() {
-    static const bool old = [] {
+// Desde la 4.2 los rigidos usan el simplificador propio (RigidLod.h). Para
+// comparar (A/B), CRAMION_RIGID_LOD=meshopt: como en la 4.1, con meshoptimizer.
+enum class RigidMode { Own, Meshopt, Shape };
+RigidMode rigidMode() {
+    static const RigidMode mode = [] {
         const char* v = std::getenv("CRAMION_RIGID_LOD");
-        return v != nullptr && std::strcmp(v, "old") == 0;
+        if (v == nullptr) return RigidMode::Own;
+        return std::strcmp(v, "old") == 0 ? RigidMode::Shape : std::strcmp(v, "meshopt") == 0 ? RigidMode::Meshopt : RigidMode::Own;
     }();
-    return old;
+    return mode;
+}
+bool oldRigidLods() { return rigidMode() == RigidMode::Shape; }
+constexpr std::size_t kMaxRigidLods = 7;
+
+// CRAMION_BLOCK_LOD=0: los modelos de bloques, sin niveles propios (A/B).
+bool blockLods() {
+    static const bool on = [] {
+        const char* v = std::getenv("CRAMION_BLOCK_LOD");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on;
 }
 
 // LODs a mano (setManualLods): error de un nivel que no viene de
@@ -118,6 +150,61 @@ int headerAlpha(const std::uint8_t* b, std::size_t size) {
     return -1;
 }
 
+// Si la imagen recorta por alfa (algun pixel por debajo de la mitad, como lo mira el
+// render), sin quedarse con ella. -1 = no se sabe. Que tenga canal alfa no basta: medio
+// mundo guarda los PNG en RGBA con el alfa a 255, y un edificio tomado por hojas se
+// queda con peores niveles.
+int imageAlpha(const TextureData& t) {
+    int header = -1;
+    if (!t.encoded.empty()) {
+        header = headerAlpha(t.encoded.data(), std::min<std::size_t>(t.encoded.size(), 4096));
+        if (header != 1) return header;
+    } else if (t.source_path.empty()) {
+        return -1;
+    }
+    // La misma clave que su version comprimida: cambia si cambia la imagen.
+    const std::uint64_t key = t.encoded.empty()
+                                  ? lazyTextureKey(t)
+                                  : textureCacheKey(t.encoded.data(), t.encoded.size(), t.height_map, t.usage);
+    static std::mutex mutex;
+    static std::unordered_map<std::uint64_t, int> known;
+    if (key != 0) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (const auto it = known.find(key); it != known.end()) return it->second;
+    }
+    // Ya comprimida: lo lleva apuntado.
+    int alpha = cachedTextureAlpha(key);
+    if (alpha < 0) {
+        // Si no, la cabecera (JPEG o RGB: no) y, con canal alfa, los pixeles.
+        std::filesystem::path path;
+        if (t.encoded.empty()) {
+            path = std::filesystem::path(std::u8string(t.source_path.begin(), t.source_path.end()));
+            std::error_code ec;
+            if (!vfs::exists(path, ec)) path = std::filesystem::path(t.source_path);
+            vfs::ifstream in(path, std::ios::binary);
+            std::uint8_t head[4096];
+            in.read(reinterpret_cast<char*>(head), sizeof(head));
+            const std::size_t got = in ? sizeof(head) : static_cast<std::size_t>(std::max<std::streamsize>(in.gcount(), 0));
+            if (got == 0) return -1;
+            header = headerAlpha(head, got);
+            // (las DDS no se abren: lo que dice su formato)
+            if (got >= 4 && std::memcmp(head, "DDS ", 4) == 0) return header;
+        }
+        alpha = header;
+        ImageRgba8 image;
+        if (header == 1 && (t.encoded.empty() ? loadImageRgba8(path, image)
+                                              : decodeImageRgba8(t.encoded.data(), t.encoded.size(), image))) {
+            alpha = 0;
+            for (std::size_t i = 3; i < image.pixels.size() && alpha == 0; i += 4) alpha = image.pixels[i] < 128 ? 1 : 0;
+        }
+    }
+    if (key != 0 && alpha >= 0) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        known[key] = alpha;
+    }
+    return alpha;
+}
+
 // El material recorta por alfa (hojas, cesped, rejas: cartas con la forma en
 // la textura): su albedo tiene alfa o el factor de alfa es bajo (como decide
 // SkinnedModel el `alpha_masked` del render). Si no se puede saber, el nombre.
@@ -141,18 +228,7 @@ bool alphaCutout(const ModelData& model, const MaterialData& material) {
                 break;
             default: break;
         }
-        int alpha = -1;
-        if (!t.encoded.empty()) {
-            alpha = headerAlpha(t.encoded.data(), std::min<std::size_t>(t.encoded.size(), 4096));
-        } else if (!t.source_path.empty()) {
-            // Perezosa: solo la cabecera del archivo.
-            vfs::ifstream in(std::filesystem::path(reinterpret_cast<const char8_t*>(t.source_path.c_str())), std::ios::binary);
-            std::uint8_t head[4096];
-            in.read(reinterpret_cast<char*>(head), sizeof(head));
-            const std::size_t got = in ? sizeof(head) : static_cast<std::size_t>(std::max<std::streamsize>(in.gcount(), 0));
-            if (got > 0) alpha = headerAlpha(head, got);
-        }
-        if (alpha >= 0) return alpha == 1;
+        if (const int alpha = imageAlpha(t); alpha >= 0) return alpha == 1;
     }
     return lowerContains(material.name, {"leaf", "leaves", "foliage", "grass", "fern", "bush", "hoja", "cesped",
                                          "hierba", "follaje", "cutout", "alphatest", "masked"});
@@ -222,16 +298,73 @@ VertexCacheStats optimizeVertexCache(ModelData& model) {
     return optimizeVertexCache(model.indices, model.submeshes, model.materials, model.vertices.size());
 }
 
-std::size_t generateLods(ModelData& model) {
-    model.lods.clear();
-    model.lod_indices.clear();
+namespace {
+
+// Que materiales recortan por alfa: `known[material]` si ya se miro.
+bool cutoutMaterial(const ModelData& model, std::uint32_t material, const std::vector<std::uint8_t>* known) {
+    if (material >= model.materials.size()) return false;
+    return known != nullptr ? (*known)[material] != 0 : alphaCutout(model, model.materials[material]);
+}
+
+// Los niveles de un modelo de bloques, del mas fino al mas simple. Vacio = no es
+// de bloques (o lleva lightmap: sus UV no valen para las caras nuevas).
+std::vector<BlockLod::Level> blockLevels(const ModelData& model, std::vector<bool>& usable,
+                                         const std::vector<std::uint8_t>* cutouts) {
+    std::vector<BlockLod::Level> levels;
+    const std::size_t triangles = model.indices.size() / 3;
+    if (!blockLods() || model.bones.size() > 1 || !model.lightmap_uvs.empty() || triangles < kMinBlockTriangles) return levels;
+    usable.assign(model.materials.size(), false);
+    for (std::size_t m = 0; m < usable.size(); ++m) usable[m] = !model.materials[m].transparent;
+    BlockLod blocks;
+    if (!blocks.build(model, usable)) return levels;
+    // (si recorta por alfa se mira al final: puede tener que leer la textura)
+    bool cutout = false;
+    for (const SubMesh& submesh : model.submeshes) {
+        if (submesh.material < usable.size() && usable[submesh.material] && cutoutMaterial(model, submesh.material, cutouts)) {
+            usable[submesh.material] = false;
+            cutout = true;
+        }
+    }
+    if (cutout && !blocks.build(model, usable)) return levels;
+    if (blocks.triangles() * 2 < triangles) return levels;
+    std::size_t previous = blocks.triangles();
+    for (const int size : kBlockSizes) {
+        BlockLod::Level level = blocks.level(size);
+        if (level.triangles == 0) break;
+        if (level.triangles * 10 > previous * 6) continue;
+        previous = level.triangles;
+        levels.push_back(std::move(level));
+        if (previous < 48) break;
+    }
+    return levels;
+}
+
+std::atomic<bool> g_automatic_lods{true};
+
+std::size_t leastTriangles(const ModelData& model) {
+    return model.bones.size() <= 1 && rigidMode() == RigidMode::Own ? kMinRigidTriangles : kMinModelTriangles;
+}
+
+// Los modelos rigidos grandes los hace el simplificador propio: mejores, y bastante mas
+// caros que los de antes.
+bool usesRigidLod(const ModelData& model) {
+    return model.bones.size() <= 1 && rigidMode() == RigidMode::Own && model.indices.size() / 3 >= kMinRigidTriangles;
+}
+
+// Los niveles de un modelo que no tiene ninguno. `cutouts`: que materiales recortan
+// por alfa (nullptr: se mira si hace falta). `quick`: los rigidos, como en la 4.1.
+// `cancel`: para dejarlo a medias (sale sin niveles).
+std::size_t buildLods(ModelData& model, const std::vector<std::uint8_t>* cutouts, bool quick = false,
+                      const std::atomic<bool>* cancel = nullptr) {
+    const auto block_start = std::chrono::steady_clock::now();
+    std::vector<bool> block_material;
+    const std::vector<BlockLod::Level> block_levels = blockLevels(model, block_material, cutouts);
     // Tambien los de esqueleto: un LOD solo cambia los triangulos y comparte
     // los vertices, asi que los pesos de los huesos siguen valiendo (la
     // simplificacion se mide en la pose de reposo).
-    if (model.vertices.empty() || model.indices.size() / 3 < kMinModelTriangles) {
-        return 0;
-    }
-    const auto start = std::chrono::steady_clock::now();
+    const bool own_rigid = model.bones.size() <= 1 && rigidMode() == RigidMode::Own && !quick;
+    if (model.indices.size() / 3 < leastTriangles(model) && block_levels.empty()) return 0;
+    const auto start = block_levels.empty() ? std::chrono::steady_clock::now() : block_start;
 
     // Se simplifica cada material entero (no cluster a cluster): asi no se
     // abren grietas entre clusteres vecinos. Luego se vuelve a partir.
@@ -254,8 +387,7 @@ std::size_t generateLods(ModelData& model) {
         for (const SubMesh& submesh : model.submeshes) {
             const auto [it, inserted] = group_of.try_emplace(submesh.material, groups.size());
             if (inserted) {
-                const bool cutout =
-                    submesh.material < model.materials.size() && alphaCutout(model, model.materials[submesh.material]);
+                const bool cutout = cutoutMaterial(model, submesh.material, cutouts);
                 cutout_groups += cutout ? 1 : 0;
                 groups.push_back(Group{submesh.material, {}, 0.0f, false, cutout});
             }
@@ -265,8 +397,66 @@ std::size_t generateLods(ModelData& model) {
         }
     }
 
+    // Los niveles posibles: los de siempre y, en un modelo de bloques, los suyos
+    // (con sus vertices detras de los de LOD0: indices desde vertex_count).
+    struct Candidate {
+        MeshLod lod;
+        std::vector<std::uint32_t> indices;
+        const BlockLod::Level* blocks = nullptr;
+        bool rigid = false;  // de RigidLod: los vertices nuevos, los de todos sus niveles juntos
+    };
+    std::vector<Candidate> candidates;
+    for (const BlockLod::Level& level : block_levels) {
+        Candidate c;
+        c.blocks = &level;
+        c.lod.error = level.error;
+        const auto add = [&](std::uint32_t material, const std::vector<std::uint32_t>& indices, std::uint32_t offset) {
+            if (indices.empty()) return;
+            SubMesh submesh{};
+            submesh.first_index = static_cast<std::uint32_t>(c.indices.size());
+            submesh.index_count = static_cast<std::uint32_t>(indices.size());
+            submesh.material = material;
+            c.lod.submeshes.push_back(submesh);
+            for (const std::uint32_t i : indices) c.indices.push_back(i + offset);
+        };
+        for (const BlockLod::Part& part : level.parts) {
+            add(part.material, part.indices, static_cast<std::uint32_t>(model.vertices.size()));
+        }
+        // Lo que no es de bloques (el vidrio, unas hojas recortadas), tal cual.
+        for (const Group& group : groups) {
+            if (group.material >= block_material.size() || !block_material[group.material]) add(group.material, group.indices, 0);
+        }
+        candidates.push_back(std::move(c));
+    }
+
     const float* positions = &model.vertices[0].position.x;
     const std::size_t vertex_count = model.vertices.size();
+
+    // Los rigidos, con el simplificador propio.
+    RigidLod rigid;
+    if (own_rigid && model.indices.size() / 3 >= kMinRigidTriangles) {
+        std::vector<RigidLod::Use> use(model.materials.size(), RigidLod::Use::Solid);
+        for (const Group& group : groups) {
+            if (group.material >= use.size()) use.resize(group.material + 1, RigidLod::Use::Solid);
+            if (group.cutout) use[group.material] = RigidLod::Use::Cutout;
+        }
+        rigid.build(model, use, kMaxRigidLods, cancel);
+        if (cancel != nullptr && cancel->load()) return 0;
+        for (const RigidLod::Level& level : rigid.levels()) {
+            Candidate c;
+            c.rigid = true;
+            c.lod.error = level.error;
+            for (const RigidLod::Part& part : level.parts) {
+                SubMesh submesh{};
+                submesh.first_index = static_cast<std::uint32_t>(c.indices.size());
+                submesh.index_count = static_cast<std::uint32_t>(part.indices.size());
+                submesh.material = part.material;
+                c.lod.submeshes.push_back(submesh);
+                c.indices.insert(c.indices.end(), part.indices.begin(), part.indices.end());
+            }
+            candidates.push_back(std::move(c));
+        }
+    }
     constexpr std::size_t kStride = sizeof(SkinnedVertex);
     const float extent = meshopt_simplifyScale(positions, vertex_count, kStride);
     // Error absoluto (unidades del modelo); Prune quita las piezas sueltas
@@ -355,7 +545,8 @@ std::size_t generateLods(ModelData& model) {
     const std::size_t attribute_count = skinned ? kAttributes : kRigidAttributes;
 
     std::vector<std::uint32_t> scratch;
-    for (std::size_t level = 1; level <= kMaxLods; ++level) {
+    const std::size_t simplified_levels = own_rigid || model.indices.size() / 3 < kMinModelTriangles ? 0 : kMaxLods;
+    for (std::size_t level = 1; level <= simplified_levels; ++level) {
         bool reduced = false;
         for (Group& group : groups) {
             const std::size_t count = group.indices.size();
@@ -421,8 +612,9 @@ std::size_t generateLods(ModelData& model) {
         if (!reduced && skinned) continue;
         if (!reduced) break;
 
-        MeshLod lod{};
-        std::vector<std::uint32_t> indices;
+        Candidate candidate;
+        MeshLod& lod = candidate.lod;
+        std::vector<std::uint32_t>& indices = candidate.indices;
         for (const Group& group : groups) {
             lod.error = std::max(lod.error, group.error);
             if (group.indices.empty()) continue;  // podado entero
@@ -434,14 +626,65 @@ std::size_t generateLods(ModelData& model) {
             indices.insert(indices.end(), group.indices.begin(), group.indices.end());
         }
         const std::size_t triangles = indices.size() / 3;
-        clusterIndexRanges(model.vertices, indices, lod.submeshes);
-        // La simplificacion y los clusteres desordenan los triangulos.
-        optimizeVertexCache(indices, lod.submeshes, model.materials, model.vertices.size());
-        const auto offset = static_cast<std::uint32_t>(model.lod_indices.size());
-        for (SubMesh& submesh : lod.submeshes) submesh.first_index += offset;
-        model.lod_indices.insert(model.lod_indices.end(), indices.begin(), indices.end());
-        model.lods.push_back(std::move(lod));
+        candidates.push_back(std::move(candidate));
         if (triangles < 256) break;
+    }
+
+    // En un modelo de bloques, de las dos clases de nivel la que menos triangulos
+    // gasta para el mismo error: cada nivel, con el 60 % del anterior o menos.
+    if (!block_levels.empty()) {
+        std::stable_sort(candidates.begin(), candidates.end(),
+                         [](const Candidate& a, const Candidate& b) { return a.lod.error < b.lod.error; });
+        std::size_t previous = model.indices.size();
+        std::vector<Candidate> kept;
+        for (std::size_t i = 0; i < candidates.size() && kept.size() < kMaxLods; ++i) {
+            Candidate& c = candidates[i];
+            if (c.indices.empty() || c.indices.size() * 10 > previous * 6) continue;
+            previous = c.indices.size();
+            kept.push_back(std::move(c));
+        }
+        candidates.swap(kept);
+    }
+    // Los vertices nuevos de los niveles rigidos, detras de los de LOD0.
+    if (!rigid.added().empty() && std::any_of(candidates.begin(), candidates.end(), [](const Candidate& c) { return c.rigid; })) {
+        model.lod0_vertices = static_cast<std::uint32_t>(vertex_count);
+        const bool with_colors = model.vertex_colors.size() == vertex_count;
+        const bool with_lightmap = model.lightmap_uvs.size() == vertex_count;
+        std::vector<SkinnedVertex> extra;
+        extra.reserve(rigid.added().size());
+        for (const RigidLod::Added& x : rigid.added()) extra.push_back(RigidLod::vertex(model, x));
+        std::vector<SkinnedVertex>& vertices = model.vertices.mut();
+        vertices.insert(vertices.end(), extra.begin(), extra.end());
+        for (const RigidLod::Added& x : rigid.added()) {
+            if (with_colors) model.vertex_colors.mut().push_back(x.color);
+            if (with_lightmap) model.lightmap_uvs.push_back(x.lightmap_uv);
+        }
+    }
+    std::size_t block_count = 0;
+    for (Candidate& c : candidates) {
+        if (c.blocks != nullptr) {
+            ++block_count;
+            model.lod0_vertices = static_cast<std::uint32_t>(vertex_count);
+            // (sus indices se hicieron como si fuera el primero que los anade)
+            const auto moved = static_cast<std::uint32_t>(model.vertices.size() - vertex_count);
+            if (moved > 0) {
+                for (std::uint32_t& i : c.indices) i += i >= vertex_count ? moved : 0u;
+            }
+            const bool with_colors = model.vertex_colors.size() == model.vertices.size();
+            std::vector<SkinnedVertex>& vertices = model.vertices.mut();
+            vertices.insert(vertices.end(), c.blocks->vertices.begin(), c.blocks->vertices.end());
+            if (with_colors) {
+                std::vector<std::uint32_t>& colors = model.vertex_colors.mut();
+                colors.insert(colors.end(), c.blocks->colors.begin(), c.blocks->colors.end());
+            }
+        }
+        clusterIndexRanges(model.vertices, c.indices, c.lod.submeshes);
+        // La simplificacion y los clusteres desordenan los triangulos.
+        optimizeVertexCache(c.indices, c.lod.submeshes, model.materials, model.vertices.size());
+        const auto offset = static_cast<std::uint32_t>(model.lod_indices.size());
+        for (SubMesh& submesh : c.lod.submeshes) submesh.first_index += offset;
+        model.lod_indices.insert(model.lod_indices.end(), c.indices.begin(), c.indices.end());
+        model.lods.push_back(std::move(c.lod));
     }
 
     if (!model.lods.empty()) {
@@ -455,6 +698,7 @@ std::size_t generateLods(ModelData& model) {
             std::cout << " -> " << triangles;
         }
         std::cout << " triangulos";
+        if (block_count > 0) std::cout << ", " << block_count << " rehechos con cubos mas grandes";
         if (cutout_groups > 0) std::cout << ", " << cutout_groups << " materiales con recorte por alfa sin podar";
         if (skinned) {
             // Error de cada nivel en % del tamano (forma, normal, UV y huesos).
@@ -466,6 +710,69 @@ std::size_t generateLods(ModelData& model) {
         std::cout << ") en " << seconds << " s\n";
     }
     return model.lods.size();
+}
+
+}  // namespace
+
+void setAutomaticLods(bool on) { g_automatic_lods = on; }
+
+bool lodsWorthStoring(const ModelData& model) { return model.indices.size() / 3 >= leastTriangles(model); }
+
+std::uint64_t lodModes() {
+    return static_cast<std::uint64_t>(rigidMode()) | (blockLods() ? 0x10u : 0u) | (oldSkinnedLods() ? 0x20u : 0u);
+}
+
+std::size_t generateLods(ModelData& model) {
+    model.lods.clear();
+    model.lod_indices.clear();
+    model.provisional_lods = false;
+    // (los vertices de los niveles que ya tuviera, fuera)
+    if (model.lod0VertexCount() < model.vertices.size()) {
+        const bool with_colors = model.vertex_colors.size() == model.vertices.size();
+        const bool with_lightmap = model.lightmap_uvs.size() == model.vertices.size();
+        model.vertices.mut().resize(model.lod0_vertices);
+        if (with_colors) model.vertex_colors.mut().resize(model.lod0_vertices);
+        if (with_lightmap) model.lightmap_uvs.resize(model.lod0_vertices);
+    }
+    model.lod0_vertices = 0;
+    if (!g_automatic_lods || model.vertices.empty() || model.indices.size() / 3 < kMinBlockTriangles) return 0;
+    // (la version comprimida de una textura depende de para que se usa)
+    assignTextureUsage(model);
+    if (!lodsWorthStoring(model)) return buildLods(model, nullptr);
+
+    // Ya hechos otra vez (LodCache.h).
+    const std::uint64_t geometry = lodCacheActive() ? lodGeometryKey(model, lodModes()) : 0;
+    if (geometry != 0 && readShippedLods(model, geometry)) return model.lods.size();
+    std::vector<std::uint8_t> cutouts(model.materials.size(), 0);
+    std::vector<bool> seen(model.materials.size(), false);
+    for (const SubMesh& submesh : model.submeshes) {
+        if (submesh.material >= seen.size() || seen[submesh.material]) continue;
+        seen[submesh.material] = true;
+        cutouts[submesh.material] = alphaCutout(model, model.materials[submesh.material]) ? 1 : 0;
+    }
+    const std::uint64_t key = geometry != 0 ? lodKey(geometry, cutouts) : 0;
+    if (geometry != 0 && readCachedLods(model, geometry, key)) return model.lods.size();
+    // Muchos por hacer: de momento los rapidos, y los buenos en segundo plano. (Los
+    // propios, unos 22 us por triangulo.)
+    if (geometry != 0 && usesRigidLod(model) && lodsCanWait(static_cast<float>(model.indices.size() / 3) * 22e-6f)) {
+        buildLodsLater(model, cutouts, geometry, key);
+        model.provisional_lods = true;
+        return buildLods(model, &cutouts, /*quick=*/true);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const std::size_t levels = buildLods(model, &cutouts);
+    if (geometry != 0) {
+        storeLods(model, geometry, key, std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count());
+    }
+    return levels;
+}
+
+void buildAndStoreLods(ModelData& model, const std::vector<std::uint8_t>& cutouts, std::uint64_t geometry, std::uint64_t key,
+                       const std::atomic<bool>& cancel) {
+    const auto start = std::chrono::steady_clock::now();
+    buildLods(model, &cutouts, /*quick=*/false, &cancel);
+    if (cancel) return;
+    storeLods(model, geometry, key, std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count());
 }
 
 std::size_t setManualLods(ModelData& model, const std::vector<const ModelData*>& levels) {
@@ -566,6 +873,7 @@ std::size_t setManualLods(ModelData& model, const std::vector<const ModelData*>&
     }
 
     if (!model.lods.empty()) {
+        model.lod0_vertices = static_cast<std::uint32_t>(base_vertices);
         model.automatic_detail = false;
         std::cout << "[Modelo] " << model.name << ": " << model.lods.size() << " LODs a mano (" << base_triangles;
         for (const MeshLod& lod : model.lods) {

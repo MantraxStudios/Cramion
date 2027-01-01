@@ -6,10 +6,12 @@
 
 #include "CramionCore/asset/AssetTypes.h"
 
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace cramion::assets {
@@ -37,6 +39,24 @@ struct AssetChanges {
 // datos pesados. Incluye tambien los assets integrados (primitivas).
 class AssetDatabase {
 public:
+    // Antes de open(): un archivo donde se guarda lo que dice la cabecera de cada asset,
+    // para no abrir miles cada vez que se abre el proyecto o empieza el juego. De cada
+    // uno se mira su tamano y su fecha: el que no los tiene iguales (o no esta apuntado)
+    // se lee como siempre, y el indice se vuelve a guardar. `shipped`: el que trae un
+    // juego exportado (writeIndex): no se escribe, y basta el tamano (alli la fecha es
+    // la de la instalacion). Sin indice, o danado, se leen todos.
+    void setIndexFile(std::filesystem::path file, bool shipped = false);
+    // Exportar: el indice de unos archivos, cada uno con su ruta dentro de Assets
+    // (UTF-8, con '/'). false si no se pudo escribir.
+    static bool writeIndex(const std::filesystem::path& file,
+                           const std::vector<std::pair<std::filesystem::path, std::string>>& assets);
+    // Del ultimo refresh(): cuantos assets salieron del indice y cuantos hubo que abrir.
+    struct IndexUse {
+        std::size_t known = 0;
+        std::size_t read = 0;
+    };
+    const IndexUse& indexUse() const { return index_use_; }
+
     // `assets_root` = <proyecto>/Assets. Hace un refresh().
     void open(const std::filesystem::path& assets_root);
     void close();
@@ -71,6 +91,9 @@ public:
 
 private:
     std::filesystem::path root_;
+    std::filesystem::path index_file_;
+    bool index_shipped_ = false;
+    IndexUse index_use_;
     std::vector<AssetInfo> assets_;
     std::unordered_map<Uuid, std::size_t> by_uuid_;
     // Fecha de cada archivo al leerlo (applyScan distingue "cambio su

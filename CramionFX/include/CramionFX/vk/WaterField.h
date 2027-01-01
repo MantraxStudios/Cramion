@@ -25,6 +25,7 @@
 #include "CramionFX/vk/VulkanCommon.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <future>
 #include <memory>
@@ -151,6 +152,9 @@ public:
     // Los cuatro lados de una vista, como planos (a, b, c, d): dentro, a x + b y + c z + d > 0.
     static std::array<core::Vec4, 4> viewSides(const core::Mat4& view_projection);
     void setCoast(float distance) { coast_ = distance; }  // la de este frame (antes de plan)
+    // Nadie ve el agua (WaterPass::setUnseen, antes de plan): las ondas se duermen al
+    // cabo de unos segundos y el mapa cercano se rehace poco (lo lee la roca mojada).
+    void setUnseen(bool unseen) { unseen_ = unseen; }
 
     // --- Cada frame, en este orden ---
     // Que ventanas del mapa tocan y como se ven desde arriba (solo las cercanas llevan objetos).
@@ -234,7 +238,7 @@ private:
         core::Vec4 window{};  // esquina (x, z), metros por texel
         core::Vec4 plane{};
         bool valid = false;
-        std::uint32_t age = 0;
+        float age = 0.0f;  // s desde que se dibujo
         std::uint64_t ground = 0;
     };
     std::array<Window, kMapLayers> windows_{};
@@ -258,6 +262,9 @@ private:
     float waves_ = 0.0f;    // altura del oleaje (m)
     float coast_ = 0.0f;    // setCoast
     bool ripples_active_ = false;
+    bool unseen_ = false;      // setUnseen
+    float unseen_for_ = 0.0f;  // y desde hace cuanto (s)
+    std::chrono::steady_clock::time_point planned_{};
     int ripple_body_ = -1;
     bool pending_step_ = false;
 };

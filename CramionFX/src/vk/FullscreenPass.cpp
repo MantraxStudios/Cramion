@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/FullscreenPass.h"
 
 #include "CramionFX/vk/VulkanDevice.h"
@@ -122,7 +123,7 @@ void FullscreenPass::create(const VulkanDevice& device, const FullscreenPassDesc
     pipeline_info.pDynamicState = &dynamic_state;
     pipeline_info.layout = *pipeline_layout_;
 
-    pipeline_ = compat::makeGraphicsPipeline(device, pipeline_info);
+    PipelineBatch::into(pipeline_, [&] { return compat::makeGraphicsPipeline(device, pipeline_info); });
 }
 
 void FullscreenPass::destroy() {

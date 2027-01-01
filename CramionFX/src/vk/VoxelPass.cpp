@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/VoxelPass.h"
 
 #include "CramionFX/core/Frustum.h"
@@ -299,10 +300,10 @@ void VoxelPass::createPipelines(const VulkanDevice& device, std::array<vk::Forma
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
         info.layout = *layout_;
-        if (!psx) gbuffer_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        if (!psx) PipelineBatch::into(gbuffer_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
         if (!psx && device.fillModeNonSolidSupported()) {
             raster.polygonMode = vk::PolygonMode::eLine;
-            gbuffer_wire_pipeline_ = compat::makeGraphicsPipeline(device, info);
+            PipelineBatch::into(gbuffer_wire_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
             raster.polygonMode = vk::PolygonMode::eFill;
         }
         // Variantes: constante 9 = ligero (gbuffer_surface.glsl, movil en Baja)
@@ -322,13 +323,13 @@ void VoxelPass::createPipelines(const VulkanDevice& device, std::array<vk::Forma
             return compat::makeGraphicsPipeline(device, info);
         };
         if (psx) {  // (setPsx: solo estas dos)
-            psx_pipeline_ = variant(false, false);
-            psx_opaque_pipeline_ = variant(false, true);
+            PipelineBatch::into(psx_pipeline_, [&] { return variant(false, false); });
+            PipelineBatch::into(psx_opaque_pipeline_, [&] { return variant(false, true); });
             return;
         }
-        gbuffer_lite_pipeline_ = variant(true, false);
-        gbuffer_opaque_pipeline_ = variant(false, true);
-        gbuffer_opaque_lite_pipeline_ = variant(true, true);
+        PipelineBatch::into(gbuffer_lite_pipeline_, [&] { return variant(true, false); });
+        PipelineBatch::into(gbuffer_opaque_pipeline_, [&] { return variant(false, true); });
+        PipelineBatch::into(gbuffer_opaque_lite_pipeline_, [&] { return variant(true, true); });
         info.setStages(stages);
 
         // TESELADO: las caras opacas cercanas como parches de 4 vertices (voxel.tesc / voxel.tese), con voxel.frag
@@ -359,10 +360,10 @@ void VoxelPass::createPipelines(const VulkanDevice& device, std::array<vk::Forma
             info.setStages(tess_stages);
             info.pInputAssemblyState = &patches;
             info.pTessellationState = &tessellation;
-            gbuffer_tess_pipeline_ = compat::makeGraphicsPipeline(device, info);
+            PipelineBatch::into(gbuffer_tess_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
             if (device.fillModeNonSolidSupported()) {
                 raster.polygonMode = vk::PolygonMode::eLine;
-                gbuffer_tess_wire_pipeline_ = compat::makeGraphicsPipeline(device, info);
+                PipelineBatch::into(gbuffer_tess_wire_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
                 raster.polygonMode = vk::PolygonMode::eFill;
             }
             info.setStages(stages);
@@ -403,7 +404,7 @@ void VoxelPass::createPipelines(const VulkanDevice& device, std::array<vk::Forma
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
         info.layout = *layout_;
-        shadow_pipeline_ = compat::makeGraphicsPipeline(device, info);
+        PipelineBatch::into(shadow_pipeline_, [&] { return compat::makeGraphicsPipeline(device, info); });
     }
 }
 
@@ -853,8 +854,8 @@ void VoxelPass::prepare(std::uint32_t frame, const core::Vec3& camera_position, 
         // se dibujan despues de los chunks de verdad que las tapan.)
         float distance = core::dot(d, d);
         if (s.distant) {
-            const float dx = std::max({box.min.x - camera_position.x, 0.0f, camera_position.x - box.max.x});
-            const float dz = std::max({box.min.z - camera_position.z, 0.0f, camera_position.z - box.max.z});
+            const float dx = std::max(box.min.x - camera_position.x, std::max(0.0f, camera_position.x - box.max.x));
+            const float dz = std::max(box.min.z - camera_position.z, std::max(0.0f, camera_position.z - box.max.z));
             distance = std::max(dx * dx + dz * dz, hole2) + 1.0f;
         }
         (s.water ? water : sorted).emplace_back(distance, key);
@@ -888,9 +889,9 @@ bool VoxelPass::tessNear(const Section& s) const {
     if (s.distant || s.water) return false;
     const core::Aabb box = sectionBox(s);
     const core::Vec3& c = view_position_;
-    const float dx = std::max({box.min.x - c.x, 0.0f, c.x - box.max.x});
-    const float dy = std::max({box.min.y - c.y, 0.0f, c.y - box.max.y});
-    const float dz = std::max({box.min.z - c.z, 0.0f, c.z - box.max.z});
+    const float dx = std::max(box.min.x - c.x, std::max(0.0f, c.x - box.max.x));
+    const float dy = std::max(box.min.y - c.y, std::max(0.0f, c.y - box.max.y));
+    const float dz = std::max(box.min.z - c.z, std::max(0.0f, c.z - box.max.z));
     return dx * dx + dy * dy + dz * dz < tess_distance_ * tess_distance_;
 }
 
@@ -976,9 +977,9 @@ void VoxelPass::drawSections(const vk::raii::CommandBuffer& cmd, const std::vect
         // Plantas (cruces, grupo 6; PASTO-HZ: las matas de hierba, cara 7) solo cerca si hay tope (setPlantDistance).
         bool plants = true;
         if (face_culling_ && plant_distance_ > 0.0f && !s.distant) {
-            const float dx = std::max({box.min.x - c.x, 0.0f, c.x - box.max.x});
-            const float dy = std::max({box.min.y - c.y, 0.0f, c.y - box.max.y});
-            const float dz = std::max({box.min.z - c.z, 0.0f, c.z - box.max.z});
+            const float dx = std::max(box.min.x - c.x, std::max(0.0f, c.x - box.max.x));
+            const float dy = std::max(box.min.y - c.y, std::max(0.0f, c.y - box.max.y));
+            const float dz = std::max(box.min.z - c.z, std::max(0.0f, c.z - box.max.z));
             plants = dx * dx + dy * dy + dz * dz <= plant_distance_ * plant_distance_;
         }
         bool visible[8] = {c.x > box.min.x - kMargin, c.x < box.max.x + kMargin, c.y > box.min.y - kMargin,

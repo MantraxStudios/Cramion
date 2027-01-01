@@ -43,6 +43,7 @@
 
 #include <array>
 #include <atomic>
+#include <future>
 #include <thread>
 #include <cstdint>
 #include <filesystem>
@@ -154,6 +155,8 @@ public:
         float slice_lowest = 0.0f;  // hasta donde cae la sombra (y)
     };
 
+    // Empieza a hacer en otro hilo los arboles de serie que necesita create().
+    void prepareMeshes(const VulkanDevice& device);
     void create(const VulkanDevice& device, const vk::raii::DescriptorSetLayout& frame_layout,
                 std::array<vk::Format, GBuffer::kColorAttachmentCount> gbuffer_formats, vk::Format depth_format, vk::Format shadow_format,
                 std::uint32_t frames_in_flight);
@@ -210,7 +213,8 @@ public:
     // despues de recordCull y antes de las sombras. Nada en el modo compatible.
     void recordShadowCull(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const core::Vec3& camera_position,
                           const std::array<ShadowView, kShadowViews>& views, bool update_stats = true);
-    bool shadowViewsSupported() const { return *shadow_cull_pipeline_ != nullptr; }
+    // (Por el layout: el pipeline puede estar aun creandose, PipelineBatch.)
+    bool shadowViewsSupported() const { return *shadow_cull_layout_ != nullptr; }
     // `view`: el mapa (la lista de recordShadowCull); -1 = la lista de siempre,
     // los que estan a menos de shadow_distance de la camara (modo compatible).
     void recordShadow(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, const vk::raii::DescriptorSet& frame_set,
@@ -314,6 +318,7 @@ private:
     // sus texturas hacen falta otros sets y ahora no caben: el frame siguiente.
     bool adoptSpeciesMeshes(SpeciesMeshes& meshes);
     void buildMeshes();
+    std::future<std::unique_ptr<SpeciesMeshes>> prepared_meshes_;  // prepareMeshes
     // Las texturas de los arboles a BC7 en segundo plano, a la cache del
     // usuario (las usa el siguiente arranque).
     void stopTextureCompression();

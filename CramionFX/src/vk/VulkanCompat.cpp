@@ -1,5 +1,6 @@
 #include "CramionFX/vk/VulkanCompat.h"
 
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/VulkanDevice.h"
 #include "CramionFX/vk/VulkanShader.h"
 
@@ -468,6 +469,11 @@ vk::raii::Pipeline makeGraphicsPipeline(const VulkanDevice& device, vk::Graphics
         return pipeline;
     };
     State& s = state();
+    // En una tanda: se apunta y lo crea otro hilo. (Sin dynamic rendering no: los render
+    // passes de aqui abajo son de este hilo.)
+    if (PipelineBatch* batch = PipelineBatch::current(); batch != nullptr && s.caps.dynamic_rendering && batch->take(info, name)) {
+        return nullptr;
+    }
     if (!s.caps.dynamic_rendering && info.renderPass == VK_NULL_HANDLE) {
         // Busca el VkPipelineRenderingCreateInfo en la cadena y lo quita.
         const vk::PipelineRenderingCreateInfo* rendering = nullptr;
@@ -512,6 +518,19 @@ vk::raii::Pipeline makeGraphicsPipeline(const VulkanDevice& device, vk::Graphics
         }
     }
     return named(vk::raii::Pipeline(device.handle(), device.pipelineCache(), info));
+}
+
+vk::raii::Pipeline makeComputePipeline(const VulkanDevice& device, const vk::ComputePipelineCreateInfo& info,
+                                       const char* name) {
+    std::string automatic;
+    if (name == nullptr && device.debugLabelsEnabled()) {
+        automatic = shaders::moduleName(info.stage.module);
+        if (!automatic.empty()) name = automatic.c_str();
+    }
+    if (PipelineBatch* batch = PipelineBatch::current(); batch != nullptr && batch->take(info, name)) return nullptr;
+    vk::raii::Pipeline pipeline(device.handle(), device.pipelineCache(), info);
+    if (name != nullptr) device.setObjectName(*pipeline, name);
+    return pipeline;
 }
 
 VkRenderPass compatibleRenderPass(const std::vector<vk::Format>& colors, vk::Format depth) {

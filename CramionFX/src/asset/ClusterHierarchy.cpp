@@ -18,6 +18,7 @@
 
 #include "CramionFX/asset/ClusterHierarchy.h"
 
+#include "CramionFX/core/ContentHash.h"
 #include "CramionFX/asset/TextureCompression.h"
 
 #include <meshoptimizer.h>
@@ -966,29 +967,6 @@ std::vector<std::pair<std::size_t, std::size_t>> splitSpatially(std::vector<std:
     }
 }
 
-// --- Huella (MurmurHash64A de a 8 bytes) ---
-std::uint64_t hashBytes(const void* data, std::size_t size, std::uint64_t seed) {
-    constexpr std::uint64_t m = 0xc6a4a7935bd1e995ULL;
-    const auto* bytes = static_cast<const std::uint8_t*>(data);
-    std::uint64_t h = seed ^ (static_cast<std::uint64_t>(size) * m);
-    for (; size >= 8; bytes += 8, size -= 8) {
-        std::uint64_t k = 0;
-        std::memcpy(&k, bytes, 8);
-        k *= m;
-        k ^= k >> 47;
-        k *= m;
-        h = (h ^ k) * m;
-    }
-    if (size > 0) {
-        std::uint64_t k = 0;
-        std::memcpy(&k, bytes, size);
-        h = (h ^ k) * m;
-    }
-    h ^= h >> 47;
-    h *= m;
-    return h ^ (h >> 47);
-}
-
 // El orden de las sombras: los nodos de cada material, de mayor a menor parentShape().
 void orderForShadows(ClusterHierarchy& h) {
     h.shadow_nodes.resize(h.nodes.size());
@@ -1419,15 +1397,15 @@ bool buildClusterHierarchy(const ClusterSource& source, const ClusterBuildOption
 std::uint64_t clusterSourceKey(const ClusterSource& source) {
     std::uint64_t key = 0x11e2a11c1u + kBuilderVersion;
     const std::uint32_t limits[3] = {kClusterMaxVertices, kClusterMaxTriangles, kNodeMaxClusters};
-    key = hashBytes(limits, sizeof(limits), key);
-    key = hashBytes(source.vertices.data(), source.vertices.size() * sizeof(SkinnedVertex), key);
-    key = hashBytes(source.indices.data(), source.indices.size() * sizeof(std::uint32_t), key);
-    key = hashBytes(source.vertex_colors.data(), source.vertex_colors.size() * sizeof(std::uint32_t), key);
-    key = hashBytes(source.lightmap_uvs.data(), source.lightmap_uvs.size() * sizeof(core::Vec2), key);
-    key = hashBytes(source.eligible.data(), source.eligible.size(), key);
+    key = core::hashBytes(limits, sizeof(limits), key);
+    key = core::hashBytes(source.vertices.data(), source.vertices.size() * sizeof(SkinnedVertex), key);
+    key = core::hashBytes(source.indices.data(), source.indices.size() * sizeof(std::uint32_t), key);
+    key = core::hashBytes(source.vertex_colors.data(), source.vertex_colors.size() * sizeof(std::uint32_t), key);
+    key = core::hashBytes(source.lightmap_uvs.data(), source.lightmap_uvs.size() * sizeof(core::Vec2), key);
+    key = core::hashBytes(source.eligible.data(), source.eligible.size(), key);
     for (const SubMesh& submesh : source.submeshes) {
         const std::uint32_t range[3] = {submesh.first_index, submesh.index_count, submesh.material};
-        key = hashBytes(range, sizeof(range), key);
+        key = core::hashBytes(range, sizeof(range), key);
     }
     return key != 0 ? key : 1;
 }
@@ -1461,11 +1439,11 @@ struct CacheHeader {
 };
 
 std::uint64_t contentHash(const ClusterHierarchy& h) {
-    std::uint64_t key = hashBytes(h.clusters.data(), h.clusters.size() * sizeof(HierarchyCluster), 0xC1);
-    key = hashBytes(h.nodes.data(), h.nodes.size() * sizeof(HierarchyNode), key);
-    key = hashBytes(h.materials.data(), h.materials.size() * sizeof(HierarchyMaterial), key);
-    key = hashBytes(h.vertices.data(), h.vertices.size() * sizeof(std::uint32_t), key);
-    return hashBytes(h.triangles.data(), h.triangles.size(), key);
+    std::uint64_t key = core::hashBytes(h.clusters.data(), h.clusters.size() * sizeof(HierarchyCluster), 0xC1);
+    key = core::hashBytes(h.nodes.data(), h.nodes.size() * sizeof(HierarchyNode), key);
+    key = core::hashBytes(h.materials.data(), h.materials.size() * sizeof(HierarchyMaterial), key);
+    key = core::hashBytes(h.vertices.data(), h.vertices.size() * sizeof(std::uint32_t), key);
+    return core::hashBytes(h.triangles.data(), h.triangles.size(), key);
 }
 
 void trimCache(const std::filesystem::path& folder, const std::filesystem::path& keep) {

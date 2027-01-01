@@ -3,8 +3,10 @@
 
 #include "CramionFX/vk/VulkanCommon.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace cramion::gfx {
 
@@ -21,6 +23,8 @@ std::filesystem::path directory();
 // Otra carpeta (Android: donde el player saca los .spv del APK).
 void setDirectory(const std::filesystem::path& folder);
 
+// El SPIR-V de <directory()>/<file_name> (en el modo compatible, la version ligera).
+std::vector<std::uint32_t> readCode(const std::string& file_name);
 // Carga <directory()>/<file_name> como modulo de shader.
 vk::raii::ShaderModule loadModule(const VulkanDevice& device, const std::string& file_name);
 

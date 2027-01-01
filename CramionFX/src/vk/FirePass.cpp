@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/FirePass.h"
 
 #include "CramionFX/vk/VulkanDevice.h"
@@ -263,7 +264,7 @@ void FirePass::createPipeline(const VulkanDevice& device, vk::Format color_forma
     pipeline_info.pColorBlendState = &color_blend;
     pipeline_info.pDynamicState = &dynamic_state;
     pipeline_info.layout = *layout_;
-    pipeline_ = compat::makeGraphicsPipeline(device, pipeline_info);
+    PipelineBatch::into(pipeline_, [&] { return compat::makeGraphicsPipeline(device, pipeline_info); });
 }
 
 void FirePass::destroy() {

@@ -304,6 +304,16 @@ void EditorApp::drawBuildConfigsWindow() {
                           "Extraer y el resumen lo dice.\n"
                           "Extraer: como hasta la 3.0, lo descomprime en %%LOCALAPPDATA%%/Cramion/Games/<juego>.\n"
                           "Directo siempre: en su sitio aunque un script nombre esa carpeta (si no la necesita).");
+    if (c.pack_mode != 1) {
+        row("Archivos que leen los scripts");
+        ImGui::BeginGroup();
+        drawAssetPaths("loose", c.loose_files, changed);
+        ImGui::EndGroup();
+        ImGui::SetItemTooltip("Los que un script de C++ abre por su cuenta (std::ifstream, std::filesystem) en la carpeta del\n"
+                              "juego: archivos o carpetas de Assets, o con * (Modelos/*.bin). El juego saca a disco solo esos\n"
+                              "la primera vez y lee todo lo demas del paquete. Lo que se abre con las funciones del motor no\n"
+                              "hace falta ponerlo.");
+    }
     drawPlatformBuildSettings(c, changed);  // Steam y Linux (EditorPlatform.cpp)
     if (ImGui::CollapsingHeader("Informes de cierre")) {
         ImGui::TextWrapped("Si el juego se cierra por un error, guarda un informe (motivo, pila, ultimas lineas del "

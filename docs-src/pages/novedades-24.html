@@ -1,8 +1,20 @@
 <p>
-  Lo nuevo de cada versión, de la 4.1 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
+  Lo nuevo de cada versión, de la 4.2 hacia atrás. Desde la 2.4: splines, interfaz completa, mundos enormes (World Partition, HLOD, streaming de texturas),
   multijugador serio (netcode, servidor dedicado, chat de voz), multitudes, niebla local, pelo, GI por sondas dinámicas,
   lightmap de superficie, accesibilidad, mods, informe de cierres, job system y Linux.
 </p>
+
+<h3 id="v420">4.2: más FPS y juegos que abren en segundos</h3>
+<ul>
+  <li><strong>Lo que no cambia ya no se rehace en cada frame</strong>, y los dibujos se graban entre varios hilos. Se nota sobre todo
+    en mundos con miles de objetos. Ver <a href="insights.html">Insights</a>.</li>
+  <li><strong>Niveles de detalle para objetos rígidos</strong>: edificios, coches y muebles se simplifican a lo lejos conservando la
+    silueta. Ver <a href="render.html#lods">Niveles de detalle</a>.</li>
+  <li><strong>Carga mucho más corta</strong>: el paquete lleva hecho lo que antes se calculaba al abrir el juego, y al actualizarlo
+    solo se descomprime lo que cambió. Ver <a href="exportar.html">Exportar</a>.</li>
+  <li><strong>Archivos que leen los scripts</strong>: el juego saca a disco solo los que apuntes. Ver
+    <a href="exportar.html#archivos-sueltos">su apartado</a>.</li>
+</ul>
 
 <h3 id="v410">4.1: agua, lluvia, líquidos, espadas y un coche</h3>
 <ul>

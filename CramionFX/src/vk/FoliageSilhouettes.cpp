@@ -1,4 +1,5 @@
 #include "CramionFX/vk/FoliageSilhouettes.h"
+#include "CramionFX/vk/PipelineBatch.h"
 
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanDevice.h"
@@ -164,7 +165,7 @@ void FoliageSilhouettes::create(const VulkanDevice& device, const vk::raii::Desc
         pipeline.pColorBlendState = &blends;
         pipeline.pDynamicState = &dynamic;
         pipeline.layout = *bake_layout_;
-        bake_pipeline_ = compat::makeGraphicsPipeline(device, pipeline);
+        PipelineBatch::into(bake_pipeline_, [&] { return compat::makeGraphicsPipeline(device, pipeline); });
     }
     // --- El rectangulo de cada arbol en los mapas de sombra ---
     {
@@ -200,7 +201,7 @@ void FoliageSilhouettes::create(const VulkanDevice& device, const vk::raii::Desc
         pipeline.pColorBlendState = &blends;
         pipeline.pDynamicState = &dynamic;
         pipeline.layout = *draw_layout_;
-        draw_pipeline_ = compat::makeGraphicsPipeline(device, pipeline);
+        PipelineBatch::into(draw_pipeline_, [&] { return compat::makeGraphicsPipeline(device, pipeline); });
     }
 }
 

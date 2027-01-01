@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/ParticlePass.h"
 
 #include "CramionFX/vk/OitPass.h"
@@ -22,10 +23,12 @@ void ParticlePass::create(const VulkanDevice& device, vk::Format color_format,
     layout_info.setSetLayouts(*fog_layout_);
     layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
 
-    alpha_pipeline_ = createPipeline(device, color_format, depth_format, false);
-    additive_pipeline_ = createPipeline(device, color_format, depth_format, true);
+    PipelineBatch::into(alpha_pipeline_, [&] { return createPipeline(device, color_format, depth_format, false); });
+    PipelineBatch::into(additive_pipeline_, [&] { return createPipeline(device, color_format, depth_format, true); });
     depth_format_ = depth_format;  // el pipeline del OIT, al primer uso
-    distortion_pipeline_ = createPipeline(device, kDistortionFormat, depth_format, true, true);
+    PipelineBatch::into(distortion_pipeline_, [&] {
+        return createPipeline(device, kDistortionFormat, depth_format, true, true);
+    });
 
     buffers_.resize(frames_in_flight);
     alpha_counts_.assign(frames_in_flight, 0);
@@ -340,7 +343,9 @@ void ParticlePass::recordGap(const vk::raii::CommandBuffer& cmd, std::uint32_t f
 
 void ParticlePass::createOitPipeline(const VulkanDevice& device) {
     if (oitReady() || !*layout_) return;
-    oit_pipeline_ = createPipeline(device, OitPass::kAccumFormat, depth_format_, false, false, true);
+    PipelineBatch::into(oit_pipeline_, [&] {
+        return createPipeline(device, OitPass::kAccumFormat, depth_format_, false, false, true);
+    });
 }
 
 void ParticlePass::recordOit(const vk::raii::CommandBuffer& cmd, std::uint32_t frame, vk::Extent2D viewport) const {

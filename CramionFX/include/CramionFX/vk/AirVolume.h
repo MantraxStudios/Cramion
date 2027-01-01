@@ -48,7 +48,7 @@ struct GpuAirVolume {
     core::Vec4 grid{250.0f, 96.0f, 250.0f, 96.0f};  // x = alcance (m), y = rebanadas; z, w = los de la historia
     core::Vec4 jitter{0.5f, 0.5f, 0.0f, 1.0f};     // xy = en la columna, z = en la rebanada, w = peso de lo nuevo
     core::Vec4 fog{};       // x = densidad (1/m), y = caida (1/m), z = altura base (m, de la escena), w = cielo de arriba (0..1)
-    core::Vec4 fog_span{};  // x = desde (m), y = hasta (m), z = 1 guardar la historia
+    core::Vec4 fog_span{};  // x = desde (m), y = hasta (m), z = 1 guardar la historia, w = turnos + 8 * el de este frame
     core::Vec4 fog_color{1.0f, 1.0f, 1.0f, 0.72f};  // rgb = color (lineal), w = anisotropia
     core::Vec4 banks{};        // x = cuanto se rompe, y, z = baldosas de ruido por metro (grande, fina), w = aplastado
     core::Vec4 noise_large{};  // xyz = desplazamiento del ruido (0..1): origen del mundo y viento

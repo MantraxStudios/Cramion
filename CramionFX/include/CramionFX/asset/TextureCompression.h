@@ -79,8 +79,12 @@ std::filesystem::path cachedTexturePath(std::uint64_t key);
 // lo que hace la importacion al abrir el proyecto. true si ya estaba.
 bool prepareLazyTexture(const TextureData& lazy);
 
-// Lee la textura comprimida de la cache (BC con sus mips). false si no esta.
-bool loadCachedTexture(std::uint64_t key, TextureData& out);
+// Lee la textura comprimida de la cache (BC con sus mips). false si no esta. Con `tail`,
+// solo los mips que hacen falta (y con el tamano maximo ya aplicado).
+bool loadCachedTexture(std::uint64_t key, TextureData& out, TextureTail* tail = nullptr);
+// Si recorta por alfa (TextureData::alpha), leyendo solo su cabecera: 1, 0 o -1 si no
+// esta en la cache.
+int cachedTextureAlpha(std::uint64_t key);
 
 // Un nivel RGBA8 a bloques BC7 (16 bytes por bloque de 4x4), en `threads`
 // hilos, sin cache ni mips: para texturas que el motor genera con sus propios

@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/PostProcessPass.h"
 
 #include "CramionFX/vk/GpuTypes.h"
@@ -110,7 +111,7 @@ void PostProcessPass::create(const VulkanDevice& device, vk::Format color_format
     pipeline_info.pDynamicState = &dynamic_state;
     pipeline_info.layout = *pipeline_layout_;
 
-    pipeline_ = compat::makeGraphicsPipeline(device, pipeline_info);
+    PipelineBatch::into(pipeline_, [&] { return compat::makeGraphicsPipeline(device, pipeline_info); });
 
     std::cout << "[Vulkan] Pipeline de post-proceso (FXAA) creado\n";
 }

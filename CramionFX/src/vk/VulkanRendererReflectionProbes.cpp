@@ -299,8 +299,7 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
         // Los actores del ultimo frame a los buffers de este hueco (como
         // captureProbeFace).
         {
-            const std::uint32_t slot_count =
-                draw_batches_.empty() ? 0u : draw_batches_.back().first_slot + draw_batches_.back().capacity;
+            const std::uint32_t slot_count = draw_slot_count_;
             gpu_culling_.setClusters(device_, current_frame_, gpu_clusters_,
                                      static_cast<std::uint32_t>(draw_batches_.size()), slot_count, camera_buffers_);
             if (!bone_staging_.empty()) {
@@ -314,8 +313,7 @@ bool VulkanRenderer::bakeReflectionCube(const scene::Scene& scene, const core::V
         terrain_pass_.prepareView(current_frame_, position, camera_view_projection_, probe_limits_.terrain);
 
         device_.handle().resetFences(*fence);
-        const vk::raii::CommandBuffer& cmd = command_buffers_[current_frame_];
-        cmd.reset();
+        const vk::raii::CommandBuffer& cmd = freshCommands();
         cmd.begin(vk::CommandBufferBeginInfo{});
         foliage_pass_.recordCull(cmd, current_frame_, position, camera_view_projection_, 0.0f,
                                  /*update_stats=*/false);

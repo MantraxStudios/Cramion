@@ -1,12 +1,12 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Filtro espacial de la luz rebotada: transformada "a trous" con bordes
 // (Dammertz et al. 2010) guiada por la varianza, como en SVGF (Schied et al.
-// 2017), a media resolucion. Se aplica kIterations veces con el nucleo 5x5
-// B-spline h = [1/16, 1/4, 3/8, 1/4, 1/16] separado por `step` = 1, 2, 4, 8
-// pixeles: cubre mucho con pocas muestras.
+// 2017), a media resolucion. Se aplica kGiAtrousIterations veces con las
+// muestras separadas `step` = 1, 2, 4, 8 y 16 pixeles: cubre mucho con pocas.
 //
-// Cada muestra pesa k(dx) k(dy) * w_z * w_n * w_l:
+// Cada muestra pesa k(dx, dy) * w_z * w_n * w_l:
 //   w_z = exp(-|z_p - z_q| / (sigma_z * |grad z| * |q - p| + eps))
 //         misma superficie: la diferencia de profundidad se compara con la
 //         que cabe esperar por la pendiente local (un suelo visto de lejos y
@@ -14,24 +14,27 @@
 //   w_n = max(0, n_p . n_q)^32                            misma orientacion
 //   w_l = exp(-|L_p - L_q| / (sigma_l * sqrt(Var_p)))     el ruido se mezcla,
 //         los detalles de verdad (mas alla del ruido esperado) no
-// La varianza se filtra con los pesos al cuadrado (la de una media ponderada).
+//
+// Lo que costaba era leer: por muestra, la profundidad y la normal a resolucion
+// completa, el color y la varianza; 5 x 112 lecturas por pixel, 0.8 ms en una
+// RTX 4060 Ti a 1600x900. Ahora:
+//   - la superficie viene en un texel (gi_guide.comp);
+//   - la varianza que sale es la suavizada del centro por lo que reduce el
+//     filtro, sum(w^2) / sum(w)^2, sin leer la de cada muestra;
+//   - el nucleo 5x5 entero (24 muestras) solo en la primera pasada. En las
+//     demas, 8: los pixeles pares usan las diagonales y los impares la cruz, con
+//     los pesos que dan el mismo total y la misma anchura que el 5x5 (suma
+//     64/9 y varianza 1 por eje): la diferencia entre unos y otros no se ve.
+
+#include "gi_guide.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(set = 0, binding = 0) uniform CameraBuffer {
-    mat4 view;
-    mat4 projection;
-    mat4 view_projection;
-    mat4 inverse_view_projection;
-    vec4 position;
-} camera;
-
-layout(set = 0, binding = 1) uniform sampler2D g_depth;   // resolucion completa
-layout(set = 0, binding = 2) uniform sampler2D g_normal;  // resolucion completa
-layout(set = 0, binding = 3) uniform sampler2D in_color;
-layout(set = 0, binding = 4) uniform sampler2D in_variance;
-layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D out_color;
-layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D out_variance;
+layout(set = 0, binding = 0) uniform usampler2D guide;
+layout(set = 0, binding = 1) uniform sampler2D in_color;
+layout(set = 0, binding = 2) uniform sampler2D in_variance;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D out_color;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D out_variance;
 
 layout(push_constant) uniform PushConstants {
     int step;
@@ -40,12 +43,10 @@ layout(push_constant) uniform PushConstants {
 const float kSigmaDepth = 1.0;
 // Mas suave que el 128 de SVGF: las normales llevan el normal map, y de lejos
 // las de los adoquines cambian mucho entre pixeles vecinos (la luz difusa no).
-// Peso de la normal: dot(n, n_vecino)^32 (en el bucle, con cuadrados).
+// Peso de la normal: dot(n, n_vecino)^32 (con cuadrados).
 const float kSigmaLuminance = 4.0;
-
-float luminance(vec3 c) {
-    return dot(c, vec3(0.2126, 0.7152, 0.0722));
-}
+// Pasadas con el nucleo entero (de 1 en adelante).
+const int kFullSteps = 1;
 
 // Brillo que el filtro usa para medir el ruido: el del rebote MAS el de la
 // luz del cielo, que depende de la visibilidad (alfa) medida con unos pocos
@@ -54,115 +55,130 @@ float luminance(vec3 c) {
 const float kSkyWeight = 0.4;  // brillo tipico del cielo (EnvironmentMap, cielo fisico)
 
 float giLuminance(vec4 gi) {
-    return luminance(gi.rgb) + gi.a * kSkyWeight;
+    return dot(gi, vec4(0.2126, 0.7152, 0.0722, kSkyWeight));
 }
 
-float linearDepth(float depth) {
-    return (camera.projection[3][2] - depth * camera.projection[3][3]) / (camera.projection[2][2] - depth * camera.projection[2][3]);
-}
+ivec2 pixel;
+ivec2 size;
+float center_depth;
+vec3 center_normal;
+float center_luminance;
+float luminance_rate;
+vec4 color_sum;
+float weight_sum;
+float square_sum;
 
-vec3 decodeNormal(vec2 e) {
-    vec3 n = vec3(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
-    float t = max(-n.y, 0.0);
-    n.x += n.x >= 0.0 ? -t : t;
-    n.z += n.z >= 0.0 ? -t : t;
-    return normalize(n);
+// `depth_rate` = 1 / (lo que cabe esperar que cambie la profundidad a esa
+// distancia).
+void gather(ivec2 offset, float kernel, float depth_rate) {
+    ivec2 q = pixel + offset * push.step;
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) {
+        return;
+    }
+    uvec4 surface = texelFetch(guide, q, 0);
+    vec4 color = texelFetch(in_color, q, 0);
+    // pow(c, 32) con cinco cuadrados (sin log2/exp2 por muestra).
+    float w_normal = max(dot(center_normal, guideNormal(surface)), 0.0);
+    w_normal *= w_normal;
+    w_normal *= w_normal;
+    w_normal *= w_normal;
+    w_normal *= w_normal;
+    w_normal *= w_normal;
+    // (El cielo esta a kGuideSky: pesa 0.)
+    float w = kernel * w_normal *
+              exp(-abs(center_depth - guideDepth(surface)) * depth_rate -
+                  abs(center_luminance - giLuminance(color)) * luminance_rate);
+    color_sum += color * w;
+    weight_sum += w;
+    square_sum += w * w;
 }
 
 void main() {
-    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 size = imageSize(out_color);
+    pixel = ivec2(gl_GlobalInvocationID.xy);
+    size = imageSize(out_color);
     if (any(greaterThanEqual(pixel, size))) {
         return;
     }
 
-    ivec2 full_size = textureSize(g_depth, 0);
-    float center_raw_depth = texelFetch(g_depth, min(pixel * 2, full_size - 1), 0).r;
+    uvec4 surface = texelFetch(guide, pixel, 0);
     vec4 center = texelFetch(in_color, pixel, 0);
-    float center_variance = texelFetch(in_variance, pixel, 0).r;
-    if (center_raw_depth >= 1.0) {
+    center_depth = guideDepth(surface);
+    if (center_depth >= kGuideSky) {
         imageStore(out_color, pixel, center);
-        imageStore(out_variance, pixel, vec4(center_variance));
+        imageStore(out_variance, pixel, vec4(0.0));
         return;
     }
-    float center_depth = linearDepth(center_raw_depth);
-    vec3 center_normal = decodeNormal(texelFetch(g_normal, min(pixel * 2, full_size - 1), 0).rg);
-    float center_luminance = giLuminance(center);
+    center_normal = guideNormal(surface);
+    center_luminance = giLuminance(center);
 
-    // Pendiente de la profundidad: la mayor diferencia con los vecinos
-    // inmediatos (de la misma superficie cuanto menor).
-    float depth_gradient = 1e-3;
-    for (int i = 0; i < 4; ++i) {
-        ivec2 offset = ivec2(i == 0 ? 1 : (i == 1 ? -1 : 0), i == 2 ? 1 : (i == 3 ? -1 : 0));
-        ivec2 q = clamp(pixel + offset, ivec2(0), size - 1);
-        float raw = texelFetch(g_depth, min(q * 2, full_size - 1), 0).r;
-        if (raw < 1.0) {
-            float difference = abs(linearDepth(raw) - center_depth);
-            // Un borde de verdad no cuenta como pendiente.
-            if (difference < 0.2 * center_depth) {
-                depth_gradient = max(depth_gradient, difference);
-            }
-        }
-    }
+    // Varianza suavizada 3x3 (gaussiana 1-2-1): la de un solo pixel es demasiado
+    // ruidosa (SVGF). Cuatro lecturas bilineales en las esquinas del texel.
+    vec2 texel = 1.0 / vec2(size);
+    vec2 uv = (vec2(pixel) + 0.5) * texel;
+    float variance = 0.25 * (textureLod(in_variance, uv + vec2(-0.5, -0.5) * texel, 0.0).r +
+                             textureLod(in_variance, uv + vec2(0.5, -0.5) * texel, 0.0).r +
+                             textureLod(in_variance, uv + vec2(-0.5, 0.5) * texel, 0.0).r +
+                             textureLod(in_variance, uv + vec2(0.5, 0.5) * texel, 0.0).r);
+    variance = max(variance, 0.0);
+    luminance_rate = 1.0 / (kSigmaLuminance * sqrt(variance) + 1e-4);
 
-    // Varianza suavizada 3x3 (gaussiana) para el peso de luminancia: la de un
-    // solo pixel es demasiado ruidosa (SVGF).
-    float smoothed_variance = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            float k = (x == 0 ? 0.5 : 0.25) * (y == 0 ? 0.5 : 0.25);
-            ivec2 p = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
-            smoothed_variance += texelFetch(in_variance, p, 0).r * k;
-        }
-    }
-    float luminance_scale = kSigmaLuminance * sqrt(max(smoothed_variance, 0.0)) + 1e-4;
+    color_sum = center;
+    weight_sum = 1.0;
+    square_sum = 1.0;
+    float expected = kSigmaDepth * guideSlope(surface) * float(push.step);
+    // A 1, raiz de 2, 2, raiz de 5 y raiz de 8 pasos del centro.
+    float rate_1 = 1.0 / (expected + 1e-3);
+    float rate_2 = 1.0 / (expected * 1.41421356 + 1e-3);
+    float rate_4 = 1.0 / (expected * 2.0 + 1e-3);
+    float rate_5 = 1.0 / (expected * 2.23606798 + 1e-3);
+    float rate_8 = 1.0 / (expected * 2.82842712 + 1e-3);
 
-    const float kKernel[3] = float[](3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
-    vec4 color_sum = center;
-    float weight_sum = 1.0;
-    float variance_sum = center_variance;
-
-    for (int y = -2; y <= 2; ++y) {
-        for (int x = -2; x <= 2; ++x) {
-            if (x == 0 && y == 0) {
-                continue;
-            }
-            ivec2 q = pixel + ivec2(x, y) * push.step;
-            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) {
-                continue;
-            }
-            ivec2 full_q = min(q * 2, full_size - 1);
-            float raw_depth = texelFetch(g_depth, full_q, 0).r;
-            if (raw_depth >= 1.0) {
-                continue;
-            }
-
-            vec4 sample_color = texelFetch(in_color, q, 0);
-            float sample_variance = texelFetch(in_variance, q, 0).r;
-            float sample_depth = linearDepth(raw_depth);
-            vec3 sample_normal = decodeNormal(texelFetch(g_normal, full_q, 0).rg);
-
-            float kernel = kKernel[abs(x)] * kKernel[abs(y)] / (kKernel[0] * kKernel[0]);
-            float w_depth = exp(-abs(center_depth - sample_depth) /
-                                (kSigmaDepth * depth_gradient * length(vec2(x, y)) *
-                                     float(push.step) + 1e-3));
-            // pow(c, 32) con cinco cuadrados (sin log2/exp2 por muestra).
-            float w_normal = max(dot(center_normal, sample_normal), 0.0);
-            w_normal *= w_normal;
-            w_normal *= w_normal;
-            w_normal *= w_normal;
-            w_normal *= w_normal;
-            w_normal *= w_normal;
-            float w_luminance =
-                exp(-abs(center_luminance - giLuminance(sample_color)) / luminance_scale);
-            float w = kernel * w_depth * w_normal * w_luminance;
-
-            color_sum += sample_color * w;
-            weight_sum += w;
-            variance_sum += sample_variance * w * w;
-        }
+    if (push.step <= kFullSteps) {
+        // B-spline [1 4 6 4 1] / 16 en cada eje, con el centro a 1.
+        gather(ivec2(1, 0), 2.0 / 3.0, rate_1);
+        gather(ivec2(-1, 0), 2.0 / 3.0, rate_1);
+        gather(ivec2(0, 1), 2.0 / 3.0, rate_1);
+        gather(ivec2(0, -1), 2.0 / 3.0, rate_1);
+        gather(ivec2(1, 1), 4.0 / 9.0, rate_2);
+        gather(ivec2(-1, 1), 4.0 / 9.0, rate_2);
+        gather(ivec2(1, -1), 4.0 / 9.0, rate_2);
+        gather(ivec2(-1, -1), 4.0 / 9.0, rate_2);
+        gather(ivec2(2, 0), 1.0 / 6.0, rate_4);
+        gather(ivec2(-2, 0), 1.0 / 6.0, rate_4);
+        gather(ivec2(0, 2), 1.0 / 6.0, rate_4);
+        gather(ivec2(0, -2), 1.0 / 6.0, rate_4);
+        gather(ivec2(2, 1), 1.0 / 9.0, rate_5);
+        gather(ivec2(2, -1), 1.0 / 9.0, rate_5);
+        gather(ivec2(-2, 1), 1.0 / 9.0, rate_5);
+        gather(ivec2(-2, -1), 1.0 / 9.0, rate_5);
+        gather(ivec2(1, 2), 1.0 / 9.0, rate_5);
+        gather(ivec2(-1, 2), 1.0 / 9.0, rate_5);
+        gather(ivec2(1, -2), 1.0 / 9.0, rate_5);
+        gather(ivec2(-1, -2), 1.0 / 9.0, rate_5);
+        gather(ivec2(2, 2), 1.0 / 36.0, rate_8);
+        gather(ivec2(-2, 2), 1.0 / 36.0, rate_8);
+        gather(ivec2(2, -2), 1.0 / 36.0, rate_8);
+        gather(ivec2(-2, -2), 1.0 / 36.0, rate_8);
+    } else if (((pixel.x + pixel.y + findLSB(push.step)) & 1) == 0) {
+        gather(ivec2(1, 1), 23.0 / 18.0, rate_2);
+        gather(ivec2(-1, 1), 23.0 / 18.0, rate_2);
+        gather(ivec2(1, -1), 23.0 / 18.0, rate_2);
+        gather(ivec2(-1, -1), 23.0 / 18.0, rate_2);
+        gather(ivec2(2, 0), 0.25, rate_4);
+        gather(ivec2(-2, 0), 0.25, rate_4);
+        gather(ivec2(0, 2), 0.25, rate_4);
+        gather(ivec2(0, -2), 0.25, rate_4);
+    } else {
+        gather(ivec2(1, 0), 26.0 / 21.0, rate_1);
+        gather(ivec2(-1, 0), 26.0 / 21.0, rate_1);
+        gather(ivec2(0, 1), 26.0 / 21.0, rate_1);
+        gather(ivec2(0, -1), 26.0 / 21.0, rate_1);
+        gather(ivec2(2, 2), 73.0 / 252.0, rate_8);
+        gather(ivec2(-2, 2), 73.0 / 252.0, rate_8);
+        gather(ivec2(2, -2), 73.0 / 252.0, rate_8);
+        gather(ivec2(-2, -2), 73.0 / 252.0, rate_8);
     }
 
     imageStore(out_color, pixel, color_sum / weight_sum);
-    imageStore(out_variance, pixel, vec4(variance_sum / (weight_sum * weight_sum)));
+    imageStore(out_variance, pixel, vec4(variance * square_sum / (weight_sum * weight_sum)));
 }

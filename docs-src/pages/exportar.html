@@ -27,8 +27,8 @@
 <p>
   El juego lee los assets directamente del <code>.crpack</code>, sin descomprimirlo (ver
   <a href="#modo-directo">Paquete sin descomprimir</a>). Con <code>pack.Mode=extraer</code>, como hasta la 3.0, la primera
-  vez que se abre los descomprime en <code>%LOCALAPPDATA%/Cramion/Games/&lt;Juego&gt;</code> (y solo vuelve a hacerlo si
-  cambian) y al arrancar comprueba que lo descomprimido sigue como lo dejó (ver <a href="#integridad">Integridad de los
+  vez que se abre los descomprime en <code>%LOCALAPPDATA%/Cramion/Games/&lt;Juego&gt;</code> (y después de una
+  actualización, solo lo que cambió) y al arrancar comprueba que lo descomprimido sigue como lo dejó (ver <a href="#integridad">Integridad de los
   assets</a>). Los guardados de <code>Prefs</code> van a <code>%LOCALAPPDATA%/Cramion/Saves</code> y el registro y los
   informes de fallos a <code>%LOCALAPPDATA%/Cramion/Logs</code>.
 </p>
@@ -55,6 +55,17 @@
   cuanto hay pantalla, también mientras se compilan los shaders. El registro del juego apunta cuánto tardó cada fase en las
   líneas <code>[Arranque]</code>.
 </p>
+<p>Desde la 4.2, lo que se puede hacer a la vez se hace a la vez, y lo que no cambia de un PC a otro va ya hecho en el paquete:</p>
+<ul>
+  <li>El paquete lleva los <a href="render.html#lods">niveles de detalle</a>, los grupos de triángulos de cada malla, los
+    shaders de los materiales ya compilados y la lista de lo que es cada archivo. No hay que configurar nada: se guardan al
+    exportar.</li>
+  <li><strong>La primera vez que se abre en un PC</strong>, o tras cambiar el controlador de la gráfica, hay que compilar los
+    shaders del motor para esa gráfica. Se hace en varios hilos y, con <em>Extraer</em>, mientras se descomprimen los
+    assets.</li>
+  <li>En un mapa con <a href="mundos-grandes.html#celdas">World Partition</a>, el juego aparece con lo que hay cerca de la
+    cámara; los modelos y materiales del resto del mapa se preparan mientras se juega.</li>
+</ul>
 
 <h3 id="integridad">Integridad de los assets</h3>
 <p>
@@ -75,6 +86,9 @@
     por una versión de antes (sin manifiesto) se descomprime entera una vez. Si un archivo no se puede reparar (por
     ejemplo, lo tiene abierto otro programa), el juego avisa en el registro y arranca con lo que hay, como antes de la 3.0;
     lo intenta otra vez la próxima vez que se abra.</li>
+  <li><strong>Al actualizar el juego</strong> (un paquete nuevo), lo que lleva la misma suma que antes y sigue como se dejó no
+    se vuelve a descomprimir: solo sale del paquete lo que cambió, y lo que ya no está se borra. Con la comprobación
+    <em>completa</em> se descomprime todo otra vez.</li>
 </ul>
 <p>
   Se elige en la configuración de compilación (<em>Comprobar los assets</em>) y va a <code>game.ini</code> como
@@ -113,10 +127,19 @@
 </p>
 <div class="note">Los scripts de C++ que abren por su cuenta archivos de esa carpeta (con <code>std::ifstream</code>,
   <code>fopen</code> o <code>std::filesystem</code>) no los encuentran en modo directo: todo lo que el motor carga (escenas,
-  prefabs, modelos, texturas, sonidos, vídeos, terrenos, mundos...) sí sale del paquete. Si tu juego lo hace, elige
-  <em>Extraer</em>. Con <em>Directo</em>, si algún script nombra la carpeta <code>"Games"</code> y abre o mira archivos, el
-  juego se exporta con <em>Extraer</em> (como hasta la 3.0) y el resumen lo dice; <em>Directo siempre</em> no mira los
-  scripts (solo avisa). Es una pista: un script que arme la ruta de otra forma no sale.</div>
+  prefabs, modelos, texturas, sonidos, vídeos, terrenos, mundos...) sí sale del paquete. Si tu juego lo hace, apunta esos
+  archivos (abajo) o elige <em>Extraer</em>. Con <em>Directo</em> y sin nada apuntado, si algún script nombra la carpeta
+  <code>"Games"</code> y abre o mira archivos, el juego se exporta con <em>Extraer</em> (como hasta la 3.0) y el resumen lo
+  dice; <em>Directo siempre</em> no mira los scripts (solo avisa). Es una pista: un script que arme la ruta de otra forma no
+  sale.</div>
+<p id="archivos-sueltos">
+  <strong>Archivos que leen los scripts</strong> (4.2, en la configuración de compilación): los archivos y carpetas de
+  <code>Assets</code> que tus scripts abren por su cuenta. El juego los saca a su carpeta la primera vez que se abre,
+  verificados, y lee todo lo demás del paquete: no espera a descomprimirlo entero ni ocupa el doble. Vale un archivo
+  (<code>Datos/mundo.json</code>), una carpeta (<code>Datos</code>) o un comodín (<code>Modelos/*.bin</code>, también dentro
+  de sus carpetas). En <code>game.ini</code> es <code>pack_loose=Datos;Modelos/*.bin</code>. Si el paquete cambia, solo se
+  sacan otra vez los que cambiaron.
+</p>
 
 <h3 id="consola">Exportar desde la consola</h3>
 <p>
@@ -126,8 +149,9 @@
   <code>--scene</code> (escena inicial dentro de <code>Assets</code>), <code>--scripts</code> (la DLL de los scripts de C++,
   por ejemplo <code>Library/CppScripts/scripts_*.dll</code>), <code>--player</code> (la carpeta con
   <code>CramionPlayer.exe</code>, <code>shaders/</code> y las DLL), <code>--level</code> (zstd, 6), <code>--no-batching</code>,
-  <code>--no-textures</code>, <code>--pack-only</code> (solo <code>Game/</code>) e <code>--ini</code> (una línea más para
-  <code>game.ini</code>, como <code>pack_mode=extraer</code>). Sirve para integración continua y para medir el arranque.
+  <code>--no-textures</code>, <code>--no-lods</code>, <code>--pack-only</code> (solo <code>Game/</code>) e <code>--ini</code>
+  (una línea más para <code>game.ini</code>, como <code>pack_mode=extraer</code>). Sirve para integración continua y para
+  medir el arranque. <code>cramion_pack_tool --unpack &lt;archivo.crpack&gt; &lt;carpeta&gt;</code> saca lo que lleva un paquete.
 </p>
 
 <h3 id="configuraciones">Configuraciones de compilación</h3>
@@ -150,6 +174,7 @@
     <tr><td><code>Incluir el código fuente de los scripts</code></td><td>Marcado por defecto, como hasta la 3.3.0: los <code>.cpp</code> y <code>.h</code> de <code>Assets</code> van dentro del juego, y <strong>quien lo tenga puede leerlos</strong>. Solo hace falta si el paquete lo usa un servidor dedicado de Linux, que los compila al arrancar. Sin marcar, el juego lleva solo los scripts compilados: sin fuentes, sin el <code>.pdb</code> y sin rutas de tu PC (<code>__FILE__</code> es relativo: <code>Assets/Scripts/Jugador.cpp</code>). Desmárcalo antes de publicar tu juego.</td></tr>
     <tr><td><code>Comprobar los assets</code></td><td>Al arrancar: <em>Rápida</em> (por defecto, tamaño y fecha de cada archivo), <em>Completa</em> (su suma: lee todo) o <em>No</em> (solo si cambia el paquete, como antes de la 3.0). Ver <a href="#integridad">Integridad de los assets</a>. Solo con <em>Leer el paquete: Extraer</em>.</td></tr>
     <tr><td><code>Leer el paquete</code></td><td><em>Directo</em> (por defecto desde la 3.1): los assets se leen del <code>.crpack</code> en su sitio, salvo que un script de C++ parezca leer por su cuenta la carpeta descomprimida (entonces se exporta con <em>Extraer</em> y el resumen lo dice). <em>Extraer</em>: se descomprimen al primer arranque, como hasta la 3.0 (<code>pack_mode=extraer</code> en <code>game.ini</code>). <em>Directo siempre</em>: en su sitio aunque un script nombre esa carpeta. Ver <a href="#modo-directo">Paquete sin descomprimir</a>.</td></tr>
+    <tr><td><code>Archivos que leen los scripts</code></td><td>Los archivos y carpetas de <code>Assets</code> que los scripts de C++ abren por su cuenta: el juego saca a disco solo esos y se queda en <em>Directo</em>. Ver <a href="#archivos-sueltos">Archivos que leen los scripts</a>.</td></tr>
     <tr><td><code>Exportar solo lo usado</code></td><td>Apagado por defecto. El paquete lleva solo lo que usan las escenas de la compilación (y lo que se pide): ver <a href="#solo-lo-usado">abajo</a>.</td></tr>
   </tbody>
 </table>

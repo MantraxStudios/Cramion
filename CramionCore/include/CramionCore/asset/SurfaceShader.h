@@ -114,6 +114,11 @@ bool compileSurfaceShader(const SurfaceShaderSource& shader, const std::filesyst
 // Los dos stages y, con vertex(), el de la sombra.
 bool compileSurfaceShader(const SurfaceShaderSource& shader, const std::filesystem::path& template_dir,
                           SurfaceShaderPrograms& programs, std::string* error = nullptr);
+// Exportar: deja en `folder` el SPIR-V de esos stages con los nombres que buscara el
+// juego (gfx::shaders::shipSpirv) y anade los archivos a `files`.
+bool shipSurfaceShader(const SurfaceShaderSource& shader, const std::filesystem::path& template_dir,
+                       const std::filesystem::path& folder, std::vector<std::filesystem::path>& files,
+                       std::string* error = nullptr);
 
 // SPIR-V ya compilado junto al .crshader (<archivo>.vert.spv y .frag.spv):
 // el juego exportado a Android no tiene compilador y usa estos (los escribe

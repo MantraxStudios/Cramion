@@ -67,9 +67,14 @@
 
 <h3 id="celdas">World Partition con celdas en disco</h3>
 <p>
-  El <code>WorldPartition</code> reparte los objetos en celdas. Al descargarse, una celda ya no se guarda en memoria: va a un
-  archivo en la caché de la sesión (en el temporal del sistema, que se borra al terminar) y al volver se lee en otro hilo y
-  se recrea por trozos (<em>Objetos por frame</em>).
+  El <code>WorldPartition</code> reparte los objetos en celdas. Las descargadas se guardan en memoria hasta
+  <code>wp.MemoryCacheMB</code> (64 MB; 16 en móvil) y, lo que no cabe, en un archivo en la caché de la sesión (en el temporal
+  del sistema, que se borra al terminar). Al volver, una celda se lee en otro hilo y se recrea por trozos (<em>Objetos por
+  frame</em>).
+</p>
+<p>
+  Al empezar, el juego carga primero las celdas cercanas a las fuentes y prepara los modelos y materiales del resto mientras
+  se juega: un mapa grande no tarda más en abrirse por lo que queda lejos.
 </p>
 <p>
   Con <strong>Celdas en disco</strong> activo, al guardar la escena el editor escribe los objetos que se descargan en

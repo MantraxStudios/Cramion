@@ -143,7 +143,9 @@ bool expand(const std::filesystem::path& dir, const std::string& file, const std
         ++number;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         std::smatch m;
-        if (std::regex_search(line, m, include_line)) {
+        // (Primero por encima: la expresion regular en cada linea de cada plantilla
+        // era casi todo lo que se tardaba en montar un shader.)
+        if (line.find("include") != std::string::npos && std::regex_search(line, m, include_line)) {
             const std::string name = m[1].str();
             if (name == "surface_user.glsl") {
                 out << user << "\n";
@@ -391,6 +393,26 @@ bool compileSurfaceShader(const SurfaceShaderSource& shader, const std::filesyst
     if (!gfx::shaders::compile(shadow_glsl, gfx::shaders::Stage::Vertex, shader.name, programs.shadow_vertex, message)) {
         if (error) *error = message;
         return false;
+    }
+    return true;
+}
+
+bool shipSurfaceShader(const SurfaceShaderSource& shader, const std::filesystem::path& template_dir,
+                       const std::filesystem::path& folder, std::vector<std::filesystem::path>& files, std::string* error) {
+    std::vector<SurfaceStage> stages = {SurfaceStage::Vertex, SurfaceStage::Fragment};
+    if (shader.has_vertex && shader.domain != SurfaceDomain::Transparent) stages.push_back(SurfaceStage::ShadowVertex);
+    for (const SurfaceStage stage : stages) {
+        std::string glsl, message;
+        std::filesystem::path file;
+        if (!generateSurfaceGlsl(shader, stage, template_dir, glsl, error)) return false;
+        if (!gfx::shaders::shipSpirv(glsl,
+                                     stage == SurfaceStage::Fragment ? gfx::shaders::Stage::Fragment
+                                                                     : gfx::shaders::Stage::Vertex,
+                                     shader.name, folder, file, message)) {
+            if (error) *error = message;
+            return false;
+        }
+        files.push_back(std::move(file));
     }
     return true;
 }

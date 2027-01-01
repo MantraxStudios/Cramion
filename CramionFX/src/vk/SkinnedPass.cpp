@@ -1,4 +1,5 @@
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/SkinnedPass.h"
 
 #include "CramionFX/asset/Model.h"
@@ -271,16 +272,27 @@ void SkinnedPass::create(const VulkanDevice& device, const GBuffer& gbuffer,
     const bool clamp = device.depthClampSupported();
     shadow_format_ = shadow_format;
     shadow_clamp_ = clamp;
-    shadow_pipeline_ = createShadowPipeline(device, shadow_format, clamp, 1.1f, true);
-    shadow_opaque_pipeline_ = createShadowPipeline(device, shadow_format, clamp, 1.1f, false);
-    local_shadow_pipeline_ = createShadowPipeline(device, shadow_format, false, 1.5f, true);
-    local_shadow_opaque_pipeline_ =
-        createShadowPipeline(device, shadow_format, false, 1.5f, false);
+    PipelineBatch::into(shadow_pipeline_, [&] { return createShadowPipeline(device, shadow_format, clamp, 1.1f, true); });
+    PipelineBatch::into(shadow_opaque_pipeline_, [&] {
+        return createShadowPipeline(device, shadow_format, clamp, 1.1f, false);
+    });
+    PipelineBatch::into(local_shadow_pipeline_, [&] { return createShadowPipeline(device, shadow_format, false, 1.5f, true); });
+    PipelineBatch::into(local_shadow_opaque_pipeline_, [&] {
+        return createShadowPipeline(device, shadow_format, false, 1.5f, false);
+    });
     if (tessellation_) {
-        shadow_tess_pipelines_[0] = createShadowPipeline(device, shadow_format, clamp, 1.1f, false, true);
-        shadow_tess_pipelines_[1] = createShadowPipeline(device, shadow_format, clamp, 1.1f, true, true);
-        shadow_tess_pipelines_[2] = createShadowPipeline(device, shadow_format, false, 1.5f, false, true);
-        shadow_tess_pipelines_[3] = createShadowPipeline(device, shadow_format, false, 1.5f, true, true);
+        PipelineBatch::into(shadow_tess_pipelines_[0], [&] {
+            return createShadowPipeline(device, shadow_format, clamp, 1.1f, false, true);
+        });
+        PipelineBatch::into(shadow_tess_pipelines_[1], [&] {
+            return createShadowPipeline(device, shadow_format, clamp, 1.1f, true, true);
+        });
+        PipelineBatch::into(shadow_tess_pipelines_[2], [&] {
+            return createShadowPipeline(device, shadow_format, false, 1.5f, false, true);
+        });
+        PipelineBatch::into(shadow_tess_pipelines_[3], [&] {
+            return createShadowPipeline(device, shadow_format, false, 1.5f, true, true);
+        });
     }
 
     // --- Mesh shaders: set de los meshlets y sombras de las cascadas ---
@@ -304,7 +316,7 @@ void SkinnedPass::create(const VulkanDevice& device, const GBuffer& gbuffer,
         mesh_shadow_layout_info.setSetLayouts(mesh_shadow_sets);
         mesh_shadow_layout_info.setPushConstantRanges(mesh_shadow_push);
         mesh_shadow_layout_ = vk::raii::PipelineLayout(device.handle(), mesh_shadow_layout_info);
-        mesh_shadow_pipeline_ = createMeshShadowPipeline(device, shadow_format, clamp);
+        PipelineBatch::into(mesh_shadow_pipeline_, [&] { return createMeshShadowPipeline(device, shadow_format, clamp); });
 
         // G-buffer: set 3 = comandos y contadores de cull.comp (los lee el task shader).
         std::array<vk::DescriptorSetLayoutBinding, 2> draw_bindings{};
@@ -327,16 +339,24 @@ void SkinnedPass::create(const VulkanDevice& device, const GBuffer& gbuffer,
         geometry_layout_info.setSetLayouts(geometry_sets);
         geometry_layout_info.setPushConstantRanges(geometry_push);
         mesh_geometry_layout_ = vk::raii::PipelineLayout(device.handle(), geometry_layout_info);
-        mesh_geometry_pipeline_ = createMeshGeometryPipeline(device);
+        PipelineBatch::into(mesh_geometry_pipeline_, [&] { return createMeshGeometryPipeline(device); });
         std::cout << "[Vulkan] Mesh shaders activos (geometria y sombras de las cascadas por meshlets)\n";
     }
 
     createGlassPipeline(device, hdr_format, gbuffer.depthFormat());
-    outline_silhouette_pipeline_ = createOutlinePipeline(device, gbuffer.depthFormat(), false);
-    outline_visible_pipeline_ = createOutlinePipeline(device, gbuffer.depthFormat(), true);
-    pick_pipeline_ = createOutlinePipeline(device, gbuffer.depthFormat(), true, /*pick=*/true);
-    game_outline_silhouette_pipeline_ = createOutlinePipeline(device, gbuffer.depthFormat(), false, false, /*game=*/true);
-    game_outline_visible_pipeline_ = createOutlinePipeline(device, gbuffer.depthFormat(), true, false, /*game=*/true);
+    PipelineBatch::into(outline_silhouette_pipeline_, [&] {
+        return createOutlinePipeline(device, gbuffer.depthFormat(), false);
+    });
+    PipelineBatch::into(outline_visible_pipeline_, [&] { return createOutlinePipeline(device, gbuffer.depthFormat(), true); });
+    PipelineBatch::into(pick_pipeline_, [&] {
+        return createOutlinePipeline(device, gbuffer.depthFormat(), true, /*pick=*/true);
+    });
+    PipelineBatch::into(game_outline_silhouette_pipeline_, [&] {
+        return createOutlinePipeline(device, gbuffer.depthFormat(), false, false, /*game=*/true);
+    });
+    PipelineBatch::into(game_outline_visible_pipeline_, [&] {
+        return createOutlinePipeline(device, gbuffer.depthFormat(), true, false, /*game=*/true);
+    });
 
     std::cout << "[Vulkan] Pipelines de modelos con esqueleto creados (huesos en storage buffer)\n";
 }
@@ -359,24 +379,36 @@ void SkinnedPass::createGeometryPipeline(const VulkanDevice& device, const GBuff
 
     const vk::raii::ShaderModule vertex_module = shaders::loadModule(device, "skinned.vert.spv");
     const vk::raii::ShaderModule fragment_module = shaders::loadModule(device, "skinned.frag.spv");
-    geometry_pipeline_ = buildGeometryPipeline(device, vertex_module, fragment_module);
-    geometry_opaque_pipeline_ = buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Fill,
-                                                      nullptr, nullptr, /*alpha_cutout=*/false);
-    geometry_lite_pipeline_ = buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Fill,
-                                                    nullptr, nullptr, /*alpha_cutout=*/true, /*lite=*/true);
-    geometry_opaque_lite_pipeline_ = buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Fill,
-                                                           nullptr, nullptr, /*alpha_cutout=*/false, /*lite=*/true);
+    PipelineBatch::into(geometry_pipeline_, [&] { return buildGeometryPipeline(device, vertex_module, fragment_module); });
+    PipelineBatch::into(geometry_opaque_pipeline_, [&] {
+        return buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Fill, nullptr, nullptr,
+                                     /*alpha_cutout=*/false);
+    });
+    PipelineBatch::into(geometry_lite_pipeline_, [&] {
+        return buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Fill, nullptr, nullptr,
+                                     /*alpha_cutout=*/true, /*lite=*/true);
+    });
+    PipelineBatch::into(geometry_opaque_lite_pipeline_, [&] {
+        return buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Fill, nullptr, nullptr,
+                                     /*alpha_cutout=*/false, /*lite=*/true);
+    });
     if (tessellation_) {
         const vk::raii::ShaderModule control_module = shaders::loadModule(device, "skinned.tesc.spv");
         const vk::raii::ShaderModule evaluation_module = shaders::loadModule(device, "skinned.tese.spv");
-        geometry_tess_pipeline_ = buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Fill,
-                                                        &control_module, &evaluation_module);
+        PipelineBatch::into(geometry_tess_pipeline_, [&] {
+            return buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Fill, &control_module,
+                                         &evaluation_module);
+        });
         std::cout << "[Vulkan] Relieve teselado disponible (materiales con teselacion)\n";
     }
     if (device.fillModeNonSolidSupported()) {
-        geometry_wire_pipeline_ = buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Wire);
+        PipelineBatch::into(geometry_wire_pipeline_, [&] {
+            return buildGeometryPipeline(device, vertex_module, fragment_module, GeometryVariant::Wire);
+        });
         const vk::raii::ShaderModule wire_module = shaders::loadModule(device, "wire.frag.spv");
-        wire_overlay_pipeline_ = buildGeometryPipeline(device, vertex_module, wire_module, GeometryVariant::WireOverlay);
+        PipelineBatch::into(wire_overlay_pipeline_, [&] {
+            return buildGeometryPipeline(device, vertex_module, wire_module, GeometryVariant::WireOverlay);
+        });
     }
 }
 
@@ -664,7 +696,7 @@ void SkinnedPass::createGlassPipeline(const VulkanDevice& device, vk::Format col
     layout_info.setSetLayouts(set_layouts);
     layout_info.setPushConstantRanges(push_range);
     glass_layout_ = vk::raii::PipelineLayout(device.handle(), layout_info);
-    glass_pipeline_ = buildGlassPipeline(device, color_format, depth_format);
+    PipelineBatch::into(glass_pipeline_, [&] { return buildGlassPipeline(device, color_format, depth_format); });
 }
 
 void SkinnedPass::ensureGlassSurfacePipeline(const VulkanDevice& device) {
@@ -1175,7 +1207,8 @@ void SkinnedPass::createMorphPipeline(const VulkanDevice& device) {
         pipeline_info.stage.module = *module;
         pipeline_info.stage.pName = "main";
         pipeline_info.layout = *morph_layout_;
-        morph_pipeline_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), pipeline_info);
+        const PipelineBatch::Optional optional;
+        PipelineBatch::into(morph_pipeline_, [&] { return compat::makeComputePipeline(device, pipeline_info); });
     } catch (const std::exception& e) {
         // Sin el compute las formas van por la CPU (como en el modo compatible).
         std::cerr << "[Vulkan] Formas de mezcla: sin morph.comp (" << e.what() << "); se aplican en la CPU\n";

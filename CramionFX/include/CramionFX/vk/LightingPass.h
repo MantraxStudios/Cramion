@@ -69,6 +69,8 @@ public:
     static constexpr std::uint32_t kPsxBinding = 33;
     // Los reflejos por rayos de la capa de barniz (no en el modo compatible).
     static constexpr std::uint32_t kCoatBinding = 34;
+    // La superficie de cada texel de la GI (gi_guide.comp; tampoco ahi).
+    static constexpr std::uint32_t kGiGuideBinding = 35;
     // El binding existe en el layout (en el modo compatible faltan algunos).
     bool hasBinding(std::uint32_t binding) const;
     const vk::raii::PipelineLayout& layout() const { return pipeline_layout_; }

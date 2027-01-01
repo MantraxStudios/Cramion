@@ -64,9 +64,18 @@ void VulkanRenderer::recordWaterField(const vk::raii::CommandBuffer& cmd, std::u
         const float side = texel * static_cast<float>(WaterField::kMapSize);
         const core::Frustum frustum(view.view_projection);
         std::uint32_t bound_model = UINT32_MAX;
-        for (const ActorDraw& draw : actor_draws_) {
-            // Lo que se mueve con huesos o se transparenta no corta el agua.
-            if (!draw.per_submesh || draw.viewmodel || draw.opacity < 0.5f || draw.bounds_radius < texel * 0.75f) continue;
+        for (std::size_t d = 0; d < actor_draws_.size(); ++d) {
+            // Lo que se mueve con huesos o se transparenta no corta el agua. (Y lo que
+            // cae lejos de la ventana, fuera por su esfera sin traer su ActorDraw: la
+            // caja de abajo no se sale de ella mas que raiz de 3.)
+            const DrawLite& lite = draw_lites_[d];
+            if ((lite.flags & (kLiteRigid | kLiteSolid | kLiteViewmodel)) != (kLiteRigid | kLiteSolid) || lite.radius < texel * 0.75f) continue;
+            const float wide = lite.radius * 1.8f;
+            if (lite.center.x + wide < view.window.x || lite.center.x - wide > view.window.x + side ||
+                lite.center.z + wide < view.window.y || lite.center.z - wide > view.window.y + side) {
+                continue;
+            }
+            const ActorDraw& draw = actor_draws_[d];
             const core::Aabb& box = draw.world_box;
             if (box.max.x < view.window.x || box.min.x > view.window.x + side || box.max.z < view.window.y ||
                 box.min.z > view.window.y + side) {

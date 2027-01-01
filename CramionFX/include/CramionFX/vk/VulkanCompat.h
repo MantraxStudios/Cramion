@@ -87,6 +87,9 @@ void pipelineBarrier(const vk::raii::CommandBuffer& cmd, const vk::DependencyInf
 // sus shaders (shaders::moduleName: "skinned.vert + skinned.frag").
 vk::raii::Pipeline makeGraphicsPipeline(const VulkanDevice& device, vk::GraphicsPipelineCreateInfo info,
                                         const char* name = nullptr);
+// Lo mismo con uno de compute.
+vk::raii::Pipeline makeComputePipeline(const VulkanDevice& device, const vk::ComputePipelineCreateInfo& info,
+                                       const char* name = nullptr);
 
 // Mientras vive, los pipelines que crea este hilo llevan ademas la constante
 // booleana `constant_id` a true en todas sus etapas (las que ya tuvieran se

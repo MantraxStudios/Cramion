@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -436,26 +437,20 @@ std::vector<core::Vec2> riverFoam(const std::vector<RiverSample>& line, float fl
 }
 
 namespace {
-WaterSample sampleWaterWith(const WaterBody& body, const core::Mat4& world, const Vec3& position, float time,
-                            const std::vector<RiverSample>* river_line);
-Vec3 oceanDisplacementShoaled(const WaterBody& body, float x, float z, float time, Vec3* normal, Vec3* velocity, float depth);
-
-// Lo que suman las olas de orilla en (x, z), relativo al origen del agua.
-float shoreRise(const WaterBody& body, const Vec3& origin, float x, float z, float time) {
-    if (body.shore_waves <= 0.0f) return 0.0f;
-    const std::shared_ptr<const ShoreMap> map = shoreMap();
-    if (map == nullptr || std::abs(map->origin.y - origin.y) > 0.25f) return 0.0f;  // (es de otra agua)
-    return shoreHeight(*map, shoreSea(body), Vec2{x, z}, time);
-}
+// Un rio. Sin `river_line`, su linea central se rehace aqui.
+WaterSample sampleRiver(const WaterBody& body, const core::Mat4& world, const Vec3& position, float time,
+                        const std::vector<RiverSample>* river_line);
 }  // namespace
 
 WaterSample sampleWater(const WaterBody& body, const core::Mat4& world, const Vec3& position, float time) {
-    return sampleWaterWith(body, world, position, time, nullptr);
+    if (body.type == WaterType::River) return sampleRiver(body, world, position, time, nullptr);
+    return WaterSampler(body, world, time).at(position);
 }
 
 WaterSample sampleWater(const WaterBody& body, const core::Mat4& world, const Vec3& position, float time,
                         const std::vector<RiverSample>& river_line) {
-    return sampleWaterWith(body, world, position, time, &river_line);
+    if (body.type == WaterType::River) return sampleRiver(body, world, position, time, &river_line);
+    return WaterSampler(body, world, time).at(position);
 }
 
 std::uint64_t riverHash(const WaterBody& body, const core::Mat4& world) {
@@ -494,88 +489,38 @@ RiverLine riverLine(const WaterBody& body, const core::Mat4& world) {
 
 WaterSample sampleWater(const WaterBody& body, const core::Mat4& world, const Vec3& position, float time,
                         const RiverLine& river_line) {
-    if (body.type != WaterType::River) return sampleWaterWith(body, world, position, time, nullptr);
+    if (body.type != WaterType::River) return sampleWater(body, world, position, time);
     // Fuera de la caja: ninguna muestra a menos de su medio ancho.
     if (!river_line.mayContain(position)) return WaterSample{};
-    return sampleWaterWith(body, world, position, time, &river_line.samples);
+    return sampleRiver(body, world, position, time, &river_line.samples);
 }
 
 namespace {
-WaterSample sampleWaterWith(const WaterBody& body, const core::Mat4& world, const Vec3& position, float time,
-                            const std::vector<RiverSample>* river_line) {
+WaterSample sampleRiver(const WaterBody& body, const core::Mat4& world, const Vec3& position, float time,
+                        const std::vector<RiverSample>* river_line) {
     WaterSample result;
     const Vec3 origin = transformPoint(world, Vec3{});
-    if (body.type == WaterType::River) {
-        std::vector<RiverSample> computed;
-        if (river_line == nullptr) computed = riverCenterline(body, world, 1.0f);
-        const std::vector<RiverSample>& line = river_line != nullptr ? *river_line : computed;
-        float best = 1e30f;
-        const RiverSample* nearest = nullptr;
-        for (const RiverSample& s : line) {
-            const float dx = position.x - s.position.x;
-            const float dz = position.z - s.position.z;
-            const float d = dx * dx + dz * dz;
-            if (d < best) {
-                best = d;
-                nearest = &s;
-            }
+    std::vector<RiverSample> computed;
+    if (river_line == nullptr) computed = riverCenterline(body, world, 1.0f);
+    const std::vector<RiverSample>& line = river_line != nullptr ? *river_line : computed;
+    float best = 1e30f;
+    const RiverSample* nearest = nullptr;
+    for (const RiverSample& s : line) {
+        const float dx = position.x - s.position.x;
+        const float dz = position.z - s.position.z;
+        const float d = dx * dx + dz * dz;
+        if (d < best) {
+            best = d;
+            nearest = &s;
         }
-        if (nearest == nullptr || std::sqrt(best) > nearest->width * 0.5f) return result;
-        Vec3 n{};
-        const Vec3 wave = gerstner(body, position.x - origin.x, position.z - origin.z, time, &n);
-        result.inside = true;
-        result.height = nearest->position.y + wave.y;
-        result.normal = n;
-        result.velocity = nearest->tangent * body.flow_speed;
-        return result;
     }
-    if (body.type == WaterType::Lake) {
-        // Rectangulo girado con la entidad (solo el giro en Y cuenta).
-        const Vec3 axis_x = core::normalize(Vec3{world.m[0][0], 0.0f, world.m[0][2]});
-        const Vec3 local{position.x - origin.x, 0.0f, position.z - origin.z};
-        const float u = core::dot(local, axis_x);
-        const float v = core::dot(local, Vec3{-axis_x.z, 0.0f, axis_x.x});
-        if (std::abs(u) > body.size.x * 0.5f || std::abs(v) > body.size.y * 0.5f) return result;
-    }
-    // La ola desplaza en horizontal: se busca el punto de la cuadricula que
-    // acaba bajo `position` (unas iteraciones de punto fijo).
-    // Relativo al origen del cuerpo de agua, como water_common.glsl (asi las
-    // olas no saltan con el origen flotante).
-    const float px = position.x - origin.x;
-    const float pz = position.z - origin.z;
-    float x0 = px;
-    float z0 = pz;
-    // El fondo manda: con poca agua las olas se achican y en la playa hay otras.
-    const float depth = depthAt(position.x, position.z, origin.y);
-    const float shore = shoreRise(body, origin, px, pz, time);
-    if (body.type == WaterType::Ocean) {
-        // Oceano FFT: la misma superficie que water_fft.comp.
-        for (int i = 0; i < 4; ++i) {
-            const Vec3 d = oceanDisplacementShoaled(body, x0, z0, time, nullptr, nullptr, depth);
-            x0 = px - d.x;
-            z0 = pz - d.z;
-        }
-        Vec3 n{};
-        Vec3 v{};
-        const Vec3 d = oceanDisplacementShoaled(body, x0, z0, time, &n, &v, depth);
-        result.inside = true;
-        result.height = origin.y + d.y + shore;
-        result.normal = n;
-        result.velocity = v;
-        return result;
-    }
-    for (int i = 0; i < 4; ++i) {
-        const Vec3 d = gerstner(body, x0, z0, time, nullptr, nullptr, depth);
-        x0 = px - d.x;
-        z0 = pz - d.z;
-    }
+    if (nearest == nullptr || std::sqrt(best) > nearest->width * 0.5f) return result;
     Vec3 n{};
-    const Vec3 d = gerstner(body, x0, z0, time, &n, nullptr, depth);
-    const Vec3 ahead = gerstner(body, x0, z0, time + 0.05f, nullptr, nullptr, depth);
+    const Vec3 wave = gerstner(body, position.x - origin.x, position.z - origin.z, time, &n);
     result.inside = true;
-    result.height = origin.y + d.y + shore;
+    result.height = nearest->position.y + wave.y;
     result.normal = n;
-    result.velocity = (ahead - d) * (1.0f / 0.05f);
+    result.velocity = nearest->tangent * body.flow_speed;
     return result;
 }
 }  // namespace
@@ -775,15 +720,27 @@ std::shared_ptr<OceanSpectrum> buildSpectrum(const SpectrumParams& p) {
 std::mutex g_spectrum_mutex;
 std::map<std::uint64_t, std::shared_ptr<OceanSpectrum>> g_spectra;
 
-// Estado en la CPU (la suma de las 3 cascadas grandes en un instante).
+}  // namespace
+
+// Estado en la CPU (la suma de las 3 cascadas grandes en un instante). Una vez
+// calculado no cambia: se lee sin bloqueo desde cualquier hilo.
 struct OceanCpuState {
     std::uint64_t key = 0;
     float time = -1.0f;
     // Por cascada: dx, dy, dz, vx, vy, vz en kCpuN x kCpuN.
     std::array<std::array<std::vector<float>, 6>, kCpuCascades> fields;
 };
+
+namespace {
+
+// El de ahora de cada mar y el anterior (su memoria sirve para el siguiente).
+struct OceanStates {
+    std::shared_ptr<OceanCpuState> now;
+    std::shared_ptr<OceanCpuState> before;
+    bool read = false;  // alguien lo ha pedido desde el ultimo prepareOcean
+};
 std::mutex g_state_mutex;
-std::map<std::uint64_t, OceanCpuState> g_states;
+std::map<std::uint64_t, OceanStates> g_states;
 
 // FFT inversa (sin dividir por N), en el sitio, de tamano potencia de 2.
 void inverseFft(std::complex<float>* data, int n, int stride) {
@@ -833,12 +790,13 @@ void inverseFft2d(std::vector<std::complex<float>>& grid) {
 
 void evaluate(const OceanSpectrum& spectrum, OceanCpuState& state, float time) {
     const float t = std::fmod(std::max(time, 0.0f), kOceanPeriod);
-    std::vector<std::complex<float>> a(kCpuN * kCpuN), b(kCpuN * kCpuN), c(kCpuN * kCpuN);
     const std::complex<float> i_unit(0.0f, 1.0f);
-    for (int cascade = 0; cascade < kCpuCascades; ++cascade) {
-        std::fill(a.begin(), a.end(), std::complex<float>{});
-        std::fill(b.begin(), b.end(), std::complex<float>{});
-        std::fill(c.begin(), c.end(), std::complex<float>{});
+    const auto evaluate_cascade = [&](int cascade) {
+        // (la memoria de cada hilo, para no pedirla en cada frame)
+        thread_local std::vector<std::complex<float>> a, b, c;
+        a.assign(kCpuN * kCpuN, std::complex<float>{});
+        b.assign(kCpuN * kCpuN, std::complex<float>{});
+        c.assign(kCpuN * kCpuN, std::complex<float>{});
         for (int n = 0; n < kN; ++n) {
             const int uz = n < kN / 2 ? n : n - kN;
             if (uz < -kCpuN / 2 || uz >= kCpuN / 2) continue;
@@ -886,7 +844,10 @@ void evaluate(const OceanSpectrum& spectrum, OceanCpuState& state, float time) {
             f[3][i] = c[i].real() * chop;
             f[5][i] = c[i].imag() * chop;
         }
-    }
+    };
+    jobs::parallelFor(kCpuCascades, 1, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t cascade = begin; cascade < end; ++cascade) evaluate_cascade(static_cast<int>(cascade));
+    });
     state.time = time;
     state.key = spectrum.key;
 }
@@ -907,7 +868,7 @@ float bilinear(const std::vector<float>& grid, float u, float v) {
     return a + (b - a) * fy;
 }
 
-// Desplazamiento y velocidad (el estado ya esta al dia). Cada cascada se achica
+// Desplazamiento y velocidad. Cada cascada se achica
 // con el fondo como oceanShoal en water_common.glsl (unas 8 olas por lado).
 void sampleState(const OceanSpectrum& spectrum, const OceanCpuState& state, float x, float z, Vec3& d, Vec3* v, float depth) {
     d = Vec3{};
@@ -941,27 +902,40 @@ std::shared_ptr<const OceanSpectrum> oceanSpectrum(const WaterBody& body) {
     return spectrum;
 }
 
-Vec3 oceanDisplacement(const WaterBody& body, float x, float z, float time, Vec3* normal, Vec3* velocity) {
-    return oceanDisplacementShoaled(body, x, z, time, normal, velocity, kDeepWater);
+namespace {
+// El mar en el instante `time` (lo calcula si no es el que hay). `reading` = es para
+// leerlo, no para tenerlo listo.
+std::shared_ptr<const OceanCpuState> oceanState(const OceanSpectrum& spectrum, float time, bool reading = true) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    if (g_states.size() > 8 && g_states.find(spectrum.key) == g_states.end()) g_states.clear();
+    OceanStates& states = g_states[spectrum.key];
+    states.read = states.read || reading;
+    if (states.now == nullptr || states.now->time != time) {
+        std::shared_ptr<OceanCpuState> next = std::move(states.before);
+        if (next == nullptr || next.use_count() > 1) {
+            next = std::make_shared<OceanCpuState>();  // (alguien lo lee aun)
+        } else {
+            std::atomic_thread_fence(std::memory_order_acquire);
+        }
+        evaluate(spectrum, *next, time);
+        states.before = std::move(states.now);
+        states.now = std::move(next);
+    }
+    return states.now;
 }
 
-namespace {
-Vec3 oceanDisplacementShoaled(const WaterBody& body, float x, float z, float time, Vec3* normal, Vec3* velocity, float depth) {
-    const std::shared_ptr<const OceanSpectrum> spectrum = oceanSpectrum(body);
-    std::lock_guard<std::mutex> lock(g_state_mutex);
-    if (g_states.size() > 8 && g_states.find(spectrum->key) == g_states.end()) g_states.clear();
-    OceanCpuState& state = g_states[spectrum->key];
-    if (state.key != spectrum->key || state.time != time) evaluate(*spectrum, state, time);
+Vec3 displacementAt(const OceanSpectrum& spectrum, const OceanCpuState& state, float x, float z, Vec3* normal, Vec3* velocity,
+                    float depth) {
     Vec3 d{};
-    sampleState(*spectrum, state, x, z, d, velocity, depth);
+    sampleState(spectrum, state, x, z, d, velocity, depth);
     if (normal != nullptr) {
         // Normal de la superficie desplazada (diferencias centradas).
         constexpr float e = 0.35f;
         Vec3 px0, px1, pz0, pz1;
-        sampleState(*spectrum, state, x - e, z, px0, nullptr, depth);
-        sampleState(*spectrum, state, x + e, z, px1, nullptr, depth);
-        sampleState(*spectrum, state, x, z - e, pz0, nullptr, depth);
-        sampleState(*spectrum, state, x, z + e, pz1, nullptr, depth);
+        sampleState(spectrum, state, x - e, z, px0, nullptr, depth);
+        sampleState(spectrum, state, x + e, z, px1, nullptr, depth);
+        sampleState(spectrum, state, x, z - e, pz0, nullptr, depth);
+        sampleState(spectrum, state, x, z + e, pz1, nullptr, depth);
         const Vec3 tx = Vec3{2.0f * e, 0.0f, 0.0f} + (px1 - px0);
         const Vec3 tz = Vec3{0.0f, 0.0f, 2.0f * e} + (pz1 - pz0);
         Vec3 n = core::cross(tz, tx);
@@ -971,6 +945,95 @@ Vec3 oceanDisplacementShoaled(const WaterBody& body, float x, float z, float tim
     return d;
 }
 }  // namespace
+
+Vec3 oceanDisplacement(const WaterBody& body, float x, float z, float time, Vec3* normal, Vec3* velocity) {
+    const std::shared_ptr<const OceanSpectrum> spectrum = oceanSpectrum(body);
+    return displacementAt(*spectrum, *oceanState(*spectrum, time), x, z, normal, velocity, kDeepWater);
+}
+
+jobs::JobHandle prepareOcean(const WaterBody& ocean, float time) {
+    if (ocean.type != WaterType::Ocean) return nullptr;
+    const std::shared_ptr<const OceanSpectrum> spectrum = oceanSpectrum(ocean);
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        const auto it = g_states.find(spectrum->key);
+        if (it == g_states.end() || !it->second.read) return nullptr;
+        it->second.read = false;
+    }
+    return jobs::schedule([spectrum, time] { oceanState(*spectrum, time, false); }, nullptr, jobs::Priority::High,
+                          "agua: el mar en la CPU");
+}
+
+WaterSampler::WaterSampler(const WaterBody& body, const core::Mat4& world, float time, const RiverLine* river_line)
+    : body_(&body), world_(world), time_(time), river_line_(river_line), origin_(transformPoint(world, Vec3{})) {
+    if (body.type == WaterType::River) return;
+    if (body.type == WaterType::Ocean) {
+        spectrum_ = oceanSpectrum(body);
+        state_ = oceanState(*spectrum_, time);
+    }
+    if (body.shore_waves > 0.0f) {
+        shore_ = shoreMap();
+        if (shore_ != nullptr && std::abs(shore_->origin.y - origin_.y) > 0.25f) shore_ = nullptr;  // (es de otra agua)
+        if (shore_ != nullptr) shore_sea_ = shoreSea(body);
+    }
+}
+
+WaterSample WaterSampler::at(const Vec3& position) const {
+    const WaterBody& body = *body_;
+    if (body.type == WaterType::River) {
+        return river_line_ != nullptr ? sampleWater(body, world_, position, time_, *river_line_)
+                                      : sampleRiver(body, world_, position, time_, nullptr);
+    }
+    WaterSample result;
+    if (body.type == WaterType::Lake) {
+        // Rectangulo girado con la entidad (solo el giro en Y cuenta).
+        const Vec3 axis_x = core::normalize(Vec3{world_.m[0][0], 0.0f, world_.m[0][2]});
+        const Vec3 local{position.x - origin_.x, 0.0f, position.z - origin_.z};
+        const float u = core::dot(local, axis_x);
+        const float v = core::dot(local, Vec3{-axis_x.z, 0.0f, axis_x.x});
+        if (std::abs(u) > body.size.x * 0.5f || std::abs(v) > body.size.y * 0.5f) return result;
+    }
+    // La ola desplaza en horizontal: se busca el punto de la cuadricula que
+    // acaba bajo `position` (unas iteraciones de punto fijo).
+    // Relativo al origen del cuerpo de agua, como water_common.glsl (asi las
+    // olas no saltan con el origen flotante).
+    const float px = position.x - origin_.x;
+    const float pz = position.z - origin_.z;
+    float x0 = px;
+    float z0 = pz;
+    // El fondo manda: con poca agua las olas se achican y en la playa hay otras.
+    const float depth = depthAt(position.x, position.z, origin_.y);
+    const float shore = shore_ != nullptr ? shoreHeight(*shore_, shore_sea_, Vec2{px, pz}, time_) : 0.0f;
+    if (body.type == WaterType::Ocean) {
+        // Oceano FFT: la misma superficie que water_fft.comp.
+        for (int i = 0; i < 4; ++i) {
+            const Vec3 d = displacementAt(*spectrum_, *state_, x0, z0, nullptr, nullptr, depth);
+            x0 = px - d.x;
+            z0 = pz - d.z;
+        }
+        Vec3 n{};
+        Vec3 v{};
+        const Vec3 d = displacementAt(*spectrum_, *state_, x0, z0, &n, &v, depth);
+        result.inside = true;
+        result.height = origin_.y + d.y + shore;
+        result.normal = n;
+        result.velocity = v;
+        return result;
+    }
+    for (int i = 0; i < 4; ++i) {
+        const Vec3 d = gerstner(body, x0, z0, time_, nullptr, nullptr, depth);
+        x0 = px - d.x;
+        z0 = pz - d.z;
+    }
+    Vec3 n{};
+    const Vec3 d = gerstner(body, x0, z0, time_, &n, nullptr, depth);
+    const Vec3 ahead = gerstner(body, x0, z0, time_ + 0.05f, nullptr, nullptr, depth);
+    result.inside = true;
+    result.height = origin_.y + d.y + shore;
+    result.normal = n;
+    result.velocity = (ahead - d) * (1.0f / 0.05f);
+    return result;
+}
 
 float waterTime() { return g_time; }
 
@@ -987,12 +1050,14 @@ BlockWater g_block_water;
 void setBlockWater(BlockWater source) { g_block_water = std::move(source); }
 const BlockWater& blockWater() { return g_block_water; }
 
-void advanceWaterTime(float delta_seconds) {
-    g_time += std::clamp(delta_seconds, 0.0f, 0.25f);
+float waterTimeAfter(float delta_seconds) {
+    const float time = g_time + std::clamp(delta_seconds, 0.0f, 0.25f);
     // Sin perder precision tras horas abiertas (las ondas se repiten mucho antes).
     // Multiplo del periodo del oceano FFT (sin salto al dar la vuelta).
-    if (g_time > 140.0f * kOceanPeriod) g_time -= 140.0f * kOceanPeriod;
+    return time > 140.0f * kOceanPeriod ? time - 140.0f * kOceanPeriod : time;
 }
+
+void advanceWaterTime(float delta_seconds) { g_time = waterTimeAfter(delta_seconds); }
 
 void registerWaterComponents() {
     ecs::ComponentRegistry& registry = ecs::ComponentRegistry::instance();

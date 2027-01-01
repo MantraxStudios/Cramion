@@ -7,11 +7,13 @@
 #include <CramionCore/asset/AssetDatabase.h>
 #include <CramionCore/asset/AssetManager.h>
 #include <CramionCore/asset/BakedLightingFile.h>
+#include <CramionCore/asset/LightmapUv.h>
 #include <CramionCore/asset/SurfaceShader.h>
 #include <CramionCore/ecs/SceneSerializer.h>
 #include <CramionCore/ecs/StaticBatching.h>
 #include <CramionCore/lighting/ProbeBaker.h>
 #include <CramionCore/video/VideoPlayer.h>
+#include <CramionFX/asset/LodCache.h>
 #include <CramionFX/asset/MobileTextures.h>
 #include <CramionFX/asset/TextureCompression.h>
 
@@ -23,6 +25,10 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace cramion::editor {
@@ -78,7 +84,7 @@ std::vector<std::string> scriptsReadingGameFolder(const std::filesystem::path& a
     return found;
 }
 
-ExportPackMode exportPackMode(int pack_mode, const std::filesystem::path& assets_root) {
+ExportPackMode exportPackMode(int pack_mode, const std::filesystem::path& assets_root, const std::vector<std::string>& loose) {
     ExportPackMode result;
     if (pack_mode == 1) return result;  // Extraer: la linea la pone buildConfigIni
     const std::vector<std::string> readers = scriptsReadingGameFolder(assets_root);
@@ -89,12 +95,20 @@ ExportPackMode exportPackMode(int pack_mode, const std::filesystem::path& assets
     const std::string seems = one ? " parece" : " parecen";
     const std::string those = one ? "ese script" : "esos scripts";
     const std::string need = one ? " los necesita" : " los necesitan";
-    if (pack_mode == 0) {
+    if (!loose.empty()) {
+        std::string items;
+        for (const std::string& item : loose) items += (items.empty() ? "" : ", ") + item;
+        result.warning = list + seems + " leer por su cuenta la carpeta de datos del juego (Games/<juego>): alli solo estara " +
+                         "lo apuntado en la configuracion de compilacion (" + items + "). Si " + those +
+                         (one ? " lee" : " leen") + " algo mas, apuntalo tambien.";
+    } else if (pack_mode == 0) {
         result.ini = "pack_mode=extraer\n";
         result.warning = "Aviso: " + list + seems +
                          " leer por su cuenta la carpeta de datos del juego (Games/<juego>): se exporta con Leer "
-                         "el paquete: Extraer (los assets descomprimidos en esa carpeta, como hasta la 3.0). Si " +
-                         those + " no" + need + ", elige Directo siempre en la configuracion de compilacion.";
+                         "el paquete: Extraer (los assets descomprimidos en esa carpeta, como hasta la 3.0). Para que el "
+                         "juego ocupe la mitad y no espere a descomprimir, apunta en la configuracion de compilacion los "
+                         "archivos que " + std::string(one ? "lee" : "leen") + "; si " + those + " no" + need +
+                         ", elige alli Directo siempre.";
     } else {
         result.warning = "Aviso: " + list + seems +
                          " leer por su cuenta la carpeta de datos del juego (Games/<juego>). Con Leer el "
@@ -219,6 +233,154 @@ std::set<std::filesystem::path> referencedImages(const std::filesystem::path& as
     return ui_images;
 }
 
+namespace {
+
+// Los niveles de detalle y los meshlets de todos los modelos del paquete, ya hechos: en
+// varios hilos (los que falten en la cache del editor cuestan segundos de CPU). Devuelve
+// los bytes.
+std::uint64_t packGeometry(ExportPackJob& job, const std::atomic<bool>& cancel,
+                           const std::function<void(const std::string&)>& status) {
+    const std::filesystem::path folder = job.batch_cache.parent_path() / "Lods";
+    // (Un movil no tiene mesh shaders.)
+    const std::filesystem::path meshlet_folder =
+        job.android ? std::filesystem::path() : job.batch_cache.parent_path() / "Meshlets";
+    std::error_code e;
+    std::filesystem::remove_all(folder, e);
+    if (!meshlet_folder.empty()) std::filesystem::remove_all(meshlet_folder, e);
+    // Cada modelo tal cual y, si una escena lleva la iluminacion horneada, tambien con
+    // la malla partida por sus UV de lightmap (asi lo lee el juego en esa escena).
+    struct Task {
+        Uuid uuid{};
+        std::filesystem::path file;
+        std::shared_ptr<const lighting::LightmapUvSet> uvs;
+    };
+    std::vector<Task> tasks;
+    std::unique_ptr<assets::AssetDatabase> database;
+    for (const project::PackInput& input : job.pack) {
+        const std::string extension = lowerExtension(input.source);
+        if (extension == ".crdata") {
+            tasks.push_back(Task{Uuid{}, input.source, nullptr});
+        } else if (extension == ".crbake") {
+            auto uvs = std::make_shared<lighting::LightmapUvSet>();
+            gfx::BakedLighting baked;
+            gfx::LightingMode mode = gfx::LightingMode::Realtime;
+            if (!lighting::loadBakedLighting(input.source, baked, mode, nullptr, uvs.get()) || uvs->empty()) continue;
+            if (!database) {
+                database = std::make_unique<assets::AssetDatabase>();
+                database->open(job.assets_root);
+            }
+            std::unordered_set<Uuid> models;
+            for (const auto& [key, source] : uvs->parts) {
+                if (!models.insert(key.model).second) continue;
+                if (const auto info = database->find(key.model); info && !info->path.empty()) {
+                    tasks.push_back(Task{key.model, info->path, uvs});
+                }
+            }
+        }
+    }
+    std::mutex mutex;
+    std::atomic<std::size_t> next{0};
+    std::size_t done = 0;
+    std::unordered_map<std::uint64_t, asset::ShippedLods> shipped;
+    std::unordered_set<std::uint64_t> mixed;  // la misma malla con niveles distintos: el juego los hara
+    std::set<std::filesystem::path> meshlets;  // (dos iguales dan el mismo archivo)
+    const auto worker = [&] {
+        for (std::size_t i = next++; i < tasks.size() && !cancel; i = next++) {
+            const Task& task = tasks[i];
+            const assets::AssetManager::ShippedGeometry found =
+                assets::AssetManager::shipModelGeometry(task.uuid, task.file, folder, meshlet_folder, task.uvs.get());
+            const std::lock_guard<std::mutex> lock(mutex);
+            for (const asset::ShippedLods& lods : found.lods) {
+                const auto [it, inserted] = shipped.try_emplace(lods.key, lods);
+                if (!inserted && it->second.content != lods.content) mixed.insert(lods.key);
+            }
+            meshlets.insert(found.meshlets.begin(), found.meshlets.end());
+            ++done;
+            status("Niveles de detalle (" + std::to_string(done) + "/" + std::to_string(tasks.size()) +
+                   "): " + utf8(task.file.stem()));
+        }
+    };
+    // (cada modelo ya reparte lo suyo entre hilos: con unos pocos a la vez sobra, y no se
+    // llena la memoria con las texturas de todos)
+    const std::size_t most = std::clamp<std::size_t>(std::thread::hardware_concurrency() / 2, 1, 6);
+    std::vector<std::thread> threads(std::min(tasks.size(), most));
+    for (std::thread& thread : threads) thread = std::thread(worker);
+    for (std::thread& thread : threads) thread.join();
+    std::uint64_t bytes = 0;
+    std::size_t count = 0;
+    for (const auto& [key, lods] : shipped) {
+        if (cancel || mixed.contains(key)) continue;
+        const auto size = std::filesystem::file_size(lods.file, e);
+        if (e) continue;
+        job.pack.push_back(project::PackInput{lods.file, "LodCache/" + utf8(lods.file.filename())});
+        bytes += size;
+        ++count;
+    }
+    std::cout << "[Exportar] Niveles de detalle ya hechos: " << count << " (" << (bytes >> 10) << " KB)\n";
+    std::uint64_t meshlet_bytes = 0;
+    for (const std::filesystem::path& file : meshlets) {
+        if (cancel) break;
+        const auto size = std::filesystem::file_size(file, e);
+        if (e) continue;
+        job.pack.push_back(project::PackInput{file, "MeshletCache/" + utf8(file.filename())});
+        meshlet_bytes += size;
+    }
+    std::cout << "[Exportar] Meshlets ya hechos: " << meshlets.size() << " (" << (meshlet_bytes >> 10) << " KB)\n";
+    return bytes + meshlet_bytes;
+}
+
+// Los .crshader del paquete ya compilados, en varios hilos (los que el editor tiene en su
+// cache no se vuelven a compilar). Devuelve los bytes.
+std::uint64_t packShaders(ExportPackJob& job, const std::atomic<bool>& cancel,
+                          const std::function<void(const std::string&)>& status) {
+    const std::filesystem::path folder = job.batch_cache.parent_path() / "Spirv";
+    std::error_code e;
+    std::filesystem::remove_all(folder, e);
+    std::vector<std::size_t> inputs;
+    for (std::size_t i = 0; i < job.pack.size(); ++i) {
+        if (lowerExtension(job.pack[i].source) == ".crshader") inputs.push_back(i);
+    }
+    std::mutex mutex;
+    std::atomic<std::size_t> next{0};
+    std::size_t done = 0;
+    std::set<std::filesystem::path> files;  // (dos iguales dan el mismo archivo)
+    const auto worker = [&] {
+        for (std::size_t n = next++; n < inputs.size() && !cancel; n = next++) {
+            const project::PackInput& input = job.pack[inputs[n]];
+            assets::SurfaceShaderSource shader;
+            std::vector<std::filesystem::path> made;
+            std::string error;
+            const bool ok = assets::loadSurfaceShader(input.source, shader, &error) &&
+                            assets::shipSurfaceShader(shader, assets::surfaceTemplateDirectory(), folder, made, &error);
+            const std::lock_guard<std::mutex> lock(mutex);
+            if (ok) {
+                files.insert(made.begin(), made.end());
+            } else {
+                std::cerr << "[Exportar] El shader " << input.path << " no compila: " << error << '\n';
+            }
+            ++done;
+            status("Compilando los shaders (" + std::to_string(done) + "/" + std::to_string(inputs.size()) +
+                   "): " + utf8(input.source.stem()));
+        }
+    };
+    const std::size_t most = std::clamp<std::size_t>(std::thread::hardware_concurrency() / 2, 1, 8);
+    std::vector<std::thread> threads(std::min(inputs.size(), most));
+    for (std::thread& thread : threads) thread = std::thread(worker);
+    for (std::thread& thread : threads) thread.join();
+    std::uint64_t bytes = 0;
+    for (const std::filesystem::path& file : files) {
+        if (cancel) break;
+        const auto size = std::filesystem::file_size(file, e);
+        if (e) continue;
+        job.pack.push_back(project::PackInput{file, "SpirvCache/" + utf8(file.filename())});
+        bytes += size;
+    }
+    std::cout << "[Exportar] Shaders ya compilados: " << inputs.size() << " (" << (bytes >> 10) << " KB)\n";
+    return bytes;
+}
+
+}  // namespace
+
 bool buildExportPack(ExportPackJob& job) {
     const std::atomic<bool> never{false};
     const std::atomic<bool>& cancel = job.cancel != nullptr ? *job.cancel : never;
@@ -339,6 +501,10 @@ bool buildExportPack(ExportPackJob& job) {
         }
         std::cout << "[Exportar] Texturas comprimidas: " << added.size() << " (" << (bytes >> 20) << " MB)\n";
     }
+    // Despues de los lotes y de las texturas: los lotes tambien llevan niveles, y si
+    // una textura recorta por alfa lo dice su version comprimida.
+    if (job.ship_lods && !cancel) add_total(packGeometry(job, cancel, status));
+    if (job.ship_shaders && !job.android && !cancel) add_total(packShaders(job, cancel, status));
     // Android: las texturas en ASTC 4x4 (y ETC2 de respaldo) en TextureCache/
     // con la clave que buscara el juego (MobileTextures.h). Lo convertido
     // queda en Library/Cache/MobileTextures para la proxima vez.
@@ -456,6 +622,22 @@ bool buildExportPack(ExportPackJob& job) {
                     job.pack.push_back(project::PackInput{sfile, job.pack[i].path + ".shadow.vert.spv"});
                 }
             }
+        }
+    }
+    // Que es cada asset del paquete, ya apuntado (AssetDatabase::setIndexFile): el juego
+    // no abre todos sus archivos al empezar para saberlo.
+    if (!cancel) {
+        status("Indice de assets");
+        constexpr std::string_view kAssets = "Assets/";
+        std::vector<std::pair<std::filesystem::path, std::string>> assets;
+        for (const project::PackInput& input : job.pack) {
+            if (input.path.starts_with(kAssets)) assets.emplace_back(input.source, input.path.substr(kAssets.size()));
+        }
+        const std::filesystem::path index = job.batch_cache.parent_path() / "AssetIndex.bin";
+        if (assets::AssetDatabase::writeIndex(index, assets)) {
+            job.pack.push_back(project::PackInput{index, "AssetIndex.bin"});
+        } else {
+            std::cerr << "[Exportar] AVISO: no se pudo escribir el indice de assets (el juego los mirara al empezar)\n";
         }
     }
     if (cancel) {

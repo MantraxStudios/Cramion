@@ -17,11 +17,14 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1566,20 +1569,57 @@ bool RendererGraphicsHost::setQuality(const std::string& level, std::string& err
     return false;
 }
 
-std::vector<std::pair<int, int>> RendererGraphicsHost::resolutions() const {
-    std::set<std::pair<int, int>, std::greater<>> sizes;
 #if defined(_WIN32)
-    // Los modos del monitor en el que esta la ventana (sin ventana, el principal).
+namespace {
+// Los tamanos que da el monitor en el que esta la ventana (sin ventana, el principal).
+// Preguntarlos es ir modo a modo al driver de la pantalla: se guardan mientras las
+// pantallas sigan igual y, por si cambian una por otra que se llama igual, un minuto.
+std::vector<std::pair<int, int>> monitorSizes(HWND window) {
+    struct Known {
+        std::wstring screens;
+        std::chrono::steady_clock::time_point when;
+        std::vector<std::pair<int, int>> sizes;
+    };
+    static std::mutex mutex;
+    static Known known;
     MONITORINFOEXW monitor{};
-    const wchar_t* device = monitorInfo(window_, monitor) ? monitor.szDevice : nullptr;
-    DEVMODEW mode{};
-    mode.dmSize = sizeof(mode);
-    for (DWORD i = 0; EnumDisplaySettingsW(device, i, &mode) != 0; ++i) {
-        if (mode.dmPelsWidth >= 640 && mode.dmPelsHeight >= 480) {
-            sizes.insert({static_cast<int>(mode.dmPelsWidth), static_cast<int>(mode.dmPelsHeight)});
-        }
+    const wchar_t* device = monitorInfo(window, monitor) ? monitor.szDevice : nullptr;
+    std::wstring screens = device != nullptr ? device : L"";
+    for (const int metric : {SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN}) {
+        screens += L'|' + std::to_wstring(GetSystemMetrics(metric));
     }
-#elif defined(__linux__) && !defined(__ANDROID__)
+    const std::lock_guard<std::mutex> lock(mutex);
+    const auto now = std::chrono::steady_clock::now();
+    if (known.sizes.empty() || known.screens != screens || now - known.when > std::chrono::minutes(1)) {
+        std::set<std::pair<int, int>, std::greater<>> sizes;
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        for (DWORD i = 0; EnumDisplaySettingsW(device, i, &mode) != 0; ++i) {
+            if (mode.dmPelsWidth >= 640 && mode.dmPelsHeight >= 480) {
+                sizes.insert({static_cast<int>(mode.dmPelsWidth), static_cast<int>(mode.dmPelsHeight)});
+            }
+        }
+        known = Known{std::move(screens), now, {sizes.begin(), sizes.end()}};
+    }
+    return known.sizes;
+}
+}  // namespace
+#endif
+
+void RendererGraphicsHost::warmResolutions(HWND window) {
+#if defined(_WIN32)
+    monitorSizes(window);
+#else
+    (void)window;
+#endif
+}
+
+std::vector<std::pair<int, int>> RendererGraphicsHost::resolutions() const {
+#if defined(_WIN32)
+    return monitorSizes(window_);
+#else
+    std::set<std::pair<int, int>, std::greater<>> sizes;
+#if defined(__linux__) && !defined(__ANDROID__)
     // Linux: el tamano del monitor y los habituales que caben en el (sin
     // XRandR enlazado no hay lista de modos; la ventana no cambia el modo).
     MonitorSize monitor;
@@ -1600,6 +1640,7 @@ std::vector<std::pair<int, int>> RendererGraphicsHost::resolutions() const {
     sizes.insert({window_width_, window_height_});
 #endif
     return {sizes.begin(), sizes.end()};
+#endif
 }
 
 bool RendererGraphicsHost::save(std::string& error) {

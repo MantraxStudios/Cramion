@@ -917,12 +917,17 @@ void WaterField::plan(const core::Vec3& camera, const core::Vec3& forward) {
     std::uint64_t ground = 1469598103934665603ull;
     for (const WaterGroundLevel& level : desc_.ground) ground = (ground ^ (level.heights != nullptr ? level.version : 0u)) * 1099511628211ull;
     constexpr std::array<float, kMapLayers> kSnap = {0.5f, 8.0f, 64.0f};
-    constexpr std::array<std::uint32_t, kMapLayers> kMaxAge = {1, 45, 240};
-    constexpr std::array<std::uint32_t, kMapLayers> kGroundAge = {1, 12, 30};
+    // Cada cuanto se rehacen aunque nada cambie (s): en segundos y no en frames, o
+    // con el doble de FPS se pagarian el doble de veces.
+    constexpr std::array<float, kMapLayers> kMaxAge = {0.0155f, 0.75f, 4.0f};
+    constexpr std::array<float, kMapLayers> kGroundAge = {0.0155f, 0.2f, 0.5f};
+    const auto clock = std::chrono::steady_clock::now();
+    const float passed = std::clamp(std::chrono::duration<float>(clock - planned_).count(), 0.0f, 10.0f);
+    planned_ = clock;
     bool slow = false;  // las dos grandes, nunca en el mismo frame (salvo al empezar)
     for (std::uint32_t l = 0; l < kMapLayers; ++l) {
         Window& w = windows_[l];
-        ++w.age;
+        w.age += passed;
         // Lejos del agua, el mapa cercano no se ve (y por encima, el siguiente tampoco).
         if (desc_.distance > (l == 0 ? 40.0f : l == 1 ? 500.0f : 3000.0f)) {
             w.valid = false;
@@ -937,16 +942,16 @@ void WaterField::plan(const core::Vec3& camera, const core::Vec3& forward) {
         const float now = plane.x * camera.x + plane.y * camera.z + plane.z;
         const float then = w.plane.x * camera.x + w.plane.y * camera.z + w.plane.z;
         const bool changed = !w.valid || std::abs(now - then) > (l == 0 ? 0.002f : 0.05f) || map_body_ != desc_.body;
-        const std::uint32_t max_age = l == 0 && quality_ > 0 ? 3u : kMaxAge[l];
+        const float max_age = l > 0 ? kMaxAge[l] : unseen_ ? 0.2f : quality_ > 0 ? 0.045f : kMaxAge[l];
         // Una barca que se mueve: su hueco seco va con ella (en la w del plano,
         // que nadie mas usa, la huella de donde estaban las barcas).
         const float boats = l < kSolidLayers ? hullMark(desc_.hulls, l == 0 ? 0.05f : 0.25f) : 0.0f;
-        const bool sailed = w.plane.w != boats && w.age >= (l == 0 ? 1u : 6u);
+        const bool sailed = w.plane.w != boats && w.age >= (l == 0 ? max_age : 0.1f);
         const bool due = changed || sailed || moved >= kSnap[l] * 0.99f || w.age >= max_age || (w.ground != ground && w.age >= kGroundAge[l]);
         if (!due || (l > 0 && slow && !changed)) continue;
         slow = slow || l > 0;
         w.valid = true;
-        w.age = 0;
+        w.age = 0.0f;
         w.ground = ground;
         w.plane = plane;
         w.plane.w = boats;
@@ -985,13 +990,17 @@ void WaterField::plan(const core::Vec3& camera, const core::Vec3& forward) {
     const bool wakes = std::any_of(desc_.sources.begin(), desc_.sources.end(), [](const WaterRippleSource& s) { return s.wake > 0.02f; });
     far_calm_ = wakes ? 0.0f : far_calm_ + lasted;
     far_active_ = quality_ == 0 && far_calm_ < 4.0f * desc_.wake_seconds;
-    if (ripple_body_ != desc_.body || (calm_ > 30.0f && far_calm_ > 4.0f * desc_.wake_seconds)) {
+    // Sin que nadie vea el agua, a dormir: al volver empiezan en calma.
+    constexpr float kUnseenSeconds = 5.0f;
+    unseen_for_ = unseen_ ? unseen_for_ + passed : 0.0f;
+    const bool asleep = unseen_for_ > kUnseenSeconds;
+    if (ripple_body_ != desc_.body || asleep || (calm_ > 30.0f && far_calm_ > 4.0f * desc_.wake_seconds)) {
         ripples_active_ = false;
         if (ripple_body_ != desc_.body && !wakes) far_active_ = false;
         for (Grid& grid : grids_) grid.placed = false;
         ripple_body_ = desc_.body;
     }
-    if (pushing) ripples_active_ = true;
+    if (pushing && !asleep) ripples_active_ = true;
     if (ripples_active_ && pending_step_) {
         const float dt = static_cast<float>(desc_.steps) * desc_.step_seconds;
         drift_.x += desc_.drift.x * dt;

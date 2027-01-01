@@ -245,23 +245,11 @@ bool VulkanRenderer::bakedSunActive(const core::Vec3& sun_direction) const {
 // glass.frag, que lee las cascadas). Toda la escena, no solo lo que se ve: la
 // camara puede girarse hacia el y las cascadas tardan en rehacerse.
 bool VulkanRenderer::sceneHasGlass() const {
-    // Una vez por modelo (casi ninguno tiene vidrio), no por objeto.
-    std::vector<std::uint8_t> glass(skinned_models_.size(), 2);  // 2 = sin mirar
-    for (const ActorDraw& draw : actor_draws_) {
-        if (draw.shadows_only) continue;
-        if (draw.model >= glass.size()) return true;  // por si acaso: mejor dibujarlas
-        std::uint8_t& known = glass[draw.model];
-        if (known == 2) {
-            known = 0;
-            const SkinnedModel& model = skinned_models_[draw.model];
-            for (const asset::SubMesh& submesh : model.submeshes()) {
-                if (submesh.material < model.materials().size() && model.materials()[submesh.material].transparent) {
-                    known = 1;
-                    break;
-                }
-            }
-        }
-        if (known == 1) return true;
+    // (glass_models_: updateGlassModels, al hacer la lista de este frame.)
+    for (const DrawLite& draw : draw_lites_) {
+        if ((draw.flags & kLiteShadowsOnly) != 0) continue;
+        if (draw.model >= glass_models_.size()) return true;  // por si acaso: mejor dibujarlas
+        if (glass_models_[draw.model] != 0) return true;
     }
     return false;
 }

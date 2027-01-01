@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 namespace cramion::ecs {
 
@@ -289,6 +290,16 @@ void World::destroy(Entity entity) {
     ++structure_version_;
 }
 
+void World::destroyRoots(const std::vector<entt::entity>& roots) {
+    if (roots.empty()) return;
+    const std::unordered_set<entt::entity> gone(roots.begin(), roots.end());
+    std::erase_if(roots_, [&](entt::entity e) { return gone.contains(e); });
+    for (const entt::entity e : roots) {
+        if (registry_.valid(e) && registry_.get<Hierarchy>(e).parent == entt::null) destroyRecursive(e);
+    }
+    ++structure_version_;
+}
+
 void World::destroyRecursive(entt::entity e) {
     // Copia: destruir un hijo no toca la lista del padre (ya desenganchado),
     // pero asi no dependemos de ello.
@@ -396,6 +407,7 @@ void World::clear() {
     uuid_map_.clear();
     origin_ = DVec3{};
     ++structure_version_;
+    ++clear_count_;
 }
 
 void World::clearPersistent(const DVec3& new_origin) {
@@ -459,25 +471,92 @@ Entity World::find(const Uuid& uuid) const {
     return it == uuid_map_.end() ? Entity{} : wrap(it->second);
 }
 
+void World::sortDepthFirst(std::vector<entt::entity>& handles, bool only_active) const {
+    if (only_active) {
+        std::erase_if(handles, [&](entt::entity e) { return !wrap(e).activeInHierarchy(); });
+    }
+    if (handles.size() < 2) return;
+    // El camino de cada una desde la raiz, como posiciones entre hermanos: el
+    // orden en profundidad es el lexicografico (el padre, mas corto, antes).
+    std::vector<std::pair<std::vector<std::uint32_t>, entt::entity>> paths;
+    paths.reserve(handles.size());
+    for (const entt::entity handle : handles) {
+        std::vector<std::uint32_t> path;
+        for (entt::entity e = handle; e != entt::null;) {
+            const entt::entity parent = registry_.get<Hierarchy>(e).parent;
+            const auto& siblings = parent == entt::null ? roots_ : registry_.get<Hierarchy>(parent).children;
+            path.push_back(static_cast<std::uint32_t>(std::find(siblings.begin(), siblings.end(), e) - siblings.begin()));
+            e = parent;
+        }
+        std::reverse(path.begin(), path.end());
+        paths.emplace_back(std::move(path), handle);
+    }
+    std::sort(paths.begin(), paths.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (std::size_t i = 0; i < handles.size(); ++i) handles[i] = paths[i].second;
+}
+
+namespace {
+// Las entidades cuyo componente cumple `match`, sin recorrer la jerarquia: el
+// pool es un vector seguido (buscar por nombre o etiqueta en un mundo de
+// decenas de miles saltaba de entidad en entidad). false: son muchas, y sale a
+// cuenta el recorrido en profundidad.
+template <typename Component, typename Match>
+bool gatherFew(const entt::registry& registry, std::vector<entt::entity>& found, Match&& match) {
+    constexpr std::size_t kFew = 64;
+    const auto view = registry.view<const Component>();
+    for (const entt::entity e : view) {
+        if (!match(view.template get<const Component>(e))) continue;
+        if (found.size() == kFew) return false;
+        found.push_back(e);
+    }
+    return true;
+}
+}  // namespace
+
 Entity World::findWithTag(std::string_view tag) const {
-    Entity found;
-    forEachDepthFirst([&](Entity e) {
-        // La etiqueta antes que subir por la jerarquia (casi nadie la tiene).
-        if (!found.valid() && e.compareTag(tag) && e.activeInHierarchy()) found = e;
-    });
-    return found;
+    const std::vector<Entity> all = findAllWithTag(tag);
+    return all.empty() ? Entity{} : all.front();
 }
 
 std::vector<Entity> World::findAllWithTag(std::string_view tag) const {
     std::vector<Entity> found;
+    if (tag != "Untagged") {  // (sin etiqueta estan casi todas)
+        std::vector<entt::entity> few;
+        if (gatherFew<EntityInfo>(registry_, few, [&](const EntityInfo& info) { return info.tag == tag && !info.tag.empty(); })) {
+            sortDepthFirst(few, /*only_active=*/true);
+            found.reserve(few.size());
+            for (const entt::entity e : few) found.push_back(wrap(e));
+            return found;
+        }
+    }
     forEachDepthFirst([&](Entity e) {
         if (e.compareTag(tag) && e.activeInHierarchy()) found.push_back(e);
     });
     return found;
 }
 
+Entity World::firstWithTag(std::string_view tag) const {
+    if (tag != "Untagged" && !tag.empty()) {  // (sin etiqueta estan casi todas)
+        std::vector<entt::entity> few;
+        if (gatherFew<EntityInfo>(registry_, few, [&](const EntityInfo& info) { return info.tag == tag; })) {
+            sortDepthFirst(few, /*only_active=*/false);
+            return few.empty() ? Entity{} : wrap(few.front());
+        }
+    }
+    Entity found;
+    forEachDepthFirst([&](Entity e) {
+        if (!found.valid() && e.tag() == tag) found = e;
+    });
+    return found;
+}
+
 Entity World::findByName(std::string_view name) const {
     Entity found;
+    std::vector<entt::entity> few;
+    if (gatherFew<NameComponent>(registry_, few, [&](const NameComponent& n) { return n.name == name; })) {
+        sortDepthFirst(few, /*only_active=*/false);
+        return few.empty() ? Entity{} : wrap(few.front());
+    }
     forEachDepthFirst([&](Entity e) {
         if (!found.valid() && e.name() == name) {
             found = e;

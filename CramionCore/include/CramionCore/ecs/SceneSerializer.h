@@ -45,6 +45,10 @@ bool saveScene(const World& world, const std::filesystem::path& path, std::strin
 // y sube su generacion (World::sceneGeneration). Para deshacer o parar Play
 // (misma escena, las teselas se quedan) usar deserializeWorld.
 bool loadScene(World& world, const std::filesystem::path& path, std::string* error = nullptr);
+// Empieza a leer y entender ese archivo en otro hilo; el loadScene siguiente, si es
+// el mismo y no cambio, lo recoge hecho (en un mapa de 30.000 objetos es un segundo
+// que se solapa con crear el renderizador). Uno a la vez: el de antes se tira.
+void readSceneAhead(const std::filesystem::path& path);
 
 // Una entidad y sus hijos (copiar/pegar, prefabs). pasteEntities crea copias
 // con UUIDs nuevos bajo `parent` y devuelve la raiz.

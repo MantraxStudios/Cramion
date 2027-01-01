@@ -17,6 +17,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
 namespace cramion::jobs {
 
 namespace {
@@ -29,6 +33,15 @@ cvar::CVar<int> g_io_threads("stream.IoThreads", -1,
                              "Hilos de disco del streaming (-1 = automatico: 2, o 1 en equipos de 4 hilos o menos; "
                              "0 = en el hilo que llama)",
                              cvar::Saved, -1, 8);
+
+// Espera cortisima sin soltar el nucleo.
+inline void pause() {
+#if defined(_M_X64) || defined(__x86_64__)
+    _mm_pause();
+#else
+    std::this_thread::yield();
+#endif
+}
 
 std::string environment(const char* name) {
 #ifdef _WIN32
@@ -48,6 +61,23 @@ struct Job {
     std::function<void()> fn;
     JobHandle counter;
     const char* name = nullptr;
+};
+
+// Un parallelFor en marcha. Hasta la 4.1 cada trozo era una tarea suelta (reservarla,
+// bloquear la cola, avisar a un hilo, borrarla): con 60 trozos, quien llama perdia
+// unos 0,1 ms solo en repartir. Ahora se apunta una vez y cada hilo que entra va
+// pidiendo trozos con un contador.
+struct Region {
+    const std::function<void(std::size_t, std::size_t)>* body = nullptr;
+    std::size_t count = 0;
+    std::size_t chunk = 0;
+    std::size_t chunks = 0;
+    int helpers = 0;  // hilos que aun pueden entrar (con el mutex de la cola)
+    // La primera excepcion de un trozo que no es el 0 (la escribe quien gana failed).
+    std::exception_ptr error;
+    std::atomic<bool> failed{false};
+    alignas(64) std::atomic<std::size_t> next{1};  // el 0 lo hace quien llama
+    alignas(64) std::atomic<std::size_t> finished{0};
 };
 
 // -----------------------------------------------------------------------------
@@ -165,6 +195,29 @@ void recordFailure(const Job& job, std::exception_ptr error, bool io) {
     }
 }
 
+// Trozos de un parallelFor hasta que no queden. Si uno lanza, se avisa y los demas
+// siguen (quien llama la vuelve a lanzar al final).
+void runChunks(Region& region, std::atomic<std::uint64_t>& executed) {
+    const char* outer = t_current_task;
+    t_current_task = "parallelFor";
+    for (;;) {
+        const std::size_t i = region.next.fetch_add(1, std::memory_order_relaxed);
+        if (i >= region.chunks) break;
+        const std::size_t begin = i * region.chunk;
+        try {
+            (*region.body)(begin, std::min(region.count, begin + region.chunk));
+        } catch (...) {
+            const std::exception_ptr error = std::current_exception();
+            recordFailure(Job{nullptr, nullptr, "parallelFor"}, error, false);
+            if (!region.failed.exchange(true, std::memory_order_acq_rel)) region.error = error;
+        }
+        executed.fetch_add(1, std::memory_order_relaxed);
+        // Lo ultimo: con todos terminados, quien llama se va y `body` deja de existir.
+        region.finished.fetch_add(1, std::memory_order_release);
+    }
+    t_current_task = outer;
+}
+
 // Vuelve a lanzar en quien espera la primera excepcion del grupo.
 void rethrowIfFailed(const JobHandle& handle) {
     if (handle && handle->failed() && handle->error) std::rethrow_exception(handle->error);
@@ -250,6 +303,51 @@ public:
             ++queued_;
         }
         cv_.notify_one();
+    }
+
+    // parallelFor de `count` en trozos de `chunk` (mas de uno, y con hilos).
+    void forRegion(std::size_t count, std::size_t chunk, const std::function<void(std::size_t, std::size_t)>& body) {
+        const auto region = std::make_shared<Region>();
+        region->body = &body;
+        region->count = count;
+        region->chunk = chunk;
+        region->chunks = (count + chunk - 1) / chunk;
+        region->helpers = static_cast<int>(std::min<std::size_t>(region->chunks - 1, static_cast<std::size_t>(worker_count_)));
+        int wake = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            regions_.push_back(region);
+            wake = std::min(sleeping_, region->helpers);
+        }
+        // (Medido: avisar uno a uno desde aqui va mejor que notify_all y que pasarse el
+        // aviso de un hilo a otro. Los 60 trozos de 2 us, de 131 us en la 4.1 a 33.)
+        for (int i = 0; i < wake; ++i) cv_.notify_one();
+        std::exception_ptr own;
+        try {
+            body(0, std::min(chunk, count));
+        } catch (...) {
+            own = std::current_exception();
+        }
+        region->finished.fetch_add(1, std::memory_order_release);
+        runChunks(*region, executed_);
+        {
+            // Ya no quedan trozos por pedir: que no entre nadie mas.
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (const auto it = std::find(regions_.begin(), regions_.end(), region); it != regions_.end()) {
+                regions_.erase(it);
+            }
+        }
+        // Los que estan a medias en otros hilos (usan `body`, de quien llama).
+        for (int spins = 0; region->finished.load(std::memory_order_acquire) < region->chunks; ++spins) {
+            if (spins < 4000) {
+                pause();
+            } else {
+                std::this_thread::yield();
+            }
+        }
+        // Va primero la del trozo propio; la de los otros ya salio en el log.
+        if (own) std::rethrow_exception(own);
+        if (region->failed.load(std::memory_order_acquire) && region->error) std::rethrow_exception(region->error);
     }
 
     // Ejecuta una tarea del grupo `group` si hay en la cola; false si no.
@@ -342,16 +440,32 @@ private:
         installWorkerTerminate(io_);
         for (;;) {
             Job job;
+            std::shared_ptr<Region> region;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                cv_.wait(lock, [this] { return quit_ || queued_ > 0; });
-                if (!popLocked(job)) {
+                ++sleeping_;
+                cv_.wait(lock, [this] { return quit_ || queued_ > 0 || !regions_.empty(); });
+                --sleeping_;
+                if (!takeLocked(region, job)) {
                     if (quit_) return;
                     continue;
                 }
             }
-            run(job);
+            if (region) {
+                runChunks(*region, executed_);
+            } else {
+                run(job);
+            }
         }
+    }
+
+    // Un sitio en un parallelFor o, si no hay, una tarea.
+    bool takeLocked(std::shared_ptr<Region>& region, Job& job) {
+        if (regions_.empty()) return popLocked(job);
+        // Los parallelFor, antes que las tareas: quien llama espera.
+        region = regions_.front();
+        if (--region->helpers <= 0) regions_.pop_front();
+        return true;
     }
 
     bool io_ = false;
@@ -360,6 +474,8 @@ private:
     std::condition_variable cv_;
     std::array<std::deque<Job>, kPriorities> queues_;
     int queued_ = 0;
+    std::deque<std::shared_ptr<Region>> regions_;  // parallelFor en los que aun se puede entrar
+    int sleeping_ = 0;                             // hilos en cv_.wait
     std::vector<std::thread> workers_;
     std::atomic<bool> started_{false};
     std::atomic<std::uint64_t> executed_{0};
@@ -413,30 +529,7 @@ void parallelFor(std::size_t count, std::size_t grain, const std::function<void(
     // Unos 4 trozos por hilo (reparte bien si unos tardan mas que otros).
     const std::size_t target_chunks = static_cast<std::size_t>(workers + 1) * 4;
     const std::size_t chunk = std::max(grain, (count + target_chunks - 1) / target_chunks);
-    JobHandle group = std::make_shared<JobCounter>();
-    std::size_t begin = chunk;  // el primer trozo lo hace quien llama
-    for (; begin < count; begin += chunk) {
-        const std::size_t end = std::min(count, begin + chunk);
-        // High: quien llama espera (no debe quedar detras del streaming).
-        schedule([&body, begin, end] { body(begin, end); }, group, Priority::High, "parallelFor");
-    }
-    // Si el trozo propio lanza, hay que esperar a los demas antes de salir:
-    // usan `body` por referencia y quien llama lo destruiria al desenrollar.
-    std::exception_ptr own;
-    try {
-        body(0, std::min(chunk, count));
-    } catch (...) {
-        own = std::current_exception();
-    }
-    if (own) {
-        try {
-            wait(group);
-        } catch (...) {
-            // Va primero la del trozo propio; la de los otros ya salio en el log.
-        }
-        std::rethrow_exception(own);
-    }
-    wait(group);
+    pool().forRegion(count, chunk, body);
 }
 
 int workerCount() {

@@ -39,21 +39,25 @@ constexpr float kFarSunTurn[scene::kFarShadowLevels] = {0.1f, 0.2f, 0.3f};
 // Lo que puede alejarse la camara del centro (parte del radio).
 constexpr float kFarMove = 1.0f / 14.0f;
 constexpr float kFarMoveUrgent = 0.35f;
+// Radio en pantalla (px) desde el que lo rigido que se mueve tiene sombra lejana.
+constexpr float kMobileFarPixels = 5.0f;
+// A trozos: como mucho estas franjas, y mas o menos cuantos triangulos en cada una.
+constexpr std::uint32_t kFarStripsMax = 12;
 
 }  // namespace
 
-bool VulkanRenderer::animatedShadowFar(const ActorDraw& draw, float texel) const {
-    if (draw.bounds_radius < 1.5f * texel) return false;
-    const float depth = core::dot(draw.bounds_center - shadow_view_position_, shadow_view_forward_);
-    const float reach = draw.bounds_radius * (1.0f + 2.0f * shadow_length_per_meter_) + 1.0f;
+bool VulkanRenderer::animatedShadowFar(const Vec3& center, float radius, float texel) const {
+    if (radius < 1.5f * texel) return false;
+    const float depth = core::dot(center - shadow_view_position_, shadow_view_forward_);
+    const float reach = radius * (1.0f + 2.0f * shadow_length_per_meter_) + 1.0f;
     return depth + reach >= cascades_.cascade(scene::kShadowCascadeCount - 1).split_distance * 0.85f;
 }
 
 float VulkanRenderer::farShadowContent(const Vec3& from) const {
     float reach = terrain_pass_.farthestShadowDistance(from);
-    for (const ActorDraw& draw : actor_draws_) {
-        if (!draw.per_submesh || !draw.cast_shadows || draw.bounds_radius < 2.0f) continue;
-        reach = std::max(reach, core::length(draw.bounds_center - from) + std::min(draw.bounds_radius, 2000.0f));
+    for (const DrawLite& draw : draw_lites_) {
+        if ((draw.flags & (kLiteRigid | kLiteCasts | kLiteMobile)) != (kLiteRigid | kLiteCasts) || draw.radius < 2.0f) continue;
+        reach = std::max(reach, core::length(draw.center - from) + std::min(draw.radius, 2000.0f));
     }
     if (!foliage_pass_.empty()) reach = std::max(reach, foliage_pass_.settings().max_distance);
     if (!voxel_pass_.empty()) reach = std::max(reach, 512.0f);
@@ -71,12 +75,14 @@ void VulkanRenderer::planFarShadows(const scene::Camera& camera, const scene::Di
         if (!still_view_ || capturing_ || covered) return;
         far_borrowed_ = true;
         far_level_valid_ = {};
+        far_job_.level = -1;
         far_content_next_ = 0;
     }
     const float reach = cascades_.cascade(scene::kShadowCascadeCount - 1).split_distance;
     const auto off = [this]() {
         far_level_count_ = 0;
         far_level_valid_ = {};
+        far_job_.level = -1;
         far_animated_on_ = false;
         foliage_pass_.setShadowReach(foliageShadowReach());
     };
@@ -140,6 +146,29 @@ void VulkanRenderer::planFarShadows(const scene::Camera& camera, const scene::Di
         far_due_[i] = true;
         far_last_redraw_ = now;
     };
+    // --- El que se esta rehaciendo a trozos: su franja de este frame ---
+    FarShadowJob& job = far_job_;
+    const bool missed = job.draw;  // la de antes no se llego a grabar: otra vez la misma
+    job.draw = false;
+    if (job.level >= 0 && (static_cast<std::uint32_t>(job.level) >= far_level_count_ || !far_level_valid_[static_cast<std::size_t>(job.level)] ||
+                           !shadow_map_.hasFarWork() || job.edges.size() < 2 || job.edges.back() != tile_size ||
+                           core::length(position - job.fit.center) > job.fit.radius * kFarMoveUrgent)) {
+        job.level = -1;
+    }
+    if (job.level >= 0) {
+        if (!missed) ++job.strip;
+        setFarStrip(tile_size);
+        if (job.last()) {
+            // Con la ultima, el nivel nuevo entero empieza a valer (recordFarStrip lo
+            // copia antes de que nadie lo lea). `stale` se queda como este: lo que se
+            // haya movido dentro mientras tanto.
+            const auto done = static_cast<std::size_t>(job.level);
+            far_levels_[done] = job.fit;
+            far_level_light_[done] = job.light;
+            far_level_frame_[done] = now;
+            far_last_redraw_ = now;
+        }
+    }
     int chosen = -1;
     for (std::uint32_t i = 0; i < far_level_count_; ++i) {
         const scene::FarShadowLevel& level = far_levels_[i];
@@ -149,7 +178,7 @@ void VulkanRenderer::planFarShadows(const scene::Camera& camera, const scene::Di
             redraw(i);
             continue;
         }
-        if (chosen >= 0 || now - far_level_frame_[i] < kFarLevelGap[i] * interval) continue;
+        if (chosen >= 0 || job.level >= 0 || now - far_level_frame_[i] < kFarLevelGap[i] * interval) continue;
         const float turned = std::cos(kFarSunTurn[i] * std::numbers::pi_v<float> / 180.0f);
         // (La firma del terreno recorre sus trozos: un nivel por frame.)
         if (moved > level.radius * kFarMove || core::dot(light, far_level_light_[i]) < turned ||
@@ -160,7 +189,27 @@ void VulkanRenderer::planFarShadows(const scene::Camera& camera, const scene::Di
             chosen = static_cast<int>(i);
         }
     }
-    if (chosen >= 0 && now - far_last_redraw_ >= kFarAnyGap) redraw(static_cast<std::uint32_t>(chosen));
+    if (chosen >= 0 && now - far_last_redraw_ >= kFarAnyGap) {
+        // A trozos si son muchos triangulos; si no, de una vez.
+        const auto i = static_cast<std::uint32_t>(chosen);
+        job.edges.clear();
+        if (far_slices_ && !isolated() && render_texture_target_ < 0) {
+            job.fit = scene::fitFarShadow(position, light, radii[i], tile_size);
+            job.light = light;
+            job.level = chosen;
+            planFarStrips(tile_size);
+        }
+        if (job.edges.size() > 2 && shadow_map_.createFarWork(device_)) {
+            job.strip = 0;
+            job.terrain_signature = terrain_pass_.sunShadowSignature(
+                job.fit.light_view_projection, scene::shadowVolume(job.fit, light), job.fit.texel_world_size, sun_shadow_layers_);
+            far_level_stale_[i] = false;
+            setFarStrip(tile_size);
+        } else {
+            job.level = -1;
+            redraw(i);
+        }
+    }
 
     // Los arboles se dan sombra a si mismos en los mapas mientras un texel mida
     // menos que un grupo de hojas; mas lejos, la del propio shader de la copa.
@@ -173,17 +222,22 @@ void VulkanRenderer::planFarShadows(const scene::Camera& camera, const scene::Di
     }
 
     // --- Lo animado: el cuarto mas pequeno que cubre a todos y su sombra ---
+    const float pixels_per_unit =
+        std::abs(camera.projection().m[1][1]) * 0.5f * static_cast<float>(std::max(render_extent_.height, 1u));
     float need = 0.0f;
-    for (const ActorDraw& draw : actor_draws_) {
-        if (draw.per_submesh || !draw.cast_shadows || draw.opacity <= 0.002f ||
-            !scene::layersVisible(draw.layers, sun_shadow_layers_)) {
+    for (const std::uint32_t d : animated_casters_) {
+        const DrawLite& draw = draw_lites_[d];
+        if ((draw.flags & kLiteShown) == 0 || !scene::layersVisible(draw.layers, sun_shadow_layers_)) {
             continue;
         }
-        const float wanted = core::length(draw.bounds_center - position) +
-                             draw.bounds_radius * (1.0f + 2.0f * shadow_length_per_meter_);
+        const float distance = core::length(draw.center - position);
+        // Un coche a 600 m no agranda el cuarto: los de cerca perderian detalle por
+        // una sombra de tres pixeles.
+        if ((draw.flags & kLiteMobile) != 0 && draw.radius * pixels_per_unit < kMobileFarPixels * distance) continue;
+        const float wanted = distance + draw.radius * (1.0f + 2.0f * shadow_length_per_meter_);
         const float radius = std::max(wanted, reach * 2.0f);
         if (radius <= std::max(kFarAnimatedMax, reach * 2.0f) &&
-            animatedShadowFar(draw, 2.0f * radius / static_cast<float>(std::max(tile_size, 1u)))) {
+            animatedShadowFar(draw.center, draw.radius, 2.0f * radius / static_cast<float>(std::max(tile_size, 1u)))) {
             need = std::max(need, radius);
         }
     }
@@ -227,30 +281,156 @@ void VulkanRenderer::prepareFarShadowLayer(const vk::raii::CommandBuffer& cmd) {
     compat::pipelineBarrier(cmd, dependency);
 }
 
-void VulkanRenderer::recordFarShadows(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
-    if (!shadow_map_.hasFarLayer() || std::none_of(far_due_.begin(), far_due_.end(), [](bool due) { return due; })) return;
+// Reparte un nivel en franjas con parecido trabajo: por los triangulos de lo que cae
+// en cada columna del cuarto. Una sola franja = de una vez.
+void VulkanRenderer::planFarStrips(std::uint32_t tile_size) {
+    FarShadowJob& job = far_job_;
+    constexpr std::size_t kColumns = 64;
+    std::array<float, kColumns> cost{};
+    const int previous = shadow_cascade_drawing_;
+    shadow_cascade_drawing_ = static_cast<int>(scene::kShadowCascadeCount) + job.level;
+    const std::vector<std::uint32_t>& casters = shadowCasters(job.fit.texel_world_size, ShadowActors::Static, sun_shadow_layers_);
+    shadow_cascade_drawing_ = previous;
+    const core::Mat4& m = job.fit.light_view_projection;
+    const float half = 0.5f * static_cast<float>(kColumns);
+    for (const std::uint32_t d : casters) {
+        const DrawLite& lite = draw_lites_[d];
+        const float y = m.m[0][1] * lite.center.x + m.m[1][1] * lite.center.y + m.m[2][1] * lite.center.z + m.m[3][1];
+        const float size = lite.radius / job.fit.radius;
+        if (std::abs(y) > 1.0f + size) continue;
+        const float x = m.m[0][0] * lite.center.x + m.m[1][0] * lite.center.y + m.m[2][0] * lite.center.z + m.m[3][0];
+        if (std::abs(x) > 1.0f + size) continue;
+        const SkinnedModel& model = skinned_models_[lite.model];
+        const std::uint32_t lod = shadowLod(model, actor_draws_[d].max_scale, job.fit.texel_world_size * 0.5f);
+        std::uint64_t indices = 0;
+        for (const asset::SubMesh& submesh : model.lodSubmeshes(lod)) indices += submesh.index_count;
+        // (Un dibujo cuesta aunque tenga pocos triangulos.)
+        const float triangles = static_cast<float>(indices / 3) + 200.0f;
+        const auto column = [&](float v) {
+            return static_cast<std::size_t>(std::clamp((v + 1.0f) * half, 0.0f, static_cast<float>(kColumns - 1)));
+        };
+        const std::size_t first = column(x - size);
+        const std::size_t last = column(x + size);
+        for (std::size_t c = first; c <= last; ++c) cost[c] += triangles / static_cast<float>(last - first + 1);
+    }
+    // Terreno, bloques y arboles: no se sabe cuanto, asi que a partes iguales.
+    const float per_strip = hardware_.tier == HardwareTier::Ultra || hardware_.tier == HardwareTier::High ? 1.5e6f
+                            : hardware_.tier == HardwareTier::Medium                                     ? 8.0e5f
+                                                                                                          : 4.0e5f;
+    const float rest = (foliage_pass_.empty() ? 0.0f : 4.0f * per_strip) + (voxel_pass_.empty() ? 0.0f : 4.0f * per_strip) +
+                       0.25f * per_strip;
+    float total = 0.0f;
+    for (float& c : cost) {
+        c += rest / static_cast<float>(kColumns);
+        total += c;
+    }
+    const auto strips = static_cast<std::uint32_t>(
+        std::clamp(std::ceil(total / per_strip), 1.0f, static_cast<float>(kFarStripsMax)));
+    job.edges.assign(1, 0u);
+    float done = 0.0f;
+    for (std::size_t c = 0; c + 1 < kColumns && job.edges.size() < strips; ++c) {
+        done += cost[c];
+        if (done >= total * static_cast<float>(job.edges.size()) / static_cast<float>(strips)) {
+            job.edges.push_back(static_cast<std::uint32_t>((c + 1) * tile_size / kColumns));
+        }
+    }
+    job.edges.push_back(tile_size);
+}
+
+// La franja de este frame: el trozo del cuarto, con su propia matriz (lo de fuera se
+// descarta como si el mapa solo fuera ella).
+void VulkanRenderer::setFarStrip(std::uint32_t tile_size) {
+    FarShadowJob& job = far_job_;
+    job.draw = true;
+    const float from = 2.0f * static_cast<float>(job.edges[job.strip]) / static_cast<float>(tile_size) - 1.0f;
+    const float to = 2.0f * static_cast<float>(job.edges[job.strip + 1]) / static_cast<float>(tile_size) - 1.0f;
+    const float scale = 2.0f / (to - from);
+    const float shift = -(to + from) / (to - from);
+    job.strip_view_projection = job.fit.light_view_projection;
+    for (int c = 0; c < 4; ++c) {
+        float* column = job.strip_view_projection.m[c];
+        column[0] = scale * column[0] + shift * column[3];
+    }
+}
+
+void VulkanRenderer::recordFarStrip(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
     using Stage = vk::PipelineStageFlagBits2;
     using Access = vk::AccessFlagBits2;
-    vk::ImageMemoryBarrier2 barrier{};
-    barrier.srcStageMask = Stage::eFragmentShader | Stage::eComputeShader;
-    barrier.srcAccessMask = Access::eShaderSampledRead;
-    barrier.dstStageMask = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
-    barrier.dstAccessMask = Access::eDepthStencilAttachmentWrite | Access::eDepthStencilAttachmentRead;
-    barrier.oldLayout = compat::depthReadOnlyLayout();
-    barrier.newLayout = compat::depthAttachmentLayout();
-    barrier.image = *shadow_map_.image().handle();
-    barrier.subresourceRange =
-        vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eDepth, 0, 1, scene::kFarShadowLayer, 1};
-    vk::DependencyInfo dependency{};
-    dependency.setImageMemoryBarriers(barrier);
-    compat::pipelineBarrier(cmd, dependency);
-    for (std::uint32_t tile = 0; tile < scene::kFarShadowTiles; ++tile) {
-        if (far_due_[tile]) drawFarShadowTile(cmd, frame_index, tile);
+    FarShadowJob& job = far_job_;
+    const std::uint32_t size = shadow_map_.farTileSize();
+    const vk::Image work = *shadow_map_.farWork().handle();
+    const auto barrier = [&](vk::Image image, std::uint32_t layer, vk::ImageLayout from, vk::ImageLayout to,
+                             vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access, vk::PipelineStageFlags2 dst_stage,
+                             vk::AccessFlags2 dst_access) {
+        vk::ImageMemoryBarrier2 b{src_stage, src_access, dst_stage, dst_access, from, to};
+        b.image = image;
+        b.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eDepth, 0, 1, layer, 1};
+        vk::DependencyInfo dependency{};
+        dependency.setImageMemoryBarriers(b);
+        compat::pipelineBarrier(cmd, dependency);
+    };
+    const vk::PipelineStageFlags2 depth_stages = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
+    const vk::AccessFlags2 depth_access = Access::eDepthStencilAttachmentWrite | Access::eDepthStencilAttachmentRead;
+    // (Tras la primera, lo ya dibujado se queda; la imagen acaba cada vuelta como
+    // origen de copia, y la primera franja descarta todo.)
+    barrier(work, 0, job.strip == 0 ? vk::ImageLayout::eUndefined : compat::depthAttachmentLayout(),
+            compat::depthAttachmentLayout(), job.strip == 0 ? depth_stages | Stage::eTransfer : depth_stages,
+            job.strip == 0 ? vk::AccessFlags2(Access::eNone) : vk::AccessFlags2(Access::eDepthStencilAttachmentWrite),
+            depth_stages, depth_access);
+    const std::uint32_t from = job.edges[job.strip];
+    const vk::Rect2D area{vk::Offset2D{static_cast<std::int32_t>(from), 0}, vk::Extent2D{job.edges[job.strip + 1] - from, size}};
+    const auto tile = static_cast<std::uint32_t>(job.level);
+    drawFarShadowArea(cmd, frame_index, shadow_map_.farWork().view(), area, tile, job.fit, job.light, job.strip_view_projection);
+    if (!job.last()) return;
+
+    // Entero: a su cuarto.
+    const vk::Image map = *shadow_map_.image().handle();
+    barrier(work, 0, compat::depthAttachmentLayout(), vk::ImageLayout::eTransferSrcOptimal, Stage::eLateFragmentTests,
+            Access::eDepthStencilAttachmentWrite, Stage::eTransfer, Access::eTransferRead);
+    barrier(map, scene::kFarShadowLayer, compat::depthReadOnlyLayout(), vk::ImageLayout::eTransferDstOptimal,
+            Stage::eFragmentShader | Stage::eComputeShader, Access::eShaderSampledRead, Stage::eTransfer, Access::eTransferWrite);
+    vk::ImageCopy region{};
+    region.srcSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eDepth, 0, 0, 1};
+    region.dstSubresource = vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eDepth, 0, scene::kFarShadowLayer, 1};
+    region.dstOffset = vk::Offset3D{static_cast<std::int32_t>((tile & 1u) * size), static_cast<std::int32_t>((tile >> 1) * size), 0};
+    region.extent = vk::Extent3D{size, size, 1};
+    cmd.copyImage(work, vk::ImageLayout::eTransferSrcOptimal, map, vk::ImageLayout::eTransferDstOptimal, region);
+    barrier(map, scene::kFarShadowLayer, vk::ImageLayout::eTransferDstOptimal, compat::depthReadOnlyLayout(), Stage::eTransfer,
+            Access::eTransferWrite, Stage::eFragmentShader | Stage::eComputeShader, Access::eShaderSampledRead);
+    far_terrain_signature_[tile] = job.terrain_signature;
+    job.level = -1;
+}
+
+void VulkanRenderer::recordFarShadows(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index) {
+    const bool tiles = std::any_of(far_due_.begin(), far_due_.end(), [](bool due) { return due; });
+    const bool strip = far_job_.draw && far_job_.level >= 0;
+    if (!shadow_map_.hasFarLayer() || (!tiles && !strip)) return;
+    if (strip) recordFarStrip(cmd, frame_index);
+    far_job_.draw = false;
+    if (tiles) {
+        using Stage = vk::PipelineStageFlagBits2;
+        using Access = vk::AccessFlagBits2;
+        vk::ImageMemoryBarrier2 barrier{};
+        barrier.srcStageMask = Stage::eFragmentShader | Stage::eComputeShader;
+        barrier.srcAccessMask = Access::eShaderSampledRead;
+        barrier.dstStageMask = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
+        barrier.dstAccessMask = Access::eDepthStencilAttachmentWrite | Access::eDepthStencilAttachmentRead;
+        barrier.oldLayout = compat::depthReadOnlyLayout();
+        barrier.newLayout = compat::depthAttachmentLayout();
+        barrier.image = *shadow_map_.image().handle();
+        barrier.subresourceRange =
+            vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eDepth, 0, 1, scene::kFarShadowLayer, 1};
+        vk::DependencyInfo dependency{};
+        dependency.setImageMemoryBarriers(barrier);
+        compat::pipelineBarrier(cmd, dependency);
+        for (std::uint32_t tile = 0; tile < scene::kFarShadowTiles; ++tile) {
+            if (far_due_[tile]) drawFarShadowTile(cmd, frame_index, tile);
+        }
+        std::swap(barrier.srcStageMask, barrier.dstStageMask);
+        std::swap(barrier.srcAccessMask, barrier.dstAccessMask);
+        std::swap(barrier.oldLayout, barrier.newLayout);
+        compat::pipelineBarrier(cmd, dependency);
     }
-    std::swap(barrier.srcStageMask, barrier.dstStageMask);
-    std::swap(barrier.srcAccessMask, barrier.dstAccessMask);
-    std::swap(barrier.oldLayout, barrier.newLayout);
-    compat::pipelineBarrier(cmd, dependency);
     far_due_ = {};
     markPass(cmd, frame_index, "Sombras lejanas");
 }
@@ -258,12 +438,26 @@ void VulkanRenderer::recordFarShadows(const vk::raii::CommandBuffer& cmd, std::u
 void VulkanRenderer::drawFarShadowTile(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index, std::uint32_t tile) {
     const bool animated = tile == scene::kFarShadowLevels;
     const scene::FarShadowLevel& level = animated ? far_animated_ : far_levels_[tile];
+    const core::Vec3 light = animated ? Vec3{} : far_level_light_[tile];
     const std::uint32_t size = shadow_map_.farTileSize();
     // Solo este cuarto: lo demas de la capa se conserva.
     const vk::Rect2D area{vk::Offset2D{static_cast<std::int32_t>((tile & 1u) * size), static_cast<std::int32_t>((tile >> 1) * size)},
                           vk::Extent2D{size, size}};
+    drawFarShadowArea(cmd, frame_index, shadow_map_.cascadeView(scene::kFarShadowLayer), area, tile, level, light,
+                      level.light_view_projection);
+    if (!animated) {
+        far_terrain_signature_[tile] = terrain_pass_.sunShadowSignature(
+            level.light_view_projection, scene::shadowVolume(level, light), level.texel_world_size, sun_shadow_layers_);
+    }
+}
+
+void VulkanRenderer::drawFarShadowArea(const vk::raii::CommandBuffer& cmd, std::uint32_t frame_index,
+                                       const vk::raii::ImageView& view, const vk::Rect2D& area, std::uint32_t tile,
+                                       const scene::FarShadowLevel& level, const Vec3& light,
+                                       const core::Mat4& view_projection) {
+    const bool animated = tile == scene::kFarShadowLevels;
     vk::RenderingAttachmentInfo depth{};
-    depth.imageView = *shadow_map_.cascadeView(scene::kFarShadowLayer);
+    depth.imageView = *view;
     depth.imageLayout = compat::depthAttachmentLayout();
     depth.loadOp = vk::AttachmentLoadOp::eClear;
     depth.storeOp = vk::AttachmentStoreOp::eStore;
@@ -272,32 +466,24 @@ void VulkanRenderer::drawFarShadowTile(const vk::raii::CommandBuffer& cmd, std::
     rendering.renderArea = area;
     rendering.layerCount = 1;
     rendering.pDepthAttachment = &depth;
-    compat::beginRendering(cmd, rendering);
-    cmd.setViewport(0, vk::Viewport{static_cast<float>(area.offset.x), static_cast<float>(area.offset.y),
-                                    static_cast<float>(size), static_cast<float>(size), 0.0f, 1.0f});
-    cmd.setScissor(0, area);
-
-    // Con un numero de cascada fuera de las cuatro, recordActorShadows no recorta
-    // por el trozo de vista: aqui entra todo lo que cae en el mapa.
-    const int previous_cascade = shadow_cascade_drawing_;
-    shadow_cascade_drawing_ = static_cast<int>(scene::kShadowCascadeCount + tile);
-    recordActorShadows(cmd, frame_index, level.light_view_projection, {}, 0.0f, level.texel_world_size,
-                       animated ? ShadowActors::Animated : ShadowActors::Static, sun_shadow_layers_);
-    shadow_cascade_drawing_ = previous_cascade;
+    // Con un numero de cascada fuera de las cuatro, los actores no se recortan por
+    // el trozo de vista: aqui entra todo lo que cae en el mapa.
+    beginSunMap(cmd, frame_index, rendering,
+                vk::Viewport{static_cast<float>(area.offset.x), static_cast<float>(area.offset.y),
+                             static_cast<float>(area.extent.width), static_cast<float>(area.extent.height), 0.0f, 1.0f},
+                area, static_cast<int>(scene::kShadowCascadeCount + tile), view_projection, level.texel_world_size,
+                animated ? ShadowActors::Animated : ShadowActors::Static);
     if (!animated) {
         const vk::raii::DescriptorSet& frame_set = skin_sets_[frame_index];
-        const scene::SunShadowVolume volume = scene::shadowVolume(level, far_level_light_[tile]);
-        far_terrain_signature_[tile] = terrain_pass_.sunShadowSignature(level.light_view_projection, volume,
-                                                                        level.texel_world_size, sun_shadow_layers_);
-        terrain_pass_.recordShadow(cmd, frame_index, frame_set, level.light_view_projection, false, sun_shadow_layers_,
-                                   &volume);
+        const scene::SunShadowVolume volume = scene::shadowVolume(level, light);
+        terrain_pass_.recordShadow(cmd, frame_index, frame_set, view_projection, false, sun_shadow_layers_, &volume);
         // Los bloques llegan a unos cientos de metros: los dos primeros.
         if (tile < 2 && scene::layersVisible(voxel_layers_, sun_shadow_layers_)) {
-            voxel_pass_.recordShadow(cmd, frame_index, frame_set, level.light_view_projection, /*sun=*/true,
+            voxel_pass_.recordShadow(cmd, frame_index, frame_set, view_projection, /*sun=*/true,
                                      [&volume](const core::Aabb& box) { return volume.reaches(box); });
         }
         if (scene::layersVisible(foliage_layers_, sun_shadow_layers_)) {
-            foliage_pass_.recordShadow(cmd, frame_index, frame_set, level.light_view_projection,
+            foliage_pass_.recordShadow(cmd, frame_index, frame_set, view_projection,
                                        static_cast<int>(FoliagePass::kFarShadowView + tile));
         }
     }
@@ -343,12 +529,14 @@ void VulkanRenderer::recordFoliageShadowCull(const vk::raii::CommandBuffer& cmd,
     }
     for (std::uint32_t i = 0; i < scene::kFarShadowLevels; ++i) {
         FoliagePass::ShadowView& view = views[FoliagePass::kFarShadowView + i];
-        view.due = casts && far_level_count_ > 0 && far_due_[i];
-        view.light_view_projection = far_levels_[i].light_view_projection;
-        view.sun = scene::shadowVolume(far_levels_[i], far_level_light_[i]);
-        view.min_radius = far_levels_[i].texel_world_size;
+        const bool strip = far_job_.draw && far_job_.level == static_cast<int>(i);
+        const scene::FarShadowLevel& level = strip ? far_job_.fit : far_levels_[i];
+        view.due = casts && far_level_count_ > 0 && (far_due_[i] || strip);
+        view.light_view_projection = strip ? far_job_.strip_view_projection : level.light_view_projection;
+        view.sun = scene::shadowVolume(level, strip ? far_job_.light : far_level_light_[i]);
+        view.min_radius = level.texel_world_size;
         view.trunk_level = 2;
-        view.trunks = far_levels_[i].texel_world_size < 0.45f;
+        view.trunks = level.texel_world_size < 0.45f;
     }
     // Mapa del cielo: desde arriba, los de alrededor.
     FoliagePass::ShadowView& sky = views[FoliagePass::kSkyShadowView];

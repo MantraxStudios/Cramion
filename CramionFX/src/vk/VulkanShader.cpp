@@ -1,6 +1,7 @@
 #include "CramionFX/vk/VulkanShader.h"
 #include <CramionFX/core/Vfs.h>
 
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/VulkanCompat.h"
 #include "CramionFX/vk/VulkanDevice.h"
 
@@ -57,7 +58,7 @@ std::filesystem::path directory() {
 #endif
 }
 
-vk::raii::ShaderModule loadModule(const VulkanDevice& device, const std::string& file_name) {
+std::vector<std::uint32_t> readCode(const std::string& file_name) {
     // Modo compatible (moviles, GPU antiguas): la version de shaders/compat
     // (SPIR-V 1.0, sin demote, con los recursos de CRAMION_COMPAT) si existe.
     std::filesystem::path path = directory() / file_name;
@@ -85,7 +86,12 @@ vk::raii::ShaderModule loadModule(const VulkanDevice& device, const std::string&
     if (!file) {
         throw std::runtime_error("Error leyendo el shader: " + path.string());
     }
+    return code;
+}
 
+vk::raii::ShaderModule loadModule(const VulkanDevice& device, const std::string& file_name) {
+    if (PipelineBatch* batch = PipelineBatch::current()) return batch->loadModule(file_name);
+    const std::vector<std::uint32_t> code = readCode(file_name);
     vk::ShaderModuleCreateInfo create_info{};
     create_info.setCode(code);
 

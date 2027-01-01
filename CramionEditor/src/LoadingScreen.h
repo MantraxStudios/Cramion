@@ -113,8 +113,16 @@ private:
     int painted_height_ = 0;
     std::array<unsigned char, 3> background_color_{kBannerBackground[0], kBannerBackground[1], kBannerBackground[2]};
 #if defined(_WIN32)
+    void paintBackground(HDC dc, int w, int h);
+
     ULONG_PTR gdiplus_token_ = 0;
     std::unique_ptr<Gdiplus::Bitmap> image_;
+    // El fondo ya compuesto (color + imagen escalada) para el tamano de la
+    // ventana; se recompone si cambia.
+    HBITMAP background_ = nullptr;
+    int background_width_ = 0;
+    int background_height_ = 0;
+    float image_bottom_ = 0.0f;
 #elif !defined(__ANDROID__)
     // Linux: la imagen en RGBA8 y el fondo ya compuesto (fondo + imagen
     // escalada) para el tamano de la ventana; se recompone si cambia.

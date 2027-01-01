@@ -536,6 +536,76 @@ int main() {
             check(project::repairPackFolder(sums_pack, game, c.repair, {}, &error) && readAll(f) == big,
                   "carpeta: y lo repara");
         }
+        // Otra version del paquete: solo se saca lo que cambio; lo que ya no lleva y lo que
+        // dejo el juego, fuera.
+        {
+            const std::string extra(5000, 'n');
+            const std::string changed = "config=2\n";
+            const std::filesystem::path source = dir / "src" / "Assets";
+            std::ofstream(source / "config2.ini", std::ios::binary) << changed;
+            std::ofstream(source / "nuevo.bin", std::ios::binary) << extra;
+            const std::filesystem::path next = dir / "Siguiente.crpack";
+            const std::vector<project::PackInput> inputs = {{source / "grande.bin", "Assets/grande.bin"},
+                                                            {source / "config2.ini", "Assets/config.ini"},
+                                                            {source / "nuevo.bin", "Assets/vacio.dat/nuevo.bin"},
+                                                            {source / "config2.ini", "ProjectSettings/CVars.json"},
+                                                            {source / "config2.ini", "Juego.crproj"}};
+            check(project::writePack(next, inputs, 3, {}, &error), "actualizar: la version siguiente");
+            const std::string next_id = project::packId(next);
+            std::ofstream(game / "Assets" / "partida.txt", std::ios::binary) << "lo que escribio el juego";
+            const auto when = std::filesystem::last_write_time(game / "Assets" / "grande.bin");
+            std::uint64_t total = 0;
+            for (const project::PackInput& i : inputs) total += std::filesystem::file_size(i.source);
+            std::uint64_t first = ~0ull;
+            std::uint64_t last = 0;
+            project::PackUnpack how;
+            int early = 0;  // veces que aviso, y si entonces estaba solo lo de la raiz
+            how.settings_ready = [&] {
+                early += readAll(game / "Juego.crproj") == changed && readAll(game / "ProjectSettings" / "CVars.json") == changed &&
+                                 !std::filesystem::exists(game / "Assets" / "vacio.dat" / "nuevo.bin")
+                             ? 1
+                             : 100;
+            };
+            const auto progress = [&](std::uint64_t done, const std::string&) {
+                first = std::min(first, done);
+                last = done;
+                return true;
+            };
+            check(project::checkPackFolder(game, next_id, project::PackCheck::Quick).full, "actualizar: la carpeta es de la otra");
+            error.clear();
+            check(project::extractPackFolder(next, game, next_id, progress, &error, 0, 0, &how), "actualizar: descomprime");
+            if (!error.empty()) std::printf("    (%s)\n", error.c_str());
+            check(how.unpacked == extra.size() + 3 * changed.size() && first >= big.size() && last == total,
+                  "actualizar: solo lo que cambio, y la barra empieza por lo que ya estaba");
+            check(early == 1, "actualizar: avisa cuando estan el proyecto y sus ajustes, antes que lo demas");
+            how.settings_ready = {};
+            check(std::filesystem::last_write_time(game / "Assets" / "grande.bin") == when && readAll(game / "Assets" / "grande.bin") == big,
+                  "actualizar: lo que no cambia no se vuelve a escribir");
+            check(readAll(game / "Assets" / "config.ini") == changed && readAll(game / "Assets" / "vacio.dat" / "nuevo.bin") == extra,
+                  "actualizar: lo cambiado y lo nuevo (una carpeta donde habia un archivo)");
+            check(!std::filesystem::exists(game / "Assets" / "partida.txt"),
+                  "actualizar: lo que sobra, fuera");
+            {
+                const project::PackFolderCheck c = project::checkPackFolder(game, next_id, project::PackCheck::Full);
+                check(!c.full && c.repair.empty(), "actualizar: la carpeta queda como recien descomprimida");
+            }
+            // Tocado a mano antes de actualizar: se saca otra vez.
+            {
+                std::fstream s(game / "Assets" / "grande.bin", std::ios::binary | std::ios::in | std::ios::out);
+                s.seekp(3000);
+                s.put(static_cast<char>(big[3000] ^ 0x11));
+            }
+            std::filesystem::last_write_time(game / "Assets" / "grande.bin", when + std::chrono::seconds(7));
+            check(project::extractPackFolder(sums_pack, game, pack_id, {}, &error, 0, 0, &how) &&
+                      how.unpacked == big.size() + small.size() && readAll(game / "Assets" / "grande.bin") == big &&
+                      readAll(game / "Assets" / "config.ini") == small && std::filesystem::is_regular_file(game / "Assets" / "vacio.dat") &&
+                      project::checkPackFolder(game, pack_id, project::PackCheck::Full).repair.empty(),
+                  "actualizar: lo que alguien toco se vuelve a sacar (y un archivo donde habia una carpeta)");
+            bool again = project::extractPackFolder(sums_pack, game, pack_id, {}, &error, 0, 0, &how) && how.unpacked == 0;
+            how.keep = false;
+            again = again && project::extractPackFolder(sums_pack, game, pack_id, {}, &error, 0, 0, &how);
+            check(again && how.unpacked == big.size() + small.size(), "actualizar: sin aprovechar nada, entera");
+        }
         // Sin manifiesto (descomprimida por una version de antes): entera otra
         // vez; con verify_assets=none solo cuenta el id, como antes.
         std::filesystem::remove(game / ".crpack_manifest");
@@ -734,11 +804,68 @@ int main() {
             std::shared_ptr<project::PackMount> again = project::PackMount::create(archive, game, id, &error);
             check(again && again->localFiles() == 2 && std::filesystem::exists(game / "Assets" / "suelto.txt"),
                   "directo: el siguiente arranque reutiliza lo sacado a disco");
-            // Un paquete nuevo: la carpeta se aparta entera (y se borra en segundo plano).
+            // Un paquete nuevo: la carpeta se aparta (y se borra en segundo plano), menos lo
+            // sacado a disco que el nuevo lleva igual.
+            const auto big_time = std::filesystem::last_write_time(big_file);
+            {
+                std::ofstream(text_file, std::ios::binary | std::ios::app) << "tocado";
+            }
             again = project::PackMount::create(archive, game, id + "-otro", &error);
-            check(again && again->localFiles() == 0 && !std::filesystem::exists(game / "Assets") &&
+            check(again && again->localFiles() == 1 && readAll(big_file) == big && std::filesystem::last_write_time(big_file) == big_time &&
+                      !std::filesystem::exists(text_file) && !std::filesystem::exists(game / "Assets" / "suelto.txt") &&
                       readAll(game / ".crpack_direct").rfind(id + "-otro", 0) == 0,
-                  "directo: un paquete nuevo empieza de cero");
+                  "directo: un paquete nuevo se queda lo sacado que sigue igual, y nada mas");
+            {
+                const std::filesystem::path changed = dir / "Cambiado.crpack";
+                std::vector<project::PackInput> other = files;
+                other[0].source = in / "Assets" / "Texto.TXT";  // (otro contenido en Assets/Sub/grande.bin)
+                check(project::writePack(changed, other, 3, {}, &error), "directo: otra version del paquete");
+                std::shared_ptr<project::PackArchive> next = project::PackArchive::open(changed, 0, 0, &error);
+                again = next ? project::PackMount::create(next, game, project::packId(changed), &error) : nullptr;
+                check(again && again->localFiles() == 0 && !std::filesystem::exists(big_file),
+                      "directo: lo que cambia en el paquete nuevo no se reutiliza");
+            }
+            // Lo que los scripts abren por su cuenta (pack_loose=).
+            {
+                const std::vector<std::string> list = project::packLooseFromText(" Assets/Sub/ ;; *.dat;Datos\\uno.txt ");
+                check(list == std::vector<std::string>{"Sub", "*.dat", "Datos/uno.txt"}, "sueltos: la lista de game.ini");
+                check(project::packLooseMatches(list, "Assets/Sub/grande.bin") && project::packLooseMatches(list, "Assets/vacio.dat") &&
+                          project::packLooseMatches(list, "Assets/Otra/b.dat") && project::packLooseMatches(list, "Assets/Datos/uno.txt") &&
+                          !project::packLooseMatches(list, "Assets/Subir/a.bin") && !project::packLooseMatches(list, "Assets/b.data") &&
+                          !project::packLooseMatches(list, "Juego.crproj") && !project::packLooseMatches(list, "Assets/Datos/uno.txt2") &&
+                          !project::packLooseMatches({}, "Assets/a") && project::packLooseMatches({"*"}, "Assets/a/b"),
+                      "sueltos: archivo, carpeta y comodin");
+                check(project::packLooseMatches({"M/*/x*.bin"}, "Assets/M/a/b/x1.bin") && !project::packLooseMatches({"M/*/x*.bin"}, "Assets/M/x1.bin") &&
+                          project::packLooseMatches({"a*b*c"}, "Assets/aXbYbZc") && !project::packLooseMatches({"a*b*c"}, "Assets/aXcYb"),
+                      "sueltos: comodines en medio");
+#if defined(_WIN32)
+                check(project::packLooseMatches({"SUB"}, "Assets/sub/grande.bin"), "sueltos: sin distinguir mayusculas");
+#endif
+                const std::filesystem::path place = dir / "Sueltos";
+                again = project::PackMount::create(archive, place, id, &error);
+                project::PackMount::Loose got;
+                std::uint64_t last = 0;
+                const auto progress = [&](std::uint64_t done, const std::string&) {
+                    last = done;
+                    return true;
+                };
+                check(again && again->extractLoose(list, progress, &got, &error) && got.files == 2 && got.bytes == big.size() &&
+                          got.unpacked == big.size() && last == big.size() && readAll(place / "Assets" / "Sub" / "grande.bin") == big &&
+                          std::filesystem::exists(place / "Assets" / "vacio.dat") && !std::filesystem::exists(place / "Assets" / "Texto.TXT"),
+                      "sueltos: salen a disco esos y solo esos");
+                check(again->localFiles() == 2 && again->extractLoose(list, {}, &got, &error) && got.files == 2 && got.unpacked == 0,
+                      "sueltos: la segunda vez no saca nada");
+                again = project::PackMount::create(archive, place, id, &error);
+                std::filesystem::remove(place / "Assets" / "vacio.dat");
+                check(again && again->extractLoose(list, {}, &got, &error) && got.unpacked == 0 &&
+                          std::filesystem::exists(place / "Assets" / "vacio.dat"),
+                      "sueltos: en otro arranque solo lo que falte");
+                again = project::PackMount::create(archive, dir / "Cortado", id, &error);
+                check(again && !again->extractLoose(list, [](std::uint64_t, const std::string&) { return false; }, &got, &error) &&
+                          error == "Cancelado" && again->extractLoose(list, {}, &got, &error) &&
+                          readAll(dir / "Cortado" / "Assets" / "Sub" / "grande.bin") == big,
+                      "sueltos: cortado a medias, se sigue despues");
+            }
             // Del modo directo al extraer: sin .crpack_id, la descomprime entera.
             check(project::checkPackFolder(game, id, project::PackCheck::Quick).full, "directo: el modo extraer la rehace entera");
             // Del modo extraer al directo: lo descomprimido se aparta.

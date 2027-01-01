@@ -1,4 +1,5 @@
 #include "CramionFX/vk/FireVolumes.h"
+#include "CramionFX/vk/PipelineBatch.h"
 
 #include "CramionFX/vk/FirePass.h"
 #include "CramionFX/vk/VolumetricClouds.h"
@@ -504,8 +505,7 @@ void FireVolumes::create(const VulkanDevice& device, std::uint32_t frames_in_fli
         info.stage.module = *module;
         info.stage.pName = "main";
         info.layout = *pipeline_layout_;
-        pipeline = vk::raii::Pipeline(device.handle(), device.pipelineCache(), info);
-        device.setObjectName(*pipeline, shader);
+        PipelineBatch::into(pipeline, [&] { return compat::makeComputePipeline(device, info, shader); });
     };
     compute(velocity_, "fire_velocity.comp.spv");
     compute(divergence_, "fire_divergence.comp.spv");
@@ -532,8 +532,7 @@ void FireVolumes::create(const VulkanDevice& device, std::uint32_t frames_in_fli
         info.stage.module = *module;
         info.stage.pName = "main";
         info.layout = *zone_layout_;
-        zone_trace_ = vk::raii::Pipeline(device.handle(), device.pipelineCache(), info);
-        device.setObjectName(*zone_trace_, "fire_zone_trace.comp.spv");
+        PipelineBatch::into(zone_trace_, [&] { return compat::makeComputePipeline(device, info); });
     }
     compute(resolve_, "fire_resolve.comp.spv");
     compute(soften_, "fire_soften.comp.spv");
@@ -592,8 +591,7 @@ void FireVolumes::create(const VulkanDevice& device, std::uint32_t frames_in_fli
         info.pColorBlendState = &color_blend;
         info.pDynamicState = &dynamic_state;
         info.layout = *composite_pipeline_layout_;
-        pipeline = compat::makeGraphicsPipeline(device, info);
-        device.setObjectName(*pipeline, fragment);
+        PipelineBatch::into(pipeline, [&] { return compat::makeGraphicsPipeline(device, info, fragment); });
     };
     over_scene(composite_, "fire_composite.frag.spv");
     over_scene(reflect_, "fire_reflect.frag.spv");

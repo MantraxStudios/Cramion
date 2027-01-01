@@ -84,6 +84,11 @@ public:
         // y el Juego a la vista a la vez): las animaciones van al ritmo que pida
         // la que las ve mas cerca.
         const scene::Camera* other_view = nullptr;
+        // Pantalla de carga: ningun modelo se sube hasta que estan los shaders de los
+        // materiales. Al llegar uno, las variantes que lo usan se rehacen, y lo que ya
+        // estaba en la GPU habia que subirlo otra vez (en TITAN OF FURY, 9 de los 20
+        // segundos que tardaba en entrar).
+        bool loading = false;
     };
 
     explicit RenderSync(assets::AssetManager& assets) : assets_(assets) {}
@@ -207,6 +212,24 @@ public:
     // Quedan variantes de material por hacer (unas pocas por frame): la
     // pantalla de carga espera a que terminen.
     bool materialVariantsPending() const { return variant_waiting_; }
+    // Algun .crshader de los materiales vistos aun se esta compilando.
+    bool surfaceShadersPending() const;
+
+    // Lo que se va a dibujar mas tarde (World Partition: lo que al empezar esta
+    // lejos y aun no esta en el mundo). Mientras se juega, un poco en cada frame:
+    // se lee el modelo y se le ponen sus materiales, sin subirlo a la GPU (el
+    // streaming lo sube cuando se ve). Cuando llega su celda ya esta. Una lista
+    // vacia olvida lo que quedara por hacer.
+    struct Look {
+        assets::AssetRef model;
+        int part = 0;
+        std::vector<assets::AssetRef> materials;
+    };
+    void prepareLater(std::vector<Look> looks);
+    std::size_t preparingLater() const { return later_.size() - later_next_; }
+    // Los modelos se leen en segundo plano (render.streaming.AsyncModels): si no,
+    // lo que falte al llegar a un sitio congela el frame y mejor tenerlo todo antes.
+    static bool readsInBackground();
 
     // Animator Controllers (.cranimator) en uso: se leen una vez; el editor
     // llama a reload... al guardarlos para que el cambio se vea al momento.
@@ -596,6 +619,12 @@ private:
     std::uint64_t active_generation_ = ~0ull;
     std::uint64_t active_flags_ = 0;  // firma de las entidades desactivadas
     std::vector<std::pair<std::uint32_t, entt::entity>> active_scratch_;
+    // v42: dentro de un sync() nadie activa ni desactiva entidades a mano: la
+    // firma de `active` (miles de EntityInfo) se mira una vez y no en cada
+    // consulta (actores, luces, camaras, agua, Render Textures).
+    bool active_in_sync_ = false;
+    bool active_checked_ = false;
+    std::uint64_t active_rebuilds_ = 0;  // sube cada vez que se rehace active_order_
     // RAM: los modelos fuera de la GPU y sin instancias durante
     // render.streaming.CpuReleaseSeconds sueltan los pixeles de sus texturas
     // releibles (con archivo); vuelven perezosas. Una pasada por segundo.
@@ -753,7 +782,8 @@ private:
         float walked = 0.0f;  // m andados (el ritmo de los pasos)
         float pace = 0.0f;    // m/s en planta y respecto al agua, media de la ultima decima de segundo
     };
-    std::unordered_map<entt::entity, RippleState> ripple_previous_;
+    // (entt::storage: un hueco por entidad; vaciarlo no suelta la memoria)
+    entt::storage<RippleState> ripple_previous_;
     // Agua de este frame (rio: con su linea en cache). Sin cuerpo: la de bloques.
     struct RippleWater {
         const water::WaterBody* body = nullptr;
@@ -768,9 +798,25 @@ private:
     void joinRivers(const std::vector<RippleWater>& waters, std::vector<gfx::WaterBodyDesc>& bodies);
     void gatherRipples(World& world, float delta_seconds, const core::Vec3& camera_position, const RippleWater& water,
                        gfx::WaterFieldDesc& field);
+    // Las olas del oceano de este frame, calculandose en otro hilo (prepareOcean).
+    std::vector<jobs::JobHandle> ocean_jobs_;
     // Contenedores de gatherRipples: se vacian y se reutilizan (antes se
     // creaban en cada frame).
-    std::unordered_map<entt::entity, RippleState> ripple_positions_;
+    entt::storage<RippleState> ripple_positions_;
+    // Lo que hace falta de cada objeto cerca del agua, medido entre todos los hilos.
+    struct RippleShape {
+        entt::entity entity = entt::null;
+        entt::entity root = entt::null;  // su personaje o el Rigidbody mas arriba (o el mismo)
+        std::uint32_t actor = 0;         // solo lo que se mueve sin collider
+        bool used = false;               // false = no cuenta (trigger, inactivo, lejos...)
+        bool own_shape = false;
+        bool round = false;
+        bool placed = false;             // `corners` ya esta: su matriz estaba calculada
+        core::Vec3 min{};
+        core::Vec3 max{};
+        std::array<core::Vec3, 8> corners{};  // de su caja, en el mundo
+    };
+    std::vector<RippleShape> ripple_shapes_;
     // Un cuerpo de verdad: los colliders de un mismo Rigidbody o personaje, juntos.
     struct RippleGroup {
         entt::entity root = entt::null;
@@ -783,7 +829,19 @@ private:
         std::uint32_t layer_bit = 1u;
     };
     std::vector<RippleGroup> ripple_groups_;
-    std::unordered_map<entt::entity, std::uint32_t> ripple_group_of_;
+    entt::storage<std::uint32_t> ripple_group_of_;
+    // Donde esta cada uno respecto al agua.
+    struct RippleSurface {
+        core::Vec3 center{};
+        float half_u = 0.0f;
+        float half_v = 0.0f;
+        float big = 0.0f;
+        float away = 0.0f;   // m de la camara a su borde
+        float rest = 0.0f;   // el agua en reposo ahi
+        float level = 0.0f;  // y con sus olas
+        enum class State : std::uint8_t { Out, Above, Below, Touching } state = State::Out;
+    };
+    std::vector<RippleSurface> ripple_surfaces_;
     // Entidades candidatas (de varias vistas, ordenadas y sin repetidos).
     std::vector<entt::entity> ripple_candidates_;
     // Lo que se mueve sin collider tambien deja ondas: que actores han cambiado de sitio hace poco
@@ -791,8 +849,8 @@ private:
     // saber si va con el.
     static constexpr std::uint8_t kMovedFrames = 60;
     std::vector<std::uint8_t> actor_moved_;
-    std::unordered_map<entt::entity, std::uint64_t> ripple_versions_;
-    std::unordered_map<entt::entity, std::uint64_t> ripple_versions_now_;
+    entt::storage<std::uint64_t> ripple_versions_;
+    entt::storage<std::uint64_t> ripple_versions_now_;
     std::uint64_t river_version_ = 0;
     void destroyTerrains();
 
@@ -982,6 +1040,11 @@ private:
     std::vector<Variant> variants_;
     // Variantes nuevas: unos milisegundos por frame (las demas esperan turno).
     bool variant_waiting_ = false;    // alguna variante espera turno
+    // prepareLater: lo que falta, de later_next_ en adelante (sin modelo = hecho).
+    std::vector<Look> later_;
+    std::size_t later_next_ = 0;
+    int later_wait_ = 0;  // frames hasta empezar
+    void pumpLater(scene::Scene& scene);
     float variant_build_ms_ = 0.0f;   // gastado este frame en hacer variantes
     struct RuntimeSlot {
         std::weak_ptr<Mesh> mesh;
@@ -1040,6 +1103,11 @@ private:
     // `texture`, tambien sus texturas (indice en el modelo).
     void applySurface(asset::MaterialData& data, const assets::MaterialAsset& material,
                       const std::function<std::int32_t(const std::string&)>* texture);
+    // materialTextureSources: de un .crshader solo interesa que texturas pide, asi que
+    // se lee y no se compila (nullopt = no se pudo leer). Nulo el resto del tiempo.
+    std::unique_ptr<std::unordered_map<std::string, std::optional<assets::SurfaceShaderSource>>> listed_shaders_;
+    bool loading_ = false;  // Options::loading de este sync
+    std::unordered_map<std::string, bool> loading_files_;  // (cargando) archivos de textura que existen o no
     std::unordered_set<Uuid> live_materials_;     // solo factores
 
     Uuid loaded_environment_{};
@@ -1047,8 +1115,9 @@ private:
 
     // Lightmaps: UUID de la entidad -> registro del horneado (se rehace al
     // cambiar la generacion del renderizador) y lo que se conto este frame.
-    void assignLightmap(scene::Actor& actor, Entity e, const MeshRenderer& renderer_component,
-                        const asset::ModelData& data, gfx::VulkanRenderer& renderer);
+    // Devuelve 0 (sin lightmap), 1 (con el suyo) o 3 (y ademas se movio desde el horneado).
+    std::uint8_t assignLightmap(scene::Actor& actor, Entity e, const MeshRenderer& renderer_component,
+                                const asset::ModelData& data, gfx::VulkanRenderer& renderer);
     std::unordered_map<Uuid, std::uint32_t> lightmap_index_;
     std::uint64_t lightmap_generation_ = ~0ull;
     std::uint64_t lightmap_frame_ = ~0ull;
@@ -1066,8 +1135,51 @@ private:
         AnimationState* state = nullptr;
     };
     std::vector<AnimationSlot> animation_slots_;
+
+    // --- v42: actores persistentes (render.PersistentActors) ---
+    // Cada entidad conserva su hueco de scene.actors() mientras se dibuja, y
+    // solo se rehacen los que cambian. Por indice de entidad: su hueco y con
+    // que se relleno. Uno "asentado" (epoch == actor_epoch_) es un rigido en
+    // reposo con su modelo resuelto: mientras su MeshRenderer (inputs) y su
+    // Transform (version) sigan igual, su actor ya esta bien y no se toca.
+    // Lo que sale deja su hueco al ultimo; lo que entra va al final o a un
+    // hueco libre: un objeto que aparece no mueve a los demas.
+    struct ActorRecord {
+        entt::entity handle = entt::null;
+        std::uint32_t slot = UINT32_MAX;
+        std::uint64_t epoch = 0;    // 0 = sin asentar (se visita cada frame)
+        std::uint64_t version = 0;  // Transform::version
+        std::uint64_t inputs = 0;   // firma de lo que se lee de su MeshRenderer
+        std::uint64_t seen = 0;     // ultimo frame_ en que se dibujo
+    };
+    std::vector<ActorRecord> actor_records_;  // por indice de entidad
+    bool persistent_actors_ = false;          // el modo del ultimo sync
+    std::uint64_t actor_epoch_ = 1;
+    std::uint64_t actor_resolve_epoch_ = 0;   // resolve_epoch_, lightmaps y mundo de actor_epoch_
+    std::uint64_t actor_lightmap_generation_ = 0;
+    std::uint64_t actor_world_clears_ = 0;
+    const World* actor_world_ = nullptr;
+    std::uint64_t actor_revision_ = 0;        // scene::Actor::revision de lo que cambia en este sync
+    // Los candidatos (Mesh Renderer, tela o cuerpo blando activos, en el orden
+    // de activeOrder), mientras no cambie la estructura.
+    std::vector<entt::entity> actor_candidates_;
+    std::uint64_t actor_candidates_order_ = 0;
+    std::size_t actor_candidates_pools_ = ~std::size_t{0};
+    std::vector<std::uint8_t> actor_kind_;
+    std::vector<std::uint32_t> actor_holes_;
+    std::vector<entt::entity> actor_gone_;
+    std::vector<std::uint8_t> actor_lightmap_;  // por hueco: 1 = con lightmap, 2 = movido desde el horneado
+    std::size_t lightmapped_total_ = 0, stale_total_ = 0;
+    ActorRecord& actorRecord(entt::entity handle);
+    const ActorRecord* findActorRecord(entt::entity handle) const;
+    bool actorSeenLately(entt::entity handle, const AnimationState& state) const;
+    void dropActorSlots();
+    bool beginPersistentActors(World& world, scene::Scene& scene, const gfx::VulkanRenderer& renderer);
     std::uint64_t animation_slot_epoch_ = 1;
     AnimationState& animationState(entt::entity handle);
+    // v42: las entidades cuyo estado se creo en este sync (ver el olvido al final
+    // de syncActors).
+    std::vector<entt::entity> fresh_states_;
     void forgetAnimationSlot(entt::entity handle);
     // v31-hilos: la lista de candidatos de las ondas (ripple_candidates_) se
     // guarda mientras no cambie la estructura del mundo ni cuantos colliders

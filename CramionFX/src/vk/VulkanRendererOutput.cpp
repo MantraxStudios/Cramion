@@ -11,6 +11,7 @@
 // apuntar un instante por frame (la latencia estimada).
 
 #include "CramionFX/vk/VulkanCompat.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/vk/VulkanRenderer.h"
 #include <CramionFX/core/Vfs.h>
 
@@ -547,6 +548,7 @@ void VulkanRenderer::createOutputTargets() {
         gain.push_constant_size = sizeof(GpuHdrGainPush);
         gain.color_format = kHdrGainFormat;
         try {
+            const PipelineBatch::Optional optional;
             hdr_gain_pass_.create(device_, gain);
         } catch (const std::exception& e) {
             // Sin el shader (una instalacion vieja): HDR sin luces por encima del papel.

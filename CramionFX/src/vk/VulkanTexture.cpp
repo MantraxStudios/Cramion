@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -40,6 +41,16 @@ void pipelineBarrier(const vk::raii::CommandBuffer& cmd, const vk::ImageMemoryBa
     vk::DependencyInfo dependency{};
     dependency.setImageMemoryBarriers(barrier);
     compat::pipelineBarrier(cmd, dependency);
+}
+
+// Una textura suelta, sin esperar a la GPU: su lote vive hasta que termina, y su ultima
+// barrera ordena la copia antes de lo que se envie despues a la cola de graficos (que es
+// donde se leen). Esperar era esperar tambien a los frames que hubiera en vuelo.
+template <typename Record>
+void uploadWithoutWaiting(const VulkanDevice& device, Record&& record) {
+    const auto batch = std::make_shared<UploadBatch>(device);
+    record(*batch);
+    batch->submit();
 }
 
 }  // namespace
@@ -109,9 +120,7 @@ void VulkanTexture::createImage(const VulkanDevice& device, const vk::ImageCreat
 
 void VulkanTexture::create(const VulkanDevice& device, std::uint32_t width, std::uint32_t height,
                            const std::uint8_t* rgba) {
-    UploadBatch batch(device);
-    create(device, width, height, rgba, batch);
-    batch.submitAndWait();
+    uploadWithoutWaiting(device, [&](UploadBatch& batch) { create(device, width, height, rgba, batch); });
 }
 
 void VulkanTexture::create(const VulkanDevice& device, std::uint32_t width, std::uint32_t height,
@@ -233,9 +242,9 @@ void VulkanTexture::createCompressed(const VulkanDevice& device, std::uint32_t w
                                      std::uint32_t height, vk::Format format,
                                      std::uint32_t block_bytes, std::uint32_t mip_levels,
                                      const std::uint8_t* data, std::size_t size) {
-    UploadBatch batch(device);
-    createCompressed(device, width, height, format, block_bytes, mip_levels, data, size, batch);
-    batch.submitAndWait();
+    uploadWithoutWaiting(device, [&](UploadBatch& batch) {
+        createCompressed(device, width, height, format, block_bytes, mip_levels, data, size, batch);
+    });
 }
 
 void VulkanTexture::createCompressed(const VulkanDevice& device, std::uint32_t width,

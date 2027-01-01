@@ -8,6 +8,7 @@
 #include "CrData.h"
 #include "Primitives.h"
 
+#include <CramionFX/asset/Meshlets.h>
 #include <CramionFX/asset/TextureStats.h>
 
 #include <algorithm>
@@ -204,6 +205,31 @@ std::vector<asset::TextureData> AssetManager::readModelTextures(const std::files
         for (asset::TextureData& texture : part.textures) textures.push_back(std::move(texture));
     }
     return textures;
+}
+
+AssetManager::ShippedGeometry AssetManager::shipModelGeometry(const Uuid& uuid, const std::filesystem::path& file,
+                                                              const std::filesystem::path& lod_folder,
+                                                              const std::filesystem::path& meshlet_folder,
+                                                              const lighting::LightmapUvSet* uvs) {
+    ShippedGeometry out;
+    const std::optional<crdata::Header> header = crdata::readHeader(file);
+    if (!header || header->type != AssetType::Model) return out;
+    // Leido como lo leera el juego: la misma malla, los mismos ajustes. (Y con sus niveles
+    // de verdad, aunque el editor los estuviera haciendo en segundo plano.)
+    const asset::BuildLodsNow now;
+    const std::shared_ptr<ModelAsset> model =
+        readModel(uuid, file, header->name.empty() ? crdata::utf8(file.stem()) : header->name, /*decode_textures=*/false, uvs);
+    if (!model) return out;
+    for (const std::shared_ptr<asset::ModelData>& part : model->parts) {
+        if (!part) continue;
+        asset::ShippedLods lods = asset::shipLods(*part, lod_folder);
+        if (lods.key != 0) out.lods.push_back(std::move(lods));
+        if (meshlet_folder.empty()) continue;
+        if (std::filesystem::path meshlets = asset::shipMeshlets(*part, meshlet_folder); !meshlets.empty()) {
+            out.meshlets.push_back(std::move(meshlets));
+        }
+    }
+    return out;
 }
 
 std::vector<std::vector<MaterialColors>> AssetManager::readMaterialColors(const Uuid& uuid,

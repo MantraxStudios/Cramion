@@ -8,6 +8,7 @@
 // trozos, guardar lo descargado, Play que hereda y el mundo rehecho con una
 // instantanea. Devuelve 0 si todo va.
 
+#include "CramionCore/cvar/CVar.h"
 #include "CramionCore/ecs/Components.h"
 #include "CramionCore/ecs/SceneSerializer.h"
 #include "CramionCore/ecs/World.h"
@@ -97,6 +98,8 @@ ecs::Entity partition(ecs::World& world, int loads, int unloads) {
 
 int main() {
     worldpart::registerWorldPartitionComponents();
+    // (Casi todas miran lo que va a disco; la memoria tiene la suya.)
+    cvar::Registry::instance().set("wp.MemoryCacheMB", "0");
 
     std::printf("Al empezar\n");
     {
@@ -140,6 +143,60 @@ int main() {
         wp.end(world, true);
         check(world.entityCount() == before + 1, "todo vuelve (y lo creado en Play)");
         check(world.find(roca9).valid() && world.find(spawned_uuid).valid(), "con sus UUID");
+    }
+
+    std::printf("Muchos objetos de golpe\n");
+    {
+        // Lo que sale al empezar se guarda en varios hilos y se borra de una pasada: al
+        // volver, cada objeto (con sus hijos y componentes) tiene que ser el mismo.
+        ecs::World world;
+        partition(world, 64, 64);
+        std::vector<Uuid> ids;
+        for (int i = 0; i < 600; ++i) {
+            const auto at = static_cast<float>(i);
+            ecs::Entity e = prop(world, "Cosa" + std::to_string(i), 400.0f + at * 7.0f, 50.0f + 30.0f * std::sin(at));
+            e.setWorldPosition(Vec3{400.0f + at * 7.0f, at * 0.01f, 50.0f + 30.0f * std::sin(at)});
+            for (int k = 0; k < i % 4; ++k) {
+                ecs::Entity child = world.create("Hijo \"" + std::to_string(k) + "\" ni\xC3\xB1o", e);
+                child.setLocalPosition(Vec3{static_cast<float>(k), at, -1.0f});
+                if (k == 1) child.add<ecs::MeshRenderer>();
+            }
+            ids.push_back(e.uuid());
+        }
+        std::vector<std::string> texts;
+        for (const Uuid& id : ids) texts.push_back(ecs::serializeEntity(world, world.find(id)));
+        const std::size_t before = world.entityCount();
+        worldpart::WorldPartitionSystem wp;
+        wp.begin(world, Vec3{});
+        check(wp.stats().unloaded_entities > 500 && !world.find(ids.back()).valid(), "se descargan cientos al empezar");
+        wp.end(world, true);
+        bool same = world.entityCount() == before;
+        for (std::size_t i = 0; same && i < ids.size(); ++i) {
+            same = world.find(ids[i]).valid() && ecs::serializeEntity(world, world.find(ids[i])) == texts[i];
+        }
+        check(same, "y vuelven todos iguales, con sus hijos");
+    }
+    {
+        // World::destroyRoots: los que son raices, con sus hijos; el resto, en su orden.
+        ecs::World world;
+        std::vector<ecs::Entity> all;
+        for (int i = 0; i < 50; ++i) {
+            all.push_back(world.create("R" + std::to_string(i)));
+            world.create("H" + std::to_string(i), all.back());
+        }
+        const ecs::Entity child = world.findByName("H7");
+        const Uuid gone = all[10].uuid(), gone_child = world.findByName("H10").uuid();
+        std::vector<entt::entity> leaving;
+        for (int i = 0; i < 50; i += 5) leaving.push_back(all[static_cast<std::size_t>(i)].handle());
+        leaving.push_back(child.handle());  // no es raiz: se queda
+        const std::uint64_t version = world.structureVersion();
+        world.destroyRoots(leaving);
+        bool order = world.roots().size() == 40;
+        for (std::size_t i = 0, r = 0; order && i < 50; ++i) {
+            if (i % 5 != 0) order = world.roots()[r++] == all[i].handle();
+        }
+        check(order && world.entityCount() == 80 && world.structureVersion() != version, "destroyRoots quita las raices y sus hijos");
+        check(!world.find(gone).valid() && !world.find(gone_child).valid() && child.valid(), "sin sus UUID, y lo que no es raiz se queda");
     }
 
     std::printf("Presupuesto por frame\n");
@@ -201,6 +258,51 @@ int main() {
         wp.end(world, true);
         check(world.entityCount() == 10 + 2, "al parar, todo de vuelta");
         check(!fs::exists(cache) || fs::is_empty(cache), "la cache de la sesion se borra");
+        fs::remove_all(cache, ec);
+    }
+
+    std::printf("Lo que cabe, en memoria\n");
+    {
+        namespace fs = std::filesystem;
+        const fs::path cache = fs::temp_directory_path() / "cramion_wp_memoria";
+        std::error_code ec;
+        fs::remove_all(cache, ec);
+        cvar::Registry::instance().set("wp.MemoryCacheMB", "1");
+        ecs::World world;
+        partition(world, 64, 64);
+        row(world, 10);
+        ecs::Entity player = world.create("Jugador");
+        player.add<worldpart::StreamingSource>();
+        player.setWorldPosition(Vec3{50.0f, 0.0f, 50.0f});
+        const Uuid roca9 = world.findByName("Roca9").uuid();
+        worldpart::WorldPartitionSystem wp;
+        wp.setCacheFolder(cache);
+        wp.begin(world, Vec3{});
+        check(wp.stats().unloaded_entities > 0 && !world.find(roca9).valid() && wp.stats().stored_bytes > 0 &&
+                  wp.stats().writes_in_flight == 0 && !fs::exists(cache),
+              "al empezar no se escribe ningun archivo");
+        player.setWorldPosition(Vec3{950.0f, 0.0f, 50.0f});
+        check(until(wp, world, [&] { return world.find(roca9).valid(); }), "vuelve con el mismo UUID");
+        check(until(wp, world, [&] { return !world.findByName("Roca0").valid(); }) && !fs::exists(cache),
+              "y lo que se queda atras, tambien a memoria");
+        // Sin sitio: a disco, como siempre.
+        cvar::Registry::instance().set("wp.MemoryCacheMB", "0");
+        player.setWorldPosition(Vec3{50.0f, 0.0f, 50.0f});
+        check(until(wp, world, [&] { return !world.find(roca9).valid() && wp.stats().disk_bytes > 0; }),
+              "sin sitio, a disco");
+        check(until(wp, world, [&] { return wp.stats().writes_in_flight == 0 && wp.stats().loading_cells == 0; }),
+              "y las escrituras terminan");
+        // Quieto: nada que hacer, y las cuentas siguen siendo las de verdad.
+        for (int i = 0; i < 25; ++i) wp.update(world, Vec3{});
+        int there = 0;
+        for (const worldpart::CellInfo& cell : wp.cellInfos()) there += cell.loaded ? 1 : 0;
+        check(wp.stats().loaded_cells == there, "quieto, las cuentas cuadran");
+        // Una raiz creada lejos en Play se guarda con su celda, aunque nadie se mueva.
+        const Uuid nueva = prop(world, "Nueva", 950.0f, 50.0f).uuid();
+        check(until(wp, world, [&] { return !world.find(nueva).valid() && wp.stats().loading_cells == 0; }),
+              "lo creado lejos en Play sale aunque la fuente este quieta");
+        wp.end(world, true);
+        check(world.entityCount() == 11 + 2 && world.find(nueva).valid(), "al parar, todo de vuelta");
         fs::remove_all(cache, ec);
     }
 

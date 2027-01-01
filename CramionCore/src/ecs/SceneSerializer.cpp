@@ -1,4 +1,5 @@
 #include "CramionCore/ecs/SceneSerializer.h"
+#include <CramionCore/jobs/JobSystem.h>
 #include <CramionFX/core/Vfs.h>
 
 #include "SerializerInternal.h"
@@ -8,7 +9,10 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <future>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -206,8 +210,50 @@ static void migrateScene(json& root, int version) {
     }
 }
 
-bool deserializeWorld(World& world, const std::string& text, std::string* error) {
-    json root = json::parse(text, nullptr, false);
+namespace {
+
+// Suelta un JSON en otro hilo: los nodos de una escena grande son millones y
+// borrarlos uno a uno en este pasaba de 0,2 s.
+void dropJson(json&& value) {
+    jobs::schedule([holder = std::make_shared<json>(std::move(value))] { *holder = nullptr; }, nullptr,
+                   jobs::Priority::Background);
+}
+
+// Una escena del disco, leida y entendida (sin tocar ningun mundo).
+struct SceneFile {
+    std::filesystem::path path;
+    std::uintmax_t size = 0;
+    std::filesystem::file_time_type time{};
+    bool opened = false;
+    std::string error;
+    json root;
+};
+
+void stampOf(const std::filesystem::path& path, std::uintmax_t& size, std::filesystem::file_time_type& time) {
+    std::error_code e;
+    size = vfs::file_size(path, e);
+    if (e) size = 0;
+    time = vfs::last_write_time(path, e);
+    if (e) time = {};
+}
+
+SceneFile readSceneFile(const std::filesystem::path& path) {
+    SceneFile file;
+    file.path = path;
+    stampOf(path, file.size, file.time);
+    std::string text;
+    if (!vfs::readFile(path, text, &file.error)) return file;
+    file.opened = true;
+    file.root = json::parse(text, nullptr, false);
+    return file;
+}
+
+std::mutex g_scene_ahead_mutex;
+std::future<SceneFile> g_scene_ahead;
+std::filesystem::path g_scene_ahead_path;
+
+// El mundo de una escena ya entendida (sustituye el contenido).
+bool buildWorld(World& world, json& root, std::string* error) {
     if (root.is_discarded() || !root.is_object()) {
         if (error) *error = "JSON no valido";
         return false;
@@ -240,6 +286,15 @@ bool deserializeWorld(World& world, const std::string& text, std::string* error)
     return true;
 }
 
+}  // namespace
+
+bool deserializeWorld(World& world, const std::string& text, std::string* error) {
+    json root = json::parse(text, nullptr, false);
+    const bool built = buildWorld(world, root, error);
+    dropJson(std::move(root));
+    return built;
+}
+
 bool saveScene(const World& world, const std::filesystem::path& path, std::string* error) {
     return saveScene(world, path, error, {});
 }
@@ -268,14 +323,35 @@ bool saveScene(const World& world, const std::filesystem::path& path, std::strin
     return true;
 }
 
+void readSceneAhead(const std::filesystem::path& path) {
+    std::future<SceneFile> next = std::async(std::launch::async, [path] { return readSceneFile(path); });
+    const std::lock_guard lock(g_scene_ahead_mutex);
+    g_scene_ahead = std::move(next);
+    g_scene_ahead_path = path;
+}
+
 bool loadScene(World& world, const std::filesystem::path& path, std::string* error) {
-    vfs::ifstream file(path, std::ios::binary);
-    if (!file) {
+    std::future<SceneFile> ahead;
+    bool same = false;
+    {
+        const std::lock_guard lock(g_scene_ahead_mutex);
+        ahead = std::move(g_scene_ahead);
+        same = g_scene_ahead_path == path;
+        g_scene_ahead = {};
+    }
+    SceneFile file;
+    if (ahead.valid() && same) {
+        file = ahead.get();
+        std::uintmax_t size = 0;
+        std::filesystem::file_time_type time{};
+        stampOf(path, size, time);
+        if (!file.opened || size != file.size || time != file.time) file = SceneFile{};  // cambio entre medias
+    }
+    if (!file.opened) file = readSceneFile(path);
+    if (!file.opened) {
         if (error) *error = "no se pudo abrir " + path.string();
         return false;
     }
-    std::stringstream text;
-    text << file.rdbuf();
     // Otra escena: nada de la anterior se queda (ni sus teselas transitorias,
     // que clearPersistent conservaria) y los trabajos en otros hilos de la
     // anterior se invalidan (generacion nueva). Quien cambia de escena llama
@@ -283,7 +359,9 @@ bool loadScene(World& world, const std::filesystem::path& path, std::string* err
     // sistemas; esto es la red de seguridad si alguno no lo hizo.
     world.clear();
     world.beginNewSceneGeneration();
-    return deserializeWorld(world, text.str(), error);
+    const bool built = buildWorld(world, file.root, error);
+    dropJson(std::move(file.root));
+    return built;
 }
 
 std::string componentToJson(World& world, Entity entity, const std::string& component) {

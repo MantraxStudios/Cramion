@@ -15,6 +15,8 @@
 //     "textures" de un mundo de bloques, los .crclipmeta, los ajustes del
 //     editor fuera de las raices, los archivos del reproductor, rutas con
 //     otras mayusculas y una cache con un campo de otro tipo.
+//   - el indice de AssetDatabase (setIndexFile, writeIndex): da lo mismo que
+//     abrir los archivos y solo abre los que cambiaron.
 #include "CramionCore/asset/AssetDatabase.h"
 #include "CramionCore/asset/AssetDependencies.h"
 #include "asset/CrData.h"  // interna de CramionAssets (src/asset)
@@ -158,6 +160,128 @@ void makeProject(const std::filesystem::path& project) {
 }
 
 }  // namespace
+
+// Lo mismo, en el mismo orden (sin los integrados).
+std::string listed(const AssetDatabase& db, const std::filesystem::path& root) {
+    std::string out;
+    for (const AssetInfo& a : db.all()) {
+        if (a.path.empty()) continue;
+        const std::u8string path = a.path.lexically_relative(root).generic_u8string();
+        const std::u8string source = a.source.generic_u8string();
+        out += a.uuid.toString() + "|" + std::to_string(static_cast<int>(a.type)) + "|" + a.name + "|" +
+               std::string(path.begin(), path.end()) + "|" + std::string(source.begin(), source.end()) + "|" +
+               std::to_string(a.size_bytes) + "\n";
+    }
+    return out;
+}
+
+void testIndex(const std::filesystem::path& folder) {
+    std::printf("El indice de AssetDatabase\n");
+    std::error_code ec;
+    std::filesystem::remove_all(folder, ec);
+    const std::filesystem::path assets = folder / "Assets";
+    const auto id = [](int i) { return Uuid{0x1234000000000000ull + static_cast<std::uint64_t>(i), 0x9ull}; };
+    for (int i = 0; i < 90; ++i) {
+        const std::string n = std::to_string(i);
+        if (i % 3 == 0) {
+            write(assets, "Materiales/Mat" + n + ".crmat", "{\"uuid\":\"" + id(i).toString() + "\",\"n\":" + n + "}");
+        } else if (i % 3 == 1) {
+            crdata::Header h;
+            h.type = AssetType::Environment;
+            h.uuid = id(i);
+            h.name = "Cielo " + n;
+            h.source = "C:/Cosas/Ca\xC3\xB1on " + n + ".hdr";
+            std::filesystem::create_directories(assets / "Cielos");
+            crdata::writeEnvironment(assets / "Cielos" / fromUtf8("Ca\xC3\xB1on " + n + ".crdata"), h, ".hdr", {1, 2, 3});
+        } else {
+            write(assets, "Clips/Clip" + n + ".cranim", "{\"uuid\":\"" + id(i).toString() + "\"}\nresto que no es JSON");
+        }
+    }
+    write(assets, "Roto.crmat", "{\"uuid\":");
+    // Una escena de mas de 1 MB: su UUID esta al final y dentro hay otros, comillas
+    // escapadas y llaves en los textos.
+    std::string big = "{\"entities\":[";
+    for (int i = 0; i < 12000; ++i) {
+        big += std::string(i > 0 ? "," : "") + "{\"uuid\":\"" + Uuid{7, static_cast<std::uint64_t>(i) + 1}.toString() +
+               "\",\"name\":\"Uno \\\"}] \\\\\",\"v\":[1,2.5,{\"uuid\":\"no\"}]}";
+    }
+    big += "],\"name\":\"uuid\",\"uuid\":\"" + id(1000).toString() + "\",\"version\":3}\n";
+    write(assets, "Escenas/Grande.crscene", big);
+    write(assets, "Escenas/Cortada.crscene", big.substr(0, big.size() - 12));
+    check(big.size() > (1u << 20), "la escena grande pasa de 1 MB");
+
+    AssetDatabase plain;
+    plain.open(assets);
+    const std::string expected = listed(plain, assets);
+    const std::size_t count = static_cast<std::size_t>(std::count(expected.begin(), expected.end(), '\n'));
+    check(count == 91, "sin indice: 90 archivos y la escena (" + std::to_string(count) + ")");
+    check(plain.find(id(1000)).has_value() && plain.find(id(1000))->name == "Grande", "la escena grande, por su UUID de fuera");
+
+    const std::filesystem::path index = folder / "Library" / "AssetIndex.bin";
+    AssetDatabase first;
+    first.setIndexFile(index);
+    first.open(assets);
+    check(listed(first, assets) == expected && first.indexUse().known == 0 && std::filesystem::exists(index),
+          "la primera vez se leen todos y se guarda");
+    AssetDatabase second;
+    second.setIndexFile(index);
+    second.open(assets);
+    check(listed(second, assets) == expected, "con el indice, lo mismo");
+    check(second.indexUse().known == 91 && second.indexUse().read == 2, "y solo se abren los dos danados (" +
+                                                                            std::to_string(second.indexUse().read) + ")");
+
+    // Cambiado (mismo tamano, otra fecha), nuevo y borrado.
+    write(assets, "Materiales/Mat0.crmat", "{\"uuid\":\"" + id(500).toString() + "\",\"n\":0}");
+    touch(assets, "Materiales/Mat0.crmat", 5);
+    write(assets, "Materiales/Nuevo.crmat", "{\"uuid\":\"" + id(501).toString() + "\"}");
+    std::filesystem::remove(assets / "Materiales" / "Mat3.crmat", ec);
+    AssetDatabase third;
+    third.setIndexFile(index);
+    third.open(assets);
+    check(third.find(id(500)) && third.find(id(501)) && !third.find(id(0)) && !third.find(id(3)) &&
+              third.indexUse().read == 4,
+          "cambiado, nuevo y borrado: se abren los dos que toca");
+    third.refresh();
+    check(third.indexUse().read == 2, "y quedan apuntados");
+
+    // El de un paquete: sin fechas.
+    AssetDatabase now;
+    now.open(assets);
+    std::vector<std::pair<std::filesystem::path, std::string>> packed;
+    for (const auto& e : std::filesystem::recursive_directory_iterator(assets)) {
+        if (!e.is_regular_file()) continue;
+        const std::u8string path = e.path().lexically_relative(assets).generic_u8string();
+        packed.emplace_back(e.path(), std::string(path.begin(), path.end()));
+    }
+    const std::filesystem::path shipped = folder / "Paquete" / "AssetIndex.bin";
+    check(AssetDatabase::writeIndex(shipped, packed), "writeIndex");
+    touch(assets, "Materiales/Mat6.crmat", 50);
+    const auto written = std::filesystem::last_write_time(shipped, ec);
+    AssetDatabase game;
+    game.setIndexFile(shipped, true);
+    game.open(assets);
+    check(listed(game, assets) == listed(now, assets) && game.indexUse().read == 2, "el del paquete vale con otras fechas");
+    check(std::filesystem::last_write_time(shipped, ec) == written, "y no se escribe");
+
+    // Danado o cortado: como si no estuviera.
+    std::string bytes;
+    {
+        std::ifstream in(shipped, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    for (int kind = 0; kind < 3; ++kind) {
+        std::string bad = bytes;
+        if (kind == 0) bad[bad.size() / 2] = static_cast<char>(bad[bad.size() / 2] ^ 0x20);
+        if (kind == 1) bad.resize(bad.size() / 3);
+        if (kind == 2) bad.clear();
+        std::ofstream(shipped, std::ios::binary | std::ios::trunc) << bad;
+        AssetDatabase again;
+        again.setIndexFile(shipped, true);
+        again.open(assets);
+        check(listed(again, assets) == listed(now, assets) && again.indexUse().known == 0, "danado: se leen todos");
+    }
+    std::filesystem::remove_all(folder, ec);
+}
 
 int main() {
     const std::filesystem::path project = std::filesystem::temp_directory_path() / "cramion_asset_graph_test";
@@ -558,6 +682,7 @@ int main() {
     }
 
     std::filesystem::remove_all(project, ec);
+    testIndex(std::filesystem::temp_directory_path() / "cramion_asset_index_tests");
     std::printf("%s (%d fallos)\n", failures == 0 ? "TODO BIEN" : "HAY FALLOS", failures);
     return failures == 0 ? 0 : 1;
 }

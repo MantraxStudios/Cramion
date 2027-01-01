@@ -21,6 +21,7 @@
 // cabe a la vista. Antes cada tesela tenia el suyo de 96 MB.
 
 #include "CramionFX/asset/PlantGenerator.h"
+#include "CramionFX/vk/PipelineBatch.h"
 #include "CramionFX/asset/TreeGenerator.h"
 #include "CramionFX/vk/FoliagePass.h"
 #include "CramionFX/vk/GBuffer.h"
@@ -747,14 +748,14 @@ void TerrainPass::createGrassPipelines(const VulkanDevice& device, const vk::rai
         vk::ComputePipelineCreateInfo info{};
         info.stage = vk::PipelineShaderStageCreateInfo{{}, compute, *module, "main"};
         info.layout = *layout;
-        return vk::raii::Pipeline(device.handle(), device.pipelineCache(), info);
+        return compat::makeComputePipeline(device, info);
     };
     s.cull_layout = make_layout({*set_layout_, *s.set_layout}, compute, sizeof(CullPush));
     s.plant_cull_layout = make_layout({*set_layout_, *s.plant_set_layout}, compute, sizeof(CullPush));
     s.plant_sort_layout = make_layout({*s.plant_set_layout}, compute, sizeof(SortPush));
-    s.cull = make_compute("grass_cull.comp.spv", s.cull_layout);
-    s.plant_cull = make_compute("plant_cull.comp.spv", s.plant_cull_layout);
-    s.plant_sort = make_compute("plant_sort.comp.spv", s.plant_sort_layout);
+    PipelineBatch::into(s.cull, [&] { return make_compute("grass_cull.comp.spv", s.cull_layout); });
+    PipelineBatch::into(s.plant_cull, [&] { return make_compute("plant_cull.comp.spv", s.plant_cull_layout); });
+    PipelineBatch::into(s.plant_sort, [&] { return make_compute("plant_sort.comp.spv", s.plant_sort_layout); });
 
     // Dibujo: set 0 el del frame, set 1 el del campo.
     s.draw_layout = make_layout({*frame_layout, *s.set_layout}, vertex_stage, sizeof(std::uint32_t));
@@ -837,16 +838,16 @@ void TerrainPass::createGrassPipelines(const VulkanDevice& device, const vk::rai
         return shadow ? make_draw("plant_shadow.vert.spv", "plant_shadow.frag.spv", input, system.plant_shadow_layout, true)
                       : make_draw("plant.vert.spv", "plant.frag.spv", input, system.plant_draw_layout);
     };
-    s.draw = make_blades(s);
-    s.plant_draw = make_plants(s, false);
+    PipelineBatch::into(s.draw, [&] { return make_blades(s); });
+    PipelineBatch::into(s.plant_draw, [&] { return make_plants(s, false); });
     if (plant_shadow_) {
         s.plant_shadow_layout = make_layout({*frame_layout, *s.plant_set_layout}, vertex_stage, sizeof(std::uint32_t));
-        s.plant_shadow = make_plants(s, true);
+        PipelineBatch::into(s.plant_shadow, [&] { return make_plants(s, true); });
     }
     s.create_psx = [make_blades, make_plants](GrassSystem& system) {
         const compat::SpecializationScope scope(compat::kPsxConstant);
-        system.psx_draw = make_blades(system);
-        system.psx_plant_draw = make_plants(system, false);
+        PipelineBatch::into(system.psx_draw, [&] { return make_blades(system); });
+        PipelineBatch::into(system.psx_plant_draw, [&] { return make_plants(system, false); });
     };
 
     // Los triangulos de una brizna: los del cuadro r son (2r, 2r+1, 2r+2) y
@@ -1355,8 +1356,8 @@ void TerrainPass::recordGrassCull(const vk::raii::CommandBuffer& cmd, std::uint3
         if (!g.enabled || !t.desc.visible || frame >= t.sets.size() || !t.layer_set || t.needs_clear) continue;
         const float x1 = t.desc.origin.x + t.desc.size;
         const float z1 = t.desc.origin.z + t.desc.size;
-        const float dx = std::max({t.desc.origin.x - camera_position.x, 0.0f, camera_position.x - x1});
-        const float dz = std::max({t.desc.origin.z - camera_position.z, 0.0f, camera_position.z - z1});
+        const float dx = std::max(t.desc.origin.x - camera_position.x, std::max(0.0f, camera_position.x - x1));
+        const float dz = std::max(t.desc.origin.z - camera_position.z, std::max(0.0f, camera_position.z - z1));
         const float distance = std::sqrt(dx * dx + dz * dz);
         if (distance > 600.0f) continue;  // mas que cualquier alcance: ni se mira
         const std::uint64_t signature = grassSignature(g, t.desc.render_layers);
@@ -1372,7 +1373,7 @@ void TerrainPass::recordGrassCull(const vk::raii::CommandBuffer& cmd, std::uint3
             group = groups.end() - 1;
         }
         const GrassRange& range = group->range;
-        if (distance > std::max({range.max_distance, range.plant_reach[0], range.plant_reach[1], range.plant_reach[2]}) + 1.0f) continue;
+        if (distance > std::max(range.max_distance, std::max(range.plant_reach[0], std::max(range.plant_reach[1], range.plant_reach[2]))) + 1.0f) continue;
         group->distance = std::min(group->distance, distance);
         group->tiles.push_back(&t);
     }
